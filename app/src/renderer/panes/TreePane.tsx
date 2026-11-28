@@ -9,7 +9,7 @@ import {
 } from '@headless-tree/core';
 import { useTree } from '@headless-tree/react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
-import { SURFACE_BROWSER_TAB, SURFACE_CLAUDE_SESSION } from '../../core/surfaces/types';
+import { SURFACE_BROWSER_TAB, SURFACE_CLAUDE_SESSION, SURFACE_MOUNT } from '../../core/surfaces/types';
 import type { NodeId, TreeNode } from '../../core/tree/types';
 import { api } from '../api';
 import { openDialog } from '../dialogs/dialogStore';
@@ -17,10 +17,12 @@ import { startNewSession } from '../dialogs/newSession';
 import { ContextMenu, type MenuEntry, type MenuState } from './ContextMenu';
 import { setAgentsView, useAgentsView } from './agents/agentsStore';
 import './agents/agents.css';
+import { MountRows } from './mounts/MountRows';
 import { AgentRows } from './tree/AgentRows';
 import { FolderDecorations } from './tree/FolderDecorations';
 import { SwarmFolderDecorations } from './tree/SwarmDecorations';
 import { swarmMenuEntries } from './tree/swarmMenu';
+import { addMenuTypes } from './tree/addMenu';
 import { createSurfaceLeaf } from './tree/createLeaf';
 import { LeafDecorations } from './tree/leafDecorations';
 import { indexTree, isWithin, ROOT_ID, type TreeIndex } from './treeModel';
@@ -196,14 +198,12 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
       { label: 'New folder', icon: ACTION_ICONS['new-folder'].icon, run: () => void create(parentId, 'folder') },
       { label: 'New task…', icon: ACTION_ICONS['new-task'].icon, run: () => openDialog({ kind: 'new-task', parentFolderId: parentId }) },
       { label: 'New swarm…', icon: ACTION_ICONS['new-swarm'].icon, run: () => openDialog({ kind: 'new-swarm', parentFolderId: parentId }) },
-      // A Claude session belongs to a folder: its MCP access is scoped to that folder.
-      ...surfaceTypes
-        .filter((type) => type.id !== SURFACE_CLAUDE_SESSION || parentId !== null)
-        .map((type) => ({
-          label: type.id === SURFACE_CLAUDE_SESSION ? `New ${type.label}…` : `New ${type.label}`,
-          icon: SURFACE_ICONS[type.id === SURFACE_CLAUDE_SESSION ? 'session' : type.id === SURFACE_BROWSER_TAB ? 'browser-tab' : 'note'].icon,
-          run: () => void create(parentId, { surfaceType: type.id, label: type.label }),
-        })),
+      // A Claude session, a note and a mount belong to a folder: the session's MCP access and the note's and mount's agent scope are that folder.
+      ...addMenuTypes(surfaceTypes, parentId).map((type) => ({
+        label: type.id === SURFACE_CLAUDE_SESSION ? `New ${type.label}…` : `New ${type.label}`,
+        icon: SURFACE_ICONS[type.id === SURFACE_CLAUDE_SESSION ? 'session' : type.id === SURFACE_BROWSER_TAB ? 'browser-tab' : type.id === SURFACE_MOUNT ? 'mount' : 'note'].icon,
+        run: () => void create(parentId, { surfaceType: type.id, label: type.label }),
+      })),
     ];
     if (target) {
       entries.push(
@@ -274,6 +274,7 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
                 </div>
               )}
               {node.kind === 'leaf' && node.surfaceType === SURFACE_CLAUDE_SESSION && <AgentRows sessionId={node.surfaceId} level={level} />}
+              {node.kind === 'leaf' && node.surfaceType === SURFACE_MOUNT && <MountRows mountId={node.surfaceId} level={level} />}
             </Fragment>
           );
         })}

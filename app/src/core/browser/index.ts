@@ -2,7 +2,7 @@ export * from './types';
 export { InMemoryObservationService } from './InMemoryObservationService';
 export { recognize } from './recognize';
 export { OBSERVATION_DEFAULT, SIGN_IN_HOSTS, serviceForHost } from './services';
-export { isBareOrigin } from './origin';
+export { isBareOrigin, isLogOrigin, APP_SURFACE_ORIGINS } from './origin';
 export {
   BROWSER_TOOL_INPUTS,
   BROWSER_TOOL_STATUS,

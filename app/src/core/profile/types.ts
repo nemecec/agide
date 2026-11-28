@@ -3,6 +3,7 @@ import type { AccessSettingsInput } from '../access/settings';
 import type { AgentSettingsInput } from '../agents/settings';
 import type { HookSettingsInput } from '../hooks/hookSettings';
 import type { InboxSettingsInput } from '../inbox/inboxSettings';
+import type { NotesSettingsInput } from '../notes/settings';
 import type { PermissionSettings } from '../permissions/types';
 import type { ReviewSettingsInput } from '../review/settings';
 import type { SwarmSettingsInput } from '../swarm/settings';
@@ -73,6 +74,8 @@ export interface ProfileSettings {
   readonly access?: AccessSettingsInput;
   /** Retention of done items (0043 section 4.6). Absent keys read as the defaults. */
   readonly inbox?: InboxSettingsInput;
+  /** Inline note size for the file suggestion, observation and agent-write defaults, revision keeping and the limits and watch tiers of mounts (0044 section 4.12). Absent keys read as the defaults. */
+  readonly notes?: NotesSettingsInput;
 }
 
 export interface NewProfileInput {

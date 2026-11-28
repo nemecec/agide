@@ -3,6 +3,7 @@ import { accessSettingsSchema } from '../access/settings';
 import { agentSettingsSchema } from '../agents/settings';
 import { hookSettingsSchema } from '../hooks/hookSettings';
 import { inboxSettingsSchema } from '../inbox/inboxSettings';
+import { notesSettingsSchema } from '../notes/settings';
 import { permissionSettingsSchema } from '../permissions/schemas';
 import { reviewSettingsSchema } from '../review/settings';
 import { swarmSettingsSchema } from '../swarm/settings';
@@ -59,6 +60,7 @@ export const profileSettingsSchema = z
     hooks: hookSettingsSchema.optional(),
     access: accessSettingsSchema.optional(),
     inbox: inboxSettingsSchema.optional(),
+    notes: notesSettingsSchema.optional(),
   })
   .strict();
 

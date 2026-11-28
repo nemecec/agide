@@ -70,7 +70,7 @@ These follow from the decisions and belong in the contract step of each record. 
 9. Section 4.2 (last bullet), section 4.4 (removal paragraph), section 7 (the row about rewriting or deleting a note) and section 13 question 3: replace "their history goes with them" with the recovery copy, the restore action, the card facts and the changed-since check of decision 6; add the table to notes migration 1 and the setting to section 4.12; add contract cases (restore, prune after 30 days, a rename between card and decision answers `refused`).
 10. Section 13: close questions 1 and 2 as accepted and question 3 as decided by decision 6.
 
-Applied by the contracts step c-m6 on 2026-11-28: items 1 to 5 (the changes to 0043). Items 6 to 10 (0044) wait for c-notes.
+Applied by the contracts step c-m6 on 2026-11-28: items 1 to 5 (the changes to 0043). Applied by the contracts step c-notes on 2026-11-28: items 6 to 10 (the changes to 0044), and the rule of the third finding below (while a mount's agent access is off only the lexical refusals run before the request), which awaits the user's review.
 
 ## Findings outside the six questions
 

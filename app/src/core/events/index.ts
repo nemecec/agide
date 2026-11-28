@@ -8,6 +8,8 @@ import type { InboxEvent } from '../inbox/types';
 import type { TaskListEvent } from '../inbox/taskService';
 import type { InboxViewEvent } from '../inbox/viewTypes';
 import type { HooksEvent } from '../hooks/types';
+import type { MountEvent } from '../mounts/types';
+import type { NoteEvent } from '../notes/types';
 import type { SummaryEvent } from '../summary/types';
 import type { PermissionsEvent } from '../permissions/types';
 import type { ProfileEvent } from '../profile/types';
@@ -39,7 +41,9 @@ export type AppEvent =
   | TaskListEvent
   | HooksEvent
   | AccessEvent
-  | SummaryEvent;
+  | SummaryEvent
+  | NoteEvent
+  | MountEvent;
 
 export type AppEventBus = EventBus<AppEvent>;
 

@@ -71,6 +71,45 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `layout_switch` | menu app | yes | ok |
 | `layout_undo` | key CmdOrCtrl+Z | yes | ok |
 | `layout_validate` | none | yes | ok |
+| `mount_create` | menu tree-node | no | exempt: An agent cannot add paths of the user's disk to the tree. |
+| `mount_get` | bound | no | exempt: The settings popover shows it; agents read mount_list. |
+| `mount_list` | bound | yes | ok |
+| `mount_list_dir` | bound | yes | ok |
+| `mount_read` | bound | yes | ok |
+| `mount_relink` | menu tree-node | no | exempt: The user picks the new path in a dialog. |
+| `mount_reveal` | bound | no | exempt: It changes the user's screen. |
+| `mount_set_agent_access` | menu tree-node | no | exempt: An agent cannot widen its own view. |
+| `mount_set_mode` | menu tree-node | no | exempt: An agent cannot make a mount writable. |
+| `mount_set_show_hidden` | menu tree-node | no | exempt: It widens what agents with access can read. |
+| `mount_write` | none | yes | ok |
+| `mount_write_file` | bound | no | exempt: The user's editor; agents write through mount_write, which the user decides. |
+| `note_append` | none | yes | ok |
+| `note_backlinks` | bound | yes | ok |
+| `note_capture_item` | bound | no | exempt: The user's capture from the inbox card. |
+| `note_create` | menu tree-node, key CmdOrCtrl+Alt+N | yes | ok |
+| `note_decide_proposal` | bound | no | exempt: Only the user accepts or rejects an agent's change. |
+| `note_dismiss_suggestion` | bound | no | exempt: A view setting of the user. |
+| `note_edit` | none | yes | ok |
+| `note_get` | bound | no | exempt: The editor shows it; agents read notes with note_read and note_list. |
+| `note_list` | bound | yes | ok |
+| `note_locate` | bound | no | exempt: The user picks the file in a dialog. |
+| `note_make_inline` | menu tree-node | no | exempt: Storage is the user's choice. |
+| `note_make_task` | bound | no | exempt: The editor action of the user; agents call task_create. |
+| `note_proposal_preview` | bound | no | exempt: The merge view of the user shows it. |
+| `note_proposals` | bound | no | exempt: The merge view of the user shows them. |
+| `note_read` | bound | yes | ok |
+| `note_recovery_list` | bound | no | exempt: The card of a resolved removal shows them to the user. |
+| `note_reload_from_disk` | bound | no | exempt: It answers a conflict on the user's screen. |
+| `note_restore` | bound | no | exempt: Only the user brings back a removed note. |
+| `note_reveal` | bound | no | exempt: It changes the user's screen. |
+| `note_revision_text` | bound | no | exempt: The history view of the user; agents read the current text. |
+| `note_revisions` | bound | no | exempt: The history view of the user; agents read the current text. |
+| `note_save` | bound | no | exempt: Agents change notes through note_append and note_edit, which the user reviews. |
+| `note_save_to_file` | menu tree-node | no | exempt: The user picks the path in a dialog. |
+| `note_search` | bound | yes | ok |
+| `note_set_agent_writes` | menu tree-node | no | exempt: An agent cannot widen its own write rights. |
+| `note_set_format` | bound | no | exempt: A view setting of the user. |
+| `note_set_observation` | menu tree-node | no | exempt: An agent cannot widen its own view. |
 | `permissions_options` | none | no | ok |
 | `permissions_set` | none | no | ok |
 | `profile_create` | menu app | no | exempt: Agents do not manage profiles: 0017 allows no action across profiles. |

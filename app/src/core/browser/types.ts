@@ -43,7 +43,8 @@ export interface ServiceObject {
 /** What the access log records per call; never content, typed text or URLs with query or fragment (0026 section 6). */
 export type ObservationKind = 'summary' | 'text' | 'tree' | 'screenshot' | 'console' | 'network' | 'act' | 'highlight' | 'open_in_chrome' | 'digest';
 
-export type ObservationOutcome = 'ok' | 'refused_off' | 'refused_site' | 'denied_by_user' | 'error';
+/** `requested`, `allowed` and `denied` are the outcomes of notes and mounts, whose reads and writes can raise an access request (0044 section 4.13). */
+export type ObservationOutcome = 'ok' | 'refused_off' | 'refused_site' | 'denied_by_user' | 'error' | 'requested' | 'allowed' | 'denied';
 
 export interface ObservationLogEntry {
   readonly id: number;

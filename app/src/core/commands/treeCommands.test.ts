@@ -3,6 +3,7 @@ import { createAppEventBus, type AppEvent } from '../events/index';
 import { InMemoryTreeService } from '../tree/index';
 import { CommandRegistry } from './CommandRegistry';
 import { registerBuiltinCommands } from './builtinCommands';
+import { RemovalGuards, type RemovalGuard } from './removalGuard';
 import type { Caller } from './types';
 
 function setup() {
@@ -45,5 +46,114 @@ describe('tree commands for the UI caller', () => {
     const { registry } = setup();
     const missing = registry.list().filter((c) => c.ui !== false && !c.mcp).map((c) => c.id);
     expect(missing, 'UI-bound commands without mcp').toEqual([]);
+  });
+});
+
+describe('the removal guard of ui_remove_node', () => {
+  function guarded(guard: RemovalGuard) {
+    const tree = new InMemoryTreeService();
+    const events = createAppEventBus();
+    const registry = new CommandRegistry();
+    registerBuiltinCommands(registry, { tree, events, removalGuard: guard });
+    const home = tree.createFolder({ title: 'Home' });
+    const sub = tree.createFolder({ title: 'Sub', parentId: home.id });
+    const leaf = tree.createLeaf({ title: 'Note', parentId: sub.id, surfaceType: 'note', surfaceId: 'n1' });
+    const other = tree.createFolder({ title: 'Other' });
+    const agent: Caller = { kind: 'mcp', sessionId: 's1', folderId: home.id };
+    return { tree, registry, home, sub, leaf, other, agent };
+  }
+
+  it('asks the guard with the ids of the whole subtree, the caller and the call\'s signal, and removes after proceed', async () => {
+    const seen: { ids: readonly string[]; caller: Caller; signal: AbortSignal }[] = [];
+    const { tree, registry, sub, leaf, agent } = guarded((ids, caller, signal) => {
+      seen.push({ ids, caller, signal });
+      return Promise.resolve('proceed');
+    });
+    const controller = new AbortController();
+    const removed = await registry.invoke('ui_remove_node', { nodeId: sub.id }, agent, controller.signal);
+    expect(removed, 'the subtree is removed after proceed').toEqual({ ok: true, value: { removedIds: [sub.id, leaf.id] } });
+    expect(seen[0]?.ids, 'the guard got the node and everything below it').toEqual([sub.id, leaf.id]);
+    expect(seen[0]?.caller, 'the guard got the caller').toEqual(agent);
+    expect(seen[0]?.signal, 'the guard got the signal of the call').toBe(controller.signal);
+    expect(tree.get(leaf.id), 'the note leaf is gone').toBeUndefined();
+  });
+
+  it('removes nothing and returns the access result while a request is pending or denied', async () => {
+    const pending = { access: 'pending' as const, requestId: 'r1', note: 'wait' };
+    const { tree, registry, sub, leaf, agent } = guarded(() => Promise.resolve(pending));
+    expect(await registry.invoke('ui_remove_node', { nodeId: sub.id }, agent), 'the tool returns the pending result').toEqual({ ok: true, value: pending });
+    expect(tree.get(leaf.id)?.id, 'the note leaf stays').toBe(leaf.id);
+    expect(tree.get(sub.id)?.id, 'the folder stays').toBe(sub.id);
+    const denied = { access: 'denied' as const, requestId: 'r2', reason: 'user' as const, message: 'No' };
+    const second = guarded(() => Promise.resolve(denied));
+    expect(await second.registry.invoke('ui_remove_node', { nodeId: second.sub.id }, second.agent), 'the tool returns the denial with the message').toEqual({ ok: true, value: denied });
+    expect(second.tree.get(second.leaf.id)?.id, 'nothing is removed after a denial').toBe(second.leaf.id);
+  });
+
+  it('returns the ids that the guard\'s own removal took, and does not remove again', async () => {
+    let calls = 0;
+    const { registry, sub, leaf, agent, tree } = guarded(() => {
+      calls += 1;
+      return Promise.resolve({ removedIds: ['x1', 'x2'] });
+    });
+    const removed = await registry.invoke('ui_remove_node', { nodeId: sub.id }, agent);
+    expect(removed, 'the ids come from the guard').toEqual({ ok: true, value: { removedIds: ['x1', 'x2'] } });
+    expect(calls, 'the guard ran once').toBe(1);
+    expect(tree.get(leaf.id)?.id, 'the command removed nothing itself').toBe(leaf.id);
+  });
+
+  it('does not ask the guard for the user, for a node outside the folder or for the session\'s own folder', async () => {
+    let calls = 0;
+    const { tree, registry, sub, home, other, agent } = guarded(() => {
+      calls += 1;
+      return Promise.resolve({ access: 'pending', requestId: 'r', note: 'wait' });
+    });
+    expect(await registry.invoke('ui_remove_node', { nodeId: sub.id }, ui), 'the user removes at once').toMatchObject({ ok: true, value: { removedIds: [sub.id, expect.any(String)] } });
+    expect(await registry.invoke('ui_remove_node', { nodeId: other.id }, agent), 'a node of another folder').toMatchObject({ error: { code: 'out_of_scope' } });
+    expect(await registry.invoke('ui_remove_node', { nodeId: home.id }, agent), 'the session\'s own folder').toMatchObject({ error: { code: 'out_of_scope' } });
+    expect(calls, 'the guard was not asked').toBe(0);
+    expect(tree.get(home.id)?.id, 'the folder is still there').toBe(home.id);
+  });
+
+  it('runs a command without a guard as before', async () => {
+    const { tree, registry } = setup();
+    const folder = tree.createFolder({ title: 'F' });
+    const sub = tree.createFolder({ title: 'S', parentId: folder.id });
+    expect(await registry.invoke('ui_remove_node', { nodeId: sub.id }, { kind: 'mcp', sessionId: 's', folderId: folder.id }), 'an MCP removal without a guard').toEqual({ ok: true, value: { removedIds: [sub.id] } });
+  });
+});
+
+describe('RemovalGuards', () => {
+  const caller: Caller & { kind: 'mcp' } = { kind: 'mcp', sessionId: 's', folderId: 'f' };
+  const signal = new AbortController().signal;
+
+  it('proceeds when no guard is registered or every guard says proceed', async () => {
+    const guards = new RemovalGuards();
+    expect(await guards.run(['a'], caller, signal), 'no guard').toBe('proceed');
+    guards.add(() => Promise.resolve('proceed'));
+    expect(await guards.run(['a'], caller, signal), 'a guard that proceeds').toBe('proceed');
+  });
+
+  it('returns the first verdict that is not proceed and does not ask the later guards', async () => {
+    const guards = new RemovalGuards();
+    const asked: string[] = [];
+    guards.add(() => Promise.resolve('proceed'));
+    guards.add(() => {
+      asked.push('second');
+      return Promise.resolve({ access: 'pending', requestId: 'r', note: 'n' });
+    });
+    guards.add(() => {
+      asked.push('third');
+      return Promise.resolve('proceed');
+    });
+    expect(await guards.run(['a'], caller, signal), 'the second guard decides').toMatchObject({ access: 'pending' });
+    expect(asked, 'the third guard is not asked').toEqual(['second']);
+  });
+
+  it('forgets a guard that was removed', async () => {
+    const guards = new RemovalGuards();
+    const off = guards.add(() => Promise.resolve({ access: 'denied', requestId: 'r', reason: 'user' }));
+    off();
+    expect(await guards.run(['a'], caller, signal), 'no guard left').toBe('proceed');
   });
 });

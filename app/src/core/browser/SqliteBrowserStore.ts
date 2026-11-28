@@ -2,7 +2,7 @@ import type { Caller } from '../commands/types';
 import type { Unsubscribe } from '../events/EventBus';
 import type { ObserveMode } from '../surfaces/types';
 import { migrate, type Database, type Migration } from '../store/index';
-import { isBareOrigin } from './origin';
+import { isLogOrigin } from './origin';
 import { OBSERVATION_DEFAULT } from './services';
 import type { TabStore } from './TabCatalog';
 import {
@@ -102,7 +102,7 @@ export class SqliteObservationService implements ObservationService {
   }
 
   record(entry: NewObservationLogEntry): ObservationLogEntry {
-    if (!isBareOrigin(entry.origin)) throw new ObservationError('invalid', 'the access log keeps the origin only, without path, query or fragment');
+    if (!isLogOrigin(entry.origin)) throw new ObservationError('invalid', 'the access log keeps the origin only, without path, query or fragment');
     if (!Number.isInteger(entry.bytes) || entry.bytes < 0) throw new ObservationError('invalid', 'bytes must be a whole number');
     const at = this.now().toISOString();
     const result = this.db

@@ -3,3 +3,7 @@ allowBuilds:
   node-pty: true
 minimumReleaseAgeExclude:
   - lucide-react@1.77.0
+overrides:
+  mdast-util-to-markdown: 2.2.3
+  mdast-util-find-and-replace: 3.0.4
+  mdast-util-gfm-autolink-literal: 2.1.0

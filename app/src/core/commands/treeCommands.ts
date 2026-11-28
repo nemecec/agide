@@ -3,12 +3,15 @@ import type { AppEventBus } from '../events/index';
 import { TreeError, type NodeId, type TreeNode, type TreeService } from '../tree/types';
 import type { CommandRegistry } from './CommandRegistry';
 import { AGENT_CREATABLE_SURFACE_TYPES } from '../tree/surfaceCatalog';
+import type { RemovalGuard } from './removalGuard';
 import { requireInScope } from './scope';
 import { CommandError, type Caller } from './types';
 
 export interface TreeCommandDeps {
   readonly tree: TreeService;
   readonly events: AppEventBus;
+  /** Asked before an MCP caller's removal; the notes module fills it so that removing notes needs the user's decision (0044 section 4.4). */
+  readonly removalGuard?: RemovalGuard;
 }
 
 const nodeId = z.string().min(1).describe('Id of a tree node, as returned by ui_list_tree');
@@ -33,7 +36,7 @@ function parentFor(caller: Caller, parentId: NodeId | undefined): NodeId | null 
 const withIndex = (index: number | undefined): { index?: number } => (index === undefined ? {} : { index });
 
 /** `ui_*` commands over the task tree. MCP callers act inside their own folder only. */
-export function registerTreeCommands(registry: CommandRegistry, { tree, events }: TreeCommandDeps): void {
+export function registerTreeCommands(registry: CommandRegistry, { tree, events, removalGuard }: TreeCommandDeps): void {
   registry.register({
     id: 'ui_create_folder',
     title: 'New folder',
@@ -126,14 +129,19 @@ export function registerTreeCommands(registry: CommandRegistry, { tree, events }
     id: 'ui_remove_node',
     title: 'Remove',
     description:
-      'Remove a node and everything below it. Surfaces in removed leaves are closed. You cannot remove your own folder. Returns the ids of the removed nodes.',
+      'Remove a node and everything below it. Surfaces in removed leaves are closed. You cannot remove your own folder. Returns the ids of the removed nodes. A subtree that holds notes is removed only after the user allows it: the call then raises an access request and may wait for the user; it returns { access: "pending", requestId } when the user has not decided, and you read the decision with access_request_result.',
     input: z.strictObject({ nodeId }),
     ui: { menu: 'tree-node', accelerator: 'CmdOrCtrl+Backspace' },
     mcp: true,
-    run: (input, { caller }) => {
+    run: async (input, { caller, signal }) => {
       requireInScope(tree, caller, input.nodeId);
       if (caller.kind === 'mcp' && input.nodeId === caller.folderId) {
         throw new CommandError('out_of_scope', 'the folder of your own session cannot be removed by the session');
+      }
+      if (caller.kind === 'mcp' && removalGuard !== undefined) {
+        const subtree = tree.list().filter((node) => tree.isWithin(node.id, input.nodeId)).map((node) => node.id);
+        const verdict = await removalGuard(subtree, caller, signal ?? new AbortController().signal);
+        if (verdict !== 'proceed') return 'removedIds' in verdict ? { removedIds: [...verdict.removedIds] } : verdict;
       }
       const removed = guarded(() => tree.remove(input.nodeId));
       return { removedIds: removed.map((node) => node.id) };

@@ -98,3 +98,7 @@ export interface SurfaceType<State extends object = object> {
 export const SURFACE_CLAUDE_SESSION = 'claude-session';
 export const SURFACE_BROWSER_TAB = 'browser-tab';
 export const SURFACE_SLACK_THREAD = 'slack-thread';
+/** A Markdown or text note kept in the profile store or in a file (0044). */
+export const SURFACE_NOTE = 'note';
+/** A mounted file or directory whose entries are drawn under its leaf (0044). */
+export const SURFACE_MOUNT = 'mount';

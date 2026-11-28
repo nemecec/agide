@@ -1,4 +1,4 @@
-import { SURFACE_BROWSER_TAB, SURFACE_CLAUDE_SESSION } from '../../../core/surfaces/types';
+import { SURFACE_BROWSER_TAB, SURFACE_CLAUDE_SESSION, SURFACE_MOUNT } from '../../../core/surfaces/types';
 import type { TreeNode } from '../../../core/tree/types';
 import type { SurfaceKind } from '../../ui/icons';
 
@@ -7,6 +7,7 @@ export function surfaceKindOf(node: TreeNode, expanded: boolean): SurfaceKind {
   if (node.kind === 'folder') return expanded ? 'folder-open' : 'folder';
   if (node.surfaceType === SURFACE_CLAUDE_SESSION) return 'session';
   if (node.surfaceType === SURFACE_BROWSER_TAB) return 'browser-tab';
+  if (node.surfaceType === SURFACE_MOUNT) return 'mount';
   return 'note';
 }
 

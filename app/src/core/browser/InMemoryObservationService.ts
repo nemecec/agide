@@ -1,7 +1,7 @@
 import type { Caller } from '../commands/types';
 import type { Unsubscribe } from '../events/EventBus';
 import type { ObserveMode } from '../surfaces/types';
-import { isBareOrigin } from './origin';
+import { isLogOrigin } from './origin';
 import { OBSERVATION_DEFAULT } from './services';
 import {
   ObservationError,
@@ -43,7 +43,7 @@ export class InMemoryObservationService implements ObservationService {
   }
 
   record(entry: NewObservationLogEntry): ObservationLogEntry {
-    if (!isBareOrigin(entry.origin)) throw new ObservationError('invalid', 'the access log keeps the origin only, without path, query or fragment');
+    if (!isLogOrigin(entry.origin)) throw new ObservationError('invalid', 'the access log keeps the origin only, without path, query or fragment');
     if (!Number.isInteger(entry.bytes) || entry.bytes < 0) throw new ObservationError('invalid', 'bytes must be a whole number');
     const stored: ObservationLogEntry = { ...entry, id: this.nextId++, at: this.now().toISOString() };
     this.entries.push(stored);

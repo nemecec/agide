@@ -29,6 +29,8 @@ export default defineConfig({
         'src/core/inbox/inboxServiceContract.ts',
         'src/core/inbox/askServiceContract.ts',
         'src/core/access/accessBrokerContract.ts',
+        'src/core/notes/{noteServiceContract,markdownFactsContract}.ts',
+        'src/core/mounts/mountServiceContract.ts',
         'src/core/hooks/hookEndpointContract.ts',
         'src/core/permissions/hookInspectorContract.ts',
         'src/core/permissions/policyBuilderContract.ts',
@@ -43,6 +45,7 @@ export default defineConfig({
         'src/core/review/capture/gitFixtures.ts',
         'src/core/review/rules/ruleFixtures.ts',
         'src/main/appForTests.ts',
+        'src/main/modules/notesTestKit.ts',
         // Electron wiring of the appearance adapter; the end-to-end theme tests cover it.
         'src/main/appearanceIpc.ts',
         'src/renderer/testing/**',

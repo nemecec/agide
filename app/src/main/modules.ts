@@ -1,3 +1,4 @@
+import { RemovalGuards } from '../core/commands/index';
 import { LaunchContributors, StreamSpawners } from '../core/session/index';
 import type { ModuleContext, ModuleHandle, Services } from './context';
 import * as accessModule from './modules/access';
@@ -8,6 +9,8 @@ import * as hooksModule from './modules/hooks';
 import * as inboxModule from './modules/inbox';
 import * as layoutModule from './modules/layout';
 import * as mcpModule from './modules/mcp';
+import * as mountsModule from './modules/mounts';
+import * as notesModule from './modules/notes';
 import * as permissionsModule from './modules/permissions';
 import * as profileModule from './modules/profile';
 import * as reviewModule from './modules/review';
@@ -45,6 +48,10 @@ export interface InitializedModules {
  * - review comes after swarm (0041): it reads the swarm manager for callers, captures and the merge gate, runs
  *   reviewers on the swarm's runtime and posts inbox items. Its tables refer to `swarms`, so the swarm tables
  *   exist first. Dispose runs in reverse, so reviewer runs and checks end before the swarm runtime.
+ * - notes and mounts come last (0044 section 4.14), before the final `mcp.start()`: notes after tree, profile, inbox, access, mcp
+ *   and browser, mounts after those and notes. Each registers its access actions on the broker. The tree commands exist
+ *   from the mcp module on, so the removal guard of `ui_remove_node` is the object this file makes (`removal`); the mcp module
+ *   hands it to them and the notes module adds its guard to it. Dispose runs in reverse, so watchers close before the store.
  */
 export async function initModules(ctx: ModuleContext): Promise<InitializedModules> {
   const handles: ModuleHandle<unknown>[] = [];
@@ -54,10 +61,11 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   };
   const launch = new LaunchContributors();
   const streams = new StreamSpawners();
+  const removal = new RemovalGuards();
 
   const profile = keep(await profileModule.init(ctx));
   const tree = keep(treeModule.init(ctx));
-  const mcp = keep(await mcpModule.init(ctx, { tree }));
+  const mcp = keep(await mcpModule.init(ctx, { tree, removal }));
   const hooks = keep(hooksModule.init(ctx, { mcp, profile }));
   const permissions = keep(permissionsModule.init(ctx, { profile, launch }));
   const sessions = keep(await sessionModule.init(ctx, { tree, mcp, hooks, profile, permissions, launch, streams }));
@@ -72,10 +80,12 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   const tasks = keep(tasksModule.init(ctx, { tree, sessions, profile, permissions, inbox, browser, launch, agents }));
   const swarm = keep(swarmModule.init(ctx, { tree, sessions, profile, permissions, inbox, agents, tasks, launch, streams, mcp }));
   const review = keep(reviewModule.init(ctx, { tree, sessions, profile, inbox, mcp, swarm }));
+  const notes = keep(notesModule.init(ctx, { tree, profile, inbox, access, mcp, browser, sessions, removal }));
+  const mounts = keep(mountsModule.init(ctx, { tree, profile, access, mcp, browser, sessions }));
   await mcp.start();
 
   return {
-    services: { profile, tree, mcp, hooks, permissions, sessions, layout, theme, inbox, delivery, ask, access, browser, agents, tasks, swarm, review },
+    services: { profile, tree, mcp, hooks, permissions, sessions, layout, theme, inbox, delivery, ask, access, browser, agents, tasks, swarm, review, notes, mounts },
     dispose: async () => {
       for (const handle of handles.reverse()) await handle.dispose?.();
     },

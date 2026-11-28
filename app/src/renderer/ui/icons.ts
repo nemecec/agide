@@ -23,6 +23,15 @@ import {
   Folder,
   FolderOpen,
   FileText,
+  File as FileGlyph,
+  FolderSymlink,
+  FileDown,
+  FileSearch,
+  FolderSearch,
+  History,
+  ListTree,
+  Link2,
+  HardDrive,
   FolderPlus,
   Gauge,
   GitMerge,
@@ -89,8 +98,29 @@ export const SURFACE_ICONS = {
   agent: spec(Bot, 'Agent'),
   task: spec(ListTodo, 'Task'),
   note: spec(StickyNote, 'Note'),
+  mount: spec(HardDrive, 'Mount'),
 } as const;
 export type SurfaceKind = keyof typeof SURFACE_ICONS;
+
+/** The glyphs of the entries drawn under a mount leaf; a link that leaves the mount has its own. */
+export const MOUNT_ENTRY_ICONS = {
+  directory: spec(Folder, 'Folder'),
+  file: spec(FileText, 'File'),
+  link: spec(Link2, 'Link'),
+  'link-out': spec(FolderSymlink, 'Points outside the mount'),
+  other: spec(FileGlyph, 'Other file'),
+} as const;
+export type MountEntryKind = keyof typeof MOUNT_ENTRY_ICONS;
+
+/** The glyphs of the note pane's toolbar and menu (0044 section 4.11), so that w-editor edits no file of the ui folder. */
+export const NOTE_ICONS = {
+  outline: spec(ListTree, 'Outline'),
+  'save-to-file': spec(FileDown, 'Save to file'),
+  history: spec(History, 'Revisions'),
+  reveal: spec(FolderSearch, 'Reveal in Finder'),
+  locate: spec(FileSearch, 'Locate the file'),
+} as const;
+export type NoteIconKind = keyof typeof NOTE_ICONS;
 
 export const PANE_ICONS = {
   inbox: spec(Inbox, 'Inbox'),

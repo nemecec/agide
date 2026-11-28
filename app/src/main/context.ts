@@ -7,6 +7,8 @@ import type { AppEventBus } from '../core/events/index';
 import type { HookEndpoint } from '../core/hooks/index';
 import type { AskService, InboxService, NoticeDelivery } from '../core/inbox/index';
 import type { AppMcpServer } from '../core/mcp/index';
+import type { MountService } from '../core/mounts/index';
+import type { NoteService } from '../core/notes/index';
 import type { PermissionService } from '../core/permissions/index';
 import type { ProfileService, ResolvedProfile } from '../core/profile/index';
 import type { SessionService } from '../core/session/index';
@@ -53,11 +55,25 @@ export interface Desktop {
   setBadgeCount(count: number): void;
   /** Called when the Mac wakes from sleep (Electron `powerMonitor` `resume`); the inbox ticks its scheduler on it (0043 section 4.6). Absent until w-inbox-ui builds it. */
   onResume?(listener: () => void): () => void;
+  /**
+   * The dialogs and Finder of notes and mounts (0044 section 4.4). Each answers `undefined` when the user cancels. The path stays
+   * in main: the renderer never sends one to a command. Absent until w-mounts builds them in `main/desktop.ts`; a handler that
+   * needs one answers `failed` ("no dialog") without it. The end-to-end tests answer the dialogs through a hook of the implementation.
+   */
+  chooseSavePath?(defaultDir: string, defaultName: string): Promise<string | undefined>;
+  /** One open dialog that accepts a file or a directory: `mount_create` and `mount_relink`. */
+  chooseMountPath?(): Promise<string | undefined>;
+  /** An open dialog for one existing file: `note_locate`. */
+  chooseOpenFile?(): Promise<string | undefined>;
+  /** Shows the path in Finder. No other program starts. */
+  revealInFinder?(path: string): void;
+  /** Called when the app window gains focus; the mount watcher walks every mount fully on it (0044 section 4.8). Absent until w-mounts builds it. */
+  onFocus?(listener: () => void): () => void;
 }
 
 /**
- * Services the modules provide, in init order (0029, 0038, 0041, 0043): profile, tree, mcp, hooks, permissions, session,
- * layout, theme, inbox, ask, access, browser, agents, tasks, swarm, review. `delivery` is shared by `ask` and `access`.
+ * Services the modules provide, in init order (0029, 0038, 0041, 0043, 0044): profile, tree, mcp, hooks, permissions, session,
+ * layout, theme, inbox, ask, access, browser, agents, tasks, swarm, review, notes, mounts. `delivery` is shared by `ask` and `access`.
  */
 export interface Services {
   readonly profile: ProfileService;
@@ -77,6 +93,8 @@ export interface Services {
   readonly tasks: TasksService;
   readonly swarm: SwarmService;
   readonly review: ReviewModuleService;
+  readonly notes: NoteService;
+  readonly mounts: MountService;
 }
 
 export interface ModuleHandle<S> {

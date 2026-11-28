@@ -62,6 +62,16 @@ export function describeObservationServiceContract(name: string, create: (now: (
       expect(service.record(entry({ origin: 'http://127.0.0.1:8080' })).origin, 'origin with a port').toBe('http://127.0.0.1:8080');
     });
 
+    it('accepts the fixed origins of notes and mounts and the outcomes of requests, and nothing else without a web origin', () => {
+      const service = create(now);
+      expect(service.record(entry({ origin: 'app:notes', kind: 'note_read', outcome: 'requested' })).origin, 'the origin of notes').toBe('app:notes');
+      expect(service.record(entry({ origin: 'app:mounts', kind: 'mount_write', outcome: 'allowed' })).outcome, 'the outcome of an allowed write').toBe('allowed');
+      expect(service.record(entry({ origin: 'app:mounts', kind: 'mount_read', outcome: 'denied' })).outcome, 'the outcome of a denied read').toBe('denied');
+      for (const origin of ['app:other', 'app:notes/x', 'app:notes?q', 'APP:NOTES', 'app:', 'agide://notes', 'null']) {
+        expect(() => service.record(entry({ origin })), origin).toThrow(expect.objectContaining({ code: 'invalid' }));
+      }
+    });
+
     it('lists entries newest first, filtered by node and session, and prunes old ones', () => {
       const service = create(now);
       service.record(entry({ nodeId: 'a' }));
