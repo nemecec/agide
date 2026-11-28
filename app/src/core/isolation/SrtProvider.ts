@@ -1,7 +1,8 @@
 import { resolveClaudeBinary } from '../session/env';
 import type { SessionId } from '../session/types';
 import { AgentWritableRegistry } from './agentWritable';
-import { HostEnvironment, signalProcess } from './HostEnvironment';
+import { HostEnvironment } from './HostEnvironment';
+import { signalProcess, signalProcessGroup } from './safeSignal';
 import { findExecutable, insideRoute, splitHostVariables } from './hostLaunch';
 import { HOST_PROGRAMS, HostTools, hostDirectory, hostTools, INCOMPLETE_CAUSE, INCOMPLETE_FIX, RECORDED_CAUSE } from './hostTools';
 import { launchEnv } from './launchEnv';
@@ -239,7 +240,7 @@ class SrtEnvironment extends HostEnvironment {
   override terminate(sessionId: SessionId, signal: 'SIGTERM' | 'SIGKILL'): Promise<void> {
     const pid = this.pids.get(sessionId);
     if (pid !== undefined) {
-      if (signal === 'SIGKILL') signalProcess(-pid, signal);
+      if (signal === 'SIGKILL') signalProcessGroup(pid, signal);
       signalProcess(pid, signal);
     }
     return Promise.resolve();

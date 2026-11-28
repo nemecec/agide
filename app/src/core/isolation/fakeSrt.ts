@@ -15,6 +15,7 @@ const { spawn } = require('node:child_process');
 const argv = process.argv.slice(process.argv.indexOf('--') + 1);
 const child = spawn(argv[0], argv.slice(1), { stdio: 'inherit', detached: true });
 const forward = (signal) => {
+  if (!Number.isInteger(child.pid) || child.pid <= 1) return;
   try {
     process.kill(-child.pid, signal);
   } catch {}

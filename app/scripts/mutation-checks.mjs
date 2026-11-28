@@ -15,6 +15,7 @@ const MANAGER = ['src/core/swarm/manager', 'src/core/swarm/commands.test.ts'];
 const WORKSPACE = ['src/core/swarm/workspace', 'src/core/swarm/manager/PersistentSwarmManager.workspaces.test.ts'];
 const MODULE = ['src/main/modules/swarm.test.ts'];
 const RUNTIME = ['src/core/swarm/runtime'];
+const MASS_SIGNALS = ['src/core/isolation/safeSignal.test.ts', 'src/core/isolation/refuseMassSignals.test.ts', 'src/core/swarm/manager/systemProcessesPid.test.ts'];
 const REVIEWER = ['src/core/review/reviewer'];
 const GRANTS = ['src/core/mcp/grantToolSets.test.ts', 'src/core/mcp/HttpAppMcpServer.test.ts', 'src/core/review/reviewer/reviewerIntegration.test.ts'];
 const OBSERVATION = ['src/core/browser/redaction.test.ts', 'src/core/browser/BrowserTools.test.ts', 'src/core/browser/browser.test.ts', 'src/core/browser/services.test.ts', 'src/core/browser/blocked.test.ts'];
@@ -160,7 +161,7 @@ const mutations = [
   { name: 'runtime: an answer to an unknown request is written', file: 'src/core/swarm/runtime/StreamAgentRuntime.ts', from: 'if (agent === undefined || !agent.open.delete(requestId)) return;', to: 'if (agent === undefined) return;', tests: RUNTIME },
   { name: 'runtime: stop never escalates to SIGKILL', file: 'src/core/swarm/runtime/StreamAgentRuntime.ts', from: '    await this.signal(agent, \'SIGKILL\');\n', to: '\n', tests: RUNTIME },
   { name: 'runtime: stop never sends SIGTERM', file: 'src/core/swarm/runtime/StreamAgentRuntime.ts', from: '    await this.signal(agent, \'SIGTERM\');\n', to: '\n', tests: RUNTIME },
-  { name: 'runtime: stop leaves the process group alone', file: 'src/core/swarm/runtime/StreamAgentRuntime.ts', from: 'process.kill(-pid, signal);', to: 'process.kill(pid, signal);', tests: RUNTIME },
+  { name: 'runtime: stop leaves the process group alone', file: 'src/core/swarm/runtime/StreamAgentRuntime.ts', from: 'signalProcessGroup(pid, signal);', to: 'signalProcess(pid, signal);', tests: RUNTIME },
   { name: 'runtime: stop does not close stdin first', file: 'src/core/swarm/runtime/StreamAgentRuntime.ts', from: '    agent.channel.closeStdin();\n    if (await this.exitedWithin(agent, this.timing.stopGraceMs)) return;', to: '    if (await this.exitedWithin(agent, this.timing.stopGraceMs)) return;', tests: RUNTIME },
   { name: 'runtime: stop does not interrupt the running turn', file: 'src/core/swarm/runtime/StreamAgentRuntime.ts', from: 'if (agent.turnOpen && agent.channel.writable)\n      await within(', to: 'if (false)\n      await within(', tests: RUNTIME },
   { name: 'runtime: stop keeps the queued messages', file: 'src/core/swarm/runtime/StreamAgentRuntime.ts', from: '    agent.queue.length = 0;\n    if (agent.turnOpen && agent.channel.writable)', to: '    if (agent.turnOpen && agent.channel.writable)', tests: RUNTIME },
@@ -1105,6 +1106,13 @@ const mutations = [
   { name: "c-checks view: a session reads the test name unquoted", file: "src/core/review/manager/callerView.ts", from: "name: quotedValue(ref.name)", to: "name: ref.name", tests: C_VIEW },
   { name: "c-checks view: a session reads the test message unwrapped", file: "src/core/review/manager/callerView.ts", from: "message: ref.message === null ? null : wrap('test-report', ref.message)", to: "message: ref.message", tests: C_VIEW },
   { name: "c-checks view: the known set is not quoted for a session", file: "src/core/review/manager/callerView.ts", from: "known: failures.known.map(testRefForCaller)", to: "known: failures.known", tests: C_VIEW },
+  { name: 'mass-signal helper: pid 1 names a process', file: 'src/core/isolation/safeSignal.ts', from: 'Number.isInteger(pid) && pid > 1', to: 'Number.isInteger(pid) && pid > 0', tests: MASS_SIGNALS },
+  { name: 'mass-signal helper: a fractional pid names a process', file: 'src/core/isolation/safeSignal.ts', from: "typeof pid === 'number' && Number.isInteger(pid) && pid > 1", to: "typeof pid === 'number' && pid > 1", tests: MASS_SIGNALS },
+  { name: 'mass-signal helper: the group signal goes to the positive pid', file: 'src/core/isolation/safeSignal.ts', from: 'send(-leader, signal)', to: 'send(leader, signal)', tests: MASS_SIGNALS },
+  { name: 'mass-signal net: a signal to every process of the user is let through', file: 'src/core/isolation/refuseMassSignals.setup.ts', from: '!isProcessId(Math.abs(pid))', to: 'false', tests: MASS_SIGNALS },
+  { name: 'mass-signal net: nothing is refused', file: 'src/core/isolation/refuseMassSignals.setup.ts', from: 'if (signal !== 0 && !isProcessId(Math.abs(pid))) {', to: 'if (false) {', tests: MASS_SIGNALS },
+  { name: 'mass-signal net: a signal that is left out counts as a probe', file: 'src/core/isolation/refuseMassSignals.setup.ts', from: 'if (signal !== 0 && !isProcessId(Math.abs(pid))) {', to: 'if (signal !== 0 && signal !== undefined && !isProcessId(Math.abs(pid))) {', tests: MASS_SIGNALS },
+  { name: 'mass-signal swarm manager: terminate signals the group of any pid', file: 'src/core/swarm/manager/PersistentSwarmManager.ts', from: 'for (const send of [signalProcessGroup, signalProcess]) {', to: "for (const send of [(p: number, s: NodeJS.Signals) => process.kill(-p, s), signalProcess]) {", tests: MASS_SIGNALS },
 ];
 
 const filter = process.argv[2];

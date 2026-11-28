@@ -15,15 +15,7 @@ import {
   type SessionFileName,
   type ToolLaunch,
 } from './types';
-
-/** Sends `signal` to a process, ignoring one that is already gone. */
-export function signalProcess(pid: number, signal: NodeJS.Signals): void {
-  try {
-    process.kill(pid, signal);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
-  }
-}
+import { signalProcess } from './safeSignal';
 
 /**
  * Base of the environments whose session files, hook inbox and transcripts are plain host paths: the local

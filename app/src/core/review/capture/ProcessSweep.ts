@@ -1,6 +1,7 @@
 import { realpath } from 'node:fs/promises';
 import { basename, sep } from 'node:path';
 import { systemExecFile, systemExecFileSync } from '../../isolation/hostTools';
+import { signalProcess, signalProcessGroup } from '../../isolation/safeSignal';
 
 /**
  * Ends the processes a check run left behind (0040 section 6). A process group kill does not reach a process that
@@ -195,8 +196,8 @@ export class CheckProcessSweep implements CheckProcesses {
   private readonly now: () => number;
 
   constructor(private readonly options: SweepOptions) {
-    this.kill = options.kill ?? ((pid) => process.kill(pid, 'SIGKILL'));
-    this.killGroup = options.killGroup ?? ((pgid) => process.kill(-pgid, 'SIGKILL'));
+    this.kill = options.kill ?? ((pid) => signalProcess(pid, 'SIGKILL'));
+    this.killGroup = options.killGroup ?? ((pgid) => signalProcessGroup(pgid, 'SIGKILL'));
     this.isAlive = options.isAlive ?? signalZero;
     this.settle = options.settle ?? ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
     this.own = options.own ?? { pid: process.pid, pgid: safePgid() };

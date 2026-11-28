@@ -202,7 +202,7 @@ export function runSrt({ settings, cmd, env, cwd, dir, timeoutMs = 180000, debug
     const args = ['--settings', f, ...(debug ? ['--debug'] : []), '-c', cmd];
     const child = spawn('srt', args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     let stdout = '', stderr = '';
-    const timer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} }, timeoutMs);
+    const timer = setTimeout(() => { try { if (Number.isInteger(child.pid) && child.pid > 1) process.kill(-child.pid, 'SIGKILL'); } catch {} }, timeoutMs);
     child.stdout.on('data', (d) => (stdout += d));
     child.stderr.on('data', (d) => (stderr += d));
     child.on('close', (code, sig) => { clearTimeout(timer); res({ code, sig, stdout, stderr, ms: Date.now() - t0, settingsFile: f }); });
@@ -261,7 +261,7 @@ export async function runWrapped(SandboxManager, cmd, { env, cwd, timeoutMs = 18
   return new Promise((res) => {
     const child = spawn(wrapped, { shell: true, cwd, env: env || process.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     let stdout = '', stderr = '';
-    const timer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} }, timeoutMs);
+    const timer = setTimeout(() => { try { if (Number.isInteger(child.pid) && child.pid > 1) process.kill(-child.pid, 'SIGKILL'); } catch {} }, timeoutMs);
     child.stdout.on('data', (d) => (stdout += d));
     child.stderr.on('data', (d) => (stderr += d));
     child.on('close', (code, sig) => { clearTimeout(timer); res({ code, sig, stdout, stderr, ms: Date.now() - t0, wrapped }); });

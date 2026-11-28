@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { sessionUrl } from '../mcp/mcpConfig';
 import type { SessionId } from '../session/types';
 import { launchEnv } from './launchEnv';
+import { signalProcess } from './safeSignal';
 import { SessionFiles } from './SessionFiles';
 import {
   IsolationError,
@@ -158,11 +159,7 @@ class FakeEnvironment implements AgentEnvironment {
     this.fake.step('terminate');
     const pid = this.pids.get(sessionId);
     if (pid === undefined) return;
-    try {
-      process.kill(pid, signal);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
-    }
+    signalProcess(pid, signal);
   }
 
   async readFile(envPath: string): Promise<Uint8Array> {

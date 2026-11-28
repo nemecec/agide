@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { requireAbsoluteFile } from '../../isolation/hostTools';
+import { signalProcessGroup } from '../../isolation/safeSignal';
 import { IsolationError } from '../../isolation/types';
 import { OutputRing } from './outputRing';
 
@@ -60,7 +61,7 @@ export function runProcess(command: ProcessCommand, ring: OutputRing, timeoutMs:
   const endGroup = (signal: NodeJS.Signals): void => {
     if (child?.pid === undefined) return;
     try {
-      process.kill(-child.pid, signal);
+      signalProcessGroup(child.pid, signal);
     } catch {
       // The group is gone already.
     }

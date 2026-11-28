@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { INSIDE_PREFIX } from './hostLaunch';
+import { signalProcessGroup } from './safeSignal';
 import { INSIDE_SCRIPT, insideArgv, launcherArgv, LAUNCHER_HANDLED_SIGNALS } from './statusLauncher';
 import { systemSignals, type SystemSignal } from './signalTable';
 
@@ -28,7 +29,7 @@ function run(argv: readonly string[], timeoutMs = 10_000, cwd?: string): Promise
     }, timeoutMs);
     const killGroup = (): void => {
       try {
-        process.kill(-child.pid!, 'SIGKILL');
+        signalProcessGroup(child.pid!, 'SIGKILL');
       } catch {
         // The group is gone.
       }

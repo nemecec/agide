@@ -5,6 +5,7 @@ export default defineConfig({
     environment: 'node',
     testTimeout: 30_000,
     hookTimeout: 30_000,
+    setupFiles: ['src/core/isolation/refuseMassSignals.setup.ts'],
     include: ['src/core/**/*.test.ts', 'src/main/**/*.test.ts', 'src/shared/**/*.test.ts', 'src/renderer/**/*.test.ts'],
     coverage: {
       provider: 'v8',
@@ -13,6 +14,7 @@ export default defineConfig({
       include: ['src/**/*.{ts,tsx}'],
       exclude: [
         '**/*.test.ts',
+        '**/*.setup.ts',
         '**/*.d.ts',
         '**/fixtures/**',
         'src/core/session/FakeSessionService.ts',

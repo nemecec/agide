@@ -7,6 +7,7 @@ import { SessionError, type SessionId, type SessionService } from '../../session
 import type { NdjsonItem } from './ndjson';
 import { StreamChannel } from './StreamChannel';
 import { logDropped, requireAbsoluteFile } from '../../isolation/hostTools';
+import { signalProcessGroup } from '../../isolation/safeSignal';
 import { normalizeMessage } from './normalize';
 import { streamContribution } from './streamLaunch';
 import { RuntimeError, type AgentLaunchSpec, type AgentRuntime, type PermissionAnswer, type RuntimeEvent } from './types';
@@ -456,9 +457,8 @@ export class StreamAgentRuntime implements AgentRuntime, StreamSpawner {
 
 /** Signals the process group the agent leads, which holds the processes its tools started. */
 function signalGroup(pid: number, signal: NodeJS.Signals): void {
-  if (pid <= 0) return;
   try {
-    process.kill(-pid, signal);
+    signalProcessGroup(pid, signal);
   } catch {
     // no such group or no permission: nothing left to end
   }

@@ -7,6 +7,7 @@ import { isLooser, MODE_ORDER } from '../../permissions/modes';
 import type { PermissionMode, SessionId } from '../../session/types';
 import type { NodeId } from '../../tree/types';
 import { systemExecFileSync } from '../../isolation/hostTools';
+import { signalProcess, signalProcessGroup } from '../../isolation/safeSignal';
 import { dependenciesOf } from '../definition';
 import { strictestMode } from '../policy';
 import type { AgentLaunchSpec, AgentRuntime, CanUseToolRequest, RuntimeEvent } from '../runtime/types';
@@ -81,9 +82,9 @@ export const systemProcesses: ProcessControl = {
   },
   terminate: (pid) => {
     // The group first: the tools of the agent started processes of their own.
-    for (const target of [-pid, pid]) {
+    for (const send of [signalProcessGroup, signalProcess]) {
       try {
-        process.kill(target, 'SIGTERM');
+        send(pid, 'SIGTERM');
       } catch {
         // Already gone.
       }
