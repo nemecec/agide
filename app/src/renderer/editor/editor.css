@@ -1,26 +1,74 @@
-/* The marks and zones of the editor host (0047 section 5.3). w-monaco fills the rules; every colour is a token of 0035. */
+/* The marks and zones of the editor host (0047 section 5.3). Every colour is a token of 0035. */
+.agide-editor {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+.agide-editor-error {
+  padding: var(--agide-space-3, 12px);
+  color: var(--agide-danger-fg);
+  background: var(--agide-danger-bg);
+  font-family: var(--agide-font-ui);
+}
+
+/* Marks in the gutter beside the line numbers. */
+.agide-deco-hunk-seen,
+.agide-deco-hunk-unseen,
+.agide-deco-thread,
+.agide-deco-finding-danger,
+.agide-deco-finding-warning,
+.agide-deco-finding-info,
+.agide-deco-agent-changed {
+  box-sizing: border-box;
+  border-left: 3px solid transparent;
+}
 .agide-deco-hunk-seen {
-  border-left: 3px solid var(--agide-success-fg);
+  border-left-color: var(--agide-success-fg);
 }
 .agide-deco-hunk-unseen {
-  border-left: 3px solid var(--agide-warning-fg);
+  border-left-color: var(--agide-warning-fg);
 }
 .agide-deco-thread {
+  border-left-color: var(--agide-accent-text);
+}
+.agide-deco-thread-range {
   background: var(--agide-accent-subtle);
-  border-left: 3px solid var(--agide-accent-text);
 }
 .agide-deco-finding-danger {
-  border-left: 3px solid var(--agide-danger-fg);
+  border-left-color: var(--agide-danger-fg);
 }
 .agide-deco-finding-warning {
-  border-left: 3px solid var(--agide-warning-fg);
+  border-left-color: var(--agide-warning-fg);
 }
 .agide-deco-finding-info {
-  border-left: 3px solid var(--agide-info-fg);
+  border-left-color: var(--agide-info-fg);
 }
 .agide-deco-agent-changed {
-  border-left: 3px solid var(--agide-info-fg);
+  border-left-color: var(--agide-info-fg);
 }
 .agide-deco-walk-focus {
   outline: var(--agide-focus-width, 2px) solid var(--agide-focus-ring);
+  outline-offset: -1px;
+}
+
+/* A view zone: a thread, a hunk header or a finding between two lines. */
+.agide-zone {
+  box-sizing: border-box;
+  width: 100%;
+}
+.agide-zone-keys {
+  display: contents;
+}
+.agide-zone-content {
+  display: flow-root;
+  box-sizing: border-box;
+  width: 100%;
+  background: var(--agide-surface-raised);
+  color: var(--agide-text-primary);
+  font-family: var(--agide-font-ui);
+  line-height: normal;
+  text-align: left;
+  white-space: normal;
+  border-block: 1px solid var(--agide-border-subtle);
 }

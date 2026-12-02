@@ -4,7 +4,7 @@ import { FakeCheckExecutor, FakeMerger, FakeReviewBudget, FakeRiskRules, FakeSen
 import { InMemoryReviewerRuntime } from '../reviewer/InMemoryReviewerRuntime';
 import { reportReviewInputSchema } from '../schemas';
 import { sqliteHarness } from '../store/sqliteHarness';
-import type { ReviewBudget, ReviewRunRequest } from '../types';
+import type { BlobReader, ReviewBudget, ReviewRunRequest, SymbolFinder } from '../types';
 import type { InMemoryReviewManagerDeps } from './InMemoryReviewManager';
 import { PersistentReviewManager } from './PersistentReviewManager';
 
@@ -28,7 +28,18 @@ export interface PersistentRig {
  * A persistent manager over a SQLite database the caller owns, with the fakes of `fakes/` behind it. Opening a second
  * rig on the same database is a restart: nothing but the rows carries over.
  */
-export function persistentRig(db: Database, options: { readonly budget?: ReviewBudget; readonly clock?: () => string; readonly folderId?: string; readonly repo?: InMemoryReviewManagerDeps['repo'] } = {}): PersistentRig {
+export function persistentRig(
+  db: Database,
+  options: {
+    readonly budget?: ReviewBudget;
+    readonly clock?: () => string;
+    readonly folderId?: string;
+    readonly repo?: InMemoryReviewManagerDeps['repo'];
+    /** The text of blobs and the symbol rule that the manager takes for threads. */
+    readonly blobs?: BlobReader;
+    readonly symbolOf?: SymbolFinder;
+  } = {},
+): PersistentRig {
   const agents = new InMemoryAgentRuntime();
   const { store } = sqliteHarness(db);
   let script: (request: ReviewRunRequest) => string = () => '/text nothing';
@@ -51,7 +62,7 @@ export function persistentRig(db: Database, options: { readonly budget?: ReviewB
   const rules = new FakeRiskRules();
   const sendBack = new FakeSendBackChannel();
   const merger = new FakeMerger();
-  manager = new PersistentReviewManager({ store, facts, rules, checks, reviewer, budget: options.budget ?? new FakeReviewBudget(10), sendBack, merger, ...(options.clock === undefined ? {} : { clock: options.clock }), ...(options.repo === undefined ? {} : { repo: options.repo }) });
+  manager = new PersistentReviewManager({ store, facts, rules, checks, reviewer, budget: options.budget ?? new FakeReviewBudget(10), sendBack, merger, ...(options.clock === undefined ? {} : { clock: options.clock }), ...(options.repo === undefined ? {} : { repo: options.repo }), ...(options.blobs === undefined ? {} : { blobs: options.blobs }), ...(options.symbolOf === undefined ? {} : { symbolOf: options.symbolOf }) });
   return {
     manager,
     store,

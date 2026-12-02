@@ -5,6 +5,7 @@ import { languageFor } from '../editor/languages';
 import { NOTE_BODY_MAX } from '../notes/types';
 import type { AgentRunState } from '../swarm/types';
 import { MountError, type MountEntry, type MountFs, type MountRoot, type MountService, type Refusal } from '../mounts/types';
+import { isGitName } from './fileRefusals';
 import { gitBlobId } from './gitBlob';
 import {
   FileError,
@@ -168,7 +169,10 @@ export class InMemoryFileService implements FileService {
     const { root: guarded } = await this.worktreeRoot(root, options.showHidden);
     const listed = await this.options.fs.list(guarded, path);
     if (!listed.ok) throw refuse(listed.reason);
-    const entries = listed.entries.map(entryOf).sort((a, b) => Number(b.type === 'directory') - Number(a.type === 'directory') || a.name.localeCompare(b.name));
+    const entries = listed.entries
+      .filter((entry) => !isGitName(entry.name) && (options.showHidden || !entry.hidden))
+      .map(entryOf)
+      .sort((a, b) => Number(b.type === 'directory') - Number(a.type === 'directory') || a.name.localeCompare(b.name));
     return { entries: entries.slice(0, LIST_MAX), truncated: entries.length > LIST_MAX };
   }
 

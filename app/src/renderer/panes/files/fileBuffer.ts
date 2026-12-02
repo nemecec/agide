@@ -1,0 +1,109 @@
+import type { FileText, ReadOnlyReason } from '../../../core/files/types';
+import type { FileBanner } from './FileBanners';
+
+/**
+ * The state of one open file in the file pane (0047 section 5.6): the text the disk had when it was loaded or last saved, the
+ * text in the editor, and the hash the next save expects. Pure: the hook around it does the reading, saving and watching.
+ */
+export interface FileSession {
+  readonly status: 'idle' | 'loading' | 'ready' | 'refused' | 'failed';
+  /** The disk text as loaded or as last saved by this editor. */
+  readonly file?: FileText;
+  readonly buffer: string;
+  /** The hash that the next save sends as `expectedSha256`. */
+  readonly base: string;
+  /** Newer text on disk, seen while the buffer held edits; shown by Compare. */
+  readonly disk?: FileText;
+  /** The hash a save found on disk when its text could not be read; Keep mine adopts it. */
+  readonly diskSha256?: string;
+  readonly conflict: boolean;
+  /** The agent works in the worktree, by the root state or a refused save. */
+  readonly working: boolean;
+  readonly saving: boolean;
+  readonly message?: string;
+  /** The reason of a refusal: a guard reason, `git_dir`, or a read-only reason. */
+  readonly reason?: string;
+}
+
+export type FileAction =
+  | { readonly type: 'load' }
+  | { readonly type: 'loaded'; readonly file: FileText }
+  | { readonly type: 'failed'; readonly code: string; readonly message: string; readonly reason?: string }
+  | { readonly type: 'edit'; readonly text: string }
+  | { readonly type: 'saving' }
+  | { readonly type: 'saved'; readonly text: string; readonly sha256: string; readonly blobId: string }
+  | { readonly type: 'save_conflict'; readonly sha256: string; readonly disk?: FileText }
+  | { readonly type: 'save_failed'; readonly message: string; readonly reason?: string }
+  | { readonly type: 'disk'; readonly file: FileText }
+  | { readonly type: 'root_state'; readonly writable: boolean; readonly reason?: ReadOnlyReason }
+  | { readonly type: 'keep_mine' }
+  | { readonly type: 'discard' };
+
+export const initialSession: FileSession = { status: 'idle', buffer: '', base: '', conflict: false, working: false, saving: false };
+
+const ready = (file: FileText): FileSession => ({ status: 'ready', file, buffer: file.text, base: file.sha256, conflict: false, working: file.readOnlyReason === 'agent_working', saving: false });
+
+export function reduceSession(state: FileSession, action: FileAction): FileSession {
+  switch (action.type) {
+    case 'load':
+      return { ...initialSession, status: 'loading' };
+    case 'loaded':
+      return ready(action.file);
+    case 'failed':
+      return { ...initialSession, status: action.code === 'refused' ? 'refused' : 'failed', message: action.message, ...(action.reason === undefined ? {} : { reason: action.reason }) };
+    case 'edit':
+      return state.status === 'ready' ? { ...state, buffer: action.text } : state;
+    case 'saving':
+      return { ...state, saving: true };
+    case 'saved':
+      if (state.file === undefined) return state;
+      return {
+        ...state,
+        saving: false,
+        conflict: false,
+        base: action.sha256,
+        file: { ...state.file, text: action.text, sha256: action.sha256, blobId: action.blobId, size: new TextEncoder().encode(action.text).byteLength },
+      };
+    case 'save_conflict': {
+      if (action.disk !== undefined && action.disk.text === state.buffer) return ready(action.disk);
+      return { ...state, saving: false, conflict: true, diskSha256: action.sha256, ...(action.disk === undefined ? {} : { disk: action.disk }) };
+    }
+    case 'save_failed':
+      return { ...state, saving: false, message: action.message, working: state.working || action.reason === 'agent_working' };
+    case 'disk': {
+      if (state.status !== 'ready' || state.file === undefined || action.file.sha256 === state.file.sha256) return state;
+      if (state.buffer === state.file.text || state.buffer === action.file.text) return ready(action.file);
+      return { ...state, conflict: true, disk: action.file };
+    }
+    case 'root_state':
+      return { ...state, working: !action.writable && action.reason === 'agent_working' };
+    case 'keep_mine': {
+      const { disk, diskSha256, ...rest } = state;
+      if (disk === undefined) return { ...rest, conflict: false, base: diskSha256 ?? state.base };
+      return { ...rest, conflict: false, base: disk.sha256, file: disk };
+    }
+    case 'discard':
+      return state.file === undefined ? state : { ...state, buffer: state.file.text };
+  }
+}
+
+export const dirtyOf = (state: FileSession): boolean => state.file !== undefined && state.buffer !== state.file.text;
+
+/** Why the editor is read-only now: the agent's run state as the pane learned it, else the reason the file was opened with. */
+export function readOnlyOf(state: FileSession): ReadOnlyReason | undefined {
+  if (state.file === undefined) return undefined;
+  if (state.working) return 'agent_working';
+  return state.file.readOnlyReason === 'agent_working' ? undefined : state.file.readOnlyReason;
+}
+
+/** The banners above the editor, in order: why it is read-only, the conflict, then the notices of the file. */
+export function bannersOf(state: FileSession): FileBanner[] {
+  if (state.file === undefined) return [];
+  const banners: FileBanner[] = [];
+  const reason = readOnlyOf(state);
+  if (reason === 'agent_working' && dirtyOf(state)) banners.push({ kind: 'agent_working' });
+  else if (reason !== undefined) banners.push({ kind: 'read_only', reason });
+  if (state.conflict) banners.push({ kind: 'conflict' });
+  for (const notice of state.file.notices) banners.push({ kind: 'notice', notice });
+  return banners;
+}

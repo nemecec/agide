@@ -69,6 +69,8 @@ export function describeFileServiceContract(name: string, create: () => FileHarn
         const plain = await h.service.listDir(root, '', { showHidden: false }).catch((error: unknown) => error);
         expect(plain, 'the listing of the root answers').toMatchObject({ truncated: false });
         const shown = await h.service.listDir(root, '', { showHidden: true });
+        expect((plain as { entries: { name: string }[] }).entries.map((entry) => entry.name), 'no hidden entry while the switch is off').not.toContain('.env');
+        expect(shown.entries.map((entry) => entry.name), 'the repository directory is never listed, with the switch on either').not.toContain('.git');
         expect(shown.entries.map((entry) => entry.name).filter((entryName) => entryName.startsWith('.')), 'hidden entries with the switch on').toContain('.env');
         const first = shown.entries[0];
         expect(first?.type, 'a directory comes before the files').toBe('directory');

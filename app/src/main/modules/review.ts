@@ -4,7 +4,9 @@ import { CommandError, type Caller } from '../../core/commands/index';
 import type { InboxService } from '../../core/inbox/index';
 import type { AppMcpServer } from '../../core/mcp/index';
 import { DEFAULT_PROFILE_ID, profilePaths, type ProfileService } from '../../core/profile/index';
+import { enclosingSymbol } from '../../core/editor/symbols';
 import { checkDenyRead, claudeConfigPaths, CheckClones, CheckProcessSweep, GitCaptureService, ProcessCheckExecutor, resolveCheckEnvironment, SqliteCaptureState, sweepCheckLeftovers, systemProcessTable, userConfigPaths, type CheckEnvironment } from '../../core/review/capture/index';
+import { GitBlobReader } from '../../core/review/capture/blobReader';
 import { repoDifferenceHash } from '../../core/review/capture/GitCaptureService';
 import { permissionSettingsOf } from '../../core/permissions/index';
 import { readIsolationOptions } from '../../core/isolation/providerOptions';
@@ -140,6 +142,8 @@ export function init(
     repo,
     repositoryStopped: (swarmId) => void repositoryAlert(swarmId),
     userEdits,
+    blobs: new GitBlobReader({ repoPathOf: (swarmId) => facts.swarm(swarmId)?.repository?.path }),
+    symbolOf: enclosingSymbol,
   });
   const inbox = new ReviewInbox(deps.inbox, store, facts);
   const cleanups: (() => void)[] = [manager.subscribe(inbox.onEvent), manager.subscribe((event) => ctx.events.emit(event))];
@@ -164,6 +168,7 @@ export function init(
     review_reject: async (input, caller) => ({ changeset: await manager.reject(input, callerOf(caller)) }),
     review_send_back: async (input, caller) => (input.preview === true ? { preview: manager.sendBackPreview(input, callerOf(caller)) } : { changeset: await manager.sendBack(input, callerOf(caller)) }),
     review_thread: (input, caller) => manager.thread(input, callerOf(caller)),
+    review_file_text: (input, caller) => manager.fileText(input, callerOf(caller)),
     review_escalate: async (input, caller) => ({ changeset: await manager.escalate(input, callerOf(caller)) }),
     review_request_escalation: async (input, caller) => ({ changeset: await manager.requestEscalation(input, callerOf(caller)) }),
     review_demote: (input, caller) => manager.demote(input, callerOf(caller)),

@@ -1,9 +1,142 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { EmptyState } from '../../ui/EmptyState';
+import { IconButton } from '../../ui/IconButton';
+import { Button } from '../../ui/Button';
+import { Banner } from '../../ui/Banner';
+import { MOUNT_ENTRY_ICONS } from '../../ui/icons';
+import { plainText } from '../review/plainText';
+import { getEditorSettings } from '../review/reviewApi';
 import type { PaneProps } from '../paneTypes';
+import { readFilePaneConfig } from './fileConfig';
+import { FileBrowser } from './FileBrowser';
+import { baseNameOf, directoryOf, entryOfPath, rootLabel } from './filePaneModel';
+import { OpenFile } from './OpenFile';
+import { useDirectory } from './useDirectory';
+import './filePane.css';
 
 /**
  * The `agide/file` pane (0047 section 5.1): the file browser of a root and the editor of one file on `CodeEditor`, with the
- * banners of `FileBanners`. Renders nothing until w-files builds it. Its config is read with `readFilePaneConfig`.
+ * banners of `FileBanners`. Its config is read with `readFilePaneConfig`. The pane opens on the file of its config, or on the
+ * browser of the root. A file with unsaved changes is not left without asking; names and paths are agent text and show escaped.
  */
-export function FilePane(_props: PaneProps) {
-  return null;
+export function FilePane({ instanceId, config }: PaneProps) {
+  const { root, path: configured } = readFilePaneConfig(config);
+  const [path, setPath] = useState<string | undefined>(configured);
+  const [directory, setDirectory] = useState(configured === undefined ? '' : directoryOf(configured));
+  const [showHidden, setShowHidden] = useState(false);
+  const [browserShown, setBrowserShown] = useState(true);
+  const [pending, setPending] = useState<string | undefined>(undefined);
+  const [wordWrap, setWordWrap] = useState<'on' | 'off'>('off');
+  const dirty = useRef(false);
+  const rootKey = root === undefined ? '' : JSON.stringify(root);
+
+  // A layout patch that points the pane at another file or root (`refreshConfig`) replaces the state.
+  useEffect(() => {
+    setPath(configured);
+    setDirectory(configured === undefined ? '' : directoryOf(configured));
+    setPending(undefined);
+  }, [rootKey, configured]);
+
+  useEffect(() => {
+    let live = true;
+    void getEditorSettings().then((result) => {
+      if (live && result.ok && result.value?.editor?.wordWrapCode === 'on') setWordWrap('on');
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const listing = useDirectory(root, directory, showHidden);
+  const onDirtyChange = useCallback((value: boolean) => {
+    dirty.current = value;
+  }, []);
+
+  const openFile = useCallback(
+    (next: string) => {
+      if (next === path) return;
+      if (dirty.current) setPending(next);
+      else {
+        setPath(next);
+        setDirectory(directoryOf(next));
+      }
+    },
+    [path],
+  );
+
+  const shell = (children: ReactNode) => (
+    <section className="file-pane" data-testid="file-pane" data-instance={instanceId} aria-label="Files">
+      {children}
+    </section>
+  );
+  if (root === undefined) return shell(<EmptyState icon={MOUNT_ENTRY_ICONS.directory.icon} title="No folder selected" help="Open files from an agent's menu in the tree." />);
+
+  const leave = (next: string): void => {
+    dirty.current = false;
+    setPending(undefined);
+    setPath(next);
+    setDirectory(directoryOf(next));
+  };
+
+  return shell(
+    <>
+      <div className="file-pane-head">
+        <IconButton
+          label={browserShown ? 'Hide the file list' : 'Show the file list'}
+          icon={MOUNT_ENTRY_ICONS.directory.icon}
+          size="sm"
+          aria-pressed={browserShown}
+          onClick={() => setBrowserShown((shown) => !shown)}
+          data-testid="file-toggle-browser"
+        />
+        <span className="file-pane-root" data-testid="file-root">
+          {rootLabel(root)}
+        </span>
+      </div>
+      {pending === undefined ? null : (
+        <Banner
+          tone="warning"
+          data-testid="file-leave"
+          message={`You have unsaved changes in ${plainText(baseNameOf(path ?? ''))}. Open ${plainText(baseNameOf(pending))} and lose them?`}
+          actions={
+            <>
+              <Button size="sm" onClick={() => setPending(undefined)} data-testid="file-leave-keep">
+                Keep editing
+              </Button>
+              <Button size="sm" variant="danger" onClick={() => leave(pending)} data-testid="file-leave-discard">
+                Discard and open
+              </Button>
+            </>
+          }
+        />
+      )}
+      <div className="file-pane-body">
+        {browserShown ? (
+          <aside className="file-pane-side">
+            <FileBrowser
+              root={root}
+              directory={directory}
+              entries={listing.entries}
+              showHidden={showHidden}
+              {...(path === undefined ? {} : { selected: path })}
+              status={listing.status}
+              {...(listing.status === 'error' ? { message: listing.message } : {})}
+              truncated={listing.truncated}
+              onOpenFile={openFile}
+              onOpenDirectory={setDirectory}
+              onShowHidden={setShowHidden}
+              onRefresh={listing.reload}
+            />
+          </aside>
+        ) : null}
+        <div className="file-pane-main">
+          {path === undefined ? (
+            <EmptyState icon={MOUNT_ENTRY_ICONS.file.icon} title="Choose a file" help="Pick a file in the list to read or edit it." />
+          ) : (
+            <OpenFile key={`${rootKey}:${path}`} root={root} path={path} entry={entryOfPath(listing.entries, path)} wordWrap={wordWrap} onDirtyChange={onDirtyChange} />
+          )}
+        </div>
+      </div>
+    </>,
+  );
 }
