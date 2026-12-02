@@ -6,14 +6,14 @@ Date: 2026-12-02 and 2026-12-03. macOS on Apple silicon, Electron 45.3.3 (Chromi
 
 A scratch project outside this repository (not committed) with a `BaseWindow` that holds a toolbar view (the library's `<browser-action-list>`) and a page view per tab, as Agide's browser does; one persistent partition; the library installed on that session with a copy of the extension's code; a local login page at `http://localhost:4173/login`; a request allowlist (loopback, `bitwarden.eu` and its subdomains, `icons.bitwarden.net`) that blocks and logs every other host; and a log without any secret (no keystrokes, no form values except whether the username equals the test user, no request or response bodies, no storage). An independent review read every line for secret capture and network containment before the user's run. A hidden self-check with no account covers extension load, worker, toolbar, popup, tab context, pop-out, the guard and the network containment.
 
-## The run with a throwaway account (EU region)
+## The runs with a throwaway account (EU region)
 
-The user signed in once at the visible window with a throwaway account and two fake login items for the test page, then worked through the steps. The first attempt with the copy of version 2026.1.0 was refused by the server with "Please update your app to continue using Bitwarden": the server enforces a minimum client version. The same run with 2026.10.2 worked.
+The user signed in at the visible window with a throwaway account and two fake login items for the test page and worked through the steps in two runs: the first for sign-in, fill, the save-login bar and the wake-up, a second short one for the inline menu with the extension's autofill suggestions setting on. The first attempt with the copy of version 2026.1.0 was refused by the server with "Please update your app to continue using Bitwarden": the server enforces a minimum client version. The same run with 2026.10.2 worked.
 
 | Item | Verdict | Evidence |
 |---|---|---|
 | Sign-in and unlock | works | the identity server of the EU region was contacted, the toolbar icon turned to the unlocked state; locking and unlocking again was not logged |
-| Overlay frames (the inline menu next to a field) | did not appear | the username field was focused with an unlocked icon and no extension frame was created or refused; the autofill suggestions setting of the extension may be off, so this is open |
+| Overlay frames (the inline menu next to a field) | works | in the first run no frame appeared, because the extension's autofill suggestions setting was off; with the setting on, the frames `overlay/menu.html`, `overlay/menu-button.html` and `overlay/menu-list.html` appeared in the page view and the fill from the menu worked; the guard let them load |
 | Fill | works | script-set values arrived in both fields, the username equals the test user, three fills |
 | Save-login bar | works | the notification frame `notification/bar.html` appeared after a submit with new credentials, with the request filter ON |
 | Guard exception for extension pages | works | frames of the extension load when the guard allows them; their host is a dynamic URL, not the extension id |
@@ -38,8 +38,8 @@ electron-chrome-extensions 4.10.0 is MIT; its dependencies `debug` 4.4.3 and `ms
 
 ## Estimate of the slice
 
-The probe note guessed about 6 working days at low confidence. Measured: about 7 days (range 6 to 8) for the base slice (extension manager and update rule, tab bridge, toolbar and popup surface, frame and request rules, the credential rule of the probe note, tests). The adder for replacing the request policy to save the save-login bar is not needed; the network allowlist mechanism is still needed (finding 1). Optional: about 1 day for shortcut handling and the rule against required native messaging. Confidence is medium for the popup, tab bridge, sign-in, fill, the save-login bar and the worker, and low for the inline menu until the autofill suggestions setting is tried.
+The probe note guessed about 6 working days at low confidence. Measured: about 7 days (range 6 to 8) for the base slice (extension manager and update rule, tab bridge, toolbar and popup surface, frame and request rules, the credential rule of the probe note, tests). The adder for replacing the request policy to save the save-login bar is not needed; the network allowlist mechanism is still needed (finding 1). Optional: about 1 day for shortcut handling and the rule against required native messaging. Confidence is medium for the popup, tab bridge, sign-in, fill, the inline menu, the save-login bar and the worker. The extension's autofill suggestions setting is off by default, so the slice must tell the user where to turn it on or set it for them in a way the design allows.
 
 ## Not measured
 
-Locking and unlocking again, the inline menu with the setting on, the position of the popup in a visible Agide window, passkeys, biometrics (impossible without native messaging), other Bitwarden versions, other platforms.
+Locking and unlocking again (not logged in either run), the position of the popup in a visible Agide window, passkeys, biometrics (impossible without native messaging), other Bitwarden versions, other platforms.
