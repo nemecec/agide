@@ -14,7 +14,7 @@ function detail(body: string): ChangesetDetail {
     checks: [],
     runs: [],
     decisions: [],
-    comments: [],
+    threads: [],
     seen: { summaryHash: 'h', summary: false, files: [], hunks: [] },
   };
 }
@@ -115,13 +115,13 @@ describe('changeset view for a session', () => {
         findings: [{ idx: 0, title: 'a title', body: 'a body' }],
       } as unknown as NonNullable<ChangesetDetail['report']>,
       decisions: [{ id: 'd1', reason: `first line\nsecond line ${'y'.repeat(400)}` }, { id: 'd2', reason: null }] as unknown as ChangesetDetail['decisions'],
-      comments: [{ id: 'c1', body: 'z'.repeat(2_000) }] as unknown as ChangesetDetail['comments'],
+      threads: [{ id: 'th_1', messages: [{ body: 'z'.repeat(2_000) }] }] as unknown as ChangesetDetail['threads'],
     };
     const view = detailForCaller(full, SESSION) as {
       checks: { outputTail: { untrusted: string }; outputPath?: string }[];
       report: { summary: { untrusted: string }; findings: { title: { untrusted: string }; body: { untrusted: string } }[] };
       decisions: { reason: string | null }[];
-      comments: { body: string }[];
+      threads?: unknown;
     };
     expect(view.checks[0]!.outputTail.untrusted, 'the check output is tagged data').toContain('name="check"');
     expect(view.checks[0]!.outputPath, 'the path of the output file stays out').toBeUndefined();
@@ -130,7 +130,8 @@ describe('changeset view for a session', () => {
     expect(view.decisions[0]!.reason, 'a decision reason is one line of at most 300 characters').toMatch(/^first line.{0,290}$/);
     expect(view.decisions[0]!.reason!.length, 'cut at 300').toBeLessThanOrEqual(300);
     expect(view.decisions[1]!.reason, 'no reason stays none').toBeNull();
-    expect(view.comments[0]!.body.length, 'a comment is quoted and cut').toBeLessThan(1_100);
+    expect(view.threads, 'the user\'s threads never reach a session').toBeUndefined();
+    expect(JSON.stringify(view), 'nor their text').not.toContain('zzzz');
   });
 
   it('keeps empty values empty and leaves out what the changeset does not have', () => {

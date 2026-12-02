@@ -21,5 +21,8 @@ export default defineConfig({
   },
   renderer: {
     plugins: [react()],
+    // Monaco's workers are files of the build in the ES module format, never inline or blob workers (0047 section 5.2).
+    worker: { format: 'es' },
+    build: { minify: true },
   },
 });

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chooseOption, click, setValue } from '../../testing/dom';
 import { flush, render, type Rendered } from '../../testing/render';
 import { ChangesetView } from './ChangesetView';
-import { CHANGESET, changesetRecord, checkRecord, commentRecord, detailFixture, fileRecord, hex, hunkRecord, reasonRecord, reportRecord, runRecord, summaryRecord } from './reviewFixtures';
+import { CHANGESET, changesetRecord, checkRecord, detailFixture, fileRecord, hex, hunkRecord, reasonRecord, reportRecord, runRecord, summaryRecord, threadRecord } from './reviewFixtures';
 import { installReviewApi, type ReviewServer } from './reviewTestApi';
 
 let rendered: Rendered | undefined;
@@ -183,7 +183,7 @@ describe('ChangesetView decisions', () => {
   });
 
   it('sends back with the message, shows the drafts that go with it and the findings to include', async () => {
-    await mount({ comments: [commentRecord()], report: reportRecord() });
+    await mount({ threads: [threadRecord()], report: reportRecord() });
     await click(byId('review-send-back')!);
     expect(text('review-send-back-drafts'), 'drafts listed with path and line').toContain('src/form.ts:11');
     await setValue(byId('review-send-back-message') as HTMLTextAreaElement, 'Please fix');
@@ -262,14 +262,14 @@ describe('ChangesetView seen marks and drafts', () => {
   });
 
   it('lists the drafts as one batch, marks one whose hunk is gone and deletes on request', async () => {
-    const live = commentRecord({ id: 'live', changesetId: CHANGESET, hunkHash: hex(1000) });
-    const gone = commentRecord({ id: 'gone', changesetId: 'cs_0000000000000009', hunkHash: hex(77), body: 'old comment' });
-    await mount({ comments: [live, gone] }, {}, [hunkRecord(0, 0, ' keep\n-old\n+new')]);
+    const live = threadRecord({ id: 'live', changesetId: CHANGESET, hunkHash: hex(1000) });
+    const gone = threadRecord({ id: 'gone', changesetId: 'cs_0000000000000009', hunkHash: hex(77), body: 'old comment' });
+    await mount({ threads: [live, gone] }, {}, [hunkRecord(0, 0, ' keep\n-old\n+new')]);
     const rows = all('review-draft-row');
     expect(rows.map((row) => row.getAttribute('data-outdated')), 'one live and one outdated').toEqual([null, 'true']);
     expect(rows[1]!.textContent, 'the outdated one says it is not sent').toContain('Outdated, not sent');
     await click(rows[0]!.querySelector('[data-testid="review-draft-row-delete"]')!);
-    expect(server.calls('review_comment'), 'a delete call').toEqual([{ commentId: 'live', delete: true }]);
+    expect(server.calls('review_thread'), 'a delete call').toEqual([{ action: 'delete', threadId: 'live' }]);
   });
 
   it('opens a file from the list and goes back', async () => {
@@ -288,7 +288,7 @@ describe('ChangesetView seen marks and drafts', () => {
       report: reportRecord({ summary: hostile, findings: [{ ...reportRecord().findings[0]!, title: hostile, body: hostile }] }),
       changeset: changesetRecord({ claim: { source: 'result', text: hostile } }),
       checks: [checkRecord({ outputTail: hostile })],
-      comments: [commentRecord({ body: hostile })],
+      threads: [threadRecord({ body: hostile })],
     });
     expect(document.querySelector('img'), 'no element came from any agent string').toBeNull();
     expect(document.body.textContent, 'the override character is escaped everywhere').not.toContain('‮');

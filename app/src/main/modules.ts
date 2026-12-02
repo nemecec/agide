@@ -1,10 +1,12 @@
 import { RemovalGuards } from '../core/commands/index';
+import { registerEditorCommands } from '../core/editor/commands';
 import { LaunchContributors, StreamSpawners } from '../core/session/index';
 import type { ModuleContext, ModuleHandle, Services } from './context';
 import * as accessModule from './modules/access';
 import * as agentsModule from './modules/agents';
 import * as askModule from './modules/ask';
 import * as browserModule from './modules/browser';
+import * as filesModule from './modules/files';
 import * as hooksModule from './modules/hooks';
 import * as inboxModule from './modules/inbox';
 import * as layoutModule from './modules/layout';
@@ -52,6 +54,9 @@ export interface InitializedModules {
  *   and browser, mounts after those and notes. Each registers its access actions on the broker. The tree commands exist
  *   from the mcp module on, so the removal guard of `ui_remove_node` is the object this file makes (`removal`); the mcp module
  *   hands it to them and the notes module adds its guard to it. Dispose runs in reverse, so watchers close before the store.
+ * - files comes after mounts (0047 section 5.15), since mount roots delegate to the mount service, and after swarm, whose worktrees it
+ *   opens. The review module is built earlier, so it reads the user's edits for the send-back through `connectUserEdits`, which this
+ *   file calls once the files service exists.
  */
 export async function initModules(ctx: ModuleContext): Promise<InitializedModules> {
   const handles: ModuleHandle<unknown>[] = [];
@@ -82,10 +87,13 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   const review = keep(reviewModule.init(ctx, { tree, sessions, profile, inbox, mcp, swarm }));
   const notes = keep(notesModule.init(ctx, { tree, profile, inbox, access, mcp, browser, sessions, removal }));
   const mounts = keep(mountsModule.init(ctx, { tree, profile, access, mcp, browser, sessions }));
+  const files = keep(filesModule.init(ctx, { profile, swarm, mounts }));
+  review.connectUserEdits(files);
+  handles.push({ service: undefined, dispose: registerEditorCommands(ctx.commands, () => profile.settings()) });
   await mcp.start();
 
   return {
-    services: { profile, tree, mcp, hooks, permissions, sessions, layout, theme, inbox, delivery, ask, access, browser, agents, tasks, swarm, review, notes, mounts },
+    services: { profile, tree, mcp, hooks, permissions, sessions, layout, theme, inbox, delivery, ask, access, browser, agents, tasks, swarm, review, notes, mounts, files },
     dispose: async () => {
       for (const handle of handles.reverse()) await handle.dispose?.();
     },

@@ -13,6 +13,7 @@ vi.mock('../swarm/swarmActions', () => ({
 }));
 vi.mock('../swarm/swarmDialogStore', () => ({ openSwarmDialog: (request: unknown) => calls.push(['dialog', request]) }));
 vi.mock('../swarm/openSwarmPane', () => ({ openSwarmPane: (...args: unknown[]) => calls.push(['pane', ...args]) }));
+vi.mock('../files/openFilePane', () => ({ openFilePane: (...args: unknown[]) => calls.push(['files', ...args]) }));
 vi.mock('../review/openReviewPane', () => ({ openReviewPane: (...args: unknown[]) => calls.push(['review', ...args]) }));
 
 const { swarmMenuEntries } = await import('./swarmMenu');
@@ -62,20 +63,21 @@ describe('swarm folder menu', () => {
 describe('swarm agent menu', () => {
   it('lists the agent entries for the leaf of an agent session', () => {
     const entries = swarmMenuEntries(leaf('session-a'));
-    expect(labels(entries), 'entries of a running agent').toEqual(['Send message…', 'Interrupt', 'Open swarm', 'Review work', 'Stop agent…']);
-    expect(entries.map((entry) => entry.disabled === true), 'a running agent allows everything').toEqual([false, false, false, false, false]);
+    expect(labels(entries), 'entries of a running agent').toEqual(['Send message…', 'Interrupt', 'Open swarm', 'Review work', 'Open files', 'Stop agent…']);
+    expect(entries.map((entry) => entry.disabled === true), 'a running agent allows everything').toEqual([false, false, false, false, false, false]);
     for (const entry of entries) entry.run();
     expect(calls, 'each entry names the swarm and the agent').toEqual([
       ['dialog', { kind: 'send', swarmId: 's1', agent: 'a' }],
       ['interrupt', 's1', 'a'],
       ['pane', 's1'],
       ['review', 's1'],
+      ['files', { kind: 'worktree', swarmId: 's1', agent: 'a' }],
       ['dialog', { kind: 'stop-agent', swarmId: 's1', agent: 'a' }],
     ]);
   });
 
   it('disables Send message and Interrupt for a queued agent and keeps Stop', () => {
-    expect(swarmMenuEntries(leaf('session-b')).map((entry) => entry.disabled === true), 'a queued agent can only be stopped or shown').toEqual([true, true, false, false, false]);
+    expect(swarmMenuEntries(leaf('session-b')).map((entry) => entry.disabled === true), 'a queued agent can only be stopped or shown').toEqual([true, true, false, false, false, false]);
   });
 
   it('adds nothing to a leaf that is not a session, or a session of no swarm', () => {

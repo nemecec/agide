@@ -155,7 +155,7 @@ export function describeReviewDecisionContract(name: string, setup: () => Promis
     });
 
     it('applies the rung an agent asks for in report_outcome to its next capture as agent.requested', async () => {
-      h.manager.reportOutcome({ summary: 'touched auth', confidence: 'medium', testsRun: [], unverified: [], requestRung: 'D' }, WORKER);
+      h.manager.reportOutcome({ summary: 'touched auth', confidence: 'medium', testsRun: [], unverified: [], requestRung: 'D', replies: [] }, WORKER);
       const unit = capture('requested', { policyHash: RUNG_A_WITHOUT_CHECK.hash });
       const submitted = await h.manager.submit(unit);
       expect(submitted.rung, 'the capture starts at the requested rung').toBe('D');

@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import type { CommentRecord } from '../../../core/review/schemas';
 import type { ChangesetDetail } from '../../../core/review/types';
 import { Button } from '../../ui/Button';
 import { Checkbox } from '../../ui/Checkbox';
@@ -8,14 +7,14 @@ import { Notice } from '../../ui/Notice';
 import { Toolbar, ToolbarItem } from '../../ui/Toolbar';
 import { DemoteDialog, EscalateDialog, RejectDialog, SendBackDialog } from './ReviewDialogs';
 import { accept, basisOf } from './reviewApi';
-import { acceptBlock, actionState } from './reviewModel';
+import { acceptBlock, actionState, type LineDraft } from './reviewModel';
 
 type Open = 'reject' | 'send-back' | 'escalate' | 'demote' | null;
 
 export interface ActionBarProps {
   readonly detail: ChangesetDetail;
-  readonly drafts: readonly CommentRecord[];
-  readonly outdated: readonly CommentRecord[];
+  readonly drafts: readonly LineDraft[];
+  readonly outdated: readonly LineDraft[];
   /** Called after a decision went through, so the view reloads. */
   readonly onDecided: () => void;
 }

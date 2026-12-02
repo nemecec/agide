@@ -1,5 +1,5 @@
 import { escapePath } from '../../../core/review/rules/classify';
-import { RUNGS, type ChangesetFile, type ChangesetState, type CheckOutcome, type CommentRecord, type Hunk, type ReviewReport, type Rung, type StoredReason, type StoredFinding } from '../../../core/review/schemas';
+import { RUNGS, type ChangesetFile, type ChangesetState, type CheckOutcome, type Hunk, type ThreadRecord, type ReviewReport, type Rung, type StoredReason, type StoredFinding } from '../../../core/review/schemas';
 import type { ChangesetDetail, ChangesetSummary, ReviewItemPayload } from '../../../core/review/types';
 import type { StatusKind, Tone } from '../../ui/icons';
 import { plainText, shorten } from './plainText';
@@ -186,9 +186,53 @@ export const unseenTotal = (detail: ChangesetDetail): number => detail.seen.file
 
 export const fileSeen = (detail: ChangesetDetail, idx: number): { readonly seen: boolean; readonly unseenHunks: number } => detail.seen.files.find((file) => file.idx === idx) ?? { seen: false, unseenHunks: 0 };
 
+/**
+ * A line thread as the pane shows it until w-review-ui builds the thread zones: one draft or sent comment on one line. It is
+ * read from a thread (`draftsOf`); `id` is the thread id and `changesetId` the changeset the thread was started in.
+ */
+export interface LineDraft {
+  readonly id: string;
+  readonly changesetId: string;
+  readonly fileIdx: number;
+  readonly side: 'new' | 'old';
+  readonly line: number;
+  readonly hunkHash: string;
+  readonly body: string;
+  readonly state: 'draft' | 'sent';
+  readonly sentIn: string | null;
+  readonly createdAt: string;
+  /** The manager lost the lines of the thread in a later changeset. */
+  readonly outdated?: boolean;
+}
+
+/** The line threads of a changeset as drafts: the first message of the thread, a draft while any message of it is one. */
+export function draftsOf(threads: readonly ThreadRecord[]): LineDraft[] {
+  return threads.flatMap((thread): LineDraft[] => {
+    const { anchor } = thread;
+    const first = thread.messages[0];
+    if (anchor.level !== 'line' || first === undefined) return [];
+    const draft = thread.messages.some((message) => message.state === 'draft');
+    return [
+      {
+        id: thread.id,
+        changesetId: thread.changesetId,
+        fileIdx: anchor.fileIdx,
+        side: anchor.side,
+        line: anchor.startLine,
+        hunkHash: anchor.hunkHash ?? '',
+        body: first.body,
+        state: draft ? 'draft' : 'sent',
+        sentIn: draft ? null : first.sentIn,
+        createdAt: thread.createdAt,
+        ...(thread.anchorState === 'outdated' ? { outdated: true } : {}),
+      },
+    ];
+  });
+}
+
 export interface DraftSplit {
-  readonly live: readonly CommentRecord[];
-  readonly outdated: readonly CommentRecord[];
+  readonly live: readonly LineDraft[];
+  readonly outdated: readonly LineDraft[];
 }
 
 /**
@@ -196,9 +240,10 @@ export interface DraftSplit {
  * earlier changeset is outdated when its hunk is not among the hunks loaded for its file; a file whose hunks are
  * not loaded cannot tell, so such a draft counts as live.
  */
-export function splitDrafts(comments: readonly CommentRecord[], loaded: ReadonlyMap<number, readonly Hunk[]>): DraftSplit {
+export function splitDrafts(comments: readonly LineDraft[], loaded: ReadonlyMap<number, readonly Hunk[]>): DraftSplit {
   const drafts = comments.filter((comment) => comment.state === 'draft');
-  const outdated = (comment: CommentRecord): boolean => {
+  const outdated = (comment: LineDraft): boolean => {
+    if (comment.outdated === true) return true;
     const hunks = loaded.get(comment.fileIdx);
     return hunks !== undefined && !hunks.some((hunk) => hunk.hunkHash === comment.hunkHash);
   };

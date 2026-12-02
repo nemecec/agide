@@ -8,6 +8,13 @@ import {
   CheckCheck,
   ChevronDown,
   ChevronRight,
+  ChevronsDown,
+  ChevronsDownUp,
+  ChevronsUp,
+  ChevronUp,
+  Columns2,
+  Reply,
+  Rows2,
   CircleCheck,
   CircleDashed,
   CircleExclamationPoint,
@@ -121,6 +128,20 @@ export const NOTE_ICONS = {
   locate: spec(FileSearch, 'Locate the file'),
 } as const;
 export type NoteIconKind = keyof typeof NOTE_ICONS;
+
+/** The glyphs of the review diff's toolbar, thread zones and file list (0047 section 5.7), so that w-review-ui edits no file of the ui folder. */
+export const REVIEW_ICONS = {
+  'next-hunk': spec(ChevronDown, 'Next hunk'),
+  'previous-hunk': spec(ChevronUp, 'Previous hunk'),
+  'next-file': spec(ChevronsDown, 'Next file'),
+  'previous-file': spec(ChevronsUp, 'Previous file'),
+  'collapse-unchanged': spec(ChevronsDownUp, 'Collapse unchanged lines'),
+  'side-by-side': spec(Columns2, 'Side by side'),
+  inline: spec(Rows2, 'Inline'),
+  reply: spec(Reply, 'Reply'),
+  edited: spec(Pencil, 'Edited by you'),
+} as const;
+export type ReviewIconKind = keyof typeof REVIEW_ICONS;
 
 export const PANE_ICONS = {
   inbox: spec(Inbox, 'Inbox'),

@@ -11,7 +11,7 @@ import { ActionBar } from './ActionBar';
 import { CheckBlock, ClaimBlock, DraftsPanel, FilesTable, ReasonsTable, ReportBlock } from './ChangesetSections';
 import { FileView } from './FileView';
 import { deleteComment, getChangeset, listChangesets, markSeen, run } from './reviewApi';
-import { CHECK_CHIPS, RUNG_LABELS, RUNG_TONES, STATE_CHIPS, VERDICT_WORDS, countText, lineCountsText, splitDrafts, unseenTotal } from './reviewModel';
+import { CHECK_CHIPS, RUNG_LABELS, RUNG_TONES, STATE_CHIPS, VERDICT_WORDS, countText, draftsOf, lineCountsText, splitDrafts, unseenTotal } from './reviewModel';
 import { useDwell } from './useDwell';
 import { useReviewQuery } from './useReviewQuery';
 
@@ -79,11 +79,12 @@ function Body({ detail, interactive, reload, onBack, onOpenFile, onOpenChangeset
   };
   useDwell(summary, { enabled: interactive && !detail.seen.summary, ratio: 0.5, ...(dwellMs === undefined ? {} : { ms: dwellMs }), onSeen: () => void markSummary('dwell') });
 
-  const carried = detail.comments.some((comment) => comment.state === 'draft' && comment.changesetId !== changeset.id);
+  const lineDrafts = draftsOf(detail.threads);
+  const carried = lineDrafts.some((comment) => comment.state === 'draft' && comment.changesetId !== changeset.id);
   const allHunks = useReviewQuery(carried ? `${changeset.id}/all` : null, () => run<ChangesetDetail>('review_get', { changesetId: changeset.id, hunks: true }));
   const loaded = new Map<number, NonNullable<ChangesetDetail['hunks']>[number][]>();
   if (allHunks.status === 'ready') for (const hunk of allHunks.value.hunks ?? []) loaded.set(hunk.fileIdx, [...(loaded.get(hunk.fileIdx) ?? []), hunk]);
-  const drafts = splitDrafts(detail.comments, loaded);
+  const drafts = splitDrafts(lineDrafts, loaded);
 
   const stateChip = STATE_CHIPS[changeset.state];
   const checkpoint = detail.checks.filter((check) => check.target === 'checkpoint').at(-1);

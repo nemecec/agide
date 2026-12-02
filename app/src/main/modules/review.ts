@@ -27,6 +27,7 @@ import {
   type ReviewerRuntime,
   type ReviewSwarmFacts,
   type RiskRules,
+  type UserEditSource,
 } from '../../core/review/index';
 import { detailForCaller } from '../../core/review/manager/callerView';
 import { GitMerger } from '../../core/review/manager/GitMerger';
@@ -63,6 +64,8 @@ export interface ReviewModuleService {
   connect(services: ReviewServices): void;
   /** Stores the captures of `CaptureService` and posts the alerts of the ones that failed. */
   ingest(results: readonly CaptureResult[]): Promise<void>;
+  /** Connects the files service, whose saved edits in an agent's worktree the send-back names (0047 section 5.12); until then it names none. */
+  connectUserEdits(source: UserEditSource): void;
 }
 
 const UI: SwarmCaller = { kind: 'ui' };
@@ -119,7 +122,25 @@ export function init(
     compareRepo: async (swarmId: SwarmId) => (connectedCapture === undefined ? [] : connectedCapture.compareRepo(swarmId)),
     refreshRef: async (swarmId: SwarmId, ref: string, expectedOld: string, newTip: string) => (connectedCapture === undefined ? false : connectedCapture.refreshRef(swarmId, ref, expectedOld, newTip)),
   };
-  const manager = new PersistentReviewManager({ store, facts, rules, checks, reviewer, budget, sendBack: new SwarmSendBack(swarm.manager), merger: new GitMerger(() => process.env), repo, repositoryStopped: (swarmId) => void repositoryAlert(swarmId) });
+  // The files module is built after this one, so the manager reads the user's edits through a slot that `connectUserEdits` fills.
+  let connectedEdits: UserEditSource | undefined;
+  const userEdits: UserEditSource = {
+    userEdits: (swarmId, agent, since) => connectedEdits?.userEdits(swarmId, agent, since) ?? [],
+    markMentioned: (editIds, decisionId) => connectedEdits?.markMentioned(editIds, decisionId),
+  };
+  const manager = new PersistentReviewManager({
+    store,
+    facts,
+    rules,
+    checks,
+    reviewer,
+    budget,
+    sendBack: new SwarmSendBack(swarm.manager),
+    merger: new GitMerger(() => process.env),
+    repo,
+    repositoryStopped: (swarmId) => void repositoryAlert(swarmId),
+    userEdits,
+  });
   const inbox = new ReviewInbox(deps.inbox, store, facts);
   const cleanups: (() => void)[] = [manager.subscribe(inbox.onEvent), manager.subscribe((event) => ctx.events.emit(event))];
 
@@ -141,8 +162,8 @@ export function init(
     review_get: (input, caller) => detailForCaller(manager.get(input, callerOf(caller)), callerOf(caller)),
     review_accept: async (input, caller) => ({ changeset: await manager.accept(input, callerOf(caller)) }),
     review_reject: async (input, caller) => ({ changeset: await manager.reject(input, callerOf(caller)) }),
-    review_send_back: async (input, caller) => ({ changeset: await manager.sendBack(input, callerOf(caller)) }),
-    review_comment: (input, caller) => manager.comment(input, callerOf(caller)),
+    review_send_back: async (input, caller) => (input.preview === true ? { preview: manager.sendBackPreview(input, callerOf(caller)) } : { changeset: await manager.sendBack(input, callerOf(caller)) }),
+    review_thread: (input, caller) => manager.thread(input, callerOf(caller)),
     review_escalate: async (input, caller) => ({ changeset: await manager.escalate(input, callerOf(caller)) }),
     review_request_escalation: async (input, caller) => ({ changeset: await manager.requestEscalation(input, callerOf(caller)) }),
     review_demote: (input, caller) => manager.demote(input, callerOf(caller)),
@@ -203,6 +224,9 @@ export function init(
     store,
     facts,
     inbox,
+    connectUserEdits: (source) => {
+      connectedEdits = source;
+    },
     connect: (services) => {
       if (services.rules !== undefined) rules.connect(services.rules);
       if (services.checks !== undefined) checks.connect(services.checks);

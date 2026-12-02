@@ -7,9 +7,12 @@ import { join } from 'node:path';
 import { createRun, MAIN } from './lib/visual/harness.mjs';
 import { phaseAppearance } from './lib/visual/phaseAppearance.mjs';
 import { phaseBrowser } from './lib/visual/phaseBrowser.mjs';
+import { phaseEditor } from './lib/visual/phaseEditor.mjs';
 import { phaseErrors } from './lib/visual/phaseErrors.mjs';
 import { phaseFocus } from './lib/visual/phaseFocus.mjs';
+import { phaseNotes } from './lib/visual/phaseNotes.mjs';
 import { phaseSwarm } from './lib/visual/phaseSwarm.mjs';
+import { phaseTasks } from './lib/visual/phaseTasks.mjs';
 import { phaseTheme } from './lib/visual/phaseTheme.mjs';
 import { phaseProfiles } from './lib/visual/phaseProfiles.mjs';
 import { phaseReview } from './lib/visual/phaseReview.mjs';
@@ -29,6 +32,9 @@ const PHASES = {
   theme: phaseTheme,
   swarm: phaseSwarm,
   review: phaseReview,
+  tasks: phaseTasks,
+  notes: phaseNotes,
+  editor: phaseEditor,
 };
 
 const argument = (name) => {

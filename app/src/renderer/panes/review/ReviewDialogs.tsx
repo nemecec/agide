@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import type { CommentRecord, Rung } from '../../../core/review/schemas';
+import type { Rung } from '../../../core/review/schemas';
 import { RUNGS } from '../../../core/review/schemas';
 import type { ChangesetDetail } from '../../../core/review/types';
 import { Button } from '../../ui/Button';
@@ -10,7 +10,7 @@ import { Notice } from '../../ui/Notice';
 import { Select } from '../../ui/Select';
 import { plainText } from './plainText';
 import { basisOf, demote, escalate, reject, sendBack, type Outcome } from './reviewApi';
-import { RUNG_LABELS, findingId, rungIndex, sortReasons } from './reviewModel';
+import { RUNG_LABELS, findingId, rungIndex, sortReasons, type LineDraft } from './reviewModel';
 
 interface DialogShellProps {
   readonly title: string;
@@ -105,7 +105,7 @@ export function RejectDialog({ detail, onClose, onDone }: DialogProps) {
   );
 }
 
-export function SendBackDialog({ detail, drafts, outdated, onClose, onDone }: DialogProps & { readonly drafts: readonly CommentRecord[]; readonly outdated: readonly CommentRecord[] }) {
+export function SendBackDialog({ detail, drafts, outdated, onClose, onDone }: DialogProps & { readonly drafts: readonly LineDraft[]; readonly outdated: readonly LineDraft[] }) {
   const [message, setMessage] = useState('');
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
   const { busy, error, submit } = useSubmit(() => {
@@ -113,7 +113,7 @@ export function SendBackDialog({ detail, drafts, outdated, onClose, onDone }: Di
     onClose();
   });
   const report = detail.report;
-  const pathOf = (comment: CommentRecord): string => {
+  const pathOf = (comment: LineDraft): string => {
     const file = detail.files.find((candidate) => candidate.idx === comment.fileIdx);
     return plainText(file?.newPath ?? file?.oldPath ?? `file ${comment.fileIdx}`);
   };

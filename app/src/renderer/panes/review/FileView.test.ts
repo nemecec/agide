@@ -80,12 +80,12 @@ describe('FileView', () => {
     expect(all('review-hunk')[0]!.querySelector('[data-testid="review-finding"]'), 'and not in the first').toBeNull();
   });
 
-  it('stores a draft comment through review_comment with the file, side and line', async () => {
+  it('stores a draft comment through review_thread with the file, side and line', async () => {
     await mount();
     await click(all('review-hunk')[0]!.querySelectorAll<HTMLElement>('[data-testid="review-comment-open"]')[2]!);
     await setValue(byId('review-comment-text') as HTMLTextAreaElement, 'Please explain');
     await click(byId('review-comment-add')!);
-    expect(server.calls('review_comment'), 'file index, new side, line of the added line').toEqual([{ changesetId: CHANGESET, file: 0, side: 'new', line: 11, body: 'Please explain' }]);
+    expect(server.calls('review_thread'), 'file index, new side, line of the added line').toEqual([{ action: 'create', changesetId: CHANGESET, anchor: { level: 'line', file: 0, side: 'new', startLine: 11, endLine: 11 }, body: 'Please explain' }]);
     expect(byId('review-draft')?.textContent, 'the draft shows under the line after the reload').toContain('Please explain');
   });
 

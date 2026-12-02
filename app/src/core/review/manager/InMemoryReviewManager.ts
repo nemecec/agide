@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { EventBus, type Unsubscribe } from '../../events/EventBus';
 import { untrustedBlock } from '../../swarm/manager/inputs';
 import { ENDED_RUN_STATES, type SwarmId } from '../../swarm/types';
-import { anchorInFile, anchorOf } from '../anchors';
+import { anchorOf } from '../anchors';
 import { escapePath } from '../rules/classify';
 import type { ReviewCommandInput } from '../commands';
 import { REASON_CATALOGUE, type ReasonDefinition, type ReasonId } from '../reasonCatalogue';
@@ -15,7 +15,6 @@ import {
   type ChangesetRecord,
   type ChangesetState,
   type CheckRecord,
-  type CommentRecord,
   type DecisionActor,
   type DecisionRecord,
   type Hunk,
@@ -28,20 +27,26 @@ import {
   type RunFailure,
   type SeenMark,
   type StoredFinding,
+  type ThreadRecord,
 } from '../schemas';
 import { checkTransition } from '../stateMachine';
+import { REPLY_DROPPED_WHY, ThreadDesk } from '../threads/ThreadDesk';
+import { renderSendBack, SendBackTooLong, threadsToSend } from '../threads/sendBack';
 import {
   ReviewError,
   type CapturedChangeset,
   type CaptureService,
   type ChangesetDetail,
   type ChangesetStore,
+  type BlobReader,
   type ChangesetSummary,
   type CheckExecutor,
+  type FileTextResult,
   type DemoteResult,
   type MergeGate,
   type MergeGateEntry,
   type Merger,
+  type ReportOutcomeResult,
   type ReviewBudget,
   type ReviewCaller,
   type ReviewerEvent,
@@ -53,7 +58,9 @@ import {
   type SendBackChannel,
   type SwarmMergeInput,
   type SwarmMergeResult,
+  type SymbolFinder,
   type TestRunStore,
+  type UserEditSource,
 } from '../types';
 import { DEFAULT_CHECK_DECISION, type CheckDecisionSeam } from './checkDecision';
 
@@ -79,6 +86,12 @@ export interface InMemoryReviewManagerDeps {
   readonly tests?: TestRunStore;
   /** The decisions after a check, which w-rules fills in (0045 section 3.3); the default keeps the behaviour of a check without reports. */
   readonly checkDecision?: CheckDecisionSeam;
+  /** Reads the text of blobs for `review_file_text` and for the context of a thread (0047 section 5.10); w-threads builds the Git reader. */
+  readonly blobs?: BlobReader;
+  /** The lexical symbol rule of w-threads; without it a thread's symbol is git's hunk section. */
+  readonly symbolOf?: SymbolFinder;
+  /** The user's saves in an agent's worktree, which the send-back names (0047 section 5.12); the files module. */
+  readonly userEdits?: UserEditSource;
 }
 
 /** The check reasons for which the reviewer never accepts: the check did not pass, or its result says nothing about the change. */
@@ -92,20 +105,6 @@ const ACCEPTING: readonly ReviewAction[] = ['accept', 'auto_accept', 'report'];
 
 const id = (prefix: string): string => `${prefix}_${randomBytes(8).toString('hex')}`;
 const untrusted = (text: string) => ({ untrusted: true, text });
-
-/** The text of a diff line by side and number, for quoting the commented line in a send-back. */
-function lineText(hunk: Pick<Hunk, 'oldStart' | 'newStart' | 'body'>, side: 'old' | 'new', target: number): string | undefined {
-  let oldLine = hunk.oldStart;
-  let newLine = hunk.newStart;
-  for (const line of hunk.body.split('\n')) {
-    const mark = line[0];
-    if (mark !== '+' && mark !== '-' && mark !== ' ') continue;
-    if ((side === 'new' && mark !== '-' && newLine === target) || (side === 'old' && mark !== '+' && oldLine === target)) return line.slice(1);
-    if (mark !== '-') newLine += 1;
-    if (mark !== '+') oldLine += 1;
-  }
-  return undefined;
-}
 
 function monotonicClock(): () => string {
   let last = 0;
@@ -124,7 +123,8 @@ function monotonicClock(): () => string {
 export class InMemoryReviewManager implements ReviewManager {
   private readonly events = new EventBus<ReviewEvent>();
   protected readonly clock: () => string;
-  private readonly outcomes = new Map<string, ReportOutcomeInput>();
+  /** The claim fields of the latest `report_outcome` of each agent; the replies of a call are stored at once and never kept here. */
+  private readonly outcomes = new Map<string, Omit<ReportOutcomeInput, 'replies'>>();
   private readonly tokens = new Map<string, { changesetId: ChangesetId; toRung: Rung; contentHash: string; expiresAt: number }>();
   private readonly pending = new Set<Promise<void>>();
   /** Swarms whose merge runs, with its end: decisions on their changesets wait or are refused meanwhile. */
@@ -132,9 +132,11 @@ export class InMemoryReviewManager implements ReviewManager {
   private readonly off: Unsubscribe;
   protected closed = false;
   private readonly checkDecision: CheckDecisionSeam;
+  protected readonly threadDesk: ThreadDesk;
 
   constructor(protected readonly deps: InMemoryReviewManagerDeps) {
     this.clock = deps.clock ?? monotonicClock();
+    this.threadDesk = new ThreadDesk({ store: deps.store, clock: this.clock, emit: (event) => this.events.emit(event), blobs: deps.blobs, symbolOf: deps.symbolOf });
     this.checkDecision = deps.checkDecision ?? DEFAULT_CHECK_DECISION;
     this.off = deps.reviewer.subscribe((event) => this.track(this.onReviewer(event)));
   }
@@ -196,6 +198,7 @@ export class InMemoryReviewManager implements ReviewManager {
     );
     store.addReasons(capture.id, reasons, now);
     this.emitChanged(record);
+    if (previous !== undefined) await this.threadDesk.carry(previous, record).catch((error: unknown) => console.warn('review: threads of the earlier changeset', error));
     if (previous !== undefined && this.supersedable(previous)) await this.supersede(previous);
     this.track(this.pipeline(capture.id));
     return record;
@@ -496,12 +499,16 @@ export class InMemoryReviewManager implements ReviewManager {
     }
   }
 
-  reportOutcome(input: ReviewCommandInput<'report_outcome'>, caller: ReviewCaller): { readonly recorded: true; readonly appliesTo: string } {
+  reportOutcome(input: ReviewCommandInput<'report_outcome'>, caller: ReviewCaller): ReportOutcomeResult {
     if (caller.kind !== 'session') throw new ReviewError('out_of_scope', 'report_outcome is for swarm agents with a worktree');
     const agent = this.deps.facts.agentOf(caller.sessionId);
     if (agent === undefined || agent.workspace !== 'worktree') throw new ReviewError('out_of_scope', 'report_outcome is for swarm agents with a worktree');
-    this.outcomes.set(seenScope(agent.swarmId, agent.agent), input);
-    return { recorded: true, appliesTo: 'the next capture of your work' };
+    const { replies, ...claim } = input;
+    this.outcomes.set(seenScope(agent.swarmId, agent.agent), claim);
+    const result: ReportOutcomeResult = { recorded: true, appliesTo: 'the next capture of your work' };
+    if (replies.length === 0) return result;
+    const { stored, dropped } = this.threadDesk.storeReplies(agent.swarmId, agent.agent, caller.sessionId, replies);
+    return { ...result, replies: { stored, dropped, ...(dropped === 0 ? {} : { why: REPLY_DROPPED_WHY }) } };
   }
 
   // -------------------------------------------------------------------------------------------------------------
@@ -533,7 +540,8 @@ export class InMemoryReviewManager implements ReviewManager {
       runs: store.runs(changeset.id),
       ...(report === undefined ? {} : { report }),
       decisions: store.decisions(changeset.id),
-      comments: store.comments(changeset.id),
+      // The user's words to the working agent reach it through the send-back only: no session caller reads a thread.
+      threads: caller.kind === 'ui' ? this.threadDesk.threadsOf(changeset) : [],
       seen: this.seenState(changeset),
     };
   }
@@ -657,66 +665,60 @@ export class InMemoryReviewManager implements ReviewManager {
     const { store } = this.deps;
     const changeset = this.require(input.changesetId);
     if (changeset.contentHash !== input.expectedHash) throw new ReviewError('refused', STALE);
-    const hunks = store.hunks(changeset.id);
+    const { text, sending, edits } = this.sendBackText(changeset, input);
+    const moved = this.move(changeset, 'send_back', 'user', 'sent_back', { reason: input.message ?? null });
+    const decision = store.decisions(changeset.id).at(-1)!;
+    this.threadDesk.markSent(sending, decision.id);
+    if (edits.length > 0) this.deps.userEdits?.markMentioned(edits.map((edit) => edit.id), decision.id);
+    await this.stopWork(changeset.id, 'user');
+    return this.sendToAgent(moved, text);
+  }
+
+  /** What the send-back of the changeset would say and cut, for the dialog before the user confirms. */
+  sendBackPreview(input: ReviewCommandInput<'review_send_back'>, caller: ReviewCaller): { readonly text: string; readonly trimmed: readonly string[]; readonly threads: number } {
+    this.requireUser(caller);
+    const changeset = this.require(input.changesetId);
+    if (changeset.contentHash !== input.expectedHash) throw new ReviewError('refused', STALE);
+    const { text, trimmed, sending } = this.sendBackText(changeset, input);
+    return { text, trimmed, threads: sending.length };
+  }
+
+  private sendBackText(changeset: ChangesetRecord, input: ReviewCommandInput<'review_send_back'>) {
+    const { store } = this.deps;
     const files = store.files(changeset.id);
-    const live = new Set(hunks.map((hunk) => hunk.hunkHash));
-    const drafts = store.comments(changeset.id).filter((comment) => comment.state === 'draft' && live.has(comment.hunkHash));
+    const sending = threadsToSend(this.threadDesk.threadsOf(changeset), changeset.id);
     const report = store.reports(changeset.id).at(-1);
     const findings = (input.findingIds ?? []).flatMap((findingId) => report?.findings.filter((finding) => `${report.id}:${finding.idx}` === findingId) ?? []);
     const pathOf = (fileIdx: number) => files.find((file) => file.idx === fileIdx)?.newPath ?? files.find((file) => file.idx === fileIdx)?.oldPath ?? '';
-    const lineOf = (comment: CommentRecord): string => {
-      const hunk = hunks.find((candidate) => candidate.hunkHash === comment.hunkHash);
-      const text = hunk === undefined ? undefined : lineText(hunk, comment.side, comment.line);
-      return text === undefined ? '' : `\n  > ${text}`;
-    };
-    const message = [
-      `Agide review of your work (changeset ${changeset.id}, rung ${changeset.rung}) sends it back.`,
-      input.message ?? '',
-      '',
-      ...(drafts.length === 0 ? [] : ['Comments on lines:', ...drafts.map((comment) => `- ${pathOf(comment.fileIdx)}:${comment.line} (${comment.side} side)${lineOf(comment)}\n  ${comment.body}`)]),
-      ...(findings.length === 0
-        ? []
-        : ['Reviewer findings the user included follow as data.', untrustedBlock('reviewer findings', findings.map((finding) => `- ${pathOf(finding.fileIdx)}:${finding.line} (${finding.severity}) ${finding.title}: ${finding.body}`).join('\n'))]),
-      '',
-      'Address these in your worktree, then finish your turn. Call report_outcome when you are done.',
-    ].join('\n');
-    const moved = this.move(changeset, 'send_back', 'user', 'sent_back', { reason: input.message ?? null });
-    const decision = store.decisions(changeset.id).at(-1)!;
-    store.markSent(
-      drafts.map((comment) => comment.id),
-      decision.id,
-    );
-    await this.stopWork(changeset.id, 'user');
-    return this.sendToAgent(moved, message);
+    const edits = (this.deps.userEdits?.userEdits(changeset.swarmId, changeset.agent) ?? []).filter((edit) => edit.mentionedIn === null);
+    try {
+      const { text, trimmed } = renderSendBack({
+        changeset,
+        message: input.message,
+        threads: sending,
+        findings: findings.map((finding) => `- ${pathOf(finding.fileIdx)}:${finding.line} (${finding.severity}) ${finding.title}: ${finding.body}`).join('\n'),
+        userEditedPaths: [...new Set(edits.map((edit) => edit.path))],
+      });
+      return { text, trimmed, sending, edits };
+    } catch (error) {
+      if (error instanceof SendBackTooLong) throw new ReviewError('invalid_input', error.message);
+      throw error;
+    }
   }
 
-  comment(input: ReviewCommandInput<'review_comment'>, caller: ReviewCaller): CommentRecord | { readonly deleted: true } {
+  async thread(input: ReviewCommandInput<'review_thread'>, caller: ReviewCaller): Promise<ThreadRecord | { readonly deleted: true }> {
     this.requireUser(caller);
-    const { store } = this.deps;
-    if ('commentId' in input) {
-      const found = store.comment(input.commentId);
-      if (found === undefined) throw new ReviewError('not_found', `no comment ${input.commentId}`);
-      if (found.state === 'sent') throw new ReviewError('refused', 'a sent comment stays');
-      store.deleteComment(input.commentId);
-      return { deleted: true };
-    }
-    const changeset = this.require(input.changesetId);
-    const anchor = anchorInFile(input.file, store.hunks(changeset.id), input.side, input.line);
-    if (anchor === undefined) throw new ReviewError('invalid_input', 'the line is not part of the diff');
-    const comment: CommentRecord = {
-      id: id('cmt'),
-      changesetId: changeset.id,
-      fileIdx: input.file,
-      side: input.side,
-      line: input.line,
-      hunkHash: anchor.hunkHash,
-      body: input.body,
-      state: 'draft',
-      sentIn: null,
-      createdAt: this.clock(),
-    };
-    store.putComment(comment);
-    return comment;
+    return this.threadDesk.apply(input);
+  }
+
+  threads(changesetId: ChangesetId, caller: ReviewCaller): ThreadRecord[] {
+    this.requireUser(caller);
+    return this.threadDesk.threadsOf(this.require(changesetId));
+  }
+
+  async fileText(input: ReviewCommandInput<'review_file_text'>, caller: ReviewCaller): Promise<FileTextResult> {
+    this.requireUser(caller);
+    return this.threadDesk.fileText(this.require(input.changesetId), input);
   }
 
   async escalate(input: ReviewCommandInput<'review_escalate'>, caller: ReviewCaller): Promise<ChangesetRecord> {

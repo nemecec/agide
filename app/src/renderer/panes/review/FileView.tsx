@@ -8,7 +8,7 @@ import { Notice } from '../../ui/Notice';
 import { HunkView } from './HunkView';
 import { HUNK_PAGE, nextUnseen, page, stepIndex } from './hunkModel';
 import { addComment, deleteComment, getFileHunks, markSeen } from './reviewApi';
-import { fileLabel, findingsOfFile, fileSeen, hunklessNotice, lineCountsText, seenFlags, statusWord } from './reviewModel';
+import { draftsOf, fileLabel, findingsOfFile, fileSeen, hunklessNotice, lineCountsText, seenFlags, statusWord } from './reviewModel';
 import { useReviewQuery } from './useReviewQuery';
 
 export interface FileViewProps {
@@ -74,7 +74,7 @@ export function FileView({ changesetId, file, interactive, dwellMs, onBack, onCh
   const flags = seenFlags(hunks, seenHunks);
   const shown = page(hunks, limit);
   const fileState = fileSeen(detail, file.idx);
-  const drafts = detail.comments.filter((comment) => comment.state === 'draft' && comment.fileIdx === file.idx);
+  const drafts = draftsOf(detail.threads).filter((comment) => comment.state === 'draft' && comment.fileIdx === file.idx);
 
   const changed = (): void => {
     query.reload();

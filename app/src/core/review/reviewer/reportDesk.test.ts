@@ -156,7 +156,7 @@ describe('report_review anchoring', () => {
 });
 
 describe('report_outcome scope', () => {
-  const outcome = { summary: 'done', confidence: 'high' as const, testsRun: [], unverified: [] };
+  const outcome = { summary: 'done', confidence: 'high' as const, testsRun: [], unverified: [], replies: [] };
 
   it('records the outcome of a swarm agent with a worktree', () => {
     expect(desk.reportOutcome(outcome, { kind: 'session', sessionId: 'worker-session', folderId: 'folder-1' }), 'recorded').toEqual({ recorded: true, appliesTo: 'the next capture of your work' });

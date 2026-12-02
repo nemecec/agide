@@ -4,6 +4,7 @@ import type { Effort, SwarmPurpose, Tier, Workspace } from '../swarm/definition'
 import type { AgentRunState, SwarmId } from '../swarm/types';
 import type { TurnResult } from '../swarm/runtime/types';
 import type { NodeId } from '../tree/types';
+import type { FileService } from '../files/types';
 import type { ReviewCommandInput } from './commands';
 import type { BaseChangedEvent } from './base/types';
 import type { ReviewPolicy, UserPolicy } from './policy/schema';
@@ -17,7 +18,6 @@ import type {
   ChangesetState,
   CheckRecord,
   Claim,
-  CommentRecord,
   DecisionRecord,
   Hunk,
   PolicySnapshot,
@@ -29,7 +29,9 @@ import type {
   SeenLevel,
   SeenMark,
   StoredReason,
+  SymbolHit,
   Telemetry,
+  ThreadRecord,
 } from './schemas';
 
 /** Service interfaces of the review ladder (0040 section 18.1, 0041). */
@@ -435,12 +437,16 @@ export interface ChangesetStore {
   putReport(report: ReviewReport): void;
   reports(id: ChangesetId): ReviewReport[];
 
-  putComment(comment: CommentRecord): void;
-  comment(commentId: string): CommentRecord | undefined;
-  deleteComment(commentId: string): boolean;
-  comments(id: ChangesetId): CommentRecord[];
-  /** Marks the drafts sent in the send-back decision. */
-  markSent(commentIds: readonly string[], decisionId: string): void;
+  /**
+   * Inserts or replaces the thread and its messages in one write (0047 section 5.9); messages the record no longer holds
+   * are deleted. `refused` for a changeset the store does not have or a record the tables refuse.
+   */
+  putThread(thread: ThreadRecord): void;
+  thread(threadId: string): ThreadRecord | undefined;
+  /** Every thread of the scope `<swarm id>/<agent>` in any state, oldest first, each with its messages in order. */
+  threads(scope: string): ThreadRecord[];
+  /** Removes the thread and its messages; false when there was none. */
+  deleteThread(threadId: string): boolean;
 
   /** Inserts or replaces the mark of (scope, level, subject hash). */
   putSeen(mark: SeenMark): void;
@@ -509,7 +515,8 @@ export interface ChangesetDetail {
   readonly runs: readonly ReviewRunRecord[];
   readonly report?: ReviewReport;
   readonly decisions: readonly DecisionRecord[];
-  readonly comments: readonly CommentRecord[];
+  /** The threads of the agent's scope anchored in this changeset (0047 section 5.10); the user reads them, a session caller gets none. */
+  readonly threads: readonly ThreadRecord[];
   readonly seen: SeenState;
 }
 
@@ -547,6 +554,8 @@ export interface SwarmMergeResult {
 export type ReviewEvent =
   | { readonly type: 'review.changed'; readonly changesetId: ChangesetId; readonly swarmId: SwarmId; readonly agent: string; readonly state: ChangesetState; readonly rung: Rung }
   | { readonly type: 'review.seen'; readonly changesetId: ChangesetId; readonly level: SeenLevel }
+  /** A thread changed; no text crosses IPC in the event. */
+  | { readonly type: 'review.thread'; readonly changesetId: ChangesetId; readonly threadId: string; readonly state: ThreadRecord['state'] }
   /** A base job of the pair changed state (0045 section 4.7); sent by the review module from `BaseChecks.subscribe`. */
   | BaseChangedEvent;
 
@@ -563,13 +572,20 @@ export interface ReviewManager {
   accept(input: ReviewCommandInput<'review_accept'>, caller: ReviewCaller): Promise<ChangesetRecord>;
   reject(input: ReviewCommandInput<'review_reject'>, caller: ReviewCaller): Promise<ChangesetRecord>;
   sendBack(input: ReviewCommandInput<'review_send_back'>, caller: ReviewCaller): Promise<ChangesetRecord>;
-  comment(input: ReviewCommandInput<'review_comment'>, caller: ReviewCaller): CommentRecord | { readonly deleted: true };
+  /** The message the send-back would deliver and what it cut to stay within the limits, for the dialog before the user confirms; nothing changes. */
+  sendBackPreview(input: ReviewCommandInput<'review_send_back'>, caller: ReviewCaller): { readonly text: string; readonly trimmed: readonly string[]; readonly threads: number };
+  /** The user's comment threads: create, edit, reply, delete, resolve, reopen, to_file (0047 section 5.8). `out_of_scope` for any other caller. */
+  thread(input: ReviewCommandInput<'review_thread'>, caller: ReviewCaller): Promise<ThreadRecord | { readonly deleted: true }>;
+  /** The threads of the changeset's scope whose anchor is for this changeset; any state. */
+  threads(changesetId: ChangesetId, caller: ReviewCaller): ThreadRecord[];
+  /** The whole text of one side of a file for the review view (0047 section 5.11). `refused` with the reason for a binary or large blob or a missing one; the user only. */
+  fileText(input: ReviewCommandInput<'review_file_text'>, caller: ReviewCaller): Promise<FileTextResult>;
   escalate(input: ReviewCommandInput<'review_escalate'>, caller: ReviewCaller): Promise<ChangesetRecord>;
   requestEscalation(input: ReviewCommandInput<'review_request_escalation'>, caller: ReviewCaller): Promise<ChangesetRecord>;
   demote(input: ReviewCommandInput<'review_demote'>, caller: ReviewCaller): Promise<DemoteResult>;
   seen(input: ReviewCommandInput<'review_seen'>, caller: ReviewCaller): SeenMark;
   reportReview(input: ReviewCommandInput<'report_review'>, caller: ReviewCaller): Promise<{ readonly stored: true; readonly findings: number }>;
-  reportOutcome(input: ReviewCommandInput<'report_outcome'>, caller: ReviewCaller): { readonly recorded: true; readonly appliesTo: string };
+  reportOutcome(input: ReviewCommandInput<'report_outcome'>, caller: ReviewCaller): ReportOutcomeResult;
   /** The agent ended after a send-back without new work: its sent-back changeset goes to a person. Undefined when nothing was sent back. */
   noNewCapture(swarmId: SwarmId, agent: string, why: string): Promise<ChangesetRecord | undefined>;
   /** The gate of 0040 section 15.1 for the swarm. */
@@ -580,6 +596,35 @@ export interface ReviewManager {
   /** App quit: cancel reviewer runs and checks. */
   shutdown(): Promise<void>;
 }
+
+/** The result of `report_outcome`: replies that were stored, and how many were dropped and why (0047 section 5.13). */
+export interface ReportOutcomeResult {
+  readonly recorded: true;
+  readonly appliesTo: string;
+  readonly replies?: { readonly stored: number; readonly dropped: number; readonly why?: string };
+}
+
+export interface FileTextResult {
+  /** Agent text. */
+  readonly text: string;
+  readonly blobId: string;
+  readonly bytes: number;
+}
+
+/** Why a blob has no text for the view: not in the repository, not text, or over the limit. */
+export type BlobRefusal = 'missing' | 'binary' | 'too_large';
+
+/** Reads blobs of a swarm's repository for `review_file_text` and for the text of a thread's context (0047 section 5.10). Node implementation: w-threads. */
+export interface BlobReader {
+  /** The text of a blob through the guarded `Git`; refuses binary content and blobs over `maxBytes`. */
+  text(swarmId: SwarmId, blobId: string, maxBytes: number): Promise<{ readonly ok: true; readonly text: string; readonly bytes: number } | { readonly ok: false; readonly reason: BlobRefusal }>;
+}
+
+/** Finds the declaration that encloses a line; `enclosingSymbol` of w-threads, which the review module passes to the manager. */
+export type SymbolFinder = (text: string, line: number, language: string) => SymbolHit | undefined;
+
+/** What the review reads of the file service: the user's edits in an agent's worktree, for the send-back (0047 sections 5.5 and 5.12). */
+export type UserEditSource = Pick<FileService, 'userEdits' | 'markMentioned'>;
 
 /** What the review module gives the other modules. */
 export interface ReviewService {

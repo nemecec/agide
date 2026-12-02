@@ -303,7 +303,7 @@ describe('what no agent can do', () => {
     await expect(rig.manager.demote({ ...base, toRung: 'B', reason: 'lower this one please' }, WORKER), 'demote').rejects.toMatchObject({ code: 'out_of_scope' });
     await expect(rig.manager.escalate({ ...base, toRung: 'E' }, WORKER), 'user escalation').rejects.toMatchObject({ code: 'out_of_scope' });
     expect(() => rig.manager.seen({ ...base, level: 'summary', how: 'marked' }, WORKER), 'seen').toThrow();
-    expect(() => rig.manager.comment({ ...base, file: 0, side: 'new', line: 1, body: 'hi' }, WORKER), 'comment').toThrow();
+    await expect(rig.manager.thread({ action: 'create', ...base, anchor: { level: 'file', file: 0 }, body: 'hi' }, WORKER), 'comment thread').rejects.toMatchObject({ code: 'out_of_scope' });
     const reviewer: ReviewCaller = { kind: 'reviewer', sessionId: 'review-x' };
     await expect(rig.manager.accept({ ...base, expectedHash: waiting.contentHash, expectedRung: waiting.rung, withoutReviewer: true }, reviewer), 'a reviewer session accepting').rejects.toMatchObject({ code: 'out_of_scope' });
     expect(rig.store.get(unit.id)?.state, 'nothing moved').toBe('awaiting_human');

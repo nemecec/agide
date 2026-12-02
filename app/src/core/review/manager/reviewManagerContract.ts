@@ -4,8 +4,10 @@ import { captureFixture, policySnapshot, type CaptureFixture } from '../fakes/fi
 import { catalogueReason, type FakeCheckExecutor, type FakeMerger, type FakeReviewBudget, type FakeRiskRules, type FakeSendBackChannel, type InMemorySwarmFacts } from '../fakes/fakes';
 import { reviewPolicySchema } from '../policy/schema';
 import { REPORT_REVIEW_TOOL } from '../reviewer/InMemoryReviewerRuntime';
+import type { FakeBlobReader, FakeUserEdits } from '../threads/threadFixtures';
 import type { ChangesetRecord, ChangesetState, PolicySnapshot } from '../schemas';
 import type { ChangesetDetail, ReviewCaller, ReviewManager, ReviewRunRequest } from '../types';
+import { describeThreadCases } from './reviewThreadContract';
 
 /**
  * What the suite gets per test. Captures go in through `submit`; the check, the rules, the budget, the send-back
@@ -21,6 +23,10 @@ export interface ReviewManagerHarness {
   readonly sendBack: FakeSendBackChannel;
   readonly merger: FakeMerger;
   readonly agents: InMemoryAgentRuntime;
+  /** The text of blobs, which the manager reads for threads and `review_file_text`. */
+  readonly blobs: FakeBlobReader;
+  /** The user's saves in worktrees, which the send-back names. */
+  readonly userEdits: FakeUserEdits;
   setReviewer(script: (request: ReviewRunRequest) => string): void;
   putPolicy(snapshot: PolicySnapshot): void;
   close(): Promise<void>;
@@ -252,7 +258,7 @@ export function describeReviewManagerContract(name: string, setup: () => Promise
 
     it('takes the latest report_outcome of a worktree agent as the claim of its next capture only', async () => {
       h.facts.addAgent('sw1', { name: 'reader', sessionId: 'session-reader', workspace: 'readonly' });
-      const outcome = { summary: 'did it', confidence: 'low' as const, testsRun: ['pnpm test'], unverified: [] };
+      const outcome = { summary: 'did it', confidence: 'low' as const, testsRun: ['pnpm test'], unverified: [], replies: [] };
       expect(() => h.manager.reportOutcome(outcome, { kind: 'session', sessionId: 'session-reader', folderId: 'folder-swarm' }), 'a readonly agent').toThrow(
         expect.objectContaining({ code: 'out_of_scope' }),
       );
@@ -273,17 +279,17 @@ export function describeReviewManagerContract(name: string, setup: () => Promise
       expect(detail(unit.id).seen.summary, 'unseen once the rung and reasons changed').toBe(false);
     });
 
-    it('keeps only draft comments on diff lines and sends them once with the send-back', async () => {
-      const unit = capture('comments', { policyHash: NO_CHECK.hash });
-      await h.manager.submit(unit);
-      const waiting = await reach(unit.id, 'awaiting_human');
-      expect(() => h.manager.comment({ changesetId: unit.id, file: 0, side: 'new', line: 40, body: 'here?' }, UI), 'a line outside the diff').toThrow(expect.objectContaining({ code: 'invalid_input' }));
-      const draft = h.manager.comment({ changesetId: unit.id, file: 0, side: 'new', line: 2, body: 'why this value?' }, UI);
-      if (!('id' in draft)) throw new Error('expected a comment');
-      await h.manager.sendBack({ changesetId: unit.id, expectedHash: waiting.contentHash, message: 'please look' }, UI);
-      expect(h.sendBack.sent.at(-1)?.message, 'the comment is in the message').toContain('why this value?');
-      expect(detail(unit.id).comments.map((comment) => [comment.state, comment.sentIn !== null]), 'the draft is sent with its decision').toEqual([['sent', true]]);
-      expect(() => h.manager.comment({ commentId: draft.id, delete: true }, UI), 'a sent comment stays').toThrow(expect.objectContaining({ code: 'refused' }));
+    describeThreadCases({
+      manager: () => h.manager,
+      blobs: () => h.blobs,
+      userEdits: () => h.userEdits,
+      sent: () => h.sendBack.sent,
+      capture,
+      detail,
+      reach,
+      ui: UI,
+      worker: WORKER,
+      noCheckPolicy: NO_CHECK.hash,
     });
 
     it('asks for corrected anchors and keeps the anchored findings after the third try', async () => {

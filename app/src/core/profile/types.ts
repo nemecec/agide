@@ -3,6 +3,7 @@ import type { AccessSettingsInput } from '../access/settings';
 import type { AgentSettingsInput } from '../agents/settings';
 import type { HookSettingsInput } from '../hooks/hookSettings';
 import type { InboxSettingsInput } from '../inbox/inboxSettings';
+import type { EditorSettingsInput } from '../editor/settings';
 import type { NotesSettingsInput } from '../notes/settings';
 import type { PermissionSettings } from '../permissions/types';
 import type { ReviewSettingsInput } from '../review/settings';
@@ -76,6 +77,8 @@ export interface ProfileSettings {
   readonly inbox?: InboxSettingsInput;
   /** Inline note size for the file suggestion, observation and agent-write defaults, revision keeping and the limits and watch tiers of mounts (0044 section 4.12). Absent keys read as the defaults. */
   readonly notes?: NotesSettingsInput;
+  /** Font, line height, word wrap, the model cap and the review diff switches of the editor (0047 section 5.2). Absent keys read as the defaults. */
+  readonly editor?: EditorSettingsInput;
 }
 
 export interface NewProfileInput {

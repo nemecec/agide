@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ACTION_ICONS, INBOX_KIND_ICONS, MOUNT_ENTRY_ICONS, NOTE_ICONS, PANE_ICONS, STATUS_ICONS, STATUS_TONES, SURFACE_ICONS, THEME_ICONS, TONE_ICONS, type IconSpec } from './icons';
+import { ACTION_ICONS, INBOX_KIND_ICONS, MOUNT_ENTRY_ICONS, NOTE_ICONS, PANE_ICONS, REVIEW_ICONS, STATUS_ICONS, STATUS_TONES, SURFACE_ICONS, THEME_ICONS, TONE_ICONS, type IconSpec } from './icons';
 
 const groups: Record<string, Record<string, IconSpec>> = {
   surfaces: SURFACE_ICONS,
@@ -11,6 +11,7 @@ const groups: Record<string, Record<string, IconSpec>> = {
   themes: THEME_ICONS,
   'mount entries': MOUNT_ENTRY_ICONS,
   'note pane': NOTE_ICONS,
+  'review diff': REVIEW_ICONS,
 };
 
 describe('icon mapping', () => {

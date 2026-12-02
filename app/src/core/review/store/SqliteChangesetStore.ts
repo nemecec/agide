@@ -7,7 +7,6 @@ import type {
   ChangesetId,
   ChangesetRecord,
   CheckRecord,
-  CommentRecord,
   DecisionRecord,
   Hunk,
   PolicySnapshot,
@@ -18,7 +17,11 @@ import type {
   SeenMark,
   StoredFinding,
   StoredReason,
+  ThreadMessage,
+  ThreadRecord,
+  ThreadAnchor,
 } from '../schemas';
+import { anchorSnapshotSchema, threadSchema } from '../schemas';
 import { ReviewError, type ChangesetFilter, type ChangesetStore, type ChangesetUpdate } from '../types';
 import { REVIEW_MODULE, reviewMigrations } from './reviewMigrations';
 
@@ -187,18 +190,51 @@ function decisionOf(row: Row): DecisionRecord {
   };
 }
 
-function commentOf(row: Row): CommentRecord {
+const SNAPSHOT = threadSchema.shape.snapshot;
+
+/** The stored snapshot is the snapshot itself, with the earlier one under `previous` after a move. */
+function snapshotJson(thread: ThreadRecord): string {
+  return JSON.stringify(thread.previousSnapshot === undefined ? thread.snapshot : { ...thread.snapshot, previous: thread.previousSnapshot });
+}
+
+function anchorOf(row: Row): ThreadAnchor {
+  const level = row['level'] as ThreadAnchor['level'];
+  if (level === 'changeset') return { level };
+  const base = { filePath: row['file_path'] as string, fileIdx: Number(row['file_idx']) };
+  if (level === 'file') return { level, ...base };
+  return { level, ...base, side: row['side'] as 'new' | 'old', startLine: Number(row['start_line']), endLine: Number(row['end_line']), hunkHash: text(row['hunk_hash']) };
+}
+
+function messageOf(row: Row): ThreadMessage {
   return {
     id: row['id'] as string,
-    changesetId: row['changeset_id'] as string,
-    fileIdx: Number(row['file_idx']),
-    side: row['side'] as CommentRecord['side'],
-    line: Number(row['line']),
-    hunkHash: row['hunk_hash'] as string,
+    author: row['author'] as ThreadMessage['author'],
+    sessionId: text(row['session_id']),
     body: row['body'] as string,
-    state: row['state'] as CommentRecord['state'],
+    replyState: text(row['reply_state']) as ThreadMessage['replyState'],
+    state: row['state'] as ThreadMessage['state'],
     sentIn: text(row['sent_in']),
     createdAt: row['created_at'] as string,
+  };
+}
+
+function threadOf(row: Row, messages: readonly ThreadMessage[]): ThreadRecord {
+  const stored = JSON.parse(row['snapshot'] as string) as Record<string, unknown>;
+  const { previous, ...rest } = stored;
+  return {
+    id: row['id'] as string,
+    scope: row['scope'] as string,
+    changesetId: row['changeset_id'] as string,
+    anchoredIn: row['anchored_in'] as string,
+    anchor: anchorOf(row),
+    snapshot: SNAPSHOT.parse(rest),
+    ...(previous === undefined ? {} : { previousSnapshot: anchorSnapshotSchema.parse(previous) }),
+    anchorState: row['anchor_state'] as ThreadRecord['anchorState'],
+    state: row['state'] as ThreadRecord['state'],
+    messages: [...messages],
+    createdAt: row['created_at'] as string,
+    updatedAt: row['updated_at'] as string,
+    resolvedAt: text(row['resolved_at']),
   };
 }
 
@@ -552,31 +588,67 @@ export class SqliteChangesetStore implements ChangesetStore {
     }));
   }
 
-  putComment(comment: CommentRecord): void {
-    this.write(
-      `INSERT INTO review_comments VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET body = excluded.body, state = excluded.state, sent_in = excluded.sent_in`,
-      [comment.id, comment.changesetId, comment.fileIdx, comment.side, comment.line, comment.hunkHash, comment.body, comment.state, comment.sentIn, comment.createdAt],
-    );
-  }
-
-  comment(commentId: string): CommentRecord | undefined {
-    const row = this.one('SELECT * FROM review_comments WHERE id = ?', [commentId]);
-    return row === undefined ? undefined : commentOf(row);
-  }
-
-  deleteComment(commentId: string): boolean {
-    return this.write('DELETE FROM review_comments WHERE id = ?', [commentId]) > 0;
-  }
-
-  comments(id: ChangesetId): CommentRecord[] {
-    return this.all('SELECT * FROM review_comments WHERE changeset_id = ? ORDER BY created_at, rowid', [id]).map(commentOf);
-  }
-
-  markSent(commentIds: readonly string[], decisionId: string): void {
+  putThread(thread: ThreadRecord): void {
+    const parsed = threadSchema.safeParse(thread);
+    if (!parsed.success) throw new ReviewError('refused', `the thread is refused: ${parsed.error.issues.map((issue) => issue.message).join('; ')}`);
+    const { anchor } = thread;
+    const line = anchor.level === 'line' ? anchor : undefined;
     this.transaction(() => {
-      for (const id of commentIds) this.write("UPDATE review_comments SET state = 'sent', sent_in = ? WHERE id = ? AND state = 'draft'", [decisionId, id]);
+      // The messages go with the row (ON DELETE CASCADE) and are written again in order.
+      this.write('DELETE FROM review_threads WHERE id = ?', [thread.id]);
+      this.write(
+        `INSERT INTO review_threads (id, scope, changeset_id, anchored_in, level, file_path, file_idx, side, start_line, end_line, hunk_hash, snapshot, anchor_state, state, created_at, updated_at, resolved_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          thread.id,
+          thread.scope,
+          thread.changesetId,
+          thread.anchoredIn,
+          anchor.level,
+          anchor.level === 'changeset' ? null : anchor.filePath,
+          anchor.level === 'changeset' ? null : anchor.fileIdx,
+          line?.side ?? null,
+          line?.startLine ?? null,
+          line?.endLine ?? null,
+          line?.hunkHash ?? null,
+          snapshotJson(thread),
+          thread.anchorState,
+          thread.state,
+          thread.createdAt,
+          thread.updatedAt,
+          thread.resolvedAt,
+        ],
+      );
+      for (const message of thread.messages)
+        this.write('INSERT INTO review_thread_messages (id, thread_id, author, session_id, body, reply_state, state, sent_in, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+          message.id,
+          thread.id,
+          message.author,
+          message.sessionId,
+          message.body,
+          message.replyState,
+          message.state,
+          message.sentIn,
+          message.createdAt,
+        ]);
     });
+  }
+
+  thread(threadId: string): ThreadRecord | undefined {
+    const row = this.one('SELECT * FROM review_threads WHERE id = ?', [threadId]);
+    return row === undefined ? undefined : threadOf(row, this.messagesOf(threadId));
+  }
+
+  threads(scope: string): ThreadRecord[] {
+    return this.all('SELECT * FROM review_threads WHERE scope = ? ORDER BY created_at, id', [scope]).map((row) => threadOf(row, this.messagesOf(row['id'] as string)));
+  }
+
+  deleteThread(threadId: string): boolean {
+    return this.write('DELETE FROM review_threads WHERE id = ?', [threadId]) > 0;
+  }
+
+  private messagesOf(threadId: string): ThreadMessage[] {
+    return this.all('SELECT * FROM review_thread_messages WHERE thread_id = ? ORDER BY created_at, rowid', [threadId]).map(messageOf);
   }
 
   putSeen(mark: SeenMark): void {

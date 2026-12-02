@@ -51,7 +51,7 @@ describe('review migration 2', () => {
     db.prepare(
       "INSERT INTO review_checks (id, changeset_id, target, commit_id, policy_hash, command, outcome, started_at, ended_at) VALUES ('chk_1', 'cs_1', 'checkpoint', 'c', 'p', '[]', 'failed', 't', 't')",
     ).run();
-    expect(migrate(db, REVIEW_MODULE, reviewMigrations), 'the module moves to version 2').toBe(2);
+    expect(migrate(db, REVIEW_MODULE, reviewMigrations.slice(0, 2)), 'the module moves to version 2').toBe(2);
     expect(db.prepare('SELECT id, rerun_of FROM review_checks').all(), 'the check of version 1 is kept with no rerun').toEqual([{ id: 'chk_1', rerun_of: null }]);
     expect(count(db, 'review_base_jobs') + count(db, 'review_test_runs') + count(db, 'review_baselines'), 'the migration adds no rows').toBe(0);
     db.close();

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { EDITOR_LIMITS } from '../editor/limits';
 import { agentNameSchema, tierSchema } from '../swarm/definition';
 import { reviewPolicySchema } from './policy/schema';
 import { testRunSummarySchema } from './reports/types';
@@ -107,7 +108,18 @@ export const hunkSchema = z
   .strict();
 export type Hunk = z.output<typeof hunkSchema>;
 
-/** The tool input of `report_outcome`; also the claim of a capture (0040 section 11.2). */
+/** An agent's answer to one thread of the user (0047 section 5.13). A reply never changes the state of a thread. */
+export const THREAD_ID_PATTERN = /^th_[0-9a-f]{12}$/;
+export const replySchema = z
+  .object({
+    thread: z.string().regex(THREAD_ID_PATTERN, "'th_' and 12 lower-case hex characters"),
+    state: z.enum(['done', 'not_done', 'question']),
+    text: z.string().min(1).max(EDITOR_LIMITS.replyMaxChars),
+  })
+  .strict();
+export type ReplyInput = z.output<typeof replySchema>;
+
+/** The tool input of `report_outcome`; its claim fields are also the claim of a capture (0040 section 11.2). */
 export const reportOutcomeInputSchema = z
   .object({
     summary: z.string().min(1).max(4_000),
@@ -116,13 +128,18 @@ export const reportOutcomeInputSchema = z
     unverified: z.array(z.string().min(1).max(300)).max(20).default([]),
     /** Raise only. */
     requestRung: z.enum(['B', 'C', 'D', 'E']).optional(),
+    /** Answers to the threads of the user's last send-back, by thread id. */
+    replies: z.array(replySchema).max(EDITOR_LIMITS.repliesMax).default([]),
   })
   .strict();
 export type ReportOutcomeInput = z.output<typeof reportOutcomeInputSchema>;
 
+/** The fields of `report_outcome` that become the claim of the next capture: never the replies. */
+export const outcomeClaimSchema = reportOutcomeInputSchema.omit({ replies: true });
+
 /** What the working agent says it did: its latest `report_outcome` since the previous capture, else its result text. Agent text. */
 export const claimSchema = z.discriminatedUnion('source', [
-  reportOutcomeInputSchema.extend({ source: z.literal('report_outcome') }).strict(),
+  outcomeClaimSchema.extend({ source: z.literal('report_outcome') }).strict(),
   z.object({ source: z.literal('result'), text: z.string().max(8_000) }).strict(),
 ]);
 export type Claim = z.output<typeof claimSchema>;
@@ -367,24 +384,130 @@ export const decisionSchema = z
   .strict();
 export type DecisionRecord = z.output<typeof decisionSchema>;
 
-/** A line comment of the user, sent back to the agent as one batch (0040 section 14). */
-export const commentSchema = z
+export const SYMBOL_KINDS = ['function', 'method', 'class', 'interface', 'type', 'struct', 'enum', 'impl', 'trait', 'object', 'module', 'heading', 'key'] as const;
+export const SYMBOL_HOWS = ['lexical', 'hunk_section', 'language_server', 'syntax_tree'] as const;
+
+/** The scope that encloses a thread's lines, and how it was found (0047 section 5.8). The name is agent text. */
+export const symbolHitSchema = z
+  .object({ name: z.string().min(1).max(300), kind: z.enum(SYMBOL_KINDS), line: z.number().int().min(1), how: z.enum(SYMBOL_HOWS) })
+  .strict();
+export type SymbolHit = z.output<typeof symbolHitSchema>;
+
+/** One line of the context of a thread; the text is agent text cut at `EDITOR_LIMITS.lineMaxChars`. */
+export const snapshotLineSchema = z
   .object({
-    id: z.string().min(1),
-    changesetId: changesetIdSchema,
-    fileIdx: z.number().int().min(0),
+    /** On the anchored side; null for a line the side does not have (a removed line seen from the new side, an added line from the old). */
+    number: z.number().int().min(1).nullable(),
+    mark: z.enum(['+', '-', ' ']),
+    text: z.string().max(EDITOR_LIMITS.lineMaxChars),
+    selected: z.boolean(),
+  })
+  .strict();
+export type SnapshotLine = z.output<typeof snapshotLineSchema>;
+
+/** The context captured when a thread is created and taken again when it is re-anchored (0047 section 5.8). */
+export const anchorSnapshotSchema = z
+  .object({
+    version: z.literal(1),
+    baseCommit: sha,
+    checkpointCommit: sha,
+    /** `refs/agide/review/<changeset id>`. */
+    ref: z.string().min(1).max(200),
+    /** Agent text. */
+    path: z.string().min(1).max(4_096),
     side: z.enum(['new', 'old']),
-    line: z.number().int().min(1),
-    hunkHash: hash,
-    body: z.string().min(1).max(4_000),
-    state: z.enum(['draft', 'sent']),
-    /** The decision id of the send-back. */
+    startLine: z.number().int().min(1),
+    endLine: z.number().int().min(1),
+    /** `@@ -a,b +c,d @@ <section>` of the hunk; the section is agent text. */
+    hunkHeader: z.string().max(1_000).nullable(),
+    lines: z.array(snapshotLineSchema).max(200),
+    wholeHunk: z.boolean(),
+    /** Selected lines left out in the middle of a long range. */
+    elided: z.number().int().min(0),
+    symbol: symbolHitSchema.optional(),
+    selectedSha256: hash,
+  })
+  .strict();
+export type AnchorSnapshot = z.output<typeof anchorSnapshotSchema>;
+
+/** The snapshot of a thread that a comment of the earlier schema became; the manager takes the context again from the stored hunk. */
+export const legacySnapshotSchema = z.object({ version: z.literal(1), legacy: z.literal(true), commentId: z.string().min(1) }).strict();
+export type LegacySnapshot = z.output<typeof legacySnapshotSchema>;
+
+/** The snapshot of a file or changeset thread: no code context is kept for it. */
+export const noContextSnapshotSchema = z.object({ version: z.literal(1), context: z.literal('none') }).strict();
+export type NoContextSnapshot = z.output<typeof noContextSnapshotSchema>;
+
+export const THREAD_LEVELS = ['line', 'file', 'changeset'] as const;
+export type ThreadLevel = (typeof THREAD_LEVELS)[number];
+
+export const threadAnchorSchema = z.discriminatedUnion('level', [
+  z
+    .object({
+      level: z.literal('line'),
+      filePath: z.string().min(1).max(4_096),
+      fileIdx: z.number().int().min(0),
+      side: z.enum(['new', 'old']),
+      startLine: z.number().int().min(1),
+      endLine: z.number().int().min(1),
+      hunkHash: hash.nullable(),
+    })
+    .strict()
+    .refine((anchor) => anchor.endLine >= anchor.startLine && anchor.endLine - anchor.startLine < EDITOR_LIMITS.rangeMaxLines, `a range has at most ${String(EDITOR_LIMITS.rangeMaxLines)} lines`)
+    .refine((anchor) => anchor.side === 'new' || anchor.hunkHash !== null, 'a line on the old side lies in a hunk'),
+  z.object({ level: z.literal('file'), filePath: z.string().min(1).max(4_096), fileIdx: z.number().int().min(0) }).strict(),
+  z.object({ level: z.literal('changeset') }).strict(),
+]);
+export type ThreadAnchor = z.output<typeof threadAnchorSchema>;
+
+export const MESSAGE_ID_PATTERN = /^tm_[0-9a-f]{12}$/;
+
+/** One message of a thread: the user's (`draft`, then `sent`) or the agent's (`received`). */
+export const threadMessageSchema = z
+  .object({
+    id: z.string().regex(MESSAGE_ID_PATTERN, "'tm_' and 12 lower-case hex characters"),
+    author: z.enum(['user', 'agent']),
+    /** The agent's session, for an agent message. */
+    sessionId: z.string().min(1).nullable(),
+    /** User text, or agent text (untrusted). */
+    body: z.string().min(1).max(EDITOR_LIMITS.userMessageMaxChars),
+    replyState: z.enum(['done', 'not_done', 'question']).nullable(),
+    state: z.enum(['draft', 'sent', 'received']),
+    /** The decision id of the send-back that carried a user message. */
     sentIn: z.string().nullable(),
     createdAt: isoTime,
   })
   .strict()
-  .refine((comment) => (comment.state === 'sent') === (comment.sentIn !== null), 'a sent comment names its send-back');
-export type CommentRecord = z.output<typeof commentSchema>;
+  .refine((message) => (message.author === 'agent') === (message.state === 'received'), 'an agent message is received and a user message is not')
+  .refine((message) => (message.author === 'agent') === (message.sessionId !== null && message.replyState !== null), 'an agent message names its session and its reply state, a user message neither')
+  .refine((message) => message.author === 'user' || message.body.length <= EDITOR_LIMITS.replyMaxChars, `a reply has at most ${String(EDITOR_LIMITS.replyMaxChars)} characters`)
+  .refine((message) => (message.state === 'sent') === (message.sentIn !== null), 'a sent message names its send-back');
+export type ThreadMessage = z.output<typeof threadMessageSchema>;
+
+/** A conversation anchored at a place in a changeset (0047 sections 5.8 and 5.10). */
+export const threadSchema = z
+  .object({
+    id: z.string().regex(THREAD_ID_PATTERN, "'th_' and 12 lower-case hex characters"),
+    /** `<swarm id>/<agent>`: threads carry across that agent's changesets, like seen marks. */
+    scope: z.string().min(3),
+    /** Where it was started. */
+    changesetId: changesetIdSchema,
+    /** The changeset its anchor is for; the line numbers of the anchor and the snapshot refer to its checkpoint. */
+    anchoredIn: changesetIdSchema,
+    anchor: threadAnchorSchema,
+    snapshot: z.union([anchorSnapshotSchema, noContextSnapshotSchema, legacySnapshotSchema]),
+    /** The view's "was here" after a move. */
+    previousSnapshot: anchorSnapshotSchema.optional(),
+    anchorState: z.enum(['current', 'moved', 'outdated']),
+    state: z.enum(['draft', 'open', 'resolved']),
+    messages: z.array(threadMessageSchema),
+    createdAt: isoTime,
+    updatedAt: isoTime,
+    resolvedAt: isoTime.nullable(),
+  })
+  .strict()
+  .refine((thread) => (thread.state === 'resolved') === (thread.resolvedAt !== null), 'a resolved thread has its time and no other has');
+export type ThreadRecord = z.output<typeof threadSchema>;
 
 export const SEEN_LEVELS = ['summary', 'file', 'hunk'] as const;
 export type SeenLevel = (typeof SEEN_LEVELS)[number];

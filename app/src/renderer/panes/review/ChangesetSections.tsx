@@ -1,4 +1,4 @@
-import type { ChangesetFile, CheckRecord, Claim, CommentRecord, ReviewReport, ReviewRunRecord, StoredReason } from '../../../core/review/schemas';
+import type { ChangesetFile, CheckRecord, Claim, ReviewReport, ReviewRunRecord, StoredReason } from '../../../core/review/schemas';
 import type { ChangesetDetail } from '../../../core/review/types';
 import { Button } from '../../ui/Button';
 import { Chip } from '../../ui/Chip';
@@ -22,6 +22,7 @@ import {
   sortReasons,
   statusWord,
   VERDICT_WORDS,
+  type LineDraft,
 } from './reviewModel';
 
 const UNSEEN_LABEL = 'Not seen';
@@ -237,8 +238,8 @@ export function FilesTable({ detail, onOpen }: { readonly detail: ChangesetDetai
 
 export interface DraftsPanelProps {
   readonly detail: ChangesetDetail;
-  readonly live: readonly CommentRecord[];
-  readonly outdated: readonly CommentRecord[];
+  readonly live: readonly LineDraft[];
+  readonly outdated: readonly LineDraft[];
   readonly onDelete: (commentId: string) => void;
   readonly interactive: boolean;
 }
@@ -246,11 +247,11 @@ export interface DraftsPanelProps {
 /** The batch: every draft comment of this changeset, sent together with the next send-back. */
 export function DraftsPanel({ detail, live, outdated, onDelete, interactive }: DraftsPanelProps) {
   if (live.length === 0 && outdated.length === 0) return <p className="review-muted" data-testid="review-no-drafts">No draft comments. Open a file and comment on a line to add one.</p>;
-  const path = (comment: CommentRecord): string => {
+  const path = (comment: LineDraft): string => {
     const file = detail.files.find((candidate) => candidate.idx === comment.fileIdx);
     return plainText(file?.newPath ?? file?.oldPath ?? `file ${comment.fileIdx}`);
   };
-  const row = (comment: CommentRecord, stale: boolean) => (
+  const row = (comment: LineDraft, stale: boolean) => (
     <li key={comment.id} className="review-draft" data-testid="review-draft-row" data-outdated={stale || undefined}>
       <div className="review-draft-head">
         <code>{`${path(comment)}:${comment.line}`}</code>

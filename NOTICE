@@ -97,3 +97,16 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Monaco Editor (monaco-editor)
+https://github.com/microsoft/monaco-editor
+The editor of the interface is Monaco, under the MIT License, Copyright (c) Microsoft Corporation. The package carries its own
+LICENSE and ThirdPartyNotices.txt, which list the components it includes; those notices apply to the Monaco files that ship
+with the app.
+
+Codicons (shipped inside monaco-editor)
+https://github.com/microsoft/vscode-codicons
+Monaco draws the icons of its own widgets (find, folding, the diff editor) with the codicon font. The codicons are Copyright
+(c) Microsoft Corporation and licensed under the Creative Commons Attribution 4.0 International License (CC BY 4.0,
+https://creativecommons.org/licenses/by/4.0/); the code of the repository is under the MIT License. The font is not listed in
+the ThirdPartyNotices.txt of Monaco 0.57.0, so this line gives its attribution. The icons of the app's own interface stay Lucide.

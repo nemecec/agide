@@ -14,6 +14,7 @@ export const PANE_TYPES = {
   swarm: 'agide/swarm',
   review: 'agide/review',
   tasks: 'agide/tasks',
+  file: 'agide/file',
 } as const;
 
 export type FirstPartyPaneType = (typeof PANE_TYPES)[keyof typeof PANE_TYPES];
@@ -104,6 +105,24 @@ export const FIRST_PARTY_MANIFEST = {
       configSchema: { type: 'object', properties: { folderId: { type: 'string' } } },
       inputs: { node: { contextKey: 'node.current', required: false } },
       size: { minWidth: 280, preferredWidth: 400 },
+    },
+    {
+      type: PANE_TYPES.file,
+      title: 'File',
+      tier: 'builtin',
+      configVersion: 1,
+      configSchema: {
+        type: 'object',
+        properties: {
+          root: {
+            type: 'object',
+            properties: { kind: { type: 'string', enum: ['mount', 'worktree'] }, mountId: { type: 'string' }, swarmId: { type: 'string' }, agent: { type: 'string' } },
+            required: ['kind'],
+          },
+          path: { type: 'string', maxLength: 4096 },
+        },
+      },
+      size: { minWidth: 320, preferredWidth: 560 },
     },
   ],
 } as const;

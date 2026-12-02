@@ -71,6 +71,7 @@ export function detailForCaller(detail: ChangesetDetail, caller: ReviewCaller): 
     reasons: detail.reasons.map((reason) => ({ ...reason, evidence: evidenceFor(reason.id, reason.evidence) })),
     runs: detail.runs.map((run) => ({ ...run, sessionId: undefined, pid: undefined })),
     decisions: detail.decisions.map((decision) => ({ ...decision, actorSessionId: undefined, reason: decision.reason === null ? null : cleanLine(decision.reason).slice(0, 300) })),
-    comments: detail.comments.map((comment) => ({ ...comment, body: quotedValue(comment.body, 1_000) })),
+    // The user's threads are words to the working agent that it reads through the send-back only; no session caller sees them.
+    threads: undefined,
   };
 }

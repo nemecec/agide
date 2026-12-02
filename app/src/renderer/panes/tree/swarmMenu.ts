@@ -5,6 +5,7 @@ import type { MenuEntry } from '../ContextMenu';
 import { agentControls, findAgent, groupControls } from '../swarm/swarmModel';
 import { interruptAgent, pauseSwarm, resumeSwarm } from '../swarm/swarmActions';
 import { openSwarmDialog } from '../swarm/swarmDialogStore';
+import { openFilePane } from '../files/openFilePane';
 import { openReviewPane } from '../review/openReviewPane';
 import { openSwarmPane } from '../swarm/openSwarmPane';
 import { currentSwarms } from '../swarm/useSwarms';
@@ -39,6 +40,7 @@ export function swarmMenuEntries(node: TreeNode): MenuEntry[] {
     { label: 'Interrupt', icon: ACTION_ICONS.pause.icon, disabled: !controls.interrupt, run: () => void interruptAgent(swarm.id, agent.name) },
     { label: 'Open swarm', run: () => void openSwarmPane(swarm.id) },
     { label: 'Review work', icon: PANE_ICONS.review.icon, disabled: agent.workspace !== 'worktree', run: () => void openReviewPane(swarm.id) },
+    { label: 'Open files', disabled: agent.workspace !== 'worktree', run: () => void openFilePane({ kind: 'worktree', swarmId: swarm.id, agent: agent.name }) },
     { label: 'Stop agent…', icon: ACTION_ICONS.stop.icon, danger: true, disabled: !controls.stop, run: () => openSwarmDialog({ kind: 'stop-agent', swarmId: swarm.id, agent: agent.name }) },
   ];
 }

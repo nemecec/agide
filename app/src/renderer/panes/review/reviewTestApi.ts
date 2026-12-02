@@ -1,5 +1,5 @@
 import type { ChangesetDetail, ChangesetSummary } from '../../../core/review/types';
-import type { CommentRecord, Hunk } from '../../../core/review/schemas';
+import type { Hunk, ThreadRecord } from '../../../core/review/schemas';
 import { installFakeApi, type FakeApi } from '../../testing/fakeApi';
 
 export interface ReviewServer {
@@ -13,7 +13,7 @@ export interface ReviewServer {
 
 /**
  * `window.api` for the review views: the answers of `review_get`, `review_list`, `review_seen` and
- * `review_comment` follow the server's state, and every other review command answers `{}` unless a responder is
+ * `review_thread` follow the server's state, and every other review command answers `{}` unless a responder is
  * given. A seen mark adds the hunk hash to the seen state, as the manager's mark does.
  */
 export function installReviewApi(state: { detail: ChangesetDetail; hunks?: Hunk[]; list?: ChangesetSummary[] }, responders: Record<string, unknown> = {}): ReviewServer {
@@ -54,27 +54,38 @@ export function installReviewApi(state: { detail: ChangesetDetail; hunks?: Hunk[
       }
       return {};
     },
-    review_comment: (input: unknown) => {
-      const body = input as { commentId?: string; delete?: true; file?: number; side?: 'new' | 'old'; line?: number; body?: string };
-      if (body.delete === true) {
-        server.detail = { ...server.detail, comments: server.detail.comments.filter((comment) => comment.id !== body.commentId) };
+    review_thread: (input: unknown) => {
+      const body = input as { action: string; threadId?: string; anchor?: { file?: number; side?: 'new' | 'old'; startLine?: number }; body?: string };
+      if (body.action === 'delete') {
+        server.detail = { ...server.detail, threads: server.detail.threads.filter((thread) => thread.id !== body.threadId) };
         return { deleted: true };
       }
-      const hunk = server.hunks.find((candidate) => candidate.fileIdx === body.file);
-      const comment: CommentRecord = {
-        id: `draft${++draftNo}`,
+      const hunk = server.hunks.find((candidate) => candidate.fileIdx === body.anchor?.file);
+      const created = `draft${++draftNo}`;
+      const thread: ThreadRecord = {
+        id: created,
+        scope: `${server.detail.changeset.swarmId}/${server.detail.changeset.agent}`,
         changesetId: server.detail.changeset.id,
-        fileIdx: body.file ?? 0,
-        side: body.side ?? 'new',
-        line: body.line ?? 1,
-        hunkHash: hunk?.hunkHash ?? '',
-        body: body.body ?? '',
+        anchoredIn: server.detail.changeset.id,
+        anchor: {
+          level: 'line',
+          filePath: server.detail.files.find((file) => file.idx === body.anchor?.file)?.newPath ?? 'src/a.ts',
+          fileIdx: body.anchor?.file ?? 0,
+          side: body.anchor?.side ?? 'new',
+          startLine: body.anchor?.startLine ?? 1,
+          endLine: body.anchor?.startLine ?? 1,
+          hunkHash: hunk?.hunkHash ?? null,
+        },
+        snapshot: { version: 1, context: 'none' },
+        anchorState: 'current',
         state: 'draft',
-        sentIn: null,
+        messages: [{ id: 'tm_000000000001', author: 'user', sessionId: null, body: body.body ?? '', replyState: null, state: 'draft', sentIn: null, createdAt: '2026-11-21T10:00:00.000Z' }],
         createdAt: '2026-11-21T10:00:00.000Z',
+        updatedAt: '2026-11-21T10:00:00.000Z',
+        resolvedAt: null,
       };
-      server.detail = { ...server.detail, comments: [...server.detail.comments, comment] };
-      return comment;
+      server.detail = { ...server.detail, threads: [...server.detail.threads, thread] };
+      return thread;
     },
     ...responders,
   });

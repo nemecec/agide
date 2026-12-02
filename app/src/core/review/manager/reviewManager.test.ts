@@ -1,6 +1,7 @@
 import { InMemoryAgentRuntime } from '../../swarm/runtime/InMemoryAgentRuntime';
 import { FakeCheckExecutor, FakeMerger, FakeReviewBudget, FakeRiskRules, FakeSendBackChannel, InMemorySwarmFacts } from '../fakes/fakes';
 import { InMemoryReviewerRuntime } from '../reviewer/InMemoryReviewerRuntime';
+import { FakeBlobReader, FakeUserEdits } from '../threads/threadFixtures';
 import { reportReviewInputSchema } from '../schemas';
 import { InMemoryChangesetStore } from '../store/InMemoryChangesetStore';
 import { sqliteHarness } from '../store/sqliteHarness';
@@ -29,7 +30,9 @@ async function build(create: (store: ChangesetStore, deps: Omit<InMemoryReviewMa
   const budget = new FakeReviewBudget(10);
   const sendBack = new FakeSendBackChannel();
   const merger = new FakeMerger();
-  manager = create(store, { facts, rules, checks, reviewer, budget, sendBack, merger });
+  const blobs = new FakeBlobReader();
+  const userEdits = new FakeUserEdits();
+  manager = create(store, { facts, rules, checks, reviewer, budget, sendBack, merger, blobs, userEdits });
   return {
     manager,
     facts,
@@ -39,6 +42,8 @@ async function build(create: (store: ChangesetStore, deps: Omit<InMemoryReviewMa
     sendBack,
     merger,
     agents,
+    blobs,
+    userEdits,
     setReviewer: (next) => {
       script = next;
     },

@@ -136,7 +136,7 @@ describe('review over a real swarm manager', () => {
     const [one, two] = rig.manager.status(started.swarmId, UI_SWARM).agents;
     expect(facts.swarm(started.swarmId)?.defaultTarget, 'a commit id is no merge target').toBeUndefined();
     expect(facts.agentOf(two!.sessionId!), 'the readonly agent').toMatchObject({ workspace: 'readonly' });
-    const reportAs = (sessionId: string) => manager.reportOutcome({ summary: 'all good', confidence: 'high', testsRun: [], unverified: [] }, { kind: 'session', sessionId, folderId: started.folderId });
+    const reportAs = (sessionId: string) => manager.reportOutcome({ summary: 'all good', confidence: 'high', testsRun: [], unverified: [], replies: [] }, { kind: 'session', sessionId, folderId: started.folderId });
     expect(() => reportAs(two!.sessionId!), 'a readonly agent has no work to claim').toThrow(/worktree/);
     expect(reportAs(one!.sessionId!), 'the worktree agent may').toMatchObject({ recorded: true });
 
@@ -172,13 +172,13 @@ describe('review over a real swarm manager', () => {
     await manager.submit(unit);
     await until(() => store.get(unit.id)?.state === 'in_review' || store.get(unit.id)?.state === 'awaiting_human', 'the pipeline');
     const current = store.get(unit.id)!;
-    manager.comment({ changesetId: unit.id, file: 0, side: 'new', line: 1, body: 'use a better name' }, UI);
+    await manager.thread({ action: 'create', changesetId: unit.id, anchor: { level: 'line', file: 0, side: 'new', startLine: 1, endLine: 1 }, body: 'use a better name' }, UI);
     const launches = rig.runtime.launches.length;
     const moved = await manager.sendBack({ changesetId: unit.id, expectedHash: current.contentHash, message: 'please rename it' }, UI);
     expect(moved.state, 'sent back').toBe('sent_back');
     await until(() => rig.runtime.launches.length > launches || rig.manager.status(swarmId, UI_SWARM).agents[0]?.state === 'running', 'the agent to resume');
     expect(JSON.stringify(rig.runtime.launches.at(-1)), 'the resume carries the user message and the comment').toEqual(expect.stringContaining('use a better name'));
-    expect(store.comments(unit.id).map((comment) => comment.state), 'the comment is marked sent').toEqual(['sent']);
+    expect(store.threads(`${swarmId}/one`).flatMap((thread) => thread.messages.map((message) => message.state)), 'the comment is marked sent').toEqual(['sent']);
   });
 
   it('carries the permission denials of the agent into the capture facts, so run.denials can fire', async () => {

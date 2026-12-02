@@ -6,7 +6,6 @@ import type {
   ChangesetId,
   ChangesetRecord,
   CheckRecord,
-  CommentRecord,
   DecisionRecord,
   Hunk,
   PolicySnapshot,
@@ -15,7 +14,9 @@ import type {
   ReviewRunRecord,
   SeenMark,
   StoredReason,
+  ThreadRecord,
 } from '../schemas';
+import { threadSchema } from '../schemas';
 import { ReviewError, type ChangesetFilter, type ChangesetStore, type ChangesetUpdate, type TestRunStore } from '../types';
 
 const byNewest = (a: ChangesetRecord, b: ChangesetRecord): number => b.createdAt.localeCompare(a.createdAt) || b.seq - a.seq;
@@ -35,7 +36,7 @@ export class InMemoryChangesetStore implements ChangesetStore, TestRunStore {
   private readonly checkRows = new Map<string, CheckRecord>();
   private readonly runRows = new Map<string, ReviewRunRecord>();
   private readonly reportRows = new Map<string, ReviewReport>();
-  private readonly commentRows = new Map<string, CommentRecord>();
+  private readonly threadRows = new Map<string, ThreadRecord>();
   private readonly seenRows = new Map<string, SeenMark>();
   private readonly testRuns = new Map<string, { summary: TestRunSummary; failures: TestFailure[]; listPath: string | null; sets: FailureSets | null }>();
   private readonly baselines = new Map<string, Baseline>();
@@ -224,28 +225,26 @@ export class InMemoryChangesetStore implements ChangesetStore, TestRunStore {
       .map((report) => structuredClone(report));
   }
 
-  putComment(comment: CommentRecord): void {
-    this.commentRows.set(comment.id, structuredClone(comment));
+  putThread(thread: ThreadRecord): void {
+    const parsed = threadSchema.safeParse(thread);
+    if (!parsed.success) throw new ReviewError('refused', `the thread is refused: ${parsed.error.issues.map((issue) => issue.message).join('; ')}`);
+    if (!this.changesets.has(thread.changesetId) || !this.changesets.has(thread.anchoredIn)) throw new ReviewError('refused', 'a thread names a changeset the store does not have');
+    const taken = new Set([...this.threadRows.values()].filter((other) => other.id !== thread.id).flatMap((other) => other.messages.map((message) => message.id)));
+    if (thread.messages.some((message) => taken.has(message.id))) throw new ReviewError('refused', 'a message id is used by another thread');
+    this.threadRows.set(thread.id, structuredClone(thread));
   }
 
-  comment(commentId: string): CommentRecord | undefined {
-    const found = this.commentRows.get(commentId);
+  thread(threadId: string): ThreadRecord | undefined {
+    const found = this.threadRows.get(threadId);
     return found === undefined ? undefined : structuredClone(found);
   }
 
-  deleteComment(commentId: string): boolean {
-    return this.commentRows.delete(commentId);
+  threads(scope: string): ThreadRecord[] {
+    return [...this.threadRows.values()].filter((thread) => thread.scope === scope).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)).map((thread) => structuredClone(thread));
   }
 
-  comments(id: ChangesetId): CommentRecord[] {
-    return [...this.commentRows.values()].filter((comment) => comment.changesetId === id).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((comment) => structuredClone(comment));
-  }
-
-  markSent(commentIds: readonly string[], decisionId: string): void {
-    for (const id of commentIds) {
-      const found = this.commentRows.get(id);
-      if (found !== undefined && found.state === 'draft') this.commentRows.set(id, { ...found, state: 'sent', sentIn: decisionId });
-    }
+  deleteThread(threadId: string): boolean {
+    return this.threadRows.delete(threadId);
   }
 
   putSeen(mark: SeenMark): void {

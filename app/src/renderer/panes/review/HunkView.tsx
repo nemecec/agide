@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { VisuallyHidden } from 'radix-ui';
-import type { ChangesetFile, CommentRecord, Hunk, StoredFinding } from '../../../core/review/schemas';
+import type { ChangesetFile, Hunk, StoredFinding } from '../../../core/review/schemas';
 import { Button } from '../../ui/Button';
 import { Chip } from '../../ui/Chip';
 import { TextArea } from '../../ui/Field';
@@ -10,13 +10,14 @@ import { Notice } from '../../ui/Notice';
 import { FindingView } from './FindingView';
 import { GLYPHS, KIND_WORDS, LINE_PAGE, anchorOfLine, page, parseHunkLines, type DiffLine } from './hunkModel';
 import { plainText } from './plainText';
+import type { LineDraft } from './reviewModel';
 import { useDwell } from './useDwell';
 
 export interface HunkViewProps {
   readonly hunk: Hunk;
   readonly file: Pick<ChangesetFile, 'idx'>;
   readonly findings: readonly StoredFinding[];
-  readonly drafts: readonly CommentRecord[];
+  readonly drafts: readonly LineDraft[];
   readonly seen: boolean;
   /** False for a changeset that no longer takes decisions: no seen marks, no comments. */
   readonly interactive: boolean;
@@ -138,7 +139,7 @@ interface LineRowsProps {
   readonly canComment: boolean;
   readonly composing: boolean;
   readonly findings: readonly StoredFinding[];
-  readonly drafts: readonly CommentRecord[];
+  readonly drafts: readonly LineDraft[];
   readonly interactive: boolean;
   readonly error: string | undefined;
   readonly onOpenComposer: () => void;
@@ -207,7 +208,7 @@ function LineRows({ line, canComment, composing, findings, drafts, interactive, 
   );
 }
 
-function DraftRow({ draft, interactive, onDelete }: { readonly draft: CommentRecord; readonly interactive: boolean; readonly onDelete: (commentId: string) => Promise<void> }) {
+function DraftRow({ draft, interactive, onDelete }: { readonly draft: LineDraft; readonly interactive: boolean; readonly onDelete: (commentId: string) => Promise<void> }) {
   return (
     <div className="review-draft" data-testid="review-draft">
       <div className="review-draft-head">

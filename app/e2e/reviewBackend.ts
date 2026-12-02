@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { Page } from '@playwright/test';
+import { FILE_COMMAND_INPUTS } from '../src/core/files/commands';
 import { REVIEW_COMMAND_INPUTS, type ReviewCommandId } from '../src/core/review/commands';
 import { captureFixture, policySnapshot, type FixtureFile } from '../src/core/review/fakes/fixtures';
 import { catalogueReason, FakeCheckExecutor, FakeMerger, FakeReviewBudget, FakeRiskRules, FakeSendBackChannel, InMemorySwarmFacts } from '../src/core/review/fakes/fakes';
@@ -8,6 +9,7 @@ import { reviewPolicySchema } from '../src/core/review/policy/schema';
 import { InMemoryReviewerRuntime, REPORT_REVIEW_TOOL } from '../src/core/review/reviewer/InMemoryReviewerRuntime';
 import { reportReviewInputSchema, type ChangesetRecord, type FileKind } from '../src/core/review/schemas';
 import { InMemoryChangesetStore } from '../src/core/review/store/InMemoryChangesetStore';
+import { FakeBlobReader, FakeUserEdits } from '../src/core/review/threads/threadFixtures';
 import { ReviewError, REVIEW_ITEM_ORIGIN, type ReviewManager, type ReviewRunRequest } from '../src/core/review/types';
 import { SWARM_COMMAND_INPUTS } from '../src/core/swarm/commands';
 import { InMemoryAgentRuntime } from '../src/core/swarm/runtime/InMemoryAgentRuntime';
@@ -24,6 +26,10 @@ export interface ReviewBackend {
   readonly checks: FakeCheckExecutor;
   readonly rules: FakeRiskRules;
   readonly sendBack: FakeSendBackChannel;
+  /** The text of the blobs of a changeset's files, for `review_file_text` and the context of threads outside the hunks. */
+  readonly blobs: FakeBlobReader;
+  /** The files the user saved in a worktree (`file_user_edits`), which the send-back names. */
+  readonly userEdits: FakeUserEdits;
   /** The reviewer's next report, as the fields of `report_review` without the changeset id. */
   setReport(report: Record<string, unknown>): void;
   /** What the agent captures next: files with one body per hunk. Resolves once the pipeline has stopped. */
@@ -48,6 +54,8 @@ export async function createReviewBackend(options: { readonly goal?: string; rea
   const swarmId = 'sw1';
   const agents = new InMemoryAgentRuntime();
   const store = new InMemoryChangesetStore();
+  const blobs = new FakeBlobReader();
+  const userEdits = new FakeUserEdits();
   let report: Record<string, unknown> = { verdict: 'revise', claimCheck: 'partly', summary: 'The validation misses an empty name.', findings: [] };
   let manager: InMemoryReviewManager | undefined;
   const reviewer = new InMemoryReviewerRuntime({
@@ -66,7 +74,7 @@ export async function createReviewBackend(options: { readonly goal?: string; rea
   const rules = new FakeRiskRules();
   const sendBack = new FakeSendBackChannel();
   store.putPolicy(POLICY);
-  manager = new InMemoryReviewManager({ store, facts, rules, checks, reviewer, budget: new FakeReviewBudget(10), sendBack, merger: new FakeMerger() });
+  manager = new InMemoryReviewManager({ store, facts, rules, checks, reviewer, budget: new FakeReviewBudget(10), sendBack, merger: new FakeMerger(), blobs, userEdits });
   const live = manager;
 
   const waitSettled = async (id: string): Promise<ChangesetRecord> => {
@@ -82,6 +90,8 @@ export async function createReviewBackend(options: { readonly goal?: string; rea
   return {
     manager: live,
     swarmId,
+    blobs,
+    userEdits,
     checks,
     rules,
     sendBack,
@@ -151,6 +161,10 @@ async function answer(backend: ReviewBackend, id: string, input: unknown): Promi
       const { target, ...rest } = SWARM_COMMAND_INPUTS.swarm_merge.parse(input);
       return { ok: true, value: await manager.merge({ ...rest, ...(target === undefined ? {} : { target }) }, ui) };
     }
+    if (id === 'file_user_edits') {
+      const { swarmId, agent } = FILE_COMMAND_INPUTS.file_user_edits.parse(input);
+      return { ok: true, value: backend.userEdits.userEdits(swarmId, agent) };
+    }
     const schema = REVIEW_COMMAND_INPUTS[id as ReviewCommandId];
     const parsed = schema.parse(input) as never;
     const value = await {
@@ -159,8 +173,9 @@ async function answer(backend: ReviewBackend, id: string, input: unknown): Promi
       review_get: () => manager.get(parsed, ui),
       review_accept: async () => ({ changeset: await manager.accept(parsed, ui) }),
       review_reject: async () => ({ changeset: await manager.reject(parsed, ui) }),
-      review_send_back: async () => ({ changeset: await manager.sendBack(parsed, ui) }),
-      review_comment: () => manager.comment(parsed, ui),
+      review_send_back: async () => ((parsed as { preview?: boolean }).preview === true ? { preview: manager.sendBackPreview(parsed, ui) } : { changeset: await manager.sendBack(parsed, ui) }),
+      review_thread: () => manager.thread(parsed, ui),
+      review_file_text: () => manager.fileText(parsed, ui),
       review_escalate: async () => ({ changeset: await manager.escalate(parsed, ui) }),
       review_demote: () => manager.demote(parsed, ui),
       review_seen: () => manager.seen(parsed, ui),
@@ -188,7 +203,7 @@ export async function attachReviewBackend(page: Page, backend: ReviewBackend): P
     const review = (command: string, input: unknown): Promise<unknown> => scope[`__agideReview${suffix}`](command, input);
     const wrapped = {
       invoke: async (command: string, input?: unknown) => {
-        if (command.startsWith('review_') || command === 'swarm_merge') return review(command, input);
+        if (command.startsWith('review_') || command === 'swarm_merge' || command === 'file_user_edits') return review(command, input);
         const result = await original.invoke(command, input);
         if (command !== 'inbox_list' || !result.ok) return result;
         const extra = (await scope[`__agideInbox${suffix}`]()) as unknown[];

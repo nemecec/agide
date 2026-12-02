@@ -3,6 +3,7 @@ import type { AgentsService } from '../core/agents/index';
 import type { LayoutService } from '../core/blocks/index';
 import type { BrowserService } from '../core/browser/index';
 import type { CommandRegistry } from '../core/commands/index';
+import type { FileService } from '../core/files/index';
 import type { AppEventBus } from '../core/events/index';
 import type { HookEndpoint } from '../core/hooks/index';
 import type { AskService, InboxService, NoticeDelivery } from '../core/inbox/index';
@@ -73,7 +74,7 @@ export interface Desktop {
 
 /**
  * Services the modules provide, in init order (0029, 0038, 0041, 0043, 0044): profile, tree, mcp, hooks, permissions, session,
- * layout, theme, inbox, ask, access, browser, agents, tasks, swarm, review, notes, mounts. `delivery` is shared by `ask` and `access`.
+ * layout, theme, inbox, ask, access, browser, agents, tasks, swarm, review, notes, mounts, files. `delivery` is shared by `ask` and `access`.
  */
 export interface Services {
   readonly profile: ProfileService;
@@ -95,6 +96,7 @@ export interface Services {
   readonly review: ReviewModuleService;
   readonly notes: NoteService;
   readonly mounts: MountService;
+  readonly files: FileService;
 }
 
 export interface ModuleHandle<S> {

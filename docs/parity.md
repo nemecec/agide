@@ -45,6 +45,13 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `browser_view_place` | none | no | ok |
 | `browser_views_resume` | none | no | ok |
 | `browser_views_suspend` | none | no | ok |
+| `editor_settings` | bound | no | exempt: view settings of the user's editor; agents have no editor |
+| `file_list_dir` | bound | no | exempt: the user's file browser; agents use mount_list_dir or their own tools |
+| `file_read` | bound | no | exempt: the user's editor |
+| `file_unwatch` | bound | no | exempt: the user's open editors |
+| `file_user_edits` | bound | no | exempt: the review view |
+| `file_watch` | bound | no | exempt: the user's open editors |
+| `file_write` | bound | no | exempt: the user's editor; agents write through mount_write or their own tools |
 | `hook_approval_answer` | bound | no | exempt: Agents never answer permission requests; the user does. |
 | `inbox_answer` | bound | no | exempt: Only the user answers questions; an agent must not answer for the user. |
 | `inbox_ask` | none | yes | ok |
@@ -130,15 +137,16 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `review_base_rerun` | bound | no | exempt: a base result is the user's precondition; an agent could rerun a flaky base until it reads green |
 | `review_base_status` | bound | yes | ok |
 | `review_base_verdict` | bound | no | exempt: the start dialog's view for the user; agents see their swarm's base through review_base_status |
-| `review_comment` | bound | no | exempt: line comments are the user's words to the agent |
 | `review_demote` | bound | no | exempt: agents never decide reviews |
 | `review_escalate` | bound | no | exempt: agents use review_request_escalation |
+| `review_file_text` | bound | no | exempt: the review view's full file text; agents read their own checkout |
 | `review_get` | bound | yes | ok |
 | `review_list` | bound | yes | ok |
 | `review_reject` | bound | no | exempt: agents never decide reviews |
 | `review_request_escalation` | none | yes | ok |
 | `review_seen` | bound | no | exempt: seen marks record what the user looked at |
 | `review_send_back` | bound | no | exempt: agents never decide reviews |
+| `review_thread` | bound | no | exempt: comments are the user's words to the agent |
 | `session_close` | none | no | ok |
 | `session_create` | menu tree-node | no | exempt: Agents do not start Claude sessions; the user does. |
 | `session_get` | none | yes | ok |

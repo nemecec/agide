@@ -159,7 +159,7 @@ describe('swarm menu entries', () => {
   it('offers the agent controls on an agent leaf', async () => {
     await prime();
     const entries = swarmMenuEntries(leaf('session-impl'));
-    expect(labels(entries), 'leaf entries').toEqual(['Send message…', 'Interrupt', 'Open swarm', 'Review work', 'Stop agent…']);
+    expect(labels(entries), 'leaf entries').toEqual(['Send message…', 'Interrupt', 'Open swarm', 'Review work', 'Open files', 'Stop agent…']);
     await act(async () => entry(entries, 'Interrupt').run());
     expect(fake.invoke, 'interrupt one agent').toHaveBeenCalledWith('swarm_interrupt', { swarmId: 's1', agent: 'impl' });
     const queued = swarmMenuEntries(leaf('session-review'));

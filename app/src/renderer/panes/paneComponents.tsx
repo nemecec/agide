@@ -1,6 +1,7 @@
 import type { ComponentType } from 'react';
 import type { FirstPartyPaneType } from '../../core/blocks/firstParty';
 import { AgentHistoryPane } from './AgentHistoryPane';
+import { FilePane } from './files/FilePane';
 import { InboxPane } from './InboxPane';
 import { ObservationLogPane } from './ObservationLogPane';
 import type { PaneProps } from './paneTypes';
@@ -33,4 +34,5 @@ export const PANE_COMPONENTS: Partial<Record<FirstPartyPaneType, ComponentType<P
   'agide/swarm': SwarmPane,
   'agide/review': ReviewPane,
   'agide/tasks': TasksPane,
+  'agide/file': FilePane,
 };

@@ -1,0 +1,26 @@
+/* The marks and zones of the editor host (0047 section 5.3). w-monaco fills the rules; every colour is a token of 0035. */
+.agide-deco-hunk-seen {
+  border-left: 3px solid var(--agide-success-fg);
+}
+.agide-deco-hunk-unseen {
+  border-left: 3px solid var(--agide-warning-fg);
+}
+.agide-deco-thread {
+  background: var(--agide-accent-subtle);
+  border-left: 3px solid var(--agide-accent-text);
+}
+.agide-deco-finding-danger {
+  border-left: 3px solid var(--agide-danger-fg);
+}
+.agide-deco-finding-warning {
+  border-left: 3px solid var(--agide-warning-fg);
+}
+.agide-deco-finding-info {
+  border-left: 3px solid var(--agide-info-fg);
+}
+.agide-deco-agent-changed {
+  border-left: 3px solid var(--agide-info-fg);
+}
+.agide-deco-walk-focus {
+  outline: var(--agide-focus-width, 2px) solid var(--agide-focus-ring);
+}

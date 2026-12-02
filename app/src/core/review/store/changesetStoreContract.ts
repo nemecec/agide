@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { captureFixture, changesetRecord, policySnapshot, sha1Of, sha256Of } from '../fakes/fixtures';
 import type { Baseline, FailureSets, TestFailure, TestRunSummary } from '../reports/types';
-import { changesetFileSchema, changesetSchema, hunkSchema, type CheckRecord, type DecisionRecord, type ReviewReport, type ReviewRunRecord } from '../schemas';
+import { changesetFileSchema, changesetSchema, hunkSchema, type CheckRecord, type DecisionRecord, type ReviewReport, type ReviewRunRecord, type ThreadRecord } from '../schemas';
+import { agentReply, draftMessage, lineThread, snapshotFixture } from '../threads/threadFixtures';
 import type { ChangesetStore, TestRunStore } from '../types';
 
 export interface StoreHarness {
@@ -190,18 +191,65 @@ export function describeChangesetStoreContract(name: string, setup: () => Promis
       expect(h.store.reports(changeset.id).map((row) => row.id), 'one report').toEqual(['rep_1']);
     });
 
-    it('marks only draft comments sent and deletes a comment', () => {
-      const changeset = insert('one');
-      const comment = { id: 'c1', changesetId: changeset.id, fileIdx: 0, side: 'new' as const, line: 1, hunkHash: sha256Of('h'), body: 'why?', state: 'draft' as const, sentIn: null, createdAt: T(1) };
-      h.store.putComment(comment);
-      h.store.putComment({ ...comment, id: 'c2', createdAt: T(2) });
-      h.store.markSent(['c1'], 'd_send');
-      expect(h.store.comments(changeset.id).map((row) => [row.id, row.state, row.sentIn]), 'c1 sent, c2 draft').toEqual([
-        ['c1', 'sent', 'd_send'],
-        ['c2', 'draft', null],
-      ]);
-      expect(h.store.deleteComment('c2'), 'delete answers true').toBe(true);
-      expect(h.store.comment('c2'), 'the comment is gone').toBeUndefined();
+    describe('threads', () => {
+      const first = (rows: ReturnType<typeof insert>) => lineThread(rows, { createdAt: T(1), updatedAt: T(1) });
+
+      it('stores a thread with its messages in order and reads it back, also by scope', () => {
+        const changeset = insert('one');
+        const thread = first(changeset);
+        const reply = agentReply({ createdAt: T(3) });
+        const sent = draftMessage({ id: 'tm_000000000003', state: 'sent', sentIn: 'dec_1', createdAt: T(2) });
+        h.store.putThread({ ...thread, state: 'open', messages: [sent, reply] });
+        h.store.putThread(lineThread(changeset, { id: 'th_000000000002', scope: 'sw1/helper', createdAt: T(4) }));
+        expect(h.store.thread(thread.id), 'the thread with both messages in order').toEqual({ ...thread, state: 'open', messages: [sent, reply] });
+        expect(h.store.threads('sw1/worker').map((row) => row.id), 'only the scope of the agent').toEqual([thread.id]);
+        expect(h.store.thread('th_ffffffffffff'), 'an unknown id').toBeUndefined();
+      });
+
+      it('replaces the thread and its messages on a second put, and keeps the earlier snapshot of a moved thread', () => {
+        const changeset = insert('one');
+        const thread = first(changeset);
+        h.store.putThread({ ...thread, messages: [draftMessage(), draftMessage({ id: 'tm_000000000009', body: 'second', createdAt: T(2) })] });
+        const earlier = snapshotFixture(changeset, { startLine: 9, endLine: 9 });
+        h.store.putThread({ ...thread, anchorState: 'moved', previousSnapshot: earlier, messages: [draftMessage({ body: 'edited' })] });
+        const stored = h.store.thread(thread.id);
+        expect(stored?.messages.map((message) => message.body), 'the removed message is gone and the edit kept').toEqual(['edited']);
+        expect([stored?.anchorState, stored?.previousSnapshot], 'the earlier snapshot comes back').toEqual(['moved', earlier]);
+        expect(h.store.threads('sw1/worker'), 'still one thread').toHaveLength(1);
+      });
+
+      it('reads a thread of the earlier schema with its legacy snapshot and a file or changeset thread with no context', () => {
+        const changeset = insert('one');
+        h.store.putThread(first(changeset));
+        const message = (id: string) => [draftMessage({ id })];
+        h.store.putThread({ ...first(changeset), id: 'th_000000000002', messages: message('tm_000000000012'), anchor: { level: 'file', filePath: 'src/a.ts', fileIdx: 0 }, snapshot: { version: 1, context: 'none' }, createdAt: T(2), updatedAt: T(2) });
+        h.store.putThread({ ...first(changeset), id: 'th_000000000003', messages: message('tm_000000000013'), anchor: { level: 'changeset' }, snapshot: { version: 1, legacy: true, commentId: 'cmt_1' }, createdAt: T(3), updatedAt: T(3) });
+        const rows = h.store.threads('sw1/worker');
+        expect(rows.map((row) => row.anchor.level), 'the levels').toEqual(['line', 'file', 'changeset']);
+        expect([rows[1]?.snapshot, rows[2]?.snapshot], 'the other snapshots').toEqual([{ version: 1, context: 'none' }, { version: 1, legacy: true, commentId: 'cmt_1' }]);
+      });
+
+      it('deletes a thread with its messages and says whether there was one', () => {
+        const changeset = insert('one');
+        h.store.putThread(first(changeset));
+        expect(h.store.deleteThread('th_000000000001'), 'deleted').toBe(true);
+        expect(h.store.deleteThread('th_000000000001'), 'nothing left to delete').toBe(false);
+        expect(h.store.thread('th_000000000001'), 'gone').toBeUndefined();
+      });
+
+      it('refuses what the tables refuse: an unknown changeset, a range of 201 lines, an old-side thread outside a hunk, a resolved thread without a time, an agent message over 1000 characters, a sent message without a decision', () => {
+        const changeset = insert('one');
+        const thread = first(changeset);
+        const line = thread.anchor as Extract<ThreadRecord['anchor'], { level: 'line' }>;
+        expect(() => h.store.putThread({ ...thread, anchoredIn: 'cs_ffffffffffffffff' }), 'a changeset the store does not have').toThrow(expect.objectContaining({ code: 'refused' }));
+        expect(() => h.store.putThread({ ...thread, anchor: { ...line, endLine: line.startLine + 200 } }), 'a range of 201 lines').toThrow(expect.objectContaining({ code: 'refused' }));
+        expect(() => h.store.putThread({ ...thread, anchor: { ...line, side: 'old', hunkHash: null } }), 'an old-side thread without a hunk').toThrow(expect.objectContaining({ code: 'refused' }));
+        expect(() => h.store.putThread({ ...thread, state: 'resolved' }), 'resolved without a time').toThrow(expect.objectContaining({ code: 'refused' }));
+        expect(() => h.store.putThread({ ...thread, messages: [agentReply({ body: 'x'.repeat(1_001) })] }), 'an agent message over 1000 characters').toThrow(expect.objectContaining({ code: 'refused' }));
+        expect(() => h.store.putThread({ ...thread, messages: [draftMessage({ state: 'sent' })] }), 'a sent message without a decision').toThrow(expect.objectContaining({ code: 'refused' }));
+        expect(h.store.threads('sw1/worker'), 'nothing was stored').toEqual([]);
+        expect(() => h.store.putThread({ ...thread, anchor: { ...line, endLine: line.startLine + 199 } }), 'a range of 200 lines is allowed').not.toThrow();
+      });
     });
 
     it('replaces a seen mark of the same scope, level and hash and lists marks per scope', () => {

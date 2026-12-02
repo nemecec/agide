@@ -1,4 +1,5 @@
-import type { ChangesetFile, ChangesetRecord, CheckRecord, CommentRecord, Hunk, ReviewReport, ReviewRunRecord, StoredReason } from '../../../core/review/schemas';
+import type { ChangesetFile, ChangesetRecord, CheckRecord, Hunk, ReviewReport, ReviewRunRecord, StoredReason, ThreadRecord } from '../../../core/review/schemas';
+import type { LineDraft } from './reviewModel';
 import type { ChangesetDetail, ChangesetSummary } from '../../../core/review/types';
 
 /** Builders of review views for the tests of the review UI. Hashes and ids are derived from a number. */
@@ -140,7 +141,7 @@ export const reportRecord = (extra: Partial<ReviewReport> = {}): ReviewReport =>
   ...extra,
 });
 
-export const commentRecord = (extra: Partial<CommentRecord> = {}): CommentRecord => ({
+export const commentRecord = (extra: Partial<LineDraft> = {}): LineDraft => ({
   id: 'cm1',
   changesetId: CHANGESET,
   fileIdx: 0,
@@ -154,6 +155,25 @@ export const commentRecord = (extra: Partial<CommentRecord> = {}): CommentRecord
   ...extra,
 });
 
+/** A line thread with one draft message, as the manager stores a comment on a line. */
+export const threadRecord = (extra: Partial<LineDraft> = {}): ThreadRecord => {
+  const draft = commentRecord(extra);
+  return {
+    id: draft.id,
+    scope: 'sw1/worker',
+    changesetId: draft.changesetId,
+    anchoredIn: CHANGESET,
+    anchor: { level: 'line', filePath: 'src/form.ts', fileIdx: draft.fileIdx, side: draft.side, startLine: draft.line, endLine: draft.line, hunkHash: draft.hunkHash === '' ? null : draft.hunkHash },
+    snapshot: { version: 1, context: 'none' },
+    anchorState: draft.outdated === true ? 'outdated' : 'current',
+    state: draft.state === 'draft' ? 'draft' : 'open',
+    messages: [{ id: 'tm_000000000001', author: 'user', sessionId: null, body: draft.body, replyState: null, state: draft.state, sentIn: draft.sentIn, createdAt: draft.createdAt }],
+    createdAt: draft.createdAt,
+    updatedAt: draft.createdAt,
+    resolvedAt: null,
+  };
+};
+
 export function detailFixture(extra: Partial<ChangesetDetail> & { readonly seenHunks?: readonly string[] } = {}): ChangesetDetail {
   const { seenHunks = [], ...rest } = extra;
   const files = rest.files ?? [fileRecord(0, 'src/form.ts'), fileRecord(1, 'src/rules.ts')];
@@ -164,7 +184,7 @@ export function detailFixture(extra: Partial<ChangesetDetail> & { readonly seenH
     checks: [checkRecord()],
     runs: [runRecord()],
     decisions: [],
-    comments: [],
+    threads: [],
     seen: {
       summaryHash: hex(7),
       summary: false,

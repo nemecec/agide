@@ -19,8 +19,9 @@ export type Operation = { readonly op: 'add' | 'replace'; readonly path: string;
 interface PanePlan {
   readonly type: string;
   readonly config: Record<string, unknown>;
-  /** Names the new instance: `<prefix>-<first characters of the swarm id>`. */
+  /** Names the new instance: `<prefix>-<first characters of the swarm id>`, or of `subject` when the pane is not about a swarm. */
   readonly idPrefix: string;
+  readonly subject?: string;
   /** Finds the pane that already shows this subject. */
   readonly matches: (instance: { readonly type: string; readonly config?: Record<string, unknown> | undefined }) => boolean;
   /** Writes `config` into a pane that exists already. */
@@ -43,8 +44,8 @@ export function planOpenPane(view: Pick<LayoutViewState, 'layout'>, plan: PanePl
   }
   const target = groups.find((group) => group.panes.some((id) => instances[id]?.type === 'agide/surface-host')) ?? groups[groups.length - 1];
   if (target === undefined) return undefined;
-  const swarmId = typeof plan.config['swarmId'] === 'string' ? plan.config['swarmId'] : '';
-  let id = `${plan.idPrefix}-${swarmId.replaceAll(/[^a-zA-Z0-9_-]/g, '').slice(0, 8)}`;
+  const subject = plan.subject ?? (typeof plan.config['swarmId'] === 'string' ? plan.config['swarmId'] : '');
+  let id = `${plan.idPrefix}-${subject.replaceAll(/[^a-zA-Z0-9_-]/g, '').slice(0, 8)}`;
   while (id in instances) id = `${id}-x`;
   return [
     { op: 'add', path: `/instances/${id}`, value: { type: plan.type, version: '^1', configVersion: 1, config: plan.config } },

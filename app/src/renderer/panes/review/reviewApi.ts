@@ -1,5 +1,8 @@
-import type { ChangesetRecord, CommentRecord, Rung } from '../../../core/review/schemas';
-import type { ChangesetDetail, ChangesetSummary, DemoteResult, SwarmMergeResult } from '../../../core/review/types';
+import type { EditorSettingsView } from '../../../core/editor/commands';
+import type { UserEdit } from '../../../core/files/types';
+import type { ReviewCommandInput, ThreadAnchorInput } from '../../../core/review/commands';
+import type { ChangesetRecord, Rung, ThreadRecord } from '../../../core/review/schemas';
+import type { ChangesetDetail, ChangesetSummary, DemoteResult, FileTextResult, SwarmMergeResult } from '../../../core/review/types';
 import { api } from '../../api';
 
 export interface Failure {
@@ -56,6 +59,34 @@ export const reject = (basis: Basis, reason: string) => changesetOf(run('review_
 export const sendBack = (basis: Basis, message: string, findingIds: readonly string[]) =>
   changesetOf(run('review_send_back', { changesetId: basis.changesetId, expectedHash: basis.contentHash, ...(message === '' ? {} : { message }), ...(findingIds.length === 0 ? {} : { findingIds }) }));
 
+/** A thread on lines, a file or the changeset, with its first draft message. */
+export const createThread = (changesetId: string, anchor: ThreadAnchorInput, body: string) => run<ThreadRecord>('review_thread', { action: 'create', changesetId, anchor, body });
+
+/** Any other action on a thread: edit, reply, delete, delete_message, resolve, reopen, to_file. */
+export const threadAction = (action: Exclude<ReviewCommandInput<'review_thread'>, { action: 'create' }>) => run<ThreadRecord | { readonly deleted: true }>('review_thread', action);
+
+/** The whole text of one side of a file of the changeset (0047 section 5.11). */
+export const getFileText = (changesetId: string, file: number, side: 'old' | 'new') => run<FileTextResult>('review_file_text', { changesetId, file, side });
+
+/** The message the send-back would deliver and what it cut, for the dialog before the user confirms; nothing changes. */
+export const previewSendBack = (basis: Basis, message: string, findingIds: readonly string[]) =>
+  mapped(
+    run<{ readonly preview: { readonly text: string; readonly trimmed: readonly string[]; readonly threads: number } }>('review_send_back', {
+      changesetId: basis.changesetId,
+      expectedHash: basis.contentHash,
+      preview: true,
+      ...(message === '' ? {} : { message }),
+      ...(findingIds.length === 0 ? {} : { findingIds }),
+    }),
+    (value) => value.preview,
+  );
+
+/** The files the user saved in the worktree of an agent. */
+export const getUserEdits = (swarmId: string, agent: string) => run<readonly UserEdit[]>('file_user_edits', { swarmId, agent });
+
+/** The font, the diff switches and the reading pace. */
+export const getEditorSettings = () => run<EditorSettingsView>('editor_settings', {});
+
 export const acceptRepoChange = (swarmId: string, expectedHash: string) => run('review_accept_repo_change', { swarmId, expectedHash });
 
 export const escalate = (changesetId: string, toRung: Rung, reason: string) => changesetOf(run('review_escalate', { changesetId, toRung, ...(reason === '' ? {} : { reason }) }));
@@ -63,8 +94,11 @@ export const escalate = (changesetId: string, toRung: Rung, reason: string) => c
 export const demote = (changesetId: string, toRung: Rung, reason: string, confirmToken?: string) =>
   run<DemoteResult>('review_demote', { changesetId, toRung, reason, ...(confirmToken === undefined ? {} : { confirmToken }) });
 
-export const addComment = (changesetId: string, file: number, side: 'new' | 'old', line: number, body: string) => run<CommentRecord>('review_comment', { changesetId, file, side, line, body });
-export const deleteComment = (commentId: string) => run('review_comment', { commentId, delete: true });
+/** A comment on one line: a line thread with a first draft message. */
+export const addComment = (changesetId: string, file: number, side: 'new' | 'old', line: number, body: string) =>
+  run<ThreadRecord>('review_thread', { action: 'create', changesetId, anchor: { level: 'line', file, side, startLine: line, endLine: line }, body });
+/** Deletes a thread that was never sent; `commentId` is the thread id. */
+export const deleteComment = (commentId: string) => run('review_thread', { action: 'delete', threadId: commentId });
 
 export const merge = (swarmId: string, input: { readonly target?: string; readonly exclude: readonly string[]; readonly dryRun: boolean }) =>
   run<SwarmMergeResult>('swarm_merge', { swarmId, exclude: input.exclude, dryRun: input.dryRun, ...(input.target === undefined || input.target === '' ? {} : { target: input.target }) });

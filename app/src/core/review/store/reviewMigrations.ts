@@ -3,6 +3,11 @@ import type { Migration } from '../../store/Store';
 export const REVIEW_MODULE = 'review';
 
 /**
+ * Migration 3 replaces the line comments with comment threads and their messages (0047 section 5.9): each comment becomes a
+ * line thread with one message. The snapshot of a converted thread is marked legacy, and the manager takes the context again
+ * from the stored hunk the first time it reads the thread. A comment on a superseded changeset was never sent from there, so
+ * its thread starts outdated and no later send-back picks it up; a comment whose file row is missing is left out.
+ *
  * Migration 2 adds the base jobs, the test runs with their failures, the baselines and `rerun_of` on a check
  * (0045 section 4.4). A row that outlives its swarm carries the swarm id without a foreign key, as the changesets do.
  *
@@ -314,6 +319,69 @@ CREATE TABLE review_baselines (
 CREATE INDEX review_baselines_pair ON review_baselines (commit_id, policy_hash, created_at);
 
 ALTER TABLE review_checks ADD COLUMN rerun_of TEXT REFERENCES review_checks(id) ON DELETE SET NULL;
+`,
+  },
+  {
+    version: 3,
+    sql: `
+CREATE TABLE review_threads (
+  id TEXT PRIMARY KEY,                               -- 'th_' and 12 lower-case hex characters
+  scope TEXT NOT NULL,                               -- '<swarm id>/<agent>'
+  changeset_id TEXT NOT NULL REFERENCES review_changesets(id) ON DELETE CASCADE,   -- where it was started
+  anchored_in TEXT NOT NULL REFERENCES review_changesets(id) ON DELETE CASCADE,    -- the changeset the anchor is for
+  level TEXT NOT NULL CHECK (level IN ('line', 'file', 'changeset')),
+  file_path TEXT,                                    -- agent text; the new path, the old path for a removal
+  file_idx INTEGER CHECK (file_idx IS NULL OR file_idx >= 0),
+  side TEXT CHECK (side IN ('new', 'old')),
+  start_line INTEGER CHECK (start_line IS NULL OR start_line >= 1),
+  end_line INTEGER,
+  hunk_hash TEXT,
+  snapshot TEXT NOT NULL CHECK (json_valid(snapshot) AND length(snapshot) <= 20000),
+  anchor_state TEXT NOT NULL DEFAULT 'current' CHECK (anchor_state IN ('current', 'moved', 'outdated')),
+  state TEXT NOT NULL CHECK (state IN ('draft', 'open', 'resolved')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  resolved_at TEXT,
+  CHECK ((level = 'changeset') = (file_path IS NULL) AND (level = 'changeset') = (file_idx IS NULL)),
+  CHECK ((level = 'line') = (side IS NOT NULL AND start_line IS NOT NULL AND end_line IS NOT NULL)),
+  CHECK (end_line IS NULL OR (end_line >= start_line AND end_line - start_line < 200)),
+  CHECK (side IS NULL OR side = 'new' OR hunk_hash IS NOT NULL),
+  CHECK ((state = 'resolved') = (resolved_at IS NOT NULL))
+);
+CREATE INDEX review_threads_by_scope ON review_threads (scope, state);
+CREATE INDEX review_threads_by_changeset ON review_threads (anchored_in);
+
+CREATE TABLE review_thread_messages (
+  id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL REFERENCES review_threads(id) ON DELETE CASCADE,
+  author TEXT NOT NULL CHECK (author IN ('user', 'agent')),
+  session_id TEXT,                                   -- the agent's session
+  body TEXT NOT NULL CHECK (length(body) BETWEEN 1 AND 4000),     -- user text, or agent text
+  reply_state TEXT CHECK (reply_state IN ('done', 'not_done', 'question')),
+  state TEXT NOT NULL CHECK (state IN ('draft', 'sent', 'received')),
+  sent_in TEXT,                                      -- the decision id of the send-back
+  created_at TEXT NOT NULL,
+  CHECK ((author = 'agent') = (state = 'received')),
+  CHECK ((author = 'agent') = (session_id IS NOT NULL AND reply_state IS NOT NULL)),
+  CHECK (author = 'user' OR length(body) <= 1000),
+  CHECK ((state = 'sent') = (sent_in IS NOT NULL))
+);
+CREATE INDEX review_thread_messages_by_thread ON review_thread_messages (thread_id, created_at);
+
+INSERT INTO review_threads (id, scope, changeset_id, anchored_in, level, file_path, file_idx, side, start_line, end_line,
+                            hunk_hash, snapshot, anchor_state, state, created_at, updated_at)
+  SELECT 'th_' || substr(lower(hex(randomblob(6))), 1, 12), cs.swarm_id || '/' || cs.agent, c.changeset_id, c.changeset_id,
+         'line', coalesce(f.new_path, f.old_path), c.file_idx, c.side, c.line, c.line, c.hunk_hash,
+         json_object('version', 1, 'legacy', json('true'), 'commentId', c.id),
+         CASE cs.state WHEN 'superseded' THEN 'outdated' ELSE 'current' END,
+         CASE c.state WHEN 'sent' THEN 'open' ELSE 'draft' END, c.created_at, c.created_at
+  FROM review_comments c
+  JOIN review_changesets cs ON cs.id = c.changeset_id
+  JOIN review_files f ON f.changeset_id = c.changeset_id AND f.idx = c.file_idx;
+INSERT INTO review_thread_messages (id, thread_id, author, body, state, sent_in, created_at)
+  SELECT 'tm_' || substr(lower(hex(randomblob(6))), 1, 12), t.id, 'user', c.body, c.state, c.sent_in, c.created_at
+  FROM review_comments c JOIN review_threads t ON json_extract(t.snapshot, '$.commentId') = c.id;
+DROP TABLE review_comments;
 `,
   },
 ];

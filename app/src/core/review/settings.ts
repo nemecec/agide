@@ -9,6 +9,14 @@ export const reviewSettingsSchema = z
     maxConcurrentChecks: z.number().int().min(1).max(8).optional(),
     /** How long a summary or half a hunk must be in view in a focused window to count as seen. */
     dwellMs: z.number().int().min(200).max(30_000).optional(),
+    /** The reading pace of rung E (0047 section 5.7): a hunk counts as read by dwell when all of it was in view for `dwellMs` plus `perLineMs` for each changed line, up to `maxMs`. */
+    lineByLine: z
+      .object({
+        perLineMs: z.number().int().min(0).max(5_000).optional(),
+        maxMs: z.number().int().min(1_000).max(120_000).optional(),
+      })
+      .strict()
+      .optional(),
     /** The user-level overlay; it only tightens the project policy. */
     policy: userPolicySchema.optional(),
   })
@@ -20,16 +28,26 @@ export interface ReviewSettings {
   readonly dailyBudgetUsd: number;
   readonly maxConcurrentChecks: number;
   readonly dwellMs: number;
+  readonly lineByLine: { readonly perLineMs: number; readonly maxMs: number };
   readonly policy: UserPolicy | undefined;
 }
 
-export const DEFAULT_REVIEW_SETTINGS: ReviewSettings = { dailyBudgetUsd: 5, maxConcurrentChecks: 1, dwellMs: 1_500, policy: undefined };
+export const DEFAULT_REVIEW_SETTINGS: ReviewSettings = { dailyBudgetUsd: 5, maxConcurrentChecks: 1, dwellMs: 1_500, lineByLine: { perLineMs: 100, maxMs: 10_000 }, policy: undefined };
+
+/** How long all of a hunk with `changedLines` changed lines must be in view at rung E: the dwell time plus the per-line time, up to the maximum (never below the dwell time itself). */
+export function lineByLineDwellMs(settings: Pick<ReviewSettings, 'dwellMs' | 'lineByLine'>, changedLines: number): number {
+  return Math.max(settings.dwellMs, Math.min(settings.dwellMs + settings.lineByLine.perLineMs * changedLines, settings.lineByLine.maxMs));
+}
 
 export function resolveReviewSettings(input: ReviewSettingsInput | undefined): ReviewSettings {
   return {
     dailyBudgetUsd: input?.dailyBudgetUsd ?? DEFAULT_REVIEW_SETTINGS.dailyBudgetUsd,
     maxConcurrentChecks: input?.maxConcurrentChecks ?? DEFAULT_REVIEW_SETTINGS.maxConcurrentChecks,
     dwellMs: input?.dwellMs ?? DEFAULT_REVIEW_SETTINGS.dwellMs,
+    lineByLine: {
+      perLineMs: input?.lineByLine?.perLineMs ?? DEFAULT_REVIEW_SETTINGS.lineByLine.perLineMs,
+      maxMs: input?.lineByLine?.maxMs ?? DEFAULT_REVIEW_SETTINGS.lineByLine.maxMs,
+    },
     policy: input?.policy,
   };
 }

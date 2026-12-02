@@ -18,7 +18,7 @@ describe('review migration', () => {
     const db: DatabaseSync = openStore(':memory:');
     db.exec('CREATE TABLE tree_nodes (id TEXT PRIMARY KEY)');
     migrate(db, SWARM_MODULE, swarmMigrations);
-    expect(migrate(db, REVIEW_MODULE, reviewMigrations), 'the review module is at version 2').toBe(2);
+    expect(migrate(db, REVIEW_MODULE, reviewMigrations), 'the review module is at version 3').toBe(3);
     db.exec(
       "INSERT INTO review_policies (hash, source, repo_path, base_commit, effective_json, created_at) VALUES ('p', 'default', '/r', 'b', '{}', 't')",
     );
