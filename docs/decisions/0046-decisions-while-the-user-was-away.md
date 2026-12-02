@@ -1,8 +1,8 @@
 # 0046 Decisions made while the user was away
 
-Status: decided by an agent, awaiting the user's review
+Status: decided by an agent; reviewed and accepted by the user on 2026-12-02 (every recommendation, section "The user's review")
 Date: 2026-11-27
-Decided by: an independent agent (Claude Fable at high effort), asked by the coordinator while the user was away; none of these decisions is the user's yet
+Decided by: an independent agent (Claude Fable at high effort), asked by the coordinator while the user was away; the user reviewed them on 2026-12-02
 Amends: 0043 (section 13), 0044 (section 13)
 
 ## Context
@@ -85,3 +85,15 @@ Applied by the contracts step c-m6 on 2026-11-28: items 1 to 5 (the changes to 0
 3. A confirm on the user's own removal of note leaves.
 4. The design pass for the existence oracle with mount access off.
 5. A separate matter in the sandbox hardening of the confined check: the ninth pass (together with the uncommitted eighth) fixed both majors of the eighth review, but its review found one major and six minors, so it is not committed. The registry of agent-writable directories grows without bound and each program start costs more with every row, and a session opened in the home directory excludes the sandbox tools for the life of the profile database. A tenth, narrow pass with a fresh review is recommended; the findings and the plan are in the status notes of the coordinator and in `docs/measurements/check-clone-fix.md`.
+
+## The user's review (2026-12-02)
+
+The user answered on a decision page and took every recommendation:
+
+| Point | Answer |
+|---|---|
+| Decisions 1 to 6 (the narrower loopback entry with its three checks, session grants end with the process, no "never ask" setting yet, a single write into a read-only mount, session grants on note changes apply later changes without a card, a recovery copy for 30 days) | accepted as written |
+| The wider scope of the accepted write race (an agent's single allowed write in a read-only mount) | accepted |
+| Retention of the recovery copy | 30 days, as written (a setting) |
+| The user's own removal of a note | a confirmation that names the notes for any removal that contains note leaves; no trash for now. Built by w-editor of 0044 in the tree pane |
+| The existence oracle with mount access off | closed in the notes work: only the lexical refusals run before the access request (applied in the contracts step c-notes) |

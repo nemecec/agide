@@ -568,6 +568,8 @@ The user answered these questions on 2026-11-26 (the decision page numbered them
 
 ### 12. Decisions of the user
 
+On 2026-12-02 the user answered question 7 of section 11 (the reviewer never accepts at rung B over `check.no_tests`, `check.report_missing` or `check.known_failures`): yes, keep it, as recommended; it is revisited with the first real use of the baseline.
+
 The user answered on a decision page on 2026-11-26 and took every recommendation. The same page asked about the hardening of the confined check (A1): one more fix round, then one commit for everything; c-checks therefore starts after that ninth pass and its review (section 5).
 
 | Question | Answer | Differs from the recommendation |

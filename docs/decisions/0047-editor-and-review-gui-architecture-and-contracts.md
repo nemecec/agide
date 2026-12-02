@@ -1,6 +1,6 @@
 # 0047 Editor and review GUI: architecture and contracts
 
-Status: proposed
+Status: accepted (2026-12-02, with the user's answers in section 12)
 Date: 2026-11-28
 Proposed by: spike agents (design run `editor-design`); reviewed by an agent that did not write it (`docs/measurements/review-editor-design.md`), whose changes are listed there
 Inputs: 0002, 0003, 0005, 0006, 0010, 0013, 0015, 0020, 0021, 0026, 0029, 0032, 0035, 0036, 0040, 0041, 0042, 0043 (the access requests of section 4.10), 0044 (amended by this record), 0045 (review migration 2), 0046; `notes/probes-m8-editor.md` (P70 to P77, this run), `notes/probes-m6-notes.md`; the code in `app/src/renderer/panes/review` (`ReviewPane.tsx`, `ChangesetView.tsx`, `ChangesetSections.tsx`, `FileView.tsx`, `HunkView.tsx`, `hunkModel.ts`, `reviewModel.ts`, `useDwell.ts`, `reviewApi.ts`, `plainText.ts`), `app/src/core/review` (`schemas.ts`, `anchors.ts`, `commands.ts`, `types.ts`, `manager/InMemoryReviewManager.ts`, `store/reviewMigrations.ts`), `app/src/core/swarm/manager/inputs.ts` (`untrustedBlock`, `quotedValue`), `app/src/core/surfaces/types.ts`, `app/src/renderer/panes/SurfacePane.tsx`, `app/src/renderer/panes/TerminalPane.tsx`, `app/src/renderer/panes/TranscriptViewerPane.tsx`, `app/src/renderer/theme` (`themeStore.ts`, `terminalOptions.ts`), `app/src/renderer/index.html`, `app/electron.vite.config.ts`, `app/src/main/windowPolicy.ts`, `app/src/main/window.ts`, `app/src/core/blocks/firstParty.ts`, `app/package.json`
@@ -775,6 +775,8 @@ Not verified: real input, IME and screen readers; the dev server; Monaco 0.58.0;
 5. Comments on new-side lines outside the diff (for example "update this caller too"), anchored by their text. Recommendation: yes; old-side comments stay on removed and context lines.
 6. Rung E reading pace: a hunk counts as read by dwell only when all of it was in view for 1.5 s plus 0.1 s per changed line, up to 10 s; "Mark seen" always works. Recommendation: yes, as a setting.
 7. VS Code itself (OpenVSCode Server or code-server) in a view: not now, for the reasons of section 2. Recommendation: no.
+
+The user answered all seven on 2026-12-02 and took every recommendation: 1 yes (Monaco 0.57.0 without the language services, loaded at the first editor, minified build), 2 Monarch now and shiki later, 3 edits in an agent's worktree allowed under the rules of section 5.6, 4 agents answer threads through `report_outcome` and never resolve one, 5 comments on new-side lines outside the diff, 6 the dwell pace as a setting (1.5 s plus 0.1 s per changed line, up to 10 s), 7 no VS Code in a view.
 
 ## Consequences
 
