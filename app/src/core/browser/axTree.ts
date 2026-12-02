@@ -38,7 +38,41 @@ export const INTERACTIVE_ROLES = new Set([
 
 const SKIPPED_ROLES = new Set(['none', 'generic', 'InlineTextBox', 'LineBreak', 'presentation']);
 
-const text = (value: AxValue | undefined): string => (typeof value?.value === 'string' || typeof value?.value === 'number' ? String(value.value) : '');
+export const text = (value: AxValue | undefined): string => (typeof value?.value === 'string' || typeof value?.value === 'number' ? String(value.value) : '');
+
+const TEXT_FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox']);
+
+const hasProperty = (node: AxNode, name: string): boolean => {
+  const value = node.properties?.find((p) => p.name === name)?.value.value;
+  return value !== undefined && value !== false && value !== '' && value !== 'false';
+};
+
+/**
+ * Nodes that start an editable region without a text field role: Chromium gives a plain contenteditable
+ * element the role `generic` and the property `editable`, and its text sits in child nodes. Text field roles
+ * are excluded because the listing handles those lines itself.
+ */
+export function editableRoots(nodes: readonly AxNode[]): AxNode[] {
+  const byId = new Map(nodes.map((node) => [node.nodeId, node]));
+  return nodes.filter((node) => {
+    if (node.backendDOMNodeId === undefined || !hasProperty(node, 'editable') || TEXT_FIELD_ROLES.has(text(node.role))) return false;
+    const parent = node.parentId === undefined ? undefined : byId.get(node.parentId);
+    return parent === undefined || !hasProperty(parent, 'editable');
+  });
+}
+
+/** The ids of all nodes below `roots`, not the roots themselves. */
+export function descendantIds(nodes: readonly AxNode[], roots: readonly AxNode[]): Set<string> {
+  const byId = new Map(nodes.map((node) => [node.nodeId, node]));
+  const out = new Set<string>();
+  const stack = roots.flatMap((root) => [...(root.childIds ?? [])]);
+  for (let id = stack.pop(); id !== undefined; id = stack.pop()) {
+    if (out.has(id)) continue;
+    out.add(id);
+    stack.push(...(byId.get(id)?.childIds ?? []));
+  }
+  return out;
+}
 
 export interface AxLine {
   readonly depth: number;
@@ -51,14 +85,14 @@ export interface AxLine {
   readonly checked: string | undefined;
 }
 
-/** Walks the tree from its roots (or from one backend node) and returns the lines to show, ignored nodes promoted away. */
-export function axLines(nodes: readonly AxNode[], options: { readonly filter: 'interactive' | 'all'; readonly depth: number; readonly fromBackendNodeId?: number }): AxLine[] {
+/** Walks the tree from its roots (or from one backend node) and returns the lines to show, ignored nodes promoted away. Nodes in `hiddenNodeIds` are left out with what is below them. */
+export function axLines(nodes: readonly AxNode[], options: { readonly filter: 'interactive' | 'all'; readonly depth: number; readonly fromBackendNodeId?: number; readonly hiddenNodeIds?: ReadonlySet<string> }): AxLine[] {
   const byId = new Map(nodes.map((node) => [node.nodeId, node]));
   const roots = nodes.filter((node) => node.parentId === undefined || !byId.has(node.parentId));
   const start = options.fromBackendNodeId === undefined ? roots : nodes.filter((node) => node.backendDOMNodeId === options.fromBackendNodeId);
   const lines: AxLine[] = [];
   const visit = (node: AxNode, depth: number): void => {
-    if (depth > options.depth) return;
+    if (depth > options.depth || options.hiddenNodeIds?.has(node.nodeId) === true) return;
     const role = text(node.role);
     const shown = node.ignored !== true && !SKIPPED_ROLES.has(role) && role !== '' && (options.filter === 'all' || INTERACTIVE_ROLES.has(role));
     const named = text(node.name) !== '' || INTERACTIVE_ROLES.has(role) || role === 'heading' || role === 'image';

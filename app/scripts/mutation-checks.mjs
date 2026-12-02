@@ -10,7 +10,7 @@ const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SCOPE = ['src/core/commands', 'src/core/browser/BrowserTools.test.ts', 'src/main/modules/browser.test.ts'];
 const ADDRESS = ['src/core/browser/addressPolicy.test.ts', 'src/main/browser/guards.test.ts', 'src/core/browser/BrowserTools.test.ts'];
 const INSPECTOR = ['src/core/permissions'];
-const REDACTION = ['src/core/browser/redaction.test.ts', 'src/core/browser/PageSession.test.ts', 'src/core/browser/BrowserTools.test.ts'];
+const REDACTION = ['src/core/browser/redaction.test.ts', 'src/core/browser/PageSession.test.ts', 'src/core/browser/BrowserTools.test.ts', 'src/core/browser/PageSession.masking.test.ts', 'src/core/browser/PageSession.sensitiveTree.test.ts'];
 const MANAGER = ['src/core/swarm/manager', 'src/core/swarm/commands.test.ts'];
 const WORKSPACE = ['src/core/swarm/workspace', 'src/core/swarm/manager/PersistentSwarmManager.workspaces.test.ts'];
 const MODULE = ['src/main/modules/swarm.test.ts'];
@@ -174,8 +174,8 @@ const mutations = [
   { name: 'redaction: field names not matched', file: 'src/core/browser/redaction.ts', from: "return names.some((name) => name !== '' && label.includes(name.toLowerCase()));", to: 'return false;', tests: REDACTION },
   { name: 'redaction: short cookie values replaced (text corrupted)', file: 'src/core/browser/redaction.ts', from: 'if (value.length >= 8) result', to: 'if (value.length >= 0) result', tests: REDACTION },
   { name: 'redaction: cookie values kept in text', file: 'src/core/browser/redaction.ts', from: 'if (value.length >= 8) result', to: 'if (false) result', tests: REDACTION },
-  { name: 'redaction: sensitive field values kept in text', file: 'src/core/browser/redaction.ts', from: 'if (value.length >= 3) result', to: 'if (false) result', tests: REDACTION },
-  { name: 'redaction: shorter values replace longer ones first', file: 'src/core/browser/redaction.ts', from: '[...values].sort((a, b) => b.length - a.length)', to: '[...values].sort((a, b) => a.length - b.length)', tests: REDACTION },
+  { name: 'redaction: sensitive field values kept in text', file: 'src/core/browser/redaction.ts', from: 'values.filter((value) => value.length >= 3)', to: 'values.filter(() => false)', tests: REDACTION },
+  { name: 'redaction: shorter values replace longer ones first', file: 'src/core/browser/redaction.ts', from: '[...forms].sort((a, b) => b.length - a.length)', to: '[...forms].sort((a, b) => a.length - b.length)', tests: REDACTION },
   { name: 'redaction: digest and log keep the query string', file: 'src/core/browser/redaction.ts', from: 'return `${url.origin}${url.pathname}`;', to: 'return url.href;', tests: REDACTION },
   { name: 'redaction: titles keep control characters', file: 'src/core/browser/redaction.ts', from: "title.replace(/[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]/gu, ' ')", to: 'title', tests: REDACTION },
   { name: 'redaction: titles not cut', file: 'src/core/browser/redaction.ts', from: 'clean.length > 120 ?', to: 'false ?', tests: REDACTION },
@@ -1358,6 +1358,35 @@ const mutations = [
   { name: "c-editor theme: a colour names no token", file: "src/renderer/editor/theme.ts", from: "'editor.background': 'surface.content',", to: "'editor.background': 'surface.nothing',", tests: C_EDITOR_RENDERER },
   { name: "c-editor page: workers may come from anywhere", file: "src/renderer/index.html", from: "; worker-src 'self'\"", to: "; worker-src *\"", tests: C_EDITOR_RENDERER },
   { name: "c-editor build: workers are not ES modules", file: "electron.vite.config.ts", from: "worker: { format: 'es' }", to: "worker: { format: 'iife' }", tests: C_EDITOR_RENDERER },
+  { name: "masking-fix: the escaped form of a value is not scanned", file: "src/core/browser/redaction.ts", from: "return [...new Set([value, once, twice])];", to: "return [...new Set([value])];", tests: REDACTION },
+  { name: "masking-fix: the form serialized twice is not scanned", file: "src/core/browser/redaction.ts", from: "return [...new Set([value, once, twice])];", to: "return [...new Set([value, once])];", tests: REDACTION },
+  { name: "masking-fix: a shadow root is skipped", file: "src/core/browser/secretValues.ts", from: "if (el.shadowRoot) scan(el.shadowRoot, depth + 1);", to: "", tests: REDACTION },
+  { name: "masking-fix: a frame is skipped", file: "src/core/browser/secretValues.ts", from: "scan(el.contentDocument, depth + 1);", to: "", tests: REDACTION },
+  { name: "masking-fix: a text area is skipped", file: "src/core/browser/secretValues.ts", from: "if (el.localName === 'input' || el.localName === 'textarea') return [el.value];", to: "if (el.localName === 'input') return [el.value];", tests: REDACTION },
+  { name: "masking-fix: a contenteditable region is skipped", file: "src/core/browser/secretValues.ts", from: "editable(el) || attr(el, 'role') === 'textbox' ? [el.textContent, el.innerText] : []", to: "attr(el, 'role') === 'textbox' ? [el.textContent, el.innerText] : []", tests: REDACTION },
+  { name: "masking-fix: a role textbox element is skipped", file: "src/core/browser/secretValues.ts", from: "editable(el) || attr(el, 'role') === 'textbox' ? [el.textContent, el.innerText] : []", to: "editable(el) ? [el.textContent, el.innerText] : []", tests: REDACTION },
+  { name: "masking-fix: the scan selects inputs only", file: "src/core/browser/secretValues.ts", from: "const FIELD_SELECTOR = 'input, textarea, [contenteditable], [role=\"textbox\"]';", to: "const FIELD_SELECTOR = 'input';", tests: REDACTION },
+  { name: "masking-fix: a password input is not sensitive in the scan", file: "src/core/browser/secretValues.ts", from: "if (el.localName === 'input' && (el.type || '').toLowerCase() === 'password') return true;", to: "", tests: REDACTION },
+  { name: "masking-fix: autocomplete hints ignored in the scan", file: "src/core/browser/secretValues.ts", from: "if (attr(el, 'autocomplete').split(/\\\\s+/).some((token) => tokens.includes(token))) return true;", to: "", tests: REDACTION },
+  { name: "masking-fix: field names ignored in the scan", file: "src/core/browser/secretValues.ts", from: "return names.some((name) => label.includes(name));", to: "return false;", tests: REDACTION },
+  { name: "masking-fix: find matches on the value of a sensitive field", file: "src/core/browser/PageSession.ts", from: "const lines = await this.withoutSensitiveValues(axLines(nodes, { filter: 'all', depth: 100, hiddenNodeIds: editable.below }), editable.roots, editable.texts);", to: "const lines = axLines(nodes, { filter: 'all', depth: 100, hiddenNodeIds: editable.below });", tests: REDACTION },
+  { name: "masking-fix: the answer for a sensitive field has the size of its value", file: "src/core/browser/PageSession.ts", from: "out.push(sensitive ? { ...line, value: '' } : line);", to: "out.push(sensitive ? { ...line, value: '\u2022'.repeat(line.value.length) } : line);", tests: REDACTION },
+  { name: "masking-fix: the text under a sensitive region is listed", file: "src/core/browser/PageSession.ts", from: "if (hiddenBelow !== undefined && line.depth > hiddenBelow) continue;", to: "", tests: REDACTION },
+  { name: "masking-fix: a protected field keeps its value", file: "src/core/browser/PageSession.ts", from: "const sensitive = line.protected || (isField", to: "const sensitive = (isField", tests: REDACTION },
+  { name: "masking-fix: a field with a value or text is not checked", file: "src/core/browser/PageSession.ts", from: "const hasContent = line.value !== '' || (lines[at + 1]?.depth ?? -1) > line.depth;", to: "const hasContent = false;", tests: REDACTION },
+  { name: "masking-fix: editable roots are not recognised", file: "src/core/browser/PageSession.ts", from: "for (const root of editableRoots(nodes)) {", to: "for (const root of [] as AxNode[]) {", tests: REDACTION },
+  { name: "masking-fix: the nodes below a sensitive editable region are listed", file: "src/core/browser/axTree.ts", from: " || options.hiddenNodeIds?.has(node.nodeId) === true", to: "", tests: REDACTION },
+  { name: "masking-fix: only the direct children of a sensitive editable region are hidden", file: "src/core/browser/axTree.ts", from: "stack.push(...(byId.get(id)?.childIds ?? []));", to: "", tests: REDACTION },
+  { name: "masking-fix: an editable node below an editable node is a root of its own", file: "src/core/browser/axTree.ts", from: "return parent === undefined || !hasProperty(parent, 'editable');", to: "return true;", tests: REDACTION },
+  { name: "masking-fix: the innerText form of a region is not scanned", file: "src/core/browser/secretValues.ts", from: "[el.textContent, el.innerText]", to: "[el.textContent]", tests: REDACTION },
+  { name: "masking-fix: the value of a field is read by upper case tag name", file: "src/core/browser/secretValues.ts", from: "if (el.localName === 'input' || el.localName === 'textarea') return [el.value];", to: "if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return [el.value];", tests: REDACTION },
+  { name: "masking-fix: the password type is read by upper case tag name", file: "src/core/browser/secretValues.ts", from: "if (el.localName === 'input' && (el.type", to: "if (el.tagName === 'INPUT' && (el.type", tests: REDACTION },
+  { name: "masking-fix: frames are found by upper case tag name", file: "src/core/browser/secretValues.ts", from: "el.localName === 'iframe' || el.localName === 'frame'", to: "el.tagName === 'IFRAME' || el.tagName === 'FRAME'", tests: REDACTION },
+  { name: "masking-fix: the walk stops at a shallow depth", file: "src/core/browser/secretValues.ts", from: "const MAX_NESTING = 256;", to: "const MAX_NESTING = 16;", tests: REDACTION },
+  { name: "masking-fix editable root: a sensitive root with a role of its own keeps its value", file: "src/core/browser/PageSession.ts", from: "out.push({ ...line, name: '', value: '' });", to: "out.push(line);", tests: REDACTION },
+  { name: "masking-fix editable root: a sensitive root with a role of its own keeps its name", file: "src/core/browser/PageSession.ts", from: "out.push({ ...line, name: '', value: '' });", to: "out.push({ ...line, value: '' });", tests: REDACTION },
+  { name: "masking-fix reflected text: the text of a sensitive region stays in the name of another node", file: "src/core/browser/PageSession.ts", from: "name: redactFieldValues(line.name, secrets)", to: "name: line.name", tests: REDACTION },
+  { name: "masking-fix reflected text: the text nodes below a sensitive region are not collected", file: "src/core/browser/PageSession.ts", from: "axText(node.role) === 'StaticText'", to: "axText(node.role) === 'Nothing'", tests: REDACTION },
 ];
 
 const filter = process.argv[2];

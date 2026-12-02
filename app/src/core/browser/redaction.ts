@@ -8,7 +8,7 @@ const SENSITIVE_QUERY_KEYS = new Set([
   'client_secret', 'secret', 'api_key', 'apikey', 'x-amz-signature', 'x-amz-credential', 'x-amz-security-token', 'x-goog-signature', 'session', 'sessionid', 'session_id', 'sid', 'jwt', 'otp',
 ]);
 const SENSITIVE_HEADERS = new Set(['authorization', 'cookie', 'set-cookie', 'proxy-authorization']);
-const SENSITIVE_AUTOCOMPLETE = new Set(['current-password', 'new-password', 'one-time-code', 'cc-number', 'cc-csc', 'cc-exp']);
+export const SENSITIVE_AUTOCOMPLETE = new Set(['current-password', 'new-password', 'one-time-code', 'cc-number', 'cc-csc', 'cc-exp']);
 export const DEFAULT_SENSITIVE_NAMES: readonly string[] = ['card', 'cvv', 'ssn', 'token', 'secret', 'passcode'];
 
 export const REDACTED = 'REDACTED';
@@ -85,12 +85,18 @@ export function redactCookieValues(text: string, cookies: readonly { readonly va
   return result;
 }
 
-/** Replaces the current values of sensitive fields (3 characters or longer) in `text` by `[sensitive field]`. */
+/** The value as written, as JSON escapes it once and as it reads inside a JSON string that was serialized again. */
+export function serializedForms(value: string): string[] {
+  const once = JSON.stringify(value).slice(1, -1);
+  const twice = JSON.stringify(once).slice(1, -1);
+  return [...new Set([value, once, twice])];
+}
+
+/** Replaces the current values of sensitive fields (3 characters or longer), also in their escaped forms, in `text` by `[sensitive field]`. */
 export function redactFieldValues(text: string, values: readonly string[]): string {
   let result = text;
-  for (const value of [...values].sort((a, b) => b.length - a.length)) {
-    if (value.length >= 3) result = result.split(value).join('[sensitive field]');
-  }
+  const forms = new Set(values.filter((value) => value.length >= 3).flatMap(serializedForms));
+  for (const form of [...forms].sort((a, b) => b.length - a.length)) result = result.split(form).join('[sensitive field]');
   return result;
 }
 

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { isSensitiveField, matchesBlocked, redactCookieValues, redactFieldValues, redactHeaders, redactNetworkUrl, sanitizeTitle, stripQuery, originOf } from './redaction';
 
@@ -57,6 +58,29 @@ describe('sensitive fields', () => {
   it('replaces the longest value first so a value that holds another leaves no rest', () => {
     expect(redactFieldValues('abcdef', ['abc', 'abcdef']), 'field values').toBe('[sensitive field]');
     expect(redactCookieValues('abcdefgh12345678', [{ value: 'abcdefgh' }, { value: 'abcdefgh12345678' }]), 'cookie values').toBe('[cookie]');
+  });
+});
+
+describe('field values in serialized forms', () => {
+  const part = (label: string): string => createHash('sha256').update(label).digest('hex').slice(0, 8);
+
+  it('replaces the JSON-escaped form of a value with a quote, a backslash, a line break or a control character', () => {
+    for (const [label, separator] of [['quote', '"'], ['backslash', '\\'], ['newline', '\n'], ['tab', '\t'], ['control', '\u0001']] as const) {
+      const value = `${part(`${label}-a`)}${separator}${part(`${label}-b`)}`;
+      const serialized = JSON.stringify({ field: value, rest: 'kept' });
+      expect(redactFieldValues(serialized, [value]), `escaped form with ${label}`).toBe('{"field":"[sensitive field]","rest":"kept"}');
+    }
+  });
+
+  it('replaces a value that was serialized twice and the raw form in the same text', () => {
+    const value = `${part('twice-a')}"${part('twice-b')}\\${part('twice-c')}`;
+    const text = `${value} ${JSON.stringify({ inner: JSON.stringify({ field: value }) })}`;
+    expect(redactFieldValues(text, [value]), 'raw and doubly escaped forms').toBe('[sensitive field] {"inner":"{\\"field\\":\\"[sensitive field]\\"}"}');
+  });
+
+  it('keeps the length rule for the raw value and leaves a text without the value unchanged', () => {
+    expect(redactFieldValues('say \\"a\\"', ['a"']), 'a value of two characters is not replaced').toBe('say \\"a\\"');
+    expect(redactFieldValues('no value here', [`${part('x')}"`]), 'unrelated text').toBe('no value here');
   });
 });
 

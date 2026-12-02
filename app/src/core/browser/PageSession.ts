@@ -1,7 +1,8 @@
-import { axLines, findInLines, formatAxLine, type AxLine, type AxNode } from './axTree';
+import { axLines, descendantIds, editableRoots, findInLines, formatAxLine, text as axText, type AxLine, type AxNode } from './axTree';
 import { cdp, type CdpTransport } from './cdp';
-import { DEFAULT_SENSITIVE_NAMES, isSensitiveField, redactCookieValues, redactFieldValues, redactNetworkUrl, REDACTED, type FieldTraits } from './redaction';
+import { isSensitiveField, redactCookieValues, redactFieldValues, redactNetworkUrl, REDACTED, type FieldTraits } from './redaction';
 import { truncateAtLine } from './results';
+import { secretValuesScript } from './secretValues';
 import { RefTable } from './tables';
 
 export interface ConsoleEntry {
@@ -215,27 +216,73 @@ export class PageSession {
   async readPage(input: { readonly filter?: 'interactive' | 'all'; readonly depth?: number; readonly maxChars?: number; readonly refId?: string }): Promise<string> {
     this.assertNoDialog();
     const nodes = await this.axNodes();
-    const lines = axLines(nodes, {
-      filter: input.filter ?? 'all',
-      depth: input.depth ?? 15,
-      ...(input.refId === undefined ? {} : { fromBackendNodeId: this.refs.resolve(input.refId) }),
-    });
-    const out: string[] = [];
-    for (const line of lines) {
-      const ref = line.backendNodeId === undefined ? undefined : this.refs.assign(line.backendNodeId);
-      let value = line.value;
-      if (value !== '' && line.backendNodeId !== undefined && (line.role === 'textbox' || line.role === 'searchbox' || line.role === 'combobox')) {
-        if (line.protected || isSensitiveField(await this.fieldTraits(line.backendNodeId), this.sensitiveNames)) value = '';
-      }
-      out.push(formatAxLine(line, ref, line.protected ? '' : value));
-    }
+    const editable = await this.sensitiveEditableContent(nodes);
+    const lines = await this.withoutSensitiveValues(
+      axLines(nodes, {
+        filter: input.filter ?? 'all',
+        depth: input.depth ?? 15,
+        hiddenNodeIds: editable.below,
+        ...(input.refId === undefined ? {} : { fromBackendNodeId: this.refs.resolve(input.refId) }),
+      }),
+      editable.roots,
+      editable.texts,
+    );
+    const out = lines.map((line) => formatAxLine(line, line.backendNodeId === undefined ? undefined : this.refs.assign(line.backendNodeId), line.value));
     return truncateAtLine(out.join('\n'), input.maxChars ?? 50_000).text;
+  }
+
+  /**
+   * The nodes below a contenteditable region that the page marks sensitive, and the backend ids of the regions
+   * themselves. Chromium lists such a region as a `generic` node with the property `editable`, or with the role of its
+   * element (a heading, for example) and the text as its value, so the text field roles of `withoutSensitiveValues`
+   * never see it.
+   */
+  private async sensitiveEditableContent(nodes: readonly AxNode[]): Promise<{ readonly below: Set<string>; readonly roots: ReadonlySet<number>; readonly texts: readonly string[] }> {
+    const sensitive: AxNode[] = [];
+    for (const root of editableRoots(nodes)) {
+      if (isSensitiveField(await this.fieldTraits(root.backendDOMNodeId ?? 0), this.sensitiveNames)) sensitive.push(root);
+    }
+    const below = descendantIds(nodes, sensitive);
+    const own = sensitive.map((root) => axText(root.value));
+    const inner = nodes.filter((node) => below.has(node.nodeId) && axText(node.role) === 'StaticText').map((node) => axText(node.name));
+    return {
+      below,
+      roots: new Set(sensitive.flatMap((root) => (root.backendDOMNodeId === undefined ? [] : [root.backendDOMNodeId]))),
+      texts: [...own, ...inner].filter((value) => value !== ''),
+    };
+  }
+
+  /**
+   * Text fields of the tree show no value, and the nodes under a sensitive field (the text of a contenteditable
+   * region) are left out, so neither a listing nor a match can tell what the field holds or how long it is.
+   */
+  private async withoutSensitiveValues(lines: readonly AxLine[], sensitiveRoots: ReadonlySet<number> = new Set(), sensitiveTexts: readonly string[] = []): Promise<AxLine[]> {
+    const out: AxLine[] = [];
+    const secrets: string[] = [...sensitiveTexts];
+    let hiddenBelow: number | undefined;
+    for (const [at, line] of lines.entries()) {
+      if (hiddenBelow !== undefined && line.depth > hiddenBelow) continue;
+      hiddenBelow = undefined;
+      if (line.backendNodeId !== undefined && sensitiveRoots.has(line.backendNodeId)) {
+        out.push({ ...line, name: '', value: '' });
+        continue;
+      }
+      const isField = line.role === 'textbox' || line.role === 'searchbox' || line.role === 'combobox';
+      const hasContent = line.value !== '' || (lines[at + 1]?.depth ?? -1) > line.depth;
+      const sensitive = line.protected || (isField && hasContent && line.backendNodeId !== undefined && isSensitiveField(await this.fieldTraits(line.backendNodeId), this.sensitiveNames));
+      if (sensitive && isField) hiddenBelow = line.depth;
+      if (sensitive && line.value.replace(/\u2022/g, '') !== '') secrets.push(line.value);
+      out.push(sensitive ? { ...line, value: '' } : line);
+    }
+    return secrets.length === 0 ? out : out.map((line) => ({ ...line, name: redactFieldValues(line.name, secrets), value: redactFieldValues(line.value, secrets) }));
   }
 
   /** Refs of nodes whose role, name or value contains `query`, at most 20, with a note when more match. */
   async find(query: string): Promise<string> {
     this.assertNoDialog();
-    const lines = axLines(await this.axNodes(), { filter: 'all', depth: 100 });
+    const nodes = await this.axNodes();
+    const editable = await this.sensitiveEditableContent(nodes);
+    const lines = await this.withoutSensitiveValues(axLines(nodes, { filter: 'all', depth: 100, hiddenNodeIds: editable.below }), editable.roots, editable.texts);
     const { matches, total } = findInLines(lines, query);
     if (matches.length === 0) return `No elements match "${query}" (matching is literal, not semantic).`;
     const rows = matches.map((line: AxLine) => formatAxLine({ ...line, depth: 0, value: '' }, this.refs.assign(line.backendNodeId ?? 0), ''));
@@ -268,10 +315,7 @@ export class PageSession {
     let result = text;
     const cookies = await (this.options.cookies?.() ?? Promise.resolve([]));
     result = redactCookieValues(result, cookies);
-    const names = JSON.stringify((this.sensitiveNames ?? DEFAULT_SENSITIVE_NAMES).map((name) => name.toLowerCase()).filter((name) => name !== ''));
-    const raw = await this.evaluateRaw(
-      `JSON.stringify([...document.querySelectorAll('input')].filter((el) => el.type === 'password' || /current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp/.test(el.autocomplete || '') || ${names}.some((name) => ((el.name || '') + ' ' + (el.id || '')).toLowerCase().includes(name))).map((el) => el.value).filter(Boolean))`,
-    ).catch(() => '[]');
+    const raw = await this.evaluateRaw(secretValuesScript(this.sensitiveNames)).catch(() => '[]');
     return redactFieldValues(result, JSON.parse(raw) as string[]);
   }
 
