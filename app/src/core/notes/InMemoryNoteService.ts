@@ -46,6 +46,7 @@ import {
   type ProposalState,
   type RebaseResult,
   type RecoveryCopy,
+  type RestoredNote,
   type RevisionInfo,
   type SaveResult,
   type SuggestFile,
@@ -103,7 +104,11 @@ interface Row {
 
 interface Copy extends RecoveryCopy {
   readonly text: string;
+  /** The ancestor folders of the note at the removal, nearest first. */
+  readonly ancestors: readonly NodeId[];
 }
+
+type InsertInput = Omit<CreateNoteInput, 'folderId' | 'index'> & { readonly parentId: NodeId | null; readonly index?: number };
 
 /**
  * The notes service in memory. It keeps the rules that `SqliteNoteService` of w-notes keeps over the tables of
@@ -157,7 +162,8 @@ export class InMemoryNoteService implements NoteService {
       if ((input.body ?? '').length > NOTE_AGENT_TEXT_MAX) throw new NoteError('invalid_input', `an agent's note body has at most ${String(NOTE_AGENT_TEXT_MAX)} characters`);
       this.checkRate(this.creates, caller.sessionId, NOTE_CREATES_PER_WINDOW, 'new notes');
     }
-    return this.view(this.insert(input, caller.kind === 'agent' ? { kind: 'agent', sessionId: caller.sessionId } : { kind: 'user' }));
+    const { folderId, ...rest } = input;
+    return this.view(this.insert({ ...rest, parentId: folderId }, caller.kind === 'agent' ? { kind: 'agent', sessionId: caller.sessionId } : { kind: 'user' }));
   }
 
   get(id: string): Note | undefined {
@@ -293,10 +299,12 @@ export class InMemoryNoteService implements NoteService {
     for (const note of this.notesUnder(nodeIds)) {
       const row = this.rows.get(note.id) as Row;
       if (row.file) continue;
+      const ancestors = this.ancestorsOf(row.nodeId);
       const copy: Copy = {
         id: this.newId(),
         noteId: row.id,
-        folderId: this.tree.get(row.nodeId)?.parentId ?? '',
+        folderId: ancestors[0] ?? '',
+        ancestors,
         title: row.title,
         format: row.format,
         chars: row.text.length,
@@ -320,15 +328,23 @@ export class InMemoryNoteService implements NoteService {
     return [...this.copies.values()]
       .filter((copy) => copy.expiresAt > now && (filter.requestId === undefined || copy.requestId === filter.requestId))
       .sort((a, b) => b.removedAt.localeCompare(a.removedAt) || a.id.localeCompare(b.id))
-      .map(({ text: _text, ...copy }) => copy);
+      .map(({ text: _text, ancestors: _ancestors, ...copy }) => copy);
   }
 
-  restore(recoveryId: string): Note {
+  restore(recoveryId: string): RestoredNote {
     const copy = this.copies.get(recoveryId);
     if (!copy || copy.expiresAt <= this.now().toISOString()) throw new NoteError('not_found', `no recoverable note ${recoveryId}`);
-    const row = this.insert({ folderId: copy.folderId, title: copy.title, format: copy.format, body: copy.text }, { kind: 'user' });
+    const found = copy.ancestors.findIndex((id) => this.tree.get(id)?.kind === 'folder');
+    const folderId = found === -1 ? null : (copy.ancestors[found] as NodeId);
+    const row = this.insert({ parentId: folderId, title: copy.title, format: copy.format, body: copy.text }, { kind: 'user' });
     this.copies.delete(recoveryId);
-    return this.view(row);
+    return { note: this.view(row), folderId, placement: found === 0 || copy.ancestors.length === 0 ? 'stored' : found === -1 ? 'top' : 'ancestor' };
+  }
+
+  private ancestorsOf(nodeId: NodeId): NodeId[] {
+    const chain: NodeId[] = [];
+    for (let parent = this.tree.get(nodeId)?.parentId ?? null; parent !== null; parent = this.tree.get(parent)?.parentId ?? null) chain.push(parent);
+    return chain;
   }
 
   prune(): { copies: number; revisions: number } {
@@ -480,7 +496,7 @@ export class InMemoryNoteService implements NoteService {
 
   // Helpers
 
-  private insert(input: CreateNoteInput, author: NoteAuthor): Row {
+  private insert(input: InsertInput, author: NoteAuthor): Row {
     const body = input.body ?? '';
     if (body.length > NOTE_BODY_MAX) throw new NoteError('invalid_input', `a note has at most ${String(NOTE_BODY_MAX)} characters`);
     const format = input.format ?? 'markdown';
@@ -489,7 +505,7 @@ export class InMemoryNoteService implements NoteService {
     const id = this.newId();
     let nodeId: NodeId;
     try {
-      nodeId = this.tree.createLeaf({ title, parentId: input.folderId, surfaceType: SURFACE_NOTE, surfaceId: id, ...(input.index === undefined ? {} : { index: input.index }) }).id;
+      nodeId = this.tree.createLeaf({ title, parentId: input.parentId, surfaceType: SURFACE_NOTE, surfaceId: id, ...(input.index === undefined ? {} : { index: input.index }) }).id;
     } catch (error) {
       if (error instanceof TreeError) throw new NoteError(error.code === 'not_found' ? 'not_found' : 'invalid_input', error.message);
       throw error;

@@ -78,6 +78,13 @@ describe('notes migration 1: notes', () => {
     expect(refuses('notes', { ...NOTE, ...FILE_FIELDS, file_state: 'gone' }), 'an unknown file state').toBe(true);
   });
 
+  it('stores the device and inode of a file and the reason a refused file is refused, the reason only in the state refused', () => {
+    expect(refuses('notes', { ...NOTE, ...FILE_FIELDS, file_dev: 16777234, file_ino: 12345 }), 'the identity of the file').toBe(false);
+    expect(refuses('notes', { ...NOTE, ...FILE_FIELDS, file_state: 'refused', file_refusal: 'hard_link' }), 'a refused file with its reason').toBe(false);
+    expect(refuses('notes', { ...NOTE, ...FILE_FIELDS, file_state: 'refused', file_refusal: 'cloud' }), 'an unknown reason').toBe(true);
+    expect(refuses('notes', { ...NOTE, ...FILE_FIELDS, file_state: 'missing', file_refusal: 'hard_link' }), 'a reason in another state').toBe(true);
+  });
+
   it('gives a leaf one note and refuses a note without a leaf', () => {
     expect(refuses('notes', { ...NOTE, id: 'n9' }, withNote), 'a second note for the same leaf').toBe(true);
     expect(refuses('notes', { ...NOTE, id: 'n9', node_id: 'l2' }, withNote), 'a note for another leaf').toBe(false);
@@ -243,6 +250,15 @@ describe('notes migration 1: recovery copies', () => {
     expect(refuses('note_recovery', { ...COPY, title: '' }), 'an empty title').toBe(true);
     expect(refuses('note_recovery', { ...COPY, body: 'x'.repeat(1_000_001) }), 'a body above the limit').toBe(true);
     expect(refuses('note_recovery', { ...COPY, created_by: 'robot' }), 'an unknown creator').toBe(true);
+  });
+
+  it('keeps the chain of ancestor folders as a JSON array, empty by default, and refuses anything else', () => {
+    expect(refuses('note_recovery', { ...COPY, ancestor_ids: '["f1","f0"]' }), 'a chain').toBe(false);
+    expect(refuses('note_recovery', { ...COPY, ancestor_ids: 'f1' }), 'text that is no JSON').toBe(true);
+    expect(refuses('note_recovery', { ...COPY, ancestor_ids: '{"a":1}' }), 'JSON that is no array').toBe(true);
+    const db = fresh();
+    insert(db, 'note_recovery', COPY);
+    expect(db.prepare('SELECT ancestor_ids FROM note_recovery').get(), 'no chain given').toEqual({ ancestor_ids: '[]' });
   });
 
   it('outlives the note, its folder and its request item, which it only forgets', () => {

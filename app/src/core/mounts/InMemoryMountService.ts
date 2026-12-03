@@ -4,6 +4,7 @@ import type { MountSettings } from '../notes/settings';
 import { NOTE_BODY_MAX, type NoteCaller } from '../notes/types';
 import { SURFACE_MOUNT } from '../surfaces/types';
 import { TreeError, type NodeId, type TreeService } from '../tree/types';
+import { agentWriteTarget } from './agentWriteTarget';
 import { joinMountPath, lexicalRefusal } from './pathRules';
 import { refusedMountRoot, type RefusedRootsLayout } from './refusedRoots';
 import {
@@ -174,19 +175,16 @@ export class InMemoryMountService implements MountService {
     return this.write(row, path, text, expectedSha256);
   }
 
-  writeForAgent(id: string, path: MountPath, text: string, expectedSha256: string | null, caller: NoteCaller & { kind: 'agent' }): Promise<{ sha256: string }> {
+  async writeForAgent(id: string, path: MountPath, text: string, expectedSha256: string | null, caller: NoteCaller & { kind: 'agent' }): Promise<{ sha256: string }> {
     const row = this.require(id);
     this.requireInFolder(row.nodeId, caller);
+    await this.agentTarget(row, path);
     return this.write(row, path, text, expectedSha256);
   }
 
   async previewWrite(id: string, path: MountPath, text: string): Promise<{ before: string; sha256: string | null; after: string }> {
-    const row = this.require(id);
-    this.requireOk(row);
-    const read = await this.options.fs.readText(this.rootOf(row), path, this.options.settings().maxFileBytes, { agent: true });
-    if (read.ok) return { before: read.text, sha256: read.sha256, after: text };
-    if (read.reason === 'missing' && lexicalRefusal(path, row.showHidden) === undefined) return { before: '', sha256: null, after: text };
-    throw refusal(read.reason);
+    const current = await this.agentTarget(this.require(id), path);
+    return { ...current, after: text };
   }
 
   setMode(id: string, mode: MountMode): Mount {
@@ -310,6 +308,14 @@ export class InMemoryMountService implements MountService {
     }
     this.requireOk(row);
     return row;
+  }
+
+  /** The file as an agent's write meets it, or the refusal that never becomes a request (`agentWriteTarget`). */
+  private async agentTarget(row: Row, path: MountPath): Promise<{ readonly before: string; readonly sha256: string | null }> {
+    this.requireOk(row);
+    const target = await agentWriteTarget(this.options.fs, this.rootOf(row), path, this.options.settings().maxFileBytes);
+    if (!target.ok) throw refusal(target.reason);
+    return { before: target.before, sha256: target.sha256 };
   }
 
   private async write(row: Row, path: MountPath, text: string, expectedSha256: string | null): Promise<{ sha256: string }> {

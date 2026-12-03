@@ -8,7 +8,9 @@ export const NOTES_MODULE = 'notes';
  * the implicit `rowid` of `notes` and written by the service, since the body of a file note is on disk and a trigger on
  * `notes.body` cannot index it; the delete trigger keeps it free of rows of removed notes. `note_recovery` holds the copy
  * of a note that an agent's allowed removal took (0046 decision 6): it refers to nothing, so it outlives the note and its
- * folder until it expires or is used.
+ * folder until it expires or is used; `ancestor_ids` is the chain of ancestor folders the note had at the removal, nearest
+ * first, that `restore` walks when the stored folder is gone. A file note's `file_dev` and `file_ino` are the identity of
+ * its file at the last save or locate, and `file_refusal` says why a refused file is refused.
  */
 export const notesMigrations: readonly Migration[] = [
   {
@@ -26,6 +28,9 @@ export const notesMigrations: readonly Migration[] = [
         file_size INTEGER,
         file_mtime_ms INTEGER,
         file_state TEXT CHECK (file_state IS NULL OR file_state IN ('ok', 'changed', 'missing', 'refused')),
+        file_dev INTEGER,
+        file_ino INTEGER,
+        file_refusal TEXT CHECK (file_refusal IS NULL OR (file_state = 'refused' AND file_refusal IN ('protected', 'directory', 'pipe', 'device', 'not_regular', 'too_large', 'binary', 'not_utf8', 'hard_link', 'link', 'unreadable', 'unstable'))),
         revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
         observe TEXT NOT NULL CHECK (observe IN ('off', 'on-demand')),
         agent_writes TEXT NOT NULL DEFAULT 'review' CHECK (agent_writes IN ('apply', 'review', 'none')),
@@ -87,6 +92,7 @@ export const notesMigrations: readonly Migration[] = [
         id TEXT PRIMARY KEY,
         note_id TEXT NOT NULL,
         folder_id TEXT NOT NULL,
+        ancestor_ids TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(ancestor_ids) AND json_type(ancestor_ids) = 'array'),
         title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 200),
         format TEXT NOT NULL CHECK (format IN ('markdown', 'text')),
         body TEXT NOT NULL CHECK (length(body) <= 1000000),

@@ -681,25 +681,65 @@ export function describeNoteServiceContract(name: string, create: () => NoteHarn
         expect(h.service.recoverable(), 'the user\'s own removal keeps today\'s behaviour').toEqual([]);
       });
 
-      it('restores a copy as a new note by the user in the folder it was removed from, and uses the copy up', () => {
+      it('restores a copy as a new note by the user in the folder it was removed from, says so, and uses the copy up', () => {
         const { folder, leaf } = folderWithNotes();
         h.service.removeLeaves([leaf.nodeId], agent());
         const [copy] = h.service.recoverable();
-        const restored = h.service.restore(copy?.id ?? '');
+        const { note: restored, folderId, placement } = h.service.restore(copy?.id ?? '');
         expect(restored, 'a new note with the old title and text').toMatchObject({ title: 'Plan', format: 'markdown', revision: 1, createdBy: { kind: 'user' }, observe: 'on-demand' });
         expect(restored.id, 'a new id').not.toBe(leaf.id);
         expect(textOf(restored), 'the last text').toBe('# Plan\nlast words');
         expect(h.tree.get(restored.nodeId)?.parentId, 'in the folder it was removed from').toBe(folder);
+        expect([folderId, placement], 'the answer says where the note went').toEqual([folder, 'stored']);
         expect(h.service.recoverable(), 'the copy is used up').toEqual([]);
         expect(() => h.service.restore(copy?.id ?? ''), 'a second restore').toThrow(expect.objectContaining({ code: 'not_found' }));
       });
 
-      it('cannot restore into a folder that is gone', () => {
+      it('restores into the nearest ancestor folder that still exists when the stored folder is gone', () => {
         const { folder, leaf } = folderWithNotes();
         h.service.removeLeaves([leaf.nodeId], agent());
         h.tree.remove(folder);
         const [copy] = h.service.recoverable();
-        expect(() => h.service.restore(copy?.id ?? ''), 'the folder is gone').toThrow(expect.objectContaining({ code: 'not_found' }));
+        const { note, folderId, placement } = h.service.restore(copy?.id ?? '');
+        expect(h.tree.get(note.nodeId)?.parentId, 'in the folder above the one that is gone').toBe(h.folderId);
+        expect([folderId, placement], 'the answer names that folder').toEqual([h.folderId, 'ancestor']);
+      });
+
+      it('restores to the top of the tree when no folder of the stored chain is left', () => {
+        const { leaf } = folderWithNotes();
+        h.service.removeLeaves([leaf.nodeId], agent());
+        h.tree.remove(h.folderId);
+        const [copy] = h.service.recoverable();
+        const { note, folderId, placement } = h.service.restore(copy?.id ?? '');
+        expect(h.tree.get(note.nodeId)?.parentId, 'at the top of the tree').toBeNull();
+        expect([folderId, placement], 'the answer says so').toEqual([null, 'top']);
+        expect(textOf(note), 'the text is back').toBe('# Plan\nlast words');
+      });
+
+      it('restores the notes of a removed folder after the request removed the folder with them, each into the nearest folder that is left', () => {
+        const outer = h.tree.createFolder({ title: 'Outer', parentId: h.folderId }).id;
+        const inner = h.tree.createFolder({ title: 'Inner', parentId: outer }).id;
+        make('# Deep\ndeep text', { folder: inner });
+        make('# Shallow\nshallow text', { folder: outer });
+        h.service.removeLeaves([outer], agent(), { requestId: 'req-1' });
+        expect(h.tree.get(outer), 'the folder of the request is gone, with the folder below it').toBeUndefined();
+        const copies = h.service.recoverable({ requestId: 'req-1' });
+        expect(copies.length, 'a copy of each note').toBe(2);
+        const restored = copies.map((copy) => ({ title: copy.title, ...h.service.restore(copy.id) }));
+        for (const entry of restored) {
+          expect(entry.placement, `${entry.title} cannot go back to its folder`).toBe('ancestor');
+          expect(entry.folderId, `${entry.title} goes to the folder above the removed one`).toBe(h.folderId);
+          expect(h.tree.get(entry.note.nodeId)?.parentId, `${entry.title} is a leaf there`).toBe(h.folderId);
+        }
+        expect(restored.map((entry) => textOf(entry.note)).sort(), 'the texts are back').toEqual(['# Deep\ndeep text', '# Shallow\nshallow text']);
+        expect(h.service.recoverable(), 'the copies are used up').toEqual([]);
+        const next = h.tree.createFolder({ title: 'Middle', parentId: h.folderId }).id;
+        const lower = h.tree.createFolder({ title: 'Lower', parentId: next }).id;
+        const kept = make('# Kept\nkept text', { folder: lower });
+        h.service.removeLeaves([lower], agent());
+        const [copy] = h.service.recoverable();
+        const back = h.service.restore(copy?.id ?? '');
+        expect([back.folderId, back.placement, kept.title], 'the nearest ancestor that exists is the folder directly above').toEqual([next, 'ancestor', 'Kept']);
       });
 
       it('forgets a copy after the days of the setting: it is no longer listed or restorable, and pruning counts it', async () => {

@@ -1,0 +1,1047 @@
+import { randomUUID } from 'node:crypto';
+import type { StatementSync } from 'node:sqlite';
+import type { Unsubscribe } from '../events/EventBus';
+import { migrate, type Database } from '../store/index';
+import { SURFACE_NOTE } from '../surfaces/types';
+import { TreeError, type NodeId, type TreeService } from '../tree/types';
+import { applyChanges, applyNoteChange, describeEditFailure } from './edits';
+import { describeFileRefusal } from './fileRefusal';
+import { titleFromFacts, type ExtractMarkdownFacts, type MarkdownFacts } from './markdown';
+import { ftsQuery } from './query';
+import { NOTES_MODULE, notesMigrations } from './notesMigrations';
+import type { NotesSettings } from './settings';
+import {
+  NOTE_AGENT_TEXT_MAX,
+  NOTE_AGENT_WRITES_OFF_TEXT,
+  NOTE_BODY_MAX,
+  NOTE_CHANGES_PER_WINDOW,
+  NOTE_CREATES_PER_WINDOW,
+  NOTE_EDIT_NEEDS_READ_TEXT,
+  NOTE_PENDING_PER_SESSION,
+  NOTE_RATE_WINDOW_MS,
+  NOTE_READ_DEFAULT_CHARS,
+  NOTE_READ_MAX_CHARS,
+  NOTE_TITLE_MAX,
+  NOTE_UNTITLED,
+  NoteError,
+  SNIPPET_END,
+  SNIPPET_START,
+  type AgentCaller,
+  type AgentWrites,
+  type ChangeResult,
+  type CreateNoteInput,
+  type FileRefusal,
+  type FileState,
+  type Note,
+  type NoteAuthor,
+  type NoteCaller,
+  type NoteChange,
+  type NoteEvent,
+  type NoteFileStamp,
+  type NoteFiles,
+  type NoteFormat,
+  type NoteHit,
+  type NoteLink,
+  type NoteLinkKind,
+  type NoteObserve,
+  type NotePreview,
+  type NoteProposal,
+  type NoteService,
+  type NoteStorage,
+  type NoteText,
+  type ProposalState,
+  type RebaseResult,
+  type RecoveryCopy,
+  type RestoredNote,
+  type RevisionInfo,
+  type SaveResult,
+  type SuggestFile,
+  type TrustedFileIdentity,
+} from './types';
+
+export interface SqliteNoteServiceOptions {
+  readonly db: Database;
+  readonly tree: TreeService;
+  readonly settings: () => NotesSettings;
+  readonly files: NoteFiles;
+  /**
+   * The extraction of headings and links: `extractNoteFacts` in the app. The service calls it once for each text change, before it
+   * writes anything, and expects it to answer for every text.
+   */
+  readonly extract: ExtractMarkdownFacts;
+  readonly now?: () => Date;
+  readonly newId?: () => string;
+}
+
+interface NoteRow {
+  rowid: number;
+  id: string;
+  node_id: string;
+  title: string;
+  format: NoteFormat;
+  storage: NoteStorage;
+  body: string | null;
+  file_path: string | null;
+  file_sha256: string | null;
+  file_size: number | null;
+  file_mtime_ms: number | null;
+  file_state: FileState | null;
+  file_dev: number | null;
+  file_ino: number | null;
+  file_refusal: FileRefusal | null;
+  revision: number;
+  observe: NoteObserve;
+  agent_writes: AgentWrites;
+  suggest_file: SuggestFile;
+  created_by: 'user' | 'agent';
+  created_session_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface ProposalRow {
+  id: string;
+  note_id: string;
+  kind: 'append' | 'edit';
+  base_revision: number;
+  text: string | null;
+  changes: string | null;
+  session_id: string;
+  state: ProposalState;
+  applied_revision: number | null;
+  item_id: string | null;
+  created_at: string;
+  decided_at: string | null;
+}
+
+interface RecoveryRow {
+  id: string;
+  note_id: string;
+  folder_id: string;
+  ancestor_ids: string;
+  title: string;
+  format: NoteFormat;
+  body: string;
+  created_by: 'user' | 'agent';
+  changed_at: string;
+  removed_by_session_id: string;
+  request_id: string | null;
+  removed_at: string;
+  expires_at: string;
+}
+
+interface RevisionRow {
+  revision: number;
+  author: 'user' | 'agent' | 'disk';
+  session_id: string | null;
+  created_at: string;
+}
+
+type Param = string | number | null;
+
+const DAY_MS = 86_400_000;
+const ROW = 'rowid, *';
+
+const stampOf = (row: NoteRow): NoteFileStamp | undefined =>
+  row.storage === 'file'
+    ? { sha256: row.file_sha256 as string, size: row.file_size as number, mtimeMs: row.file_mtime_ms as number, ...(row.file_dev === null ? {} : { dev: row.file_dev }), ...(row.file_ino === null ? {} : { ino: row.file_ino }) }
+    : undefined;
+
+/** The file a read of the app's own may accept with more than one name: the one stored at the last save or locate. */
+const trustedOf = (row: NoteRow): TrustedFileIdentity => ({ dev: row.file_dev ?? undefined, ino: row.file_ino ?? undefined });
+
+/** What a new note is made from; `parentId` is `null` at the top of the tree, which only a restored note can be at. */
+type InsertInput = Omit<CreateNoteInput, 'folderId' | 'index'> & { readonly parentId: NodeId | null; readonly index?: number };
+
+/**
+ * The notes service over the tables of `notesMigrations` (0044 sections 4.2 to 4.7 and 4.10). Notes keep their text in
+ * the table (`inline`) or in a file; a file note's last text is the body of its row in `notes_fts`, which `read` uses and
+ * the search finds. The service passes `describeNoteServiceContract` and keeps `InMemoryNoteService`'s rules.
+ *
+ * It listens to the tree: a renamed leaf is the note's title, a removed leaf takes the note with it through the foreign
+ * key and ends its open proposals `withdrawn`. Operations that wait for a file run one at a time per note.
+ */
+export class SqliteNoteService implements NoteService {
+  private readonly db: Database;
+  private readonly tree: TreeService;
+  private readonly files: NoteFiles;
+  private readonly extract: ExtractMarkdownFacts;
+  private readonly now: () => Date;
+  private readonly newId: () => string;
+  private readonly statements = new Map<string, StatementSync>();
+  private readonly listeners = new Set<(event: NoteEvent) => void>();
+  private readonly readAccess = new Set<string>();
+  private readonly creates = new Map<string, number[]>();
+  private readonly changes = new Map<string, number[]>();
+  private readonly chars = new Map<string, number>();
+  /** The title that the first heading of each note's current text gives; a text change compares the new one with it. */
+  private readonly headings = new Map<string, string | undefined>();
+  /** The ids of the pending proposals per note: the foreign key has removed the rows when the tree tells us a leaf is gone. */
+  private readonly pending = new Map<string, Set<string>>();
+  private readonly locks = new Map<string, Promise<unknown>>();
+  private readonly off: Unsubscribe;
+
+  constructor(private readonly options: SqliteNoteServiceOptions) {
+    this.db = options.db;
+    this.tree = options.tree;
+    this.files = options.files;
+    this.extract = options.extract;
+    this.now = options.now ?? (() => new Date());
+    this.newId = options.newId ?? randomUUID;
+    migrate(this.db, NOTES_MODULE, notesMigrations);
+    for (const { id, note_id } of this.all<{ id: string; note_id: string }>("SELECT id, note_id FROM note_proposals WHERE state = 'pending'")) this.pendingOf(note_id).add(id);
+    this.off = this.tree.subscribe((event) => {
+      if (event.type === 'tree.node_renamed') this.followRename(event.node.id, event.node.title);
+      else if (event.type === 'tree.subtree_removed') this.followRemoval(event.removed);
+    });
+  }
+
+  dispose(): void {
+    this.off();
+    this.listeners.clear();
+  }
+
+  subscribe(listener: (event: NoteEvent) => void): Unsubscribe {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /** The notes whose file the watcher follows. */
+  fileNotes(): { readonly id: string; readonly path: string; readonly stamp: NoteFileStamp }[] {
+    return this.all<NoteRow>(`SELECT ${ROW} FROM notes WHERE storage = 'file'`).map((row) => ({ id: row.id, path: row.file_path as string, stamp: stampOf(row) as NoteFileStamp }));
+  }
+
+  // Creating and reading
+
+  create(input: CreateNoteInput, caller: NoteCaller): Note {
+    const folder = this.tree.get(input.folderId);
+    if (!folder) throw new NoteError('not_found', `no folder ${input.folderId}`);
+    if (folder.kind !== 'folder') throw new NoteError('invalid_input', `${input.folderId} is not a folder`);
+    if (caller.kind === 'agent') {
+      this.requireInFolder(input.folderId, caller);
+      if ((input.body ?? '').length > NOTE_AGENT_TEXT_MAX) throw new NoteError('invalid_input', `an agent's note body has at most ${String(NOTE_AGENT_TEXT_MAX)} characters`);
+      this.checkRate(this.creates, caller.sessionId, NOTE_CREATES_PER_WINDOW, 'new notes');
+    }
+    const { folderId, ...rest } = input;
+    return this.view(this.insert({ ...rest, parentId: folderId }, caller.kind === 'agent' ? { kind: 'agent', sessionId: caller.sessionId } : { kind: 'user' }));
+  }
+
+  get(id: string): Note | undefined {
+    const row = this.find(id);
+    return row === undefined ? undefined : this.view(row);
+  }
+
+  read(id: string, range: { offset?: number; maxChars?: number }, caller: NoteCaller, options: { viaRequest?: boolean } = {}): NoteText {
+    const row = this.require(id);
+    if (caller.kind === 'agent') {
+      this.requireInFolder(row.node_id, caller);
+      if (row.observe === 'off' && options.viaRequest !== true) throw new NoteError('access_needed', 'the note is not open to agents; the user can allow a read');
+      if (options.viaRequest === true) this.readAccess.add(accessKey(caller.sessionId, id));
+      this.requireReadableFile(row);
+      this.ensureRevision(row);
+    } else this.requireReadableFile(row);
+    const text = this.textOf(row);
+    const cap = caller.kind === 'agent' ? NOTE_READ_MAX_CHARS : NOTE_BODY_MAX;
+    const offset = Math.max(0, range.offset ?? 0);
+    const length = Math.min(range.maxChars ?? NOTE_READ_DEFAULT_CHARS, cap);
+    const part = text.slice(offset, offset + length);
+    return { note: this.view(row), text: part, offset, totalChars: text.length, truncated: offset + part.length < text.length };
+  }
+
+  // The user's writes
+
+  save(id: string, text: string, expectedRevision: number): Promise<SaveResult> {
+    return this.locked(id, async () => {
+      const row = this.require(id);
+      if (text.length > NOTE_BODY_MAX) throw new NoteError('invalid_input', `a note has at most ${String(NOTE_BODY_MAX)} characters`);
+      if (row.revision !== expectedRevision) return { status: 'conflict', current: this.view(row) };
+      if (text === this.textOf(row)) return { status: 'saved', note: this.view(row) };
+      const facts = this.factsOf(row.format, text);
+      let stamp: NoteFileStamp | undefined;
+      if (row.storage === 'file') {
+        const written = await this.files.write(row.file_path as string, text, { overwrite: true, expected: stampOf(row) as NoteFileStamp });
+        if (!written.ok) {
+          if (written.reason === 'conflict') {
+            this.setFileState(row, 'changed');
+            return { status: 'conflict', current: this.view(this.require(id)) };
+          }
+          this.setFileState(row, written.reason === 'missing' ? 'missing' : 'refused', written.refusal);
+          throw new NoteError('failed', `the file of the note cannot be saved: ${written.reason === 'refused' ? describeFileRefusal(written.refusal) : written.reason}`);
+        }
+        stamp = written.stamp;
+      }
+      const changed = this.setText(this.require(id), text, facts, stamp);
+      this.keepTypingRevision(changed);
+      this.emit({ type: 'note.changed', noteId: id, revision: changed.revision, by: 'user' });
+      return { status: 'saved', note: this.view(this.require(id)) };
+    });
+  }
+
+  // Agent changes
+
+  change(id: string, change: NoteChange, caller: AgentCaller, how: 'apply' | 'propose', options: { readGranted?: boolean } = {}): Promise<ChangeResult> {
+    return this.locked(id, async () => {
+      const row = this.require(id);
+      this.requireInFolder(row.node_id, caller);
+      if (row.agent_writes === 'none') throw new NoteError('refused', NOTE_AGENT_WRITES_OFF_TEXT);
+      if (change.kind === 'edit' && row.observe === 'off' && options.readGranted !== true && !this.readAccess.has(accessKey(caller.sessionId, id))) throw new NoteError('refused', NOTE_EDIT_NEEDS_READ_TEXT);
+      this.requireReadableFile(row);
+      this.checkLimits(row, caller, how);
+      const baseRevision = this.validate(row, change);
+      if (how === 'propose') {
+        this.recordRate(this.changes, caller.sessionId);
+        const proposal = this.addProposal(row, change, baseRevision, caller.sessionId);
+        this.emit({ type: 'note.proposal_changed', noteId: id, proposalId: proposal.id, state: 'pending' });
+        this.emit({ type: 'note.meta_changed', noteId: id });
+        return { status: 'proposed', proposalId: proposal.id };
+      }
+      const applied = applyNoteChange(this.textOf(row), change, row.revision);
+      if (!applied.ok) throw new NoteError('refused', `the note changed since revision ${String(baseRevision)} and the edit no longer applies (${describeEditFailure(applied)}); the current revision is ${String(row.revision)}; read the note again`);
+      this.recordRate(this.changes, caller.sessionId);
+      const proposal = this.addProposal(row, change, baseRevision, caller.sessionId);
+      const revision = await this.applyProposal(row, proposal, applied);
+      return { status: 'applied', revision, proposalId: proposal.id, rebased: applied.rebased };
+    });
+  }
+
+  preview(proposalIds: readonly string[]): NotePreview {
+    const proposals = this.pendingOfOneNote(proposalIds);
+    const row = this.require(proposals[0]?.note_id ?? '');
+    const before = this.textOf(row);
+    let text = before;
+    let revision = row.revision;
+    const results = proposals.map((proposal) => {
+      const result = applyNoteChange(text, proposalChange(proposal), revision);
+      if (result.ok) {
+        text = result.text;
+        revision += 1;
+      }
+      return { proposalId: proposal.id, result };
+    });
+    return { revision: row.revision, before, after: text, proposals: results };
+  }
+
+  proposals(noteId: string): NoteProposal[] {
+    this.require(noteId);
+    return this.all<ProposalRow>('SELECT * FROM note_proposals WHERE note_id = ? ORDER BY rowid', noteId).map(proposalView);
+  }
+
+  attachRequest(proposalIds: readonly string[], requestId: string): void {
+    const proposals = this.pendingOfOneNote(proposalIds);
+    this.transaction(() => {
+      for (const proposal of proposals) this.run('UPDATE note_proposals SET item_id = ? WHERE id = ?', requestId, proposal.id);
+    });
+  }
+
+  async decide(proposalIds: readonly string[], decision: 'accept' | 'reject', expectedRevision: number): Promise<Note> {
+    const noteId = this.pendingOfOneNote(proposalIds)[0]?.note_id ?? '';
+    return this.locked(noteId, async () => {
+      const proposals = this.pendingOfOneNote(proposalIds);
+      const row = this.require(noteId);
+      if (row.revision !== expectedRevision) throw new NoteError('conflict', `the note is at revision ${String(row.revision)}, not ${String(expectedRevision)}; look at the diff again`);
+      for (const proposal of proposals) {
+        if (decision === 'reject') {
+          this.finish(proposal.id, noteId, 'rejected');
+          continue;
+        }
+        const current = this.require(noteId);
+        const applied = applyNoteChange(this.textOf(current), proposalChange(proposal), current.revision);
+        if (applied.ok) await this.applyProposal(current, proposal, applied);
+        else this.finish(proposal.id, noteId, 'stale');
+      }
+      this.emit({ type: 'note.meta_changed', noteId });
+      return this.view(this.require(noteId));
+    });
+  }
+
+  // Removal and recovery
+
+  notesUnder(nodeIds: readonly NodeId[]): Note[] {
+    if (nodeIds.length === 0) return [];
+    return this.all<NoteRow>(`${SUBTREE} SELECT n.rowid, n.* FROM notes n WHERE n.node_id IN (SELECT id FROM sub) ORDER BY n.created_at, n.id`, JSON.stringify(nodeIds)).map((row) => this.view(row));
+  }
+
+  removeLeaves(nodeIds: readonly NodeId[], caller: AgentCaller, context: { requestId?: string } = {}): readonly NodeId[] {
+    for (const id of nodeIds) {
+      if (!this.tree.get(id)) throw new NoteError('not_found', `no node ${id}`);
+      if (id === caller.folderId || !this.tree.isWithin(id, caller.folderId)) throw new NoteError('out_of_scope', `node ${id} is not in your folder`);
+    }
+    const now = this.now();
+    const expires = new Date(now.getTime() + this.options.settings().recoveryDays * DAY_MS).toISOString();
+    const kept: string[] = [];
+    this.transaction(() => {
+      for (const note of this.notesUnder(nodeIds)) {
+        const row = this.require(note.id);
+        if (row.storage === 'file') continue;
+        const id = this.newId();
+        const ancestors = this.ancestorsOf(row.node_id);
+        kept.push(id);
+        this.run(
+          'INSERT INTO note_recovery (id, note_id, folder_id, ancestor_ids, title, format, body, created_by, changed_at, removed_by_session_id, request_id, removed_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          id, row.id, ancestors[0] ?? '', JSON.stringify(ancestors), row.title, row.format, row.body as string, row.created_by, row.updated_at, caller.sessionId, context.requestId ?? null, now.toISOString(), expires,
+        );
+      }
+    });
+    const removed: NodeId[] = [];
+    try {
+      for (const id of nodeIds) if (this.tree.get(id)) removed.push(...this.tree.remove(id).map((node) => node.id));
+    } catch (error) {
+      if (removed.length === 0) for (const id of kept) this.run('DELETE FROM note_recovery WHERE id = ?', id);
+      throw error;
+    }
+    return removed;
+  }
+
+  recoverable(filter: { requestId?: string } = {}): RecoveryCopy[] {
+    const rows = this.all<RecoveryRow>(
+      `SELECT * FROM note_recovery WHERE expires_at > ?${filter.requestId === undefined ? '' : ' AND request_id = ?'} ORDER BY removed_at DESC, id`,
+      ...(filter.requestId === undefined ? [this.now().toISOString()] : [this.now().toISOString(), filter.requestId]),
+    );
+    return rows.map((copy) => ({
+      id: copy.id,
+      noteId: copy.note_id,
+      folderId: copy.folder_id,
+      title: copy.title,
+      format: copy.format,
+      chars: copy.body.length,
+      createdBy: copy.created_by,
+      changedAt: copy.changed_at,
+      removedBySessionId: copy.removed_by_session_id,
+      ...(copy.request_id === null ? {} : { requestId: copy.request_id }),
+      removedAt: copy.removed_at,
+      expiresAt: copy.expires_at,
+    }));
+  }
+
+  restore(recoveryId: string): RestoredNote {
+    const copy = this.get1<RecoveryRow>('SELECT * FROM note_recovery WHERE id = ?', recoveryId);
+    if (!copy || copy.expires_at <= this.now().toISOString()) throw new NoteError('not_found', `no recoverable note ${recoveryId}`);
+    const stored = JSON.parse(copy.ancestor_ids) as NodeId[];
+    const chain = stored.length === 0 && copy.folder_id !== '' ? [copy.folder_id] : stored;
+    const found = chain.findIndex((id) => this.tree.get(id)?.kind === 'folder');
+    const folderId = found === -1 ? null : (chain[found] as NodeId);
+    const row = this.insert({ parentId: folderId, title: copy.title, format: copy.format, body: copy.body }, { kind: 'user' });
+    this.run('DELETE FROM note_recovery WHERE id = ?', recoveryId);
+    return { note: this.view(row), folderId, placement: found === 0 || chain.length === 0 ? 'stored' : found === -1 ? 'top' : 'ancestor' };
+  }
+
+  prune(): { copies: number; revisions: number } {
+    const now = this.now();
+    const copies = Number(this.run('DELETE FROM note_recovery WHERE expires_at <= ?', now.toISOString()).changes);
+    const cutoff = new Date(now.getTime() - this.options.settings().revisionDays * DAY_MS).toISOString();
+    const revisions = Number(
+      this.run('DELETE FROM note_revisions WHERE created_at < ? AND revision <> (SELECT max(r.revision) FROM note_revisions r WHERE r.note_id = note_revisions.note_id)', cutoff).changes,
+    );
+    return { copies, revisions };
+  }
+
+  // Files
+
+  saveToFile(id: string, path: string, overwrite: boolean): Promise<Note> {
+    return this.locked(id, async () => {
+      const row = this.require(id);
+      if (row.storage === 'file') throw new NoteError('invalid_input', 'the note is a file note already');
+      const written = await this.files.write(path, this.textOf(row), { overwrite });
+      if (!written.ok) throw new NoteError(written.reason === 'exists' ? 'conflict' : 'refused', written.reason === 'exists' ? 'the file exists' : `the file cannot be used: ${written.reason === 'refused' ? describeFileRefusal(written.refusal) : written.reason}`);
+      const current = this.require(id);
+      this.ensureRevision(current);
+      this.run(
+        "UPDATE notes SET storage = 'file', body = NULL, file_path = ?, file_sha256 = ?, file_size = ?, file_mtime_ms = ?, file_dev = ?, file_ino = ?, file_state = 'ok', file_refusal = NULL, updated_at = ? WHERE id = ?",
+        written.realPath, written.stamp.sha256, written.stamp.size, written.stamp.mtimeMs, written.stamp.dev ?? null, written.stamp.ino ?? null, this.stamp(), id,
+      );
+      this.emit({ type: 'note.meta_changed', noteId: id });
+      return this.view(this.require(id));
+    });
+  }
+
+  relocate(id: string, path: string): Promise<Note> {
+    return this.locked(id, async () => {
+      const row = this.require(id);
+      if (row.storage !== 'file') throw new NoteError('invalid_input', 'the note is inline');
+      const read = await this.files.read(path);
+      if (!read.ok) throw new NoteError(read.reason === 'refused' ? 'refused' : 'failed', read.reason === 'refused' ? `the file cannot be used: ${describeFileRefusal(read.refusal)}` : 'the file is missing');
+      const before = row.file_state;
+      this.setFileFields(id, read.realPath, read.stamp, 'ok');
+      this.emit({ type: 'note.meta_changed', noteId: id });
+      if (before !== 'ok') this.emit({ type: 'note.file_state', noteId: id, state: 'ok' });
+      this.takeText(this.require(id), read.text);
+      return this.view(this.require(id));
+    });
+  }
+
+  makeInline(id: string): Promise<Note> {
+    return this.locked(id, () => {
+      const row = this.require(id);
+      if (row.storage !== 'file') throw new NoteError('invalid_input', 'the note is inline already');
+      this.ensureRevision(row);
+      this.run(
+        "UPDATE notes SET storage = 'inline', body = ?, file_path = NULL, file_sha256 = NULL, file_size = NULL, file_mtime_ms = NULL, file_dev = NULL, file_ino = NULL, file_state = NULL, file_refusal = NULL, updated_at = ? WHERE id = ?",
+        this.textOf(row), this.stamp(), id,
+      );
+      this.emit({ type: 'note.meta_changed', noteId: id });
+      return Promise.resolve(this.view(this.require(id)));
+    });
+  }
+
+  reloadFromDisk(id: string): Promise<Note> {
+    return this.locked(id, async () => {
+      await this.takeDisk(this.requireFileNote(id), false);
+      return this.view(this.require(id));
+    });
+  }
+
+  checkFile(id: string): Promise<Note> {
+    return this.locked(id, async () => {
+      await this.takeDisk(this.requireFileNote(id), true);
+      return this.view(this.require(id));
+    });
+  }
+
+  // Settings of the user
+
+  setObserve(id: string, mode: NoteObserve): Note {
+    return this.setMeta(id, 'observe', mode);
+  }
+
+  setAgentWrites(id: string, mode: AgentWrites): Note {
+    return this.setMeta(id, 'agent_writes', mode);
+  }
+
+  setFormat(id: string, format: NoteFormat): Note {
+    const row = this.require(id);
+    const facts = this.factsOf(format, this.textOf(row));
+    this.transaction(() => this.replaceLinks(id, facts));
+    this.headings.delete(id);
+    return this.setMeta(id, 'format', format);
+  }
+
+  dismissSuggestion(id: string): Note {
+    return this.setMeta(id, 'suggest_file', 'dismissed');
+  }
+
+  // Queries
+
+  list(scope: { folderId: NodeId | null }, caller: NoteCaller): Note[] {
+    const within = this.scopeFolder(scope.folderId, caller);
+    const rows =
+      within === null
+        ? this.all<NoteRow>(`SELECT ${ROW} FROM notes ORDER BY updated_at DESC, id`)
+        : this.all<NoteRow>(`${SUBTREE} SELECT n.rowid, n.* FROM notes n WHERE n.node_id IN (SELECT id FROM sub) ORDER BY n.updated_at DESC, n.id`, JSON.stringify([within]));
+    return rows.map((row) => this.view(row));
+  }
+
+  search(query: string, scope: { folderId: NodeId | null; limit?: number }, caller: NoteCaller): NoteHit[] {
+    const within = this.scopeFolder(scope.folderId, caller);
+    const match = ftsQuery(query);
+    if (match === '') return [];
+    const limit = Math.min(Math.max(scope.limit ?? 20, 1), 50);
+    const rows = this.all<{ id: string; node_id: string; title: string; snippet: string; score: number }>(
+      `${within === null ? '' : SUBTREE}
+       SELECT n.id, n.node_id, n.title, snippet(notes_fts, 1, '${SNIPPET_START}', '${SNIPPET_END}', '…', 12) AS snippet, bm25(notes_fts) AS score
+       FROM notes_fts JOIN notes n ON n.rowid = notes_fts.rowid
+       WHERE notes_fts MATCH ?${within === null ? '' : ' AND n.node_id IN (SELECT id FROM sub)'}${caller.kind === 'agent' ? " AND n.observe <> 'off'" : ''}
+       ORDER BY score, n.id LIMIT ?`,
+      ...(within === null ? [match, limit] : [JSON.stringify([within]), match, limit]),
+    );
+    return rows.map((row) => ({ noteId: row.id, nodeId: row.node_id, title: row.title, snippet: row.snippet, rank: row.score }));
+  }
+
+  links(noteId: string): NoteLink[] {
+    this.require(noteId);
+    return this.all<{ target_kind: NoteLinkKind; target: string; line: number; task_line: number }>('SELECT * FROM note_links WHERE note_id = ? ORDER BY ordinal', noteId).map((link) => ({
+      targetKind: link.target_kind,
+      target: link.target,
+      line: link.line,
+      taskLine: link.task_line === 1,
+    }));
+  }
+
+  backlinks(target: { kind: NoteLinkKind; target: string }, caller: NoteCaller): Note[] {
+    const rows = this.all<NoteRow>(
+      `SELECT n.rowid, n.* FROM notes n WHERE n.id IN (SELECT note_id FROM note_links WHERE target_kind = ? AND target = ?) ORDER BY n.updated_at DESC, n.id`,
+      target.kind,
+      target.target,
+    );
+    return rows
+      .filter((row) => caller.kind === 'ui' || (this.tree.isWithin(row.node_id, caller.folderId) && row.observe !== 'off'))
+      .map((row) => this.view(row));
+  }
+
+  revisions(noteId: string): RevisionInfo[] {
+    this.require(noteId);
+    return this.all<RevisionRow>('SELECT revision, author, session_id, created_at FROM note_revisions WHERE note_id = ? ORDER BY revision DESC', noteId).map((revision) => ({
+      revision: revision.revision,
+      author: revision.author === 'agent' ? { kind: 'agent', sessionId: revision.session_id as string } : { kind: revision.author },
+      createdAt: revision.created_at,
+    }));
+  }
+
+  revisionText(noteId: string, revision: number): string {
+    this.require(noteId);
+    const kept = this.get1<{ body: string }>('SELECT body FROM note_revisions WHERE note_id = ? AND revision = ?', noteId, revision);
+    if (!kept) throw new NoteError('not_found', `revision ${String(revision)} of the note is not kept`);
+    return kept.body;
+  }
+
+  endSession(sessionId: string): void {
+    for (const key of [...this.readAccess]) if (key.startsWith(`${sessionId}\u0000`)) this.readAccess.delete(key);
+    this.creates.delete(sessionId);
+    this.changes.delete(sessionId);
+  }
+
+  // Storage helpers
+
+  private prepared(sql: string): StatementSync {
+    let statement = this.statements.get(sql);
+    if (!statement) {
+      statement = this.db.prepare(sql);
+      this.statements.set(sql, statement);
+    }
+    return statement;
+  }
+
+  private all<T>(sql: string, ...params: Param[]): T[] {
+    return this.prepared(sql).all(...params) as unknown as T[];
+  }
+
+  private get1<T>(sql: string, ...params: Param[]): T | undefined {
+    return this.prepared(sql).get(...params) as unknown as T | undefined;
+  }
+
+  private run(sql: string, ...params: Param[]): { changes: number | bigint } {
+    return this.prepared(sql).run(...params);
+  }
+
+  private transaction<T>(work: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = work();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  /** Runs `work` after the earlier operation on the same note ended, so awaits on a file never interleave two changes of one note. */
+  private locked<T>(noteId: string, work: () => Promise<T>): Promise<T> {
+    const next = (this.locks.get(noteId) ?? Promise.resolve()).then(work, work);
+    const tail = next.catch(() => undefined);
+    this.locks.set(noteId, tail);
+    void tail.then(() => {
+      if (this.locks.get(noteId) === tail) this.locks.delete(noteId);
+    });
+    return next;
+  }
+
+  private stamp(): string {
+    return this.now().toISOString();
+  }
+
+  private find(id: string): NoteRow | undefined {
+    return this.get1<NoteRow>(`SELECT ${ROW} FROM notes WHERE id = ?`, id);
+  }
+
+  private require(id: string): NoteRow {
+    const row = this.find(id);
+    if (!row) throw new NoteError('not_found', `no note ${id}`);
+    return row;
+  }
+
+  private requireFileNote(id: string): NoteRow {
+    const row = this.require(id);
+    if (row.storage !== 'file') throw new NoteError('invalid_input', 'the note is inline');
+    return row;
+  }
+
+  private textOf(row: NoteRow): string {
+    if (row.storage === 'inline') return row.body as string;
+    return this.get1<{ body: string }>('SELECT body FROM notes_fts WHERE rowid = ?', row.rowid)?.body ?? '';
+  }
+
+  private view(row: NoteRow): Note {
+    let chars = this.chars.get(row.id);
+    if (chars === undefined) {
+      chars = this.textOf(row).length;
+      this.chars.set(row.id, chars);
+    }
+    const pending = this.pending.get(row.id)?.size ?? 0;
+    return {
+      id: row.id,
+      nodeId: row.node_id,
+      title: row.title,
+      format: row.format,
+      storage: row.storage,
+      revision: row.revision,
+      chars,
+      observe: row.observe,
+      agentWrites: row.agent_writes,
+      suggestFile: row.suggest_file,
+      createdBy: row.created_by === 'agent' ? { kind: 'agent', sessionId: row.created_session_id as string } : { kind: 'user' },
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      ...(row.storage === 'file'
+        ? {
+            file: {
+              path: row.file_path as string,
+              sha256: row.file_sha256 as string,
+              size: row.file_size as number,
+              mtimeMs: row.file_mtime_ms as number,
+              state: row.file_state as FileState,
+              ...(row.file_refusal === null ? {} : { refusal: row.file_refusal }),
+            },
+          }
+        : {}),
+      pendingProposals: pending,
+    };
+  }
+
+  private pendingOf(noteId: string): Set<string> {
+    let ids = this.pending.get(noteId);
+    if (!ids) {
+      ids = new Set();
+      this.pending.set(noteId, ids);
+    }
+    return ids;
+  }
+
+  // Scope, access and limits
+
+  private requireInFolder(nodeId: NodeId, caller: AgentCaller): void {
+    if (!this.tree.get(nodeId)) throw new NoteError('not_found', `no node ${nodeId}`);
+    if (!this.tree.isWithin(nodeId, caller.folderId)) throw new NoteError('out_of_scope', `${nodeId} is not in your folder ${caller.folderId}`);
+  }
+
+  /** The folder a listing or search covers: the caller's folder for an agent, any folder or everything for the user. */
+  private scopeFolder(folderId: NodeId | null, caller: NoteCaller): NodeId | null {
+    if (caller.kind === 'ui') return folderId;
+    const folder = folderId ?? caller.folderId;
+    this.requireInFolder(folder, caller);
+    return folder;
+  }
+
+  private requireReadableFile(row: NoteRow): void {
+    if (row.storage === 'file' && (row.file_state === 'missing' || row.file_state === 'refused')) throw new NoteError('failed', `the file of the note is ${String(row.file_state)}`);
+  }
+
+  private window(map: Map<string, number[]>, sessionId: string): number[] {
+    const since = this.now().getTime() - NOTE_RATE_WINDOW_MS;
+    const recent = (map.get(sessionId) ?? []).filter((at) => at > since);
+    map.set(sessionId, recent);
+    return recent;
+  }
+
+  private checkRate(map: Map<string, number[]>, sessionId: string, limit: number, what: string): void {
+    const recent = this.window(map, sessionId);
+    if (recent.length >= limit) throw new NoteError('limit_reached', `at most ${String(limit)} ${what} in ten minutes; wait and try again`);
+    recent.push(this.now().getTime());
+  }
+
+  private recordRate(map: Map<string, number[]>, sessionId: string): void {
+    this.window(map, sessionId).push(this.now().getTime());
+  }
+
+  private checkLimits(row: NoteRow, caller: AgentCaller, how: 'apply' | 'propose'): void {
+    if (this.window(this.changes, caller.sessionId).length >= NOTE_CHANGES_PER_WINDOW) throw new NoteError('limit_reached', `at most ${String(NOTE_CHANGES_PER_WINDOW)} appends and edits in ten minutes; wait and try again`);
+    const pending = this.get1<{ n: number }>("SELECT count(*) AS n FROM note_proposals WHERE note_id = ? AND session_id = ? AND state = 'pending'", row.id, caller.sessionId)?.n ?? 0;
+    if (how === 'propose' && pending >= NOTE_PENDING_PER_SESSION) throw new NoteError('limit_reached', `this note has ${String(NOTE_PENDING_PER_SESSION)} changes of yours waiting for the user`);
+  }
+
+  /** Checks the shape of a change and an edit against its base revision; returns the base revision. */
+  private validate(row: NoteRow, change: NoteChange): number {
+    if (change.kind === 'append') {
+      if (change.text.length < 1 || change.text.length > NOTE_AGENT_TEXT_MAX) throw new NoteError('invalid_input', `appended text has 1 to ${String(NOTE_AGENT_TEXT_MAX)} characters`);
+      return row.revision;
+    }
+    if (change.changes.length < 1 || change.changes.length > 20) throw new NoteError('invalid_input', 'an edit has 1 to 20 changes');
+    if (change.changes.some((entry) => entry.oldText.length > NOTE_AGENT_TEXT_MAX || entry.newText.length > NOTE_AGENT_TEXT_MAX)) throw new NoteError('invalid_input', `text of a change has at most ${String(NOTE_AGENT_TEXT_MAX)} characters`);
+    if (!Number.isInteger(change.baseRevision) || change.baseRevision < 1 || change.baseRevision > row.revision) throw new NoteError('invalid_input', `baseRevision must be a revision you read, at most ${String(row.revision)}`);
+    this.ensureRevision(row);
+    const base = this.get1<{ body: string }>('SELECT body FROM note_revisions WHERE note_id = ? AND revision = ?', row.id, change.baseRevision);
+    if (!base) throw new NoteError('refused', `revision ${String(change.baseRevision)} is no longer kept; the current revision is ${String(row.revision)}; read the note again`);
+    const fits = applyChanges(base.body, change.changes);
+    if (!fits.ok) throw new NoteError('invalid_input', describeEditFailure(fits));
+    return change.baseRevision;
+  }
+
+  // Writes
+
+  private insert(input: InsertInput, author: NoteAuthor): NoteRow {
+    const body = input.body ?? '';
+    if (body.length > NOTE_BODY_MAX) throw new NoteError('invalid_input', `a note has at most ${String(NOTE_BODY_MAX)} characters`);
+    const format = input.format ?? 'markdown';
+    const facts = this.factsOf(format, body);
+    const heading = facts === undefined ? undefined : titleFromFacts(facts);
+    const title = (input.title?.trim() || heading || NOTE_UNTITLED).slice(0, NOTE_TITLE_MAX);
+    const id = this.newId();
+    let nodeId: NodeId;
+    try {
+      nodeId = this.tree.createLeaf({ title, parentId: input.parentId, surfaceType: SURFACE_NOTE, surfaceId: id, ...(input.index === undefined ? {} : { index: input.index }) }).id;
+    } catch (error) {
+      if (error instanceof TreeError) throw new NoteError(error.code === 'not_found' ? 'not_found' : 'invalid_input', error.message);
+      throw error;
+    }
+    const at = this.stamp();
+    const settings = this.options.settings();
+    try {
+      this.transaction(() => {
+        this.run(
+          `INSERT INTO notes (id, node_id, title, format, storage, body, revision, observe, agent_writes, suggest_file, created_by, created_session_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'inline', ?, 1, ?, ?, 'pending', ?, ?, ?, ?)`,
+          id, nodeId, title, format, body, settings.defaultObserve, settings.defaultAgentWrites, author.kind, author.kind === 'agent' ? author.sessionId : null, at, at,
+        );
+        const rowid = (this.get1<{ rowid: number }>('SELECT rowid FROM notes WHERE id = ?', id) as { rowid: number }).rowid;
+        this.run('INSERT INTO notes_fts (rowid, title, body) VALUES (?, ?, ?)', rowid, title, body);
+        this.replaceLinks(id, facts);
+        this.run('INSERT INTO note_revisions (note_id, revision, body, author, session_id, created_at) VALUES (?, 1, ?, ?, ?, ?)', id, body, author.kind, author.kind === 'agent' ? author.sessionId : null, at);
+      });
+    } catch (error) {
+      this.tree.remove(nodeId);
+      throw error;
+    }
+    this.chars.set(id, body.length);
+    this.headings.set(id, heading);
+    this.suggestIfLong(this.require(id));
+    return this.require(id);
+  }
+
+  /** The headings and links of a Markdown text; `undefined` for plain text. The extraction never throws. */
+  private factsOf(format: NoteFormat, text: string): MarkdownFacts | undefined {
+    return format === 'markdown' ? this.extract(text) : undefined;
+  }
+
+  /** The title that the first heading of the note's current text gives. */
+  private headingTitle(row: NoteRow): string | undefined {
+    if (this.headings.has(row.id)) return this.headings.get(row.id);
+    const facts = this.factsOf(row.format, this.textOf(row));
+    const heading = facts === undefined ? undefined : titleFromFacts(facts);
+    this.headings.set(row.id, heading);
+    return heading;
+  }
+
+  private ancestorsOf(nodeId: NodeId): NodeId[] {
+    const chain: NodeId[] = [];
+    for (let parent = this.tree.get(nodeId)?.parentId ?? null; parent !== null; parent = this.tree.get(parent)?.parentId ?? null) chain.push(parent);
+    return chain;
+  }
+
+  private replaceLinks(noteId: string, facts: MarkdownFacts | undefined): void {
+    this.run('DELETE FROM note_links WHERE note_id = ?', noteId);
+    if (facts === undefined) return;
+    for (const [ordinal, link] of facts.links.entries()) {
+      this.run('INSERT INTO note_links (note_id, ordinal, target_kind, target, line, task_line) VALUES (?, ?, ?, ?, ?, ?)', noteId, ordinal, link.targetKind, link.target, link.line, link.taskLine ? 1 : 0);
+    }
+  }
+
+  /**
+   * The text changed: a new revision number, the index, the links, the file stamp of a file note, and the title from a changed
+   * first heading. `facts` are the facts of `text`, extracted once by the caller before it wrote anything. Returns the note as it is now.
+   */
+  private setText(row: NoteRow, text: string, facts: MarkdownFacts | undefined, fileStamp?: NoteFileStamp): NoteRow {
+    const after = facts === undefined ? undefined : titleFromFacts(facts);
+    let title = row.title;
+    if (after !== undefined && after !== row.title && this.headingTitle(row) !== after) title = after;
+    this.transaction(() => {
+      this.run('UPDATE notes SET revision = revision + 1, updated_at = ?, title = ? WHERE id = ?', this.stamp(), title, row.id);
+      if (row.storage === 'inline') this.run('UPDATE notes SET body = ? WHERE id = ?', text, row.id);
+      if (fileStamp) {
+        this.run('UPDATE notes SET file_sha256 = ?, file_size = ?, file_mtime_ms = ?, file_dev = ?, file_ino = ?, file_state = ?, file_refusal = NULL WHERE id = ?', fileStamp.sha256, fileStamp.size, fileStamp.mtimeMs, fileStamp.dev ?? null, fileStamp.ino ?? null, 'ok', row.id);
+      }
+      this.run('UPDATE notes_fts SET title = ?, body = ? WHERE rowid = ?', title, text, row.rowid);
+      this.replaceLinks(row.id, facts);
+    });
+    this.chars.set(row.id, text.length);
+    this.headings.set(row.id, after);
+    if (title !== row.title) this.tree.rename(row.node_id, title);
+    const changed = this.require(row.id);
+    this.suggestIfLong(changed);
+    return this.require(row.id);
+  }
+
+  private suggestIfLong(row: NoteRow): void {
+    if (row.storage === 'file' || row.suggest_file !== 'pending' || this.textOf(row).length < this.options.settings().suggestFileAtChars) return;
+    this.run("UPDATE notes SET suggest_file = 'shown' WHERE id = ?", row.id);
+    this.emit({ type: 'note.meta_changed', noteId: row.id });
+  }
+
+  /** Keeps the current text as a revision when none holds it: text typed by the user since the last typing revision. */
+  private ensureRevision(row: NoteRow): void {
+    this.run("INSERT OR IGNORE INTO note_revisions (note_id, revision, body, author, session_id, created_at) VALUES (?, ?, ?, 'user', NULL, ?)", row.id, row.revision, this.textOf(row), row.updated_at);
+  }
+
+  private keepTypingRevision(row: NoteRow): void {
+    const last = this.get1<{ at: string | null }>("SELECT max(created_at) AS at FROM note_revisions WHERE note_id = ? AND author = 'user'", row.id)?.at;
+    const now = this.now().getTime();
+    if (last && now - new Date(last).getTime() < this.options.settings().typingRevisionMinutes * 60_000) return;
+    this.run("INSERT OR REPLACE INTO note_revisions (note_id, revision, body, author, session_id, created_at) VALUES (?, ?, ?, 'user', NULL, ?)", row.id, row.revision, this.textOf(row), this.stamp());
+  }
+
+  private setMeta(id: string, column: 'observe' | 'agent_writes' | 'format' | 'suggest_file', value: string): Note {
+    this.require(id);
+    this.run(`UPDATE notes SET ${column} = ?, updated_at = ? WHERE id = ?`, value, this.stamp(), id);
+    this.emit({ type: 'note.meta_changed', noteId: id });
+    return this.view(this.require(id));
+  }
+
+  private addProposal(row: NoteRow, change: NoteChange, baseRevision: number, sessionId: string): { id: string; session_id: string } {
+    const id = this.newId();
+    this.run(
+      'INSERT INTO note_proposals (id, note_id, kind, base_revision, text, changes, session_id, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      id, row.id, change.kind, baseRevision, change.kind === 'append' ? change.text : null, change.kind === 'edit' ? JSON.stringify(change.changes) : null, sessionId, 'pending', this.stamp(),
+    );
+    this.pendingOf(row.id).add(id);
+    return { id, session_id: sessionId };
+  }
+
+  /** Applies an accepted proposal that fits: keeps the text it replaces first, writes the file of a file note, then the revision. Returns the new revision. */
+  private async applyProposal(row: NoteRow, proposal: { id: string; session_id: string }, applied: Extract<RebaseResult, { ok: true }>): Promise<number> {
+    const facts = this.factsOf(row.format, applied.text);
+    this.ensureRevision(row);
+    let stamp: NoteFileStamp | undefined;
+    if (row.storage === 'file') {
+      const written = await this.files.write(row.file_path as string, applied.text, { overwrite: true, expected: stampOf(row) as NoteFileStamp });
+      if (!written.ok) {
+        this.setFileState(row, written.reason === 'conflict' ? 'changed' : written.reason === 'missing' ? 'missing' : 'refused', written.refusal);
+        this.finish(proposal.id, row.id, 'stale');
+        throw new NoteError('conflict', `the file of the note changed or is gone (${written.reason}); the change was not applied`);
+      }
+      stamp = written.stamp;
+    }
+    const changed = this.setText(this.require(row.id), applied.text, facts, stamp);
+    this.run("INSERT INTO note_revisions (note_id, revision, body, author, session_id, proposal_id, created_at) VALUES (?, ?, ?, 'agent', ?, ?, ?)", row.id, changed.revision, applied.text, proposal.session_id, proposal.id, this.stamp());
+    this.finish(proposal.id, row.id, 'accepted', changed.revision);
+    this.emit({ type: 'note.changed', noteId: row.id, revision: changed.revision, by: 'agent' });
+    return changed.revision;
+  }
+
+  private finish(proposalId: string, noteId: string, state: Exclude<ProposalState, 'pending'>, appliedRevision?: number): void {
+    this.run('UPDATE note_proposals SET state = ?, applied_revision = ?, decided_at = ? WHERE id = ?', state, appliedRevision ?? null, this.stamp(), proposalId);
+    this.pending.get(noteId)?.delete(proposalId);
+    this.emit({ type: 'note.proposal_changed', noteId, proposalId, state });
+  }
+
+  private pendingOfOneNote(proposalIds: readonly string[]): ProposalRow[] {
+    const proposals = proposalIds.map((id) => {
+      const proposal = this.get1<ProposalRow>('SELECT * FROM note_proposals WHERE id = ?', id);
+      if (!proposal) throw new NoteError('not_found', `no proposal ${id}`);
+      return proposal;
+    });
+    if (proposals.length === 0) throw new NoteError('invalid_input', 'name at least one proposal');
+    if (new Set(proposalIds).size !== proposalIds.length) throw new NoteError('invalid_input', 'a proposal is named twice');
+    if (proposals.some((proposal) => proposal.note_id !== proposals[0]?.note_id)) throw new NoteError('invalid_input', 'the proposals belong to different notes');
+    const decided = proposals.find((proposal) => proposal.state !== 'pending');
+    if (decided) throw new NoteError('invalid_input', `proposal ${decided.id} is ${decided.state} already`);
+    return proposals;
+  }
+
+  // Files
+
+  private setFileFields(id: string, path: string, stamp: NoteFileStamp, state: FileState): void {
+    this.run(
+      'UPDATE notes SET file_path = ?, file_sha256 = ?, file_size = ?, file_mtime_ms = ?, file_dev = ?, file_ino = ?, file_state = ?, file_refusal = NULL, updated_at = ? WHERE id = ?',
+      path, stamp.sha256, stamp.size, stamp.mtimeMs, stamp.dev ?? null, stamp.ino ?? null, state, this.stamp(), id,
+    );
+  }
+
+  /** Sets the state of a file note's file; `refusal` says why a refused file is refused. The text the note shows is kept as a revision when the file turns missing or refused. */
+  private setFileState(row: NoteRow, state: FileState, refusal?: FileRefusal): void {
+    if (row.storage !== 'file') return;
+    const why = state === 'refused' ? (refusal ?? null) : null;
+    if (row.file_state === state && row.file_refusal === why) return;
+    if ((state === 'missing' || state === 'refused') && row.file_state !== state) this.ensureRevision(row);
+    this.run('UPDATE notes SET file_state = ?, file_refusal = ? WHERE id = ?', state, why, row.id);
+    this.emit({ type: 'note.file_state', noteId: row.id, state });
+  }
+
+  /** Reads the file; a text that differs becomes a revision by the disk. A `quiet` read (the watcher's) sets the state and does not throw. */
+  private async takeDisk(row: NoteRow, quiet: boolean): Promise<void> {
+    const read = await this.files.read(row.file_path as string, { trusted: trustedOf(row) });
+    const refusal: FileRefusal | undefined = !read.ok ? read.refusal : read.realPath !== row.file_path ? 'link' : undefined;
+    const state: FileState | undefined = !read.ok ? read.reason : read.realPath !== row.file_path ? 'refused' : undefined;
+    if (state !== undefined) {
+      this.setFileState(row, state, refusal);
+      if (!quiet) throw new NoteError('failed', state === 'refused' ? `the file of the note cannot be used: ${describeFileRefusal(refusal)}` : `the file of the note is ${state}`);
+      return;
+    }
+    if (!read.ok) return;
+    this.run(
+      'UPDATE notes SET file_sha256 = ?, file_size = ?, file_mtime_ms = ?, file_dev = ?, file_ino = ?, file_state = ?, file_refusal = NULL WHERE id = ?',
+      read.stamp.sha256, read.stamp.size, read.stamp.mtimeMs, read.stamp.dev ?? null, read.stamp.ino ?? null, 'ok', row.id,
+    );
+    if (row.file_state !== 'ok') this.emit({ type: 'note.file_state', noteId: row.id, state: 'ok' });
+    this.takeText(this.require(row.id), read.text);
+  }
+
+  /**
+   * The text read from the file becomes the note's text, as a revision by the disk, when it differs. The text it replaces is
+   * kept as a revision first, so text the user saved since the last typing revision stays recoverable.
+   */
+  private takeText(row: NoteRow, text: string): void {
+    if (text === this.textOf(row)) return;
+    const facts = this.factsOf(row.format, text);
+    this.ensureRevision(row);
+    const changed = this.setText(row, text, facts);
+    this.run("INSERT OR REPLACE INTO note_revisions (note_id, revision, body, author, session_id, created_at) VALUES (?, ?, ?, 'disk', NULL, ?)", row.id, changed.revision, text, changed.updated_at);
+    this.emit({ type: 'note.changed', noteId: row.id, revision: changed.revision, by: 'disk' });
+  }
+
+  // The tree
+
+  private followRename(nodeId: NodeId, title: string): void {
+    const row = this.get1<NoteRow>(`SELECT ${ROW} FROM notes WHERE node_id = ?`, nodeId);
+    const next = title.slice(0, NOTE_TITLE_MAX);
+    if (!row || row.title === next) return;
+    this.transaction(() => {
+      this.run('UPDATE notes SET title = ? WHERE id = ?', next, row.id);
+      this.run('UPDATE notes_fts SET title = ? WHERE rowid = ?', next, row.rowid);
+    });
+    this.emit({ type: 'note.meta_changed', noteId: row.id });
+  }
+
+  private followRemoval(removed: readonly { id: NodeId; kind: string; surfaceType?: string; surfaceId?: string }[]): void {
+    for (const node of removed) {
+      if (node.kind !== 'leaf' || node.surfaceType !== SURFACE_NOTE || node.surfaceId === undefined) continue;
+      const noteId = node.surfaceId;
+      for (const proposalId of [...(this.pending.get(noteId) ?? [])]) this.emit({ type: 'note.proposal_changed', noteId, proposalId, state: 'withdrawn' });
+      this.pending.delete(noteId);
+      this.chars.delete(noteId);
+      this.headings.delete(noteId);
+      this.locks.delete(noteId);
+      for (const key of [...this.readAccess]) if (key.endsWith(`\u0000${noteId}`)) this.readAccess.delete(key);
+      this.emit({ type: 'note.removed', noteId, nodeId: node.id });
+    }
+  }
+
+  private emit(event: NoteEvent): void {
+    for (const listener of this.listeners) listener(event);
+  }
+}
+
+const accessKey = (sessionId: string, noteId: string): string => `${sessionId}\u0000${noteId}`;
+
+/** The subtrees of the ids in the first parameter (a JSON array), as the set `sub`. */
+const SUBTREE = `WITH RECURSIVE sub(id) AS (
+  SELECT value FROM json_each(?)
+  UNION
+  SELECT t.id FROM tree_nodes t JOIN sub ON t.parent_id = sub.id
+)`;
+
+function proposalChange(proposal: ProposalRow): NoteChange {
+  return proposal.kind === 'append' ? { kind: 'append', text: proposal.text as string } : { kind: 'edit', baseRevision: proposal.base_revision, changes: JSON.parse(proposal.changes as string) as { oldText: string; newText: string }[] };
+}
+
+function proposalView(proposal: ProposalRow): NoteProposal {
+  return {
+    id: proposal.id,
+    noteId: proposal.note_id,
+    change: proposalChange(proposal),
+    baseRevision: proposal.base_revision,
+    sessionId: proposal.session_id,
+    state: proposal.state,
+    ...(proposal.applied_revision === null ? {} : { appliedRevision: proposal.applied_revision }),
+    ...(proposal.item_id === null ? {} : { requestId: proposal.item_id }),
+    createdAt: proposal.created_at,
+    ...(proposal.decided_at === null ? {} : { decidedAt: proposal.decided_at }),
+  };
+}

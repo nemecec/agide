@@ -12,6 +12,12 @@ export type NoteObserve = 'off' | 'on-demand';
 /** apply: agent changes apply at once; review: each is an access request with a diff; none: refused. */
 export type AgentWrites = 'apply' | 'review' | 'none';
 export type FileState = 'ok' | 'changed' | 'missing' | 'refused';
+/**
+ * Why a file cannot be a note's file: a protected place, a folder, a pipe, a device or another kind of entry, a file above
+ * the size of a note, a binary file, text that is no UTF-8, a file that has other names and is not the one the note stored,
+ * a path that became a link, a file the app may not read, or a file that changed while it was read.
+ */
+export type FileRefusal = 'protected' | 'directory' | 'pipe' | 'device' | 'not_regular' | 'too_large' | 'binary' | 'not_utf8' | 'hard_link' | 'link' | 'unreadable' | 'unstable';
 export type SuggestFile = 'pending' | 'shown' | 'dismissed';
 export type NoteAuthor = { readonly kind: 'user' } | { readonly kind: 'agent'; readonly sessionId: string };
 
@@ -21,6 +27,8 @@ export interface NoteFileInfo {
   readonly size: number;
   readonly mtimeMs: number;
   readonly state: FileState;
+  /** Why the file is `refused`; absent in the other states. */
+  readonly refusal?: FileRefusal;
 }
 
 export interface Note {
@@ -159,7 +167,8 @@ export interface RevisionInfo {
 
 /**
  * What the app keeps for 30 days of a note that an agent's allowed removal took (0046 decision 6): the last text,
- * title, folder and session, restorable as a new note.
+ * title, folder and session, restorable as a new note. The copy also keeps the chain of ancestor folders the note had at the
+ * removal (`folderId` is the first), so a removal of a folder with notes can be undone after the folder is gone.
  */
 export interface RecoveryCopy {
   readonly id: string;
@@ -176,11 +185,23 @@ export interface RecoveryCopy {
   readonly expiresAt: string;
 }
 
-/** The identity of a note's file as the file system shows it. */
+/**
+ * The identity of a note's file as the file system shows it. `dev` and `ino` name the file itself (the real file system
+ * gives them; memory does not): a read the app starts by itself accepts a file that has more than one hard link only when
+ * these are the values stored for the note.
+ */
 export interface NoteFileStamp {
   readonly sha256: string;
   readonly size: number;
   readonly mtimeMs: number;
+  readonly dev?: number;
+  readonly ino?: number;
+}
+
+/** The file whose hard links a read may accept: the one a note stored at its last save or locate. */
+export interface TrustedFileIdentity {
+  readonly dev?: number | undefined;
+  readonly ino?: number | undefined;
 }
 
 /**
@@ -194,9 +215,31 @@ export interface NoteFiles {
     path: string,
     text: string,
     options: { readonly overwrite: boolean; readonly expected?: NoteFileStamp },
-  ): Promise<{ readonly ok: true; readonly realPath: string; readonly stamp: NoteFileStamp } | { readonly ok: false; readonly reason: 'exists' | 'conflict' | 'refused' | 'missing' }>;
-  /** `realPath` is where the file really lies; `refused` covers a place a file note may not use (0044 section 4.9). */
-  read(path: string): Promise<{ readonly ok: true; readonly text: string; readonly stamp: NoteFileStamp; readonly realPath: string } | { readonly ok: false; readonly reason: 'missing' | 'refused' }>;
+  ): Promise<
+    | { readonly ok: true; readonly realPath: string; readonly stamp: NoteFileStamp }
+    | { readonly ok: false; readonly reason: 'exists' | 'conflict' | 'refused' | 'missing'; readonly refusal?: FileRefusal }
+  >;
+  /**
+   * `realPath` is where the file really lies; `refused` covers a place or a file a file note may not use (0044 section 4.9),
+   * with `refusal` saying which. With `trusted` the read refuses a regular file that has more than one hard link unless its
+   * device and inode are the trusted ones: the watcher and every read the app starts itself pass it; the user's choice of
+   * a file (Locate) does not.
+   */
+  read(
+    path: string,
+    options?: { readonly trusted?: TrustedFileIdentity },
+  ): Promise<
+    | { readonly ok: true; readonly text: string; readonly stamp: NoteFileStamp; readonly realPath: string }
+    | { readonly ok: false; readonly reason: 'missing' | 'refused'; readonly refusal?: FileRefusal }
+  >;
+}
+
+/** Where `restore` put the note: the stored folder, the nearest ancestor that still exists, or the top of the tree. */
+export interface RestoredNote {
+  readonly note: Note;
+  /** The folder of the note now; `null` at the top of the tree. */
+  readonly folderId: NodeId | null;
+  readonly placement: 'stored' | 'ancestor' | 'top';
 }
 
 export interface NoteService {
@@ -243,8 +286,11 @@ export interface NoteService {
   /** The notes of the subtrees under `nodeIds`, for the card and its digest. */
   notesUnder(nodeIds: readonly NodeId[]): Note[];
   recoverable(filter?: { readonly requestId?: string }): RecoveryCopy[];
-  /** A new inline note in the stored folder; the copy is used up. UI only. */
-  restore(recoveryId: string): Note;
+  /**
+   * A new inline note by the user; the copy is used up. UI only. The note goes into the stored folder when it still exists,
+   * else into the nearest ancestor folder of the stored chain that does, else to the top of the tree; the result says which.
+   */
+  restore(recoveryId: string): RestoredNote;
   /** Removes recovery copies past their expiry and revisions older than `revisionDays` (the latest of each note stays). */
   prune(): { readonly copies: number; readonly revisions: number };
   saveToFile(id: string, path: string, overwrite: boolean): Promise<Note>;

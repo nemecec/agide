@@ -236,7 +236,7 @@ export const NOTE_COMMANDS = {
   },
   note_restore: {
     title: 'Restore a removed note',
-    description: 'Create a new note from the copy of a removed one, in the folder it was removed from.',
+    description: 'Create a new note from the copy of a removed one, in the folder it was removed from, else in the nearest folder above it that is left, else at the top of the tree; the answer says where.',
     input: noteRestoreInput,
     ui: {},
     mcp: false,

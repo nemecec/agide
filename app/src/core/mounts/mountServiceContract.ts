@@ -489,6 +489,46 @@ export function describeMountServiceContract(name: string, create: () => MountHa
       });
     });
 
+    describe('the file an agent\'s write meets', () => {
+      it('refuses a new file below a link that leads outside, onto a dangling or a looping link and in a missing directory, for the card and for the write, and creates nothing', async () => {
+        const root = h.fixture.root('newfile');
+        const outside = h.fixture.root('newfile-away');
+        h.fixture.link(`${root}/outlink`, outside);
+        h.fixture.link(`${root}/dangle.txt`, `${root}/nothing.txt`);
+        h.fixture.link(`${root}/loop.txt`, `${root}/loop.txt`);
+        h.fixture.dir(`${root}/docs`);
+        h.fixture.file(`${root}/docs/a.md`, 'text');
+        const mount = await open(root);
+        const cases: [string, string][] = [
+          ['outlink/new.txt', 'refused:leaves_mount'],
+          ['dangle.txt', 'refused:missing'],
+          ['loop.txt', 'refused:missing'],
+          ['nodir/new.txt', 'refused:missing'],
+          ['docs/new.txt/below', 'refused:missing'],
+          ['docs/a.md/below', 'refused:not_regular'],
+        ];
+        for (const [path, reason] of cases) {
+          expect(await refusal(() => h.service.previewWrite(mount.id, path, 'x')), `the preview of ${path}`).toBe(reason);
+          expect(await refusal(() => h.service.writeForAgent(mount.id, path, 'x', null, agent())), `the write of ${path}`).toBe(reason);
+        }
+        expect(await refusal(() => h.service.previewWrite(mount.id, '', 'x')), 'the root is no file to create').toBe('refused:not_regular');
+        expect(await refusal(() => h.service.writeForAgent(mount.id, '', 'x', null, agent())), 'the root is no file to write').toBe('refused:not_regular');
+        expect(h.fixture.read(`${outside}/new.txt`), 'nothing was created outside').toBeUndefined();
+        expect(h.fixture.read(`${root}/nothing.txt`), 'nothing was created behind the dangling link').toBeUndefined();
+        expect(await h.service.previewWrite(mount.id, 'docs/new.txt', 'fresh'), 'a new file in a directory of the mount').toEqual({ before: '', sha256: null, after: 'fresh' });
+      });
+
+      it('refuses an existing file with a second hard link for the card and for the write, and leaves both names alone', async () => {
+        const root = h.fixture.root('hardagent');
+        h.fixture.file(`${root}/a.md`, 'shared');
+        h.fixture.hardLink(`${root}/b.md`, `${root}/a.md`);
+        const mount = await open(root);
+        expect(await refusal(() => h.service.previewWrite(mount.id, 'a.md', 'x')), 'the preview').toBe('refused:hard_link');
+        expect(await refusal(() => h.service.writeForAgent(mount.id, 'a.md', 'x', sha256('shared'), agent())), 'the write').toBe('refused:hard_link');
+        expect([h.fixture.read(`${root}/a.md`), h.fixture.read(`${root}/b.md`)], 'both names keep the text').toEqual(['shared', 'shared']);
+      });
+    });
+
     describe('settings and the root', () => {
       it('sets mode, agent access and hidden files, announcing each, and refuses unknown mounts', async () => {
         const mount = await mountAt(h.fixture.root('settings'));

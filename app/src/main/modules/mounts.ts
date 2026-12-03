@@ -1,7 +1,13 @@
 import type { AccessBroker } from '../../core/access/index';
 import type { BrowserService } from '../../core/browser/index';
 import type { AppMcpServer } from '../../core/mcp/index';
-import { InMemoryMountFs, InMemoryMountService, registerMountCommands, type MountService } from '../../core/mounts/index';
+import { createMountAccessHandlers, type MountLogEntry } from '../../core/mounts/mountAccess';
+import { createMountHandlers } from '../../core/mounts/createMountHandlers';
+import { ListingCache } from '../../core/mounts/ListingCache';
+import { MountWatcher } from '../../core/mounts/MountWatcher';
+import { NodePathGuard } from '../../core/mounts/NodePathGuard';
+import { SqliteMountService } from '../../core/mounts/SqliteMountService';
+import { registerMountCommands, type MountFs } from '../../core/mounts/index';
 import { resolveNotesSettings } from '../../core/notes/index';
 import type { ProfileService } from '../../core/profile/index';
 import type { SessionService } from '../../core/session/index';
@@ -20,32 +26,82 @@ export interface MountsDeps {
   readonly sessions: SessionService;
 }
 
-/** The service behind a factory: w-mounts replaces the in-memory service and file system with the Node ones. */
-export function createMountService(ctx: ModuleContext, deps: Pick<MountsDeps, 'tree' | 'profile'>): MountService {
-  return new InMemoryMountService({
-    tree: deps.tree,
-    fs: new InMemoryMountFs(),
-    settings: () => resolveNotesSettings(deps.profile.settings().notes).mounts,
-    layout: layoutOf(ctx, deps.profile),
-    ...(ctx.desktop?.revealInFinder === undefined ? {} : { reveal: (path: string) => ctx.desktop?.revealInFinder?.(path) }),
-  });
+/** The mount service and the file system and listing cache it works on; the watcher and the file module share them. */
+export interface MountParts {
+  readonly service: SqliteMountService;
+  readonly fs: MountFs;
+  readonly cache: ListingCache;
 }
 
 /**
- * Mounts module (0044). Owner: w-mounts, which owns this whole file. It comes last (section 4.14): after tree, profile,
- * access, mcp, browser and notes. Its table is not applied yet: the SQLite service migrates `mountsMigrations` when
- * w-mounts builds it. The mount commands answer `not_built` until w-mounts fills them; w-mounts also registers the access
- * actions on `deps.access`, starts the watcher, implements the dialogs and Finder in `main/desktop.ts`, and writes the
- * observation log.
+ * The service over the profile's database and the Node path guard. It applies `mountsMigrations` itself, after the tree module
+ * created `tree_nodes`. The guard has no state of its own, so a module that needs the same rules (the file module for worktree
+ * roots) can make another with `new NodePathGuard()`.
  */
-export function init(ctx: ModuleContext, deps: MountsDeps): ModuleHandle<MountService> {
-  const mounts = createMountService(ctx, deps);
-  const unsubscribers = [mounts.subscribe((event) => ctx.events.emit(event)), registerMountCommands(ctx.commands)];
+export function createMountService(ctx: ModuleContext, deps: Pick<MountsDeps, 'tree' | 'profile'>): MountParts {
+  const settings = () => resolveNotesSettings(deps.profile.settings().notes).mounts;
+  // A listing shows at most `maxEntriesPerDirectory` entries, so only those get an `lstat`.
+  const fs = new NodePathGuard({}, { detailedEntries: () => settings().maxEntriesPerDirectory });
+  const cache = new ListingCache();
+  const service = new SqliteMountService({
+    db: ctx.db,
+    tree: deps.tree,
+    fs,
+    settings,
+    layout: layoutOf(ctx, deps.profile),
+    cache,
+    ...(ctx.desktop?.revealInFinder === undefined ? {} : { reveal: (path: string) => ctx.desktop?.revealInFinder?.(path) }),
+  });
+  return { service, fs, cache };
+}
+
+/**
+ * Mounts module (0044). It comes last (section 4.14): after tree, profile, access, mcp, browser and notes. It migrates its
+ * table through the service, registers the mount commands and the access actions `mount.read` and `mount.write` on
+ * `deps.access`, writes the observation log of agent reads and writes, starts the watcher and has it walk again when the
+ * window gains focus and when the Mac wakes. A mount that goes with its leaf ends the access requests that name it.
+ */
+export function init(ctx: ModuleContext, deps: MountsDeps): ModuleHandle<SqliteMountService> {
+  const { service, fs, cache } = createMountService(ctx, deps);
+  const settings = () => resolveNotesSettings(deps.profile.settings().notes).mounts;
+  const watcher = new MountWatcher({
+    mounts: service,
+    fs,
+    cache,
+    settings,
+    onError: (error) => console.error('mount watcher:', error),
+  });
+  const log = (entry: MountLogEntry): void => void deps.browser.observation.record({ ...entry, origin: 'app:mounts' });
+  const accessHandlers = createMountAccessHandlers({ mounts: service, tree: deps.tree, log });
+  const desktop = ctx.desktop;
+  const handlers = createMountHandlers({
+    mounts: service,
+    tree: deps.tree,
+    access: deps.access,
+    settings,
+    log,
+    ...(desktop?.chooseMountPath === undefined ? {} : { choosePath: () => desktop.chooseMountPath?.() ?? Promise.resolve(undefined) }),
+    canReveal: desktop?.revealInFinder !== undefined,
+    watch: (id) => watcher.track(id),
+  });
+  const unsubscribers = [
+    service.subscribe((event) => {
+      ctx.events.emit(event);
+      if (event.type === 'mount.removed') deps.access.withdrawTarget(event.mountId);
+    }),
+    deps.access.register(accessHandlers.read),
+    deps.access.register(accessHandlers.write),
+    registerMountCommands(ctx.commands, handlers),
+    () => handlers.dispose(),
+    ...[desktop?.onFocus?.(() => watcher.refresh()), desktop?.onResume?.(() => watcher.refresh())].filter((off): off is () => void => off !== undefined),
+  ];
+  watcher.start();
   return {
-    service: mounts,
-    dispose: () => {
+    service,
+    dispose: async () => {
       for (const off of unsubscribers) off();
-      mounts.dispose();
+      await watcher.stop();
+      service.dispose();
     },
   };
 }

@@ -24,6 +24,7 @@ import { SwarmFolderDecorations } from './tree/SwarmDecorations';
 import { swarmMenuEntries } from './tree/swarmMenu';
 import { addMenuTypes } from './tree/addMenu';
 import { createSurfaceLeaf } from './tree/createLeaf';
+import { removalPrompt } from './tree/removeConfirm';
 import { LeafDecorations } from './tree/leafDecorations';
 import { indexTree, isWithin, ROOT_ID, type TreeIndex } from './treeModel';
 import { rowTooltip, surfaceKindOf } from './tree/treeIcon';
@@ -183,8 +184,8 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
 
   const remove = useCallback(
     async (item: ItemInstance<TreeNode>) => {
-      const hasChildren = (indexRef.current.childIds.get(item.getId())?.length ?? 0) > 0;
-      if (hasChildren && !window.confirm(`Delete "${item.getItemData().title}" and everything inside it?`)) return;
+      const prompt = removalPrompt(indexRef.current, item.getId());
+      if (prompt !== undefined && !window.confirm(prompt)) return;
       await run('ui_remove_node', { nodeId: item.getId() });
     },
     [run],

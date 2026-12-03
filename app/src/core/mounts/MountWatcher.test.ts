@@ -1,0 +1,572 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_NOTES_SETTINGS, type MountSettings } from '../notes/settings';
+import { openStore, type Database } from '../store/Store';
+import { SqliteTreeService } from '../tree/SqliteTreeService';
+import { InMemoryMountFs } from './InMemoryMountFs';
+import { ListingCache } from './ListingCache';
+import { MountWatcher, type FsWatch } from './MountWatcher';
+import { SqliteMountService } from './SqliteMountService';
+import type { Mount, MountEvent, MountFs, MountRoot } from './types';
+
+interface FakeWatch {
+  readonly path: string;
+  readonly recursive: boolean;
+  closed: boolean;
+  readonly emit: (name: string | null) => void;
+  readonly fail: () => void;
+}
+
+interface Rig {
+  readonly fs: InMemoryMountFs;
+  readonly service: SqliteMountService;
+  readonly watcher: MountWatcher;
+  readonly watches: FakeWatch[];
+  readonly events: MountEvent[];
+  readonly settings: { -readonly [K in keyof MountSettings]: MountSettings[K] };
+  readonly listed: string[];
+  /** Names the watcher's listings give without size, time and link target, as the guard does past the listing limit. */
+  readonly typeOnly: Set<string>;
+  readonly errors: unknown[];
+  readonly folderId: string;
+  readonly tree: SqliteTreeService;
+  readonly db: Database;
+  open(path: string): Promise<Mount>;
+  /** Names of the events of one type, in order. */
+  of(type: MountEvent['type']): MountEvent[];
+}
+
+const live = DEFAULT_NOTES_SETTINGS.mounts.watch.live;
+const relaxed = DEFAULT_NOTES_SETTINGS.mounts.watch.relaxed;
+let rig: Rig;
+
+function build(options: { failWatch?: boolean } = {}): Rig {
+  const db = openStore(':memory:');
+  const tree = new SqliteTreeService(db);
+  const folder = tree.createFolder({ title: 'Home' });
+  const fs = new InMemoryMountFs();
+  const settings: { -readonly [K in keyof MountSettings]: MountSettings[K] } = { ...DEFAULT_NOTES_SETTINGS.mounts };
+  const cache = new ListingCache();
+  const listed: string[] = [];
+  const typeOnly = new Set<string>();
+  const counting: Pick<MountFs, 'list'> = {
+    list: async (root: MountRoot, path: string) => {
+      listed.push(`${root.realPath}:${path}`);
+      const result = await fs.list(root, path);
+      if (!result.ok) return result;
+      return { ok: true, entries: result.entries.map((entry) => (typeOnly.has(entry.name) ? { name: entry.name, path: entry.path, type: entry.type, hidden: entry.hidden } : entry)) };
+    },
+  };
+  const service = new SqliteMountService({ db, tree, fs, settings: () => settings, layout: () => ({ home: '/home/ann', protectedPaths: [], fileNoteDirs: [] }), cache });
+  const watches: FakeWatch[] = [];
+  const errors: unknown[] = [];
+  const watch: FsWatch = (path, watchOptions, listener, onError) => {
+    if (options.failWatch) throw new Error('no watch');
+    const entry: FakeWatch = { path, recursive: watchOptions.recursive, closed: false, emit: listener, fail: onError };
+    watches.push(entry);
+    return { close: () => void (entry.closed = true) };
+  };
+  const watcher = new MountWatcher({ mounts: service, fs: counting, cache, settings: () => settings, watch, onError: (error) => void errors.push(error) });
+  const events: MountEvent[] = [];
+  service.subscribe((event) => events.push(event));
+  return {
+    fs,
+    service,
+    watcher,
+    watches,
+    events,
+    settings,
+    listed,
+    typeOnly,
+    errors,
+    folderId: folder.id,
+    tree,
+    db,
+    open: async (path) => {
+      const mount = await service.create({ parentId: folder.id, path });
+      watcher.track(mount.id);
+      await watcher.idle();
+      return service.get(mount.id) as Mount;
+    },
+    of: (type) => events.filter((event) => event.type === type),
+  };
+}
+
+const settle = async (ms: number): Promise<void> => {
+  await vi.advanceTimersByTimeAsync(ms);
+  await rig.watcher.idle();
+};
+
+const ui = { kind: 'ui' } as const;
+const listRoot = async (mount: Mount, path = ''): Promise<string[]> => (await rig.service.listDir(mount.id, path, ui)).entries.map((entry) => entry.name);
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  rig = build();
+});
+afterEach(async () => {
+  await rig.watcher.stop();
+  rig.service.dispose();
+  rig.db.close();
+  vi.useRealTimers();
+});
+
+describe('MountWatcher batches', () => {
+  it('opens a recursive watch on a mounted directory and walks it once at the start, announcing the first count', async () => {
+    const root = rig.fs.root('vault');
+    rig.fs.file(`${root}/a.md`, 'a');
+    const mount = await rig.open(root);
+    expect(rig.watches.map((entry) => [entry.path, entry.recursive]), 'one recursive watch on the root').toEqual([[root, true]]);
+    expect(mount, 'the first walk set the count and the tier').toMatchObject({ entryCount: 1, watchTier: 'live' });
+    expect(rig.of('mount.tier_changed'), 'the first count is announced').toHaveLength(1);
+  });
+
+  it('gathers the events of a burst into one batch after the quiet time of the live tier, and not before', async () => {
+    const root = rig.fs.root('vault');
+    rig.fs.file(`${root}/a.md`, 'a');
+    const mount = await rig.open(root);
+    await listRoot(mount);
+    rig.fs.file(`${root}/b.md`, 'b');
+    rig.fs.file(`${root}/c.md`, 'c');
+    rig.watches[0]?.emit('b.md');
+    await settle(10);
+    rig.watches[0]?.emit('c.md');
+    await settle(live.debounceMs - 1);
+    expect(rig.of('mount.entries_changed'), 'still inside the quiet time').toEqual([]);
+    await settle(1);
+    expect(rig.of('mount.entries_changed'), 'one event for the whole burst').toEqual([{ type: 'mount.entries_changed', mountId: mount.id, directories: [''] }]);
+    expect(rig.service.get(mount.id)?.entryCount, 'the count followed the two new files').toBe(3);
+  });
+
+  it('runs a batch at the latest after the maximum wait while events keep coming', async () => {
+    const root = rig.fs.root('vault');
+    rig.fs.file(`${root}/a.md`, 'a');
+    const mount = await rig.open(root);
+    await listRoot(mount);
+    rig.fs.file(`${root}/b.md`, 'b');
+    for (let elapsed = 0; elapsed < live.maxWaitMs - 20; elapsed += 20) {
+      rig.watches[0]?.emit('b.md');
+      await settle(20);
+    }
+    expect(rig.of('mount.entries_changed'), 'the quiet time never passed, the maximum wait has not either').toEqual([]);
+    rig.watches[0]?.emit('b.md');
+    await settle(20);
+    expect(rig.of('mount.entries_changed').length, 'the batch ran at the maximum wait').toBe(1);
+  });
+
+  it('uses the longer timings of the relaxed tier for a large mount', async () => {
+    rig.settings.watch = { ...rig.settings.watch, liveMaxEntries: 10 };
+    const root = rig.fs.root('large');
+    for (let n = 0; n < 12; n += 1) rig.fs.file(`${root}/f${String(n)}.md`, 'x');
+    const mount = await rig.open(root);
+    expect(mount.watchTier, 'above the limit').toBe('relaxed');
+    await listRoot(mount);
+    rig.fs.file(`${root}/new.md`, 'x');
+    rig.watches[0]?.emit('new.md');
+    await settle(relaxed.debounceMs - 1);
+    expect(rig.of('mount.entries_changed'), 'inside the longer quiet time').toEqual([]);
+    await settle(1);
+    expect(rig.of('mount.entries_changed').length, 'after it').toBe(1);
+    rig.fs.file(`${root}/another.md`, 'x');
+    for (let elapsed = 0; elapsed < relaxed.maxWaitMs - 200; elapsed += 200) {
+      rig.watches[0]?.emit('another.md');
+      await settle(200);
+    }
+    expect(rig.of('mount.entries_changed').length, 'a stream of events waits for the longer maximum').toBe(1);
+    rig.watches[0]?.emit('another.md');
+    await settle(200);
+    expect(rig.of('mount.entries_changed').length, 'and runs at it').toBe(2);
+  });
+
+  it('lists again only the cached directories that the batch names, and none for a directory nobody listed', async () => {
+    const root = rig.fs.root('vault');
+    rig.fs.file(`${root}/docs/a.md`, 'a');
+    rig.fs.file(`${root}/other/b.md`, 'b');
+    const mount = await rig.open(root);
+    await listRoot(mount, 'docs');
+    rig.listed.length = 0;
+    rig.fs.file(`${root}/other/c.md`, 'c');
+    rig.watches[0]?.emit('other/c.md');
+    await settle(live.debounceMs);
+    expect(rig.listed, 'the directory of the event was never listed by the view: nothing is listed again').toEqual([]);
+    rig.fs.file(`${root}/docs/d.md`, 'd');
+    rig.watches[0]?.emit('docs/d.md');
+    await settle(live.debounceMs);
+    expect(rig.listed, 'the cached directory is listed again').toEqual([`${root}:docs`]);
+    expect(rig.of('mount.entries_changed'), 'and announced with its path').toEqual([{ type: 'mount.entries_changed', mountId: mount.id, directories: ['docs'] }]);
+  });
+
+  it('announces the directories that differ and the files that changed or went, and nothing when the listing is the same', async () => {
+    const root = rig.fs.root('vault');
+    rig.fs.file(`${root}/a.md`, 'a');
+    rig.fs.file(`${root}/gone.md`, 'g');
+    rig.fs.dir(`${root}/dir`);
+    const mount = await rig.open(root);
+    await listRoot(mount);
+    rig.watches[0]?.emit('a.md');
+    await settle(live.debounceMs);
+    expect(rig.of('mount.entries_changed'), 'an event for an unchanged listing is no change').toEqual([]);
+    rig.fs.write(`${root}/a.md`, 'a changed');
+    rig.fs.remove(`${root}/gone.md`);
+    rig.fs.remove(`${root}/dir`);
+    rig.watches[0]?.emit('a.md');
+    rig.watches[0]?.emit('gone.md');
+    rig.watches[0]?.emit('dir');
+    await settle(live.debounceMs);
+    expect(rig.of('mount.entries_changed'), 'the root differs').toEqual([{ type: 'mount.entries_changed', mountId: mount.id, directories: [''] }]);
+    expect(rig.of('mount.file_changed').map((event) => (event.type === 'mount.file_changed' ? event.path : '')).sort(), 'a changed file and a removed one, not the directory').toEqual(['a.md', 'gone.md']);
+    expect(rig.service.get(mount.id)?.entryCount, 'two entries went').toBe(1);
+  });
+
+  it('takes an entry that lost or regained its size past the listing limit for no change, and a changed size for one', async () => {
+    const root = rig.fs.root('vault');
+    rig.fs.file(`${root}/a.md`, 'a');
+    rig.fs.file(`${root}/b.md`, 'b');
+    const mount = await rig.open(root);
+    await listRoot(mount);
+    rig.typeOnly.add('b.md');
+    rig.watches[0]?.emit('b.md');
+    await settle(live.debounceMs);
+    rig.typeOnly.delete('b.md');
+    rig.watches[0]?.emit('b.md');
+    await settle(live.debounceMs);
+    expect([...rig.of('mount.entries_changed'), ...rig.of('mount.file_changed')], 'an entry with and without its size is the same entry').toEqual([]);
+    rig.fs.write(`${root}/a.md`, 'a longer text');
+    rig.watches[0]?.emit('a.md');
+    await settle(live.debounceMs);
+    expect(rig.of('mount.file_changed'), 'a file whose size changed').toEqual([{ type: 'mount.file_changed', mountId: mount.id, path: 'a.md' }]);
+  });
+
+  it('lists every cached directory again after a flood of events and counts what the batch added', async () => {
+    rig.settings.rescanEventThreshold = 10;
+    const root = rig.fs.root('vault');
+    rig.fs.file(`${root}/a/x.md`, 'x');
+    rig.fs.file(`${root}/b/y.md`, 'y');
+    const mount = await rig.open(root);
+    await listRoot(mount, 'a');
+    await listRoot(mount, 'b');
+    rig.listed.length = 0;
+    rig.fs.file(`${root}/b/z.md`, 'z');
+    for (let n = 0; n < 11; n += 1) rig.watches[0]?.emit('a/x.md');
+    await settle(live.debounceMs);
+    expect([...rig.listed].sort(), 'both cached directories are listed again').toEqual([`${root}:a`, `${root}:b`]);
+    expect(rig.of('mount.entries_changed'), 'the one that differs is announced').toEqual([{ type: 'mount.entries_changed', mountId: mount.id, directories: ['b'] }]);
+    rig.listed.length = 0;
+    for (let n = 0; n < 10; n += 1) rig.watches[0]?.emit('a/x.md');
+    await settle(live.debounceMs);
+    expect(rig.listed, 'a batch at the threshold lists only the directories it names').toEqual([`${root}:a`]);
+    rig.listed.length = 0;
+    rig.watches[0]?.emit(null);
+    await settle(live.debounceMs);
+    expect(rig.listed.length, 'an event without a name lists every cached directory').toBe(2);
+  });
+
+  it('switches the tier with the hysteresis as batches add and remove entries, and announces each change', async () => {
+    rig.settings.watch = { ...rig.settings.watch, liveMaxEntries: 10 };
+    const root = rig.fs.root('vault');
+    for (let n = 0; n < 9; n += 1) rig.fs.file(`${root}/f${String(n)}.md`, 'x');
+    const mount = await rig.open(root);
+    expect(mount, 'nine entries').toMatchObject({ entryCount: 9, watchTier: 'live' });
+    await listRoot(mount);
+    rig.fs.file(`${root}/n1.md`, 'x');
+    rig.fs.file(`${root}/n2.md`, 'x');
+    rig.watches[0]?.emit('n1.md');
+    await settle(live.debounceMs);
+    expect(rig.service.get(mount.id), 'eleven entries are above the limit').toMatchObject({ entryCount: 11, watchTier: 'relaxed' });
+    rig.fs.remove(`${root}/n1.md`);
+    rig.fs.remove(`${root}/n2.md`);
+    rig.watches[0]?.emit('n1.md');
+    await settle(relaxed.debounceMs);
+    expect(rig.service.get(mount.id), 'nine are not below 90 percent of the limit').toMatchObject({ entryCount: 9, watchTier: 'relaxed' });
+    rig.fs.remove(`${root}/f0.md`);
+    rig.watches[0]?.emit('f0.md');
+    await settle(relaxed.debounceMs);
+    expect(rig.service.get(mount.id), 'eight are').toMatchObject({ entryCount: 8, watchTier: 'live' });
+    expect(rig.of('mount.tier_changed').map((event) => (event.type === 'mount.tier_changed' ? [event.tier, event.entryCount] : [])), 'announced with the count').toEqual([['live', 9], ['relaxed', 11], ['live', 8]]);
+  });
+
+  it('leaves out the entries of the fixed hidden list from the count of a batch while hidden files are off', async () => {
+    const root = rig.fs.root('vault');
+    rig.fs.file(`${root}/a.md`, 'a');
+    const mount = await rig.open(root);
+    await listRoot(mount);
+    rig.fs.file(`${root}/.git`, 'x');
+    rig.fs.file(`${root}/.dotfile`, 'x');
+    rig.fs.file(`${root}/b.md`, 'b');
+    rig.watches[0]?.emit('b.md');
+    await settle(live.debounceMs);
+    expect(rig.service.get(mount.id)?.entryCount, 'the walk counts a dotfile and a file, and not .git').toBe(3);
+    expect(rig.of('mount.entries_changed'), 'only the visible change is announced').toHaveLength(1);
+  });
+});
+
+describe('MountWatcher hidden names', () => {
+  it('drops events below a hidden component while hidden files are off and queues them when they are on', async () => {
+    const root = rig.fs.root('vault');
+    rig.fs.file(`${root}/a.md`, 'a');
+    rig.fs.file(`${root}/.cache/x`, 'x');
+    const mount = await rig.open(root);
+    await listRoot(mount);
+    rig.listed.length = 0;
+    rig.watches[0]?.emit('.cache/x');
+    rig.watches[0]?.emit('node_modules/pkg/index.js');
+    rig.watches[0]?.emit('.DS_Store');
+    expect(vi.getTimerCount(), 'no batch is armed by hidden names (the walk interval remains)').toBe(1);
+    await settle(live.maxWaitMs);
+    expect(rig.listed, 'nothing was listed').toEqual([]);
+    rig.service.setShowHidden(mount.id, true);
+    await settle(0);
+    rig.listed.length = 0;
+    rig.fs.file(`${root}/.env`, 'T');
+    rig.watches[0]?.emit('.env');
+    await settle(live.debounceMs);
+    expect(rig.of('mount.entries_changed').length, 'a hidden name shown is a change').toBeGreaterThan(0);
+  });
+
+  it('walks again when the user changes the hidden files setting, so the count follows', async () => {
+    const root = rig.fs.root('vault');
+    rig.fs.file(`${root}/a.md`, 'a');
+    rig.fs.dir(`${root}/node_modules`);
+    rig.fs.file(`${root}/node_modules/x.js`, 'x');
+    const mount = await rig.open(root);
+    expect(mount.entryCount, 'the fixed list is not counted').toBe(1);
+    rig.service.setShowHidden(mount.id, true);
+    await settle(0);
+    expect(rig.service.get(mount.id)?.entryCount, 'shown, it is').toBe(3);
+  });
+});
+
+describe('MountWatcher reconcile and walk', () => {
+  it('finds what the watch lost within the interval of the live tier, and does not wait for it when an event arrives', async () => {
+    const root = rig.fs.root('vault');
+    rig.fs.file(`${root}/a.md`, 'a');
+    const mount = await rig.open(root);
+    await listRoot(mount);
+    rig.fs.file(`${root}/lost.md`, 'x');
+    await settle(live.walkSeconds * 1000 - 1);
+    expect(rig.of('mount.entries_changed'), 'the event was lost and the interval has not run').toEqual([]);
+    await settle(1);
+    expect(rig.of('mount.entries_changed'), 'the walk found it').toEqual([{ type: 'mount.entries_changed', mountId: mount.id, directories: [''] }]);
+    expect(rig.service.get(mount.id)?.entryCount, 'and counted it').toBe(2);
+  });
+
+  it('reconciles the cached directories of a relaxed mount every few minutes and walks every half hour', async () => {
+    rig.settings.watch = { ...rig.settings.watch, liveMaxEntries: 10 };
+    const root = rig.fs.root('large');
+    for (let n = 0; n < 12; n += 1) rig.fs.file(`${root}/f${String(n)}.md`, 'x');
+    const mount = await rig.open(root);
+    await listRoot(mount);
+    rig.fs.file(`${root}/lost.md`, 'x');
+    await settle(relaxed.reconcileSeconds * 1000 - 1);
+    expect(rig.of('mount.entries_changed'), 'not at 30 s, not before the reconcile').toEqual([]);
+    await settle(1);
+    expect(rig.of('mount.entries_changed').length, 'the reconcile found it').toBe(1);
+    expect(rig.service.get(mount.id)?.entryCount, 'the count is the walk\'s and has not changed yet except by the batch of the reconcile').toBe(13);
+    rig.fs.file(`${root}/in-uncached.md`, 'x');
+    rig.fs.dir(`${root}/unlisted`);
+    rig.fs.file(`${root}/unlisted/deep.md`, 'x');
+    await settle((relaxed.walkSeconds - relaxed.reconcileSeconds) * 1000);
+    expect(rig.service.get(mount.id)?.entryCount, 'the walk counted the files nobody listed too').toBe(16);
+  });
+
+  it('puts the intervals of the new tier in place when the tier changes', async () => {
+    rig.settings.watch = { ...rig.settings.watch, liveMaxEntries: 10 };
+    const root = rig.fs.root('vault');
+    for (let n = 0; n < 12; n += 1) rig.fs.file(`${root}/f${String(n)}.md`, 'x');
+    const mount = await rig.open(root);
+    expect(mount.watchTier, 'relaxed with two intervals').toBe('relaxed');
+    expect(vi.getTimerCount(), 'the reconcile and the walk').toBe(2);
+    for (let n = 0; n < 6; n += 1) rig.fs.remove(`${root}/f${String(n)}.md`);
+    await settle(relaxed.walkSeconds * 1000);
+    expect(rig.service.get(mount.id)?.watchTier, 'the half-hour walk saw six entries').toBe('live');
+    expect(vi.getTimerCount(), 'the live tier has the walk alone').toBe(1);
+  });
+
+  it('walks a live mount and reconciles a relaxed one when the window gains focus or the Mac wakes', async () => {
+    rig.settings.watch = { ...rig.settings.watch, liveMaxEntries: 10 };
+    const small = rig.fs.root('small');
+    rig.fs.file(`${small}/a.md`, 'a');
+    const big = rig.fs.root('big');
+    for (let n = 0; n < 12; n += 1) rig.fs.file(`${big}/f${String(n)}.md`, 'x');
+    const liveMount = await rig.open(small);
+    const relaxedMount = await rig.open(big);
+    await listRoot(liveMount);
+    await listRoot(relaxedMount);
+    rig.fs.file(`${small}/new.md`, 'x');
+    rig.fs.file(`${big}/new.md`, 'x');
+    rig.fs.file(`${small}/unlisted/deep.md`, 'x');
+    rig.fs.file(`${big}/unlisted/deep.md`, 'x');
+    rig.watcher.refresh();
+    await rig.watcher.idle();
+    expect(rig.service.get(liveMount.id)?.entryCount, 'the live mount was walked: the new file, the directory nobody listed and its file').toBe(4);
+    expect(rig.service.get(relaxedMount.id)?.entryCount, 'the relaxed one was only reconciled: the cached directory\'s new entries (the file and the unlisted directory), not what lies in it').toBe(14);
+    expect(rig.of('mount.entries_changed').map((event) => (event.type === 'mount.entries_changed' ? event.mountId : '')).sort(), 'both announced the new file').toEqual([liveMount.id, relaxedMount.id].sort());
+  });
+});
+
+describe('MountWatcher root and state', () => {
+  it('checks the root when an event names its base name, closes the watch when it is gone, and watches again when it returns', async () => {
+    const root = rig.fs.root('vault');
+    rig.fs.file(`${root}/a.md`, 'a');
+    const mount = await rig.open(root);
+    rig.fs.rename(root, `${root}-away`);
+    rig.watches[0]?.emit(root.slice(root.lastIndexOf('/') + 1));
+    await settle(live.debounceMs);
+    expect(rig.service.get(mount.id)?.state, 'the root is gone').toBe('missing');
+    expect(rig.watches[0]?.closed, 'the watch is closed').toBe(true);
+    rig.fs.rename(`${root}-away`, root);
+    await settle(live.walkSeconds * 1000);
+    expect(rig.service.get(mount.id)?.state, 'the walk found the root again').toBe('ok');
+    expect(rig.watches, 'a second watch was opened').toHaveLength(2);
+    expect(rig.watches[1]?.closed, 'and it is open').toBe(false);
+    expect(rig.of('mount.entries_changed'), 'the view is told to list again').toContainEqual({ type: 'mount.entries_changed', mountId: mount.id, directories: [''] });
+  });
+
+  it('takes an event with an empty name, which is how Linux names the watched root, for a check of the root', async () => {
+    const root = rig.fs.root('vault');
+    const mount = await rig.open(root);
+    rig.fs.remove(root);
+    rig.watches[0]?.emit('');
+    await settle(live.debounceMs);
+    expect(rig.service.get(mount.id)?.state, 'the empty name checked the root').toBe('missing');
+  });
+
+  it('marks a root that another directory replaced as moved and watches nothing until the user re-links', async () => {
+    const root = rig.fs.root('vault');
+    rig.fs.file(`${root}/a.md`, 'a');
+    const mount = await rig.open(root);
+    rig.fs.remove(root);
+    rig.fs.dir(root);
+    rig.watches[0]?.emit(root.slice(root.lastIndexOf('/') + 1));
+    await settle(live.debounceMs);
+    expect(rig.service.get(mount.id)?.state, 'another directory at the path').toBe('moved');
+    expect(rig.watches[0]?.closed, 'no watch').toBe(true);
+    await settle(live.walkSeconds * 1000 * 2);
+    expect(rig.service.get(mount.id)?.state, 'a walk does not take the new directory').toBe('moved');
+    expect(rig.watches, 'no new watch').toHaveLength(1);
+    await rig.service.relink(mount.id, root);
+    await settle(0);
+    expect(rig.watches, 'the re-link opens one').toHaveLength(2);
+    expect(rig.service.get(mount.id)?.state, 'the user confirmed').toBe('ok');
+  });
+
+  it('moves the watch to the new path when the mount is re-linked, and closes it when the mount goes with its leaf', async () => {
+    const first = rig.fs.root('first');
+    const second = rig.fs.root('second');
+    const mount = await rig.open(first);
+    await rig.service.relink(mount.id, second);
+    await settle(0);
+    expect(rig.watches.map((entry) => [entry.path, entry.closed]), 'the first watch is closed, the second is open').toEqual([[first, true], [second, false]]);
+    rig.tree.remove(rig.folderId);
+    expect(rig.watches[1]?.closed, 'the leaf went, the watch with it').toBe(true);
+    expect(vi.getTimerCount(), 'no timers are left for it').toBe(0);
+  });
+
+  it('checks the root again when the platform reports an error on the watch', async () => {
+    const root = rig.fs.root('vault');
+    const mount = await rig.open(root);
+    rig.fs.remove(root);
+    rig.watches[0]?.fail();
+    await settle(0);
+    expect(rig.service.get(mount.id)?.state, 'the failure led to a root check').toBe('missing');
+  });
+
+  it('keeps going on the intervals alone when a watch cannot be started, and reports it', async () => {
+    await rig.watcher.stop();
+    rig.service.dispose();
+    rig.db.close();
+    rig = build({ failWatch: true });
+    const root = rig.fs.root('vault');
+    rig.fs.file(`${root}/a.md`, 'a');
+    const mount = await rig.open(root);
+    expect(rig.errors, 'the failure is reported').toHaveLength(1);
+    await listRoot(mount);
+    rig.fs.file(`${root}/b.md`, 'b');
+    await settle(live.walkSeconds * 1000);
+    expect(rig.of('mount.entries_changed').length, 'the walk still finds changes').toBe(1);
+  });
+
+  it('reports a failing batch and runs the next one', async () => {
+    const root = rig.fs.root('vault');
+    const mount = await rig.open(root);
+    await listRoot(mount);
+    const real = rig.service.checkRoot.bind(rig.service);
+    let fail = true;
+    vi.spyOn(rig.service, 'checkRoot').mockImplementation((id) => {
+      if (fail) {
+        fail = false;
+        return Promise.reject(new Error('disk'));
+      }
+      return real(id);
+    });
+    rig.watches[0]?.emit(root.slice(root.lastIndexOf('/') + 1));
+    await settle(live.debounceMs);
+    expect(rig.errors, 'reported').toHaveLength(1);
+    rig.fs.file(`${root}/b.md`, 'b');
+    rig.watches[0]?.emit('b.md');
+    await settle(live.debounceMs);
+    expect(rig.of('mount.entries_changed').length, 'the next batch ran').toBe(1);
+  });
+});
+
+describe('MountWatcher file mounts', () => {
+  it('watches the parent directory without recursion, filters by name, and reports the file after each atomic save', async () => {
+    const root = rig.fs.root('vault');
+    rig.fs.file(`${root}/only.md`, 'one');
+    rig.fs.file(`${root}/other.md`, 'x');
+    const mount = await rig.open(`${root}/only.md`);
+    expect(rig.watches.map((entry) => [entry.path, entry.recursive]), 'the parent, not recursive').toEqual([[root, false]]);
+    rig.watches[0]?.emit('other.md');
+    await settle(live.maxWaitMs);
+    expect(rig.of('mount.file_changed'), 'another name in the directory is no change').toEqual([]);
+    for (const text of ['two', 'three']) {
+      rig.fs.file(`${root}/tmp.md`, text);
+      rig.fs.remove(`${root}/only.md`);
+      rig.fs.rename(`${root}/tmp.md`, `${root}/only.md`);
+      rig.watches[0]?.emit('only.md');
+      await settle(live.debounceMs);
+    }
+    expect(rig.of('mount.file_changed'), 'both saves are reported with the empty path of the file').toEqual([
+      { type: 'mount.file_changed', mountId: mount.id, path: '' },
+      { type: 'mount.file_changed', mountId: mount.id, path: '' },
+    ]);
+    expect(rig.service.get(mount.id)?.state, 'the file mount stays ok').toBe('ok');
+  });
+
+  it('marks a file that was removed as missing instead of reporting a change', async () => {
+    const root = rig.fs.root('vault');
+    rig.fs.file(`${root}/only.md`, 'one');
+    const mount = await rig.open(`${root}/only.md`);
+    rig.fs.remove(`${root}/only.md`);
+    rig.watches[0]?.emit('only.md');
+    await settle(live.debounceMs);
+    expect(rig.service.get(mount.id)?.state, 'the file is gone').toBe('missing');
+    expect(rig.of('mount.file_changed'), 'no change is announced').toEqual([]);
+  });
+});
+
+describe('MountWatcher start and stop', () => {
+  it('starts watching every mount that exists and stops everything, timers included', async () => {
+    const a = rig.fs.root('a');
+    const b = rig.fs.root('b');
+    const first = await rig.service.create({ parentId: rig.folderId, path: a });
+    const second = await rig.service.create({ parentId: rig.folderId, path: b });
+    rig.watcher.start();
+    await rig.watcher.idle();
+    expect(rig.watches.map((entry) => entry.path).sort(), 'one watch for each mount').toEqual([a, b].sort());
+    expect(rig.service.get(first.id)?.entryCount, 'each was walked').toBe(0);
+    expect(rig.service.get(second.id)?.entryCount, 'each was walked').toBe(0);
+    await rig.watcher.stop();
+    expect(rig.watches.every((entry) => entry.closed), 'every watch is closed').toBe(true);
+    expect(vi.getTimerCount(), 'no timer is left').toBe(0);
+  });
+
+  it('tracks a mount once, and ignores events of mounts it does not track', async () => {
+    const root = rig.fs.root('vault');
+    const mount = await rig.open(root);
+    rig.watcher.track(mount.id);
+    expect(rig.watches, 'one watch').toHaveLength(1);
+    rig.service.announce({ type: 'mount.state_changed', mountId: 'unknown', state: 'ok' });
+    await settle(0);
+    expect(rig.watches, 'nothing changed').toHaveLength(1);
+  });
+});

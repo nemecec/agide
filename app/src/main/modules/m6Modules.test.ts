@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AccessActionHandler, AccessTarget } from '../../core/access/index';
+import type { AccessTarget } from '../../core/access/index';
 import type { Caller } from '../../core/commands/index';
 import type { AppEvent } from '../../core/events/index';
 import { InMemoryHookEndpoint } from '../../core/hooks/index';
@@ -139,21 +139,15 @@ describe('the hooks, ask and access modules', () => {
     const events: AppEvent[] = [];
     running.events.onAny((event) => events.push(event));
     const folder = await created<{ id: string }>(running, 'ui_create_folder', { title: 'A' });
-    const { sessionId, leafId } = await created<{ sessionId: string; leafId: string }>(running, 'session_create', { folderId: folder.id });
-    const target: AccessTarget = { kind: 'note', id: 'n1', nodeId: leafId };
-    const handler: AccessActionHandler = {
-      action: 'note.read',
-      offered: () => ['once', 'session'],
-      detail: () => Promise.resolve({ targetTitle: 'Plan' }),
-      perform: () => Promise.resolve('content'),
-    };
-    running.services.access.register(handler);
-    const call = running.services.access.request({ kind: 'mcp', sessionId, folderId: folder.id }, 'note.read', target, {}, new AbortController().signal);
+    const { sessionId } = await created<{ sessionId: string }>(running, 'session_create', { folderId: folder.id });
+    const note = await created<{ noteId: string; nodeId: string }>(running, 'note_create', { folderId: folder.id, title: 'Plan', body: 'content' });
+    const target: AccessTarget = { kind: 'note', id: note.noteId, nodeId: note.nodeId };
+    const call = running.services.access.request({ kind: 'mcp', sessionId, folderId: folder.id }, 'note.read', target, { noteId: note.noteId }, new AbortController().signal);
     await vi.waitFor(() => expect(running.services.inbox.list({ kinds: ['approval'] }).length, 'the request is an inbox item').toBe(1));
     const item = running.services.inbox.list({ kinds: ['approval'] })[0];
     expect(item?.message, 'the message holds the session title').toContain(running.services.sessions.get(sessionId)?.title ?? '?');
     await running.services.access.decide(item?.id ?? '', { allow: 'session' });
-    expect(await call, 'the call returns the handler result').toBe('content');
+    expect(await call, 'the call returns the result of the real note.read handler').toMatchObject({ noteId: note.noteId, text: 'content' });
     expect(events.map((event) => event.type), 'the request and the grant reached the bus').toEqual(expect.arrayContaining(['access.request_changed', 'access.grants_changed']));
     expect(running.services.access.check(sessionId, 'note.read', target), 'a live session takes a session grant').toBe('allow');
     await running.services.sessions.stop(sessionId);

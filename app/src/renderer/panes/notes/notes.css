@@ -1,0 +1,376 @@
+.note-pane {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--agide-surface-content);
+  color: var(--agide-text-primary);
+  font-family: var(--agide-font-ui);
+  font-size: var(--agide-type-body-size);
+  line-height: var(--agide-type-body-line);
+}
+.note-pad {
+  padding: var(--agide-space-3);
+}
+.note-muted {
+  margin: 0;
+  color: var(--agide-text-secondary);
+  font-size: var(--agide-type-small-size);
+  line-height: var(--agide-type-small-line);
+}
+.note-toolbar {
+  flex: none;
+  border-bottom: 1px solid var(--agide-border-subtle);
+}
+.note-title {
+  margin: 0 var(--agide-space-2) 0 var(--agide-space-1);
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--agide-type-body-size);
+  font-weight: var(--agide-font-weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.note-status {
+  flex: none;
+  color: var(--agide-text-secondary);
+  font-size: var(--agide-type-caption-size);
+}
+.note-status[data-state='unsaved'] {
+  color: var(--agide-warning-fg);
+}
+.note-toolbar-spacer {
+  flex: 1;
+}
+.note-proposal-toggle,
+.note-decorations {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--agide-space-1_5);
+}
+.note-decorations {
+  flex: none;
+  margin-left: auto;
+}
+
+.note-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.note-outline-pane {
+  flex: 0 0 12rem;
+  max-width: 35%;
+  overflow: auto;
+  padding: var(--agide-space-2);
+  border-right: 1px solid var(--agide-border-subtle);
+  background: var(--agide-surface-raised);
+}
+.note-outline {
+  display: flex;
+  flex-direction: column;
+}
+.note-outline-entry {
+  box-sizing: border-box;
+  padding-top: var(--agide-space-1);
+  padding-right: var(--agide-space-2);
+  padding-bottom: var(--agide-space-1);
+  border: 0;
+  border-radius: var(--agide-radius-sm);
+  background: transparent;
+  color: var(--agide-text-primary);
+  font: inherit;
+  font-size: var(--agide-type-small-size);
+  line-height: var(--agide-type-small-line);
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.note-outline-entry:hover {
+  background: var(--agide-surface-hover);
+}
+.note-outline-entry[data-current] {
+  background: var(--agide-selection);
+}
+.note-outline-entry:focus-visible {
+  outline: var(--agide-focus-width) solid var(--agide-focus-ring);
+  outline-offset: -2px;
+}
+.note-source,
+.note-preview-pane {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+}
+.note-source {
+  position: relative;
+}
+.note-source + .note-preview-pane {
+  border-left: 1px solid var(--agide-border-subtle);
+}
+.note-editor {
+  position: absolute;
+  inset: 0;
+}
+.note-preview-pane {
+  overflow: auto;
+  padding: var(--agide-space-3) var(--agide-space-4);
+}
+
+.md-view {
+  max-width: 48rem;
+  overflow-wrap: anywhere;
+}
+.md-view h1,
+.md-view h2,
+.md-view h3,
+.md-view h4,
+.md-view h5,
+.md-view h6 {
+  margin: var(--agide-space-4) 0 var(--agide-space-2);
+  font-weight: var(--agide-font-weight-semibold);
+}
+.md-view p,
+.md-view ul,
+.md-view ol,
+.md-view blockquote,
+.md-view .md-pre,
+.md-view .md-table {
+  margin: 0 0 var(--agide-space-2);
+}
+.md-view ul,
+.md-view ol {
+  padding-left: var(--agide-space-5);
+}
+.md-view blockquote {
+  padding-left: var(--agide-space-3);
+  border-left: 2px solid var(--agide-border-strong);
+  color: var(--agide-text-secondary);
+}
+.md-code,
+.md-html {
+  padding: 0 var(--agide-space-1);
+  border-radius: var(--agide-radius-sm);
+  background: var(--agide-surface-inset);
+  font-family: var(--agide-font-mono);
+  font-size: var(--agide-type-mono-size);
+}
+.md-pre {
+  padding: var(--agide-space-2);
+  overflow: auto;
+  border-radius: var(--agide-radius-md);
+  background: var(--agide-surface-inset);
+  font-family: var(--agide-font-mono);
+  font-size: var(--agide-type-mono-size);
+  white-space: pre-wrap;
+}
+.md-link {
+  color: var(--agide-text-link);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.md-link:focus-visible {
+  outline: var(--agide-focus-width) solid var(--agide-focus-ring);
+  outline-offset: 1px;
+}
+.md-dead-link,
+.md-image {
+  color: var(--agide-text-secondary);
+}
+.md-task {
+  margin: 0 var(--agide-space-1_5) 0 0;
+}
+.md-table {
+  border-collapse: collapse;
+}
+.md-table th,
+.md-table td {
+  padding: var(--agide-space-1) var(--agide-space-2);
+  border: 1px solid var(--agide-border-subtle);
+}
+.md-table th {
+  background: var(--agide-surface-raised);
+  font-weight: var(--agide-font-weight-semibold);
+}
+.md-footnote {
+  color: var(--agide-text-secondary);
+  font-size: var(--agide-type-small-size);
+}
+
+.note-compare,
+.note-proposals,
+.note-revisions {
+  display: flex;
+  min-height: 0;
+}
+.note-compare {
+  flex-direction: column;
+  height: 18rem;
+  border-bottom: 1px solid var(--agide-border-subtle);
+}
+.note-compare > .note-muted {
+  padding: var(--agide-space-1) var(--agide-space-2);
+}
+.note-compare-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.note-proposals,
+.note-revisions {
+  flex: 1;
+}
+.note-proposal-side,
+.note-revision-list {
+  flex: 0 0 18rem;
+  max-width: 40%;
+  overflow: auto;
+  margin: 0;
+  padding: var(--agide-space-2);
+  border-right: 1px solid var(--agide-border-subtle);
+  background: var(--agide-surface-raised);
+  list-style: none;
+}
+.note-proposal-all {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--agide-space-1_5);
+  margin-bottom: var(--agide-space-2);
+}
+.note-proposal-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--agide-space-1_5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.note-proposal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--agide-space-1_5);
+  padding: var(--agide-space-1_5);
+  border: 1px solid var(--agide-border-subtle);
+  border-radius: var(--agide-radius-md);
+}
+.note-proposal[data-selected] {
+  border-color: var(--agide-accent);
+}
+.note-proposal-pick,
+.note-revision {
+  display: flex;
+  flex: 1 1 100%;
+  flex-direction: column;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.note-revision {
+  padding: var(--agide-space-1_5) var(--agide-space-2);
+  border-radius: var(--agide-radius-sm);
+}
+.note-revision:hover,
+.note-revision[aria-pressed='true'] {
+  background: var(--agide-surface-hover);
+}
+.note-proposal-pick:focus-visible,
+.note-revision:focus-visible {
+  outline: var(--agide-focus-width) solid var(--agide-focus-ring);
+  outline-offset: 1px;
+}
+.note-proposal-author {
+  color: var(--agide-text-secondary);
+  font-size: var(--agide-type-small-size);
+}
+.note-proposal-actions {
+  display: flex;
+  gap: var(--agide-space-1_5);
+}
+.note-proposal-diff,
+.note-revision-diff {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--agide-space-2);
+  min-width: 0;
+  min-height: 0;
+  padding: var(--agide-space-2);
+}
+.note-proposal-diff > :first-child:not(.ui-hint):not(pre) {
+  flex: 1;
+}
+.note-proposal-text {
+  margin: 0;
+  padding: var(--agide-space-2);
+  overflow: auto;
+  border-radius: var(--agide-radius-md);
+  background: var(--agide-surface-inset);
+  font-family: var(--agide-font-mono);
+  font-size: var(--agide-type-mono-size);
+  white-space: pre-wrap;
+}
+.note-revision-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--agide-space-2);
+}
+
+.note-backlinks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--agide-space-1_5);
+}
+.note-backlink {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--agide-text-link);
+  font: inherit;
+  font-size: var(--agide-type-small-size);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.note-capture {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--agide-space-1_5);
+}
+.note-restore {
+  display: flex;
+  flex-direction: column;
+  gap: var(--agide-space-1_5);
+  margin-top: var(--agide-space-2);
+}
+.note-restore-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--agide-space-1_5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.note-restore-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--agide-space-2);
+}
+.note-restore-title {
+  font-weight: var(--agide-font-weight-medium);
+  overflow-wrap: anywhere;
+}

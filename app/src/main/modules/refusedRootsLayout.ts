@@ -3,7 +3,8 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { claudeConfigPaths, checkDenyRead } from '../../core/review/capture/checkDenyRead';
 import type { RefusedRootsLayout } from '../../core/mounts/index';
-import type { ProfileService } from '../../core/profile/index';
+import { readOwnRegularFile } from '../../core/profile/fsio';
+import { profilePaths, type ProfileId, type ProfileService, type ProfileStore } from '../../core/profile/index';
 import type { ModuleContext } from '../context';
 
 export interface LayoutSources {
@@ -14,9 +15,12 @@ export interface LayoutSources {
   readonly dataDir: string;
   /** The app's logs and crash dumps. */
   readonly protectedReadDirs: readonly string[];
-  /** The Claude configuration directory of the profile, or `undefined` for the default login (`~/.claude`). */
-  readonly claudeConfigDir: string | undefined;
+  /** The Claude configuration directories of the profiles that have their own; the default login's (`~/.claude`, `~/.claude.json`) is refused always. */
+  readonly claudeConfigDirs: readonly string[];
 }
+
+/** A profile's settings file stays far below this; a larger one is skipped. */
+const SETTINGS_MAX_BYTES = 1024 * 1024;
 
 /** The real path of `path`, or of its nearest existing parent with the rest appended; a path that cannot be resolved stays as given. */
 export function realPathOf(path: string): string {
@@ -30,8 +34,8 @@ export function realPathOf(path: string): string {
 
 /**
  * The places mounts and file notes may not use (0044 section 4.9): the app root, the logs and crash dump directories, the
- * Claude configuration of the profile and the credential locations of `checkDenyRead` (0041, 0042), as real paths, and the
- * profile's notes directory as the one place inside them that holds file notes.
+ * Claude configuration of the default login and of every profile, and the credential locations of `checkDenyRead` (0041,
+ * 0042), as real paths, and the profile's notes directory as the one place inside them that holds file notes.
  */
 export function buildRefusedRootsLayout(sources: LayoutSources): RefusedRootsLayout {
   const home = realPathOf(sources.home);
@@ -39,22 +43,43 @@ export function buildRefusedRootsLayout(sources: LayoutSources): RefusedRootsLay
     agent: undefined,
     appRoot: sources.appRoot,
     appDirs: sources.protectedReadDirs,
-    claude: claudeConfigPaths({ configured: sources.claudeConfigDir, home: sources.home }),
+    claude: [...claudeConfigPaths({ configured: undefined, home: sources.home }), ...sources.claudeConfigDirs],
     home: sources.home,
   });
   return { home, protectedPaths: [...new Set(denied.map(realPathOf))], fileNoteDirs: [realPathOf(join(sources.dataDir, 'notes'))] };
 }
 
-/** The layout of the running profile, read afresh at each use since the profile's Claude directory can change. Owner: w-mounts. */
+/**
+ * The Claude directories of the other profiles under the app root, from their settings files; a file that is missing, not
+ * this user's or not valid names none. A default directory lies inside the app root, which is refused as a whole.
+ */
+export function otherProfilesClaudeDirs(appRoot: string, store: Pick<ProfileStore, 'list'>, ownId: ProfileId): string[] {
+  const dirs: string[] = [];
+  for (const definition of store.list()) {
+    if (definition.id === ownId) continue;
+    const text = readOwnRegularFile(profilePaths(appRoot, definition.id).settings, { maxBytes: SETTINGS_MAX_BYTES });
+    if (text === undefined) continue;
+    try {
+      const config = (JSON.parse(text) as { claudeConfig?: { mode?: unknown; path?: unknown } }).claudeConfig;
+      if (config?.mode === 'directory' && typeof config.path === 'string' && config.path.startsWith('/')) dirs.push(config.path);
+    } catch {
+      // not valid JSON: the profile names no directory
+    }
+  }
+  return dirs;
+}
+
+/** The layout of the running profile, read afresh at each use since a profile's Claude directory can change. Owner: w-mounts. */
 export function layoutOf(ctx: ModuleContext, profile: ProfileService): () => RefusedRootsLayout {
   return () => {
     const config = profile.settings().claudeConfig;
+    const others = ctx.profile === undefined ? [] : otherProfilesClaudeDirs(ctx.profile.root, profile.store, profile.id);
     return buildRefusedRootsLayout({
       home: homedir(),
       appRoot: ctx.profile?.root ?? ctx.dataDir,
       dataDir: ctx.dataDir,
       protectedReadDirs: ctx.protectedReadDirs ?? [],
-      claudeConfigDir: config.mode === 'directory' ? config.path : undefined,
+      claudeConfigDirs: [...(config.mode === 'directory' ? [config.path] : []), ...others],
     });
   };
 }
