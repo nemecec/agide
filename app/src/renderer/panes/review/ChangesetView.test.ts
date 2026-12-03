@@ -1,11 +1,19 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fakeMonacoRig, type FakeMonacoRig } from '../../editor/fakeMonaco.setup';
+import type { EditorHostState } from '../../editor/editorHost';
 import { chooseOption, click, setValue } from '../../testing/dom';
 import { flush, render, type Rendered } from '../../testing/render';
-import { ChangesetView } from './ChangesetView';
 import { CHANGESET, changesetRecord, checkRecord, detailFixture, fileRecord, hex, hunkRecord, reasonRecord, reportRecord, runRecord, summaryRecord, threadRecord } from './reviewFixtures';
-import { installReviewApi, type ReviewServer } from './reviewTestApi';
+import { installReviewApi, type ReviewServer } from './reviewTestApi.setup';
+
+const hostState = vi.hoisted(() => ({ current: { host: undefined, error: undefined } as { host: unknown; error: string | undefined } }));
+vi.mock('../../editor/editorHost', () => ({ useEditorHost: (): EditorHostState => hostState.current as EditorHostState }));
+
+const { ChangesetView } = await import('./ChangesetView');
+
+let rig: FakeMonacoRig;
 
 let rendered: Rendered | undefined;
 let server: ReviewServer;
@@ -20,7 +28,17 @@ afterEach(async () => {
   onOpenChangeset.mockClear();
   onBack.mockClear();
 });
-beforeEach(() => vi.spyOn(document, 'hasFocus').mockReturnValue(true));
+beforeEach(() => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  rig = fakeMonacoRig();
+  hostState.current = { host: rig.host, error: undefined };
+});
+
+const waitForPreview = async (): Promise<void> => {
+  for (let attempt = 0; attempt < 20 && (document.querySelector('[data-testid="review-send-back-text-toggle"]') === null && document.querySelector('[data-testid="review-send-back-preview-error"]') === null); attempt += 1) {
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+  }
+};
 
 const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 const all = (id: string) => [...document.querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)];
@@ -128,8 +146,8 @@ describe('ChangesetView content', () => {
     });
     const rows = all('review-file-row');
     expect(rows.map((row) => row.getAttribute('data-file')), 'both files').toEqual(['0', '1']);
-    expect(rows[0]!.textContent, 'finding count of the first file').toContain('1');
-    expect(rows[1]!.textContent, 'reason id of the second file').toContain('config.ci');
+    expect(rows[0]!.textContent, 'the finding flags the first file').toContain('Flagged');
+    expect(rows[1]!.textContent, 'the reason gives the second file its rung and flag').toContain('Rung C');
     expect(text('review-unseen-total'), 'the total of unseen hunks').toBe('2 hunks not seen');
   });
 });
@@ -182,14 +200,61 @@ describe('ChangesetView decisions', () => {
     expect(server.calls('review_reject'), 'hash and reason').toEqual([{ changesetId: CHANGESET, expectedHash: hex(5), reason: 'Out of scope' }]);
   });
 
-  it('sends back with the message, shows the drafts that go with it and the findings to include', async () => {
+  it('sends back with the message, shows the threads that go with it, the findings to include and the message that is sent', async () => {
     await mount({ threads: [threadRecord()], report: reportRecord() });
     await click(byId('review-send-back')!);
-    expect(text('review-send-back-drafts'), 'drafts listed with path and line').toContain('src/form.ts:11');
+    expect(text('review-send-back-drafts'), 'threads listed with path and line').toContain('src/form.ts:11');
+    await waitForPreview();
+    expect(server.calls('review_send_back')[0], 'the first call asks for the preview and sends nothing').toEqual({ changesetId: CHANGESET, expectedHash: hex(5), preview: true });
+    expect(text('review-send-back-text'), 'the message the agent receives shows as text').toContain('Why not trim first?');
     await setValue(byId('review-send-back-message') as HTMLTextAreaElement, 'Please fix');
+    expect((byId('review-send-back-dialog-confirm') as HTMLButtonElement).disabled, 'confirm waits until the preview of the new input is there').toBe(true);
     await click(byId('review-send-back-finding')!);
+    await waitForPreview();
     await click(byId('review-send-back-dialog-confirm')!);
-    expect(server.calls('review_send_back'), 'message and the chosen finding id').toEqual([{ changesetId: CHANGESET, expectedHash: hex(5), message: 'Please fix', findingIds: ['rep1:0'] }]);
+    expect(server.calls('review_send_back').at(-1), 'message and the chosen finding id').toEqual({ changesetId: CHANGESET, expectedHash: hex(5), message: 'Please fix', findingIds: ['rep1:0'] });
+  });
+
+  it('shows the message of the send-back as text with the hidden characters escaped', async () => {
+    await mount({ threads: [threadRecord({ body: 'before\u202Eafter' })] });
+    await click(byId('review-send-back')!);
+    await waitForPreview();
+    expect(text('review-send-back-text'), 'the preview shows the override character as an escape').toContain('before\\u{202E}after');
+    expect(text('review-send-back-text'), 'and not as the character').not.toContain('\u202E');
+  });
+
+  it('names the threads whose context the send-back cut by their place, never by their id', async () => {
+    const entry = threadRecord({ id: 'th_00000000000c', startLine: 20, endLine: 24 });
+    await mount({ threads: [entry, threadRecord({ id: 'th_00000000000d', level: 'file' })] });
+    server.trimmed = ['th_00000000000c: context lines cut', 'th_00000000000d: selected lines cut', 'th_0000000000ff: selected lines cut', 'an entry without an id'];
+    await click(byId('review-send-back')!);
+    await waitForPreview();
+    const notice = text('review-send-back-trimmed');
+    expect(notice, 'a line thread by path and lines').toContain('src/form.ts:20-24: context lines cut');
+    expect(notice, 'a file thread by path').toContain('src/form.ts: selected lines cut');
+    expect(notice, 'the id of a listed thread is not shown').not.toContain('th_00000000000c');
+    expect(notice, 'an id that matches no listed thread stays as it came').toContain('th_0000000000ff: selected lines cut');
+    expect(notice, 'an entry without an id stays as it came').toContain('an entry without an id');
+  });
+
+  it('shows what the send-back cut before the user confirms, and refuses to confirm a message that cannot be built', async () => {
+    await mount({ threads: [threadRecord()] });
+    server.trimmed = ['the context lines of two threads'];
+    await click(byId('review-send-back')!);
+    await waitForPreview();
+    expect(text('review-send-back-trimmed'), 'the cut is named').toContain('the context lines of two threads');
+    await rendered!.unmount();
+    await mount({ threads: [threadRecord()] }, { review_send_back: { ok: false, error: { code: 'invalid_input', message: 'Too much text for one send-back' } } });
+    await click(byId('review-send-back')!);
+    await waitForPreview();
+    expect(text('review-send-back-preview-error'), 'the refusal shows in the preview').toContain('Too much text for one send-back');
+    expect((byId('review-send-back-dialog-confirm') as HTMLButtonElement).disabled, 'no confirm for a message that cannot be built').toBe(true);
+  });
+
+  it('says how many comments the send-back leaves out because their code changed', async () => {
+    await mount({ threads: [threadRecord(), threadRecord({ id: 'th_00000000000b', anchorState: 'outdated' })] });
+    await click(byId('review-send-back')!);
+    expect(text('review-send-back-drafts'), 'one carried, one left out').toContain('1 comment point at code that changed and is not sent');
   });
 
   it('raises the rung to a chosen higher rung with a reason', async () => {
@@ -261,23 +326,28 @@ describe('ChangesetView seen marks and drafts', () => {
     expect(server.calls('review_seen'), 'a dwell mark at the summary level').toEqual([{ changesetId: CHANGESET, level: 'summary', how: 'dwell' }]);
   });
 
-  it('lists the drafts as one batch, marks one whose hunk is gone and deletes on request', async () => {
-    const live = threadRecord({ id: 'live', changesetId: CHANGESET, hunkHash: hex(1000) });
-    const gone = threadRecord({ id: 'gone', changesetId: 'cs_0000000000000009', hunkHash: hex(77), body: 'old comment' });
-    await mount({ threads: [live, gone] }, {}, [hunkRecord(0, 0, ' keep\n-old\n+new')]);
+  it('lists the draft threads as one batch, marks one whose code is gone and deletes on request', async () => {
+    const live = threadRecord({ id: 'th_00000000000a' });
+    const gone = threadRecord({ id: 'th_00000000000b', anchorState: 'outdated', body: 'old comment' });
+    await mount({ threads: [live, gone] });
     const rows = all('review-draft-row');
     expect(rows.map((row) => row.getAttribute('data-outdated')), 'one live and one outdated').toEqual([null, 'true']);
     expect(rows[1]!.textContent, 'the outdated one says it is not sent').toContain('Outdated, not sent');
     await click(rows[0]!.querySelector('[data-testid="review-draft-row-delete"]')!);
-    expect(server.calls('review_thread'), 'a delete call').toEqual([{ action: 'delete', threadId: 'live' }]);
+    expect(server.calls('review_thread'), 'a delete call').toEqual([{ action: 'delete', threadId: 'th_00000000000a' }]);
   });
 
-  it('opens a file from the list and goes back', async () => {
-    await mount({ files: [fileRecord(0, 'src/form.ts')] });
-    await click(byId('review-file-open')!);
-    expect(byId('review-file'), 'the file view replaces the list').not.toBeNull();
-    await click(byId('review-file-back')!);
-    expect(byId('review-files'), 'the files table is back').not.toBeNull();
+  it('deletes only the draft message of a thread that was sent before', async () => {
+    const sentBefore = threadRecord({ id: 'th_00000000000c', messages: [threadRecord({ state: 'sent' }).messages[0]!, { ...threadRecord().messages[0]!, id: 'tm_000000000009', body: 'A follow-up' }] });
+    await mount({ threads: [sentBefore] });
+    await click(all('review-draft-row')[0]!.querySelector('[data-testid="review-draft-row-delete"]')!);
+    expect(server.calls('review_thread'), 'the draft message goes and the thread stays').toEqual([{ action: 'delete_message', threadId: 'th_00000000000c', messageId: 'tm_000000000009' }]);
+  });
+
+  it('shows the failure of a delete', async () => {
+    await mount({ threads: [threadRecord()] }, { review_thread: { ok: false, error: { code: 'refused', message: 'the thread was sent' } } });
+    await click(all('review-draft-row')[0]!.querySelector('[data-testid="review-draft-row-delete"]')!);
+    expect(text('review-error'), 'the message of the refusal').toContain('the thread was sent');
   });
 
   it('shows hostile agent text as text everywhere in the changeset', async () => {
@@ -293,5 +363,340 @@ describe('ChangesetView seen marks and drafts', () => {
     expect(document.querySelector('img'), 'no element came from any agent string').toBeNull();
     expect(document.body.textContent, 'the override character is escaped everywhere').not.toContain('‮');
     expect(document.body.textContent, 'the escape shows').toContain('\\u{202E}');
+  });
+});
+
+const FILE_ZERO = [hunkRecord(0, 0, ' keep\n-old\n+new'), hunkRecord(0, 1, ' tail\n+more', { oldStart: 40, oldLines: 1, newStart: 41, newLines: 2 })];
+const FILE_ONE = [hunkRecord(1, 0, ' rule\n+added', { oldStart: 5, oldLines: 1, newStart: 5, newLines: 2 })];
+
+const diff = () => rig.diffs.at(-1)!;
+const modelFile = () => diff().models?.modified.uri;
+
+async function keyInDiff(key: string, init: KeyboardEventInit = {}): Promise<void> {
+  const container = document.querySelector('[data-testid="diff-view"]')!;
+  let input = container.querySelector('textarea');
+  if (input === null) {
+    const editor = document.createElement('div');
+    editor.className = 'editor modified';
+    input = document.createElement('textarea');
+    input.className = 'inputarea';
+    editor.append(input);
+    container.append(editor);
+  }
+  await act(async () => void input!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })));
+}
+
+describe('ChangesetView file list and diff', () => {
+  it('shows the file list beside the diff of the first file, with the whole texts of its two sides', async () => {
+    await mount({}, {}, [...FILE_ZERO, ...FILE_ONE]);
+    expect(all('review-file-row').map((row) => row.getAttribute('data-file')), 'both files').toEqual(['0', '1']);
+    expect(byId('review-file')!.getAttribute('data-file'), 'the first file is shown').toBe('0');
+    expect(server.calls('review_file_text'), 'both sides of the first file').toEqual([
+      { changesetId: CHANGESET, file: 0, side: 'old' },
+      { changesetId: CHANGESET, file: 0, side: 'new' },
+    ]);
+    expect(rig.diffs, 'one diff editor').toHaveLength(1);
+  });
+
+  it('keeps the same diff editor when the next file is chosen and takes the focus into it', async () => {
+    await mount({}, {}, [...FILE_ZERO, ...FILE_ONE]);
+    const before = diff().modified.focused;
+    await click(all('review-file-open')[1]!);
+    expect(byId('review-file')!.getAttribute('data-file'), 'the second file').toBe('1');
+    expect(modelFile(), 'its new side is in the editor').toContain('/new/1');
+    expect(rig.diffs, 'the diff editor was not made again').toHaveLength(1);
+    expect(diff().modified.focused, 'the focus went into the diff').toBeGreaterThan(before);
+  });
+
+  it('walks the hunks with J and K across the files, and steps over whole files with Shift+J and Shift+K', async () => {
+    await mount({}, {}, [...FILE_ZERO, ...FILE_ONE]);
+    await keyInDiff('j');
+    expect(diff().modified.revealed.at(-1), 'the first hunk of the first file').toBe('centre:10');
+    await keyInDiff('j');
+    expect(diff().modified.revealed.at(-1), 'the second hunk').toBe('centre:41');
+    await keyInDiff('j');
+    expect(byId('review-file')!.getAttribute('data-file'), 'the next file').toBe('1');
+    await keyInDiff('K', { shiftKey: true });
+    expect(byId('review-file')!.getAttribute('data-file'), 'the previous file').toBe('0');
+    await keyInDiff('J', { shiftKey: true });
+    expect(byId('review-file')!.getAttribute('data-file'), 'the next file again').toBe('1');
+    await keyInDiff('k');
+    expect(byId('review-file')!.getAttribute('data-file'), 'a hunk back is the last hunk of the first file').toBe('0');
+    expect(diff().modified.revealed.at(-1), 'and it is shown').toBe('centre:41');
+  });
+
+  it('starts J at the first hunk of the file that is shown, and goes nowhere at the last hunk', async () => {
+    await mount({}, {}, [...FILE_ZERO, ...FILE_ONE]);
+    await click(all('review-file-open')[1]!);
+    await keyInDiff('j');
+    expect(diff().modified.revealed.at(-1), 'the first hunk of the second file').toBe('centre:5');
+    await keyInDiff('j');
+    expect(byId('review-file')!.getAttribute('data-file'), 'no step past the last hunk').toBe('1');
+    await keyInDiff('k');
+    await keyInDiff('k');
+    await keyInDiff('k');
+    expect(byId('review-file')!.getAttribute('data-file'), 'no step before the first hunk').toBe('0');
+  });
+
+  it('jumps to the next unseen hunk across the files with N', async () => {
+    await mount({ seenHunks: [FILE_ZERO[0]!.hunkHash, FILE_ZERO[1]!.hunkHash] }, {}, [...FILE_ZERO, ...FILE_ONE]);
+    await keyInDiff('n');
+    expect(byId('review-file')!.getAttribute('data-file'), 'the file with the unseen hunk').toBe('1');
+    expect(diff().modified.revealed.at(-1), 'its hunk').toBe('centre:5');
+  });
+
+  it('steps with the toolbar buttons too', async () => {
+    await mount({}, {}, [...FILE_ZERO, ...FILE_ONE]);
+    await click(byId('review-next-hunk')!);
+    expect(diff().modified.revealed.at(-1), 'next hunk').toBe('centre:10');
+    await click(byId('review-next-file')!);
+    expect(byId('review-file')!.getAttribute('data-file'), 'next file').toBe('1');
+    await click(byId('review-previous-file')!);
+    expect(byId('review-file')!.getAttribute('data-file'), 'previous file').toBe('0');
+    await click(byId('review-previous-hunk')!);
+    expect(byId('review-file')!.getAttribute('data-file'), 'nothing before the first hunk').toBe('0');
+  });
+
+  it('switches the layout and the collapse of unchanged lines, from the toolbar and from the keys', async () => {
+    await mount({}, {}, FILE_ZERO);
+    expect(diff().options, 'the settings of the profile').toMatchObject({ renderSideBySide: true, hideUnchangedRegions: { enabled: true } });
+    await click(byId('review-layout-inline')!);
+    expect(diff().options['renderSideBySide'], 'inline').toBe(false);
+    await keyInDiff('v');
+    expect(diff().options['renderSideBySide'], 'V brings side by side back').toBe(true);
+    await click(byId('review-collapse')!);
+    expect(diff().options['hideUnchangedRegions'], 'expanded').toMatchObject({ enabled: false });
+    await keyInDiff('u');
+    expect(diff().options['hideUnchangedRegions'], 'U collapses again').toMatchObject({ enabled: true });
+  });
+
+  it('reads the layout from the settings of the profile', async () => {
+    const editor = { fontSize: 13, lineHeight: 18, wordWrapCode: 'off', maxModels: 20, reviewSideBySide: false, reviewCollapseUnchanged: false };
+    await mount({}, { editor_settings: { editor, review: { dwellMs: 1_500, lineByLine: { perLineMs: 100, maxMs: 10_000 } } } }, FILE_ZERO);
+    expect(diff().options, 'inline and expanded as the profile says').toMatchObject({ renderSideBySide: false, hideUnchangedRegions: { enabled: false } });
+  });
+
+  it('falls back to the defaults when the settings cannot be read', async () => {
+    await mount({}, { editor_settings: { ok: false, error: { code: 'failed', message: 'no settings' } } }, FILE_ZERO);
+    expect(diff().options, 'side by side and collapsed').toMatchObject({ renderSideBySide: true, hideUnchangedRegions: { enabled: true } });
+  });
+
+  it('shows the file a finding names from the report with "Show in file"', async () => {
+    await mount({ report: reportRecord({ findings: [{ ...reportRecord().findings[0]!, fileIdx: 1 }] }) }, {}, [...FILE_ZERO, ...FILE_ONE]);
+    await click(byId('review-finding-open')!);
+    expect(byId('review-file')!.getAttribute('data-file'), 'the file of the finding').toBe('1');
+  });
+
+  it('says so when there is no file to show', async () => {
+    await mount({ files: [] });
+    expect(byId('review-no-files')!.textContent, 'no files').toContain('changes no file');
+  });
+});
+
+describe('ChangesetView rung D and E', () => {
+  it('lists the flagged files only at rung D while any file is flagged, and every file when the filter is turned off', async () => {
+    await mount({ changeset: changesetRecord({ rung: 'D' }), reasons: [reasonRecord('config.ci', { subject: 'src/rules.ts' })] }, {}, [...FILE_ZERO, ...FILE_ONE]);
+    expect(all('review-file-row').map((row) => row.getAttribute('data-file')), 'the flagged file only').toEqual(['1']);
+    expect(byId('review-file')!.getAttribute('data-file'), 'and it is the one shown').toBe('1');
+    await click(byId('review-flagged-only')!);
+    expect(all('review-file-row'), 'every file').toHaveLength(2);
+  });
+
+  it('lists every file at rung D when none is flagged', async () => {
+    await mount({ changeset: changesetRecord({ rung: 'D' }), reasons: [] }, {}, [...FILE_ZERO, ...FILE_ONE]);
+    expect(all('review-file-row'), 'both files').toHaveLength(2);
+  });
+
+  it('walks line by line at rung E: the header gives the place and what is unseen, and the walk can be left', async () => {
+    await mount({ changeset: changesetRecord({ rung: 'E' }) }, {}, [...FILE_ZERO, ...FILE_ONE]);
+    expect(text('review-walk'), 'before the first step').toBe('3 steps in the walk. Not seen: 3 hunks.');
+    await keyInDiff('j');
+    expect(text('review-walk'), 'the first step').toBe('Step 1 of 3. Not seen: 3 hunks.');
+    expect(diff().options['hideUnchangedRegions'], 'unchanged lines stay collapsed').toMatchObject({ enabled: true });
+    expect((byId('review-collapse') as HTMLButtonElement).disabled, 'and cannot be expanded').toBe(true);
+    await click(byId('review-walk-switch')!);
+    expect(byId('review-walk'), 'the header is gone once the walk is left').toBeNull();
+    expect((byId('review-collapse') as HTMLButtonElement).disabled, 'collapse is free again').toBe(false);
+  });
+
+  it('keeps unchanged lines collapsed in the walk even when the profile expands them', async () => {
+    const editor = { fontSize: 13, lineHeight: 18, wordWrapCode: 'off', maxModels: 20, reviewSideBySide: true, reviewCollapseUnchanged: false };
+    await mount({ changeset: changesetRecord({ rung: 'E' }) }, { editor_settings: { editor, review: { dwellMs: 1_500, lineByLine: { perLineMs: 100, maxMs: 10_000 } } } }, FILE_ZERO);
+    expect(diff().options['hideUnchangedRegions'], 'collapsed for the walk').toMatchObject({ enabled: true });
+    await click(byId('review-walk-switch')!);
+    expect(diff().options['hideUnchangedRegions'], 'expanded as the profile says once the walk is left').toMatchObject({ enabled: false });
+  });
+
+  it('starts the walk at rung E only, and starts it when the rung is raised to E', async () => {
+    await mount({}, {}, FILE_ZERO);
+    expect([byId('review-walk'), byId('review-walk-switch')], 'no walk at rung C').toEqual([null, null]);
+    server.detail = { ...server.detail, changeset: changesetRecord({ rung: 'E' }) };
+    server.fake.emit({ type: 'review.changed', changesetId: CHANGESET } as never);
+    await flush();
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 80)));
+    expect(byId('review-walk'), 'the walk starts on its own').not.toBeNull();
+  });
+
+  it('keeps Accept off at rung E until every file is seen and says so', async () => {
+    await mount({ changeset: changesetRecord({ rung: 'E' }) }, {}, FILE_ZERO);
+    expect((byId('review-accept') as HTMLButtonElement).disabled, 'accept waits for the marks').toBe(true);
+    expect(text('review-action-hint'), 'the reason').toContain('every hunk and every file');
+  });
+});
+
+describe('ChangesetView changes since the previous changeset', () => {
+  const PREVIOUS = 'cs_0000000000000000';
+
+  it('reads the previous changeset and puts its new side on the old side of the diff', async () => {
+    await mount({ changeset: changesetRecord({ supersedes: PREVIOUS }) }, {}, FILE_ZERO);
+    server.others[PREVIOUS] = detailFixture({ changeset: changesetRecord({ id: PREVIOUS, state: 'superseded' }), files: [fileRecord(3, 'src/form.ts')] });
+    await openDiffMenu(0);
+    await flush();
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 80)));
+    expect(server.calls('review_get').some((input) => (input as { changesetId?: string }).changesetId === PREVIOUS), 'the previous changeset was asked for').toBe(true);
+    expect(server.calls('review_file_text').at(-2), 'the old side is the new side of the same path in the previous changeset').toEqual({ changesetId: PREVIOUS, file: 3, side: 'new' });
+    expect(byId('review-since-chip'), 'the view says it shows changes since the previous changeset').not.toBeNull();
+    const items = await openMenu();
+    expect(items[0]!.textContent, 'the same entry turns it off').toBe('Show the changes of this changeset');
+  });
+
+  it('cannot compare when the changeset replaced nothing', async () => {
+    await mount({}, {}, FILE_ZERO);
+    const items = await openMenu();
+    expect(items[0]!.getAttribute('aria-disabled') ?? items[0]!.getAttribute('data-disabled'), 'disabled').toBe('true');
+  });
+});
+
+async function openMenu(): Promise<HTMLElement[]> {
+  byId('review-diff-menu')!.focus();
+  await act(async () => void document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })));
+  return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+}
+async function openDiffMenu(index: number): Promise<void> {
+  const items = await openMenu();
+  await click(items[index]!);
+}
+
+describe('ChangesetView menu actions', () => {
+  it('marks a file without hunks seen from the menu', async () => {
+    await mount({ files: [fileRecord(0, 'logo.png', { kind: 'binary' })] }, {}, []);
+    await openDiffMenu(2);
+    expect(server.calls('review_seen'), 'a file level mark').toEqual([{ changesetId: CHANGESET, level: 'file', how: 'marked', file: 0 }]);
+  });
+
+  it('cannot mark a file that has hunks from the menu', async () => {
+    await mount({}, {}, FILE_ZERO);
+    const items = await openMenu();
+    expect(items[2]!.getAttribute('aria-disabled') ?? items[2]!.getAttribute('data-disabled'), 'a file with hunks is marked by its hunks').toBe('true');
+  });
+
+  it('shows why the file pane could not open', async () => {
+    await mount({}, { layout_get: { ok: false, error: { code: 'failed', message: 'the layout is not available' } } }, FILE_ZERO);
+    await openDiffMenu(1);
+    expect(text('review-error'), 'the failure shows').toContain('the layout is not available');
+  });
+});
+
+describe('ChangesetView edits in the worktree', () => {
+  const edit = (path: string, createdAt: string) => ({ id: `ue_${path}`, swarmId: 'sw1', agent: 'worker', path, beforeBlob: null, afterBlob: hex(3, 40), createdAt, mentionedIn: null });
+
+  it('shows the chip for a file the user saved and a notice that edits after the capture are not in the changeset', async () => {
+    server = installReviewApi({ detail: detailFixture(), hunks: FILE_ZERO });
+    server.edits.push(edit('src/form.ts', '2026-11-21T11:00:00.000Z'), edit('src/old.ts', '2026-11-21T09:00:00.000Z'));
+    rendered = await render(createElement(ChangesetView, { changesetId: CHANGESET, onBack, onOpenChangeset }));
+    await flush();
+    expect(byId('review-file-edited'), 'the chip on the file the user saved').not.toBeNull();
+    expect(text('review-user-edits'), 'the notice names the file saved after the capture').toContain('src/form.ts');
+    expect(text('review-user-edits'), 'and not a file saved before it').not.toContain('src/old.ts');
+  });
+
+  it('asks before Accept names the files that stay in the worktree, and accepts when confirmed', async () => {
+    server = installReviewApi({ detail: detailFixture({ report: reportRecord({ verdict: 'accept', findings: [] }) }), hunks: FILE_ZERO });
+    server.edits.push(edit('src/<b>form</b>.ts', '2026-11-21T11:00:00.000Z'));
+    rendered = await render(createElement(ChangesetView, { changesetId: CHANGESET, onBack, onOpenChangeset }));
+    await flush();
+    await click(byId('review-accept')!);
+    expect(server.calls('review_accept'), 'nothing is accepted before the answer').toEqual([]);
+    expect(text('review-accept-edits-files'), 'the file as text').toContain('src/<b>form</b>.ts');
+    expect(document.querySelector('b'), 'no element came from the path').toBeNull();
+    await click(byId('review-accept-edits-dialog-confirm')!);
+    expect(server.calls('review_accept'), 'accepted after the confirmation').toHaveLength(1);
+  });
+
+  it('shows the paths of the edits as text with the hidden characters escaped, in the notice and in the question before Accept', async () => {
+    server = installReviewApi({ detail: detailFixture({ report: reportRecord({ verdict: 'accept', findings: [] }) }), hunks: FILE_ZERO });
+    server.edits.push(edit('src/a\u202Eb.ts', '2026-11-21T11:00:00.000Z'));
+    rendered = await render(createElement(ChangesetView, { changesetId: CHANGESET, onBack, onOpenChangeset }));
+    await flush();
+    expect(text('review-user-edits'), 'the notice shows an escape').toContain('src/a\\u{202E}b.ts');
+    expect(text('review-user-edits'), 'and not the character').not.toContain('\u202E');
+    await click(byId('review-accept')!);
+    expect(text('review-accept-edits-files'), 'the question shows an escape').toContain('src/a\\u{202E}b.ts');
+    expect(text('review-accept-edits-files'), 'and not the character').not.toContain('\u202E');
+  });
+
+  it('shows no notice for edits saved before the capture or on a closed changeset', async () => {
+    server = installReviewApi({ detail: detailFixture({ changeset: changesetRecord({ state: 'superseded' }) }), hunks: FILE_ZERO });
+    server.edits.push(edit('src/form.ts', '2026-11-21T11:00:00.000Z'));
+    rendered = await render(createElement(ChangesetView, { changesetId: CHANGESET, onBack, onOpenChangeset }));
+    await flush();
+    expect(byId('review-user-edits'), 'a superseded changeset takes no decision').toBeNull();
+  });
+
+  it('shows no chip when the edits cannot be read', async () => {
+    await mount({}, { file_user_edits: { ok: false, error: { code: 'failed', message: 'no files module' } } }, FILE_ZERO);
+    expect([byId('review-file-edited'), byId('review-user-edits')], 'nothing to show').toEqual([null, null]);
+  });
+});
+
+describe('ChangesetView on a merged changeset', () => {
+  it('offers no comment, mark or composer control, and no Accept, while it shows the threads and the seen state', async () => {
+    const merged = changesetRecord({ state: 'accepted', mergedCommit: 'c'.repeat(40) });
+    await mount({ changeset: merged, threads: [threadRecord({ state: 'sent' })] }, {}, FILE_ZERO);
+    const controls = ['review-comment-changeset', 'review-comment-file', 'review-mark-hunk', 'review-mark-summary', 'review-thread-reply', 'review-thread-resolve', 'review-thread-text'];
+    expect(controls.filter((id) => document.querySelector(`[data-testid="${id}"]`) !== null), 'no control that changes the review').toEqual([]);
+    expect((byId('review-accept') as HTMLButtonElement).disabled, 'no decision on merged work').toBe(true);
+    expect(byId('review-merged'), 'the state shows').not.toBeNull();
+    await keyInDiff('c');
+    expect(document.querySelector('[data-testid="review-thread-composer"]'), 'the key C opens no composer').toBeNull();
+  });
+});
+
+describe('ChangesetView comments on the changeset', () => {
+  it('creates a changeset thread from the summary and lists it', async () => {
+    await mount({}, {}, FILE_ZERO);
+    await click(byId('review-comment-changeset')!);
+    const box = byId('review-thread-text') as HTMLTextAreaElement;
+    await setValue(box, 'Where are the tests?');
+    await act(async () => void box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true })));
+    await flush();
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 80)));
+    expect(server.calls('review_thread')[0], 'a thread on the whole changeset').toEqual({ action: 'create', changesetId: CHANGESET, anchor: { level: 'changeset' }, body: 'Where are the tests?' });
+    expect(byId('review-changeset-threads')!.textContent, 'the thread shows after the reload').toContain('Where are the tests?');
+    expect(all('review-draft-row'), 'it is in the batch of drafts').toHaveLength(1);
+  });
+
+  it('shows the failure of the creation in the composer', async () => {
+    await mount({}, { review_thread: { ok: false, error: { code: 'refused', message: 'The changeset is superseded' } } }, FILE_ZERO);
+    await click(byId('review-comment-changeset')!);
+    const box = byId('review-thread-text') as HTMLTextAreaElement;
+    await setValue(box, 'Too late');
+    await act(async () => void box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true })));
+    await flush();
+    expect(byId('review-changeset-threads')!.textContent, 'the refusal shows').toContain('The changeset is superseded');
+  });
+});
+
+describe('ChangesetView reloads', () => {
+  it('shows a reply of the agent that arrives while the changeset is open, on the event of a thread', async () => {
+    const asked = threadRecord({ level: 'changeset', state: 'sent' });
+    await mount({ threads: [asked] }, {}, FILE_ZERO);
+    expect(text('review-changeset-threads'), 'no reply yet').not.toContain('Trimmed it');
+    const reply = { id: 'tm_000000000009', author: 'agent' as const, sessionId: 'session-worker', body: 'Trimmed it', replyState: 'done' as const, state: 'received' as const, sentIn: null, createdAt: '2026-11-21T10:05:00.000Z' };
+    server.detail = { ...server.detail, threads: [{ ...asked, messages: [...asked.messages, reply] }] };
+    server.fake.emit({ type: 'review.thread', changesetId: CHANGESET, threadId: asked.id, state: 'open' } as never);
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 80)));
+    const messages = [...document.querySelectorAll('[data-testid="review-thread-message"]')].map((node) => node.textContent ?? '');
+    expect(messages.some((message) => message.includes('Trimmed it')), 'the reply shows after the event').toBe(true);
   });
 });

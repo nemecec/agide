@@ -1,14 +1,23 @@
 // @vitest-environment jsdom
 import { createElement } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { EditorHostState } from '../../editor/editorHost';
+import { fakeMonacoRig } from '../../editor/fakeMonaco.setup';
 import { click } from '../../testing/dom';
 import { flush, render, type Rendered } from '../../testing/render';
 import { PANE_COMPONENTS } from '../paneComponents';
 import { CHANGESET, detailFixture, summaryRecord } from './reviewFixtures';
-import { installReviewApi } from './reviewTestApi';
-import { ReviewPane } from './ReviewPane';
+import { installReviewApi } from './reviewTestApi.setup';
+
+const hostState = vi.hoisted(() => ({ current: { host: undefined, error: undefined } as { host: unknown; error: string | undefined } }));
+vi.mock('../../editor/editorHost', () => ({ useEditorHost: (): EditorHostState => hostState.current as EditorHostState }));
+
+const { ReviewPane } = await import('./ReviewPane');
 
 let rendered: Rendered | undefined;
+beforeEach(() => {
+  hostState.current = { host: fakeMonacoRig().host, error: undefined };
+});
 afterEach(async () => {
   await rendered?.unmount();
   rendered = undefined;

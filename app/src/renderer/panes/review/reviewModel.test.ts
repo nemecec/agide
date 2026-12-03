@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { BODY, changesetRecord, commentRecord, detailFixture, fileRecord, hex, hunkRecord, reasonRecord, reportRecord, summaryRecord } from './reviewFixtures';
-import { acceptBlock, actionState, cardButtons, evidenceItems, findingId, fileLabel, hunklessNotice, readReviewPayload, reasonIdsText, reasonsOfFile, sortReasons, splitDrafts, splitLatest } from './reviewModel';
+import { agentMessage, changesetRecord, detailFixture, fileRecord, hex, reasonRecord, reportRecord, summaryRecord, threadRecord } from './reviewFixtures';
+import { acceptBlock, actionState, cardButtons, changesetLevelThreads, evidenceItems, findingId, fileLabel, highestFileRung, hunklessNotice, isFlagged, openThreadCount, readReviewPayload, reasonIdsText, reasonsOfFile, sortReasons, splitDraftThreads, splitLatest, threadPlace, threadsOfFile, trimmedByPlace } from './reviewModel';
 
 describe('accepting at rung D and E', () => {
   const seenFiles = (seen: boolean[]) => seen.map((value, idx) => ({ idx, seen: value, unseenHunks: value ? 0 : 1 }));
@@ -104,13 +104,52 @@ describe('reasons and files', () => {
     expect(hunklessNotice(fileRecord(0, 'run.sh', { oldMode: '100644', newMode: '100755' })), 'mode change').toContain('Mode changed');
   });
 
-  it('finds the draft of a hunk that is gone only when the hunks of its file are loaded', () => {
-    const live = commentRecord({ id: 'live', hunkHash: hunkRecord(0, 0, BODY).hunkHash });
-    const gone = commentRecord({ id: 'gone', hunkHash: hex(77) });
-    const loaded = new Map([[0, [hunkRecord(0, 0, BODY)]]]);
-    expect(splitDrafts([live, gone], loaded), 'one live and one outdated').toEqual({ live: [live], outdated: [gone] });
-    expect(splitDrafts([gone], new Map()).live, 'without the hunks it cannot tell, so the draft counts as live').toEqual([gone]);
-    expect(splitDrafts([commentRecord({ state: 'sent', sentIn: 'd1' })], new Map()), 'sent comments are not drafts').toEqual({ live: [], outdated: [] });
+  it('splits the threads with a draft message into those the send-back carries and those it leaves out', () => {
+    const live = threadRecord({ id: 'th_00000000000a' });
+    const lost = threadRecord({ id: 'th_00000000000b', anchorState: 'outdated' });
+    const done = threadRecord({ id: 'th_00000000000c', resolved: true });
+    const sent = threadRecord({ id: 'th_00000000000d', state: 'sent' });
+    expect(splitDraftThreads([live, lost, done, sent]), 'a live draft, an outdated one; a resolved thread and a sent one are neither').toEqual({ live: [live], outdated: [lost] });
+    const replied = threadRecord({ id: 'th_00000000000e', messages: [threadRecord({ state: 'sent' }).messages[0]!, agentMessage(), threadRecord().messages[0]!] });
+    expect(splitDraftThreads([replied]).live, 'an open thread with a new draft message is carried').toEqual([replied]);
+  });
+
+  it('says where a thread points, and escapes the path', () => {
+    expect(threadPlace(threadRecord({ startLine: 11 })), 'one line').toBe('src/form.ts:11');
+    expect(threadPlace(threadRecord({ startLine: 11, endLine: 14 })), 'a range').toBe('src/form.ts:11-14');
+    expect(threadPlace(threadRecord({ level: 'file' })), 'a file').toBe('src/form.ts');
+    expect(threadPlace(threadRecord({ level: 'changeset' })), 'the whole changeset').toBe('the changeset');
+    expect(threadPlace({ anchor: { level: 'file', filePath: 'a\u202Eb', fileIdx: 0 } }), 'an override character shows as an escape').toBe('a\\u{202E}b');
+  });
+
+  it('puts the place of a thread in front of what was cut, and leaves other entries alone', () => {
+    const line = { ...threadRecord({ startLine: 5, endLine: 9 }), id: 'th_aaaaaaaaaaaa' };
+    const file = { ...threadRecord({ level: 'file' }), id: 'th_bbbbbbbbbbbb' };
+    expect(trimmedByPlace(['th_aaaaaaaaaaaa: context lines cut', 'th_bbbbbbbbbbbb: selected lines cut', 'th_cccccccccccc: context lines cut', 'no separator'], [line, file]), 'a listed id gives its place').toEqual([
+      'src/form.ts:5-9: context lines cut',
+      'src/form.ts: selected lines cut',
+      'th_cccccccccccc: context lines cut',
+      'no separator',
+    ]);
+  });
+
+  it('picks the threads of the changeset level, of one file, and counts those that are not resolved', () => {
+    const line = threadRecord({ id: 'th_00000000000a' });
+    const other = threadRecord({ id: 'th_00000000000b', fileIdx: 1 });
+    const whole = threadRecord({ id: 'th_00000000000c', level: 'changeset' });
+    const done = threadRecord({ id: 'th_00000000000d', resolved: true });
+    expect(changesetLevelThreads([line, other, whole]).map((entry) => entry.id), 'only the whole-changeset thread').toEqual(['th_00000000000c']);
+    expect(threadsOfFile([line, other, whole], 1).map((entry) => entry.id), 'the thread of file one').toEqual(['th_00000000000b']);
+    expect(openThreadCount([line, other, done]), 'a resolved thread does not wait').toBe(2);
+  });
+
+  it('flags a file named by a reason or a finding, and finds the highest rung of its reasons', () => {
+    const detail = detailFixture({ reasons: [reasonRecord('a', { subject: 'src/form.ts', minRung: 'C' }), reasonRecord('b', { subject: 'src/form.ts', minRung: 'E' })], report: reportRecord() });
+    const [form, rules] = detail.files;
+    expect([isFlagged(detail, form!), isFlagged(detail, rules!)], 'the first file has reasons and a finding, the second neither').toEqual([true, false]);
+    expect(highestFileRung(detail.reasons, form!), 'the highest rung').toBe('E');
+    expect(highestFileRung(detail.reasons, rules!), 'no reason').toBeUndefined();
+    expect(isFlagged(detailFixture({ reasons: [], report: reportRecord() }), form!), 'a finding alone flags').toBe(true);
   });
 
   it('names a finding by its report and index, as the send-back command expects', () => {

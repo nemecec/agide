@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { Page } from '@playwright/test';
+import { DEFAULT_EDITOR_SETTINGS } from '../src/core/editor/settings';
 import { FILE_COMMAND_INPUTS } from '../src/core/files/commands';
 import { REVIEW_COMMAND_INPUTS, type ReviewCommandId } from '../src/core/review/commands';
 import { captureFixture, policySnapshot, type FixtureFile } from '../src/core/review/fakes/fixtures';
@@ -8,6 +9,7 @@ import { InMemoryReviewManager } from '../src/core/review/manager/InMemoryReview
 import { reviewPolicySchema } from '../src/core/review/policy/schema';
 import { InMemoryReviewerRuntime, REPORT_REVIEW_TOOL } from '../src/core/review/reviewer/InMemoryReviewerRuntime';
 import { reportReviewInputSchema, type ChangesetRecord, type FileKind } from '../src/core/review/schemas';
+import { DEFAULT_REVIEW_SETTINGS } from '../src/core/review/settings';
 import { InMemoryChangesetStore } from '../src/core/review/store/InMemoryChangesetStore';
 import { FakeBlobReader, FakeUserEdits } from '../src/core/review/threads/threadFixtures';
 import { ReviewError, REVIEW_ITEM_ORIGIN, type ReviewManager, type ReviewRunRequest } from '../src/core/review/types';
@@ -37,6 +39,36 @@ export interface ReviewBackend {
   latest(agent?: string): ChangesetRecord;
   inboxItems(): unknown[];
   close(): Promise<void>;
+}
+
+/**
+ * The whole old and new texts of a file whose hunks are given as the fixtures give them: hunk n starts at line 1 plus ten times n on
+ * both sides, the lines between hunks are numbered filler, and ten filler lines follow the last hunk. The lines of a hunk stay on the lines the
+ * stored hunk names, so a thread anchored by the hunk and a line of the diff agree.
+ */
+export function fileTexts(hunks: readonly string[]): { readonly oldText: string; readonly newText: string } {
+  const before: string[] = [];
+  const after: string[] = [];
+  const fill = (lines: string[], upTo: number): void => {
+    while (lines.length < upTo) lines.push(`line ${String(lines.length + 1)}`);
+  };
+  hunks.forEach((body, index) => {
+    fill(before, index * 10);
+    fill(after, index * 10);
+    const rows = body.split('\n');
+    if (rows.at(-1) === '') rows.pop();
+    for (const row of rows) {
+      if (row.startsWith('+')) after.push(row.slice(1));
+      else if (row.startsWith('-')) before.push(row.slice(1));
+      else {
+        before.push(row.slice(1));
+        after.push(row.slice(1));
+      }
+    }
+  });
+  fill(before, before.length + 10);
+  fill(after, after.length + 10);
+  return { oldText: before.join('\n'), newText: after.join('\n') };
 }
 
 const POLICY = policySnapshot(reviewPolicySchema.parse({ version: 1, check: { command: ['pnpm', 'test'] } }), 'e2e');
@@ -114,6 +146,13 @@ export async function createReviewBackend(options: { readonly goal?: string; rea
         files: base.files.map((file) => (kinds[file.idx] === undefined ? file : { ...file, kind: kinds[file.idx]! })),
         hunks: base.hunks.filter((hunk) => kinds[hunk.fileIdx] === undefined),
       };
+      withKinds.files.forEach((file) => {
+        const hunks = files[file.idx]?.hunks ?? [];
+        if (file.kind !== 'text' || hunks.length === 0) return;
+        const texts = fileTexts(hunks);
+        if (file.oldBlob !== null) blobs.putAt(file.oldBlob, texts.oldText);
+        if (file.newBlob !== null) blobs.putAt(file.newBlob, texts.newText);
+      });
       const submitted = await live.submit(withKinds);
       return waitSettled(submitted.id);
     },
@@ -161,6 +200,7 @@ async function answer(backend: ReviewBackend, id: string, input: unknown): Promi
       const { target, ...rest } = SWARM_COMMAND_INPUTS.swarm_merge.parse(input);
       return { ok: true, value: await manager.merge({ ...rest, ...(target === undefined ? {} : { target }) }, ui) };
     }
+    if (id === 'editor_settings') return { ok: true, value: { editor: DEFAULT_EDITOR_SETTINGS, review: { dwellMs: DEFAULT_REVIEW_SETTINGS.dwellMs, lineByLine: DEFAULT_REVIEW_SETTINGS.lineByLine } } };
     if (id === 'file_user_edits') {
       const { swarmId, agent } = FILE_COMMAND_INPUTS.file_user_edits.parse(input);
       return { ok: true, value: backend.userEdits.userEdits(swarmId, agent) };
@@ -203,7 +243,7 @@ export async function attachReviewBackend(page: Page, backend: ReviewBackend): P
     const review = (command: string, input: unknown): Promise<unknown> => scope[`__agideReview${suffix}`](command, input);
     const wrapped = {
       invoke: async (command: string, input?: unknown) => {
-        if (command.startsWith('review_') || command === 'swarm_merge' || command === 'file_user_edits') return review(command, input);
+        if (command.startsWith('review_') || command === 'swarm_merge' || command === 'file_user_edits' || command === 'editor_settings') return review(command, input);
         const result = await original.invoke(command, input);
         if (command !== 'inbox_list' || !result.ok) return result;
         const extra = (await scope[`__agideInbox${suffix}`]()) as unknown[];

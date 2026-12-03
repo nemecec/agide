@@ -5,7 +5,7 @@ import { click, setValue } from '../../testing/dom';
 import { flush, render, type Rendered } from '../../testing/render';
 import { ChangesetList } from './ChangesetList';
 import { detailFixture, hex, summaryRecord } from './reviewFixtures';
-import { installReviewApi, type ReviewServer } from './reviewTestApi';
+import { installReviewApi, type ReviewServer } from './reviewTestApi.setup';
 
 let rendered: Rendered | undefined;
 let server: ReviewServer;

@@ -1,16 +1,18 @@
-import { useState, type ReactNode } from 'react';
-import type { Rung } from '../../../core/review/schemas';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import type { Rung, ThreadRecord } from '../../../core/review/schemas';
 import { RUNGS } from '../../../core/review/schemas';
 import type { ChangesetDetail } from '../../../core/review/types';
 import { Button } from '../../ui/Button';
 import { Checkbox } from '../../ui/Checkbox';
 import { Dialog } from '../../ui/Dialog';
+import { Disclosure } from '../../ui/Disclosure';
 import { TextArea } from '../../ui/Field';
 import { Notice } from '../../ui/Notice';
 import { Select } from '../../ui/Select';
 import { plainText } from './plainText';
-import { basisOf, demote, escalate, reject, sendBack, type Outcome } from './reviewApi';
-import { RUNG_LABELS, findingId, rungIndex, sortReasons, type LineDraft } from './reviewModel';
+import { basisOf, demote, escalate, previewSendBack, reject, sendBack, type Outcome } from './reviewApi';
+import { RUNG_LABELS, countText, findingId, rungIndex, sortReasons, threadPlace, trimmedByPlace } from './reviewModel';
+import { lastDraft } from './threadModel';
 
 interface DialogShellProps {
   readonly title: string;
@@ -105,41 +107,67 @@ export function RejectDialog({ detail, onClose, onDone }: DialogProps) {
   );
 }
 
-export function SendBackDialog({ detail, drafts, outdated, onClose, onDone }: DialogProps & { readonly drafts: readonly LineDraft[]; readonly outdated: readonly LineDraft[] }) {
+const PREVIEW_DELAY_MS = 300;
+
+type Preview = { readonly status: 'loading' } | { readonly status: 'ready'; readonly text: string; readonly trimmed: readonly string[]; readonly threads: number } | { readonly status: 'error'; readonly message: string };
+
+/** The message the send-back would deliver and what it cut, asked again a moment after the message or the chosen findings change; nothing is sent. */
+function usePreview(detail: ChangesetDetail, message: string, chosen: ReadonlySet<string>): Preview {
+  const [preview, setPreview] = useState<Preview>({ status: 'loading' });
+  const first = useRef(true);
+  const ids = [...chosen].sort().join(',');
+  useEffect(() => {
+    setPreview({ status: 'loading' });
+    let live = true;
+    const timer = setTimeout(
+      () => {
+        void previewSendBack(basisOf(detail.changeset), message.trim(), ids === '' ? [] : ids.split(',')).then((result) => {
+          if (live) setPreview(result.ok ? { status: 'ready', ...result.value } : { status: 'error', message: result.failure.message });
+        });
+      },
+      first.current ? 0 : PREVIEW_DELAY_MS,
+    );
+    first.current = false;
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [detail.changeset.id, detail.changeset.contentHash, detail.changeset.rung, message, ids]);
+  return preview;
+}
+
+export function SendBackDialog({ detail, drafts, outdated, onClose, onDone }: DialogProps & { readonly drafts: readonly ThreadRecord[]; readonly outdated: readonly ThreadRecord[] }) {
   const [message, setMessage] = useState('');
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
   const { busy, error, submit } = useSubmit(() => {
     onDone();
     onClose();
   });
+  const preview = usePreview(detail, message, chosen);
   const report = detail.report;
-  const pathOf = (comment: LineDraft): string => {
-    const file = detail.files.find((candidate) => candidate.idx === comment.fileIdx);
-    return plainText(file?.newPath ?? file?.oldPath ?? `file ${comment.fileIdx}`);
-  };
   const toggle = (id: string, on: boolean): void => setChosen((previous) => new Set(on ? [...previous, id] : [...previous].filter((known) => known !== id)));
   return (
     <Shell
       title="Send this work back"
       testId="review-send-back-dialog"
       confirmLabel="Send back"
-      canConfirm
+      canConfirm={preview.status === 'ready'}
       busy={busy}
       error={error}
       onClose={onClose}
       onConfirm={() => void submit(() => sendBack(basisOf(detail.changeset), message.trim(), [...chosen]))}
     >
-      <p>The agent receives your message, the draft comments below and the reviewer findings you tick, as one message.</p>
+      <p>The agent receives your message, the comment threads below and the reviewer findings you tick, as one message.</p>
       <TextArea label="Message to the agent" value={message} maxLength={4_000} data-autofocus data-testid="review-send-back-message" onChange={(event) => setMessage(event.target.value)} />
       <div className="review-dialog-list" data-testid="review-send-back-drafts">
-        <p className="review-dialog-heading">Draft comments sent with it ({drafts.length})</p>
+        <p className="review-dialog-heading">Comment threads sent with it ({drafts.length})</p>
         {drafts.length === 0 && <p className="review-muted">None.</p>}
-        {drafts.map((comment) => (
-          <p key={comment.id} className="review-dialog-item">
-            <code>{`${pathOf(comment)}:${comment.line}`}</code> {plainText(comment.body, { multiline: true })}
+        {drafts.map((entry) => (
+          <p key={entry.id} className="review-dialog-item">
+            <code>{threadPlace(entry)}</code> {plainText(lastDraft(entry)?.body ?? '', { multiline: true })}
           </p>
         ))}
-        {outdated.length > 0 && <p className="review-muted">{outdated.length} draft comments point at hunks that changed and are not sent.</p>}
+        {outdated.length > 0 && <p className="review-muted">{countText(outdated.length, 'comment', 'comments')} point at code that changed and {outdated.length === 1 ? 'is' : 'are'} not sent.</p>}
       </div>
       {report !== undefined && report.findings.length > 0 && (
         <div className="review-dialog-list" data-testid="review-send-back-findings">
@@ -151,6 +179,43 @@ export function SendBackDialog({ detail, drafts, outdated, onClose, onDone }: Di
           ))}
         </div>
       )}
+      <div className="review-dialog-list" data-testid="review-send-back-preview" aria-busy={preview.status === 'loading'}>
+        <p className="review-dialog-heading">What is sent</p>
+        {preview.status === 'loading' && <p className="review-muted">Preparing the message…</p>}
+        {preview.status === 'error' && (
+          <Notice tone="danger" data-testid="review-send-back-preview-error">
+            {preview.message}
+          </Notice>
+        )}
+        {preview.status === 'ready' && (
+          <>
+            {preview.trimmed.length > 0 && (
+              <Notice tone="warning" role="status" data-testid="review-send-back-trimmed">
+                Cut to stay within the limits: {trimmedByPlace(preview.trimmed, drafts).map((cut) => plainText(cut)).join('; ')}
+              </Notice>
+            )}
+            <Disclosure label={`The message the agent receives (${countText(preview.threads, 'thread', 'threads')})`} data-testid="review-send-back-text-toggle">
+              <pre className="review-output" tabIndex={0} aria-label="The message the agent receives" data-testid="review-send-back-text">
+                {plainText(preview.text, { multiline: true })}
+              </pre>
+            </Disclosure>
+          </>
+        )}
+      </div>
+    </Shell>
+  );
+}
+
+/** Accept asks again when the user saved files in the worktree after the capture: the merge takes the captured commit, so those edits are not part of it. */
+export function AcceptEditsDialog({ paths, busy, onClose, onConfirm }: { readonly paths: readonly string[]; readonly busy: boolean; readonly onClose: () => void; readonly onConfirm: () => void }) {
+  return (
+    <Shell title="Accept without your edits?" testId="review-accept-edits-dialog" confirmLabel="Accept" canConfirm busy={busy} error={undefined} onClose={onClose} onConfirm={onConfirm}>
+      <p>You saved these files in the worktree after this work was captured. They are not part of this changeset. They stay in the worktree, uncommitted, and go when the worktree is removed.</p>
+      <ul className="review-list" data-testid="review-accept-edits-files">
+        {paths.map((path) => (
+          <li key={path}>{plainText(path)}</li>
+        ))}
+      </ul>
     </Shell>
   );
 }

@@ -1,5 +1,4 @@
-import type { ChangesetFile, ChangesetRecord, CheckRecord, Hunk, ReviewReport, ReviewRunRecord, StoredReason, ThreadRecord } from '../../../core/review/schemas';
-import type { LineDraft } from './reviewModel';
+import type { AnchorSnapshot, ChangesetFile, ChangesetRecord, CheckRecord, Hunk, ReviewReport, ReviewRunRecord, StoredReason, ThreadMessage, ThreadRecord } from '../../../core/review/schemas';
 import type { ChangesetDetail, ChangesetSummary } from '../../../core/review/types';
 
 /** Builders of review views for the tests of the review UI. Hashes and ids are derived from a number. */
@@ -141,38 +140,100 @@ export const reportRecord = (extra: Partial<ReviewReport> = {}): ReviewReport =>
   ...extra,
 });
 
-export const commentRecord = (extra: Partial<LineDraft> = {}): LineDraft => ({
-  id: 'cm1',
-  changesetId: CHANGESET,
-  fileIdx: 0,
-  side: 'new',
-  line: 11,
-  hunkHash: hex(1000),
-  body: 'Why not trim first?',
-  state: 'draft',
+export interface ThreadFixture {
+  readonly id?: string;
+  readonly changesetId?: string;
+  readonly anchoredIn?: string;
+  readonly level?: 'line' | 'file' | 'changeset';
+  readonly fileIdx?: number;
+  readonly side?: 'new' | 'old';
+  readonly startLine?: number;
+  readonly endLine?: number;
+  readonly hunkHash?: string;
+  readonly body?: string;
+  /** The state of the first message; the thread is a draft while it is one, open after a sent one, resolved when `resolved` is set. */
+  readonly state?: 'draft' | 'sent';
+  readonly sentIn?: string | null;
+  readonly resolved?: boolean;
+  readonly anchorState?: ThreadRecord['anchorState'];
+  readonly messages?: ThreadRecord['messages'];
+  readonly snapshot?: ThreadRecord['snapshot'];
+  readonly previousSnapshot?: ThreadRecord['previousSnapshot'];
+}
+
+export const userMessage = (extra: Partial<ThreadMessage> = {}): ThreadMessage => ({ id: 'tm_000000000001', author: 'user', sessionId: null, body: 'Why not trim first?', replyState: null, state: 'draft', sentIn: null, createdAt: T, ...extra });
+
+export const agentMessage = (extra: Partial<ThreadMessage> = {}): ThreadMessage => ({
+  id: 'tm_000000000002',
+  author: 'agent',
+  sessionId: 'session-worker',
+  body: 'I trimmed the name first.',
+  replyState: 'done',
+  state: 'received',
   sentIn: null,
   createdAt: T,
   ...extra,
 });
 
-/** A line thread with one draft message, as the manager stores a comment on a line. */
-export const threadRecord = (extra: Partial<LineDraft> = {}): ThreadRecord => {
-  const draft = commentRecord(extra);
+/** A thread on one line of `src/form.ts` with one user message; `level` picks a file or changeset thread instead. */
+export const threadRecord = (extra: ThreadFixture = {}): ThreadRecord => {
+  const id = extra.id ?? 'th_000000000001';
+  const level = extra.level ?? 'line';
+  const sent = extra.state === 'sent';
+  const anchor: ThreadRecord['anchor'] =
+    level === 'changeset'
+      ? { level: 'changeset' }
+      : level === 'file'
+        ? { level: 'file', filePath: 'src/form.ts', fileIdx: extra.fileIdx ?? 0 }
+        : {
+            level: 'line',
+            filePath: 'src/form.ts',
+            fileIdx: extra.fileIdx ?? 0,
+            side: extra.side ?? 'new',
+            startLine: extra.startLine ?? 11,
+            endLine: extra.endLine ?? extra.startLine ?? 11,
+            hunkHash: extra.hunkHash === '' ? null : (extra.hunkHash ?? hex(1000)),
+          };
+  const messages = extra.messages ?? [userMessage({ body: extra.body ?? 'Why not trim first?', state: sent ? 'sent' : 'draft', sentIn: sent ? (extra.sentIn ?? 'd1') : null })];
   return {
-    id: draft.id,
+    id,
     scope: 'sw1/worker',
-    changesetId: draft.changesetId,
-    anchoredIn: CHANGESET,
-    anchor: { level: 'line', filePath: 'src/form.ts', fileIdx: draft.fileIdx, side: draft.side, startLine: draft.line, endLine: draft.line, hunkHash: draft.hunkHash === '' ? null : draft.hunkHash },
-    snapshot: { version: 1, context: 'none' },
-    anchorState: draft.outdated === true ? 'outdated' : 'current',
-    state: draft.state === 'draft' ? 'draft' : 'open',
-    messages: [{ id: 'tm_000000000001', author: 'user', sessionId: null, body: draft.body, replyState: null, state: draft.state, sentIn: draft.sentIn, createdAt: draft.createdAt }],
-    createdAt: draft.createdAt,
-    updatedAt: draft.createdAt,
-    resolvedAt: null,
+    changesetId: extra.changesetId ?? CHANGESET,
+    anchoredIn: extra.anchoredIn ?? CHANGESET,
+    anchor,
+    snapshot: extra.snapshot ?? { version: 1, context: 'none' },
+    ...(extra.previousSnapshot === undefined ? {} : { previousSnapshot: extra.previousSnapshot }),
+    anchorState: extra.anchorState ?? 'current',
+    state: extra.resolved === true ? 'resolved' : messages.some((message) => message.state === 'draft') && !messages.some((message) => message.state !== 'draft') ? 'draft' : 'open',
+    messages,
+    createdAt: T,
+    updatedAt: T,
+    resolvedAt: extra.resolved === true ? T : null,
   };
 };
+
+/** The context of a line thread: three lines of `src/form.ts` with the middle one selected. */
+export const snapshotRecord = (extra: Partial<AnchorSnapshot> = {}): AnchorSnapshot => ({
+  version: 1,
+  baseCommit: hex(1, 40),
+  checkpointCommit: hex(3, 40),
+  ref: `refs/agide/review/${CHANGESET}`,
+  path: 'src/form.ts',
+  side: 'new',
+  startLine: 11,
+  endLine: 11,
+  hunkHeader: '@@ -10,3 +10,4 @@ function save',
+  lines: [
+    { number: 10, mark: ' ', text: 'keep', selected: false },
+    { number: 11, mark: '+', text: 'new line', selected: true },
+    { number: 12, mark: '+', text: 'second line', selected: false },
+  ],
+  wholeHunk: true,
+  elided: 0,
+  symbol: { name: 'save', kind: 'function', line: 9, how: 'lexical' },
+  selectedSha256: hex(9),
+  ...extra,
+});
 
 export function detailFixture(extra: Partial<ChangesetDetail> & { readonly seenHunks?: readonly string[] } = {}): ChangesetDetail {
   const { seenHunks = [], ...rest } = extra;

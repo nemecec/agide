@@ -57,6 +57,13 @@
   box-sizing: border-box;
   width: 100%;
 }
+/*
+ * Monaco draws its line layer after its zone layer, so the lines would take every mouse click aimed at a control in a zone. The zone
+ * gets its own level above the lines. The layer that holds both is a stacking context of its own in Monaco, so the level stays in the editor.
+ */
+.monaco-editor .view-zones > .agide-zone {
+  z-index: 1;
+}
 .agide-zone-keys {
   display: contents;
 }

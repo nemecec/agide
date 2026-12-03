@@ -5,16 +5,20 @@ import { Checkbox } from '../../ui/Checkbox';
 import { ACTION_ICONS, TONE_ICONS } from '../../ui/icons';
 import { Notice } from '../../ui/Notice';
 import { Toolbar, ToolbarItem } from '../../ui/Toolbar';
-import { DemoteDialog, EscalateDialog, RejectDialog, SendBackDialog } from './ReviewDialogs';
+import { AcceptEditsDialog, DemoteDialog, EscalateDialog, RejectDialog, SendBackDialog } from './ReviewDialogs';
 import { accept, basisOf } from './reviewApi';
-import { acceptBlock, actionState, type LineDraft } from './reviewModel';
+import type { ThreadRecord } from '../../../core/review/schemas';
+import { acceptBlock, actionState } from './reviewModel';
 
-type Open = 'reject' | 'send-back' | 'escalate' | 'demote' | null;
+type Open = 'reject' | 'send-back' | 'escalate' | 'demote' | 'accept-edits' | null;
 
 export interface ActionBarProps {
   readonly detail: ChangesetDetail;
-  readonly drafts: readonly LineDraft[];
-  readonly outdated: readonly LineDraft[];
+  /** Threads with a draft message that the send-back carries, and those it leaves out. */
+  readonly drafts: readonly ThreadRecord[];
+  readonly outdated: readonly ThreadRecord[];
+  /** Files the user saved in the worktree after the capture; they are not in the changeset, and Accept says so. */
+  readonly unmerged?: readonly string[];
   /** Called after a decision went through, so the view reloads. */
   readonly onDecided: () => void;
 }
@@ -36,7 +40,7 @@ function hint(detail: ChangesetDetail): string | undefined {
  * content hash and rung that the view shows, so content that changed in the meantime is refused and the view says
  * so. Rung B and above without a reviewer report needs the "without the reviewer" tick.
  */
-export function ActionBar({ detail, drafts, outdated, onDecided }: ActionBarProps) {
+export function ActionBar({ detail, drafts, outdated, unmerged = [], onDecided }: ActionBarProps) {
   const [open, setOpen] = useState<Open>(null);
   const [withoutReviewer, setWithoutReviewer] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -46,6 +50,7 @@ export function ActionBar({ detail, drafts, outdated, onDecided }: ActionBarProp
   const close = (): void => setOpen(null);
 
   const doAccept = async (): Promise<void> => {
+    setOpen(null);
     setBusy(true);
     setError(undefined);
     const result = await accept(basisOf(detail.changeset), { withoutReviewer: allowed.needsWithoutReviewer && withoutReviewer });
@@ -59,7 +64,7 @@ export function ActionBar({ detail, drafts, outdated, onDecided }: ActionBarProp
     <div className="review-actions" data-testid="review-actions">
       <Toolbar aria-label="Decisions" className="review-toolbar">
         <ToolbarItem asChild>
-          <Button variant="primary" icon={TONE_ICONS.success.icon} loading={busy} disabled={!allowed.accept || (allowed.needsWithoutReviewer && !withoutReviewer)} data-testid="review-accept" onClick={() => void doAccept()}>
+          <Button variant="primary" icon={TONE_ICONS.success.icon} loading={busy} disabled={!allowed.accept || (allowed.needsWithoutReviewer && !withoutReviewer)} data-testid="review-accept" onClick={() => (unmerged.length > 0 ? setOpen('accept-edits') : void doAccept())}>
             Accept
           </Button>
         </ToolbarItem>
@@ -97,6 +102,7 @@ export function ActionBar({ detail, drafts, outdated, onDecided }: ActionBarProp
           {error}
         </Notice>
       )}
+      {open === 'accept-edits' && <AcceptEditsDialog paths={unmerged} busy={busy} onClose={close} onConfirm={() => void doAccept()} />}
       {open === 'reject' && <RejectDialog {...dialog} />}
       {open === 'send-back' && <SendBackDialog {...dialog} drafts={drafts} outdated={outdated} />}
       {open === 'escalate' && <EscalateDialog {...dialog} />}

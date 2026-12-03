@@ -1,5 +1,5 @@
 import { escapePath } from '../../../core/review/rules/classify';
-import { RUNGS, type ChangesetFile, type ChangesetState, type CheckOutcome, type Hunk, type ThreadRecord, type ReviewReport, type Rung, type StoredReason, type StoredFinding } from '../../../core/review/schemas';
+import { RUNGS, type ChangesetFile, type ChangesetState, type CheckOutcome, type ThreadRecord, type ReviewReport, type Rung, type StoredReason, type StoredFinding } from '../../../core/review/schemas';
 import type { ChangesetDetail, ChangesetSummary, ReviewItemPayload } from '../../../core/review/types';
 import type { StatusKind, Tone } from '../../ui/icons';
 import { plainText, shorten } from './plainText';
@@ -181,77 +181,60 @@ export const findingsOfFile = (report: ReviewReport | undefined, file: Changeset
 
 export const findingId = (report: ReviewReport, finding: StoredFinding): string => `${report.id}:${finding.idx}`;
 
+/** A file is flagged when a reason names it or the reviewer has a finding in it. */
+export const isFlagged = (detail: Pick<ChangesetDetail, 'reasons' | 'report'>, file: ChangesetFile): boolean => reasonsOfFile(detail.reasons, file).length > 0 || findingsOfFile(detail.report, file).length > 0;
+
+/** The highest rung among the reasons that name a file, or undefined when none does. */
+export function highestFileRung(reasons: readonly StoredReason[], file: ChangesetFile): Rung | undefined {
+  return reasonsOfFile(reasons, file).reduce<Rung | undefined>((best, reason) => (best === undefined || rungIndex(reason.minRung) > rungIndex(best) ? reason.minRung : best), undefined);
+}
+
 /** Unseen hunks of the whole changeset, from the seen state. */
 export const unseenTotal = (detail: ChangesetDetail): number => detail.seen.files.reduce((sum, file) => sum + file.unseenHunks, 0);
 
 export const fileSeen = (detail: ChangesetDetail, idx: number): { readonly seen: boolean; readonly unseenHunks: number } => detail.seen.files.find((file) => file.idx === idx) ?? { seen: false, unseenHunks: 0 };
 
-/**
- * A line thread as the pane shows it until w-review-ui builds the thread zones: one draft or sent comment on one line. It is
- * read from a thread (`draftsOf`); `id` is the thread id and `changesetId` the changeset the thread was started in.
- */
-export interface LineDraft {
-  readonly id: string;
-  readonly changesetId: string;
-  readonly fileIdx: number;
-  readonly side: 'new' | 'old';
-  readonly line: number;
-  readonly hunkHash: string;
-  readonly body: string;
-  readonly state: 'draft' | 'sent';
-  readonly sentIn: string | null;
-  readonly createdAt: string;
-  /** The manager lost the lines of the thread in a later changeset. */
-  readonly outdated?: boolean;
+export interface DraftThreads {
+  /** Threads with a draft message that the next send-back carries. */
+  readonly live: readonly ThreadRecord[];
+  /** Threads with a draft message whose lines the manager lost in a later changeset; the send-back leaves them out. */
+  readonly outdated: readonly ThreadRecord[];
 }
 
-/** The line threads of a changeset as drafts: the first message of the thread, a draft while any message of it is one. */
-export function draftsOf(threads: readonly ThreadRecord[]): LineDraft[] {
-  return threads.flatMap((thread): LineDraft[] => {
-    const { anchor } = thread;
-    const first = thread.messages[0];
-    if (anchor.level !== 'line' || first === undefined) return [];
-    const draft = thread.messages.some((message) => message.state === 'draft');
-    return [
-      {
-        id: thread.id,
-        changesetId: thread.changesetId,
-        fileIdx: anchor.fileIdx,
-        side: anchor.side,
-        line: anchor.startLine,
-        hunkHash: anchor.hunkHash ?? '',
-        body: first.body,
-        state: draft ? 'draft' : 'sent',
-        sentIn: draft ? null : first.sentIn,
-        createdAt: thread.createdAt,
-        ...(thread.anchorState === 'outdated' ? { outdated: true } : {}),
-      },
-    ];
+const hasDraft = (thread: ThreadRecord): boolean => thread.messages.some((message) => message.state === 'draft');
+
+/** The rule of the send-back (0047 section 5.12) on the threads of one changeset: a draft message, an anchor that is not outdated, not resolved. */
+export function splitDraftThreads(threads: readonly ThreadRecord[]): DraftThreads {
+  const drafts = threads.filter(hasDraft);
+  return { live: drafts.filter((thread) => thread.anchorState !== 'outdated' && thread.state !== 'resolved'), outdated: drafts.filter((thread) => thread.anchorState === 'outdated') };
+}
+
+/** Where a thread points, as text: `path:line`, `path:first-last`, the path alone for a file, "the changeset" for the whole. The path is agent text and is escaped. */
+export function threadPlace(thread: Pick<ThreadRecord, 'anchor'>): string {
+  const { anchor } = thread;
+  if (anchor.level === 'changeset') return 'the changeset';
+  const path = plainText(anchor.filePath);
+  if (anchor.level === 'file') return path;
+  return anchor.startLine === anchor.endLine ? `${path}:${anchor.startLine}` : `${path}:${anchor.startLine}-${anchor.endLine}`;
+}
+
+/** The entries of a send-back preview that name a thread by id, with the place of the thread (`path:lines`) in front of what was cut; an id that matches no listed thread stays as it is. */
+export function trimmedByPlace(trimmed: readonly string[], threads: readonly ThreadRecord[]): string[] {
+  return trimmed.map((entry) => {
+    const separator = entry.indexOf(': ');
+    const thread = separator < 0 ? undefined : threads.find((candidate) => candidate.id === entry.slice(0, separator));
+    return thread === undefined ? entry : `${threadPlace(thread)}: ${entry.slice(separator + 2)}`;
   });
 }
 
-export interface DraftSplit {
-  readonly live: readonly LineDraft[];
-  readonly outdated: readonly LineDraft[];
-}
+/** The threads on the changeset as a whole; the threads of a file, also of a file without hunks, show with that file. */
+export const changesetLevelThreads = (threads: readonly ThreadRecord[]): ThreadRecord[] => threads.filter((thread) => thread.anchor.level === 'changeset');
 
-/**
- * Drafts that the next send-back carries, and drafts that it leaves out because their hunk is gone. A draft of an
- * earlier changeset is outdated when its hunk is not among the hunks loaded for its file; a file whose hunks are
- * not loaded cannot tell, so such a draft counts as live.
- */
-export function splitDrafts(comments: readonly LineDraft[], loaded: ReadonlyMap<number, readonly Hunk[]>): DraftSplit {
-  const drafts = comments.filter((comment) => comment.state === 'draft');
-  const outdated = (comment: LineDraft): boolean => {
-    if (comment.outdated === true) return true;
-    const hunks = loaded.get(comment.fileIdx);
-    return hunks !== undefined && !hunks.some((hunk) => hunk.hunkHash === comment.hunkHash);
-  };
-  return { live: drafts.filter((comment) => !outdated(comment)), outdated: drafts.filter(outdated) };
-}
+/** The line and file threads of one file. */
+export const threadsOfFile = (threads: readonly ThreadRecord[], fileIdx: number): ThreadRecord[] => threads.filter((thread) => thread.anchor.level !== 'changeset' && thread.anchor.fileIdx === fileIdx);
 
-/** Per hunk, in order, whether a seen mark exists; the keyboard uses it to jump to the next unseen hunk. */
-export const seenFlags = (hunks: readonly Hunk[], seen: readonly string[]): boolean[] => hunks.map((hunk) => seen.includes(hunk.hunkHash));
+/** Threads that still wait for the user: not resolved. */
+export const openThreadCount = (threads: readonly ThreadRecord[]): number => threads.filter((thread) => thread.state !== 'resolved').length;
 
 export const countText = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
 

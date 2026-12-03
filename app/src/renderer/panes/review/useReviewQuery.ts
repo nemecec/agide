@@ -10,10 +10,10 @@ export type Query<T> =
 const REFRESH_DELAY_MS = 30;
 
 /**
- * Loads `fetch` once the key is set and again after every review event; an older answer never replaces a newer
+ * Loads `fetch` once the key is set and again after every review event (a change, a seen mark or a thread); an older answer never replaces a newer
  * one. While it reloads the previous value stays on screen, so the view does not flash. A null key loads nothing.
  */
-export function useReviewQuery<T>(key: string | null, fetch: () => Promise<Outcome<T>>): Query<T> & { readonly reload: () => void } {
+export function useReviewQuery<T>(key: string | null, fetch: () => Promise<Outcome<T>>): Query<T> & { readonly reload: () => Promise<void> } {
   const [state, setState] = useState<Query<T>>({ status: 'loading' });
   const latest = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -37,7 +37,7 @@ export function useReviewQuery<T>(key: string | null, fetch: () => Promise<Outco
     setState({ status: 'loading' });
     void load();
     const off = api().subscribe((event) => {
-      if (event.type === 'review.changed' || event.type === 'review.seen') reload();
+      if (event.type === 'review.changed' || event.type === 'review.seen' || event.type === 'review.thread') reload();
     });
     return () => {
       latest.current += 1;
@@ -46,5 +46,5 @@ export function useReviewQuery<T>(key: string | null, fetch: () => Promise<Outco
     };
   }, [key, load, reload]);
 
-  return { ...state, reload: () => void load() };
+  return { ...state, reload: load };
 }

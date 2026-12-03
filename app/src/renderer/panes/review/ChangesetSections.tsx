@@ -1,31 +1,13 @@
-import type { ChangesetFile, CheckRecord, Claim, ReviewReport, ReviewRunRecord, StoredReason } from '../../../core/review/schemas';
-import type { ChangesetDetail } from '../../../core/review/types';
+import type { CheckRecord, Claim, ReviewReport, ReviewRunRecord, StoredReason, ThreadRecord } from '../../../core/review/schemas';
 import { Button } from '../../ui/Button';
 import { Chip } from '../../ui/Chip';
 import { IconButton } from '../../ui/IconButton';
-import { ACTION_ICONS, TONE_ICONS } from '../../ui/icons';
+import { ACTION_ICONS } from '../../ui/icons';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../ui/Table';
 import { FindingView } from './FindingView';
 import { plainText } from './plainText';
-import {
-  CHECK_CHIPS,
-  CLAIM_CHECK_WORDS,
-  RUNG_TONES,
-  SOURCE_WORDS,
-  evidenceItems,
-  fileLabel,
-  fileSeen,
-  filePath,
-  findingsOfFile,
-  lineCountsText,
-  reasonsOfFile,
-  sortReasons,
-  statusWord,
-  VERDICT_WORDS,
-  type LineDraft,
-} from './reviewModel';
-
-const UNSEEN_LABEL = 'Not seen';
+import { lastDraft } from './threadModel';
+import { CHECK_CHIPS, CLAIM_CHECK_WORDS, RUNG_TONES, SOURCE_WORDS, evidenceItems, sortReasons, threadPlace, VERDICT_WORDS } from './reviewModel';
 
 export function ReasonsTable({ reasons }: { readonly reasons: readonly StoredReason[] }) {
   if (reasons.length === 0) return <p className="review-muted" data-testid="review-no-reasons">No reason raised the rung, so it is A.</p>;
@@ -194,77 +176,32 @@ export function ClaimBlock({ claim }: { readonly claim: Claim | null }) {
   );
 }
 
-export function FilesTable({ detail, onOpen }: { readonly detail: ChangesetDetail; readonly onOpen: (file: ChangesetFile) => void }) {
-  if (detail.files.length === 0) return <p className="review-muted" data-testid="review-no-files">This changeset changes no file.</p>;
-  return (
-    <Table aria-label="Changed files" data-testid="review-files">
-      <TableHead>
-        <TableRow>
-          <TableHeader>File</TableHeader>
-          <TableHeader>Change</TableHeader>
-          <TableHeader numeric>Lines</TableHeader>
-          <TableHeader>Reasons</TableHeader>
-          <TableHeader>Findings</TableHeader>
-          <TableHeader>Seen</TableHeader>
-        </TableRow>
-      </TableHead>
-      <TableBody>
-        {detail.files.map((file) => {
-          const reasons = reasonsOfFile(detail.reasons, file);
-          const findings = findingsOfFile(detail.report, file);
-          const seen = fileSeen(detail, file.idx);
-          return (
-            <TableRow key={file.idx} data-testid="review-file-row" data-file={file.idx}>
-              <TableCell>
-                <button type="button" className="review-link" data-testid="review-file-open" aria-label={`Open ${filePath(file)}`} onClick={() => onOpen(file)}>
-                  {fileLabel(file)}
-                </button>
-                {file.oddName && <span className="review-cell-note">The name holds unusual characters</span>}
-              </TableCell>
-              <TableCell>{statusWord(file)}</TableCell>
-              <TableCell numeric>{lineCountsText(file.added, file.removed)}</TableCell>
-              <TableCell>{reasons.length === 0 ? <span className="review-muted">None</span> : reasons.map((reason) => reason.id).join(', ')}</TableCell>
-              <TableCell>{findings.length === 0 ? <span className="review-muted">None</span> : `${findings.length}`}</TableCell>
-              <TableCell>
-                {seen.seen ? <Chip tone="success" icon={TONE_ICONS.success.icon} label="Seen" /> : <Chip label={seen.unseenHunks > 0 ? `${seen.unseenHunks} not seen` : UNSEEN_LABEL} data-testid="review-file-row-unseen" />}
-              </TableCell>
-            </TableRow>
-          );
-        })}
-      </TableBody>
-    </Table>
-  );
-}
-
 export interface DraftsPanelProps {
-  readonly detail: ChangesetDetail;
-  readonly live: readonly LineDraft[];
-  readonly outdated: readonly LineDraft[];
-  readonly onDelete: (commentId: string) => void;
+  readonly live: readonly ThreadRecord[];
+  readonly outdated: readonly ThreadRecord[];
+  readonly onDelete: (thread: ThreadRecord) => void;
   readonly interactive: boolean;
 }
 
-/** The batch: every draft comment of this changeset, sent together with the next send-back. */
-export function DraftsPanel({ detail, live, outdated, onDelete, interactive }: DraftsPanelProps) {
-  if (live.length === 0 && outdated.length === 0) return <p className="review-muted" data-testid="review-no-drafts">No draft comments. Open a file and comment on a line to add one.</p>;
-  const path = (comment: LineDraft): string => {
-    const file = detail.files.find((candidate) => candidate.idx === comment.fileIdx);
-    return plainText(file?.newPath ?? file?.oldPath ?? `file ${comment.fileIdx}`);
-  };
-  const row = (comment: LineDraft, stale: boolean) => (
-    <li key={comment.id} className="review-draft" data-testid="review-draft-row" data-outdated={stale || undefined}>
+/** The batch: every thread with a draft message of this changeset, sent together with the next send-back. */
+export function DraftsPanel({ live, outdated, onDelete, interactive }: DraftsPanelProps) {
+  if (live.length === 0 && outdated.length === 0) return <p className="review-muted" data-testid="review-no-drafts">No draft comments. Select lines in a file and press C to add one.</p>;
+  const row = (entry: ThreadRecord, stale: boolean) => (
+    <li key={entry.id} className="review-draft" data-testid="review-draft-row" data-outdated={stale || undefined}>
       <div className="review-draft-head">
-        <code>{`${path(comment)}:${comment.line}`}</code>
+        <code>{threadPlace(entry)}</code>
         <Chip label={stale ? 'Outdated, not sent' : 'Draft'} tone={stale ? 'warning' : 'neutral'} />
-        {interactive && <IconButton size="sm" icon={ACTION_ICONS.remove.icon} label="Delete this draft comment" data-testid="review-draft-row-delete" onClick={() => onDelete(comment.id)} />}
+        {interactive && (
+          <IconButton size="sm" icon={ACTION_ICONS.remove.icon} label="Delete this draft comment" data-testid="review-draft-row-delete" onClick={() => onDelete(entry)} />
+        )}
       </div>
-      <p className="review-draft-body">{plainText(comment.body, { multiline: true })}</p>
+      <p className="review-draft-body">{plainText(lastDraft(entry)?.body ?? '', { multiline: true })}</p>
     </li>
   );
   return (
     <ul className="review-drafts" data-testid="review-drafts">
-      {live.map((comment) => row(comment, false))}
-      {outdated.map((comment) => row(comment, true))}
+      {live.map((entry) => row(entry, false))}
+      {outdated.map((entry) => row(entry, true))}
     </ul>
   );
 }

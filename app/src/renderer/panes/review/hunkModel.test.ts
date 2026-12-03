@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { anchorLines } from '../../../core/review/anchors';
-import { anchorOfLine, nextUnseen, page, parseHunkLines, stepIndex } from './hunkModel';
+import { parseHunkLines } from './hunkModel';
 
 describe('parseHunkLines', () => {
   const hunk = { oldStart: 10, newStart: 20, body: ' keep\n-old\n+new\n+more\n keep two\n\\ No newline at end of file' };
@@ -25,12 +25,9 @@ describe('parseHunkLines', () => {
   it('agrees with the anchors the review commands accept', () => {
     const anchors = anchorLines(hunk);
     for (const line of parseHunkLines(hunk)) {
-      const anchor = anchorOfLine(line);
-      if (anchor === undefined) continue;
-      const known = anchor.side === 'new' ? anchors.newSide : anchors.oldSide;
-      expect(known.has(anchor.line), `${anchor.side} line ${anchor.line} is an anchor the manager accepts`).toBe(true);
+      if (line.kind === 'del') expect(anchors.oldSide.has(line.oldNo ?? -1), `old line ${String(line.oldNo)} is an anchor the manager accepts`).toBe(true);
+      if (line.kind === 'add' || line.kind === 'ctx') expect(anchors.newSide.has(line.newNo ?? -1), `new line ${String(line.newNo)} is an anchor the manager accepts`).toBe(true);
     }
-    expect(parseHunkLines(hunk).map(anchorOfLine).filter((anchor) => anchor === undefined), 'only the note has no anchor').toHaveLength(1);
   });
 
   it('ignores a trailing line feed and treats an empty line as an unchanged empty line', () => {
@@ -40,25 +37,5 @@ describe('parseHunkLines', () => {
       ['ctx', ''],
       ['add', 'b'],
     ]);
-  });
-});
-
-describe('paging and keys', () => {
-  it('pages and reports how many items it leaves out', () => {
-    expect(page([1, 2, 3, 4, 5], 2), 'two shown').toEqual({ shown: [1, 2], hidden: 3 });
-    expect(page([1], 2), 'all shown').toEqual({ shown: [1], hidden: 0 });
-  });
-
-  it('steps between hunks without wrapping and starts from before the first', () => {
-    expect(stepIndex(3, -1, 1), 'first step from nothing').toBe(0);
-    expect(stepIndex(3, 2, 1), 'stays on the last').toBe(2);
-    expect(stepIndex(3, 0, -1), 'stays on the first').toBe(0);
-    expect(stepIndex(0, -1, 1), 'no hunks').toBe(-1);
-  });
-
-  it('finds the next unseen hunk after the current one, then from the start, then none', () => {
-    expect(nextUnseen([true, false, true, false], 1), 'after the current').toBe(3);
-    expect(nextUnseen([false, true, true], 1), 'wraps to the start').toBe(0);
-    expect(nextUnseen([true, true], 0), 'all seen').toBe(-1);
   });
 });
