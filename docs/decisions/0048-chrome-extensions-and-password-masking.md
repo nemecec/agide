@@ -15,7 +15,7 @@ The redaction of the agent browser tools (`PageSession.maskSecrets`) has gaps th
 
 | Question | Answer |
 |---|---|
-| B1: spike the library electron-chrome-extensions | yes. The spike runs in a throwaway branch of a scratch project, installs the library there only (the app gets no new dependency from it), and takes one to two days. It needs a throwaway Bitwarden account that the user creates and provides; the spike logs in once to measure unlock, autofill and saving logins, and the guard exception for extension pages. Adding the library to the app is a separate decision after the spike. "Open in Chrome" stays the way for sites that need Bitwarden meanwhile |
+| B1: spike the library electron-chrome-extensions | yes. The spike runs in a throwaway branch of a scratch project, installs the library there only (the app gets no new dependency from it; amended by 0049, accepted 2026-12-04: after the user's decision of 2026-12-03 to build the slice, the dependency enters the app through the contracts step c-ext of 0049), and takes one to two days. It needs a throwaway Bitwarden account that the user creates and provides; the spike logs in once to measure unlock, autofill and saving logins, and the guard exception for extension pages. Adding the library to the app is a separate decision after the spike. "Open in Chrome" stays the way for sites that need Bitwarden meanwhile |
 | B2: fix the password masking separately | yes, soon, as its own small change, not tied to the extension work |
 
 ## The masking fix
@@ -35,4 +35,6 @@ Outcome (2026-12-02): the fix is built and verified in `docs/measurements/maskin
 The spike ran with the user's throwaway account (EU region); its notes are in `notes/spike-b1-electron-chrome-extensions.md`. Sign-in, fill, the save-login bar, the guard exception for the extension's frames, the BaseWindow support and the worker's wake-up all work with electron-chrome-extensions 4.10.0 (MIT) and Bitwarden 2026.10.2. An old extension build (2026.1.0) is refused by the server, so the slice needs an update rule for the extension's code. The inline menu works once the extension's autofill suggestions setting is on (it is off by default); locking and unlocking again was not logged. The request policy of Agide shadows `chrome.webRequest` listeners, which the save-login bar did not need, but the extension network allowlist needs another mechanism. The estimate of the slice is about 7 working days, range 6 to 8.
 
 Whether to build the slice is the user's decision and is not taken here.
+
+Outcome: the user decided "Build the slice." on 2026-12-03; the design is record 0049, accepted with the user's answers on 2026-12-04 (the import from Chrome and the download from the Chrome Web Store, Bitwarden's US and EU clouds as the default servers, the credential rule).
 

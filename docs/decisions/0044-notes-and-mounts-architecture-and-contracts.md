@@ -1,6 +1,6 @@
 # 0044 Notes and mounts: architecture and contracts
 
-Status: accepted (2026-11-26, with the user's answers and the amendments of section 12; the editor amended on 2026-11-28 by the user's decision for Monaco, section 14 and record 0047; the changes of record 0046, accepted by the user on 2026-12-02, and the contracts step c-notes, section 15)
+Status: accepted (2026-11-26, with the user's answers and the amendments of section 12; the editor amended on 2026-11-28 by the user's decision for Monaco, section 14 and record 0047; the changes of record 0046, accepted by the user on 2026-12-02, and the contracts step c-notes, section 15; one access request per file of a mount, the user's answer N1 of 2026-12-04, section 17)
 Date: 2026-11-26
 Proposed by: spike agents (design run `notes-design`), reviewed by an agent that did not write it (`docs/measurements/review-notes-design.md`); decided by the user on 2026-11-26; the amendments of section 12 written by run `decisions-amend`
 Inputs: 0002, 0003, 0005, 0006, 0013, 0015, 0016, 0020, 0021, 0022, 0026, 0029, 0033, 0034, 0035, 0036, 0041, 0042, 0043 (drafted in parallel, read at the end and aligned; its access requests of section 4.10 after the user's decisions); `notes/probes-m6-notes.md` (P50 to P53, design run; P57, run `decisions-amend`), `notes/greenfield-and-libraries.md`; the code in `app/src/core/tree`, `app/src/core/surfaces`, `app/src/core/commands` (`types.ts`, `scope.ts`, `treeCommands.ts`, `surfaceCommands.ts`, `parity.ts`), `app/src/core/inbox` (`inboxMigrations.ts`, `taskCommands.ts`, `SqliteTaskStore.ts`), `app/src/core/browser` (`surfaceType.ts`, `InMemoryObservationService.ts`), `app/src/core/store/Store.ts`, `app/src/main/context.ts`, `app/src/main/modules.ts`, `app/src/renderer/panes` (`SurfacePane.tsx`, `tree/*`, `treeModel.ts`, `tree/AgentRows.tsx`), `app/src/renderer/ui`
@@ -13,7 +13,7 @@ This record is that step in the form of 0041 and 0043: an audit of what exists, 
 
 R21 runs in the same milestone (0043). This record defines the notes side of every task-side seam and lists the interface it needs from 0043 in section 4.15.
 
-The user answered the questions of section 11 on 2026-11-26 and changed the design: agents may edit existing text in the first slice (`note_edit`, next to `note_append`); every refusal the user may lift becomes an access request (0043 section 4.10), also a note removal and a read or write of a mounted file; agent access to mounts stays read-only and off by default, with requests for reads and for single writes; and the mount watcher adapts to the size of the mount. Section 12 lists the answers and the amendments; the sections below already read as amended.
+The user answered the questions of section 11 on 2026-11-26 and changed the design: agents may edit existing text in the first slice (`note_edit`, next to `note_append`); every refusal the user may lift becomes an access request (0043 section 4.10), also a note removal and a read or write of a mounted file; agent access to mounts stays read-only and off by default, with requests for reads and for single writes; and the mount watcher adapts to the size of the mount. Section 12 lists the answers and the amendments; the sections below already read as amended. On 2026-12-04 the user answered N1: each file of a mount gets its own access request and card (section 17, which also answers the user's question whether a card can ask for several files).
 
 ## Decision
 
@@ -546,7 +546,7 @@ Commands. The renderer calls every command through `invoke`. Rule of 0013 (`mcpE
 | `mount_list` | `{}` | yes | the caller's folder; mounts with access `off` listed with their title and `access: 'off'`, without entries, so an agent can ask (the leaf title is visible through `ui_list_tree` in any case) | |
 | `mount_list_dir` | `{}` | yes | mount in the caller's folder; access `off` raises a `mount.read` request | `{ mountId, path? }` |
 | `mount_read` | `{}` | yes | as `mount_list_dir` | `{ mountId, path, offset?, maxChars? }` |
-| `mount_write` | none | yes | mount in the caller's folder; always a `mount.write` request unless the session holds a write grant for the mount | `{ mountId, path, text, expectedSha256 }`; section 4.5 |
+| `mount_write` | none | yes | mount in the caller's folder; always a `mount.write` request unless the session holds a write grant for the file (per file since 2026-12-04, section 17) | `{ mountId, path, text, expectedSha256 }`; section 4.5 |
 
 Main-only parts (not commands): the save and open dialogs and Finder go through `Desktop` (`chooseSavePath(defaultDir, defaultName)`, `chooseMountPath()` for a file or a directory, `chooseOpenFile()` for one existing file, `revealInFinder(path)`), so the modules stay testable without Electron. The renderer never sends a path the user typed to these commands; the dialog result stays in main.
 
@@ -588,7 +588,7 @@ mount_read:   { mountId: string, path: string, offset?: int >= 0, maxChars?: int
   -> { path, sha256, totalChars, truncated, text, untrusted: true } | AccessCallResult
 mount_write:  { mountId: string, path: string, text: string (..1000000), expectedSha256: string (64 hex) | null }
   -> { status: 'written', path, sha256 } | AccessCallResult
-  // always a `mount.write` request unless the session holds a write grant for the mount; null creates a new file
+  // always a `mount.write` request unless the session holds a write grant for the file (section 17); null creates a new file
   // (refused when a file exists); a hash that differs at the time of the write ends the request `denied` with
   // `conflict`; every refusal of section 4.9 holds; the file must be text (UTF-8, no NUL) within maxFileBytes
 access_request_result: see 0043 section 4.10
@@ -644,9 +644,9 @@ Access requests of notes and mounts, registered on the broker of 0043 section 4.
 Agent writes to mounted files (the user's answer C4 and the read-write switch):
 
 - The mount's read-write switch stays the user's: it governs the user's own editor, and no agent request changes it.
-- In a `read_write` mount a write request offers Allow once and Allow for this session (later writes of the session to files of this mount apply at once, each still through the checked write and listed in the session's grants). Switching the mount to read-only ends every session write grant on it.
+- In a `read_write` mount a write request offers Allow once and Allow for this session (later writes of the session to this file apply at once, each still through the checked write and listed in the session's grants; per file since 2026-12-04, section 17). Switching the mount to read-only ends every session write grant on it, for every file.
 - In a `read` mount a write request offers Allow once only: the app performs that one write through the checked write of section 4.9, and the mount stays read-only for the user's editor and for every later request. The card says: "This mount is read-only. The app will perform this one write; the mount stays read-only." Decided by 0046 (decision 4): the app performs such single writes; the user reviews the decision (section 13).
-- A session has at most one open request on a mount. A second `mount_read`, `mount_list_dir` or `mount_write` of the same session while the first is open, with another input, is refused with the code `refused`, the id of the open request and a message that names its path and says to wait with `access_request_result`; the same input joins the open request. The access target is the whole mount (the broker joins by session, action and target), so a per-path card would need a per-path target key in 0043's broker: the user's decision is open (section 12).
+- Each file gets its own request (the user's answer N1, 2026-12-04; section 17). The access target of a mount request is the mount and the path (`AccessTarget.path`, the segments that `mountPathSegments` of `pathRules.ts` gives for the requested path, joined by `/` and in NFC; `''` for the root and for the file of a one-file mount), so each file has its own card, decision, session grant, diff and expiry, and calls for different files of one mount wait and are decided independently. A second call of the same session on the same path while its request is open, with another input (another range, another text), is refused with the code `refused`, the id of the open request and a message that says to wait with `access_request_result`; the same input joins the open request. The code committed on 2026-12-03 still keeps one open request per session and mount; the step c-access-path of section 17 changes it.
 - With agent access to the mount off and no `mount.read` grant, `mount_write` runs only the path-syntax and text checks before the request; the hash and existence checks run when the card opens and again before the write, and a stale hash or a missing file ends the request as `denied` with the reason `conflict`. A new file below a link that leads outside, onto a dangling link, or in a missing directory is refused before any card, with the rule of the checked write.
 - The card shows the path (data, escaped) and the diff of the current file (read through the checked open at the time the card opens, and again before the write) against the agent's text; a new file shows its whole text. The write uses the agent's `expectedSha256`: when the file changed since the agent read it, the request ends `denied` with reason `conflict`, and the user's own unsaved buffer of that file is never overwritten (the editor's conflict banner applies).
 - Deletes and renames of mounted files by agents wait (section 2).
@@ -811,7 +811,7 @@ Order, aligned with 0043 section 5:
 1. 0043's c-m6 (with the access contracts and the slots) and its review.
 2. c-notes, reviewed by another agent; it starts after c-m6, since both edit `main/context.ts`, `core/events/index.ts` and `docs/parity.md`, and 0043 changes the module order in `main/modules.ts`. It may run beside 0043's builders of step 2, whose files it does not touch.
 3. w-notes, w-mounts and w-editor in parallel against the in-memory services, the contract suites and the in-memory access broker of c-m6.
-4. i-notes after them, after 0043's w-access (the real broker) and w-tasks-ui (the `TaskNoteLinks` call), and after 0043's w-inbox-ui for `main/desktop.ts`.
+4. i-notes after them, after 0043's w-access (the real broker) and w-tasks-ui (the `TaskNoteLinks` call), and after 0043's w-inbox-ui for `main/desktop.ts`; since 2026-12-04 also after the step c-access-path of section 17 (one request per file of a mount), so that its end-to-end runs and its real-Claude script test the rule the user chose.
 
 Each step's work is reviewed by an agent that did not write it (0003); a finding goes back to the owner of the file. The real-Claude script runs last.
 
@@ -857,7 +857,7 @@ Who fills which seam (section 15 has the full table): w-notes fills the note han
 | An agent makes a hard link to a file its sandbox denies inside a mount and reads it through `mount_read`, which runs in the unsandboxed main process | `mount_read` refuses files with more than one link (`hard_link`); whether the sandbox lets an agent create such a link is not verified | unit |
 | A visible link inside a mount points at a hidden file such as `.env` | the hidden rule covers the real path below the real root | unit |
 | A huge file or directory stalls the app | `maxFileBytes`, `maxEntriesPerDirectory`, `maxScanEntries`, lazy listing, the asynchronous count walk, the `relaxed` tier above `liveMaxEntries`, the rescan threshold, and bounds on the timing settings | unit with a flood; e2e at 20000 files (P51 sizes) |
-| An agent floods the inbox with requests for notes and mounts | the limits and joins of 0043 section 4.10; one open change request per session and note; the quiet deny for reads and removals | contract suite |
+| An agent floods the inbox with requests for notes and mounts | the limits and joins of 0043 section 4.10; one open change request per session and note; one request per file of a mount, joined per session, action, mount and path, within the open and window limits (section 17); the quiet deny for reads and removals | contract suite |
 | The user mounts the app's own data or credentials, exposing them to agents with mount access | refused roots (section 4.9) for mounts, file note targets and re-links | unit against a profile layout; mutation |
 | An agent uses its own file tools on a mounted path or a file note outside the notes directory | not a boundary of the mount: the agent's sandbox (`denyRead` of the app root and credentials, 0042) and the permission gate decide; the notes directory lies under the app root; the settings popover and the save dialog say so | e2e of the hint text; existing sandbox tests |
 | A mounted root is deleted and a directory or link put in its place | device and inode stored; `moved` needs the user's re-link; the real path is checked again | unit; integration with real FSEvents |
@@ -884,6 +884,8 @@ In 0005 units (working days for one engineer plus agents), low confidence:
 
 Amended 2026-11-28 (section 14): with Monaco the editor host, its workers and the theme bridge are 0047's w-monaco (counted there), so w-editor here is 2.5 to 3.5 days in place of 3 to 4, and the first slice of this record 9.5 to 12.75 days in place of 10 to 13.25 (about 730 to 980 summed agent minutes at the milestone 5 rate and 300 to 410 at the milestone 4 rate).
 
+Amended 2026-12-04 (section 17): one request per file of a mount adds the step c-access-path, 0.5 to 0.75 day, so the first slice is 10 to 13.5 days; the grouped card of question N2 would add 0.75 to 1 day after it.
+
 0034 guessed 8 to 12 days for all of R27; the editor (new dependencies, a rendered view without HTML, the merge view) and the mount safety rules are the larger parts. The access broker itself is counted in 0043 (w-access, 1.5 to 2 days). At the milestone 5 rate (about 77 build minutes per estimated day, 0042) the first slice is about 770 to 1,020 summed agent minutes (was 620 to 850); at the milestone 4 rate (about 32), about 320 to 420 (was 260 to 350).
 
 ### 9. Risks
@@ -898,7 +900,7 @@ Amended 2026-11-28 (section 14): with Monaco the editor host, its workers and th
 | The `live` tier's walk every 30 s costs more than P57 measured (a slow or network volume, a busy machine) | CPU and disk work while idle | the walk is asynchronous; a walk that takes longer than a tenth of its interval moves the mount to the `relaxed` tier until the next count (w-mounts) |
 | A parent swapped for a link while an agent's allowed read or listing runs, by a process that can change the mount (the narrowed race of section 7) | text or names from outside the mount reach the agent | the narrowing of section 7; reads and listings of a mount for agents need the user's access first; accepted by the user on 2026-12-03 (section 12); closing it needs a native helper (`fcntl` with `F_GETPATH` on macOS) or `openat` (section 16) |
 | A parent swapped for a link during a save in a mount, by the user or by an agent's allowed write, also one into a read-only mount (section 4.9) | the text replaces a file outside the mount | checks before and after the `rename` report it; agent writes only after the user's decision, one card each with the path and the diff; a native `renameat` would close it and is not in Node; accepted by the user for read-write mounts (C7), and for an agent's single allowed write in a read-only mount by 0046 decision 4, pending the user's confirmation |
-| Agents ask for access often and the inbox fills with requests | the user stops reading the inbox | `on-demand` observation by default (C3), joins per note and session, the quiet deny, "Allow always" in one click, and the limits of 0043 section 4.10 |
+| Agents ask for access often and the inbox fills with requests (more so with a card per file of a mount, N1) | the user stops reading the inbox | `on-demand` observation by default (C3), joins per note and session and per file of a mount, the quiet deny, "Allow always" in one click (for a mount, agent read access), and the limits of 0043 section 4.10; the grouped card of section 17 if the user takes it (N2) |
 | An edit proposal goes stale while it waits for the user | the agent's work is lost | the card shows "out of date" and the agent gets `stale` with the current revision, so it proposes again on the new text |
 | Network volumes, iCloud Drive and external disks behave differently | missing updates or errors | not verified (P50 to P53 used APFS); the mount shows "partly watched" when a listing fails |
 | The editor's autosave and an external editor write the same file note | lost text | hash check before each write; conflict banner; revisions |
@@ -950,7 +952,7 @@ The user answered these questions on 2026-11-26 (the decision page numbered them
 | Decisions 1 to 6 of 0046, reviewed on 2026-12-02 | all accepted: the narrower loopback entry with its checks, session grants end with the process, no "never ask" setting yet, a single write into a read-only mount, session grants on note changes skip the card, a 30-day recovery copy | no |
 | The user's own removal of a note (finding of 0046), 2026-12-02 | a confirmation that names the notes, for any removal that contains note leaves; no trash for now; built by w-editor (`renderer/panes/tree/removeConfirm.ts` and the removal call site of `renderer/panes/TreePane.tsx`) | yes: not in the design before |
 | The read and list race (found by the review of w-mounts, 2026-12-03) | accepted by the user on 2026-12-03 for reads and listings, as C7 accepted it for writes: the race stays narrowed and is not closed; a native helper for the descriptor's path is a later improvement (section 16) | no |
-| One open request per session and mount (found by the review of w-mounts, 2026-12-03) | a second call with another input is refused while the first request is open; a per-path target key in the broker is the alternative | open: awaits the user, the refusal stands until then |
+| One open request per session and mount (found by the review of w-mounts, 2026-12-03; the decision page called it N1) | answered on 2026-12-04: "Give each file its own card." Each file of a mount gets its own request, card, decision, grant, diff and expiry; the target key of a mount request is the mount and the path (section 17). The user also asked: "can a card ask for multiple files?"; section 17 answers with a design and question N2 | yes: the page's recommendation kept one open request per session and mount, with the per-path key as the alternative (amendment 6) |
 | The existence oracle with mount access off (finding of 0046), 2026-12-02 | closed in the notes work: only the lexical refusals run before the access request while access is off; applied by c-notes | no |
 
 Amendments, each a decision of this record:
@@ -960,6 +962,8 @@ Amendments, each a decision of this record:
 3. Agent access to mounts (C4): the standing setting stays read-only and off by default; a refused agent can ask to read; an agent can ask to write a file, always per request; the mount's read-write switch stays the user's: in a read-write mount a write can be allowed once or for the session, in a read-only mount only once, and an allowed write never changes the mount's mode (section 4.6). Reason: the user's switch governs the user's editor; a single write the user saw as a diff is the user's own act. Whether single writes into read-only mounts should be allowed at all was decided by 0046 (decision 4: yes, one card each) and awaits the user's review (section 13).
 4. Removal of notes by agents (C6): an access request with Allow once and Deny; nothing is removed without the user's decision (section 4.4). Reason: the user's answer.
 5. Adaptive mount watching (the user: "I do not expect the folders to have thousands of files. So maybe we can adapt the monitoring logic - less files are more real-time and with more than 1000 files, the monitoring is less real-time."). Mounts of up to `liveMaxEntries` (1,000) entries get a 30 ms debounce, a batch at the latest after 150 ms and a full walk every 30 s; larger mounts get 250 ms, 2 s, a reconcile every 5 minutes and a walk every 30 minutes; the count is measured at mount time and followed; thresholds and timings are settings; the hard limits and the lost-event reconcile stay (sections 3, 4.3, 4.8, 4.12; probe P57). Reason: the user's expectation of small mounts, and P57's costs.
+
+6. One request per file of a mount (N1). The access target of a mount request is the mount and the path; each file has its own card, decision, session grant, diff and expiry, and the quiet deny of a read applies to the path; the target id stays the mount id and the path is stored in a column of its own, so the grouped card of question N2 can be added later without a change to stored data (sections 4.4, 4.5, 4.6, 5, 7, 9, 16 and 17; 0043 section 4.10 by an amendment paragraph). The code follows in a new step, c-access-path, after 0043's w-access and before i-notes. Reason: the user's answer.
 
 Other changes that follow: the slots of section 4.15 come from 0043's c-m6, so i-notes edits no file of 0043's builders; the builder order is aligned with 0043 section 5.
 
@@ -971,6 +975,10 @@ Other changes that follow: the slots of section 4.15 come from 0043's c-m6, so i
 1. A granted write into a read-only mount: should the app perform such single writes (the mount stays read-only, each write is one card with its diff), or refuse agent writes into read-only mounts until you switch the mount to read-write? Recommendation: perform single writes; the card shows exactly what changes and the read-only switch keeps governing your own editor and every other request. **Accepted (0046 decision 4)**: the app performs the single write; the card says that the mount is read-only and that the app performs this one write; the accepted write race covers it (sections 7 and 9). The user confirms the wider scope of C7.
 2. "Allow for this session" on a note change applies the session's later changes to that note without a card (with the agent mark and a revision each). Recommendation: yes; it is what the scope means, and the revisions undo it. The alternative is to keep showing each change and only skip the click. **Accepted (0046 decision 5)**, on the condition that every applied agent change first stores a revision of the text it replaces (section 4.2); the session button says that edits apply without a card too.
 3. A removal of notes by an agent removes their history with them (as a removal by you does). Should removed notes go to a trash for some days first? Recommendation: not in the first slice; the card says that the history goes with the note, and a trash fits better when the user's own removals get one too. **Decided (0046 decision 6)**: no trash view in the first slice, but an allowed agent removal keeps a recovery copy of each inline note for 30 days (`recoveryDays`), restorable from the card of the resolved request; the card lists size, creator and last change per note, and the decision carries a digest of what the card showed. The user's own removals keep today's behaviour; 0046 recommends a confirm that names the notes when a removal by the user holds note leaves, and leaves a trash to the user.
+
+**Open (2026-12-04).** The question below awaits the user; until the answer, each file has its own card (section 17).
+
+4. **N2, a grouped card for several files of one mount** (the user's question of 2026-12-04: "can a card ask for multiple files?"; design in section 17). The model stays one request per file. When a session has several open requests of one action on one mount, the inbox shows them as one card with a row per file: for reads "Allow all" and "Deny all" next to each row's own buttons; for writes each row shows its diff and is decided on its own ("Deny all" is offered, "Allow all" is not). A read group counts once toward the open limit of 0043 (at most 20 open files per group) and its joining requests do not count toward the window limit (so a session can raise up to 20 cards of up to 20 rows in 10 minutes in place of 20 requests; section 17); writes count each. One notification per group. Recommendation: yes, built after the per-file cards are in use, about 0.75 to 1 day. The alternative is to keep a card per file, where the user turns on the mount's agent read access when an agent needs many files.
 
 ### 14. Amendment of 2026-11-28: Monaco (record 0047)
 
@@ -1042,13 +1050,93 @@ Seam table (who fills which seam; no file is edited by two builders of one step)
 Things that are known, accepted for now and worth doing when the slice is in daily use:
 
 1. **Close the parent-swap race of reads and listings** (accepted risk, section 12). Node has no `openat` and cannot ask a descriptor for its path, and a directory cannot be read through its descriptor on macOS. A small native helper would close it: on macOS `fcntl(fd, F_GETPATH)` on the opened descriptor gives the real path, which the guard compares with the root after the open and before it reads or lists; on Linux `readlink /proc/self/fd/N` does the same. Options for the helper: a tiny signed binary that the app starts once and keeps (it answers path queries over a pipe), or a Node native addon. The helper makes `readText`, `list` and the checked write exact, and the narrowing steps become a second line. `app/scripts/pathGuardRace.mjs` is the measurement: leaks must stay at zero for reads and for listings. Until then the exposure is limited to an agent that already has the user's read access to the mount and a process that can change the mount's directories while the read runs.
-2. **A per-path card for mount requests.** A session has one open request per mount (section 4.6); a per-path key in the access target of 0043's broker would give each file its own card and let calls for other paths run at the same time.
-3. **The existence answer of a write grant with agent access off.** A session write grant lets writes through without a card, so the answers of those writes show whether a file exists. This is by design of the grant (the user allowed the agent to write); a stricter rule would ask again for a new path.
+2. **A per-path card for mount requests.** Decided by the user on 2026-12-04 (N1) and moved into the slice: each file its own request and card, built by the step c-access-path (section 17). What remains a later improvement is the grouped card of question N2.
+3. **The existence answer of a write grant with agent access off.** A session write grant lets writes through without a card, so the answers of those writes show whether a file exists. This is by design of the grant (the user allowed the agent to write); a stricter rule would ask again for a new path. Since 2026-12-04 a write grant covers one file (section 17), so this answer is limited to the file the grant names.
+
+### 17. Amendment of 2026-12-04: one request per file of a mount (the user's answer N1)
+
+The user answered on 2026-12-04: "Give each file its own card." and asked: "About N1 - can a card ask for multiple files?" This section is the design that follows; sections 4.4 to 4.6, 5, 7, 9, 12, 13 and 16 point here, and 0043 section 4.10 carries an amendment paragraph.
+
+**The rule.** Each file of a mount gets its own access request, and so its own card, its own decision, its own session grant, its own diff and its own expiry. The target key of a mount request is the mount and the path:
+
+```ts
+// core/access/types.ts, after the step c-access-path
+export interface AccessTarget {
+  readonly kind: 'note' | 'mount';
+  readonly id: string;                 // note id or mount id; for a mount, never the path
+  readonly nodeId: NodeId;
+  /** Mount targets only: the segments of `mountPathSegments` (`pathRules.ts`) joined by `/`, so `.` segments and doubled
+   *  or trailing `/` drop out, then NFC; `''` for the root of a directory mount and for the file of a one-file mount. */
+  readonly path?: string;
+}
+```
+
+| Part | One request per mount (the code of 2026-12-03) | One request per file (from the step c-access-path) |
+|---|---|---|
+| Join | session, action, mount; a call for another path while one is open is refused at once | session, action, mount, path; calls for other paths raise their own requests, wait and are decided independently; a call for the same path with another input (another range, another text) is refused while the first is open, since it would get the first call's answer |
+| `mount.read` "for this session" | listings and reads of the whole mount by the session | listings or reads of this path by the session; "Always" still sets the mount's agent access to `read`, for the whole mount |
+| `mount.write` "for this session" | writes of the session to files of the mount, while it is read-write | writes of the session to this file, while the mount is read-write; the switch to read-only ends every write grant of the mount |
+| Quiet deny of a denied read | later reads of the whole mount by the session | later reads of this path by the session; other files of the mount can still be asked, within the limits |
+| Expiry, `withdrawTarget` | per request; a removed mount ends its request | per request; a removed mount ends every request and grant of the mount, every path |
+| Item | message "<session> asks to list and read files of a mount", dedupe key `access:<sessionId>:<action>:<mountId>` | messages "<session> asks to read a file in a mount", "to list a folder of a mount", "to write a file in a mount" (no path: it is agent text); dedupe key `access:<sessionId>:<action>:<mountId>:<first 16 hex of the SHA-256 of the path>`, since a key without the path would merge two files into one item; the payload stays `{ action, targetKind, targetId }` |
+| Grants chip and revoke | a grant per mount | a grant per file, listed with its path as escaped data; `access_grant_revoke` and `AccessBroker.revoke` take an optional `path` (absent: every grant of that session, action and mount) |
+
+**What must hold so that no migration is needed.**
+
+1. The target id stays the mount id, and the path never goes into `target_id`, the item payload, or the dedupe key in clear. Then the grants by target, `withdrawTarget`, the item's link and payload, the mount-wide revocations, and the group key of the grouped card below keep their meaning.
+2. The path has a column of its own: `access_requests.target_path TEXT NOT NULL DEFAULT ''`, and the index `access_requests_open` becomes `(session_id, action, target_id, target_path, state)`. They go into migration 1 of module `access` in place, which is correct only while no profile database outside tests has applied it (the store keeps no checksum, so an edited migration never reaches a database that applied the old one). That holds on 2026-12-04: the SQLite broker of 0043's w-access is not committed, and the in-memory broker of c-m6 applies no migration. The step checks it before it edits the migration (no row of module `access` in the migration table of any profile database on the machine); when one exists, it writes migration 2 instead: `ALTER TABLE access_requests ADD COLUMN target_path TEXT NOT NULL DEFAULT ''`, the pending mount rows filled from `json_extract(input, '$.path')`, and the index again.
+3. The stored input keeps the tool's own `path` as today (`StoredReadInput`, `StoredWriteInput`), so `perform` never depends on the new column, and a row written before the change still performs.
+4. The path in the key is the lexical form, before any file system call (the existence rule of section 4.9: with access off only the lexical refusals run before the request). On a volume that ignores case, `Notes.md` and `notes.md` are two keys for one file: two cards for one file, which is noise and not a way around a decision, since each `perform` runs the guard again.
+
+**The code that changes, and in which step.** The code committed on 2026-12-03 follows the old rule: `refuseOtherOpen` in `core/mounts/createMountHandlers.ts` (one open request per session, action and mount), `targetOf(mount)` in `core/mounts/mountAccess.ts`, and the notes of w-mounts in `docs/measurements/w-mounts.md`. The broker of 0043 is being built by w-access against 0043 section 4.10 as written, keyed by session, action and target id, and w-access does not change for this answer. The change is a new small step, **c-access-path**, after w-access and its review, before i-notes:
+
+| Part | Files | Change |
+|---|---|---|
+| The contract | `core/access/types.ts`, `core/access/accessMigrations.ts`, `core/access/accessCommands.ts`, `core/access/InMemoryAccessBroker.ts`, `core/access/accessBrokerContract.ts` | `AccessTarget.path`; the column and the index (condition 2); `access_grant_revoke` with `path?`; the join, the grant, the quiet deny and the dedupe key by path; the contract cases below |
+| The real broker | `core/access/{SqliteAccessBroker,AccessRequestStore,AccessGrants,createAccessHandlers}.ts` and their tests (w-access's files, after its review) | `findOpen`, `pending` and the row's target with the path; grants and quiet denies keyed by path; `revoke` with an optional path; the mount messages |
+| The mounts | `core/mounts/{mountAccess,createMountHandlers}.ts` and their tests (w-mounts' files) | `targetOf(mount, path)`; `refuseOtherOpen` keyed by path; the revocations at the switch to read-only and at `mount_set_agent_access` stay mount-wide |
+| The chip | `renderer/panes/session/AccessGrantsChip.tsx` (w-access's file) | the path of a mount grant, escaped; the card (`AccessRequestActions.tsx`) shows `detail.path` already |
+| Mutation targets | the step's block for `scripts/mutation-checks.mjs`, which i-notes adds | the path dropped from the join key (a second file joins the first file's request and gets its answer); a session grant of one path honoured for another path; a quiet deny of one path quieting another; the dedupe key without the path |
+
+Contract cases: two files of one mount give two requests, two items and two decisions; the same path and input joins; the same path with another input is refused while open; a session grant for one path lets that path through and asks for another; a denied read quiets that path only; `withdrawTarget(mountId)` ends the requests of every path; revoke with and without a path; a row written without a path reads as `''`. The step is reviewed by an agent that did not write it (0003). Estimate 0.5 to 0.75 day. It is a step of its own, not a part of i-notes: it changes a contract of 0043 and files of w-access and w-mounts, which i-notes edits only for fixes a review asks for, and i-notes' end-to-end runs and real-Claude script then test the rule the user chose.
+
+**Many files and the limits of 0043.** 0043 allows at most 5 open requests and 20 new requests in 10 minutes per session, and a denied read quiets later requests for the same target. With one request per file:
+
+- An agent with the mount's access off that reads files one by one raises a request per file, and each call waits up to `access.waitSeconds` (115 s) before it returns `pending`. With the user away, five such calls take about ten minutes; the sixth distinct file answers `limit_reached` at once. With the user deciding each card, the 21st new file in ten minutes answers `limit_reached`. Parallel calls of one turn open up to 5 requests at once.
+- The old rule refused the second file at once and pointed at the open request; the new rule lets an agent ask for more files, at the cost of a wait per file and a card per file for the user.
+- A denied file is quiet for the session; the agent can still ask for other files of the mount until the window limit stops it.
+- Writes also meet the mounts' own limit, `MOUNT_WRITES_PER_WINDOW` (20 `mount_write` calls of a session in 10 minutes, writes under a session grant included), which the handler of w-mounts counts before any request; the change leaves it as it is.
+
+For the first ship the limits stay as 0043 has them, counted per request. Reason: without grouping, each file is an item and a notification, and the limits are what keeps the inbox readable. The text of `limit_reached` for mount reads names the way out: "At most 5 access requests of a session stay open. Wait with access_request_result, or ask the user to let agents read this mount (Always on a card, or the mount's settings)." Reading a whole folder stays the case for the mount's agent read access, which "Always" on any read card sets.
+
+**Can a card ask for several files?** Yes, as a view: the model stays one request per file, and the inbox groups the open requests of one session, one action and one mount into one card with a row per file.
+
+| Part | The grouped card (recommended, question N2) |
+|---|---|
+| Group | the open requests with the same `session_id`, `action` and `targetId`, read from the items that exist (session column and payload); no group is stored |
+| Read group | one row per file (path as data, size from the detail) with its own Allow once, for this session and Deny; "Allow all" (once, for every row), "Deny all", and "Always" (the mount's agent access to `read`) |
+| Write group | one row per file with its diff, decided row by row, since each diff must be seen; "Deny all" is offered (a deny writes nothing); no "Allow all" |
+| Decisions | per request through `access_decide` with each request's own `expected` (the hash the row's diff was shown against); "Allow all" is a UI command `access_decide_group { requestIds, decision }` that decides each request in order and reports per row; a row whose file changed answers `refused` and stays with its new detail |
+| Notification | one per group: a request that joins an open group posts its item without a notification |
+| Limits | a read group counts once toward the open limit, with at most 20 open requests per group; requests that join an open read group do not count toward the window limit; writes count each. Reason: the limits guard the user's attention per card and notification; a read group is one card with one "Allow all", a write is one decision per diff whatever the card. The cost of the rule: a session can then hold up to 5 open read groups of 20 files, and after each "Deny all" a new group counts once toward the window, so up to 20 cards of up to 20 rows in 10 minutes in place of 20 requests; the quiet deny of each denied path still holds |
+| Cost | the card component, the group command, the notifier rule, the broker's counts, tests and mutation targets ("Allow all" offered for writes; a group counted per file); about 0.75 to 1 day |
+
+What the contracts need now so that the grouped card later changes no stored data: the conditions 1 to 3 above (the mount id as the target id, the path in its own column, the payload as it is), each file its own inbox item with the request id as the item id, `access_request_get` returning the path in `detail.path`, and the decision per request with its own `expected`. Then the grouped card is a renderer change, a UI command, a notifier rule and the broker's count queries.
+
+Alternatives, with their cost:
+
+| Alternative | Cost | Reading |
+|---|---|---|
+| A folder-scope session grant ("Allow this folder for this session" on a read card) | about 0.5 day: a grant with a directory prefix in `AccessGrants`, matched with the separator rule (`a/b` must not cover `a/bc`) and checked again by the guard at `perform`, the hidden rule per component, the card's button, tests and a mutation target; grants live in memory, so no stored data | widens one decision to files the user did not see; reads only; a later option if the grouped card is not enough |
+| A tool that takes a list of paths (`mount_read { paths }`) | about 1 day: the schemas, a result per path under the 40,000-character limit of a tool result, a decision per path inside one request, a list in the stored input | brings the per-file decision back inside one request and changes the stored input; against the user's answer of one request per file; not recommended |
+| A card per file only, no grouping | none | what ships first; the user switches on the mount's agent read access when an agent needs many files |
+
+**What ships first.** Each file its own card, as the user decided, built by c-access-path. The grouped card waits for the user's answer to N2 (section 13); when taken, it is a step after i-notes.
 
 ## Consequences
 
 - R27 becomes buildable in a slice of 9.5 to 12.75 days (with the Monaco amendment of section 14; 10 to 13.25 before it) after the R21 work of 0043, with the contracts step after 0043's.
-- Every agent action on notes and mounts that the user may permit goes through the access broker of 0043; the hard limits of section 4.9 never do.
+- Every agent action on notes and mounts that the user may permit goes through the access broker of 0043; the hard limits of section 4.9 never do. Each file of a mount has its own request and card (N1, section 17), after the step c-access-path; the access target of 0043 gains a path for mounts.
 - The tree contract of 0013 does not change: mounts are leaves with drawn rows. `SurfacePane` and the tree row gain branches for `note` and `mount`.
 - New dependencies (section 4.11) enter `package.json` and the lockfile through the contracts step.
 - `docs/parity.md` gains the note and mount rows of section 4.4; `docs/blocks.md` is unchanged (both are surface types, not panes).

@@ -730,6 +730,8 @@ Rules:
 
 Settings (`ProfileSettings.access`): `waitSeconds` 115 (0 to 600), `requestHours` 24.
 
+**Amendment of 2026-12-04: the access target of the mount actions (the user's answer N1 of 0044; for the step c-access-path of 0044 section 17, not for the builders of step 2).** The user decided that each file of a mount gets its own access request, and so its own card, decision, session grant, diff and expiry. The target key of `mount.read` and `mount.write` becomes the mount and the path: `AccessTarget` gains `path?: string` (mount targets only, the lexical form of the requested path), and the broker joins, grants, quiets and deduplicates by session, action, target id and path; the target id stays the mount id, so `withdrawTarget`, the item payload (its fields as above, the path not among them) and the mount-wide revocations keep their meaning. `access_requests` gains `target_path TEXT NOT NULL DEFAULT ''` with the open index over it, in migration 1 while no profile database outside tests has applied it, else in a migration 2; the item's dedupe key gains a hash of the path; `revoke` and `access_grant_revoke` take an optional path. Note actions keep `path` absent and behave as written above. w-access builds the contract text of this section as it stands, keyed by session, action and target id; the step c-access-path, after w-access and its review and before 0044's i-notes, makes the change in the contract, in w-access's broker and in the mounts handlers. The limits above stay per request for now; 0044 section 17 analyses them for agents that read many files and proposes a grouped card (question N2 of 0044) under which a read group would count once.
+
 ### 5. Builder tasks
 
 | Step | Slice | Owns | Must not edit |
