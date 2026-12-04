@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Schedule, Task } from '../../../core/inbox/types';
 import { api } from '../../api';
 import { Banner } from '../../ui/Banner';
@@ -41,7 +41,7 @@ export function TasksPane({ instanceId, config, inputs }: PaneProps) {
   const [dialog, setDialog] = useState<Dialog | undefined>(undefined);
   const [actionError, setActionError] = useState<string | undefined>(undefined);
   const [activeId, setActiveId] = useState<string | undefined>(undefined);
-  const refocus = useRef<string | undefined>(undefined);
+  const refocus = useRef<{ readonly id: string; readonly from: Element | null } | undefined>(undefined);
   const list = useRef<HTMLDivElement>(null);
 
   const sections = useMemo(() => sectionsOf(data.tasks, filter), [data.tasks, filter]);
@@ -49,10 +49,18 @@ export function TasksPane({ instanceId, config, inputs }: PaneProps) {
   const multiFolder = new Set(data.tasks.map((task) => task.folderId)).size > 1 || (scope.folderId !== undefined && data.tasks.some((task) => task.folderId !== scope.folderId));
   const tabStop = shown.some((task) => task.id === activeId) ? activeId : shown[0]?.id;
 
-  useEffect(() => {
-    if (refocus.current === undefined) return;
-    list.current?.querySelector<HTMLElement>(`[data-task-id="${CSS.escape(refocus.current)}"]`)?.focus();
+  // The moved row takes the focus from the element that had it when the move was asked for, or from nowhere: the commit that shows the
+  // new order can move the elements of a row in the document, which drops the focus to the page body. An element that a key or a click
+  // reached while the move was on its way keeps the focus. A layout effect runs in the commit, so a key that arrives once the new order
+  // shows comes after it.
+  useLayoutEffect(() => {
+    const request = refocus.current;
+    if (request === undefined) return;
     refocus.current = undefined;
+    const row = list.current?.querySelector<HTMLElement>(`[data-task-id="${CSS.escape(request.id)}"]`);
+    if (!row) return;
+    const active = row.ownerDocument.activeElement;
+    if (active === null || active === row.ownerDocument.body || active === request.from) row.focus();
   }, [data.tasks]);
 
   const act = async (commandId: string, input: Record<string, unknown>): Promise<boolean> => {
@@ -75,8 +83,11 @@ export function TasksPane({ instanceId, config, inputs }: PaneProps) {
   const move = (task: Task, group: readonly Task[], direction: -1 | 1): void => {
     const request = moveRequest(data.tasks, group, task, direction);
     if (request === undefined) return;
-    refocus.current = task.id;
-    void act('task_move', { taskId: task.id, ...request });
+    const focusRequest = { id: task.id, from: list.current?.ownerDocument.activeElement ?? null };
+    refocus.current = focusRequest;
+    void act('task_move', { taskId: task.id, ...request }).then((moved) => {
+      if (!moved && refocus.current === focusRequest) refocus.current = undefined;
+    });
   };
 
   const openUrl = async (task: Task, url: string): Promise<void> => {

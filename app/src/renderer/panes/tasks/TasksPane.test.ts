@@ -180,6 +180,200 @@ describe('TasksPane', () => {
     expect(calls('task_move').length, 'no move above the first row').toBe(before);
   });
 
+  describe('focus after a move', () => {
+    const rowOf = (title: string): HTMLElement | undefined => all('task-row').find((row) => row.getAttribute('aria-label') === title);
+    /** Holds the answer of `task_move` until `release`, which stores the order the move gives. */
+    const holdMove = (order: readonly string[]): (() => void) => {
+      let release = (): void => undefined;
+      fake.respond(
+        'task_move',
+        () =>
+          new Promise((resolve) => {
+            release = () => {
+              state.tasks = order.map((title, position) => ({ ...(state.tasks.find((candidate) => candidate.title === title) as Task), position }));
+              resolve({});
+            };
+          }),
+      );
+      return () => release();
+    };
+
+    beforeEach(() => {
+      state.tasks = [task({ id: 'a', title: 'A', position: 0 }), task({ id: 'b', title: 'B', position: 1 }), task({ id: 'c', title: 'C', position: 2 })];
+    });
+
+    it('gives the focus to the moved row after a move from its button', async () => {
+      const release = holdMove(['B', 'A', 'C']);
+      await show();
+      const up = rowOf('B')!.querySelector<HTMLElement>('[data-testid="task-up"]')!;
+      up.focus();
+      await click(up);
+      await act(async () => release());
+      await flush();
+      expect(rowTitles(), 'B moved up').toEqual(['B', 'A', 'C']);
+      expect(document.activeElement, 'the moved row has the focus').toBe(rowOf('B'));
+    });
+
+    it('leaves the focus on the row that Down reached before the moved list arrived', async () => {
+      const release = holdMove(['B', 'A', 'C']);
+      await show();
+      rowOf('B')!.focus();
+      await key(rowOf('B')!, { key: 'ArrowUp', altKey: true });
+      await key(rowOf('B')!, { key: 'ArrowDown' });
+      expect(document.activeElement, 'Down went to the next row of the list as shown').toBe(rowOf('C'));
+      await act(async () => release());
+      await flush();
+      expect(rowTitles(), 'B moved up').toEqual(['B', 'A', 'C']);
+      expect(document.activeElement, 'the later list does not take the focus back to the moved row').toBe(rowOf('C'));
+    });
+
+    it('gives the focus to the moved row after Move down on the row before the last, whose button the move disables', async () => {
+      const release = holdMove(['A', 'C', 'B']);
+      await show();
+      const down = rowOf('B')!.querySelector<HTMLElement>('[data-testid="task-down"]')!;
+      down.focus();
+      await click(down);
+      await act(async () => release());
+      await flush();
+      expect(rowTitles(), 'B moved down').toEqual(['A', 'C', 'B']);
+      expect(document.activeElement, 'the focus did not fall to the page body').toBe(rowOf('B'));
+    });
+
+    it('does not take the focus for a move that failed when the list changes later', async () => {
+      fake.respond('task_move', { ok: false, error: { code: 'failed', message: 'No move' } });
+      await show();
+      const up = rowOf('B')!.querySelector<HTMLElement>('[data-testid="task-up"]')!;
+      up.focus();
+      await click(up);
+      await flush();
+      const reads = calls('task_list').length;
+      state.tasks = state.tasks.map((candidate) => ({ ...candidate }));
+      await act(async () => fake.emit({ type: 'tasks.changed' } as never));
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 80)));
+      expect(calls('task_list').length, 'the list was read again').toBeGreaterThan(reads);
+      expect(document.activeElement, 'the Move up button keeps the focus').toBe(up);
+    });
+
+    it('gives the focus to the moved row once, so a later list change leaves a control that has the focus alone', async () => {
+      const release = holdMove(['B', 'A', 'C']);
+      await show();
+      const up = rowOf('B')!.querySelector<HTMLElement>('[data-testid="task-up"]')!;
+      up.focus();
+      await click(up);
+      await act(async () => release());
+      await flush();
+      expect(document.activeElement, 'the moved row has the focus').toBe(rowOf('B'));
+      const edit = rowOf('B')!.querySelector<HTMLElement>('[data-testid="task-edit"]')!;
+      edit.focus();
+      const reads = calls('task_list').length;
+      state.tasks = state.tasks.map((candidate) => ({ ...candidate }));
+      await act(async () => fake.emit({ type: 'tasks.changed' } as never));
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 80)));
+      expect(calls('task_list').length, 'the list was read again').toBeGreaterThan(reads);
+      expect(document.activeElement, 'the Edit button keeps the focus').toBe(edit);
+    });
+
+    it('leaves a control of the moved row alone that the focus reached while the move was on its way', async () => {
+      const release = holdMove(['B', 'A', 'C']);
+      await show();
+      const up = rowOf('B')!.querySelector<HTMLElement>('[data-testid="task-up"]')!;
+      up.focus();
+      await click(up);
+      const edit = rowOf('B')!.querySelector<HTMLElement>('[data-testid="task-edit"]')!;
+      edit.focus();
+      await act(async () => release());
+      await flush();
+      expect(rowTitles(), 'B moved up').toEqual(['B', 'A', 'C']);
+      expect(document.activeElement, 'the Edit button keeps the focus').toBe(edit);
+    });
+
+    it('drops the focus request when the list that arrives has no moved row, so a later list does not use it', async () => {
+      fake.respond('task_move', () => new Promise(() => undefined));
+      await show();
+      const everyTask = state.tasks;
+      const up = rowOf('B')!.querySelector<HTMLElement>('[data-testid="task-up"]')!;
+      up.focus();
+      await click(up);
+      const reload = async (tasks: Task[]): Promise<void> => {
+        state.tasks = tasks;
+        await act(async () => fake.emit({ type: 'tasks.changed' } as never));
+        await act(async () => new Promise((resolve) => setTimeout(resolve, 80)));
+      };
+      await reload(everyTask.filter((candidate) => candidate.title !== 'B'));
+      expect(rowTitles(), 'the list came without B').toEqual(['A', 'C']);
+      await reload(everyTask);
+      expect(rowTitles(), 'B is back').toEqual(['A', 'B', 'C']);
+      expect(document.activeElement, 'nothing takes the focus for the move of the missing row').toBe(document.body);
+    });
+
+    it('keeps the focus request of a later move when an earlier move fails after it', async () => {
+      const answers: ((value: unknown) => void)[] = [];
+      fake.respond('task_move', () => new Promise((resolve) => answers.push(resolve)));
+      await show();
+      const downOf = (title: string): HTMLElement => rowOf(title)!.querySelector<HTMLElement>('[data-testid="task-down"]')!;
+      downOf('A').focus();
+      await click(downOf('A'));
+      downOf('B').focus();
+      await click(downOf('B'));
+      expect(answers.length, 'both moves are on their way').toBe(2);
+      await act(async () => answers[0]!({ ok: false, error: { code: 'failed', message: 'No move' } }));
+      await act(async () => {
+        state.tasks = ['A', 'C', 'B'].map((title, position) => ({ ...(state.tasks.find((candidate) => candidate.title === title) as Task), position }));
+        answers[1]!({});
+      });
+      await flush();
+      expect(rowTitles(), 'B moved down').toEqual(['A', 'C', 'B']);
+      expect(document.activeElement, 'the later move still gives its row the focus').toBe(rowOf('B'));
+    });
+
+    const starts: readonly (readonly [string, () => Promise<void>])[] = [
+      [
+        'Alt+Up',
+        async () => {
+          rowOf('B')!.focus();
+          await key(rowOf('B')!, { key: 'ArrowUp', altKey: true });
+        },
+      ],
+      [
+        'the Move up button',
+        async () => {
+          const up = rowOf('B')!.querySelector<HTMLElement>('[data-testid="task-up"]')!;
+          up.focus();
+          await click(up);
+        },
+      ],
+    ];
+
+    it.each(starts)('keeps the focus that Down gives when the key lands after the moved list shows and before the effects of that render, after %s', async (_, start) => {
+      const release = holdMove(['B', 'A', 'C']);
+      await show();
+      await start();
+      // The key goes in at the first DOM change of the render that shows the new order, before React runs the effects of that render.
+      let observer: MutationObserver | undefined;
+      const pressed = new Promise<void>((resolve) => {
+        observer = new MutationObserver(() => {
+          observer?.disconnect();
+          document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+          resolve();
+        });
+      });
+      observer?.observe(must('tasks-list'), { childList: true, subtree: true });
+      const scope = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+      scope.IS_REACT_ACT_ENVIRONMENT = false;
+      try {
+        release();
+        await pressed;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      } finally {
+        scope.IS_REACT_ACT_ENVIRONMENT = true;
+        observer?.disconnect();
+      }
+      await flush();
+      expect(rowTitles(), 'B moved up').toEqual(['B', 'A', 'C']);
+      expect(document.activeElement, 'Down moved the focus to the row after the moved one, and it stays there').toBe(rowOf('A'));
+    });
+  });
+
   it('opens the edit dialog with Enter, toggles done with Space and asks before deleting with Delete', async () => {
     state.tasks = [task({ id: 'a', title: 'A' }), task({ id: 'b', title: 'B' })];
     await show();
