@@ -68,9 +68,9 @@ const item = (title: string): Locator => page.getByRole('treeitem', { name: titl
 const lines = (): Locator => page.locator('.monaco-editor .view-lines').first();
 
 /**
- * A new folder or leaf from the context menu of the tree, named in the rename box. A note answers through the backend in the test
- * process, so its answer comes after the tree event and the tree pane does not start the rename itself; the test then renames the
- * leaf (it was created as `createdAs`) from the menu, as the user does with F2.
+ * A new folder or leaf from the context menu of the tree, named in the rename box. A new note leaf (created as `createdAs`) starts in
+ * rename mode as well, and the test renames it from the menu, as the user does with F2: the right-click ends the first rename box,
+ * and the rename from the menu opens another one.
  */
 async function addFromMenu(target: string | null, entry: string, title: string, createdAs?: string): Promise<void> {
   if (target === null) await page.getByTestId('tree-pane').click({ button: 'right', position: { x: 200, y: 400 } });

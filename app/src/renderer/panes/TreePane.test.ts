@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
+import { createTree, syncDataLoaderFeature, type ItemInstance } from '@headless-tree/core';
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TreeNode } from '../../core/tree/types';
 import { installFakeApi, type FakeApi } from '../testing/fakeApi';
 import { flush, render, type Rendered } from '../testing/render';
 import { TreePane } from './TreePane';
+import { deferredFocusFeature } from './tree/deferredFocus';
 
 const folder = (id: string, title: string, parentId: string | null = null): TreeNode => ({ kind: 'folder', id, parentId, title, order: 0 });
 const leaf = (id: string, title: string, parentId: string | null, surfaceType = 'note'): TreeNode => ({ kind: 'leaf', id, parentId, title, order: 0, surfaceType, surfaceId: `s-${id}` });
@@ -63,6 +65,245 @@ describe('TreePane: removing a node', () => {
     await pressDelete('Shell');
     expect(confirm, 'no question for a leaf that is no note').not.toHaveBeenCalled();
     expect(removed(), 'removed at once').toEqual([{ nodeId: 't' }]);
+  });
+});
+
+describe('TreePane: renaming', () => {
+  const renameBox = (): HTMLInputElement | null => rendered!.container.querySelector<HTMLInputElement>('input[aria-label="Rename"]');
+  const rowOf = (box: Element | null): string | null | undefined => box?.closest('[role="treeitem"]')?.getAttribute('aria-label');
+  const menuEntry = async (title: string, label: string): Promise<void> => {
+    await act(async () => void row(title).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })));
+    const entry = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((candidate) => candidate.textContent === label);
+    if (entry === undefined) throw new Error(`no menu entry ${label}`);
+    await act(async () => entry.click());
+  };
+  const key = async (target: Element, name: string): Promise<void> => {
+    await act(async () => void target.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true })));
+    await act(async () => void document.dispatchEvent(new KeyboardEvent('keyup', { key: name, bubbles: true })));
+  };
+  const useFakeTimers = (): void => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+  const runTimers = (): Promise<void> => act(async () => void vi.advanceTimersByTime(1_000));
+  const type = async (box: HTMLInputElement, text: string): Promise<void> => {
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setValue.call(box, text);
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  /** The tree of `nodes` with a `note_create` whose answer the test gives with the function it returns. */
+  const showWithNoteCommand = async (nodes: TreeNode[], responders: Record<string, unknown> = {}): Promise<(node: TreeNode) => Promise<void>> => {
+    let answer: (value: unknown) => void = () => undefined;
+    fake = installFakeApi({
+      ui_list_surface_types: { surfaceTypes: [{ id: 'note', label: 'Note' }] },
+      note_create: () => new Promise((resolve) => (answer = resolve)),
+      ui_rename_node: {},
+      swarm_list: { swarms: [] },
+      agents_list: { agents: [], waitingSessions: [], settings: {} },
+      ...responders,
+    });
+    rendered = await render(createElement(TreePane, { nodes, loaded: true, onOpen: () => undefined }));
+    await flush();
+    return async (node) => {
+      await act(async () => answer({ node }));
+      await flush();
+    };
+  };
+  const showNodes = (nodes: TreeNode[]): Promise<void> => rendered!.rerender(createElement(TreePane, { nodes, loaded: true, onOpen: () => undefined }));
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('keeps a rename box that opens while the tree still moves the focus after the rename before it', async () => {
+    await show([folder('a', 'Work'), folder('b', 'Home')]);
+    useFakeTimers();
+    await menuEntry('Work', 'Rename');
+    const first = renameBox();
+    expect(first, 'the first rename box is open').not.toBeNull();
+    await act(async () => void first!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+    expect(renameBox(), 'Enter ends the first rename').toBeNull();
+
+    await menuEntry('Home', 'Rename');
+    await runTimers();
+    const second = renameBox();
+    expect(second, 'the second rename box stays open after the tree moved its focus').not.toBeNull();
+    expect(rowOf(second), 'it is the box of the row the user renames').toBe('Home');
+    expect(document.activeElement, 'and it keeps the focus').toBe(second);
+  });
+
+  it('moves the focus to the row below on the down arrow, and back to the row when a rename ends', async () => {
+    await show([folder('a', 'Work'), folder('b', 'Home')]);
+    useFakeTimers();
+    await act(async () => row('Work').focus());
+    await key(row('Work'), 'ArrowDown');
+    await runTimers();
+    expect(document.activeElement, 'the down arrow moves the focus to Home').toBe(row('Home'));
+
+    await menuEntry('Home', 'Rename');
+    await runTimers();
+    expect(document.activeElement, 'the rename box has the focus once the menu has closed').toBe(renameBox());
+    await key(renameBox()!, 'Escape');
+    await runTimers();
+    expect(renameBox(), 'Escape ends the rename').toBeNull();
+    expect(document.activeElement, 'the focus is back on the row').toBe(row('Home'));
+  });
+
+  it('gives the focus back to the row after F2 and Enter, so that the down arrow moves it on', async () => {
+    await show([folder('a', 'Work'), folder('b', 'Home')]);
+    useFakeTimers();
+    await act(async () => row('Work').focus());
+    await key(row('Work'), 'F2');
+    expect(document.activeElement, 'F2 opens a rename box with the focus').toBe(renameBox());
+    await key(renameBox()!, 'Enter');
+    await runTimers();
+    expect(renameBox(), 'Enter ends the rename').toBeNull();
+    expect(document.activeElement, 'the focus is back on the row').toBe(row('Work'));
+    await key(row('Work'), 'ArrowDown');
+    await runTimers();
+    expect(document.activeElement, 'the down arrow moves the focus to Home').toBe(row('Home'));
+  });
+
+  it('gives the focus to the row when Escape closes a menu opened on its rename box', async () => {
+    await show([folder('a', 'Work'), folder('b', 'Home')]);
+    useFakeTimers();
+    await act(async () => row('Work').focus());
+    await key(row('Work'), 'F2');
+    await act(async () => void renameBox()!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })));
+    await runTimers();
+    const menu = document.querySelector('[role="menu"]');
+    expect(menu?.contains(document.activeElement), 'the menu has the focus').toBe(true);
+    await key(document.activeElement!, 'Escape');
+    await runTimers();
+    expect(document.querySelector('[role="menu"]'), 'Escape closes the menu').toBeNull();
+    expect(document.activeElement, 'the focus is on the row').toBe(row('Work'));
+    await key(row('Work'), 'ArrowDown');
+    await runTimers();
+    expect(document.activeElement, 'the down arrow moves the focus to Home').toBe(row('Home'));
+  });
+
+  it('starts renaming a new note at once when the tree showed its leaf before the answer of the command', async () => {
+    const fresh = leaf('n', 'Untitled note', 'f');
+    const answer = await showWithNoteCommand([folder('f', 'Work')]);
+    await menuEntry('Work', 'New Note');
+    await showNodes([folder('f', 'Work'), fresh]);
+    expect(renameBox(), 'no rename box before the answer').toBeNull();
+    await answer(fresh);
+    expect(renameBox(), 'the answer opens the rename box of the leaf the tree shows').not.toBeNull();
+    expect(rowOf(renameBox()), 'in the row of the new leaf').toBe('Untitled note');
+  });
+
+  it('keeps the name the user types in the rename box of a new leaf when the answer of the command comes later', async () => {
+    const fresh = leaf('n', 'Untitled note', 'f');
+    const answer = await showWithNoteCommand([folder('f', 'Work')]);
+    await menuEntry('Work', 'New Note');
+    await showNodes([folder('f', 'Work'), fresh]);
+    await menuEntry('Untitled note', 'Rename');
+    await type(renameBox()!, 'Plan');
+    await answer(fresh);
+    expect(renameBox()?.value, 'the rename box still holds what the user typed').toBe('Plan');
+  });
+
+  it('keeps the rename of another node when the answer of the command comes during it', async () => {
+    const fresh = leaf('n', 'Untitled note', 'f');
+    const answer = await showWithNoteCommand([folder('f', 'Work'), folder('g', 'Home')]);
+    await menuEntry('Work', 'New Note');
+    await showNodes([folder('f', 'Work'), folder('g', 'Home'), fresh]);
+    await menuEntry('Home', 'Rename');
+    await answer(fresh);
+    expect(rowOf(renameBox()), 'the rename box stays on the node the user renames').toBe('Home');
+  });
+
+  it('leaves the focus on an element outside the tree that the user went to before the answer of the command', async () => {
+    const fresh = leaf('n', 'Untitled note', 'f');
+    const answer = await showWithNoteCommand([folder('f', 'Work')]);
+    const editor = document.body.appendChild(document.createElement('textarea'));
+    await menuEntry('Work', 'New Note');
+    await showNodes([folder('f', 'Work'), fresh]);
+    await act(async () => editor.focus());
+    await answer(fresh);
+    expect(renameBox(), 'no rename box opens').toBeNull();
+    expect(document.activeElement, 'the focus stays where the user put it').toBe(editor);
+  });
+
+  it('starts renaming a new leaf when the focus is still outside the tree where it was when the user asked for the leaf', async () => {
+    const fresh = leaf('n', 'Untitled note', 'f');
+    const answer = await showWithNoteCommand([folder('f', 'Work')]);
+    const editor = document.body.appendChild(document.createElement('textarea'));
+    await act(async () => editor.focus());
+    await menuEntry('Work', 'New Note');
+    await showNodes([folder('f', 'Work'), fresh]);
+    expect(document.activeElement, 'the menu gave the focus back to the editor').toBe(editor);
+    await answer(fresh);
+    expect(rowOf(renameBox()), 'the rename box opens on the new leaf').toBe('Untitled note');
+  });
+
+  it('starts renaming a new leaf when the focus moved to another row of the tree before the answer of the command', async () => {
+    const fresh = leaf('n', 'Untitled note', 'f');
+    const answer = await showWithNoteCommand([folder('f', 'Work'), folder('g', 'Home')]);
+    await menuEntry('Work', 'New Note');
+    await showNodes([folder('f', 'Work'), folder('g', 'Home'), fresh]);
+    await act(async () => row('Home').focus());
+    await answer(fresh);
+    expect(rowOf(renameBox()), 'the rename box opens on the new leaf').toBe('Untitled note');
+  });
+
+  it('forgets the rename of a new leaf that never showed once the user creates another node', async () => {
+    const fresh = leaf('n', 'Untitled note', 'f');
+    const answer = await showWithNoteCommand([folder('f', 'Work')], { ui_create_folder: { ok: false, error: { code: 'failed', message: 'No folder' } } });
+    await menuEntry('Work', 'New Note');
+    await answer(fresh);
+    await menuEntry('Work', 'New folder');
+    await flush();
+    await showNodes([folder('f', 'Work'), fresh]);
+    await flush();
+    expect(renameBox(), 'the leaf that shows late does not start renaming').toBeNull();
+  });
+});
+
+describe('TreePane: the focus move of the tree', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('asks the list to scroll to the focused row before it moves the focus there, as headless-tree does', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const scrollToItem = vi.fn();
+    const tree = createTree<string>({
+      rootItemId: 'root',
+      getItemName: (item) => item.getItemData(),
+      isItemFolder: () => false,
+      dataLoader: { getItem: (id) => id, getChildren: (id) => (id === 'root' ? ['a', 'b'] : []) },
+      features: [syncDataLoaderFeature, deferredFocusFeature],
+      scrollToItem,
+    });
+    tree.setMounted(true);
+    tree.rebuildTree();
+    tree.getItemInstance('b').setFocused();
+    tree.updateDomFocus();
+    vi.advanceTimersByTime(1_000);
+    expect(scrollToItem.mock.calls.map(([item]) => (item as ItemInstance<string>).getId()), 'one scroll to the focused row').toEqual(['b']);
+  });
+
+  it('does not scroll when the move is dropped because the focus went to another element', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const scrollToItem = vi.fn();
+    const tree = createTree<string>({
+      rootItemId: 'root',
+      getItemName: (item) => item.getItemData(),
+      isItemFolder: () => false,
+      dataLoader: { getItem: (id) => id, getChildren: (id) => (id === 'root' ? ['a', 'b'] : []) },
+      features: [syncDataLoaderFeature, deferredFocusFeature],
+      scrollToItem,
+    });
+    tree.setMounted(true);
+    tree.rebuildTree();
+    const editor = document.body.appendChild(document.createElement('textarea'));
+    tree.getItemInstance('b').setFocused();
+    tree.updateDomFocus();
+    editor.focus();
+    vi.advanceTimersByTime(1_000);
+    expect(scrollToItem, 'no scroll for a dropped move').not.toHaveBeenCalled();
   });
 });
 

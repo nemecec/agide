@@ -25,6 +25,7 @@ import { openFolderInbox } from './tree/inboxMenu';
 import { swarmMenuEntries } from './tree/swarmMenu';
 import { addMenuTypes } from './tree/addMenu';
 import { createSurfaceLeaf } from './tree/createLeaf';
+import { deferredFocusFeature } from './tree/deferredFocus';
 import { removalPrompt } from './tree/removeConfirm';
 import { LeafDecorations } from './tree/leafDecorations';
 import { indexTree, isWithin, ROOT_ID, type TreeIndex } from './treeModel';
@@ -46,6 +47,12 @@ const ROW_INSET = 4;
 /** Disclosure slot, icon slot and the two gaps between them and the title. */
 const TITLE_OFFSET = 16 + 6 + 16 + 6;
 
+/** A new node to rename once it shows, and the element that had the focus when the user asked for the node. */
+interface RenameRequest {
+  readonly id: NodeId;
+  readonly focus: Element | null;
+}
+
 interface TreePaneProps {
   /** The nodes from `useTreeNodes`. */
   readonly nodes: readonly TreeNode[];
@@ -63,7 +70,7 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
   const [surfaceTypes, setSurfaceTypes] = useState<SurfaceTypeInfo[]>([]);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const pendingRename = useRef<NodeId | null>(null);
+  const pendingRename = useRef<RenameRequest | null>(null);
   const { showFinished } = useAgentsView();
 
   useEffect(() => {
@@ -122,19 +129,40 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
       dragAndDropFeature,
       keyboardDragAndDropFeature,
       renamingFeature,
+      deferredFocusFeature,
     ],
   });
 
-  useEffect(() => {
-    tree.rebuildTree();
-    const id = pendingRename.current;
-    if (id && index.byId.has(id)) {
-      pendingRename.current = null;
+  /** Opens the rename box of a new node, unless the user has since started another rename or gone to an element outside the tree. */
+  const startRenaming = useCallback(
+    ({ id, focus }: RenameRequest) => {
+      const active = document.activeElement;
+      const leftTree = active !== null && active !== document.body && active !== focus && !tree.getElement()?.contains(active);
+      if (tree.getState().renamingItem || leftTree) return;
       const item = tree.getItemInstance(id);
       item.setFocused();
       item.startRenaming();
+    },
+    [tree],
+  );
+
+  /** A new node starts in rename mode: at once when its `tree.*` event came before the answer, else when the event comes. */
+  const renameWhenShown = useCallback(
+    (request: RenameRequest) => {
+      if (indexRef.current.byId.has(request.id)) startRenaming(request);
+      else pendingRename.current = request;
+    },
+    [startRenaming],
+  );
+
+  useEffect(() => {
+    tree.rebuildTree();
+    const request = pendingRename.current;
+    if (request && index.byId.has(request.id)) {
+      pendingRename.current = null;
+      startRenaming(request);
     }
-  }, [tree, index]);
+  }, [tree, index, startRenaming]);
 
   useEffect(
     () =>
@@ -156,6 +184,8 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
 
   const create = useCallback(
     async (parentId: NodeId | null, kind: 'folder' | { surfaceType: string; label: string }) => {
+      pendingRename.current = null;
+      const focus = document.activeElement;
       if (parentId) tree.getItemInstance(parentId).expand();
       const where = parentId === null ? {} : { parentId };
       const title = kind === 'folder' ? 'New folder' : `New ${kind.label.toLowerCase()}`;
@@ -170,17 +200,17 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
       }
       if (kind === 'folder') {
         const created = await run<TreeNode>('ui_create_folder', { title, ...where });
-        if (created) pendingRename.current = created.id;
+        if (created) renameWhenShown({ id: created.id, focus });
         return;
       }
       const leaf = await createSurfaceLeaf({ surfaceType: kind.surfaceType, title, parentId });
       if ('error' in leaf) setError(leaf.error);
       else {
         setError(null);
-        pendingRename.current = leaf.id;
+        renameWhenShown({ id: leaf.id, focus });
       }
     },
-    [run, tree, onOpen],
+    [run, tree, onOpen, renameWhenShown],
   );
 
   const remove = useCallback(
@@ -254,6 +284,8 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
                 style={{ paddingLeft: ROW_INSET + level * INDENT }}
                 onContextMenu={(event) => {
                   item.setFocused();
+                  // The menu gives the focus back to the element that had it, and a rename box is gone once the menu has the focus.
+                  if (item.isRenaming()) item.getElement()?.focus();
                   openMenu(event, item);
                 }}
                 onDoubleClick={() => (folder ? toggle(item) : undefined)}
