@@ -429,11 +429,16 @@ test('shows the changes since the previous changeset: the chip, no line comment,
   await expect(id('review-since-chip'), 'the chip says what the old side is').toBeVisible();
   await expect(id('review-file-threads').getByTestId('review-thread').filter({ hasText: 'Why was the check removed?' }), 'the old-side thread moved above line one').toBeVisible();
   await expect(page.locator('[data-testid="diff-view"] .editor.original').getByTestId('review-thread'), 'nothing is drawn on the old side').toHaveCount(0);
-  const placed = await thread.evaluate((node) => {
-    const line = node.closest('.editor')?.querySelector('.view-line');
-    return line === null || line === undefined ? false : node.getBoundingClientRect().bottom <= line.getBoundingClientRect().top + 1;
-  });
-  expect(placed, 'the thread sits above the first line of the editor').toBe(true);
+  await expect
+    .poll(
+      () =>
+        thread.evaluate((node) => {
+          const line = node.closest('.editor')?.querySelector('.view-line');
+          return line === null || line === undefined ? false : node.getBoundingClientRect().bottom <= line.getBoundingClientRect().top + 1;
+        }),
+      { message: 'the thread sits above the first line of the editor, once the editor has drawn its lines' },
+    )
+    .toBe(true);
   await clickControl(thread.getByTestId('review-thread-resolve'), 'Resolve above line one');
   await expect(thread, 'resolved above line one').toHaveAttribute('data-state', 'resolved');
 
