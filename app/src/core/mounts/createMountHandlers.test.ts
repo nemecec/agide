@@ -522,49 +522,226 @@ describe('an agent writing a mounted file', () => {
   });
 });
 
-describe('a session with an open request on a mount', () => {
+describe('a session with several files of a mount', () => {
   const write = (mount: Mount, path: string, text: string, session = 's1') => call('mount_write', { mountId: mount.id, path, text, expectedSha256: null }, agent(session));
+  const read = (mount: Mount, path: string, session = 's1', extra: Record<string, unknown> = {}) => call('mount_read', { mountId: mount.id, path, ...extra }, agent(session));
+  const list = (mount: Mount, path: string, session = 's1') => call('mount_list_dir', { mountId: mount.id, path }, agent(session));
+  const messages = (): string[] => rig.inbox.list({ kinds: ['approval'] }).map((item) => item.message).sort();
 
-  it('refuses a second write of another path while the first waits, naming the open request, and runs only the first after the allow', async () => {
+  it('raises a request for each file written, decides each on its own, and writes only the file that was allowed', async () => {
     const mount = await openMount({ files: {} });
     const first = pending(await write(mount, 'first.md', 'first text'));
-    const second = failure(write(mount, 'second.md', 'second text'));
-    expect(await second, 'the second write is refused').toEqual({ code: 'refused', reason: undefined });
-    await expect(write(mount, 'second.md', 'second text'), 'the message names the open request and how to wait for it').rejects.toThrow(`access request ${first.requestId} for first.md in this mount is open; wait for its result with access_request_result`);
-    expect(items(), 'one card').toBe(1);
+    const second = pending(await write(mount, 'second.md', 'second text'));
+    expect(items(), 'one card per file').toBe(2);
+    expect(first.requestId, 'two requests').not.toBe(second.requestId);
+    expect(record(first.requestId).target, 'the target is the mount and the path of the file').toMatchObject({ kind: 'mount', id: mount.id, path: 'first.md' });
+    expect(record(second.requestId).target.path, 'the other request has its own path').toBe('second.md');
     await decide(first.requestId, 'once');
-    expect(rig.fs.read(`${rig.root}/first.md`), 'the first file').toBe('first text');
-    expect(rig.fs.read(`${rig.root}/second.md`), 'no second file').toBeUndefined();
-    pending(await write(mount, 'second.md', 'second text'));
-    expect(items(), 'once the first is decided, the second raises its own card').toBe(2);
+    expect(rig.fs.read(`${rig.root}/first.md`), 'the allowed file').toBe('first text');
+    expect(rig.fs.read(`${rig.root}/second.md`), 'the other file waits for its own decision').toBeUndefined();
+    expect(record(second.requestId).state, 'its request is still open').toBe('pending');
+    await decide(second.requestId, 'deny');
+    expect(rig.fs.read(`${rig.root}/second.md`), 'a deny writes nothing').toBeUndefined();
   });
 
-  it('joins the same write to the open request', async () => {
+  it('joins the same write to the open request, and refuses another text for the same file naming the open request', async () => {
     const mount = await openMount({ files: {} });
     const first = pending(await write(mount, 'new.md', 'text'));
     const again = pending(await write(mount, 'new.md', 'text'));
     expect(again.requestId, 'the same request').toBe(first.requestId);
-    expect(await failure(write(mount, 'new.md', 'other text')), 'another text for the same path is another write').toMatchObject({ code: 'refused' });
+    await expect(write(mount, 'new.md', 'other text'), 'the message names the open request and how to wait for it').rejects.toThrow(`access request ${first.requestId} for new.md in this mount is open; wait for its result with access_request_result`);
+    const refused = await failure(write(mount, 'new.md', 'other text'));
+    expect(refused.code, 'another input for the same file is refused').toBe('refused');
     pending(await write(mount, 'other.md', 'text', 's2'));
     expect(items(), 'another session has its own request').toBe(2);
+    expect(outcomes().filter((outcome) => outcome.endsWith(':error')), 'the refused calls are logged as errors').toEqual(['mount_write:error', 'mount_write:error']);
   });
 
-  it('refuses a read of another path, and a listing, while a read waits, and joins the same read', async () => {
+  it('carries the id of the open request in the details of the refusal', async () => {
+    const mount = await openMount({ files: { 'a.md': 'alpha' } });
+    const first = pending(await read(mount, 'a.md'));
+    try {
+      await read(mount, 'a.md', 's1', { offset: 2 });
+      expect.fail('the call should have been refused');
+    } catch (error) {
+      expect((error as CommandError).details, 'the details name the request').toEqual({ requestId: first.requestId });
+    }
+  });
+
+  it('raises a request for each file read and each folder listed, with a sentence for the read and another for the listing', async () => {
     const mount = await openMount({ files: { 'exists.md': 'exists', 'secret.md': 'secret' } });
-    const first = pending(await call('mount_read', { mountId: mount.id, path: 'exists.md' }, agent()));
-    expect(await failure(call('mount_read', { mountId: mount.id, path: 'secret.md' }, agent())), 'another file').toMatchObject({ code: 'refused' });
-    expect(await failure(call('mount_list_dir', { mountId: mount.id, path: '' }, agent())), 'a listing').toMatchObject({ code: 'refused' });
-    expect(pending(await call('mount_read', { mountId: mount.id, path: 'exists.md' }, agent())).requestId, 'the same read joins').toBe(first.requestId);
+    const first = pending(await read(mount, 'exists.md'));
+    const second = pending(await read(mount, 'secret.md'));
+    const listing = pending(await list(mount, ''));
+    expect(new Set([first.requestId, second.requestId, listing.requestId]).size, 'three requests').toBe(3);
+    expect(messages(), 'two reads and a listing, without a path').toEqual(['Build asks to list a folder of a mount', 'Build asks to read a file in a mount', 'Build asks to read a file in a mount']);
+    expect(JSON.stringify(rig.inbox.list({ kinds: ['approval'] })), 'no path in the items').not.toContain('secret.md');
+    expect(pending(await read(mount, 'exists.md')).requestId, 'the same read joins').toBe(first.requestId);
+    expect(pending(await list(mount, '')).requestId, 'the same listing joins').toBe(listing.requestId);
+    expect(await failure(read(mount, 'exists.md', 's1', { maxChars: 3 })), 'another range of the same file').toMatchObject({ code: 'refused' });
     await decide(first.requestId, 'once');
     const result = await rig.broker.result({ kind: 'mcp', sessionId: 's1', folderId: rig.folderId }, first.requestId, 0, new AbortController().signal);
     expect(result, 'the allowed read is the first file').toMatchObject({ state: 'allowed', result: { path: 'exists.md', text: 'exists' } });
-    expect(outcomes().filter((outcome) => outcome.endsWith(':error')), 'the refused calls are logged as errors').toEqual(['mount_read:error', 'mount_list_dir:error']);
+    expect(record(second.requestId).state, 'the other file stays open').toBe('pending');
+    expect(outcomes().filter((outcome) => outcome.endsWith(':error')), 'only the refused call is an error').toEqual(['mount_read:error']);
   });
 
-  it('stops following the broker when disposed', async () => {
+  it('keys a request by the lexical path, so `.` components, doubled and trailing separators are the same file', async () => {
+    const mount = await openMount({ files: {} });
+    const first = pending(await read(mount, 'docs/a.md'));
+    for (const same of ['docs/./a.md', 'docs//a.md', 'docs/b/../a.md']) {
+      expect(await failure(read(mount, same)), `${same} is the same file, with another input`).toMatchObject({ code: 'refused' });
+    }
+    expect(items(), 'no second card for the same file').toBe(1);
+    expect(record(first.requestId).input['path'], 'the stored input keeps the path as the tool had it').toBe('docs/a.md');
+  });
+
+  it('keys the composed and the decomposed spelling of a name as two paths: two requests and two grants, since a key is never coarser than the file', async () => {
+    const mount = await openMount({ files: {} });
+    const composed = `caf${String.fromCodePoint(0xe9)}.md`;
+    const decomposed = `cafe${String.fromCodePoint(0x301)}.md`;
+    const first = pending(await read(mount, composed));
+    const second = pending(await read(mount, decomposed));
+    expect(first.requestId, 'the two spellings are two requests').not.toBe(second.requestId);
+    expect(items(), 'a card for each spelling').toBe(2);
+    expect(record(first.requestId).target.path, 'the key keeps the composed spelling').toBe(composed);
+    expect(record(second.requestId).target.path, 'the key keeps the decomposed spelling').toBe(decomposed);
+    await decide(first.requestId, 'session');
+    await decide(second.requestId, 'session');
+    expect(rig.broker.grants('s1').map((grant) => grant.target.path), 'a grant for each spelling').toEqual([composed, decomposed]);
+  });
+
+  it('lets a session read the granted path at once and asks for another file of the mount', async () => {
+    const mount = await openMount({ files: { 'a.md': 'alpha', 'b.md': 'bravo' } });
+    const first = pending(await read(mount, 'a.md'));
+    await decide(first.requestId, 'session');
+    expect(await read(mount, 'a.md'), 'the granted file needs no card').toMatchObject({ text: 'alpha' });
+    expect(items(), 'no new item').toBe(1);
+    pending(await read(mount, 'b.md'));
+    expect(items(), 'the other file raises its own card').toBe(2);
+    expect(rig.broker.grants('s1').map((grant) => grant.target.path), 'the grant is listed with its path').toEqual(['a.md']);
+    pending(await read(mount, 'a.md', 's2'));
+  });
+
+  it('lets a grant for a folder cover that folder listing and not a file below it', async () => {
+    const mount = await openMount({ files: { 'docs/a.md': 'alpha' } });
+    const first = pending(await list(mount, 'docs'));
+    await decide(first.requestId, 'session');
+    const listing = (await list(mount, 'docs')) as { entries: { name: string }[] };
+    expect(listing.entries.map((entry) => entry.name), 'the listing of the granted folder').toEqual(['a.md']);
+    pending(await read(mount, 'docs/a.md'));
+    expect(items(), 'a file below the folder asks').toBe(2);
+  });
+
+  it('quiets a denied read for its path only, so other files of the mount can still be asked', async () => {
+    const mount = await openMount({ files: { 'a.md': 'alpha', 'b.md': 'bravo' } });
+    const first = pending(await read(mount, 'a.md'));
+    await decide(first.requestId, 'deny', 'not this one');
+    expect(await failure(read(mount, 'a.md')), 'the denied file is refused without a card').toEqual({ code: 'refused', reason: undefined });
+    expect(items(), 'no new item for it').toBe(1);
+    pending(await read(mount, 'b.md'));
+    expect(items(), 'another file raises its own card').toBe(2);
+  });
+
+  it('lets a session write the granted file at once while the mount is read-write, asks for another file, and ends every write grant at the switch to read-only', async () => {
+    const mount = await openMount({ write: true, files: { 'a.md': 'v1', 'b.md': 'w1' } });
+    const first = pending(await call('mount_write', { mountId: mount.id, path: 'a.md', text: 'v2', expectedSha256: sha('v1') }, agent()));
+    await decide(first.requestId, 'session');
+    const second = pending(await call('mount_write', { mountId: mount.id, path: 'b.md', text: 'w2', expectedSha256: sha('w1') }, agent()));
+    expect(rig.fs.read(`${rig.root}/b.md`), 'the other file waits for a card').toBe('w1');
+    await decide(second.requestId, 'session');
+    expect(rig.broker.grants('s1').map((grant) => grant.target.path).sort(), 'a grant for each file').toEqual(['a.md', 'b.md']);
+    expect(await call('mount_write', { mountId: mount.id, path: 'a.md', text: 'v3', expectedSha256: sha('v2') }, agent()), 'the granted file needs no card').toMatchObject({ status: 'written', path: 'a.md' });
+    await call('mount_set_mode', { mountId: mount.id, mode: 'read' }, ui);
+    expect(rig.broker.grants('s1'), 'the switch ends the grants of every file').toEqual([]);
+  });
+
+  it('meets the checks of a read for a file under a read grant only, so a write to another file with a wrong hash raises its own request', async () => {
+    const mount = await openMount({ write: true, files: { 'a.md': 'alpha', 'b.md': 'bravo' } });
+    const granted = pending(await read(mount, 'a.md'));
+    await decide(granted.requestId, 'session');
+    expect(await failure(call('mount_write', { mountId: mount.id, path: 'a.md', text: 'x', expectedSha256: sha('stale') }, agent())), 'under the read grant the stale hash is answered before a request').toEqual({ code: 'failed', reason: 'conflict' });
+    expect(await failure(call('mount_write', { mountId: mount.id, path: 'a.md', text: 'x', expectedSha256: null }, agent())), 'under the read grant an existing file is answered before a request').toEqual({ code: 'failed', reason: 'conflict' });
+    const stale = pending(await call('mount_write', { mountId: mount.id, path: 'b.md', text: 'x', expectedSha256: sha('stale') }, agent()));
+    expect(record(stale.requestId), 'another file with a wrong hash gets a request for that file').toMatchObject({ action: 'mount.write', target: { path: 'b.md' } });
+    const exists = pending(await call('mount_write', { mountId: mount.id, path: 'b.md', text: 'y', expectedSha256: null }, agent('s2')));
+    expect(record(exists.requestId), 'another file said not to exist gets a request too, without telling that it exists').toMatchObject({ action: 'mount.write', target: { path: 'b.md' } });
+  });
+
+  it('revokes every write grant of the session on the mount when a write finds the mount read-only that nobody told the broker about', async () => {
+    const mount = await openMount({ write: true, files: { 'a.md': 'v1', 'b.md': 'w1' } });
+    for (const [path, text] of [['a.md', 'v1'], ['b.md', 'w1']] as const) {
+      const asked = pending(await call('mount_write', { mountId: mount.id, path, text: `${text}x`, expectedSha256: sha(text) }, agent()));
+      await decide(asked.requestId, 'session');
+    }
+    expect(rig.broker.grants('s1'), 'a write grant for each file').toHaveLength(2);
+    rig.mounts.setMode(mount.id, 'read');
+    pending(await call('mount_write', { mountId: mount.id, path: 'a.md', text: 'again', expectedSha256: sha('v1x') }, agent()));
+    expect(rig.broker.grants('s1'), 'the grant of the other file went with it').toEqual([]);
+  });
+
+  it('ends the read grants of every path when the user switches the access off, and leaves the quiet deny of a path', async () => {
+    const mount = await openMount({ files: { 'a.md': 'alpha', 'b.md': 'bravo', 'c.md': 'charlie' } });
+    for (const path of ['a.md', 'b.md']) {
+      const asked = pending(await read(mount, path));
+      await decide(asked.requestId, 'session');
+    }
+    const denied = pending(await read(mount, 'c.md'));
+    await decide(denied.requestId, 'deny');
+    expect(rig.broker.grants('s1'), 'two grants and a quiet deny').toHaveLength(3);
+    await call('mount_set_agent_access', { mountId: mount.id, access: 'off' }, ui);
+    expect(rig.broker.grants('s1').map((grant) => `${grant.target.path}/${grant.effect}`), 'only the quiet deny stays').toEqual(['c.md/deny']);
+  });
+
+  it('sets the access of the whole mount with always on a card, so another file reads at once', async () => {
+    const mount = await openMount({ files: { 'a.md': 'alpha', 'b.md': 'bravo' } });
+    const first = pending(await read(mount, 'a.md'));
+    await decide(first.requestId, 'always');
+    expect(rig.mounts.get(mount.id)?.agentAccess, 'the mount reads as on').toBe('read');
+    expect(await read(mount, 'b.md', 's2'), 'another file of the mount, another session').toMatchObject({ text: 'bravo' });
+  });
+
+  it('tells the card the path in the detail of each request', async () => {
+    const mount = await openMount({ files: { 'a.md': 'alpha' } });
+    const asked = pending(await read(mount, 'a.md'));
+    expect(await rig.broker.detail(asked.requestId), 'the path of the request, with the title of the mount').toEqual({ targetTitle: mount.title, path: 'a.md' });
+  });
+
+  it('shows the card the lexical path that the grant covers, not the path as the tool had it', async () => {
+    const mount = await openMount({ write: true, files: { 'private/pay.md': 'salary', 'public/x/note.md': 'n' } });
+    const tricky = 'public/x/../../private/pay.md';
+    const asked = pending(await read(mount, tricky));
+    expect(record(asked.requestId).input['path'], 'the stored input keeps the tool path').toBe(tricky);
+    expect(await rig.broker.detail(asked.requestId), 'a read card shows the path the request is keyed by').toEqual({ targetTitle: mount.title, path: 'private/pay.md' });
+    const listing = pending(await list(mount, 'public/x/../../private/'));
+    expect(await rig.broker.detail(listing.requestId), 'a listing card shows the lexical folder').toEqual({ targetTitle: mount.title, path: 'private' });
+    const written = pending(await call('mount_write', { mountId: mount.id, path: tricky, text: 'raise', expectedSha256: sha('salary') }, agent('s2')));
+    expect(await rig.broker.detail(written.requestId), 'a write card shows the lexical path with its diff').toEqual({ targetTitle: mount.title, path: 'private/pay.md', diff: { before: 'salary', after: 'raise', sha256: sha('salary') } });
+    rig.tree.remove(mount.nodeId);
+    expect(await rig.broker.detail(written.requestId), 'the card of a write for a mount that is gone still shows the lexical path').toEqual({ targetTitle: '', path: 'private/pay.md' });
+  });
+
+  it('counts each file toward the open limit and tells a read how to ask less often', async () => {
+    const files = Object.fromEntries(['a', 'b', 'c', 'd', 'e', 'f'].map((name) => [`${name}.md`, name]));
+    const mount = await openMount({ files });
+    for (const name of ['a', 'b', 'c', 'd', 'e']) pending(await read(mount, `${name}.md`));
+    const limited = await failure(read(mount, 'f.md'));
+    expect(limited.code, 'the sixth file of the session').toBe('limit_reached');
+    await expect(read(mount, 'f.md')).rejects.toThrow(
+      "At most 5 access requests of a session stay open. Wait with access_request_result, or ask the user to let agents read this mount (Always on a card, or the mount's settings).",
+    );
+  });
+
+  it('stops following the broker when disposed, so the refusal of another input comes from the broker without the id in the details', async () => {
     const mount = await openMount({ files: {} });
     rig.handlers.dispose();
-    const first = pending(await write(mount, 'first.md', 'first text'));
-    expect(pending(await write(mount, 'second.md', 'second text')).requestId, 'without the following the broker joins the second call to the first request').toBe(first.requestId);
+    pending(await write(mount, 'first.md', 'first text'));
+    try {
+      await write(mount, 'first.md', 'other text');
+      expect.fail('the broker should have refused the call');
+    } catch (error) {
+      expect((error as CommandError).code, 'the broker refuses another input for the same file').toBe('refused');
+      expect((error as CommandError).details, 'the handler no longer pre-checks, so the details are empty').toBeUndefined();
+    }
   });
 });

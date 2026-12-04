@@ -1,7 +1,7 @@
 import { CommandError, type CommandContext, type CommandErrorCode } from '../commands/types';
 import type { AccessCommandHandlers } from './accessCommands';
 import type { AccessSettings } from './settings';
-import { AccessError, type AccessBroker, type AccessDecision, type AccessErrorCode, type AccessExpected } from './types';
+import { accessPathOf, AccessError, type AccessBroker, type AccessDecision, type AccessErrorCode, type AccessExpected } from './types';
 
 export interface AccessHandlerDeps {
   readonly broker: AccessBroker;
@@ -57,9 +57,9 @@ export function createAccessHandlers(deps: AccessHandlerDeps): AccessCommandHand
       return mapped(() => broker.decide(input.requestId, decision, Object.keys(expected).length === 0 ? undefined : expected));
     },
     grantsList: (input) => broker.grants(input.sessionId),
-    grantRevoke: (input) => {
-      const held = broker.grants(input.sessionId).some((grant) => grant.action === input.action && grant.target.id === input.targetId);
-      broker.revoke(input);
+    grantRevoke: ({ sessionId, action, targetId, path }) => {
+      const held = broker.grants(sessionId).some((grant) => grant.action === action && grant.target.id === targetId && (path === undefined || accessPathOf(grant.target) === path));
+      broker.revoke({ sessionId, action, targetId, ...(path === undefined ? {} : { path }) });
       return { revoked: held };
     },
   };

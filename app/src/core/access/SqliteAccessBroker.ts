@@ -7,6 +7,7 @@ import type { SessionId } from '../session/types';
 import type { Database } from '../store/index';
 import { AccessGrants } from './AccessGrants';
 import { AccessRequestStore } from './AccessRequestStore';
+import { accessDedupeKey, sameStoredInput } from './accessKey';
 import type { AccessSettings } from './settings';
 import {
   ACCESS_ITEM_ORIGIN,
@@ -20,6 +21,8 @@ import {
   AccessRefusal,
   accessContextLine,
   accessNoticeLine,
+  accessOpenLimitText,
+  accessPathOf,
   OPEN_AFTER_SESSION_EXIT,
   PERFORM_AT_DECISION,
   QUIET_DENY_ACTIONS,
@@ -130,7 +133,7 @@ export class SqliteAccessBroker implements AccessBroker {
   }
 
   check(sessionId: SessionId, action: AccessAction, target: AccessTarget): AccessCheck {
-    const grant = this.grantStore.find(sessionId, action, target.id);
+    const grant = this.grantStore.find(sessionId, action, target.id, accessPathOf(target));
     if (grant === undefined) return 'ask';
     return grant.effect === 'allow' ? 'allow' : 'quiet_deny';
   }
@@ -138,7 +141,10 @@ export class SqliteAccessBroker implements AccessBroker {
   async request<R>(caller: Caller & { kind: 'mcp' }, action: AccessAction, target: AccessTarget, input: Record<string, unknown>, signal: AbortSignal): Promise<R | AccessCallResult> {
     const handler = this.handlers.get(action);
     if (!handler) throw new AccessError('invalid', `no owner handles ${action}`);
-    const open = this.fresh(this.store.findOpen(caller.sessionId, action, target.id));
+    const open = this.fresh(this.store.findOpen(caller.sessionId, action, target.id, accessPathOf(target)));
+    if (open !== undefined && target.kind === 'mount' && !sameStoredInput(open.input, input)) {
+      throw new AccessError('refused', `access request ${open.requestId} for this file is open with another input; wait for its result with access_request_result`);
+    }
     return this.wait<R>(open ?? this.open(caller, handler, target, input), signal);
   }
 
@@ -202,8 +208,8 @@ export class SqliteAccessBroker implements AccessBroker {
     return this.grantStore.all(sessionId);
   }
 
-  revoke(grant: { sessionId: SessionId; action: AccessAction; targetId: string }): void {
-    this.grantStore.revoke(grant.sessionId, grant.action, grant.targetId);
+  revoke(grant: { sessionId: SessionId; action: AccessAction; targetId: string; path?: string }): void {
+    this.grantStore.revoke(grant.sessionId, grant.action, grant.targetId, grant.path);
   }
 
   withdrawTarget(targetId: string): void {
@@ -275,12 +281,12 @@ export class SqliteAccessBroker implements AccessBroker {
 
   private open(caller: Caller & { kind: 'mcp' }, handler: AccessActionHandler, target: AccessTarget, input: Record<string, unknown>): AccessRequestRecord {
     const { sessionId } = caller;
-    if (this.store.countOpen(sessionId) >= ACCESS_OPEN_PER_SESSION) throw new AccessError('limit_reached', `at most ${ACCESS_OPEN_PER_SESSION} access requests of a session stay open`);
+    if (this.store.countOpen(sessionId) >= ACCESS_OPEN_PER_SESSION) throw new AccessError('limit_reached', accessOpenLimitText(handler.action));
     const created = this.now();
     const since = new Date(created.getTime() - ACCESS_WINDOW_MS).toISOString();
     if (this.store.countSince(sessionId, since) >= ACCESS_REQUESTS_PER_WINDOW) throw new AccessError('limit_reached', 'too many access requests in a short time');
 
-    const itemId = this.postItem(caller, handler.action, target);
+    const itemId = this.postItem(caller, handler, target, input);
     const record: AccessRequestRecord = {
       requestId: itemId,
       sessionId,
@@ -302,8 +308,9 @@ export class SqliteAccessBroker implements AccessBroker {
   }
 
   /** Posts the approval item of app text. An open item with the key that belongs to no pending request is replaced. */
-  private postItem(caller: Caller & { kind: 'mcp' }, action: AccessAction, target: AccessTarget): string {
-    const text = ACCESS_ITEM_TEXT[action];
+  private postItem(caller: Caller & { kind: 'mcp' }, handler: AccessActionHandler, target: AccessTarget, input: Record<string, unknown>): string {
+    const { action } = handler;
+    const text = handler.itemText?.(input) ?? ACCESS_ITEM_TEXT[action];
     const title = cleanLine(this.options.sessionTitle(caller.sessionId) ?? 'A session');
     const post = (): { item: { id: string }; coalesced: boolean } =>
       this.options.inbox.post({
@@ -317,7 +324,7 @@ export class SqliteAccessBroker implements AccessBroker {
         message: `${title.slice(0, Math.max(1, MESSAGE_MAX - text.length - 1))} ${text}`,
         textAuthor: 'app',
         payload: { action, targetKind: target.kind, targetId: target.id },
-        dedupeKey: `access:${caller.sessionId}:${action}:${target.id}`,
+        dedupeKey: accessDedupeKey(caller.sessionId, action, target),
       });
     const first = post();
     if (!first.coalesced || this.store.get(first.item.id) === undefined) return first.item.id;

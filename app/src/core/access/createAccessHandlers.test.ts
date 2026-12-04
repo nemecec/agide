@@ -161,3 +161,58 @@ describe('access_request_get, access_grants_list and access_grant_revoke', () =>
     expect(broker.check('s1', 'note.read', target), 'the next read asks again').toBe('ask');
   });
 });
+
+describe('access_grant_revoke over the files of a mount', () => {
+  const mountHandler: AccessActionHandler = {
+    action: 'mount.read',
+    offered: () => ['once', 'session'],
+    detail: () => Promise.resolve({ targetTitle: 'Vault' }),
+    perform: () => Promise.resolve({ text: 'content' }),
+  };
+  const mountTarget = (path: string): AccessTarget => ({ kind: 'mount', id: 'm1', nodeId: target.nodeId, path });
+
+  async function grantRead(path: string): Promise<void> {
+    const asked = (await broker.request(agent(), 'mount.read', mountTarget(path), { path }, new AbortController().signal)) as { requestId: string };
+    await broker.decide(asked.requestId, { allow: 'session' });
+  }
+
+  beforeEach(() => {
+    broker.register(mountHandler);
+  });
+
+  it('revokes the grant of the named path only, and reports that it ended one', async () => {
+    await grantRead('a.md');
+    await grantRead('b.md');
+    expect(await registry.invoke('access_grant_revoke', { sessionId: 's1', action: 'mount.read', targetId: 'm1', path: 'a.md' }, ui), 'the grant of a.md ends').toEqual({ ok: true, value: { revoked: true } });
+    expect(broker.check('s1', 'mount.read', mountTarget('a.md')), 'a.md asks again').toBe('ask');
+    expect(broker.check('s1', 'mount.read', mountTarget('b.md')), 'b.md is still granted').toBe('allow');
+  });
+
+  it('reports no grant ended for a path that holds none, although another path of the mount does', async () => {
+    await grantRead('a.md');
+    expect(await registry.invoke('access_grant_revoke', { sessionId: 's1', action: 'mount.read', targetId: 'm1', path: 'zzz.md' }, ui), 'nothing to revoke at that path').toEqual({ ok: true, value: { revoked: false } });
+    expect(broker.check('s1', 'mount.read', mountTarget('a.md')), 'the grant of a.md stays').toBe('allow');
+  });
+
+  it('revokes every grant of the session, action and mount when the command names no path', async () => {
+    await grantRead('a.md');
+    await grantRead('b.md');
+    expect(await registry.invoke('access_grant_revoke', { sessionId: 's1', action: 'mount.read', targetId: 'm1' }, ui), 'both grants end').toEqual({ ok: true, value: { revoked: true } });
+    expect(broker.grants('s1'), 'none is left').toEqual([]);
+    expect(await registry.invoke('access_grant_revoke', { sessionId: 's1', action: 'mount.read', targetId: 'm1' }, ui), 'a second revoke finds none').toEqual({ ok: true, value: { revoked: false } });
+  });
+
+  it('takes an empty path for the root of the mount and refuses a path that is not text, one that is too long and an unknown key', async () => {
+    await grantRead('');
+    await grantRead('a.md');
+    expect(await registry.invoke('access_grant_revoke', { sessionId: 's1', action: 'mount.read', targetId: 'm1', path: '' }, ui), 'the root grant ends').toEqual({ ok: true, value: { revoked: true } });
+    expect(broker.check('s1', 'mount.read', mountTarget('a.md')), 'the grant of a file stays').toBe('allow');
+    expect(codeOf(await registry.invoke('access_grant_revoke', { sessionId: 's1', action: 'mount.read', targetId: 'm1', path: 7 }, ui)), 'a number').toBe('invalid_input');
+    expect(codeOf(await registry.invoke('access_grant_revoke', { sessionId: 's1', action: 'mount.read', targetId: 'm1', path: 'x'.repeat(4097) }, ui)), 'above the length of a mount path').toBe('invalid_input');
+    const longest = 'x'.repeat(4096);
+    await grantRead(longest);
+    expect(await registry.invoke('access_grant_revoke', { sessionId: 's1', action: 'mount.read', targetId: 'm1', path: longest }, ui), 'the longest path a tool takes can be revoked').toEqual({ ok: true, value: { revoked: true } });
+    expect(codeOf(await registry.invoke('access_grant_revoke', { sessionId: 's1', action: 'mount.read', targetId: 'm1', file: 'a.md' }, ui)), 'a key that is not in the schema').toBe('invalid_input');
+  });
+});
+

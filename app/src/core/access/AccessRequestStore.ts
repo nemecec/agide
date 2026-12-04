@@ -2,6 +2,7 @@ import type { SessionId } from '../session/types';
 import { migrate, type Database } from '../store/index';
 import { ACCESS_MODULE, accessMigrations } from './accessMigrations';
 import {
+  accessPathOf,
   ACCESS_MESSAGE_MAX_CHARS,
   type AccessAction,
   type AccessCallState,
@@ -18,6 +19,7 @@ interface Row {
   action: AccessAction;
   target_kind: 'note' | 'mount';
   target_id: string;
+  target_path: string;
   target_node_id: string;
   input: string;
   offered: string;
@@ -38,7 +40,7 @@ function toRecord(row: Row): AccessRequestRecord {
     requestId: row.item_id,
     sessionId: row.session_id,
     action: row.action,
-    target: { kind: row.target_kind, id: row.target_id, nodeId: row.target_node_id },
+    target: { kind: row.target_kind, id: row.target_id, nodeId: row.target_node_id, ...(row.target_kind === 'mount' ? { path: row.target_path } : {}) },
     input: JSON.parse(row.input) as Record<string, unknown>,
     offered: JSON.parse(row.offered) as AccessScope[],
     state: row.state,
@@ -72,8 +74,8 @@ export class AccessRequestStore {
   insert(record: AccessRequestRecord): void {
     this.db
       .prepare(
-        `INSERT INTO access_requests (item_id, session_id, action, target_kind, target_id, target_node_id, input, offered, call_state,
-           created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO access_requests (item_id, session_id, action, target_kind, target_id, target_path, target_node_id, input, offered,
+           call_state, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         record.requestId,
@@ -81,6 +83,7 @@ export class AccessRequestStore {
         record.action,
         record.target.kind,
         record.target.id,
+        accessPathOf(record.target),
         record.target.nodeId,
         JSON.stringify(record.input),
         JSON.stringify(record.offered),
@@ -95,11 +98,11 @@ export class AccessRequestStore {
     return row === undefined ? undefined : toRecord(row);
   }
 
-  /** The open request of the session for the action and the target, which a new call joins. */
-  findOpen(sessionId: SessionId, action: AccessAction, targetId: string): AccessRequestRecord | undefined {
+  /** The open request of the session for the action, the target and the path, which a new call joins. */
+  findOpen(sessionId: SessionId, action: AccessAction, targetId: string, path: string): AccessRequestRecord | undefined {
     const row = this.db
-      .prepare("SELECT * FROM access_requests WHERE session_id = ? AND action = ? AND target_id = ? AND state = 'pending' ORDER BY created_at LIMIT 1")
-      .get(sessionId, action, targetId) as Row | undefined;
+      .prepare("SELECT * FROM access_requests WHERE session_id = ? AND action = ? AND target_id = ? AND target_path = ? AND state = 'pending' ORDER BY created_at LIMIT 1")
+      .get(sessionId, action, targetId, path) as Row | undefined;
     return row === undefined ? undefined : toRecord(row);
   }
 
@@ -112,6 +115,7 @@ export class AccessRequestStore {
     return (this.db.prepare('SELECT count(*) AS n FROM access_requests WHERE session_id = ? AND created_at > ?').get(sessionId, since) as { n: number }).n;
   }
 
+  /** Open requests in order of age; a target id matches the requests of every path of a mount. */
   pending(filter: { readonly sessionId?: SessionId; readonly targetId?: string } = {}): AccessRequestRecord[] {
     const rows = this.db
       .prepare("SELECT * FROM access_requests WHERE state = 'pending' AND (?1 IS NULL OR session_id = ?1) AND (?2 IS NULL OR target_id = ?2) ORDER BY created_at")

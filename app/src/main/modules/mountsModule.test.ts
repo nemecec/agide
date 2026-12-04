@@ -233,7 +233,7 @@ describe('an agent and the mounts of the module', () => {
     const created = await invoke<Mount>(running, 'mount_create', { parentId: folder }, ui);
     const requested = await invoke<AccessCallResult & { access: 'pending' }>(running, 'mount_read', { mountId: created.id, path: 'a.md' }, agentOf(folder));
     expect(requested, 'access is off: the call raised a request').toMatchObject({ access: 'pending' });
-    expect(running.services.access.get(requested.requestId), 'on the broker, for mount.read').toMatchObject({ action: 'mount.read', target: { kind: 'mount', id: created.id, nodeId: created.nodeId }, offered: ['once', 'session', 'always'] });
+    expect(running.services.access.get(requested.requestId), 'on the broker, for mount.read').toMatchObject({ action: 'mount.read', target: { kind: 'mount', id: created.id, nodeId: created.nodeId, path: 'a.md' }, offered: ['once', 'session', 'always'] });
     await running.services.access.decide(requested.requestId, { allow: 'once' });
     const result = await running.services.access.result({ kind: 'mcp', sessionId: 's1', folderId: folder }, requested.requestId, 0, new AbortController().signal);
     expect(result, 'the read ran at the first result').toMatchObject({ state: 'allowed', result: { path: 'a.md', text: 'alpha', untrusted: true } });
@@ -261,7 +261,7 @@ describe('an agent and the mounts of the module', () => {
     expect(running.services.browser.observation.log({ nodeId: created.nodeId })[0], 'the write is in the log').toMatchObject({ kind: 'mount_write', outcome: 'allowed', origin: 'app:mounts' });
   });
 
-  it('has the requests of a mount end withdrawn when its leaf is removed, and announces the removal on the app bus', async () => {
+  it('has the requests of every file of a mount end withdrawn when its leaf is removed, and announces the removal on the app bus', async () => {
     const desktop = fakeDesktop();
     const running = await start();
     const events: AppEvent[] = [];
@@ -269,9 +269,13 @@ describe('an agent and the mounts of the module', () => {
     const folder = await folderOf(running);
     desktop.answers.push(vault);
     const created = await invoke<Mount>(running, 'mount_create', { parentId: folder }, ui);
-    const requested = await invoke<AccessCallResult & { access: 'pending' }>(running, 'mount_read', { mountId: created.id, path: 'a.md' }, agentOf(folder));
+    const first = await invoke<AccessCallResult & { access: 'pending' }>(running, 'mount_read', { mountId: created.id, path: 'a.md' }, agentOf(folder));
+    const second = await invoke<AccessCallResult & { access: 'pending' }>(running, 'mount_read', { mountId: created.id, path: 'b.md' }, agentOf(folder));
+    const listing = await invoke<AccessCallResult & { access: 'pending' }>(running, 'mount_list_dir', { mountId: created.id, path: '' }, agentOf(folder));
+    expect(new Set([first.requestId, second.requestId, listing.requestId]).size, 'each file and the folder have their own request').toBe(3);
+    expect(running.services.access.get(second.requestId)?.target.path, 'the path is kept by the broker of the module').toBe('b.md');
     await invoke(running, 'ui_remove_node', { nodeId: created.nodeId }, ui);
-    expect(running.services.access.get(requested.requestId)?.state, 'the request of the removed mount').toBe('withdrawn');
+    expect([first, second, listing].map((request) => running.services.access.get(request.requestId)?.state), 'the requests of every path of the removed mount').toEqual(['withdrawn', 'withdrawn', 'withdrawn']);
     expect(events, 'the removal crossed to the app bus').toContainEqual({ type: 'mount.removed', mountId: created.id, nodeId: created.nodeId });
     expect(running.services.mounts.get(created.id), 'the mount is gone').toBeUndefined();
   });

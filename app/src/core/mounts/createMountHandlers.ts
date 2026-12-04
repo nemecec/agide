@@ -1,4 +1,5 @@
-import { ACCESS_QUIET_DENY_TEXT, AccessError, type AccessAction, type AccessBroker, type AccessCallResult, type AccessRequestRecord } from '../access/types';
+import { sameStoredInput } from '../access/accessKey';
+import { accessPathOf, ACCESS_QUIET_DENY_TEXT, AccessError, type AccessAction, type AccessBroker, type AccessCallResult, type AccessRequestRecord, type AccessTarget } from '../access/types';
 import { CommandError, type CommandContext } from '../commands/types';
 import type { MountSettings } from '../notes/settings';
 import type { NoteCaller } from '../notes/types';
@@ -49,12 +50,6 @@ const LEXICAL_MESSAGES: Readonly<Partial<Record<Refusal, string>>> = {
   hidden: 'hidden files are not shown for this mount',
 };
 
-/** Two stored inputs of a request are the same call: the same keys with the same values. */
-function sameInput(a: Readonly<Record<string, unknown>>, b: Readonly<Record<string, unknown>>): boolean {
-  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
-  return [...keys].every((key) => a[key] === b[key]);
-}
-
 const agentOnly = (ctx: CommandContext): McpCaller => {
   if (ctx.caller.kind !== 'mcp') throw new CommandError('refused', 'this tool is for agents; the editor saves with mount_write_file');
   return ctx.caller;
@@ -64,8 +59,9 @@ const agentOnly = (ctx: CommandContext): McpCaller => {
  * The handlers of the mount commands (0044 section 4.4). The user's commands go to the service. An agent's tools check the
  * folder scope and every refusal first, then read through the mount's access setting, a session grant or an access
  * request of 0043 section 4.10, and write only after the user's decision. While a mount's access is off, and the session
- * holds no read grant, only the lexical and text refusals come before the request, so a path that exists and one that does
- * not look alike. The broker joins a call to the open request of its session, action and mount; a call with another input
+ * holds no read grant for the path, only the lexical and text refusals come before the request, so a path that exists and
+ * one that does not look alike. Each path of a mount has its own request, grant and quiet deny (0044 section 17). The
+ * broker joins a call to the open request of its session, action, mount and path; a call for that path with another input
  * is refused while that request is open, since it would get the first call's answer. `dispose` ends the following of the broker.
  */
 export function createMountHandlers(deps: MountHandlerDeps): MountCommandHandlers & { dispose(): void } {
@@ -73,24 +69,24 @@ export function createMountHandlers(deps: MountHandlerDeps): MountCommandHandler
   const now = deps.now ?? Date.now;
   const writes = new Map<string, number[]>();
   const openRequests = new Map<string, AccessRequestRecord>();
-  const openKey = (sessionId: string, action: AccessAction, mountId: string): string => `${sessionId}\u0000${action}\u0000${mountId}`;
+  const openKey = (sessionId: string, action: AccessAction, target: AccessTarget): string => [sessionId, action, target.id, accessPathOf(target)].join('\u0000');
   const stopFollowing = access.subscribe((record) => {
     if (record.target.kind !== 'mount') return;
-    const key = openKey(record.sessionId, record.action, record.target.id);
+    const key = openKey(record.sessionId, record.action, record.target);
     if (record.state === 'pending') openRequests.set(key, record);
     else if (openRequests.get(key)?.requestId === record.requestId) openRequests.delete(key);
   });
 
-  /** Refuses a call whose session has an open request on the mount for another input; the same input joins it. */
-  const refuseOtherOpen = (caller: McpCaller, action: AccessAction, mount: Mount, input: Readonly<Record<string, unknown>>, tool: MountToolName): void => {
-    const key = openKey(caller.sessionId, action, mount.id);
+  /** Refuses a call whose session has an open request on the same path of the mount for another input; the same input joins it. */
+  const refuseOtherOpen = (caller: McpCaller, action: AccessAction, mount: Mount, target: AccessTarget, input: Readonly<Record<string, unknown>>, tool: MountToolName): void => {
+    const key = openKey(caller.sessionId, action, target);
     const held = openRequests.get(key);
     if (held === undefined) return;
     if (access.get(held.requestId)?.state !== 'pending') {
       openRequests.delete(key);
       return;
     }
-    if (sameInput(held.input, input)) return;
+    if (sameStoredInput(held.input, input)) return;
     logged(caller, mount, tool, 'error');
     const path = typeof held.input['path'] === 'string' && held.input['path'] !== '' ? held.input['path'] : 'the root';
     throw new CommandError('refused', `access request ${held.requestId} for ${path} in this mount is open; wait for its result with access_request_result`, { requestId: held.requestId });
@@ -100,9 +96,10 @@ export function createMountHandlers(deps: MountHandlerDeps): MountCommandHandler
     if (mount !== undefined) deps.log({ sessionId: caller.sessionId, folderId: caller.folderId, nodeId: mount.nodeId, kind, bytes, outcome });
   };
 
+  /** Ends the grants of the mount for every path, each by its own path, so a grant of another effect stays. */
   const revokeGrants = (mountId: string, action: 'mount.read' | 'mount.write', effect: 'allow' | 'deny' | 'any'): void => {
     for (const grant of access.grants()) {
-      if (grant.action === action && grant.target.id === mountId && (effect === 'any' || grant.effect === effect)) access.revoke({ sessionId: grant.sessionId, action, targetId: mountId });
+      if (grant.action === action && grant.target.id === mountId && (effect === 'any' || grant.effect === effect)) access.revoke({ sessionId: grant.sessionId, action, targetId: mountId, path: accessPathOf(grant.target) });
     }
   };
 
@@ -127,7 +124,7 @@ export function createMountHandlers(deps: MountHandlerDeps): MountCommandHandler
       }
     }
     if (mount === undefined) throw new CommandError('not_found', `no mount ${stored.mountId}`);
-    const target = targetOf(mount);
+    const target = targetOf(mount, stored.path);
     const verdict = access.check(caller.sessionId, 'mount.read', target);
     if (verdict === 'quiet_deny') {
       logged(caller, mount, tool, 'denied');
@@ -139,7 +136,7 @@ export function createMountHandlers(deps: MountHandlerDeps): MountCommandHandler
       return result;
     }
     const input = { tool, ...stored, folderId: caller.folderId };
-    refuseOtherOpen(caller, 'mount.read', mount, input, tool);
+    refuseOtherOpen(caller, 'mount.read', mount, target, input, tool);
     const result = await guarded(() => access.request<R>(caller, 'mount.read', target, input, ctx.signal ?? new AbortController().signal));
     if (typeof result === 'object' && result !== null && 'access' in result && result.access === 'pending') logged(caller, mount, tool, 'requested');
     return result;
@@ -250,7 +247,7 @@ export function createMountHandlers(deps: MountHandlerDeps): MountCommandHandler
       if (mount === undefined) throw new CommandError('not_found', `no mount ${input.mountId}`);
       if (!tree.isWithin(mount.nodeId, caller.folderId)) throw new CommandError('out_of_scope', `${mount.nodeId} is not in your folder ${caller.folderId}`);
       countWrite(caller.sessionId);
-      const target = targetOf(mount);
+      const target = targetOf(mount, input.path);
       // An agent that may read the mount meets every refusal before a request: the path rules, the text itself, the file as it is
       // now and a hash that is stale already. Without read access only what touches no file comes first; the card and the write
       // answer the rest (the request ends denied with conflict), so the answer does not tell whether a file exists or a hash is right.
@@ -281,7 +278,7 @@ export function createMountHandlers(deps: MountHandlerDeps): MountCommandHandler
         access.revoke({ sessionId: caller.sessionId, action: 'mount.write', targetId: mount.id });
       }
       const stored: StoredWriteInput = { tool: 'mount_write', mountId: input.mountId, path: input.path, text: input.text, expectedSha256: input.expectedSha256, folderId: caller.folderId };
-      refuseOtherOpen(caller, 'mount.write', mount, { ...stored }, 'mount_write');
+      refuseOtherOpen(caller, 'mount.write', mount, target, { ...stored }, 'mount_write');
       const result = await guarded(() => access.request(caller, 'mount.write', target, { ...stored }, ctx.signal ?? new AbortController().signal));
       if (typeof result === 'object' && result !== null && 'access' in result && (result as AccessCallResult).access === 'pending') logged(caller, mount, 'mount_write', 'requested');
       return result;

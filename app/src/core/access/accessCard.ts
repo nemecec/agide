@@ -10,7 +10,7 @@ export const ACCESS_CARD_TITLE: Readonly<Record<AccessAction, string>> = {
   'note.read': 'The agent asks to read this note.',
   'note.change': 'The agent asks to change this note.',
   'note.remove': 'The agent asks to remove these notes.',
-  'mount.read': 'The agent asks to list and read files of this mount.',
+  'mount.read': 'The agent asks to read this file or list this folder.',
   'mount.write': 'The agent asks to write this file in the mount.',
 };
 
@@ -19,8 +19,8 @@ export const SESSION_HINT: Readonly<Record<AccessAction, string>> = {
   'note.read': 'Later reads of this note by this session need no card until the session ends.',
   'note.change': 'Later changes of this session to this note, edits included, apply without a card until the session ends.',
   'note.remove': '',
-  'mount.read': 'Later listings and reads of this mount by this session need no card until the session ends.',
-  'mount.write': 'Later writes of this session to files of this mount apply without a card until the session ends or the mount turns read-only.',
+  'mount.read': 'Later listings and reads of this path by this session need no card until the session ends.',
+  'mount.write': 'Later writes of this session to this file apply without a card until the session ends or the mount turns read-only.',
 };
 
 /** The setting that "Allow always" changes, next to the button. */
@@ -45,10 +45,10 @@ export const isAccessRequestOrigin = (origin: string): boolean => origin === ACC
 
 const DISMISS_DENIES = 'Denies the request and hides this item.';
 
-/** What the quiet deny after a dismissal refuses: keyed by session, action and target, and only while the session runs. */
+/** What the quiet deny after a dismissal refuses: keyed by session, action, target and path, and only while the session runs. */
 const QUIET_DENY_TEXT: Readonly<Partial<Record<AccessAction, string>>> = {
   'note.read': 'Later reads of this note by this session are refused without a card until the session ends.',
-  'mount.read': 'Later reads of this mount by this session are refused without a card until the session ends.',
+  'mount.read': 'Later reads of this path by this session are refused without a card until the session ends.',
   'note.remove': 'Later removals of these notes by this session are refused without a card until the session ends.',
 };
 
@@ -134,8 +134,8 @@ const GRANT_ACTION: Readonly<Record<AccessAction, string>> = {
   'note.read': 'Read the note',
   'note.change': 'Change the note',
   'note.remove': 'Remove notes',
-  'mount.read': 'List and read files',
-  'mount.write': 'Write files',
+  'mount.read': 'Read or list a path',
+  'mount.write': 'Write a file',
 };
 
 /** The action column of the grants table: what the session may do, or what it is refused without a card. */

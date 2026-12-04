@@ -1,23 +1,25 @@
 import type { Unsubscribe } from '../events/EventBus';
 import type { SessionId } from '../session/types';
-import type { AccessAction, AccessGrant } from './types';
+import { accessPathOf, type AccessAction, type AccessGrant } from './types';
 
 /**
  * The session grants of access requests (0043 section 4.10), in memory as the site grants of the browser: an allow of
- * "for this session" or the quiet deny after a denied read or removal. A grant is keyed by session, action and target;
- * it ends at the exit of its session, at "Revoke", when its target is removed and when the app quits.
+ * "for this session" or the quiet deny after a denied read or removal. A grant is keyed by session, action, target and
+ * path (the path of a mount target; empty for a note and for the root of a mount); it ends at the exit of its session, at
+ * "Revoke", when its target is removed, for every path, and when the app quits.
  */
 export class AccessGrants {
   private readonly list: AccessGrant[] = [];
   private readonly listeners = new Set<(sessionId: SessionId) => void>();
 
-  find(sessionId: SessionId, action: AccessAction, targetId: string): AccessGrant | undefined {
-    return this.list.find((grant) => grant.sessionId === sessionId && grant.action === action && grant.target.id === targetId);
+  find(sessionId: SessionId, action: AccessAction, targetId: string, path = ''): AccessGrant | undefined {
+    return this.list.find((grant) => grant.sessionId === sessionId && grant.action === action && grant.target.id === targetId && accessPathOf(grant.target) === path);
   }
 
   /** Replaces a grant of the same key, so a key holds one effect. */
   add(grant: AccessGrant): void {
-    const index = this.indexOf(grant.sessionId, grant.action, grant.target.id);
+    const path = accessPathOf(grant.target);
+    const index = this.list.findIndex((entry) => entry.sessionId === grant.sessionId && entry.action === grant.action && entry.target.id === grant.target.id && accessPathOf(entry.target) === path);
     if (index >= 0) this.list.splice(index, 1);
     this.list.push(grant);
     this.notify(grant.sessionId);
@@ -27,13 +29,11 @@ export class AccessGrants {
     return this.list.filter((grant) => sessionId === undefined || grant.sessionId === sessionId);
   }
 
-  /** Returns whether a grant ended. */
-  revoke(sessionId: SessionId, action: AccessAction, targetId: string): boolean {
-    const index = this.indexOf(sessionId, action, targetId);
-    if (index < 0) return false;
-    this.list.splice(index, 1);
-    this.notify(sessionId);
-    return true;
+  /** Ends the grant at `path`, or without a path every grant of the session, action and target. Returns whether one ended. */
+  revoke(sessionId: SessionId, action: AccessAction, targetId: string, path?: string): boolean {
+    const before = this.list.length;
+    this.removeWhere((grant) => grant.sessionId === sessionId && grant.action === action && grant.target.id === targetId && (path === undefined || accessPathOf(grant.target) === path));
+    return this.list.length < before;
   }
 
   endSession(sessionId: SessionId): void {
@@ -59,10 +59,6 @@ export class AccessGrants {
       }
     }
     for (const sessionId of sessions) this.notify(sessionId);
-  }
-
-  private indexOf(sessionId: SessionId, action: AccessAction, targetId: string): number {
-    return this.list.findIndex((grant) => grant.sessionId === sessionId && grant.action === action && grant.target.id === targetId);
   }
 
   private notify(sessionId: SessionId): void {

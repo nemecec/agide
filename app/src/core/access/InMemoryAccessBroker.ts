@@ -4,6 +4,8 @@ import { cleanLine } from '../inbox/text';
 import type { NoticeDelivery, NoticeDeliveryKind } from '../inbox/delivery/types';
 import { InboxError, MESSAGE_MAX, type InboxService } from '../inbox/types';
 import type { SessionId } from '../session/types';
+import { AccessGrants } from './AccessGrants';
+import { accessDedupeKey, sameStoredInput } from './accessKey';
 import type { AccessSettings } from './settings';
 import {
   ACCESS_ITEM_ORIGIN,
@@ -17,6 +19,9 @@ import {
   AccessRefusal,
   accessContextLine,
   accessNoticeLine,
+  accessOpenLimitText,
+  accessPathOf,
+  keyedTarget,
   OPEN_AFTER_SESSION_EXIT,
   PERFORM_AT_DECISION,
   QUIET_DENY_ACTIONS,
@@ -91,10 +96,9 @@ const unref = (timer: ReturnType<typeof setTimeout>): void => {
 export class InMemoryAccessBroker implements AccessBroker {
   private readonly handlers = new Map<AccessAction, AccessActionHandler>();
   private readonly rows = new Map<string, Row>();
-  private readonly grantList: AccessGrant[] = [];
+  private readonly grantStore = new AccessGrants();
   private readonly recent = new Map<SessionId, number[]>();
   private readonly listeners = new Set<(record: AccessRequestRecord) => void>();
-  private readonly grantListeners = new Set<(sessionId: SessionId) => void>();
   private readonly now: () => Date;
   private readonly off: () => void;
 
@@ -119,7 +123,7 @@ export class InMemoryAccessBroker implements AccessBroker {
   }
 
   check(sessionId: SessionId, action: AccessAction, target: AccessTarget): AccessCheck {
-    const grant = this.grantList.find((entry) => entry.sessionId === sessionId && entry.action === action && entry.target.id === target.id);
+    const grant = this.grantStore.find(sessionId, action, target.id, accessPathOf(target));
     if (grant === undefined) return 'ask';
     return grant.effect === 'allow' ? 'allow' : 'quiet_deny';
   }
@@ -127,8 +131,12 @@ export class InMemoryAccessBroker implements AccessBroker {
   async request<R>(caller: Caller & { kind: 'mcp' }, action: AccessAction, target: AccessTarget, input: Record<string, unknown>, signal: AbortSignal): Promise<R | AccessCallResult> {
     const handler = this.handlers.get(action);
     if (!handler) throw new AccessError('invalid', `no owner handles ${action}`);
-    const row = this.findOpen(caller.sessionId, action, target.id) ?? this.open(caller, handler, target, input);
-    return this.wait<R>(row, signal);
+    const keyed = keyedTarget(target);
+    const held = this.findOpen(caller.sessionId, action, keyed);
+    if (held !== undefined && keyed.kind === 'mount' && !sameStoredInput(held.input, input)) {
+      throw new AccessError('refused', `access request ${held.requestId} for this file is open with another input; wait for its result with access_request_result`);
+    }
+    return this.wait<R>(held ?? this.open(caller, handler, keyed, input), signal);
   }
 
   async decide(requestId: string, decision: AccessDecision, expected?: AccessExpected): Promise<AccessRequestRecord> {
@@ -173,28 +181,23 @@ export class InMemoryAccessBroker implements AccessBroker {
   }
 
   grants(sessionId?: SessionId): readonly AccessGrant[] {
-    return this.grantList.filter((grant) => sessionId === undefined || grant.sessionId === sessionId);
+    return this.grantStore.all(sessionId);
   }
 
-  revoke(grant: { sessionId: SessionId; action: AccessAction; targetId: string }): void {
-    const index = this.grantList.findIndex((entry) => entry.sessionId === grant.sessionId && entry.action === grant.action && entry.target.id === grant.targetId);
-    if (index < 0) return;
-    this.grantList.splice(index, 1);
-    this.notifyGrants(grant.sessionId);
+  revoke(grant: { sessionId: SessionId; action: AccessAction; targetId: string; path?: string }): void {
+    this.grantStore.revoke(grant.sessionId, grant.action, grant.targetId, grant.path);
   }
 
   withdrawTarget(targetId: string): void {
     for (const row of this.rows.values()) {
       if (row.target.id === targetId && row.state === 'pending') this.end(row, 'withdrawn', 'superseded', { access: 'denied', requestId: row.requestId, reason: 'stale', message: 'The target was removed.' });
     }
-    for (const grant of this.grantList.filter((entry) => entry.target.id === targetId)) this.revoke({ sessionId: grant.sessionId, action: grant.action, targetId });
+    this.grantStore.endTarget(targetId);
   }
 
   /** The session's process ended: its grants and quiet denies go, its pending reads and removals expire, its calls close. */
   sessionEnded(sessionId: SessionId): void {
-    const had = this.grantList.some((grant) => grant.sessionId === sessionId);
-    for (let index = this.grantList.length - 1; index >= 0; index -= 1) if (this.grantList[index]?.sessionId === sessionId) this.grantList.splice(index, 1);
-    if (had) this.notifyGrants(sessionId);
+    this.grantStore.endSession(sessionId);
     for (const row of this.rows.values()) {
       if (row.sessionId !== sessionId || row.state !== 'pending') continue;
       if (OPEN_AFTER_SESSION_EXIT.includes(row.action)) this.closeCalls(row);
@@ -213,25 +216,25 @@ export class InMemoryAccessBroker implements AccessBroker {
   }
 
   subscribeGrants(listener: (sessionId: SessionId) => void): Unsubscribe {
-    this.grantListeners.add(listener);
-    return () => this.grantListeners.delete(listener);
+    return this.grantStore.subscribe(listener);
   }
 
-  private findOpen(sessionId: SessionId, action: AccessAction, targetId: string): Row | undefined {
-    return [...this.rows.values()].find((row) => row.state === 'pending' && row.sessionId === sessionId && row.action === action && row.target.id === targetId);
+  private findOpen(sessionId: SessionId, action: AccessAction, target: AccessTarget): Row | undefined {
+    const path = accessPathOf(target);
+    return [...this.rows.values()].find((row) => row.state === 'pending' && row.sessionId === sessionId && row.action === action && row.target.id === target.id && accessPathOf(row.target) === path);
   }
 
   private open(caller: Caller & { kind: 'mcp' }, handler: AccessActionHandler, target: AccessTarget, input: Record<string, unknown>): Row {
     const { sessionId } = caller;
     const openCount = [...this.rows.values()].filter((row) => row.sessionId === sessionId && row.state === 'pending').length;
-    if (openCount >= ACCESS_OPEN_PER_SESSION) throw new AccessError('limit_reached', `at most ${ACCESS_OPEN_PER_SESSION} access requests of a session stay open`);
+    if (openCount >= ACCESS_OPEN_PER_SESSION) throw new AccessError('limit_reached', accessOpenLimitText(handler.action));
     const cutoff = this.now().getTime() - ACCESS_WINDOW_MS;
     const recent = (this.recent.get(sessionId) ?? []).filter((time) => time > cutoff);
     if (recent.length >= ACCESS_REQUESTS_PER_WINDOW) throw new AccessError('limit_reached', 'too many access requests in a short time');
     recent.push(this.now().getTime());
     this.recent.set(sessionId, recent);
 
-    const text = ACCESS_ITEM_TEXT[handler.action];
+    const text = handler.itemText?.(input) ?? ACCESS_ITEM_TEXT[handler.action];
     const title = cleanLine(this.options.sessionTitle(sessionId) ?? 'A session');
     const { item } = this.options.inbox.post({
       folderId: caller.folderId,
@@ -244,7 +247,7 @@ export class InMemoryAccessBroker implements AccessBroker {
       message: `${title.slice(0, Math.max(1, MESSAGE_MAX - text.length - 1))} ${text}`,
       textAuthor: 'app',
       payload: { action: handler.action, targetKind: target.kind, targetId: target.id },
-      dedupeKey: `access:${sessionId}:${handler.action}:${target.id}`,
+      dedupeKey: accessDedupeKey(sessionId, handler.action, target),
     });
     const created = this.now();
     const hours = this.options.settings().requestHours;
@@ -439,12 +442,7 @@ export class InMemoryAccessBroker implements AccessBroker {
   }
 
   private addGrant(row: Row, effect: 'allow' | 'deny'): void {
-    this.grantList.push({ sessionId: row.sessionId, action: row.action, target: row.target, effect, requestId: row.requestId, createdAt: this.now().toISOString() });
-    this.notifyGrants(row.sessionId);
-  }
-
-  private notifyGrants(sessionId: SessionId): void {
-    for (const listener of [...this.grantListeners]) listener(sessionId);
+    this.grantStore.add({ sessionId: row.sessionId, action: row.action, target: row.target, effect, requestId: row.requestId, createdAt: this.now().toISOString() });
   }
 
   private handlerOf(row: Row): AccessActionHandler {

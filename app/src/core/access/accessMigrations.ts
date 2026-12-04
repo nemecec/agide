@@ -6,7 +6,8 @@ export const ACCESS_MODULE = 'access';
  * The access request table of 0043 section 4.10. It follows the `inbox` module's tables: a request is the
  * inbox item that announces it and goes with it. The state and the decision columns hold the invariants the
  * broker keeps: a pending request has no decision time, an allowed one has a scope, a reason and a message
- * belong to a denial.
+ * belong to a denial. `target_path` is the lexical path of a mount request and empty for a note request and for the root
+ * of a mount; the target id stays the mount id.
  */
 export const accessMigrations: readonly Migration[] = [
   {
@@ -18,6 +19,7 @@ export const accessMigrations: readonly Migration[] = [
         action TEXT NOT NULL CHECK (action IN ('note.read', 'note.change', 'note.remove', 'mount.read', 'mount.write')),
         target_kind TEXT NOT NULL CHECK (target_kind IN ('note', 'mount')),
         target_id TEXT NOT NULL,
+        target_path TEXT NOT NULL DEFAULT '',
         target_node_id TEXT NOT NULL,
         input TEXT NOT NULL CHECK (json_valid(input)),
         offered TEXT NOT NULL CHECK (json_valid(offered)),
@@ -36,7 +38,7 @@ export const accessMigrations: readonly Migration[] = [
         CHECK (state = 'denied' OR reason IS NULL),
         CHECK (state = 'denied' OR message IS NULL)
       );
-      CREATE INDEX access_requests_open ON access_requests (session_id, action, target_id, state);
+      CREATE INDEX access_requests_open ON access_requests (session_id, action, target_id, target_path, state);
     `,
   },
 ];

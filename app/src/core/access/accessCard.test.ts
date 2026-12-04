@@ -1,5 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { accessDismissTitle, alwaysLabel, callHint, CALL_ENDED_HINT, CALL_WAITS_HINT, cardScopes, SESSION_CLOSED_HINT, diffLines, expectedOf, isReadOnlyWrite, openLabel, sizeText } from './accessCard';
+import {
+  ACCESS_CARD_TITLE,
+  accessDismissTitle,
+  alwaysLabel,
+  callHint,
+  CALL_ENDED_HINT,
+  CALL_WAITS_HINT,
+  cardScopes,
+  diffLines,
+  expectedOf,
+  grantLabel,
+  isReadOnlyWrite,
+  openLabel,
+  SESSION_CLOSED_HINT,
+  SESSION_HINT,
+  sizeText,
+} from './accessCard';
 
 describe('the access card model', () => {
   it('drops the session scope for a session without a running process and keeps the rest', () => {
@@ -28,7 +44,7 @@ describe('the access card model', () => {
       'Denies the request and hides this item. Later reads of this note by this session are refused without a card until the session ends.',
     );
     expect(accessDismissTitle({ action: 'mount.read' }), 'a read of a mount gets the quiet deny of reads').toBe(
-      'Denies the request and hides this item. Later reads of this mount by this session are refused without a card until the session ends.',
+      'Denies the request and hides this item. Later reads of this path by this session are refused without a card until the session ends.',
     );
     expect(accessDismissTitle({ action: 'note.remove' }), 'a removal gets the quiet deny of removals').toBe(
       'Denies the request and hides this item. Later removals of these notes by this session are refused without a card until the session ends.',
@@ -78,5 +94,15 @@ describe('the access card model', () => {
 
   it('writes sizes in bytes, kilobytes and megabytes', () => {
     expect([sizeText(12), sizeText(2048), sizeText(3 * 1024 * 1024)], 'sizes').toEqual(['12 B', '2.0 KB', '3.0 MB']);
+  });
+
+  it('words the card, its session hint and the grant of a mount for one path', () => {
+    expect(ACCESS_CARD_TITLE['mount.read'], 'a read card is about a file or a folder').toBe('The agent asks to read this file or list this folder.');
+    expect(SESSION_HINT['mount.read'], 'a read grant covers the path').toBe('Later listings and reads of this path by this session need no card until the session ends.');
+    expect(SESSION_HINT['mount.write'], 'a write grant covers the file').toBe('Later writes of this session to this file apply without a card until the session ends or the mount turns read-only.');
+    expect(grantLabel({ action: 'mount.read', effect: 'allow' }), 'a read grant').toBe('Read or list a path');
+    expect(grantLabel({ action: 'mount.write', effect: 'allow' }), 'a write grant').toBe('Write a file');
+    expect(grantLabel({ action: 'mount.read', effect: 'deny' }), 'a quiet deny').toBe('Read or list a path: denied, no card');
+    expect(grantLabel({ action: 'note.read', effect: 'allow' }), 'a note grant is as before').toBe('Read the note');
   });
 });

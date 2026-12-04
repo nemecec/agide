@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Caller } from '../commands/types';
 import type { NoticeDelivery } from '../inbox/delivery/types';
@@ -5,6 +6,7 @@ import type { ScriptedDeliverySessions } from '../inbox/delivery/ScriptedDeliver
 import type { InboxService } from '../inbox/types';
 import {
   ACCESS_ITEM_ORIGIN,
+  ACCESS_LIST_ITEM_TEXT,
   ACCESS_MESSAGE_MAX_CHARS,
   ACCESS_OPEN_PER_SESSION,
   ACCESS_QUIET_DENY_TEXT,
@@ -51,6 +53,8 @@ interface Fake {
   hold: Promise<void> | undefined;
   detail: AccessDetail;
   scopes: readonly AccessScope[];
+  /** What the owner answers for the item text of an input. */
+  itemText: ((input: Readonly<Record<string, unknown>>) => string | undefined) | undefined;
 }
 
 const ALL: readonly AccessScope[] = ['once', 'session', 'always'];
@@ -64,11 +68,13 @@ function fake(action: AccessAction): Fake {
     hold: undefined,
     detail: { targetTitle: 'Plan', diff: { before: 'a', after: 'b', revision: 3, sha256: null } },
     scopes: ALL,
+    itemText: undefined,
     handler: undefined as unknown as AccessActionHandler,
   };
   const handler: AccessActionHandler = {
     action,
     offered: () => state.scopes,
+    itemText: (input) => state.itemText?.(input),
     detail: () => Promise.resolve(state.detail),
     perform: async (request) => {
       state.performed.push(request);
@@ -92,7 +98,12 @@ export function describeAccessBrokerContract(name: string, create: () => AccessH
   describe(`${name} (AccessBroker contract)`, () => {
     let h: AccessHarness;
     const caller = (sessionId = 's1'): Caller & { kind: 'mcp' } => ({ kind: 'mcp', sessionId, folderId: h.folderId });
-    const target = (id = 't1', kind: 'note' | 'mount' = 'note'): AccessTarget => ({ kind, id, nodeId: h.nodeId });
+    const target = (id = 't1', kind: 'note' | 'mount' = 'note', path?: string): AccessTarget => ({ kind, id, nodeId: h.nodeId, ...(path === undefined ? {} : { path }) });
+    const mountTarget = (path?: string, id = 'm1'): AccessTarget => target(id, 'mount', path);
+    const pathKey = (path: string): string => createHash('sha256').update(path).digest('hex').slice(0, 16);
+    /** The dedupe key of a request: a mount request ends with the first 16 hex characters of the SHA-256 of its path. */
+    const keyOf = (session: string, action: AccessAction, targetId: string, path?: string): string =>
+      `access:${session}:${action}:${targetId}${action.startsWith('mount') ? `:${pathKey(path ?? '')}` : ''}`;
 
     beforeEach(async () => {
       vi.useFakeTimers({ now: new Date('2026-11-27T10:00:00.000Z') });
@@ -130,10 +141,10 @@ export function describeAccessBrokerContract(name: string, create: () => AccessH
       return entry;
     };
     /** The open request item; with several open, name the session, action and target (items of equal age have no fixed order). */
-    const pendingId = (of?: { session?: string; action?: AccessAction; target?: string }): string => {
+    const pendingId = (of?: { session?: string; action?: AccessAction; target?: string; path?: string }): string => {
       const open = h.inbox.list({ kinds: ['approval'], states: ['new', 'seen'] }).filter((item) => item.origin === ACCESS_ITEM_ORIGIN);
       if (of === undefined) return open[0]?.id ?? '';
-      return open.find((item) => item.dedupeKey === `access:${of.session ?? 's1'}:${of.action ?? 'note.read'}:${of.target ?? 't1'}`)?.id ?? '';
+      return open.find((item) => item.dedupeKey === keyOf(of.session ?? 's1', of.action ?? 'note.read', of.target ?? 't1', of.path))?.id ?? '';
     };
     const codeOf = async (work: () => unknown): Promise<string | undefined> => {
       try {
@@ -141,6 +152,14 @@ export function describeAccessBrokerContract(name: string, create: () => AccessH
         return undefined;
       } catch (error) {
         return error instanceof AccessError ? error.code : `not an AccessError: ${String(error)}`;
+      }
+    };
+    const messageOf = async (work: () => unknown): Promise<string | undefined> => {
+      try {
+        await work();
+        return undefined;
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
       }
     };
     const record = (id: string): AccessRequestRecord => h.broker.get(id) as AccessRequestRecord;
@@ -177,7 +196,7 @@ export function describeAccessBrokerContract(name: string, create: () => AccessH
           'note.read': 'Build s1 asks to read a note',
           'note.change': 'Build s1 asks to change a note',
           'note.remove': 'Build s1 asks to remove notes',
-          'mount.read': 'Build s1 asks to list and read files of a mount',
+          'mount.read': 'Build s1 asks to read a file in a mount',
           'mount.write': 'Build s1 asks to write a file in a mount',
         });
       });
@@ -204,6 +223,50 @@ export function describeAccessBrokerContract(name: string, create: () => AccessH
         raise('note.change', { session: 's2' });
         await flush();
         expect(h.inbox.list({ kinds: ['approval'] }).length, 'four requests, four items').toBe(4);
+      });
+
+      it('joins a note change that carries another input, since a change joins the open proposal of its note', async () => {
+        const note = register('note.change');
+        const first = raise('note.change', { input: { text: 'one' } });
+        const second = raise('note.change', { input: { text: 'two' } });
+        await flush();
+        expect(h.inbox.list({ kinds: ['approval'] }).length, 'one item for both proposals').toBe(1);
+        await h.broker.decide(pendingId(), { allow: 'once' });
+        await flush();
+        expect(first.done && second.done, 'both calls got the answer').toBe(true);
+        expect(note.performed.length, 'the action ran once').toBe(1);
+      });
+
+      it('uses the text the owner gives for an input, and the sentence of the action without one', async () => {
+        const mount = register('mount.read');
+        mount.itemText = (input) => (input['tool'] === 'mount_list_dir' ? ACCESS_LIST_ITEM_TEXT : undefined);
+        raise('mount.read', { target: mountTarget('docs'), input: { tool: 'mount_list_dir', path: 'docs' } });
+        raise('mount.read', { target: mountTarget('docs/a.md'), input: { tool: 'mount_read', path: 'docs/a.md' } });
+        await flush();
+        const messages = h.inbox.list({ kinds: ['approval'] }).map((item) => item.message).sort();
+        expect(messages, 'a listing and a read have their own sentences, and neither names a path').toEqual(['Build s1 asks to list a folder of a mount', 'Build s1 asks to read a file in a mount']);
+        expect(ACCESS_LIST_ITEM_TEXT, 'the app text of a listing').toBe('asks to list a folder of a mount');
+      });
+
+      it('keys the item of a mount request by the hash of its path, and puts the path nowhere else in the item', async () => {
+        register('mount.read');
+        raise('mount.read', { target: mountTarget('a.md'), input: { path: 'a.md' } });
+        raise('mount.read', { target: mountTarget('Notes/plan.md'), input: { path: 'Notes/plan.md' } });
+        await flush();
+        const items = h.inbox.list({ kinds: ['approval'] });
+        const keys = items.map((item) => item.dedupeKey).sort();
+        expect(keys, 'session, action, mount and the first 16 hex characters of the SHA-256 of the path').toEqual([`access:s1:mount.read:m1:${pathKey('Notes/plan.md')}`, 'access:s1:mount.read:m1:fecccc97532467ad'].sort());
+        const item = items.find((entry) => entry.dedupeKey === 'access:s1:mount.read:m1:fecccc97532467ad');
+        expect(item?.payload, 'the payload names the action, the target kind and the mount only').toEqual({ action: 'mount.read', targetKind: 'mount', targetId: 'm1' });
+        expect(JSON.stringify(items), 'the path is not in an item in clear').not.toContain('plan.md');
+        expect(item?.linkNodeId, 'the item links to the leaf of the mount').toBe(h.nodeId);
+      });
+
+      it('keeps a note request keyed as before, without a hash', async () => {
+        register('note.read');
+        raise('note.read', { target: target('t9') });
+        await flush();
+        expect(h.inbox.list({ kinds: ['approval'] })[0]?.dedupeKey, 'session, action and target').toBe('access:s1:note.read:t9');
       });
 
       it('refuses a request for an action nobody handles', async () => {
@@ -236,6 +299,39 @@ export function describeAccessBrokerContract(name: string, create: () => AccessH
         expect(await codeOf(() => h.broker.request(caller(), 'note.change', target('over'), {}, new AbortController().signal)), 'the next request in the window').toBe('limit_reached');
         await vi.advanceTimersByTimeAsync(ACCESS_WINDOW_MS + 1000);
         await ask('later');
+      });
+    });
+
+    describe('limits of a session over the files of a mount', () => {
+      it('counts each file of a mount as one open request, and names the way out in the limit text of mount reads', async () => {
+        register('mount.read');
+        for (let n = 0; n < ACCESS_OPEN_PER_SESSION; n += 1) raise('mount.read', { target: mountTarget(`f${n}.md`), input: { path: `f${n}.md` } });
+        await flush();
+        expect(h.inbox.list({ kinds: ['approval'] }).length, 'each file is a request with its item').toBe(ACCESS_OPEN_PER_SESSION);
+        const message = await messageOf(() => h.broker.request(caller(), 'mount.read', mountTarget('one-more.md'), { path: 'one-more.md' }, new AbortController().signal));
+        expect(message, 'the limit text of mount reads names the way out').toBe(
+          "At most 5 access requests of a session stay open. Wait with access_request_result, or ask the user to let agents read this mount (Always on a card, or the mount's settings).",
+        );
+        expect(await codeOf(() => h.broker.request(caller(), 'mount.read', mountTarget('one-more.md'), { path: 'one-more.md' }, new AbortController().signal)), 'the code is limit_reached').toBe('limit_reached');
+      });
+
+      it('keeps the plain limit text for the actions that are not mount reads', async () => {
+        register('note.change');
+        register('mount.write');
+        for (let n = 0; n < ACCESS_OPEN_PER_SESSION; n += 1) raise('note.change', { target: target(`t${n}`) });
+        await flush();
+        expect(await messageOf(() => h.broker.request(caller(), 'note.change', target('extra'), {}, new AbortController().signal)), 'a note change').toBe('at most 5 access requests of a session stay open');
+        expect(await messageOf(() => h.broker.request(caller(), 'mount.write', mountTarget('w.md'), { path: 'w.md' }, new AbortController().signal)), 'a mount write').toBe('at most 5 access requests of a session stay open');
+      });
+
+      it('counts each file of a mount as a new request toward the window limit', async () => {
+        register('mount.write');
+        for (let n = 0; n < ACCESS_REQUESTS_PER_WINDOW; n += 1) {
+          raise('mount.write', { target: mountTarget(`w${n}.md`), input: { path: `w${n}.md` } });
+          await flush();
+          await h.broker.decide(pendingId({ action: 'mount.write', target: 'm1', path: `w${n}.md` }), { deny: true });
+        }
+        expect(await codeOf(() => h.broker.request(caller(), 'mount.write', mountTarget('over.md'), { path: 'over.md' }, new AbortController().signal)), 'the next file in the window').toBe('limit_reached');
       });
     });
 
@@ -643,6 +739,237 @@ export function describeAccessBrokerContract(name: string, create: () => AccessH
       });
     });
 
+    describe('one request per file of a mount', () => {
+      const raiseFile = (action: 'mount.read' | 'mount.write', path: string, options: { session?: string; input?: Record<string, unknown> } = {}): Call<unknown> =>
+        raise(action, { ...(options.session === undefined ? {} : { session: options.session }), target: mountTarget(path), input: options.input ?? { path } });
+      const idOf = (action: 'mount.read' | 'mount.write', path: string, session = 's1'): string => pendingId({ session, action, target: 'm1', path });
+
+      it('gives two files of one mount two requests, two items and two decisions', async () => {
+        const read = register('mount.read');
+        const first = raiseFile('mount.read', 'a.md');
+        const second = raiseFile('mount.read', 'b.md');
+        await flush();
+        expect(h.inbox.list({ kinds: ['approval'] }).length, 'one item per file').toBe(2);
+        expect(idOf('mount.read', 'a.md'), 'the first file has an item').not.toBe('');
+        expect(idOf('mount.read', 'a.md'), 'the two files have different items').not.toBe(idOf('mount.read', 'b.md'));
+        await h.broker.decide(idOf('mount.read', 'a.md'), { allow: 'once' });
+        await flush();
+        expect(first.value, 'the first call gets its result').toEqual({ content: 'mount.read of m1' });
+        expect(second.done, 'the second call still waits for its own decision').toBe(false);
+        await h.broker.decide(idOf('mount.read', 'b.md'), { deny: true, message: 'not this one' });
+        await flush();
+        expect(second.value, 'the second call is denied on its own').toMatchObject({ access: 'denied', reason: 'user', message: 'not this one' });
+        expect(read.performed.map((request) => request.target.path), 'only the allowed file ran').toEqual(['a.md']);
+        expect(record(idOf('mount.read', 'a.md') || (read.performed[0]?.requestId ?? '')).target.path, 'the record keeps the path of its target').toBe('a.md');
+      });
+
+      it('joins a call for the same path and input to the open request', async () => {
+        const write = register('mount.write');
+        const first = raiseFile('mount.write', 'a.md', { input: { path: 'a.md', text: 'x', expectedSha256: null } });
+        const second = raiseFile('mount.write', 'a.md', { input: { path: 'a.md', text: 'x', expectedSha256: null } });
+        await flush();
+        expect(h.inbox.list({ kinds: ['approval'] }).length, 'one item for both calls').toBe(1);
+        await h.broker.decide(pendingId(), { allow: 'once' });
+        await flush();
+        expect(first.value, 'the first call gets the result').toEqual({ content: 'mount.write of m1' });
+        expect(second.value, 'the second call gets the same result').toEqual({ content: 'mount.write of m1' });
+        expect(write.performed.length, 'the write ran once').toBe(1);
+      });
+
+      for (const action of ['mount.read', 'mount.write'] as const) {
+        it(`refuses a ${action} call for the same path with another input while the first is open, since it would get the first call's answer`, async () => {
+          const owner = register(action);
+          const first = raiseFile(action, 'a.md', { input: { path: 'a.md', offset: 0 } });
+          await flush();
+          const other = h.broker.request(caller(), action, mountTarget('a.md'), { path: 'a.md', offset: 100 }, new AbortController().signal);
+          await expect(other, 'another input for the same path is refused').rejects.toMatchObject({ code: 'refused', message: expect.stringContaining('access_request_result') });
+          expect(h.inbox.list({ kinds: ['approval'] }).length, 'no second item').toBe(1);
+          await h.broker.decide(pendingId(), { allow: 'once' });
+          await flush();
+          expect(first.value, 'the first call has its answer').toEqual({ content: `${action} of m1` });
+          expect(owner.performed[0]?.input, 'what ran is the first input').toEqual({ path: 'a.md', offset: 0 });
+          raiseFile(action, 'a.md', { input: { path: 'a.md', offset: 100 } });
+          await flush();
+          expect(h.inbox.list({ kinds: ['approval'], states: ['new', 'seen'] }).length, 'once the first is decided, the other input raises its own request').toBe(1);
+        });
+      }
+
+      it('counts a key that one input has and the other lacks as another input', async () => {
+        register('mount.read');
+        raiseFile('mount.read', 'a.md', { input: { path: 'a.md' } });
+        await flush();
+        const withKey = h.broker.request(caller(), 'mount.read', mountTarget('a.md'), { path: 'a.md', offset: 0 }, new AbortController().signal);
+        await expect(withKey, 'an input with a key the open one lacks is refused').rejects.toMatchObject({ code: 'refused' });
+        await h.broker.decide(pendingId(), { allow: 'once' });
+        await flush();
+        raiseFile('mount.read', 'a.md', { input: { path: 'a.md', offset: 0 } });
+        await flush();
+        const withoutKey = h.broker.request(caller(), 'mount.read', mountTarget('a.md'), { path: 'a.md' }, new AbortController().signal);
+        await expect(withoutKey, 'an input without a key the open one has is refused').rejects.toMatchObject({ code: 'refused' });
+      });
+
+      it('refuses another input for the same path in the broker also for a call of another path alongside, and keeps other sessions apart', async () => {
+        register('mount.read');
+        raiseFile('mount.read', 'a.md', { input: { path: 'a.md', offset: 0 } });
+        raiseFile('mount.read', 'b.md', { input: { path: 'b.md', offset: 5 } });
+        raiseFile('mount.read', 'a.md', { session: 's2', input: { path: 'a.md', offset: 9 } });
+        await flush();
+        expect(h.inbox.list({ kinds: ['approval'] }).length, 'two files of s1 and one of s2 each have their own request').toBe(3);
+      });
+
+      for (const action of ['mount.read', 'mount.write'] as const) {
+        it(`lets a ${action} session grant for one path through and asks for another path`, async () => {
+          register(action);
+          raiseFile(action, 'a.md');
+          await flush();
+          await h.broker.decide(pendingId(), { allow: 'session' });
+          expect(h.broker.check('s1', action, mountTarget('a.md')), 'the path of the grant is allowed').toBe('allow');
+          expect(h.broker.check('s1', action, mountTarget('b.md')), 'another path of the mount is asked').toBe('ask');
+          expect(h.broker.check('s1', action, mountTarget()), 'the root of the mount is asked').toBe('ask');
+          expect(h.broker.check('s1', action, mountTarget('a.md', 'm2')), 'the same path of another mount is asked').toBe('ask');
+          expect(h.broker.check('s2', action, mountTarget('a.md')), 'another session is asked').toBe('ask');
+          expect(h.broker.grants('s1').map((grant) => [grant.action, grant.target.id, grant.target.path, grant.effect]), 'the grant is listed with its path').toEqual([[action, 'm1', 'a.md', 'allow']]);
+          raiseFile(action, 'b.md');
+          await flush();
+          expect(pendingId({ action, target: 'm1', path: 'b.md' }), 'the other path raises its own request').not.toBe('');
+        });
+      }
+
+      it('keeps the grants of two paths apart and lists both', async () => {
+        register('mount.read');
+        for (const path of ['a.md', 'b.md']) {
+          raiseFile('mount.read', path);
+          await flush();
+          await h.broker.decide(idOf('mount.read', path), { allow: 'session' });
+        }
+        expect(h.broker.grants('s1').map((grant) => grant.target.path).sort(), 'one grant per path').toEqual(['a.md', 'b.md']);
+        expect(h.broker.check('s1', 'mount.read', mountTarget('c.md')), 'a third path is asked').toBe('ask');
+      });
+
+      it('quiets a denied read for its path only, so another path of the mount raises its own request', async () => {
+        register('mount.read');
+        raiseFile('mount.read', 'a.md');
+        await flush();
+        await h.broker.decide(pendingId(), { deny: true });
+        expect(h.broker.check('s1', 'mount.read', mountTarget('a.md')), 'the denied path is quiet').toBe('quiet_deny');
+        expect(h.broker.check('s1', 'mount.read', mountTarget('b.md')), 'another path is asked').toBe('ask');
+        expect(h.broker.check('s2', 'mount.read', mountTarget('a.md')), 'another session is asked').toBe('ask');
+        expect(h.broker.grants('s1').map((grant) => [grant.target.path, grant.effect]), 'the quiet deny is listed with its path').toEqual([['a.md', 'deny']]);
+        raiseFile('mount.read', 'b.md');
+        await flush();
+        expect(pendingId({ action: 'mount.read', target: 'm1', path: 'b.md' }), 'the other file can still be asked').not.toBe('');
+      });
+
+      it('keeps a session grant of one path and a quiet deny of another side by side', async () => {
+        register('mount.read');
+        raiseFile('mount.read', 'a.md');
+        raiseFile('mount.read', 'b.md');
+        await flush();
+        await h.broker.decide(idOf('mount.read', 'a.md'), { allow: 'session' });
+        await h.broker.decide(idOf('mount.read', 'b.md'), { deny: true });
+        expect(h.broker.check('s1', 'mount.read', mountTarget('a.md')), 'the granted path').toBe('allow');
+        expect(h.broker.check('s1', 'mount.read', mountTarget('b.md')), 'the denied path').toBe('quiet_deny');
+      });
+
+      it('ends the requests and the grants of every path when the mount is removed, and leaves another mount alone', async () => {
+        const read = register('mount.read');
+        register('mount.write');
+        raiseFile('mount.read', 'a.md');
+        raiseFile('mount.read', 'b.md');
+        raise('mount.read', { target: mountTarget('a.md', 'm2'), input: { path: 'a.md' } });
+        raiseFile('mount.write', 'c.md');
+        await flush();
+        await h.broker.decide(idOf('mount.write', 'c.md'), { allow: 'session' });
+        raiseFile('mount.read', 'd.md', { session: 's2' });
+        await flush();
+        await h.broker.decide(idOf('mount.read', 'd.md', 's2'), { deny: true });
+        raiseFile('mount.read', 'e.md', { session: 's2' });
+        await flush();
+        await h.broker.decide(idOf('mount.read', 'e.md', 's2'), { allow: 'session' });
+        const ids = [idOf('mount.read', 'a.md'), idOf('mount.read', 'b.md')];
+        const other = pendingId({ action: 'mount.read', target: 'm2', path: 'a.md' });
+        h.broker.withdrawTarget('m1');
+        expect(ids.map((id) => record(id).state), 'the requests of every path are withdrawn').toEqual(['withdrawn', 'withdrawn']);
+        expect(read.ended.filter((ended) => ended.state === 'withdrawn').map((ended) => ended.target.path).sort(), 'the owner heard of each withdrawn path').toEqual(['a.md', 'b.md']);
+        expect(h.broker.grants().map((grant) => grant.target.id), 'the grants and quiet denies of every path of the mount are gone').toEqual([]);
+        expect(record(other).state, 'the request on another mount is still open').toBe('pending');
+      });
+
+      it('revokes the grants of one path with a path, and of every path of the session, action and mount without one', async () => {
+        register('mount.read');
+        register('mount.write');
+        for (const [session, action, path] of [['s1', 'mount.read', 'a.md'], ['s1', 'mount.read', 'b.md'], ['s2', 'mount.read', 'a.md'], ['s1', 'mount.write', 'a.md']] as const) {
+          raiseFile(action, path, { session });
+          await flush();
+          await h.broker.decide(idOf(action, path, session), { allow: 'session' });
+        }
+        raiseFile('mount.read', 'q.md');
+        await flush();
+        await h.broker.decide(idOf('mount.read', 'q.md'), { deny: true });
+        const held = (): string[] => h.broker.grants().map((grant) => `${grant.sessionId}/${grant.action}/${grant.target.path}/${grant.effect}`).sort();
+        expect(held(), 'five grants before').toHaveLength(5);
+        h.broker.revoke({ sessionId: 's1', action: 'mount.read', targetId: 'm1', path: 'a.md' });
+        expect(held(), 'with a path only that path of the session and action ends').toEqual(['s1/mount.read/b.md/allow', 's1/mount.read/q.md/deny', 's1/mount.write/a.md/allow', 's2/mount.read/a.md/allow']);
+        expect(h.broker.check('s1', 'mount.read', mountTarget('b.md')), 'another path of the session is still granted').toBe('allow');
+        h.broker.revoke({ sessionId: 's1', action: 'mount.read', targetId: 'm1' });
+        expect(held(), 'without a path every grant and quiet deny of the session, action and mount ends, and nothing else').toEqual(['s1/mount.write/a.md/allow', 's2/mount.read/a.md/allow']);
+        h.broker.revoke({ sessionId: 's1', action: 'mount.read', targetId: 'm1', path: 'a.md' });
+        expect(held(), 'a path without a grant changes nothing').toHaveLength(2);
+      });
+
+      it('tells grant listeners when a revoke ends a grant, and not when it ends none', async () => {
+        register('mount.read');
+        const told: string[] = [];
+        raiseFile('mount.read', 'a.md');
+        await flush();
+        await h.broker.decide(pendingId(), { allow: 'session' });
+        h.broker.subscribeGrants((sessionId) => told.push(sessionId));
+        h.broker.revoke({ sessionId: 's1', action: 'mount.read', targetId: 'm1', path: 'other.md' });
+        expect(told, 'no grant ended').toEqual([]);
+        h.broker.revoke({ sessionId: 's1', action: 'mount.read', targetId: 'm1', path: 'a.md' });
+        expect(told, 'the grant ended').toEqual(['s1']);
+      });
+
+      it('reads a mount request raised without a path as the root, and a note request as one without a path', async () => {
+        register('mount.read');
+        register('note.read');
+        raise('mount.read', { target: mountTarget(), input: {} });
+        raise('note.read', { target: target('t1') });
+        await flush();
+        const mountId = h.inbox.list({ kinds: ['approval'] }).find((item) => item.dedupeKey?.startsWith('access:s1:mount.read:'))?.id ?? '';
+        const noteId = pendingId({ action: 'note.read', target: 't1' });
+        expect(record(mountId).target.path, 'a mount target without a path is the root').toBe('');
+        expect(record(mountId).target, 'the target keeps its kind, id and leaf').toMatchObject({ kind: 'mount', id: 'm1', nodeId: h.nodeId });
+        expect(record(noteId).target, 'a note target has no path').not.toHaveProperty('path');
+        expect(mountId, 'the root key and a file key are different requests').not.toBe('');
+        raise('mount.read', { target: mountTarget(''), input: {} });
+        await flush();
+        expect(h.inbox.list({ kinds: ['approval'] }).filter((item) => item.dedupeKey?.startsWith('access:s1:mount.read:')).length, 'a call for the root joins the one raised without a path').toBe(1);
+      });
+
+      it('keys a note target that carries a path as the note, since only a mount has paths', async () => {
+        register('note.read');
+        raise('note.read', { target: target('t1', 'note', 'x.md') });
+        raise('note.read', { target: target('t1') });
+        await flush();
+        expect(h.inbox.list({ kinds: ['approval'] }).length, 'a path on a note target makes no second request').toBe(1);
+        await h.broker.decide(pendingId({ action: 'note.read', target: 't1' }), { allow: 'session' });
+        expect(h.broker.check('s1', 'note.read', target('t1')), 'the grant holds for the plain note target').toBe('allow');
+        expect(h.broker.check('s1', 'note.read', target('t1', 'note', 'y.md')), 'the grant holds for a note target that carries a path').toBe('allow');
+        expect(h.broker.grants('s1')[0]?.target, 'the grant keeps the note target without a path').not.toHaveProperty('path');
+      });
+
+      it('shows the path in the detail the owner gives, and the owner sees the path of the request', async () => {
+        const read = register('mount.read');
+        read.detail = { targetTitle: 'Vault', path: 'docs/a.md' };
+        raiseFile('mount.read', 'docs/a.md');
+        await flush();
+        expect(await h.broker.detail(pendingId()), 'the detail carries the path').toEqual({ targetTitle: 'Vault', path: 'docs/a.md' });
+        await h.broker.decide(pendingId(), { allow: 'once' });
+        expect(read.performed[0]?.target, 'perform sees the target with its path').toMatchObject({ kind: 'mount', id: 'm1', path: 'docs/a.md' });
+      });
+    });
+
     describe('the item and the end of a request', () => {
       it('denies without a message when the user dismisses the item', async () => {
         const note = register('note.change');
@@ -680,7 +1007,7 @@ export function describeAccessBrokerContract(name: string, create: () => AccessH
         for (const action of ['note.read', 'note.remove', 'mount.read', 'note.change', 'mount.write'] as const) {
           raise(action, { target: target(`x-${action}`, action.startsWith('note') ? 'note' : 'mount') });
           await flush();
-          ids[action] = h.inbox.list({ kinds: ['approval'] }).find((item) => item.dedupeKey?.endsWith(`:${action}:x-${action}`))?.id ?? '';
+          ids[action] = h.inbox.list({ kinds: ['approval'] }).find((item) => item.dedupeKey?.startsWith(`access:s1:${action}:x-${action}`))?.id ?? '';
         }
         h.endSession('s1');
         expect(['note.read', 'note.remove', 'mount.read'].map((action) => record(ids[action] ?? '').state), 'reads and removals expire').toEqual(['expired', 'expired', 'expired']);

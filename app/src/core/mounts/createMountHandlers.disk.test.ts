@@ -96,6 +96,8 @@ describe('mount_write on the Node path guard', () => {
     const asked = (await write(mount, 'outlink/new.txt', null, 's1')) as AccessCallResult & { access: 'pending' };
     expect(asked, 'a card, as for any path while the access is off').toMatchObject({ access: 'pending' });
     expect(await broker.detail(asked.requestId), 'the path and no diff').toEqual({ targetTitle: mount.title, path: 'outlink/new.txt' });
+    const dotted = (await write(mount, 'outlink/./extra/../new.txt', null, 's2')) as AccessCallResult & { access: 'pending' };
+    expect(await broker.detail(dotted.requestId), 'a card without a diff shows the lexical path that a grant would cover').toEqual({ targetTitle: mount.title, path: 'outlink/new.txt' });
     await broker.decide(asked.requestId, { allow: 'once' });
     expect(broker.get(asked.requestId), 'the guard refuses the write after the allow').toMatchObject({ state: 'denied', reason: 'failed' });
     expect(fixture.read(`${outside}/new.txt`), 'nothing was created outside').toBeUndefined();

@@ -19,11 +19,24 @@ export type AccessDelivery = 'none' | 'in_call' | 'notice' | 'stdin' | 'context'
 
 export interface AccessTarget {
   readonly kind: 'note' | 'mount';
-  /** The note id or the mount id. */
+  /** The note id or the mount id; for a mount never the path. */
   readonly id: string;
   /** Its leaf: folder scope and the item's link. */
   readonly nodeId: NodeId;
+  /**
+   * Mount targets only: the path the request is about, in its lexical form (`mountPathSegments` joined by `/`), with the
+   * spelling of each name as the tool had it. `''` is the root of a directory mount and the file of a mount of one file. Each
+   * path of a mount has its own request, grant and quiet deny.
+   */
+  readonly path?: string;
 }
+
+/** The path part of a target's key: the lexical path of a mount target, and `''` for a mount target without one and for a note. */
+export const accessPathOf = (target: Pick<AccessTarget, 'kind' | 'path'>): string => (target.kind === 'mount' ? (target.path ?? '') : '');
+
+/** The target as the brokers keep it: a mount target always has its path, a note target never has one. */
+export const keyedTarget = (target: AccessTarget): AccessTarget =>
+  target.kind === 'mount' ? { kind: 'mount', id: target.id, nodeId: target.nodeId, path: accessPathOf(target) } : { kind: 'note', id: target.id, nodeId: target.nodeId };
 
 /** One note of a removal: the title is data (an agent can set it), the other facts are the app's. */
 export interface AccessDetailItem {
@@ -100,6 +113,8 @@ export interface AccessActionHandler<R = unknown> {
   perform(request: AccessRequestRecord, expected: AccessExpected): Promise<R>;
   /** `always`: changes the target's own setting through the owner's UI command, as the user would. */
   applyAlways?(target: AccessTarget): void;
+  /** The app text of the item for this input when it differs from the sentence of the action. It never holds agent text. */
+  itemText?(input: Readonly<Record<string, unknown>>): string | undefined;
   /** A deny, an expiry or a withdrawal; for example rejects the pending proposals. */
   ended?(request: AccessRequestRecord): void;
 }
@@ -141,7 +156,11 @@ export interface AccessBroker {
   register(handler: AccessActionHandler): Unsubscribe;
   /** A session grant allows; a quiet deny refuses without an item; else the owner raises a request. */
   check(sessionId: SessionId, action: AccessAction, target: AccessTarget): AccessCheck;
-  /** Raises or joins a request, posts the item, waits until a decision, `access.waitSeconds` or the call's signal. */
+  /**
+   * Raises or joins a request, posts the item, waits until a decision, `access.waitSeconds` or the call's signal. A call joins
+   * the open request of its session, action, target and, for a mount, path. For a mount path an open request takes only the
+   * same input; another input is refused (`AccessError('refused')`), since it would get the first call's answer.
+   */
   request<R>(caller: Caller & { kind: 'mcp' }, action: AccessAction, target: AccessTarget, input: Record<string, unknown>, signal: AbortSignal): Promise<R | AccessCallResult>;
   /**
    * The user's decision (UI only). `expected` is what the card's diff was shown against; when the target moved on,
@@ -154,8 +173,9 @@ export interface AccessBroker {
   /** The card's detail, computed now by the owner of the action. */
   detail(requestId: string): Promise<AccessDetail>;
   grants(sessionId?: SessionId): readonly AccessGrant[];
-  revoke(grant: { sessionId: SessionId; action: AccessAction; targetId: string }): void;
-  /** The owner calls it when a target is removed: its pending requests end `withdrawn` and its grants go. */
+  /** Ends the grant, or the quiet deny, of the session for the action and the target at `path`; without a path, every one of the target. */
+  revoke(grant: { sessionId: SessionId; action: AccessAction; targetId: string; path?: string }): void;
+  /** The owner calls it when a target is removed: its pending requests end `withdrawn` and its grants go, for every path of a mount. */
   withdrawTarget(targetId: string): void;
   get(requestId: string): AccessRequestRecord | undefined;
   subscribe(listener: (record: AccessRequestRecord) => void): Unsubscribe;
@@ -176,9 +196,18 @@ export const ACCESS_ITEM_TEXT: Readonly<Record<AccessAction, string>> = {
   'note.read': 'asks to read a note',
   'note.change': 'asks to change a note',
   'note.remove': 'asks to remove notes',
-  'mount.read': 'asks to list and read files of a mount',
+  'mount.read': 'asks to read a file in a mount',
   'mount.write': 'asks to write a file in a mount',
 };
+
+/** The item text of a `mount.read` request that lists a folder. */
+export const ACCESS_LIST_ITEM_TEXT = 'asks to list a folder of a mount';
+
+/** The text of `limit_reached` for too many open requests; a mount read is told how to avoid a request per file. */
+export const accessOpenLimitText = (action: AccessAction): string =>
+  action === 'mount.read'
+    ? `At most ${ACCESS_OPEN_PER_SESSION} access requests of a session stay open. Wait with access_request_result, or ask the user to let agents read this mount (Always on a card, or the mount's settings).`
+    : `at most ${ACCESS_OPEN_PER_SESSION} access requests of a session stay open`;
 
 /** Actions whose denial refuses later requests of the session for the same target without an item. */
 export const QUIET_DENY_ACTIONS: readonly AccessAction[] = ['note.read', 'mount.read', 'note.remove'];

@@ -560,8 +560,9 @@ export type AccessDenyReason = 'user' | 'stale' | 'conflict' | 'scope' | 'failed
 
 export interface AccessTarget {
   readonly kind: 'note' | 'mount';
-  readonly id: string;                 // note id or mount id
+  readonly id: string;                 // note id or mount id; for a mount, never the path
   readonly nodeId: NodeId;             // its leaf: folder scope, the item's link
+  readonly path?: string;              // mount targets only: the lexical path (0044 section 17); '' is the root and the file of a one-file mount
 }
 
 /** One note of a removal. The title is data, since an agent can set it; the other facts are the app's. */
@@ -618,6 +619,8 @@ export interface AccessActionHandler<R = unknown> {
   perform(request: AccessRequestRecord, expected: AccessExpected): Promise<R>;
   /** `always`: changes the target's own setting through the owner's UI command, as the user would. */
   applyAlways?(target: AccessTarget): void;
+  /** The app text of the item for this input when it differs from the sentence of the action; never agent text. */
+  itemText?(input: Readonly<Record<string, unknown>>): string | undefined;
   /** A deny, an expiry or a withdrawal; for example rejects the pending proposals. */
   ended?(request: AccessRequestRecord): void;
 }
@@ -655,7 +658,7 @@ export interface AccessBroker {
   /** For the asking session only; waits up to `waitSeconds` for a decision. Runs an allowed read once, here. */
   result(caller: Caller & { kind: 'mcp' }, requestId: string, waitSeconds: number, signal: AbortSignal): Promise<AccessResultValue>;
   grants(sessionId?: SessionId): readonly AccessGrant[];
-  revoke(grant: { sessionId: SessionId; action: AccessAction; targetId: string }): void;
+  revoke(grant: { sessionId: SessionId; action: AccessAction; targetId: string; path?: string }): void;   // no path: every grant of the session, action and target
   get(requestId: string): AccessRequestRecord | undefined;
   subscribe(listener: (record: AccessRequestRecord) => void): Unsubscribe;
 }
@@ -674,6 +677,7 @@ CREATE TABLE access_requests (
   action TEXT NOT NULL CHECK (action IN ('note.read', 'note.change', 'note.remove', 'mount.read', 'mount.write')),
   target_kind TEXT NOT NULL CHECK (target_kind IN ('note', 'mount')),
   target_id TEXT NOT NULL,
+  target_path TEXT NOT NULL DEFAULT '',                                      -- the lexical path of a mount request; '' for a note and for the root of a mount
   target_node_id TEXT NOT NULL,
   input TEXT NOT NULL CHECK (json_valid(input)),
   offered TEXT NOT NULL CHECK (json_valid(offered)),
@@ -692,7 +696,7 @@ CREATE TABLE access_requests (
   CHECK (state = 'denied' OR reason IS NULL),
   CHECK (state = 'denied' OR message IS NULL)
 );
-CREATE INDEX access_requests_open ON access_requests (session_id, action, target_id, state);
+CREATE INDEX access_requests_open ON access_requests (session_id, action, target_id, target_path, state);
 ```
 
 Grants live in memory (`AccessGrants`, as `SiteGrants` of the browser): a session grant (allow, or the quiet deny below) ends at `session.exited`, when the session is removed, at "Revoke", and when the app quits; a resumed session starts without grants. No session grant and no quiet deny is created for a session without a running process (0046 decision 2): the card of an exited session offers Once and Always only, and a `session` decision for it is refused. "Always" is not a grant: it changes the target's own setting (section "Scopes" below), where the user sees and reverses it.
@@ -701,13 +705,13 @@ Flow of one call:
 
 1. The owner's tool handler checks the caller's folder scope and every refusal of the table first; a refusal answers a `CommandError` as today.
 2. Where the target's own setting allows the action, it runs. Else the owner calls `check`: `allow` (a session grant) runs the action; `quiet_deny` answers `refused` with the app text "The user denied this request for the rest of the session; ask in the conversation if you need it"; `ask` calls `request`.
-3. `request` joins the session's open request for the same action and target (for `note.change` the new proposal joins the open item), else checks the limits (at most `ACCESS_OPEN_PER_SESSION` open requests, `ACCESS_REQUESTS_PER_WINDOW` new requests per 10 minutes; `limit_reached` beyond) and posts the item: kind `approval`, urgency `high`, source `app`, origin `access:request`, `session_id`, `folder_id` the leaf's folder, `link_node_id` the target's leaf, dedupe key `access:<sessionId>:<action>:<targetId>`, `textAuthor: 'app'`, message "<session title> asks to read a note" (or "to change a note", "to remove notes", "to list and read files of a mount", "to write a file in a mount"), shortened to 140 characters, payload `{ requestId, action, targetKind, targetId }`. The message holds no note title and no path, since an agent can choose both and the message is app text that also forms the notification body; the target's title, the path and the diff appear only in the card's detail block (`AccessDetail`), as data. The session title is a leaf title that an agent in the folder can rename, so it is cleaned and shortened as every item message is (`cleanText`).
+3. `request` joins the session's open request for the same action and target (for `note.change` the new proposal joins the open item; for a mount, the same path, and only a call with the same input: another input for that path is refused with `refused`, since it would get the first call's answer), else checks the limits (at most `ACCESS_OPEN_PER_SESSION` open requests, `ACCESS_REQUESTS_PER_WINDOW` new requests per 10 minutes, each file of a mount counted as a request; `limit_reached` beyond, with a text for mount reads that names the mount's agent read access as the way out) and posts the item: kind `approval`, urgency `high`, source `app`, origin `access:request`, `session_id`, `folder_id` the leaf's folder, `link_node_id` the target's leaf, dedupe key `access:<sessionId>:<action>:<targetId>` (a mount request adds `:<first 16 hex of the SHA-256 of the path>`), `textAuthor: 'app'`, message "<session title> asks to read a note" (or "to change a note", "to remove notes", "to read a file in a mount", "to list a folder of a mount", "to write a file in a mount"), shortened to 140 characters, payload `{ action, targetKind, targetId }` (the request id is the id of the item, so the payload does not repeat it). The message holds no note title and no path, since an agent can choose both and the message is app text that also forms the notification body; the target's title, the path and the diff appear only in the card's detail block (`AccessDetail`), as data. The session title is a leaf title that an agent in the folder can rename, so it is cleaned and shortened as every item message is (`cleanText`).
 4. The call waits up to `access.waitSeconds` (default 115: the browser approvals wait 115 s, and a PTY call open at 120 s moves to a background task, P16) or until its `signal` aborts (`notifications/cancelled`, a closed response, `session.exited`; section 4.4), whichever comes first.
 5. A decision while the call waits: an allow runs `perform` and the tool returns its own result (`in_call`); a deny runs `ended` and returns `{ access: 'denied', reason: 'user', message? }`, the message being the user's text.
 6. No decision in time: the tool returns `{ access: 'pending', requestId, note }` with the app note "The user has not decided yet. You will be told; read the decision with access_request_result." The call state becomes `returned` (or `closed` on an abort); the item stays open.
 7. A decision after the call ended: changes, writes and removals run `perform` at the decision, since the user approved the change the card showed; a read runs at the agent's first `access_request_result` after the allow, with every check again, and only once. The decision is announced through `NoticeDelivery` (section 4.4) with the fixed lines `Access request <requestId> was decided. Read it with access_request_result.` (typed into an idle PTY, or a stdin user message) and `Your access request <requestId> was decided. Read the result with access_request_result.` (`additionalContext`); neither carries agent text or content.
 8. End: a pending read or removal expires (`expired`, item `superseded`) at `session.exited`; a pending change or write stays open, since the user may still take the change, and its outcome waits for a resume. No grant follows a decision for a session without a running process: a pending change or write that is allowed after its session exited applies at the decision (Once, or Always for the target) and adds no session grant. Every pending request expires after `access.requestHours` (default 24). Dismissing the item is a deny without a message, as for browser approvals. A target removed while a request waits ends it `withdrawn`.
-9. Quiet deny: a denied `note.read`, `mount.read` or `note.remove` refuses later requests of the same session for the same action and target, without an item, until the session ends. A change or a write is never quieted, since each carries new content.
+9. Quiet deny: a denied `note.read`, `mount.read` or `note.remove` refuses later requests of the same session for the same action and target (for a mount, the same path), without an item, until the session ends. A change or a write is never quieted, since each carries new content.
 
 Scopes:
 
@@ -716,8 +720,8 @@ Scopes:
 | `note.read` | this read | reads of this note by this session | sets the note's observation to `on-demand` (`note_set_observation`) |
 | `note.change` | the changes the card shows | these and later changes of this session to this note are applied at once, each as a revision by the agent | sets the note's `agentWrites` to `apply` (`note_set_agent_writes`) |
 | `note.remove` | this removal | not offered | not offered |
-| `mount.read` | this listing or read | listings and reads of this mount by this session | sets the mount's agent access to `read` (`mount_set_agent_access`) |
-| `mount.write` | this write | writes of this session to files of this mount, offered only while the mount is read-write; the grant ends when the user switches the mount to read-only | not offered: agents keep no standing write right (decision C4 of 0044) |
+| `mount.read` | this listing or read | listings and reads of this path of the mount by this session | sets the mount's agent access to `read` for the whole mount (`mount_set_agent_access`) |
+| `mount.write` | this write | writes of this session to this file of the mount, offered only while the mount is read-write; every write grant of the mount ends when the user switches it to read-only | not offered: agents keep no standing write right (decision C4 of 0044) |
 
 Rules:
 
@@ -730,7 +734,7 @@ Rules:
 
 Settings (`ProfileSettings.access`): `waitSeconds` 115 (0 to 600), `requestHours` 24.
 
-**Amendment of 2026-12-04: the access target of the mount actions (the user's answer N1 of 0044; for the step c-access-path of 0044 section 17, not for the builders of step 2).** The user decided that each file of a mount gets its own access request, and so its own card, decision, session grant, diff and expiry. The target key of `mount.read` and `mount.write` becomes the mount and the path: `AccessTarget` gains `path?: string` (mount targets only, the lexical form of the requested path), and the broker joins, grants, quiets and deduplicates by session, action, target id and path; the target id stays the mount id, so `withdrawTarget`, the item payload (its fields as above, the path not among them) and the mount-wide revocations keep their meaning. `access_requests` gains `target_path TEXT NOT NULL DEFAULT ''` with the open index over it, in migration 1 while no profile database outside tests has applied it, else in a migration 2; the item's dedupe key gains a hash of the path; `revoke` and `access_grant_revoke` take an optional path. Note actions keep `path` absent and behave as written above. w-access builds the contract text of this section as it stands, keyed by session, action and target id; the step c-access-path, after w-access and its review and before 0044's i-notes, makes the change in the contract, in w-access's broker and in the mounts handlers. The limits above stay per request for now; 0044 section 17 analyses them for agents that read many files and proposes a grouped card (question N2 of 0044) under which a read group would count once.
+**Amendment of 2026-12-04: the access target of the mount actions (the user's answer N1 of 0044, section 17).** Each file of a mount has its own access request, and so its own card, decision, session grant, diff and expiry. The target key of `mount.read` and `mount.write` is the mount and the path: `AccessTarget` has `path?: string` (mount targets only; the lexical form of the requested path, the segments of `mountPathSegments` joined by `/`, with the spelling of each name as the tool had it, so the composed and the decomposed spelling of a name are two paths; `''` for the root of a directory mount and for the file of a mount of one file). The broker joins, grants, quiets and deduplicates by session, action, target id and path. The target id stays the mount id, so `withdrawTarget` (which ends the requests and the grants of every path), the item payload (`{ action, targetKind, targetId }`, the path not among them) and the mount-wide revocations keep their meaning: the switch to read-only and `mount_set_agent_access` revoke the grants of every path, and "Always" on a read card still sets the mount's agent access for the whole mount. `access_requests.target_path` holds the path (`TEXT NOT NULL DEFAULT ''`) and the open index runs over it; the stored input keeps the tool's own `path`, so `perform` never reads the column. The item's dedupe key ends with a hash of the path, and the item text has no path. `AccessBroker.revoke` and `access_grant_revoke` take an optional path; without one they end every grant of the session, action and target. A call for the same path with another input is refused while the first request is open; the same input joins it. The limits above are counted per request, each file one request; 0044 section 17 analyses them for agents that read many files and describes a grouped card (question N2 of 0044) under which a read group would count once. Note actions have no `path` and behave as written above.
 
 ### 5. Builder tasks
 

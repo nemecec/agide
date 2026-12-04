@@ -29,7 +29,14 @@ export const accessDecideInput = z
 
 export const accessGrantsListInput = z.object({ sessionId: z.string().min(1).max(64).optional() }).strict();
 
-export const accessGrantRevokeInput = z.object({ sessionId: z.string().min(1).max(64), action, targetId: z.string().min(1).max(64) }).strict();
+export const accessGrantRevokeInput = z
+  .object({
+    sessionId: z.string().min(1).max(64),
+    action,
+    targetId: z.string().min(1).max(64),
+    path: z.string().max(4096).optional().describe('The path of a mount grant, as the grant lists it; "" is the root. Without it every grant of the session, action and target ends'),
+  })
+  .strict();
 
 export interface AccessCommandHandlers {
   requestResult(input: z.output<typeof accessRequestResultInput>, ctx: CommandContext): Promise<AccessResultValue>;
@@ -96,7 +103,7 @@ export function registerAccessCommands(registry: CommandRegistry, handlers: Acce
     registry.register({
       id: 'access_grant_revoke',
       title: 'Revoke an access grant',
-      description: 'Ends a session grant of access to a target.',
+      description: 'Ends a session grant of access to a target, or to the path of a mount; without a path, every grant of the session, action and target.',
       input: accessGrantRevokeInput,
       ui: {},
       mcp: false,

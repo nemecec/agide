@@ -52,4 +52,17 @@ describe('access migration 1', () => {
     db.prepare("DELETE FROM inbox_items WHERE id = 'r1'").run();
     expect(db.prepare('SELECT count(*) AS n FROM access_requests').get(), 'the request went with its item').toEqual({ n: 0 });
   });
+
+  it('keeps the path of a mount request in a column of its own that reads as an empty path when nothing was written', () => {
+    const db = fresh();
+    db.prepare(INSERT).run('mount.read', 'pending', null, null, null, null);
+    expect(db.prepare('SELECT target_path FROM access_requests').get(), 'a row written without a path has the empty path').toEqual({ target_path: '' });
+    const column = (db.prepare("SELECT name, type, \"notnull\" AS required, dflt_value AS fallback FROM pragma_table_info('access_requests') WHERE name = 'target_path'").all() as unknown[])[0];
+    expect(column, 'the column is text, required, and defaults to the empty string').toEqual({ name: 'target_path', type: 'TEXT', required: 1, fallback: "''" });
+  });
+
+  it('indexes the open requests by session, action, target, path and state, in that order', () => {
+    const columns = (fresh().prepare("SELECT name FROM pragma_index_info('access_requests_open') ORDER BY seqno").all() as { name: string }[]).map((entry) => entry.name);
+    expect(columns, 'the path sits between the target and the state').toEqual(['session_id', 'action', 'target_id', 'target_path', 'state']);
+  });
 });

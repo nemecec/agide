@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { grantLabel } from '../../../core/access/accessCard';
-import type { AccessGrant } from '../../../core/access/types';
+import { accessPathOf, type AccessGrant } from '../../../core/access/types';
 import { api } from '../../api';
 import { Button } from '../../ui/Button';
 import { Chip } from '../../ui/Chip';
@@ -12,7 +12,8 @@ import { useTreeNodes } from '../useTreeNodes';
 
 /**
  * "Access: n" in the session bar while the session holds grants of access requests (0043 sections 4.9 and 4.10): a session
- * grant or a quiet deny per action and target. The popover lists them with a Revoke button each. Renders nothing without grants.
+ * grant or a quiet deny per action, target and, for a mount, path. The popover lists them with a Revoke button each; the
+ * path comes from an agent and shows as escaped text. Renders nothing without grants.
  */
 export function AccessGrantsChip({ sessionId }: { readonly sessionId: string }) {
   const [grants, setGrants] = useState<readonly AccessGrant[]>([]);
@@ -48,6 +49,14 @@ export function AccessGrantsChip({ sessionId }: { readonly sessionId: string }) 
   );
 }
 
+/** A mount grant is revoked by its path, so the other grants of the mount stay; a note grant has no path. */
+const revokeInput = (grant: AccessGrant): { sessionId: string; action: AccessGrant['action']; targetId: string; path?: string } => ({
+  sessionId: grant.sessionId,
+  action: grant.action,
+  targetId: grant.target.id,
+  ...(grant.target.kind === 'mount' ? { path: accessPathOf(grant.target) } : {}),
+});
+
 function GrantsTable({ grants }: { readonly grants: readonly AccessGrant[] }) {
   const { nodes } = useTreeNodes();
   const titleOf = (grant: AccessGrant): string => nodes.find((node) => node.id === grant.target.nodeId)?.title ?? `${grant.target.kind} ${grant.target.id}`;
@@ -63,14 +72,22 @@ function GrantsTable({ grants }: { readonly grants: readonly AccessGrant[] }) {
       </TableHead>
       <TableBody>
         {grants.map((grant) => (
-          <TableRow key={`${grant.action}:${grant.target.id}`} data-testid="access-grant" data-action={grant.action} data-effect={grant.effect}>
+          <TableRow key={`${grant.action}:${grant.target.id}:${accessPathOf(grant.target)}`} data-testid="access-grant" data-action={grant.action} data-effect={grant.effect}>
             <TableCell>{grantLabel(grant)}</TableCell>
-            <TableCell>{plainText(titleOf(grant))}</TableCell>
+            <TableCell>
+              {plainText(titleOf(grant))}
+              {grant.target.kind === 'mount' && accessPathOf(grant.target) !== '' && (
+                <>
+                  {' '}
+                  <code data-testid="access-grant-path">{plainText(accessPathOf(grant.target))}</code>
+                </>
+              )}
+            </TableCell>
             <TableCell>
               <time dateTime={grant.createdAt}>{new Date(grant.createdAt).toLocaleTimeString()}</time>
             </TableCell>
             <TableCell>
-              <Button variant="quiet" size="sm" onClick={() => void api().invoke('access_grant_revoke', { sessionId: grant.sessionId, action: grant.action, targetId: grant.target.id })} data-testid="access-grant-revoke">
+              <Button variant="quiet" size="sm" onClick={() => void api().invoke('access_grant_revoke', revokeInput(grant))} data-testid="access-grant-revoke">
                 Revoke
               </Button>
             </TableCell>

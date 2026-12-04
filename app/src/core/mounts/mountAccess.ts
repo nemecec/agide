@@ -1,4 +1,6 @@
 import {
+  ACCESS_LIST_ITEM_TEXT,
+  accessPathOf,
   AccessRefusal,
   type AccessActionHandler,
   type AccessDetail,
@@ -7,6 +9,7 @@ import {
   type AccessTarget,
 } from '../access/types';
 import type { NodeId, TreeService } from '../tree/types';
+import { mountPathSegments } from './pathRules';
 import { MountError, type Mount, type MountService } from './types';
 
 /** What the observation log of mounts records per call; never content (0044 section 4.13). */
@@ -50,7 +53,20 @@ export interface StoredWriteInput {
   readonly folderId: NodeId;
 }
 
-export const targetOf = (mount: Mount): AccessTarget => ({ kind: 'mount', id: mount.id, nodeId: mount.nodeId });
+/**
+ * The path of a request in its target key (0044 section 17): the lexical form, before any file system call, so `.`
+ * components and doubled or trailing separators drop out. The spelling of a name is not changed: a volume can keep the
+ * composed and the decomposed spelling of a name apart, and a key must never be coarser than the file. `''` is the root of a
+ * directory mount and the file of a mount of one file. A path that the lexical rules refuse never reaches a request; it keeps
+ * its own form here.
+ */
+export function requestPath(path: string): string {
+  const parsed = mountPathSegments(path);
+  return parsed.ok ? parsed.segments.join('/') : path;
+}
+
+/** The access target of a mount and a path: each path of a mount has its own request, grant and quiet deny. */
+export const targetOf = (mount: Mount, path: string): AccessTarget => ({ kind: 'mount', id: mount.id, nodeId: mount.nodeId, path: requestPath(path) });
 
 /** What `mount_read` returns, for the tool and for the `perform` of an allowed request. */
 export function readResult(path: string, read: { readonly text: string; readonly sha256: string; readonly totalChars: number; readonly truncated: boolean }): Record<string, unknown> {
@@ -103,10 +119,8 @@ export function createMountAccessHandlers(deps: MountToolDeps): { readonly read:
   const read: AccessActionHandler = {
     action: 'mount.read',
     offered: () => ['once', 'session', 'always'],
-    detail: (request) => {
-      const input = readInput(request);
-      return Promise.resolve({ targetTitle: deps.mounts.get(request.target.id)?.title ?? '', path: input.path });
-    },
+    itemText: (input) => (input['tool'] === 'mount_list_dir' ? ACCESS_LIST_ITEM_TEXT : undefined),
+    detail: (request) => Promise.resolve({ targetTitle: deps.mounts.get(request.target.id)?.title ?? '', path: accessPathOf(request.target) }),
     perform: async (request) => {
       const input = readInput(request);
       requireMount(deps, request);
@@ -134,15 +148,16 @@ export function createMountAccessHandlers(deps: MountToolDeps): { readonly read:
     offered: (target): readonly AccessScope[] => (deps.mounts.get(target.id)?.mode === 'read_write' ? ['once', 'session'] : ['once']),
     detail: async (request): Promise<AccessDetail> => {
       const input = writeInput(request);
+      const path = accessPathOf(request.target);
       const mount = deps.mounts.get(request.target.id);
-      if (mount === undefined) return { targetTitle: '', path: input.path };
+      if (mount === undefined) return { targetTitle: '', path };
       // While the agent may not read the mount, a refused path reaches the card: it shows the path without a diff, and the allow ends `denied`.
       const preview = await deps.mounts.previewWrite(input.mountId, input.path, input.text).catch((error: unknown) => {
         if (error instanceof MountError && (error.code === 'refused' || error.code === 'failed')) return undefined;
         throw error;
       });
-      if (preview === undefined) return { targetTitle: mount.title, path: input.path };
-      return { targetTitle: mount.title, path: input.path, diff: { before: preview.before, after: preview.after, sha256: preview.sha256 } };
+      if (preview === undefined) return { targetTitle: mount.title, path };
+      return { targetTitle: mount.title, path, diff: { before: preview.before, after: preview.after, sha256: preview.sha256 } };
     },
     // The card's hash was compared with the file by the broker just before this runs; the write compares the agent's hash again.
     perform: async (request) => {

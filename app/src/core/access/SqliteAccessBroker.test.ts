@@ -539,3 +539,62 @@ describe('SqliteAccessBroker over a database file', () => {
     }
   });
 });
+
+describe('SqliteAccessBroker and the path of a mount request', () => {
+  const mountWorld = (db: Database): World => world(db, { settings: { waitSeconds: 0, requestHours: 24 } });
+
+  it('reads a row written without a path as the root of its mount, and a note row without one', () => {
+    const w = mountWorld(databaseFile().open());
+    const folder = w.tree.createFolder({ title: 'P' });
+    const leaf = w.tree.createLeaf({ title: 'Mount', parentId: folder.id, surfaceType: 'mount', surfaceId: 'm1' });
+    for (const [kind, id] of [['mount', 'm1'], ['note', 'n1']] as const) {
+      const item = w.inbox.post({ folderId: folder.id, kind: 'approval', source: 'app', origin: 'access:request', message: 'asks', textAuthor: 'app', dedupeKey: `legacy:${id}` });
+      w.db
+        .prepare(
+          `INSERT INTO access_requests (item_id, session_id, action, target_kind, target_id, target_node_id, input, offered, call_state, created_at, expires_at)
+           VALUES (?, 's1', ?, ?, ?, ?, '{"path":"a.md"}', '["once"]', 'closed', '2026-12-04T10:00:00.000Z', '2026-12-05T10:00:00.000Z')`,
+        )
+        .run(item.item.id, kind === 'mount' ? 'mount.read' : 'note.read', kind, id, leaf.id);
+      const target = w.broker.get(item.item.id)?.target;
+      if (kind === 'mount') expect(target, 'a mount row without a path reads as the root').toEqual({ kind: 'mount', id, nodeId: leaf.id, path: '' });
+      else expect(target, 'a note row has no path').toEqual({ kind: 'note', id, nodeId: leaf.id });
+    }
+  });
+
+  it('keeps the path of a request over a restart, joins the same path again and gives another path its own request', async () => {
+    const file = databaseFile();
+    const first = mountWorld(file.open());
+    const folder = first.tree.createFolder({ title: 'P' });
+    const leaf = first.tree.createLeaf({ title: 'Mount', parentId: folder.id, surfaceType: 'mount', surfaceId: 'm1' });
+    first.broker.register(owner('mount.read').handler);
+    const at = (path: string): AccessTarget => ({ kind: 'mount', id: 'm1', nodeId: leaf.id, path });
+    const asked = (await first.broker.request(mcp('s1', folder.id), 'mount.read', at('docs/a.md'), { path: 'docs/a.md' }, never())) as { requestId: string };
+    first.broker.dispose();
+    first.db.close();
+
+    const second = mountWorld(file.open());
+    second.broker.register(owner('mount.read').handler);
+    expect(second.broker.get(asked.requestId)?.target.path, 'the path survived the restart').toBe('docs/a.md');
+    const joined = (await second.broker.request(mcp('s1', folder.id), 'mount.read', at('docs/a.md'), { path: 'docs/a.md' }, never())) as { requestId: string };
+    expect(joined.requestId, 'the same path joins the request that survived').toBe(asked.requestId);
+    const other = (await second.broker.request(mcp('s1', folder.id), 'mount.read', at('docs/b.md'), { path: 'docs/b.md' }, never())) as { requestId: string };
+    expect(other.requestId, 'another path has its own request').not.toBe(asked.requestId);
+    expect(second.broker.get(other.requestId)?.target.path, 'with its own path').toBe('docs/b.md');
+  });
+
+  it('lets a restart keep the stored input of a request and the key that joins it', async () => {
+    const file = databaseFile();
+    const first = mountWorld(file.open());
+    const folder = first.tree.createFolder({ title: 'P' });
+    const leaf = first.tree.createLeaf({ title: 'Mount', parentId: folder.id, surfaceType: 'mount', surfaceId: 'm1' });
+    first.broker.register(owner('mount.write').handler);
+    const target: AccessTarget = { kind: 'mount', id: 'm1', nodeId: leaf.id, path: 'a.md' };
+    const asked = (await first.broker.request(mcp('s1', folder.id), 'mount.write', target, { tool: 'mount_write', path: 'a.md', text: 'x' }, never())) as { requestId: string };
+    first.broker.dispose();
+    first.db.close();
+    const second = mountWorld(file.open());
+    second.broker.register(owner('mount.write').handler);
+    await expect(second.broker.request(mcp('s1', folder.id), 'mount.write', target, { tool: 'mount_write', path: 'a.md', text: 'y' }, never()), 'another text for the same file is refused after the restart too').rejects.toMatchObject({ code: 'refused' });
+    expect(second.broker.get(asked.requestId)?.input, 'the stored input is the tool input as it was').toEqual({ tool: 'mount_write', path: 'a.md', text: 'x' });
+  });
+});
