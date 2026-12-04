@@ -54,7 +54,10 @@ export interface DesktopNotification {
 export interface Desktop {
   notify(notification: DesktopNotification): void;
   setBadgeCount(count: number): void;
-  /** Called when the Mac wakes from sleep (Electron `powerMonitor` `resume`); the inbox ticks its scheduler on it (0043 section 4.6). Absent until w-inbox-ui builds it. */
+  /**
+   * Called when the Mac wakes from sleep (Electron `powerMonitor` `resume`); the inbox ticks its scheduler on it (0043 section 4.6).
+   * `main/desktop.ts` implements it; it stays optional because test doubles of the profile and inbox tests leave it out.
+   */
   onResume?(listener: () => void): () => void;
   /**
    * The dialogs and Finder of notes and mounts (0044 section 4.4). Each answers `undefined` when the user cancels. The path stays

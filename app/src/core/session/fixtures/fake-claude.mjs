@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // A stand-in for the claude CLI in unit tests. It records its launch (arguments, working directory,
 // environment, and the file named by --mcp-config) as JSON to $FAKE_CLAUDE_RECORD, runs the hook commands from --settings like the CLI does,
+// posts its `http` hook entries in the order the events happen (a PermissionRequest does not hold back later posts), takes
+// --settings as inline JSON or as the path of a JSON file,
 // and reads typed lines:
 //   /exit            runs SessionEnd and exits 0
 //   /perm            runs PermissionRequest and waits for "y"
@@ -14,7 +16,19 @@ const args = process.argv.slice(2);
 const flag = (name) => args[args.indexOf(name) + 1];
 const resumed = args.includes('--resume');
 const sessionId = resumed ? flag('--resume') : flag('--session-id');
-const settings = args.includes('--settings') ? JSON.parse(flag('--settings')) : { hooks: {} };
+const jsonArg = (value) => JSON.parse(value.trim().startsWith('{') ? value : readFileSync(value, 'utf8'));
+const settings = args.includes('--settings') ? jsonArg(flag('--settings')) : { hooks: {} };
+
+// `http` entries post in event order; the CLI goes on without waiting for a held PermissionRequest.
+let posts = Promise.resolve();
+function postHook(hook, payload, held) {
+  const send = () =>
+    fetch(hook.url, { method: 'POST', headers: { 'content-type': 'application/json', ...hook.headers }, body: payload, signal: AbortSignal.timeout((hook.timeout ?? 30) * 1000) })
+      .then((response) => response.text())
+      .catch(() => undefined);
+  if (held) void posts.then(send);
+  else posts = posts.then(send);
+}
 
 // The file named by --mcp-config, read at launch like the CLI does.
 const mcpPath = args.includes('--mcp-config') ? flag('--mcp-config') : undefined;
@@ -33,7 +47,10 @@ appendFileSync(
 function runHooks(event, extra = {}) {
   const payload = JSON.stringify({ session_id: sessionId, hook_event_name: event, ...extra });
   for (const group of settings.hooks[event] ?? []) {
-    for (const hook of group.hooks) spawnSync('/bin/sh', ['-c', hook.command], { input: payload });
+    for (const hook of group.hooks) {
+      if (hook.type === 'http') postHook(hook, payload, event === 'PermissionRequest');
+      else spawnSync('/bin/sh', ['-c', hook.command], { input: payload });
+    }
   }
 }
 
@@ -63,7 +80,7 @@ process.stdin.on('data', (chunk) => {
       process.stdout.write('allowed\r\n> ');
     } else if (text === '/exit') {
       runHooks('SessionEnd');
-      process.exit(0);
+      void posts.then(() => process.exit(0));
     } else if (text === '/perm') {
       runHooks('UserPromptSubmit', { prompt: text });
       runHooks('PermissionRequest', { tool_name: 'Write' });

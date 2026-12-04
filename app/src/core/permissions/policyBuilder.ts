@@ -1,5 +1,6 @@
+import type { ProviderCapabilities } from '../isolation/types';
 import { ACTION_CLASSES } from './classTable';
-import type { LaunchPolicy, PolicyBuilder, PolicyInput } from './types';
+import type { LaunchPolicy, PermissionSettings, PolicyBuilder, PolicyInput } from './types';
 
 const GITHUB_REWRITES: readonly (readonly [string, string])[] = [
   ['url.https://github.com/.insteadOf', 'git@github.com:'],
@@ -17,8 +18,7 @@ export class DefaultPolicyBuilder implements PolicyBuilder {
       if (mode === 'draft' || mode === 'approve') row.askRules.forEach((rule) => ask.add(rule));
       else if (mode === 'deny') row.askRules.forEach((rule) => deny.add(rule));
     }
-    // The provider's own allowlist covers the whole process, so the Bash sandbox is for providers without one.
-    const sandboxed = settings.network.bashSandbox && capabilities.network !== 'allowlist';
+    const sandboxed = isBashSandboxed(settings, capabilities);
     const env: Record<string, string> = {};
     if (sandboxed) {
       env['GIT_CONFIG_COUNT'] = String(GITHUB_REWRITES.length);
@@ -54,3 +54,18 @@ export class DefaultPolicyBuilder implements PolicyBuilder {
 }
 
 export const DEFAULT_TABLE = ACTION_CLASSES;
+
+/** The launch turns on the CLI's Bash sandbox. The provider's own allowlist covers the whole process, so the Bash sandbox is for providers without one. */
+export function isBashSandboxed(settings: Pick<PermissionSettings, 'network'>, capabilities: Pick<ProviderCapabilities, 'network'>): boolean {
+  return settings.network.bashSandbox && capabilities.network !== 'allowlist';
+}
+
+/**
+ * The `sandbox` settings with the loopback entry of the hook transport added to `network.allowedDomains` (0043 section
+ * 4.1, B8), in the form the build chose (`127.0.0.1:<port>` or `127.0.0.1`). The other keys stay as they are.
+ */
+export function withLoopbackEntry(sandbox: Readonly<Record<string, unknown>>, entry: string): Record<string, unknown> {
+  const network = typeof sandbox['network'] === 'object' && sandbox['network'] !== null ? (sandbox['network'] as Record<string, unknown>) : {};
+  const allowed = Array.isArray(network['allowedDomains']) ? network['allowedDomains'].filter((host): host is string => typeof host === 'string') : [];
+  return { ...sandbox, network: { ...network, allowedDomains: allowed.includes(entry) ? allowed : [...allowed, entry] } };
+}

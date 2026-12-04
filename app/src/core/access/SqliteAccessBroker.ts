@@ -1,0 +1,582 @@
+import type { Caller } from '../commands/types';
+import type { Unsubscribe } from '../events/EventBus';
+import type { NoticeDelivery, NoticeDeliveryKind } from '../inbox/delivery/types';
+import { cleanLine } from '../inbox/text';
+import { InboxError, MESSAGE_MAX, type InboxService, type Resolution } from '../inbox/types';
+import type { SessionId } from '../session/types';
+import type { Database } from '../store/index';
+import { AccessGrants } from './AccessGrants';
+import { AccessRequestStore } from './AccessRequestStore';
+import type { AccessSettings } from './settings';
+import {
+  ACCESS_ITEM_ORIGIN,
+  ACCESS_ITEM_TEXT,
+  ACCESS_MESSAGE_MAX_CHARS,
+  ACCESS_OPEN_PER_SESSION,
+  ACCESS_PENDING_NOTE,
+  ACCESS_REQUESTS_PER_WINDOW,
+  ACCESS_WINDOW_MS,
+  AccessError,
+  AccessRefusal,
+  accessContextLine,
+  accessNoticeLine,
+  OPEN_AFTER_SESSION_EXIT,
+  PERFORM_AT_DECISION,
+  QUIET_DENY_ACTIONS,
+  type AccessAction,
+  type AccessActionHandler,
+  type AccessBroker,
+  type AccessCallResult,
+  type AccessCallState,
+  type AccessCheck,
+  type AccessDecision,
+  type AccessDenyReason,
+  type AccessDetail,
+  type AccessExpected,
+  type AccessGrant,
+  type AccessRequestRecord,
+  type AccessResultValue,
+  type AccessScope,
+  type AccessTarget,
+} from './types';
+
+export interface SqliteAccessBrokerOptions {
+  readonly db: Database;
+  readonly inbox: InboxService;
+  readonly delivery: NoticeDelivery;
+  readonly settings: () => AccessSettings;
+  /** The title of the session's leaf, for the item's message. */
+  readonly sessionTitle: (sessionId: SessionId) => string | undefined;
+  /** Whether the session's process runs. A session without one takes no session grant and no quiet deny. */
+  readonly isLive: (sessionId: SessionId) => boolean;
+  /**
+   * Whether the target's leaf still lies in the folder the request was posted in. Checked again before every `perform`,
+   * besides the owner's own checks; a target outside ends the request `denied` with reason `scope`.
+   */
+  readonly inScope?: (target: AccessTarget, folderId: string) => boolean;
+  readonly now?: () => Date;
+}
+
+type CallSettle = (value: unknown, state?: AccessCallState) => void;
+
+/** What lives only while the app runs: the calls and waits on a request, its timer and the run of its action. */
+interface Live {
+  readonly calls: Set<CallSettle>;
+  readonly watchers: Set<() => void>;
+  timer: ReturnType<typeof setTimeout> | undefined;
+  deciding: boolean;
+  /** The run of an allowed read after the call ended; concurrent results wait for it. */
+  performing: Promise<void> | undefined;
+  result: unknown;
+  /** The `access_request_result` calls that run now. */
+  readers: number;
+  /** The item was resolved by another path while a decision ran; applied when the decision leaves the request pending. */
+  itemClosed: Resolution | undefined;
+}
+
+const HOUR_MS = 3_600_000;
+const CLOSED_WITHOUT_DECISION = 'The request was closed without a decision.';
+
+/**
+ * The access broker of 0043 section 4.10 over the `access_requests` table: a request is the inbox item that announces it,
+ * and the record survives a restart. The calls that wait, the session grants and the quiet denies live in memory and end
+ * with the app. At start the calls of open requests count as closed, a read or removal whose session has no process
+ * expires, and every other open request keeps its expiry.
+ */
+export class SqliteAccessBroker implements AccessBroker {
+  private readonly store: AccessRequestStore;
+  private readonly grantStore = new AccessGrants();
+  private readonly handlers = new Map<AccessAction, AccessActionHandler>();
+  private readonly lives = new Map<string, Live>();
+  /** Requests that ended while no owner of their action was registered; the owner hears of them when it registers. */
+  private readonly endedUnheard: AccessRequestRecord[] = [];
+  private readonly listeners = new Set<(record: AccessRequestRecord) => void>();
+  private readonly now: () => Date;
+  private readonly off: Unsubscribe;
+
+  constructor(private readonly options: SqliteAccessBrokerOptions) {
+    this.now = options.now ?? (() => new Date());
+    this.store = new AccessRequestStore(options.db);
+    this.off = options.inbox.subscribe((event) => {
+      if (event.type !== 'inbox.item_changed' || event.change !== 'resolved' || event.item.origin !== ACCESS_ITEM_ORIGIN) return;
+      const record = this.store.get(event.item.id);
+      if (record?.state !== 'pending') return;
+      const resolution = event.item.resolution;
+      if (resolution === undefined) return;
+      const live = this.lives.get(record.requestId);
+      if (live?.deciding) live.itemClosed = resolution;
+      else this.itemClosed(record, resolution);
+    });
+    this.restore();
+  }
+
+  dispose(): void {
+    this.off();
+    for (const live of this.lives.values()) if (live.timer) clearTimeout(live.timer);
+  }
+
+  register(handler: AccessActionHandler): Unsubscribe {
+    if (this.handlers.has(handler.action)) throw new Error(`access action ${handler.action} has a handler already`);
+    this.handlers.set(handler.action, handler);
+    for (let index = this.endedUnheard.length - 1; index >= 0; index -= 1) {
+      const record = this.endedUnheard[index];
+      if (record?.action !== handler.action) continue;
+      this.endedUnheard.splice(index, 1);
+      handler.ended?.(record);
+    }
+    return () => {
+      if (this.handlers.get(handler.action) === handler) this.handlers.delete(handler.action);
+    };
+  }
+
+  check(sessionId: SessionId, action: AccessAction, target: AccessTarget): AccessCheck {
+    const grant = this.grantStore.find(sessionId, action, target.id);
+    if (grant === undefined) return 'ask';
+    return grant.effect === 'allow' ? 'allow' : 'quiet_deny';
+  }
+
+  async request<R>(caller: Caller & { kind: 'mcp' }, action: AccessAction, target: AccessTarget, input: Record<string, unknown>, signal: AbortSignal): Promise<R | AccessCallResult> {
+    const handler = this.handlers.get(action);
+    if (!handler) throw new AccessError('invalid', `no owner handles ${action}`);
+    const open = this.fresh(this.store.findOpen(caller.sessionId, action, target.id));
+    return this.wait<R>(open ?? this.open(caller, handler, target, input), signal);
+  }
+
+  async decide(requestId: string, decision: AccessDecision, expected?: AccessExpected): Promise<AccessRequestRecord> {
+    const record = this.fresh(this.require(requestId)) ?? this.require(requestId);
+    if (record.state !== 'pending' || this.lives.get(requestId)?.deciding) throw new AccessError('invalid_state', 'the request is decided already');
+    const live = this.live(requestId);
+    if ('deny' in decision) {
+      if (decision.message !== undefined && [...decision.message].length > ACCESS_MESSAGE_MAX_CHARS) throw new AccessError('invalid', `a message has at most ${ACCESS_MESSAGE_MAX_CHARS} characters`);
+      this.deny(record, 'user', decision.message);
+      return this.require(requestId);
+    }
+    const scope = decision.allow;
+    if (!record.offered.includes(scope)) throw new AccessError('invalid', `${scope} is not offered for ${record.action}`);
+    if (scope === 'session' && !this.options.isLive(record.sessionId)) throw new AccessError('refused', 'a session without a running process takes no session grant');
+    const handler = this.handlerOf(record);
+    live.deciding = true;
+    try {
+      if (expected !== undefined) await this.checkExpected(record, handler, expected);
+      const performNow = live.calls.size > 0 || PERFORM_AT_DECISION.includes(record.action);
+      if (performNow && !(await this.perform(record, handler, expected ?? {}))) return this.require(requestId);
+      if (!this.finish(record, { state: 'allowed', scope })) return this.require(requestId);
+      if (scope === 'always') handler.applyAlways?.(record.target);
+      if (scope === 'session') this.grant(record, 'allow');
+      this.showAllowed(requestId);
+      this.announce(requestId, () => live.result);
+      return this.require(requestId);
+    } finally {
+      live.deciding = false;
+      const closed = live.itemClosed;
+      live.itemClosed = undefined;
+      const current = this.store.get(requestId);
+      if (closed !== undefined && current?.state === 'pending') this.itemClosed(current, closed);
+      this.prune(requestId);
+    }
+  }
+
+  async result(caller: Caller & { kind: 'mcp' }, requestId: string, waitSeconds: number, signal: AbortSignal): Promise<AccessResultValue> {
+    const found = this.store.get(requestId);
+    if (!found || found.sessionId !== caller.sessionId) throw new AccessError('not_found', `no access request ${requestId}`);
+    const live = this.live(requestId);
+    live.readers += 1;
+    try {
+      const record = this.fresh(found) ?? this.require(requestId);
+      if (record.state === 'pending' && waitSeconds > 0) await this.untilDecided(requestId, waitSeconds * 1000, signal);
+      const decided = this.require(requestId);
+      if (decided.state === 'allowed' && !decided.performed) await this.performOnce(decided);
+      return this.valueOf(requestId);
+    } finally {
+      live.readers -= 1;
+      this.prune(requestId);
+    }
+  }
+
+  detail(requestId: string): Promise<AccessDetail> {
+    const record = this.require(requestId);
+    return this.handlerOf(record).detail(record);
+  }
+
+  grants(sessionId?: SessionId): readonly AccessGrant[] {
+    return this.grantStore.all(sessionId);
+  }
+
+  revoke(grant: { sessionId: SessionId; action: AccessAction; targetId: string }): void {
+    this.grantStore.revoke(grant.sessionId, grant.action, grant.targetId);
+  }
+
+  withdrawTarget(targetId: string): void {
+    for (const record of this.store.pending({ targetId })) {
+      this.end(record, 'withdrawn', 'superseded', { access: 'denied', requestId: record.requestId, reason: 'stale', message: 'The target was removed.' });
+    }
+    this.grantStore.endTarget(targetId);
+  }
+
+  /** The session's process ended: its grants and quiet denies go, its pending reads and removals expire, its calls close. */
+  sessionEnded(sessionId: SessionId): void {
+    this.grantStore.endSession(sessionId);
+    for (const record of this.store.pending({ sessionId })) {
+      if (OPEN_AFTER_SESSION_EXIT.includes(record.action)) this.closeCalls(record.requestId, this.pendingAnswer(record.requestId));
+      else this.end(record, 'expired', 'superseded', this.pendingAnswer(record.requestId));
+    }
+  }
+
+  get(requestId: string): AccessRequestRecord | undefined {
+    return this.store.get(requestId);
+  }
+
+  subscribe(listener: (record: AccessRequestRecord) => void): Unsubscribe {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  subscribeGrants(listener: (sessionId: SessionId) => void): Unsubscribe {
+    return this.grantStore.subscribe(listener);
+  }
+
+  /** The requests whose calls, waits, timer or unread result the broker holds in memory; for the tests of its cleanup. */
+  heldInMemory(): number {
+    return this.lives.size;
+  }
+
+  /** At start no call waits; reads and removals of sessions without a process expire; the rest keep their expiry. */
+  private restore(): void {
+    for (const record of this.store.pending()) {
+      if (record.callState === 'waiting') this.store.setCallState(record.requestId, 'closed');
+      const current = this.require(record.requestId);
+      if (this.fresh(current) === undefined) continue;
+      if (!OPEN_AFTER_SESSION_EXIT.includes(record.action) && !this.options.isLive(record.sessionId)) this.end(current, 'expired', 'superseded', undefined);
+      else this.armExpiry(current);
+    }
+  }
+
+  /** The record, or `undefined` after it expired here because its time had passed while no timer ran (sleep, a restart). */
+  private fresh(record: AccessRequestRecord | undefined): AccessRequestRecord | undefined {
+    if (record === undefined || record.state !== 'pending') return record;
+    if (Date.parse(record.expiresAt) > this.now().getTime()) return record;
+    this.end(record, 'expired', 'expired', this.pendingAnswer(record.requestId));
+    return undefined;
+  }
+
+  private open(caller: Caller & { kind: 'mcp' }, handler: AccessActionHandler, target: AccessTarget, input: Record<string, unknown>): AccessRequestRecord {
+    const { sessionId } = caller;
+    if (this.store.countOpen(sessionId) >= ACCESS_OPEN_PER_SESSION) throw new AccessError('limit_reached', `at most ${ACCESS_OPEN_PER_SESSION} access requests of a session stay open`);
+    const created = this.now();
+    const since = new Date(created.getTime() - ACCESS_WINDOW_MS).toISOString();
+    if (this.store.countSince(sessionId, since) >= ACCESS_REQUESTS_PER_WINDOW) throw new AccessError('limit_reached', 'too many access requests in a short time');
+
+    const itemId = this.postItem(caller, handler.action, target);
+    const record: AccessRequestRecord = {
+      requestId: itemId,
+      sessionId,
+      action: handler.action,
+      target,
+      input,
+      offered: handler.offered(target, sessionId),
+      state: 'pending',
+      performed: false,
+      callState: 'waiting',
+      delivery: 'none',
+      createdAt: created.toISOString(),
+      expiresAt: new Date(created.getTime() + this.options.settings().requestHours * HOUR_MS).toISOString(),
+    };
+    this.store.insert(record);
+    this.armExpiry(record);
+    this.emit(itemId);
+    return record;
+  }
+
+  /** Posts the approval item of app text. An open item with the key that belongs to no pending request is replaced. */
+  private postItem(caller: Caller & { kind: 'mcp' }, action: AccessAction, target: AccessTarget): string {
+    const text = ACCESS_ITEM_TEXT[action];
+    const title = cleanLine(this.options.sessionTitle(caller.sessionId) ?? 'A session');
+    const post = (): { item: { id: string }; coalesced: boolean } =>
+      this.options.inbox.post({
+        folderId: caller.folderId,
+        kind: 'approval',
+        urgency: 'high',
+        source: 'app',
+        origin: ACCESS_ITEM_ORIGIN,
+        sessionId: caller.sessionId,
+        linkNodeId: target.nodeId,
+        message: `${title.slice(0, Math.max(1, MESSAGE_MAX - text.length - 1))} ${text}`,
+        textAuthor: 'app',
+        payload: { action, targetKind: target.kind, targetId: target.id },
+        dedupeKey: `access:${caller.sessionId}:${action}:${target.id}`,
+      });
+    const first = post();
+    if (!first.coalesced || this.store.get(first.item.id) === undefined) return first.item.id;
+    this.resolveItem(first.item.id, 'superseded');
+    return post().item.id;
+  }
+
+  private wait<R>(record: AccessRequestRecord, signal: AbortSignal): Promise<R | AccessCallResult> {
+    const { requestId } = record;
+    const live = this.live(requestId);
+    return new Promise((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const leave = (value: unknown, state: AccessCallState): void => {
+        if (timer) clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
+        live.calls.delete(settle);
+        if (live.calls.size === 0 && this.store.get(requestId)?.callState === 'waiting') this.store.setCallState(requestId, state);
+        this.emit(requestId);
+        this.prune(requestId);
+        resolve(value as R | AccessCallResult);
+      };
+      const settle: CallSettle = (value, state = 'returned') => leave(value, state);
+      const onAbort = (): void => leave(this.pendingAnswer(requestId), 'closed');
+      live.calls.add(settle);
+      if (this.store.get(requestId)?.callState !== 'waiting') {
+        this.store.setCallState(requestId, 'waiting');
+        this.emit(requestId);
+      }
+      const waitMs = this.options.settings().waitSeconds * 1000;
+      if (signal.aborted) onAbort();
+      else if (waitMs <= 0) leave(this.pendingAnswer(requestId), 'returned');
+      else {
+        timer = setTimeout(() => leave(this.pendingAnswer(requestId), 'returned'), waitMs);
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+    });
+  }
+
+  private untilDecided(requestId: string, ms: number, signal: AbortSignal): Promise<void> {
+    const live = this.live(requestId);
+    return new Promise((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', done);
+        live.watchers.delete(done);
+        this.prune(requestId);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      live.watchers.add(done);
+      if (signal.aborted) done();
+      else signal.addEventListener('abort', done, { once: true });
+    });
+  }
+
+  private async checkExpected(record: AccessRequestRecord, handler: AccessActionHandler, expected: AccessExpected): Promise<void> {
+    const detail = await handler.detail(record);
+    const moved =
+      (expected.revision !== undefined && detail.diff?.revision !== expected.revision) ||
+      (expected.sha256 !== undefined && detail.diff?.sha256 !== expected.sha256) ||
+      (expected.digest !== undefined && detail.digest !== expected.digest);
+    if (moved) throw new AccessError('refused', 'the target changed after the card showed it; decide on the new card');
+  }
+
+  /** Runs an allowed read once; a second `result` while it runs waits for the same run. */
+  private performOnce(record: AccessRequestRecord): Promise<void> {
+    const live = this.live(record.requestId);
+    live.performing ??= this.perform(record, this.handlerOf(record), {})
+      .then(() => undefined)
+      .finally(() => {
+        live.performing = undefined;
+      });
+    return live.performing;
+  }
+
+  /** Runs the action after the scope check of the broker. Returns false when it refused: the request then ended `denied`. */
+  private async perform(record: AccessRequestRecord, handler: AccessActionHandler, expected: AccessExpected): Promise<boolean> {
+    const live = this.live(record.requestId);
+    try {
+      this.checkScope(record);
+      live.result = await handler.perform(record, expected);
+    } catch (error) {
+      const reason = error instanceof AccessRefusal ? error.reason : 'failed';
+      this.deny(record, reason, error instanceof AccessRefusal ? error.message : undefined);
+      return false;
+    }
+    this.store.setPerformed(record.requestId);
+    return true;
+  }
+
+  private checkScope(record: AccessRequestRecord): void {
+    const { inScope } = this.options;
+    if (inScope === undefined) return;
+    const folderId = this.options.inbox.get(record.requestId)?.folderId;
+    if (folderId === undefined || folderId === null || !inScope(record.target, folderId)) throw new AccessRefusal('scope', 'the target is no longer in the folder of the session');
+  }
+
+  /** Ends the request denied: a decision of the user, or a refusal of the action (also of a read allowed before). */
+  private deny(record: AccessRequestRecord, reason: AccessDenyReason, message: string | undefined): void {
+    const from = record.state === 'allowed' ? 'allowed' : 'pending';
+    if (!this.finish(record, { state: 'denied', reason, ...(message === undefined ? {} : { message }) }, from)) return;
+    this.resolveItem(record.requestId, 'denied');
+    this.tellEnded(this.require(record.requestId));
+    this.announce(record.requestId, () => this.deniedAnswer(record.requestId));
+    if (reason === 'user' && QUIET_DENY_ACTIONS.includes(record.action)) this.grant(record, 'deny');
+    this.prune(record.requestId);
+  }
+
+  /**
+   * The item of a pending request was resolved by the user or by another path, never by the broker, which resolves an item
+   * only after the request ended: a dismissal is the user's deny; any other resolution withdraws the request and allows nothing.
+   */
+  private itemClosed(record: AccessRequestRecord, resolution: Resolution): void {
+    if (resolution === 'dismissed') this.deny(record, 'user', undefined);
+    else this.end(record, 'withdrawn', resolution, { access: 'denied', requestId: record.requestId, reason: 'failed', message: CLOSED_WITHOUT_DECISION });
+  }
+
+  /** The request leaves `pending` without a decision of the user: expiry, a removed target, the end of its session. */
+  private end(record: AccessRequestRecord, state: 'expired' | 'withdrawn', resolution: Resolution, answer: unknown): void {
+    if (!this.finish(record, { state })) return;
+    this.resolveItem(record.requestId, resolution);
+    this.tellEnded(this.require(record.requestId));
+    if (answer !== undefined) this.closeCalls(record.requestId, answer);
+    else this.emit(record.requestId);
+    this.prune(record.requestId);
+  }
+
+  private finish(record: AccessRequestRecord, fields: { state: 'allowed' | 'denied' | 'expired' | 'withdrawn'; scope?: AccessScope; reason?: AccessDenyReason; message?: string }, from: 'pending' | 'allowed' = 'pending'): boolean {
+    const changed = this.store.finish(record.requestId, { ...fields, decidedAt: this.now().toISOString() }, from);
+    if (!changed) return false;
+    const live = this.lives.get(record.requestId);
+    if (live === undefined) return true;
+    if (live.timer) clearTimeout(live.timer);
+    live.timer = undefined;
+    for (const watcher of [...live.watchers]) watcher();
+    return true;
+  }
+
+  /** Adds a session grant or a quiet deny, never for a session whose process is gone. */
+  private grant(record: AccessRequestRecord, effect: 'allow' | 'deny'): void {
+    if (!this.options.isLive(record.sessionId)) return;
+    this.grantStore.add({ sessionId: record.sessionId, action: record.action, target: record.target, effect, requestId: record.requestId, createdAt: this.now().toISOString() });
+  }
+
+  /** Tells the waiting calls, or announces the decision to the session through the notice planner when no call waits. */
+  private announce(requestId: string, answer: () => unknown): void {
+    const live = this.live(requestId);
+    if (live.calls.size > 0) {
+      this.store.setDelivery(requestId, 'in_call');
+      const value = answer();
+      for (const settle of [...live.calls]) settle(value);
+      return;
+    }
+    this.emit(requestId);
+    const record = this.require(requestId);
+    this.options.delivery.enqueue({
+      recordId: requestId,
+      sessionId: record.sessionId,
+      noticeLine: accessNoticeLine(requestId),
+      contextLine: accessContextLine(requestId),
+      onDelivered: (delivery: NoticeDeliveryKind) => {
+        if (this.store.get(requestId)?.delivery === 'read') return;
+        this.store.setDelivery(requestId, delivery);
+        this.emit(requestId);
+      },
+    });
+  }
+
+  private closeCalls(requestId: string, answer: unknown): void {
+    for (const settle of [...(this.lives.get(requestId)?.calls ?? [])]) settle(answer, 'closed');
+    this.emit(requestId);
+  }
+
+  private armExpiry(record: AccessRequestRecord): void {
+    const live = this.live(record.requestId);
+    if (live.timer) clearTimeout(live.timer);
+    live.timer = setTimeout(() => {
+      const current = this.store.get(record.requestId);
+      if (current?.state === 'pending') this.end(current, 'expired', 'expired', this.pendingAnswer(record.requestId));
+    }, Math.max(0, Date.parse(record.expiresAt) - this.now().getTime()));
+    (live.timer as { unref?: () => void }).unref?.();
+  }
+
+  /** Resolves the item `approved`; an item dismissed while the allow ran is reopened first, so it shows the allow that won. */
+  private showAllowed(requestId: string): void {
+    const item = this.options.inbox.get(requestId);
+    if (item?.state === 'done' && item.resolution !== 'approved') {
+      try {
+        this.options.inbox.reopen(requestId);
+      } catch (error) {
+        if (!(error instanceof InboxError)) throw error;
+      }
+    }
+    this.resolveItem(requestId, 'approved');
+  }
+
+  /** An item the user dismissed or another path resolved is done already; the request does not fail on that. */
+  private resolveItem(requestId: string, resolution: Resolution): void {
+    try {
+      this.options.inbox.resolve(requestId, resolution);
+    } catch (error) {
+      if (!(error instanceof InboxError)) throw error;
+    }
+  }
+
+  private tellEnded(record: AccessRequestRecord): void {
+    const handler = this.handlers.get(record.action);
+    if (handler) handler.ended?.(record);
+    else this.endedUnheard.push(record);
+  }
+
+  private deniedAnswer(requestId: string): AccessCallResult {
+    const record = this.require(requestId);
+    return { access: 'denied', requestId, reason: record.reason ?? 'user', ...(record.message === undefined ? {} : { message: record.message }) };
+  }
+
+  private pendingAnswer(requestId: string): AccessCallResult {
+    return { access: 'pending', requestId, note: ACCESS_PENDING_NOTE };
+  }
+
+  private valueOf(requestId: string): AccessResultValue {
+    const record = this.require(requestId);
+    if (record.state === 'allowed' || record.state === 'denied') {
+      this.options.delivery.cancel(requestId);
+      this.store.setDelivery(requestId, 'read');
+      this.emit(requestId);
+    }
+    if (record.state === 'allowed') {
+      const result = this.lives.get(requestId)?.result;
+      return { requestId, state: 'allowed', scope: record.scope ?? 'once', ...(result === undefined ? {} : { result }) };
+    }
+    if (record.state === 'denied') return { requestId, state: 'denied', reason: record.reason ?? 'user', ...(record.message === undefined ? {} : { message: record.message }) };
+    return { requestId, state: record.state };
+  }
+
+  private handlerOf(record: AccessRequestRecord): AccessActionHandler {
+    const handler = this.handlers.get(record.action);
+    if (!handler) throw new AccessError('invalid', `no owner handles ${record.action}`);
+    return handler;
+  }
+
+  private require(requestId: string): AccessRequestRecord {
+    const record = this.store.get(requestId);
+    if (!record) throw new AccessError('not_found', `no access request ${requestId}`);
+    return record;
+  }
+
+  private live(requestId: string): Live {
+    let live = this.lives.get(requestId);
+    if (live === undefined) {
+      live = { calls: new Set(), watchers: new Set(), timer: undefined, deciding: false, performing: undefined, result: undefined, readers: 0, itemClosed: undefined };
+      this.lives.set(requestId, live);
+    }
+    return live;
+  }
+
+  /**
+   * Drops what the broker holds in memory of a request once it ended and nothing waits on it: no call, no wait of a result,
+   * no decision or run of its action. The result of an allowed action stays until the agent read it or got it in the call.
+   */
+  private prune(requestId: string): void {
+    const live = this.lives.get(requestId);
+    if (live === undefined || live.calls.size > 0 || live.watchers.size > 0 || live.readers > 0 || live.deciding || live.performing !== undefined) return;
+    const record = this.store.get(requestId);
+    if (record?.state === 'pending') return;
+    if (record?.state === 'allowed' && live.result !== undefined && record.delivery !== 'read' && record.delivery !== 'in_call') return;
+    if (live.timer) clearTimeout(live.timer);
+    this.lives.delete(requestId);
+  }
+
+  private emit(requestId: string): void {
+    const record = this.store.get(requestId);
+    if (record === undefined) return;
+    for (const listener of [...this.listeners]) listener(record);
+  }
+}

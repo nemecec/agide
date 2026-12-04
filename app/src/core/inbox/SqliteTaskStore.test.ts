@@ -1,0 +1,263 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { openStore, type Database } from '../store/index';
+import { SqliteTreeService } from '../tree/SqliteTreeService';
+import { SqliteInboxService } from './SqliteInboxService';
+import { SqliteTaskStore } from './SqliteTaskStore';
+import { TaskError } from './taskService';
+
+const START = Date.parse('2026-11-17T12:00:00Z');
+
+let time: number;
+let db: Database;
+let tree: SqliteTreeService;
+let store: SqliteTaskStore;
+let folderA: string;
+let folderB: string;
+
+beforeEach(() => {
+  time = START;
+  db = openStore(':memory:');
+  tree = new SqliteTreeService(db);
+  // Its migration creates the tables that the schedules of a task refer to.
+  new SqliteInboxService(db, tree);
+  store = new SqliteTaskStore(db, tree, { now: () => new Date(time), defaultZone: 'Europe/Tallinn' });
+  folderA = tree.createFolder({ title: 'A' }).id;
+  folderB = tree.createFolder({ title: 'B' }).id;
+});
+
+const codeOf = (work: () => unknown): string => {
+  try {
+    work();
+    return 'no error';
+  } catch (error) {
+    return error instanceof TaskError ? error.code : `not a TaskError: ${String(error)}`;
+  }
+};
+
+const titles = (folderId: string | null): string[] => store.listTasks({ folderId }).map((task) => task.title);
+const positions = (folderId: string | null): number[] => store.listTasks({ folderId }).map((task) => task.position);
+
+describe('deleteTask', () => {
+  it('removes the task and its due reminder and leaves the other tasks and reminders', () => {
+    const due = new Date(START + 3_600_000).toISOString();
+    const gone = store.createTask({ folderId: folderA, title: 'Gone', dueAt: due });
+    const kept = store.createTask({ folderId: folderA, title: 'Kept', dueAt: due });
+    const own = store.createReminder({ folderId: folderA, title: 'Own reminder', dtstart: '2026-11-18T09:00' });
+    expect(store.listSchedules(), 'two due reminders and one reminder before the delete').toHaveLength(3);
+
+    store.deleteTask(gone.id);
+
+    expect(store.getTask(gone.id), 'the task is gone').toBeUndefined();
+    expect(store.getTask(kept.id)?.title, 'the other task stays').toBe('Kept');
+    expect(store.listSchedules().map((schedule) => schedule.title).sort(), 'only the due reminder of the deleted task goes').toEqual(['Kept', 'Own reminder']);
+    expect(store.getSchedule(own.id), 'a reminder of its own stays').toBeDefined();
+  });
+
+  it('answers not_found for an unknown task and changes nothing', () => {
+    store.createTask({ folderId: folderA, title: 'One' });
+    expect(codeOf(() => store.deleteTask('nope')), 'unknown id').toBe('not_found');
+    expect(titles(folderA), 'the list is unchanged').toEqual(['One']);
+  });
+});
+
+describe('moveTask', () => {
+  const make = (folderId: string | null, ...names: string[]) => names.map((title) => store.createTask({ folderId, title }));
+
+  it('places a task before another one and renumbers the folder from 0', () => {
+    const [a, , c, d] = make(folderA, 'a', 'b', 'c', 'd');
+    const moved = store.moveTask(d!.id, { beforeTaskId: a!.id });
+    expect(moved.position, 'the moved task takes the first place').toBe(0);
+    expect(titles(folderA), 'order after moving d before a').toEqual(['d', 'a', 'b', 'c']);
+    expect(positions(folderA), 'positions are dense').toEqual([0, 1, 2, 3]);
+    store.moveTask(a!.id, { beforeTaskId: c!.id });
+    expect(titles(folderA), 'a moves down before c').toEqual(['d', 'b', 'a', 'c']);
+    expect(positions(folderA), 'positions stay dense').toEqual([0, 1, 2, 3]);
+  });
+
+  it('moves a task to the end when no task is named', () => {
+    const [a] = make(folderA, 'a', 'b', 'c');
+    store.moveTask(a!.id, {});
+    expect(titles(folderA), 'a is last').toEqual(['b', 'c', 'a']);
+    expect(positions(folderA), 'dense').toEqual([0, 1, 2]);
+  });
+
+  it('moves a task into another folder, renumbers both folders and takes its due reminder along', () => {
+    const [a, b] = make(folderA, 'a', 'b');
+    const [x, y] = make(folderB, 'x', 'y');
+    const due = store.createTask({ folderId: folderA, title: 'due', dueAt: new Date(START + 3_600_000).toISOString() });
+
+    const moved = store.moveTask(a!.id, { folderId: folderB, beforeTaskId: y!.id });
+    expect(moved.folderId, 'the task now lives in B').toBe(folderB);
+    expect(titles(folderB), 'inserted before y').toEqual(['x', 'a', 'y']);
+    expect(positions(folderB), 'B is dense').toEqual([0, 1, 2]);
+    expect(titles(folderA), 'A closes the gap').toEqual(['b', 'due']);
+    expect(positions(folderA), 'A is dense').toEqual([0, 1]);
+
+    store.moveTask(due.id, { folderId: folderB });
+    expect(store.listSchedules({ folderId: folderB }).map((schedule) => schedule.title), 'the due reminder follows its task').toEqual(['due']);
+    expect(store.listSchedules({ folderId: folderA }), 'no reminder is left in A').toEqual([]);
+    expect([b!.id, x!.id].map((id) => store.getTask(id)?.folderId), 'other tasks keep their folders').toEqual([folderA, folderB]);
+  });
+
+  it('moves a task to the top level and back', () => {
+    const [a] = make(folderA, 'a');
+    make(null, 'top');
+    expect(store.moveTask(a!.id, { folderId: null }).folderId, 'top level').toBeNull();
+    expect(titles(null), 'at the end of the top level').toEqual(['top', 'a']);
+    expect(store.moveTask(a!.id, { folderId: folderA }).folderId, 'back into A').toBe(folderA);
+  });
+
+  it('keeps the folder when only the position is given and does not touch the updated time of the others', () => {
+    const [a, b] = make(folderA, 'a', 'b');
+    time += 60_000;
+    const before = store.getTask(b!.id)!.updatedAt;
+    store.moveTask(a!.id, {});
+    expect(store.getTask(b!.id)?.updatedAt, 'a neighbour only gets a new position').toBe(before);
+    expect(store.getTask(a!.id)?.updatedAt, 'the moved task records the change').toBe(new Date(time).toISOString());
+  });
+
+  it('moves a done task like any other', () => {
+    const [a, b] = make(folderA, 'a', 'b');
+    store.updateTask(b!.id, { state: 'done' });
+    store.moveTask(b!.id, { beforeTaskId: a!.id });
+    expect(store.listTasks({ folderId: folderA }).map((task) => task.title), 'the done task leads').toEqual(['b', 'a']);
+  });
+
+  it('refuses a missing task, a missing folder, a task of another folder as the place and itself as the place, and changes nothing', () => {
+    const [a, b] = make(folderA, 'a', 'b');
+    const [x] = make(folderB, 'x');
+    expect(codeOf(() => store.moveTask('nope', {})), 'unknown task').toBe('not_found');
+    expect(codeOf(() => store.moveTask(a!.id, { beforeTaskId: 'nope' })), 'unknown place').toBe('not_found');
+    expect(codeOf(() => store.moveTask(a!.id, { folderId: 'nope' })), 'unknown folder').toBe('invalid');
+    expect(codeOf(() => store.moveTask(a!.id, { beforeTaskId: x!.id })), 'the place lies in another folder').toBe('invalid');
+    expect(codeOf(() => store.moveTask(a!.id, { folderId: folderB, beforeTaskId: b!.id })), 'the place is not in the target folder').toBe('invalid');
+    expect(codeOf(() => store.moveTask(a!.id, { beforeTaskId: a!.id })), 'itself').toBe('invalid');
+    expect(titles(folderA), 'A is unchanged').toEqual(['a', 'b']);
+    expect(titles(folderB), 'B is unchanged').toEqual(['x']);
+  });
+});
+
+describe('updateReminder', () => {
+  const weekly = () => store.createReminder({ folderId: folderA, title: 'Standup', details: 'Bring notes', dtstart: '2026-11-18T09:00', rrule: 'FREQ=WEEKLY;BYDAY=MO,WE' });
+
+  it('computes next_due_at again from the new start, zone and rule', () => {
+    const reminder = weekly();
+    expect(reminder.nextDueAt, 'Wednesday 09:00 in Tallinn').toBe('2026-11-18T07:00:00.000Z');
+
+    const moved = store.updateReminder(reminder.id, { dtstart: '2026-11-20T15:30', rrule: 'FREQ=DAILY' });
+    expect(moved.nextDueAt, 'Friday 15:30 in Tallinn').toBe('2026-11-20T13:30:00.000Z');
+    expect(moved.rrule, 'the rule is stored').toBe('FREQ=DAILY');
+
+    const zoned = store.updateReminder(reminder.id, { tzid: 'UTC' });
+    expect(zoned.nextDueAt, 'the same wall time in UTC').toBe('2026-11-20T15:30:00.000Z');
+    expect(zoned.tzid, 'the zone is stored').toBe('UTC');
+  });
+
+  it('skips occurrences that are already past when the start lies in the past', () => {
+    const reminder = weekly();
+    time = Date.parse('2026-11-25T12:00:00Z');
+    const updated = store.updateReminder(reminder.id, { dtstart: '2026-11-02T08:00', rrule: 'FREQ=WEEKLY;BYDAY=FR' });
+    expect(updated.nextDueAt, 'the first Friday after the time of the call').toBe('2026-11-27T06:00:00.000Z');
+  });
+
+  it('removes the rule and details with null and turns the reminder into a one-off', () => {
+    const reminder = weekly();
+    const updated = store.updateReminder(reminder.id, { rrule: null, details: null, dtstart: '2026-11-19T10:00' });
+    expect(updated.rrule, 'no rule').toBeUndefined();
+    expect(updated.details, 'no details').toBeUndefined();
+    expect(updated.nextDueAt, 'one occurrence at the new start').toBe('2026-11-19T08:00:00.000Z');
+  });
+
+  it('keeps next_due_at and last_due_at when only the title, details or catch-up change', () => {
+    const reminder = weekly();
+    db.prepare('UPDATE schedules SET last_due_at = ? WHERE id = ?').run('2026-11-16T07:00:00.000Z', reminder.id);
+    time = Date.parse('2026-11-18T12:00:00Z');
+    const updated = store.updateReminder(reminder.id, { title: 'Daily sync', details: 'New room', catchUp: 'each' });
+    expect(updated.title, 'title').toBe('Daily sync');
+    expect(updated.details, 'details').toBe('New room');
+    expect(updated.catchUp, 'catch-up').toBe('each');
+    expect(updated.nextDueAt, 'next_due_at stays, although its time has passed and the scheduler has not fired it yet').toBe(reminder.nextDueAt);
+    expect(updated.lastDueAt, 'last_due_at stays').toBe('2026-11-16T07:00:00.000Z');
+    expect(updated.updatedAt, 'the change is recorded').toBe(new Date(time).toISOString());
+  });
+
+  it('lets a reminder that has no occurrence left change its title', () => {
+    const reminder = store.createReminder({ folderId: null, title: 'Once', dtstart: '2026-11-18T09:00' });
+    time = Date.parse('2026-11-19T00:00:00Z');
+    db.prepare('UPDATE schedules SET next_due_at = NULL WHERE id = ?').run(reminder.id);
+    expect(store.updateReminder(reminder.id, { title: 'Once, renamed' }).title, 'a title change needs no new occurrence').toBe('Once, renamed');
+  });
+
+  it('refuses a start in the past without a rule, a rule without a future occurrence, a bad rule, zone or start, and changes nothing', () => {
+    const reminder = weekly();
+    expect(codeOf(() => store.updateReminder(reminder.id, { dtstart: '2026-11-10T09:00', rrule: null })), 'one-off in the past').toBe('invalid');
+    expect(codeOf(() => store.updateReminder(reminder.id, { rrule: 'FREQ=DAILY;COUNT=1', dtstart: '2026-11-10T09:00' })), 'no occurrence left').toBe('invalid');
+    expect(codeOf(() => store.updateReminder(reminder.id, { rrule: 'FREQ=HOURLY' })), 'unsupported frequency').toBe('invalid');
+    expect(codeOf(() => store.updateReminder(reminder.id, { tzid: 'Mars/Olympus' })), 'unknown zone').toBe('invalid');
+    expect(codeOf(() => store.updateReminder(reminder.id, { dtstart: 'tomorrow' })), 'unreadable start').toBe('invalid');
+    expect(codeOf(() => store.updateReminder(reminder.id, { title: '   ' })), 'empty title').toBe('invalid');
+    expect(store.getSchedule(reminder.id), 'the stored reminder is unchanged').toEqual(reminder);
+  });
+
+  it('carries the message of the rule error so a form can show it', () => {
+    const reminder = weekly();
+    expect(() => store.updateReminder(reminder.id, { rrule: 'FREQ=DAILY;BYHOUR=25' })).toThrow('BYHOUR must list numbers from 0 to 23');
+  });
+
+  it('refuses the due reminder of a task and an unknown reminder', () => {
+    const task = store.createTask({ folderId: folderA, title: 'Task', dueAt: new Date(START + 3_600_000).toISOString() });
+    const owned = store.listSchedules().find((schedule) => schedule.taskId === task.id)!;
+    expect(codeOf(() => store.updateReminder(owned.id, { title: 'Other' })), 'task reminder').toBe('invalid');
+    expect(codeOf(() => store.updateReminder('nope', { title: 'Other' })), 'unknown').toBe('not_found');
+    expect(store.getSchedule(owned.id)?.title, 'the task reminder keeps its title').toBe('Task');
+  });
+
+  it('refuses a schedule that is not a reminder', () => {
+    const now = new Date(START).toISOString();
+    db.prepare(
+      `INSERT INTO schedules (id, kind, folder_id, title, dtstart, tzid, prompt, next_due_at, created_at, updated_at)
+       VALUES ('run1', 'agent_run', ?, 'Nightly run', '2026-11-18T09:00', 'UTC', 'do it', ?, ?, ?)`,
+    ).run(folderA, now, now, now);
+    expect(codeOf(() => store.updateReminder('run1', { title: 'Renamed' })), 'an agent run schedule').toBe('invalid');
+    expect(store.getSchedule('run1')?.title, 'the schedule keeps its title').toBe('Nightly run');
+  });
+
+  it('computes the next occurrence of a disabled reminder when it is enabled, not before', () => {
+    const reminder = weekly();
+    store.setScheduleEnabled(reminder.id, false);
+    time = Date.parse('2026-11-30T12:00:00Z');
+    const updated = store.updateReminder(reminder.id, { dtstart: '2026-11-02T08:00', rrule: 'FREQ=WEEKLY;BYDAY=TU' });
+    expect(updated.enabled, 'still disabled').toBe(false);
+    expect(store.dueSchedules('2027-01-01T00:00:00.000Z'), 'a disabled reminder is never due').toEqual([]);
+    expect(store.setScheduleEnabled(reminder.id, true).nextDueAt, 'enabling picks the next Tuesday after now').toBe('2026-12-01T06:00:00.000Z');
+  });
+
+  it('lets a disabled reminder take a start in the past without an occurrence', () => {
+    const reminder = weekly();
+    store.setScheduleEnabled(reminder.id, false);
+    const updated = store.updateReminder(reminder.id, { dtstart: '2026-11-10T09:00', rrule: null });
+    expect(updated.nextDueAt, 'no occurrence to wait for').toBeUndefined();
+    expect(updated.dtstart, 'the new start is stored').toBe('2026-11-10T09:00');
+  });
+});
+
+describe('setScheduleEnabled', () => {
+  it('stops and resumes a reminder: a disabled one is not due, an enabled one is due again at its next occurrence', () => {
+    const reminder = store.createReminder({ folderId: null, title: 'Daily', dtstart: '2026-11-17T13:00', rrule: 'FREQ=DAILY' });
+    const due = '2026-11-18T11:00:00.000Z';
+    expect(store.dueSchedules(due).map((schedule) => schedule.id), 'due while enabled').toEqual([reminder.id]);
+
+    expect(store.setScheduleEnabled(reminder.id, false).enabled, 'disabled').toBe(false);
+    expect(store.dueSchedules(due), 'not due while disabled').toEqual([]);
+    expect(store.earliestDue(), 'no earliest due time while disabled').toBeUndefined();
+
+    time = Date.parse('2026-11-19T12:00:00Z');
+    const resumed = store.setScheduleEnabled(reminder.id, true);
+    expect(resumed.enabled, 'enabled again').toBe(true);
+    expect(resumed.nextDueAt, 'the next occurrence after the time of enabling').toBe('2026-11-20T11:00:00.000Z');
+  });
+
+  it('answers not_found for an unknown reminder', () => {
+    expect(codeOf(() => store.setScheduleEnabled('nope', true)), 'unknown reminder').toBe('not_found');
+  });
+});

@@ -1,0 +1,92 @@
+.inbox-view-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--agide-space-1);
+  padding: 0 var(--agide-space-3);
+  border-bottom: 1px solid var(--agide-border-subtle);
+}
+
+.inbox-view-bar .ui-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.inbox-view-tabs {
+  overflow-x: auto;
+  border-bottom: 0;
+  scrollbar-width: none;
+}
+
+.inbox-view-tabs .ui-tab {
+  flex: none;
+  max-width: 14em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inbox-view-failure {
+  flex-basis: 100%;
+  margin-bottom: var(--agide-space-1);
+}
+
+.inbox-view-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--agide-space-3);
+}
+
+.inbox-view-group {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--agide-space-1) var(--agide-space-3);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.inbox-view-group legend {
+  grid-column: 1 / -1;
+  padding: 0;
+  margin-bottom: var(--agide-space-1);
+  color: var(--agide-text-primary);
+  font-size: var(--agide-type-small-size);
+  line-height: var(--agide-type-small-line);
+  font-weight: var(--agide-font-weight-medium);
+}
+
+.inbox-view-help {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--agide-text-secondary);
+  font-size: var(--agide-type-small-size);
+  line-height: var(--agide-type-small-line);
+}
+
+.inbox-group-heading {
+  margin: 0;
+  padding: var(--agide-space-2) var(--agide-space-3) var(--agide-space-0_5);
+  color: var(--agide-text-secondary);
+  font-size: var(--agide-type-caption-size);
+  line-height: var(--agide-type-caption-line);
+  font-weight: var(--agide-font-weight-semibold);
+}
+
+.inbox-project-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--agide-space-1);
+  margin-top: var(--agide-space-1);
+}
+
+.inbox-project-editor-actions {
+  display: flex;
+  gap: var(--agide-space-1);
+}
+
+.inbox-scope {
+  margin-left: var(--agide-space-1_5);
+  color: var(--agide-text-secondary);
+  font-weight: var(--agide-font-weight-regular);
+}

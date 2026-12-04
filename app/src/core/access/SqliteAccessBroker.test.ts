@@ -1,0 +1,498 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { InMemoryNoticeDelivery, ScriptedDeliverySessions } from '../inbox/delivery/index';
+import { SqliteInboxService } from '../inbox/SqliteInboxService';
+import { openStore, type Database } from '../store/index';
+import { SqliteTreeService } from '../tree/SqliteTreeService';
+import { describeAccessBrokerContract } from './accessBrokerContract';
+import { SqliteAccessBroker } from './SqliteAccessBroker';
+import { AccessRefusal, type AccessAction, type AccessActionHandler, type AccessRequestRecord, type AccessTarget } from './types';
+
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+});
+
+/** A database file in a temporary directory, closed and removed after the test. */
+function databaseFile(): { readonly path: string; open(): Database } {
+  const dir = mkdtempSync(join(tmpdir(), 'access-broker-'));
+  const opened: Database[] = [];
+  cleanups.push(() => {
+    for (const db of opened) if (db.isOpen) db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const path = join(dir, 'app.db');
+  return {
+    path,
+    open: () => {
+      const db = openStore(path);
+      opened.push(db);
+      return db;
+    },
+  };
+}
+
+interface World {
+  readonly db: Database;
+  readonly tree: SqliteTreeService;
+  readonly inbox: SqliteInboxService;
+  readonly sessions: ScriptedDeliverySessions;
+  readonly delivery: InMemoryNoticeDelivery;
+  readonly settings: { waitSeconds: number; requestHours: number };
+  readonly ended: Set<string>;
+  readonly broker: SqliteAccessBroker;
+}
+
+function world(db: Database, options: { readonly ended?: Set<string>; readonly settings?: { waitSeconds: number; requestHours: number } } = {}): World {
+  const tree = new SqliteTreeService(db);
+  const inbox = new SqliteInboxService(db, tree);
+  const sessions = new ScriptedDeliverySessions();
+  const delivery = new InMemoryNoticeDelivery(sessions);
+  const settings = options.settings ?? { waitSeconds: 115, requestHours: 24 };
+  const ended = options.ended ?? new Set<string>();
+  const broker = new SqliteAccessBroker({
+    db,
+    inbox,
+    delivery,
+    settings: () => settings,
+    sessionTitle: (sessionId) => `Build ${sessionId}`,
+    isLive: (sessionId) => !ended.has(sessionId),
+    inScope: (target, folderId) => tree.get(target.nodeId) !== undefined && tree.isWithin(target.nodeId, folderId),
+  });
+  cleanups.push(() => broker.dispose());
+  return { db, tree, inbox, sessions, delivery, settings, ended, broker };
+}
+
+describeAccessBrokerContract('SqliteAccessBroker', () => {
+  const w = world(databaseFile().open());
+  const folder = w.tree.createFolder({ title: 'P' });
+  const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+  return {
+    broker: w.broker,
+    inbox: w.inbox,
+    delivery: w.delivery,
+    sessions: w.sessions,
+    folderId: folder.id,
+    nodeId: leaf.id,
+    settings: w.settings,
+    endSession: (sessionId) => {
+      w.ended.add(sessionId);
+      w.broker.sessionEnded(sessionId);
+    },
+    startSession: (sessionId) => void w.ended.delete(sessionId),
+    loseProcess: (sessionId) => void w.ended.add(sessionId),
+  };
+});
+
+/** A fake owner of an action that records what the broker asks of it. */
+function owner(action: AccessAction): { handler: AccessActionHandler; performed: AccessRequestRecord[]; ended: AccessRequestRecord[]; hold?: Promise<void>; failWith?: Error } {
+  const state: { handler: AccessActionHandler; performed: AccessRequestRecord[]; ended: AccessRequestRecord[]; hold?: Promise<void>; failWith?: Error } = {
+    performed: [],
+    ended: [],
+    handler: undefined as unknown as AccessActionHandler,
+  };
+  state.handler = {
+    action,
+    offered: () => ['once', 'session', 'always'],
+    detail: () => Promise.resolve({ targetTitle: 'Plan' }),
+    perform: async (request) => {
+      state.performed.push(request);
+      await state.hold;
+      if (state.failWith) throw state.failWith;
+      return { done: request.requestId };
+    },
+    ended: (request) => void state.ended.push(request),
+  };
+  return state;
+}
+
+const mcp = (sessionId: string, folderId: string) => ({ kind: 'mcp' as const, sessionId, folderId });
+const never = (): AbortSignal => new AbortController().signal;
+const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+describe('SqliteAccessBroker over a database file', () => {
+  it('keeps open requests over a restart: a change stays open and can be taken, a read of a session without a process expires, no call counts as waiting', async () => {
+    const file = databaseFile();
+    const first = world(file.open(), { settings: { waitSeconds: 0, requestHours: 24 } });
+    const folder = first.tree.createFolder({ title: 'P' });
+    const leaf = first.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const target: AccessTarget = { kind: 'note', id: 'n1', nodeId: leaf.id };
+    first.broker.register(owner('note.change').handler);
+    first.broker.register(owner('note.read').handler);
+    const change = (await first.broker.request(mcp('s1', folder.id), 'note.change', target, { text: 'more' }, never())) as { requestId: string };
+    const read = (await first.broker.request(mcp('s1', folder.id), 'note.read', target, {}, never())) as { requestId: string };
+    first.broker.dispose();
+    first.db.close();
+
+    const second = world(file.open(), { ended: new Set(['s1']) });
+    expect(second.broker.get(change.requestId)?.state, 'the change is still open after the restart').toBe('pending');
+    expect(second.broker.get(change.requestId)?.input, 'its tool input was kept').toEqual({ text: 'more' });
+    expect(second.broker.get(read.requestId)?.state, 'the read of a session without a process expired at start').toBe('expired');
+    expect(second.inbox.get(read.requestId)?.resolution, 'its item is superseded').toBe('superseded');
+    const changeOwner = owner('note.change');
+    second.broker.register(changeOwner.handler);
+    const readOwner = owner('note.read');
+    second.broker.register(readOwner.handler);
+    expect(readOwner.ended.map((record) => record.requestId), 'the owner of the read hears of the end when it registers').toEqual([read.requestId]);
+    const decided = await second.broker.decide(change.requestId, { allow: 'once' });
+    expect(decided.performed, 'the change ran at the decision after the restart').toBe(true);
+    expect(changeOwner.performed.length, 'once').toBe(1);
+    expect(second.sessions.typed, 'nothing is typed into a session without a known state').toEqual([]);
+    expect(second.delivery.takeContext('s1').map((notice) => notice.recordId), 'the decision waits for the session as a notice of its id').toEqual([change.requestId]);
+  });
+
+  it('turns a waiting call into a closed one at start and expires a request whose time passed while the app was not running', async () => {
+    const file = databaseFile();
+    let clock = new Date('2026-12-01T10:00:00.000Z');
+    const db = file.open();
+    const tree = new SqliteTreeService(db);
+    const inbox = new SqliteInboxService(db, tree);
+    const delivery = new InMemoryNoticeDelivery(new ScriptedDeliverySessions());
+    const make = (): SqliteAccessBroker => new SqliteAccessBroker({ db, inbox, delivery, settings: () => ({ waitSeconds: 115, requestHours: 1 }), sessionTitle: () => 'S', isLive: () => true, now: () => clock });
+    const broker = make();
+    const folder = tree.createFolder({ title: 'P' });
+    const leaf = tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    broker.register(owner('note.change').handler);
+    const controller = new AbortController();
+    const call = broker.request(mcp('s1', folder.id), 'note.change', { kind: 'note', id: 'n1', nodeId: leaf.id }, {}, controller.signal);
+    const [item] = inbox.list({ kinds: ['approval'] });
+    const id = item?.id ?? '';
+    broker.dispose();
+    controller.abort();
+    await call;
+    db.prepare("UPDATE access_requests SET call_state = 'waiting' WHERE item_id = ?").run(id);
+
+    const again = make();
+    cleanups.push(() => again.dispose());
+    expect(again.get(id)?.callState, 'no call survives a restart').toBe('closed');
+    expect(again.get(id)?.state, 'still open within its hour').toBe('pending');
+    clock = new Date('2026-12-01T11:00:01.000Z');
+    const later = make();
+    cleanups.push(() => later.dispose());
+    expect(later.get(id)?.state, 'a request past its time expires at start').toBe('expired');
+    expect(inbox.get(id)?.resolution, 'its item expired').toBe('expired');
+  });
+
+  it('expires a request on its next use when its time passed while no timer ran', async () => {
+    const file = databaseFile();
+    let clock = new Date('2026-12-01T10:00:00.000Z');
+    const db = file.open();
+    const tree = new SqliteTreeService(db);
+    const inbox = new SqliteInboxService(db, tree);
+    const broker = new SqliteAccessBroker({ db, inbox, delivery: new InMemoryNoticeDelivery(new ScriptedDeliverySessions()), settings: () => ({ waitSeconds: 0, requestHours: 1 }), sessionTitle: () => 'S', isLive: () => true, now: () => clock });
+    cleanups.push(() => broker.dispose());
+    const folder = tree.createFolder({ title: 'P' });
+    const leaf = tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const change = owner('note.change');
+    broker.register(change.handler);
+    const target: AccessTarget = { kind: 'note', id: 'n1', nodeId: leaf.id };
+    const first = (await broker.request(mcp('s1', folder.id), 'note.change', target, {}, never())) as { requestId: string };
+    clock = new Date('2026-12-01T11:00:00.000Z');
+    await expect(broker.decide(first.requestId, { allow: 'once' }), 'a decision after the time is refused as decided').rejects.toMatchObject({ code: 'invalid_state' });
+    expect(change.performed, 'nothing ran').toEqual([]);
+    const second = (await broker.request(mcp('s1', folder.id), 'note.change', target, {}, never())) as { requestId: string };
+    expect(second.requestId, 'a new call does not join the expired request').not.toBe(first.requestId);
+  });
+
+  it('checks the folder of the request again before the action runs and ends it denied with reason scope', async () => {
+    const w = world(databaseFile().open());
+    const folder = w.tree.createFolder({ title: 'P' });
+    const other = w.tree.createFolder({ title: 'Other' });
+    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const change = owner('note.change');
+    w.broker.register(change.handler);
+    const call = w.broker.request(mcp('s1', folder.id), 'note.change', { kind: 'note', id: 'n1', nodeId: leaf.id }, {}, never());
+    await flush();
+    const id = w.inbox.list({ kinds: ['approval'] })[0]?.id ?? '';
+    w.tree.move(leaf.id, { parentId: other.id });
+    const decided = await w.broker.decide(id, { allow: 'session' });
+    expect(decided.state, 'the request is denied').toBe('denied');
+    expect(decided.reason, 'because the target left the folder').toBe('scope');
+    expect(change.performed, 'the owner was not asked to run the action').toEqual([]);
+    expect(await call, 'the call hears the refusal').toMatchObject({ access: 'denied', reason: 'scope' });
+    expect(w.broker.grants(), 'no grant came of it').toEqual([]);
+  });
+
+  it('adds no session grant when the process of the session ends while the allowed action runs', async () => {
+    const w = world(databaseFile().open());
+    const folder = w.tree.createFolder({ title: 'P' });
+    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const change = owner('note.change');
+    let release: () => void = () => undefined;
+    change.hold = new Promise<void>((resolve) => (release = resolve));
+    w.broker.register(change.handler);
+    void w.broker.request(mcp('s1', folder.id), 'note.change', { kind: 'note', id: 'n1', nodeId: leaf.id }, {}, never());
+    await flush();
+    const id = w.inbox.list({ kinds: ['approval'] })[0]?.id ?? '';
+    const deciding = w.broker.decide(id, { allow: 'session' });
+    await flush();
+    w.ended.add('s1');
+    w.broker.sessionEnded('s1');
+    release();
+    const decided = await deciding;
+    expect(decided.state, 'the change was allowed and ran').toBe('allowed');
+    expect(w.broker.check('s1', 'note.change', { kind: 'note', id: 'n1', nodeId: leaf.id }), 'a session without a process holds no grant').toBe('ask');
+    expect(w.broker.grants(), 'no grant is listed').toEqual([]);
+  });
+
+  it('takes no decision for a request that ended while its action ran', async () => {
+    const w = world(databaseFile().open());
+    const folder = w.tree.createFolder({ title: 'P' });
+    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const change = owner('note.change');
+    let release: () => void = () => undefined;
+    change.hold = new Promise<void>((resolve) => (release = resolve));
+    w.broker.register(change.handler);
+    void w.broker.request(mcp('s1', folder.id), 'note.change', { kind: 'note', id: 'n1', nodeId: leaf.id }, {}, never());
+    await flush();
+    const id = w.inbox.list({ kinds: ['approval'] })[0]?.id ?? '';
+    const deciding = w.broker.decide(id, { allow: 'session' });
+    await flush();
+    w.broker.withdrawTarget('n1');
+    release();
+    const decided = await deciding;
+    expect(decided.state, 'the removal of the target ended the request first').toBe('withdrawn');
+    expect(w.broker.grants(), 'no session grant follows').toEqual([]);
+    expect(w.inbox.get(id)?.resolution, 'the item stays superseded').toBe('superseded');
+  });
+
+  it('keeps a long refusal message within the limit of the table', async () => {
+    const w = world(databaseFile().open(), { settings: { waitSeconds: 0, requestHours: 24 } });
+    const folder = w.tree.createFolder({ title: 'P' });
+    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const change = owner('note.change');
+    change.failWith = new AccessRefusal('stale', 'x'.repeat(900));
+    w.broker.register(change.handler);
+    const call = (await w.broker.request(mcp('s1', folder.id), 'note.change', { kind: 'note', id: 'n1', nodeId: leaf.id }, {}, never())) as { requestId: string };
+    const decided = await w.broker.decide(call.requestId, { allow: 'once' });
+    expect(decided.reason, 'the refusal is recorded').toBe('stale');
+    expect(decided.message?.length, 'the message is cut to the limit').toBe(500);
+  });
+
+  it('replaces an open item of the same key that belongs to no pending request', async () => {
+    const w = world(databaseFile().open(), { settings: { waitSeconds: 0, requestHours: 24 } });
+    const folder = w.tree.createFolder({ title: 'P' });
+    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    w.broker.register(owner('note.change').handler);
+    const target: AccessTarget = { kind: 'note', id: 'n1', nodeId: leaf.id };
+    const first = (await w.broker.request(mcp('s1', folder.id), 'note.change', target, {}, never())) as { requestId: string };
+    w.db.prepare("UPDATE access_requests SET state = 'denied', reason = 'user', decided_at = 't' WHERE item_id = ?").run(first.requestId);
+    const second = (await w.broker.request(mcp('s1', folder.id), 'note.change', target, {}, never())) as { requestId: string };
+    expect(second.requestId, 'a new item for the new request').not.toBe(first.requestId);
+    expect(w.inbox.get(first.requestId)?.resolution, 'the stray item is superseded').toBe('superseded');
+    expect(w.broker.get(second.requestId)?.state, 'the new request is pending').toBe('pending');
+  });
+
+  it('lets an unregistered owner register again and refuses a request while no owner is registered', async () => {
+    const w = world(databaseFile().open());
+    const folder = w.tree.createFolder({ title: 'P' });
+    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const first = owner('note.read');
+    const off = w.broker.register(first.handler);
+    const later = owner('note.read');
+    off();
+    off();
+    w.broker.register(later.handler);
+    await expect(w.broker.request(mcp('s1', folder.id), 'mount.read', { kind: 'mount', id: 'm', nodeId: leaf.id }, {}, never()), 'no owner of mount.read').rejects.toMatchObject({ code: 'invalid' });
+  });
+
+  it('tells subscribers when a new call joins an open request whose call returned, also after a restart', async () => {
+    const file = databaseFile();
+    const first = world(file.open(), { settings: { waitSeconds: 0, requestHours: 24 } });
+    const folder = first.tree.createFolder({ title: 'P' });
+    const leaf = first.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const target: AccessTarget = { kind: 'note', id: 'n1', nodeId: leaf.id };
+    first.broker.register(owner('note.change').handler);
+    const { requestId } = (await first.broker.request(mcp('s1', folder.id), 'note.change', target, {}, never())) as { requestId: string };
+    expect(first.broker.get(requestId)?.callState, 'the first call returned at the end of its wait').toBe('returned');
+
+    first.settings.waitSeconds = 115;
+    const seen: string[] = [];
+    first.broker.subscribe((record) => seen.push(`${record.requestId}/${record.callState}`));
+    const controller = new AbortController();
+    const joined = first.broker.request(mcp('s1', folder.id), 'note.change', target, {}, controller.signal);
+    expect(first.broker.get(requestId)?.callState, 'the joined call waits').toBe('waiting');
+    expect(seen, 'subscribers hear that a call waits on the request again').toEqual([`${requestId}/waiting`]);
+    controller.abort();
+    await joined;
+    first.broker.dispose();
+    first.db.close();
+
+    const second = world(file.open());
+    second.broker.register(owner('note.change').handler);
+    const after: string[] = [];
+    second.broker.subscribe((record) => after.push(`${record.requestId}/${record.callState}`));
+    const again = new AbortController();
+    const rejoined = second.broker.request(mcp('s1', folder.id), 'note.change', target, {}, again.signal);
+    expect(after, 'after a restart a joining call is announced as well').toEqual([`${requestId}/waiting`]);
+    again.abort();
+    expect(await rejoined, 'the joined call returns pending on its abort').toMatchObject({ access: 'pending', requestId });
+  });
+
+  it('lets an allow that runs win over a dismissal of the item, and the item shows the allow', async () => {
+    const w = world(databaseFile().open());
+    const folder = w.tree.createFolder({ title: 'P' });
+    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const target: AccessTarget = { kind: 'note', id: 'n1', nodeId: leaf.id };
+    const read = owner('note.read');
+    let release: () => void = () => undefined;
+    read.hold = new Promise<void>((resolve) => (release = resolve));
+    w.broker.register(read.handler);
+    const call = w.broker.request(mcp('s1', folder.id), 'note.read', target, {}, never());
+    await flush();
+    const id = w.inbox.list({ kinds: ['approval'] })[0]?.id ?? '';
+    const deciding = w.broker.decide(id, { allow: 'once' });
+    await flush();
+    w.inbox.resolve(id, 'dismissed');
+    release();
+    const decided = await deciding;
+    expect(decided.state, 'the allow that was running wins').toBe('allowed');
+    expect(await call, 'the call gets the result of the read').toEqual({ done: id });
+    expect(w.inbox.get(id)?.resolution, 'the item shows the allow, not the dismissal').toBe('approved');
+    expect(w.broker.check('s1', 'note.read', target), 'the dismissal left no quiet deny').toBe('ask');
+  });
+
+  it('applies a dismissal made while a decision ran when the decision is refused because the target moved', async () => {
+    const w = world(databaseFile().open());
+    const folder = w.tree.createFolder({ title: 'P' });
+    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const target: AccessTarget = { kind: 'note', id: 'n1', nodeId: leaf.id };
+    const read = owner('note.read');
+    w.broker.register({ ...read.handler, detail: () => Promise.resolve({ targetTitle: 'Plan', diff: { before: 'a', after: 'b', revision: 2 } }) });
+    const call = w.broker.request(mcp('s1', folder.id), 'note.read', target, {}, never());
+    await flush();
+    const id = w.inbox.list({ kinds: ['approval'] })[0]?.id ?? '';
+    const deciding = w.broker.decide(id, { allow: 'once' }, { revision: 1 });
+    w.inbox.resolve(id, 'dismissed');
+    await expect(deciding, 'the decision is refused: the card showed an older revision').rejects.toMatchObject({ code: 'refused' });
+    expect(w.broker.get(id), 'the dismissal then denies the request as the user').toMatchObject({ state: 'denied', reason: 'user' });
+    expect(await call, 'the waiting call hears the denial').toMatchObject({ access: 'denied', reason: 'user' });
+    expect(read.performed, 'nothing ran').toEqual([]);
+    expect(w.broker.check('s1', 'note.read', target), 'a dismissed read is a quiet deny').toBe('quiet_deny');
+  });
+
+  it('ends a pending request whose item is resolved another way, so a new call raises a new request with an open item', async () => {
+    const w = world(databaseFile().open(), { settings: { waitSeconds: 0, requestHours: 24 } });
+    const folder = w.tree.createFolder({ title: 'P' });
+    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const target: AccessTarget = { kind: 'note', id: 'n1', nodeId: leaf.id };
+    const read = owner('note.read');
+    w.broker.register(read.handler);
+    const first = (await w.broker.request(mcp('s1', folder.id), 'note.read', target, {}, never())) as { requestId: string };
+    w.inbox.resolve(first.requestId, 'approved');
+    expect(w.broker.get(first.requestId)?.state, 'a resolution the broker did not make never allows: the request is withdrawn').toBe('withdrawn');
+    expect(read.performed, 'nothing ran').toEqual([]);
+    expect(read.ended.map((record) => record.requestId), 'the owner hears of the end').toEqual([first.requestId]);
+    expect(w.broker.check('s1', 'note.read', target), 'no quiet deny follows').toBe('ask');
+    const second = (await w.broker.request(mcp('s1', folder.id), 'note.read', target, {}, never())) as { requestId: string };
+    expect(second.requestId, 'the new call does not join the ended request').not.toBe(first.requestId);
+    expect(w.inbox.list({ kinds: ['approval'], states: ['new', 'seen', 'snoozed'] }).map((item) => item.id), 'the new request has an open item').toEqual([second.requestId]);
+  });
+
+  it('tells a waiting call when the item of its request is resolved another way', async () => {
+    const w = world(databaseFile().open());
+    const folder = w.tree.createFolder({ title: 'P' });
+    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    w.broker.register(owner('note.change').handler);
+    const call = w.broker.request(mcp('s1', folder.id), 'note.change', { kind: 'note', id: 'n1', nodeId: leaf.id }, {}, never());
+    await flush();
+    const id = w.inbox.list({ kinds: ['approval'] })[0]?.id ?? '';
+    w.inbox.resolve(id, 'acted');
+    expect(await call, 'the call is told that no decision was made').toMatchObject({ access: 'denied', requestId: id, reason: 'failed' });
+  });
+
+  it('keeps a pending request and its waiting call when its item is marked seen, snoozed or woken', async () => {
+    const w = world(databaseFile().open());
+    const folder = w.tree.createFolder({ title: 'P' });
+    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const target: AccessTarget = { kind: 'note', id: 'n1', nodeId: leaf.id };
+    w.broker.register(owner('note.read').handler);
+    let settled = false;
+    const call = w.broker.request(mcp('s1', folder.id), 'note.read', target, {}, never()).finally(() => (settled = true));
+    await flush();
+    const id = w.inbox.list({ kinds: ['approval'] })[0]?.id ?? '';
+    w.inbox.markSeen(id);
+    w.inbox.snooze(id, new Date(Date.now() - 1000).toISOString());
+    w.inbox.wakeDue();
+    await flush();
+    expect(w.broker.get(id), 'the request stays pending and its call waits').toMatchObject({ state: 'pending', callState: 'waiting' });
+    expect(settled, 'the call has not returned').toBe(false);
+    expect(w.broker.check('s1', 'note.read', target), 'no quiet deny follows an ordinary update of the item').toBe('ask');
+    await w.broker.decide(id, { allow: 'once' });
+    expect(await call, 'the call still takes the decision of the user').toEqual({ done: id });
+  });
+
+  it('announces a new request once, with its call waiting', async () => {
+    const w = world(databaseFile().open());
+    const folder = w.tree.createFolder({ title: 'P' });
+    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    w.broker.register(owner('note.change').handler);
+    const seen: string[] = [];
+    w.broker.subscribe((record) => seen.push(`${record.state}/${record.callState}`));
+    const controller = new AbortController();
+    const call = w.broker.request(mcp('s1', folder.id), 'note.change', { kind: 'note', id: 'n1', nodeId: leaf.id }, {}, controller.signal);
+    await flush();
+    expect(seen, 'subscribers hear of the new request once').toEqual(['pending/waiting']);
+    controller.abort();
+    await call;
+  });
+
+  it('forgets the in-memory state of a request once it ended and nothing waits on it or still has to read its result', async () => {
+    const w = world(databaseFile().open(), { settings: { waitSeconds: 0, requestHours: 24 } });
+    const folder = w.tree.createFolder({ title: 'P' });
+    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const target: AccessTarget = { kind: 'note', id: 'n1', nodeId: leaf.id };
+    w.broker.register(owner('note.read').handler);
+    w.broker.register(owner('note.change').handler);
+    const read = (await w.broker.request(mcp('s1', folder.id), 'note.read', target, {}, never())) as { requestId: string };
+    expect(w.broker.heldInMemory(), 'a pending request keeps its expiry timer').toBe(1);
+    await w.broker.decide(read.requestId, { allow: 'once' });
+    expect(w.broker.heldInMemory(), 'an allowed read that has not run holds nothing: it runs at the result').toBe(0);
+    expect(await w.broker.result(mcp('s1', folder.id), read.requestId, 0, never()), 'the read runs at the result').toMatchObject({ state: 'allowed', result: { done: read.requestId } });
+    expect(w.broker.heldInMemory(), 'nothing is held after the result was read').toBe(0);
+
+    const later = (await w.broker.request(mcp('s1', folder.id), 'note.change', target, {}, never())) as { requestId: string };
+    await w.broker.decide(later.requestId, { allow: 'once' });
+    expect(w.broker.heldInMemory(), 'the result of a change that ran after its call ended is kept for the agent').toBe(1);
+    expect(await w.broker.result(mcp('s1', folder.id), later.requestId, 0, never()), 'the agent reads it').toMatchObject({ state: 'allowed', result: { done: later.requestId } });
+    expect(w.broker.heldInMemory(), 'nothing is held once the agent read it').toBe(0);
+
+    w.settings.waitSeconds = 115;
+    const change = w.broker.request(mcp('s1', folder.id), 'note.change', target, {}, never());
+    await flush();
+    const changeId = w.inbox.list({ kinds: ['approval'], states: ['new', 'seen', 'snoozed'] })[0]?.id ?? '';
+    await w.broker.decide(changeId, { allow: 'once' });
+    expect(await change, 'the change ran in the call').toEqual({ done: changeId });
+    expect(w.broker.heldInMemory(), 'nothing is held after the call got the result').toBe(0);
+
+    const denied = w.broker.request(mcp('s1', folder.id), 'note.change', target, {}, never());
+    await flush();
+    const deniedId = w.inbox.list({ kinds: ['approval'], states: ['new', 'seen', 'snoozed'] })[0]?.id ?? '';
+    await w.broker.decide(deniedId, { deny: true });
+    await denied;
+    await expect(w.broker.decide(deniedId, { allow: 'once' }), 'a second decision is refused').rejects.toMatchObject({ code: 'invalid_state' });
+    expect(w.broker.heldInMemory(), 'nothing is held after a denial, nor after a second decision').toBe(0);
+  });
+
+  it('tells subscribers of the request and stops after they leave', async () => {
+    vi.useFakeTimers();
+    try {
+      const w = world(databaseFile().open(), { settings: { waitSeconds: 0, requestHours: 24 } });
+      const folder = w.tree.createFolder({ title: 'P' });
+      const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+      w.broker.register(owner('note.read').handler);
+      const seen: string[] = [];
+      const off = w.broker.subscribe((record) => seen.push(record.state));
+      await w.broker.request(mcp('s1', folder.id), 'note.read', { kind: 'note', id: 'n1', nodeId: leaf.id }, {}, never());
+      off();
+      const count = seen.length;
+      w.broker.withdrawTarget('n1');
+      expect(count, 'the new request was told').toBeGreaterThan(0);
+      expect(seen.length, 'nothing after unsubscribing').toBe(count);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

@@ -93,6 +93,16 @@ describe('launch contribution', () => {
     expect(result.settings?.permissions?.ask, 'the ask rules stay').toContain('Bash(git push *)');
   });
 
+  it('under the http transport writes the gate file without an inbox directory and keeps the app\'s PreToolUse entry', async () => {
+    const written: string[] = [];
+    const http = { ...(context(written) as object), hookTransport: 'http' } as never;
+    const result = await contributor('run-inspector').contribute(http);
+    expect(JSON.parse(written[0] ?? '{}'), 'gate file without inboxDir').not.toHaveProperty('inboxDir');
+    expect(JSON.parse(written[0] ?? '{}'), 'the rest of the gate').toMatchObject({ schema: 1, sessionId: 's1' });
+    expect(result.replacesBaseHooks, 'the http PreToolUse entry stays').toBeUndefined();
+    expect(result.settings?.hooks?.PreToolUse?.[0], 'the inspector still decides').toMatchObject({ type: 'command', command: 'run-inspector' });
+  });
+
   it('keeps the base hook when no inspector is available', async () => {
     const result = await contributor(undefined).contribute(context([]));
     expect(result.replacesBaseHooks, 'no replacement').toBeUndefined();

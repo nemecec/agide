@@ -33,13 +33,14 @@ export interface InitializedModules {
  * - hooks comes after mcp and before session (0043): it is the hook endpoint the app's listener carries. This file passes
  *   the endpoint in the deps of the session, inbox and ask modules, so that each builder edits only its own module file:
  *   w-hooks uses it in the session module, w-approvals in the inbox module, w-ask registers its `UserPromptSubmit`
- *   contributor on it in the ask module. Until w-hooks lands no session posts to it.
+ *   contributor on it in the ask module. Sessions post their hooks to it over `http` (0043 section 4.1).
  * - permissions comes before session: the session module asks it for the mode, the network policy and the
  *   launch rules of every launch.
  * - The session module starts the MCP listener during its own init, because it needs the port to grant sessions.
  * - inbox comes after session because it maps session hooks to items, and its tables refer to the tree's.
  * - ask and access come right after inbox (0043): their items are inbox items, and their delivery planner is shared. The
- *   planner is created before them from the session service. The owners of notes and mounts (0044) register their
+ *   planner is created before them from the session service. Both get the tree for their folder checks (the link of a
+ *   question, the target of a request before its action runs). The owners of notes and mounts (0044) register their
  *   access actions on the broker later.
  * - browser, agents and tasks come after inbox: they post inbox items and read sessions. They add to session
  *   launches through `launch`, which the session service reads before every spawn, so registering after the
@@ -78,8 +79,8 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   const theme = keep(themeModule.init(ctx));
   const inbox = keep(await inboxModule.init(ctx, { tree, sessions, hooks, profile }));
   const delivery = askModule.createNoticeDelivery(sessions);
-  const ask = keep(askModule.init(ctx, { inbox, sessions, mcp, hooks, delivery }));
-  const access = keep(accessModule.init(ctx, { inbox, sessions, profile, delivery }));
+  const ask = keep(askModule.init(ctx, { inbox, sessions, hooks, delivery, tree }));
+  const access = keep(accessModule.init(ctx, { inbox, sessions, profile, delivery, tree }));
   const browser = keep(browserModule.init(ctx, { tree, mcp, sessions, profile, permissions, inbox, launch }));
   const agents = keep(agentsModule.init(ctx, { tree, sessions, inbox, profile, launch }));
   const tasks = keep(tasksModule.init(ctx, { tree, sessions, profile, permissions, inbox, browser, launch, agents }));

@@ -71,7 +71,7 @@ export class SrtProvider implements IsolationProvider {
     network: 'allowlist',
     /** I1: the Keychain stays readable inside srt, so the agent can read its own login. */
     login: 'host-keychain',
-    hookTransports: ['inbox-dir'],
+    hookTransports: ['inbox-dir', 'http'],
     transcripts: 'host-files',
   };
   private readonly environments = new Map<string, SrtEnvironment>();

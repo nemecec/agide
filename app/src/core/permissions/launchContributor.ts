@@ -15,7 +15,13 @@ export function inspectorCommandFor(executable: string, script: string): (gateFi
   return (gateFile) => `ELECTRON_RUN_AS_NODE=1 ${shellQuote(executable)} ${shellQuote(script)} ${shellQuote(gateFile)}`;
 }
 
-/** Adds the ask and deny rules, the sandbox settings, the inspector hook and the gate file to every launch. */
+/**
+ * Adds the ask and deny rules, the sandbox settings, the inspector hook and the gate file to every launch. Under the
+ * `inbox-dir` transport the inspector writes the payload record itself, so its hook replaces the app's `PreToolUse`
+ * command and the gate file names the hook directory. Under `http` (the context's `hookTransport`, 0043 section 4.1)
+ * the inspector only decides: the gate file has no `inboxDir`, the app's `http` entry for `PreToolUse` stays, and the
+ * app computes the record from the payload it receives.
+ */
 export class PermissionLaunchContributor implements LaunchContributor {
   readonly id = 'permissions';
 
@@ -29,7 +35,8 @@ export class PermissionLaunchContributor implements LaunchContributor {
       table: this.deps.table,
       capabilities: context.provider.capabilities,
     });
-    const gateFile = await context.writeSessionFile('gate.json', JSON.stringify({ ...policy.gate, inboxDir: context.hookDir }));
+    const http = (context as LaunchContext & { readonly hookTransport?: string }).hookTransport === 'http';
+    const gateFile = await context.writeSessionFile('gate.json', JSON.stringify(http ? policy.gate : { ...policy.gate, inboxDir: context.hookDir }));
     const command = context.provider.capabilities.inspectorHook === 'unavailable' ? undefined : this.deps.inspectorCommand(gateFile);
     return {
       settings: {
@@ -37,7 +44,7 @@ export class PermissionLaunchContributor implements LaunchContributor {
         ...(policy.sandbox === undefined ? {} : { sandbox: policy.sandbox }),
         ...(command === undefined ? {} : { hooks: { PreToolUse: [{ type: 'command' as const, command, timeout: 10 }] } }),
       },
-      ...(command === undefined ? {} : { replacesBaseHooks: ['PreToolUse' as const] }),
+      ...(command === undefined || http ? {} : { replacesBaseHooks: ['PreToolUse' as const] }),
       env: policy.env,
     };
   }

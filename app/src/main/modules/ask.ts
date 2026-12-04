@@ -1,19 +1,22 @@
-import {
-  InMemoryAskService,
-  InMemoryNoticeDelivery,
-  registerAskCommands,
-  type AskService,
-  type InboxService,
-  type NoticeDelivery,
-} from '../../core/inbox/index';
+import { requireInScope } from '../../core/commands/scope';
+import type { Caller } from '../../core/commands/types';
 import type { HookEndpoint, HookReplyContributor } from '../../core/hooks/index';
-import type { AppMcpServer } from '../../core/mcp/index';
+import { createAskHandlers, registerAskCommands } from '../../core/inbox/askCommands';
+import { SqliteAskService } from '../../core/inbox/ask/SqliteAskService';
+import { SessionNoticePlanner } from '../../core/inbox/delivery/SessionNoticePlanner';
+import type { AskService, InboxService, NoticeDelivery } from '../../core/inbox/index';
 import type { SessionService } from '../../core/session/index';
+import type { Database } from '../../core/store/index';
+import type { TreeService } from '../../core/tree/types';
 import type { ModuleContext, ModuleHandle } from '../context';
 
-/** The planner that announces answers and decisions to sessions, behind a factory: w-ask replaces the in-memory planner. Asks and access requests share it. */
-export function createNoticeDelivery(sessions: SessionService): NoticeDelivery {
-  return new InMemoryNoticeDelivery({
+/**
+ * The planner that announces answers and decisions to sessions (0043 section 4.4). Asks and access requests share it.
+ * A PTY session gets the line typed and submitted; a stream-json session gets it as a user message, which `sendText`
+ * of the session service writes to its stdin.
+ */
+export function createNoticeDelivery(sessions: SessionService): SessionNoticePlanner {
+  return new SessionNoticePlanner({
     state: (sessionId) => {
       const info = sessions.get(sessionId);
       return info === undefined ? undefined : { status: info.status, launchPath: info.launchPath };
@@ -23,9 +26,9 @@ export function createNoticeDelivery(sessions: SessionService): NoticeDelivery {
   });
 }
 
-/** The ask service behind a factory: w-ask replaces the in-memory service with the SQLite one. */
-export function createAskService(deps: { inbox: InboxService; delivery: NoticeDelivery }): AskService & { dispose(): void } {
-  return new InMemoryAskService({ inbox: deps.inbox, delivery: deps.delivery });
+/** The ask service on the inbox database. */
+export function createAskService(deps: { db: Database; inbox: InboxService; delivery: NoticeDelivery }): SqliteAskService {
+  return new SqliteAskService({ db: deps.db, inbox: deps.inbox, delivery: deps.delivery });
 }
 
 /** The `UserPromptSubmit` contributor of the planner: the context lines of the notices queued for the session of the prompt. */
@@ -41,27 +44,45 @@ export function createNoticeContributor(delivery: NoticeDelivery): HookReplyCont
   };
 }
 
+type LinkCheck = (caller: Caller & { kind: 'mcp' }, nodeId: string) => void;
+
+/** The folder check of `inbox_ask`'s link: `requireInScope` on the tree service. */
+export function linkCheck(tree: TreeService): LinkCheck {
+  return (caller, nodeId) => requireInScope(tree, caller, nodeId);
+}
+
 /**
- * Ask module (0043 section 4.4). Owner: w-ask, which owns this whole file. It follows `inbox` and `hooks`. It registers the notice contributor on the hook endpoint
- * from its deps, so no other module file changes, and registers `inbox_ask`, `inbox_ask_result` and `inbox_answer`, which
- * answer `not_built` until w-ask fills them. A tool call of a session that exited is aborted
- * on the MCP server, so an ask that waits for an answer closes.
+ * Ask module (0043 section 4.4). Owner: w-ask. It follows `inbox` and `hooks`. It registers `inbox_ask`,
+ * `inbox_ask_result` and `inbox_answer`, and the notice contributor on the hook endpoint from its deps, so a
+ * `UserPromptSubmit` reply carries the answers and decisions queued for that session. Session events drive the
+ * shared planner: an idle session gets its pending answers, an exited session's open calls close, and a closed
+ * session's open questions are withdrawn and its queued answers marked failed. The session module revokes the MCP
+ * grant at exit and close, which aborts the session's tool calls on the server.
  */
-export function init(ctx: ModuleContext, deps: { inbox: InboxService; sessions: SessionService; mcp: AppMcpServer; hooks: HookEndpoint; delivery: NoticeDelivery }): ModuleHandle<AskService> {
-  const ask = createAskService(deps);
+export function init(
+  ctx: ModuleContext,
+  deps: {
+    inbox: InboxService;
+    sessions: SessionService;
+    hooks: HookEndpoint;
+    delivery: NoticeDelivery;
+    tree: TreeService;
+  },
+): ModuleHandle<AskService> {
+  const ask = createAskService({ db: ctx.db, inbox: deps.inbox, delivery: deps.delivery });
   const unsubscribers = [
     deps.sessions.subscribe((event) => {
-      if (event.type === 'session.exited' || event.type === 'session.closed') {
-        const sessionId = event.type === 'session.exited' ? event.session.id : event.sessionId;
-        ask.sessionEnded(sessionId);
-        deps.mcp.abortCalls(sessionId);
+      if (event.type === 'session.exited') {
+        ask.sessionEnded(event.session.id);
+      } else if (event.type === 'session.closed') {
+        ask.sessionClosed(event.sessionId);
       } else if (event.type === 'session.status_changed' && event.session.status === 'idle') {
         ask.deliverPending(event.session.id);
       }
     }),
     deps.hooks.addContributor(createNoticeContributor(deps.delivery)),
     ask.subscribe((event) => ctx.events.emit(event)),
-    registerAskCommands(ctx.commands),
+    registerAskCommands(ctx.commands, createAskHandlers({ ask, linkInScope: linkCheck(deps.tree) })),
   ];
   return {
     service: ask,

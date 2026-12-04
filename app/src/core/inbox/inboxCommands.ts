@@ -7,7 +7,7 @@ import { messageFrom } from './itemText';
 import { httpUrl } from './urlSchema';
 import type { ItemRow } from './viewTypes';
 import type { ViewTracker } from './ViewTracker';
-import { InboxError, ITEM_KINDS, ITEM_STATES, URGENCIES, type InboxItem, type InboxService, type Resolution } from './types';
+import { InboxError, ITEM_KINDS, ITEM_SOURCES, ITEM_STATES, URGENCIES, type InboxItem, type InboxService, type Resolution } from './types';
 import type { TreeService } from '../tree/types';
 
 export interface InboxCommandDeps {
@@ -140,22 +140,33 @@ export function registerInboxCommands(registry: CommandRegistry, deps: InboxComm
         .object({
           states: z.array(z.enum(ITEM_STATES)).optional().describe('Default: new, seen and snoozed'),
           kinds: z.array(z.enum(ITEM_KINDS)).optional(),
+          minUrgency: z.enum(URGENCIES).optional().describe('Only items of this urgency or higher'),
+          sources: z.array(z.enum(ITEM_SOURCES)).max(ITEM_SOURCES.length).optional().describe('The producer classes: hook, agent, app or scheduler'),
+          text: z.string().max(200).optional().describe('Case-insensitive text in the message or the details'),
+          folderId: z.string().min(1).max(64).optional().describe('Only the items of this folder and below. Default: your own folder; the user sees all folders'),
           limit: z.number().int().min(1).max(200).default(50),
         })
         .strict(),
       ui: {},
       mcp: true,
-      run: (input, { caller }) => ({
-        items: inbox
-          .list({
-            ...(caller.kind === 'mcp' ? { folderId: caller.folderId } : {}),
-            states: input.states ?? ['new', 'seen', 'snoozed'],
-            ...(input.kinds === undefined ? {} : { kinds: input.kinds }),
-            limit: input.limit,
-          })
-          .map(row),
-        unread: inbox.unreadCount(),
-      }),
+      run: (input, { caller }) => {
+        if (caller.kind === 'mcp' && input.folderId !== undefined) requireInScope(tree, caller, input.folderId);
+        const folderId = input.folderId ?? (caller.kind === 'mcp' ? caller.folderId : undefined);
+        return {
+          items: inbox
+            .list({
+              ...(folderId === undefined ? {} : { folderId }),
+              states: input.states ?? ['new', 'seen', 'snoozed'],
+              ...(input.kinds === undefined ? {} : { kinds: input.kinds }),
+              ...(input.minUrgency === undefined ? {} : { minUrgency: input.minUrgency }),
+              ...(input.sources === undefined ? {} : { sources: input.sources }),
+              ...(input.text === undefined ? {} : { text: input.text }),
+              limit: input.limit,
+            })
+            .map(row),
+          unread: inbox.unreadCount(),
+        };
+      },
     }),
     registry.register({
       id: 'inbox_resolve',

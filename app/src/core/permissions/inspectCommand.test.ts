@@ -48,6 +48,14 @@ describe('inspectCommand', () => {
     expect(readdirSync(inboxDir).filter((name) => !name.endsWith('.json')), 'only the record remains').toEqual([]);
   });
 
+  it('decides and writes no record when the gate file has no inbox directory (the http transport)', () => {
+    const { inboxDir: _dir, ...gate } = JSON.parse(readFileSync(gatePath, 'utf8')) as GateFile;
+    writeFileSync(gatePath, JSON.stringify(gate));
+    const out = inspectCommand(gatePath, () => payload('Bash', { command: 'git push origin main' }));
+    expect(JSON.parse(out), 'the decision is still printed').toMatchObject({ hookSpecificOutput: { permissionDecision: 'ask' } });
+    expect(readdirSync(inboxDir), 'no record file').toEqual([]);
+  });
+
   it('does nothing without a gate file path', () => {
     expect(inspectCommand(undefined, () => payload('Bash', { command: 'git push' })), 'no output').toBe('');
     expect(readdirSync(inboxDir), 'nothing recorded').toEqual([]);

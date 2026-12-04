@@ -1,17 +1,20 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, statSync } from 'node:fs';
 import { constants as osConstants } from 'node:os';
 import { dirname, join } from 'node:path';
 import * as nodePty from 'node-pty';
 import type { Unsubscribe } from '../events/EventBus';
+import { DEFAULT_HOOK_SETTINGS, type HookSettings } from '../hooks/hookSettings';
+import { hookRouting, httpHookEntries, loopbackEntry, type HookRouting } from '../hooks/httpHookSettings';
+import { HTTP_HOOK_EVENTS, type GateRecorder, type HookEndpoint, type HookRequest } from '../hooks/types';
 import { LocalProvider } from '../isolation/LocalProvider';
-import type { AgentEnvironment, IsolationProvider, McpEndpoint, NetworkPolicy, ProfileLaunchSpec } from '../isolation/types';
+import type { AgentEnvironment, HookDelivery, HookTarget, IsolationProvider, McpEndpoint, NetworkPolicy, ProfileLaunchSpec, ProviderCapabilities } from '../isolation/types';
 import { resolveClaudeBinary } from './env';
 import { DEFAULT_PROFILE_ID, type ProfileId } from '../profile/types';
 
 import { HookInbox } from './HookInbox';
-import { buildLaunchArgs } from './launchArgs';
-import { mergeContributions, type LaunchContributor } from './launchContributions';
+import { buildLaunchArgs, launchSettings } from './launchArgs';
+import { mergeContributions, type LaunchContext, type LaunchContributor } from './launchContributions';
 import { OutputBuffer } from './OutputBuffer';
 import { logDropped, requireAbsoluteFile } from '../isolation/hostTools';
 import { MemorySessionStore, type SessionStore } from './SessionStore';
@@ -92,7 +95,31 @@ export interface PtySessionServiceOptions {
   /** Time between SIGTERM and SIGKILL when a process does not end. */
   readonly killTimeoutMs?: number;
   readonly newId?: () => SessionId;
+  /**
+   * The app's hook endpoint (0043 section 4.1). With it, sessions whose profile uses the `http` transport post their
+   * hooks to it; without it every session uses `inbox-dir`.
+   */
+  readonly hookEndpoint?: HookEndpoint;
+  /** The profile's hook settings, read before every launch. Defaults to `DEFAULT_HOOK_SETTINGS`. */
+  readonly hookSettings?: () => HookSettings;
+  /** Whether the launch runs under the CLI's own Bash sandbox from the profile's permission settings. Defaults to false. */
+  readonly bashSandbox?: (session: SessionInfo, capabilities: ProviderCapabilities) => boolean;
+  /** The `sandbox` of the user's own settings when it turns the Bash sandbox on (`readUserSandbox`). Defaults to none. */
+  readonly userSandbox?: (profile: ProfileLaunchSpec) => Readonly<Record<string, unknown>> | undefined;
+  /**
+   * The app's `GateRecorder` (0043 section 4.1): it receives the gate content the permissions contributor writes for each
+   * launch, and records the inspector's decision on each `PreToolUse` that arrives over `http`.
+   */
+  readonly gates?: GateRecorder & { set(sessionId: SessionId, gate: unknown): void; forget(sessionId: SessionId): void };
 }
+
+/** What a launch context tells contributors beyond `LaunchContext`: the hook transport of the session (0043 section 4.1). */
+export interface HookLaunchContext extends LaunchContext {
+  readonly hookTransport: HookDelivery['kind'];
+}
+
+/** The events a session under `http` still reads from its hook directory: the command hooks the CLI keeps (P45). */
+const FILE_EVENTS_UNDER_HTTP: ReadonlySet<string> = new Set(['SessionStart', 'SessionEnd']);
 
 const DEFAULT_COLS = 120;
 const DEFAULT_ROWS = 32;
@@ -119,6 +146,10 @@ interface Entry {
   pendingPrompt?: string | undefined;
   /** True while `mcp.json` exists; the first `SessionStart` removes it, since the CLI has read it by then. */
   mcpFileWritten?: boolean;
+  /** True while the settings file with the hook token exists; the first `SessionStart` removes it (the CLI keeps its hooks, w-hooks real-CLI check). */
+  settingsFileWritten?: boolean;
+  /** The hook transport of the current process. */
+  hookTransport?: HookDelivery['kind'];
   typing: Promise<void>;
   closing?: Promise<void>;
 }
@@ -136,6 +167,7 @@ export class PtySessionService implements SessionService {
   private readonly firstPromptDelayMs: number;
   private readonly killTimeoutMs: number;
   private readonly newId: () => SessionId;
+  private readonly offHooks: Unsubscribe | undefined;
 
   constructor(private readonly options: PtySessionServiceOptions) {
     this.store = options.store ?? new MemorySessionStore();
@@ -151,6 +183,7 @@ export class PtySessionService implements SessionService {
     this.firstPromptDelayMs = options.firstPromptDelayMs ?? 1500;
     this.killTimeoutMs = options.killTimeoutMs ?? 2000;
     this.newId = options.newId ?? randomUUID;
+    this.offHooks = options.hookEndpoint?.subscribe((request) => this.onHttpHook(request));
     for (const row of this.store.load()) {
       this.entries.set(row.id, {
         info: { ...row, status: 'exited' },
@@ -221,6 +254,8 @@ export class PtySessionService implements SessionService {
   async close(id: SessionId): Promise<void> {
     const entry = this.require(id);
     entry.closing ??= this.shutdownEntry(entry).then(() => {
+      this.options.hookEndpoint?.revoke(id);
+      this.options.gates?.forget(id);
       this.store.remove(id);
       rmSync(this.inboxDir(id), { recursive: true, force: true });
       this.entries.delete(id);
@@ -244,6 +279,7 @@ export class PtySessionService implements SessionService {
   async shutdown(): Promise<void> {
     await Promise.all([...this.entries.values()].map((entry) => this.shutdownEntry(entry)));
     await Promise.all([...this.environments].map((environment) => environment.dispose()));
+    this.offHooks?.();
   }
 
   sendText(id: SessionId, text: string): void {
@@ -321,29 +357,37 @@ export class PtySessionService implements SessionService {
       });
       environment = prepared;
       this.environments.add(prepared);
-      const delivery = prepared.hookDelivery(info.id, { inboxHostDir: inboxDir, httpPath: `/hooks/${info.id}`, token: randomBytes(32).toString('hex') });
-      if (delivery.kind !== 'inbox-dir') throw new Error(`hook delivery ${delivery.kind} is not supported by the session service`);
       const endpoint = prepared.mcpEndpoint(info.id);
+      const profile = this.profileLaunch();
+      const userSandbox = this.options.userSandbox?.(profile);
+      const hookSettings = this.options.hookSettings?.() ?? DEFAULT_HOOK_SETTINGS;
+      const delivery = this.hookDelivery(info, prepared, provider.capabilities, inboxDir, endpoint, hookSettings, userSandbox !== undefined);
+      entry.hookTransport = delivery.kind;
       const config = (await this.options.mcpConfig?.(info, endpoint)) as { mcpServers?: Record<string, object> } | undefined;
       const contributions = [];
       for (const contributor of this.options.contributors?.() ?? []) {
-        const contribution = await contributor.contribute({
+        const context: HookLaunchContext = {
           session: info,
           resume,
           permissionMode: info.permissionMode,
           provider: { id: provider.id, capabilities: provider.capabilities },
           hookDir: delivery.dir,
+          hookTransport: delivery.kind,
           toEnv: (hostPath) => prepared.paths.toEnv(hostPath),
           mcpUrl: endpoint.url,
-          writeSessionFile: (name, content) => prepared.writeSessionFile(info.id, name, content),
-        });
+          writeSessionFile: (name, content) => {
+            if (name === 'gate.json') this.options.gates?.set(info.id, parseJson(content));
+            return prepared.writeSessionFile(info.id, name, content);
+          },
+        };
+        const contribution = await contributor.contribute(context);
         contributions.push({ id: contributor.id, contribution });
       }
       const merged = mergeContributions(contributions);
       const fullConfig = config === undefined ? undefined : { ...config, mcpServers: { ...config.mcpServers, ...merged.mcpServers } };
       const mcpConfigPath = fullConfig === undefined ? undefined : await prepared.writeSessionFile(info.id, 'mcp.json', JSON.stringify(fullConfig));
       entry.mcpFileWritten = mcpConfigPath !== undefined;
-      const args = buildLaunchArgs({
+      const launch = {
         sessionId: info.id,
         resume,
         permissionMode: info.permissionMode,
@@ -353,14 +397,25 @@ export class PtySessionService implements SessionService {
         settings: merged.settings,
         replacesBaseHooks: merged.replacesBaseHooks,
         extraArgs: [...merged.args, ...((await this.options.extraArgs?.(info)) ?? [])],
-      });
+        ...(delivery.kind === 'http'
+          ? {
+              httpHooks: httpHookEntries({ url: delivery.url, token: delivery.token }, hookSettings),
+              ...(delivery.loopbackInSandbox ? { loopbackEntry: loopbackEntry(delivery.url) } : {}),
+              ...(userSandbox === undefined ? {} : { userSandbox }),
+            }
+          : {}),
+      };
+      // Under `http` the hook entries carry the session's token, so the settings go into a 0600 file and the arguments hold its path only.
+      const settingsPath = delivery.kind === 'http' ? await prepared.writeSessionFile(info.id, 'settings.json', JSON.stringify(launchSettings(launch))) : undefined;
+      entry.settingsFileWritten = settingsPath !== undefined;
+      const args = buildLaunchArgs({ ...launch, ...(settingsPath === undefined ? {} : { settingsPath }) });
       if (info.launchPath === 'stream-json') {
         await this.launchStream(entry, prepared, inboxDir, resume, args, merged.env);
         return;
       }
       const command = await prepared.ptyCommand({ sessionId: info.id, cwd: info.cwd, args, cols: entry.cols, rows: entry.rows, env: merged.env });
       logDropped(info.id, command);
-      const inbox = new HookInbox(inboxDir, (record) => this.onHook(entry, record));
+      const inbox = new HookInbox(inboxDir, (record) => this.onFileHook(entry, record));
       let proc: nodePty.IPty;
       try {
         requireAbsoluteFile(command);
@@ -393,6 +448,7 @@ export class PtySessionService implements SessionService {
       });
     } catch (error) {
       await environment?.releaseSession(info.id).catch(() => undefined);
+      this.options.hookEndpoint?.revoke(info.id);
       try {
         this.options.onLaunchFailed?.(info);
       } catch (callbackError) {
@@ -406,7 +462,7 @@ export class PtySessionService implements SessionService {
 
   private async launchStream(entry: Entry, environment: AgentEnvironment, inboxDir: string, resume: boolean, args: readonly string[], env: Readonly<Record<string, string>>): Promise<void> {
     if (this.options.streamSpawner === undefined) throw new Error('no stream-json runtime is configured');
-    const inbox = new HookInbox(inboxDir, (record) => this.onHook(entry, record));
+    const inbox = new HookInbox(inboxDir, (record) => this.onFileHook(entry, record));
     let stream: StreamProcess;
     try {
       stream = await this.options.streamSpawner.spawn({ session: entry.info, resume, environment, args, env });
@@ -427,6 +483,47 @@ export class PtySessionService implements SessionService {
     });
   }
 
+  /**
+   * Chooses the session's hook transport (0043 section 4.1) and asks the environment for the delivery. Under `http` the
+   * endpoint issues a new token for the launch; a delivery that falls back to `inbox-dir` gives the token back.
+   */
+  private hookDelivery(
+    info: SessionInfo,
+    environment: AgentEnvironment,
+    capabilities: ProviderCapabilities,
+    inboxDir: string,
+    mcp: McpEndpoint,
+    settings: HookSettings,
+    userSandbox: boolean,
+  ): HookDelivery {
+    const hooks = this.options.hookEndpoint;
+    const bashSandbox = userSandbox || (this.options.bashSandbox?.(info, capabilities) ?? false);
+    const routing = hookRouting({ settings, bashSandbox, endpoint: hooks !== undefined && capabilities.hookTransports.includes('http') });
+    const grant = routing.transport === 'http' ? hooks?.grant(info.id, mcp.hostHeader) : undefined;
+    const target: HookTarget & HookRouting = { inboxHostDir: inboxDir, httpPath: `/hooks/${encodeURIComponent(info.id)}`, token: grant?.token ?? '', ...routing };
+    const delivery = environment.hookDelivery(info.id, target);
+    if (delivery.kind !== 'http' && grant !== undefined) hooks?.revoke(info.id);
+    return delivery;
+  }
+
+  /** A request of the hook endpoint: the payload of an authenticated `http` hook of a session of this service. */
+  private onHttpHook(request: HookRequest): void {
+    const entry = this.entries.get(request.sessionId);
+    if (entry?.hookTransport !== 'http' || !HTTP_HOOK_EVENTS.includes(request.event)) return;
+    const { agide_gate: _claimed, ...payload } = request.payload;
+    // The inspector's record comes from the app's own gate, never from the payload (0043 section 4.1).
+    this.onHook(entry, this.options.gates?.record(request.sessionId, payload) ?? payload);
+  }
+
+  /** A payload file of the hook directory. Under `http` only the command hooks of `SessionStart` and `SessionEnd` write there, so any other file is dropped. */
+  private onFileHook(entry: Entry, record: unknown): void {
+    if (entry.hookTransport === 'http') {
+      const event = typeof record === 'object' && record !== null ? (record as { hook_event_name?: unknown }).hook_event_name : undefined;
+      if (typeof event !== 'string' || !FILE_EVENTS_UNDER_HTTP.has(event)) return;
+    }
+    this.onHook(entry, record);
+  }
+
   private profileLaunch(): ProfileLaunchSpec {
     if (this.options.profileLaunch) return this.options.profileLaunch();
     const env: Record<string, string> = {};
@@ -445,6 +542,10 @@ export class PtySessionService implements SessionService {
       entry.mcpFileWritten = false;
       void entry.environment?.removeSessionFile(entry.info.id, 'mcp.json').catch(() => undefined);
     }
+    if (hookEvent === 'SessionStart' && entry.settingsFileWritten) {
+      entry.settingsFileWritten = false;
+      void entry.environment?.removeSessionFile(entry.info.id, 'settings.json').catch(() => undefined);
+    }
     const next = statusAfterHook(entry.info.status, hookEvent);
     if (next === undefined) return;
     const wasStarting = entry.info.status === 'starting';
@@ -460,6 +561,7 @@ export class PtySessionService implements SessionService {
   }
 
   private onExit(entry: Entry, exitCode: number, signal: string | null): void {
+    this.options.hookEndpoint?.revoke(entry.info.id);
     entry.inbox?.stop();
     entry.inbox = undefined;
     entry.process = undefined;
@@ -534,3 +636,11 @@ function signalName(signal: number | undefined): string | null {
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function parseJson(content: string): unknown {
+  try {
+    return JSON.parse(content);
+  } catch {
+    return undefined;
+  }
+}

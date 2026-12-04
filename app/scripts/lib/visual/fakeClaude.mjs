@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // A stand-in for the claude CLI for the visual check. It prints a short fake banner, records its launch to
-// $FAKE_CLAUDE_RECORD, runs the hook and status line commands of --settings like the CLI does and reads typed lines:
+// $FAKE_CLAUDE_RECORD, runs the hook and status line commands of --settings like the CLI does, posts its `http` hook
+// entries in event order (a held PermissionRequest does not hold back later posts), takes --settings as inline JSON or
+// as the path of a JSON file, and reads typed lines:
 //   /hook <Event> <json>      one hook with the JSON merged into the payload
 //   /agent <id> <description> Agent tool call and SubagentStart
 //   /agentstop <id>           SubagentStop
@@ -11,6 +13,7 @@
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { createHookPoster, readSettings } from '../../../src/core/hooks/fixtures/fakeHookClient.mjs';
 
 const args = process.argv.slice(2);
 if (args[0] === 'auth') {
@@ -21,8 +24,8 @@ if (args[0] === 'auth') {
 const flag = (name) => args[args.indexOf(name) + 1];
 const resumed = args.includes('--resume');
 const sessionId = resumed ? flag('--resume') : flag('--session-id');
-const jsonArg = (value) => JSON.parse(value.trim().startsWith('{') ? value : readFileSync(value, 'utf8'));
-const settings = args.includes('--settings') ? jsonArg(flag('--settings')) : { hooks: {} };
+const settings = readSettings(args);
+const poster = createHookPoster();
 const mcpPath = args.includes('--mcp-config') ? flag('--mcp-config') : undefined;
 const mcpConfig = mcpPath && existsSync(mcpPath) ? JSON.parse(readFileSync(mcpPath, 'utf8')) : undefined;
 if (process.env.FAKE_CLAUDE_RECORD) appendFileSync(process.env.FAKE_CLAUDE_RECORD, JSON.stringify({ args, mcpConfig, cwd: process.cwd() }) + '\n');
@@ -36,7 +39,10 @@ const agentFile = (id) => join(subagentDir, `agent-${id}.jsonl`);
 function runHooks(event, extra = {}) {
   const payload = JSON.stringify({ session_id: sessionId, transcript_path: transcript, hook_event_name: event, permission_mode: flag('--permission-mode'), ...extra });
   for (const group of settings.hooks?.[event] ?? []) {
-    for (const hook of group.hooks) spawnSync('/bin/sh', ['-c', hook.command], { input: payload });
+    for (const hook of group.hooks) {
+      if (hook.type === 'http') poster.post(hook, payload, { held: event === 'PermissionRequest' });
+      else spawnSync('/bin/sh', ['-c', hook.command], { input: payload });
+    }
   }
 }
 

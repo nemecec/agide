@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { routingOf } from '../hooks/httpHookSettings';
 import { sessionUrl } from '../mcp/mcpConfig';
 import type { SessionId } from '../session/types';
 import { launchEnv } from './launchEnv';
@@ -115,10 +116,14 @@ class FakeEnvironment implements AgentEnvironment {
     return Promise.resolve();
   }
 
+  /** `http` when the routing asks for it and the fake declares it, `inbox-dir` when declared, else `http`. */
   hookDelivery(sessionId: SessionId, target: HookTarget): HookDelivery {
-    return this.fake.capabilities.hookTransports.includes('inbox-dir')
-      ? { kind: 'inbox-dir', dir: target.inboxHostDir }
-      : { kind: 'http', url: `http://127.0.0.1:${this.spec.appEndpoint.port}${target.httpPath}`, token: target.token, dir: target.inboxHostDir, loopbackInSandbox: false };
+    const routing = routingOf(target);
+    const transports = this.fake.capabilities.hookTransports;
+    const http = (routing.transport === 'http' && transports.includes('http')) || !transports.includes('inbox-dir');
+    return http
+      ? { kind: 'http', url: `http://127.0.0.1:${this.spec.appEndpoint.port}${target.httpPath}`, token: target.token, dir: target.inboxHostDir, loopbackInSandbox: routing.loopbackInSandbox }
+      : { kind: 'inbox-dir', dir: target.inboxHostDir };
   }
 
   mcpEndpoint(sessionId: SessionId): McpEndpoint {

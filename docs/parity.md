@@ -53,6 +53,8 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `file_watch` | bound | no | exempt: the user's open editors |
 | `file_write` | bound | no | exempt: the user's editor; agents write through mount_write or their own tools |
 | `hook_approval_answer` | bound | no | exempt: Agents never answer permission requests; the user does. |
+| `hooks_settings` | bound | no | exempt: The settings screen of the user; an agent has no use for how its own hooks are delivered. |
+| `hooks_settings_set` | bound | no | exempt: Agents never change how their own hooks reach the app or open loopback for themselves. |
 | `inbox_answer` | bound | no | exempt: Only the user answers questions; an agent must not answer for the user. |
 | `inbox_ask` | none | yes | ok |
 | `inbox_ask_result` | none | yes | ok |

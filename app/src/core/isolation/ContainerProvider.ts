@@ -72,7 +72,7 @@ export class ContainerProvider implements IsolationProvider {
     network: 'none',
     /** `.credentials.json` in the provider's configuration directory, readable by the agent. */
     login: 'environment-file',
-    hookTransports: ['inbox-dir'],
+    hookTransports: ['inbox-dir', 'http'],
     transcripts: 'host-files',
     /** The hook command names the host's executable, which does not exist inside the image. */
     inspectorHook: 'unavailable',

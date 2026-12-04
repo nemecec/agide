@@ -1,0 +1,80 @@
+import { describe, expect, it } from 'vitest';
+import { accessDismissTitle, alwaysLabel, callHint, CALL_ENDED_HINT, CALL_WAITS_HINT, cardScopes, diffLines, expectedOf, isReadOnlyWrite, openLabel, sizeText } from './accessCard';
+
+describe('the access card model', () => {
+  it('drops the session scope for a session without a running process and keeps the rest', () => {
+    expect(cardScopes({ offered: ['once', 'session', 'always'] }, true), 'a running session').toEqual(['once', 'session', 'always']);
+    expect(cardScopes({ offered: ['once', 'session', 'always'] }, false), 'an exited session: once and always only').toEqual(['once', 'always']);
+    expect(cardScopes({ offered: ['once'] }, true), 'a removal offers once only').toEqual(['once']);
+  });
+
+  it('names the target kind on the always and open buttons', () => {
+    expect(alwaysLabel({ target: { kind: 'note', id: 'n', nodeId: 'x' } }), 'note').toBe('Allow always for this note');
+    expect(alwaysLabel({ target: { kind: 'mount', id: 'm', nodeId: 'x' } }), 'mount').toBe('Allow always for this mount');
+    expect(openLabel({ target: { kind: 'note', id: 'n', nodeId: 'x' } }), 'note').toBe('Open note');
+    expect(openLabel({ target: { kind: 'mount', id: 'm', nodeId: 'x' } }), 'mount').toBe('Open file');
+  });
+
+  it('reads a mount write without a session scope as a write into a read-only mount', () => {
+    expect(isReadOnlyWrite({ action: 'mount.write', offered: ['once'] }), 'read-only mount').toBe(true);
+    expect(isReadOnlyWrite({ action: 'mount.write', offered: ['once', 'session'] }), 'read-write mount').toBe(false);
+    expect(isReadOnlyWrite({ action: 'note.change', offered: ['once'] }), 'not a write').toBe(false);
+  });
+
+  it('says that dismissing the item denies the request, and for reads and removals names the action whose later requests are refused until the session ends', () => {
+    expect(accessDismissTitle({ action: 'note.change' }), 'a change').toBe('Denies the request and hides this item.');
+    expect(accessDismissTitle({ action: 'mount.write' }), 'a write').toBe('Denies the request and hides this item.');
+    expect(accessDismissTitle({ action: 'note.read' }), 'a read of a note gets the quiet deny of reads').toBe(
+      'Denies the request and hides this item. Later reads of this note by this session are refused without a card until the session ends.',
+    );
+    expect(accessDismissTitle({ action: 'mount.read' }), 'a read of a mount gets the quiet deny of reads').toBe(
+      'Denies the request and hides this item. Later reads of this mount by this session are refused without a card until the session ends.',
+    );
+    expect(accessDismissTitle({ action: 'note.remove' }), 'a removal gets the quiet deny of removals').toBe(
+      'Denies the request and hides this item. Later removals of these notes by this session are refused without a card until the session ends.',
+    );
+    expect(accessDismissTitle(undefined), 'a payload without an action still says that it denies').toBe('Denies the request and hides this item.');
+  });
+
+  it('tells whether the call still waits', () => {
+    expect(callHint({ callState: 'waiting' }), 'waiting').toBe(CALL_WAITS_HINT);
+    expect(callHint({ callState: 'returned' }), 'returned').toBe(CALL_ENDED_HINT);
+    expect(callHint({ callState: 'closed' }), 'closed').toBe(CALL_ENDED_HINT);
+  });
+
+  it('carries back the revision, the file hash, including a new file, and the removal digest the card showed', () => {
+    expect(expectedOf({ targetTitle: 't', diff: { before: '', after: 'x', revision: 4 } }), 'a note revision').toEqual({ expectedRevision: 4 });
+    expect(expectedOf({ targetTitle: 't', diff: { before: '', after: 'x', sha256: null } }), 'a new file').toEqual({ expectedSha256: null });
+    expect(expectedOf({ targetTitle: 't', digest: 'd1' }), 'a removal').toEqual({ expectedDigest: 'd1' });
+    expect(expectedOf({ targetTitle: 't' }), 'a read carries nothing').toEqual({});
+  });
+
+  it('diffs lines in the order of a unified diff', () => {
+    expect(diffLines('a\nb\nc', 'a\nB\nc\nd'), 'a changed line and an added one').toEqual([
+      { kind: 'same', text: 'a' },
+      { kind: 'removed', text: 'b' },
+      { kind: 'added', text: 'B' },
+      { kind: 'same', text: 'c' },
+      { kind: 'added', text: 'd' },
+    ]);
+    expect(diffLines('', 'new'), 'a new file').toEqual([{ kind: 'added', text: 'new' }]);
+    expect(diffLines('old', ''), 'an emptied file').toEqual([{ kind: 'removed', text: 'old' }]);
+    expect(diffLines('x\ny', 'x\ny'), 'no change').toEqual([
+      { kind: 'same', text: 'x' },
+      { kind: 'same', text: 'y' },
+    ]);
+  });
+
+  it('shows a very large change as the old text removed and the new text added', () => {
+    const before = Array.from({ length: 2100 }, (_, n) => `a${n}`).join('\n');
+    const after = Array.from({ length: 2100 }, (_, n) => `b${n}`).join('\n');
+    const lines = diffLines(before, after);
+    expect(lines.length, 'every line once').toBe(4200);
+    expect(lines[0], 'removed lines first').toEqual({ kind: 'removed', text: 'a0' });
+    expect(lines[2100], 'then the added lines').toEqual({ kind: 'added', text: 'b0' });
+  });
+
+  it('writes sizes in bytes, kilobytes and megabytes', () => {
+    expect([sizeText(12), sizeText(2048), sizeText(3 * 1024 * 1024)], 'sizes').toEqual(['12 B', '2.0 KB', '3.0 MB']);
+  });
+});

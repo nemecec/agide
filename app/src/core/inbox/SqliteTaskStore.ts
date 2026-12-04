@@ -98,6 +98,8 @@ export function nextOccurrenceAfter(schedule: Pick<Schedule, 'dtstart' | 'tzid' 
   return undefined;
 }
 
+const noOccurrence = (rule: RuleSpec | undefined): string => (rule ? 'the rule has no occurrence from now on' : 'the reminder time is in the past');
+
 /** Tasks and schedules in the app database. Reminders created here fire through the `Scheduler`. */
 export class SqliteTaskStore implements TaskService {
   private readonly now: () => Date;
@@ -213,18 +215,10 @@ export class SqliteTaskStore implements TaskService {
     const title = this.title(input.title, 140);
     this.requireNodes(input.folderId, input.linkNodeId);
     const tzid = input.tzid ?? this.defaultZone;
-    if (!isValidZone(tzid)) throw new TaskError('invalid', `${tzid} is not a time zone`);
-    let rule: RuleSpec | undefined;
-    try {
-      parseWall(input.dtstart);
-      rule = input.rrule === undefined ? undefined : parseRRule(input.rrule);
-    } catch (error) {
-      throw new TaskError('invalid', error instanceof Error ? error.message : String(error));
-    }
-    const nowMs = this.now().getTime();
+    const rule = this.timing(input.dtstart, tzid, input.rrule);
     const draft = { dtstart: input.dtstart, tzid, ...(input.rrule === undefined ? {} : { rrule: input.rrule }) };
-    const next = nextOccurrenceAfter(draft, nowMs - 1);
-    if (next === undefined) throw new TaskError('invalid', rule ? 'the rule has no occurrence from now on' : 'the reminder time is in the past');
+    const next = nextOccurrenceAfter(draft, this.now().getTime() - 1);
+    if (next === undefined) throw new TaskError('invalid', noOccurrence(rule));
     return this.insertSchedule({ ...input, title, tzid, nextDueAt: new Date(next).toISOString(), taskId: undefined });
   }
 
@@ -246,16 +240,54 @@ export class SqliteTaskStore implements TaskService {
     return (rows as unknown as ScheduleRow[]).map(toSchedule);
   }
 
-  deleteTask(_id: string): void {
-    throw new TaskError('not_built', 'deleteTask is not built yet');
+  deleteTask(id: string): void {
+    this.requireTask(id);
+    this.db.prepare('DELETE FROM tasks WHERE id = ?').run(id);
   }
 
-  moveTask(_id: string, _to: { folderId?: NodeId | null; beforeTaskId?: string }): Task {
-    throw new TaskError('not_built', 'moveTask is not built yet');
+  moveTask(id: string, to: { folderId?: NodeId | null; beforeTaskId?: string }): Task {
+    const task = this.requireTask(id);
+    const target = to.folderId === undefined ? task.folderId : to.folderId;
+    this.requireNodes(target);
+    if (to.beforeTaskId === id) throw new TaskError('invalid', 'a task cannot be placed before itself');
+    const before = to.beforeTaskId === undefined ? undefined : this.requireTask(to.beforeTaskId);
+    if (before && before.folderId !== target) throw new TaskError('invalid', `task ${before.id} is not in the folder the task moves to`);
+    const order = this.folderTaskIds(target).filter((other) => other !== id);
+    order.splice(before ? order.indexOf(before.id) : order.length, 0, id);
+    this.db.exec('BEGIN');
+    try {
+      this.db.prepare('UPDATE tasks SET folder_id = ?, updated_at = ? WHERE id = ?').run(target, this.now().toISOString(), id);
+      this.db.prepare('UPDATE schedules SET folder_id = ? WHERE task_id = ?').run(target, id);
+      this.writePositions(order);
+      if (target !== task.folderId) this.writePositions(this.folderTaskIds(task.folderId));
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+    return this.requireTask(id);
   }
 
-  updateReminder(_id: string, _patch: ReminderPatch): Schedule {
-    throw new TaskError('not_built', 'updateReminder is not built yet');
+  updateReminder(id: string, patch: ReminderPatch): Schedule {
+    const schedule = this.requireSchedule(id);
+    if (schedule.taskId !== undefined) throw new TaskError('invalid', "this reminder belongs to a task; change the task's due time instead");
+    if (schedule.kind !== 'reminder') throw new TaskError('invalid', 'only reminders can be changed here');
+    const title = patch.title === undefined ? schedule.title : this.title(patch.title, 140);
+    const details = patch.details === undefined ? (schedule.details ?? null) : patch.details === null ? null : cleanText(patch.details);
+    const dtstart = patch.dtstart ?? schedule.dtstart;
+    const tzid = patch.tzid ?? schedule.tzid;
+    const rrule = patch.rrule === undefined ? schedule.rrule : (patch.rrule ?? undefined);
+    const rule = this.timing(dtstart, tzid, rrule);
+    let next = schedule.nextDueAt ?? null;
+    if (dtstart !== schedule.dtstart || tzid !== schedule.tzid || rrule !== schedule.rrule) {
+      const found = nextOccurrenceAfter({ dtstart, tzid, ...(rrule === undefined ? {} : { rrule }) }, this.now().getTime() - 1);
+      if (found === undefined && schedule.enabled) throw new TaskError('invalid', noOccurrence(rule));
+      next = found === undefined ? null : new Date(found).toISOString();
+    }
+    this.db
+      .prepare('UPDATE schedules SET title = ?, details = ?, dtstart = ?, tzid = ?, rrule = ?, catch_up = ?, next_due_at = ?, updated_at = ? WHERE id = ?')
+      .run(title, details, dtstart, tzid, rrule ?? null, patch.catchUp ?? schedule.catchUp, next, this.now().toISOString(), id);
+    return this.requireSchedule(id);
   }
 
   setScheduleEnabled(id: string, enabled: boolean): Schedule {
@@ -324,6 +356,26 @@ export class SqliteTaskStore implements TaskService {
         time,
       );
     return this.requireSchedule(id);
+  }
+
+  /** Checks the start, zone and rule of a reminder and returns the parsed rule. Throws `TaskError` with the reason. */
+  private timing(dtstart: string, tzid: string, rrule: string | undefined): RuleSpec | undefined {
+    if (!isValidZone(tzid)) throw new TaskError('invalid', `${tzid} is not a time zone`);
+    try {
+      parseWall(dtstart);
+      return rrule === undefined ? undefined : parseRRule(rrule);
+    } catch (error) {
+      throw new TaskError('invalid', error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  private folderTaskIds(folderId: NodeId | null): string[] {
+    return (this.db.prepare('SELECT id FROM tasks WHERE folder_id IS ? ORDER BY position, created_at, rowid').all(folderId) as { id: string }[]).map((row) => row.id);
+  }
+
+  private writePositions(ids: readonly string[]): void {
+    const write = this.db.prepare('UPDATE tasks SET position = ? WHERE id = ?');
+    ids.forEach((taskId, position) => write.run(position, taskId));
   }
 
   private title(text: string, limit: number): string {

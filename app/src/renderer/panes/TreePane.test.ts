@@ -65,3 +65,29 @@ describe('TreePane: removing a node', () => {
     expect(removed(), 'removed at once').toEqual([{ nodeId: 't' }]);
   });
 });
+
+describe('TreePane: the inbox entry of the folder menu', () => {
+  const openMenuEntry = async (folderTitle: string, label: string): Promise<void> => {
+    await act(async () => void row(folderTitle).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })));
+    const entry = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((candidate) => candidate.textContent === label);
+    if (entry === undefined) throw new Error(`no menu entry ${label}`);
+    await act(async () => entry.click());
+  };
+
+  it('shows the message when the pane cannot be opened, and clears it once it opens', async () => {
+    await show([folder('f', 'Work')]);
+    fake.respond('layout_get', { ok: false, error: { code: 'failed', message: 'No layout' } });
+    await openMenuEntry('Work', 'Open inbox for this folder');
+    await flush();
+    expect(rendered!.container.querySelector('.tree-error')?.textContent, 'the failure is shown in the tree').toContain('No layout');
+    fake.respond('layout_get', {
+      layoutId: 'default',
+      revision: 1,
+      layout: { instances: { main: { type: 'agide/surface-host', config: {} } }, arrangement: { tabs: { panes: ['main'] } } },
+    });
+    fake.respond('layout_apply', {});
+    await openMenuEntry('Work', 'Open inbox for this folder');
+    await flush();
+    expect(rendered!.container.querySelector('.tree-error'), 'the message goes away when the pane opens').toBeNull();
+  });
+});

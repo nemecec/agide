@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { launchesBashSandbox, type HookSettingsView } from '../../../core/hooks/hookSettingsView';
 import type { PermissionOptions } from '../../../core/permissions/options';
 import type { DefaultPermissionMode, PermissionSettings } from '../../../core/permissions/types';
 import { api } from '../../api';
@@ -8,12 +9,19 @@ import { Disclosure } from '../../ui/Disclosure';
 import { Field, TextArea } from '../../ui/Field';
 import { Hint } from '../../ui/Hint';
 import { Select } from '../../ui/Select';
+import { Switch } from '../../ui/Switch';
 import './settings.css';
 import { networkSentence, OUTWARD_MODES, parseHostLines, withOutwardMode } from './permissionsModel';
 
+/** The risk text of the loopback row, for the form of the entry the build writes (0043 section 4.1). */
+export const LOOPBACK_HINT: Readonly<Record<HookSettingsView['loopbackForm'], string>> = {
+  host: 'Sandboxed commands of agents can then connect to every service on this Mac that listens on 127.0.0.1, not only Agide. Off: approvals from the inbox and the mode source do not work in this profile.',
+  port: 'Sandboxed commands of agents can then connect to the port Agide listens on; other services on this Mac stay closed to them. Off: approvals from the inbox and the mode source do not work in this profile.',
+};
+
 /**
  * Permissions section (0028 section 1): the default mode with a sentence per mode, how outward actions are handled,
- * the Bash sandbox with its host lists, the folder-trust setting, and what the mode allows.
+ * the Bash sandbox with its host lists and the loopback row for hooks, the folder-trust setting, and what the mode allows.
  */
 export function PermissionsSection() {
   const [options, setOptions] = useState<PermissionOptions | undefined>(undefined);
@@ -21,8 +29,19 @@ export function PermissionsSection() {
   const [allow, setAllow] = useState('');
   const [deny, setDeny] = useState('');
   const [message, setMessage] = useState<string | undefined>(undefined);
+  const [hooks, setHooks] = useState<HookSettingsView | undefined>(undefined);
+  const [loopback, setLoopback] = useState<boolean | undefined>(undefined);
 
   useEffect(() => {
+    // Without the hook settings the section still works; it only leaves out the loopback row.
+    void api()
+      .invoke<HookSettingsView>('hooks_settings', {})
+      .then((result) => {
+        if (!result.ok || result.value === undefined) return;
+        setHooks(result.value);
+        setLoopback(result.value.bashSandboxLoopback);
+      })
+      .catch(() => undefined);
     void api()
       .invoke<PermissionOptions>('permissions_options', {})
       .then((result) => {
@@ -46,8 +65,14 @@ export function PermissionsSection() {
   const save = async (): Promise<void> => {
     const next: PermissionSettings = { ...settings, network: { ...settings.network, allow: parseHostLines(allow), deny: parseHostLines(deny) } };
     const result = await api().invoke('permissions_set', { settings: next });
-    setMessage(result.ok ? 'Saved. New and resumed sessions use it.' : result.error.message);
-    if (result.ok) setSettings(next);
+    if (!result.ok) return setMessage(result.error.message);
+    setSettings(next);
+    if (hooks !== undefined && loopback !== undefined && loopback !== hooks.bashSandboxLoopback) {
+      const saved = await api().invoke<HookSettingsView>('hooks_settings_set', { bashSandboxLoopback: loopback });
+      if (!saved.ok) return setMessage(saved.error.message);
+      setHooks(saved.value);
+    }
+    setMessage('Saved. New and resumed sessions use it.');
   };
   const current = options.modes.find((mode) => mode.id === settings.defaultMode);
 
@@ -74,6 +99,12 @@ export function PermissionsSection() {
         label="Limit Bash commands to the allowed hosts"
       />
       <Hint data-testid="permissions-network">{networkSentence(settings)}</Hint>
+      {hooks !== undefined && loopback !== undefined && launchesBashSandbox(hooks, settings) ? (
+        <>
+          <Switch data-testid="permissions-hooks-loopback" checked={loopback} onCheckedChange={setLoopback} label="Let hooks reach Agide on 127.0.0.1" />
+          <Hint data-testid="permissions-hooks-loopback-hint">{LOOPBACK_HINT[hooks.loopbackForm]}</Hint>
+        </>
+      ) : null}
       <TextArea label="Allowed hosts, one per line" aria-label="Allowed hosts" mono value={allow} rows={4} onChange={(e) => setAllow(e.target.value)} />
       <TextArea label="Denied hosts, one per line" aria-label="Denied hosts" mono value={deny} rows={2} onChange={(e) => setDeny(e.target.value)} />
       <Checkbox checked={settings.trustAppCreatedFolders} onCheckedChange={(checked) => setSettings({ ...settings, trustAppCreatedFolders: checked })} label="Answer Claude's folder-trust question for folders the app creates" />

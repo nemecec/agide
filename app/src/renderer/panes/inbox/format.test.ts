@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ageOf, isStructuredText, KIND_LABEL, needsAnswer, orderItems, payloadText, tomorrowMorning } from './format';
+import { BUILTIN_VIEWS, type InboxView } from '../../../core/inbox/viewTypes';
+import { ageOf, builtinView, emptyTextOf, formFromView, isStructuredText, KIND_LABEL, NAME_MAX, needsAnswer, nextViewPosition, orderItems, payloadText, tomorrowMorning, viewFromForm, visibleViews } from './format';
 
 const NOW = Date.parse('2026-11-17T12:00:00Z');
 const ago = (ms: number) => new Date(NOW - ms).toISOString();
@@ -85,5 +86,60 @@ describe('isStructuredText', () => {
     expect(isStructuredText('{not json'), 'broken braces').toBe(false);
     expect(isStructuredText('Step one done.'), 'prose').toBe(false);
     expect(isStructuredText('42'), 'a bare number').toBe(false);
+  });
+});
+
+const stored = (extra: Partial<InboxView> = {}): InboxView => ({ id: 'v1', name: 'V', folderId: null, filter: {}, sort: 'time', position: 7, builtin: false, ...extra });
+
+describe('visibleViews', () => {
+  const views = [...BUILTIN_VIEWS, stored({ id: 'global' }), stored({ id: 'billing', folderId: 'f1' }), stored({ id: 'ops', folderId: 'f2' })];
+
+  it('shows every view in a pane without a folder', () => {
+    expect(visibleViews(views, undefined).map((view) => view.id), 'all views').toEqual(['all', 'needs-me', 'done', 'global', 'billing', 'ops']);
+  });
+
+  it('shows the built-in views and the saved views of the folder in a pane scoped to it', () => {
+    expect(visibleViews(views, 'f1').map((view) => view.id), 'the folder\'s views only').toEqual(['all', 'needs-me', 'done', 'billing']);
+  });
+});
+
+describe('nextViewPosition', () => {
+  it('goes after the last view and starts after the built-in views', () => {
+    expect(nextViewPosition(BUILTIN_VIEWS), 'after the built-in views').toBe(3);
+    expect(nextViewPosition([...BUILTIN_VIEWS, stored({ position: 40 })]), 'after a saved view').toBe(41);
+    expect(nextViewPosition([stored({ position: 1000 })]), 'stays within the limit of the command').toBe(1000);
+  });
+});
+
+describe('emptyTextOf', () => {
+  it('says what an empty list means for Done, the other built-in views and a saved view', () => {
+    expect(emptyTextOf(builtinView('done')).title, 'Done').toBe('Nothing done yet');
+    expect(emptyTextOf(builtinView('needs-me')).title, 'Needs me').toBe('Nothing waits for you');
+    expect(emptyTextOf(stored()).title, 'saved view').toBe('Nothing matches this view');
+  });
+});
+
+describe('the form of a saved view', () => {
+  const target = { id: 'view-1', folderId: null, position: 3 };
+
+  it('starts from the filter of the shown view and keeps what the dialog does not show', () => {
+    const form = formFromView(stored({ filter: { kinds: ['failure'], states: ['new'], minUrgency: 'high', sources: ['hook'], text: 'boom' }, sort: 'project' }), '');
+    expect(form, 'the form').toEqual({ name: '', kinds: ['failure'], states: ['new'], sources: ['hook'], minUrgency: 'high', text: 'boom', sort: 'project' });
+    expect(formFromView(stored({ filter: { minUrgency: 'low' } }), 'n').minUrgency, 'a minimum of low is any').toBe('any');
+  });
+
+  it('turns a form into the input of inbox_view_save and leaves out what matches everything', () => {
+    const empty = viewFromForm({ name: ' Mine ', kinds: [], states: [], sources: [], minUrgency: 'any', text: '  ', sort: 'urgency_then_time' }, target);
+    expect(empty, 'no filter fields').toEqual({ input: { ...target, name: 'Mine', sort: 'urgency_then_time', filter: {} } });
+    const full = viewFromForm({ name: 'Failures', kinds: ['failure'], states: ['new', 'seen'], sources: ['app'], minUrgency: 'normal', text: ' deploy ', sort: 'time' }, target);
+    expect(full, 'all fields').toEqual({ input: { ...target, name: 'Failures', sort: 'time', filter: { kinds: ['failure'], states: ['new', 'seen'], sources: ['app'], minUrgency: 'normal', text: 'deploy' } } });
+  });
+
+  it('asks for a name within the limit and a text within its limit', () => {
+    const base = { name: 'x', kinds: [], states: [], sources: [], minUrgency: 'any', text: '', sort: 'time' } as const;
+    expect(viewFromForm({ ...base, name: '   ' }, target), 'blank name').toEqual({ error: 'Give the view a name.' });
+    expect(viewFromForm({ ...base, name: 'x'.repeat(NAME_MAX + 1) }, target), 'long name').toEqual({ error: `A name has at most ${NAME_MAX} characters.` });
+    expect('error' in viewFromForm({ ...base, text: 'x'.repeat(201) }, target), 'long text').toBe(true);
+    expect('error' in viewFromForm({ ...base, name: 'x'.repeat(NAME_MAX) }, target), 'a name at the limit').toBe(false);
   });
 });

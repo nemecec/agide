@@ -1,16 +1,17 @@
 import { z } from 'zod';
 import type { CommandRegistry } from '../commands/CommandRegistry';
 import { requireInScope } from '../commands/scope';
-import { notBuilt } from '../commands/notBuilt';
 import { CommandError, type Caller } from '../commands/types';
 import type { NodeId, TreeService } from '../tree/types';
 import { httpUrl } from './urlSchema';
-import { TaskError, type TaskPatch, type TaskService } from './taskService';
+import { TaskError, type ReminderPatch, type TaskListEvent, type TaskPatch, type TaskService } from './taskService';
 
 export interface TaskCommandDeps {
   readonly tasks: TaskService;
   readonly tree: TreeService;
   readonly onScheduleChanged?: () => void;
+  /** Where `tasks.changed` goes after each change, so open task panes read their list again. */
+  readonly events?: { emit(event: TaskListEvent): void };
 }
 
 /** Reminders an agent may keep in its folder at one time; more are refused. */
@@ -31,13 +32,28 @@ function guarded<T>(work: () => T): T {
 const folderFor = (caller: Caller, requested: NodeId | null | undefined): NodeId | null => (requested === undefined ? (caller.kind === 'mcp' ? caller.folderId : null) : requested);
 
 /** `task_*` and `reminder_*` commands. Agents act inside their own folder. */
-export function registerTaskCommands(registry: CommandRegistry, { tasks, tree, onScheduleChanged }: TaskCommandDeps): () => void {
+export function registerTaskCommands(registry: CommandRegistry, { tasks, tree, onScheduleChanged, events }: TaskCommandDeps): () => void {
   const scoped = (caller: Caller, id: NodeId | null): void => requireInScope(tree, caller, id);
   const taskInScope = (caller: Caller, id: string) => {
     const task = tasks.getTask(id);
     if (!task) throw new CommandError('not_found', `no task ${id}`);
     scoped(caller, task.folderId);
     return task;
+  };
+  const scheduleInScope = (caller: Caller, id: string) => {
+    const schedule = tasks.getSchedule(id);
+    if (!schedule) throw new CommandError('not_found', `no reminder ${id}`);
+    scoped(caller, schedule.folderId);
+    return schedule;
+  };
+  const ownScheduleInScope = (caller: Caller, id: string) => {
+    const schedule = scheduleInScope(caller, id);
+    if (schedule.taskId !== undefined) throw new CommandError('invalid_input', "this reminder belongs to a task; change the task's due time instead");
+    if (schedule.kind !== 'reminder') throw new CommandError('invalid_input', 'only reminders can be changed here');
+    return schedule;
+  };
+  const changed = (...folders: (NodeId | null)[]): void => {
+    for (const folder of new Set(folders)) events?.emit({ type: 'tasks.changed', folderId: folder });
   };
   const off = [
     registry.register({
@@ -72,6 +88,7 @@ export function registerTaskCommands(registry: CommandRegistry, { tasks, tree, o
           }),
         );
         onScheduleChanged?.();
+        changed(where);
         return task;
       },
     }),
@@ -105,10 +122,11 @@ export function registerTaskCommands(registry: CommandRegistry, { tasks, tree, o
       ui: {},
       mcp: true,
       run: ({ taskId, ...patch }, { caller }) => {
-        taskInScope(caller, taskId);
+        const before = taskInScope(caller, taskId);
         const defined = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)) as TaskPatch;
         const task = guarded(() => tasks.updateTask(taskId, defined));
         onScheduleChanged?.();
+        changed(before.folderId);
         return task;
       },
     }),
@@ -151,6 +169,7 @@ export function registerTaskCommands(registry: CommandRegistry, { tasks, tree, o
           }),
         );
         onScheduleChanged?.();
+        changed(where);
         return schedule;
       },
     }),
@@ -170,16 +189,15 @@ export function registerTaskCommands(registry: CommandRegistry, { tasks, tree, o
     registry.register({
       id: 'reminder_delete',
       title: 'Delete a reminder',
-      description: 'Deletes a reminder and its schedule.',
+      description: "Deletes a reminder and its schedule. The due reminder of a task goes with the task; change the task's due time instead.",
       input: z.object({ reminderId: z.string().min(1) }).strict(),
       ui: {},
       mcp: true,
       run: ({ reminderId }, { caller }) => {
-        const schedule = tasks.getSchedule(reminderId);
-        if (!schedule) throw new CommandError('not_found', `no reminder ${reminderId}`);
-        scoped(caller, schedule.folderId);
+        const schedule = ownScheduleInScope(caller, reminderId);
         guarded(() => tasks.deleteSchedule(reminderId));
         onScheduleChanged?.();
+        changed(schedule.folderId);
         return { deleted: true };
       },
     }),
@@ -190,16 +208,38 @@ export function registerTaskCommands(registry: CommandRegistry, { tasks, tree, o
       input: z.object({ taskId: z.string().min(1) }).strict(),
       ui: {},
       mcp: true,
-      run: () => notBuilt('task_delete'),
+      run: ({ taskId }, { caller }) => {
+        const task = taskInScope(caller, taskId);
+        if (caller.kind === 'mcp' && !(task.owner.kind === 'agent' && task.owner.sessionId === caller.sessionId)) {
+          throw new CommandError('refused', 'an agent deletes only tasks it created itself; ask the user to delete this one');
+        }
+        guarded(() => tasks.deleteTask(taskId));
+        onScheduleChanged?.();
+        changed(task.folderId);
+        return { deleted: true };
+      },
     }),
     registry.register({
       id: 'task_move',
       title: 'Move a task',
       description: 'Places a task before another task of the list, or at the end, optionally in another folder. Positions are renumbered.',
-      input: z.object({ taskId: z.string().min(1), folderId, beforeTaskId: z.string().min(1).optional() }).strict(),
+      input: z
+        .object({
+          taskId: z.string().min(1),
+          folderId: z.string().min(1).nullable().optional().describe('Folder to move the task into; when omitted the task stays in its folder'),
+          beforeTaskId: z.string().min(1).optional().describe('The task to place it before, in the target folder; when omitted the task goes to the end'),
+        })
+        .strict(),
       ui: {},
       mcp: true,
-      run: () => notBuilt('task_move'),
+      run: ({ taskId, folderId: to, beforeTaskId }, { caller }) => {
+        const task = taskInScope(caller, taskId);
+        if (to !== undefined) scoped(caller, to);
+        if (beforeTaskId !== undefined) taskInScope(caller, beforeTaskId);
+        const moved = guarded(() => tasks.moveTask(taskId, { ...(to === undefined ? {} : { folderId: to }), ...(beforeTaskId === undefined ? {} : { beforeTaskId }) }));
+        changed(task.folderId, moved.folderId);
+        return moved;
+      },
     }),
     registry.register({
       id: 'reminder_update',
@@ -218,16 +258,29 @@ export function registerTaskCommands(registry: CommandRegistry, { tasks, tree, o
         .strict(),
       ui: {},
       mcp: true,
-      run: () => notBuilt('reminder_update'),
+      run: ({ reminderId, ...patch }, { caller }) => {
+        const schedule = scheduleInScope(caller, reminderId);
+        const defined = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)) as ReminderPatch;
+        const updated = guarded(() => tasks.updateReminder(reminderId, defined));
+        onScheduleChanged?.();
+        changed(schedule.folderId);
+        return updated;
+      },
     }),
     registry.register({
       id: 'reminder_set_enabled',
       title: 'Enable or disable a reminder',
-      description: 'A disabled reminder keeps its schedule and does not fire.',
+      description: "A disabled reminder keeps its schedule and does not fire. The due reminder of a task is not switched here; change the task's due time instead.",
       input: z.object({ reminderId: z.string().min(1), enabled: z.boolean() }).strict(),
       ui: {},
       mcp: true,
-      run: () => notBuilt('reminder_set_enabled'),
+      run: ({ reminderId, enabled }, { caller }) => {
+        const schedule = ownScheduleInScope(caller, reminderId);
+        const updated = guarded(() => tasks.setScheduleEnabled(reminderId, enabled));
+        onScheduleChanged?.();
+        changed(schedule.folderId);
+        return updated;
+      },
     }),
   ];
   return () => off.forEach((unregister) => unregister());

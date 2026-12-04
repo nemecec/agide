@@ -164,6 +164,78 @@ export function describeInboxServiceContract(name: string, create: (now: () => D
       expect(inbox.list({ limit: 1 }).map((i) => i.id), 'limit').toEqual([high.id]);
     });
 
+    it('filters by source and by a case-insensitive substring of the message and the details, before the limit', () => {
+      const { inbox } = setup();
+      const hook = inbox.post(item(null, { source: 'hook', origin: 'hook:Stop', message: 'Turn finished' })).item;
+      later(1000);
+      const app = inbox.post(item(null, { source: 'app', textAuthor: 'app', origin: 'gate:deny', message: 'Command refused', details: 'The GATE said no' })).item;
+      later(1000);
+      const agent = inbox.post(item(null, { message: 'Deploy done' })).item;
+      expect(inbox.list({ sources: ['hook', 'app'] }).map((i) => i.id), 'sources filter').toEqual([app.id, hook.id]);
+      expect(inbox.list({ sources: [] }).map((i) => i.id), 'an empty source list matches nothing').toEqual([]);
+      expect(inbox.list({ text: 'FINISHED' }).map((i) => i.id), 'message match ignores case').toEqual([hook.id]);
+      expect(inbox.list({ text: 'gate said' }).map((i) => i.id), 'details match ignores case').toEqual([app.id]);
+      expect(inbox.list({ text: 'no such text' }), 'no match').toEqual([]);
+      expect(inbox.list({ text: '%' }), 'a percent sign is text, not a pattern').toEqual([]);
+      expect(inbox.list({ text: 'e', limit: 1 }).map((i) => i.id), 'the limit counts matches only').toEqual([agent.id]);
+      expect(inbox.list({ text: 'done', sources: ['agent'] }).map((i) => i.id), 'filters combine').toEqual([agent.id]);
+    });
+
+    it('applies the text filter before the limit, so an older match is listed behind newer rows that do not match', () => {
+      const { inbox } = setup();
+      const match = inbox.post(item(null, { message: 'Invoice 17 failed' })).item;
+      later(1000);
+      inbox.post(item(null, { message: 'Build is green' }));
+      later(1000);
+      inbox.post(item(null, { message: 'Deploy done' }));
+      expect(inbox.list({ text: 'invoice', limit: 1 }).map((i) => i.id), 'the limit counts the matches, not the rows').toEqual([match.id]);
+    });
+
+    it('purges done items that finished before the cutoff and keeps open items and newer done items', () => {
+      const { inbox } = setup();
+      const oldOpen = inbox.post(item(null, { message: 'Still open' })).item;
+      const oldSnoozed = inbox.post(item(null, { message: 'Snoozed' })).item;
+      inbox.snooze(oldSnoozed.id, '2027-01-01T00:00:00.000Z');
+      const oldDone = inbox.post(item(null, { message: 'Old done' })).item;
+      inbox.resolve(oldDone.id, 'viewed');
+      later(10 * 60_000);
+      const edge = inbox.post(item(null, { message: 'Edge' })).item;
+      inbox.resolve(edge.id, 'viewed');
+      const cutoff = new Date(time).toISOString();
+      later(10 * 60_000);
+      const newDone = inbox.post(item(null, { message: 'New done' })).item;
+      inbox.resolve(newDone.id, 'dismissed');
+      expect(inbox.purgeDone(cutoff), 'only the item that finished before the cutoff goes').toBe(1);
+      expect(inbox.get(oldDone.id), 'the old done item is gone').toBeUndefined();
+      expect(inbox.get(edge.id)?.state, 'a done item at the cutoff stays').toBe('done');
+      expect(inbox.get(newDone.id)?.state, 'a newer done item stays').toBe('done');
+      expect(inbox.get(oldOpen.id)?.state, 'an old open item stays').toBe('new');
+      expect(inbox.get(oldSnoozed.id)?.state, 'an old snoozed item stays').toBe('snoozed');
+      expect(inbox.purgeDone(cutoff), 'a second run finds nothing').toBe(0);
+      expect(inbox.list({ states: ['done'] }).map((i) => i.id), 'the list follows').toEqual([newDone.id, edge.id]);
+    });
+
+    it('purges without changing the unread count or reporting item changes', () => {
+      const { inbox } = setup();
+      const done = inbox.post(item(null)).item;
+      inbox.resolve(done.id, 'viewed');
+      inbox.post(item(null));
+      later(60_000);
+      const listener = vi.fn();
+      inbox.subscribe(listener);
+      inbox.purgeDone(new Date(time).toISOString());
+      expect(inbox.unreadCount(), 'the unread item still counts').toBe(1);
+      expect(listener, 'a purge reports nothing').not.toHaveBeenCalled();
+    });
+
+    it('refuses a cutoff that is not a date and purges nothing', () => {
+      const { inbox } = setup();
+      const done = inbox.post(item(null)).item;
+      inbox.resolve(done.id, 'viewed');
+      expect(codeOf(() => inbox.purgeDone('yesterday')), 'not a date').toBe('invalid');
+      expect(inbox.get(done.id)?.state, 'the done item stays').toBe('done');
+    });
+
     it('moves the items of a removed folder to the top level and marks them', () => {
       const { inbox, tree } = setup();
       const project = tree.createFolder({ title: 'Project' });

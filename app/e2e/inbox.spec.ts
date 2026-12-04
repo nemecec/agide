@@ -186,3 +186,157 @@ test('shows agent text literally: no markup, no links, no escape sequences', asy
   await expect(page.getByTestId('inbox-card').locator('a, img, script, iframe'), 'no element comes from agent text').toHaveCount(0);
   expect(await page.evaluate(() => (globalThis as unknown as { __pwned?: number }).__pwned), 'no script ran').toBeUndefined();
 });
+
+/** The window without the standalone pane: the tree, the main surface and the inbox as a tab beside it. */
+const shownInbox = () => page.locator('[data-testid="inbox-pane"]:visible');
+const viewTab = (name: string) => shownInbox().getByRole('tab', { name, exact: true });
+
+test('saves a view from the filter, switches between views, and deletes it', async () => {
+  await startSession('Billing');
+  await openInboxPane();
+  client = await connectAsSession();
+  await client.callTool({ name: 'inbox_post', arguments: { message: 'Build is green' } });
+  await client.callTool({ name: 'inbox_post', arguments: { message: 'Deploy failed', kind: 'failure' } });
+  await expect(rows(), 'both items are listed in All').toHaveCount(2);
+  await expect(page.getByRole('tab'), 'only the built-in views exist at first').toHaveText(['All', 'Needs me', 'Done']);
+
+  await page.getByTestId('inbox-view-menu').click();
+  await expect(page.getByRole('menuitem', { name: 'Edit this view…' }), 'a built-in view cannot be edited').toHaveCount(0);
+  await page.getByRole('menuitem', { name: 'Save view…', exact: true }).click();
+  await page.getByTestId('inbox-view-name').fill('Failures');
+  await page.getByTestId('inbox-view-kind-failure').click();
+  await page.getByTestId('inbox-view-save').click();
+  await expect(page.getByTestId('inbox-view-dialog'), 'the dialog closes after the save').toHaveCount(0);
+  await expect(viewTab('Failures'), 'the saved view is a tab and is selected').toHaveAttribute('aria-selected', 'true');
+  await expect(rows(), 'the view lists failures only').toHaveCount(1);
+  await expect(rows().first(), 'the failure shows').toContainText('Deploy failed');
+
+  await page.getByTestId('inbox-filter-open').click();
+  await expect(rows(), 'All lists both items again').toHaveCount(2);
+
+  await invoke('inbox_view_save', { id: 'by-command', name: 'Green builds', folderId: null, filter: { text: 'GREEN' }, sort: 'time', position: 9 });
+  await expect(viewTab('Green builds'), 'a view saved through the command appears without a reload').toBeVisible();
+  await viewTab('Green builds').click();
+  await expect(rows(), 'the text filter ignores case').toHaveCount(1);
+  await expect(rows().first(), 'the matching item shows').toContainText('Build is green');
+
+  await viewTab('Failures').click();
+  await page.getByTestId('inbox-view-menu').click();
+  await page.getByRole('menuitem', { name: 'Delete this view', exact: true }).click();
+  await expect(viewTab('Failures'), 'the deleted view is gone').toHaveCount(0);
+  await expect(viewTab('All'), 'the pane returns to All').toHaveAttribute('aria-selected', 'true');
+  await expect(rows(), 'All lists both items').toHaveCount(2);
+  const views = await invoke<{ id: string; builtin: boolean }[]>('inbox_views_list');
+  expect(views.filter((view) => !view.builtin).map((view) => view.id), 'only the other saved view is stored').toEqual(['by-command']);
+});
+
+test('opens the inbox of one folder from the folder menu and shows that folder only', async () => {
+  const billing = await startSession('Billing');
+  const ops = await startSession('Ops');
+  await hook(billing.sessionId, 'PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'npm test' } });
+  await hook(ops.sessionId, 'PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'ls /srv' } });
+  await expect.poll(async () => (await invoke<{ items: unknown[] }>('inbox_list', {})).items.length, { message: 'both hooks produced an item' }).toBe(2);
+  await expect(shownInbox(), 'the inbox tab is behind the main surface at first').toHaveCount(0);
+
+  const openFromMenu = async (): Promise<void> => {
+    await page.getByRole('treeitem', { name: 'Billing', exact: true }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Open inbox for this folder', exact: true }).click();
+  };
+  await openFromMenu();
+  const scoped = shownInbox().filter({ has: page.getByTestId('inbox-scope') });
+  await expect(scoped, 'a scoped pane is shown').toHaveCount(1);
+  await expect(scoped.getByTestId('inbox-scope'), 'the pane names its folder').toHaveText('Billing');
+  await expect(scoped.getByTestId('inbox-row'), 'the folder has one item').toHaveCount(1);
+  await expect(scoped.getByTestId('inbox-row').first(), 'the item of the folder').toContainText('npm test');
+
+  await openFromMenu();
+  await expect(page.locator('[data-pane-tab]', { hasText: 'Inbox: Billing' }), 'a second request reuses the pane').toHaveCount(1);
+
+  await page.locator('[data-pane-tab="inbox"]').click();
+  const whole = shownInbox().filter({ hasNot: page.getByTestId('inbox-scope') });
+  await expect(whole.getByTestId('inbox-row'), 'the unscoped inbox lists both folders').toHaveCount(2);
+});
+
+test('opens the item of a notification when the notification is clicked', async () => {
+  const { sessionId } = await startSession('Ops');
+  await hook(sessionId, 'PermissionRequest', { tool_name: 'Write', tool_input: { file_path: 'notes.txt' } });
+  await hook(sessionId, 'Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission' });
+  const click = () => app!.evaluate(() => (globalThis as unknown as Record<string, { onClick?: () => void }[]>)['__agideNotifications']?.[0]?.onClick?.());
+  await expect.poll(() => app!.evaluate(() => ((globalThis as unknown as Record<string, unknown[]>)['__agideNotifications'] ?? []).length), { message: 'the prompt signal notifies' }).toBe(1);
+  await expect(shownInbox(), 'the inbox tab is behind the main surface').toHaveCount(0);
+
+  await click();
+  await expect(shownInbox(), 'the inbox tab comes to the front').toHaveCount(1);
+  await expect(page.getByTestId('inbox-card'), 'the card of the notified item shows').toBeVisible();
+  await expect(page.getByTestId('inbox-message'), 'it is the item of the notification').toHaveText('Wants to run Write: notes.txt');
+});
+
+interface ArrangementNode {
+  split?: string;
+  children?: ArrangementNode[];
+  tabs?: { panes: string[]; active?: string };
+}
+
+/** Removes every inbox pane from the layout, as a user does who closed the inbox tab. */
+async function closeInboxPanes(): Promise<void> {
+  const view = await invoke<{ layoutId: string; revision: number; layout: { instances: Record<string, { type: string }>; arrangement: ArrangementNode } }>('layout_get');
+  const inboxIds = Object.keys(view.layout.instances).filter((id) => view.layout.instances[id]?.type === 'agide/inbox');
+  const patch: object[] = [];
+  const walk = (node: ArrangementNode, path: string): void => {
+    if (node.children !== undefined) node.children.forEach((child, index) => walk(child, `${path}/children/${index}`));
+    else if (node.tabs?.panes.some((id) => inboxIds.includes(id))) {
+      const panes = node.tabs.panes.filter((id) => !inboxIds.includes(id));
+      patch.push({ op: 'replace', path: `${path}/tabs`, value: { panes, active: panes[0] } });
+    }
+  };
+  walk(view.layout.arrangement, '/arrangement');
+  for (const id of inboxIds) patch.push({ op: 'remove', path: `/instances/${id}` });
+  await invoke('layout_apply', { layoutId: view.layoutId, expectedRevision: view.revision, patch });
+}
+
+test('adds an inbox pane on All when a notification is clicked in a layout without one', async () => {
+  const { sessionId } = await startSession('Ops');
+  await closeInboxPanes();
+  await expect(page.locator('[data-pane-tab^="inbox"]'), 'the layout has no inbox tab').toHaveCount(0);
+  await hook(sessionId, 'PermissionRequest', { tool_name: 'Write', tool_input: { file_path: 'notes.txt' } });
+  await hook(sessionId, 'Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission' });
+  await expect.poll(() => app!.evaluate(() => ((globalThis as unknown as Record<string, unknown[]>)['__agideNotifications'] ?? []).length), { message: 'the prompt signal notifies' }).toBe(1);
+
+  await app!.evaluate(() => (globalThis as unknown as Record<string, { onClick?: () => void }[]>)['__agideNotifications']?.[0]?.onClick?.());
+  await expect(shownInbox(), 'a new inbox pane is shown').toHaveCount(1);
+  await expect(shownInbox().getByTestId('inbox-scope'), 'the new pane has no folder scope').toHaveCount(0);
+  await expect(page.getByTestId('inbox-message'), 'the card of the notified item shows').toHaveText('Wants to run Write: notes.txt');
+});
+
+test('adds an inbox pane on All when the only inbox pane is scoped to another folder', async () => {
+  await startSession('Billing');
+  const ops = await startSession('Ops');
+  await closeInboxPanes();
+  await page.getByRole('treeitem', { name: 'Billing', exact: true }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Open inbox for this folder', exact: true }).click();
+  await expect(page.locator('[data-pane-tab]', { hasText: 'Inbox: Billing' }), 'the folder pane is the only inbox tab').toHaveCount(1);
+  await hook(ops.sessionId, 'PermissionRequest', { tool_name: 'Write', tool_input: { file_path: 'notes.txt' } });
+  await hook(ops.sessionId, 'Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission' });
+  await expect.poll(() => app!.evaluate(() => ((globalThis as unknown as Record<string, unknown[]>)['__agideNotifications'] ?? []).length), { message: 'the prompt signal notifies' }).toBe(1);
+
+  await app!.evaluate(() => (globalThis as unknown as Record<string, { onClick?: () => void }[]>)['__agideNotifications']?.[0]?.onClick?.());
+  await expect(shownInbox().filter({ hasNot: page.getByTestId('inbox-scope') }), 'a pane without a folder scope is shown').toHaveCount(1);
+  await expect(page.getByTestId('inbox-message'), 'the card of the notified item shows').toHaveText('Wants to run Write: notes.txt');
+});
+
+test('renames the tab of a folder inbox when the folder is renamed', async () => {
+  const billing = await startSession('Billing');
+  await page.getByRole('treeitem', { name: 'Billing', exact: true }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Open inbox for this folder', exact: true }).click();
+  await expect(page.locator('[data-pane-tab]', { hasText: 'Inbox: Billing' }), 'the tab names the folder').toHaveCount(1);
+
+  const revisionOf = async () => (await invoke<{ revision: number }>('layout_get')).revision;
+  await page.waitForTimeout(600); // the layout engine saves the arrangement of the new tab after a short delay
+  const before = await revisionOf();
+  await invoke('ui_rename_node', { nodeId: billing.folderId, title: 'Invoices' });
+  await expect(page.locator('[data-pane-tab]', { hasText: 'Inbox: Invoices' }), 'the tab follows the rename').toHaveCount(1);
+  await expect(page.locator('[data-pane-tab]', { hasText: 'Inbox: Billing' }), 'the old name is gone').toHaveCount(0);
+  await expect(page.getByRole('tab', { name: 'Inbox: Invoices', exact: true }), 'the accessible name of the dock tab follows the rename').toHaveCount(1);
+  await expect(shownInbox().getByTestId('inbox-scope'), 'the scope name follows the rename').toHaveText('Invoices');
+  expect(await revisionOf(), 'the rename writes nothing to the layout').toBe(before);
+});

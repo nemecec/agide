@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { routingOf } from '../hooks/httpHookSettings';
 import type { SessionId } from '../session/types';
 import { SessionFiles } from './SessionFiles';
 import {
@@ -62,9 +63,17 @@ export abstract class HostEnvironment implements AgentEnvironment {
     return Promise.resolve();
   }
 
+  /**
+   * `http` when the target's routing asks for it (the session service decides from the profile's hook settings and
+   * the Bash sandbox, 0043 section 4.1), else `inbox-dir`. The hook directory stays in use under `http` for the
+   * `SessionStart` and `SessionEnd` command hooks. The URL uses the host the environment dials for the app.
+   */
   hookDelivery(sessionId: SessionId, target: HookTarget): HookDelivery {
     this.inboxes.set(sessionId, target.inboxHostDir);
-    return { kind: 'inbox-dir', dir: target.inboxHostDir };
+    const routing = routingOf(target);
+    if (routing.transport !== 'http') return { kind: 'inbox-dir', dir: target.inboxHostDir };
+    const url = `http://${this.appHost()}:${this.spec.appEndpoint.port}${target.httpPath}`;
+    return { kind: 'http', url, token: target.token, dir: target.inboxHostDir, loopbackInSandbox: routing.loopbackInSandbox };
   }
 
   mcpEndpoint(sessionId: SessionId): McpEndpoint {

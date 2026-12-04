@@ -4,6 +4,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type Component
 import type { PaneProps } from '../panes/paneTypes';
 import { api } from '../api';
 import { PANE_COMPONENTS } from '../panes/paneComponents';
+import { useFolderInboxTitles, useOpenInboxItem } from '../panes/inbox/useInbox';
 import { PlaceholderPane } from '../panes/PlaceholderPane';
 import { useTheme } from '../theme/themeContext';
 import { Banner } from '../ui/Banner';
@@ -66,7 +67,12 @@ function dressEdgeGroups(engine: DockviewApi, view: LayoutViewState): void {
   }
 }
 
-function DockEngine({ view, dock }: { view: LayoutViewState; dock: MutableRefObject<DockviewApi | null> }) {
+/**
+ * The engine follows the stored layout for its panels and arrangement, and `titled` (the layout with the derived titles, such as the
+ * current name of a folder inbox's folder) for the panel titles. Dockview gives a panel's title to its tab element as the accessible
+ * name, so a title change goes to the panel through `setTitle`: no rebuild, and no arrangement to save.
+ */
+function DockEngine({ view, titled, dock }: { view: LayoutViewState; titled: LayoutViewState['layout']; dock: MutableRefObject<DockviewApi | null> }) {
   const latest = useRef(view);
   latest.current = view;
   const loading = useRef(false);
@@ -76,15 +82,18 @@ function DockEngine({ view, dock }: { view: LayoutViewState; dock: MutableRefObj
     const engine = dock.current;
     if (!engine) return;
     const current = view;
-    const shown = engine.toJSON();
-    if (engineShows(shown, current.layout, engine.panels)) return;
+    const titleFor = (id: string): string => titleOf(titled, id);
+    if (engineShows(engine.toJSON(), current.layout, [])) {
+      for (const panel of engine.panels) if (panel.title !== titleFor(panel.id)) panel.api.setTitle(titleFor(panel.id));
+      return;
+    }
     loading.current = true;
-    engine.fromJSON(toDockview(current.layout, (id) => titleOf(current.layout, id)));
+    engine.fromJSON(toDockview(current.layout, titleFor));
     dressEdgeGroups(engine, current);
     setTimeout(() => {
       loading.current = false;
     }, 0);
-  }, [view]);
+  }, [view, titled]);
 
   useEffect(sync, [sync]);
 
@@ -197,16 +206,21 @@ export function LayoutHost() {
   const { view, context } = useLayoutState();
   const value = useMemo(() => (view ? { view, context } : undefined), [view, context]);
   const dock = useRef<DockviewApi | null>(null);
-  if (!value) return <div className="layout-host" />;
+  useOpenInboxItem(dock, value?.view.layout);
+  const tabLayout = useFolderInboxTitles(value?.view.layout);
+  // The tabs and pane bodies read the derived titles from the context. The engine keeps the stored layout and takes only the titles of
+  // the derived one, so a rename does not rebuild the dock.
+  const shown = useMemo(() => (value && tabLayout ? { ...value, view: { ...value.view, layout: tabLayout } } : undefined), [value, tabLayout]);
+  if (!value || !shown) return <div className="layout-host" />;
   const inbox = inboxInstanceId(value.view.layout);
   const showInbox = inbox === undefined ? undefined : () => dock.current?.getPanel(inbox)?.api.setActive();
   return (
-    <LayoutContext.Provider value={value}>
+    <LayoutContext.Provider value={shown}>
       <div className="layout-host" data-layout-id={value.view.layoutId} data-revision={value.view.revision}>
         <TitleBar view={value.view} onShowInbox={showInbox} />
         <Notices view={value.view} />
         <div className="dock-wrap">
-          <DockEngine view={value.view} dock={dock} />
+          <DockEngine view={value.view} titled={shown.view.layout} dock={dock} />
         </div>
       </div>
     </LayoutContext.Provider>

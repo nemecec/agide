@@ -18,6 +18,17 @@ const electronDialogs: DialogApi<BrowserWindow> = {
   },
 };
 
+/**
+ * Shown notifications stay referenced until they are clicked or closed, so a collected object cannot lose its click
+ * handler. Electron does not promise a close event in every case (a macOS banner that times out into Notification
+ * Center emits none), so the set keeps the newest notifications only; an older one may lose its click.
+ */
+const held = new Set<Notification>();
+
+export const HELD_NOTIFICATION_LIMIT = 50;
+
+export const heldNotificationCount = (): number => held.size;
+
 const focusedWindow = (): BrowserWindow | undefined => BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
 
 /**
@@ -39,7 +50,14 @@ export function createDesktop(options: { readonly quiet: boolean }): Desktop {
         return;
       }
       const shown = new Notification({ title: notification.title, body: notification.body, silent: false });
+      held.add(shown);
+      for (const oldest of held) {
+        if (held.size <= HELD_NOTIFICATION_LIMIT) break;
+        held.delete(oldest);
+      }
+      shown.on('close', () => held.delete(shown));
       shown.on('click', () => {
+        held.delete(shown);
         const [window] = BrowserWindow.getAllWindows();
         if (window?.isMinimized()) window.restore();
         app.focus({ steal: true });

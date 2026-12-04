@@ -1,0 +1,212 @@
+import { describe, expect, it, vi } from 'vitest';
+import { ScriptedDeliverySessions } from './ScriptedDeliverySessions';
+import { LINE_TURN_LIMIT_MS, SessionNoticePlanner } from './SessionNoticePlanner';
+import type { Notice, NoticeDeliveryKind } from './types';
+
+function rig() {
+  const sessions = new ScriptedDeliverySessions();
+  const planner = new SessionNoticePlanner(sessions);
+  const reported: [string, NoticeDeliveryKind][] = [];
+  const notice = (recordId: string, sessionId = 's1'): Notice => ({
+    recordId,
+    sessionId,
+    noticeLine: `notice ${recordId}`,
+    contextLine: `context ${recordId}`,
+    onDelivered: (how) => reported.push([recordId, how]),
+  });
+  return { sessions, planner, reported, notice };
+}
+
+describe('SessionNoticePlanner', () => {
+  it('types the notice into an idle PTY session at once and reports notice', () => {
+    const { sessions, planner, reported, notice } = rig();
+    sessions.set('s1', 'idle');
+    planner.enqueue(notice('r1'));
+    expect(sessions.typed, 'the notice line was typed').toEqual([{ sessionId: 's1', line: 'notice r1' }]);
+    expect(sessions.written, 'nothing went to stdin').toEqual([]);
+    expect(reported, 'the delivery is a notice').toEqual([['r1', 'notice']]);
+  });
+
+  it('writes the notice as a user message to an idle stream-json session and reports stdin', () => {
+    const { sessions, planner, reported, notice } = rig();
+    sessions.set('s1', 'idle', 'stream-json');
+    planner.enqueue(notice('r1'));
+    expect(sessions.written, 'the line went to stdin').toEqual([{ sessionId: 's1', line: 'notice r1' }]);
+    expect(sessions.typed, 'nothing was typed').toEqual([]);
+    expect(reported, 'the delivery is stdin').toEqual([['r1', 'stdin']]);
+  });
+
+  it('keeps notices of a busy, waiting, starting, exited or unknown session queued until a flush finds it idle', () => {
+    const { sessions, planner, reported, notice } = rig();
+    for (const status of ['busy', 'waiting', 'starting', 'exited'] as const) {
+      sessions.set('s1', status);
+      planner.enqueue(notice(status));
+      planner.flush('s1');
+    }
+    planner.enqueue(notice('unknown', 'nobody'));
+    planner.flush('nobody');
+    expect(sessions.typed, 'nothing is typed while the session is not idle').toEqual([]);
+    expect(reported, 'nothing is reported while queued').toEqual([]);
+    sessions.set('s1', 'idle');
+    planner.flush('s1');
+    expect(sessions.typed, 'the oldest notice is typed at the idle').toEqual([{ sessionId: 's1', line: 'notice busy' }]);
+    expect(planner.queuedFor('nobody').map((queued) => queued.recordId), 'the notice of an unknown session stays queued').toEqual(['unknown']);
+  });
+
+  it('sends one line per idle and leaves the other notices of the session for the prompt that line starts', () => {
+    const { sessions, planner, reported, notice } = rig();
+    sessions.set('s1', 'idle');
+    planner.enqueue(notice('r1'));
+    planner.enqueue(notice('r2'));
+    planner.enqueue(notice('r3'));
+    expect(sessions.typed.map((typed) => typed.line), 'only the first notice is typed while the session has not taken it').toEqual(['notice r1']);
+    expect(planner.takeContext('s1'), 'the prompt of the typed line takes the rest as context').toEqual([
+      { recordId: 'r2', contextLine: 'context r2' },
+      { recordId: 'r3', contextLine: 'context r3' },
+    ]);
+    expect(reported, 'each notice is reported once, by how it arrived').toEqual([
+      ['r1', 'notice'],
+      ['r2', 'context'],
+      ['r3', 'context'],
+    ]);
+  });
+
+  it('types the next queued notice at the next idle of a session without context delivery', () => {
+    const { sessions, planner, notice } = rig();
+    sessions.set('s1', 'idle');
+    planner.enqueue(notice('r1'));
+    planner.enqueue(notice('r2'));
+    planner.flush('s1');
+    expect(sessions.typed.map((typed) => typed.line), 'the next idle takes the next notice').toEqual(['notice r1', 'notice r2']);
+    planner.flush('s1');
+    expect(sessions.typed.length, 'a delivered notice is not typed again').toBe(2);
+  });
+
+  it('keeps the sessions apart: a line sent to one session does not hold back another', () => {
+    const { sessions, planner, notice } = rig();
+    sessions.set('s1', 'idle');
+    sessions.set('s2', 'idle');
+    planner.enqueue(notice('r1', 's1'));
+    planner.enqueue(notice('r2', 's2'));
+    expect(sessions.typed, 'each idle session gets its own notice').toEqual([
+      { sessionId: 's1', line: 'notice r1' },
+      { sessionId: 's2', line: 'notice r2' },
+    ]);
+  });
+
+  it('replaces a queued notice of the same record in its place and drops a cancelled one', () => {
+    const { sessions, planner, reported, notice } = rig();
+    sessions.set('s1', 'busy');
+    planner.enqueue(notice('r1'));
+    planner.enqueue(notice('r2'));
+    planner.enqueue({ ...notice('r1'), noticeLine: 'again' });
+    planner.enqueue(notice('r3'));
+    planner.cancel('r3');
+    expect(planner.queuedFor('s1').map((queued) => queued.noticeLine), 'r1 keeps its place with the later line; r3 is gone').toEqual(['again', 'notice r2']);
+    sessions.set('s1', 'idle');
+    planner.flush('s1');
+    expect(sessions.typed, 'the replaced line is the one typed').toEqual([{ sessionId: 's1', line: 'again' }]);
+    expect(reported, 'only the delivered record was reported').toEqual([['r1', 'notice']]);
+  });
+
+  it('hands the queued notices of a session to its next prompt as context and no other session\'s', () => {
+    const { sessions, planner, reported, notice } = rig();
+    sessions.set('s1', 'busy');
+    planner.enqueue(notice('r1'));
+    planner.enqueue(notice('r2', 's2'));
+    expect(planner.takeContext('s1'), 'the prompt takes the lines of its own session').toEqual([{ recordId: 'r1', contextLine: 'context r1' }]);
+    expect(planner.takeContext('s1'), 'a taken notice is gone').toEqual([]);
+    expect(reported, 'the delivery is context').toEqual([['r1', 'context']]);
+    sessions.set('s1', 'idle');
+    planner.flush('s1');
+    expect(sessions.typed, 'a notice taken as context is not typed').toEqual([]);
+    expect(planner.queuedFor('s2').length, 'the other session keeps its notice').toBe(1);
+  });
+
+  it('reports failed when the terminal takes no input, drops that notice and tries the next one', () => {
+    const { sessions, planner, reported, notice } = rig();
+    sessions.set('s1', 'busy');
+    planner.enqueue(notice('r1'));
+    planner.enqueue(notice('r2'));
+    sessions.set('s1', 'idle');
+    sessions.failWith = new Error('closed');
+    planner.flush('s1');
+    expect(reported, 'each notice that could not be sent is reported failed once').toEqual([
+      ['r1', 'failed'],
+      ['r2', 'failed'],
+    ]);
+    sessions.failWith = undefined;
+    planner.flush('s1');
+    expect(sessions.typed, 'a failed notice is not sent again').toEqual([]);
+  });
+
+  it('types the next notice when a typed line started no turn within the limit', () => {
+    vi.useFakeTimers();
+    try {
+      const { sessions, planner, notice } = rig();
+      sessions.set('s1', 'idle');
+      planner.enqueue(notice('r1'));
+      planner.enqueue(notice('r2'));
+      vi.advanceTimersByTime(LINE_TURN_LIMIT_MS - 1);
+      expect(sessions.typed.map((typed) => typed.line), 'the second notice waits while the first line may still start its turn').toEqual(['notice r1']);
+      vi.advanceTimersByTime(1);
+      expect(sessions.typed.map((typed) => typed.line), 'a session still idle after the limit gets the next line').toEqual(['notice r1', 'notice r2']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves a session that went busy after its line to the next idle', () => {
+    vi.useFakeTimers();
+    try {
+      const { sessions, planner, notice } = rig();
+      sessions.set('s1', 'idle');
+      planner.enqueue(notice('r1'));
+      sessions.set('s1', 'busy');
+      planner.enqueue(notice('r2'));
+      vi.advanceTimersByTime(LINE_TURN_LIMIT_MS);
+      expect(sessions.typed.map((typed) => typed.line), 'nothing is typed into a busy session at the limit').toEqual(['notice r1']);
+      sessions.set('s1', 'idle');
+      planner.flush('s1');
+      expect(sessions.typed.map((typed) => typed.line), 'the idle at the end of the turn takes the next notice').toEqual(['notice r1', 'notice r2']);
+      vi.advanceTimersByTime(LINE_TURN_LIMIT_MS);
+      expect(sessions.typed.length, 'the limit of the first line does not send a third line').toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('times a line from when it was sent, not from an earlier line of the session', () => {
+    vi.useFakeTimers();
+    try {
+      const { sessions, planner, notice } = rig();
+      sessions.set('s1', 'idle');
+      planner.enqueue(notice('r1'));
+      sessions.set('s1', 'busy');
+      planner.enqueue(notice('r2'));
+      vi.advanceTimersByTime(LINE_TURN_LIMIT_MS / 3);
+      sessions.set('s1', 'idle');
+      planner.flush('s1');
+      planner.enqueue(notice('r3'));
+      vi.advanceTimersByTime(LINE_TURN_LIMIT_MS - LINE_TURN_LIMIT_MS / 3);
+      expect(sessions.typed.map((typed) => typed.line), 'the limit of the first line does not free the session after the second').toEqual(['notice r1', 'notice r2']);
+      vi.advanceTimersByTime(LINE_TURN_LIMIT_MS / 3);
+      expect(sessions.typed.map((typed) => typed.line), 'the limit of the second line does').toEqual(['notice r1', 'notice r2', 'notice r3']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('sends a later notice after a failure without waiting for another idle', () => {
+    const { sessions, planner, reported, notice } = rig();
+    sessions.set('s1', 'idle');
+    sessions.failWith = new Error('closed');
+    planner.enqueue(notice('r1'));
+    sessions.failWith = undefined;
+    planner.enqueue(notice('r2'));
+    expect(reported, 'the failure does not count as a line sent').toEqual([
+      ['r1', 'failed'],
+      ['r2', 'notice'],
+    ]);
+  });
+});

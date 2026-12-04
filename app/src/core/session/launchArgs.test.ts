@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { buildLaunchArgs, cliPermissionMode } from './launchArgs';
+import { httpHookEntries } from '../hooks/httpHookSettings';
+import { HTTP_HOOK_EVENTS } from '../hooks/types';
+import { buildLaunchArgs, cliPermissionMode, launchSettings } from './launchArgs';
 
 const base = { sessionId: '11111111-1111-4111-8111-111111111111', inboxDir: '/tmp/inbox' } as const;
 
@@ -41,5 +43,55 @@ describe('launch arguments', () => {
   it('pass the MCP config as a file path before the integrator arguments', () => {
     const args = buildLaunchArgs({ ...base, resume: false, permissionMode: 'default', mcpConfigPath: '/s/mcp.json', extraArgs: ['--model', 'haiku'] });
     expect(args.slice(-4), 'config path then extra arguments').toEqual(['--mcp-config', '/s/mcp.json', '--model', 'haiku']);
+  });
+});
+
+describe('launch settings of the http hook transport', () => {
+  const token = 'b'.repeat(64);
+  const httpHooks = httpHookEntries({ url: 'http://127.0.0.1:4321/hooks/s1', token }, { approvalWaitMinutes: 15 });
+  type Settings = { hooks: Record<string, { hooks: { type: string; url?: string; command?: string }[] }[]>; sandbox?: { network?: { allowedDomains?: string[] } } };
+
+  it('posts every http event and keeps SessionStart and SessionEnd as commands that write into the hook directory', () => {
+    const settings = launchSettings({ inboxDir: '/tmp/inbox', httpHooks }) as Settings;
+    for (const event of HTTP_HOOK_EVENTS) expect(settings.hooks[event]?.[0]?.hooks[0], `${event} is an http entry`).toMatchObject({ type: 'http', url: 'http://127.0.0.1:4321/hooks/s1' });
+    for (const event of ['SessionStart', 'SessionEnd']) expect(settings.hooks[event]?.[0]?.hooks[0]?.command, `${event} stays a command`).toContain('/tmp/inbox');
+  });
+
+  it('never lets a contribution replace an http entry, and adds the contribution after it', () => {
+    const settings = launchSettings({
+      inboxDir: '/tmp/inbox',
+      httpHooks,
+      replacesBaseHooks: ['PreToolUse'],
+      settings: { hooks: { PreToolUse: [{ type: 'command', command: 'inspect' }] } },
+    }) as Settings;
+    expect(settings.hooks['PreToolUse']?.map((group) => group.hooks[0]?.type), 'the http entry, then the inspector').toEqual(['http', 'command']);
+  });
+
+  it('adds the loopback entry to the sandbox of a contribution and keeps its other hosts', () => {
+    const settings = launchSettings({
+      inboxDir: '/tmp/inbox',
+      httpHooks,
+      loopbackEntry: '127.0.0.1:4321',
+      settings: { sandbox: { enabled: true, network: { allowedDomains: ['github.com'], strictAllowlist: true } } },
+    }) as Settings;
+    expect(settings.sandbox?.network?.allowedDomains, 'the profile hosts and the listener').toEqual(['github.com', '127.0.0.1:4321']);
+    expect(settings.sandbox, 'the other sandbox keys stay').toMatchObject({ enabled: true, network: { strictAllowlist: true } });
+  });
+
+  it('copies the user\'s sandbox with its hosts when no contribution brings one, since the file\'s list replaces the user\'s', () => {
+    const settings = launchSettings({ inboxDir: '/tmp/inbox', httpHooks, loopbackEntry: '127.0.0.1:4321', userSandbox: { enabled: true, network: { allowedDomains: ['example.org'] } } }) as Settings;
+    expect(settings.sandbox, 'the user sandbox with the entry').toEqual({ enabled: true, network: { allowedDomains: ['example.org', '127.0.0.1:4321'] } });
+  });
+
+  it('writes no loopback entry without one, and no sandbox the session does not have', () => {
+    const withSandbox = launchSettings({ inboxDir: '/tmp/inbox', httpHooks, settings: { sandbox: { enabled: true, network: { allowedDomains: ['github.com'] } } } }) as Settings;
+    expect(withSandbox.sandbox?.network?.allowedDomains, 'the profile hosts only').toEqual(['github.com']);
+    expect((launchSettings({ inboxDir: '/tmp/inbox', httpHooks, loopbackEntry: '127.0.0.1:4321' }) as Settings).sandbox, 'no sandbox to add to').toBeUndefined();
+  });
+
+  it('passes the settings file path, so no argument holds the token', () => {
+    const args = buildLaunchArgs({ ...base, resume: false, permissionMode: 'default', httpHooks, settingsPath: '/s/settings.json' });
+    expect(args[args.indexOf('--settings') + 1], 'the path of the settings file').toBe('/s/settings.json');
+    expect(args.join(' '), 'no argument holds the token').not.toContain(token);
   });
 });

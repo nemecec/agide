@@ -4,6 +4,7 @@ import type { SessionId } from '../session/types';
 import type { NodeId, TreeService } from '../tree/types';
 import { newItemSchema } from './schemas';
 import { cleanLine, cleanText } from './text';
+import { matchesText } from './views/matchText';
 import {
   InboxError,
   type InboxEvent,
@@ -122,6 +123,8 @@ export class InMemoryInboxService implements InboxService {
         (query.states === undefined || query.states.includes(item.state)) &&
         (query.kinds === undefined || query.kinds.includes(item.kind)) &&
         (query.sessionId === undefined || item.sessionId === query.sessionId) &&
+        (query.sources === undefined || query.sources.includes(item.source)) &&
+        matchesText(item, query.text) &&
         URGENCY_RANK[item.urgency] >= minRank,
     );
     matches.sort((a, b) => URGENCY_RANK[b.urgency] - URGENCY_RANK[a.urgency] || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
@@ -184,6 +187,14 @@ export class InMemoryInboxService implements InboxService {
     return [...this.items.values()]
       .filter((item) => item.sessionId === sessionId && isOpen(item) && item.folderId !== folderId)
       .map((item) => this.replace({ ...item, folderId, folderRemoved: false, updatedAt: this.now().toISOString() }, 'updated'));
+  }
+
+  purgeDone(olderThan: string): number {
+    if (Number.isNaN(Date.parse(olderThan))) throw new InboxError('invalid', `cutoff ${olderThan} is not a date`);
+    const cutoff = new Date(olderThan).toISOString();
+    const gone = [...this.items.values()].filter((item) => item.state === 'done' && (item.doneAt ?? '') < cutoff);
+    for (const item of gone) this.items.delete(item.id);
+    return gone.length;
   }
 
   unreadCount(): number {

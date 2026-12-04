@@ -21,6 +21,7 @@ import { MountRows } from './mounts/MountRows';
 import { AgentRows } from './tree/AgentRows';
 import { FolderDecorations } from './tree/FolderDecorations';
 import { SwarmFolderDecorations } from './tree/SwarmDecorations';
+import { openFolderInbox } from './tree/inboxMenu';
 import { swarmMenuEntries } from './tree/swarmMenu';
 import { addMenuTypes } from './tree/addMenu';
 import { createSurfaceLeaf } from './tree/createLeaf';
@@ -31,7 +32,7 @@ import { rowTooltip, surfaceKindOf } from './tree/treeIcon';
 import { EmptyState } from '../ui/EmptyState';
 import { Icon } from '../ui/Icon';
 import { Notice } from '../ui/Notice';
-import { ACTION_ICONS, CONTROL_ICONS, SURFACE_ICONS } from '../ui/icons';
+import { ACTION_ICONS, CONTROL_ICONS, PANE_ICONS, SURFACE_ICONS } from '../ui/icons';
 import './TreePane.css';
 
 interface SurfaceTypeInfo {
@@ -209,6 +210,7 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
     if (target) {
       entries.push(
         ...swarmMenuEntries(target.getItemData()),
+        ...(target.getItemData().kind === 'folder' ? [{ label: 'Open inbox for this folder', icon: PANE_ICONS.inbox.icon, run: () => void openFolderInbox(target.getId(), target.getItemData().title).then((message) => setError(message ?? null)) }] : []),
         { label: 'Open to the side', icon: ACTION_ICONS['open-to-side'].icon, run: () => void run('ui_open_to_side', { nodeId: target.getId() }) },
         { label: 'Rename', icon: ACTION_ICONS.rename.icon, run: () => target.startRenaming() },
         { label: 'Delete', icon: ACTION_ICONS.remove.icon, separated: true, danger: true, run: () => void remove(target) },

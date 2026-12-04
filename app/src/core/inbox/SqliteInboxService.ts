@@ -6,6 +6,7 @@ import type { NodeId, TreeService } from '../tree/types';
 import { INBOX_MODULE, inboxMigrations } from './inboxMigrations';
 import { newItemSchema } from './schemas';
 import { cleanLine, cleanText } from './text';
+import { matchesText } from './views/matchText';
 import {
   InboxError,
   type InboxEvent,
@@ -206,13 +207,20 @@ export class SqliteInboxService implements InboxService {
       where.push('session_id = ?');
       args.push(query.sessionId);
     }
+    inList('source', query.sources);
     if (query.minUrgency !== undefined) {
       where.push(`${URGENCY_SQL} >= ${{ low: 0, normal: 1, high: 2 }[query.minUrgency]}`);
     }
+    // The text match runs on the rows, so it folds case the way the in-memory service does and a percent sign is plain text.
+    const filtersText = query.text !== undefined && query.text !== '';
+    const limited = query.limit !== undefined && !filtersText;
     const sql = `SELECT * FROM inbox_items ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-      ORDER BY ${URGENCY_SQL} DESC, updated_at DESC, id ASC ${query.limit === undefined ? '' : 'LIMIT ?'}`;
-    if (query.limit !== undefined) args.push(query.limit);
-    return (this.db.prepare(sql).all(...args) as unknown as Row[]).map(toItem);
+      ORDER BY ${URGENCY_SQL} DESC, updated_at DESC, id ASC ${limited ? 'LIMIT ?' : ''}`;
+    if (limited) args.push(query.limit as number);
+    const items = (this.db.prepare(sql).all(...args) as unknown as Row[]).map(toItem);
+    if (!filtersText) return items;
+    const matches = items.filter((item) => matchesText(item, query.text));
+    return query.limit === undefined ? matches : matches.slice(0, query.limit);
   }
 
   markSeen(id: string): InboxItem {
@@ -291,6 +299,12 @@ export class SqliteInboxService implements InboxService {
     return rows.map(({ id }) =>
       this.apply('UPDATE inbox_items SET folder_id = ?, folder_removed = 0, updated_at = ? WHERE id = ?', [folderId, this.stamp()], id, 'updated'),
     );
+  }
+
+  purgeDone(olderThan: string): number {
+    if (Number.isNaN(Date.parse(olderThan))) throw new InboxError('invalid', `cutoff ${olderThan} is not a date`);
+    const removed = this.db.prepare("DELETE FROM inbox_items WHERE state = 'done' AND done_at < ?").run(new Date(olderThan).toISOString());
+    return Number(removed.changes);
   }
 
   unreadCount(): number {

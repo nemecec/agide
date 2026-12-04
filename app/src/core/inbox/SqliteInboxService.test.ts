@@ -52,4 +52,33 @@ describe('SqliteInboxService storage', () => {
     insert();
     expect(insert, 'unique index on open keys').toThrow();
   });
+
+  it('purges a done item with the ask that belongs to it and keeps the ask of an open item', () => {
+    const db = openStore(':memory:');
+    let time = Date.parse('2026-11-17T12:00:00.000Z');
+    const inbox = new SqliteInboxService(db, new SqliteTreeService(db), { now: () => new Date(time) });
+    const post = (message: string) => inbox.post({ folderId: null, kind: 'input', source: 'agent', origin: 'mcp:inbox_ask', message, textAuthor: 'agent' }).item;
+    const addAsk = (itemId: string) =>
+      db
+        .prepare("INSERT INTO inbox_asks (item_id, session_id, options, allow_free_text, wait, timeout_at, call_state) VALUES (?, 's1', '[]', 1, 0, 't', 'returned')")
+        .run(itemId);
+    const open = post('Open question');
+    const done = post('Answered question');
+    addAsk(open.id);
+    addAsk(done.id);
+    inbox.resolve(done.id, 'answered');
+    time += 60_000;
+    expect(inbox.purgeDone(new Date(time).toISOString()), 'the done item goes').toBe(1);
+    const asks = db.prepare('SELECT item_id FROM inbox_asks').all() as { item_id: string }[];
+    expect(asks.map((row) => row.item_id), 'only the ask of the open item remains').toEqual([open.id]);
+  });
+
+  it('keeps an open item even when its row still carries a finish time from an earlier state', () => {
+    const db = openStore(':memory:');
+    const inbox = new SqliteInboxService(db, new SqliteTreeService(db), { now: () => new Date('2026-11-17T12:00:00.000Z') });
+    const { item } = inbox.post({ folderId: null, kind: 'status', source: 'agent', origin: 'mcp:inbox_post', message: 'Open one', textAuthor: 'agent' });
+    db.prepare('UPDATE inbox_items SET done_at = ? WHERE id = ?').run('2020-01-01T00:00:00.000Z', item.id);
+    expect(inbox.purgeDone('2026-11-17T12:00:00.000Z'), 'nothing is done, so nothing goes').toBe(0);
+    expect(inbox.get(item.id)?.state, 'the item stays open').toBe('new');
+  });
 });

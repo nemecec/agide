@@ -3,7 +3,7 @@ import { InboxNotifier } from './InboxNotifier';
 import type { InboxItem } from './types';
 
 let time: number;
-let shown: { title: string; body: string }[];
+let shown: { title: string; body: string; onClick?: () => void }[];
 let notifier: InboxNotifier;
 
 const item = (extra: Partial<InboxItem> = {}): InboxItem => ({
@@ -75,5 +75,54 @@ describe('InboxNotifier', () => {
     notifier = new InboxNotifier({ sink: { notify: (n) => shown.push(n) }, now: () => new Date(time), titleFor: () => 'T', showBody: false });
     created(item());
     expect(shown[0]?.body, 'empty body').toBe('');
+  });
+
+  it('hands the notification a click that opens the item it was made for', () => {
+    const opened: string[] = [];
+    notifier = new InboxNotifier({ sink: { notify: (n) => shown.push(n) }, now: () => new Date(time), titleFor: () => 'T', onOpen: (itemId) => opened.push(itemId) });
+    created(item({ id: 'first' }));
+    created(item({ id: 'second', sessionId: 's2' }));
+    shown[1]?.onClick?.();
+    shown[0]?.onClick?.();
+    expect(opened, 'each click opens its own item').toEqual(['second', 'first']);
+  });
+
+  it('gives no click when no opener is set', () => {
+    created(item());
+    expect(shown[0]?.onClick, 'no click').toBeUndefined();
+  });
+
+  describe('the reminder of a permission dialog that waits in a terminal', () => {
+    const reminder = (extra: Partial<InboxItem> = {}): InboxItem =>
+      item({ id: 'r', kind: 'input', urgency: 'high', source: 'app', origin: 'hooks:terminal_dialog', textAuthor: 'app', message: 'Session: a permission dialog waits in its terminal', ...extra });
+
+    it('notifies although the session notified within the minute before', () => {
+      created(item({ message: 'Earlier question' }));
+      time += 5_000;
+      created(reminder());
+      expect(shown.map((n) => n.body), 'the earlier notification does not swallow the reminder').toEqual(['Earlier question', 'Session: a permission dialog waits in its terminal']);
+    });
+
+    it('notifies again for a second expiry that updates the open reminder, with no wait between them', () => {
+      created(reminder());
+      time += 1_000;
+      notifier.onEvent({ type: 'inbox.item_changed', item: reminder(), change: 'coalesced' });
+      expect(shown, 'both expiries notify').toHaveLength(2);
+    });
+
+    it('does not use up the session\'s minute for the notifications after it', () => {
+      created(reminder());
+      time += 1_000;
+      created(item({ message: 'A question' }));
+      expect(shown.map((n) => n.body), 'the next ordinary item still notifies').toEqual(['Session: a permission dialog waits in its terminal', 'A question']);
+    });
+
+    it('is the only item that skips the minute, and still stays quiet once it was seen', () => {
+      created(item({ message: 'First' }));
+      created(item({ message: 'Second ordinary item' }));
+      created(reminder({ state: 'seen' }));
+      created(item({ message: 'Lookalike', origin: 'hooks:terminal_dialog_other', source: 'app' }));
+      expect(shown.map((n) => n.body), 'only the first notified').toEqual(['First']);
+    });
   });
 });

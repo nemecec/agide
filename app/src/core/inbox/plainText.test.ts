@@ -3,7 +3,18 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const SRC = join(import.meta.dirname, '..', '..');
-const ROOTS = ['core/inbox', 'renderer/panes/inbox', 'renderer/panes/InboxPane.tsx', 'main/modules/inbox.ts'];
+// The tasks pane has a grep of its own (renderer/panes/tasks/plainText.test.ts).
+const ROOTS = [
+  'core/inbox',
+  'core/access',
+  'renderer/panes/inbox',
+  'renderer/panes/InboxPane.tsx',
+  'renderer/panes/session',
+  'renderer/panes/tree/SessionSummaryMark.tsx',
+  'main/modules/inbox.ts',
+  'main/modules/ask.ts',
+  'main/modules/access.ts',
+];
 
 function files(path: string): string[] {
   if (!statSync(path).isDirectory()) return [path];

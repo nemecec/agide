@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // A stand-in for the claude CLI that plays what the agents module reads: hook payloads for subagents and
 // approvals, status line snapshots and transcript lines. It runs the hook commands and the status line command
-// from --settings like the CLI does. Typed lines:
+// from --settings like the CLI does, posts its `http` hook entries in event order (a held PermissionRequest does not
+// hold back later posts) and takes --settings as inline JSON or as the path of a JSON file. Typed lines:
 //   /agent <id> <description>    Agent tool call and SubagentStart (a background launch)
 //   /agentstop <id>              SubagentStop for that agent
 //   /agentlines <id> <n> <input> n assistant lines with distinct message ids and <input> input tokens each, in the agent's file
@@ -13,12 +14,14 @@
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { createHookPoster, readSettings } from '../../hooks/fixtures/fakeHookClient.mjs';
 
 const args = process.argv.slice(2);
 const flag = (name) => args[args.indexOf(name) + 1];
 const resumed = args.includes('--resume');
 const sessionId = resumed ? flag('--resume') : flag('--session-id');
-const settings = args.includes('--settings') ? JSON.parse(flag('--settings')) : { hooks: {} };
+const settings = readSettings(args);
+const poster = createHookPoster();
 const root = process.env.FAKE_CLAUDE_ROOT;
 const transcript = join(root, 'projects', 'proj', `${sessionId}.jsonl`);
 const subagentDir = join(root, 'projects', 'proj', sessionId, 'subagents');
@@ -27,7 +30,10 @@ mkdirSync(subagentDir, { recursive: true });
 function runHooks(event, extra = {}) {
   const payload = JSON.stringify({ session_id: sessionId, transcript_path: transcript, hook_event_name: event, ...extra });
   for (const group of settings.hooks[event] ?? []) {
-    for (const hook of group.hooks) spawnSync('/bin/sh', ['-c', hook.command], { input: payload });
+    for (const hook of group.hooks) {
+      if (hook.type === 'http') poster.post(hook, payload, { held: event === 'PermissionRequest' });
+      else spawnSync('/bin/sh', ['-c', hook.command], { input: payload });
+    }
   }
 }
 
@@ -75,7 +81,8 @@ process.stdin.on('data', (chunk) => {
     line = '';
     if (command === '/exit') {
       runHooks('SessionEnd');
-      process.exit(0);
+      void poster.settled().then(() => process.exit(0));
+      return;
     } else if (command === '/agent') {
       const [id, ...description] = rest;
       const toolUseId = `toolu_${id}`;

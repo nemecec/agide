@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ItemRow } from '../../core/inbox/viewTypes';
+import { BUILTIN_VIEWS, type InboxView, type ItemRow } from '../../core/inbox/viewTypes';
 import { installFakeApi, type FakeApi } from '../testing/fakeApi';
 import { render, type Rendered } from '../testing/render';
 import { InboxPane } from './InboxPane';
@@ -34,10 +34,25 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-async function mount(items: ItemRow[], unread = 0) {
-  fake = installFakeApi({ inbox_list: { items, unread }, browser_answer_approval: {}, inbox_context: {}, inbox_resolve: {}, inbox_mark_unread: {}, inbox_snooze: {}, inbox_mark_seen: {}, inbox_reopen: {}, ui_focus_node: {} });
-  rendered = await render(createElement(InboxPane, { instanceId: 'inbox', config: {}, inputs: {} }));
+async function mount(items: ItemRow[], unread = 0, options: { config?: { viewId?: string; folderId?: string }; views?: InboxView[]; instanceId?: string; tree?: unknown[] } = {}) {
+  fake = installFakeApi({
+    inbox_list: { items, unread },
+    inbox_views_list: options.views ?? BUILTIN_VIEWS,
+    ui_list_tree: { nodes: options.tree ?? [] },
+    browser_answer_approval: {},
+    inbox_context: {},
+    inbox_resolve: {},
+    inbox_mark_unread: {},
+    inbox_snooze: {},
+    inbox_mark_seen: {},
+    inbox_reopen: {},
+    ui_focus_node: {},
+  });
+  rendered = await render(createElement(InboxPane, { instanceId: options.instanceId ?? 'inbox', config: options.config ?? {}, inputs: {} }));
 }
+/** A Radix tab opens on the press of the pointer, which a click does not send. */
+const openTab = (testId: string) => act(async () => void root().querySelector<HTMLElement>(`[data-testid="${testId}"]`)?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })));
+const lastList = () => fake.invoke.mock.calls.filter((call) => call[0] === 'inbox_list').at(-1)?.[1];
 const root = () => rendered!.container;
 const rows = () => [...root().querySelectorAll<HTMLElement>('[data-testid="inbox-row"]')];
 const select = (index: number) => act(async () => rows()[index]?.click());
@@ -186,10 +201,11 @@ describe('InboxPane', () => {
     expect(root().querySelector('.inbox-raw-block .ui-disclosure-button')?.getAttribute('aria-expanded'), 'raw request closed under the description').toBe('false');
   });
 
-  it('switches to the done filter', async () => {
+  it('switches to the Done view', async () => {
     await mount([]);
-    await act(async () => root().querySelector<HTMLElement>('[data-testid="inbox-filter-done"]')?.click());
+    await openTab('inbox-filter-done');
     expect(root().querySelector('[data-testid="inbox-empty"]')?.textContent, 'done empty message').toContain('Items you finish appear here.');
+    expect(lastList(), 'Done lists done items').toMatchObject({ states: ['done'] });
   });
 
   it('opens the peek only for an item that has a session', async () => {
@@ -217,5 +233,169 @@ describe('InboxPane', () => {
     expect(ids('ui_focus_node'), 'the session is brought to the front').toEqual([{ nodeId: 'leaf1' }]);
     expect(button('Snooze 10 min'), 'snooze times are not separate buttons').toBeUndefined();
     expect(button('Snooze'), 'one Snooze button opens the menu').toBeDefined();
+  });
+
+  describe('views', () => {
+    const saved: InboxView = { id: 'v1', name: 'Failures', folderId: null, filter: { kinds: ['failure'], minUrgency: 'high', text: 'deploy' }, sort: 'time', position: 5, builtin: false };
+    const tabs = () => [...root().querySelectorAll<HTMLElement>('[role="tab"]')];
+
+    it('shows the built-in views and the saved ones as tabs, with All selected', async () => {
+      await mount([], 0, { views: [...BUILTIN_VIEWS, saved] });
+      expect(tabs().map((tab) => tab.textContent), 'tab names in order').toEqual(['All', 'Needs me', 'Done', 'Failures']);
+      expect(tabs().filter((tab) => tab.getAttribute('aria-selected') === 'true').map((tab) => tab.textContent), 'All is selected').toEqual(['All']);
+      expect(lastList(), 'All lists the open states').toMatchObject({ states: ['new', 'seen', 'snoozed'], limit: 200 });
+    });
+
+    it('lists with the filter of the view that is chosen, and returns to All when asked for a view that does not exist', async () => {
+      await mount([], 0, { views: [...BUILTIN_VIEWS, saved] });
+      await openTab('inbox-view-needs-me');
+      expect(lastList(), 'Needs me').toMatchObject({ kinds: ['input', 'approval', 'review'], states: ['new', 'seen'] });
+      await openTab('inbox-view-v1');
+      expect(lastList(), 'a saved view passes its fields').toMatchObject({ kinds: ['failure'], minUrgency: 'high', text: 'deploy', states: ['new', 'seen', 'snoozed', 'done'] });
+      await rendered!.unmount();
+      await mount([], 0, { views: [...BUILTIN_VIEWS], config: { viewId: 'gone' } });
+      expect(tabs().filter((tab) => tab.getAttribute('aria-selected') === 'true').map((tab) => tab.textContent), 'a missing view falls back to All').toEqual(['All']);
+    });
+
+    it('starts on the view named in its config', async () => {
+      await mount([], 0, { views: [...BUILTIN_VIEWS, saved], config: { viewId: 'v1' } });
+      expect(tabs().filter((tab) => tab.getAttribute('aria-selected') === 'true').map((tab) => tab.textContent), 'the configured view').toEqual(['Failures']);
+    });
+
+    it('shows only the folder in a pane scoped to it, with the saved views of that folder and the built-in views', async () => {
+      const mine: InboxView = { ...saved, id: 'mine', name: 'Mine', folderId: 'f1' };
+      const other: InboxView = { ...saved, id: 'other', name: 'Other', folderId: 'f2' };
+      await mount([], 0, { views: [...BUILTIN_VIEWS, saved, mine, other], config: { folderId: 'f1' }, tree: [{ kind: 'folder', id: 'f1', parentId: null, title: 'Billing', order: 0 }] });
+      expect(tabs().map((tab) => tab.textContent), 'tabs of the folder').toEqual(['All', 'Needs me', 'Done', 'Mine']);
+      expect(lastList(), 'the folder reaches inbox_list').toMatchObject({ folderId: 'f1' });
+      expect(root().querySelector('[data-testid="inbox-scope"]')?.textContent, 'the pane names its folder').toBe('Billing');
+      await openTab('inbox-view-mine');
+      expect(lastList(), 'a saved view keeps its own folder').toMatchObject({ folderId: 'f1', kinds: ['failure'] });
+    });
+
+    it('does not scope an unscoped pane', async () => {
+      await mount([]);
+      expect(lastList(), 'no folder is passed').not.toHaveProperty('folderId');
+      expect(root().querySelector('[data-testid="inbox-scope"]'), 'no folder name').toBeNull();
+    });
+  });
+
+  describe('groups by project', () => {
+    const headings = () => [...root().querySelectorAll('[data-testid="inbox-group"]')].map((heading) => heading.textContent);
+
+    it('groups the rows by project when there is more than one and puts No project last', async () => {
+      await mount([item('a', { projectName: 'Zeta', createdAt: '2026-11-17T09:00:00.000Z' }), item('b'), item('c', { projectName: 'Alpha', createdAt: '2026-11-17T08:00:00.000Z', urgency: 'high' })]);
+      expect(headings(), 'heading order: the most urgent row first, No project last').toEqual(['Alpha', 'Zeta', 'No project']);
+      expect(rows().map((row) => row.dataset['itemId']), 'rows follow their groups').toEqual(['c', 'a', 'b']);
+    });
+
+    it('shows no heading for a list of one group', async () => {
+      await mount([item('a', { projectName: 'Only' }), item('b', { projectName: 'Only' })]);
+      expect(headings(), 'no heading').toEqual([]);
+    });
+
+    it('keeps the arrow keys moving through the rows in the order they are shown', async () => {
+      await mount([item('a', { projectName: 'Zeta' }), item('b'), item('c', { projectName: 'Alpha', urgency: 'high' })]);
+      await press('ArrowDown');
+      await press('ArrowDown');
+      expect(rows()[1]?.getAttribute('aria-current'), 'the second row shown is selected').toBe('true');
+    });
+  });
+
+  describe('keys', () => {
+    it('moves the keyboard into the actions of the card on Enter in a row', async () => {
+      await mount([item('a'), item('b')]);
+      const row = rows()[1] as HTMLElement;
+      row.focus();
+      await act(async () => void row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+      expect(rows()[1]?.getAttribute('aria-current'), 'the row is selected').toBe('true');
+      expect(document.activeElement?.closest('[data-testid="inbox-actions"]'), 'focus is in the actions of the card').not.toBeNull();
+    });
+
+    it('lets a button of the card keep its own Enter', async () => {
+      await mount([item('a')]);
+      await select(0);
+      const done = root().querySelector<HTMLElement>('[data-testid="inbox-done"]') as HTMLElement;
+      const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+      await act(async () => void done.dispatchEvent(event));
+      expect(event.defaultPrevented, 'the button is not taken over').toBe(false);
+    });
+
+    it('treats text typed in a field as text, not as shortcuts', async () => {
+      await mount([item('a')]);
+      await select(0);
+      const field = document.createElement('textarea');
+      root().querySelector('section')?.append(field);
+      for (const key of ['e', 'u', 's', 'ArrowDown']) await act(async () => void field.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
+      expect(ids('inbox_resolve'), 'no resolve').toEqual([]);
+      expect(ids('inbox_mark_unread'), 'no unread').toEqual([]);
+      expect(ids('inbox_snooze'), 'no snooze').toEqual([]);
+    });
+
+    it('ignores a shortcut with a modifier key and an event that came from outside the pane', async () => {
+      await mount([item('a')]);
+      await select(0);
+      await act(async () => void root().querySelector('section')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', metaKey: true, bubbles: true })));
+      const outside = document.createElement('button');
+      document.body.append(outside);
+      await act(async () => void outside.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true })));
+      outside.remove();
+      expect(ids('inbox_resolve'), 'neither resolved the item').toEqual([]);
+    });
+  });
+
+  describe('opening an item from outside the pane', () => {
+    const open = (itemId: string) => act(async () => fake.emit({ type: 'ui.inbox_open_item', itemId }));
+
+    it('selects an item of the shown view', async () => {
+      await mount([item('a'), item('b')]);
+      await open('b');
+      expect(rows()[1]?.getAttribute('aria-current'), 'the opened item is selected').toBe('true');
+      expect(root().querySelector('[data-testid="inbox-card"]')?.getAttribute('data-item-id'), 'its card shows').toBe('b');
+    });
+
+    it('moves to the view that holds the item when the shown one does not, and comes back when no view has it', async () => {
+      await mount([item('a')], 0, { views: [...BUILTIN_VIEWS], config: { viewId: 'needs-me' } });
+      fake.respond('inbox_list', (input: unknown) => {
+        const states = (input as { states: string[] }).states;
+        const kinds = (input as { kinds?: string[] }).kinds;
+        if (kinds !== undefined) return { items: [], unread: 0 };
+        return { items: states.includes('done') ? [item('d', { state: 'done' })] : [item('a')], unread: 0 };
+      });
+      await open('d');
+      const selectedTab = () => [...root().querySelectorAll('[role="tab"]')].find((tab) => tab.getAttribute('aria-selected') === 'true')?.textContent;
+      expect(selectedTab(), 'the Done view holds the finished item').toBe('Done');
+      expect(root().querySelector('[data-testid="inbox-card"]')?.getAttribute('data-item-id'), 'the item is shown').toBe('d');
+      await open('nowhere');
+      expect(selectedTab(), 'no view holds it, the pane returns to the view it had').toBe('Done');
+    });
+
+    it('goes back to the original view when no view holds the item', async () => {
+      await mount([item('a')], 0, { config: { viewId: 'needs-me' } });
+      await open('nowhere');
+      const selectedTab = [...root().querySelectorAll('[role="tab"]')].find((tab) => tab.getAttribute('aria-selected') === 'true')?.textContent;
+      expect(selectedTab, 'the pane is back on Needs me').toBe('Needs me');
+      expect(root().querySelector('[data-testid="inbox-card"]'), 'nothing selected').toBeNull();
+    });
+  });
+
+  it('gives the card a new key when a project summary was saved, so it loads its context again', async () => {
+    await mount([item('a')]);
+    fake.respond('inbox_context', { project: { id: 'p', name: 'Proj', summary: 'Old' } });
+    await select(0);
+    expect(root().querySelector('[data-testid="inbox-project-summary"]')?.textContent, 'the old summary').toBe('Old');
+    fake.respond('inbox_context', { project: { id: 'p', name: 'Proj', summary: 'New text' } });
+    await act(async () => root().querySelector<HTMLElement>('[data-testid="inbox-project-summary-edit"]')?.click());
+    const input = root().querySelector<HTMLTextAreaElement>('[data-testid="inbox-project-summary-input"]') as HTMLTextAreaElement;
+    expect(input.value, 'the editor starts from the saved text').toBe('Old');
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+      setter?.call(input, 'New text');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    fake.respond('inbox_set_project_summary', {});
+    await act(async () => root().querySelector<HTMLElement>('[data-testid="inbox-project-summary-save"]')?.click());
+    expect(ids('inbox_set_project_summary'), 'the command got the project and the text').toEqual([{ folderId: 'p', summary: 'New text' }]);
+    expect(root().querySelector('[data-testid="inbox-project-summary"]')?.textContent, 'the card shows the saved summary').toBe('New text');
   });
 });

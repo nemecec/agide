@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { accessDismissTitle, isAccessRequestOrigin } from '../../../core/access/accessCard';
 import type { ItemContextInfo, ItemRow } from '../../../core/inbox/viewTypes';
 import { SWARM_APPROVAL_ORIGIN } from '../../../core/swarm/types';
 import { AccessRequestActions } from './AccessRequestActions';
@@ -65,6 +66,7 @@ export function ItemCard({ item, canPeek, peeking, onPeek }: { item: ItemRow; ca
   const browserApprovalId = item.origin === 'browser:approval' ? (item.payload as { approvalId?: unknown } | undefined)?.approvalId : undefined;
   const openSession = (): void => act('ui_focus_node', { nodeId: item.linkNodeId });
   const swarmApproval = item.origin === SWARM_APPROVAL_ORIGIN;
+  const accessRequest = isAccessRequestOrigin(item.origin);
   const where = [context.project?.name, context.session?.name].filter(Boolean).join(' / ');
 
   return (
@@ -116,7 +118,7 @@ export function ItemCard({ item, canPeek, peeking, onPeek }: { item: ItemRow; ca
             </pre>
           </Disclosure>
         )}
-        {needsAnswer(item) && typeof browserApprovalId !== 'string' && item.origin !== SWARM_APPROVAL_ORIGIN && (
+        {needsAnswer(item) && typeof browserApprovalId !== 'string' && item.origin !== SWARM_APPROVAL_ORIGIN && !accessRequest && (
           <Notice tone="warning" role="status" data-testid="inbox-answer-note">
             The session is waiting for your answer. Allow or deny it in the session; this card cannot answer for it.
           </Notice>
@@ -131,6 +133,7 @@ export function ItemCard({ item, canPeek, peeking, onPeek }: { item: ItemRow; ca
       </div>
 
       <footer className="inbox-actions" data-testid="inbox-actions">
+        <AskCardActions item={item} />
         {item.state === 'done' ? (
           <Button onClick={() => act('inbox_reopen', { itemId: item.id })}>Reopen</Button>
         ) : (
@@ -147,11 +150,10 @@ export function ItemCard({ item, canPeek, peeking, onPeek }: { item: ItemRow; ca
             )}
             <SwarmApprovalActions key={item.id} item={item} />
             <ReviewCardActions item={item} />
-            <AskCardActions item={item} />
             <HookApprovalActions item={item} />
             <TerminalDialogReminder item={item} />
             <AccessRequestActions item={item} />
-            {needsAnswer(item) && item.linkNodeId !== undefined && typeof browserApprovalId !== 'string' && item.origin !== SWARM_APPROVAL_ORIGIN && (
+            {needsAnswer(item) && item.linkNodeId !== undefined && typeof browserApprovalId !== 'string' && item.origin !== SWARM_APPROVAL_ORIGIN && !accessRequest && (
               <Button variant="primary" onClick={openSession} data-testid="inbox-answer-in-session">
                 Open session to answer
               </Button>
@@ -164,9 +166,17 @@ export function ItemCard({ item, canPeek, peeking, onPeek }: { item: ItemRow; ca
             <Button
               onClick={() => act('inbox_resolve', { itemId: item.id, resolution: 'dismissed' })}
               data-testid="inbox-done"
-              title={item.kind === 'approval' ? (swarmApproval ? 'Hides this item. The call is denied automatically when the request expires.' : 'Hides this item. The request stays open in its session.') : undefined}
+              title={
+                item.kind !== 'approval'
+                  ? undefined
+                  : accessRequest
+                    ? accessDismissTitle(item.payload)
+                    : swarmApproval
+                      ? 'Hides this item. The call is denied automatically when the request expires.'
+                      : 'Hides this item. The request stays open in its session.'
+              }
             >
-              {item.kind === 'approval' ? 'Dismiss without answering' : 'Done'}
+              {item.kind === 'approval' ? (accessRequest ? 'Dismiss and deny' : 'Dismiss without answering') : 'Done'}
             </Button>
             <Menu align="start" entries={snoozes} trigger={<Button chevron>Snooze</Button>} />
             {item.state === 'new' ? (

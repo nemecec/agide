@@ -133,6 +133,32 @@ describe('inbox_list and inbox_resolve', () => {
     expect(ok<{ items: unknown[] }>(await call('inbox_list', {}, ui)).items, 'user sees both').toHaveLength(2);
   });
 
+  it('narrows the list by folder, source, text and urgency for the user, and passes the folder of a view as the user chose it', async () => {
+    const sub = tree.createFolder({ title: 'Sub', parentId: folderA });
+    const post = (folderId: string, message: string, extra: Record<string, unknown> = {}) =>
+      inbox.post({ folderId, kind: 'status', source: 'app', origin: 'x', message, textAuthor: 'app', ...extra }).item.id;
+    post(folderA, 'in a');
+    post(sub.id, 'in sub', { source: 'hook', origin: 'hook:Stop' });
+    post(folderB, 'Deploy in b', { urgency: 'high' });
+    const list = async (input: Record<string, unknown>) => ok<{ items: ItemRow[] }>(await call('inbox_list', input, ui)).items.map((i) => i.message).sort();
+    expect(await list({ folderId: folderA }), 'a folder and what is below it').toEqual(['in a', 'in sub']);
+    expect(await list({ folderId: folderA, sources: ['hook'] }), 'folder and source').toEqual(['in sub']);
+    expect(await list({ text: 'DEPLOY' }), 'text ignores case').toEqual(['Deploy in b']);
+    expect(await list({ minUrgency: 'high' }), 'urgency').toEqual(['Deploy in b']);
+    expect(await list({ folderId: 'no-such-folder' }), 'an unknown folder lists nothing for the user').toEqual([]);
+  });
+
+  it('keeps an agent inside its folder whatever folder, source or text it passes', async () => {
+    const sub = tree.createFolder({ title: 'Sub', parentId: folderA });
+    inbox.post({ folderId: sub.id, kind: 'status', source: 'app', origin: 'x', message: 'in sub', textAuthor: 'app' });
+    inbox.post({ folderId: folderB, kind: 'status', source: 'app', origin: 'x', message: 'in b', textAuthor: 'app' });
+    const messages = async (input: Record<string, unknown>) => ok<{ items: ItemRow[] }>(await call('inbox_list', input, agentA)).items.map((i) => i.message);
+    expect(await messages({ folderId: sub.id }), 'a folder below its own').toEqual(['in sub']);
+    expect(await messages({ text: 'in b' }), 'a text that matches an outside item still finds nothing outside').toEqual([]);
+    expect(errorOf(await call('inbox_list', { folderId: folderB }, agentA)), 'another folder').toBe('out_of_scope');
+    expect(errorOf(await call('inbox_list', { folderId: 'no-such-folder' }, agentA)), 'an unknown folder').toBe('not_found');
+  });
+
   it('hides done items by default and shows them with a state filter', async () => {
     const { itemId } = ok<{ itemId: string }>(await call('inbox_post', { message: 'm' }, agentA));
     ok(await call('inbox_resolve', { itemId, resolution: 'superseded' }, agentA));

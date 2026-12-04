@@ -49,7 +49,7 @@ export class LocalProvider implements IsolationProvider {
     filesystem: 'host-user',
     network: 'none',
     login: 'host-keychain',
-    hookTransports: ['inbox-dir'],
+    hookTransports: ['inbox-dir', 'http'],
     transcripts: 'host-files',
   };
   private readonly environments = new Map<string, LocalEnvironment>();

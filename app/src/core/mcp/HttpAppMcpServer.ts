@@ -19,6 +19,15 @@ interface OpenTransport {
   close(): Promise<void>;
 }
 
+/**
+ * Another route on the app's listener, such as the hook route of 0043 section 4.1. It answers every request it
+ * matches; the MCP guard and tokens do not apply to it, so the route runs its own guard.
+ */
+export interface ListenerRoute {
+  matches(req: IncomingMessage): boolean;
+  handle(req: IncomingMessage, res: ServerResponse): Promise<void>;
+}
+
 /** The key of a JSON-RPC id; the number 1 and the string "1" are different ids. */
 function callKey(id: unknown): string | undefined {
   return typeof id === 'number' || typeof id === 'string' ? `${typeof id}:${id}` : undefined;
@@ -47,6 +56,7 @@ export class HttpAppMcpServer implements AppMcpServer {
   private readonly grants = new GrantStore();
   private readonly open = new Map<SessionId, Set<OpenTransport>>();
   private readonly pending = new Map<SessionId, Map<string, AbortController>>();
+  private readonly routes = new Set<ListenerRoute>();
   private http: HttpServer | undefined;
   private starting: Promise<{ port: number }> | undefined;
   private port = 0;
@@ -81,6 +91,17 @@ export class HttpAppMcpServer implements AppMcpServer {
     if (!http) return;
     http.closeAllConnections();
     await new Promise<void>((resolve) => http.close(() => resolve()));
+  }
+
+  /** The port while the server listens, else undefined. */
+  get listeningPort(): number | undefined {
+    return this.http === undefined ? undefined : this.port;
+  }
+
+  /** Serves another route on the same listener; returns a function that removes it. */
+  addRoute(route: ListenerRoute): () => void {
+    this.routes.add(route);
+    return () => this.routes.delete(route);
   }
 
   grant(sessionId: SessionId, folderId: NodeId, options: McpGrantOptions = {}): McpGrant {
@@ -122,6 +143,7 @@ export class HttpAppMcpServer implements AppMcpServer {
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    for (const route of this.routes) if (route.matches(req)) return route.handle(req, res);
     const guard = guardRequest(req, this.port, (sessionId) => this.grants.hostHeaders(sessionId));
     if (!guard.ok) return reply(res, guard.status, { error: guard.reason });
     const auth = this.grants.authenticate(guard.sessionId, guard.token);

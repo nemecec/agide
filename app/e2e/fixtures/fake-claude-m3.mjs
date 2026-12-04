@@ -1,17 +1,19 @@
 #!/usr/bin/env node
 // A stand-in for the claude CLI in the milestone 3 integration tests. It records its launch (arguments, the
 // parsed --settings, the --mcp-config file, the working directory) to $FAKE_CLAUDE_RECORD, runs the hook and
-// status line commands of --settings like the CLI does, and appends every submitted prompt to $FAKE_CLAUDE_INPUT.
+// status line commands of --settings like the CLI does, posts its `http` hook entries in event order, takes
+// --settings as inline JSON or as the path of a JSON file, and appends every submitted prompt to $FAKE_CLAUDE_INPUT.
 // A bracketed paste counts as one prompt, newlines included. Typed lines:
 //   /agent <id> <description>  Agent tool call and SubagentStart
 //   /agentstop <id>            SubagentStop
 //   /lines <n> <input>         n assistant lines with <input> input tokens each in the main transcript
 //   /status <cost> <percent>   the status line command with a cost and a five-hour plan percentage
-//   /tool <json>               PreToolUse hooks for {tool_name, tool_input}; outputs go to $FAKE_CLAUDE_HOOK_OUT
+//   /tool <json>               PreToolUse hooks for {tool_name, tool_input}; command hook outputs go to $FAKE_CLAUDE_HOOK_OUT
 // FAKE_CLAUDE_ROOT is the configuration directory; transcripts live below its projects directory.
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { createHookPoster, readSettings } from '../../src/core/hooks/fixtures/fakeHookClient.mjs';
 
 const args = process.argv.slice(2);
 // `claude auth status`, which the profile module runs to check the login.
@@ -22,7 +24,8 @@ if (args[0] === 'auth') {
 const flag = (name) => args[args.indexOf(name) + 1];
 const resumed = args.includes('--resume');
 const sessionId = resumed ? flag('--resume') : flag('--session-id');
-const settings = args.includes('--settings') ? JSON.parse(flag('--settings')) : { hooks: {} };
+const settings = readSettings(args);
+const poster = createHookPoster();
 const mcpPath = args.includes('--mcp-config') ? flag('--mcp-config') : undefined;
 const mcpConfig = mcpPath && existsSync(mcpPath) ? JSON.parse(readFileSync(mcpPath, 'utf8')) : undefined;
 appendFileSync(process.env.FAKE_CLAUDE_RECORD, JSON.stringify({ args, settings, mcpConfig, cwd: process.cwd() }) + '\n');
@@ -36,6 +39,10 @@ function runHooks(event, extra = {}) {
   const payload = JSON.stringify({ session_id: sessionId, transcript_path: transcript, hook_event_name: event, permission_mode: flag('--permission-mode'), ...extra });
   for (const group of settings.hooks?.[event] ?? []) {
     for (const hook of group.hooks) {
+      if (hook.type === 'http') {
+        poster.post(hook, payload, { held: event === 'PermissionRequest' });
+        continue;
+      }
       const run = spawnSync('/bin/sh', ['-c', hook.command], { input: payload, encoding: 'utf8' });
       if (event === 'PreToolUse' && process.env.FAKE_CLAUDE_HOOK_OUT) {
         appendFileSync(process.env.FAKE_CLAUDE_HOOK_OUT, JSON.stringify({ status: run.status, stdout: run.stdout }) + '\n');

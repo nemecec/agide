@@ -1,29 +1,43 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ItemRow } from '../../../core/inbox/viewTypes';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from 'react';
+import type { DockviewApi } from 'dockview-react';
+import type { LayoutDocument } from '../../../core/blocks/layout';
+import { ITEM_STATES, type ItemKind, type ItemSource, type ItemState, type Urgency } from '../../../core/inbox/types';
+import { BUILTIN_VIEWS, type InboxView, type ItemRow } from '../../../core/inbox/viewTypes';
 import { api } from '../../api';
+import type { TreeNode } from '../../../core/tree/types';
+import { openAllInbox, withFolderInboxTitles } from '../tree/inboxMenu';
 
-export type Filter = 'open' | 'done';
+/** The fields of `inbox_list` that a view sets. No states means every state. */
+export interface InboxListQuery {
+  readonly states?: readonly ItemState[];
+  readonly kinds?: readonly ItemKind[];
+  readonly minUrgency?: Urgency;
+  readonly sources?: readonly ItemSource[];
+  readonly text?: string;
+  readonly folderId?: string;
+}
 
-/** The items of one filter and the unread count, refreshed on every inbox event. */
-export function useInbox(filter: Filter): { items: ItemRow[]; unread: number; loaded: boolean; refresh: () => void } {
+/** The items of one query and the unread count, refreshed on every inbox event. */
+export function useInbox(query: InboxListQuery): { items: ItemRow[]; unread: number; loaded: boolean; settled: boolean; refresh: () => void } {
   const [items, setItems] = useState<ItemRow[]>([]);
   const [unread, setUnread] = useState(0);
   const [loaded, setLoaded] = useState(false);
+  const [answered, setAnswered] = useState<string | undefined>(undefined);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   /** Number of the newest request; an older response is dropped, and so is any response after unmount. */
   const latest = useRef(0);
+  const key = JSON.stringify(query);
 
   const load = useCallback(async () => {
     const mine = ++latest.current;
-    const result = await api().invoke<{ items: ItemRow[]; unread: number }>('inbox_list', {
-      states: filter === 'open' ? ['new', 'seen', 'snoozed'] : ['done'],
-      limit: 200,
-    });
+    const wanted = JSON.parse(key) as InboxListQuery;
+    const result = await api().invoke<{ items: ItemRow[]; unread: number }>('inbox_list', { ...wanted, states: wanted.states ?? [...ITEM_STATES], limit: 200 });
     if (mine !== latest.current || !result.ok) return;
     setItems(result.value.items);
     setUnread(result.value.unread);
     setLoaded(true);
-  }, [filter]);
+    setAnswered(key);
+  }, [key]);
 
   const refresh = useCallback(() => {
     clearTimeout(timer.current);
@@ -33,7 +47,8 @@ export function useInbox(filter: Filter): { items: ItemRow[]; unread: number; lo
   useEffect(() => {
     void load();
     const off = api().subscribe((event) => {
-      if (event.type === 'inbox.item_changed') refresh();
+      // An ask event also changes the item: the ask service copies the delivery into the item's payload.
+      if (event.type === 'inbox.item_changed' || event.type === 'inbox.ask_changed') refresh();
       else if (event.type === 'inbox.unread_changed') setUnread(event.count);
     });
     return () => {
@@ -43,5 +58,164 @@ export function useInbox(filter: Filter): { items: ItemRow[]; unread: number; lo
     };
   }, [load, refresh]);
 
-  return { items, unread, loaded, refresh };
+  /** `settled` is true once the items are the answer to the current query, not to the one before it. */
+  return { items, unread, loaded, settled: answered === key, refresh };
 }
+
+/** The built-in views and the saved ones. The built-in views show at once; the saved ones follow the first answer. */
+export function useInboxViews(): { views: InboxView[]; loaded: boolean } {
+  const [views, setViews] = useState<InboxView[]>([...BUILTIN_VIEWS]);
+  const [loaded, setLoaded] = useState(false);
+  const latest = useRef(0);
+
+  const load = useCallback(async () => {
+    const mine = ++latest.current;
+    const result = await api().invoke<InboxView[]>('inbox_views_list', {});
+    if (mine !== latest.current || !result.ok || !Array.isArray(result.value)) return;
+    setViews(result.value);
+    setLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    void load();
+    const off = api().subscribe((event) => {
+      // A saved view goes with its folder, which no views event reports.
+      if (event.type === 'inbox.views_changed' || event.type === 'tree.subtree_removed') void load();
+    });
+    return () => {
+      latest.current += 1;
+      off();
+    };
+  }, [load]);
+
+  return { views, loaded };
+}
+
+/** What a pane tells the layout about itself, so a notification click can find the pane whose list holds the item. */
+export interface InboxPaneHandle {
+  has(itemId: string): boolean;
+}
+
+const INBOX_PANE_TYPE = 'agide/inbox';
+const panes = new Map<string, InboxPaneHandle>();
+
+export function registerInboxPane(instanceId: string, handle: InboxPaneHandle): () => void {
+  panes.set(instanceId, handle);
+  return () => {
+    if (panes.get(instanceId) === handle) panes.delete(instanceId);
+  };
+}
+
+/**
+ * The pane that opens an item (0043 section 4.6): the first inbox pane in layout order whose list holds it, else the
+ * first pane that is not scoped to a folder. A pane scoped to another folder cannot show the item, so with neither the
+ * caller adds a pane on All.
+ */
+export function pickInboxInstance(
+  instances: Readonly<Record<string, { readonly type: string; readonly config: Readonly<Record<string, unknown>> }>>,
+  itemId: string,
+  registered: ReadonlyMap<string, InboxPaneHandle> = panes,
+): string | undefined {
+  const ids = Object.keys(instances).filter((id) => instances[id]?.type === INBOX_PANE_TYPE);
+  return ids.find((id) => registered.get(id)?.has(itemId)) ?? ids.find((id) => typeof instances[id]?.config['folderId'] !== 'string');
+}
+
+export interface OpenRequest {
+  readonly instanceId: string;
+  readonly itemId: string;
+}
+let request: OpenRequest | undefined;
+const requestListeners = new Set<() => void>();
+
+/** Asks the pane of the instance to select the item once it shows it. */
+export function requestOpenItem(instanceId: string, itemId: string): void {
+  request = { instanceId, itemId };
+  for (const listener of requestListeners) listener();
+}
+
+const subscribeRequests = (listener: () => void): (() => void) => {
+  requestListeners.add(listener);
+  return () => void requestListeners.delete(listener);
+};
+
+/** The open request that is waiting for this pane, if any. The same object is returned until it is completed. */
+export function useOpenRequest(instanceId: string): OpenRequest | undefined {
+  const current = useSyncExternalStore(subscribeRequests, () => request);
+  return current?.instanceId === instanceId ? current : undefined;
+}
+
+/** Marks the request as taken by its pane. */
+export function completeOpenRequest(taken: OpenRequest): void {
+  if (request === taken) request = undefined;
+  for (const listener of requestListeners) listener();
+}
+
+/**
+ * The layout host follows `ui.inbox_open_item`: it picks the pane, brings its tab to the front and leaves the item to
+ * the pane, which switches to a view that holds it when its own does not. A layout in which no inbox pane can show the
+ * item (none, or only panes scoped to other folders) gets a pane on All first.
+ */
+export function useOpenInboxItem(dock: MutableRefObject<DockviewApi | null>, layout: LayoutDocument | undefined): void {
+  useEffect(
+    () =>
+      api().subscribe((event) => {
+        if (event.type !== 'ui.inbox_open_item' || layout === undefined) return;
+        const itemId = event.itemId;
+        const instanceId = pickInboxInstance(layout.instances, itemId);
+        if (instanceId !== undefined) {
+          requestOpenItem(instanceId, itemId);
+          dock.current?.getPanel(instanceId)?.api.setActive();
+          return;
+        }
+        void openAllInbox().then((opened) => {
+          if ('instanceId' in opened) requestOpenItem(opened.instanceId, itemId);
+        });
+      }),
+    [dock, layout],
+  );
+}
+
+/**
+ * The layout with the tab titles of folder inbox panes derived from the tree: the names come from `ui_list_tree` and
+ * from `tree.node_renamed`, and nothing is written to the layout. Only the layout that is on screen follows a rename.
+ */
+export function useFolderInboxTitles(layout: LayoutDocument | undefined): LayoutDocument | undefined {
+  const [names, setNames] = useState<Readonly<Record<string, string>>>({});
+  useEffect(() => {
+    let live = true;
+    void api()
+      .invoke<{ nodes: TreeNode[] }>('ui_list_tree')
+      .then((result) => {
+        if (!live || !result.ok) return;
+        const folders = Object.fromEntries(result.value.nodes.filter((node) => node.kind === 'folder').map((node) => [node.id, node.title]));
+        setNames((seen) => ({ ...folders, ...seen }));
+      });
+    const off = api().subscribe((event) => {
+      if (event.type === 'tree.node_renamed' && event.node.kind === 'folder') {
+        const { id, title } = event.node;
+        setNames((seen) => ({ ...seen, [id]: title }));
+      }
+    });
+    return () => {
+      live = false;
+      off();
+    };
+  }, []);
+  return useMemo(() => (layout === undefined ? undefined : withFolderInboxTitles(layout, names)), [layout, names]);
+}
+
+let summaryVersion = 0;
+const summaryListeners = new Set<() => void>();
+const subscribeSummary = (listener: () => void): (() => void) => {
+  summaryListeners.add(listener);
+  return () => void summaryListeners.delete(listener);
+};
+
+/** The summary editor calls this after it saved, so every pane loads its cards' context again. */
+export function announceProjectSummarySaved(): void {
+  summaryVersion += 1;
+  for (const listener of summaryListeners) listener();
+}
+
+/** Changes whenever a project summary was saved; a pane uses it as part of the key of its card. */
+export const useProjectSummaryVersion = (): number => useSyncExternalStore(subscribeSummary, () => summaryVersion);

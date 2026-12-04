@@ -14,7 +14,8 @@ export const URGENCIES = ['low', 'normal', 'high'] as const;
 export type Urgency = (typeof URGENCIES)[number];
 
 /** The producer class; `origin` names the producer, such as `hook:Stop` or `mcp:inbox_post`. */
-export type ItemSource = 'hook' | 'agent' | 'app' | 'scheduler';
+export const ITEM_SOURCES = ['hook', 'agent', 'app', 'scheduler'] as const;
+export type ItemSource = (typeof ITEM_SOURCES)[number];
 
 export type Resolution = 'answered' | 'approved' | 'denied' | 'dismissed' | 'viewed' | 'superseded' | 'expired' | 'acted';
 
@@ -86,6 +87,10 @@ export interface ItemQuery {
   readonly states?: readonly ItemState[];
   readonly kinds?: readonly ItemKind[];
   readonly minUrgency?: Urgency;
+  /** The producer classes to match; an empty list matches nothing. */
+  readonly sources?: readonly ItemSource[];
+  /** Case-insensitive substring of the message and the details. */
+  readonly text?: string;
   readonly sessionId?: SessionId;
   readonly limit?: number;
 }
@@ -139,6 +144,11 @@ export interface InboxService {
   resolveSessionItems(sessionId: SessionId, kinds: readonly ItemKind[], resolution: Resolution, origins?: readonly string[]): InboxItem[];
   /** Moves the session's open items to another folder; done items keep theirs. Returns the moved items. */
   moveSessionItems(sessionId: SessionId, folderId: NodeId | null): InboxItem[];
+  /**
+   * Removes the done items that finished before the cutoff (retention). Open and snoozed items stay, so do the asks
+   * and access requests that belong to them. Returns the number removed; reports no event, since no open list changes.
+   */
+  purgeDone(olderThan: string): number;
   unreadCount(): number;
   subscribe(listener: (event: InboxEvent) => void): Unsubscribe;
 }

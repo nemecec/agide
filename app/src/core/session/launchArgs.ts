@@ -1,5 +1,7 @@
+import type { HttpHookEntry } from '../hooks/httpHookSettings';
+import { withLoopbackEntry } from '../permissions/policyBuilder';
 import type { PermissionMode } from './types';
-import { hookSettings, type HookEventName } from './hooks';
+import { HOOK_EVENTS, hookCommand, type HookEventName } from './hooks';
 import type { SettingsFragment } from './launchContributions';
 
 /** The CLI calls the prompting mode `manual`; the app contract calls it `default`. */
@@ -14,6 +16,20 @@ export interface LaunchArgsInput {
   readonly permissionMode: PermissionMode;
   /** Directory the hook commands write their payload files to. */
   readonly inboxDir: string;
+  /**
+   * The `http` hook entries of the session (0043 section 4.1). The events they name post to the app; the other events
+   * keep the command hook that writes into `inboxDir`. A contribution never replaces an `http` entry.
+   */
+  readonly httpHooks?: Partial<Record<HookEventName, HttpHookEntry>>;
+  /** The loopback entry the CLI's Bash sandbox must allow for the hooks to reach the app, in the form the build chose. */
+  readonly loopbackEntry?: string;
+  /**
+   * The `sandbox` of the user's own settings, when it turns the Bash sandbox on and no contribution brings a sandbox.
+   * The file's list replaces the user's (w-hooks real-CLI check), so the loopback entry is added to a copy of the user's.
+   */
+  readonly userSandbox?: Readonly<Record<string, unknown>>;
+  /** Path of the settings file as the CLI sees it. With it the settings go into that file, which the caller writes (0600); without it they are inline JSON. */
+  readonly settingsPath?: string;
   /** Path of the app MCP server config file, as the CLI sees it. The file carries the bearer token, so the token never appears in the arguments. */
   readonly mcpConfigPath?: string | undefined;
   /** Absolute paths the CLI may not read or edit. Rules cover the CLI's file tools; a shell command is not covered. */
@@ -31,13 +47,20 @@ function denyRules(paths: readonly string[]): string[] {
   return paths.flatMap((path) => [`Read(/${path}/**)`, `Edit(/${path}/**)`]);
 }
 
-/** The `--settings` JSON: the app's hooks, its deny rules for the app root and the merged contributions. */
-export function launchSettings(input: Pick<LaunchArgsInput, 'inboxDir' | 'denyPaths' | 'settings' | 'replacesBaseHooks'>): Record<string, unknown> {
+/**
+ * The `--settings` JSON: the app's hooks (`http` entries for the events of `httpHooks`, the command that writes into
+ * the inbox directory for the others), its deny rules for the app root, the merged contributions and, for a session
+ * under the CLI's Bash sandbox with the loopback switch on, the loopback entry in the allowed hosts.
+ */
+export function launchSettings(input: Pick<LaunchArgsInput, 'inboxDir' | 'denyPaths' | 'settings' | 'replacesBaseHooks' | 'httpHooks' | 'loopbackEntry' | 'userSandbox'>): Record<string, unknown> {
   const { hooks: extraHooks, permissions: extraRules, ...rest } = input.settings ?? {};
   const replaced = new Set(input.replacesBaseHooks ?? []);
+  const command = hookCommand(input.inboxDir);
   const hooks: Record<string, { hooks: unknown[] }[]> = {};
-  for (const [event, entries] of Object.entries(hookSettings(input.inboxDir).hooks)) {
-    if (!replaced.has(event as HookEventName)) hooks[event] = [...entries];
+  for (const event of HOOK_EVENTS) {
+    const http = input.httpHooks?.[event];
+    if (http !== undefined) hooks[event] = [{ hooks: [http] }];
+    else if (!replaced.has(event)) hooks[event] = [{ hooks: [{ type: 'command', command }] }];
   }
   for (const [event, list] of Object.entries(extraHooks ?? {})) {
     if (list && list.length > 0) hooks[event] = [...(hooks[event] ?? []), { hooks: [...list] }];
@@ -48,12 +71,15 @@ export function launchSettings(input: Pick<LaunchArgsInput, 'inboxDir' | 'denyPa
     ...(extraRules?.ask?.length ? { ask: [...extraRules.ask] } : {}),
     ...(extraRules?.allow?.length ? { allow: [...extraRules.allow] } : {}),
   };
-  return { ...rest, hooks, ...(Object.keys(permissions).length === 0 ? {} : { permissions }) };
+  const sandboxBase = (rest['sandbox'] as Readonly<Record<string, unknown>> | undefined) ?? input.userSandbox;
+  const sandbox = input.loopbackEntry === undefined || sandboxBase === undefined ? rest['sandbox'] : withLoopbackEntry(sandboxBase, input.loopbackEntry);
+  return { ...rest, ...(sandbox === undefined ? {} : { sandbox }), hooks, ...(Object.keys(permissions).length === 0 ? {} : { permissions }) };
 }
 
 /**
  * Arguments of one `claude` launch. User settings load and project settings do not, so a checkout's own
- * hooks and servers stay out. The app's hooks come in through `--settings` and never touch the user's files.
+ * hooks and servers stay out. The app's hooks come in through `--settings` and never touch the user's files. A
+ * session whose hook entries carry a token passes the path of its settings file, so no argument holds the token.
  */
 export function buildLaunchArgs(input: LaunchArgsInput): string[] {
   return [
@@ -64,7 +90,7 @@ export function buildLaunchArgs(input: LaunchArgsInput): string[] {
     '--setting-sources',
     'user',
     '--settings',
-    JSON.stringify(launchSettings(input)),
+    input.settingsPath ?? JSON.stringify(launchSettings(input)),
     ...(input.mcpConfigPath === undefined ? [] : ['--mcp-config', input.mcpConfigPath]),
     ...(input.extraArgs ?? []),
   ];

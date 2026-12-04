@@ -2,11 +2,13 @@ import { mkdirSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { CommandError, requireInScope, type Caller } from '../../core/commands/index';
-import { registerHookCommands, type HookEndpoint } from '../../core/hooks/index';
+import { readUserSandbox } from '../../core/hooks/httpHookSettings';
+import { registerHookCommands, resolveHookSettings, type HookEndpoint } from '../../core/hooks/index';
 import { AgentWritableStore, createIsolationProviders, createProfileHostTools, registerIsolationCommands, setHostTools, type McpEndpoint } from '../../core/isolation/index';
 import { readIsolationOptions } from '../../core/isolation/providerOptions';
 import type { AppMcpServer } from '../../core/mcp/index';
 import { PermissionError, type PermissionService } from '../../core/permissions/index';
+import { isBashSandboxed } from '../../core/permissions/policyBuilder';
 import { profilePaths, type ProfileService } from '../../core/profile/index';
 import { databaseFile } from '../../core/store/index';
 import { taskBaseDir } from '../../core/tasks/index';
@@ -24,6 +26,7 @@ import {
 import type { SessionInfo } from '../../core/session/index';
 import type { NodeId, TreeNode, TreeService } from '../../core/tree/index';
 import type { ModuleContext, ModuleHandle } from '../context';
+import { gateRecorderOf, provideHookLaunchFacts } from './hooks';
 
 const SURFACE_TYPE = 'claude-session';
 
@@ -66,6 +69,7 @@ export async function init(
     host,
   });
   const providerOf = () => providers.get(deps.profile.settings().isolation.provider);
+  const gates = gateRecorderOf(deps.hooks);
   const sessions = new PtySessionService({
     eventsDir,
     provider: providers.get('local'),
@@ -81,7 +85,19 @@ export async function init(
     ...(deps.streams === undefined ? {} : { streamSpawner: deps.streams }),
     extraArgs: () => launchArgs,
     mcpConfig: (session, endpoint) => mcpConfig(mcp, session, leafOf(session.id), endpoint),
+    // Hooks post to the app's endpoint under the profile's transport (0043 section 4.1); the Bash sandbox of the profile
+    // or of the user's own settings decides the loopback entry, and the gate of each launch feeds the `GateRecorder`.
+    hookEndpoint: deps.hooks,
+    hookSettings: () => resolveHookSettings(deps.profile.settings().hooks),
+    bashSandbox: (_session, capabilities) => isBashSandboxed(permissions.settings(), capabilities),
+    userSandbox: (profile) => readUserSandbox(profile.claudeConfigDir),
+    ...(gates === undefined ? {} : { gates }),
   });
+  // The same facts the next launch decides on, for the loopback row of the settings screen.
+  provideHookLaunchFacts(deps.hooks, () => ({
+    userSandbox: readUserSandbox(profileLaunchSpec(deps.profile.settings(), paths, process.env).claudeConfigDir) !== undefined,
+    providerNetwork: providerOf().capabilities.network,
+  }));
 
   // The hook inbox of every session lies in this directory: one row for all of them.
   writable.add([eventsDir]);

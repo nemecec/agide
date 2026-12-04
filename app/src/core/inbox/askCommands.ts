@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import type { CommandRegistry } from '../commands/CommandRegistry';
 import { notBuilt } from '../commands/notBuilt';
-import type { CommandContext } from '../commands/types';
-import { ASK_ANSWER_TEXT_MAX, ASK_MAX_SECONDS, ASK_MIN_SECONDS, type InboxAskInput, type InboxAskResult, type InboxAskResultValue } from './askTypes';
+import { CommandError, type Caller, type CommandContext } from '../commands/types';
+import { ASK_ANSWER_TEXT_MAX, ASK_MAX_SECONDS, ASK_MIN_SECONDS, AskError, type AskService, type InboxAskInput, type InboxAskResult, type InboxAskResultValue } from './askTypes';
 import { postLink } from './inboxCommands';
+import { InboxError } from './types';
 
 export { APP_MCP_TIMEOUT_MS, ASK_MAX_SECONDS, ASK_MIN_SECONDS, ASK_OPEN_PER_SESSION, ASK_RETURN_MARGIN_MS } from './askTypes';
 
@@ -87,4 +88,68 @@ export function registerAskCommands(registry: CommandRegistry, handlers: AskComm
     }),
   ];
   return () => off.forEach((unregister) => unregister());
+}
+
+// The handlers of w-ask (0043 section 5): the contract part above stays as the contracts step wrote it.
+
+export interface AskHandlerDeps {
+  readonly ask: AskService;
+  /** Throws a `CommandError` when the node is not in the caller's folder: `not_found` for an unknown id, `out_of_scope` for a node elsewhere. */
+  linkInScope(caller: Caller & { kind: 'mcp' }, nodeId: string): Promise<void> | void;
+}
+
+/** Never aborted: the signal of a call whose caller cannot cancel. */
+const NO_CANCEL = new AbortController().signal;
+
+/**
+ * Maps a service error to a command error (0043 section 14): `not_found` and `limit_reached` keep their names,
+ * `invalid` becomes `invalid_input`, and `invalid_state` (a second answer, a withdrawn question) becomes `failed`
+ * with the service's message. An inbox error of the item (an unknown link node) is invalid input.
+ */
+export function askCommandError(error: unknown): never {
+  if (error instanceof AskError) {
+    const code = error.code === 'invalid' ? 'invalid_input' : error.code === 'invalid_state' ? 'failed' : error.code;
+    throw new CommandError(code, error.message);
+  }
+  if (error instanceof InboxError) throw new CommandError(error.code === 'not_found' ? 'not_found' : 'invalid_input', error.message);
+  throw error;
+}
+
+function agentCaller(caller: Caller, tool: string): Caller & { kind: 'mcp' } {
+  if (caller.kind !== 'mcp') throw new CommandError('invalid_input', `${tool} is for agent sessions; the user answers questions with inbox_answer`);
+  return caller;
+}
+
+/** The handlers of `inbox_ask`, `inbox_ask_result` and `inbox_answer` over an `AskService`. */
+export function createAskHandlers(deps: AskHandlerDeps): AskCommandHandlers {
+  return {
+    ask: async (input, ctx) => {
+      const caller = agentCaller(ctx.caller, 'inbox_ask');
+      if (input.link?.nodeId !== undefined) await deps.linkInScope(caller, input.link.nodeId);
+      const withCall: InboxAskInput = ctx.toolUseId === undefined ? input : { ...input, toolUseId: ctx.toolUseId };
+      try {
+        return await deps.ask.ask(caller, withCall, ctx.signal ?? NO_CANCEL);
+      } catch (error) {
+        return askCommandError(error);
+      }
+    },
+    result: (input, ctx) => {
+      const caller = agentCaller(ctx.caller, 'inbox_ask_result');
+      try {
+        return deps.ask.result(caller, input.askId);
+      } catch (error) {
+        return askCommandError(error);
+      }
+    },
+    answer: (input) => {
+      try {
+        return deps.ask.answer(input.itemId, {
+          ...(input.choice === undefined ? {} : { choice: input.choice }),
+          ...(input.text === undefined ? {} : { text: input.text }),
+        });
+      } catch (error) {
+        return askCommandError(error);
+      }
+    },
+  };
 }
