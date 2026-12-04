@@ -10,6 +10,9 @@ export const STORE_DELAY_MS = 1_000;
 /** Counts the composers that asked for the focus; one that is still waiting gives way to a newer one. */
 let latestFocusClaim = 0;
 
+/** The `key` values of modifier and lock keys, which a composer that waits for the focus does not take as the user's next key. */
+const MODIFIER_KEYS: ReadonlySet<string> = new Set(['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'Fn', 'FnLock', 'Hyper', 'Super', 'Symbol', 'SymbolLock', 'CapsLock', 'NumLock', 'ScrollLock']);
+
 export interface ThreadComposerProps {
   readonly label: string;
   readonly initialText: string;
@@ -39,17 +42,29 @@ export function ThreadComposer({ label, initialText, autoFocus = false, error, o
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const area = useRef<HTMLTextAreaElement>(null);
 
-  // A zone's node joins the page after React has drawn into it, and Monaco shows a new zone only at its next frame; until then
-  // `focus()` does nothing. The text area gets a box when it is shown, so its size observer asks for the focus again then. The
-  // asking stops once the text area has the focus, when the user puts the focus on another element (a click on a bare area,
-  // which leaves it on the body, does not count), and when a newer composer asks: the composer of the last C press wins.
+  // A zone's node joins the page after React has drawn into it, and Monaco shows a zone only at its next frame and only while it is
+  // in the viewport; until then `focus()` does nothing. The text area gets a box when it is shown, so its size observer asks for
+  // the focus again then. The asking stops once the text area has the focus, at the user's next key or pointer press (keys typed
+  // meanwhile stay where they go, and the focus does not jump later; a modifier or lock key alone does not count), when the focus
+  // moves to another element (falling to the body does not count), and when a newer composer asks: the composer of the last C
+  // press wins.
   useEffect(() => {
     const node = area.current;
     if (!autoFocus || node === null) return undefined;
     const claim = ++latestFocusClaim;
     const before = document.activeElement;
     let observer: ResizeObserver | undefined;
-    let done = false;
+    let asking = true;
+    const stop = (): void => {
+      asking = false;
+      observer?.disconnect();
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('pointerdown', stop, true);
+    };
+    // A modifier or lock key alone types nothing, so the composer keeps waiting.
+    const onKey = (event: globalThis.KeyboardEvent): void => {
+      if (!MODIFIER_KEYS.has(event.key)) stop();
+    };
     const movedElsewhere = (): boolean => {
       const now = document.activeElement;
       return now !== before && now !== null && now !== document.body && now !== node;
@@ -57,17 +72,19 @@ export function ThreadComposer({ label, initialText, autoFocus = false, error, o
     const attempt = (): void => {
       const yielded = claim !== latestFocusClaim;
       if (!yielded && !movedElsewhere()) node.focus();
-      if (yielded || movedElsewhere() || document.activeElement === node) {
-        done = true;
-        observer?.disconnect();
-      }
+      if (yielded || movedElsewhere() || document.activeElement === node) stop();
     };
     attempt();
-    if (!done && typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(attempt);
-      observer.observe(node);
+    if (asking) {
+      // The capture phase of the window sees a key before the editor can stop it.
+      window.addEventListener('keydown', onKey, true);
+      window.addEventListener('pointerdown', stop, true);
+      if (typeof ResizeObserver !== 'undefined') {
+        observer = new ResizeObserver(attempt);
+        observer.observe(node);
+      }
     }
-    return () => observer?.disconnect();
+    return stop;
   }, [autoFocus]);
 
   const stop = (): void => {

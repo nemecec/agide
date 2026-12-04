@@ -76,6 +76,16 @@ export function syncStep(shown: SerializedDockview, layout: LayoutDocument, revi
 }
 
 /**
+ * The revisions the engine knows after a step at `revision`. Once it shows that revision, it holds that document: the revisions
+ * below it do not come back, since the revisions of a layout only grow, and the ones above it, which its own saves made before
+ * their layout arrived, stay. An `ahead` step changes nothing.
+ */
+export function knownAfter(step: 'shows' | 'ahead' | 'rebuild', revision: number, known: ReadonlySet<number>): Set<number> {
+  if (step === 'ahead') return new Set(known);
+  return new Set([revision, ...[...known].filter((other) => other > revision)]);
+}
+
+/**
  * The arrangement to save after the user rearranged the engine, or undefined when nothing needs saving:
  * the engine shows other panels than the layout holds (it is mid-reload), or the arrangement did not change.
  */

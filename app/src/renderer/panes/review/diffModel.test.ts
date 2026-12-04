@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hunkAtLine, hunkGeometry, hunkNearLine, hunkShare, lineLabel, lineTarget, markDecorations, placeLine, placeThreads, findingKind } from './diffModel';
+import { hunkAtLine, hunkGeometry, hunkNearLine, hunkShare, lineLabel, lineTarget, markDecorations, placeLine, placeThreads, findingKind, zoneInView } from './diffModel';
 import { fileRecord, hex, hunkRecord, reportRecord, threadRecord } from './reviewFixtures';
 
 // Old lines 10 to 13, new lines 10 to 14: 10 kept, 11 and 12 removed, 11 and 12 added, 13 kept, 14 added.
@@ -82,6 +82,22 @@ describe('placeLine', () => {
     expect(placeLine('old', 12, geometries, false), 'inline, a removed line').toEqual({ editor: 'modified', afterLine: 10 });
     expect(placeLine('old', 10, geometries, false), 'inline, a kept line').toEqual({ editor: 'modified', afterLine: 10 });
     expect(placeLine('old', 99, geometries, false), 'a line no hunk holds has no place').toBeUndefined();
+  });
+});
+
+describe('zoneInView', () => {
+  const shown = visible([[10, 30]], [[50, 70]]);
+
+  it('counts a zone in view when its line is in the viewport of its editor, up to the line before the last', () => {
+    expect(zoneInView({ editor: 'modified', afterLine: 10 }, shown), 'after the first line').toBe(true);
+    expect(zoneInView({ editor: 'modified', afterLine: 29 }, shown), 'after the line before the last').toBe(true);
+    expect(zoneInView({ editor: 'original', afterLine: 60 }, shown), 'in the original editor').toBe(true);
+  });
+
+  it('counts a zone out of view after the last line, which may start at the bottom edge, outside the viewport, and in the other editor', () => {
+    expect(zoneInView({ editor: 'modified', afterLine: 30 }, shown), 'after the last line').toBe(false);
+    expect(zoneInView({ editor: 'modified', afterLine: 9 }, shown), 'above the viewport').toBe(false);
+    expect(zoneInView({ editor: 'modified', afterLine: 60 }, shown), 'a line the other editor shows').toBe(false);
   });
 });
 

@@ -10,7 +10,7 @@ import { Chip } from '../../ui/Chip';
 import { EmptyState } from '../../ui/EmptyState';
 import { ACTION_ICONS, PANE_ICONS, TONE_ICONS } from '../../ui/icons';
 import { Notice } from '../../ui/Notice';
-import { hunkAtLine, hunkGeometry, hunkNearLine, lineLabel, lineTarget, markDecorations, placeLine, placeThreads, type HunkGeometry } from './diffModel';
+import { hunkAtLine, hunkGeometry, hunkNearLine, lineLabel, lineTarget, markDecorations, placeLine, placeThreads, zoneInView, type HunkGeometry } from './diffModel';
 import { FindingZone } from './FindingZone';
 import { HunkHeaderZone } from './HunkHeaderZone';
 import { NewThreadCard } from './NewThreadCard';
@@ -214,8 +214,13 @@ export function DiffFileView(props: DiffFileViewProps) {
     const startLine = selection?.startLine ?? fallback;
     if (startLine === undefined) return setNotice('Put the cursor on a line, or select the lines to comment on.');
     const check = lineTarget({ side, startLine, endLine: selection?.endLine ?? startLine, geometries, file, sincePrevious });
-    if (check.ok) addPending({ kind: 'line', side: check.side, startLine: check.startLine, endLine: check.endLine });
-    else setNotice(check.reason);
+    if (!check.ok) return setNotice(check.reason);
+    addPending({ kind: 'line', side: check.side, startLine: check.startLine, endLine: check.endLine });
+    // The composer can take the focus only once Monaco shows its zone, which it does in the viewport only: lines out of view come
+    // to the middle first.
+    const place = placeLine(check.side, check.endLine, geometries, effectiveSideBySide);
+    const editor = handle.current;
+    if (place !== undefined && editor && !zoneInView(place, editor.visibleRanges())) editor.revealLine(place.editor, place.afterLine, 'centre');
   };
 
   const hunkIndexAt = (side: 'new' | 'old'): number => {

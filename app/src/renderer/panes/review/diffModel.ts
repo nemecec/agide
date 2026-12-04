@@ -118,6 +118,15 @@ export function placeLine(side: 'new' | 'old', line: number, geometries: readonl
   return undefined;
 }
 
+/**
+ * Whether a zone after the line starts inside the viewport, where Monaco shows it. Monaco lists only the lines it shows whole; a
+ * zone after the last one may start at the bottom edge, so it counts as out of view, and centring its line also shows the
+ * composer whole.
+ */
+export function zoneInView(place: Placement, visible: VisibleRanges): boolean {
+  return visible[place.editor].some((range) => place.afterLine >= range.startLine && place.afterLine < range.endLine);
+}
+
 export const findingKind = (severity: Severity): DecorationKind => (severity === 'blocker' || severity === 'major' ? 'finding-danger' : severity === 'minor' ? 'finding-warning' : 'finding-info');
 
 export interface SideDecorations {

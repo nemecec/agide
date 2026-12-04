@@ -299,6 +299,21 @@ describe('commenting', () => {
     expect(zoneWith(diff().modified, 'review-thread-composer'), 'the composer closed after the save').toBeUndefined();
   });
 
+  it('brings lines out of view to the middle when C opens their composer, and leaves lines in view where they are', async () => {
+    await mount();
+    diff().modified.visible = [{ startLineNumber: 1, endLineNumber: 20 }];
+    const before = diff().modified.revealed.length;
+    diff().modified.selection = { startLineNumber: 11, startColumn: 1, endLineNumber: 12, endColumn: 5 };
+    await keyFromEditor('c');
+    expect(diff().modified.revealed.slice(before), 'lines in view do not move').toEqual([]);
+
+    diff().modified.selection = { startLineNumber: 40, startColumn: 1, endLineNumber: 41, endColumn: 5 };
+    await keyFromEditor('c');
+    const composers = zonesOf(diff().modified).filter((zone) => zone.domNode.querySelector('[data-testid="review-thread-composer"]') !== null);
+    expect(composers.map((zone) => zone.afterLineNumber), 'the new composer sits under line 41').toEqual([12, 41]);
+    expect(diff().modified.revealed.slice(before), 'line 41, under which the composer sits, comes to the middle').toEqual(['centre:41']);
+  });
+
   it('comments on the line of the cursor when nothing is selected', async () => {
     await mount();
     diff().modified.selection = { startLineNumber: 12, startColumn: 3, endLineNumber: 12, endColumn: 3 };

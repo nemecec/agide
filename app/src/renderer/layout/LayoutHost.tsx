@@ -12,7 +12,7 @@ import { Button } from '../ui/Button';
 import { Disclosure } from '../ui/Disclosure';
 import { dockTheme } from './dockTheme';
 import { toDockview } from './dockviewAdapter';
-import { arrangementToSave, fixedWidth, hidesHeader, resolveInputs, syncStep, titleOf } from './hostModel';
+import { arrangementToSave, fixedWidth, hidesHeader, knownAfter, resolveInputs, syncStep, titleOf } from './hostModel';
 import { inboxInstanceId } from './inboxInstance';
 import { LayoutContext, useLayoutContext } from './LayoutContext';
 import { PaneTab } from './PaneTab';
@@ -111,8 +111,7 @@ function DockEngine({ view, titled, dock }: { view: LayoutViewState; titled: Lay
     if (known.current.layoutId !== current.layoutId) known.current = { layoutId: current.layoutId, revisions: new Set() };
     const titleFor = (id: string): string => titleOf(titled, id);
     const step = syncStep(engine.toJSON(), current.layout, current.revision, known.current.revisions);
-    // The dock now holds the document of this revision; a revision below it does not come back.
-    if (step !== 'ahead') known.current.revisions = new Set([current.revision, ...[...known.current.revisions].filter((revision) => revision > current.revision)]);
+    known.current.revisions = knownAfter(step, current.revision, known.current.revisions);
     if (step !== 'rebuild') {
       if (step === 'ahead') scheduleSave();
       for (const panel of engine.panels) if (panel.title !== titleFor(panel.id)) panel.api.setTitle(titleFor(panel.id));

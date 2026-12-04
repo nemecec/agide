@@ -185,6 +185,11 @@ export function registerLayoutCommands(registry: CommandRegistry, deps: LayoutCo
     input: z.strictObject({ layoutId, expectedRevision: z.number().int().min(1), document, patch }),
     ui: false,
     mcp: true,
+    // The change and its `layout.applied` event happen in one task, and the reply goes out when that task's promise settles. The
+    // window may send its read of the layout as soon as the event arrives, but main answers that read in a later task, so the
+    // reply of a save reaches the window before the layout that its event makes the window read again. The dock relies on that
+    // to know the revision of its own save; an await that yields to the event loop (I/O, a timer) after the change would let the
+    // answer to the read overtake the reply, and the dock would take its own save for another change.
     run: (input, { caller }) => {
       requireWindowInScope(deps, caller);
       const id = input.layoutId ?? manager.activeId();

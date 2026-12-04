@@ -248,16 +248,58 @@ describe('ThreadComposer', () => {
       }
     });
 
-    it('still takes the focus after a click on a bare area, which leaves the focus on the body', async () => {
+    it('still takes the focus when the focus falls to the body without a press of the user', async () => {
       rendered = await render(composer());
       editor.blur();
-      expect(document.activeElement, 'the click left the focus on the body').toBe(document.body);
+      expect(document.activeElement, 'the focus fell to the body').toBe(document.body);
       zone.shown();
       await resize();
       expect(document.activeElement, 'the composer takes the focus').toBe(box());
     });
 
-    it('gives the focus to the newer of two composers that wait to be shown', async () => {
+    it('stops asking at the next key the user presses, also one the editor stops, so a later show of the zone does not take the focus', async () => {
+      // Monaco stops the keys it handles, such as the arrows, before they reach the window.
+      const stopKey = (event: Event) => event.stopPropagation();
+      editor.addEventListener('keydown', stopKey);
+      try {
+        rendered = await render(composer());
+        await act(async () => void editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true, cancelable: true })));
+        expect(observers.size, 'the composer stopped asking').toBe(0);
+        zone.shown();
+        await resize();
+        expect(document.activeElement, 'the focus stays in the editor, where the key went').toBe(editor);
+      } finally {
+        editor.removeEventListener('keydown', stopKey);
+      }
+    });
+
+    it('keeps asking after a modifier or lock key alone, and stops at the letter key that follows', async () => {
+      const press = (key: string) => act(async () => void editor.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
+      rendered = await render(composer());
+      for (const key of ['Shift', 'Control', 'Alt', 'Meta', 'CapsLock']) await press(key);
+      expect(observers.size, 'the composer still waits after the modifiers').toBe(1);
+      await press('j');
+      expect(observers.size, 'the letter key ended the wait').toBe(0);
+    });
+
+    it('takes the focus when the zone is shown after a modifier key alone', async () => {
+      rendered = await render(composer());
+      await act(async () => void editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', bubbles: true, cancelable: true })));
+      zone.shown();
+      await resize();
+      expect(document.activeElement, 'the composer has the focus').toBe(box());
+    });
+
+    it('stops asking at the next pointer press of the user', async () => {
+      rendered = await render(composer());
+      await act(async () => void editor.dispatchEvent(new Event('pointerdown', { bubbles: true })));
+      expect(observers.size, 'the composer stopped asking').toBe(0);
+      zone.shown();
+      await resize();
+      expect(document.activeElement, 'the focus stays where it was').toBe(editor);
+    });
+
+    it('gives the focus to the newer of the composers that wait to be shown', async () => {
       const older = document.createElement('div');
       const newer = document.createElement('div');
       document.body.append(older, newer);
@@ -276,10 +318,20 @@ describe('ThreadComposer', () => {
     });
 
     it('stops asking for the focus when it goes away', async () => {
-      rendered = await render(composer());
-      await rendered.unmount();
-      rendered = undefined;
-      expect(observers.size, 'nothing is left watching').toBe(0);
+      const added = vi.spyOn(window, 'addEventListener');
+      const removed = vi.spyOn(window, 'removeEventListener');
+      const presses = (spy: typeof added) => spy.mock.calls.filter(([type, , capture]) => (type === 'keydown' || type === 'pointerdown') && capture === true).map(([type, listener]) => [type, listener]);
+      try {
+        rendered = await render(composer());
+        await rendered.unmount();
+        rendered = undefined;
+        expect(observers.size, 'nothing is left watching').toBe(0);
+        expect(presses(added).map(([type]) => type), 'it listened for key and pointer presses while it waited').toEqual(['keydown', 'pointerdown']);
+        expect(presses(removed), 'the listeners of key and pointer presses are gone').toEqual(presses(added));
+      } finally {
+        added.mockRestore();
+        removed.mockRestore();
+      }
     });
   });
 

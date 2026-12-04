@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PAIR_PRESET, SESSION_PRESET, type LayoutDocument } from '../../core/blocks/index';
 import { toDockview } from './dockviewAdapter';
-import { arrangementToSave, engineShows, fixedWidth, hidesHeader, resolveInputs, syncStep, titleOf } from './hostModel';
+import { arrangementToSave, engineShows, fixedWidth, hidesHeader, knownAfter, resolveInputs, syncStep, titleOf } from './hostModel';
 
 const titles = (layout: LayoutDocument) => Object.keys(layout.instances).map((id) => ({ id, title: titleOf(layout, id) }));
 const serialize = (layout: LayoutDocument) => toDockview(layout, (id) => titleOf(layout, id));
@@ -131,6 +131,19 @@ describe('syncStep', () => {
   it('rebuilds for a revision the engine has not taken in, or for other panels', () => {
     expect(syncStep(serialize(regrouped), SESSION_PRESET, 4, new Set([2, 3])), 'a revision from another writer').toBe('rebuild');
     expect(syncStep(serialize(SESSION_PRESET), PAIR_PRESET, 3, new Set([3])), 'the layout has other panels').toBe('rebuild');
+  });
+});
+
+describe('knownAfter', () => {
+  const known = new Set([2, 3, 5, 6]);
+
+  it('keeps the shown revision and the ones above it, which own saves made, and drops the ones below it', () => {
+    expect([...knownAfter('shows', 4, known)].sort((a, b) => a - b), 'after the engine shows revision 4').toEqual([4, 5, 6]);
+    expect([...knownAfter('rebuild', 5, known)].sort((a, b) => a - b), 'after a rebuild at revision 5').toEqual([5, 6]);
+  });
+
+  it('changes nothing for an engine that is ahead', () => {
+    expect([...knownAfter('ahead', 3, known)].sort((a, b) => a - b), 'the same revisions').toEqual([2, 3, 5, 6]);
   });
 });
 

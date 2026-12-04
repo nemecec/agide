@@ -163,7 +163,7 @@ const storedView = (): LayoutViewState =>
     layout: {
       instances: {
         main: { type: 'agide/usage-ranking', config: {} },
-        inbox: { type: 'agide/inbox', config: {} },
+        inbox: { type: 'agide/inbox', config: { folderId: 'f1' } },
         swarm: { type: 'agide/swarm', config: {} },
       },
       arrangement: { tabs: { panes: ['main', 'inbox', 'swarm'], active: store.active } },
@@ -252,6 +252,45 @@ describe('LayoutHost arrangement saves', () => {
     await waitForSave();
     expect(saves().at(-1), 'the main tab is saved again on the newer revision').toEqual({ layoutId: 'main', active: 'main', expectedRevision: 3 });
     expect(store.active, 'the store holds the main tab in front').toBe('main');
+  });
+
+  it('keeps the revision of its own save when the dock looks at the earlier revision again before the layout of the save arrives', async () => {
+    await start();
+    await bringToFront('inbox');
+    await waitForSave();
+    // The user goes back to the swarm tab, and a folder rename makes the dock look again at revision 2, which it shows now.
+    await bringToFront('swarm');
+    await act(async () => fake.emit({ type: 'tree.node_renamed', node: { kind: 'folder', id: 'f1', title: 'Invoices' }, previousTitle: 'Billing' } as never));
+    await settle();
+    expect(accessibleName('inbox'), 'the rename reached the dock').toBe('Inbox: Invoices');
+
+    await echo();
+    expect(frontTab(), 'the layout of the inbox save does not undo the swarm tab').toBe('swarm');
+    await waitForSave();
+    expect(saves().at(-1), 'the swarm tab is saved on the revision of the inbox save').toEqual({ layoutId: 'main', active: 'swarm', expectedRevision: 3 });
+    expect(store.active, 'the store holds the swarm tab in front').toBe('swarm');
+  });
+
+  it('does not count the revision that answers a save to one layout, after a switch to another, as a revision of the other', async () => {
+    await start();
+    let answer: (value: unknown) => void = () => undefined;
+    fake.respond('layout_apply', () => new Promise((resolve) => {
+      answer = resolve;
+    }));
+    await bringToFront('inbox');
+    await waitForSave();
+    expect(saves(), 'the inbox tab goes out to the first layout').toEqual([{ layoutId: 'main', active: 'inbox', expectedRevision: 2 }]);
+    // The window switches to another layout with the same panes and revision before the answer arrives.
+    store.layoutId = 'other';
+    await echo();
+    expect(frontTab(), 'the dock shows the other layout as it is stored').toBe('swarm');
+    await act(async () => answer({ changed: true, revision: 3 }));
+    await settle();
+
+    // Another writer gives the other layout revision 3, the number that the answer for the first layout carried.
+    writeElsewhere('main');
+    await echo();
+    expect(frontTab(), 'the change of the other writer is shown').toBe('main');
   });
 
   it('shows an undo of the user’s tab change that arrives before the answer to the save', async () => {
