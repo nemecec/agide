@@ -12,7 +12,7 @@ import { Button } from '../ui/Button';
 import { Disclosure } from '../ui/Disclosure';
 import { dockTheme } from './dockTheme';
 import { toDockview } from './dockviewAdapter';
-import { arrangementToSave, engineShows, fixedWidth, hidesHeader, resolveInputs, titleOf } from './hostModel';
+import { arrangementToSave, fixedWidth, hidesHeader, resolveInputs, syncStep, titleOf } from './hostModel';
 import { inboxInstanceId } from './inboxInstance';
 import { LayoutContext, useLayoutContext } from './LayoutContext';
 import { PaneTab } from './PaneTab';
@@ -77,13 +77,44 @@ function DockEngine({ view, titled, dock }: { view: LayoutViewState; titled: Lay
   latest.current = view;
   const loading = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // The revisions of the shown layout whose document the engine has taken in: the last one it showed and the ones its own saves
+  // made (see `syncStep`). The reply of a save reaches the window before the layout that its event makes the window read again.
+  const known = useRef<{ layoutId: string; revisions: Set<number> }>({ layoutId: '', revisions: new Set() });
+
+  const scheduleSave = useCallback(() => {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      const engine = dock.current;
+      const current = latest.current;
+      // A read-only layout takes no change: the user's arrangement stays in this window until the next revision arrives.
+      if (!engine || current.readOnly) return;
+      const arrangement = arrangementToSave(engine.toJSON(), current.layout);
+      if (!arrangement) return;
+      void api()
+        .invoke<{ changed: boolean; revision: number }>('layout_apply', {
+          layoutId: current.layoutId,
+          expectedRevision: current.revision,
+          patch: [{ op: 'replace', path: '/arrangement', value: arrangement }],
+        })
+        .then((result) => {
+          if (result.ok && result.value.changed && known.current.layoutId === current.layoutId) known.current.revisions.add(result.value.revision);
+        });
+    }, 300);
+  }, [dock]);
 
   const sync = useCallback(() => {
     const engine = dock.current;
     if (!engine) return;
     const current = view;
+    // Revisions count per layout: another layout starts with none known, so the dock shows it as stored, and a change that waits to
+    // be saved then finds nothing to save.
+    if (known.current.layoutId !== current.layoutId) known.current = { layoutId: current.layoutId, revisions: new Set() };
     const titleFor = (id: string): string => titleOf(titled, id);
-    if (engineShows(engine.toJSON(), current.layout, [])) {
+    const step = syncStep(engine.toJSON(), current.layout, current.revision, known.current.revisions);
+    // The dock now holds the document of this revision; a revision below it does not come back.
+    if (step !== 'ahead') known.current.revisions = new Set([current.revision, ...[...known.current.revisions].filter((revision) => revision > current.revision)]);
+    if (step !== 'rebuild') {
+      if (step === 'ahead') scheduleSave();
       for (const panel of engine.panels) if (panel.title !== titleFor(panel.id)) panel.api.setTitle(titleFor(panel.id));
       return;
     }
@@ -93,7 +124,7 @@ function DockEngine({ view, titled, dock }: { view: LayoutViewState; titled: Lay
     setTimeout(() => {
       loading.current = false;
     }, 0);
-  }, [view, titled]);
+  }, [view, titled, scheduleSave]);
 
   useEffect(sync, [sync]);
 
@@ -102,21 +133,10 @@ function DockEngine({ view, titled, dock }: { view: LayoutViewState; titled: Lay
       dock.current = event.api;
       sync();
       event.api.onDidLayoutChange(() => {
-        if (loading.current) return;
-        clearTimeout(timer.current);
-        timer.current = setTimeout(() => {
-          const current = latest.current;
-          const arrangement = arrangementToSave(event.api.toJSON(), current.layout);
-          if (!arrangement) return;
-          void api().invoke('layout_apply', {
-            layoutId: current.layoutId,
-            expectedRevision: current.revision,
-            patch: [{ op: 'replace', path: '/arrangement', value: arrangement }],
-          });
-        }, 300);
+        if (!loading.current) scheduleSave();
       });
     },
-    [sync],
+    [sync, scheduleSave],
   );
 
   useEffect(() => () => clearTimeout(timer.current), []);

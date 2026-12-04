@@ -151,17 +151,136 @@ describe('ThreadComposer', () => {
     expect(rendered.container.textContent, 'the error text').toContain('The thread was refused');
   });
 
-  it('takes the focus when it asks for it, also when its node joins the page later, as the node of a view zone does', async () => {
-    const node = document.createElement('div');
-    const root = createRoot(node);
-    await act(async () => root.render(createElement(ThreadComposer, { label: 'Your message', initialText: '', autoFocus: true, onChange, onSave, onCancel, onLeave })));
-    const area = node.querySelector('textarea')!;
-    expect(document.activeElement, 'a node outside the page cannot take the focus').not.toBe(area);
-    document.body.append(node);
-    await tick(100);
-    expect(document.activeElement, 'the focus arrives once the node is in the page').toBe(area);
-    await act(async () => root.unmount());
-    node.remove();
+  /**
+   * The size observer of the browser, under the test's control: `resize` tells every observer that is still connected that the
+   * box of its element changed, as the browser does when a view zone is shown.
+   */
+  const observers = new Set<{ fire(): void }>();
+  class FakeResizeObserver {
+    constructor(private readonly callback: () => void) {}
+    observe(): void {
+      observers.add(this);
+    }
+    unobserve(): void {}
+    disconnect(): void {
+      observers.delete(this);
+    }
+    fire(): void {
+      this.callback();
+    }
+  }
+  const resize = () => act(async () => [...observers].forEach((observer) => observer.fire()));
+  const composer = (focus = true) => createElement(ThreadComposer, { label: 'Your message', initialText: '', autoFocus: focus, onChange, onSave, onCancel, onLeave });
+
+  /** Until `shown` is called a text area ignores `focus()`, as a text area in a view zone that Monaco has not shown yet does. */
+  const hideUntilShown = () => {
+    let hidden = true;
+    const focus = HTMLElement.prototype.focus;
+    const spy = vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
+      if (hidden && this instanceof HTMLTextAreaElement) return;
+      focus.call(this, options);
+    });
+    return { shown: () => void (hidden = false), restore: () => spy.mockRestore() };
+  };
+
+  describe('the focus', () => {
+    let editor: HTMLButtonElement;
+    let zone: ReturnType<typeof hideUntilShown>;
+    beforeEach(() => {
+      observers.clear();
+      vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+      editor = document.createElement('button');
+      document.body.append(editor);
+      // The key C was pressed in the diff, so the focus is in the editor when a composer opens.
+      editor.focus();
+      zone = hideUntilShown();
+    });
+    afterEach(() => {
+      zone.restore();
+      editor.remove();
+      vi.unstubAllGlobals();
+    });
+
+    it('takes the focus at once when the text area is shown already', async () => {
+      zone.shown();
+      rendered = await render(composer());
+      expect(document.activeElement, 'the text area has the focus').toBe(box());
+      expect(observers.size, 'nothing is left watching').toBe(0);
+    });
+
+    it('takes the focus when its node joins the page later, as the node of a view zone does', async () => {
+      zone.shown();
+      const node = document.createElement('div');
+      const root = createRoot(node);
+      await act(async () => root.render(composer()));
+      const area = node.querySelector('textarea')!;
+      expect(document.activeElement, 'a node outside the page cannot take the focus').not.toBe(area);
+      document.body.append(node);
+      await resize();
+      expect(document.activeElement, 'the focus arrives once the node is in the page').toBe(area);
+      await act(async () => root.unmount());
+      node.remove();
+    });
+
+    it('takes the focus when the zone is shown, however late that is', async () => {
+      rendered = await render(composer());
+      expect(document.activeElement, 'a text area that is not shown does not take the focus').toBe(editor);
+      await tick(5_000);
+      await resize();
+      expect(document.activeElement, 'a size change while still hidden changes nothing').toBe(editor);
+      zone.shown();
+      await resize();
+      expect(document.activeElement, 'the focus arrives once the zone is shown').toBe(box());
+    });
+
+    it('does not take the focus once the user has put it on another element', async () => {
+      const elsewhere = document.createElement('input');
+      document.body.append(elsewhere);
+      try {
+        rendered = await render(composer());
+        elsewhere.focus();
+        zone.shown();
+        await resize();
+        expect(document.activeElement, 'the focus stays where the user put it').toBe(elsewhere);
+        expect(observers.size, 'the composer stopped asking').toBe(0);
+      } finally {
+        elsewhere.remove();
+      }
+    });
+
+    it('still takes the focus after a click on a bare area, which leaves the focus on the body', async () => {
+      rendered = await render(composer());
+      editor.blur();
+      expect(document.activeElement, 'the click left the focus on the body').toBe(document.body);
+      zone.shown();
+      await resize();
+      expect(document.activeElement, 'the composer takes the focus').toBe(box());
+    });
+
+    it('gives the focus to the newer of two composers that wait to be shown', async () => {
+      const older = document.createElement('div');
+      const newer = document.createElement('div');
+      document.body.append(older, newer);
+      const roots = [createRoot(older), createRoot(newer)];
+      try {
+        await act(async () => roots[0]!.render(composer()));
+        await act(async () => roots[1]!.render(composer()));
+        zone.shown();
+        await resize();
+        expect(document.activeElement, 'the composer of the last C press has the focus').toBe(newer.querySelector('textarea'));
+      } finally {
+        await act(async () => roots.forEach((root) => root.unmount()));
+        older.remove();
+        newer.remove();
+      }
+    });
+
+    it('stops asking for the focus when it goes away', async () => {
+      rendered = await render(composer());
+      await rendered.unmount();
+      rendered = undefined;
+      expect(observers.size, 'nothing is left watching').toBe(0);
+    });
   });
 
   it('leaves the focus alone when it is not asked to take it', async () => {

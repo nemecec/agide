@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PAIR_PRESET, SESSION_PRESET, type LayoutDocument } from '../../core/blocks/index';
 import { toDockview } from './dockviewAdapter';
-import { arrangementToSave, engineShows, fixedWidth, hidesHeader, resolveInputs, titleOf } from './hostModel';
+import { arrangementToSave, engineShows, fixedWidth, hidesHeader, resolveInputs, syncStep, titleOf } from './hostModel';
 
 const titles = (layout: LayoutDocument) => Object.keys(layout.instances).map((id) => ({ id, title: titleOf(layout, id) }));
 const serialize = (layout: LayoutDocument) => toDockview(layout, (id) => titleOf(layout, id));
@@ -104,6 +104,33 @@ describe('arrangementToSave', () => {
     const saved = arrangementToSave(serialize(regrouped), SESSION_PRESET);
     expect(saved, 'rearranged groups').toMatchObject({ split: 'row' });
     expect(JSON.stringify(saved), 'inbox moved beside the tree').toContain('"panes":["tree","inbox"]');
+  });
+});
+
+describe('syncStep', () => {
+  const regrouped: LayoutDocument = {
+    ...SESSION_PRESET,
+    arrangement: {
+      split: 'row',
+      children: [
+        { size: 1, tabs: { panes: ['rail'] } },
+        { size: 1, tabs: { panes: ['tree', 'inbox'], active: 'tree' } },
+        { size: 3, tabs: { panes: ['main'], active: 'main' } },
+      ],
+    },
+  };
+
+  it('does nothing for a layout the engine shows already, at any revision', () => {
+    expect(syncStep(serialize(SESSION_PRESET), SESSION_PRESET, 7, new Set()), 'the same layout').toBe('shows');
+  });
+
+  it('keeps the engine for another arrangement at a revision whose document the engine has taken in', () => {
+    expect(syncStep(serialize(regrouped), SESSION_PRESET, 3, new Set([2, 3])), 'the user changed the engine since revision 3').toBe('ahead');
+  });
+
+  it('rebuilds for a revision the engine has not taken in, or for other panels', () => {
+    expect(syncStep(serialize(regrouped), SESSION_PRESET, 4, new Set([2, 3])), 'a revision from another writer').toBe('rebuild');
+    expect(syncStep(serialize(SESSION_PRESET), PAIR_PRESET, 3, new Set([3])), 'the layout has other panels').toBe('rebuild');
   });
 });
 

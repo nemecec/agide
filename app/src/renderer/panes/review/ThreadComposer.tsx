@@ -6,8 +6,9 @@ import { matchReviewKey } from './reviewKeymap';
 
 /** Quiet time after the last keystroke before the text is stored (0047 section 5.8). */
 export const STORE_DELAY_MS = 1_000;
-const FOCUS_RETRY_MS = 30;
-const FOCUS_ATTEMPTS = 40;
+
+/** Counts the composers that asked for the focus; one that is still waiting gives way to a newer one. */
+let latestFocusClaim = 0;
 
 export interface ThreadComposerProps {
   readonly label: string;
@@ -38,22 +39,35 @@ export function ThreadComposer({ label, initialText, autoFocus = false, error, o
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const area = useRef<HTMLTextAreaElement>(null);
 
-  // A zone's node joins the page after React has drawn into it, so the focus is asked for until the text area is part of the page.
+  // A zone's node joins the page after React has drawn into it, and Monaco shows a new zone only at its next frame; until then
+  // `focus()` does nothing. The text area gets a box when it is shown, so its size observer asks for the focus again then. The
+  // asking stops once the text area has the focus, when the user puts the focus on another element (a click on a bare area,
+  // which leaves it on the body, does not count), and when a newer composer asks: the composer of the last C press wins.
   useEffect(() => {
-    if (!autoFocus) return undefined;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    let attempts = 0;
-    const focus = (): void => {
-      const node = area.current;
-      if (node === null) return;
-      if (node.isConnected) node.focus();
-      else if (attempts < FOCUS_ATTEMPTS) {
-        attempts += 1;
-        retry = setTimeout(focus, FOCUS_RETRY_MS);
+    const node = area.current;
+    if (!autoFocus || node === null) return undefined;
+    const claim = ++latestFocusClaim;
+    const before = document.activeElement;
+    let observer: ResizeObserver | undefined;
+    let done = false;
+    const movedElsewhere = (): boolean => {
+      const now = document.activeElement;
+      return now !== before && now !== null && now !== document.body && now !== node;
+    };
+    const attempt = (): void => {
+      const yielded = claim !== latestFocusClaim;
+      if (!yielded && !movedElsewhere()) node.focus();
+      if (yielded || movedElsewhere() || document.activeElement === node) {
+        done = true;
+        observer?.disconnect();
       }
     };
-    focus();
-    return () => clearTimeout(retry);
+    attempt();
+    if (!done && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(attempt);
+      observer.observe(node);
+    }
+    return () => observer?.disconnect();
   }, [autoFocus]);
 
   const stop = (): void => {

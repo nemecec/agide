@@ -12,9 +12,16 @@ interface FakePanel {
 
 /**
  * The dock engine as the layout host sees it: it keeps what `fromJSON` was given and shows one tab per panel. A panel's title is
- * what dockview gives its tab element as the accessible name (`aria-label`); `api.setTitle` changes it without a rebuild.
+ * what dockview gives its tab element as the accessible name (`aria-label`); `api.setTitle` changes it without a rebuild. The
+ * host's listener of `onDidLayoutChange` is kept, so a test can play a user who brings another tab to the front.
  */
-const engine = vi.hoisted(() => ({ loads: 0, titleSets: [] as string[], data: { panels: {} } as { panels: Record<string, FakePanel> }, listeners: [] as (() => void)[] }));
+const engine = vi.hoisted(() => ({
+  loads: 0,
+  titleSets: [] as string[],
+  data: { panels: {} } as { panels: Record<string, FakePanel>; grid?: unknown },
+  listeners: [] as (() => void)[],
+  layoutChanged: (() => undefined) as () => void,
+}));
 
 vi.mock('dockview-react', () => {
   const panelOf = ({ id, title }: FakePanel) => ({
@@ -38,7 +45,10 @@ vi.mock('dockview-react', () => {
       engine.data = data;
       engine.listeners.forEach((listener) => listener());
     },
-    onDidLayoutChange: () => ({ dispose: () => undefined }),
+    onDidLayoutChange: (listener: () => void) => {
+      engine.layoutChanged = listener;
+      return { dispose: () => undefined };
+    },
     getPanel: (id: string) => (engine.data.panels[id] === undefined ? undefined : panelOf(engine.data.panels[id])),
   };
   const DockviewReact = ({ onReady, defaultTabComponent: Tab }: { onReady: (event: { api: unknown }) => void; defaultTabComponent: ComponentType<{ api: FakePanel }> }) => {
@@ -54,6 +64,7 @@ vi.mock('dockview-react', () => {
 vi.mock('./TitleBar', () => ({ TitleBar: () => null }));
 
 const { LayoutHost } = await import('./LayoutHost');
+const { fromDockview } = await import('./dockviewAdapter');
 
 const view = (title: string): LayoutViewState =>
   ({
@@ -81,6 +92,7 @@ beforeEach(() => {
   engine.titleSets = [];
   engine.data = { panels: {} };
   engine.listeners = [];
+  engine.layoutChanged = () => undefined;
   vi.useFakeTimers();
   fake = installFakeApi({
     layout_get: view('Inbox: Billing'),
@@ -128,5 +140,175 @@ describe('LayoutHost folder inbox tabs', () => {
     expect(fake.invoke, 'a rename adds no layout revision').not.toHaveBeenCalledWith('layout_apply', expect.anything());
     expect(accessibleName('inbox-f1'), 'the panel title, the accessible name of the dock tab, follows the rename').toBe('Inbox: Invoices');
     expect(engine.titleSets, 'the title is set on the panel of the folder only').toEqual(['inbox-f1=Inbox: Invoices']);
+  });
+});
+
+
+/**
+ * The layout as main holds it: one tab group with the main pane, an inbox and a swarm pane. `layout_apply` refuses a stale revision
+ * and a read-only layout, and stores the tab in front under the next revision. The event that makes the window read the layout
+ * again comes only when the test sends it, so a test decides how late that answer arrives.
+ */
+const store = { layoutId: 'main', active: 'swarm', revision: 2, readOnly: false };
+
+const storedView = (): LayoutViewState =>
+  ({
+    layoutId: store.layoutId,
+    revision: store.revision,
+    readOnly: store.readOnly,
+    fileIssues: [],
+    resolutions: {},
+    activeLayoutId: store.layoutId,
+    layouts: [],
+    layout: {
+      instances: {
+        main: { type: 'agide/usage-ranking', config: {} },
+        inbox: { type: 'agide/inbox', config: {} },
+        swarm: { type: 'agide/swarm', config: {} },
+      },
+      arrangement: { tabs: { panes: ['main', 'inbox', 'swarm'], active: store.active } },
+    },
+  }) as unknown as LayoutViewState;
+
+const applyToStore = (input: unknown) => {
+  const { expectedRevision, patch } = input as { expectedRevision: number; patch: { value: { tabs: { active: string } } }[] };
+  if (store.readOnly) return { ok: false, error: { code: 'read_only', message: 'read only' } };
+  if (expectedRevision !== store.revision) return { ok: false, error: { code: 'stale', message: `the layout is at revision ${String(store.revision)}` } };
+  store.active = patch[0]!.value.tabs.active;
+  store.revision += 1;
+  return { changed: true, revision: store.revision };
+};
+
+/** Another writer, such as an undo or an agent, puts a tab in front under the next revision. */
+const writeElsewhere = (active: string): void => {
+  store.active = active;
+  store.revision += 1;
+};
+
+/** The window hears that the layout changed and reads it again. */
+const echo = async (): Promise<void> => {
+  await act(async () => fake.emit({ type: 'layout.applied', layoutId: store.layoutId, revision: store.revision } as never));
+  await settle();
+};
+
+/** The user brings a tab to the front: the engine shows it and tells its listener, as dockview does. */
+const bringToFront = async (id: string): Promise<void> => {
+  const grid = engine.data.grid as { root: { data: { data: { activeView: string } }[] } };
+  grid.root.data[0]!.data.activeView = id;
+  await act(async () => engine.layoutChanged());
+};
+const frontTab = (): string | undefined => {
+  const arrangement = fromDockview(engine.data as never);
+  return 'tabs' in arrangement ? arrangement.tabs.active : undefined;
+};
+const waitForSave = () => act(async () => void (await vi.advanceTimersByTimeAsync(300)));
+const saves = (): { readonly layoutId: unknown; readonly active: unknown; readonly expectedRevision: unknown }[] =>
+  fake.invoke.mock.calls
+    .filter(([command]) => command === 'layout_apply')
+    .map(([, input]) => {
+      const { layoutId, expectedRevision, patch } = input as { layoutId: string; expectedRevision: number; patch: { value: { tabs: { active: string } } }[] };
+      return { layoutId, active: patch[0]?.value.tabs.active, expectedRevision };
+    });
+
+const start = async (): Promise<void> => {
+  Object.assign(store, { layoutId: 'main', active: 'swarm', revision: 2, readOnly: false });
+  fake.respond('layout_get', () => storedView());
+  fake.respond('layout_apply', applyToStore);
+  rendered = await render(createElement(LayoutHost));
+  await settle();
+  expect(frontTab(), 'the swarm pane is in front at start').toBe('swarm');
+};
+
+describe('LayoutHost arrangement saves', () => {
+  it('keeps a tab the user brought to the front while the answer to the save of an earlier tab is on its way, and saves it next', async () => {
+    await start();
+    await bringToFront('inbox');
+    await waitForSave();
+    expect(saves(), 'the inbox tab is saved').toEqual([{ layoutId: 'main', active: 'inbox', expectedRevision: 2 }]);
+    const loads = engine.loads;
+
+    // The user goes back to the swarm tab before the layout of that save has come back to the window.
+    await bringToFront('swarm');
+    await echo();
+    expect(frontTab(), 'the layout of the earlier save does not bring the inbox back to the front').toBe('swarm');
+    expect(engine.loads, 'the dock is not rebuilt, so no pane is mounted again').toBe(loads);
+
+    await waitForSave();
+    expect(saves().at(-1), 'the swarm tab is saved on the newer revision').toEqual({ layoutId: 'main', active: 'swarm', expectedRevision: 3 });
+    expect(store.active, 'the store holds the swarm tab in front').toBe('swarm');
+  });
+
+  it('saves again on the newer revision when the save of the later tab was refused as stale before the answer to the earlier save arrived', async () => {
+    await start();
+    await bringToFront('inbox');
+    await waitForSave();
+    await bringToFront('main');
+    await waitForSave();
+    expect(saves().at(-1), 'the main tab went out on the revision the window still knew').toEqual({ layoutId: 'main', active: 'main', expectedRevision: 2 });
+    expect(store.active, 'the store refused it as stale').toBe('inbox');
+
+    await echo();
+    expect(frontTab(), 'the answer to the inbox save does not undo the main tab').toBe('main');
+    await waitForSave();
+    expect(saves().at(-1), 'the main tab is saved again on the newer revision').toEqual({ layoutId: 'main', active: 'main', expectedRevision: 3 });
+    expect(store.active, 'the store holds the main tab in front').toBe('main');
+  });
+
+  it('shows an undo of the user’s tab change that arrives before the answer to the save', async () => {
+    await start();
+    await bringToFront('inbox');
+    await waitForSave();
+    writeElsewhere('swarm');
+    await echo();
+    expect(frontTab(), 'the undo brings the swarm tab back').toBe('swarm');
+    await waitForSave();
+    expect(saves(), 'the dock does not write the inbox tab over the undo').toHaveLength(1);
+    expect(store.active, 'the store keeps the undo').toBe('swarm');
+  });
+
+  it('shows an undo that arrives after the dock showed its own save', async () => {
+    await start();
+    await bringToFront('inbox');
+    await waitForSave();
+    await echo();
+    writeElsewhere('swarm');
+    await echo();
+    expect(frontTab(), 'the undo brings the swarm tab back').toBe('swarm');
+    await waitForSave();
+    expect(saves(), 'nothing more is saved').toHaveLength(1);
+  });
+
+  it('shows a layout that another writer changed, also while a tab change of the user waits to be saved', async () => {
+    await start();
+    await bringToFront('inbox');
+    writeElsewhere('main');
+    await echo();
+    expect(frontTab(), 'the change of the other writer wins').toBe('main');
+    await waitForSave();
+    expect(saves(), 'nothing is left to save').toEqual([]);
+  });
+
+  it('writes nothing into another layout that the window switches to while a tab change waits to be saved', async () => {
+    await start();
+    await bringToFront('inbox');
+    // The other layout has the same panes and, by chance, the same revision.
+    store.layoutId = 'other';
+    await echo();
+    expect(frontTab(), 'the dock shows the other layout as it is stored').toBe('swarm');
+    await waitForSave();
+    expect(saves(), 'the tab change of the first layout is not written into the other one').toEqual([]);
+  });
+
+  it('keeps the user’s tab in a read-only layout without trying to save it', async () => {
+    await start();
+    store.readOnly = true;
+    await act(async () => fake.emit({ type: 'blocks.changed', blockIds: [] } as never));
+    await settle();
+    await bringToFront('inbox');
+    await waitForSave();
+    expect(saves(), 'a read-only layout gets no save').toEqual([]);
+    await act(async () => fake.emit({ type: 'blocks.changed', blockIds: [] } as never));
+    await settle();
+    expect(frontTab(), 'a fresh read of the same revision keeps the user’s tab').toBe('inbox');
   });
 });

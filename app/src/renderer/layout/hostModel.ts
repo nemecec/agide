@@ -64,6 +64,18 @@ export function engineShows(shown: SerializedDockview, layout: LayoutDocument, t
 }
 
 /**
+ * What the engine does with a layout that arrives: `shows` when it shows the layout already; `ahead` when it shows the same panels
+ * in another arrangement and the revision is one whose document it has taken in (the one it showed last, or one its own save
+ * made), so the difference is a change of the user that is still to be saved; `rebuild` for any other layout, such as an undo,
+ * an agent's change, a file edit or the change of another window.
+ */
+export function syncStep(shown: SerializedDockview, layout: LayoutDocument, revision: number, known: ReadonlySet<number>): 'shows' | 'ahead' | 'rebuild' {
+  if (engineShows(shown, layout, [])) return 'shows';
+  const samePanels = JSON.stringify(panelIds(shown)) === JSON.stringify(Object.keys(layout.instances).sort());
+  return samePanels && known.has(revision) ? 'ahead' : 'rebuild';
+}
+
+/**
  * The arrangement to save after the user rearranged the engine, or undefined when nothing needs saving:
  * the engine shows other panels than the layout holds (it is mid-reload), or the arrangement did not change.
  */
