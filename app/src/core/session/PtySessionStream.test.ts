@@ -32,7 +32,10 @@ function idleSpawner() {
       await new Promise((resolve) => child.once('spawn', resolve));
       return {
         pid: child.pid!,
-        sendText: (text: string) => texts.push(text),
+        sendText: (text: string) => {
+          if (text === 'broken pipe') throw new Error('EPIPE');
+          texts.push(text);
+        },
         onExit: (listener: (code: number | null, signal: string | null) => void) => void child.once('exit', listener),
       };
     },
@@ -60,6 +63,34 @@ describe('stream-json sessions in the session service', () => {
     expect(events.some((event) => event.type === 'session.exited' && event.session.id === session.id), 'exit event').toBe(true);
     await service.resume(session.id);
     expect(requests[1]?.args, 'resume passes --resume').toEqual(expect.arrayContaining(['--resume', 'agent-session-1']));
+    await service.shutdown();
+  });
+
+  it('answers that the text was not sent when the guard or the write to the process throws, and takes the next text', async () => {
+    const { spawner, texts } = idleSpawner();
+    const slot = new StreamSpawners();
+    slot.set(spawner);
+    const service = new PtySessionService({ eventsDir: join(dir, 'events'), claudeBinary: FAKE_CLAUDE, streamSpawner: slot, killTimeoutMs: 300 });
+    const session = await service.create({ folderId: 'f1', cwd: workdir, launchPath: 'stream-json' });
+    const broken = (): string | undefined => {
+      throw new Error('the check broke');
+    };
+    expect(await service.sendText(session.id, 'never sent', broken), 'a guard that throws').toEqual({ sent: false, typed: false, reason: 'the typing failed: the check broke' });
+    expect(await service.sendText(session.id, 'broken pipe', () => undefined), 'a write that throws').toEqual({ sent: false, typed: false, reason: 'the typing failed: EPIPE' });
+    expect(await service.sendText(session.id, 'next', () => undefined), 'the next text').toEqual({ sent: true });
+    expect(texts, 'only the next text reached the process').toEqual(['next']);
+    await service.shutdown();
+  });
+
+  it('throws a failed write to the caller of a text without a guard, before any promise, as the notice planner and the UI expect', async () => {
+    const { spawner, texts } = idleSpawner();
+    const slot = new StreamSpawners();
+    slot.set(spawner);
+    const service = new PtySessionService({ eventsDir: join(dir, 'events'), claudeBinary: FAKE_CLAUDE, streamSpawner: slot, killTimeoutMs: 300 });
+    const session = await service.create({ folderId: 'f1', cwd: workdir, launchPath: 'stream-json' });
+    expect(() => service.sendText(session.id, 'broken pipe'), 'the write that throws').toThrow('EPIPE');
+    expect(await service.sendText(session.id, 'next'), 'the next text').toEqual({ sent: true });
+    expect(texts, 'only the next text reached the process').toEqual(['next']);
     await service.shutdown();
   });
 

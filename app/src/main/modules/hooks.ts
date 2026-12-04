@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { CommandError } from '../../core/commands/index';
+import { HeldApprovalBroker } from '../../core/hooks/approvals/HeldApprovalBroker';
 import { SessionGateRecorder } from '../../core/hooks/GateRecorder';
 import { HttpHookEndpoint } from '../../core/hooks/HttpHookEndpoint';
 import type { HookLaunchFacts, HookSettingsView } from '../../core/hooks/hookSettingsView';
@@ -12,11 +13,14 @@ import type { ModuleContext, ModuleHandle } from '../context';
 
 /**
  * The endpoint on the app's listener: the HTTP route `POST /hooks/<session>` on the MCP server's port. A server that
- * is not the app's HTTP server (a module test's fake) gets the in-memory endpoint, which no CLI can reach.
+ * is not the app's HTTP server (a module test's fake) gets the in-memory endpoint, which no CLI can reach. The app's
+ * server must listen already: the session service writes `http` hook entries for any endpoint, and an endpoint that no
+ * listener serves would lose every hook without an error, since the CLI fails open.
  */
 export function createHookEndpoint(mcp?: AppMcpServer): { endpoint: HookEndpoint; dispose: () => void } {
-  const port = mcp instanceof HttpAppMcpServer ? mcp.listeningPort : undefined;
-  if (mcp instanceof HttpAppMcpServer && port !== undefined) {
+  if (mcp instanceof HttpAppMcpServer) {
+    const port = mcp.listeningPort;
+    if (port === undefined) throw new Error('the app MCP server does not listen yet; the hooks module starts after the mcp module');
     const endpoint = new HttpHookEndpoint({ port });
     return { endpoint, dispose: mcp.addRoute(endpoint.route) };
   }
@@ -45,16 +49,29 @@ export function gateRecorderOf(endpoint: HookEndpoint): SessionGateRecorder | un
   return recorders.get(endpoint);
 }
 
+/** The hooks module's service is the endpoint; the approval broker and the `GateRecorder` beside it go to the session and inbox modules. */
+export interface HooksModuleHandle extends ModuleHandle<HookEndpoint> {
+  readonly approvals: HeldApprovalBroker;
+  readonly gates: SessionGateRecorder;
+}
+
 /**
- * Hooks module (0043 section 5). Owner: w-hooks for the endpoint, its route and the `GateRecorder`; w-approvals adds
- * the approval broker here after w-hooks. It comes after `mcp`, whose listener carries the hook route, and before
- * `session`, which receives the endpoint. The commands `hook_approval_answer` and `session_set_mode` register in the
- * session module, which has the sessions their handlers need; this module registers the user's commands of the hook
- * settings.
+ * Hooks module (0043 section 5). Owner: w-hooks for the endpoint, its route and the `GateRecorder`; w-approvals for
+ * the approval broker, a reply contributor of `PermissionRequest` that holds the requests of PTY sessions for the
+ * card (section 4.2); the inbox module connects it to the items. It comes after `mcp`, whose listener carries the hook
+ * route, and before `session`, which receives the endpoint. The commands `hook_approval_answer` and `session_set_mode`
+ * register in the session module, which has the sessions their handlers need; this module registers the user's
+ * commands of the hook settings.
  */
-export function init(ctx: ModuleContext, deps: { mcp: AppMcpServer; profile: ProfileService }): ModuleHandle<HookEndpoint> {
+export function init(ctx: ModuleContext, deps: { mcp: AppMcpServer; profile: ProfileService }): HooksModuleHandle {
   const { endpoint, dispose } = createHookEndpoint(deps.mcp);
-  recorders.set(endpoint, new SessionGateRecorder());
+  const gates = new SessionGateRecorder();
+  recorders.set(endpoint, gates);
+  const approvals = new HeldApprovalBroker({ endpoint, waitMinutes: () => resolveHookSettings(deps.profile.settings().hooks).approvalWaitMinutes });
+  const offApprovals = [
+    endpoint.addContributor(approvals),
+    approvals.subscribe((approval) => ctx.events.emit({ type: 'hooks.approval_changed', itemId: approval.itemId, state: approval.state })),
+  ];
   const view = (): HookSettingsView => ({
     ...resolveHookSettings(deps.profile.settings().hooks),
     loopbackForm: LOOPBACK_ENTRY_FORM,
@@ -94,8 +111,11 @@ export function init(ctx: ModuleContext, deps: { mcp: AppMcpServer; profile: Pro
 
   return {
     service: endpoint,
+    approvals,
+    gates,
     dispose: () => {
-      for (const off of unregister) off();
+      for (const off of [...unregister, ...offApprovals]) off();
+      approvals.dispose();
       dispose();
     },
   };

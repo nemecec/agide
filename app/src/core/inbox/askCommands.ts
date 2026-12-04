@@ -4,6 +4,7 @@ import { notBuilt } from '../commands/notBuilt';
 import { CommandError, type Caller, type CommandContext } from '../commands/types';
 import { ASK_ANSWER_TEXT_MAX, ASK_MAX_SECONDS, ASK_MIN_SECONDS, AskError, type AskService, type InboxAskInput, type InboxAskResult, type InboxAskResultValue } from './askTypes';
 import { postLink } from './inboxCommands';
+import type { PostRate } from './postRate';
 import { InboxError } from './types';
 
 export { APP_MCP_TIMEOUT_MS, ASK_MAX_SECONDS, ASK_MIN_SECONDS, ASK_OPEN_PER_SESSION, ASK_RETURN_MARGIN_MS } from './askTypes';
@@ -96,6 +97,8 @@ export interface AskHandlerDeps {
   readonly ask: AskService;
   /** Throws a `CommandError` when the node is not in the caller's folder: `not_found` for an unknown id, `out_of_scope` for a node elsewhere. */
   linkInScope(caller: Caller & { kind: 'mcp' }, nodeId: string): Promise<void> | void;
+  /** The post rate that `inbox_post` takes from too (0043 section 7); the module passes the same object to both. */
+  readonly rate?: PostRate;
 }
 
 /** Never aborted: the signal of a call whose caller cannot cancel. */
@@ -126,10 +129,13 @@ export function createAskHandlers(deps: AskHandlerDeps): AskCommandHandlers {
     ask: async (input, ctx) => {
       const caller = agentCaller(ctx.caller, 'inbox_ask');
       if (input.link?.nodeId !== undefined) await deps.linkInScope(caller, input.link.nodeId);
+      if (deps.rate?.take(caller.sessionId) === false) throw new CommandError('limit_reached', 'this session posted too many inbox items and questions in a short time; ask again later');
       const withCall: InboxAskInput = ctx.toolUseId === undefined ? input : { ...input, toolUseId: ctx.toolUseId };
       try {
         return await deps.ask.ask(caller, withCall, ctx.signal ?? NO_CANCEL);
       } catch (error) {
+        // A question refused at the open-ask limit, or whose item the inbox refused, posted nothing, so it takes no place of the post rate.
+        if ((error instanceof AskError && error.code === 'limit_reached') || error instanceof InboxError) deps.rate?.giveBack(caller.sessionId);
         return askCommandError(error);
       }
     },

@@ -5,21 +5,22 @@ import type { Caller, CommandResult } from '../../commands/types';
 import { openStore } from '../../store/index';
 import { SqliteTreeService } from '../../tree/SqliteTreeService';
 import { askCommandError, createAskHandlers, registerAskCommands } from '../askCommands';
-import { AskError, type AskRecord, type InboxAskResult } from '../askTypes';
+import { ASK_OPEN_PER_SESSION, AskError, type AskRecord, type InboxAskResult } from '../askTypes';
 import { ScriptedDeliverySessions } from '../delivery/ScriptedDeliverySessions';
 import { SessionNoticePlanner } from '../delivery/SessionNoticePlanner';
+import { POST_LIMIT, PostRate } from '../postRate';
 import { SqliteInboxService } from '../SqliteInboxService';
 import { InboxError } from '../types';
 import { SqliteAskService } from './SqliteAskService';
 
-function rig() {
+function rig(options: { readonly rate?: PostRate } = {}) {
   const db = openStore(':memory:');
   const tree = new SqliteTreeService(db);
   const inbox = new SqliteInboxService(db, tree);
   const sessions = new ScriptedDeliverySessions();
   const ask = new SqliteAskService({ db, inbox, delivery: new SessionNoticePlanner(sessions) });
   const registry = new CommandRegistry();
-  registerAskCommands(registry, createAskHandlers({ ask, linkInScope: (caller, nodeId) => requireInScope(tree, caller, nodeId) }));
+  registerAskCommands(registry, createAskHandlers({ ask, linkInScope: (caller, nodeId) => requireInScope(tree, caller, nodeId), ...(options.rate === undefined ? {} : { rate: options.rate }) }));
   const project = tree.createFolder({ title: 'Project' });
   const other = tree.createFolder({ title: 'Other' });
   const agent = (sessionId = 's1'): Caller => ({ kind: 'mcp', sessionId, folderId: project.id });
@@ -49,6 +50,47 @@ describe('the inbox_ask, inbox_ask_result and inbox_answer commands', () => {
     expect(answered.ok && (answered.value as AskRecord).answer?.choice, 'inbox_answer returns the record with the choice').toBe('no');
     const result = await call;
     expect(result.ok && result.value, 'the call returns the answer').toMatchObject({ status: 'answered', choice: 'no', askId: item?.id });
+  });
+
+  it('counts each question towards the post rate of its session and refuses a question once the rate is reached', async () => {
+    const rate = new PostRate();
+    const { registry, agent, inbox } = rig({ rate });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(codeOf(await registry.invoke('inbox_ask', question({ wait: false }), agent())), 'a question within the rate').toBe('ok');
+    for (let index = 1; index < POST_LIMIT; index += 1) expect(rate.take('s1'), `post ${index} after the question fits the rate`).toBe(true);
+    expect(rate.take('s1'), 'the question took one place of the rate').toBe(false);
+    const refused = await registry.invoke('inbox_ask', question({ wait: false }), agent());
+    expect(codeOf(refused), 'a question past the rate').toBe('limit_reached');
+    expect(inbox.list({ kinds: ['input'], sessionId: 's1' }), 'the refused question posted no item').toHaveLength(1);
+    expect(codeOf(await registry.invoke('inbox_ask', question({ wait: false }), agent('s2'))), 'another session keeps its own rate').toBe('ok');
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    expect(codeOf(await registry.invoke('inbox_ask', question({ wait: false }), agent())), 'the window passes').toBe('ok');
+  });
+
+  it('leaves the post rate untouched when the service refuses a question at the open-ask limit', async () => {
+    const rate = new PostRate();
+    const { registry, agent } = rig({ rate });
+    await vi.advanceTimersByTimeAsync(0);
+    for (let index = 0; index < ASK_OPEN_PER_SESSION; index += 1) {
+      expect(codeOf(await registry.invoke('inbox_ask', question({ wait: false }), agent())), `open question ${index + 1}`).toBe('ok');
+    }
+    for (let retry = 0; retry < POST_LIMIT; retry += 1) {
+      expect(codeOf(await registry.invoke('inbox_ask', question({ wait: false }), agent())), `retry ${retry + 1} at the open-ask limit`).toBe('limit_reached');
+    }
+    for (let index = ASK_OPEN_PER_SESSION; index < POST_LIMIT; index += 1) expect(rate.take('s1'), `post ${index + 1} still fits the rate`).toBe(true);
+    expect(rate.take('s1'), 'only the accepted questions took a place').toBe(false);
+  });
+
+  it('leaves the post rate untouched when the inbox refuses the item of a question', async () => {
+    const rate = new PostRate();
+    const { registry, inbox } = rig({ rate });
+    await vi.advanceTimersByTimeAsync(0);
+    const gone: Caller = { kind: 'mcp', sessionId: 's1', folderId: 'a folder that is gone' };
+    for (let retry = 0; retry < POST_LIMIT; retry += 1) {
+      expect(codeOf(await registry.invoke('inbox_ask', question({ wait: false }), gone)), `retry ${retry + 1} into a folder that is gone`).toBe('invalid_input');
+    }
+    expect(inbox.list(), 'nothing was posted').toHaveLength(0);
+    for (let index = 0; index < POST_LIMIT; index += 1) expect(rate.take('s1'), `post ${index + 1} still fits the rate`).toBe(true);
   });
 
   it('refuses schema errors before the service sees them', async () => {

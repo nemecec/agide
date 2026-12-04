@@ -1,9 +1,11 @@
-import { mkdirSync, mkdtempSync, existsSync, writeFileSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, existsSync, writeFileSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { HOOK_FILE_SUFFIX } from './hooks';
 import { PtySessionService, type PtySessionServiceOptions } from './PtySessionService';
 import { MemorySessionStore } from './SessionStore';
+import { PERMISSION_REQUEST_CLOSED } from './status';
 import type { SessionEvent, SessionInfo, SessionStatus } from './types';
 
 // These tests start real PTY processes; under a loaded full run a start takes longer than the 5 s default.
@@ -188,6 +190,25 @@ describe('state from hook events', () => {
     await until('answer echoed', () => output(session.id).includes('allowed'));
   });
 
+  it('drops a payload file that names the close signal of a held request: only the app makes that signal', async () => {
+    start();
+    const session = await service.create({ folderId: FOLDER, cwd: workdir });
+    await idle(session.id);
+    service.sendText(session.id, '/perm');
+    await until('waiting', () => service.get(session.id)?.status === 'waiting');
+    // Written like the hook command does: under a temporary name, then renamed, so the inbox reads whole files only.
+    const drop = (name: string, event: string): void => {
+      const path = join(dir, 'events', session.id, name);
+      writeFileSync(`${path}.tmp`, JSON.stringify({ session_id: session.id, hook_event_name: event }));
+      renameSync(`${path}.tmp`, `${path}${HOOK_FILE_SUFFIX}`);
+    };
+    drop('a-forged', PERMISSION_REQUEST_CLOSED);
+    drop('b-control', 'Notification');
+    await until('the control file after the forged one was read', () => hooks(session.id).includes('Notification'));
+    expect(hooks(session.id), 'the forged close signal reaches no listener').not.toContain(PERMISSION_REQUEST_CLOSED);
+    expect(service.get(session.id)?.status, 'the dialog still shows as waiting').toBe('waiting');
+  });
+
   it('forwards subagent hooks without changing the status', async () => {
     start();
     const session = await service.create({ folderId: FOLDER, cwd: workdir });
@@ -196,6 +217,32 @@ describe('state from hook events', () => {
     await until('subagent hooks', () => hooks(session.id).includes('SubagentStop'));
     expect(hooks(session.id), 'subagent hooks').toEqual(expect.arrayContaining(['SubagentStart', 'SubagentStop']));
     expect(service.get(session.id)?.status, 'status after subagent hooks').toBe('idle');
+  });
+
+  it('follows a subagent from its SubagentStart to its SubagentStop, past the main loop\'s Stop that lists it, and forgets it at the exit', async () => {
+    start();
+    const session = await service.create({ folderId: FOLDER, cwd: workdir });
+    await idle(session.id);
+    expect(service.subagentRunning(session.id), 'none at the start').toBe(false);
+    service.sendText(session.id, '/bgperm');
+    await until('the dialog of the background agent', () => service.get(session.id)?.status === 'waiting');
+    expect(service.subagentRunning(session.id), 'the background agent runs').toBe(true);
+    service.write(session.id, '/mainstop\r');
+    await until('the Stop of the main loop', () => hooks(session.id).includes('Stop'));
+    expect(service.get(session.id)?.status, 'the session reads idle').toBe('idle');
+    expect(service.subagentRunning(session.id), 'the Stop lists the background agent, so it still runs').toBe(true);
+    service.write(session.id, 'y\r');
+    await until('the background agent stopped', () => hooks(session.id).includes('SubagentStop'));
+    expect(service.subagentRunning(session.id), 'after its SubagentStop').toBe(false);
+
+    service.sendText(session.id, '/bgperm');
+    await until('a second background agent', () => hooks(session.id).filter((h) => h === 'SubagentStart').length === 2);
+    expect(service.subagentRunning(session.id), 'the second agent runs').toBe(true);
+    await service.stop(session.id);
+    expect(service.subagentRunning(session.id), 'none after the exit').toBe(false);
+    await service.resume(session.id);
+    await idle(session.id);
+    expect(service.subagentRunning(session.id), 'none in the resumed process').toBe(false);
   });
 
   it('types the create prompt once after the first SessionStart', async () => {
@@ -232,6 +279,154 @@ describe('state from hook events', () => {
     await until('turn end', () => hooks(session.id).includes('Stop'));
     expect(hooks(session.id), 'hook events in order').toEqual(['SessionStart', 'UserPromptSubmit', 'Stop']);
     expect(output(session.id), 'prompt echoed by the process').toContain('echo: early');
+  });
+});
+
+describe('guarded text', () => {
+  const turnsOf = (id: string) => hooks(id).filter((h) => h === 'UserPromptSubmit').length;
+
+  it('types guarded text only while its guard allows: a refusal before the text writes nothing, one before the Enter leaves the text unsubmitted', async () => {
+    start({ submitDelayMs: 200 });
+    const session = await service.create({ folderId: FOLDER, cwd: workdir });
+    await idle(session.id);
+
+    expect(await service.sendText(session.id, 'never typed', () => 'refused at once'), 'a refusal before the text').toEqual({ sent: false, typed: false, reason: 'refused at once' });
+    let checks = 0;
+    const late = await service.sendText(session.id, 'typed only', () => (++checks === 1 ? undefined : 'refused before the Enter'));
+    expect(late, 'a refusal before the Enter').toEqual({ sent: false, typed: true, reason: 'refused before the Enter' });
+    expect(checks, 'the guard ran before the text and before the Enter').toBe(2);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(turnsOf(session.id), 'no Enter was written').toBe(0);
+    service.write(session.id, '\r');
+    await until('the typed text submitted by hand', () => output(session.id).includes('echo: typed only'));
+    expect(output(session.id), 'the text refused at once was never typed').not.toContain('never typed');
+
+    await idle(session.id);
+    expect(await service.sendText(session.id, 'allowed', () => undefined), 'a guard that allows').toEqual({ sent: true });
+    await until('the allowed text echoed', () => output(session.id).includes('echo: allowed'));
+  });
+
+  it('refuses guarded text while earlier text of the session is queued, typed, or submitted with no reaction of the CLI yet', async () => {
+    start({ submitDelayMs: 200 });
+    const session = await service.create({ folderId: FOLDER, cwd: workdir });
+    await idle(session.id);
+    const allow = () => undefined;
+
+    const first = service.sendText(session.id, 'first');
+    expect(await service.sendText(session.id, 'second', allow), 'guarded text behind a queued text').toMatchObject({ sent: false, typed: false, reason: expect.stringMatching(/earlier text/) });
+    expect(await first, 'the first text').toEqual({ sent: true });
+    expect(await service.sendText(session.id, 'third', allow), 'guarded text right after the Enter of the first, before the CLI took it').toMatchObject({ sent: false, typed: false });
+    await until('the first turn', () => hooks(session.id).includes('Stop'));
+    await idle(session.id);
+    expect(await service.sendText(session.id, 'fourth', allow), 'guarded text once the CLI took the first').toEqual({ sent: true });
+    await until('the fourth text echoed', () => output(session.id).includes('echo: fourth'));
+    expect(output(session.id), 'the refused texts were never typed').not.toMatch(/second|third/);
+  });
+
+  it('lets guarded text go after the settle time when the submitted text changes no status', async () => {
+    start({ textSettleMs: 400 });
+    const session = await service.create({ folderId: FOLDER, cwd: workdir });
+    await idle(session.id);
+    const allow = () => undefined;
+    expect(await service.sendText(session.id, '/subagent', allow), 'a text that changes no status').toEqual({ sent: true });
+    expect(await service.sendText(session.id, 'too early', allow), 'within the settle time').toMatchObject({ sent: false, typed: false });
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(service.get(session.id)?.status, 'the status never changed').toBe('idle');
+    expect(await service.sendText(session.id, 'after the settle time', allow), 'after the settle time').toEqual({ sent: true });
+    await until('the later text echoed', () => output(session.id).includes('echo: after the settle time'));
+  });
+});
+
+describe('guarded text that fails or outlives its process', () => {
+  /** The PTY of a session: the test makes its write throw, as a write to a closed terminal does. */
+  const ptyOf = (id: string) => (service as unknown as { entries: Map<string, { process?: { write(data: string): void } }> }).entries.get(id)?.process;
+  const allow = () => undefined;
+
+  it('answers that the text was not sent, and takes the next text, when the guard throws before the text or before the Enter', async () => {
+    start();
+    const session = await service.create({ folderId: FOLDER, cwd: workdir });
+    await idle(session.id);
+    const broken = (): string | undefined => {
+      throw new Error('the check broke');
+    };
+    expect(await service.sendText(session.id, 'never typed', broken), 'a guard that throws before the text').toEqual({ sent: false, typed: false, reason: 'the typing failed: the check broke' });
+    let checks = 0;
+    const brokenLate = (): string | undefined => {
+      checks += 1;
+      if (checks === 2) throw new Error('the second check broke');
+      return undefined;
+    };
+    expect(await service.sendText(session.id, 'typed', brokenLate), 'a guard that throws before the Enter').toEqual({ sent: false, typed: true, reason: 'the typing failed: the second check broke' });
+    expect(await service.sendText(session.id, ' and later', allow), 'the next text of the session').toEqual({ sent: true });
+    await until('the next text submitted', () => output(session.id).includes('echo: typed and later'));
+    expect(output(session.id), 'the text of the guard that broke at once was never typed').not.toContain('never typed');
+  });
+
+  it('answers that the text was not sent, and takes the next text, when the write of the text or of the Enter throws', async () => {
+    start();
+    const session = await service.create({ folderId: FOLDER, cwd: workdir });
+    await idle(session.id);
+    const pty = ptyOf(session.id);
+    if (pty === undefined) throw new Error('the session has no PTY');
+    const realWrite = pty.write.bind(pty);
+    const write = vi.spyOn(pty, 'write').mockImplementationOnce(() => {
+      throw new Error('EIO on the text');
+    });
+    expect(await service.sendText(session.id, 'lost', allow), 'the write of the text throws').toEqual({ sent: false, typed: false, reason: 'the typing failed: EIO on the text' });
+    write.mockImplementationOnce(realWrite).mockImplementationOnce(() => {
+      throw new Error('EIO on the Enter');
+    });
+    expect(await service.sendText(session.id, 'typed', allow), 'the write of the Enter throws').toEqual({ sent: false, typed: true, reason: 'the typing failed: EIO on the Enter' });
+    write.mockRestore();
+    expect(await service.sendText(session.id, ' and later', allow), 'the next text of the session').toEqual({ sent: true });
+    await until('the next text submitted', () => output(session.id).includes('echo: typed and later'));
+  });
+
+  it('logs a write that throws for a text without a guard, whose caller does not wait for the answer, and types the next text', async () => {
+    start();
+    const session = await service.create({ folderId: FOLDER, cwd: workdir });
+    await idle(session.id);
+    const pty = ptyOf(session.id);
+    if (pty === undefined) throw new Error('the session has no PTY');
+    const write = vi.spyOn(pty, 'write').mockImplementationOnce(() => {
+      throw new Error('EIO on the user text');
+    });
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    onTestFinished(() => logged.mockRestore());
+    expect(await service.sendText(session.id, 'lost'), 'the text without a guard').toEqual({ sent: false, typed: false, reason: 'the typing failed: EIO on the user text' });
+    expect(logged, 'the failure is in the log').toHaveBeenCalledWith(expect.stringContaining(session.id), expect.objectContaining({ message: 'EIO on the user text' }));
+    logged.mockRestore();
+    write.mockRestore();
+    expect(await service.sendText(session.id, 'next'), 'the next text of the session').toEqual({ sent: true });
+    await until('the next text submitted', () => output(session.id).includes('echo: next'));
+  });
+
+  it('answers that the session ended before the text was typed when the process ends before it leaves starting', async () => {
+    start({ baseEnv: { PATH: process.env['PATH'], FAKE_CLAUDE_RECORD: record, FAKE_CLAUDE_EXIT_AT_START: '1' } });
+    const session = await service.create({ folderId: FOLDER, cwd: workdir });
+    let checks = 0;
+    const counted = () => {
+      checks += 1;
+      return undefined;
+    };
+    expect(await service.sendText(session.id, 'too late', counted), 'the text of a process that ended at its start').toEqual({ sent: false, typed: false, reason: 'the session ended before the text was typed' });
+    expect(checks, 'the guard was not asked').toBe(0);
+    expect(service.get(session.id)?.status, 'the session exited').toBe('exited');
+  });
+
+  it('answers that the session ended before the Enter when the process ends while the text is typed', async () => {
+    start({ submitDelayMs: 1500 });
+    const session = await service.create({ folderId: FOLDER, cwd: workdir });
+    await idle(session.id);
+    let checks = 0;
+    const stopping = () => {
+      checks += 1;
+      void service.stop(session.id);
+      return undefined;
+    };
+    expect(await service.sendText(session.id, 'cut off', stopping), 'the text of a process that ended before the Enter').toEqual({ sent: false, typed: true, reason: 'the session ended before the Enter' });
+    expect(checks, 'the guard before the Enter was not asked').toBe(1);
+    expect(service.get(session.id)?.status, 'the session exited').toBe('exited');
   });
 });
 

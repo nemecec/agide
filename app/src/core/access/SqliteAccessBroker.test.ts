@@ -215,6 +215,49 @@ describe('SqliteAccessBroker over a database file', () => {
     expect(w.broker.grants(), 'no grant came of it').toEqual([]);
   });
 
+  it('keeps a pending change of a closed session open for the user and queues no notice of a later decision, since no session reads it', async () => {
+    const w = world(databaseFile().open(), { settings: { waitSeconds: 0, requestHours: 24 } });
+    const folder = w.tree.createFolder({ title: 'P' });
+    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const change = owner('note.change');
+    w.broker.register(change.handler);
+    w.broker.register(owner('note.read').handler);
+    const target: AccessTarget = { kind: 'note', id: 'n1', nodeId: leaf.id };
+    const pendingChange = (await w.broker.request(mcp('s1', folder.id), 'note.change', target, {}, never())) as { requestId: string };
+    const pendingRead = (await w.broker.request(mcp('s1', folder.id), 'note.read', target, {}, never())) as { requestId: string };
+    w.ended.add('s1');
+    w.broker.sessionClosed('s1');
+    expect(w.broker.get(pendingRead.requestId)?.state, 'the read of the closed session expired').toBe('expired');
+    expect(w.broker.get(pendingChange.requestId)?.state, 'the change stays open for the user').toBe('pending');
+    expect(w.broker.get(pendingChange.requestId)?.delivery, 'the record says that no decision reaches the session').toBe('failed');
+    const enqueue = vi.spyOn(w.delivery, 'enqueue');
+    const decided = await w.broker.decide(pendingChange.requestId, { allow: 'once' });
+    expect(decided.state, 'the user can still allow the change').toBe('allowed');
+    expect(change.performed.map((record) => record.requestId), 'the change ran at the decision').toEqual([pendingChange.requestId]);
+    expect(enqueue, 'no notice is queued for the closed session').not.toHaveBeenCalled();
+    expect(w.delivery.takeContext('s1'), 'no notice waits for the closed session').toEqual([]);
+    expect(w.broker.get(pendingChange.requestId)?.delivery, 'the delivery stays failed').toBe('failed');
+  });
+
+  it('cancels the queued notice of a decision when the session is closed before it read it', async () => {
+    const w = world(databaseFile().open(), { settings: { waitSeconds: 0, requestHours: 24 } });
+    const folder = w.tree.createFolder({ title: 'P' });
+    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    w.broker.register(owner('note.change').handler);
+    const pending = (await w.broker.request(mcp('s1', folder.id), 'note.change', { kind: 'note', id: 'n1', nodeId: leaf.id }, {}, never())) as { requestId: string };
+    w.ended.add('s1');
+    w.broker.sessionEnded('s1');
+    const enqueue = vi.spyOn(w.delivery, 'enqueue');
+    const cancel = vi.spyOn(w.delivery, 'cancel');
+    await w.broker.decide(pending.requestId, { deny: true });
+    expect(w.broker.get(pending.requestId)?.state, 'the user denied the change of the exited session').toBe('denied');
+    expect(enqueue.mock.calls.map(([notice]) => notice.recordId), 'the decision waits as a notice for a resume').toEqual([pending.requestId]);
+    w.broker.sessionClosed('s1');
+    expect(cancel, 'the close cancels the queued notice').toHaveBeenCalledWith(pending.requestId);
+    expect(w.delivery.takeContext('s1'), 'the notice of the decision is gone with the session').toEqual([]);
+    expect(w.broker.get(pending.requestId)?.delivery, 'its delivery failed').toBe('failed');
+  });
+
   it('adds no session grant when the process of the session ends while the allowed action runs', async () => {
     const w = world(databaseFile().open());
     const folder = w.tree.createFolder({ title: 'P' });

@@ -35,20 +35,20 @@ What took long: the order of a decision against the other ends of a request (an 
 | Hint "with the wait left" | the seconds left of the call | "The agent waits for your decision." while the call waits | the card does not know when a joined call started nor the profile's wait |
 | Recovery copy text of a removal | "kept for 30 days" (0046 decision 6) | "for 30 days unless the notes settings say otherwise" | the days are a notes setting |
 | Message of a refusal of `perform` | at most 500 characters in the table | cut to 500 characters | an owner's message can be longer; the table refuses it |
-| A dismissed item and an open item with the key of no pending request | not stated | a new request supersedes such an item and posts its own | the request id is the item id, so two requests cannot share an item |
-| Styles of the card | a stylesheet | inline styles with tokens | the row owns the two component files only |
+| A dismissed item and an open item with the key of no pending request | not stated | a new request supersedes such an item and posts its own | the request id is the item id, so requests never share an item |
+| Styles of the card | a stylesheet | inline styles with tokens | the row owns the component files and no stylesheet |
 
 ## Files outside my row that I touched
 
-In the build: none in production code. New test files next to the two components of my row: `renderer/panes/inbox/AccessRequestActions.test.ts` and `renderer/panes/session/AccessGrantsChip.test.ts`. In fix round 1: see that section. `docs/parity.md` is unchanged (no command id or binding changed).
+In the build: none in production code. New test files next to the components of my row: `renderer/panes/inbox/AccessRequestActions.test.ts` and `renderer/panes/session/AccessGrantsChip.test.ts`. In fix round 1: see that section. `docs/parity.md` is unchanged (no command id or binding changed).
 
 ## Verification
 
 | Command | Result |
 |---|---|
 | `pnpm typecheck` (host) | no error in a file of this row; the errors left are in `renderer/panes/TreePane.tsx` (`PANE_ICONS`) and `renderer/panes/inbox/InboxViewBar.test.ts` (`ViewSort`), files of sibling rows |
-| `vitest run` on `core/access/*.test.ts`, the two renderer tests and `core/inbox/plainText.test.ts` (host) | all pass |
-| `docker-suite.sh` on `core/access`, the two renderer tests, `m6Modules`, `m6ModuleGraph`, `notesModule`, `mountsModule`, `notesModuleGraph` | all pass but one: `m6Modules` "answers not_built ..." times out on a sibling's command and lists the access commands (Open question 2) |
+| `vitest run` on `core/access/*.test.ts`, the renderer tests of the card and the chip, and `core/inbox/plainText.test.ts` (host) | all pass |
+| `docker-suite.sh` on `core/access`, the renderer tests of the card and the chip, `m6Modules`, `m6ModuleGraph`, `notesModule`, `mountsModule`, `notesModuleGraph` | all pass but one: `m6Modules` "answers not_built ..." times out on a sibling's command and lists the access commands (Open question 2) |
 | `docker-suite.sh` (whole suite) | not run by the builder; the review ran it and found `renderer/panes/TerminalPane.test.ts` failing through the grants chip (fixed in fix round 1) |
 | `pnpm check:colours` | no colour literal outside the allowlist |
 | Mutation entries through `docker-mutate.sh` | every builder entry KILLED (the review ran the ones that had no result) |

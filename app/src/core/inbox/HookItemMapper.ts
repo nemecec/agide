@@ -1,14 +1,35 @@
-import type { SessionId, SessionInfo } from '../session/types';
+import { HOOK_APPROVAL_ORIGIN, isHeld } from '../hooks/approvals/heldItem';
+import { decideMode } from '../hooks/mode/modeRule';
+import type { GateRecorder } from '../hooks/types';
+import { PERMISSION_REQUEST_CLOSED } from '../session/status';
+import type { PermissionMode, SessionId, SessionInfo } from '../session/types';
 import type { TreeService } from '../tree/types';
 import { detailsFrom, firstSentence, inputHeadline, messageFrom, requestHash } from './itemText';
 import type { InboxItem, InboxService, NewItem } from './types';
 
 const SURFACE_TYPE = 'claude-session';
-const PERMISSION_ORIGINS = ['hook:PermissionRequest', 'hook:Notification:permission_prompt'];
+export const PERMISSION_ORIGINS = ['hook:PermissionRequest', 'hook:Notification:permission_prompt'];
 /** Items the user's return to the session resolves: hook-made status and input items. */
 const VIEW_ORIGINS = ['hook:Stop', 'hook:Notification:idle_prompt', 'hook:Notification:elicitation_dialog'];
 const OPEN = ['new', 'seen', 'snoozed'] as const;
 export const DEFAULT_STOP_MIN_TURN_MS = 20_000;
+/** `SessionEnd` reasons of an ordinary end (0021 section 3); any other reason is a failure when the app did not end the process. */
+const ORDINARY_END_REASONS = new Set(['prompt_input_exit', 'clear', 'resume', 'logout']);
+/** Exit codes of a CLI that ended on the app's SIGTERM or SIGKILL (the CLI runs `SessionEnd` and exits 143 on SIGTERM). */
+const SIGNAL_EXIT_CODES = new Set([143, 137]);
+/** The form of the CLI's `SessionEnd` reasons; the failure item shows another reason as `other`, since it is app text and a payload file can carry any text. */
+const END_REASON = /^[a-z_]{1,40}$/;
+
+/** The broker's view of a permission request it holds for the card (0043 section 4.2). */
+export interface HeldApprovals {
+  pending(sessionId: SessionId, toolName: string, input: unknown): { readonly openedAt: string; readonly expiresAt: string } | undefined;
+}
+
+/** The terminal-dialog reminders of 0043 section 4.2, which resolve on the session's next events. */
+export interface ReminderEvents {
+  handle(sessionId: SessionId, hookEvent: string, payload: Readonly<Record<string, unknown>>): void;
+  sessionExited(sessionId: SessionId): void;
+}
 
 export interface HookItemMapperDeps {
   readonly inbox: InboxService;
@@ -22,6 +43,18 @@ export interface HookItemMapperDeps {
   /** Size of the transcript file in bytes, for the item's anchor. */
   readonly transcriptSize?: (path: string) => number | undefined;
   readonly stopMinTurnMs?: number;
+  /** Permission requests the app holds for the card: their items carry the hold and the class of the call. */
+  readonly approvals?: HeldApprovals;
+  /** The app's own inspector record (0043 section 4.1), for the class of a held request that the inspector did not ask about. */
+  readonly gates?: GateRecorder;
+  readonly reminders?: ReminderEvents;
+  /**
+   * Policy: `SubagentStop` items for every session. Off by default; the subagents of app-started agents (stream-json
+   * sessions, such as swarm agents) always report.
+   */
+  readonly subagentItems?: boolean;
+  /** Policy: `Notification` types without a rule of their own make a low status item. Off by default (0021 section 3). */
+  readonly otherNotifications?: boolean;
 }
 
 type Payload = Record<string, unknown>;
@@ -38,18 +71,28 @@ const text = (value: unknown): string | undefined => (typeof value === 'string' 
  * Turns the hook payloads of a session into inbox items (0021 section 3). Agent-written text is cleaned at the
  * store; the mapper only shortens it. Hooks of sessions the app does not know still make items at the top level.
  */
+export { isHeld };
+
 export class HookItemMapper {
   private readonly turnStart = new Map<SessionId, number>();
   private readonly lastMessage = new Map<SessionId, string>();
   /** What the permission inspector decided for calls that ask, by request key, until the dialog shows up. */
   private readonly gateAsks = new Map<string, GateInfo>();
+  /** Subagents seen at `SubagentStart`, by session and agent id; others (the CLI's internal agents) never report. */
+  private readonly subagents = new Set<string>();
+  /** A `SessionEnd` reason waiting for the exit of its process, or an exit waiting for its `SessionEnd`; either order arrives. */
+  private readonly ends = new Map<SessionId, { readonly reason?: string; readonly appEnded?: boolean }>();
 
   constructor(private readonly deps: HookItemMapperDeps) {}
 
   handle(sessionId: SessionId, hookEvent: string, rawPayload: unknown): void {
     const payload: Payload = rawPayload !== null && typeof rawPayload === 'object' ? (rawPayload as Payload) : {};
+    this.deps.reminders?.handle(sessionId, hookEvent, payload);
     if (this.answersThroughControlChannel(sessionId, hookEvent, payload)) return;
     switch (hookEvent) {
+      case 'SessionStart':
+        this.ends.delete(sessionId);
+        return;
       case 'UserPromptSubmit':
         return this.promptSubmitted(sessionId, payload);
       case 'Stop':
@@ -64,7 +107,57 @@ export class HookItemMapper {
         return this.toolRan(sessionId, payload);
       case 'Notification':
         return this.notified(sessionId, payload);
+      case 'SubagentStart':
+        return this.subagentStarted(sessionId, payload);
+      case 'SubagentStop':
+        return this.subagentStopped(sessionId, payload);
+      case 'SessionEnd':
+        return this.sessionEnded(sessionId, payload);
+      case PERMISSION_REQUEST_CLOSED:
+        return this.closedInTerminal(sessionId, payload);
       default:
+    }
+  }
+
+  /**
+   * The session's process ended; `signal` or an exit code of a signal means the app (or the system) ended it. Its
+   * permission dialogs ended with it, so their items are resolved.
+   */
+  exited(sessionId: SessionId, exitCode: number | null, signal: string | null): void {
+    this.deps.reminders?.sessionExited(sessionId);
+    this.resolvePermissions(sessionId);
+    const appEnded = signal !== null || (exitCode !== null && SIGNAL_EXIT_CODES.has(exitCode));
+    const reason = this.ends.get(sessionId)?.reason;
+    if (reason === undefined) {
+      this.ends.set(sessionId, { appEnded });
+      return;
+    }
+    this.ends.delete(sessionId);
+    if (!appEnded) this.postEnd(sessionId, reason);
+  }
+
+  /** A mode the session reported over `http` (0043 section 4.3): a `bypassPermissions` its launch did not have raises a high alert. */
+  modeReported(sessionId: SessionId, mode: PermissionMode, launchMode: PermissionMode): void {
+    if (!decideMode(mode, launchMode).alert) return;
+    this.post(sessionId, {
+      kind: 'alert',
+      urgency: 'high',
+      origin: 'hooks:mode_bypass',
+      message: messageFrom(`The session reports the mode bypassPermissions; it was launched with ${launchMode}`),
+      details: 'Permission prompts are off in this session. The mode is not stored for its next launch.',
+      textAuthor: 'app',
+      payload: { mode, launchMode },
+      dedupeKey: `mode:bypass:${sessionId}`,
+    });
+  }
+
+  /**
+   * Held approvals live in the broker's memory and end with the app, so an open item of one at start answers nothing:
+   * the CLI's request closed with the app and its dialog decides.
+   */
+  dropStaleHolds(): void {
+    for (const item of this.deps.inbox.list({ states: OPEN, kinds: ['approval'] })) {
+      if (item.origin === HOOK_APPROVAL_ORIGIN && isHeld(item.payload)) this.deps.inbox.resolve(item.id, 'superseded');
     }
   }
 
@@ -81,6 +174,8 @@ export class HookItemMapper {
   forget(sessionId: SessionId): void {
     this.turnStart.delete(sessionId);
     this.lastMessage.delete(sessionId);
+    this.ends.delete(sessionId);
+    for (const key of [...this.subagents]) if (key.startsWith(`${sessionId}:`)) this.subagents.delete(key);
     for (const key of [...this.gateAsks.keys()]) if (key.startsWith(`${sessionId}:`)) this.gateAsks.delete(key);
   }
 
@@ -170,14 +265,85 @@ export class HookItemMapper {
     const gate = this.gateAsks.get(key);
     this.gateAsks.delete(key);
     const gateTitle = gate === undefined ? undefined : `Approve: ${gate.classId}${gate.audience === undefined ? '' : ` to ${gate.audience}`}`;
+    const hold = this.deps.approvals?.pending(sessionId, tool, input);
+    const classId = hold === undefined || gate !== undefined ? undefined : this.classOf(sessionId, payload);
     this.post(sessionId, {
       kind: 'approval',
       origin: 'hook:PermissionRequest',
       message: messageFrom(gateTitle ?? (headline ? `Wants to run ${tool}: ${headline}` : `Wants to run ${tool}`)),
       ...(input === undefined ? {} : { details: detailsFrom(JSON.stringify(input, null, 2)) }),
       textAuthor: 'agent',
-      payload: { toolName: tool, ...(input === undefined ? {} : { toolInput: input }), ...(gate === undefined ? {} : { gate }) },
+      payload: {
+        toolName: tool,
+        ...(input === undefined ? {} : { toolInput: input }),
+        ...(gate === undefined ? {} : { gate }),
+        ...(hold === undefined ? {} : { hold: { expiresAt: hold.expiresAt } }),
+        ...(classId === undefined ? {} : { classId }),
+      },
       dedupeKey: `perm:${sessionId}:${requestHash(tool, input)}`,
+    });
+  }
+
+  /** The class the app's inspector gives the call, from the same record it computes for `PreToolUse`. */
+  private classOf(sessionId: SessionId, payload: Payload): string | undefined {
+    const record = this.deps.gates?.record(sessionId, { ...payload, hook_event_name: 'PreToolUse' })?.['agide_gate'];
+    return record !== null && typeof record === 'object' ? text((record as Payload)['classId']) : undefined;
+  }
+
+  /** The CLI closed a held request with no tool run and no end of turn after it: the user refused in the terminal. */
+  private closedInTerminal(sessionId: SessionId, payload: Payload): void {
+    const closed = payload['agide_approval'];
+    const itemId = closed !== null && typeof closed === 'object' ? text((closed as Payload)['itemId']) : undefined;
+    const item = itemId === undefined ? undefined : this.deps.inbox.get(itemId);
+    if (item === undefined || item.sessionId !== sessionId || item.origin !== 'hook:PermissionRequest' || item.state === 'done') return;
+    this.deps.inbox.resolve(item.id, 'superseded');
+  }
+
+  private subagentStarted(sessionId: SessionId, payload: Payload): void {
+    const agentId = text(payload['agent_id']);
+    if (agentId !== undefined) this.subagents.add(`${sessionId}:${agentId}`);
+  }
+
+  private subagentStopped(sessionId: SessionId, payload: Payload): void {
+    const agentId = text(payload['agent_id']);
+    if (agentId === undefined || !this.subagents.delete(`${sessionId}:${agentId}`)) return;
+    const appAgent = this.deps.sessions.get(sessionId)?.launchPath === 'stream-json';
+    if (!appAgent && this.deps.subagentItems !== true) return;
+    const last = text(payload['last_assistant_message']);
+    this.post(sessionId, {
+      kind: 'status',
+      origin: 'hook:SubagentStop',
+      message: last === undefined ? 'Subagent finished' : messageFrom(firstSentence(last)) || 'Subagent finished',
+      ...(last === undefined ? {} : { details: detailsFrom(last) }),
+      textAuthor: 'agent',
+      payload: { agentId },
+      dedupeKey: `subagent:${sessionId}:${agentId}`,
+    });
+  }
+
+  private sessionEnded(sessionId: SessionId, payload: Payload): void {
+    const given = text(payload['reason']);
+    const reason = given !== undefined && END_REASON.test(given) ? given : 'other';
+    if (ORDINARY_END_REASONS.has(reason)) {
+      this.ends.delete(sessionId);
+      return;
+    }
+    const appEnded = this.ends.get(sessionId)?.appEnded;
+    if (appEnded === undefined) {
+      this.ends.set(sessionId, { reason });
+      return;
+    }
+    this.ends.delete(sessionId);
+    if (!appEnded) this.postEnd(sessionId, reason);
+  }
+
+  private postEnd(sessionId: SessionId, reason: string): void {
+    this.post(sessionId, {
+      kind: 'failure',
+      origin: 'hook:SessionEnd',
+      message: messageFrom(`Session ended: ${reason}`),
+      textAuthor: 'app',
+      dedupeKey: `sessionend:${sessionId}`,
     });
   }
 
@@ -272,7 +438,18 @@ export class HookItemMapper {
           dedupeKey: `authfail:${sessionId}`,
         });
         return;
+      case 'auth_success':
+        return;
       default:
+        if (this.deps.otherNotifications !== true) return;
+        this.post(sessionId, {
+          kind: 'status',
+          urgency: 'low',
+          origin: `hook:Notification:${type ?? 'unknown'}`.slice(0, 64),
+          message: messageFrom(message ?? type ?? 'Notification'),
+          textAuthor: 'agent',
+          dedupeKey: `note:${sessionId}:${type ?? 'unknown'}`,
+        });
     }
   }
 

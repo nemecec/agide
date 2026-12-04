@@ -2,8 +2,13 @@ import { mkdirSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { CommandError, requireInScope, type Caller } from '../../core/commands/index';
+import { withCloseSignals } from '../../core/hooks/approvals/closeSignal';
+import { withLaunchWaits } from '../../core/hooks/approvals/launchWait';
+import type { HeldApprovalBroker } from '../../core/hooks/approvals/HeldApprovalBroker';
+import { createHookCommandHandlers } from '../../core/hooks/approvals/hookCommandHandlers';
 import { readUserSandbox } from '../../core/hooks/httpHookSettings';
 import { registerHookCommands, resolveHookSettings, type HookEndpoint } from '../../core/hooks/index';
+import { SessionModeSource } from '../../core/hooks/mode/SessionModeSource';
 import { AgentWritableStore, createIsolationProviders, createProfileHostTools, registerIsolationCommands, setHostTools, type McpEndpoint } from '../../core/isolation/index';
 import { readIsolationOptions } from '../../core/isolation/providerOptions';
 import type { AppMcpServer } from '../../core/mcp/index';
@@ -13,6 +18,11 @@ import { profilePaths, type ProfileService } from '../../core/profile/index';
 import { databaseFile } from '../../core/store/index';
 import { taskBaseDir } from '../../core/tasks/index';
 import {
+  AGENT_TEXT_MAX,
+  AGENT_TEXT_PREFIX,
+  agentLine,
+  agentTargetRefusal,
+  agentTextRefusal,
   claudeArgsFromEnv,
   defaultSessionCwd,
   profileLaunchSpec,
@@ -40,7 +50,16 @@ const permissionMode = z.enum(['default', 'acceptEdits', 'plan', 'auto', 'bypass
  */
 export async function init(
   ctx: ModuleContext,
-  deps: { tree: TreeService; mcp: AppMcpServer; hooks: HookEndpoint; profile: ProfileService; permissions: PermissionService; launch: LaunchContributors; streams?: StreamSpawner },
+  deps: {
+    tree: TreeService;
+    mcp: AppMcpServer;
+    hooks: HookEndpoint;
+    approvals: HeldApprovalBroker;
+    profile: ProfileService;
+    permissions: PermissionService;
+    launch: LaunchContributors;
+    streams?: StreamSpawner;
+  },
 ): Promise<ModuleHandle<SessionService>> {
   const { tree, mcp, permissions } = deps;
   const launchArgs = claudeArgsFromEnv();
@@ -87,7 +106,9 @@ export async function init(
     mcpConfig: (session, endpoint) => mcpConfig(mcp, session, leafOf(session.id), endpoint),
     // Hooks post to the app's endpoint under the profile's transport (0043 section 4.1); the Bash sandbox of the profile
     // or of the user's own settings decides the loopback entry, and the gate of each launch feeds the `GateRecorder`.
-    hookEndpoint: deps.hooks,
+    // The broker's close signal of a held request reaches the status machine and the mapper with the hooks, and the
+    // broker holds each session's requests for the wait its launch wrote into the entry timeout (section 4.2).
+    hookEndpoint: withLaunchWaits(withCloseSignals(deps.hooks, deps.approvals), deps.approvals),
     hookSettings: () => resolveHookSettings(deps.profile.settings().hooks),
     bashSandbox: (_session, capabilities) => isBashSandboxed(permissions.settings(), capabilities),
     userSandbox: (profile) => readUserSandbox(profile.claudeConfigDir),
@@ -186,6 +207,10 @@ export async function init(
     }
   };
 
+  // The reported mode of each session (0043 section 4.3) from its authenticated hook requests; it goes on the bus for
+  // the mode chip and the bypass alert, and `session_get` carries the latest one for a window that did not see it.
+  const modes = new SessionModeSource({ endpoint: deps.hooks, sessions, emit: (event) => ctx.events.emit(event) });
+
   const unregister = [
     ctx.commands.register({
       id: 'session_create',
@@ -261,14 +286,33 @@ export async function init(
     ctx.commands.register({
       id: 'session_send_text',
       title: 'Send text to Claude session',
-      description: 'Types the text as a prompt into a running Claude session in the caller\'s folder and submits it.',
-      input: z.object({ sessionId: z.string().min(1), text: z.string().min(1) }),
+      description:
+        `Types the text as a prompt into another running Claude session in the caller's folder and submits it. The text holds at most ${AGENT_TEXT_MAX} UTF-16 code units. For an agent the app types the line behind the prefix "${AGENT_TEXT_PREFIX.trim()}", so a slash command or a ! or # prefix is plain prompt text. The text holds no control, format or separator character other than the zero width joiner and non-joiner, and no lone surrogate (such as an escape, a tab, a newline, a bidirectional mark, a tag character or the line or paragraph separator); a stream-json session takes a newline. The target is another session that is idle, has no permission request open, has no subagent that runs (terminal sessions) and is not still taking an earlier text (terminal sessions). The reply says why a text was not sent.`,
+      input: z.object({ sessionId: z.string().min(1), text: z.string().min(1).max(AGENT_TEXT_MAX, `the text holds at most ${AGENT_TEXT_MAX} UTF-16 code units`) }),
       ui: false,
       mcp: true,
       run: ({ sessionId, text }, { caller }) =>
-        guarded(() => {
-          scoped(caller, sessionId);
-          sessions.sendText(sessionId, text);
+        guarded(async () => {
+          const session = scoped(caller, sessionId);
+          if (caller.kind !== 'mcp') {
+            void sessions.sendText(sessionId, text);
+            return { sent: true };
+          }
+          // No agent answers a permission request or presses a key in a terminal (0043 sections 7 and 16); the user types freely.
+          // A subagent counts for a terminal session only: the dialogs of a stream-json session go through the app, where no Enter reaches them.
+          const targetRefusal = (): string | undefined => {
+            const target = sessions.get(sessionId);
+            return target === undefined
+              ? 'the session is gone'
+              : agentTargetRefusal(caller.sessionId, target, {
+                  dialogOpen: deps.approvals.holdsDialog(sessionId),
+                  subagentRunning: target.launchPath === 'pty' && sessions.subagentRunning(sessionId),
+                });
+          };
+          const refusal = agentTextRefusal(text, session.launchPath) ?? targetRefusal();
+          if (refusal !== undefined) throw new CommandError('refused', refusal);
+          const delivery = await sessions.sendText(sessionId, agentLine(text), targetRefusal);
+          if (!delivery.sent) throw new CommandError('refused', `${delivery.typed ? 'the text was typed but not submitted' : 'the text was not sent'}: ${delivery.reason}`);
           return { sent: true };
         }),
     }),
@@ -310,11 +354,11 @@ export async function init(
     ctx.commands.register({
       id: 'session_get',
       title: 'Get Claude session',
-      description: 'Returns one Claude session: folder, title, working directory, status.',
+      description: 'Returns one Claude session: folder, title, working directory, status, and the permission mode it reported last.',
       input: sessionRef,
       ui: false,
       mcp: true,
-      run: ({ sessionId }, { caller }) => guarded(() => scoped(caller, sessionId)),
+      run: ({ sessionId }, { caller }) => guarded(() => modes.withReport(scoped(caller, sessionId))),
     }),
     ctx.commands.register({
       id: 'session_list',
@@ -331,8 +375,17 @@ export async function init(
   ];
 
   unregister.push(...registerIsolationCommands(ctx.commands, { providers, profile: deps.profile }));
-  // `session_set_mode` and `hook_approval_answer` answer `not_built` until w-approvals fills their handlers here (0043 section 5).
-  unregister.push(registerHookCommands(ctx.commands));
+  unregister.push(
+    () => modes.dispose(),
+    registerHookCommands(
+      ctx.commands,
+      createHookCommandHandlers({
+        approvals: deps.approvals,
+        sessions,
+        resolveMode: (request) => resolveMode(permissions, { ...request, capabilities: providerOf().capabilities }),
+      }),
+    ),
+  );
 
   return {
     service: sessions,

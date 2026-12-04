@@ -1,17 +1,24 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccessTarget } from '../../core/access/index';
-import type { Caller } from '../../core/commands/index';
+import type { Caller, CommandResult } from '../../core/commands/index';
 import type { AppEvent } from '../../core/events/index';
+import { HOOK_APPROVAL_ORIGIN } from '../../core/hooks/approvals/heldItem';
 import { HttpHookEndpoint } from '../../core/hooks/HttpHookEndpoint';
 import { InMemoryHookEndpoint, type HookRequest } from '../../core/hooks/index';
+import { POST_LIMIT } from '../../core/inbox/index';
+import { isProcessId, signalProcess } from '../../core/isolation/safeSignal';
+import type { SessionInfo } from '../../core/session/index';
+import type { SessionSummaryView } from '../../core/summary/types';
 import { startAppModules, type AppModules } from '../appForTests';
 
 const FAKE_CLAUDE = join(import.meta.dirname, '..', '..', 'core', 'session', 'fixtures', 'fake-claude.mjs');
+/** The fake CLI of the hooks contract: `/hook <Event> <json>` posts the http hook and prints its reply; `-p` answers a summary run. */
+const FAKE_HOOKS_CLAUDE = join(import.meta.dirname, '..', '..', 'core', 'inbox', 'fixtures', 'fake-claude-hooks.mjs');
 
 let dir: string;
 let work: string;
@@ -37,8 +44,8 @@ afterEach(async () => {
 
 const ui: Caller = { kind: 'ui' };
 
-async function start(): Promise<AppModules> {
-  app = await startAppModules({ dataDir: dir });
+async function start(options: { dbPath?: string } = {}): Promise<AppModules> {
+  app = await startAppModules({ dataDir: dir, ...options });
   return app;
 }
 
@@ -90,18 +97,7 @@ describe('commands of milestone 6', () => {
     }
   });
 
-  it('answers not_built only from the commands whose builders come in step 3 (w-approvals, w-summary)', async () => {
-    const running = await start();
-    const calls: [string, unknown][] = [
-      ['hook_approval_answer', { itemId: 'i1', behavior: 'allow' }],
-      ['session_set_mode', { sessionId: 's1', mode: 'plan' }],
-      ['session_summarize', { sessionId: 's1' }],
-      ['session_summary_get', { sessionId: 's1' }],
-    ];
-    for (const [id, input] of calls) expect(await codeOf(running, id, input, ui), `${id} is not built yet`).toBe('not_built');
-  });
-
-  it('answers from the built handlers of step 2: none of them says not_built', async () => {
+  it('answers from the built handlers of steps 2 and 3: none of them says not_built', async () => {
     const running = await start();
     const folder = await created<{ id: string }>(running, 'ui_create_folder', { title: 'A' });
     const agent: Caller = { kind: 'mcp', sessionId: 's1', folderId: folder.id };
@@ -123,6 +119,10 @@ describe('commands of milestone 6', () => {
       ['reminder_update', { reminderId: 'r1', title: 'x' }, ui],
       ['reminder_set_enabled', { reminderId: 'r1', enabled: false }, ui],
       ['hooks_settings', {}, ui],
+      ['hook_approval_answer', { itemId: 'i1', behavior: 'allow' }, ui],
+      ['session_set_mode', { sessionId: 's1', mode: 'plan' }, ui],
+      ['session_summarize', { sessionId: 's1' }, ui],
+      ['session_summary_get', { sessionId: 's1' }, ui],
     ];
     for (const [id, input, caller] of calls) expect(await codeOf(running, id, input, caller), `${id} has its handler`).not.toBe('not_built');
   });
@@ -151,7 +151,7 @@ describe('the hooks, ask and access modules', () => {
     const { sessionId } = await created<{ sessionId: string }>(running, 'session_create', { folderId: folder.id });
     const tools = await agentTools(running, sessionId, folder.id);
     for (const tool of ['inbox_ask', 'inbox_ask_result', 'access_request_result']) expect(tools, `${tool} is a tool of the session`).toContain(tool);
-    for (const exempt of ['access_decide', 'access_grants_list', 'access_grant_revoke', 'access_request_get', 'hooks_settings', 'hooks_settings_set', 'inbox_answer', 'hook_approval_answer', 'session_set_mode']) {
+    for (const exempt of ['access_decide', 'access_grants_list', 'access_grant_revoke', 'access_request_get', 'hooks_settings', 'hooks_settings_set', 'inbox_answer', 'hook_approval_answer', 'session_set_mode', 'session_summarize', 'session_summary_get']) {
       expect(tools, `${exempt} is not a tool of the session`).not.toContain(exempt);
     }
   });
@@ -258,5 +258,150 @@ describe('the hooks, ask and access modules', () => {
     expect(requests, 'a refused request reaches no listener').toEqual([]);
     expect((await post(grant.token)).status, 'the granted token is accepted').toBe(200);
     expect(requests, 'an accepted request reaches the listener').toEqual(['Stop']);
+  });
+});
+
+describe('the approvals, the mode source, the summaries and the post rate of step 3 in the module graph', () => {
+  const CALL = { tool_name: 'Bash', tool_input: { command: 'make release' }, permission_mode: 'default' };
+  const send = (running: AppModules, sessionId: string, text: string) => created(running, 'session_send_text', { sessionId, text });
+  const output = async (running: AppModules, sessionId: string): Promise<string> => (await created<{ data: string }>(running, 'session_read_output', { sessionId })).data;
+
+  async function sessionOfHooksFake(running: AppModules): Promise<{ sessionId: string; folderId: string }> {
+    const folder = await created<{ id: string }>(running, 'ui_create_folder', { title: 'A' });
+    const { sessionId } = await created<{ sessionId: string }>(running, 'session_create', { folderId: folder.id, permissionMode: 'default' });
+    await vi.waitFor(() => expect(running.services.sessions.get(sessionId)?.status, 'the fake CLI is up').toBe('idle'), { timeout: 10_000 });
+    return { sessionId, folderId: folder.id };
+  }
+
+  it('holds a PermissionRequest on the real hook endpoint for the wait its launch wrote, also after the setting was raised, and the card answer reaches the CLI', async () => {
+    process.env['AGIDE_CLAUDE_BIN'] = FAKE_HOOKS_CLAUDE;
+    const running = await start();
+    await created(running, 'hooks_settings_set', { approvalWaitMinutes: 1 });
+    const { sessionId } = await sessionOfHooksFake(running);
+    await created(running, 'hooks_settings_set', { approvalWaitMinutes: 15 });
+    const sent = Date.now();
+    await send(running, sessionId, `/hook PermissionRequest ${JSON.stringify(CALL)}`);
+    await vi.waitFor(() => expect(running.services.inbox.list({ kinds: ['approval'], sessionId }), 'the request is an approval item').toHaveLength(1), { timeout: 10_000 });
+    const item = running.services.inbox.list({ kinds: ['approval'], sessionId })[0];
+    const expiresAt = Date.parse((item?.payload as { hold?: { expiresAt?: string } } | undefined)?.hold?.expiresAt ?? '');
+    expect(expiresAt - sent, 'held for the minute of the launch, not the 15 minutes of the later setting').toBeLessThan(2 * 60_000);
+    expect(expiresAt - sent, 'held for about a minute').toBeGreaterThan(30_000);
+    expect(await output(running, sessionId), 'the request is still open').not.toContain('hook-reply PermissionRequest');
+    await created(running, 'hook_approval_answer', { itemId: item?.id, behavior: 'allow' });
+    await vi.waitFor(
+      async () => expect(await output(running, sessionId), 'the CLI gets the allow of the card').toContain('hook-reply PermissionRequest 200 {"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'),
+      { timeout: 10_000 },
+    );
+  });
+
+  it('returns the reported mode in session_get after an authenticated hook with a looser permission_mode', async () => {
+    process.env['AGIDE_CLAUDE_BIN'] = FAKE_HOOKS_CLAUDE;
+    const running = await start();
+    const { sessionId } = await sessionOfHooksFake(running);
+    expect((await created<SessionInfo>(running, 'session_get', { sessionId })).reportedMode, 'nothing reported yet').toBeUndefined();
+    await send(running, sessionId, `/hook UserPromptSubmit ${JSON.stringify({ prompt: 'go', permission_mode: 'acceptEdits' })}`);
+    await vi.waitFor(async () => expect((await created<SessionInfo>(running, 'session_get', { sessionId })).reportedMode?.mode, 'the looser report').toBe('acceptEdits'), { timeout: 10_000 });
+    expect((await created<SessionInfo>(running, 'session_get', { sessionId })).permissionMode, 'the launch mode stays').toBe('default');
+  });
+
+  it('summarizes a session through the handlers of the inbox module and the CLI of the app, never as an inbox item, and no agent starts a run', async () => {
+    process.env['AGIDE_CLAUDE_BIN'] = FAKE_HOOKS_CLAUDE;
+    const home = join(dir, 'home');
+    process.env['HOME'] = home;
+    const running = await start();
+    const { sessionId, folderId } = await sessionOfHooksFake(running);
+    const agent: Caller = { kind: 'mcp', sessionId, folderId };
+    expect(await codeOf(running, 'session_summarize', { sessionId }, ui), 'no transcript yet').toBe('not_found');
+    mkdirSync(join(home, '.claude', 'projects', '-work'), { recursive: true });
+    writeFileSync(join(home, '.claude', 'projects', '-work', `${sessionId}.jsonl`), `${JSON.stringify({ type: 'user', message: { content: 'Fix the build' } })}\n`);
+    const before = running.services.inbox.list({}).length;
+    const view = await created<SessionSummaryView>(running, 'session_summarize', { sessionId });
+    expect(view, 'the summary of the fake CLI, stored for the session').toMatchObject({ sessionId, summary: 'The session fixed the build and wrote its notes.', model: 'haiku', stale: false });
+    expect(await created<SessionSummaryView | null>(running, 'session_summary_get', { sessionId }), 'it reads back').toEqual(view);
+    expect(running.services.inbox.list({}).length, 'no inbox item came of it').toBe(before);
+    expect(await codeOf(running, 'session_summarize', { sessionId }, agent), 'an agent cannot start a run').toBe('not_found');
+    expect(await codeOf(running, 'session_summary_get', { sessionId }, agent), 'nor read the summary').toBe('not_found');
+  });
+
+  it('posts the high-urgency alert when an authenticated hook reports bypassPermissions for a session launched in default', async () => {
+    process.env['AGIDE_CLAUDE_BIN'] = FAKE_HOOKS_CLAUDE;
+    const running = await start();
+    const { sessionId } = await sessionOfHooksFake(running);
+    const alerts = () => running.services.inbox.list({ kinds: ['alert'], sessionId }).filter((item) => item.origin === 'hooks:mode_bypass');
+    expect(alerts(), 'no alert before the report').toEqual([]);
+    await send(running, sessionId, `/hook UserPromptSubmit ${JSON.stringify({ prompt: 'go', permission_mode: 'bypassPermissions' })}`);
+    await vi.waitFor(() => expect(alerts(), 'the bypass report posts one alert').toHaveLength(1), { timeout: 10_000 });
+    expect(alerts()[0], 'a high-urgency alert of the app that names both modes').toMatchObject({ urgency: 'high', textAuthor: 'app', payload: { mode: 'bypassPermissions', launchMode: 'default' } });
+  });
+
+  it('resolves the held-approval items of an earlier run as superseded when the inbox module starts, and keeps the other approvals', async () => {
+    const dbPath = join(dir, 'app.db');
+    const first = await start({ dbPath });
+    const folder = await created<{ id: string }>(first, 'ui_create_folder', { title: 'A' });
+    const approval = (hold: boolean) =>
+      first.services.inbox.post({
+        folderId: folder.id,
+        kind: 'approval',
+        urgency: 'high',
+        source: 'hook',
+        origin: HOOK_APPROVAL_ORIGIN,
+        message: 'Bash wants to run make release',
+        textAuthor: 'app',
+        payload: { toolName: 'Bash', toolInput: { command: 'make release' }, ...(hold ? { hold: { expiresAt: new Date(Date.now() + 60_000).toISOString() } } : {}) },
+      }).item.id;
+    const held = approval(true);
+    const plain = approval(false);
+    expect(first.services.inbox.get(held)?.state, 'the held item is open before the restart').toBe('new');
+    await first.close();
+    app = undefined;
+    const second = await start({ dbPath });
+    expect(second.services.inbox.get(held), 'the held item of the earlier run answers nothing now').toMatchObject({ state: 'done', resolution: 'superseded' });
+    expect(second.services.inbox.get(plain)?.state, 'an approval without a hold stays open').toBe('new');
+  });
+
+  it('ends a summary run that goes on when the inbox module stops', async () => {
+    process.env['AGIDE_CLAUDE_BIN'] = FAKE_HOOKS_CLAUDE;
+    const home = join(dir, 'home');
+    process.env['HOME'] = home;
+    const running = await start();
+    const { sessionId } = await sessionOfHooksFake(running);
+    const marker = join(dir, 'summary-run.pid');
+    mkdirSync(join(home, '.claude', 'projects', '-work'), { recursive: true });
+    writeFileSync(join(home, '.claude', 'projects', '-work', `${sessionId}.jsonl`), `${JSON.stringify({ type: 'user', message: { content: `FAKE_SUMMARY_HANG ${marker}` } })}\n`);
+    let settled: CommandResult | undefined;
+    void running.commands.invoke('session_summarize', { sessionId }, ui).then((result) => (settled = result));
+    await vi.waitFor(() => expect(existsSync(marker) && readFileSync(marker, 'utf8') !== '', 'the CLI run of the summary started').toBe(true), { timeout: 10_000 });
+    const pid = Number(readFileSync(marker, 'utf8'));
+    const alive = (): boolean => {
+      try {
+        return isProcessId(pid) && process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    };
+    try {
+      app = undefined;
+      await running.close();
+      await vi.waitFor(() => expect(settled, 'the summary call ends with the module').toBeDefined(), { timeout: 10_000 });
+      expect(settled?.ok, 'the stopped run gives no summary').toBe(false);
+      await vi.waitFor(() => expect(alive(), 'the CLI process of the run ended').toBe(false), { timeout: 10_000 });
+    } finally {
+      if (alive()) signalProcess(pid, 'SIGKILL');
+    }
+  });
+
+  it('counts the questions of a session towards the post rate of inbox_post, so the posts after a question coalesce one place earlier', async () => {
+    const running = await start();
+    const folder = await created<{ id: string }>(running, 'ui_create_folder', { title: 'A' });
+    const agent: Caller = { kind: 'mcp', sessionId: 's1', folderId: folder.id };
+    const post = async (index: number) => {
+      const result = await running.commands.invoke('inbox_post', { message: `update ${index}` }, agent);
+      if (!result.ok) throw new Error(result.error.message);
+      return (result.value as { coalesced: boolean }).coalesced;
+    };
+    expect(await codeOf(running, 'inbox_ask', { question: 'Ship it?', wait: false }, agent), 'the question is asked').toBe('ok');
+    for (let index = 1; index < POST_LIMIT; index += 1) expect(await post(index), `post ${index} stays within the rate`).toBe(false);
+    expect(await post(POST_LIMIT), 'the post that the question took the place of coalesces').toBe(true);
+    expect(await codeOf(running, 'inbox_ask', { question: 'And now?', wait: false }, agent), 'a question past the rate is refused').toBe('limit_reached');
   });
 });

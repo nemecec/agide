@@ -7,8 +7,15 @@
 //   /exit            runs SessionEnd and exits 0
 //   /perm            runs PermissionRequest and waits for "y"
 //   /subagent        runs SubagentStart and SubagentStop
+//   /bgperm          a background subagent asks for a permission: runs UserPromptSubmit, SubagentStart and
+//                    PermissionRequest with its agent_id and waits for "y"; the answer runs the agent's PostToolUse
+//                    and SubagentStop
+//   /mainstop        while that dialog shows: the main loop ends its turn (Stop that lists the agent in
+//                    background_tasks); the dialog stays
 //   any other text   runs UserPromptSubmit, prints "echo: <text>", runs Stop
-// A resize prints "size=<cols>x<rows>". FAKE_CLAUDE_IGNORE_TERM=1 ignores SIGTERM.
+// Any line answers an open dialog, as the Enter on the focused option does in the CLI.
+// A resize prints "size=<cols>x<rows>". FAKE_CLAUDE_IGNORE_TERM=1 ignores SIGTERM. FAKE_CLAUDE_EXIT_AT_START=1 exits
+// with 1 before SessionStart.
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs';
 
@@ -54,6 +61,7 @@ function runHooks(event, extra = {}) {
   }
 }
 
+if (process.env.FAKE_CLAUDE_EXIT_AT_START === '1') process.exit(1);
 if (process.env.FAKE_CLAUDE_IGNORE_TERM === '1') process.on('SIGTERM', () => {});
 const size = () => `size=${process.stdout.columns}x${process.stdout.rows}\r\n`;
 process.stdout.on('resize', () => process.stdout.write(size()));
@@ -67,6 +75,8 @@ runHooks('SessionStart', { source: resumed ? 'resume' : 'startup' });
 
 let line = '';
 let awaitingPermission = false;
+/** The agent id of the background subagent whose dialog shows. */
+let background;
 process.stdin.on('data', (chunk) => {
   for (const ch of chunk.replace(/\x1b\[20[01]~/g, '')) {
     if (ch !== '\r') {
@@ -75,9 +85,23 @@ process.stdin.on('data', (chunk) => {
     }
     const text = line;
     line = '';
-    if (awaitingPermission) {
+    if (awaitingPermission && background !== undefined && text === '/mainstop') {
+      runHooks('Stop', { last_assistant_message: 'The background agent works on.', background_tasks: [{ id: background, type: 'subagent', status: 'running', description: 'Write a file' }] });
+    } else if (awaitingPermission) {
       awaitingPermission = false;
       process.stdout.write('allowed\r\n> ');
+      if (background !== undefined) {
+        runHooks('PostToolUse', { tool_name: 'Write', agent_id: background });
+        runHooks('SubagentStop', { agent_id: background, background_tasks: [] });
+        background = undefined;
+      }
+    } else if (text === '/bgperm') {
+      background = 'b1';
+      runHooks('UserPromptSubmit', { prompt: text });
+      runHooks('SubagentStart', { agent_id: background, agent_type: 'general-purpose' });
+      runHooks('PermissionRequest', { tool_name: 'Write', agent_id: background });
+      awaitingPermission = true;
+      process.stdout.write('Allow? ');
     } else if (text === '/exit') {
       runHooks('SessionEnd');
       void posts.then(() => process.exit(0));

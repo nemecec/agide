@@ -4,8 +4,12 @@
 //                open; the session replies with the option id (delivery in_call)
 //   pty-later    the same session asks with wait false and ends its turn; the script answers; the app types the fixed
 //                notice into the idle terminal and the agent reads the answer with inbox_ask_result (notice, then read)
-//   approval     the same session runs a Bash command that needs a permission; the script allows the held
-//                PermissionRequest from the card through hook_approval_answer (skipped while that command is not built)
+//   approval     another PTY session, launched in the mode default so that each Bash command asks and with an
+//                approval wait of a minute, runs a command for each case: the script allows the first held
+//                PermissionRequest from the card, denies the next with a message the agent repeats, and leaves the
+//                last to the wait, after which the terminal dialog decides: the reminder item appears, the script
+//                answers the dialog with Enter and the reminder closes. Then a Shift+Tab in the terminal moves the session to acceptEdits: the report shows on the bus,
+//                is not stored, and session_set_mode keeps it
 //   stream-call  a one-agent Haiku swarm (a stream-json session) asks with options and waits; the script answers in
 //                the call; the agent's reply carries the option id
 //   stream-later a one-agent Haiku swarm asks with wait false and then runs a short sleep; the script answers during
@@ -34,6 +38,11 @@ const PROMPT_CALL = `Call ${TOOL} with exactly this input: ${JSON.stringify({ qu
 const PROMPT_LATER = `Call ${TOOL} with exactly this input: ${JSON.stringify({ question: 'Which size should the button be?', options: [{ id: 'small', label: 'Small' }, { id: 'large', label: 'Large' }], wait: false })}. Then reply with just: asked. When you are told later that the answer is ready, read it with inbox_ask_result and reply with just the option id.`;
 const APPROVAL_MARK = 'approved-from-card';
 const PROMPT_APPROVAL = `Run this Bash command and nothing else: echo ${APPROVAL_MARK} > approval.txt. Then reply with just: done`;
+const DENY_MESSAGE = 'Use the release script instead';
+const PROMPT_DENY = 'Run this Bash command and nothing else: echo denied > denied.txt. If it is denied, reply with just the message you were given, word for word.';
+const PROMPT_EXPIRY = 'Run this Bash command and nothing else: echo expired > expired.txt. Then reply with just: done';
+const PROMPT_MODE = 'Reply with just: ok';
+const TURN_MS = 420_000;
 const AGENT_PROMPT = `Call ${TOOL} with exactly this input: ${JSON.stringify({ question: 'Which shape?', options: [{ id: 'round', label: 'Round' }, { id: 'square', label: 'Square' }] })}. Wait for its result, then reply with just the option id it returned. Use no other tool.`;
 const AGENT_LATER_PROMPT = `Call ${TOOL} with exactly this input: ${JSON.stringify({ question: 'Which edge?', options: [{ id: 'sharp', label: 'Sharp' }, { id: 'soft', label: 'Soft' }], wait: false })}. Then run the Bash command sleep 25 and reply with just: asked. When you are told later that the answer is ready, read it with the tool inbox_ask_result of the same server and reply with just the option id.`;
 
@@ -76,7 +85,7 @@ try {
   const dialogs = [];
   const answered = new Set();
 
-  if (runs('pty-call') || runs('pty-later') || runs('approval')) {
+  if (runs('pty-call') || runs('pty-later')) {
     const created = await invoke('session_create', { folderId: folder.value.id, cwd });
     if (!created.ok) throw new Error(`session: ${JSON.stringify(created)}`);
     sessionId = created.value.sessionId;
@@ -118,27 +127,115 @@ try {
   }
 
   if (runs('approval')) {
-    const before = (await stops()).length;
-    await invoke('session_send_text', { sessionId, text: PROMPT_APPROVAL });
-    log.mark('approval: prompt sent');
-    let answer;
-    const stop = await waitFor(log, 'the approval Stop', async () => {
-      if (answer === undefined) {
-        const item = ((await invoke('inbox_list', { kinds: ['approval'] })).value?.items ?? []).find((candidate) => candidate.origin === 'hook:PermissionRequest' && candidate.sessionId === sessionId);
-        if (item !== undefined) {
-          const reply = await invoke('hook_approval_answer', { itemId: item.id, behavior: 'allow' });
-          answer = reply.ok ? 'allowed from the card' : reply.error.code;
-          log.mark(`approval: hook_approval_answer ${answer}`);
-          if (!reply.ok) await answerPermission(run, log, sessionId, dialogs);
+    if (sessionId !== undefined) {
+      await invoke('session_close', { sessionId });
+      sessionId = undefined;
+    }
+    // The wait of the approvals is the one the session launches with (the CLI's entry timeout is written from it), so
+    // it is set before the launch; the card answers of the allow and deny turns come within seconds.
+    const waited = await invoke('hooks_settings_set', { approvalWaitMinutes: 1 });
+    if (!waited.ok) throw new Error(`hooks_settings_set: ${JSON.stringify(waited)}`);
+    // The profile's default mode is auto, whose classifier allows a plain echo; under default every Bash command asks.
+    const created = await invoke('session_create', { folderId: folder.value.id, cwd, title: 'Approvals', permissionMode: 'default' });
+    if (!created.ok) throw new Error(`approval session: ${JSON.stringify(created)}`);
+    sessionId = created.value.sessionId;
+    await invoke('ui_focus_node', { nodeId: created.value.leafId });
+    await run.page.getByTestId('terminal-pane').waitFor();
+    const steps = timeline();
+    const c = (result.cases.approval = { timeline: steps.entries });
+    // Each turn gets a limit of its own: a Haiku turn with a permission dialog took minutes in some runs.
+    const turnLimit = () => {
+      const started = Date.now();
+      return { ...steps, expired: () => Date.now() - started > TURN_MS };
+    };
+    c.trustDialogShown = await passTrustDialog(run, steps, sessionId);
+    const items = async (origin) => ((await invoke('inbox_list', { states: ['new', 'seen', 'snoozed', 'done'] })).value?.items ?? []).filter((item) => item.origin === origin && item.sessionId === sessionId);
+    const heldItem = async (seen) => (await items('hook:PermissionRequest')).find((item) => !seen.has(item.id) && item.state !== 'done' && item.payload?.hold !== undefined);
+    const prompts = async () => (await run.seen()).filter((event) => event.type === 'session.hook' && event.hookEvent === 'UserPromptSubmit' && event.sessionId === sessionId).length;
+    const turn = async (prompt, what, onTick) => {
+      const before = (await stops()).length;
+      const submitted = await prompts();
+      await invoke('session_send_text', { sessionId, text: prompt });
+      steps.mark(`${what}: prompt sent`);
+      let sent = Date.now();
+      return waitFor(turnLimit(), `${what} Stop`, async () => {
+        // A prompt typed while the CLI still starts can stay in its input box: Enter submits it.
+        if (Date.now() - sent > 20_000 && (await prompts()) === submitted) {
+          await invoke('session_write', { sessionId, data: '\r' });
+          steps.mark(`${what}: Enter for a prompt that was not submitted`);
+          sent = Date.now();
         }
-      } else if (answer !== 'allowed from the card') {
-        await answerPermission(run, log, sessionId, dialogs);
-      }
-      return (await stops())[before];
+        await onTick?.();
+        return (await stops())[before];
+      });
+    };
+    const seen = new Set();
+    const answerHeld = (what, decision) => async () => {
+      if (c[what] !== undefined) return;
+      const item = await heldItem(seen);
+      if (item === undefined) return;
+      seen.add(item.id);
+      const reply = await invoke('hook_approval_answer', { itemId: item.id, ...decision });
+      c[what] = { itemId: item.id, answer: reply.ok ? reply.value.state : reply.error.code, classLabel: item.payload.classId ?? item.payload.gate?.classId };
+      steps.mark(`${what}: hook_approval_answer ${c[what].answer}`);
+    };
+
+    const allowed = await turn(PROMPT_APPROVAL, 'allow', answerHeld('allow', { behavior: 'allow' }));
+    c.allow.fileWritten = readdirSync(cwd).includes('approval.txt');
+    c.allow.reply = allowed.payload?.last_assistant_message;
+
+    const denied = await turn(PROMPT_DENY, 'deny', answerHeld('deny', { behavior: 'deny', message: DENY_MESSAGE }));
+    c.deny.fileWritten = readdirSync(cwd).includes('denied.txt');
+    c.deny.reply = denied.payload?.last_assistant_message;
+
+    let reminder;
+    let entered = false;
+    const expired = await turn(PROMPT_EXPIRY, 'expiry', async () => {
+      reminder ??= (await items('hooks:terminal_dialog'))[0];
+      if (reminder === undefined || entered) return;
+      steps.mark('expiry: the reminder is posted');
+      await waitFor(turnLimit(), 'the terminal dialog', async () => /Doyouwantto|proceed/i.test(await run.screenTail(1500)));
+      await run.page.getByTestId('terminal-host').first().click();
+      await run.page.keyboard.press('Enter');
+      entered = true;
+      steps.mark('expiry: the dialog answered with Enter in the terminal');
     });
-    result.cases.approval = { answer, reply: stop.payload?.last_assistant_message, fileWritten: readdirSync(cwd).includes('approval.txt') };
-    const c = result.cases.approval;
-    c.ok = c.answer === 'not_built' ? 'skipped: hook_approval_answer is not built' : c.answer === 'allowed from the card' && c.fileWritten;
+    const expiredItem = (await items('hook:PermissionRequest')).find((item) => item.payload?.toolInput?.command?.includes('expired.txt'));
+    const after = reminder === undefined ? undefined : (await items('hooks:terminal_dialog')).find((item) => item.id === reminder.id);
+    c.expiry = {
+      approvalResolution: expiredItem?.resolution,
+      reminder: reminder && { message: reminder.message, details: reminder.details, urgency: reminder.urgency, kind: reminder.kind, textAuthor: reminder.textAuthor, payload: reminder.payload },
+      reminderAfter: after && { state: after.state, resolution: after.resolution },
+      fileWritten: readdirSync(cwd).includes('expired.txt'),
+      reply: expired.payload?.last_assistant_message,
+    };
+    await invoke('hooks_settings_set', { approvalWaitMinutes: 15 });
+
+    await invoke('session_write', { sessionId, data: '\x1b[Z' });
+    steps.mark('mode: Shift+Tab in the terminal');
+    await turn(PROMPT_MODE, 'mode');
+    const reports = (await run.seen()).filter((event) => event.type === 'session.mode_reported' && event.sessionId === sessionId).map((event) => `${event.reported.mode}/${event.launchMode}`);
+    const storedAfterReport = (await invoke('session_get', { sessionId })).value?.permissionMode;
+    const kept = await invoke('session_set_mode', { sessionId, mode: 'acceptEdits' });
+    c.mode = { reports, storedAfterReport, keptByUser: kept.ok ? kept.value.permissionMode : kept.error.code };
+
+    c.ok =
+      c.allow.answer === 'answered' &&
+      c.allow.fileWritten &&
+      c.deny.answer === 'answered' &&
+      !c.deny.fileWritten &&
+      (c.deny.reply ?? '').toLowerCase().includes('release script') &&
+      c.expiry.approvalResolution === 'expired' &&
+      c.expiry.reminder?.urgency === 'high' &&
+      c.expiry.reminder?.textAuthor === 'app' &&
+      c.expiry.reminder?.message === 'Approvals: a permission dialog waits in its terminal' &&
+      c.expiry.reminder?.payload?.focusLink === true &&
+      c.expiry.reminderAfter?.state === 'done' &&
+      c.expiry.fileWritten &&
+      reports.includes('default/default') &&
+      reports.includes('acceptEdits/default') &&
+      storedAfterReport === 'default' &&
+      c.mode.keptByUser === 'acceptEdits';
   }
 
   if (sessionId !== undefined) {

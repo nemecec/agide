@@ -36,6 +36,7 @@ export const READ_ONLY_WRITE_HINT = 'This mount is read-only. Agide performs thi
 export const REMOVAL_COPY_HINT = 'Agide keeps a recovery copy of each removed note for 30 days unless the notes settings say otherwise.';
 export const CALL_WAITS_HINT = 'The agent waits for your decision.';
 export const CALL_ENDED_HINT = "The agent's call ended; it is told when you decide.";
+export const SESSION_CLOSED_HINT = 'The session was closed. Your decision still applies, but no agent hears of it.';
 export const TARGET_MOVED_TEXT = 'The target changed after this card showed it. Check the new detail and decide again.';
 export const SESSION_ENDED_TEXT = 'The session has no running process any more, so it takes no session grant. Allow once, always or deny.';
 
@@ -69,7 +70,11 @@ export function cardScopes(record: Pick<AccessRequestRecord, 'offered'>, session
 /** A write in a mount that offers no session scope is a write into a read-only mount (0046 decision 4). */
 export const isReadOnlyWrite = (record: Pick<AccessRequestRecord, 'action' | 'offered'>): boolean => record.action === 'mount.write' && !record.offered.includes('session');
 
-export const callHint = (record: Pick<AccessRequestRecord, 'callState'>): string => (record.callState === 'waiting' ? CALL_WAITS_HINT : CALL_ENDED_HINT);
+/** A pending request whose delivery failed belongs to a closed session (`SqliteAccessBroker.sessionClosed`). */
+export function callHint(record: Pick<AccessRequestRecord, 'callState' | 'delivery'>): string {
+  if (record.delivery === 'failed') return SESSION_CLOSED_HINT;
+  return record.callState === 'waiting' ? CALL_WAITS_HINT : CALL_ENDED_HINT;
+}
 
 /** The fields of `access_decide` that carry back what the card showed. */
 export function expectedOf(detail: AccessDetail): { expectedRevision?: number; expectedSha256?: string | null; expectedDigest?: string } {

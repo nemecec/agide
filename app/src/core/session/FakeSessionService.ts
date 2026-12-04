@@ -9,6 +9,8 @@ import {
   type SessionInfo,
   type SessionService,
   type SessionStatus,
+  type TextDelivery,
+  type TypingGuard,
 } from './types';
 
 /**
@@ -35,7 +37,7 @@ export class FakeSessionService implements SessionService {
     };
     this.sessions.set(session.id, session);
     this.emit({ type: 'session.created', session });
-    if (input.prompt) this.sendText(session.id, input.prompt);
+    if (input.prompt) void this.sendText(session.id, input.prompt);
     return session;
   }
 
@@ -59,11 +61,14 @@ export class FakeSessionService implements SessionService {
     this.sessions.set(id, { ...this.require(id), permissionMode });
   }
 
-  sendText(id: SessionId, text: string): void {
+  sendText(id: SessionId, text: string, guard?: TypingGuard): Promise<TextDelivery> {
     this.requireRunning(id);
+    const reason = guard?.();
+    if (reason !== undefined) return Promise.resolve({ sent: false, typed: false, reason });
     this.setStatus(id, 'busy');
     this.emit({ type: 'session.output', sessionId: id, data: `${text}\r\n` });
     this.setStatus(id, 'idle');
+    return Promise.resolve({ sent: true });
   }
 
   write(id: SessionId, data: string): void {

@@ -331,4 +331,19 @@ describe('TreePane: the inbox entry of the folder menu', () => {
     await flush();
     expect(rendered!.container.querySelector('.tree-error'), 'the message goes away when the pane opens').toBeNull();
   });
+
+  it('opens the tasks pane of the folder from the entry beside the inbox entry', async () => {
+    await show([folder('f', 'Work')]);
+    fake.respond('layout_get', {
+      layoutId: 'default',
+      revision: 1,
+      layout: { instances: { main: { type: 'agide/surface-host', config: {} } }, arrangement: { tabs: { panes: ['main'] } } },
+    });
+    fake.respond('layout_apply', {});
+    await openMenuEntry('Work', 'Open tasks for this folder');
+    await flush();
+    const applied = fake.invoke.mock.calls.filter(([id]) => id === 'layout_apply').map(([, input]) => input as { patch: { op: string; value?: { type?: string; config?: unknown } }[] });
+    expect(applied.map((input) => input.patch[0]?.value), 'the patch adds a tasks pane scoped to the folder').toEqual([expect.objectContaining({ type: 'agide/tasks', config: { folderId: 'f' } })]);
+    expect(rendered!.container.querySelector('.tree-error'), 'no failure is shown').toBeNull();
+  });
 });

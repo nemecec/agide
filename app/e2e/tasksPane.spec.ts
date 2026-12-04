@@ -249,6 +249,20 @@ test('shows task text that an agent wrote as text, marks the agent, and lets an 
   expect(await tasksOf().then((all) => all.map((task) => task.title)), 'only the task of the user is left').toEqual(['Mine, made by the user']);
 });
 
+test('opens the tasks of one folder from the folder menu of the tree', async () => {
+  const billing = await invoke<{ id: string }>('ui_create_folder', { title: 'Billing' });
+  const ops = await invoke<{ id: string }>('ui_create_folder', { title: 'Ops' });
+  await invoke('task_create', { title: 'Send the invoices', folderId: billing.id });
+  await invoke('task_create', { title: 'Rotate the keys', folderId: ops.id });
+  await expect(page.getByTestId('tasks-pane'), 'no tasks pane at first').toHaveCount(0);
+
+  await page.getByRole('treeitem', { name: 'Billing', exact: true }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Open tasks for this folder', exact: true }).click();
+  const pane = page.getByTestId('tasks-pane');
+  await expect(pane, 'the menu shows a tasks pane').toBeVisible();
+  await expect(pane.getByTestId('task-title'), 'the pane lists the tasks of the folder only').toHaveText(['Send the invoices']);
+});
+
 test('shows a task that an agent creates while the pane is open without a reload', async () => {
   // Needs the integration of `tasks.changed`: the inbox module passes the event bus to registerTaskCommands.
   await startSession('Billing');

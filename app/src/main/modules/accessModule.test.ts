@@ -98,6 +98,11 @@ describe('the access module', () => {
     expect(m.broker.get(pending)?.state, 'the pending read expires').toBe('expired');
     expect(m.broker.get(change)?.state, 'the pending change stays open for the user').toBe('pending');
     expect(m.events, 'the bus hears that the grants of the session changed').toContainEqual({ type: 'access.grants_changed', sessionId: session.id });
+    expect(m.broker.get(change)?.delivery, 'the open change of the closed session is marked as one whose decision reaches no session').toBe('failed');
+    const decided = await m.broker.decide(change, { allow: 'once' });
+    expect(decided.state, 'the user can still allow the change').toBe('allowed');
+    expect(m.fakes.get('note.change')?.log.performed.length, 'the change ran').toBe(1);
+    expect(decided.delivery, 'no notice was queued for the closed session').toBe('failed');
   });
 
   it('checks the folder of the request before the action runs when the tree is passed', async () => {

@@ -1,5 +1,8 @@
 import { statSync } from 'node:fs';
-import type { HookEndpoint } from '../../core/hooks/index';
+import { approvalPort } from '../../core/hooks/approvals/approvalPort';
+import type { HeldApprovalBroker } from '../../core/hooks/approvals/HeldApprovalBroker';
+import { TerminalDialogReminders } from '../../core/hooks/approvals/terminalDialogReminder';
+import type { GateRecorder, HookEndpoint } from '../../core/hooks/index';
 import {
   createSummaryHandlers,
   createViewHandlers,
@@ -17,6 +20,7 @@ import {
   type InboxService,
 } from '../../core/inbox/index';
 import { resolveInboxSettings } from '../../core/inbox/inboxSettings';
+import type { PostRate } from '../../core/inbox/postRate';
 import { startRetention } from '../../core/inbox/retention';
 import type { Timers } from '../../core/inbox/ViewTracker';
 import type { ProfileService } from '../../core/profile/index';
@@ -54,7 +58,7 @@ function transcriptSize(path: string): number | undefined {
  */
 export async function init(
   ctx: ModuleContext,
-  deps: { tree: TreeService; sessions: SessionService; hooks: HookEndpoint; profile: ProfileService },
+  deps: { tree: TreeService; sessions: SessionService; hooks: HookEndpoint; approvals: HeldApprovalBroker; gates?: GateRecorder | undefined; profile: ProfileService; postRate?: PostRate },
 ): Promise<ModuleHandle<InboxService>> {
   const { tree, sessions, profile } = deps;
   const inbox = new SqliteInboxService(ctx.db, tree);
@@ -69,6 +73,9 @@ export async function init(
     titleFor: (item) => `${profile.definition().name} - ${context.projectName(item) ?? 'Agide'}`,
     onOpen: (itemId) => void ctx.commands.invoke('inbox_open_item', { itemId }, { kind: 'ui' }),
   });
+  // Held approvals of the hook broker (0043 section 4.2): the mapper marks their items, the broker resolves them and
+  // posts the terminal-dialog reminder at the limit, and the reminder resolves on the session's next events.
+  const reminders = new TerminalDialogReminders({ inbox, tree, sessions });
   const mapper = new HookItemMapper({
     inbox,
     tree,
@@ -77,7 +84,12 @@ export async function init(
     isInView: (sessionId) => views.isInView(sessionId),
     notifyNow: (item) => notifier.notifyNow(item),
     transcriptSize,
+    approvals: deps.approvals,
+    reminders,
+    ...(deps.gates === undefined ? {} : { gates: deps.gates }),
   });
+  mapper.dropStaleHolds();
+  const disconnectApprovals = deps.approvals.connect(approvalPort({ inbox, sessions, reminders }));
   const scheduler = new Scheduler({
     db: ctx.db,
     store: tasks,
@@ -98,8 +110,11 @@ export async function init(
     }),
     sessions.subscribe((event) => {
       if (event.type === 'session.hook') mapper.handle(event.sessionId, event.hookEvent, event.payload);
+      else if (event.type === 'session.exited') mapper.exited(event.session.id, event.exitCode, event.signal);
       else if (event.type === 'session.closed') mapper.forget(event.sessionId);
     }),
+    ctx.events.on('session.mode_reported', (event) => mapper.modeReported(event.sessionId, event.reported.mode, event.launchMode)),
+    disconnectApprovals,
     tree.subscribe((event) => {
       if (event.type !== 'tree.node_moved') return;
       const node = event.node;
@@ -108,7 +123,7 @@ export async function init(
   ];
 
   const unregister = [
-    registerInboxCommands(ctx.commands, { inbox, tree, context, views }),
+    registerInboxCommands(ctx.commands, { inbox, tree, context, views, ...(deps.postRate === undefined ? {} : { rate: deps.postRate }) }),
     registerTaskCommands(ctx.commands, { tasks, tree, events: ctx.events, onScheduleChanged: () => scheduler.tick() }),
     registerViewCommands(ctx.commands, createViewHandlers({ db: ctx.db, events: ctx.events, inbox, tree, sessions, tracker: views })),
     registerSummaryCommands(ctx.commands, createSummaryHandlers({ db: ctx.db, events: ctx.events, inbox, tree, sessions, profile })),

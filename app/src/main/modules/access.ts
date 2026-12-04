@@ -39,7 +39,8 @@ export function createAccessBroker(db: Database, deps: AccessDeps): SqliteAccess
 /**
  * Access module (0043 section 4.10). Owner: w-access. It follows `inbox`, whose items announce the requests and whose table
  * the request table refers to. The owners of notes and mounts (0044) register their actions on the broker. A session's
- * grants end and its pending reads and removals expire when its process exits. Hidden end-to-end runs get a test hook
+ * grants end and its pending reads and removals expire when its process exits; when it is closed, its open changes and
+ * writes stay for the user, and no notice of a decision is queued for it. Hidden end-to-end runs get a test hook
  * under `__agideAccess` that puts a fake action in the place of an owner.
  */
 export function init(ctx: ModuleContext, deps: AccessDeps): ModuleHandle<AccessBroker> {
@@ -53,7 +54,7 @@ export function init(ctx: ModuleContext, deps: AccessDeps): ModuleHandle<AccessB
     broker.subscribeGrants((sessionId) => ctx.events.emit({ type: 'access.grants_changed', sessionId })),
     deps.sessions.subscribe((event) => {
       if (event.type === 'session.exited') broker.sessionEnded(event.session.id);
-      else if (event.type === 'session.closed') broker.sessionEnded(event.sessionId);
+      else if (event.type === 'session.closed') broker.sessionClosed(event.sessionId);
     }),
     registerAccessCommands(ctx.commands, createAccessHandlers({ broker, settings: () => resolveAccessSettings(deps.profile.settings().access) })),
   ];

@@ -6,9 +6,11 @@ import { api } from '../api';
 import { currentTerminalOptions, followTheme } from '../theme/terminalOptions';
 import './TerminalPane.css';
 import { AccessGrantsChip } from './session/AccessGrantsChip';
+import { ModeChip } from './session/ModeChip';
 import { SessionHeader } from './session/SessionHeader';
 import { TrustBanner } from './session/TrustBanner';
 import { sessionStatusKind } from './sessionStatus';
+import { SummarizeSessionButton } from './tree/SessionSummaryMark';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
 import { Chip } from '../ui/Chip';
@@ -126,6 +128,7 @@ function SessionTerminal({ sessionId }: { sessionId: string }) {
           data-testid="terminal-status"
           data-status={view.kind === 'ready' ? view.status : view.kind}
         />
+        {view.kind === 'ready' && <ModeChip sessionId={sessionId} />}
         <AccessGrantsChip sessionId={sessionId} />
         {view.kind === 'ready' && view.status === 'exited' && (
           <ToolbarItem asChild>
@@ -134,6 +137,7 @@ function SessionTerminal({ sessionId }: { sessionId: string }) {
             </Button>
           </ToolbarItem>
         )}
+        {view.kind === 'ready' && <SummarizeSessionButton sessionId={sessionId} />}
       </Toolbar>
       <div className="terminal-host" ref={host} data-testid="terminal-host" />
     </div>

@@ -2,6 +2,7 @@ import { requireInScope } from '../../core/commands/scope';
 import type { Caller } from '../../core/commands/types';
 import type { HookEndpoint, HookReplyContributor } from '../../core/hooks/index';
 import { createAskHandlers, registerAskCommands } from '../../core/inbox/askCommands';
+import type { PostRate } from '../../core/inbox/postRate';
 import { SqliteAskService } from '../../core/inbox/ask/SqliteAskService';
 import { SessionNoticePlanner } from '../../core/inbox/delivery/SessionNoticePlanner';
 import type { AskService, InboxService, NoticeDelivery } from '../../core/inbox/index';
@@ -67,6 +68,8 @@ export function init(
     hooks: HookEndpoint;
     delivery: NoticeDelivery;
     tree: TreeService;
+    /** The post rate of `inbox_post`, which each question counts towards (0043 section 7). */
+    postRate?: PostRate;
   },
 ): ModuleHandle<AskService> {
   const ask = createAskService({ db: ctx.db, inbox: deps.inbox, delivery: deps.delivery });
@@ -82,7 +85,7 @@ export function init(
     }),
     deps.hooks.addContributor(createNoticeContributor(deps.delivery)),
     ask.subscribe((event) => ctx.events.emit(event)),
-    registerAskCommands(ctx.commands, createAskHandlers({ ask, linkInScope: linkCheck(deps.tree) })),
+    registerAskCommands(ctx.commands, createAskHandlers({ ask, linkInScope: linkCheck(deps.tree), ...(deps.postRate === undefined ? {} : { rate: deps.postRate }) })),
   ];
   return {
     service: ask,

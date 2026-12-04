@@ -7,6 +7,7 @@ import { messageFrom } from './itemText';
 import { httpUrl } from './urlSchema';
 import type { ItemRow } from './viewTypes';
 import type { ViewTracker } from './ViewTracker';
+import { PostRate } from './postRate';
 import { InboxError, ITEM_KINDS, ITEM_SOURCES, ITEM_STATES, URGENCIES, type InboxItem, type InboxService, type Resolution } from './types';
 import type { TreeService } from '../tree/types';
 
@@ -16,11 +17,11 @@ export interface InboxCommandDeps {
   readonly context: ItemContext;
   readonly views: ViewTracker;
   readonly now?: () => Date;
+  /** The post rate per session, shared with `inbox_ask`; one of its own when the module passes none. */
+  readonly rate?: PostRate;
 }
 
-/** `inbox_post` rate of 0021 section 8: this many posts per session in the window, then they coalesce. */
-export const POST_LIMIT = 10;
-export const POST_WINDOW_MS = 10 * 60_000;
+export { POST_LIMIT, POST_WINDOW_MS } from './postRate';
 const RESOLUTIONS = ['answered', 'approved', 'denied', 'dismissed', 'viewed', 'superseded', 'expired', 'acted'] as const;
 /** What an agent can resolve an item with. */
 const AGENT_RESOLUTIONS = ['superseded', 'dismissed'] as const;
@@ -63,7 +64,7 @@ function guarded<T>(work: () => T): T {
 export function registerInboxCommands(registry: CommandRegistry, deps: InboxCommandDeps): () => void {
   const { inbox, tree, context, views } = deps;
   const now = deps.now ?? (() => new Date());
-  const posted = new Map<string, number[]>();
+  const rate = deps.rate ?? new PostRate(now);
 
   const row = (item: InboxItem): ItemRow => {
     const info = context.forItem(item);
@@ -75,15 +76,6 @@ export function registerInboxCommands(registry: CommandRegistry, deps: InboxComm
     if (caller.kind === 'mcp') requireInScope(tree, caller, item.folderId);
     return item;
   };
-  const underLimit = (sessionId: string): boolean => {
-    const cutoff = now().getTime() - POST_WINDOW_MS;
-    const recent = (posted.get(sessionId) ?? []).filter((time) => time > cutoff);
-    posted.set(sessionId, recent);
-    if (recent.length >= POST_LIMIT) return false;
-    recent.push(now().getTime());
-    return true;
-  };
-
   const off = [
     registry.register({
       id: 'inbox_post',
@@ -103,7 +95,7 @@ export function registerInboxCommands(registry: CommandRegistry, deps: InboxComm
           sessionId: caller.sessionId,
           textAuthor: 'agent' as const,
         };
-        if (!underLimit(caller.sessionId)) {
+        if (!rate.take(caller.sessionId)) {
           const result = guarded(() =>
             inbox.post({
               ...base,

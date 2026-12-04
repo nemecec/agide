@@ -1,5 +1,6 @@
 import { RemovalGuards } from '../core/commands/index';
 import { registerEditorCommands } from '../core/editor/commands';
+import { PostRate } from '../core/inbox/postRate';
 import { LaunchContributors, StreamSpawners } from '../core/session/index';
 import type { ModuleContext, ModuleHandle, Services } from './context';
 import * as accessModule from './modules/access';
@@ -33,13 +34,16 @@ export interface InitializedModules {
  * - hooks comes after mcp and before session (0043): it is the hook endpoint the app's listener carries. This file passes
  *   the endpoint in the deps of the session, inbox and ask modules, so that each builder edits only its own module file:
  *   w-hooks uses it in the session module, w-approvals in the inbox module, w-ask registers its `UserPromptSubmit`
- *   contributor on it in the ask module. Sessions post their hooks to it over `http` (0043 section 4.1).
+ *   contributor on it in the ask module. Sessions post their hooks to it over `http` (0043 section 4.1). The hooks
+ *   module also returns the approval broker and the `GateRecorder`: the session module answers approvals and reads
+ *   the close signal through the broker, the inbox module connects the broker to the items and gives both to the mapper.
  * - permissions comes before session: the session module asks it for the mode, the network policy and the
  *   launch rules of every launch.
  * - The session module starts the MCP listener during its own init, because it needs the port to grant sessions.
  * - inbox comes after session because it maps session hooks to items, and its tables refer to the tree's.
  * - ask and access come right after inbox (0043): their items are inbox items, and their delivery planner is shared. The
- *   planner is created before them from the session service. Both get the tree for their folder checks (the link of a
+ *   planner is created before them from the session service. `inbox_post` and `inbox_ask` take from one post rate per
+ *   session, which this file makes and hands to the inbox and ask modules. Both get the tree for their folder checks (the link of a
  *   question, the target of a request before its action runs). The owners of notes and mounts (0044) register their
  *   access actions on the broker later.
  * - browser, agents and tasks come after inbox: they post inbox items and read sessions. They add to session
@@ -72,14 +76,17 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   const profile = keep(await profileModule.init(ctx));
   const tree = keep(treeModule.init(ctx));
   const mcp = keep(await mcpModule.init(ctx, { tree, removal }));
-  const hooks = keep(hooksModule.init(ctx, { mcp, profile }));
+  const hooksHandle = hooksModule.init(ctx, { mcp, profile });
+  const hooks = keep(hooksHandle);
+  const { approvals, gates } = hooksHandle;
   const permissions = keep(permissionsModule.init(ctx, { profile, launch }));
-  const sessions = keep(await sessionModule.init(ctx, { tree, mcp, hooks, profile, permissions, launch, streams }));
+  const sessions = keep(await sessionModule.init(ctx, { tree, mcp, hooks, approvals, profile, permissions, launch, streams }));
   const layout = keep(await layoutModule.init(ctx, { tree }));
   const theme = keep(themeModule.init(ctx));
-  const inbox = keep(await inboxModule.init(ctx, { tree, sessions, hooks, profile }));
+  const postRate = new PostRate();
+  const inbox = keep(await inboxModule.init(ctx, { tree, sessions, hooks, approvals, gates, profile, postRate }));
   const delivery = askModule.createNoticeDelivery(sessions);
-  const ask = keep(askModule.init(ctx, { inbox, sessions, hooks, delivery, tree }));
+  const ask = keep(askModule.init(ctx, { inbox, sessions, hooks, delivery, tree, postRate }));
   const access = keep(accessModule.init(ctx, { inbox, sessions, profile, delivery, tree }));
   const browser = keep(browserModule.init(ctx, { tree, mcp, sessions, profile, permissions, inbox, launch }));
   const agents = keep(agentsModule.init(ctx, { tree, sessions, inbox, profile, launch }));

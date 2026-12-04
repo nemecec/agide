@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { accessDismissTitle, alwaysLabel, callHint, CALL_ENDED_HINT, CALL_WAITS_HINT, cardScopes, diffLines, expectedOf, isReadOnlyWrite, openLabel, sizeText } from './accessCard';
+import { accessDismissTitle, alwaysLabel, callHint, CALL_ENDED_HINT, CALL_WAITS_HINT, cardScopes, SESSION_CLOSED_HINT, diffLines, expectedOf, isReadOnlyWrite, openLabel, sizeText } from './accessCard';
 
 describe('the access card model', () => {
   it('drops the session scope for a session without a running process and keeps the rest', () => {
@@ -36,10 +36,12 @@ describe('the access card model', () => {
     expect(accessDismissTitle(undefined), 'a payload without an action still says that it denies').toBe('Denies the request and hides this item.');
   });
 
-  it('tells whether the call still waits', () => {
-    expect(callHint({ callState: 'waiting' }), 'waiting').toBe(CALL_WAITS_HINT);
-    expect(callHint({ callState: 'returned' }), 'returned').toBe(CALL_ENDED_HINT);
-    expect(callHint({ callState: 'closed' }), 'closed').toBe(CALL_ENDED_HINT);
+  it('tells whether the call still waits, and that no agent hears of a decision once the session was closed', () => {
+    expect(callHint({ callState: 'waiting', delivery: 'none' }), 'waiting').toBe(CALL_WAITS_HINT);
+    expect(callHint({ callState: 'returned', delivery: 'none' }), 'returned').toBe(CALL_ENDED_HINT);
+    expect(callHint({ callState: 'closed', delivery: 'none' }), 'closed').toBe(CALL_ENDED_HINT);
+    expect(callHint({ callState: 'closed', delivery: 'failed' }), 'a closed session').toBe(SESSION_CLOSED_HINT);
+    expect(SESSION_CLOSED_HINT, 'the hint promises no notice').not.toMatch(/it is told/);
   });
 
   it('carries back the revision, the file hash, including a new file, and the removal digest the card showed', () => {

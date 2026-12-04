@@ -119,6 +119,14 @@ export class AccessRequestStore {
     return rows.map(toRecord);
   }
 
+  /** Decided requests of the session whose decision has not reached it: their notices wait in the planner. */
+  undelivered(sessionId: SessionId): AccessRequestRecord[] {
+    const rows = this.db
+      .prepare("SELECT * FROM access_requests WHERE session_id = ? AND state IN ('allowed', 'denied') AND delivery = 'none' ORDER BY created_at")
+      .all(sessionId) as unknown as Row[];
+    return rows.map(toRecord);
+  }
+
   /**
    * Ends a request that is in the state `from`: a pending one, or an allowed read whose run refused. Returns false when the
    * request had left that state, so two ends of one request never both apply.

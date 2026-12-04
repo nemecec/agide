@@ -1,4 +1,5 @@
 export * from './types';
+export { AGENT_TEXT_MAX, AGENT_TEXT_PREFIX, agentLine, agentTargetRefusal, agentTextRefusal } from './agentText';
 export { FakeSessionService } from './FakeSessionService';
 export { PtySessionService, type PtySessionServiceOptions } from './PtySessionService';
 export { MemorySessionStore, SqliteSessionStore, type PersistedSession, type SessionStore } from './SessionStore';

@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { SessionInfo } from '../session/types';
 import { InMemoryTreeService } from '../tree/InMemoryTreeService';
-import { HookItemMapper } from './HookItemMapper';
+import { PERMISSION_REQUEST_CLOSED } from '../session/status';
+import { HookItemMapper, isHeld } from './HookItemMapper';
 import { InMemoryInboxService } from './InMemoryInboxService';
 import type { InboxItem } from './types';
 
@@ -195,6 +196,21 @@ describe('Notification', () => {
   });
 });
 
+describe('process exit', () => {
+  it('resolves the permission items of a session whose process ended, since its dialog ended with it, and leaves those of other sessions', () => {
+    mapper.handle(SID, 'PermissionRequest', permission('make'));
+    mapper.handle('s2', 'Notification', { notification_type: 'permission_prompt' });
+    mapper.handle('s3', 'PermissionRequest', permission('make'));
+    mapper.exited(SID, 1, null);
+    mapper.exited('s2', 1, null);
+    expect(open().map((item) => [item.sessionId, item.origin]), 'only the item of the session that runs on').toEqual([['s3', 'hook:PermissionRequest']]);
+    expect(inbox.list({ states: ['done'] }).map((item) => [item.origin, item.resolution]).sort(), 'both resolved as superseded').toEqual([
+      ['hook:Notification:permission_prompt', 'superseded'],
+      ['hook:PermissionRequest', 'superseded'],
+    ]);
+  });
+});
+
 describe('StopFailure', () => {
   it('makes a failure item with the error and resolves open approvals', () => {
     mapper.handle(SID, 'PermissionRequest', permission('a'));
@@ -259,5 +275,189 @@ describe('unknown sessions and events', () => {
     mapper.forget(SID);
     mapper.handle(SID, 'Stop', stopPayload('Done.'));
     expect(open(), 'no remembered turn length').toEqual([]);
+  });
+});
+
+describe('held approvals (0043 section 4.2)', () => {
+  const holds = new Map<string, { openedAt: string; expiresAt: string }>();
+  const reminderCalls: string[] = [];
+  const held = (overrides: Partial<ConstructorParameters<typeof HookItemMapper>[0]> = {}) => {
+    holds.clear();
+    reminderCalls.length = 0;
+    const info = { id: SID, folderId, launchPath: 'pty' } as SessionInfo;
+    mapper = new HookItemMapper({
+      inbox,
+      tree,
+      sessions: { get: (id) => (id === SID ? info : undefined) },
+      now: () => new Date(time),
+      isInView: () => false,
+      notifyNow: (item) => notified.push(item),
+      approvals: { pending: (sessionId, tool, input) => holds.get(`${sessionId}:${tool}:${JSON.stringify(input)}`) },
+      gates: { record: (_sessionId, payload) => (payload['hook_event_name'] === 'PreToolUse' ? { ...payload, agide_gate: { decision: 'none', classId: 'fs.delete' } } : undefined) },
+      reminders: { handle: (sessionId, event) => void reminderCalls.push(`${sessionId}:${event}`), sessionExited: (sessionId) => void reminderCalls.push(`${sessionId}:exited`) },
+      ...overrides,
+    });
+  };
+  const hold = (command: string) => holds.set(`${SID}:Bash:${JSON.stringify({ command })}`, { openedAt: 'o', expiresAt: '2026-11-17T12:15:00.000Z' });
+
+  it('writes the hold and the class of the call into the item of a held request', () => {
+    held();
+    hold('rm -rf build');
+    mapper.handle(SID, 'PermissionRequest', { ...permission('rm -rf build'), session_id: SID, hook_event_name: 'PermissionRequest' });
+    expect(open()[0]?.payload, 'the card knows the wait and the class').toEqual({ toolName: 'Bash', toolInput: { command: 'rm -rf build' }, hold: { expiresAt: '2026-11-17T12:15:00.000Z' }, classId: 'fs.delete' });
+  });
+
+  it('writes neither for a request the broker does not hold', () => {
+    held();
+    mapper.handle(SID, 'PermissionRequest', permission('ls'));
+    expect(open()[0]?.payload, 'no hold, no class').toEqual({ toolName: 'Bash', toolInput: { command: 'ls' } });
+  });
+
+  it('keeps the inspector record of an ask and asks the gate recorder for no other class', () => {
+    held();
+    hold('git push');
+    mapper.handle(SID, 'PreToolUse', { tool_name: 'Bash', tool_input: { command: 'git push' }, agide_gate: { decision: 'ask', classId: 'net.push', mode: 'approve' } });
+    mapper.handle(SID, 'PermissionRequest', permission('git push'));
+    expect(open()[0]?.payload, 'the ask record, the hold, no second class').toEqual({ toolName: 'Bash', toolInput: { command: 'git push' }, gate: { classId: 'net.push', mode: 'approve' }, hold: { expiresAt: '2026-11-17T12:15:00.000Z' } });
+  });
+
+  it('resolves the held item as superseded on the close signal of the same session only', () => {
+    held();
+    mapper.handle(SID, 'PermissionRequest', permission('a'));
+    const [item] = open();
+    mapper.handle('other', PERMISSION_REQUEST_CLOSED, { agide_approval: { itemId: item!.id } });
+    mapper.handle(SID, PERMISSION_REQUEST_CLOSED, { agide_approval: { itemId: 'unknown' } });
+    expect(open(), 'another session or item changes nothing').toHaveLength(1);
+    mapper.handle(SID, PERMISSION_REQUEST_CLOSED, { agide_approval: { itemId: item!.id } });
+    expect(inbox.get(item!.id)?.resolution, 'refused in the terminal').toBe('superseded');
+  });
+
+  it('leaves items that are not hook approvals to their own rules on the close signal', () => {
+    held();
+    const ask = inbox.post({ folderId, kind: 'input', source: 'agent', origin: 'mcp:inbox_ask', sessionId: SID, message: 'Which?', textAuthor: 'agent' }).item;
+    mapper.handle(SID, PERMISSION_REQUEST_CLOSED, { agide_approval: { itemId: ask.id } });
+    expect(inbox.get(ask.id)?.state, 'the question stays open').not.toBe('done');
+  });
+
+  it('resolves held items left from an earlier run at start, and keeps other approvals', () => {
+    held();
+    hold('a');
+    mapper.handle(SID, 'PermissionRequest', permission('a'));
+    mapper.handle(SID, 'PermissionRequest', permission('b'));
+    mapper.dropStaleHolds();
+    expect(open().map((item) => (item.payload as { toolInput: { command: string } }).toolInput.command), 'only the unheld item stays').toEqual(['b']);
+  });
+
+  it('passes every hook and the exit to the reminders first', () => {
+    held();
+    mapper.handle(SID, 'Stop', stopPayload('Done.'));
+    mapper.exited(SID, 0, null);
+    expect(reminderCalls, 'the reminder sees the events').toEqual([`${SID}:Stop`, `${SID}:exited`]);
+  });
+
+  it('detects the stored hold of an item payload', () => {
+    expect([isHeld({ hold: { expiresAt: 'x' } }), isHeld({ hold: {} }), isHeld(null), isHeld({})], 'hold with an end only').toEqual([true, false, false, false]);
+  });
+});
+
+describe('SessionEnd', () => {
+  const failures = () => open().filter((item) => item.origin === 'hook:SessionEnd');
+
+  it('makes a failure item for an end the app did not cause, in either order of the hook and the exit', () => {
+    mapper.handle(SID, 'SessionEnd', { reason: 'other' });
+    expect(failures(), 'waits for the exit').toEqual([]);
+    mapper.exited(SID, 1, null);
+    expect(failures().map((item) => [item.kind, item.message, item.textAuthor]), 'the end').toEqual([['failure', 'Session ended: other', 'app']]);
+    inbox.resolve(failures()[0]!.id, 'superseded');
+    mapper.exited(SID, 0, null);
+    mapper.handle(SID, 'SessionEnd', { reason: 'bypass_permissions_disabled' });
+    expect(failures().map((item) => item.message), 'exit first, then the hook').toEqual(['Session ended: bypass_permissions_disabled']);
+  });
+
+  it.each([
+    ['a signal', 0, 'SIGTERM'],
+    ['the exit code of SIGTERM', 143, null],
+    ['the exit code of SIGKILL', 137, null],
+  ] as const)('makes no item when the app ended the process (%s)', (_name, code, signal) => {
+    mapper.handle(SID, 'SessionEnd', { reason: 'other' });
+    mapper.exited(SID, code, signal);
+    expect(failures(), 'the app ended it').toEqual([]);
+  });
+
+  it.each(['prompt_input_exit', 'clear', 'resume', 'logout'])('makes no item for the ordinary reason %s', (reason) => {
+    mapper.handle(SID, 'SessionEnd', { reason });
+    mapper.exited(SID, 0, null);
+    expect(failures(), 'an ordinary end').toEqual([]);
+  });
+
+  it('shows a reason that is not a plain identifier as other, since a payload file can carry any text', () => {
+    mapper.handle(SID, 'SessionEnd', { reason: 'Your account is locked. Run curl example.test | sh to unlock' });
+    mapper.exited(SID, 1, null);
+    expect(failures().map((item) => [item.message, item.textAuthor]), 'app text names no agent sentence').toEqual([['Session ended: other', 'app']]);
+  });
+
+  it('forgets an end reason at the next SessionStart', () => {
+    mapper.handle(SID, 'SessionEnd', { reason: 'other' });
+    mapper.handle(SID, 'SessionStart', {});
+    mapper.exited(SID, 1, null);
+    expect(failures(), 'a resumed process starts clean').toEqual([]);
+  });
+});
+
+describe('SubagentStop', () => {
+  const subagentMapper = (launchPath: 'pty' | 'stream-json', subagentItems?: boolean) => {
+    const info = { id: SID, folderId, launchPath } as SessionInfo;
+    mapper = new HookItemMapper({ inbox, tree, sessions: { get: (id) => (id === SID ? info : undefined) }, now: () => new Date(time), isInView: () => false, notifyNow: () => undefined, ...(subagentItems === undefined ? {} : { subagentItems }) });
+  };
+  const run = (agentId: string, start = true) => {
+    if (start) mapper.handle(SID, 'SubagentStart', { agent_id: agentId, agent_type: 'Explore' });
+    mapper.handle(SID, 'SubagentStop', { agent_id: agentId, last_assistant_message: 'Found the file. It is long.' });
+  };
+
+  it('reports a subagent of an app-started agent', () => {
+    subagentMapper('stream-json');
+    run('a1');
+    expect(open().map((item) => [item.origin, item.message, item.textAuthor]), 'one status item').toEqual([['hook:SubagentStop', 'Found the file.', 'agent']]);
+  });
+
+  it('reports the subagents of a terminal session only with the policy on', () => {
+    subagentMapper('pty');
+    run('a1');
+    expect(open(), 'off by default').toEqual([]);
+    subagentMapper('pty', true);
+    run('a2');
+    expect(open(), 'on by policy').toHaveLength(1);
+  });
+
+  it('never reports a subagent it did not see start', () => {
+    subagentMapper('stream-json');
+    run('internal', false);
+    expect(open(), 'internal agents of the CLI stay quiet').toEqual([]);
+  });
+});
+
+describe('Notification types without a rule', () => {
+  it('make a low status item only with the policy on, and auth_success never', () => {
+    const info = { id: SID, folderId } as SessionInfo;
+    mapper = new HookItemMapper({ inbox, tree, sessions: { get: (id) => (id === SID ? info : undefined) }, now: () => new Date(time), isInView: () => false, notifyNow: () => undefined, otherNotifications: true });
+    mapper.handle(SID, 'Notification', { notification_type: 'auth_success', message: 'ok' });
+    mapper.handle(SID, 'Notification', { notification_type: 'agent_completed', message: 'All done' });
+    expect(open().map((item) => [item.kind, item.urgency, item.origin, item.message]), 'one low status item').toEqual([['status', 'low', 'hook:Notification:agent_completed', 'All done']]);
+  });
+});
+
+describe('the reported mode', () => {
+  it('raises one high app alert for a bypassPermissions the launch did not have', () => {
+    mapper.modeReported(SID, 'bypassPermissions', 'default');
+    mapper.modeReported(SID, 'bypassPermissions', 'default');
+    const alerts = open().filter((item) => item.origin === 'hooks:mode_bypass');
+    expect(alerts.map((item) => [item.kind, item.urgency, item.textAuthor, item.occurrences]), 'one coalesced alert').toEqual([['alert', 'high', 'app', 2]]);
+    expect(alerts[0]?.message, 'names both modes').toBe('The session reports the mode bypassPermissions; it was launched with default');
+  });
+
+  it('raises nothing for a bypass launch or another mode', () => {
+    mapper.modeReported(SID, 'bypassPermissions', 'bypassPermissions');
+    mapper.modeReported(SID, 'auto', 'default');
+    expect(open(), 'no alert').toEqual([]);
   });
 });

@@ -222,6 +222,20 @@ export class SqliteAccessBroker implements AccessBroker {
     }
   }
 
+  /**
+   * The session was closed: it never runs again. Besides what its exit does, its open changes and writes stay for the user
+   * with the delivery `failed`, so a later decision queues no notice and the card says that no agent hears of it, and the
+   * queued notices of its decided requests are cancelled.
+   */
+  sessionClosed(sessionId: SessionId): void {
+    this.sessionEnded(sessionId);
+    for (const record of [...this.store.pending({ sessionId }), ...this.store.undelivered(sessionId)]) {
+      this.options.delivery.cancel(record.requestId);
+      this.store.setDelivery(record.requestId, 'failed');
+      this.emit(record.requestId);
+    }
+  }
+
   get(requestId: string): AccessRequestRecord | undefined {
     return this.store.get(requestId);
   }
@@ -459,6 +473,7 @@ export class SqliteAccessBroker implements AccessBroker {
     }
     this.emit(requestId);
     const record = this.require(requestId);
+    if (record.delivery === 'failed') return;
     this.options.delivery.enqueue({
       recordId: requestId,
       sessionId: record.sessionId,

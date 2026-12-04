@@ -11,6 +11,8 @@ export const sessionSummaryInput = z.object({ sessionId: z.string().min(1).max(6
 export interface SummaryCommandHandlers {
   summarize(input: z.output<typeof sessionSummaryInput>, ctx: CommandContext): Promise<SessionSummaryView>;
   get(input: z.output<typeof sessionSummaryInput>, ctx: CommandContext): SessionSummaryView | null;
+  /** Stops what the handlers listen to; `registerSummaryCommands` calls it when its commands are unregistered. */
+  dispose?(): void;
 }
 
 /** Until w-summary fills them, each handler answers `not_built`. */
@@ -43,5 +45,8 @@ export function registerSummaryCommands(registry: CommandRegistry, handlers: Sum
       run: (input, ctx) => handlers.get(input, ctx),
     }),
   ];
-  return () => off.forEach((unregister) => unregister());
+  return () => {
+    off.forEach((unregister) => unregister());
+    handlers.dispose?.();
+  };
 }

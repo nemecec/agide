@@ -90,4 +90,35 @@ describe('the notice delivery of the ask module over the session service', () =>
     expect(texts, 'the stream process gets the line as its user message').toEqual(['Inbox answer ready for question r1. Read it with inbox_ask_result.']);
     expect(delivered, 'a stream-json session is told through stdin').toEqual(['stdin']);
   });
+
+  it('marks the notice failed when the write to the stream-json process throws, and holds the session for no line', async () => {
+    const texts: string[] = [];
+    const children: ChildProcess[] = [];
+    onTestFinished(() => void children.forEach((child) => child.kill('SIGKILL')));
+    const slot = new StreamSpawners();
+    slot.set({
+      spawn: async (request: StreamSpawnRequest) => {
+        const child = spawnStandIn();
+        children.push(child);
+        await new Promise((resolve) => child.once('spawn', resolve));
+        sessionStarted(request);
+        const sendText = (text: string): void => {
+          if (text.includes('question r1.')) throw new Error('the process takes no more input');
+          texts.push(text);
+        };
+        return { pid: child.pid!, sendText, onExit: (listener) => void child.once('exit', listener) };
+      },
+    });
+    service = new PtySessionService({ eventsDir: join(dir, 'events'), claudeBinary: FAKE_CLAUDE, streamSpawner: slot, killTimeoutMs: 300 });
+    const session = await service.create({ id: 'agent-1', folderId: 'f1', cwd: workdir, launchPath: 'stream-json', permissionMode: 'default' });
+    const delivery = createNoticeDelivery(service);
+    await until('the stream session to be idle', () => service.get(session.id)?.status === 'idle');
+    const first: NoticeDeliveryKind[] = [];
+    delivery.enqueue(notice(session.id, (how) => first.push(how)));
+    expect(first, 'the notice whose write threw').toEqual(['failed']);
+    const second: NoticeDeliveryKind[] = [];
+    delivery.enqueue({ ...notice(session.id, (how) => second.push(how)), recordId: 'r2', noticeLine: 'Inbox answer ready for question r2. Read it with inbox_ask_result.' });
+    expect(second, 'the next notice goes at once: the failed line started no wait for a turn').toEqual(['stdin']);
+    expect(texts, 'only the next line reached the process').toEqual(['Inbox answer ready for question r2. Read it with inbox_ask_result.']);
+  });
 });

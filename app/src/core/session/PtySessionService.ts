@@ -18,7 +18,7 @@ import { mergeContributions, type LaunchContext, type LaunchContributor } from '
 import { OutputBuffer } from './OutputBuffer';
 import { logDropped, requireAbsoluteFile } from '../isolation/hostTools';
 import { MemorySessionStore, type SessionStore } from './SessionStore';
-import { statusAfterHook } from './status';
+import { PERMISSION_REQUEST_CLOSED, statusAfterHook, subagentsAfterHook } from './status';
 import type { StreamProcess, StreamSpawner } from './streamSpawner';
 import {
   SessionError,
@@ -29,6 +29,8 @@ import {
   type SessionInfo,
   type SessionService,
   type SessionStatus,
+  type TextDelivery,
+  type TypingGuard,
 } from './types';
 
 export interface PtySessionServiceOptions {
@@ -90,6 +92,11 @@ export interface PtySessionServiceOptions {
   readonly contributors?: () => readonly LaunchContributor[];
   /** Pause between typed text and the Enter key in `sendText`. */
   readonly submitDelayMs?: number;
+  /**
+   * How long after its Enter a text counts as on its way when the session's status does not change, so that agent text
+   * waits for it (0043 section 16). A status change ends the wait sooner. Defaults to 2 seconds.
+   */
+  readonly textSettleMs?: number;
   /** Pause between the first `SessionStart` and the typing of the create prompt. */
   readonly firstPromptDelayMs?: number;
   /** Time between SIGTERM and SIGKILL when a process does not end. */
@@ -151,8 +158,18 @@ interface Entry {
   /** The hook transport of the current process. */
   hookTransport?: HookDelivery['kind'];
   typing: Promise<void>;
+  /** Texts of `sendText` that are queued, being typed, or submitted with no status change since their Enter. */
+  textsOnTheirWay: number;
+  /** Called at the next status change: the waits of submitted texts. */
+  readonly statusWaiters: Set<() => void>;
+  /** The agent ids of the subagents of the current process that run (`subagentsAfterHook`). */
+  subagents: ReadonlySet<string>;
   closing?: Promise<void>;
 }
+
+const SENT: TextDelivery = { sent: true };
+const EARLIER_TEXT = 'earlier text of the session is still on its way; send again once the session took it';
+const typingFailed = (typed: boolean, error: unknown): TextDelivery => ({ sent: false, typed, reason: `the typing failed: ${error instanceof Error ? error.message : String(error)}` });
 
 /** Runs the interactive `claude` CLI in a PTY per session (0004). */
 export class PtySessionService implements SessionService {
@@ -164,6 +181,7 @@ export class PtySessionService implements SessionService {
   private readonly profileId: ProfileId;
   private readonly defaultPermissionMode: PermissionMode;
   private readonly submitDelayMs: number;
+  private readonly textSettleMs: number;
   private readonly firstPromptDelayMs: number;
   private readonly killTimeoutMs: number;
   private readonly newId: () => SessionId;
@@ -180,6 +198,7 @@ export class PtySessionService implements SessionService {
         claudeBinary: options.claudeBinary ?? resolveClaudeBinary(options.baseEnv ?? process.env),
       });
     this.submitDelayMs = options.submitDelayMs ?? 300;
+    this.textSettleMs = options.textSettleMs ?? 2000;
     this.firstPromptDelayMs = options.firstPromptDelayMs ?? 1500;
     this.killTimeoutMs = options.killTimeoutMs ?? 2000;
     this.newId = options.newId ?? randomUUID;
@@ -191,6 +210,9 @@ export class PtySessionService implements SessionService {
         cols: DEFAULT_COLS,
         rows: DEFAULT_ROWS,
         typing: Promise.resolve(),
+        textsOnTheirWay: 0,
+        statusWaiters: new Set(),
+        subagents: new Set(),
         started: Promise.resolve(),
       });
     }
@@ -215,6 +237,9 @@ export class PtySessionService implements SessionService {
       rows: input.rows ?? DEFAULT_ROWS,
       pendingPrompt: input.prompt,
       typing: Promise.resolve(),
+      textsOnTheirWay: 0,
+      statusWaiters: new Set(),
+      subagents: new Set(),
       started: Promise.resolve(),
     };
     this.entries.set(info.id, entry);
@@ -282,25 +307,91 @@ export class PtySessionService implements SessionService {
     this.offHooks?.();
   }
 
-  sendText(id: SessionId, text: string): void {
+  sendText(id: SessionId, text: string, guard?: TypingGuard): Promise<TextDelivery> {
     const entry = this.requireRunning(id);
+    if (guard !== undefined && entry.textsOnTheirWay > 0) return Promise.resolve({ sent: false, typed: false, reason: EARLIER_TEXT });
     if (entry.stream !== undefined) {
-      entry.stream.sendText(text);
-      return;
+      // Without a guard a write that fails throws to the caller: the notice planner marks its notice failed, and the UI gets the error.
+      if (guard === undefined) {
+        entry.stream.sendText(text);
+        return Promise.resolve(SENT);
+      }
+      return Promise.resolve(this.streamText(entry.stream, text, guard));
     }
     const proc = entry.process;
     const started = entry.started;
-    entry.typing = entry.typing.then(async () => {
-      await started;
-      if (entry.process !== proc) return;
-      proc?.write(text.includes('\n') ? `\x1b[200~${text}\x1b[201~` : text);
-      await sleep(this.submitDelayMs);
-      if (entry.process === proc && entry.info.status !== 'exited') proc?.write('\r');
-    });
+    entry.textsOnTheirWay += 1;
+    const arrived = (): void => {
+      entry.textsOnTheirWay -= 1;
+    };
+    // `typeText` answers every failure as a delivery and never rejects, so the count goes down on every path, before the reply.
+    const delivery = entry.typing
+      .then(() => this.typeText(entry, proc, started, text, guard))
+      .then((result) => {
+        if (result.sent) void this.nextStatusChange(entry).then(arrived);
+        else arrived();
+        return result;
+      });
+    entry.typing = delivery.then(() => undefined);
+    return delivery;
+  }
+
+  /** Whether a subagent of the session's current process runs: its permission dialog can show while the session reads idle (0043 section 16). */
+  subagentRunning(id: SessionId): boolean {
+    return (this.entries.get(id)?.subagents.size ?? 0) > 0;
   }
 
   write(id: SessionId, data: string): void {
     this.requirePty(id).process?.write(data);
+  }
+
+  /** A guarded text of a stream-json session goes to the process at once; a guard or a write that throws stops it with the error. */
+  private streamText(stream: StreamProcess, text: string, guard: TypingGuard): TextDelivery {
+    try {
+      const reason = guard();
+      if (reason !== undefined) return { sent: false, typed: false, reason };
+      stream.sendText(text);
+      return SENT;
+    } catch (error) {
+      return typingFailed(false, error);
+    }
+  }
+
+  /** Types the text and its Enter; a guard or a write that throws stops the text with the error, never with a rejection. */
+  private async typeText(entry: Entry, proc: nodePty.IPty | undefined, started: Promise<void>, text: string, guard: TypingGuard | undefined): Promise<TextDelivery> {
+    let typed = false;
+    try {
+      await started;
+      if (entry.process !== proc) return { sent: false, typed: false, reason: 'the session ended before the text was typed' };
+      const beforeText = guard?.();
+      if (beforeText !== undefined) return { sent: false, typed: false, reason: beforeText };
+      proc?.write(text.includes('\n') ? `\x1b[200~${text}\x1b[201~` : text);
+      typed = true;
+      await sleep(this.submitDelayMs);
+      if (entry.process !== proc || entry.info.status === 'exited') return { sent: false, typed: true, reason: 'the session ended before the Enter' };
+      const beforeEnter = guard?.();
+      if (beforeEnter !== undefined) return { sent: false, typed: true, reason: beforeEnter };
+      proc?.write('\r');
+      return SENT;
+    } catch (error) {
+      // A caller without a guard (the user, the swarm, a notice) does not wait for the answer.
+      if (guard === undefined) console.error(`typing into session ${entry.info.id} failed`, error);
+      return typingFailed(typed, error);
+    }
+  }
+
+  /** Resolves at the session's next status change, or after `textSettleMs` when none comes. */
+  private nextStatusChange(entry: Entry): Promise<void> {
+    return new Promise((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        entry.statusWaiters.delete(done);
+        resolve();
+      };
+      const timer = setTimeout(done, this.textSettleMs);
+      timer.unref();
+      entry.statusWaiters.add(done);
+    });
   }
 
   resize(id: SessionId, cols: number, rows: number): void {
@@ -517,10 +608,10 @@ export class PtySessionService implements SessionService {
 
   /** A payload file of the hook directory. Under `http` only the command hooks of `SessionStart` and `SessionEnd` write there, so any other file is dropped. */
   private onFileHook(entry: Entry, record: unknown): void {
-    if (entry.hookTransport === 'http') {
-      const event = typeof record === 'object' && record !== null ? (record as { hook_event_name?: unknown }).hook_event_name : undefined;
-      if (typeof event !== 'string' || !FILE_EVENTS_UNDER_HTTP.has(event)) return;
-    }
+    const event = typeof record === 'object' && record !== null ? (record as { hook_event_name?: unknown }).hook_event_name : undefined;
+    // The close signal of a held request is the app's own (status.ts); a payload file never carries it, whatever the transport.
+    if (event === PERMISSION_REQUEST_CLOSED) return;
+    if (entry.hookTransport === 'http' && (typeof event !== 'string' || !FILE_EVENTS_UNDER_HTTP.has(event))) return;
     this.onHook(entry, record);
   }
 
@@ -546,6 +637,7 @@ export class PtySessionService implements SessionService {
       entry.settingsFileWritten = false;
       void entry.environment?.removeSessionFile(entry.info.id, 'settings.json').catch(() => undefined);
     }
+    entry.subagents = subagentsAfterHook(entry.subagents, entry.info.status, hookEvent, record as Readonly<Record<string, unknown>>);
     const next = statusAfterHook(entry.info.status, hookEvent);
     if (next === undefined) return;
     const wasStarting = entry.info.status === 'starting';
@@ -554,7 +646,7 @@ export class PtySessionService implements SessionService {
       const prompt = entry.pendingPrompt;
       entry.pendingPrompt = undefined;
       const timer = setTimeout(() => {
-        if (entry.info.status !== 'exited') this.sendText(entry.info.id, prompt);
+        if (entry.info.status !== 'exited') void this.sendText(entry.info.id, prompt);
       }, this.firstPromptDelayMs);
       timer.unref();
     }
@@ -566,6 +658,7 @@ export class PtySessionService implements SessionService {
     entry.inbox = undefined;
     entry.process = undefined;
     entry.stream = undefined;
+    entry.subagents = new Set();
     void entry.environment?.releaseSession(entry.info.id).catch(() => undefined);
     const session = this.setInfo(entry, (info) => ({ ...info, status: 'exited', exitCode }));
     this.emit({ type: 'session.exited', session, exitCode, signal });
@@ -593,7 +686,10 @@ export class PtySessionService implements SessionService {
       entry.markStarted?.();
       entry.markStarted = undefined;
     }
-    if (next.status !== previous.status) this.emit({ type: 'session.status_changed', session: next, previous: previous.status });
+    if (next.status !== previous.status) {
+      for (const waiter of [...entry.statusWaiters]) waiter();
+      this.emit({ type: 'session.status_changed', session: next, previous: previous.status });
+    }
     return next;
   }
 

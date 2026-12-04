@@ -2,12 +2,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { Caller } from '../../core/commands/index';
+import { CommandRegistry, type Caller } from '../../core/commands/index';
 import type { HookSettingsView } from '../../core/hooks/hookSettingsView';
 import { HttpHookEndpoint } from '../../core/hooks/HttpHookEndpoint';
-import type { HookRequest } from '../../core/hooks/index';
+import { InMemoryHookEndpoint, type HookRequest } from '../../core/hooks/index';
+import { HttpAppMcpServer } from '../../core/mcp/HttpAppMcpServer';
 import { startAppModules, type AppModules } from '../appForTests';
-import { gateRecorderOf } from './hooks';
+import { createHookEndpoint, gateRecorderOf } from './hooks';
 
 let dir: string;
 let app: AppModules | undefined;
@@ -80,5 +81,11 @@ describe('the hooks module in the real module graph', () => {
     app = await startAppModules({ dataDir: dir });
     const result = await app.commands.invoke('hooks_settings_set', { approvalWaitMinutes: -1 }, ui);
     expect(result.ok ? 'ok' : result.error.code, 'a negative wait').toBe('invalid_input');
+  });
+
+  it('refuses to start on an app MCP server that does not listen, so no session gets hook entries for a port nobody serves', () => {
+    const idle = new HttpAppMcpServer(new CommandRegistry());
+    expect(() => createHookEndpoint(idle), 'the module order puts the listener first').toThrow(/does not listen/);
+    expect(createHookEndpoint().endpoint, 'a module test without a server gets the in-memory endpoint').toBeInstanceOf(InMemoryHookEndpoint);
   });
 });

@@ -91,6 +91,15 @@ export type SessionEvent =
   | { readonly type: 'session.closed'; readonly sessionId: SessionId };
 
 /**
+ * A check of agent text that `sendText` runs just before it types the text and again just before the Enter: a reason
+ * stops the typing there (0043 section 16).
+ */
+export type TypingGuard = () => string | undefined;
+
+/** How a `sendText` ended: submitted, or stopped with the reason, after the text was typed or before. */
+export type TextDelivery = { readonly sent: true } | { readonly sent: false; readonly typed: boolean; readonly reason: string };
+
+/**
  * Runs Claude sessions. `create` and `resume` resolve once the process is spawned, not when it is ready;
  * readiness shows as `session.status_changed` to `idle`.
  */
@@ -104,8 +113,16 @@ export interface SessionService {
   stop(id: SessionId): Promise<void>;
   /** Stores the mode the next launch passes, for example the mode the CLI reported after a Shift+Tab switch. */
   setPermissionMode(id: SessionId, mode: PermissionMode): void;
-  /** Types `text` as a prompt and submits it. Text sent while the session is `starting` is typed once it leaves `starting`. */
-  sendText(id: SessionId, text: string): void;
+  /**
+   * Types `text` as a prompt and submits it; text sent while the session is `starting` is typed once it leaves `starting`.
+   * With a `guard` (agent text) nothing waits in a queue: the text of a PTY session is refused while earlier text of the
+   * session is queued, typed or submitted without a reaction of the CLI yet, and the guard can stop it before the text and
+   * before the Enter. A stream-json session takes the text at once, after one check of the guard. A guard or a write that
+   * throws stops the text with the error as the reason; the promise does not reject for it. Without a guard, a write to a
+   * stream-json process that throws throws to the caller, before any promise, and a PTY write that throws is logged and
+   * answered as not sent.
+   */
+  sendText(id: SessionId, text: string, guard?: TypingGuard): Promise<TextDelivery>;
   /** Passes raw terminal input (keystrokes, paste) to the PTY unchanged. */
   write(id: SessionId, data: string): void;
   resize(id: SessionId, cols: number, rows: number): void;

@@ -1,0 +1,43 @@
+.session-summary {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  margin-left: var(--agide-space-1);
+}
+
+.session-summary-button {
+  color: var(--agide-text-secondary);
+}
+.session-summary-button[data-stale='true'] {
+  color: var(--agide-text-tertiary);
+}
+.session-summary-button[data-running='true'] .ui-icon {
+  animation: ui-spin 1s linear infinite;
+}
+
+.session-summary-tip-text,
+.session-summary-tip-meta {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.session-summary-tip-meta {
+  margin-top: var(--agide-space-1);
+  opacity: 0.75;
+}
+
+.session-summary-text {
+  margin: 0 0 var(--agide-space-2);
+  overflow-wrap: anywhere;
+}
+.session-summary-popover .ui-hint {
+  margin-bottom: var(--agide-space-2);
+}
+.session-summary-reason {
+  color: var(--agide-danger-fg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-summary-button[data-running='true'] .ui-icon {
+    animation: none;
+  }
+}

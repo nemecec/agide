@@ -9,11 +9,28 @@
 //                          `mcp-result <id> <text>` or `mcp-error <id> <message>`; the line before it is `mcp-call <id> <tool>`
 //   /mcp-cancel <id>       posts notifications/cancelled for that call, as the CLI does at an interrupt: `mcp-cancelled <id>`
 //   /exit                  runs SessionEnd and exits 0
-// Any other line is ignored.
+// Any other line is ignored. With `-p` (a session summary run, 0043 section 4.7) it reads the prompt from standard input
+// and prints the JSON of `--output-format json` with FAKE_SUMMARY, or an error result for a prompt without a user entry.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 
 const args = process.argv.slice(2);
+
+const FAKE_SUMMARY = 'The session fixed the build and wrote its notes.';
+if (args.includes('-p')) {
+  let prompt = '';
+  for await (const chunk of process.stdin) prompt += chunk;
+  // A transcript line `FAKE_SUMMARY_HANG <file>` makes a run that never answers: it writes its pid to the file and waits.
+  const hang = /FAKE_SUMMARY_HANG (\S+)/.exec(prompt);
+  if (hang) {
+    writeFileSync(hang[1], String(process.pid));
+    setInterval(() => undefined, 60_000);
+    await new Promise(() => undefined);
+  }
+  const found = prompt.includes('[user]');
+  process.stdout.write(JSON.stringify({ type: 'result', subtype: found ? 'success' : 'error_during_execution', is_error: !found, result: found ? FAKE_SUMMARY : '' }));
+  process.exit(0);
+}
 const flag = (name) => args[args.indexOf(name) + 1];
 const resumed = args.includes('--resume');
 const sessionId = resumed ? flag('--resume') : flag('--session-id');
