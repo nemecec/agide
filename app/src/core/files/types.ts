@@ -7,6 +7,9 @@ import type { AgentRunState } from '../swarm/types';
  * renderer names a root by reference and a path relative to it, and never sends an absolute path.
  */
 
+/** The most entries a directory listing of the file service shows; it says `truncated` when there were more. */
+export const FILE_LIST_MAX = 5_000;
+
 export type FileRootRef =
   | { readonly kind: 'mount'; readonly mountId: string }
   | { readonly kind: 'worktree'; readonly swarmId: string; readonly agent: string };

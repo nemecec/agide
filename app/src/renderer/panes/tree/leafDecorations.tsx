@@ -3,16 +3,18 @@ import { MountDecorations } from '../mounts/MountDecorations';
 import { NoteDecorations } from '../notes/NoteDecorations';
 import { BrowserTabDecorations } from './BrowserTabDecorations';
 import { SessionDecorations } from './SessionDecorations';
+import { SessionNoteLinks } from './SessionNoteLinks';
 import { SessionSummaryMark } from './SessionSummaryMark';
 import { SwarmAgentDecorations } from './SwarmDecorations';
 
 /** Extra marks after a leaf's title, by surface type. Each component belongs to the builder of its surface. */
-export function LeafDecorations({ surfaceType, surfaceId }: { readonly surfaceType: string; readonly surfaceId: string }) {
+export function LeafDecorations({ nodeId, surfaceType, surfaceId }: { readonly nodeId: string; readonly surfaceType: string; readonly surfaceId: string }) {
   if (surfaceType === SURFACE_CLAUDE_SESSION) {
     return (
       <>
         <SwarmAgentDecorations sessionId={surfaceId} />
         <SessionDecorations sessionId={surfaceId} />
+        <SessionNoteLinks leafId={nodeId} />
         <SessionSummaryMark sessionId={surfaceId} />
       </>
     );

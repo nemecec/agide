@@ -1,8 +1,16 @@
 export * from './types';
+export { agentWriteTarget, type AgentWriteTarget } from './agentWriteTarget';
 export { MOUNT_COMMANDS, MOUNT_COMMAND_INPUTS, NOT_BUILT_MOUNT_HANDLERS, registerMountCommands, type MountCommandHandlers, type MountCommandId } from './commands';
+export { createMountHandlers, type MountHandlerDeps } from './createMountHandlers';
+export { createDialogMethods, type DialogApi, type DialogMethods } from './desktopDialogs';
 export { InMemoryMountFs } from './InMemoryMountFs';
 export { InMemoryMountService, type InMemoryMountServiceOptions } from './InMemoryMountService';
+export { ListingCache } from './ListingCache';
+export { createMountAccessHandlers, requestPath, type MountLogEntry, type MountToolDeps } from './mountAccess';
 export { MOUNTS_MODULE, mountsMigrations } from './mountsMigrations';
+export { MountWatcher, nodeFsWatch, type MountWatcherOptions } from './MountWatcher';
+export { GuardRaceError, NodePathGuard, type GuardHooks, type GuardListing } from './NodePathGuard';
 export { isHiddenName, joinMountPath, lexicalRefusal, mountPathSegments } from './pathRules';
 export { isInside, refusedFileNoteTarget, refusedMountRoot, type RefusedRoot, type RefusedRootReason, type RefusedRootsLayout } from './refusedRoots';
+export { SqliteMountService, type SqliteMountServiceOptions } from './SqliteMountService';
 export { RETURN_TO_LIVE_PERCENT, tierFor, timingsFor } from './watchTiers';

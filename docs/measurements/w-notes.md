@@ -49,7 +49,7 @@ None. `docs/parity.md` is unchanged (no command changed).
 | `pnpm check:colours` (host) | no literal outside the allowlist |
 | Mutation entries below (`docker-mutate.sh`, 3 at a time) | every one KILLED (a first run left survivors: checks that duplicated what the service does, removed; a test that did not isolate the read grant, fixed) |
 
-Coverage lines for i-notes: no file of this step needs a coverage exclusion; the test files are `*.test.ts`. The coverage thresholds were not run (CI judges them).
+Coverage lines for i-notes: `vitest.config.ts` excludes the fixtures `craftedMarkdown.ts`, `markdownShapes.ts` and `timeGrowth.ts` of this step, which hold test data; the test files are `*.test.ts`. The thresholds of `src/core/notes/**` are in `i-notes.md`.
 
 ## Mutation entries for i-notes
 

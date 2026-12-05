@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ItemRow } from '../../../core/inbox/viewTypes';
 import type { RecoveryCopy } from '../../../core/notes/types';
 import { click } from '../../testing/dom';
@@ -9,6 +9,7 @@ import { flush, render, type Rendered } from '../../testing/render';
 import { CaptureNoteAction } from '../inbox/CaptureNoteAction';
 import { RestoreRemovedNotes } from '../inbox/RestoreRemovedNotes';
 import { makeNote } from './noteFake.setup';
+import { BACKLINKS_SETTLE_MS } from './backlinkEvents';
 import { NoteBacklinks } from './NoteBacklinks';
 import { NoteDecorations } from './NoteDecorations';
 
@@ -18,6 +19,7 @@ afterEach(async () => {
   await rendered?.unmount();
   rendered = undefined;
   document.body.replaceChildren();
+  vi.useRealTimers();
 });
 
 const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
@@ -80,12 +82,13 @@ describe('NoteBacklinks', () => {
   });
 
   it('renders nothing while no note mentions the target and looks again when a note changes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     let notes: { noteId: string; title: string }[] = [];
     await show(createElement(NoteBacklinks, { targetKind: 'node', target: 'x' }), { note_backlinks: () => ({ notes }) });
     expect(byId('note-backlinks'), 'no mention').toBeNull();
     notes = [{ noteId: 'n1', title: 'Plan' }];
     await act(async () => fake.emit({ type: 'note.changed', noteId: 'n1', revision: 2, by: 'user' }));
-    await flush();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(BACKLINKS_SETTLE_MS)));
     expect(byId('note-backlink')?.textContent, 'a mention appears').toBe('Plan');
   });
 

@@ -30,7 +30,9 @@ export default defineConfig({
         'src/core/inbox/askServiceContract.ts',
         'src/core/access/accessBrokerContract.ts',
         'src/core/notes/{noteServiceContract,markdownFactsContract}.ts',
-        'src/core/mounts/mountServiceContract.ts',
+        // Generators of crafted Markdown and the time-growth harness of the parser tests.
+        'src/core/notes/{craftedMarkdown,markdownShapes,timeGrowth}.ts',
+        'src/core/mounts/{mountServiceContract,nodeMountFixture}.ts',
         'src/core/hooks/hookEndpointContract.ts',
         'src/core/permissions/hookInspectorContract.ts',
         'src/core/permissions/policyBuilderContract.ts',
@@ -68,6 +70,11 @@ export default defineConfig({
         'src/core/browser/extensions/store/**': { statements: 98, branches: 93, functions: 99, lines: 99 },
         'src/core/browser/extensions/createExtensionHandlers.ts': { statements: 99, branches: 99, functions: 99, lines: 99 },
         'src/main/browser/extensions/**': { statements: 96, branches: 92, functions: 93, lines: 97 },
+        'src/core/notes/**': { statements: 94, branches: 88, functions: 95, lines: 96 },
+        'src/core/mounts/**': { statements: 95, branches: 90, functions: 97, lines: 96 },
+        'src/renderer/panes/notes/**': { statements: 93, branches: 82, functions: 96, lines: 95 },
+        'src/renderer/panes/mounts/**': { statements: 95, branches: 88, functions: 95, lines: 98 },
+        'src/renderer/panes/{inbox/ItemCardExtras.tsx,inbox/CaptureNoteAction.tsx,inbox/RestoreRemovedNotes.tsx,tasks/TaskNoteLinks.tsx,tree/SessionNoteLinks.tsx,tree/createLeaf.ts}': { statements: 97, branches: 93, functions: 99, lines: 99 },
         'src/renderer/panes/{browser/{ExtensionActions,extensionActionsApi}.ts*,browser/extensions/**,settings/ExtensionsSection.tsx,settings/extensions/**}': { statements: 98, branches: 95, functions: 99, lines: 99 },
         // Renderer files with logic that runs in Node or jsdom; the components without a unit test are covered by the end-to-end tests only.
         'src/renderer/{layout/{dockviewAdapter,hostModel,useLayoutState},panes/{tree/swarmMenu,treeModel,profileModel,useTreeNodes,useProfiles,TerminalPane,InboxPane,SetupPane},panes/inbox/{format,useInbox,ItemCard},panes/browser/{model,useBrowserTab,ObservationControl,ApprovalBar},dialogs/{newSession,NewTaskDialog,task/taskForm}}.{ts,tsx}': {

@@ -1,0 +1,10 @@
+.session-note-links {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  margin-left: var(--agide-space-1);
+}
+
+.session-note-count {
+  color: var(--agide-text-secondary);
+}

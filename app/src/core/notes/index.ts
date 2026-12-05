@@ -1,10 +1,17 @@
 export * from './types';
 export { NOTE_COMMANDS, NOTE_COMMAND_INPUTS, NOT_BUILT_NOTE_HANDLERS, registerNoteCommands, type NoteCommandHandlers, type NoteCommandId } from './commands';
+export { createNoteHandlers, suggestedFileName, type NoteDialogs, type NoteHandlerDeps } from './createNoteHandlers';
 export { appendText, applyChanges, applyNoteChange, describeEditFailure } from './edits';
+export { describeFileRefusal } from './fileRefusal';
 export { InMemoryNoteFiles } from './InMemoryNoteFiles';
 export { InMemoryNoteService, type InMemoryNoteServiceOptions } from './InMemoryNoteService';
 export { noteLinkTarget, scanMarkdown, titleFromFacts, type ExtractMarkdownFacts, type MarkdownFacts, type MarkdownHeading } from './markdown';
+export { createNoteFactsExtractor, extractMdastFacts, extractNoteFacts, withinMdastBounds } from './mdastFacts';
+export { NodeNoteFiles, type NodeNoteFilesOptions } from './NodeNoteFiles';
+export { registerNoteAccess, type NoteAccess, type NoteAccessDeps, type NoteLog } from './noteAccess';
+export { NoteFileWatcher, type FileNoteSource, type NoteFileWatcherOptions, type WatchDirectory } from './NoteFileWatcher';
 export { NOTES_MODULE, notesMigrations } from './notesMigrations';
 export { ftsQuery } from './query';
 export { removalDigest, removalItem } from './removal';
 export { DEFAULT_NOTES_SETTINGS, notesSettingsSchema, resolveNotesSettings, type MountSettings, type NotesSettings, type NotesSettingsInput } from './settings';
+export { SqliteNoteService, type SqliteNoteServiceOptions } from './SqliteNoteService';

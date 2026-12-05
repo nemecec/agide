@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -6,6 +6,7 @@ import { CommandRegistry } from '../../core/commands/index';
 import type { CommandResult } from '../../core/commands/types';
 import { createAppEventBus, type AppEvent } from '../../core/events/index';
 import { gitBlobId } from '../../core/files/gitBlob';
+import { FILE_LIST_MAX } from '../../core/files/types';
 import type { DirectoryWatcher } from '../../core/files/FileWatches';
 import { InMemoryMountFs, InMemoryMountService } from '../../core/mounts/index';
 import { DEFAULT_NOTES_SETTINGS } from '../../core/notes/settings';
@@ -14,7 +15,7 @@ import { SWARM_MODULE, swarmMigrations } from '../../core/swarm/manager/swarmMig
 import { SwarmError, type AgentRunState, type SwarmEvent, type SwarmStatus } from '../../core/swarm/index';
 import { InMemoryTreeService } from '../../core/tree/InMemoryTreeService';
 import { startAppModules, type AppModules } from '../appForTests';
-import { init } from './files';
+import { init, worktreeFs } from './files';
 import { ui } from './notesTestKit';
 import type { SwarmModuleService } from './swarm';
 
@@ -176,5 +177,26 @@ describe('the files module over a worktree', () => {
     rig = undefined;
     running.setState('running');
     expect(running.events, 'nothing reaches the bus after dispose').toEqual([]);
+  });
+});
+
+describe('the guard of worktree roots', () => {
+  it('details the entries a listing of the file service shows, and not the rest', async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'agide-files-guard-')));
+    try {
+      mkdirSync(join(dir, '.git'));
+      const names = Array.from({ length: FILE_LIST_MAX + 3 }, (_, index) => `f${String(index).padStart(5, '0')}.txt`);
+      for (const name of names) writeFileSync(join(dir, name), 'x');
+      const guard = worktreeFs();
+      const identity = await guard.identity(dir);
+      if (identity === undefined) throw new Error('no root');
+      const listed = await guard.list({ realPath: identity.realPath, device: identity.device, inode: identity.inode, showHidden: true }, '');
+      if (!listed.ok) throw new Error(`no listing: ${listed.reason}`);
+      const size = new Map(listed.entries.map((entry) => [entry.name, entry.size]));
+      expect(names.slice(0, FILE_LIST_MAX).every((name) => size.get(name) === 1), 'every file the service shows has its size, also with .git listed first').toBe(true);
+      expect(names.slice(FILE_LIST_MAX).map((name) => size.get(name)), 'the files past the listing limit get no lstat').toEqual([undefined, undefined, undefined]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

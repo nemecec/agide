@@ -12,6 +12,7 @@ import {
   SNIPPET_END,
   SNIPPET_START,
   type AgentCaller,
+  type CreateNoteInput,
   type Note,
   type NoteCaller,
   type NoteChange,
@@ -693,6 +694,27 @@ export function describeNoteServiceContract(name: string, create: () => NoteHarn
         expect([folderId, placement], 'the answer says where the note went').toEqual([folder, 'stored']);
         expect(h.service.recoverable(), 'the copy is used up').toEqual([]);
         expect(() => h.service.restore(copy?.id ?? ''), 'a second restore').toThrow(expect.objectContaining({ code: 'not_found' }));
+      });
+
+      it('gives a new note the default agent settings, also when its input carries others', () => {
+        const input = { folderId: h.folderId, body: '# Plan', observe: 'off', agentWrites: 'none' } as CreateNoteInput;
+        const byUser = h.service.create(input, ui);
+        const byAgent = h.service.create(input, agent());
+        expect([byUser.observe, byUser.agentWrites], 'a note of the user').toEqual(['on-demand', 'review']);
+        expect([byAgent.observe, byAgent.agentWrites], 'a note of an agent').toEqual(['on-demand', 'review']);
+      });
+
+      it('restores a note with the agent settings it had, not the defaults', () => {
+        const { leaf, second } = folderWithNotes();
+        h.service.setObserve(leaf.id, 'off');
+        h.service.setAgentWrites(second.id, 'none');
+        h.service.removeLeaves([leaf.nodeId, second.nodeId], agent());
+        const back = h.service.recoverable().map((copy) => h.service.restore(copy.id).note);
+        const off = back.find((note) => note.title === 'Plan');
+        const closed = back.find((note) => note.title !== 'Plan');
+        expect([off?.observe, off?.agentWrites], 'a note off to agents is still off').toEqual(['off', 'review']);
+        expect([closed?.observe, closed?.agentWrites], 'a note closed to agent writes is still closed').toEqual(['on-demand', 'none']);
+        expect(() => h.service.read(off?.id ?? '', {}, agent()), 'an agent cannot read the restored note without a card').toThrow(expect.objectContaining({ code: 'access_needed' }));
       });
 
       it('restores into the nearest ancestor folder that still exists when the stored folder is gone', () => {

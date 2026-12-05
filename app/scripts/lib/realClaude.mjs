@@ -1,6 +1,6 @@
 // Shared parts of the real-Claude scripts: the scrubbed environment, the fixed working directory, the built app
 // launched hidden, reading the terminal, the folder-trust dialog and the permission dialog.
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron } from '@playwright/test';
@@ -48,10 +48,17 @@ export function timeline() {
 /** Launches the built app hidden with a temporary data directory and records bus events and terminal output in the page. `env` adds variables. */
 export async function launchApp({ cwd, env = {} }) {
   const userData = mkdtempSync(join(tmpdir(), 'agide-real-e2e-'));
-  const app = await electron.launch({
-    args: [join(appRoot, 'out', 'main', 'index.js')],
-    env: cleanEnv({ AGIDE_HIDDEN: '1', AGIDE_USER_DATA: userData, AGIDE_SESSION_CWD: cwd, AGIDE_CLAUDE_ARGS: JSON.stringify(LAUNCH_ARGS), ...env }),
-  });
+  let app;
+  try {
+    app = await electron.launch({
+      args: [join(appRoot, 'out', 'main', 'index.js')],
+      env: cleanEnv({ AGIDE_HIDDEN: '1', AGIDE_USER_DATA: userData, AGIDE_SESSION_CWD: cwd, AGIDE_CLAUDE_ARGS: JSON.stringify(LAUNCH_ARGS), ...env }),
+    });
+  } catch (error) {
+    // No caller gets the directory when the launch fails, so it goes here.
+    rmSync(userData, { recursive: true, force: true });
+    throw error;
+  }
   const page = await app.firstWindow();
   await page.evaluate(() => {
     window.seen = [];

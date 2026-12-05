@@ -28,6 +28,7 @@
     "e2e:real-claude": "electron-vite build && node scripts/e2e-real-claude.mjs",
     "e2e:real-claude-inbox": "electron-vite build && node scripts/e2e-real-claude-inbox.mjs",
     "e2e:real-claude-m3": "electron-vite build && node scripts/e2e-real-claude-m3.mjs",
+    "e2e:real-notes": "electron-vite build && node scripts/e2e-real-notes.mjs",
     "check": "pnpm typecheck && pnpm test && pnpm e2e"
   },
   "dependencies": {

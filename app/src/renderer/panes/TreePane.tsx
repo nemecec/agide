@@ -206,7 +206,8 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
         return;
       }
       const leaf = await createSurfaceLeaf({ surfaceType: kind.surfaceType, title, parentId });
-      if ('error' in leaf) setError(leaf.error);
+      if ('cancelled' in leaf) setError(null);
+      else if ('error' in leaf) setError(leaf.error);
       else {
         setError(null);
         renameWhenShown({ id: leaf.id, focus });
@@ -309,7 +310,7 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
                 )}
                 {node.kind === 'folder' && <SwarmFolderDecorations folderId={node.id} />}
                 {node.kind === 'folder' && <FolderDecorations folderId={node.id} />}
-                {node.kind === 'leaf' && <LeafDecorations surfaceType={node.surfaceType} surfaceId={node.surfaceId} />}
+                {node.kind === 'leaf' && <LeafDecorations nodeId={node.id} surfaceType={node.surfaceType} surfaceId={node.surfaceId} />}
               </div>
               {folder && item.isExpanded() && (indexRef.current.childIds.get(node.id)?.length ?? 0) === 0 && (
                 <div className="tree-item tree-empty-folder" style={{ paddingLeft: ROW_INSET + (level + 1) * INDENT + TITLE_OFFSET }}>

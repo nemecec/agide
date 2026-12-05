@@ -240,7 +240,7 @@ describe('notes migration 1: the full-text index', () => {
 
 describe('notes migration 1: recovery copies', () => {
   const COPY: Row = {
-    id: 'r1', note_id: 'n1', folder_id: 'f1', title: 'Plan', format: 'markdown', body: 'last text', created_by: 'agent', changed_at: 't1', removed_by_session_id: 's1', request_id: 'i1',
+    id: 'r1', note_id: 'n1', folder_id: 'f1', title: 'Plan', format: 'markdown', body: 'last text', observe: 'off', agent_writes: 'none', created_by: 'agent', changed_at: 't1', removed_by_session_id: 's1', request_id: 'i1',
     removed_at: '2026-11-28T10:00:00.000Z', expires_at: '2026-12-28T10:00:00.000Z',
   };
 
@@ -250,6 +250,15 @@ describe('notes migration 1: recovery copies', () => {
     expect(refuses('note_recovery', { ...COPY, title: '' }), 'an empty title').toBe(true);
     expect(refuses('note_recovery', { ...COPY, body: 'x'.repeat(1_000_001) }), 'a body above the limit').toBe(true);
     expect(refuses('note_recovery', { ...COPY, created_by: 'robot' }), 'an unknown creator').toBe(true);
+  });
+
+  it('keeps the agent settings of the note and refuses unknown ones', () => {
+    expect(refuses('note_recovery', { ...COPY, observe: 'always' }), 'an unknown observe mode').toBe(true);
+    expect(refuses('note_recovery', { ...COPY, agent_writes: 'all' }), 'an unknown agent-writes mode').toBe(true);
+    const { observe: _observe, ...withoutObserve } = COPY;
+    expect(refuses('note_recovery', withoutObserve), 'a copy without its observe mode').toBe(true);
+    const { agent_writes: _writes, ...withoutWrites } = COPY;
+    expect(refuses('note_recovery', withoutWrites), 'a copy without its agent-writes mode').toBe(true);
   });
 
   it('keeps the chain of ancestor folders as a JSON array, empty by default, and refuses anything else', () => {

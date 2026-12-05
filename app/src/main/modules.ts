@@ -53,19 +53,21 @@ export interface InitializedModules {
  * - browser, agents and tasks come after inbox: they post inbox items and read sessions. They add to session
  *   launches through `launch`, which the session service reads before every spawn, so registering after the
  *   session module is in time for every launch. tasks comes after browser because it opens browser tabs.
- * - swarm comes last (0038): it posts inbox items, counts app-started agents through agents, and sets the
+ * - swarm comes after tasks (0038): it posts inbox items, counts app-started agents through agents, and sets the
  *   stream-json runtime into `streams`, the spawner slot the session service reads at each stream-json launch.
  *   No stream-json session launches during init.
  * - review comes after swarm (0041): it reads the swarm manager for callers, captures and the merge gate, runs
  *   reviewers on the swarm's runtime and posts inbox items. Its tables refer to `swarms`, so the swarm tables
  *   exist first. Dispose runs in reverse, so reviewer runs and checks end before the swarm runtime.
- * - notes and mounts come last (0044 section 4.14), before the final `mcp.start()`: notes after tree, profile, inbox, access, mcp
- *   and browser, mounts after those and notes. Each registers its access actions on the broker. The tree commands exist
- *   from the mcp module on, so the removal guard of `ui_remove_node` is the object this file makes (`removal`); the mcp module
- *   hands it to them and the notes module adds its guard to it. Dispose runs in reverse, so watchers close before the store.
- * - files comes after mounts (0047 section 5.15), since mount roots delegate to the mount service, and after swarm, whose worktrees it
- *   opens. The review module is built earlier, so it reads the user's edits for the send-back through `connectUserEdits`, which this
- *   file calls once the files service exists.
+ * - notes and mounts come after review (0044 section 4.14): notes after tree, profile, sessions, inbox,
+ *   access, mcp and browser, mounts after those and notes. Each registers its access actions on the broker that the access module
+ *   built. The tree commands exist from the mcp module on, so the removal guard of `ui_remove_node` is the object this file makes
+ *   (`removal`); the mcp module hands it to them and the notes module adds its guard to it. Dispose runs in reverse, so watchers
+ *   close before the store and the access actions go before the broker.
+ * - files comes last, before the final `mcp.start()` (0047 section 5.15): after mounts, since mount roots delegate to the mount service, and after swarm, whose worktrees it
+ *   opens. It reads the disk through a Node path guard of its own (`worktreeFs()`), with the listing limit of the file service. The
+ *   review module is built earlier, so it reads the user's edits for the send-back through `connectUserEdits`, which this file
+ *   calls once the files service exists.
  */
 export async function initModules(ctx: ModuleContext): Promise<InitializedModules> {
   const handles: ModuleHandle<unknown>[] = [];
@@ -100,7 +102,7 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   const review = keep(reviewModule.init(ctx, { tree, sessions, profile, inbox, mcp, swarm }));
   const notes = keep(notesModule.init(ctx, { tree, profile, inbox, access, mcp, browser, sessions, removal }));
   const mounts = keep(mountsModule.init(ctx, { tree, profile, access, mcp, browser, sessions }));
-  const files = keep(filesModule.init(ctx, { profile, swarm, mounts }));
+  const files = keep(filesModule.init(ctx, { profile, swarm, mounts, fs: filesModule.worktreeFs() }));
   review.connectUserEdits(files);
   handles.push({ service: undefined, dispose: registerEditorCommands(ctx.commands, () => profile.settings()) });
   await mcp.start();

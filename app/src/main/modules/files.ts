@@ -1,11 +1,11 @@
 import { createFileHandlers } from '../../core/files/createFileHandlers';
-import { registerFileCommands, type FileService } from '../../core/files/index';
+import { FILE_LIST_MAX, registerFileCommands, type FileService } from '../../core/files/index';
 import type { DirectoryWatcher } from '../../core/files/FileWatches';
 import { NodeDirectoryWatcher } from '../../core/files/NodeDirectoryWatcher';
 import { NodeFileService } from '../../core/files/NodeFileService';
 import { SqliteUserEdits } from '../../core/files/SqliteUserEdits';
 import { SwarmWorktreeFacts } from '../../core/files/SwarmWorktreeFacts';
-import { InMemoryMountFs, type MountFs, type MountService } from '../../core/mounts/index';
+import { InMemoryMountFs, NodePathGuard, type MountFs, type MountService } from '../../core/mounts/index';
 import type { ProfileService } from '../../core/profile/index';
 import type { ModuleContext, ModuleHandle } from '../context';
 import type { SwarmModuleService } from './swarm';
@@ -17,8 +17,8 @@ export interface FilesDeps {
   /** Mount roots delegate to it. */
   readonly mounts: MountService;
   /**
-   * The file system under worktree roots, and under the watches and modification times of mounted files. It has to be the same Node
-   * instance that the mount service uses; until then the module uses the one in memory, which sees no real directory.
+   * The file system under worktree roots, and under the watches and modification times of mounted files: the app passes
+   * `worktreeFs()`. Without it the module uses the one in memory, which sees no real directory.
    */
   readonly fs?: MountFs;
   /** The watch of a directory; the platform's `fs.watch` unless a test passes its own. */
@@ -26,9 +26,14 @@ export interface FilesDeps {
 }
 
 /**
- * The service behind a factory. `fs` is the single place the Node path guard of 0044 w-mounts is wired in: until it exists the
- * in-memory file system stands in, and a worktree root then answers `root_missing`.
+ * The Node path guard of the file service. A listing shows at most `FILE_LIST_MAX` entries, so only those get an `lstat`; the one
+ * more is a `.git` entry, which the guard details and the service drops.
  */
+export function worktreeFs(): NodePathGuard {
+  return new NodePathGuard({}, { detailedEntries: () => FILE_LIST_MAX + 1 });
+}
+
+/** The service behind a factory. Without `fs` the in-memory file system stands in, and a worktree root then answers `root_missing`. */
 export function createFileService(ctx: ModuleContext, deps: Pick<FilesDeps, 'mounts' | 'swarm' | 'fs' | 'watcher'>): FileService {
   return new NodeFileService({
     mounts: deps.mounts,

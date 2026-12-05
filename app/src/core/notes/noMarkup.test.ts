@@ -9,7 +9,19 @@ import { describe, expect, it } from 'vitest';
  */
 
 const SRC = join(import.meta.dirname, '..', '..');
-const ROOTS = ['renderer/panes/notes', 'renderer/panes/mounts', 'core/notes', 'core/mounts', 'main/modules/notes.ts', 'main/modules/mounts.ts'];
+const ROOTS = [
+  'renderer/panes/notes',
+  'renderer/panes/mounts',
+  'renderer/panes/tree/SessionNoteLinks.tsx',
+  'renderer/panes/inbox/ItemCardExtras.tsx',
+  'renderer/panes/inbox/CaptureNoteAction.tsx',
+  'renderer/panes/inbox/RestoreRemovedNotes.tsx',
+  'renderer/panes/tasks/TaskNoteLinks.tsx',
+  'core/notes',
+  'core/mounts',
+  'main/modules/notes.ts',
+  'main/modules/mounts.ts',
+];
 
 function files(path: string): string[] {
   if (!statSync(path).isDirectory()) return [path];
@@ -28,5 +40,7 @@ describe('untrusted text in the code of notes and mounts', () => {
     const scanned = ROOTS.flatMap((root) => files(join(SRC, root)));
     expect(scanned.some((path) => path.endsWith('NotePane.tsx')), 'the note pane is under a root').toBe(true);
     expect(scanned.some((path) => path.endsWith('MountRows.tsx')), 'the mount rows are under a root').toBe(true);
+    expect(scanned.some((path) => path.endsWith('SessionNoteLinks.tsx')), 'the note count of a session row is under a root').toBe(true);
+    expect(scanned.some((path) => path.endsWith('RestoreRemovedNotes.tsx')), 'the restore rows of a removal card are under a root').toBe(true);
   });
 });

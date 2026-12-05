@@ -227,6 +227,8 @@ CREATE TABLE note_recovery (                              -- the copy of a note 
   title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 200),
   format TEXT NOT NULL CHECK (format IN ('markdown', 'text')),
   body TEXT NOT NULL CHECK (length(body) <= 1000000),
+  observe TEXT NOT NULL CHECK (observe IN ('off', 'on-demand')),               -- the note's settings; the restored note has them again
+  agent_writes TEXT NOT NULL CHECK (agent_writes IN ('apply', 'review', 'none')),
   created_by TEXT NOT NULL CHECK (created_by IN ('user', 'agent')),
   changed_at TEXT NOT NULL,                               -- the note's last change time, for the card
   removed_by_session_id TEXT NOT NULL,
@@ -245,7 +247,7 @@ CREATE INDEX note_recovery_by_expiry ON note_recovery (expires_at);
 - `notes_fts` is a plain FTS5 table keyed by `notes.rowid`, written by the service: a file note's body is on disk, so triggers on `notes.body` cannot index it. The text indexed for a file note is the file's text up to the inline size limit.
 - `notes.revision` counts every change of the text: a save, an applied agent change, a reload from disk. `note_revisions` keeps the text of some of those revisions. A row is written for the new revision when an agent change is applied (an accepted proposal, or a change under `apply` or a session grant, each with author `agent`, the session and the proposal id), at a reload from disk (author `disk`), at creation, and at most once per `typingRevisionMinutes` of the user's typing. At "Save to file" and "Make inline" the current text gets a row if it has none.
 - The revision rule (0046 decision 5): every applied agent change, whether a request allowed it, the note's `agentWrites` is `apply` or a session grant allowed it, first writes a row for the text it replaces when the current revision has none. Text the user typed since the last typing revision is therefore recoverable after an agent change, and an edit's base revision is always available: a read by an agent also writes a row for the current text when it has none, so the revision the agent names in `note_edit` is kept. Every applied agent change is a proposal row too (`accepted`, `item_id` NULL when it applied at once), so the history names each agent change. Revisions older than `revisionDays` are removed at start, except the latest kept revision of each note.
-- Removing a note leaf removes the note and its history; the file of a file note stays on disk. Open proposals end `withdrawn` and their access requests `withdrawn`. When an agent's allowed removal takes inline notes, `removeLeaves` first stores a recovery copy of each in `note_recovery` (text, title, folder and the chain of its ancestor folders, format, creator, last change time, the session and the request), kept for `recoveryDays` (30) and restorable by the user as a new note from the card of the resolved request (`note_restore`): into the stored folder if it still exists, else into the nearest ancestor folder that does, else at the top of the tree; the answer is `{ note, folderId, placement }` with `placement` `stored`, `ancestor` or `top`, and the card says where the note went. An allowed removal of a folder removes the folder with its notes, so for that case the ancestor rule is the normal one. A removal by the user keeps today's behaviour: no copy, until the user decides on a trash. Pruning at start removes copies past their expiry.
+- Removing a note leaf removes the note and its history; the file of a file note stays on disk. Open proposals end `withdrawn` and their access requests `withdrawn`. When an agent's allowed removal takes inline notes, `removeLeaves` first stores a recovery copy of each in `note_recovery` (text, title, folder and the chain of its ancestor folders, format, `observe` and `agent_writes`, creator, last change time, the session and the request), kept for `recoveryDays` (30) and restorable by the user as a new note with the same `observe` and `agent_writes` from the card of the resolved request (`note_restore`): into the stored folder if it still exists, else into the nearest ancestor folder that does, else at the top of the tree; the answer is `{ note, folderId, placement }` with `placement` `stored`, `ancestor` or `top`, and the card says where the note went. An allowed removal of a folder removes the folder with its notes, so for that case the ancestor rule is the normal one. A removal by the user keeps today's behaviour: no copy, until the user decides on a trash. Pruning at start removes copies past their expiry.
 
 Module `mounts`, migration 1, applied after `tree`:
 
@@ -710,7 +712,7 @@ Adaptive watching (the user: "less files are more real-time and with more than 1
 - `ftsQuery(text)` splits user or agent text on white space, doubles inner quotes and quotes each word (P53: an unbalanced quote is a syntax error); a trailing `*` on a word of at least 2 letters stays a prefix query. The words are joined with `AND`. The search field offers no other syntax in the slice.
 - Results: `bm25` order, `snippet(notes_fts, 1, '\u0002', '\u0003', '…', 12)`; the renderer turns the delimiters into highlighted text spans, never into markup. Scope is checked in the service with `tree.isWithin` on each hit's leaf, and `off` notes are left out for agents.
 - The index is written in the same transaction as the note's text (inline) or after the file read (file notes).
-- Links come from the mdast of each saved revision (`markdown.ts`): `agide:task/<id>`, `agide:note/<id>`, `agide:node/<id>` and `agide:item/<id>` links, and `http` and `https` URLs, each with its line; a list item with a checkbox whose text holds an `agide:task` link is a task line. `note_links` is replaced on each save.
+- Links come from the mdast of each saved revision (`markdown.ts`): `agide:task/<id>`, `agide:note/<id>`, `agide:node/<id>` and `agide:item/<id>` links, and `http` and `https` URLs, each with its line; a list item with a checkbox whose text holds an `agide:task` link is a task line. `note_links` is replaced on each save. mdast reads a text of at most 10,000 characters, 1,000 lines, 1,000 quote and list markers, and bounded nesting, emphasis markers, brackets and backticks per block (`withinMdastBounds`); any other text is read by the linear line scanner of `markdown.ts`, and mdast still reads its first lines within those bounds. The two differ on known shapes (section 15).
 - The rendered view opens an `agide:` link in the app (the node, the task in the tasks pane, the item) and an `http` or `https` link in a browser surface of the note's folder (0021 section 9); other schemes show as text.
 - "Link to…" in the editor opens a picker of tasks, notes and nodes of the profile and inserts `[title](agide:task/<id>)`.
 
@@ -732,7 +734,7 @@ Dependencies (exact versions at least two weeks old, chosen by the contracts ste
 | `MountSettings` | same | `Popover` with `Switch` Read-write, `Switch` Agents can read, `Switch` Show hidden files, `Hint` "Agents' own file tools are governed by their sandbox, not by this switch", `Hint` "Agents can ask you to read or write here; you decide each time", a line with the entry count and the watch tier (section 4.8) | |
 | `MountFileView` | same | `NotePane` in `read` mode for read mounts and in `edit` mode for read-write mounts, for Markdown and text files; other text files (code) open in the file pane of 0047 section 5.5 with the language from the file name; a metadata `Table` with "Reveal in Finder" for other types | |
 | `CaptureNoteAction` | `renderer/panes/inbox/` | quiet `Button` "Capture as note" | rendered by `ItemCardExtras`, the slot of 0043's c-m6 |
-| Note and mount access cards | none of this record | the `AccessRequestActions` card of 0043 section 4.9 shows the diff, the path and the titles from the handlers' `detail` | "Open note" opens `ProposalView`; "Open file" opens `MountFileView` |
+| Note and mount access cards | none of this record | the `AccessRequestActions` card of 0043 section 4.9 shows the diff, the path and the titles from the handlers' `detail` | "Open note" and "Open file" focus the leaf the item links through `ui_focus_node`: for a note request the note's leaf, whose pane holds the proposals panel; for a mount request the mount's leaf |
 
 Editor theme: the Monaco theme bridge of 0047 section 5.3 builds it from the resolved tokens of 0035 (Monaco refuses CSS variables, P73); the app's own marks use the CSS variables; no colour literal (`pnpm check:colours`). The note editor's parts take these tokens:
 
@@ -1005,7 +1007,7 @@ The user decided on 2026-11-28 that Monaco is the one editor of the app ("Monaco
 
 Everything else stands: the tables, the commands and tools, proposals and the rebase rule, access requests, file notes, mounts and their safety rules, search and links. The pending changes of 0046 to this record (its items 6 to 10) are not touched by this amendment.
 
-### 15. Notes of the contracts step c-notes
+### 15. Notes of the contracts step c-notes and the differences of the builders
 
 The contracts step wrote the types, schemas, migrations, settings, in-memory services, contract suites, command tables, module stubs and renderer stubs of section 4 into `app/src`, applied the changes of 0046 (its items 6 to 10) to this record, and added the dependencies. Where the code differs from the types above, the code is the contract:
 
@@ -1039,11 +1041,82 @@ Seam table (who fills which seam; no file is edited by two builders of one step)
 | The refused roots as real paths for mounts and file note targets: `layoutOf(ctx, profile)` builds them from the app root, the logs, the Claude directory and the credential places | `main/modules/refusedRootsLayout.ts` | w-mounts (w-notes imports `layoutOf`, which is complete already) |
 | Note pane, editor, rendered view, outline, banners, merge view, task note links component (`NoteBacklinks`), tree marks (`NoteDecorations`, `MountDecorations`), mount rows, settings, file view, capture action, restore action (`RestoreRemovedNotes`); the props are in `renderer/panes/notes/types.ts`; the glyphs are in `NOTE_ICONS` and `MOUNT_ENTRY_ICONS` | `renderer/panes/notes/**`, `renderer/panes/mounts/**`, `renderer/panes/inbox/{CaptureNoteAction,RestoreRemovedNotes}.tsx` | w-editor |
 | `SurfacePane`, `TreePane`, `leafDecorations.tsx`, `createLeaf.ts`, `treeIcon.ts` already call the stubs and route the creation of note and mount leaves | `renderer/panes/**` | done by c-notes; nobody edits them again |
-| `CaptureNoteAction` and `RestoreRemovedNotes` (the "Restore" action on the card of a resolved removal, through `note_recovery_list` and `note_restore`) in `ItemCardExtras`; `NoteBacklinks` in `TaskNoteLinks` and in the session row; the barrels; the `e2e:real-notes` entry of `package.json` and `scripts/e2e-real-notes.mjs` | `renderer/panes/inbox/ItemCardExtras.tsx`, `renderer/panes/tasks/TaskNoteLinks.tsx`, `renderer/panes/tree/SessionDecorations.tsx`, `core/notes/index.ts`, `core/mounts/index.ts`, `package.json`, `scripts/e2e-real-notes.mjs` | i-notes |
+| `CaptureNoteAction` and `RestoreRemovedNotes` (the "Restore" action on the card of a resolved removal, through `note_recovery_list` and `note_restore`) in `ItemCardExtras`; `NoteBacklinks` in `TaskNoteLinks` and in the session row; the barrels; the `e2e:real-notes` entry of `package.json` and `scripts/e2e-real-notes.mjs` | `renderer/panes/inbox/ItemCardExtras.tsx`, `renderer/panes/tasks/TaskNoteLinks.tsx`, `renderer/panes/tree/leafDecorations.tsx`, `core/notes/index.ts`, `core/mounts/index.ts`, `package.json`, `scripts/e2e-real-notes.mjs` | i-notes |
 | Per-module tests of the handlers and seams: `notesModule.test.ts` and `mountsModule.test.ts` each replace their `not_built` rows; the cases that hold for both modules are in `notesModuleGraph.test.ts`, which no builder edits | `main/modules/notesModule.test.ts`, `main/modules/mountsModule.test.ts`, `main/modules/notesModuleGraph.test.ts`, `main/modules/notesTestKit.ts` | w-notes, w-mounts, i-notes (graph file), nobody (kit) |
 | The grep test for markup sinks over `renderer/panes/notes`, `renderer/panes/mounts`, `core/notes`, `core/mounts` and the modules of notes and mounts; the inbox test `core/inbox/plainText.test.ts` is not edited | `core/notes/noMarkup.test.ts` | w-editor |
 | The mutation entries of the builders | `scripts/mutation-checks.mjs` | i-notes, from the blocks in the builders' measurement notes |
 | `CodeEditor` and `DiffView` that the note panes import; their props are what `renderer/panes/notes/types.ts` needs | `renderer/editor/**` | w-monaco and c-editor of 0047 (w-editor starts after them) |
+
+#### Differences the builders reported
+
+Where the built code differs from the sections above, the code holds; the rows say what was built and why. Each builder's measurement note in `docs/measurements` has the details, the fix rounds and the tests.
+
+w-notes (the note service, the files, the handlers and the module):
+
+| Item | Record | Built | Reason |
+|---|---|---|---|
+| Text of a file note | not stated | the last text read or written is the body of the note's row in `notes_fts`; `notes.body` is NULL | the index row keeps the text; no other table holds it |
+| `chars` | UTF-16 units | counted in code and cached per note | `length()` of SQLite counts code points |
+| Time of a typing revision | the last typing revision in memory | the newest revision by `user` | it survives a restart |
+| Result shapes | the tool shapes of section 4.5 | `note_search` and `note_backlinks` also return `nodeId`; the user's `note_read` also returns `note`; a change that a request carried returns `proposalIds` and `staleProposalIds` besides `proposalId`; lists are wrapped (`{ proposals }`, `{ revisions }`, `{ copies }`); a cancelled dialog answers `{ cancelled: true }` | the editor needs the node ids; one request can carry several calls |
+| `note_append` and `note_edit` by the user | not stated | `refused` | they are the agents' tools; the user edits the note |
+| Links that mdast finds | links | images and raw HTML are no links; a link definition counts once; a `www.` literal is an `http` link | the rendered view shows images and HTML as text and links `www.` literals |
+| Long and crafted texts | mdast reads every text up to 50,000 characters | mdast reads a text within the bounds of `withinMdastBounds` (10,000 characters, 1,000 lines, the nesting of quotes and lists, the quote and list markers of the whole text, and emphasis markers, brackets and backticks per block); outside them, and when mdast fails, the line scanner of `markdown.ts` reads it, and mdast still reads the first lines that are within the bounds | mdast takes seconds on such texts on the main thread at every change and overflows its stack on deep quotes |
+| Scanner and mdast | the same facts | they differ on known shapes, listed in `DIFFERS` of `mdastFacts.test.ts`: inline markup in an ATX heading, setext headings, images, `www.` literals, raw HTML, indented code, HTML blocks and an angle destination with a space | the scanner is the fallback; a text that falls back loses or gains those facts |
+| A missing or refused file | not stated | the last text is kept as a revision when the state turns `missing` or `refused`; the state carries the reason (`file_refusal`), and `file_dev` and `file_ino` identify the file of the last save | "Make inline from last text" and the history need it; the banner names the cause |
+| `note.remove` target | a note | the node the agent named; the input holds `rootId` and the digest of the removal list | one request covers a subtree with several notes |
+| Request limit | not stated | `limit_reached` reaches the agent as that code; the proposal that no request carries is rejected | no proposal stays that nobody can decide on |
+| Recovery copy | the folder the note was in | the chain of ancestor folders (`ancestor_ids`); a restore goes into the stored folder, else the nearest ancestor that is left, else the top of the tree, and `note_restore` answers `{ note, folderId, placement }` | an allowed removal of a folder removes the stored folder itself |
+| Save to file | overwrite per dialog | `overwrite: true` after the dialog, and the notes directory is made with mode 0700 when the dialog opens there | the dialog asked about an existing file |
+
+w-mounts (the path guard, the watcher, the mount service and the handlers):
+
+| Item | Record | Built | Reason |
+|---|---|---|---|
+| `mount.file_changed` | one event per changed file that an editor has open | one per changed or removed file of a cached directory (at most 100 per batch); for a mount of one file the path is `''` | the watcher has no list of open editors; the view filters |
+| A mount of one file | held by device and inode | judged by its real path and kind; the stored inode follows the file | every atomic save replaces the file |
+| Root identity in the guard | not stated | a directory root whose device or inode changed answers `changed` | a root replaced since its identity was taken |
+| Text check | NUL byte and UTF-8 in the first 8 KB | the whole file; a byte order mark stays in the text; a write text with a lone surrogate is `binary` | a file that opens can be saved unchanged |
+| Write that landed outside | an error | `GuardRaceError` after the rename; a directory that changed before the rename answers `changed` and the temporary file is removed | the first cannot be undone, the second can |
+| Parent swap of a read and a listing | closed for reads | narrowed: the identity is compared before the open, after the second resolve and after the read; a swap between each pair of calls still passes (`scripts/pathGuardRace.mjs`, section 16) | Node has no `openat` and cannot ask a descriptor for its path |
+| A stale hash on `mount_write` | the request ends `denied` with `conflict` | while the agent may read the mount, answered at the call as `conflict` without a card when the file already differs; otherwise the request ends `denied` with `conflict` | a card for a write that cannot apply is noise; without read access the answer would tell whether a file exists |
+| Agent write while access is off | every refusal before the request | only the lexical and the text refusals come before the card while the session holds no read grant; the rest ends the request `denied`, and the card of a refused path has no diff | the existence rule of 0046 and section 12 |
+| A second call while the session's request for the path is open | joins it | the same input joins; another input is refused with the open request's id | a joined call with another input would get the first call's answer (section 17 makes this the rule of both brokers) |
+| A new file next to a link whose name differs in case only | not stated | refused as `missing` on every volume (`core/mounts/agentWriteTarget.ts`, used by both services) | on a volume that ignores case the link stands at that name |
+| Listing of a large directory | `lstat` per entry | `lstat` only for the entries the listing shows; the rest carry the type from `readdir` | the cost per listing and per batch |
+| The slow walk | in the watcher | in `SqliteMountService.rescan`, which owns the tier | the watcher follows the service's tier |
+| Agent access switched off | not stated | the session read grants of the mount end | the user's switch governs |
+| "Partly watched" at `maxScanEntries` | the mount is marked | the count stops at the limit; no mark | `Mount` has no field for it |
+| Observation log of an allowed read | the request id | not recorded | `ObservationLogEntry` has no field for it |
+| `refusedRootsLayout.ts` | completed by w-mounts | the app root, the logs and crash dumps, the Claude configuration of the default login and of every profile, the credential places and the notes directory, as real paths | the stub refused the default login only for a profile without its own directory |
+| `Desktop.onResume` | after 0043's w-inbox-ui | in `main/desktop.ts` (`powerMonitor` `resume`) | `main/desktop.ts` is the place of the desktop hooks, and no earlier step owns `onResume` |
+
+w-editor (the note pane, the mount rows and file view, the tree marks):
+
+| Item | Record | Built | Reason |
+|---|---|---|---|
+| `MountFileView` | `NotePane` in `read` or `edit` mode | the shared `DocumentBody` (source, rendered view, outline) with a buffer of its own and an explicit save, and a save when the file is left | a mounted file has no revisions, proposals or autosave; the save when the file is left keeps the user's edits |
+| Agent-writes and format entries | named in the menu | "Ask me first", "Apply at once", "Not allowed", "Markdown", "Plain text", the current one marked in its label | the menu has no check marks |
+| "Make task" | an editor action | a toolbar button that acts on the line with the cursor | the context menu of Monaco is off |
+| "Link to…" picker | in the editor | not built | the panes have no list of tasks and nodes to pick from |
+| Proposal list | pending proposals | pending proposals and the newest stale ones | the "out of date" chip needs them |
+| Typing in the source | `value` prop | `NoteEditor` reports each edit inside `flushSync` | `CodeEditor` writes a lagging `value` back into its model, which loses characters |
+| Merge of a remote change | an append merges | an append merges when it starts at a line boundary; an addition that continues the last line changes that line | merging an append that continues the line would fuse the lines |
+| "Keep mine" | the user's text stays | the user's text is saved over the other text at once | the banner says so |
+| Rendered preview | not stated | plain text above 50,000 characters | parse cost |
+| The end-to-end specs of notes and mounts | the real app | an in-memory backend (`e2e/notesBackend.ts`); `e2e/notesIntegration.spec.ts` (i-notes) runs the slots in the real app | the specs of the panes do not depend on the services; the integration spec covers the real app |
+
+i-notes (the integration):
+
+| Item | Record | Built | Reason |
+|---|---|---|---|
+| The files service and the disk | files reads mounts through a guard | `main/modules.ts` gives the files module a Node path guard of its own (`worktreeFs()` of `main/modules/files.ts`), which details only the entries a listing shows (`FILE_LIST_MAX`) | without it a worktree root answers `root_missing` and a mounted file has no modification time |
+| The note count of a session row | in `SessionDecorations.tsx` | `LeafDecorations` renders `SessionNoteLinks` (`renderer/panes/tree/SessionNoteLinks.tsx`) after the agent tallies with the id of the leaf, also when there are no agents; it counts `note_backlinks` of that node and lists the notes in a popover | notes link a session by its leaf (`agide:node/<id>`), and the tree row has the leaf's id |
+| When the backlinks are read again | on `note.changed` and `note.meta_changed` | also on `note.removed` and on a new note leaf; every reader shares one subscription and reads once, 300 ms after the last event of a burst (`renderer/panes/notes/backlinkEvents.ts`, used by `NoteBacklinks` and the session row) | a new note announces itself by its leaf only, a removed note leaves a stale link, and an autosave changes a note many times |
+| "Capture as note" | on every card | on the cards of items that have a folder | `note_capture_item` refuses an item without one |
+| "Restore" | on the card of a resolved removal | `RestoreRemovedNotes` on every card of a `note.remove` request; it reads the copies again when the item changes, so they show once the user allows the removal | the copies exist only after the removal ran |
+| A restored note | a new note by the user | it has the `observe` and `agent_writes` the note had at the removal; `note_recovery` keeps both (migration 1 edited in place: no profile database had applied it) | the agent access of a note is the user's choice and holds across a removal and a restore; with the defaults an agent could read a note that is off to agents without a card |
+| The restore button | not stated | off while its restore runs | one click is one restore: a second call finds the copy used up and answers `not_found` |
 
 ### 16. Later improvements
 
@@ -1052,6 +1125,7 @@ Things that are known, accepted for now and worth doing when the slice is in dai
 1. **Close the parent-swap race of reads and listings** (accepted risk, section 12). Node has no `openat` and cannot ask a descriptor for its path, and a directory cannot be read through its descriptor on macOS. A small native helper would close it: on macOS `fcntl(fd, F_GETPATH)` on the opened descriptor gives the real path, which the guard compares with the root after the open and before it reads or lists; on Linux `readlink /proc/self/fd/N` does the same. Options for the helper: a tiny signed binary that the app starts once and keeps (it answers path queries over a pipe), or a Node native addon. The helper makes `readText`, `list` and the checked write exact, and the narrowing steps become a second line. `app/scripts/pathGuardRace.mjs` is the measurement: leaks must stay at zero for reads and for listings. Until then the exposure is limited to an agent that already has the user's read access to the mount and a process that can change the mount's directories while the read runs.
 2. **A grouped card for the files of a mount.** Each file has its own request and card (the user's answer N1, section 17). What remains a later improvement is the grouped card of question N2.
 3. **The existence answer of a write grant with agent access off.** A session write grant lets writes through without a card, so the answers of those writes show whether a file exists. This is by design of the grant (the user allowed the agent to write); a stricter rule would ask again for a new path. A write grant covers one file (section 17), so this answer is limited to the file the grant names.
+4. **A note event at create.** The note service emits only `tree.node_created` when it creates or restores a note, so the renderer's rule in `renderer/panes/notes/backlinkEvents.ts` reads the links again on a new note leaf. With `note.changed { revision: 1 }` from `insert()`, held by a contract case, the rule can drop that case.
 
 ### 17. Amendment of 2026-12-04: one request per file of a mount (the user's answer N1)
 

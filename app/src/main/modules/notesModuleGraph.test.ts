@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { AccessCallResult } from '../../core/access/index';
 import type { Caller } from '../../core/commands/index';
 import { startAppModules, type AppModules } from '../appForTests';
 import { codeOf, connectAgent, folderOf, ui } from './notesTestKit';
@@ -10,16 +11,20 @@ import { codeOf, connectAgent, folderOf, ui } from './notesTestKit';
 /**
  * What the notes and mounts commands and surface types look like to the user and to an agent in the real module graph:
  * the order of the services, the tree's add menu, the tool lists and the validation of the inputs. These are the
- * contracts of the step c-notes; neither w-notes nor w-mounts edits this file, since none of it changes when their
- * handlers are filled. The per-module cases are in `notesModule.test.ts` (w-notes) and `mountsModule.test.ts` (w-mounts).
+ * contracts of the step c-notes. The second part is the integration: the editor reads mounted files from the disk, the
+ * real broker asks once per file of a mount, and the card of an allowed removal lists the copies it restores. The per-module
+ * cases are in `notesModule.test.ts` and `mountsModule.test.ts`.
  */
 
 let dir: string;
+let dataDir: string;
 let app: AppModules | undefined;
 const clients: Client[] = [];
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'notes-graph-'));
+  dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'notes-graph-')));
+  dataDir = join(dir, 'data');
+  mkdirSync(dataDir);
 });
 afterEach(async () => {
   await Promise.allSettled(clients.splice(0).map((client) => client.close()));
@@ -29,7 +34,7 @@ afterEach(async () => {
 });
 
 async function start(): Promise<AppModules> {
-  app = await startAppModules({ dataDir: dir });
+  app = await startAppModules({ dataDir });
   return app;
 }
 
@@ -113,5 +118,69 @@ describe('notes and mounts in the real module graph', () => {
     expect(await codeOf(running, 'note_proposal_preview', { proposalIds: [] }, ui), 'no id').toBe('invalid_input');
     expect(await codeOf(running, 'note_proposal_preview', { proposalIds: Array.from({ length: 21 }, (_, n) => `p${String(n)}`) }, ui), 'more than 20 ids').toBe('invalid_input');
     for (const id of ['note_locate', 'note_reveal']) expect(await codeOf(running, id, { noteId: 'n1', path: '/tmp/x' }, ui), `${id} takes no path from the renderer`).toBe('invalid_input');
+  });
+});
+
+describe('notes and mounts wired together', () => {
+  /** A mount of a directory with two files, in a folder of its own, with an access wait of zero so an agent's call returns at once. */
+  async function mounted(): Promise<{ running: AppModules; folder: string; mountId: string; vault: string; agent: Caller }> {
+    const running = await start();
+    const settings = running.services.profile.settings();
+    running.services.profile.store.updateSettings(running.services.profile.id, { access: { ...settings.access, waitSeconds: 0 } });
+    const vault = join(dir, 'vault');
+    mkdirSync(vault);
+    writeFileSync(join(vault, 'a.md'), 'alpha');
+    writeFileSync(join(vault, 'b.md'), 'beta');
+    const folder = await folderOf(running);
+    const mount = await running.services.mounts.create({ parentId: folder, path: vault });
+    return { running, folder, mountId: mount.id, vault, agent: { kind: 'mcp', sessionId: 's1', folderId: folder } };
+  }
+
+  async function pendingRead(running: AppModules, mountId: string, path: string, agent: Caller): Promise<string> {
+    const result = await running.commands.invoke('mount_read', { mountId, path }, agent);
+    const value = result.ok ? (result.value as AccessCallResult) : undefined;
+    if (value?.access !== 'pending') throw new Error(`mount_read of ${path} raised no request`);
+    return value.requestId;
+  }
+
+  it('opens a mounted file in the editor from the disk, with the time the file was modified', async () => {
+    const { running, mountId, vault } = await mounted();
+    const opened = await running.commands.invoke('file_read', { root: { kind: 'mount', mountId }, path: 'a.md' }, ui);
+    expect(opened.ok, 'the files service reaches the mounted directory').toBe(true);
+    const file = opened.ok ? (opened.value as { text: string; mtimeMs: number }) : undefined;
+    expect(file?.text, 'the text on the disk').toBe('alpha');
+    expect(file?.mtimeMs, 'the modification time of the file on the disk').toBe(statSync(join(vault, 'a.md')).mtimeMs);
+  });
+
+  it('asks once per file of a mount: two files are two cards that the user decides one by one', async () => {
+    const { running, mountId, agent } = await mounted();
+    const first = await pendingRead(running, mountId, 'a.md', agent);
+    const second = await pendingRead(running, mountId, 'b.md', agent);
+    expect(await pendingRead(running, mountId, 'a.md', agent), 'a second read of the same file joins its request').toBe(first);
+    expect(second, 'the other file has its own request').not.toBe(first);
+    const cards = running.services.inbox.list({ kinds: ['approval'] }).filter((item) => item.origin === 'access:request');
+    expect(cards.map((card) => card.id).sort(), 'one card per file, named by the request').toEqual([first, second].sort());
+    await running.services.access.decide(first, { allow: 'once' });
+    expect(await running.services.access.result({ kind: 'mcp', sessionId: 's1', folderId: agent.kind === 'mcp' ? agent.folderId : '' }, first, 0, new AbortController().signal), 'the allowed file is read').toMatchObject({ state: 'allowed', result: { text: 'alpha' } });
+    expect(running.services.access.get(second)?.state, 'the other file still waits for its own decision').toBe('pending');
+  });
+
+  it('lists the copies of an allowed removal by the id of its card, and restores one', async () => {
+    const running = await start();
+    const folder = await folderOf(running);
+    const doomed = await running.commands.invoke('ui_create_folder', { title: 'Doomed', parentId: folder }, ui);
+    const doomedId = doomed.ok ? (doomed.value as { id: string }).id : '';
+    running.services.notes.create({ folderId: doomedId, body: '# Plan' }, ui);
+    const removal = running.commands.invoke('ui_remove_node', { nodeId: doomedId }, { kind: 'mcp', sessionId: 's1', folderId: folder });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const card = running.services.inbox.list({ kinds: ['approval'] }).find((item) => item.origin === 'access:request' && (item.payload as { action?: string } | undefined)?.action === 'note.remove');
+    expect(card, 'the removal of notes waits on a card').toBeDefined();
+    await running.services.access.decide(card?.id ?? '', { allow: 'once' });
+    expect((await removal).ok, 'the folder is removed on the allow').toBe(true);
+    const listed = await running.commands.invoke('note_recovery_list', { requestId: card?.id }, ui);
+    const copies = listed.ok ? (listed.value as { copies?: { id: string; title: string }[] }).copies ?? (listed.value as { id: string; title: string }[]) : [];
+    expect(copies.map((copy) => copy.title), 'the card finds the copy of the removed note').toEqual(['Plan']);
+    const restored = await running.commands.invoke('note_restore', { recoveryId: copies[0]?.id }, ui);
+    expect(restored.ok && (restored.value as { placement: string }).placement, 'restored into the nearest folder that is left').toBe('ancestor');
   });
 });

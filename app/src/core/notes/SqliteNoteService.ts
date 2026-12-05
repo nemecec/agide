@@ -122,6 +122,8 @@ interface RecoveryRow {
   title: string;
   format: NoteFormat;
   body: string;
+  observe: NoteObserve;
+  agent_writes: AgentWrites;
   created_by: 'user' | 'agent';
   changed_at: string;
   removed_by_session_id: string;
@@ -151,7 +153,16 @@ const stampOf = (row: NoteRow): NoteFileStamp | undefined =>
 const trustedOf = (row: NoteRow): TrustedFileIdentity => ({ dev: row.file_dev ?? undefined, ino: row.file_ino ?? undefined });
 
 /** What a new note is made from; `parentId` is `null` at the top of the tree, which only a restored note can be at. */
-type InsertInput = Omit<CreateNoteInput, 'folderId' | 'index'> & { readonly parentId: NodeId | null; readonly index?: number };
+/** The fields of a new note. `observe` and `agentWrites` default to the settings; only a restored note gives its own. */
+interface InsertInput {
+  readonly parentId: NodeId | null;
+  readonly title?: string | undefined;
+  readonly format?: NoteFormat | undefined;
+  readonly body?: string | undefined;
+  readonly index?: number | undefined;
+  readonly observe?: NoteObserve;
+  readonly agentWrites?: AgentWrites;
+}
 
 /**
  * The notes service over the tables of `notesMigrations` (0044 sections 4.2 to 4.7 and 4.10). Notes keep their text in
@@ -222,8 +233,8 @@ export class SqliteNoteService implements NoteService {
       if ((input.body ?? '').length > NOTE_AGENT_TEXT_MAX) throw new NoteError('invalid_input', `an agent's note body has at most ${String(NOTE_AGENT_TEXT_MAX)} characters`);
       this.checkRate(this.creates, caller.sessionId, NOTE_CREATES_PER_WINDOW, 'new notes');
     }
-    const { folderId, ...rest } = input;
-    return this.view(this.insert({ ...rest, parentId: folderId }, caller.kind === 'agent' ? { kind: 'agent', sessionId: caller.sessionId } : { kind: 'user' }));
+    const fields = { parentId: input.folderId, title: input.title, format: input.format, body: input.body, index: input.index };
+    return this.view(this.insert(fields, caller.kind === 'agent' ? { kind: 'agent', sessionId: caller.sessionId } : { kind: 'user' }));
   }
 
   get(id: string): Note | undefined {
@@ -377,8 +388,8 @@ export class SqliteNoteService implements NoteService {
         const ancestors = this.ancestorsOf(row.node_id);
         kept.push(id);
         this.run(
-          'INSERT INTO note_recovery (id, note_id, folder_id, ancestor_ids, title, format, body, created_by, changed_at, removed_by_session_id, request_id, removed_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-          id, row.id, ancestors[0] ?? '', JSON.stringify(ancestors), row.title, row.format, row.body as string, row.created_by, row.updated_at, caller.sessionId, context.requestId ?? null, now.toISOString(), expires,
+          'INSERT INTO note_recovery (id, note_id, folder_id, ancestor_ids, title, format, body, observe, agent_writes, created_by, changed_at, removed_by_session_id, request_id, removed_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          id, row.id, ancestors[0] ?? '', JSON.stringify(ancestors), row.title, row.format, row.body as string, row.observe, row.agent_writes, row.created_by, row.updated_at, caller.sessionId, context.requestId ?? null, now.toISOString(), expires,
         );
       }
     });
@@ -420,7 +431,7 @@ export class SqliteNoteService implements NoteService {
     const chain = stored.length === 0 && copy.folder_id !== '' ? [copy.folder_id] : stored;
     const found = chain.findIndex((id) => this.tree.get(id)?.kind === 'folder');
     const folderId = found === -1 ? null : (chain[found] as NodeId);
-    const row = this.insert({ parentId: folderId, title: copy.title, format: copy.format, body: copy.body }, { kind: 'user' });
+    const row = this.insert({ parentId: folderId, title: copy.title, format: copy.format, body: copy.body, observe: copy.observe, agentWrites: copy.agent_writes }, { kind: 'user' });
     this.run('DELETE FROM note_recovery WHERE id = ?', recoveryId);
     return { note: this.view(row), folderId, placement: found === 0 || chain.length === 0 ? 'stored' : found === -1 ? 'top' : 'ancestor' };
   }
@@ -789,7 +800,7 @@ export class SqliteNoteService implements NoteService {
         this.run(
           `INSERT INTO notes (id, node_id, title, format, storage, body, revision, observe, agent_writes, suggest_file, created_by, created_session_id, created_at, updated_at)
            VALUES (?, ?, ?, ?, 'inline', ?, 1, ?, ?, 'pending', ?, ?, ?, ?)`,
-          id, nodeId, title, format, body, settings.defaultObserve, settings.defaultAgentWrites, author.kind, author.kind === 'agent' ? author.sessionId : null, at, at,
+          id, nodeId, title, format, body, input.observe ?? settings.defaultObserve, input.agentWrites ?? settings.defaultAgentWrites, author.kind, author.kind === 'agent' ? author.sessionId : null, at, at,
         );
         const rowid = (this.get1<{ rowid: number }>('SELECT rowid FROM notes WHERE id = ?', id) as { rowid: number }).rowid;
         this.run('INSERT INTO notes_fts (rowid, title, body) VALUES (?, ?, ?)', rowid, title, body);

@@ -347,3 +347,29 @@ describe('TreePane: the inbox entry of the folder menu', () => {
     expect(rendered!.container.querySelector('.tree-error'), 'no failure is shown').toBeNull();
   });
 });
+
+describe('TreePane: a new mount', () => {
+  it('shows a failed creation and no error when the user closes the folder dialog', async () => {
+    fake = installFakeApi({
+      ui_list_surface_types: { surfaceTypes: [{ id: 'mount', label: 'Mount' }] },
+      mount_create: { ok: false, error: { code: 'failed', message: 'No folder access' } },
+      swarm_list: { swarms: [] },
+      agents_list: { agents: [], waitingSessions: [], settings: {} },
+    });
+    rendered = await render(createElement(TreePane, { nodes: [folder('f', 'Work')], loaded: true, onOpen: () => undefined }));
+    await flush();
+    const newMount = async (): Promise<void> => {
+      await act(async () => void row('Work').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })));
+      const entry = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((candidate) => candidate.textContent === 'New Mount');
+      if (entry === undefined) throw new Error('no menu entry New Mount');
+      await act(async () => entry.click());
+      await flush();
+    };
+    await newMount();
+    expect(rendered!.container.querySelector('.tree-error')?.textContent, 'a failed creation is shown').toContain('No folder access');
+    fake.respond('mount_create', { cancelled: true });
+    await newMount();
+    expect(fake.invoke.mock.calls.filter(([id]) => id === 'mount_create'), 'the dialog was asked for twice').toHaveLength(2);
+    expect(rendered!.container.querySelector('.tree-error'), 'a closed dialog is no failure').toBeNull();
+  });
+});

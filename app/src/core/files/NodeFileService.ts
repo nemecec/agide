@@ -10,6 +10,7 @@ import { FileWatches, type DirectoryWatcher, type WatchTarget } from './FileWatc
 import { gitBlobId } from './gitBlob';
 import type { UserEditStore } from './UserEditStore';
 import {
+  FILE_LIST_MAX,
   FileError,
   WRITABLE_RUN_STATES,
   type FileEvent,
@@ -24,7 +25,6 @@ import {
   type WorktreeFacts,
 } from './types';
 
-const LIST_MAX = 5_000;
 
 type WorktreeRef = Extract<FileRootRef, { kind: 'worktree' }>;
 
@@ -136,7 +136,7 @@ export class NodeFileService implements FileService {
       .filter((entry) => options.showHidden || !entry.hidden)
       .map(entryOf)
       .sort((a, b) => Number(b.type === 'directory') - Number(a.type === 'directory') || a.name.localeCompare(b.name));
-    return { entries: entries.slice(0, LIST_MAX), truncated: entries.length > LIST_MAX };
+    return { entries: entries.slice(0, FILE_LIST_MAX), truncated: entries.length > FILE_LIST_MAX };
   }
 
   async read(root: FileRootRef, path: string): Promise<FileText> {

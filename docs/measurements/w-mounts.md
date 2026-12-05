@@ -199,9 +199,9 @@ Name, file, from, to and tests (paths relative to `app/`). `\n` is a line break 
 
 ## Open questions
 
-- `main/modules/files.ts` builds the file service with `deps.fs ?? new InMemoryMountFs()` and `main/modules.ts` passes no `fs`, so worktree roots and the modification time of mounted files see no real directory. The guard has no state, so the wiring is `new NodePathGuard()` as the default in `files.ts` (w-files or i-editor) or a `fs` in the deps in `main/modules.ts` (i-notes). Without it a worktree root answers `root_missing` in the real app.
+- `main/modules.ts` passes `fs: worktreeFs()` of `main/modules/files.ts` to the files module: a Node path guard of its own with the listing limit of the file service, so worktree roots and the modification time of mounted files read the disk.
 - `main/modules/m6Modules.test.ts` registers a fake handler for `note.read` on the broker; the notes module of w-notes registers the real one and the test fails with "access action note.read has a handler already". The fix is in that test (w-access's file) or in the module graph test, not in mounts.
-- The pane of w-editor receives `{ cancelled: true }` from `mount_create` when the user cancels; `createLeaf.ts` then shows "the new leaf is not in the tree". A cancel is no error, so the call site may want to check `cancelled` first.
+- `createLeaf.ts` answers `{ cancelled: true }` when `mount_create` says the user closed the dialog, and the tree shows no error for it.
 - The request id of an allowed read cannot go into the observation log (no field in `ObservationLogEntry`); a field would be a change to `core/browser/types.ts`.
 - `mount_read` of a file that is open in the user's editor with unsaved text reads the file on disk, as the record says; the card of a write shows the file on disk too.
 

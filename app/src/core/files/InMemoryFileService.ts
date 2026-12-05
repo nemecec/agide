@@ -8,6 +8,7 @@ import { MountError, type MountEntry, type MountFs, type MountRoot, type MountSe
 import { isGitName } from './fileRefusals';
 import { gitBlobId } from './gitBlob';
 import {
+  FILE_LIST_MAX,
   FileError,
   WRITABLE_RUN_STATES,
   type FileEntry,
@@ -24,7 +25,6 @@ import {
   type WorktreeFacts,
 } from './types';
 
-const LIST_MAX = 5_000;
 const GIT_DIR_MESSAGE = "the repository's own files are not edited here";
 
 /** `WorktreeFacts` over a table a test or the module stub fills. */
@@ -173,7 +173,7 @@ export class InMemoryFileService implements FileService {
       .filter((entry) => !isGitName(entry.name) && (options.showHidden || !entry.hidden))
       .map(entryOf)
       .sort((a, b) => Number(b.type === 'directory') - Number(a.type === 'directory') || a.name.localeCompare(b.name));
-    return { entries: entries.slice(0, LIST_MAX), truncated: entries.length > LIST_MAX };
+    return { entries: entries.slice(0, FILE_LIST_MAX), truncated: entries.length > FILE_LIST_MAX };
   }
 
   async read(root: FileRootRef, path: string): Promise<FileText> {

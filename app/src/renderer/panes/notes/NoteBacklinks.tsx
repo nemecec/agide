@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { NoteLinkKind } from '../../../core/notes/types';
-import { api } from '../../api';
 import { plainText } from '../review/plainText';
+import { onBacklinksChange } from './backlinkEvents';
 import { callCommand, unwrapList } from './commandCall';
 import { openNoteLink } from './noteLinks';
 import './notes.css';
@@ -25,9 +25,7 @@ export function NoteBacklinks({ targetKind, target }: { readonly targetKind: Not
         if (live && result.ok) setNotes(unwrapList<Backlink>(result.value, 'notes'));
       });
     load();
-    const off = api().subscribe((event) => {
-      if (event.type === 'note.changed' || event.type === 'note.meta_changed') load();
-    });
+    const off = onBacklinksChange(load);
     return () => {
       live = false;
       off();

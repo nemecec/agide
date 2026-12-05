@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { RecoveryCopy, RestoredNote } from '../../../core/notes/types';
 import { Button } from '../../ui/Button';
 import { listRecovery, restoreNote } from '../notes/noteApi';
@@ -21,6 +21,8 @@ export function RestoreRemovedNotes({ requestId }: { readonly requestId: string 
   const [copies, setCopies] = useState<readonly RecoveryCopy[]>([]);
   const [restored, setRestored] = useState<ReadonlyMap<string, string>>(new Map());
   const [failure, setFailure] = useState<string>();
+  const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
+  const inFlight = useRef(new Set<string>());
 
   useEffect(() => {
     let live = true;
@@ -34,7 +36,16 @@ export function RestoreRemovedNotes({ requestId }: { readonly requestId: string 
 
   if (copies.length === 0) return null;
   const restore = async (copy: RecoveryCopy): Promise<void> => {
-    const result = await restoreNote(copy.id);
+    if (inFlight.current.has(copy.id)) return;
+    inFlight.current.add(copy.id);
+    setPending(new Set(inFlight.current));
+    let result: Awaited<ReturnType<typeof restoreNote>>;
+    try {
+      result = await restoreNote(copy.id);
+    } finally {
+      inFlight.current.delete(copy.id);
+      setPending(new Set(inFlight.current));
+    }
     if (result.ok) {
       setRestored((current) => new Map(current).set(copy.id, result.value.placement === undefined ? 'Restored.' : PLACEMENT_NOTICE[result.value.placement]));
       setFailure(undefined);
@@ -53,7 +64,7 @@ export function RestoreRemovedNotes({ requestId }: { readonly requestId: string 
                 {restored.get(copy.id)}
               </span>
             ) : (
-              <Button size="sm" data-testid="restore-note-button" onClick={() => void restore(copy)}>
+              <Button size="sm" data-testid="restore-note-button" disabled={pending.has(copy.id)} onClick={() => void restore(copy)}>
                 Restore
               </Button>
             )}

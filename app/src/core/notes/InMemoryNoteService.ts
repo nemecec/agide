@@ -104,11 +104,22 @@ interface Row {
 
 interface Copy extends RecoveryCopy {
   readonly text: string;
+  readonly observe: NoteObserve;
+  readonly agentWrites: AgentWrites;
   /** The ancestor folders of the note at the removal, nearest first. */
   readonly ancestors: readonly NodeId[];
 }
 
-type InsertInput = Omit<CreateNoteInput, 'folderId' | 'index'> & { readonly parentId: NodeId | null; readonly index?: number };
+/** The fields of a new note. `observe` and `agentWrites` default to the settings; only a restored note gives its own. */
+interface InsertInput {
+  readonly parentId: NodeId | null;
+  readonly title?: string | undefined;
+  readonly format?: NoteFormat | undefined;
+  readonly body?: string | undefined;
+  readonly index?: number | undefined;
+  readonly observe?: NoteObserve;
+  readonly agentWrites?: AgentWrites;
+}
 
 /**
  * The notes service in memory. It keeps the rules that `SqliteNoteService` of w-notes keeps over the tables of
@@ -162,8 +173,8 @@ export class InMemoryNoteService implements NoteService {
       if ((input.body ?? '').length > NOTE_AGENT_TEXT_MAX) throw new NoteError('invalid_input', `an agent's note body has at most ${String(NOTE_AGENT_TEXT_MAX)} characters`);
       this.checkRate(this.creates, caller.sessionId, NOTE_CREATES_PER_WINDOW, 'new notes');
     }
-    const { folderId, ...rest } = input;
-    return this.view(this.insert({ ...rest, parentId: folderId }, caller.kind === 'agent' ? { kind: 'agent', sessionId: caller.sessionId } : { kind: 'user' }));
+    const fields = { parentId: input.folderId, title: input.title, format: input.format, body: input.body, index: input.index };
+    return this.view(this.insert(fields, caller.kind === 'agent' ? { kind: 'agent', sessionId: caller.sessionId } : { kind: 'user' }));
   }
 
   get(id: string): Note | undefined {
@@ -315,6 +326,8 @@ export class InMemoryNoteService implements NoteService {
         removedAt: now.toISOString(),
         expiresAt: expires.toISOString(),
         text: row.text,
+        observe: row.observe,
+        agentWrites: row.agentWrites,
       };
       this.copies.set(copy.id, copy);
     }
@@ -328,7 +341,7 @@ export class InMemoryNoteService implements NoteService {
     return [...this.copies.values()]
       .filter((copy) => copy.expiresAt > now && (filter.requestId === undefined || copy.requestId === filter.requestId))
       .sort((a, b) => b.removedAt.localeCompare(a.removedAt) || a.id.localeCompare(b.id))
-      .map(({ text: _text, ancestors: _ancestors, ...copy }) => copy);
+      .map(({ text: _text, ancestors: _ancestors, observe: _observe, agentWrites: _agentWrites, ...copy }) => copy);
   }
 
   restore(recoveryId: string): RestoredNote {
@@ -336,7 +349,7 @@ export class InMemoryNoteService implements NoteService {
     if (!copy || copy.expiresAt <= this.now().toISOString()) throw new NoteError('not_found', `no recoverable note ${recoveryId}`);
     const found = copy.ancestors.findIndex((id) => this.tree.get(id)?.kind === 'folder');
     const folderId = found === -1 ? null : (copy.ancestors[found] as NodeId);
-    const row = this.insert({ parentId: folderId, title: copy.title, format: copy.format, body: copy.text }, { kind: 'user' });
+    const row = this.insert({ parentId: folderId, title: copy.title, format: copy.format, body: copy.text, observe: copy.observe, agentWrites: copy.agentWrites }, { kind: 'user' });
     this.copies.delete(recoveryId);
     return { note: this.view(row), folderId, placement: found === 0 || copy.ancestors.length === 0 ? 'stored' : found === -1 ? 'top' : 'ancestor' };
   }
@@ -519,8 +532,8 @@ export class InMemoryNoteService implements NoteService {
       format,
       text: body,
       revision: 1,
-      observe: settings.defaultObserve,
-      agentWrites: settings.defaultAgentWrites,
+      observe: input.observe ?? settings.defaultObserve,
+      agentWrites: input.agentWrites ?? settings.defaultAgentWrites,
       suggestFile: 'pending',
       createdBy: author,
       createdAt: at,

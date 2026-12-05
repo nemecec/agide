@@ -9,7 +9,8 @@ export const NOTES_MODULE = 'notes';
  * `notes.body` cannot index it; the delete trigger keeps it free of rows of removed notes. `note_recovery` holds the copy
  * of a note that an agent's allowed removal took (0046 decision 6): it refers to nothing, so it outlives the note and its
  * folder until it expires or is used; `ancestor_ids` is the chain of ancestor folders the note had at the removal, nearest
- * first, that `restore` walks when the stored folder is gone. A file note's `file_dev` and `file_ino` are the identity of
+ * first, that `restore` walks when the stored folder is gone; `observe` and `agent_writes` are the note's settings, which the
+ * restored note takes again. A file note's `file_dev` and `file_ino` are the identity of
  * its file at the last save or locate, and `file_refusal` says why a refused file is refused.
  */
 export const notesMigrations: readonly Migration[] = [
@@ -96,6 +97,8 @@ export const notesMigrations: readonly Migration[] = [
         title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 200),
         format TEXT NOT NULL CHECK (format IN ('markdown', 'text')),
         body TEXT NOT NULL CHECK (length(body) <= 1000000),
+        observe TEXT NOT NULL CHECK (observe IN ('off', 'on-demand')),
+        agent_writes TEXT NOT NULL CHECK (agent_writes IN ('apply', 'review', 'none')),
         created_by TEXT NOT NULL CHECK (created_by IN ('user', 'agent')),
         changed_at TEXT NOT NULL,
         removed_by_session_id TEXT NOT NULL,
