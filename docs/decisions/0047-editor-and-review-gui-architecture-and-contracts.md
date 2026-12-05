@@ -662,7 +662,7 @@ The theme rows of 0044 section 4.11 are served by the bridge of section 5.3 (mer
 
 #### 5.15 Order of module initialization
 
-The order of 0041, 0043 and 0044 stays: `review` is built before `notes` and `mounts` (0044 section 4.14). `files` (profile, swarm, mounts) comes after `mounts`, before the final `mcp.start()`. The review needs the user's edits for the send-back, but it is built first, so `main/modules.ts` hands the files service to it with `review.connectUserEdits(files)`, as the pipeline services are connected (changed by the contracts step; the first text had `files` before `review`, which moves modules of 0044 out of their order). Dispose runs in reverse: watchers of open files close before the store.
+The order of 0041, 0043 and 0044 stays, with `extensions` right after `browser` (amended by 0049 section 4.17): `review` is built before `notes` and `mounts` (0044 section 4.14). `files` (profile, swarm, mounts) comes after `mounts`, before the final `mcp.start()`. The review needs the user's edits for the send-back, but it is built first, so `main/modules.ts` hands the files service to it with `review.connectUserEdits(files)`, as the pipeline services are connected (changed by the contracts step; the first text had `files` before `review`, which moves modules of 0044 out of their order). Dispose runs in reverse: watchers of open files close before the store.
 
 ### 6. Builder tasks
 

@@ -776,7 +776,7 @@ The barrel files `core/inbox/index.ts` and `core/hooks/index.ts` belong to no bu
 
 The notes and mounts work of 0044 follows: its contracts step c-notes starts after c-m6 (both edit `main/context.ts`, `core/events/index.ts`, `docs/parity.md`), its builders use the in-memory broker of c-m6, and its integration i-notes waits for w-access (the real broker) and w-tasks-ui (the `TaskNoteLinks` call in the tasks pane).
 
-Module initialization order: `hooks` becomes a module after `mcp` and before `session` (it registers its route on the MCP server; `main/modules.ts` passes the endpoint in the deps of the session, inbox and ask modules); the inbox module stays after session and receives the endpoint, the broker and the `GateRecorder` through its deps; `access` follows `inbox` (its items and its store's reference) and is handed to the modules that register actions (notes and mounts of 0044, which come last); the rest of the order of 0041 is unchanged.
+Module initialization order: `hooks` becomes a module after `mcp` and before `session` (it registers its route on the MCP server; `main/modules.ts` passes the endpoint in the deps of the session, inbox and ask modules); the inbox module stays after session and receives the endpoint, the broker and the `GateRecorder` through its deps; `access` follows `inbox` (its items and its store's reference) and is handed to the modules that register actions (notes and mounts of 0044, which come last); the rest of the order of 0041 is unchanged, except that `extensions` comes right after `browser` (amended by 0049 section 4.17).
 
 ### 6. Test plan
 

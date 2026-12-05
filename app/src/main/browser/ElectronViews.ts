@@ -1,10 +1,11 @@
-import { BaseWindow, BrowserWindow, session as electronSession, shell, WebContentsView, type Session } from 'electron';
+import { BaseWindow, BrowserWindow, session as electronSession, shell, WebContentsView, type OnBeforeRequestListenerDetails, type Session } from 'electron';
 import { PageSession } from '../../core/browser/PageSession';
 import type { HistoryAction, TabEvent, TabInfo } from '../../core/browser/runtime';
 import type { BrowserTabState, ServiceId } from '../../core/browser/types';
 import { partitionName } from '../../core/profile/partition';
 import type { Bounds } from '../../core/surfaces/types';
 import { debuggerTransport } from './cdpTransport';
+import { NO_EXTENSIONS, type ExtensionRequestFacts, type ExtensionSessionHooks } from './extensions/hooks';
 import { attachGuards, setupPartition } from './guards';
 import type { BrowserViews, ViewStill } from './views';
 import { isAbortedLoad, isAgentDownload, nativeBounds, PARKED_BOUNDS, pickEvictionVictim } from './viewPlacement';
@@ -12,6 +13,8 @@ import { isAbortedLoad, isAgentDownload, nativeBounds, PARKED_BOUNDS, pickEvicti
 const MAX_LIVE = 8;
 const IDLE_DETACH_MS = 5 * 60_000;
 const LOAD_TIMEOUT_MS = 30_000;
+/** How long a service's views wait for the extension host to prepare the session before they go on without extensions. */
+export const PREPARE_TIMEOUT_MS = 10_000;
 const CAPTURE_RETRY_MS = 100;
 const CAPTURE_CALL_CAP_MS = 2000;
 const CAPTURE_CALL_FLOOR_MS = 500;
@@ -31,11 +34,48 @@ async function capturePageWithin(contents: WebContentsView['webContents'], ms: n
   }
 }
 
+/** The origin of the requesting frame, or undefined when the frame is gone. */
+function frameOriginOf(frame: { readonly origin: string } | null | undefined): string | undefined {
+  try {
+    return frame?.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The address of the requesting contents, or undefined when there are none or they are gone. */
+function contentsUrlOf(contents: { isDestroyed(): boolean; getURL(): string } | undefined): string | undefined {
+  try {
+    return contents === undefined || contents.isDestroyed() ? undefined : contents.getURL();
+  } catch {
+    return undefined;
+  }
+}
+
+/** `{ [key]: value }`, or nothing when the value is absent, because optional fact fields cannot hold `undefined`. */
+function optionalFact<K extends 'frameOrigin' | 'contentsUrl'>(key: K, value: string | undefined): { [P in K]?: string } {
+  return value === undefined ? {} : ({ [key]: value } as { [P in K]?: string });
+}
+
+/** The preparation of one service's session: `settled` once the host is done, failed or out of time. */
+interface Preparation {
+  promise: Promise<void>;
+  settled: boolean;
+}
+
 interface Entry {
   readonly leafId: string;
   readonly service: ServiceId;
   readonly view: WebContentsView;
   readonly transport: ReturnType<typeof debuggerTransport>;
+  /** Settles when the first load is under way: the service's extensions are prepared and the tab is announced. */
+  ready: Promise<void>;
+  /** `start` ran: the host was told about the tab and the first address or the stored history was handed to the contents. */
+  started: boolean;
+  /** The host was told about the tab (`tabCreated`) and is told when it goes. */
+  announced: boolean;
+  /** The zoom the user set through `zoom`; it wins over the zoom of the stored state when the view starts later. */
+  zoom?: number;
   page?: PageSession | undefined;
   /** The attach in progress; callers that arrive meanwhile wait for it. */
   attaching?: Promise<void> | undefined;
@@ -71,6 +111,9 @@ export class ElectronViews implements BrowserViews {
   private stateOf: (leafId: string) => BrowserTabState | undefined = () => undefined;
   private readonly owned = new WeakSet<object>();
   private requestPolicy: (leafId: string, url: string) => boolean = () => true;
+  private hooks: ExtensionSessionHooks = NO_EXTENSIONS;
+  /** Per service: the extension host's preparation of the session. */
+  private readonly prepared = new Map<ServiceId, Preparation>();
   /** True between `suspend` and `resume`: a view placed meanwhile stays hidden until `resume`. */
   private allSuspended = false;
 
@@ -80,9 +123,17 @@ export class ElectronViews implements BrowserViews {
     this.stateOf = source;
   }
 
+  setExtensionHooks(hooks: ExtensionSessionHooks): void {
+    this.hooks = hooks;
+  }
+
   /** True for the webContents this module built, including allowed sign-in pop-ups. The deny-all backstop skips them. */
   owns(contents: object): boolean {
     return this.owned.has(contents);
+  }
+
+  adopt(contents: object): void {
+    this.owned.add(contents);
   }
 
   onEvent(listener: (event: TabEvent) => void): () => void {
@@ -121,10 +172,58 @@ export class ElectronViews implements BrowserViews {
     });
     existing.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }, (details, callback) => {
       const entry = [...this.entries.values()].find((candidate) => candidate.view.webContents.id === details.webContentsId);
-      callback({ cancel: entry !== undefined && !this.requestPolicy(entry.leafId, details.url) });
+      const verdict = this.extensionVerdict(service, details, entry !== undefined);
+      if (verdict !== 'not_extension') callback({ cancel: verdict === 'block' });
+      else callback({ cancel: entry !== undefined && !this.requestPolicy(entry.leafId, details.url) });
     });
     this.sessions.set(service, existing);
+    this.prepared.set(service, this.prepare(service, existing));
     return existing;
+  }
+
+  /** What the extension host says about a request; without a host the request is not an extension's and nothing of it is read. */
+  private extensionVerdict(service: ServiceId, details: OnBeforeRequestListenerDetails, fromTab: boolean): ReturnType<ExtensionSessionHooks['request']> {
+    if (this.hooks === NO_EXTENSIONS) return 'not_extension';
+    try {
+      const facts: ExtensionRequestFacts = {
+        url: details.url,
+        fromTab,
+        ...(details.initiatorOrigin === undefined ? {} : { initiatorOrigin: details.initiatorOrigin }),
+        ...optionalFact('frameOrigin', frameOriginOf(details.frame)),
+        ...optionalFact('contentsUrl', contentsUrlOf(details.webContents)),
+      };
+      return this.hooks.request(service, facts);
+    } catch {
+      // A host that cannot decide must not let a request through.
+      return 'block';
+    }
+  }
+
+  /**
+   * A host that fails to prepare, or that is not done within `PREPARE_TIMEOUT_MS`, leaves the service without extensions; its
+   * pages still load. Without a host there is nothing to wait for, so the views of the service start at once.
+   */
+  private prepare(service: ServiceId, session: Session): Preparation {
+    const preparation: Preparation = { promise: Promise.resolve(), settled: this.hooks === NO_EXTENSIONS };
+    if (preparation.settled) return preparation;
+    const hooks = this.hooks;
+    let timer: NodeJS.Timeout | undefined;
+    const outOfTime = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, PREPARE_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    const prepared = (async (): Promise<void> => {
+      try {
+        await hooks.prepare(service, session);
+      } catch {
+        // The service goes on without extensions.
+      }
+    })();
+    preparation.promise = Promise.race([prepared, outOfTime]).finally(() => {
+      clearTimeout(timer);
+      preparation.settled = true;
+    });
+    return preparation;
   }
 
   ensure(leafId: string, state: BrowserTabState): void {
@@ -142,11 +241,14 @@ export class ElectronViews implements BrowserViews {
         backgroundThrottling: false,
       },
     });
-    const entry: Entry = { leafId, service, view, transport: debuggerTransport(view.webContents.debugger), placed: false, suspended: false, crashed: false, live: false, lastUsed: Date.now(), lastActed: 0 };
+    const entry: Entry = { leafId, service, view, transport: debuggerTransport(view.webContents.debugger), ready: Promise.resolve(), started: false, announced: false, placed: false, suspended: false, crashed: false, live: false, lastUsed: Date.now(), lastActed: 0 };
     this.entries.set(leafId, entry);
     const contents = view.webContents;
     this.owned.add(contents);
-    attachGuards(contents, service, { openTab: (url) => this.emit({ type: 'open_tab', leafId, url }) });
+    attachGuards(contents, service, {
+      openTab: (url) => this.emit({ type: 'open_tab', leafId, url }),
+      extensionFrame: (url, redirect) => this.hooks.extensionFrame(service, url, redirect),
+    });
     contents.on('did-create-window', (popup) => {
       this.owned.add(popup.webContents);
       attachGuards(popup.webContents, service, { openTab: (url) => this.emit({ type: 'open_tab', leafId, url }) });
@@ -160,18 +262,47 @@ export class ElectronViews implements BrowserViews {
       entry.crashed = true;
       this.emit({ type: 'crashed', leafId });
     });
-    contents.on('focus', () => this.emit({ type: 'focus', leafId, focused: true }));
+    contents.on('focus', () => {
+      if (entry.announced) this.inHost(() => this.hooks.tabFocused(contents));
+      this.emit({ type: 'focus', leafId, focused: true });
+    });
     contents.on('blur', () => this.emit({ type: 'focus', leafId, focused: false }));
     contents.on('context-menu', () => undefined);
     this.parkingWindow().contentView.addChildView(view);
     view.setBounds(PARKED_BOUNDS);
+    const preparation = this.prepared.get(service);
+    if (preparation === undefined || preparation.settled) this.start(entry, state);
+    else entry.ready = preparation.promise.then(() => this.start(entry, state)).catch(() => undefined);
+  }
+
+  /** Runs a call into the extension host; a failure there never stops the page. */
+  private inHost(call: () => void): void {
+    try {
+      call();
+    } catch {
+      // The host reports its own failures.
+    }
+  }
+
+  /** The session is prepared: the host learns of the tab, then the first address or the stored history loads. */
+  private start(entry: Entry, state: BrowserTabState): void {
+    const contents = entry.view.webContents;
+    if (!this.isCurrent(entry)) return;
+    entry.started = true;
+    entry.announced = true;
+    this.inHost(() => this.hooks.tabCreated(entry.service, entry.leafId, contents));
     const history = state.history;
     if (history && history.entries.length > 0) {
       void contents.navigationHistory.restore({ index: history.index, entries: history.entries.map((e) => ({ url: e.url, title: e.title })) }).catch(() => void contents.loadURL(state.url).catch(() => undefined));
     } else if (state.url !== 'about:blank') {
       void contents.loadURL(state.url).catch(() => undefined);
     }
-    contents.setZoomFactor(state.zoom);
+    contents.setZoomFactor(entry.zoom ?? state.zoom);
+  }
+
+  /** The entry is the one recorded for its leaf and its contents are alive. */
+  private isCurrent(entry: Entry): boolean {
+    return this.entries.get(entry.leafId) === entry && !entry.view.webContents.isDestroyed();
   }
 
   private navigated(entry: Entry): void {
@@ -196,7 +327,14 @@ export class ElectronViews implements BrowserViews {
       canGoBack: contents.navigationHistory.canGoBack(),
       canGoForward: contents.navigationHistory.canGoForward(),
       crashed: entry.crashed,
+      contentsId: contents.id,
     };
+  }
+
+  extensionFrames(leafId: string): number {
+    const entry = this.entries.get(leafId);
+    if (!entry || entry.view.webContents.isDestroyed()) return 0;
+    return this.hooks.extensionFrames(entry.view.webContents);
   }
 
   private require(leafId: string): Entry {
@@ -276,6 +414,10 @@ export class ElectronViews implements BrowserViews {
 
   async load(leafId: string, url: string): Promise<void> {
     const entry = this.require(leafId);
+    if (!entry.started) {
+      await entry.ready;
+      if (!this.isCurrent(entry)) throw new Error(`no browser tab ${leafId}`);
+    }
     entry.crashed = false;
     const contents = entry.view.webContents;
     const loaded = new Promise<void>((resolve) => {
@@ -297,12 +439,21 @@ export class ElectronViews implements BrowserViews {
     await loaded;
   }
 
+  /** A view whose first load has not started yet has no history to step in, and a stop would come before the load: the action waits for the start. */
   history(leafId: string, action: HistoryAction): void {
-    const contents = this.require(leafId).view.webContents;
-    if (action === 'back') contents.navigationHistory.goBack();
-    else if (action === 'forward') contents.navigationHistory.goForward();
-    else if (action === 'reload') contents.reload();
-    else contents.stop();
+    const entry = this.require(leafId);
+    const run = (): void => {
+      const contents = entry.view.webContents;
+      if (action === 'back') contents.navigationHistory.goBack();
+      else if (action === 'forward') contents.navigationHistory.goForward();
+      else if (action === 'reload') contents.reload();
+      else contents.stop();
+    };
+    if (entry.started) run();
+    else {
+      // A queued action has no caller left to tell when it fails.
+      void entry.ready.then(() => (this.isCurrent(entry) ? run() : undefined)).catch(() => undefined);
+    }
   }
 
   place(leafId: string, bounds: Bounds, visible: boolean): void {
@@ -400,7 +551,9 @@ export class ElectronViews implements BrowserViews {
   }
 
   zoom(leafId: string, factor: number): void {
-    this.require(leafId).view.webContents.setZoomFactor(factor);
+    const entry = this.require(leafId);
+    entry.zoom = factor;
+    entry.view.webContents.setZoomFactor(factor);
   }
 
   focus(leafId: string): void {
@@ -418,7 +571,9 @@ export class ElectronViews implements BrowserViews {
     } catch {
       // The window is closing.
     }
-    if (!entry.view.webContents.isDestroyed()) entry.view.webContents.close();
+    const contents = entry.view.webContents;
+    if (entry.announced && !contents.isDestroyed()) this.inHost(() => this.hooks.tabDestroyed(contents));
+    if (!contents.isDestroyed()) contents.close();
   }
 
   dispose(): void {

@@ -1,3 +1,4 @@
+import { ExtensionsSection } from '../panes/settings/ExtensionsSection';
 import { IsolationSection } from '../panes/settings/IsolationSection';
 import { PermissionsSection } from '../panes/settings/PermissionsSection';
 import { ThemePicker } from '../panes/settings/ThemePicker';
@@ -30,6 +31,7 @@ export function SettingsPanel({ onClose }: { readonly onClose: () => void }) {
       <ThemePicker />
       <PermissionsSection />
       <IsolationSection />
+      <ExtensionsSection />
       <Hint>Agents run as your user on this computer unless the profile uses an isolating provider.</Hint>
     </DialogContent>
   );

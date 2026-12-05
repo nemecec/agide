@@ -9,6 +9,7 @@ import { phaseAppearance } from './lib/visual/phaseAppearance.mjs';
 import { phaseBrowser } from './lib/visual/phaseBrowser.mjs';
 import { phaseEditor } from './lib/visual/phaseEditor.mjs';
 import { phaseErrors } from './lib/visual/phaseErrors.mjs';
+import { phaseExtensions } from './lib/visual/phaseExtensions.mjs';
 import { phaseFocus } from './lib/visual/phaseFocus.mjs';
 import { phaseNotes } from './lib/visual/phaseNotes.mjs';
 import { phaseSwarm } from './lib/visual/phaseSwarm.mjs';
@@ -35,6 +36,7 @@ const PHASES = {
   tasks: phaseTasks,
   notes: phaseNotes,
   editor: phaseEditor,
+  extensions: phaseExtensions,
 };
 
 const argument = (name) => {

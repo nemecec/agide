@@ -1,6 +1,7 @@
 import type { Unsubscribe } from '../events/EventBus';
 import type { AccessSettingsInput } from '../access/settings';
 import type { AgentSettingsInput } from '../agents/settings';
+import type { BrowserExtensionSettingsInput } from '../browser/extensions/settings';
 import type { HookSettingsInput } from '../hooks/hookSettings';
 import type { InboxSettingsInput } from '../inbox/inboxSettings';
 import type { EditorSettingsInput } from '../editor/settings';
@@ -79,6 +80,8 @@ export interface ProfileSettings {
   readonly notes?: NotesSettingsInput;
   /** Font, line height, word wrap, the model cap and the review diff switches of the editor (0047 section 5.2). Absent keys read as the defaults. */
   readonly editor?: EditorSettingsInput;
+  /** The extensions each service loads, the servers they may reach, the stale warning and the start checks (0049 section 4.4). Absent keys read as the defaults. */
+  readonly browserExtensions?: BrowserExtensionSettingsInput;
 }
 
 export interface NewProfileInput {

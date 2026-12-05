@@ -9,6 +9,8 @@ export interface TabInfo {
   readonly canGoBack: boolean;
   readonly canGoForward: boolean;
   readonly crashed: boolean;
+  /** The id of the tab's web contents, which the extension toolbar names its tab by; absent in runs without Electron. */
+  readonly contentsId?: number;
 }
 
 export type HistoryAction = 'back' | 'forward' | 'reload' | 'stop';
@@ -29,6 +31,11 @@ export interface TabRuntime {
   load(leafId: string, url: string): Promise<void>;
   history(leafId: string, action: HistoryAction): void;
   destroy(leafId: string): void;
+  /**
+   * Frames of the tab whose origin is `chrome-extension:`, from the main process's frame tree. 0 for a tab
+   * without a view. A runtime that has no frame tree leaves the method out, and callers count 0.
+   */
+  extensionFrames?(leafId: string): number;
 }
 
 /** A page event the module turns into state, digest and tree changes. */

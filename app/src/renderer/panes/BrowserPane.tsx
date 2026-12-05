@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { TreeNode } from '../../core/tree/types';
 import { api } from '../api';
 import { ApprovalBar } from './browser/ApprovalBar';
+import { ExtensionActions } from './browser/ExtensionActions';
 import { placementRequest, splitUrl } from './browser/model';
 import { ObservationControl } from './browser/ObservationControl';
 import { installDragSuspension, useStill } from './browser/suspension';
@@ -174,6 +175,7 @@ export function BrowserPane({ node }: { readonly node: TreeNode & { readonly kin
           </span>
         )}
         <ObservationControl leafId={leafId} mode={state.mode} reading={reading} forcedOff={state.blocked} />
+        <ExtensionActions leafId={leafId} view={state} />
         <IconButton
           label={ACTION_ICONS['open-in-chrome'].label}
           icon={ACTION_ICONS['open-in-chrome'].icon}

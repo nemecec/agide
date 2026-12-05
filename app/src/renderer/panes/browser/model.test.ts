@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { placementOf, placementRequest, splitUrl } from './model';
+import { placementOf, placementRequest, splitUrl, type BrowserTabView } from './model';
 
 describe('address display', () => {
   it('splits the URL around the host so the host can be emphasised', () => {
@@ -41,5 +41,17 @@ describe('placement requests', () => {
     expect(hidden, 'hidden request').toMatchObject({ visible: false, bounds: { x: 0, y: 0, width: 0, height: 0 } });
     expect(placementRequest({ ...rect, height: 0 }, hidden.key), 'still hidden').toBeUndefined();
     expect(placementRequest(rect, hidden.key), 'shown again').toMatchObject({ visible: true });
+  });
+});
+
+describe('the tab view that browser_tab_state returns', () => {
+  const known = { known: true, leafId: 'leaf1', tabNumber: 1, service: 'web', url: 'https://a.test/', title: 'A', loading: false, canGoBack: false, canGoForward: false, crashed: false, dialog: false, mode: 'on-demand', blocked: false, acting: false, approvals: [] } as const;
+
+  it('takes the contents id and the extensions of the tab as optional fields', () => {
+    const plain: BrowserTabView = known;
+    const withExtensions: BrowserTabView = { ...known, contentsId: 7, extensions: [{ id: 'a'.repeat(32), title: 'Bitwarden' }] };
+    expect(plain.known && plain.contentsId, 'a tab without a view has no contents id').toBeUndefined();
+    expect(withExtensions.known && withExtensions.contentsId, 'the id that an extension action takes as the tab id').toBe(7);
+    expect(withExtensions.known && withExtensions.extensions?.map((extension) => extension.title), 'the extensions by name').toEqual(['Bitwarden']);
   });
 });

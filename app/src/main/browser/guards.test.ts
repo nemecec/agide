@@ -50,6 +50,66 @@ describe('navigation guards', () => {
     expect(contents.navigate('will-frame-navigate', 'file:///etc/passwd', false), 'file frame').toBe(true);
   });
 
+  it('asks the extension hook about a sub-frame of an extension page before the scheme check, with the step of the navigation', () => {
+    const calls: { url: string; redirect: boolean }[] = [];
+    const contents = new FakeContents();
+    const blocked: string[] = [];
+    attachGuards(contents, 'web', {
+      openTab: () => undefined,
+      blocked: (url) => blocked.push(url),
+      extensionFrame: (url, redirect) => {
+        calls.push({ url, redirect });
+        return url.startsWith('chrome-extension://allowed/');
+      },
+    });
+    expect(contents.navigate('will-frame-navigate', 'chrome-extension://allowed/menu.html', false), 'frame the hook allows').toBe(false);
+    expect(contents.navigate('will-redirect', 'chrome-extension://allowed/menu.html', false), 'redirect the hook allows').toBe(false);
+    expect(contents.navigate('will-frame-navigate', 'chrome-extension://other/menu.html', false), 'frame the hook refuses').toBe(true);
+    expect(calls, 'the hook saw navigation and redirect').toEqual([
+      { url: 'chrome-extension://allowed/menu.html', redirect: false },
+      { url: 'chrome-extension://allowed/menu.html', redirect: true },
+      { url: 'chrome-extension://other/menu.html', redirect: false },
+    ]);
+    expect(blocked, 'a refused frame is reported with the scheme reason').toEqual(['chrome-extension://other/menu.html']);
+  });
+
+  it('does not ask the extension hook about web addresses, other schemes or main frames', () => {
+    const calls: string[] = [];
+    const contents = new FakeContents();
+    attachGuards(contents, 'web', {
+      openTab: () => undefined,
+      extensionFrame: (url) => {
+        calls.push(url);
+        return true;
+      },
+    });
+    contents.navigate('will-frame-navigate', 'https://example.com/embed', false);
+    contents.navigate('will-frame-navigate', 'file:///etc/passwd', false);
+    contents.navigate('will-frame-navigate', 'https://example.com/?next=chrome-extension://abc/x', false);
+    expect(contents.navigate('will-frame-navigate', 'not a url', false), 'a sub-frame address that does not parse').toBe(true);
+    expect(calls, 'no call for those addresses').toEqual([]);
+    expect(contents.navigate('will-navigate', 'chrome-extension://abc/page.html', true), 'a main frame of an extension is refused even if the hook would allow it').toBe(true);
+    expect(contents.navigate('will-redirect', 'chrome-extension://abc/page.html', true), 'so is a main frame redirect').toBe(true);
+    expect(calls, 'the hook is for sub-frames only').toEqual([]);
+  });
+
+  it('refuses an extension frame when the hook throws, and the navigation listener does not throw', () => {
+    const contents = new FakeContents();
+    attachGuards(contents, 'web', {
+      openTab: () => undefined,
+      extensionFrame: () => {
+        throw new Error('the host failed');
+      },
+    });
+    expect(() => contents.navigate('will-frame-navigate', 'chrome-extension://abc/menu.html', false), 'listener').not.toThrow();
+    expect(contents.navigate('will-frame-navigate', 'chrome-extension://abc/menu.html', false), 'refused').toBe(true);
+  });
+
+  it('refuses an extension frame when no hook is given', () => {
+    const { contents } = guarded('web');
+    expect(contents.navigate('will-frame-navigate', 'chrome-extension://abc/menu.html', false), 'no hook, no extension frame').toBe(true);
+  });
+
   it('denies window.open and turns it into a tab, except sign-in pop-ups', () => {
     const { contents, opened } = guarded('web');
     expect(contents.handler?.({ url: 'https://example.com/a' }), 'target blank').toEqual({ action: 'deny' });

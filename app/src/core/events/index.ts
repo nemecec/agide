@@ -1,5 +1,6 @@
 import type { AgentsEvent } from '../agents/types';
 import type { BlocksEvent } from '../blocks/types';
+import type { BrowserExtensionEvent } from '../browser/extensions/types';
 import type { BrowserEvent } from '../browser/types';
 import type { UiEvent } from '../commands/uiEvents';
 import type { AccessEvent } from '../access/types';
@@ -33,6 +34,7 @@ export type AppEvent =
   | InboxEvent
   | PermissionsEvent
   | BrowserEvent
+  | BrowserExtensionEvent
   | AgentsEvent
   | TasksEvent
   | SwarmEvent

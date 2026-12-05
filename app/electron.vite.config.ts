@@ -13,6 +13,8 @@ export default defineConfig({
   },
   preload: {
     build: {
+      // A sandboxed preload cannot require a package, so the toolbar injection of the extension library goes into the bundle.
+      externalizeDeps: { exclude: ['electron-chrome-extensions'] },
       rollupOptions: {
         // A sandboxed preload must be CommonJS.
         output: { format: 'cjs', entryFileNames: '[name].cjs' },

@@ -128,6 +128,7 @@ Main module (`main/modules/review.ts`): migrates the tables and registers the re
 7. theme.
 8. inbox (tree, sessions, profile).
 9. browser (tree, mcp, sessions, profile, permissions, inbox, launch).
+9a. extensions (tree, profile, inbox, browser): right after browser (amended by 0049 section 4.17; the later numbers stay).
 10. agents (tree, sessions, inbox, profile, launch).
 11. tasks (tree, sessions, profile, permissions, inbox, browser, launch, agents).
 12. swarm (tree, sessions, profile, permissions, inbox, agents, tasks, launch, streams).

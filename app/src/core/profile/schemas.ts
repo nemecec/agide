@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { accessSettingsSchema } from '../access/settings';
 import { agentSettingsSchema } from '../agents/settings';
+import { browserExtensionSettingsSchema } from '../browser/extensions/settings';
 import { hookSettingsSchema } from '../hooks/hookSettings';
 import { inboxSettingsSchema } from '../inbox/inboxSettings';
 import { editorSettingsSchema } from '../editor/settings';
@@ -63,6 +64,7 @@ export const profileSettingsSchema = z
     inbox: inboxSettingsSchema.optional(),
     notes: notesSettingsSchema.optional(),
     editor: editorSettingsSchema.optional(),
+    browserExtensions: browserExtensionSettingsSchema.optional(),
   })
   .strict();
 

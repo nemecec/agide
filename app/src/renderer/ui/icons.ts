@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUpToLine,
+  Ban,
   Bot,
   Check,
   CheckCheck,
@@ -23,6 +24,7 @@ import {
   CircleX,
   Clock,
   Copy,
+  Download,
   Ellipsis,
   ExternalLink,
   Eye,
@@ -65,12 +67,15 @@ import {
   Pencil,
   Play,
   Plus,
+  Puzzle,
   Radio,
+  RefreshCw,
   RotateCcwClock,
   RotateCw,
   Search,
   Send,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   ShieldQuestionMark,
   Square,
@@ -142,6 +147,22 @@ export const REVIEW_ICONS = {
   edited: spec(Pencil, 'Edited by you'),
 } as const;
 export type ReviewIconKind = keyof typeof REVIEW_ICONS;
+
+/** The glyphs of the extensions section and of the toolbar buttons, so that the interface builder edits no file of the ui folder. */
+export const EXTENSION_ICONS = {
+  extension: spec(Puzzle, 'Extension'),
+  verified: spec(ShieldCheck, 'Verified'),
+  unverified: spec(ShieldAlert, 'Not verified'),
+  stale: spec(Clock, 'Out of date'),
+  'find-in-chrome': spec(Search, 'Find in Chrome'),
+  download: spec(Download, 'Download'),
+  update: spec(RefreshCw, 'Update available'),
+  rollback: spec(Undo2, 'Roll back'),
+  blocked: spec(Ban, 'Blocked request'),
+  allow: spec(Check, 'Allow'),
+  'reload-tabs': spec(RotateCw, 'Reload tabs'),
+} as const;
+export type ExtensionIconKind = keyof typeof EXTENSION_ICONS;
 
 export const PANE_ICONS = {
   inbox: spec(Inbox, 'Inbox'),

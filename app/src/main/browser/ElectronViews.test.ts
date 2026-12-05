@@ -2,8 +2,11 @@ import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TabEvent } from '../../core/browser/runtime';
 import type { BrowserTabState } from '../../core/browser/types';
+import type { ExtensionRequestFacts, ExtensionSessionHooks } from './extensions/hooks';
 
 let nextContentsId = 1;
+/** The order in which the fake contents were told to do things, for the cases that are about order. */
+const trace: string[] = [];
 
 class FakeContents extends EventEmitter {
   readonly id = nextContentsId++;
@@ -11,6 +14,8 @@ class FakeContents extends EventEmitter {
   url = '';
   loading = false;
   zoom = 1;
+  /** Every factor the contents were given, in order. */
+  readonly zooms: number[] = [];
   loadError: Error | undefined;
   readonly loads: string[] = [];
   readonly debugger = Object.assign(new EventEmitter(), {
@@ -38,9 +43,10 @@ class FakeContents extends EventEmitter {
     },
     canGoBack: () => false,
     canGoForward: () => false,
-    goBack: vi.fn(),
+    goBack: vi.fn(() => void trace.push('back')),
     goForward: vi.fn(),
     restore: vi.fn(async function (this: unknown, value: unknown) {
+      trace.push('restore');
       (this as { restored: unknown }).restored = value;
     }),
   };
@@ -50,17 +56,22 @@ class FakeContents extends EventEmitter {
   isLoading = () => this.loading;
   isDestroyed = () => this.destroyed;
   loadURL = vi.fn(async (url: string) => {
+    trace.push('load');
     this.loads.push(url);
     queueMicrotask(() => this.emit('did-stop-loading'));
     if (this.loadError) throw this.loadError;
     this.url = url;
   });
   reload = vi.fn();
-  stop = vi.fn();
+  stop = vi.fn(() => void trace.push('stop'));
   focus = vi.fn();
   openDevTools = vi.fn();
   close = vi.fn(() => void (this.destroyed = true));
-  setZoomFactor = (factor: number) => void (this.zoom = factor);
+  setZoomFactor = (factor: number) => {
+    trace.push('zoom');
+    this.zooms.push(factor);
+    this.zoom = factor;
+  };
   getZoomFactor = () => this.zoom;
   setWindowOpenHandler = (handler: unknown) => void (this.windowOpenHandler = handler);
   capturePage = vi.fn(async () => paintedImage());
@@ -148,6 +159,7 @@ let events: TabEvent[];
 let electronViews: InstanceType<typeof ElectronViews>;
 
 beforeEach(() => {
+  trace.length = 0;
   views.length = 0;
   allWindows.length = 0;
   sessions.clear();
@@ -160,9 +172,13 @@ beforeEach(() => {
 
 const parking = () => allWindows.find((window) => window !== main)!;
 
+/** Lets the first load of a view run: it waits for the service's `prepare`, which settles in a later turn. */
+const settled = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
 describe('ElectronViews: view creation', () => {
-  it('creates a sandboxed view with the service partition and loads the stored address', () => {
+  it('creates a sandboxed view with the service partition and loads the stored address', async () => {
     electronViews.ensure('leaf1', state());
+    await settled();
     expect(views, 'one view').toHaveLength(1);
     expect(views[0]!.options.webPreferences, 'preferences').toMatchObject({ sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true });
     expect(views[0]!.webContents.loads, 'loaded').toEqual(['https://a.test/']);
@@ -171,15 +187,17 @@ describe('ElectronViews: view creation', () => {
     expect(electronViews.owns({}), 'foreign contents').toBe(false);
   });
 
-  it('creates a view once per leaf and does not load a blank tab', () => {
+  it('creates a view once per leaf and does not load a blank tab', async () => {
     electronViews.ensure('leaf1', state({ url: 'about:blank' }));
     electronViews.ensure('leaf1', state({ url: 'about:blank' }));
+    await settled();
     expect(views, 'one view').toHaveLength(1);
     expect(views[0]!.webContents.loads, 'no load for about:blank').toEqual([]);
   });
 
-  it('restores the stored history when there is one', () => {
+  it('restores the stored history when there is one', async () => {
     electronViews.ensure('leaf1', state({ history: { index: 1, entries: [{ url: 'https://a.test/', title: 'A' }, { url: 'https://a.test/b', title: 'B' }] } }));
+    await settled();
     expect(views[0]!.webContents.navigationHistory.restored, 'restored entries').toMatchObject({ index: 1 });
     expect(views[0]!.webContents.loads, 'no extra load').toEqual([]);
   });
@@ -640,5 +658,562 @@ describe('ElectronViews: page session and misc', () => {
     expect(views[0]!.webContents.openDevTools, 'devtools detached').toHaveBeenCalledWith({ mode: 'detach' });
     expect(sessions.get('persist:web')!.clearStorageData, 'site data').toHaveBeenCalled();
     expect(openExternal, 'external').toHaveBeenCalledWith('https://example.test/');
+  });
+});
+
+describe('ElectronViews: extension hooks', () => {
+  interface Recorded {
+    readonly hooks: ExtensionSessionHooks;
+    readonly calls: string[];
+    readonly requests: { service: string; facts: ExtensionRequestFacts }[];
+    readonly frames: { service: string; url: string; redirect: boolean }[];
+    prepared: { service: string; session: unknown }[];
+    releasePrepare(): void;
+    verdict: 'allow' | 'block' | 'not_extension' | 'throw';
+    frameAnswer: boolean;
+    frameCount: number;
+  }
+
+  /** Hooks that record every call; `prepare` stays pending until `releasePrepare` when `hold` is set. */
+  function recordingHooks(hold = false): Recorded {
+    let release: () => void = () => undefined;
+    const gate = hold ? new Promise<void>((resolve) => (release = resolve)) : Promise.resolve();
+    const recorded: Recorded = {
+      calls: [],
+      requests: [],
+      frames: [],
+      prepared: [],
+      releasePrepare: () => release(),
+      verdict: 'not_extension',
+      frameAnswer: false,
+      frameCount: 0,
+      hooks: {
+        prepare: async (service, session) => {
+          recorded.calls.push(`prepare ${service}`);
+          recorded.prepared.push({ service, session });
+          await gate;
+        },
+        tabCreated: (service, leafId, contents) => void recorded.calls.push(`created ${service} ${leafId} ${(contents as unknown as FakeContents).id}`),
+        tabFocused: (contents) => void recorded.calls.push(`focused ${(contents as unknown as FakeContents).id}`),
+        tabDestroyed: (contents) => void recorded.calls.push(`destroyed ${(contents as unknown as FakeContents).id}`),
+        extensionFrame: (service, url, redirect) => {
+          recorded.frames.push({ service, url, redirect });
+          return recorded.frameAnswer;
+        },
+        request: (service, facts) => {
+          recorded.requests.push({ service, facts });
+          if (recorded.verdict === 'throw') throw new Error('the host failed');
+          return recorded.verdict;
+        },
+        extensionFrames: () => recorded.frameCount,
+      },
+    };
+    return recorded;
+  }
+
+  const beforeRequest = (service = 'persist:web') => sessions.get(service)!.handlers['beforeRequest'] as (details: object, callback: (answer: { cancel: boolean }) => void) => void;
+  const requestCancelled = (details: object, service?: string): boolean => {
+    let cancelled: boolean | undefined;
+    beforeRequest(service)(details, (answer) => (cancelled = answer.cancel));
+    return cancelled as boolean;
+  };
+
+  it('prepares each service once, when its session is created, and passes the service and the session', () => {
+    const recorded = recordingHooks();
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state({ service: 'web' }));
+    electronViews.ensure('b', state({ service: 'web' }));
+    electronViews.ensure('c', state({ service: 'jira' }));
+    expect(recorded.prepared.map((call) => call.service), 'one prepare per service').toEqual(['web', 'jira']);
+    expect(recorded.prepared[0]!.session, 'the session of the partition').toBe(sessions.get('persist:web'));
+  });
+
+  it('loads the first address and announces the tab only after prepare has resolved, the announcement first', async () => {
+    const recorded = recordingHooks(true);
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state());
+    const contents = views[0]!.webContents;
+    contents.loadURL.mockImplementationOnce(async (url: string) => {
+      recorded.calls.push(`load ${url}`);
+    });
+    await settled();
+    expect(contents.loads, 'nothing loads while prepare is pending').toEqual([]);
+    expect(recorded.calls, 'the tab is not announced yet').toEqual(['prepare web']);
+    recorded.releasePrepare();
+    await settled();
+    expect(recorded.calls, 'announced, then loaded').toEqual(['prepare web', `created web a ${contents.id}`, 'load https://a.test/']);
+  });
+
+  it('restores the history after prepare has resolved, not before', async () => {
+    const recorded = recordingHooks(true);
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state({ history: { index: 0, entries: [{ url: 'https://a.test/', title: 'A' }] } }));
+    await settled();
+    expect(views[0]!.webContents.navigationHistory.restore, 'not restored while pending').not.toHaveBeenCalled();
+    recorded.releasePrepare();
+    await settled();
+    expect(views[0]!.webContents.navigationHistory.restore, 'restored after').toHaveBeenCalledTimes(1);
+  });
+
+  it('announces a blank tab too, without loading it', async () => {
+    const recorded = recordingHooks();
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state({ url: 'about:blank' }));
+    await settled();
+    expect(recorded.calls, 'announced').toEqual(['prepare web', `created web a ${views[0]!.webContents.id}`]);
+    expect(views[0]!.webContents.loads, 'not loaded').toEqual([]);
+  });
+
+  it('makes an explicit load wait for prepare, so the first page never loads without the extensions', async () => {
+    const recorded = recordingHooks(true);
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state({ url: 'about:blank' }));
+    const loading = electronViews.load('a', 'https://b.test/');
+    await settled();
+    expect(views[0]!.webContents.loads, 'waiting').toEqual([]);
+    recorded.releasePrepare();
+    await loading;
+    expect(views[0]!.webContents.loads, 'loaded after').toEqual(['https://b.test/']);
+  });
+
+  it('still loads when prepare fails, and when announcing the tab fails', async () => {
+    const failing: ExtensionSessionHooks = { ...recordingHooks().hooks, prepare: () => Promise.reject(new Error('no extensions')), tabCreated: () => { throw new Error('no bridge'); } };
+    electronViews.setExtensionHooks(failing);
+    electronViews.ensure('a', state());
+    await settled();
+    expect(views[0]!.webContents.loads, 'the page loads without extensions').toEqual(['https://a.test/']);
+    const throwing: ExtensionSessionHooks = { ...failing, prepare: () => { throw new Error('synchronous failure'); } };
+    electronViews.setExtensionHooks(throwing);
+    electronViews.ensure('b', state({ service: 'jira', url: 'https://acme.atlassian.net/' }));
+    await settled();
+    expect(views[1]!.webContents.loads, 'also after a synchronous failure').toEqual(['https://acme.atlassian.net/']);
+  });
+
+  it('does not reject an explicit load when the start of a view that waited for prepare throws', async () => {
+    const recorded = recordingHooks(true);
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state());
+    views[0]!.webContents.loadURL.mockImplementationOnce(() => {
+      throw new Error('the contents went away');
+    });
+    recorded.releasePrepare();
+    await expect(electronViews.load('a', 'https://b.test/'), 'the load that waited for the start').resolves.toBeUndefined();
+    expect(views[0]!.webContents.loads, 'the explicit load went through').toEqual(['https://b.test/']);
+  });
+
+  it('steps back after the stored history was restored when the first load had to wait for prepare', async () => {
+    const recorded = recordingHooks(true);
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state({ history: { index: 1, entries: [{ url: 'https://a.test/', title: 'A' }, { url: 'https://a.test/b', title: 'B' }] } }));
+    electronViews.history('a', 'back');
+    await settled();
+    expect(trace, 'neither the restore nor the step ran while prepare is pending').toEqual([]);
+    recorded.releasePrepare();
+    await settled();
+    expect(trace, 'the history is restored, then the step is made once').toEqual(['restore', 'zoom', 'back']);
+  });
+
+  it('stops after the first load has started and not before it', async () => {
+    const recorded = recordingHooks(true);
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state());
+    electronViews.history('a', 'stop');
+    recorded.releasePrepare();
+    await settled();
+    expect(trace, 'the load first, then the stop').toEqual(['load', 'zoom', 'stop']);
+  });
+
+  it('does not turn the failure of a queued history action into an unhandled rejection', async () => {
+    const recorded = recordingHooks(true);
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state());
+    const goBack = views[0]!.webContents.navigationHistory.goBack;
+    goBack.mockImplementationOnce(() => {
+      throw new Error('the contents went away');
+    });
+    const unhandled: unknown[] = [];
+    const record = (reason: unknown): void => void unhandled.push(reason);
+    process.on('unhandledRejection', record);
+    try {
+      electronViews.history('a', 'back');
+      recorded.releasePrepare();
+      await settled();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    } finally {
+      process.off('unhandledRejection', record);
+    }
+    expect(goBack, 'the queued step was tried').toHaveBeenCalledTimes(1);
+    expect(unhandled, 'no unhandled rejection').toEqual([]);
+  });
+
+  it('runs a history action of a started view at once', async () => {
+    const recorded = recordingHooks();
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state());
+    await settled();
+    trace.length = 0;
+    electronViews.history('a', 'stop');
+    expect(trace, 'no waiting for a view that started').toEqual(['stop']);
+  });
+
+  it('drops a history action of a view that was destroyed or replaced before its start', async () => {
+    const recorded = recordingHooks(true);
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state());
+    views[0]!.webContents.close = vi.fn();
+    electronViews.history('a', 'stop');
+    electronViews.destroy('a');
+    electronViews.ensure('a', state());
+    electronViews.history('a', 'reload');
+    views[1]!.webContents.destroyed = true;
+    recorded.releasePrepare();
+    await settled();
+    expect(views[0]!.webContents.destroyed, 'the first contents were not marked destroyed, so only the replacement tells them apart').toBe(false);
+    expect(views[0]!.webContents.stop, 'the stop of the replaced view').not.toHaveBeenCalled();
+    expect(views[1]!.webContents.reload, 'the reload of contents that are gone').not.toHaveBeenCalled();
+  });
+
+  it('starts at once, in one turn, when the service is prepared already or no host is set', async () => {
+    electronViews.ensure('a', state());
+    expect(trace, 'without a host the first load and the zoom come straight away, the load first').toEqual(['load', 'zoom']);
+    trace.length = 0;
+    const recorded = recordingHooks();
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('b', state({ service: 'jira', url: 'https://acme.atlassian.net/' }));
+    expect(trace, 'the first view of a service with a host waits').toEqual([]);
+    await settled();
+    trace.length = 0;
+    electronViews.ensure('c', state({ service: 'jira', url: 'https://acme.atlassian.net/c' }));
+    expect(trace, 'the next view of the prepared service starts at once').toEqual(['load', 'zoom']);
+    expect(recorded.calls.filter((call) => call.startsWith('created')), 'both were announced').toHaveLength(2);
+  });
+
+  it('applies the stored zoom after the first address or the history was handed to the contents', async () => {
+    const recorded = recordingHooks(true);
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state({ zoom: 1.5 }));
+    expect(views[0]!.webContents.zoom, 'not applied while prepare is pending').toBe(1);
+    recorded.releasePrepare();
+    await settled();
+    expect(trace, 'load, then zoom').toEqual(['load', 'zoom']);
+    expect(views[0]!.webContents.zoom, 'the stored zoom').toBe(1.5);
+  });
+
+  it('applies a zoom that was set while prepare was pending, not the zoom of the stored state', async () => {
+    const recorded = recordingHooks(true);
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state({ zoom: 1 }));
+    electronViews.zoom('a', 1.5);
+    recorded.releasePrepare();
+    await settled();
+    expect(views[0]!.webContents.zooms.at(-1), 'the last factor given to the contents').toBe(1.5);
+    expect(trace.at(-1), 'the zoom came after the first load').toBe('zoom');
+    expect(trace, 'the load is in between').toContain('load');
+  });
+
+  it('starts the load of a view that started in the same turn, without a wait', async () => {
+    const recorded = recordingHooks();
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state({ url: 'about:blank' }));
+    await settled();
+    const loading = electronViews.load('a', 'https://b.test/');
+    expect(views[0]!.webContents.loadURL, 'called before the first await of the caller').toHaveBeenCalledTimes(1);
+    await loading;
+    expect(views[0]!.webContents.loads, 'the explicit load').toEqual(['https://b.test/']);
+  });
+
+  it('refuses an explicit load of a view that is gone when prepare settles, and calls nothing on its contents', async () => {
+    const recorded = recordingHooks(true);
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('removed', state({ url: 'about:blank' }));
+    electronViews.ensure('replaced', state({ url: 'about:blank' }));
+    electronViews.ensure('closed', state({ url: 'about:blank' }));
+    const [removed, replaced, closed] = views.map((view) => view.webContents);
+    const results = Promise.allSettled([electronViews.load('removed', 'https://b.test/'), electronViews.load('replaced', 'https://b.test/'), electronViews.load('closed', 'https://b.test/')]);
+    electronViews.destroy('removed');
+    replaced!.close = vi.fn();
+    electronViews.destroy('replaced');
+    electronViews.ensure('replaced', state({ url: 'about:blank' }));
+    closed!.destroyed = true;
+    recorded.releasePrepare();
+    const settledLoads = await results;
+    expect(
+      settledLoads.map((result) => (result.status === 'rejected' ? (result.reason as Error).message : 'loaded')),
+      'the view was removed, replaced by another one, or its contents are gone',
+    ).toEqual(['no browser tab removed', 'no browser tab replaced', 'no browser tab closed']);
+    for (const contents of [removed!, replaced!, closed!]) {
+      expect(contents.loadURL, 'no load on the old contents').not.toHaveBeenCalled();
+      expect(contents.listenerCount('did-stop-loading'), 'no wait for a load that never started').toBe(0);
+    }
+  });
+
+  describe('when the host never finishes preparing', () => {
+    it('goes on without extensions after the time allowed, announcing the tab and loading the first address', async () => {
+      vi.useFakeTimers();
+      try {
+        const recorded = recordingHooks(true);
+        electronViews.setExtensionHooks(recorded.hooks);
+        electronViews.ensure('a', state());
+        const loading = electronViews.load('a', 'https://b.test/');
+        await vi.advanceTimersByTimeAsync(9_999);
+        expect(views[0]!.webContents.loads, 'still waiting 1 ms before 10 s have passed').toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+        await loading;
+        expect(views[0]!.webContents.loads, 'the stored address, then the explicit load').toEqual(['https://a.test/', 'https://b.test/']);
+        expect(recorded.calls, 'the tab was announced').toContain(`created web a ${views[0]!.webContents.id}`);
+        electronViews.ensure('b', state());
+        expect(views[1]!.webContents.loads, 'a view of the service after the limit starts at once').toEqual(['https://a.test/']);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('leaves no timer behind when the host prepares in time, and when it fails', async () => {
+      vi.useFakeTimers();
+      try {
+        const recorded = recordingHooks();
+        electronViews.setExtensionHooks(recorded.hooks);
+        electronViews.ensure('a', state());
+        await vi.advanceTimersByTimeAsync(0);
+        expect(vi.getTimerCount(), 'no timer after a host that prepared').toBe(0);
+        electronViews.setExtensionHooks({ ...recorded.hooks, prepare: () => Promise.reject(new Error('no extensions')) });
+        electronViews.ensure('b', state({ service: 'jira', url: 'https://acme.atlassian.net/' }));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(vi.getTimerCount(), 'no timer after a host that failed').toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it('does nothing for a view that was destroyed before prepare resolved', async () => {
+    const recorded = recordingHooks(true);
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state());
+    electronViews.destroy('a');
+    recorded.releasePrepare();
+    await settled();
+    expect(recorded.calls, 'no announcement and no removal for a tab never announced').toEqual(['prepare web']);
+    expect(views[0]!.webContents.loads, 'never loaded').toEqual([]);
+  });
+
+  it('does not announce or load a view that a new view for the same leaf replaced while its contents were still closing', async () => {
+    const recorded = recordingHooks(true);
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state());
+    views[0]!.webContents.close = vi.fn();
+    electronViews.destroy('a');
+    electronViews.ensure('a', state({ url: 'https://b.test/' }));
+    recorded.releasePrepare();
+    await settled();
+    expect(recorded.calls, 'only the new view is announced').toEqual(['prepare web', `created web a ${views[1]!.webContents.id}`]);
+    expect(views[0]!.webContents.loads, 'the replaced view never loaded').toEqual([]);
+    expect(views[1]!.webContents.loads, 'the new view loaded its address').toEqual(['https://b.test/']);
+  });
+
+  it('does not announce or load a view whose contents are gone before prepare resolves, although the view is still recorded', async () => {
+    const recorded = recordingHooks(true);
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state());
+    views[0]!.webContents.destroyed = true;
+    recorded.releasePrepare();
+    await settled();
+    expect(recorded.calls, 'no announcement').toEqual(['prepare web']);
+    expect(views[0]!.webContents.loads, 'never loaded').toEqual([]);
+  });
+
+  it('tells the host about focus of an announced tab, and about no blur', async () => {
+    const recorded = recordingHooks();
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state());
+    const contents = views[0]!.webContents;
+    contents.emit('focus');
+    expect(recorded.calls.filter((call) => call.startsWith('focused')), 'no focus call before the announcement').toEqual([]);
+    await settled();
+    contents.emit('focus');
+    contents.emit('blur');
+    expect(recorded.calls.filter((call) => call.startsWith('focused')), 'one focus call').toEqual([`focused ${contents.id}`]);
+    expect(events.filter((event) => event.type === 'focus'), 'the tab events are unchanged').toHaveLength(3);
+  });
+
+  it('tells the host about the view that the live limit evicts', async () => {
+    const recorded = recordingHooks();
+    electronViews.setExtensionHooks(recorded.hooks);
+    for (let index = 0; index < 8; index++) electronViews.ensure(`p${index}`, state());
+    await settled();
+    electronViews.ensure('extra', state());
+    expect(recorded.calls.filter((call) => call.startsWith('destroyed')), 'the oldest view was removed').toEqual([`destroyed ${views[0]!.webContents.id}`]);
+  });
+
+  it('tells the host before the contents close, and not twice', async () => {
+    const recorded = recordingHooks();
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state());
+    await settled();
+    const contents = views[0]!.webContents;
+    contents.close.mockImplementationOnce(() => {
+      recorded.calls.push('close');
+      contents.destroyed = true;
+    });
+    electronViews.destroy('a');
+    electronViews.destroy('a');
+    expect(recorded.calls.slice(-2), 'removed, then closed').toEqual([`destroyed ${contents.id}`, 'close']);
+    expect(recorded.calls.filter((call) => call.startsWith('destroyed')), 'once').toHaveLength(1);
+  });
+
+  it('removes announced tabs on dispose and skips contents that are gone already', async () => {
+    const recorded = recordingHooks();
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state());
+    electronViews.ensure('b', state());
+    await settled();
+    views[1]!.webContents.destroyed = true;
+    electronViews.dispose();
+    expect(recorded.calls.filter((call) => call.startsWith('destroyed')), 'only the live contents').toEqual([`destroyed ${views[0]!.webContents.id}`]);
+  });
+
+  it('lets the hook decide a request: allow overrides a refusing tab policy and block overrides an allowing one', () => {
+    const recorded = recordingHooks();
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state());
+    electronViews.setRequestPolicy((_leafId, url) => !url.includes('policy-refused'));
+    const id = views[0]!.webContents.id;
+    recorded.verdict = 'allow';
+    expect(requestCancelled({ webContentsId: id, url: 'https://policy-refused.test/x' }), 'allowed by the hook').toBe(false);
+    recorded.verdict = 'block';
+    expect(requestCancelled({ webContentsId: id, url: 'https://good.test/x' }), 'blocked by the hook').toBe(true);
+    recorded.verdict = 'not_extension';
+    expect(requestCancelled({ webContentsId: id, url: 'https://policy-refused.test/x' }), 'policy refuses').toBe(true);
+    expect(requestCancelled({ webContentsId: id, url: 'https://good.test/x' }), 'policy allows').toBe(false);
+  });
+
+  it('blocks a request when the hook throws', () => {
+    const recorded = recordingHooks();
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state());
+    recorded.verdict = 'throw';
+    expect(requestCancelled({ webContentsId: views[0]!.webContents.id, url: 'https://good.test/x' }), 'a failing host blocks').toBe(true);
+    expect(requestCancelled({ webContentsId: -1, url: 'https://good.test/x' }), 'also a request of no tab').toBe(true);
+  });
+
+  it('gives the hook the service and the facts of the request, leaving out what the request does not have', () => {
+    const recorded = recordingHooks();
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state({ service: 'jira', url: 'https://acme.atlassian.net/' }));
+    const contents = views[0]!.webContents;
+    contents.url = 'https://acme.atlassian.net/browse/A-1';
+    requestCancelled(
+      { webContentsId: contents.id, url: 'https://api.test/x', initiatorOrigin: 'chrome-extension://abc', frame: { origin: 'chrome-extension://abc' }, webContents: contents },
+      'persist:jira',
+    );
+    requestCancelled({ webContentsId: 999, url: 'https://worker.test/x' }, 'persist:jira');
+    expect(recorded.requests[0], 'a tab request with every fact').toEqual({
+      service: 'jira',
+      facts: { url: 'https://api.test/x', initiatorOrigin: 'chrome-extension://abc', frameOrigin: 'chrome-extension://abc', contentsUrl: 'https://acme.atlassian.net/browse/A-1', fromTab: true },
+    });
+    expect(recorded.requests[1], 'a request of no known tab with only what it has').toEqual({ service: 'jira', facts: { url: 'https://worker.test/x', fromTab: false } });
+  });
+
+  it('reads nothing of the frame or the contents of a request while no host is set', () => {
+    electronViews.ensure('a', state());
+    const reads: string[] = [];
+    const details = {
+      webContentsId: views[0]!.webContents.id,
+      url: 'https://good.test/x',
+      get initiatorOrigin() {
+        reads.push('initiatorOrigin');
+        return 'https://good.test';
+      },
+      get frame() {
+        reads.push('frame');
+        return { origin: 'https://good.test' };
+      },
+      get webContents() {
+        reads.push('webContents');
+        return views[0]!.webContents;
+      },
+    };
+    expect(requestCancelled(details), 'the tab policy decides').toBe(false);
+    expect(reads, 'nothing was read').toEqual([]);
+    const recorded = recordingHooks();
+    electronViews.setExtensionHooks(recorded.hooks);
+    requestCancelled(details);
+    expect([...new Set(reads)].sort(), 'a host gets the frame, the contents and the initiator').toEqual(['frame', 'initiatorOrigin', 'webContents']);
+  });
+
+  it('reads the facts of a request whose frame or contents are gone as absent', () => {
+    const recorded = recordingHooks();
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state());
+    const frame = {
+      get origin(): string {
+        throw new Error('Render frame was disposed');
+      },
+    };
+    const goneContents = { isDestroyed: () => true, getURL: () => 'https://stale.test/' };
+    requestCancelled({ webContentsId: views[0]!.webContents.id, url: 'https://x.test/', frame, webContents: goneContents });
+    requestCancelled({ webContentsId: views[0]!.webContents.id, url: 'https://y.test/', frame: null });
+    expect(recorded.requests.map((request) => request.facts), 'no frame origin, no contents URL').toEqual([
+      { url: 'https://x.test/', fromTab: true },
+      { url: 'https://y.test/', fromTab: true },
+    ]);
+  });
+
+  it('asks the hook about sub-frames of extension pages in a tab, with the service of the tab', () => {
+    const recorded = recordingHooks();
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state({ service: 'web' }));
+    const contents = views[0]!.webContents;
+    const navigation = { url: 'chrome-extension://0f0e0d0c/menu.html', isMainFrame: false, preventDefault: vi.fn() };
+    contents.emit('will-frame-navigate', navigation);
+    expect(navigation.preventDefault, 'refused while the hook says no').toHaveBeenCalled();
+    recorded.frameAnswer = true;
+    const allowed = { url: 'chrome-extension://0f0e0d0c/menu.html', isMainFrame: false, preventDefault: vi.fn() };
+    contents.emit('will-redirect', allowed);
+    expect(allowed.preventDefault, 'allowed when the hook says yes').not.toHaveBeenCalled();
+    expect(recorded.frames, 'service and step').toEqual([
+      { service: 'web', url: 'chrome-extension://0f0e0d0c/menu.html', redirect: false },
+      { service: 'web', url: 'chrome-extension://0f0e0d0c/menu.html', redirect: true },
+    ]);
+  });
+
+  it('refuses a sub-frame of an extension page with the default hooks', () => {
+    electronViews.ensure('a', state());
+    const navigation = { url: 'chrome-extension://0f0e0d0c/menu.html', isMainFrame: false, preventDefault: vi.fn() };
+    views[0]!.webContents.emit('will-frame-navigate', navigation);
+    expect(navigation.preventDefault, 'no extension frame without a host').toHaveBeenCalled();
+  });
+
+  it('counts the extension frames of a tab through the hook, and 0 for a leaf without a view', () => {
+    const recorded = recordingHooks();
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state());
+    recorded.frameCount = 3;
+    expect(electronViews.extensionFrames('a'), 'the hook count').toBe(3);
+    expect(electronViews.extensionFrames('missing'), 'no view').toBe(0);
+    views[0]!.webContents.destroyed = true;
+    expect(electronViews.extensionFrames('a'), 'contents that are destroyed, the view still listed').toBe(0);
+    electronViews.destroy('a');
+    expect(electronViews.extensionFrames('a'), 'destroyed view').toBe(0);
+  });
+
+  it('counts the extension frames of the frame tree with the default hooks', () => {
+    electronViews.ensure('a', state());
+    const contents = views[0]!.webContents as unknown as { mainFrame?: unknown };
+    contents.mainFrame = { framesInSubtree: [{ origin: 'https://a.test', url: 'https://a.test/' }, { origin: 'chrome-extension://abc', url: 'chrome-extension://abc/menu.html' }] };
+    expect(electronViews.extensionFrames('a'), 'one extension frame').toBe(1);
+  });
+
+  it('reports the id of the web contents with the tab info', () => {
+    electronViews.ensure('a', state());
+    expect(electronViews.info('a')?.contentsId, 'the contents id').toBe(views[0]!.webContents.id);
+  });
+
+  it('owns the contents that the host adopts, and nothing else', () => {
+    const adopted = new FakeContents();
+    expect(electronViews.owns(adopted), 'before').toBe(false);
+    electronViews.adopt(adopted);
+    expect(electronViews.owns(adopted), 'after').toBe(true);
+    expect(electronViews.owns(new FakeContents()), 'another contents').toBe(false);
   });
 });

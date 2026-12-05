@@ -1,6 +1,7 @@
 import type { TabEvent, TabRuntime } from '../../core/browser/runtime';
 import type { BrowserTabState, ServiceId } from '../../core/browser/types';
 import type { Bounds } from '../../core/surfaces/types';
+import type { ExtensionSessionHooks } from './extensions/hooks';
 
 /** One visible view captured for a drag or a window capture. */
 export interface ViewStill {
@@ -50,4 +51,11 @@ export interface BrowserViews extends TabRuntime {
   openExternal(url: string): Promise<void>;
   /** The module gives the views its tab states, so a view can be created again for a restored tab. */
   setStateSource(source: (leafId: string) => BrowserTabState | undefined): void;
+  /**
+   * The extension host answers for the sessions, the tab bridge, the frame rule and the requests; `NO_EXTENSIONS`
+   * until it is set. A fake that stands in for the views leaves it out, so callers use `?.`.
+   */
+  setExtensionHooks?(hooks: ExtensionSessionHooks): void;
+  /** Adds a web contents that the host made or the library opened to the ones `owns` answers for, so the deny-all backstop leaves it alone. */
+  adopt?(contents: object): void;
 }

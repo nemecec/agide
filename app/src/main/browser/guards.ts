@@ -13,6 +13,28 @@ export interface GuardHooks {
   openTab(url: string): void;
   /** A navigation was cancelled; `reason` is for logs and tests. */
   blocked?(url: string, reason: string): void;
+  /**
+   * Decides a sub-frame navigation (`redirect` false) or redirect to a `chrome-extension:` address. True lets it
+   * through; false leaves it to the scheme rule, which refuses it. Without a hook no extension frame loads.
+   */
+  extensionFrame?(url: string, redirect: boolean): boolean;
+}
+
+function isExtensionAddress(raw: string): boolean {
+  try {
+    return new URL(raw).protocol === 'chrome-extension:';
+  } catch {
+    return false;
+  }
+}
+
+/** A hook that fails refuses the frame; the exception must not leave the navigation listener. */
+function extensionFrameAllowed(hooks: GuardHooks, url: string, redirect: boolean): boolean {
+  try {
+    return hooks.extensionFrame?.(url, redirect) === true;
+  } catch {
+    return false;
+  }
 }
 
 interface NavigationDetails {
@@ -28,6 +50,7 @@ interface NavigationDetails {
 export function attachGuards(contents: GuardedContents, service: ServiceId, hooks: GuardHooks): void {
   const check = (redirect: boolean) => (details: NavigationDetails) => {
     if (details.isMainFrame === false) {
+      if (isExtensionAddress(details.url) && extensionFrameAllowed(hooks, details.url, redirect)) return;
       const verdict = checkUrl(details.url, 'page');
       if (!verdict.allow) {
         details.preventDefault();

@@ -33,6 +33,10 @@ export type BrowserTabView =
       readonly blocked: boolean;
       readonly acting: boolean;
       readonly approvals: readonly BrowserApproval[];
+      /** The id of the tab's web contents: the tab id of an extension action. Absent while the tab has no view. */
+      readonly contentsId?: number | undefined;
+      /** The extensions loaded in the tab, by id and name. Absent until the extension host reports them. */
+      readonly extensions?: readonly { readonly id: string; readonly title: string }[] | undefined;
     };
 
 export const MODE_LABEL: Readonly<Record<ObserveMode, string>> = { off: 'Off', 'on-demand': 'On demand', live: 'Live' };

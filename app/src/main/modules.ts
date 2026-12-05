@@ -7,6 +7,7 @@ import * as accessModule from './modules/access';
 import * as agentsModule from './modules/agents';
 import * as askModule from './modules/ask';
 import * as browserModule from './modules/browser';
+import * as extensionsModule from './modules/extensions';
 import * as filesModule from './modules/files';
 import * as hooksModule from './modules/hooks';
 import * as inboxModule from './modules/inbox';
@@ -46,6 +47,9 @@ export interface InitializedModules {
  *   session, which this file makes and hands to the inbox and ask modules. Both get the tree for their folder checks (the link of a
  *   question, the target of a request before its action runs). The owners of notes and mounts (0044) register their
  *   access actions on the broker later.
+ * - extensions comes right after browser: it reads the browser service (the tab catalog and `openTab`), posts inbox items, and
+ *   sets its hooks on the browser views before the renderer places the first view. Dispose runs in reverse, so the hooks return to
+ *   `NO_EXTENSIONS` before the browser module disposes.
  * - browser, agents and tasks come after inbox: they post inbox items and read sessions. They add to session
  *   launches through `launch`, which the session service reads before every spawn, so registering after the
  *   session module is in time for every launch. tasks comes after browser because it opens browser tabs.
@@ -89,6 +93,7 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   const ask = keep(askModule.init(ctx, { inbox, sessions, hooks, delivery, tree, postRate }));
   const access = keep(accessModule.init(ctx, { inbox, sessions, profile, delivery, tree }));
   const browser = keep(browserModule.init(ctx, { tree, mcp, sessions, profile, permissions, inbox, launch }));
+  const extensions = keep(extensionsModule.init(ctx, { tree, profile, inbox, browser }));
   const agents = keep(agentsModule.init(ctx, { tree, sessions, inbox, profile, launch }));
   const tasks = keep(tasksModule.init(ctx, { tree, sessions, profile, permissions, inbox, browser, launch, agents }));
   const swarm = keep(swarmModule.init(ctx, { tree, sessions, profile, permissions, inbox, agents, tasks, launch, streams, mcp }));
@@ -101,7 +106,7 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   await mcp.start();
 
   return {
-    services: { profile, tree, mcp, hooks, permissions, sessions, layout, theme, inbox, delivery, ask, access, browser, agents, tasks, swarm, review, notes, mounts, files },
+    services: { profile, tree, mcp, hooks, permissions, sessions, layout, theme, inbox, delivery, ask, access, browser, extensions, agents, tasks, swarm, review, notes, mounts, files },
     dispose: async () => {
       for (const handle of handles.reverse()) await handle.dispose?.();
     },

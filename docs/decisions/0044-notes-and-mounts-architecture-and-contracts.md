@@ -780,7 +780,7 @@ The schema bounds the timings (debounce 10 to 5,000 ms, the latest run at least 
 
 #### 4.14 Order of module initialization
 
-The modules of 0041 and 0043 keep their order. `notes` (tree, profile, inbox, access, mcp, browser for the log writer) and then `mounts` (tree, profile, access, mcp, browser) come last, before the final `mcp.start()`; each registers its access actions on the broker of 0043 at start. Dispose runs in reverse, so watchers close before the store, and the handlers are unregistered before the broker goes.
+The modules of 0041 and 0043 keep their order, except that `extensions` comes right after `browser` (amended by 0049 section 4.17). `notes` (tree, profile, inbox, access, mcp, browser for the log writer) and then `mounts` (tree, profile, access, mcp, browser) come last, before the final `mcp.start()`; each registers its access actions on the broker of 0043 at start. Dispose runs in reverse, so watchers close before the store, and the handlers are unregistered before the broker goes.
 
 #### 4.15 Interface needed from 0043
 
