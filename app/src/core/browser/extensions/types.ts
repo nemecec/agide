@@ -81,11 +81,25 @@ export interface ExtensionVersion {
   readonly importedAt: string;
   /** Present when the state is `approved` or `previous`. */
   readonly approvedAt?: string;
+  /** Present on a damaged row (`isDamaged`) only: the state that the table holds the row in, whereas its `state` is `refused`. */
+  readonly damagedFrom?: VersionState;
 }
 
 /** A row before it has a place in the store: it enters `pending`, or `refused` with the reason. */
-export type NewExtensionVersion = Omit<ExtensionVersion, 'state' | 'approvedAt' | 'refusal'> &
+export type NewExtensionVersion = Omit<ExtensionVersion, 'state' | 'approvedAt' | 'refusal' | 'damagedFrom'> &
   ({ readonly state: 'pending'; readonly refusal?: undefined } | { readonly state: 'refused'; readonly refusal: string });
+
+/** A row that enters `pending`. */
+export type NewPendingVersion = Extract<NewExtensionVersion, { readonly state: 'pending' }>;
+
+/**
+ * The `refusal` of a row whose stored record cannot be read. A store hands such a row out as a refused row that grants nothing, in
+ * whatever state it holds the row, so that nothing loads from it; its id, version and tree hash still name its folder, and its
+ * `damagedFrom` says which state the table holds it in.
+ */
+export const DAMAGED_RECORD = 'The stored record of this extension is damaged.';
+
+export const isDamaged = (row: ExtensionVersion): boolean => row.state === 'refused' && row.refusal === DAMAGED_RECORD;
 
 export interface ImportCandidate {
   readonly extensionId: ExtensionId;
@@ -120,7 +134,7 @@ export interface ExtensionStatus {
   readonly approved: ExtensionVersion | null;
   readonly pending: ExtensionVersion | null;
   readonly previous: ExtensionVersion | null;
-  /** The approved copy differs from its record: it was not loaded. */
+  /** The approved copy differs from its record, or the record of the approved copy cannot be read: it was not loaded. */
   readonly changedOnDisk: boolean;
   /** Services whose session loads the extension. */
   readonly services: readonly ServiceId[];
@@ -158,10 +172,17 @@ export interface ApprovalResult {
  * The record of what Agide has imported and what the extensions tried to reach. Rows are keyed by
  * extension id, version and tree hash. Per extension there is at most one `approved`, one `pending` and one `previous` row.
  * Methods throw `ExtensionError`: `not_found` for a row that is not there, `conflict` for a state that does not allow the call.
+ * A row whose stored record cannot be read is a `refused` row with `DAMAGED_RECORD` in `list` and `find`; it is not the approved,
+ * pending or previous row of its extension, and a discard, an approval of another version or `replacePending` removes it.
  */
 export interface ExtensionStore {
   /** Throws `conflict` when the key exists or a `pending` row exists for the extension. */
   insert(row: NewExtensionVersion): ExtensionVersion;
+  /**
+   * Inserts `row`, which waits for approval, and deletes the extension's `pending` row, if it has one, in one step: when the insert
+   * fails (a `conflict` for the key of a row that is recorded) the pending row that was there stays. `replaced` is the row that went.
+   */
+  replacePending(row: NewPendingVersion): { readonly row: ExtensionVersion; readonly replaced?: ExtensionVersion };
   /** Newest import first; of one extension or of all. */
   list(extensionId?: ExtensionId): ExtensionVersion[];
   find(extensionId: ExtensionId, version: string, treeHash: string): ExtensionVersion | undefined;
@@ -175,7 +196,8 @@ export interface ExtensionStore {
   approve(extensionId: ExtensionId, version: string, treeHash: string, at: string): ApprovalResult;
   /**
    * The `previous` row becomes `approved` and the row that was approved becomes `previous`; when the approved row was marked
-   * `changed` there is nothing to demote. Throws `conflict` without a previous row.
+   * `changed` there is nothing to demote; an approved row whose stored record cannot be read is not demoted either, and is kept as
+   * a `changed` row. Throws `conflict` without a previous row.
    */
   rollback(extensionId: ExtensionId, at: string): { readonly approved: ExtensionVersion; readonly previous?: ExtensionVersion };
   /** Deletes a `pending`, `refused` or `changed` row and returns it; another state is a `conflict`. */
@@ -219,7 +241,10 @@ export interface WebStoreCheck {
 }
 
 export interface StartChecks {
-  /** Approved rows whose folder differs from the record; they were set to `changed` and not loaded. */
+  /**
+   * Approved rows whose folder differs from the record; they were set to `changed` and not loaded. Also the rows whose stored record
+   * cannot be read (`isDamaged`), which nothing loads from and which the check leaves as they are.
+   */
   readonly changed: readonly ExtensionVersion[];
   /** One per version, whichever source found it; the Chrome profile is named when both did. */
   readonly offers: readonly UpdateOffer[];

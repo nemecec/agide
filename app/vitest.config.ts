@@ -35,6 +35,8 @@ export default defineConfig({
         'src/core/permissions/hookInspectorContract.ts',
         'src/core/permissions/policyBuilderContract.ts',
         'src/core/browser/observationServiceContract.ts',
+        'src/core/browser/extensions/{extensionStoreContract,extensionInstallerContract,webStoreDownloaderContract}.ts',
+        'src/core/browser/extensions/install/{chromeFolderFixture,verifiedContentsFixture}.ts',
         'src/core/agents/agentStoreContract.ts',
         // Test doubles, contracts and fixtures of the review ladder.
         'src/core/review/fakes/**',
@@ -61,6 +63,12 @@ export default defineConfig({
         'src/renderer/panes/review/**': { statements: 95, branches: 83, functions: 96, lines: 97 },
         'src/shared/**': { statements: 98, functions: 98, lines: 98 },
         'src/renderer/ui/**': { statements: 92, branches: 82, functions: 92, lines: 94 },
+        'src/core/browser/extensions/**': { statements: 98, branches: 96, functions: 99, lines: 99 },
+        'src/core/browser/extensions/install/**': { statements: 99, branches: 98, functions: 99, lines: 99 },
+        'src/core/browser/extensions/store/**': { statements: 98, branches: 93, functions: 99, lines: 99 },
+        'src/core/browser/extensions/createExtensionHandlers.ts': { statements: 99, branches: 99, functions: 99, lines: 99 },
+        'src/main/browser/extensions/**': { statements: 96, branches: 92, functions: 93, lines: 97 },
+        'src/renderer/panes/{browser/{ExtensionActions,extensionActionsApi}.ts*,browser/extensions/**,settings/ExtensionsSection.tsx,settings/extensions/**}': { statements: 98, branches: 95, functions: 99, lines: 99 },
         // Renderer files with logic that runs in Node or jsdom; the components without a unit test are covered by the end-to-end tests only.
         'src/renderer/{layout/{dockviewAdapter,hostModel,useLayoutState},panes/{tree/swarmMenu,treeModel,profileModel,useTreeNodes,useProfiles,TerminalPane,InboxPane,SetupPane},panes/inbox/{format,useInbox,ItemCard},panes/browser/{model,useBrowserTab,ObservationControl,ApprovalBar},dialogs/{newSession,NewTaskDialog,task/taskForm}}.{ts,tsx}': {
           statements: 95,

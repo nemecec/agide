@@ -36,6 +36,7 @@
     "@modelcontextprotocol/sdk": "1.32.2",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",
+    "debug": "4.4.3",
     "dockview-react": "8.9.0",
     "electron-chrome-extensions": "4.10.0",
     "lucide-react": "1.77.0",
@@ -52,6 +53,7 @@
   },
   "devDependencies": {
     "@playwright/test": "1.65.1",
+    "@types/debug": "4.1.13",
     "@types/node": "^22.20.5",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",

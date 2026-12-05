@@ -9,7 +9,34 @@ const SENSITIVE_QUERY_KEYS = new Set([
 ]);
 const SENSITIVE_HEADERS = new Set(['authorization', 'cookie', 'set-cookie', 'proxy-authorization']);
 export const SENSITIVE_AUTOCOMPLETE = new Set(['current-password', 'new-password', 'one-time-code', 'cc-number', 'cc-csc', 'cc-exp']);
-export const DEFAULT_SENSITIVE_NAMES: readonly string[] = ['card', 'cvv', 'ssn', 'token', 'secret', 'passcode'];
+export const DEFAULT_SENSITIVE_NAMES: readonly string[] = ['card', 'cvv', 'ssn', 'token', 'secret', 'passcode', 'password', 'passwd', 'pwd'];
+/**
+ * The password names: a hidden input whose name holds one of them as a whole word, split as `nameWords` splits it,
+ * counts for the presence fact of the credential gate, where other hidden inputs, such as form tokens, do not.
+ */
+export const PASSWORD_NAMES: readonly string[] = ['password', 'passwd', 'pwd', 'passcode'];
+
+/** Names that count only as a whole word of a field's name or id; every other name counts anywhere in them. */
+export const WHOLE_WORD_NAMES: readonly string[] = ['password', 'passwd', 'pwd'];
+
+/**
+ * The places where a name or id breaks into words besides its punctuation: between a lower-case letter or a digit and
+ * an upper-case letter, between a letter and a digit, and before the last upper-case letter of a run that a lower-case
+ * letter follows. `newPWD`, `password1` and `PWDField` hold the words `pwd`, `password` and `pwd`.
+ */
+export const WORD_BREAKS = /(?<=[\p{Ll}\p{Nd}])(?=\p{Lu})|(?<=\p{L})(?=\p{Nd})|(?<=\p{Nd})(?=\p{L})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})/gu;
+
+/**
+ * The words of a name or id, in lower case: split at every character that is not a letter or a digit and at the
+ * `WORD_BREAKS`. `newPassword` and `login-pwd` hold the words `password` and `pwd`; `passwordless` holds none of them.
+ */
+export function nameWords(raw: string): string[] {
+  return raw
+    .replace(WORD_BREAKS, ' ')
+    .toLowerCase()
+    .split(/[^\p{L}\p{Nd}]+/u)
+    .filter((word) => word !== '');
+}
 
 export const REDACTED = 'REDACTED';
 
@@ -73,7 +100,12 @@ export function isSensitiveField(field: FieldTraits, names: readonly string[] = 
   const autocomplete = (field.autocomplete ?? '').toLowerCase().split(/\s+/);
   if (autocomplete.some((token) => SENSITIVE_AUTOCOMPLETE.has(token))) return true;
   const label = `${field.name ?? ''} ${field.id ?? ''}`.toLowerCase();
-  return names.some((name) => name !== '' && label.includes(name.toLowerCase()));
+  const words = new Set([...nameWords(field.name ?? ''), ...nameWords(field.id ?? '')]);
+  return names.some((name) => {
+    const lower = name.toLowerCase();
+    if (lower === '') return false;
+    return WHOLE_WORD_NAMES.includes(lower) ? words.has(lower) : label.includes(lower);
+  });
 }
 
 /** Replaces each cookie value of 8 or more characters in `text` by `[cookie]`. */

@@ -11,6 +11,8 @@ export interface TabInfo {
   readonly crashed: boolean;
   /** The id of the tab's web contents, which the extension toolbar names its tab by; absent in runs without Electron. */
   readonly contentsId?: number;
+  /** Whether the view has committed a document, `about:blank` included; false for a view that never started a load. Absent in runs without Electron. */
+  readonly committed?: boolean;
 }
 
 export type HistoryAction = 'back' | 'forward' | 'reload' | 'stop';

@@ -1,30 +1,39 @@
-import { DEFAULT_SENSITIVE_NAMES, SENSITIVE_AUTOCOMPLETE } from './redaction';
+import { DEFAULT_SENSITIVE_NAMES, PASSWORD_NAMES, SENSITIVE_AUTOCOMPLETE, WHOLE_WORD_NAMES, WORD_BREAKS } from './redaction';
 
 const FIELD_SELECTOR = 'input, textarea, [contenteditable], [role="textbox"]';
 const MAX_NESTING = 256;
 
 /**
- * The source of a page script that returns, as a JSON array of strings, the current values of the sensitive
- * fields of the document: inputs, text areas, contenteditable regions and role textbox elements, in open shadow
- * roots and in frames the script can read (same origin) as well as in the main document. The rule for a
- * sensitive field is `isSensitiveField` without the accessibility flag. An editable region or role textbox
- * element counts with its `textContent` and its `innerText`, which differ when the text spans several lines.
- * The names go in as data.
+ * Statements of a page script that collect, in the set `found`, the current non-empty values of the sensitive fields
+ * of the document: inputs, text areas, contenteditable regions and role textbox elements, in open shadow roots and in
+ * frames the script can read (same origin) as well as in the main document. The rule for a sensitive field is
+ * `isSensitiveField` without the accessibility flag, the whole-word names included. An editable region or role
+ * textbox element counts with its `textContent` and its `innerText`, which differ when the text spans several lines.
+ * With `skipHidden`, an `input` of type `hidden` is left out unless its name holds one of `PASSWORD_NAMES` as a whole
+ * word. The names go in as data.
  */
-export function secretValuesScript(names: readonly string[] = DEFAULT_SENSITIVE_NAMES): string {
+function scanStatements(names: readonly string[], skipHidden = false): string {
   const hints = JSON.stringify(names.map((name) => name.toLowerCase()).filter((name) => name !== ''));
+  const wholeWords = JSON.stringify(WHOLE_WORD_NAMES);
   const tokens = JSON.stringify([...SENSITIVE_AUTOCOMPLETE]);
-  return `(() => {
+  return `
   const names = ${hints};
+  const wholeWords = ${wholeWords};
   const tokens = ${tokens};
   const found = new Set();
   const seen = new Set();
-  const attr = (el, name) => (el.getAttribute(name) || '').toLowerCase();
+  const raw = (el, name) => el.getAttribute(name) || '';
+  const attr = (el, name) => raw(el, name).toLowerCase();
+  const words = (text) => text.replace(new RegExp(${JSON.stringify(WORD_BREAKS.source)}, 'gu'), ' ').toLowerCase().split(/[^\\p{L}\\p{Nd}]+/u).filter((word) => word !== '');
+  const skipHidden = ${skipHidden};
+  const passwordNames = ${JSON.stringify(PASSWORD_NAMES)};
   const sensitive = (el) => {
+    if (skipHidden && el.localName === 'input' && (el.type || '').toLowerCase() === 'hidden' && !words(raw(el, 'name')).some((word) => passwordNames.includes(word))) return false;
     if (el.localName === 'input' && (el.type || '').toLowerCase() === 'password') return true;
     if (attr(el, 'autocomplete').split(/\\s+/).some((token) => tokens.includes(token))) return true;
     const label = attr(el, 'name') + ' ' + attr(el, 'id');
-    return names.some((name) => label.includes(name));
+    const own = new Set([...words(raw(el, 'name')), ...words(raw(el, 'id'))]);
+    return names.some((name) => (wholeWords.includes(name) ? own.has(name) : label.includes(name)));
   };
   const editable = (el) => el.hasAttribute('contenteditable') && attr(el, 'contenteditable') !== 'false';
   const valuesOf = (el) => {
@@ -47,7 +56,24 @@ export function secretValuesScript(names: readonly string[] = DEFAULT_SENSITIVE_
       }
     }
   };
-  scan(document, 0);
+  scan(document, 0);`;
+}
+
+/** The source of a page script that returns the values of the sensitive fields as a JSON array of strings. */
+export function secretValuesScript(names: readonly string[] = DEFAULT_SENSITIVE_NAMES): string {
+  return `(() => {${scanStatements(names)}
   return JSON.stringify([...found]);
+})()`;
+}
+
+/**
+ * The source of a page script that returns `true` when a sensitive field holds a non-empty value and `false` otherwise.
+ * It returns no value of a field, so nothing of what the user typed leaves the page through it. Hidden inputs do not
+ * count, unless their name is a password name: the user does not see them, an extension does not fill them, and pages
+ * keep form tokens in them.
+ */
+export function sensitiveValueScript(names: readonly string[] = DEFAULT_SENSITIVE_NAMES): string {
+  return `(() => {${scanStatements(names, true)}
+  return found.size > 0;
 })()`;
 }

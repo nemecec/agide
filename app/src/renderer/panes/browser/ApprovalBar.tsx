@@ -6,7 +6,11 @@ import { Menu } from '../../ui/Menu';
 import type { MenuEntry } from '../../ui/menuModel';
 import type { BrowserApproval } from './model';
 
-/** The permission request of an agent, drawn in the tab chrome outside the page view so a page cannot imitate it. */
+/**
+ * The permission request of an agent, drawn in the tab chrome outside the page view so a page cannot imitate it. The
+ * app's note, when there is one, comes first and in bold; the agent's summary is quoted, so the agent's words cannot
+ * pass for the app's. A request that keeps no grant offers only deny and allow once.
+ */
 export function ApprovalBar({ approval, onAnswered }: { readonly approval: BrowserApproval; readonly onAnswered: () => void }) {
   const answer = (value: 'deny' | 'once' | 'session' | 'always'): void => {
     void api()
@@ -32,12 +36,17 @@ export function ApprovalBar({ approval, onAnswered }: { readonly approval: Brows
       data-testid="approval-bar"
       message={
         <>
+          {approval.appNote !== undefined && (
+            <>
+              <strong data-testid="approval-app-note">{approval.appNote}</strong>{' '}
+            </>
+          )}
           {who} asks to {approval.kind === 'navigate' ? 'open' : 'act on'}{' '}
           <code>{approval.origin}</code>
           {approval.object !== undefined && <> ({approval.object})</>}
           {approval.kind === 'act' && (
             <>
-              : {approval.tool}, {approval.summary}
+              : {approval.tool}, <q data-testid="approval-agent-summary">{approval.summary}</q>
             </>
           )}
         </>
@@ -50,7 +59,7 @@ export function ApprovalBar({ approval, onAnswered }: { readonly approval: Brows
           <Button size="sm" variant="primary" onClick={() => answer('once')}>
             Allow once
           </Button>
-          <Menu align="end" entries={more} trigger={<Button size="sm" chevron aria-label="More answers">More</Button>} />
+          {approval.grantable && <Menu align="end" entries={more} trigger={<Button size="sm" chevron aria-label="More answers">More</Button>} />}
         </>
       }
     />

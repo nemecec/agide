@@ -50,6 +50,38 @@ describe('sensitive fields', () => {
     expect(isSensitiveField({ type: 'text', name: 'pin' }, ['pin']), 'custom list').toBe(true);
   });
 
+  it('counts password, passwd and pwd in the default names as whole words of the name or the id', () => {
+    for (const [field, label] of [
+      [{ type: 'text', name: 'password' }, 'the name password alone'],
+      [{ type: 'text', name: 'user[passwd]' }, 'passwd between brackets'],
+      [{ type: 'text', id: 'login-pwd' }, 'pwd after a hyphen in the id'],
+      [{ type: 'text', name: 'newPassword' }, 'password as the second word of a camel-case name'],
+      [{ type: 'text', name: 'PWD_2' }, 'pwd in capitals before a digit'],
+      [{ type: 'text', id: 'passwordConfirm' }, 'password as the first word of a camel-case id'],
+      [{ type: 'text', name: 'password1' }, 'password before a digit'],
+      [{ type: 'text', name: 'password2' }, 'the confirmation field of a common web framework'],
+      [{ type: 'text', id: 'pwd1' }, 'pwd before a digit'],
+      [{ type: 'text', id: 'PWDField' }, 'pwd in capitals before a camel-case word'],
+      [{ type: 'text', name: 'oldPwd' }, 'pwd as the second word of a camel-case name'],
+      [{ type: 'text', name: 'newPWD' }, 'pwd in capitals after a lower-case word'],
+      [{ type: 'text', name: 'PASSWORD_CONFIRMATION' }, 'password in capitals before an underscore'],
+    ] as const) {
+      expect(isSensitiveField(field), label).toBe(true);
+    }
+    for (const [field, label] of [
+      [{ type: 'text', name: 'passwordless' }, 'password inside a longer word'],
+      [{ type: 'text', id: 'userpwdhint' }, 'pwd inside a longer word'],
+      [{ type: 'text', name: 'cwd' }, 'a name that only resembles pwd'],
+      [{ type: 'text', name: 'swordfish' }, 'a name that holds part of password'],
+      [{ type: 'text', name: 'pwdless' }, 'pwd inside a longer word'],
+      [{ type: 'text', name: 'compassword' }, 'password at the end of a longer word'],
+    ] as const) {
+      expect(isSensitiveField(field), label).toBe(false);
+    }
+    expect(isSensitiveField({ type: 'text', name: 'creditcard' }), 'the older names still match inside a word').toBe(true);
+    expect(isSensitiveField({ type: 'text', name: 'pwd' }, ['card']), 'a list without pwd does not match pwd').toBe(false);
+  });
+
   it('replaces cookie values of 8 or more characters and field values of 3 or more', () => {
     expect(redactCookieValues('session=abcdef123456 and short', [{ value: 'abcdef123456' }, { value: 'short' }]), 'long cookie').toBe('session=[cookie] and short');
     expect(redactFieldValues('typed hunter2 here', ['hunter2', 'ab']), 'field value').toBe('typed [sensitive field] here');

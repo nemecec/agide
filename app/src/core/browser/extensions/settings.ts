@@ -3,7 +3,7 @@ import type { ServiceId } from '../types';
 import { catalogEntry } from './catalog';
 import { parseHostPattern } from './hostRules';
 import { extensionIdSchema, hostPatternTextSchema, serviceIdSchema } from './schemas';
-import type { ExtensionId, HostPattern } from './types';
+import type { CatalogEntry, ExtensionId, HostPattern } from './types';
 
 /**
  * `ProfileSettings.browserExtensions`: the user's intent. Main reads it synchronously at start, before the
@@ -60,11 +60,14 @@ function usablePatterns(patterns: readonly string[]): HostPattern[] {
   return kept;
 }
 
-/** Absent keys read as the defaults. An id outside the catalog, which cannot have been imported, is left out. */
-export function resolveExtensionSettings(input: BrowserExtensionSettingsInput | undefined): ResolvedExtensionSettings {
+/**
+ * Absent keys read as the defaults. An id that `lookup` does not know, which cannot have been imported, is left out. The lookup is
+ * the program's catalog unless the caller has a catalog of its own, such as the run's.
+ */
+export function resolveExtensionSettings(input: BrowserExtensionSettingsInput | undefined, lookup: (id: ExtensionId) => CatalogEntry | undefined = catalogEntry): ResolvedExtensionSettings {
   const enabled: Record<ExtensionId, { services: readonly ServiceId[]; allowHosts: readonly HostPattern[] }> = {};
   for (const [id, entry] of Object.entries(input?.enabled ?? {})) {
-    const catalog = catalogEntry(id);
+    const catalog = lookup(id);
     if (catalog === undefined) continue;
     enabled[id] = {
       services: [...new Set(entry.services ?? [])],

@@ -24,6 +24,8 @@ vi.mock('../windowCapture', async (importOriginal) => ({
   setCaptureOverlay: (provider: typeof overlay.provider) => void (overlay.provider = provider),
 }));
 
+const ISOLATED_WORLD = 77;
+
 class FakeViews implements BrowserViews {
   readonly pages = new Map<string, { cdp: FakeCdp; page: PageSession }>();
   readonly infos = new Map<string, TabInfo>();
@@ -31,7 +33,14 @@ class FakeViews implements BrowserViews {
   readonly listeners = new Set<(event: TabEvent) => void>();
   readonly destroyed: string[] = [];
   readonly loads: string[] = [];
+  /** Tabs whose sensitive field holds a value, as the isolated world reads it. */
+  readonly sensitive = new Set<string>();
+  /** Extension frames per tab. */
+  readonly frames = new Map<string, number>();
   suspended = false;
+  extensionFrames(leafId: string): number {
+    return this.frames.get(leafId) ?? 0;
+  }
   states: (leafId: string) => BrowserTabState | undefined = () => undefined;
   setStateSource(source: (leafId: string) => BrowserTabState | undefined): void {
     this.states = source;
@@ -46,8 +55,11 @@ class FakeViews implements BrowserViews {
     let entry = this.pages.get(leafId);
     if (!entry) {
       const cdp = new FakeCdp()
+        .on('Page.getFrameTree', { frameTree: { frame: { id: `frame-${leafId}` } } })
+        .on('Page.createIsolatedWorld', { executionContextId: ISOLATED_WORLD })
         .on('Runtime.evaluate', (params: Record<string, unknown>) => {
           const expression = String(params['expression']);
+          if (params['contextId'] === ISOLATED_WORLD) return { result: { type: 'boolean', value: this.sensitive.has(leafId) } };
           if (expression === 'location.href') return { result: { value: this.infos.get(leafId)?.url ?? 'about:blank' } };
           if (expression.includes('querySelectorAll')) return { result: { value: '[]' } };
           return { result: { value: 'Page body text' } };
@@ -187,6 +199,104 @@ describe('browser module in the real module graph', () => {
     const user = await overlay.provider?.({ maskedLeafIds: new Set() });
     expect(captured, 'a caller without a folder scope reaches every shared view').toEqual([own, foreign, maskedOwn]);
     expect(withoutPage(user?.apply), 'the user sees every shared view without a still drawn as "page not captured"').toEqual([own, foreign, maskedOwn]);
+  });
+
+  it('masks a tab whose sensitive field holds a value or that shows an extension frame in the window capture, and reads no pixels of it', async () => {
+    await start();
+    const work = services().tree.createFolder({ title: 'Work' });
+    const open = async (url: string) => (await services().browser.openTab({ folderId: work.id, url, createdBy: 'user' })).leafId;
+    const plain = await open('https://example.com/');
+    const filled = await open('https://example.org/login');
+    const framed = await open('https://example.net/');
+    const hidden = await open('https://example.edu/');
+    views.sensitive.add(filled);
+    views.frames.set(framed, 1);
+    const shown = [plain, filled, framed];
+    const captured: string[] = [];
+    views.visibleViews = async (capture) => {
+      const wanted = typeof capture === 'function' ? capture : () => capture;
+      captured.push(...shown.filter(wanted));
+      return shown.map((leafId) => ({ leafId, bounds: { x: 0, y: 0, width: 10, height: 10 } }));
+    };
+    const labels = (script: string | undefined): Record<string, string> =>
+      Object.fromEntries((JSON.parse(/const items = (\[.*\]);/.exec(script ?? '')?.[1] ?? '[]') as { leafId: string; label: string }[]).map((item) => [item.leafId, item.label]));
+
+    const result = await overlay.provider?.({ inScope: (nodeId) => services().tree.isWithin(nodeId, work.id), maskedLeafIds: new Set() });
+    expect(captured, 'only the plain tab is read').toEqual([plain]);
+    expect(labels(result?.apply), 'the tabs in the credential state are drawn as not shared').toEqual({ [plain]: 'page not captured', [filled]: 'not shared', [framed]: 'not shared' });
+    expect(views.pages.has(hidden), 'a tab that no slot shows is not attached for its facts').toBe(false);
+
+    views.sensitive.delete(filled);
+    views.frames.delete(framed);
+    captured.length = 0;
+    await overlay.provider?.({ maskedLeafIds: new Set() });
+    expect(captured, 'the mask ends with the state').toEqual(shown);
+  });
+
+  it('draws a view that became shown between the listings as not shared, since its facts were not read', async () => {
+    await start();
+    const work = services().tree.createFolder({ title: 'Work' });
+    const open = async (url: string) => (await services().browser.openTab({ folderId: work.id, url, createdBy: 'user' })).leafId;
+    const first = await open('https://example.com/');
+    const late = await open('https://example.org/login');
+    views.sensitive.add(late);
+    let listings = 0;
+    const captured: string[] = [];
+    views.visibleViews = async (capture) => {
+      listings += 1;
+      const shown = listings === 1 ? [first] : [first, late];
+      const wanted = typeof capture === 'function' ? capture : () => capture;
+      captured.push(...shown.filter(wanted));
+      return shown.map((leafId) => ({ leafId, bounds: { x: 0, y: 0, width: 10, height: 10 } }));
+    };
+    const result = await overlay.provider?.({ inScope: (nodeId) => services().tree.isWithin(nodeId, work.id), maskedLeafIds: new Set() });
+    const labels = Object.fromEntries((JSON.parse(/const items = (\[.*\]);/.exec(result?.apply ?? '')?.[1] ?? '[]') as { leafId: string; label: string }[]).map((item) => [item.leafId, item.label]));
+    expect(captured, 'only the view checked in the first listing is captured').toEqual([first]);
+    expect(labels[late], 'the view that appeared later is drawn as not shared').toBe('not shared');
+    expect(views.pages.has(late), 'no facts were read for it').toBe(false);
+  });
+
+  it('leaves a blank view to the capture: it is not attached for facts and is captured as before', async () => {
+    await start();
+    const work = services().tree.createFolder({ title: 'Work' });
+    const blank = (await services().browser.openTab({ folderId: work.id, url: 'about:blank', createdBy: 'user' })).leafId;
+    const captured: string[] = [];
+    views.visibleViews = async (capture) => {
+      const wanted = typeof capture === 'function' ? capture : () => capture;
+      if (wanted(blank)) captured.push(blank);
+      return [{ leafId: blank, bounds: { x: 0, y: 0, width: 10, height: 10 } }];
+    };
+    await overlay.provider?.({ inScope: (nodeId) => services().tree.isWithin(nodeId, work.id), maskedLeafIds: new Set() });
+    expect(views.pages.has(blank), 'no debugger for the facts of a blank view').toBe(false);
+    expect(captured, 'the capture still asks for the still of the blank view').toEqual([blank]);
+  });
+
+  it('reports the contents id of a tab and the extensions loaded in its service in the tab state', async () => {
+    await start();
+    const folder = services().tree.createFolder({ title: 'Work' });
+    const { leafId } = await services().browser.openTab({ folderId: folder.id, url: 'https://example.com/', createdBy: 'user' });
+    views.infos.set(leafId, { ...(views.infos.get(leafId) as TabInfo), contentsId: 42 });
+    const state = async () => ((await registry.invoke('browser_tab_state', { leafId }, ui)) as { ok: true; value: Record<string, unknown> }).value;
+    expect(await state(), 'the stub of the extensions module lists nothing').toMatchObject({ contentsId: 42, extensions: [] });
+
+    const id = (letter: string) => letter.repeat(32);
+    const version = { state: 'approved' } as never;
+    const entry = (letter: string, name: string, extra: Record<string, unknown>) => ({ extensionId: id(letter), name, approved: version, pending: null, previous: null, changedOnDisk: false, services: ['web'], allowHosts: [], ageDays: 1, stale: false, update: null, blocked: [], ...extra });
+    const command = registry.get('browser_extensions_state');
+    if (!command) throw new Error('the extensions module registers its state command');
+    Object.assign(command, {
+      run: () => ({
+        extensions: [
+          entry('a', 'Loaded in web', {}),
+          entry('b', 'Only in GitHub', { services: ['github'] }),
+          entry('c', 'Not approved', { approved: null }),
+          entry('d', 'Changed on disk', { changedOnDisk: true }),
+        ],
+      }),
+    });
+    expect((await state())['extensions'], 'only the approved, unchanged extension enabled for the tab service').toEqual([{ id: id('a'), title: 'Loaded in web' }]);
+    Object.assign(command, { run: () => Promise.reject(new Error('the store is gone')) });
+    expect((await state())['extensions'], 'a failing state command lists nothing').toEqual([]);
   });
 
   it('creates a tab leaf from a URL, records it with its service and shows it to the user through the tab state', async () => {
@@ -354,6 +464,26 @@ describe('browser module in the real module graph', () => {
     expect((await registry.invoke('browser_answer_approval', { id: approval?.id, answer: 'once' }, ui)).ok, 'a request answers once').toBe(false);
   });
 
+  it('takes only deny or allow once for the gate question, and keeps the app note apart from the agent summary', async () => {
+    await start();
+    const mine = services().tree.createFolder({ title: 'Mine' });
+    const own = await services().browser.openTab({ folderId: mine.id, url: 'https://example.com/form', createdBy: 'user' });
+    views.sensitive.add(own.leafId);
+    const browser = await connect('s1', mine.id, 'browser');
+    const click = browser.callTool({ name: 'computer', arguments: { action: 'left_click', tabId: 1, coordinate: [5, 5], action_summary: 'Click Save' } });
+    const [approval] = await openApprovals(own.leafId);
+    expect(approval, 'the tab state carries the agent summary, the app note and no grant').toMatchObject({ summary: 'Click Save', appNote: 'The tab holds a password or another sensitive value.', grantable: false });
+    const [item] = services().inbox.list({ kinds: ['approval'] });
+    expect(item?.payload, 'the inbox payload keeps the two texts apart').toMatchObject({ summary: 'Click Save', appNote: 'The tab holds a password or another sensitive value.', grantable: false });
+    for (const answer of ['session', 'always'] as const) {
+      const refused = await registry.invoke('browser_answer_approval', { id: approval?.id, answer }, ui);
+      expect(refused.ok, `${answer} is refused for a request that keeps no grant`).toBe(false);
+    }
+    expect(await openApprovals(own.leafId), 'the request stays open after the refused answers').toHaveLength(1);
+    expect((await registry.invoke('browser_answer_approval', { id: approval?.id, answer: 'once' }, ui)).ok, 'allow once is taken').toBe(true);
+    expect((await click).isError, 'the click ran after the answer').not.toBe(true);
+  });
+
   it('lets an agent navigate to an https host on the profile network allowlist without asking and asks for any other host', async () => {
     await start();
     const mine = services().tree.createFolder({ title: 'Mine' });
@@ -378,11 +508,18 @@ describe('browser module in the real module graph', () => {
   });
 });
 
-async function openApprovals(leafId: string): Promise<{ id: string }[]> {
-  let approvals: { id: string }[] = [];
+interface OpenApproval {
+  readonly id: string;
+  readonly summary: string;
+  readonly appNote?: string;
+  readonly grantable: boolean;
+}
+
+async function openApprovals(leafId: string): Promise<OpenApproval[]> {
+  let approvals: OpenApproval[] = [];
   for (let i = 0; i < 100 && approvals.length === 0; i++) {
     await new Promise((resolve) => setTimeout(resolve, 10));
-    approvals = ((await registry.invoke('browser_tab_state', { leafId }, ui)) as { ok: true; value: { approvals: { id: string }[] } }).value.approvals;
+    approvals = ((await registry.invoke('browser_tab_state', { leafId }, ui)) as { ok: true; value: { approvals: OpenApproval[] } }).value.approvals;
   }
   return approvals;
 }
@@ -450,6 +587,7 @@ describe('browser approvals end with the thing they were asked for', () => {
     const agent = { kind: 'mcp', sessionId: 's1', folderId: mine.id } as const;
     const opened = registry.invoke('browser_open_in_chrome', { nodeId: own.leafId }, agent);
     const [approval] = await openApprovals(own.leafId);
+    expect(approval?.grantable, 'the question offers a grant').toBe(true);
     await registry.invoke('browser_answer_approval', { id: approval?.id, answer: 'deny' }, ui);
     expect((await opened).ok, 'denied open in Chrome').toBe(false);
   });

@@ -72,6 +72,13 @@ describe('resolveExtensionSettings', () => {
     expect(resolved.enabled[ID]?.allowHosts, 'only the valid, canonical, unique pattern').toEqual(['bitwarden.com']);
   });
 
+  it('resolves the ids of the catalog it is given, with the defaults of that catalog', () => {
+    const other = 'p'.repeat(32);
+    const entry = { id: other, name: 'Other', defaultAllowHosts: ['other.test'], pageHosts: [] };
+    const resolved = resolveExtensionSettings({ enabled: { [other]: { services: ['web'] }, [ID]: { services: ['jira'] } } }, (id) => (id === other ? entry : undefined));
+    expect(resolved.enabled, 'only the id the lookup knows, with its default hosts').toEqual({ [other]: { services: ['web'], allowHosts: ['other.test'] } });
+  });
+
   it('lists each service once', () => {
     expect(resolveExtensionSettings({ enabled: { [ID]: { services: ['web', 'web', 'jira'] } } }).enabled[ID]?.services, 'a service repeated').toEqual(['web', 'jira']);
   });

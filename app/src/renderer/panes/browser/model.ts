@@ -5,7 +5,12 @@ export interface BrowserApproval {
   readonly id: string;
   readonly origin: string;
   readonly tool: string;
+  /** The agent's own words about the call. */
   readonly summary: string;
+  /** Whether an answer for the session or the site is kept; when false, the bar offers only deny and allow once. */
+  readonly grantable: boolean;
+  /** The app's own note on why it asks, shown apart from the agent's words. */
+  readonly appNote?: string | undefined;
   readonly object?: string | undefined;
   readonly kind: 'act' | 'navigate';
   readonly service: ServiceId;

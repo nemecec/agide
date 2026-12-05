@@ -7,15 +7,18 @@ import { EXTENSION_CATALOG, EXTENSION_COMMANDS } from '../../core/browser/extens
 import { toolsFrom } from '../../core/mcp/tools';
 import { startAppModules, type AppModules } from '../appForTests';
 import type { BrowserViews } from '../browser/views';
+import { createAppEventBus } from '../../core/events/index';
+import { openStore, type Database } from '../../core/store/index';
 import { NO_EXTENSIONS, type ExtensionSessionHooks } from '../browser/extensions/hooks';
+import { SHUTDOWN_HOOKS } from '../browser/extensions/requestDecision';
 import type { ModuleContext } from '../context';
 import * as extensionsModule from './extensions';
 
 /**
- * The extensions module as the contracts step leaves it: its place in the module order, the service stand-ins, the commands that
- * answer `not_built`, and the hooks on the views. The builders of the store, the host and the download replace the stand-ins and
- * the answers, and the cases about the empty store, the empty status list and the `not_built` answers change with them; the
- * place in the module order and the registered commands stay.
+ * The extensions module in the module graph of the app: its place in the module order, the store, installer and status list of a
+ * new profile, the commands (the Web Store ones answer `not_built` while the download waits for the user's decision), and the
+ * hooks on the views. Plain Node has no library, so the views get the hooks of a run without extensions at init and the hooks
+ * that block every request of an extension at dispose.
  */
 
 let dir: string;
@@ -40,20 +43,26 @@ describe('the extensions module in the real module graph', () => {
     expect(keys.slice(keys.indexOf('browser'), keys.indexOf('browser') + 3), 'browser, extensions, agents').toEqual(['browser', 'extensions', 'agents']);
   });
 
-  it('starts with no recorded version, nothing to scan, an empty status list and nothing to check at start', async () => {
+  it('starts with no recorded version, nothing to scan, the catalog extension off in every service and nothing to check at start', async () => {
     app = await startAppModules({ dataDir: dir });
     const { extensions } = app.services;
     expect(extensions.store.list(), 'no recorded version').toEqual([]);
     expect(await extensions.installer.scan(), 'no Chrome profile data').toEqual([]);
-    expect(extensions.status(), 'the stub lists no extension').toEqual([]);
+    const status = extensions.status();
+    expect(status.map((entry) => entry.extensionId), 'one entry, Bitwarden').toEqual([ID]);
+    expect(status[0], 'nothing approved and no service').toMatchObject({ approved: null, services: [] });
     expect(await extensions.installer.startChecks(), 'nothing to check at start').toEqual({ changed: [], offers: [] });
   });
 
-  it('registers every extension command for the user, answering not_built, and offers no tool', async () => {
+  it('registers every extension command for the user and offers no tool', async () => {
     app = await startAppModules({ dataDir: dir });
     for (const id of Object.keys(EXTENSION_COMMANDS)) expect(app.commands.get(id), `${id} is registered`).toBeDefined();
-    expect(await app.commands.invoke('browser_extensions_state', {}, ui), 'the state').toMatchObject({ ok: false, error: { code: 'not_built' } });
-    expect(await app.commands.invoke('browser_extensions_scan', {}, ui), 'the scan').toMatchObject({ ok: false, error: { code: 'not_built' } });
+    const state = await app.commands.invoke('browser_extensions_state', {}, ui);
+    expect(state, 'the state answers').toMatchObject({ ok: true });
+    const entries = state.ok ? (state.value as { extensions: { extensionId: string; approved: unknown; services: string[] }[] }).extensions : [];
+    expect(entries.map((entry) => entry.extensionId), 'the state lists Bitwarden only').toEqual([ID]);
+    expect(entries[0], 'nothing approved and no service').toMatchObject({ approved: null, services: [] });
+    expect(await app.commands.invoke('browser_extensions_scan', {}, ui), 'the scan answers with no candidate').toEqual({ ok: true, value: { candidates: [] } });
     const names = toolsFrom(app.commands, 'app', 'default').map((tool) => tool.name);
     expect(names.filter((name) => name.startsWith('browser_extension')), 'no extension tool').toEqual([]);
   });
@@ -68,21 +77,35 @@ describe('the extensions module in the real module graph', () => {
 });
 
 describe('the extensions module on the views', () => {
+  let db: Database;
+  beforeEach(() => {
+    db = openStore(':memory:');
+  });
+  afterEach(() => {
+    db.close();
+  });
+
   function views() {
     const set: ExtensionSessionHooks[] = [];
     const fake = { setExtensionHooks: (hooks: ExtensionSessionHooks) => void set.push(hooks) } as unknown as BrowserViews;
     return { fake, set };
   }
-  const context = (browserViews?: BrowserViews): ModuleContext => ({ commands: new CommandRegistry(), ...(browserViews === undefined ? {} : { browserViews }) }) as unknown as ModuleContext;
-  const deps = {} as Parameters<typeof extensionsModule.init>[1];
+  const context = (browserViews?: BrowserViews): ModuleContext =>
+    ({ db, dataDir: dir, events: createAppEventBus(), commands: new CommandRegistry(), ...(browserViews === undefined ? {} : { browserViews }) }) as unknown as ModuleContext;
+  const deps = {
+    profile: { id: 'p', settings: () => ({}), store: { updateSettings: () => undefined } },
+    inbox: { post: () => undefined },
+    tree: {},
+    browser: {},
+  } as unknown as Parameters<typeof extensionsModule.init>[1];
 
-  it('sets the hooks of a run without extensions and sets them again on dispose', async () => {
+  it('sets the hooks of a run without extensions at init and the hooks that block extension requests at dispose', async () => {
     const { fake, set } = views();
     const handle = extensionsModule.init(context(fake), deps);
     expect(set, 'set at init').toEqual([NO_EXTENSIONS]);
     expect(handle.service.host, 'the host of the service').toBe(NO_EXTENSIONS);
     await handle.dispose?.();
-    expect(set, 'set back at dispose').toEqual([NO_EXTENSIONS, NO_EXTENSIONS]);
+    expect(set, 'the blocking hooks at dispose').toEqual([NO_EXTENSIONS, SHUTDOWN_HOOKS]);
   });
 
   it('runs without views, as the tests do without Electron, and with views that cannot take hooks', async () => {

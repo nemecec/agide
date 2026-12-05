@@ -1,0 +1,83 @@
+.extension-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--agide-space-1_5);
+}
+
+.extension-abilities {
+  display: flex;
+  flex-direction: column;
+  gap: var(--agide-space-1);
+  margin: 0;
+  padding-left: var(--agide-space-4);
+}
+
+.extension-added {
+  display: flex;
+  flex-direction: column;
+  gap: var(--agide-space-1_5);
+}
+
+.extension-services h4,
+.extension-hosts h4,
+[data-testid='extension-blocked'] h4 {
+  margin: var(--agide-space-2) 0 var(--agide-space-1);
+  font-size: var(--agide-type-small-size);
+  font-weight: var(--agide-font-weight-semibold);
+}
+
+.extension-switches {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--agide-space-1_5) var(--agide-space-3);
+}
+
+.extension-host-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--agide-space-0_5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.extension-host-list > li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--agide-space-2);
+}
+
+.extension-host-add {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--agide-space-2);
+  margin-top: var(--agide-space-2);
+}
+.extension-host-add .ui-field {
+  flex: 1;
+}
+
+.extension-note {
+  margin: 0;
+  color: var(--agide-text-secondary);
+  font-size: var(--agide-type-small-size);
+}
+
+.extension-removed-reload {
+  display: flex;
+  flex-direction: column;
+  gap: var(--agide-space-2);
+}
+
+.extension-id {
+  font-family: var(--agide-font-mono);
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+
+.extension-host-list > li code,
+.extension-abilities > li,
+[data-testid='extension-blocked'] code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

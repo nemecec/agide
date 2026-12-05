@@ -509,9 +509,11 @@ describe('ElectronViews: navigation and events', () => {
   it('describes a view and says nothing about a leaf without one', () => {
     electronViews.ensure('a', state());
     views[0]!.webContents.url = 'https://a.test/x';
-    expect(electronViews.info('a'), 'info').toMatchObject({ url: 'https://a.test/x', title: 'title', loading: false, crashed: false });
+    expect(electronViews.info('a'), 'info').toMatchObject({ url: 'https://a.test/x', title: 'title', loading: false, crashed: false, committed: true });
+    views[0]!.webContents.url = 'about:blank';
+    expect(electronViews.info('a'), 'a committed blank page').toMatchObject({ url: 'about:blank', committed: true });
     views[0]!.webContents.url = '';
-    expect(electronViews.info('a')?.url, 'blank when no url').toBe('about:blank');
+    expect(electronViews.info('a'), 'blank and not committed when no url').toMatchObject({ url: 'about:blank', committed: false });
     expect(electronViews.info('missing'), 'unknown leaf').toBeUndefined();
   });
 

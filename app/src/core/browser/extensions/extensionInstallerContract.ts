@@ -80,6 +80,12 @@ function fingerprintText(): string {
   return `1.${createHash('sha256').update('the folder of a version').digest('hex')}`;
 }
 
+/** The shape of the `content_scripts` of Bitwarden's manifest: two scripts, each matching every web page and every `file:` page. */
+const BITWARDEN_CONTENT_SCRIPTS = [
+  { matches: ['*://*/*', 'file:///*'], js: ['content/content-message-handler.js'], run_at: 'document_start', all_frames: false },
+  { matches: ['*://*/*', 'file:///*'], js: ['content/trigger-autofill-script-injection.js'], css: ['content/autofill.css'], run_at: 'document_start', all_frames: true },
+];
+
 const T = (hour: number): string => `2026-11-${String(hour).padStart(2, '0')}T08:00:00.000Z`;
 
 function codeOf(error: unknown): string | undefined {
@@ -286,6 +292,35 @@ export function describeExtensionInstallerContract(name: string, create: () => P
         expect(required, 'required').toMatchObject({ state: 'refused', refusal: expect.stringContaining('nativeMessaging') });
         const optional = await importVersion('6.1');
         expect(optional, 'optional (the fixture\'s default)').toMatchObject({ state: 'pending', permissions: { optionalPermissions: ['nativeMessaging'] } });
+      });
+
+      /**
+       * A host permission for `file:` refuses the copy; a content script match for `file:` neither refuses it nor appears in the
+       * summary, since the host loads every extension without access to local files.
+       */
+      it('imports a copy whose content scripts also match file: pages, as Bitwarden\'s do, and leaves that match out of the summary', async () => {
+        const version = '6.3';
+        const row = await importSpec(
+          spec(version, {
+            files: {
+              'manifest.json': fixtureManifest(version, { key: h.developerKey, extra: { content_scripts: BITWARDEN_CONTENT_SCRIPTS } }),
+              ...FIXTURE_FILES,
+              'content/content-message-handler.js': '// message handler\n',
+              'content/trigger-autofill-script-injection.js': '// trigger\n',
+              'content/autofill.css': '/* autofill */\n',
+              '_metadata/computed_hashes.json': '{"version":2}',
+            },
+          }),
+        );
+        expect(row, 'the row').toMatchObject({ state: 'pending', verification: 'webstore_signature', permissions: { contentScriptMatches: ['*://*/*'] } });
+        expect(row.refusal, 'no refusal').toBeUndefined();
+        expect(h.storedFiles(row), 'the content script files are kept').toEqual(expect.arrayContaining(['content/autofill.css', 'content/content-message-handler.js', 'content/trigger-autofill-script-injection.js']));
+      });
+
+      it('refuses a copy whose host permissions include file: and names the local files', async () => {
+        const refused = await importVersion('6.4', { manifest: fixtureManifest('6.4', { key: h.developerKey, extra: { host_permissions: ['https://*/*', 'file:///*'], content_scripts: BITWARDEN_CONTENT_SCRIPTS } }) });
+        expect(refused, 'the row').toMatchObject({ state: 'refused', refusal: expect.stringContaining('local files') });
+        expect(h.storedFiles(refused), 'no files are kept').toEqual([]);
       });
 
       const refusedBy = async (what: string, tamper: (chrome: ChromeFixture) => void, version: string, reason: RegExp, manifest?: string) => {

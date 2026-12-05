@@ -447,12 +447,8 @@ export class InMemoryExtensionInstaller implements ExtensionInstaller {
       importedAt: this.deps.now().toISOString(),
     };
     if (outcome.refusal !== undefined) return store.insert({ ...base, state: 'refused', refusal: cappedRefusal(outcome.refusal) } satisfies NewExtensionVersion);
-    const older = store.pending(entry.id);
-    if (older !== undefined) {
-      store.discard(entry.id, older.version, older.treeHash);
-      this.disk.delete(older.dir);
-    }
-    const row = store.insert({ ...base, state: 'pending' } satisfies NewExtensionVersion);
+    const { row, replaced } = store.replacePending({ ...base, state: 'pending' });
+    if (replaced !== undefined) this.disk.delete(replaced.dir);
     this.disk.set(dir, new Map([...copied.files].map(([path, data]) => [path, data.toString('utf8')] as const)));
     return row;
   }

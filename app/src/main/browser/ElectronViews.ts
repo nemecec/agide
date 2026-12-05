@@ -328,6 +328,7 @@ export class ElectronViews implements BrowserViews {
       canGoForward: contents.navigationHistory.canGoForward(),
       crashed: entry.crashed,
       contentsId: contents.id,
+      committed: contents.getURL() !== '',
     };
   }
 

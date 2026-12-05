@@ -12,7 +12,7 @@ afterEach(async () => {
   rendered = undefined;
 });
 
-const approval = (over: Partial<BrowserApproval> = {}): BrowserApproval => ({ id: 'a1', origin: 'https://example.test', tool: 'computer', summary: 'click Save', kind: 'act', service: 'web', tabNumber: 1, ...over });
+const approval = (over: Partial<BrowserApproval> = {}): BrowserApproval => ({ id: 'a1', origin: 'https://example.test', tool: 'computer', summary: 'click Save', grantable: true, kind: 'act', service: 'web', tabNumber: 1, ...over });
 async function mount(value: BrowserApproval) {
   const fake = installFakeApi({ browser_answer_approval: {} });
   const answered = vi.fn();
@@ -77,5 +77,25 @@ describe('ApprovalBar', () => {
     await mount(approval({ service: 'jira' }));
     await openMore();
     expect(menuItems().map((item) => item.textContent), 'service').toEqual(['Allow for this session']);
+  });
+
+  it('offers only deny and allow once for a request that keeps no grant', async () => {
+    await mount(approval({ grantable: false, appNote: 'The tab holds a password or another sensitive value.' }));
+    expect(buttons().map((button) => button.textContent), 'no More menu').toEqual(['Deny', 'Allow once']);
+  });
+
+  it('shows the app note apart from the agent summary, and the agent words quoted', async () => {
+    await mount(approval({ grantable: false, appNote: 'The tab holds a password or another sensitive value.', summary: 'click Save' }));
+    const note = rendered!.container.querySelector('[data-testid="approval-app-note"]');
+    const said = rendered!.container.querySelector('[data-testid="approval-agent-summary"]');
+    expect(note?.textContent, 'the app note in its own element').toBe('The tab holds a password or another sensitive value.');
+    expect(note?.tagName, 'the app note is in bold').toBe('STRONG');
+    expect(said?.textContent, 'the agent summary alone, without the app note').toBe('click Save');
+    expect(said?.tagName, 'the agent summary is quoted').toBe('Q');
+  });
+
+  it('shows no app note when the request has none', async () => {
+    await mount(approval());
+    expect(rendered!.container.querySelector('[data-testid="approval-app-note"]'), 'no note').toBeNull();
   });
 });

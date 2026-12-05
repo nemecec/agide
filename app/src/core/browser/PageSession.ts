@@ -2,7 +2,7 @@ import { axLines, descendantIds, editableRoots, findInLines, formatAxLine, text 
 import { cdp, type CdpTransport } from './cdp';
 import { isSensitiveField, redactCookieValues, redactFieldValues, redactNetworkUrl, REDACTED, type FieldTraits } from './redaction';
 import { truncateAtLine } from './results';
-import { secretValuesScript } from './secretValues';
+import { secretValuesScript, sensitiveValueScript } from './secretValues';
 import { RefTable } from './tables';
 
 export interface ConsoleEntry {
@@ -32,9 +32,14 @@ export interface PageSessionOptions {
   readonly cookies?: () => Promise<readonly { readonly value: string }[]>;
   readonly now?: () => number;
   readonly loadTimeoutMs?: number;
+  /** How long the credential fact may take to read before it counts as unreadable; 5 s by default. */
+  readonly factsTimeoutMs?: number;
 }
 
 const BUFFER_LIMIT = 1000;
+
+/** The name of the isolated world the credential fact is read in. */
+const FACTS_WORLD = 'agide-credential-facts';
 
 /** The sensitive-field names list the browser module passes through; a script on the page never sees it. */
 const hostOf = (url: string): string => {
@@ -74,6 +79,8 @@ export class PageSession {
   private host = '';
   private loadWaiters: (() => void)[] = [];
   private readonly sensitiveNames: readonly string[] | undefined;
+  /** Execution contexts that are the page's own world of a frame; isolated worlds such as content scripts are not. */
+  private readonly pageWorlds = new Set<number>();
 
   constructor(private readonly options: PageSessionOptions & { readonly sensitiveNames?: readonly string[] }) {
     this.sensitiveNames = options.sensitiveNames;
@@ -128,14 +135,27 @@ export class PageSession {
       case 'Page.javascriptDialogClosed':
         this.dialogInfo = undefined;
         break;
+      case 'Runtime.executionContextCreated': {
+        const context = params['context'] as { id?: unknown; auxData?: { isDefault?: unknown } } | undefined;
+        if (typeof context?.id === 'number' && context.auxData?.isDefault === true) this.pageWorlds.add(context.id);
+        break;
+      }
+      case 'Runtime.executionContextDestroyed':
+        this.pageWorlds.delete(num(params['executionContextId']));
+        break;
+      case 'Runtime.executionContextsCleared':
+        this.pageWorlds.clear();
+        break;
       case 'Runtime.consoleAPICalled': {
+        if (!this.fromPageWorld(params['executionContextId'])) break;
         const args = (params['args'] as { value?: unknown; description?: string }[] | undefined) ?? [];
         const text = args.map((arg) => (arg.value !== undefined ? String(arg.value) : (arg.description ?? ''))).join(' ');
         this.push(this.consoleBuffer, { level: String(params['type'] ?? 'log'), text, host: this.host, at: num(params['timestamp']) });
         break;
       }
       case 'Runtime.exceptionThrown': {
-        const details = params['exceptionDetails'] as { text?: string; exception?: { description?: string } } | undefined;
+        const details = params['exceptionDetails'] as { text?: string; executionContextId?: unknown; exception?: { description?: string } } | undefined;
+        if (!this.fromPageWorld(details?.executionContextId)) break;
         this.push(this.consoleBuffer, { level: 'error', text: details?.exception?.description ?? details?.text ?? 'exception', host: this.host, at: 0 });
         break;
       }
@@ -158,6 +178,15 @@ export class PageSession {
       }
       default:
     }
+  }
+
+  /**
+   * Console messages and exceptions are kept only from a context the session saw created as a frame's default world.
+   * Content scripts of extensions run in isolated worlds and their output can carry what they read from the page or the
+   * extension's storage, so it never reaches an agent; a context the session was not told about is left out too.
+   */
+  private fromPageWorld(contextId: unknown): boolean {
+    return typeof contextId === 'number' && this.pageWorlds.has(contextId);
   }
 
   private push<T>(buffer: T[], entry: T): void {
@@ -317,6 +346,47 @@ export class PageSession {
     result = redactCookieValues(result, cookies);
     const raw = await this.evaluateRaw(secretValuesScript(this.sensitiveNames)).catch(() => '[]');
     return redactFieldValues(result, JSON.parse(raw) as string[]);
+  }
+
+  /**
+   * Whether a sensitive field of the document, its open shadow roots or its readable frames holds a non-empty value: the
+   * fact of the credential gate. The scan runs in an isolated world of the main frame, so the page's scripts cannot
+   * replace the DOM functions or globals it calls, and it returns a boolean only. Any failure, and a read that takes
+   * longer than `factsTimeoutMs`, answers `true`, so the gate stays closed when the fact cannot be read; an open dialog
+   * throws as it does for the tools.
+   */
+  async hasSensitiveValue(): Promise<boolean> {
+    this.assertNoDialog();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(true), this.options.factsTimeoutMs ?? 5_000);
+      timer.unref?.();
+    });
+    try {
+      return await Promise.race([this.readSensitiveValue(), late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async readSensitiveValue(): Promise<boolean> {
+    const t = this.options.transport;
+    try {
+      const { frameTree } = await cdp<{ frameTree?: { frame?: { id?: unknown } } }>(t, 'Page.getFrameTree');
+      const frameId = frameTree?.frame?.id;
+      if (typeof frameId !== 'string') return true;
+      const { executionContextId } = await cdp<{ executionContextId?: unknown }>(t, 'Page.createIsolatedWorld', { frameId, worldName: FACTS_WORLD });
+      if (typeof executionContextId !== 'number') return true;
+      const answer = await cdp<{ result?: { value?: unknown } }>(t, 'Runtime.evaluate', {
+        expression: sensitiveValueScript(this.sensitiveNames),
+        contextId: executionContextId,
+        returnByValue: true,
+      });
+      // A script that throws has no value, so only a plain `false` opens the gate.
+      return answer.result?.value !== false;
+    } catch {
+      return true;
+    }
   }
 
   private async viewport(): Promise<{ readonly width: number; readonly height: number }> {

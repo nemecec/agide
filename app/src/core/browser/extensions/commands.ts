@@ -20,7 +20,7 @@ const EXEMPT = 'an agent must not install, enable or configure code that reads e
 
 /**
  * The extension commands. Every one is the user's: the settings section and the toolbar call them, and no
- * agent does. The handlers answer `not_built` until the extension builders fill them.
+ * agent does. `createExtensionHandlers` answers them; the commands of the Chrome Web Store answer `not_built`.
  */
 export const EXTENSION_COMMANDS = {
   browser_extensions_state: {

@@ -14,17 +14,7 @@ export const isRefusedPermission = (permission: string): boolean =>
   REFUSED_PERMISSIONS.some((refused) => (refused.endsWith('.*') ? permission.startsWith(refused.slice(0, -1)) : permission === refused));
 
 export { isDottedVersion };
-
-/** Numeric comparison of dotted integers; a missing part is zero. Negative when `a` is older. */
-export function compareVersions(a: string, b: string): number {
-  const left = a.split('.').map(Number);
-  const right = b.split('.').map(Number);
-  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
-    const difference = (left[index] ?? 0) - (right[index] ?? 0);
-    if (difference !== 0) return difference;
-  }
-  return 0;
-}
+export { addedPermissions, compareVersions, permissionKey, type AddedKind, type AddedPermission } from './permissionRules';
 
 const LETTERS = 'abcdefghijklmnop';
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -102,7 +92,14 @@ function webAccessible(value: unknown): WebAccessibleEntry[] {
   return entries;
 }
 
-/** Reads the manifest fields that the rules and the approval need, and nothing else. A manifest that is not an object reads as manifest version 0. */
+/** A host permission or match pattern for the `file` scheme, in any letter case. */
+const isFilePattern = (pattern: string): boolean => /^file:/i.test(pattern);
+
+/**
+ * Reads the manifest fields that the rules and the approval need, and nothing else. A manifest that is not an object reads as
+ * manifest version 0. A content script match for `file:` is left out of `contentScriptMatches`: the host loads every extension
+ * with `allowFileAccess: false` and no tab shows a `file:` page, so such a match cannot take effect, and Bitwarden lists one.
+ */
 export function summarize(manifest: unknown, options: SummarizeOptions = {}): PermissionSummary {
   const m = isObject(manifest) ? manifest : {};
   const contentScripts = Array.isArray(m['content_scripts']) ? m['content_scripts'] : [];
@@ -117,7 +114,7 @@ export function summarize(manifest: unknown, options: SummarizeOptions = {}): Pe
     permissions: strings(m['permissions']),
     optionalPermissions: strings(m['optional_permissions']),
     hostPermissions: strings(m['host_permissions']),
-    contentScriptMatches: unique(contentScripts.flatMap((script) => (isObject(script) ? strings(script['matches']) : []))),
+    contentScriptMatches: unique(contentScripts.flatMap((script) => (isObject(script) ? strings(script['matches']) : []))).filter((pattern) => !isFilePattern(pattern)),
     webAccessible: webAccessible(m['web_accessible_resources']),
     commands: isObject(m['commands']) ? Object.keys(m['commands']) : [],
     ...(popup === undefined ? {} : { popup }),
@@ -144,32 +141,9 @@ export function refusalsOf(summary: PermissionSummary, entry: CatalogEntry): Ref
   for (const permission of summary.permissions) {
     if (isRefusedPermission(permission)) refusals.push({ rule: 'refused_permission', message: `The extension requires the permission ${permission}, which Agide does not allow.` });
   }
-  if ([...summary.hostPermissions, ...summary.contentScriptMatches].some((pattern) => pattern.startsWith('file:'))) {
+  if (summary.hostPermissions.some(isFilePattern)) {
     refusals.push({ rule: 'file_access', message: 'The extension asks for access to local files, which Agide does not allow.' });
   }
   return refusals;
 }
 
-export type AddedKind = 'permission' | 'optional_permission' | 'host' | 'content_script';
-
-export interface AddedPermission {
-  readonly kind: AddedKind;
-  readonly value: string;
-}
-
-/** The key that a tick in the approval carries: the kind, a colon and the value. */
-export const permissionKey = (added: AddedPermission): string => `${added.kind}:${added.value}`;
-
-/** What `next` asks for that `previous` did not: required, optional and host permissions and content script matches. */
-export function addedPermissions(previous: PermissionSummary, next: PermissionSummary): AddedPermission[] {
-  const added: AddedPermission[] = [];
-  const before = new Set(previous.permissions);
-  const beforeAny = new Set([...previous.permissions, ...previous.optionalPermissions]);
-  const beforeHosts = new Set(previous.hostPermissions);
-  const beforeScripts = new Set(previous.contentScriptMatches);
-  for (const value of next.permissions) if (!before.has(value)) added.push({ kind: 'permission', value });
-  for (const value of next.optionalPermissions) if (!beforeAny.has(value)) added.push({ kind: 'optional_permission', value });
-  for (const value of next.hostPermissions) if (!beforeHosts.has(value)) added.push({ kind: 'host', value });
-  for (const value of next.contentScriptMatches) if (!beforeScripts.has(value)) added.push({ kind: 'content_script', value });
-  return added;
-}

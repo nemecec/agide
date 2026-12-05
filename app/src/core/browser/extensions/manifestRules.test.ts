@@ -1,7 +1,9 @@
 import { generateKeyPairSync, createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { EXTENSION_CATALOG } from './catalog';
-import { addedPermissions, compareVersions, extensionIdOfKey, isDottedVersion, permissionKey, refusalsOf, REFUSED_PERMISSIONS, summarize } from './manifestRules';
+import * as manifestRules from './manifestRules';
+import { addedPermissions, extensionIdOfKey, isDottedVersion, refusalsOf, REFUSED_PERMISSIONS, summarize } from './manifestRules';
+import * as permissionRules from './permissionRules';
 
 /** A key pair made for the test, so the catalog entry used here has an id that this key derives. */
 function keyed() {
@@ -41,11 +43,10 @@ describe('extensionIdOfKey', () => {
 });
 
 describe('versions', () => {
-  it('compares dotted integers by number, not by text', () => {
-    expect(compareVersions('2026.10.2', '2026.9.9'), 'ten is more than nine').toBeGreaterThan(0);
-    expect(compareVersions('1.2', '1.2.0'), 'a missing part is zero').toBe(0);
-    expect(compareVersions('1.2.3', '1.2.4'), 'a lower patch').toBeLessThan(0);
-    expect(compareVersions('2.0', '10.0'), 'the first part by number').toBeLessThan(0);
+  it('offers the rules of the approval that live in permissionRules, as the same functions', () => {
+    expect(manifestRules.compareVersions, 'version order').toBe(permissionRules.compareVersions);
+    expect(manifestRules.addedPermissions, 'added permissions').toBe(permissionRules.addedPermissions);
+    expect(manifestRules.permissionKey, 'tick keys').toBe(permissionRules.permissionKey);
   });
 
   it('accepts one to four numeric parts and refuses anything else', () => {
@@ -134,6 +135,22 @@ describe('summarize', () => {
     for (const value of [null, 'x', 3, [], undefined]) expect(summarize(value).manifestVersion, `${String(value)} reads as manifest version 0`).toBe(0);
   });
 
+  it('leaves a content script match for file: out of the summary, in any letter case and with any path', () => {
+    const matches = (patterns: string[]) => summarize(manifest({ content_scripts: [{ matches: patterns }] })).contentScriptMatches;
+    expect(matches(['file:///*']), 'file:///* alone').toEqual([]);
+    expect(matches(['*://*/*', 'file:///*']), 'file:///* next to a web match').toEqual(['*://*/*']);
+    expect(matches(['FILE:///*']), 'the scheme in capitals').toEqual([]);
+    expect(matches(['File:///*', 'https://a.example/*']), 'the scheme in mixed case').toEqual(['https://a.example/*']);
+    expect(matches(['file:///home/user/*', 'file://host/share/*']), 'file: with a path and with a host').toEqual([]);
+    expect(matches(['https://file.example/*', 'https://a.example/file:///*']), 'file: that is not the scheme').toEqual(['https://file.example/*', 'https://a.example/file:///*']);
+    const second = summarize(manifest({ content_scripts: [{ matches: ['file:///*', 'https://a.example/*'] }, { matches: ['*://*/*', 'file:///*'] }] }));
+    expect(second.contentScriptMatches, 'two scripts with the same file: match').toEqual(['https://a.example/*', '*://*/*']);
+  });
+
+  it('keeps a file: host permission in the summary', () => {
+    expect(summarize(manifest({ host_permissions: ['https://a.example/*', 'file:///*'] })).hostPermissions, 'a host permission').toEqual(['https://a.example/*', 'file:///*']);
+  });
+
   it('reads the dynamic URL flag only when it is true', () => {
     const odd = summarize(
       manifest({
@@ -183,11 +200,24 @@ describe('refusalsOf', () => {
     expect(REFUSED_PERMISSIONS, 'the list of refused permissions').toEqual(['nativeMessaging', 'debugger', 'proxy', 'management', 'vpnProvider', 'fileSystemProvider', 'enterprise.*']);
   });
 
-  it('refuses a file:// host permission and a file:// content script match', () => {
+  it('refuses a file: host permission in any letter case and with any path', () => {
     expect(rules({ host_permissions: ['file:///*'] }), 'a host permission').toEqual(['file_access']);
     expect(rules({ host_permissions: ['file://*/*'] }), 'a host permission with a host part').toEqual(['file_access']);
-    expect(rules({ content_scripts: [{ matches: ['file:///*'] }] }), 'a content script match').toEqual(['file_access']);
+    expect(rules({ host_permissions: ['FILE:///*'] }), 'the scheme in capitals').toEqual(['file_access']);
+    expect(rules({ host_permissions: ['file:///home/user/*'] }), 'a path').toEqual(['file_access']);
+    expect(rules({ host_permissions: ['https://a.example/*', 'file:///*'] }), 'next to a web host permission').toEqual(['file_access']);
     expect(rules({ host_permissions: ['https://file.example/*'] }), 'a host that only has file in its name').toEqual([]);
+    expect(rules({ host_permissions: ['https://a.example/file:///*'] }), 'file: inside a path').toEqual([]);
+  });
+
+  it('does not refuse a file: content script match, alone or next to a web match, and still refuses a file: host permission beside it', () => {
+    expect(rules({ content_scripts: [{ matches: ['file:///*'] }] }), 'file:///* alone').toEqual([]);
+    expect(rules({ content_scripts: [{ matches: ['*://*/*', 'file:///*'] }, { matches: ['*://*/*', 'file:///*'] }] }), 'next to a web match in two scripts').toEqual([]);
+    expect(rules({ content_scripts: [{ matches: ['FILE:///*'] }] }), 'the scheme in capitals').toEqual([]);
+    expect(rules({ content_scripts: [{ matches: ['file:///home/user/*'] }] }), 'file: with a path').toEqual([]);
+    expect(rules({ host_permissions: ['file:///*'], content_scripts: [{ matches: ['*://*/*', 'file:///*'] }] }), 'with a file: host permission').toEqual(['file_access']);
+    const held = { ...summarize(manifest({ key })), contentScriptMatches: ['file:///*'] };
+    expect(refusalsOf(held, entry).map((refusal) => refusal.rule), 'a summary that holds the match').toEqual([]);
   });
 
   it('refuses a version that is not dotted integers, and names every rule that fails', () => {
@@ -201,10 +231,10 @@ describe('refusalsOf', () => {
   });
 });
 
-describe('addedPermissions', () => {
+describe('addedPermissions of a read manifest', () => {
   const base = summarize(manifest({ optional_permissions: ['clipboardWrite'], content_scripts: [{ matches: ['https://a/*'] }] }));
 
-  it('lists what the newer version adds and nothing it already had', () => {
+  it('lists what a read manifest adds, by kind', () => {
     const next = summarize(
       manifest({
         permissions: ['storage', 'tabs'],
@@ -219,20 +249,10 @@ describe('addedPermissions', () => {
       { kind: 'host', value: 'https://new.example/*' },
       { kind: 'content_script', value: 'https://b/*' },
     ]);
-    expect(addedPermissions(base, base), 'the same version').toEqual([]);
   });
 
-  it('does not list a permission that the newer version drops', () => {
-    expect(addedPermissions(summarize(manifest({ permissions: ['storage', 'tabs'] })), summarize(manifest({ permissions: ['storage'] }))), 'a dropped permission').toEqual([]);
-  });
-
-  it('counts a permission that moved from optional to required as an addition', () => {
-    const next = summarize(manifest({ permissions: ['storage', 'clipboardWrite'], optional_permissions: [] }));
-    expect(addedPermissions(base, next), 'now required').toEqual([{ kind: 'permission', value: 'clipboardWrite' }]);
-  });
-
-  it('gives each addition a key the user\'s tick can carry', () => {
-    expect(permissionKey({ kind: 'host', value: 'https://new.example/*' }), 'kind and value').toBe('host:https://new.example/*');
-    expect(permissionKey({ kind: 'permission', value: 'tabs' }), 'a permission').toBe('permission:tabs');
+  it('does not list a file: content script match that the newer version adds, since the summary leaves it out', () => {
+    const next = summarize(manifest({ optional_permissions: ['clipboardWrite'], content_scripts: [{ matches: ['https://a/*', 'file:///*'] }] }));
+    expect(addedPermissions(base, next), 'no addition').toEqual([]);
   });
 });

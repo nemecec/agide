@@ -29,6 +29,7 @@ import {
   type BrowserService,
   type BrowserToolName,
   type DigestTab,
+  type ServiceId,
   type TabEvent,
   type TabRuntime,
 } from '../../core/browser/index';
@@ -38,6 +39,7 @@ import { systemExecFile } from '../../core/isolation/hostTools';
 import type { AppMcpServer } from '../../core/mcp/index';
 import { originAllowed, type PermissionService } from '../../core/permissions/index';
 import type { ProfileService } from '../../core/profile/index';
+import type { ExtensionStatus } from '../../core/browser/extensions/types';
 import { isChatService } from '../../core/browser/services';
 import { parseBlockedPatterns } from '../../core/browser/blocked';
 import { shellQuote } from '../../core/session/hooks';
@@ -173,7 +175,7 @@ export function init(
         linkNodeId: request.leafId,
         message: `Browser: approve ${action} in tab ${request.tabNumber}`,
         textAuthor: 'app',
-        payload: { approvalId: id, tool: request.tool, origin: request.origin, summary: request.summary, object: request.object ?? null },
+        payload: { approvalId: id, tool: request.tool, origin: request.origin, summary: request.summary, appNote: request.appNote ?? null, grantable: request.grantable, object: request.object ?? null },
         dedupeKey: approvalKey(id),
       });
     } catch (error) {
@@ -516,6 +518,7 @@ export function init(
           object: undefined,
           tool: 'browser_open_in_chrome',
           summary: `Open ${origin} in Chrome`,
+          grantable: true,
           kind: 'navigate',
         });
         if (answer !== 'once' && answer !== 'session' && answer !== 'always') throw new CommandError('failed', `the user did not allow opening ${origin} in Chrome`);
@@ -551,13 +554,25 @@ export function init(
     },
   });
 
+  /**
+   * The extensions loaded in a service, for the extension buttons of its tabs: approved, unchanged on disk and switched on
+   * for the service. They come from the state command of the extensions module, which starts after this one; a run
+   * without that command, or a failing one, lists none.
+   */
+  const extensionsOf = async (service: string): Promise<{ readonly id: string; readonly title: string }[]> => {
+    const answer = await registry.invoke('browser_extensions_state', {}, { kind: 'ui' });
+    if (!answer.ok) return [];
+    const { extensions } = answer.value as { extensions: readonly ExtensionStatus[] };
+    return extensions.filter((entry) => entry.approved !== null && !entry.changedOnDisk && entry.services.includes(service as ServiceId)).map((entry) => ({ id: entry.extensionId, title: entry.name }));
+  };
+
   registry.register({
     id: 'browser_tab_state',
     title: 'Browser tab state',
-    description: 'State of a browser tab for its chrome: URL, title, flags, observation mode, whether an agent acts now and the open permission requests.',
+    description: 'State of a browser tab for its chrome: URL, title, flags, observation mode, whether an agent acts now, the open permission requests, the id of its web contents and the extensions loaded in its service.',
     input: z.strictObject({ leafId: z.string().min(1).optional(), surfaceId: z.string().min(1).optional() }),
     ...uiOnly,
-    run: (input) => {
+    run: async (input) => {
       const record = input.leafId !== undefined ? catalog.get(input.leafId) : input.surfaceId !== undefined ? catalog.bySurface(input.surfaceId) : undefined;
       if (!record) return { known: false };
       const leafId = record.leafId;
@@ -580,6 +595,8 @@ export function init(
         acting: tools.isActing(leafId),
         object: recognize(url) ?? null,
         approvals: [...pending.values()].filter((entry) => entry.request.leafId === leafId).map((entry) => ({ id: entry.id, ...entry.request, sessionTitle: deps.sessions.get(entry.request.sessionId)?.title ?? null })),
+        ...(info?.contentsId === undefined ? {} : { contentsId: info.contentsId }),
+        extensions: await extensionsOf(record.state.service),
       };
     },
   });
@@ -672,12 +689,13 @@ export function init(
   registry.register({
     id: 'browser_answer_approval',
     title: 'Answer a permission request',
-    description: 'The user answers a permission request of an agent in a tab: deny, allow once, allow for this session or always allow this site.',
+    description: 'The user answers a permission request of an agent in a tab: deny, allow once, allow for this session or always allow this site. A request that keeps no grant takes deny or allow once only.',
     input: z.strictObject({ id: z.string().min(1), answer: z.enum(['deny', 'once', 'session', 'always']) }),
     ...uiOnly,
     run: (input) => {
       const entry = pending.get(input.id);
       if (!entry) throw new CommandError('not_found', 'this request is no longer open');
+      if (!entry.request.grantable && (input.answer === 'session' || input.answer === 'always')) throw new CommandError('invalid_input', 'this request can only be allowed once or denied');
       settle((candidate) => candidate.id === input.id, input.answer);
       return { answered: true };
     },
@@ -722,14 +740,20 @@ export function init(
     },
   });
 
-  // The window capture draws each shared view as a still and masks the others (0026 section 6).
+  // The window capture draws each shared view as a still and masks the others (0026 section 6), and masks a tab in the
+  // credential state like one with observation off (0049 section 4.8). The facts are read for the shown views only.
   setCaptureOverlay(
     views
       ? async ({ inScope, maskedLeafIds }) => {
-          const sharedWithCaller = (leafId: string): boolean => {
+          const shareable = (leafId: string): boolean => {
             const record = catalog.get(leafId);
             return record !== undefined && tools.effectiveMode(record) !== 'off' && !isChatService(record.state.service) && (inScope?.(leafId) ?? true) && !maskedLeafIds.has(leafId);
           };
+          const candidates = (await views.visibleViews(false)).map((still) => still.leafId).filter(shareable);
+          const checked = new Set(candidates);
+          const credential = new Set((await Promise.all(candidates.map(async (leafId) => ((await tools.captureMasked(leafId)) ? [leafId] : [])))).flat());
+          // A view that became shown or shareable after the first listing had no facts read, so it is drawn as not shared.
+          const sharedWithCaller = (leafId: string): boolean => checked.has(leafId) && shareable(leafId) && !credential.has(leafId);
           const shown = await views.visibleViews(sharedWithCaller, CAPTURE_PATIENCE_MS);
           const items = shown.map((still) => ({ ...still, shared: sharedWithCaller(still.leafId) }));
           return { apply: overlayScript(items), remove: removeOverlayScript };

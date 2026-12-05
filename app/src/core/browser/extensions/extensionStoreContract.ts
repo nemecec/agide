@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ExtensionError, type ExtensionId, type ExtensionStore, type NewExtensionVersion } from './types';
+import { ExtensionError, type ExtensionId, type ExtensionStore, type NewExtensionVersion, type NewPendingVersion } from './types';
 
 export interface ExtensionStoreHarness {
   readonly store: ExtensionStore;
@@ -44,6 +44,8 @@ export function pendingRow(overrides: Partial<NewExtensionVersion> & { readonly 
     state: rest.state ?? 'pending',
   } as NewExtensionVersion;
 }
+
+const newPendingRow = (overrides: Partial<NewPendingVersion> & { readonly treeSeed?: string } = {}): NewPendingVersion => pendingRow({ ...overrides, state: 'pending' } as Partial<NewExtensionVersion>) as NewPendingVersion;
 
 export const refusedRow = (overrides: Partial<NewExtensionVersion> & { readonly treeSeed?: string } = {}): NewExtensionVersion =>
   pendingRow({ state: 'refused', refusal: 'The extension requires the permission nativeMessaging, which Agide does not allow.', ...overrides } as Partial<NewExtensionVersion>);
@@ -297,6 +299,49 @@ export function describeExtensionStoreContract(name: string, setup: () => Promis
       expect(store.blocked().map((row) => row.host).sort(), 'what stays').toEqual(['new.example', 'old.example']);
     });
 
+    it('replaces the pending row of the extension with a new one, returns the row that went, and leaves every other row alone', () => {
+      approve('1.0', 'a', 1);
+      store.insert(pendingRow({ version: '2.0', treeSeed: 'b' }));
+      store.insert(pendingRow({ extensionId: OTHER_ID, version: '2.0', treeSeed: 'c' }));
+      store.insert(refusedRow({ version: '9.0', treeSeed: 'e' }));
+      const result = store.replacePending(newPendingRow({ version: '3.0', treeSeed: 'd' }));
+      expect(result.row, 'the new row as the store holds it').toEqual(store.find(CATALOG_ID, '3.0', hash('d')));
+      expect(result.row.state, 'the new row waits for approval').toBe('pending');
+      expect(result.replaced, 'the row that went').toMatchObject({ version: '2.0', treeHash: hash('b'), state: 'pending' });
+      expect(store.pending(CATALOG_ID)?.version, 'the new row is the pending row').toBe('3.0');
+      expect(store.find(CATALOG_ID, '2.0', hash('b')), 'the earlier pending row is gone').toBeUndefined();
+      expect(store.approved(CATALOG_ID)?.version, 'the approved row stays').toBe('1.0');
+      expect(store.pending(OTHER_ID)?.version, 'the pending row of another extension stays').toBe('2.0');
+      expect(store.find(CATALOG_ID, '9.0', hash('e'))?.state, 'a refused row stays').toBe('refused');
+    });
+
+    it('inserts the new row and replaces nothing when the extension has no pending row', () => {
+      approve('1.0', 'a', 1);
+      const result = store.replacePending(newPendingRow({ version: '2.0', treeSeed: 'b' }));
+      expect(result.replaced, 'nothing went').toBeUndefined();
+      expect(store.pending(CATALOG_ID)?.version, 'the new row is pending').toBe('2.0');
+      expect(store.approved(CATALOG_ID)?.version, 'the approved row stays').toBe('1.0');
+    });
+
+    it('replaces a pending row with a row of the same key, so the row that went and the new row share it', () => {
+      store.insert(pendingRow({ version: '2.0', treeSeed: 'b', importedAt: T(1) }));
+      const result = store.replacePending(newPendingRow({ version: '2.0', treeSeed: 'b', importedAt: T(5) }));
+      expect(result.replaced?.importedAt, 'the row that went').toBe(T(1));
+      expect(result.row.importedAt, 'the new row').toBe(T(5));
+      expect(store.list(CATALOG_ID), 'one row').toHaveLength(1);
+    });
+
+    it('keeps the pending row that was there, and every other row, when the new row has the key of a row that is recorded', () => {
+      approve('1.0', 'a', 1);
+      store.insert(pendingRow({ version: '2.0', treeSeed: 'b' }));
+      store.insert(refusedRow({ version: '9.0', treeSeed: 'e' }));
+      const before = store.list();
+      expect(code(() => store.replacePending(newPendingRow({ version: '1.0', treeSeed: 'a' }))), 'the key of the approved row').toBe('conflict');
+      expect(code(() => store.replacePending(newPendingRow({ version: '9.0', treeSeed: 'e' }))), 'the key of the refused row').toBe('conflict');
+      expect(store.list(), 'nothing changed').toEqual(before);
+      expect(store.pending(CATALOG_ID)?.version, 'the pending row that was there stays pending').toBe('2.0');
+    });
+
     it('keeps a copy of the row it was given, so changing that row later changes nothing in the store', () => {
       const row = pendingRow();
       store.insert(row);
@@ -329,6 +374,9 @@ export function describeExtensionStoreContract(name: string, setup: () => Promis
       spoil('the previous row of rollback()', store.rollback(CATALOG_ID, T(4)).previous);
       spoil('markChanged()', store.markChanged(CATALOG_ID, '2.0', hash('b')));
       expect(store.find(CATALOG_ID, '3.0', hash('c'))?.permissions.webAccessible[0]?.resources, 'the resource list').toEqual(['overlay/*.html']);
+      const replaced = store.replacePending(newPendingRow({ version: '4.0', treeSeed: 'd' }));
+      spoil('the new row of replacePending()', replaced.row);
+      spoil('the row that replacePending() replaced', replaced.replaced);
     });
   });
 }

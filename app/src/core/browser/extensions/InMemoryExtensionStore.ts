@@ -1,5 +1,14 @@
 import type { ServiceId } from '../types';
-import { ExtensionError, type ApprovalResult, type BlockedHost, type ExtensionId, type ExtensionStore, type ExtensionVersion, type NewExtensionVersion } from './types';
+import {
+  ExtensionError,
+  type ApprovalResult,
+  type BlockedHost,
+  type ExtensionId,
+  type ExtensionStore,
+  type ExtensionVersion,
+  type NewExtensionVersion,
+  type NewPendingVersion,
+} from './types';
 
 interface Entry {
   version: ExtensionVersion;
@@ -23,6 +32,20 @@ export class InMemoryExtensionStore implements ExtensionStore {
     const stored = copy({ ...row }) as ExtensionVersion;
     this.rows.set(key, { version: stored, seq: (this.seq += 1) });
     return copy(stored);
+  }
+
+  replacePending(row: NewPendingVersion): { readonly row: ExtensionVersion; readonly replaced?: ExtensionVersion } {
+    const older = this.stateOf(row.extensionId, 'pending');
+    const before = [...this.rows];
+    if (older !== undefined) this.rows.delete(keyOf(older.version.extensionId, older.version.version, older.version.treeHash));
+    try {
+      const inserted = this.insert(row);
+      return { row: inserted, ...(older === undefined ? {} : { replaced: older.version }) };
+    } catch (error) {
+      this.rows.clear();
+      for (const [key, entry] of before) this.rows.set(key, entry);
+      throw error;
+    }
   }
 
   list(extensionId?: ExtensionId): ExtensionVersion[] {

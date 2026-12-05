@@ -169,7 +169,8 @@ describe('console, network and dialogs', () => {
   it('keeps console messages of the current domain, redacts network URLs and clears the network buffer on another domain', async () => {
     const { cdp, page } = session();
     await page.attach();
-    cdp.emit('Runtime.consoleAPICalled', { type: 'error', args: [{ value: 'bad thing' }], timestamp: 1 });
+    cdp.emit('Runtime.executionContextCreated', { context: { id: 1, auxData: { isDefault: true, type: 'default', frameId: 'main' } } });
+    cdp.emit('Runtime.consoleAPICalled', { type: 'error', args: [{ value: 'bad thing' }], timestamp: 1, executionContextId: 1 });
     cdp.emit('Network.requestWillBeSent', { requestId: '1', request: { url: 'https://app.example/api?token=abc&q=1', method: 'GET' } });
     cdp.emit('Network.responseReceived', { requestId: '1', response: { status: 200 } });
     expect(page.readConsole({}), 'console text').toContain('[error] bad thing');
@@ -185,10 +186,40 @@ describe('console, network and dialogs', () => {
   it('keeps a ring buffer of 1000 entries', async () => {
     const { cdp, page } = session();
     await page.attach();
-    for (let i = 0; i < 1200; i++) cdp.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: `m${i}` }] });
+    cdp.emit('Runtime.executionContextCreated', { context: { id: 1, auxData: { isDefault: true, type: 'default', frameId: 'main' } } });
+    for (let i = 0; i < 1200; i++) cdp.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: `m${i}` }], executionContextId: 1 });
     const all = page.readConsole({ limit: 1000 });
     expect(all, 'oldest dropped').not.toContain('m0\n');
     expect(all, 'newest kept').toContain('m1199');
+  });
+
+  it('leaves out messages and exceptions of isolated worlds, such as content scripts, and of worlds it was not told about', async () => {
+    const { cdp, page } = session();
+    await page.attach();
+    cdp.emit('Runtime.executionContextCreated', { context: { id: 1, name: '', auxData: { isDefault: true, type: 'default', frameId: 'main' } } });
+    cdp.emit('Runtime.executionContextCreated', { context: { id: 2, name: 'Agide Test Extension', auxData: { isDefault: false, type: 'isolated', frameId: 'main' } } });
+    cdp.emit('Runtime.executionContextCreated', { context: { id: 3, name: '', auxData: { isDefault: true, type: 'default', frameId: 'child' } } });
+    cdp.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: 'page line' }], executionContextId: 1 });
+    cdp.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: 'content script line' }], executionContextId: 2 });
+    cdp.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: 'frame line' }], executionContextId: 3 });
+    cdp.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: 'unknown world line' }], executionContextId: 9 });
+    cdp.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: 'line without a world' }] });
+    cdp.emit('Runtime.exceptionThrown', { exceptionDetails: { text: 'x', executionContextId: 2, exception: { description: 'content script exception' } } });
+    cdp.emit('Runtime.exceptionThrown', { exceptionDetails: { text: 'x', executionContextId: 1, exception: { description: 'page exception' } } });
+    const shown = page.readConsole({});
+    expect(shown, 'the page world line').toContain('page line');
+    expect(shown, 'the default world of a frame').toContain('frame line');
+    expect(shown, 'the page exception').toContain('page exception');
+    for (const hidden of ['content script line', 'content script exception', 'unknown world line', 'line without a world']) expect(shown, `left out: ${hidden}`).not.toContain(hidden);
+
+    cdp.emit('Runtime.executionContextDestroyed', { executionContextId: 3 });
+    cdp.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: 'after the destroy' }], executionContextId: 3 });
+    cdp.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: 'main world still open' }], executionContextId: 1 });
+    expect(page.readConsole({}), 'a world that was destroyed is no longer the page').not.toContain('after the destroy');
+    expect(page.readConsole({}), 'the destroy of one world leaves the others').toContain('main world still open');
+    cdp.emit('Runtime.executionContextsCleared');
+    cdp.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: 'after the clear' }], executionContextId: 1 });
+    expect(page.readConsole({}), 'a world that was cleared is no longer the page').not.toContain('after the clear');
   });
 
   it('refuses tools while a dialog is open and names its text', async () => {

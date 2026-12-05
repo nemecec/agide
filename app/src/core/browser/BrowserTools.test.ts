@@ -11,6 +11,7 @@ import { MemoryTabStore, TabCatalog } from './TabCatalog';
 import type { ServiceId } from './types';
 
 const agent = (folder: FolderNode, sessionId = 's1'): Caller => ({ kind: 'mcp', sessionId, folderId: folder.id });
+const ISOLATED_WORLD = 77;
 const ui: Caller = { kind: 'ui' };
 
 class FakeRuntime implements TabRuntime {
@@ -19,16 +20,26 @@ class FakeRuntime implements TabRuntime {
   readonly loads: { leafId: string; url: string }[] = [];
   readonly history_: string[] = [];
   readonly detached: string[] = [];
+  /** Tabs whose sensitive field holds a value, as the isolated world of the page reads it. */
+  readonly sensitive = new Set<string>();
+  /** Extension frames per tab, as the main process counts them. */
+  readonly frames = new Map<string, number>();
   ensure(): void {}
   info(leafId: string) {
     return this.infos.get(leafId);
+  }
+  extensionFrames(leafId: string): number {
+    return this.frames.get(leafId) ?? 0;
   }
   async page(leafId: string): Promise<PageSession> {
     let entry = this.pages.get(leafId);
     if (!entry) {
       const cdp = new FakeCdp()
+        .on('Page.getFrameTree', { frameTree: { frame: { id: `frame-${leafId}` } } })
+        .on('Page.createIsolatedWorld', { executionContextId: ISOLATED_WORLD })
         .on('Runtime.evaluate', (params: Record<string, unknown>) => {
           const expression = String(params['expression']);
+          if (params['contextId'] === ISOLATED_WORLD) return { result: { type: 'boolean', value: this.sensitive.has(leafId) } };
           if (expression === 'location.href') return { result: { value: this.infos.get(leafId)?.url ?? 'about:blank' } };
           if (expression.includes('querySelectorAll')) return { result: { value: '[]' } };
           if (expression.includes('JSON.stringify({type')) return { result: { value: JSON.stringify({ type: 'text', value: '', editable: true }) } };
@@ -335,6 +346,7 @@ describe('navigate', () => {
     w.answer.value = 'deny';
     await expect(w.tools.call('navigate', { tabId: tab.tab, url: 'example.com' }, agent(w.mine)), 'unknown origin denied').rejects.toThrow('the user did not allow opening https://example.com');
     expect(w.asked[0], 'asks about the origin').toMatchObject({ kind: 'navigate', origin: 'https://example.com' });
+    expect(w.asked[0]?.grantable, 'the navigation question offers a grant').toBe(true);
     w.answer.value = 'once';
     const result = await text(w.tools.call('navigate', { tabId: tab.tab, url: 'example.com' }, agent(w.mine)));
     expect(w.runtime.loads, 'loaded with https').toEqual([{ leafId: tab.leafId, url: 'https://example.com/' }]);
@@ -492,4 +504,288 @@ describe('tools that are not hosted', () => {
   it('answers that Agide does not have them yet', async () => {
     await expect(w.tools.call('gif_creator', { action: 'clear', tabId: 1 }, agent(w.mine)), 'later tool').rejects.toThrow('not available in Agide yet');
   });
+});
+
+describe('the credential gate', () => {
+  const CREDENTIAL = 'This tab holds a password or another sensitive value. Agents cannot read its text, run scripts or take screenshots until the form is sent or cleared; ask the user.';
+  const NOTE = 'The tab holds a password or another sensitive value.';
+  const FRAME = "An extension's window is open in this tab, such as a password manager's menu or bar. Agents cannot read or act in this tab until the user closes it.";
+  type Call = readonly [string, (tab: number, leafId: string) => Promise<unknown>];
+  const tool = (name: string, input: (tab: number) => Record<string, unknown>) => (tab: number) => w.tools.call(name as never, input(tab), agent(w.mine));
+  const reading: readonly Call[] = [
+    ['get_page_text', tool('get_page_text', (tab) => ({ tabId: tab }))],
+    ['javascript_tool', tool('javascript_tool', (tab) => ({ action: 'javascript_exec', tabId: tab, text: 'document.title' }))],
+    ['read_console_messages', tool('read_console_messages', (tab) => ({ tabId: tab }))],
+    ['computer screenshot', tool('computer', (tab) => ({ action: 'screenshot', tabId: tab }))],
+    ['computer zoom', tool('computer', (tab) => ({ action: 'zoom', tabId: tab, region: [0, 0, 10, 10] }))],
+    ['surfaces_observe text', (_tab, leafId) => w.tools.observe({ nodeId: leafId, kind: 'text' }, agent(w.mine))],
+    ['surfaces_observe screenshot', (_tab, leafId) => w.tools.observe({ nodeId: leafId, kind: 'screenshot' }, agent(w.mine))],
+  ];
+  const acting: readonly Call[] = [
+    ['computer left_click', tool('computer', (tab) => ({ action: 'left_click', tabId: tab, coordinate: [1, 1] }))],
+    ['computer type', tool('computer', (tab) => ({ action: 'type', tabId: tab, text: 'abc' }))],
+    ['computer key', tool('computer', (tab) => ({ action: 'key', tabId: tab, text: 'Enter' }))],
+    ['computer left_click_drag', tool('computer', (tab) => ({ action: 'left_click_drag', tabId: tab, start_coordinate: [1, 1], coordinate: [2, 2] }))],
+    ['form_input', tool('form_input', (tab) => ({ tabId: tab, ref: 'ref_1', value: 'x' }))],
+  ];
+  const open: readonly Call[] = [
+    ['read_page', tool('read_page', (tab) => ({ tabId: tab }))],
+    ['find', tool('find', (tab) => ({ tabId: tab, query: 'Save' }))],
+    ['read_network_requests', tool('read_network_requests', (tab) => ({ tabId: tab }))],
+    ['computer hover', tool('computer', (tab) => ({ action: 'hover', tabId: tab, coordinate: [1, 1] }))],
+    ['computer scroll', tool('computer', (tab) => ({ action: 'scroll', tabId: tab, scroll_direction: 'down' }))],
+    ['computer wait', tool('computer', (tab) => ({ action: 'wait', tabId: tab, duration: 0 }))],
+    ['tabs_context_mcp', () => w.tools.call('tabs_context_mcp', {}, agent(w.mine))],
+    ['surfaces_observe tree', (_tab, leafId) => w.tools.observe({ nodeId: leafId, kind: 'tree' }, agent(w.mine))],
+    ['surfaces_observe summary', (_tab, leafId) => w.tools.observe({ nodeId: leafId, kind: 'summary' }, agent(w.mine))],
+    ['navigate', tool('navigate', (tab) => ({ tabId: tab, url: 'http://127.0.0.1:1/next' }))],
+  ];
+  const failure = (promise: Promise<unknown>): Promise<string> => promise.then(() => 'passed', (error: Error) => error.message);
+
+  it('refuses reads, scripts, the console and screenshots while a sensitive field holds a value, logs the kind without content and lets the rest pass', async () => {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/login?next=%2Fhome');
+    w.runtime.sensitive.add(tab.leafId);
+    for (const [label, run] of reading) expect(await failure(run(tab.tab, tab.leafId)), `${label} with a filled password`).toBe(CREDENTIAL);
+    const refused = w.observation.log().filter((entry) => entry.outcome === 'refused_credential');
+    expect(refused.map((entry) => entry.kind).reverse(), 'each refusal is logged with the kind it asked for, newest first').toEqual(['text', 'act', 'console', 'screenshot', 'screenshot', 'text', 'screenshot']);
+    expect(JSON.stringify(refused), 'the log holds the origin and no path or query').not.toMatch(/login|next|home/);
+    expect(refused.every((entry) => entry.bytes === 0), 'no content size is recorded for a refusal').toBe(true);
+    const evaluated = w.runtime.pages.get(tab.leafId)?.cdp.callsTo('Runtime.evaluate').map((call) => String(call['expression'])) ?? [];
+    expect(evaluated.some((expression) => expression.includes('innerText') && !expression.includes('querySelectorAll')), 'the page text was never read').toBe(false);
+    expect(evaluated.includes('document.title'), 'the script never ran').toBe(false);
+    expect(w.runtime.pages.get(tab.leafId)?.cdp.callsTo('Page.captureScreenshot').length, 'no screenshot was taken').toBe(0);
+    for (const [label, run] of open) expect(await failure(run(tab.tab, tab.leafId)), `${label} with a filled password`).toBe('passed');
+    expect(await text(w.tools.call('read_page', { tabId: tab.tab }, agent(w.mine))), 'read_page still blanks the value').not.toContain('hunter2');
+  });
+
+  it('asks the user before every acting call while a sensitive field holds a value, also where the site needs no question and after an answer for the session', async () => {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    w.runtime.sensitive.add(tab.leafId);
+    w.answer.value = 'session';
+    for (const [label, run] of acting) {
+      const before = w.asked.length;
+      expect(await failure(run(tab.tab, tab.leafId)), `${label} runs after the answer`).not.toBe(CREDENTIAL);
+      expect(w.asked.length - before, `${label} asked once`).toBe(1);
+    }
+    expect(w.asked.every((request) => request.kind === 'act' && request.appNote === NOTE), 'each question carries the app note on why it is asked').toBe(true);
+    expect(w.asked.every((request) => !request.grantable), 'no question of the gate offers a grant').toBe(true);
+    expect(w.asked.map((request) => request.summary), 'the summary is the agent text only').toEqual(['computer left_click', 'computer type', 'computer key', 'computer left_click_drag', 'Set ref_1']);
+    w.answer.value = 'always';
+    await w.tools.call('computer', { action: 'left_click', tabId: tab.tab, coordinate: [1, 1] }, agent(w.mine));
+    await w.tools.call('computer', { action: 'left_click', tabId: tab.tab, coordinate: [1, 1] }, agent(w.mine));
+    expect(w.asked.length, 'no answer becomes a grant for the next call').toBe(acting.length + 2);
+    w.runtime.sensitive.delete(tab.leafId);
+    await w.tools.call('computer', { action: 'left_click', tabId: tab.tab, coordinate: [1, 1] }, agent(w.mine));
+    expect(w.asked.length, 'without the value the loopback click needs no question').toBe(acting.length + 2);
+  });
+
+  it('keeps no grant from an answer to the gate question, so the site asks again once the value is gone', async () => {
+    const tab = w.addTab(w.mine, 'web', 'https://example.com/login');
+    w.runtime.sensitive.add(tab.leafId);
+    w.answer.value = 'session';
+    await w.tools.call('computer', { action: 'left_click', tabId: tab.tab, coordinate: [1, 1] }, agent(w.mine));
+    w.runtime.sensitive.delete(tab.leafId);
+    await w.tools.call('computer', { action: 'left_click', tabId: tab.tab, coordinate: [1, 1] }, agent(w.mine));
+    expect(w.asked.length, 'the site question after the gate question').toBe(2);
+    expect(w.asked[1]?.appNote, 'the second is the plain site question, without the app note').toBeUndefined();
+    expect(w.asked[1]?.grantable, 'the site question offers a grant').toBe(true);
+    await w.tools.call('computer', { action: 'left_click', tabId: tab.tab, coordinate: [1, 1] }, agent(w.mine));
+    expect(w.asked.length, 'the answer to the site question is a session grant').toBe(2);
+  });
+
+  it('does not act when the user denies the question about the sensitive tab', async () => {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    w.runtime.sensitive.add(tab.leafId);
+    w.answer.value = 'deny';
+    expect(await failure(w.tools.call('computer', { action: 'left_click', tabId: tab.tab, coordinate: [1, 1] }, agent(w.mine))), 'denied').toBe('the user denied this action on http://127.0.0.1:1');
+    expect(w.runtime.pages.get(tab.leafId)?.cdp.callsTo('Input.dispatchMouseEvent').length ?? 0, 'no click was sent').toBe(0);
+    expect(w.observation.log().at(-1)?.outcome, 'logged as denied').toBe('denied_by_user');
+  });
+
+  it('asks one question on a site that asks anyway, and a second one when the value appears while the first is open', async () => {
+    const tab = w.addTab(w.mine, 'web', 'https://example.com/login');
+    w.runtime.sensitive.add(tab.leafId);
+    w.answer.value = 'once';
+    await w.tools.call('computer', { action: 'left_click', tabId: tab.tab, coordinate: [1, 1] }, agent(w.mine));
+    expect(w.asked.length, 'the site question and the gate question are one').toBe(1);
+    w.runtime.sensitive.delete(tab.leafId);
+    w.duringQuestion.run = () => w.runtime.sensitive.add(tab.leafId);
+    await w.tools.call('computer', { action: 'left_click', tabId: tab.tab, coordinate: [1, 1] }, agent(w.mine));
+    expect(w.asked.length, 'the site question, then the gate question for the value filled meanwhile').toBe(3);
+    expect(w.asked[2]?.appNote, 'the second question names the value').toBe(NOTE);
+    expect(w.asked[2]?.grantable, 'the second question offers no grant').toBe(false);
+  });
+
+  it('refuses every read and every acting call while an extension frame is shown, and still lets the tree, find and passive calls pass', async () => {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    w.runtime.frames.set(tab.leafId, 1);
+    for (const [label, run] of [...reading, ...acting]) expect(await failure(run(tab.tab, tab.leafId)), `${label} with an extension frame`).toBe(FRAME);
+    expect(w.asked.length, 'a refused acting call asks nothing').toBe(0);
+    expect(w.runtime.pages.get(tab.leafId)?.cdp.callsTo('Input.dispatchMouseEvent').length ?? 0, 'no click was sent').toBe(0);
+    for (const [label, run] of open) expect(await failure(run(tab.tab, tab.leafId)), `${label} with an extension frame`).toBe('passed');
+    w.runtime.sensitive.add(tab.leafId);
+    expect(await failure(w.tools.call('computer', { action: 'left_click', tabId: tab.tab, coordinate: [1, 1] }, agent(w.mine))), 'the frame wins over the question').toBe(FRAME);
+  });
+
+  it('refuses a click whose frame opened while the user answered the site question', async () => {
+    const tab = w.addTab(w.mine, 'web', 'https://example.com/');
+    w.answer.value = 'once';
+    w.duringQuestion.run = () => w.runtime.frames.set(tab.leafId, 2);
+    expect(await failure(w.tools.call('computer', { action: 'left_click', tabId: tab.tab, coordinate: [1, 1] }, agent(w.mine))), 'facts read again after the wait').toBe(FRAME);
+    expect(w.runtime.pages.get(tab.leafId)?.cdp.callsTo('Input.dispatchMouseEvent').length ?? 0, 'no click was sent').toBe(0);
+  });
+
+  it('refuses a click whose frame opened while the user answered the gate question, and clicks when none opened', async () => {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    w.runtime.sensitive.add(tab.leafId);
+    w.answer.value = 'once';
+    w.duringQuestion.run = () => w.runtime.frames.set(tab.leafId, 1);
+    expect(await failure(w.tools.call('computer', { action: 'left_click', tabId: tab.tab, coordinate: [1, 1] }, agent(w.mine))), 'facts read again after the gate question').toBe(FRAME);
+    expect(w.runtime.pages.get(tab.leafId)?.cdp.callsTo('Input.dispatchMouseEvent').length ?? 0, 'no click was sent').toBe(0);
+    expect(w.asked.length, 'the gate question was asked once').toBe(1);
+    w.runtime.frames.delete(tab.leafId);
+    delete w.duringQuestion.run;
+    expect(await failure(w.tools.call('computer', { action: 'left_click', tabId: tab.tab, coordinate: [1, 1] }, agent(w.mine))), 'no frame appeared: the click runs').toBe('passed');
+    expect(w.asked.length, 'one question for the second click, not asked again after the answer').toBe(2);
+    expect(w.runtime.pages.get(tab.leafId)?.cdp.callsTo('Input.dispatchMouseEvent').length, 'the click was sent').toBeGreaterThan(0);
+  });
+
+  it('refuses a click whose frame opened during the gate question that followed a site question, and clicks when none opened', async () => {
+    const tab = w.addTab(w.mine, 'web', 'https://example.com/login');
+    w.answer.value = 'once';
+    let questions = 0;
+    w.duringQuestion.run = () => {
+      questions += 1;
+      if (questions === 1) w.runtime.sensitive.add(tab.leafId);
+      if (questions === 2) w.runtime.frames.set(tab.leafId, 1);
+    };
+    expect(await failure(w.tools.call('computer', { action: 'left_click', tabId: tab.tab, coordinate: [1, 1] }, agent(w.mine))), 'facts read again after the second question').toBe(FRAME);
+    expect(w.asked.map((request) => request.grantable), 'the site question, then the gate question').toEqual([true, false]);
+    expect(w.runtime.pages.get(tab.leafId)?.cdp.callsTo('Input.dispatchMouseEvent').length ?? 0, 'no click was sent').toBe(0);
+    w.runtime.sensitive.delete(tab.leafId);
+    w.runtime.frames.delete(tab.leafId);
+    questions = 0;
+    w.duringQuestion.run = () => {
+      questions += 1;
+      if (questions === 1) w.runtime.sensitive.add(tab.leafId);
+    };
+    expect(await failure(w.tools.call('computer', { action: 'left_click', tabId: tab.tab, coordinate: [1, 1] }, agent(w.mine))), 'no frame appeared: the click runs').toBe('passed');
+    expect(w.asked.length, 'two more questions and no third').toBe(4);
+    expect(w.runtime.pages.get(tab.leafId)?.cdp.callsTo('Input.dispatchMouseEvent').length, 'the click was sent').toBeGreaterThan(0);
+  });
+
+  it('refuses for the site before the gate reads any fact', async () => {
+    const tab = w.addTab(w.mine, 'github', 'https://github.com/');
+    w.runtime.frames.set(tab.leafId, 1);
+    w.runtime.sensitive.add(tab.leafId);
+    await w.runtime.page(tab.leafId);
+    expect(await failure(w.tools.call('javascript_tool', { action: 'javascript_exec', tabId: tab.tab, text: 'document.title' }, agent(w.mine))), 'the site message').toBe('javascript_tool is not allowed on https://github.com; the user can enable it for the site');
+    expect(w.observation.log().at(0)?.outcome, 'logged as a site refusal').toBe('refused_site');
+    expect(w.runtime.pages.get(tab.leafId)?.cdp.callsTo('Page.createIsolatedWorld').length, 'no fact was read').toBe(0);
+  });
+
+  it('ends by itself: once the field is cleared and the frame closed the next call passes', async () => {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    w.runtime.sensitive.add(tab.leafId);
+    w.runtime.frames.set(tab.leafId, 1);
+    expect(await failure(w.tools.call('get_page_text', { tabId: tab.tab }, agent(w.mine))), 'frame shown').toBe(FRAME);
+    w.runtime.frames.delete(tab.leafId);
+    expect(await failure(w.tools.call('get_page_text', { tabId: tab.tab }, agent(w.mine))), 'frame closed, value still there').toBe(CREDENTIAL);
+    w.runtime.sensitive.delete(tab.leafId);
+    expect(await failure(w.tools.call('get_page_text', { tabId: tab.tab }, agent(w.mine))), 'form sent').toBe('passed');
+  });
+
+  it('gates each item of browser_batch with the facts at that item', async () => {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    const batch = (actions: { name: string; input: Record<string, unknown> }[]) => failure(w.tools.call('browser_batch', { actions }, agent(w.mine)));
+    w.runtime.sensitive.add(tab.leafId);
+    const message = await batch([{ name: 'read_page', input: { tabId: tab.tab } }, { name: 'get_page_text', input: { tabId: tab.tab } }]);
+    expect(message, 'the read passes and the text is refused').toMatch(/^1\. read_page: [\s\S]*\n2\. get_page_text failed: This tab holds a password/);
+    w.runtime.sensitive.delete(tab.leafId);
+    w.runtime.frames.set(tab.leafId, 1);
+    expect(await batch([{ name: 'computer', input: { action: 'left_click', tabId: tab.tab, coordinate: [1, 1] } }]), 'a click item with a frame').toContain(`1. computer failed: ${FRAME}`);
+  });
+
+  it('leaves the user own reads alone, whatever the facts', async () => {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    w.runtime.sensitive.add(tab.leafId);
+    w.runtime.frames.set(tab.leafId, 1);
+    expect(await failure(w.tools.call('get_page_text', { tabId: tab.tab }, ui)), 'the user reads the text').toBe('passed');
+    expect(await failure(w.tools.observe({ nodeId: tab.leafId, kind: 'screenshot' }, ui)), 'the user takes a screenshot').toBe('passed');
+  });
+
+  it('counts no extension frame for a runtime without a frame tree', async () => {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    Object.defineProperty(w.runtime, 'extensionFrames', { value: undefined });
+    expect(await failure(w.tools.call('get_page_text', { tabId: tab.tab }, agent(w.mine))), 'no method, no frame').toBe('passed');
+  });
+
+  it('tells the window capture which tabs to mask: a filled value or a frame masks, a failure masks, a plain tab is shared', async () => {
+    const plain = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    const filled = w.addTab(w.mine, 'web', 'http://127.0.0.1:2/');
+    const framed = w.addTab(w.mine, 'web', 'http://127.0.0.1:3/');
+    const broken = w.addTab(w.mine, 'web', 'http://127.0.0.1:4/');
+    w.runtime.sensitive.add(filled.leafId);
+    w.runtime.frames.set(framed.leafId, 1);
+    await w.runtime.page(broken.leafId);
+    w.runtime.pages.get(broken.leafId)?.cdp.on('Page.getFrameTree', () => Promise.reject(new Error('target closed')));
+    const masked = await Promise.all([plain, filled, framed, broken].map((tab) => w.tools.captureMasked(tab.leafId)));
+    expect(masked, 'plain shared, the others masked').toEqual([false, true, true, true]);
+    expect(await w.tools.captureMasked('no-such-leaf'), 'a leaf without a page is masked').toBe(true);
+    const dialog = w.addTab(w.mine, 'web', 'http://127.0.0.1:5/');
+    await w.runtime.page(dialog.leafId);
+    w.runtime.pages.get(dialog.leafId)?.cdp.emit('Page.javascriptDialogOpening', { type: 'alert', message: 'Hello' });
+    expect(await w.tools.captureMasked(dialog.leafId), 'a tab whose facts throw, here for an open dialog, is masked').toBe(true);
+  });
+
+  it('leaves a view that never loaded to the capture without attaching to it, and masks a tab whose facts come too late', async () => {
+    const blank = w.addTab(w.mine, 'web', 'about:blank');
+    const hung = w.addTab(w.mine, 'web', 'http://127.0.0.1:7/');
+    const pages = w.runtime.page.bind(w.runtime);
+    const asked: string[] = [];
+    w.runtime.page = (leafId: string) => {
+      asked.push(leafId);
+      return leafId === hung.leafId ? new Promise<PageSession>(() => undefined) : pages(leafId);
+    };
+    expect(await w.tools.captureMasked(blank.leafId, 50), 'a view that never loaded is not masked by the gate').toBe(false);
+    expect(asked, 'no page was asked for it').toEqual([]);
+    expect(await w.tools.captureMasked(hung.leafId, 50), 'a loaded tab whose page never answers is masked after the wait').toBe(true);
+    w.runtime.sensitive.add(blank.leafId);
+    w.runtime.infos.set(blank.leafId, { ...(w.runtime.infos.get(blank.leafId) as TabInfo), url: 'http://127.0.0.1:8/' });
+    expect(await w.tools.captureMasked(blank.leafId, 50), 'once loaded, a tab in the credential state is masked').toBe(true);
+  });
+
+  it('reads the facts of a committed about:blank page, and skips only a view that never started a load', async () => {
+    const started = w.addTab(w.mine, 'web', 'about:blank');
+    const never = w.addTab(w.mine, 'web', 'about:blank');
+    w.runtime.infos.set(started.leafId, { ...(w.runtime.infos.get(started.leafId) as TabInfo), committed: true });
+    w.runtime.infos.set(never.leafId, { ...(w.runtime.infos.get(never.leafId) as TabInfo), committed: false });
+    const pages = w.runtime.page.bind(w.runtime);
+    const asked: string[] = [];
+    w.runtime.page = (leafId: string) => {
+      asked.push(leafId);
+      return pages(leafId);
+    };
+    expect(await w.tools.captureMasked(never.leafId, 50), 'a view that never started a load is not masked').toBe(false);
+    expect(asked, 'no page was asked for it').toEqual([]);
+    expect(await w.tools.captureMasked(started.leafId, 50), 'clean facts share the committed blank page').toBe(false);
+    expect(asked, 'the committed blank page was read').toEqual([started.leafId]);
+    w.runtime.frames.set(started.leafId, 1);
+    expect(await w.tools.captureMasked(started.leafId, 50), 'an extension frame on the blank page masks it').toBe(true);
+    w.runtime.frames.delete(started.leafId);
+    w.runtime.page = () => new Promise<PageSession>(() => undefined);
+    expect(await w.tools.captureMasked(started.leafId, 50), 'a late read masks the committed blank page').toBe(true);
+  });
+
+  it('reads the facts of a loading view with an address: masked when they show a credential or come late, shared when they are clean', async () => {
+    const loading = w.addTab(w.mine, 'web', 'http://127.0.0.1:6/login');
+    w.runtime.infos.set(loading.leafId, { ...(w.runtime.infos.get(loading.leafId) as TabInfo), loading: true });
+    expect(await w.tools.captureMasked(loading.leafId, 50), 'clean facts share the loading view').toBe(false);
+    w.runtime.sensitive.add(loading.leafId);
+    expect(await w.tools.captureMasked(loading.leafId, 50), 'the old page with a filled password is masked while the next one loads').toBe(true);
+    w.runtime.sensitive.delete(loading.leafId);
+    w.runtime.page = () => new Promise<PageSession>(() => undefined);
+    expect(await w.tools.captureMasked(loading.leafId, 50), 'a late read masks the loading view').toBe(true);
+  });
+
 });

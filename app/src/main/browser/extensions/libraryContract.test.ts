@@ -122,6 +122,37 @@ describe('electron-chrome-extensions: entry points of the host', () => {
     expectEveryBuild('crx protocol handler', (text) => text.includes('static handleCRXProtocol(session'));
   });
 
+  it('keeps the router and the tab store on the context of each instance, and the shared delegate on the router', () => {
+    expectEveryBuild('the context', (text) => /this\.ctx = \{\s*emit: this\.emit\.bind\(this\),\s*router,\s*session: session2,\s*store\s*\};/.test(text));
+    expectEveryBuild('the router of the session', (text) => text.includes('const router = new ExtensionRouter(session2);'));
+    expectEveryBuild('the store of the session', (text) => text.includes('const store = new ExtensionStore(impl);'));
+    expectEveryBuild('the delegate on the router', (text) => text.includes('constructor(session2, delegate = RoutingDelegate.get()) {') && text.includes('this.delegate = delegate;'));
+  });
+
+  it('sends every event through ctx.router.sendEvent, the broadcast of cookie changes included, which the host replaces to filter them', () => {
+    expectEveryBuild('the event sender', (text) => text.includes('sendEvent(targetExtensionId, eventName, ...args) {'));
+    expectEveryBuild('the broadcast goes through it', (text) => /broadcastEvent\(eventName, \.\.\.args\) \{\s*this\.sendEvent\(void 0, eventName, \.\.\.args\);/.test(text));
+    expectEveryBuild('cookie changes are broadcast', (text) => text.includes('this.ctx.router.broadcastEvent("cookies.onChanged", changeInfo)'));
+  });
+
+  it('looks tabs up with ctx.store.getTabById and getActiveTabOfCurrentWindow, as the call rules read them', () => {
+    expectEveryBuild('the lookup by id', (text) => text.includes('getTabById(tabId) {'));
+    expectEveryBuild('the active tab of the current window', (text) => text.includes('getActiveTabOfCurrentWindow() {'));
+    expectEveryBuild('tabs.update reads the id or the active tab', (text) => text.includes('const tab = tabId ? this.ctx.store.getTabById(tabId) : this.ctx.store.getActiveTabOfCurrentWindow();'));
+  });
+
+  it('exports setSessionPartitionResolver, which the remote channel and the crx protocol use for a partition name', () => {
+    expectEveryBuild('the resolver setter', (text) => /function setSessionPartitionResolver\(resolver\) \{\s*resolvePartitionImpl = resolver;\s*\}/.test(text));
+    expectEveryBuild('the remote channel resolves through it', (text) => text.includes('const ses = sessionPartition === DEFAULT_SESSION ? getSessionFromEvent(event) : resolvePartition(sessionPartition);'));
+    expectEveryBuild('the crx protocol resolves through it', (text) => text.includes('const remoteSession = partition === "_self" ? session2 : resolvePartition(partition);'));
+    expect(/export \{\s*ElectronChromeExtensions,\s*setSessionPartitionResolver\s*\};/.test(builds[0]!.text), 'the export of the ES module').toBe(true);
+    expect(builds[1]!.text.includes('setSessionPartitionResolver: () => setSessionPartitionResolver'), 'the export of the CommonJS file').toBe(true);
+  });
+
+  it('serves the action icons through the static ElectronChromeExtensions.handleCRXProtocol', () => {
+    expectEveryBuild('the static handler', (text) => text.includes('static handleCRXProtocol(session2) {'));
+  });
+
   it('exports the toolbar injection and the preload file that the app bundles', () => {
     expect(Object.keys(manifest.exports), 'export paths').toEqual(expect.arrayContaining(['.', './browser-action', './preload']));
     const browserActionFiles = manifest.exports['./browser-action'] as { import: string; require: string };
