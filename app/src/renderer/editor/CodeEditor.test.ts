@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react';
+import { act, createElement, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, type Rendered } from '../testing/render';
 import { DECORATION_CLASSES } from './decorations';
@@ -66,6 +66,25 @@ describe('CodeEditor', () => {
     expect(onChange.mock.calls, 'the whole text').toEqual([['one\ntwo\nthree']]);
     await update(base({ onChange, value: 'one\ntwo\nthree' }));
     expect(rig.models[0]!.edits, 'an echo of the model text changes nothing').toHaveLength(0);
+  });
+
+  it('has the owner render the text of each edit before the next key arrives, so a late render cannot write older text back and a save reads the whole text', async () => {
+    const Owner = () => {
+      const [value, setValue] = useState('one\ntwo');
+      return createElement('div', { 'data-owner': value }, createElement(CodeEditor, base({ value, onChange: setValue })));
+    };
+    rendered = await render(createElement(Owner));
+    const ownerText = () => rendered!.container.querySelector('[data-owner]')!.getAttribute('data-owner');
+    const seen: (string | null)[] = [];
+    await act(async () => {
+      for (const text of ['one\ntwo!', 'one\ntwo!!']) {
+        rig.models[0]!.type(text);
+        seen.push(ownerText());
+      }
+    });
+    expect(seen, 'the owner shows each text as soon as the editor reports it').toEqual(['one\ntwo!', 'one\ntwo!!']);
+    expect(rig.models[0]!.getValue(), 'the model keeps the typed text').toBe('one\ntwo!!');
+    expect(rig.models[0]!.edits, 'and nothing was written back').toHaveLength(0);
   });
 
   it('applies a new value from the owner to the model as one edit and does not report it as a change', async () => {

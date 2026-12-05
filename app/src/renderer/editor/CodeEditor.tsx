@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { flushSync } from 'react-dom';
 import { subscribeTheme, themeSnapshot } from '../theme/themeContext';
 import { selectionOf, toModelDecorations } from './decorations';
 import { codeEditorOptions, monoFontOf } from './editorConfig';
@@ -47,7 +48,12 @@ export function CodeEditor(props: CodeEditorProps): ReactElement {
     let disposed = false;
     const listeners = [
       created.onDidChangeModelContent(() => {
-        if (!applying.current) latest.current.onChange?.(lease.model.getValue());
+        const { onChange } = latest.current;
+        if (applying.current || onChange === undefined) return;
+        // Monaco reports an edit from its own event, outside React's batching. The owner renders the text before the next key or a save
+        // arrives: the effect below writes a `value` that differs from the model back into the model, and a save reads the text the owner
+        // has rendered.
+        flushSync(() => onChange(lease.model.getValue()));
       }),
     ];
     created.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => latest.current.onSave?.());

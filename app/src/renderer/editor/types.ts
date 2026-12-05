@@ -72,7 +72,7 @@ export interface CodeEditorProps {
   readonly purpose: 'code' | 'note';
   readonly readOnly: boolean;
   readonly wordWrap?: 'on' | 'off';
-  /** Called for every edit with the whole text. */
+  /** Called for every edit with the whole text, inside `flushSync`: the owner has rendered the state the call sets before the editor handles the next key or Cmd+S. */
   onChange?(text: string): void;
   /** Cmd+S. */
   onSave?(): void;
