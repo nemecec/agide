@@ -163,6 +163,16 @@ describe('DiffView', () => {
     expect(rig.host.models.size(), 'the pair is held').toBe(2);
   });
 
+  it('does not wait for free slots while it has its pair, so a model released elsewhere sets no pair again', async () => {
+    const listen = vi.spyOn(rig.host.models, 'onRelease');
+    await mount(base());
+    expect(listen, 'a diff that has its pair does not listen for released slots').not.toHaveBeenCalled();
+    const sets = diff().modelSets.length;
+    const spare = rig.host.models.acquire('agide-file:/spare', { text: '', language: 'plaintext' });
+    await act(async () => spare.holder.release());
+    expect(diff().modelSets, 'no pair was set again').toHaveLength(sets);
+  });
+
   it('draws the decorations of both sides again for the next pair of models, since Monaco drops the decorations of a model that goes', async () => {
     const originalDecorations = [{ id: 'r', kind: 'finding-danger' as const, startLine: 1, endLine: 1 }];
     const modifiedDecorations = [{ id: 'h', kind: 'hunk-unseen' as const, startLine: 2, endLine: 2 }];

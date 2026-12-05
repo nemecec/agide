@@ -53,6 +53,8 @@ export default defineConfig({
         // Electron wiring of the appearance adapter; the end-to-end theme tests cover it.
         'src/main/appearanceIpc.ts',
         'src/renderer/testing/**',
+        // The Monaco entry points that only the bundle loads (the chunk and its workers), and files of types and re-exports.
+        'src/renderer/editor/{monacoModules,monacoWorkers,index,types}.ts',
       ],
       thresholds: {
         'src/core/**': { statements: 94, branches: 85, functions: 94, lines: 97 },
@@ -74,6 +76,8 @@ export default defineConfig({
         'src/core/mounts/**': { statements: 95, branches: 90, functions: 97, lines: 96 },
         'src/renderer/panes/notes/**': { statements: 93, branches: 82, functions: 96, lines: 95 },
         'src/renderer/panes/mounts/**': { statements: 95, branches: 88, functions: 95, lines: 98 },
+        'src/renderer/editor/**': { statements: 97, branches: 93, functions: 94, lines: 98 },
+        'src/renderer/panes/files/**': { statements: 95, branches: 90, functions: 92, lines: 98 },
         'src/renderer/panes/{inbox/ItemCardExtras.tsx,inbox/CaptureNoteAction.tsx,inbox/RestoreRemovedNotes.tsx,tasks/TaskNoteLinks.tsx,tree/SessionNoteLinks.tsx,tree/createLeaf.ts}': { statements: 97, branches: 93, functions: 99, lines: 99 },
         'src/renderer/panes/{browser/{ExtensionActions,extensionActionsApi}.ts*,browser/extensions/**,settings/ExtensionsSection.tsx,settings/extensions/**}': { statements: 98, branches: 95, functions: 99, lines: 99 },
         // Renderer files with logic that runs in Node or jsdom; the components without a unit test are covered by the end-to-end tests only.

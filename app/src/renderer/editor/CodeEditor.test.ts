@@ -160,6 +160,16 @@ describe('CodeEditor', () => {
     expect(rig.editors, 'a model that goes elsewhere does not rebuild an editor that has its own').toHaveLength(before);
   });
 
+  it('does not wait for a free slot while it has its editor, so a model released elsewhere builds nothing again', async () => {
+    const listen = vi.spyOn(rig.host.models, 'onRelease');
+    await mount(base());
+    expect(listen, 'an editor that has its model does not listen for released slots').not.toHaveBeenCalled();
+    const before = rig.editors.length;
+    const spare = rig.host.models.acquire('agide-file:/spare', { text: '', language: 'plaintext' });
+    await act(async () => spare.holder.release());
+    expect(rig.editors, 'no editor was built again').toHaveLength(before);
+  });
+
   it('gives a note word wrap and no line numbers', async () => {
     await mount(base({ purpose: 'note', language: 'markdown' }));
     expect(editor().options, 'a note').toMatchObject({ wordWrap: 'on', lineNumbers: 'off', stickyScroll: { enabled: false } });

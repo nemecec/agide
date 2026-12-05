@@ -35,7 +35,7 @@ async function launch(): Promise<void> {
   requests = [];
   page.on('console', (message) => {
     const text = message.text();
-    if (text.includes('Content Security Policy') && !text.includes('unsafe-eval')) violations.push(text);
+    if (text.includes('Content Security Policy')) violations.push(text);
   });
   page.on('request', (request) => requests.push(request.url()));
   await expect(page.getByRole('tree', { name: 'Task tree' }), 'the window rendered').toBeVisible();

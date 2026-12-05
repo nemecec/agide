@@ -41,8 +41,7 @@ async function launch(): Promise<void> {
   violations = [];
   page.on('console', (message) => {
     const text = message.text();
-    // The theme store's schema library builds a function at the start of the page and logs one violation for it; any other violation is a failure.
-    if (text.includes('Content Security Policy') && !text.includes('unsafe-eval')) violations.push(text);
+    if (text.includes('Content Security Policy')) violations.push(text);
   });
   await expect(page.getByRole('tree', { name: 'Task tree' }), 'the window rendered').toBeVisible();
   await attachReviewBackend(page, backend!);
@@ -187,7 +186,7 @@ test('reads a changeset in the diff: file list, hunk headers, J and K, M, the dw
   await showFile(0);
   await page.keyboard.press('Shift+J');
   await expect(id('review-file'), 'Shift+J shows the next file').toHaveAttribute('data-file', '1');
-  expect(violations, 'no content security policy violation besides the one of the theme store').toEqual([]);
+  expect(violations, 'no content security policy violation').toEqual([]);
 });
 
 test('comments on a range, keeps typed keys in the composer, sends back with the context, shows the reply, and follows or lapses the thread at the next capture', async () => {

@@ -2,15 +2,16 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { checkParity } from '../../core/commands/parity';
 import { toolsFrom } from '../../core/mcp/tools';
 import { startAppModules, type AppModules } from '../appForTests';
 import { codeOf, ui } from './notesTestKit';
 
 /**
  * What the editor record (0047) looks like in the real module graph and no builder's work changes: the files module after mounts,
- * no tool for the user's file and thread commands, `review_thread` wired to the manager, the send-back preview, and `report_outcome`
- * with its replies. i-editor owns this file. The `not_built` answers of the file commands and of `review_file_text` are in
- * `files.test.ts` (w-files) and `reviewThreads.test.ts` (w-threads), which replace them when they fill the handlers.
+ * the parity rows of the user's file and thread commands, no tool for them, `review_thread` wired to the manager, the send-back
+ * preview, and `report_outcome` with its replies. i-editor owns this file. The handlers of the file commands are tested in
+ * `files.test.ts` (w-files) and the handler of `review_file_text` in `reviewThreads.test.ts` (w-threads).
  */
 
 let dir: string;
@@ -35,6 +36,16 @@ describe('the editor record in the real module graph', () => {
     const running = await start();
     expect(Object.keys(running.services).slice(-2), 'mounts, then files').toEqual(['mounts', 'files']);
     expect(running.services.files.userEdits('sw1', 'worker'), 'no user edits yet').toEqual([]);
+  });
+
+  it('lists the file commands, review_thread and review_file_text in the parity table as UI commands with a reason, and no review_comment', async () => {
+    const running = await start();
+    const report = checkParity(running.commands.list(), toolsFrom(running.commands, 'app', 'default').map((tool) => tool.name));
+    const rows = new Map(report.rows.map((row) => [row.id, row]));
+    const ids = ['file_list_dir', 'file_read', 'file_write', 'file_watch', 'file_unwatch', 'file_user_edits', 'review_thread', 'review_file_text'];
+    for (const id of ids) expect(rows.get(id), `${id} is bound to the UI, no tool, and states why`).toMatchObject({ ui: 'bound', mcp: false, exposed: false, exempt: expect.any(String) });
+    expect(rows.has('review_comment'), 'review_comment is gone').toBe(false);
+    expect(report.missing.filter((id) => ids.includes(id)), 'none of them is a parity gap').toEqual([]);
   });
 
   it('offers no file command, review_file_text or review_thread as a tool', async () => {

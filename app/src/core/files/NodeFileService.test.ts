@@ -135,6 +135,15 @@ describe('NodeFileService beyond the contract', () => {
     vi.useRealTimers();
   });
 
+  it('gives the guard the worktree of the agent as the root, so the worktree of another agent beside it is not reached', async () => {
+    const other = current.harness.worktree('sw1', 'other', { 'secret.ts': 'other agent\n' }, 'done');
+    const sibling = current.dirOf(other).split('/').at(-1) as string;
+    await expect(current.harness.service.read(root, `${sibling}/secret.ts`), 'the name of the other worktree is no path below this root').rejects.toMatchObject({ code: 'not_found' });
+    await expect(current.harness.service.read(root, `../${sibling}/secret.ts`), 'a path that leaves the root is refused').rejects.toMatchObject({ code: 'refused' });
+    const listed = await current.harness.service.listDir(root, '', { showHidden: true });
+    expect(listed.entries.map((entry) => entry.name), 'the listing holds this worktree only').not.toContain(sibling);
+  });
+
   it('leaves the entries named .git out of a worktree listing in any letter case, also with hidden files shown', async () => {
     const listed = await current.harness.service.listDir(root, '', { showHidden: true });
     expect(listed.entries.map((entry) => entry.name), 'the repository directories are not offered').toEqual(['src', 'README.md']);
