@@ -8,7 +8,7 @@ import type { NodeId } from '../tree/types';
  * item with Allow once, for this session, always, or Deny. One broker serves notes and mounts (0044).
  */
 
-export const ACCESS_ACTIONS = ['note.read', 'note.change', 'note.remove', 'mount.read', 'mount.write'] as const;
+export const ACCESS_ACTIONS = ['note.read', 'note.change', 'note.remove', 'mount.read', 'mount.write', 'resource.define'] as const;
 export type AccessAction = (typeof ACCESS_ACTIONS)[number];
 export type AccessScope = 'once' | 'session' | 'always';
 export type AccessDecision = { readonly allow: AccessScope } | { readonly deny: true; readonly message?: string };
@@ -18,6 +18,10 @@ export type AccessCallState = 'waiting' | 'returned' | 'closed';
 export type AccessDelivery = 'none' | 'in_call' | 'notice' | 'stdin' | 'context' | 'read' | 'failed';
 
 export interface AccessTarget {
+  /**
+   * The table of requests also allows the kind `resource`, for `resource.define`. A widening of this type has to handle it in
+   * `keyedTarget`, `accessDedupeKey`, the row mapping of `AccessRequestStore` and `openLabel`, which treat any other kind as a note or a file.
+   */
   readonly kind: 'note' | 'mount';
   /** The note id or the mount id; for a mount never the path. */
   readonly id: string;
@@ -198,6 +202,7 @@ export const ACCESS_ITEM_TEXT: Readonly<Record<AccessAction, string>> = {
   'note.remove': 'asks to remove notes',
   'mount.read': 'asks to read a file in a mount',
   'mount.write': 'asks to write a file in a mount',
+  'resource.define': 'asks to share a resource',
 };
 
 /** The item text of a `mount.read` request that lists a folder. */

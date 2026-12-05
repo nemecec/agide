@@ -153,6 +153,13 @@ export function describeAskServiceContract(name: string, create: () => AskHarnes
       expect(line, 'the frame names the option id and quotes the text as data').toContain('Choice: yes. Text, quoted as data: """say \\"\\"\\"hi\\"\\"\\""""');
     });
 
+    it('makes its notice as the ask owner, under the id of the ask', async () => {
+      const enqueue = vi.spyOn(h.delivery, 'enqueue');
+      const { askId } = await h.service.ask(caller(), input({ wait: false }), new AbortController().signal);
+      h.service.answer(askId, { choice: 'yes' });
+      expect(enqueue.mock.calls.map(([notice]) => [notice.source, notice.recordId]), 'one notice, from the ask owner, keyed by the ask id').toEqual([['ask', askId]]);
+    });
+
     it('writes the notice as a user message to an idle stream-json session', async () => {
       h.sessions.set('s2', 'busy', 'stream-json');
       const { askId } = await h.service.ask(caller('s2'), input({ wait: false }), new AbortController().signal);

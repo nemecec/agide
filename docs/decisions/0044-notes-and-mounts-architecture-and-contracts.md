@@ -1,6 +1,6 @@
 # 0044 Notes and mounts: architecture and contracts
 
-Status: accepted (2026-11-26, with the user's answers and the amendments of section 12; the editor amended on 2026-11-28 by the user's decision for Monaco, section 14 and record 0047; the changes of record 0046, accepted by the user on 2026-12-02, and the contracts step c-notes, section 15; one access request per file of a mount, the user's answer N1 of 2026-12-04, section 17)
+Status: accepted (2026-11-26, with the user's answers and the amendments of section 12; the editor amended on 2026-11-28 by the user's decision for Monaco, section 14 and record 0047; the changes of record 0046, accepted by the user on 2026-12-02, and the contracts step c-notes, section 15; one access request per file of a mount, the user's answer N1 of 2026-12-04, section 17; the grouped card taken by the user's answer N2 of 2026-12-05)
 Date: 2026-11-26
 Proposed by: spike agents (design run `notes-design`), reviewed by an agent that did not write it (`docs/measurements/review-notes-design.md`); decided by the user on 2026-11-26; the amendments of section 12 written by run `decisions-amend`
 Inputs: 0002, 0003, 0005, 0006, 0013, 0015, 0016, 0020, 0021, 0022, 0026, 0029, 0033, 0034, 0035, 0036, 0041, 0042, 0043 (drafted in parallel, read at the end and aligned; its access requests of section 4.10 after the user's decisions); `notes/probes-m6-notes.md` (P50 to P53, design run; P57, run `decisions-amend`), `notes/greenfield-and-libraries.md`; the code in `app/src/core/tree`, `app/src/core/surfaces`, `app/src/core/commands` (`types.ts`, `scope.ts`, `treeCommands.ts`, `surfaceCommands.ts`, `parity.ts`), `app/src/core/inbox` (`inboxMigrations.ts`, `taskCommands.ts`, `SqliteTaskStore.ts`), `app/src/core/browser` (`surfaceType.ts`, `InMemoryObservationService.ts`), `app/src/core/store/Store.ts`, `app/src/main/context.ts`, `app/src/main/modules.ts`, `app/src/renderer/panes` (`SurfacePane.tsx`, `tree/*`, `treeModel.ts`, `tree/AgentRows.tsx`), `app/src/renderer/ui`
@@ -955,6 +955,7 @@ The user answered these questions on 2026-11-26 (the decision page numbered them
 | The user's own removal of a note (finding of 0046), 2026-12-02 | a confirmation that names the notes, for any removal that contains note leaves; no trash for now; built by w-editor (`renderer/panes/tree/removeConfirm.ts` and the removal call site of `renderer/panes/TreePane.tsx`) | yes: not in the design before |
 | The read and list race (found by the review of w-mounts, 2026-12-03) | accepted by the user on 2026-12-03 for reads and listings, as C7 accepted it for writes: the race stays narrowed and is not closed; a native helper for the descriptor's path is a later improvement (section 16) | no |
 | One open request per session and mount (found by the review of w-mounts, 2026-12-03; the decision page called it N1) | answered on 2026-12-04: "Give each file its own card." Each file of a mount gets its own request, card, decision, grant, diff and expiry; the target key of a mount request is the mount and the path (section 17). The user also asked: "can a card ask for multiple files?"; section 17 answers with a design and question N2 | yes: the page's recommendation kept one open request per session and mount, with the per-path key as the alternative (amendment 6) |
+| N2, a grouped card for several files of one mount, 2026-12-05 | answered: yes, build the grouped card after the per-file cards are in use (section 13, question 4, and section 17) | no |
 | The existence oracle with mount access off (finding of 0046), 2026-12-02 | closed in the notes work: only the lexical refusals run before the access request while access is off; applied by c-notes | no |
 
 Amendments, each a decision of this record:
@@ -1207,7 +1208,7 @@ Alternatives, with their cost:
 | A tool that takes a list of paths (`mount_read { paths }`) | about 1 day: the schemas, a result per path under the 40,000-character limit of a tool result, a decision per path inside one request, a list in the stored input | brings the per-file decision back inside one request and changes the stored input; against the user's answer of one request per file; not recommended |
 | A card per file only, no grouping | none | what ships first; the user switches on the mount's agent read access when an agent needs many files |
 
-**What ships first.** Each file has its own card, as the user decided. The grouped card waits for the user's answer to N2 (section 13); when taken, it is a step after i-notes.
+**What ships first.** Each file has its own card, as the user decided. The user took the grouped card on 2026-12-05 (answer N2, section 13); it is a step after i-notes, started once the per-file cards are in use.
 
 ## Consequences
 

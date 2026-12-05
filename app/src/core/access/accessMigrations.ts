@@ -16,8 +16,8 @@ export const accessMigrations: readonly Migration[] = [
       CREATE TABLE access_requests (
         item_id TEXT PRIMARY KEY REFERENCES inbox_items(id) ON DELETE CASCADE,
         session_id TEXT NOT NULL,
-        action TEXT NOT NULL CHECK (action IN ('note.read', 'note.change', 'note.remove', 'mount.read', 'mount.write')),
-        target_kind TEXT NOT NULL CHECK (target_kind IN ('note', 'mount')),
+        action TEXT NOT NULL CHECK (action IN ('note.read', 'note.change', 'note.remove', 'mount.read', 'mount.write', 'resource.define')),
+        target_kind TEXT NOT NULL CHECK (target_kind IN ('note', 'mount', 'resource')),
         target_id TEXT NOT NULL,
         target_path TEXT NOT NULL DEFAULT '',
         target_node_id TEXT NOT NULL,

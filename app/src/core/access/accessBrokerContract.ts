@@ -201,6 +201,13 @@ export function describeAccessBrokerContract(name: string, create: () => AccessH
         });
       });
 
+      it('has app text for the action that defines a resource once an owner registers it', async () => {
+        register('resource.define');
+        raise('resource.define', { target: target('t1') });
+        await flush();
+        expect(h.inbox.list({ kinds: ['approval'] }).find((item) => item.dedupeKey === keyOf('s1', 'resource.define', 't1'))?.message, 'the sentence of the action').toBe('Build s1 asks to share a resource');
+      });
+
       it('joins a second request of the same session, action and target, and gives both calls the result', async () => {
         const fakeRead = register('note.change');
         const first = raise('note.change');
@@ -271,6 +278,7 @@ export function describeAccessBrokerContract(name: string, create: () => AccessH
 
       it('refuses a request for an action nobody handles', async () => {
         expect(await codeOf(() => h.broker.request(caller(), 'mount.write', target('m', 'mount'), {}, new AbortController().signal)), 'no owner, no request').toBe('invalid');
+        expect(await codeOf(() => h.broker.request(caller(), 'resource.define', target('r1'), {}, new AbortController().signal)), 'a resource definition has no owner until one registers').toBe('invalid');
       });
     });
 
@@ -419,6 +427,17 @@ export function describeAccessBrokerContract(name: string, create: () => AccessH
         expect(accessNoticeLine(id), 'the notice holds the id and fixed words only').toBe(`Access request ${id} was decided. Read it with access_request_result.`);
         expect(record(id).delivery, 'the notice is the delivery').toBe('notice');
         expect(record(id).performed, 'performed is recorded').toBe(true);
+      });
+
+      it('makes its notice as the access owner, under the id of the request', async () => {
+        register('note.change');
+        h.settings.waitSeconds = 0;
+        raise('note.change');
+        await flush();
+        const id = pendingId();
+        const enqueue = vi.spyOn(h.delivery, 'enqueue');
+        await h.broker.decide(id, { allow: 'once' });
+        expect(enqueue.mock.calls.map(([notice]) => [notice.source, notice.recordId]), 'one notice, from the access owner, keyed by the request id').toEqual([['access', id]]);
       });
 
       it('announces a decision made while the session is busy as context for the next prompt', async () => {

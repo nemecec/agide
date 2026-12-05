@@ -352,12 +352,13 @@ Delivery:
 - The `additionalContext` frame is app text with the user's answer quoted: `The user answered your inbox question <askId>. Choice: <option id or none>. Text, quoted as data: """<user text>"""`. The option id is agent text limited to `[a-z0-9_-]`; the question and labels are never repeated in it.
 - `inbox_ask_result` answers `not_found` for an ask of another session, as for an unknown id.
 - At most `ASK_OPEN_PER_SESSION` open asks; another answers `limit_reached`. Answers are counted against no rate; asks count towards the `inbox_post` rate.
-- The delivery of the table above is one planner (`NoticeDelivery`, `core/inbox/delivery/`), shared with the access requests of section 4.10. It takes a record id, the fixed notice line and the fixed context line, both made by the app from the record id, and reports `in_call`, `notice`, `stdin`, `context` or `failed`; it never takes agent text.
+- The delivery of the table above is one planner (`NoticeDelivery`, `core/inbox/delivery/`), shared with the access requests of section 4.10. It takes a record id, the fixed notice line and the fixed context line, both made by the app from the record id, and reports `in_call`, `notice`, `stdin`, `context` or `failed`; it never takes agent text. The services that use it never share a record id (the queue is keyed by it): ask ids and access request ids are inbox item ids, and a service without an inbox item prefixes its ids. A notice names its service in the optional `source` (`ask`, `access` or `coord`); record 0050 adds the third user.
 
 ```ts
 // core/inbox/delivery/types.ts
 export interface Notice {
-  readonly recordId: string;                      // ask id or access request id, an app id
+  readonly recordId: string;                      // ask id or access request id, an app id; unique across owners
+  readonly source?: 'ask' | 'access' | 'coord';   // the service that made the notice
   readonly sessionId: SessionId;
   readonly noticeLine: string;                    // typed into an idle PTY, or a stdin user message
   readonly contextLine: string;                   // UserPromptSubmit additionalContext
@@ -552,14 +553,14 @@ Which refusals become a request, and which stay refusals:
 Types (`core/access/types.ts`):
 
 ```ts
-export const ACCESS_ACTIONS = ['note.read', 'note.change', 'note.remove', 'mount.read', 'mount.write'] as const;
+export const ACCESS_ACTIONS = ['note.read', 'note.change', 'note.remove', 'mount.read', 'mount.write', 'resource.define'] as const;
 export type AccessAction = (typeof ACCESS_ACTIONS)[number];
 export type AccessScope = 'once' | 'session' | 'always';
 export type AccessDecision = { readonly allow: AccessScope } | { readonly deny: true; readonly message?: string };
 export type AccessDenyReason = 'user' | 'stale' | 'conflict' | 'scope' | 'failed';
 
 export interface AccessTarget {
-  readonly kind: 'note' | 'mount';
+  readonly kind: 'note' | 'mount';     // the table also allows 'resource'; the type widens with the handler of `resource.define` (0050)
   readonly id: string;                 // note id or mount id; for a mount, never the path
   readonly nodeId: NodeId;             // its leaf: folder scope, the item's link
   readonly path?: string;              // mount targets only: the lexical path (0044 section 17); '' is the root and the file of a one-file mount
@@ -674,8 +675,8 @@ Store (module `access`, migration 1, after `inbox`; checked against `node:sqlite
 CREATE TABLE access_requests (
   item_id TEXT PRIMARY KEY REFERENCES inbox_items(id) ON DELETE CASCADE,   -- the request id is the item id
   session_id TEXT NOT NULL,
-  action TEXT NOT NULL CHECK (action IN ('note.read', 'note.change', 'note.remove', 'mount.read', 'mount.write')),
-  target_kind TEXT NOT NULL CHECK (target_kind IN ('note', 'mount')),
+  action TEXT NOT NULL CHECK (action IN ('note.read', 'note.change', 'note.remove', 'mount.read', 'mount.write', 'resource.define')),
+  target_kind TEXT NOT NULL CHECK (target_kind IN ('note', 'mount', 'resource')),
   target_id TEXT NOT NULL,
   target_path TEXT NOT NULL DEFAULT '',                                      -- the lexical path of a mount request; '' for a note and for the root of a mount
   target_node_id TEXT NOT NULL,

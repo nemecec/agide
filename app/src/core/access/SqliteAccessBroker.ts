@@ -483,6 +483,7 @@ export class SqliteAccessBroker implements AccessBroker {
     if (record.delivery === 'failed') return;
     this.options.delivery.enqueue({
       recordId: requestId,
+      source: 'access',
       sessionId: record.sessionId,
       noticeLine: accessNoticeLine(requestId),
       contextLine: accessContextLine(requestId),

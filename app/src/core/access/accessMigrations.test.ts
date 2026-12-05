@@ -40,6 +40,23 @@ describe('access migration 1', () => {
     expect(refused(fresh(), 'note.erase', 'pending', null, null, null, null), 'an unknown action').toBe(true);
   });
 
+  it('takes the action that defines a resource on a resource target and refuses a target kind that does not exist', () => {
+    const insert =
+      "INSERT INTO access_requests (item_id, session_id, action, target_kind, target_id, target_node_id, input, offered, call_state, created_at, expires_at) VALUES ('r1', 's', ?, ?, 'x', 'node', '{}', '[\"once\"]', 'waiting', 't', 't2')";
+    const taken = (action: string, kind: string): boolean => {
+      try {
+        fresh().prepare(insert).run(action, kind);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    expect(taken('resource.define', 'resource'), 'a definition request on a resource').toBe(true);
+    expect(taken('note.read', 'resource'), 'the target kind is not tied to one action').toBe(true);
+    expect(taken('resource.define', 'device'), 'an unknown target kind').toBe(false);
+    expect(taken('resource.erase', 'resource'), 'an unknown action on a resource').toBe(false);
+  });
+
   it('keeps the decision time with the state and limits the message', () => {
     expect(refused(fresh(), 'note.read', 'pending', null, null, null, 't'), 'a pending request with a decision time').toBe(true);
     expect(refused(fresh(), 'note.read', 'denied', null, 'user', null, null), 'a decided request without a time').toBe(true);

@@ -398,6 +398,7 @@ export class InMemoryAccessBroker implements AccessBroker {
     this.emit(row);
     this.options.delivery.enqueue({
       recordId: row.requestId,
+      source: 'access',
       sessionId: row.sessionId,
       noticeLine: accessNoticeLine(row.requestId),
       contextLine: accessContextLine(row.requestId),

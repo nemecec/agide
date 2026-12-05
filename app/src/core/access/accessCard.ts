@@ -12,6 +12,7 @@ export const ACCESS_CARD_TITLE: Readonly<Record<AccessAction, string>> = {
   'note.remove': 'The agent asks to remove these notes.',
   'mount.read': 'The agent asks to read this file or list this folder.',
   'mount.write': 'The agent asks to write this file in the mount.',
+  'resource.define': 'The agent asks to share a resource.',
 };
 
 /** What "Allow for this session" lets the session do, next to the button. */
@@ -21,6 +22,7 @@ export const SESSION_HINT: Readonly<Record<AccessAction, string>> = {
   'note.remove': '',
   'mount.read': 'Later listings and reads of this path by this session need no card until the session ends.',
   'mount.write': 'Later writes of this session to this file apply without a card until the session ends or the mount turns read-only.',
+  'resource.define': '',
 };
 
 /** The setting that "Allow always" changes, next to the button. */
@@ -30,6 +32,7 @@ export const ALWAYS_HINT: Readonly<Record<AccessAction, string>> = {
   'note.remove': '',
   'mount.read': "Sets the mount's agent access to read.",
   'mount.write': '',
+  'resource.define': '',
 };
 
 export const READ_ONLY_WRITE_HINT = 'This mount is read-only. Agide performs this one write; the mount stays read-only.';
@@ -136,6 +139,7 @@ const GRANT_ACTION: Readonly<Record<AccessAction, string>> = {
   'note.remove': 'Remove notes',
   'mount.read': 'Read or list a path',
   'mount.write': 'Write a file',
+  'resource.define': 'Share a resource',
 };
 
 /** The action column of the grants table: what the session may do, or what it is refused without a card. */

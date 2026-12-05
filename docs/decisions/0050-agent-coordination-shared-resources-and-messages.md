@@ -1,8 +1,8 @@
 # 0050 Agent coordination: shared resources and messages
 
-Status: proposed
+Status: accepted (2026-12-05, with the user's answers and the amendments of section 14; the two changes to the milestone 6 contracts of section 6 are applied)
 Date: 2026-12-04
-Proposed by: design run `agent-coord` (an agent); to be reviewed by an agent that did not write it (0003)
+Proposed by: design run `agent-coord` (an agent); to be reviewed by an agent that did not write it (0003); decided by the user on 2026-12-05
 Inputs: 0003, 0005, 0013, 0015, 0017, 0021, 0022, 0027, 0028, 0029, 0035, 0037, 0038, 0039, 0040, 0041, 0043 (with the contracts of c-m6 in `app/src`), 0044, 0049; `notes/swarm-orchestration.md`, `notes/probes-m3-isolation.md`, `notes/probes-m6-credential-proxy.md`, `notes/probes-m6-r21.md`; the measurements of this run (section 12, `docs/measurements/agent-coord.md`); the code in `app/src/core/commands` (`types.ts`, `scope.ts`), `app/src/core/mcp` (`grants.ts`, `types.ts`), `app/src/core/session/types.ts`, `app/src/core/events/index.ts`, `app/src/core/inbox` (`types.ts`, `inboxMigrations.ts`, `text.ts`, `delivery/types.ts`), `app/src/core/access/types.ts`, `app/src/core/swarm` (`manager/inputs.ts`, `manager/callerView.ts`, `manager/PersistentSwarmManager.ts`), `app/src/core/agents` (`AgentsController.ts`, `settings.ts`), `app/src/core/isolation/srtSettings.ts`, `app/src/main/modules.ts`. The files that the builders of milestone 6 step 2 write now were read for their contracts only.
 
 ## Context
@@ -69,11 +69,11 @@ Leases are cooperative. The app can stop no write and no `docker run`; a lease b
 | Leases on another machine (remote backends) | no | no | designed only | apps of 0033, a target |
 | Control of the CLI's own cross-session channel in sessions that Agide launches | no | the launch setting, if P85 finds one | yes | P85, question 6 |
 
-Recommendation: B. The disk case of this session needs only A; B adds the second idea at a moderate cost and with the security rules of section 9 in place before agents start to rely on the channel. The helper fits test runs best, since the lease then lives as long as the run; it follows B after P86 shows which providers can reach it.
+Decided on 2026-12-05: B, with leases across profiles on one machine in the slice and a trust setting per sender for messages; section 14 lists the amendments. Recommendation was: B. The disk case of this session needs only A; B adds the second idea at a moderate cost and with the security rules of section 9 in place before agents start to rely on the channel. The helper fits test runs best, since the lease then lives as long as the run; it follows B after P86 shows which providers can reach it.
 
-### 4. Amendments of earlier records (proposed, not applied)
+### 4. Amendments of earlier records (accepted)
 
-These sentences change if the user accepts this record; the contract step of section 7 applies them in place, each with a pointer to this record. The records of milestone 6 are not edited now, since builders read them while they work.
+These sentences change; the contract step of section 7 applies them in place, each with a pointer to this record. The two rows that concern `NoticeDelivery` and `ACCESS_ACTIONS` are applied in the code and in 0043 (section 6).
 
 | Record and statement | Amendment | Reason |
 |---|---|---|
@@ -147,6 +147,7 @@ export interface ResourceDefinition {
   readonly defaultHoldMinutes: number;           // 30
   readonly maxHoldMinutes: number;               // 120
   readonly idleReleaseMinutes: number | null;    // 5; null: never released for idleness
+  readonly yieldGraceMinutes: number | null;     // 2; how long a holder asked to release or renew has to reply; null: the lease ends at once (section 14, amendment 2)
   readonly folderId: NodeId | null;              // null: every session of the profile; else the sessions within the folder
   readonly rank: number;                         // the order in the settings, the pane and resource_list
   readonly builtin: boolean;
@@ -191,6 +192,7 @@ export interface Lease {
   readonly claimBy?: string;                     // offered: the lease passes on after this time
   readonly grantedAt?: string;
   readonly expiresAt?: string;                   // held: grantedAt plus the hold
+  readonly yieldAskedAt?: string;                // held: the holder was asked to release or renew (section 14, amendment 2)
   readonly endedAt?: string;
   readonly reportedUse?: number;                 // counted: what the holder says it has used so far
   readonly userMessage?: string;                 // the user's text with a force release, at most 500 characters
@@ -237,7 +239,7 @@ Rules:
 - **Wait in the call.** `acquire` waits up to `waitSeconds` (default and maximum `coord.waitSeconds`, 115, for the reason of 0043 section 4.10 step 4). Granted in time: `granted`. Else `queued` with the lease id and the app note "Others hold this resource. You will be told when it is yours; then call resource_lease_status to take it." The request keeps its place; an abort of the call (`notifications/cancelled`, an Esc) keeps it too.
 - **Offer and claim.** When a queued request reaches the head and fits, its parts are reserved and the lease becomes `offered`. The notice of section 5.6 goes out; the claim window (`coord.claimSeconds`, 120) starts when the notice is delivered (`onDelivered`), with an outer limit of `coord.offerMinutes` (10) after the offer, so a session busy in a long turn is not passed over at once. `resource_lease_status` on an offered lease claims it (`held`). A lapsed offer ends `claim_lapsed` and the next request is offered. `resource_release` on a queued or offered lease withdraws it (`released`, with no grant time).
 - **Hold and renew.** A grant holds for `defaultHoldMinutes` or the requested minutes, up to `maxHoldMinutes`. `resource_renew` extends the hold up to `maxHoldMinutes` after the grant at any time, and beyond it only while no request waits for any of the lease's resources; a renewal past the maximum moves the expiry to at most `defaultHoldMinutes` after the renewal, so a request that starts to wait is served within that time even from a holder that renews without end. At expiry the lease ends `max_hold` and the holder gets the end notice.
-- **Idle rule.** A lease ends `idle` when its session has been `idle` for `idleReleaseMinutes` with no open background task while a request waits for one of its resources. A session whose turn ended while holding a lease has finished or waits for the user; a background task (a test run started with `run_in_background`) keeps the lease. The background tasks come from the `background_tasks` stream event (stream-json) and the `Stop` payload (PTY), see section 6.
+- **Idle rule.** A lease ends `idle` when its session has been `idle` for `idleReleaseMinutes` with no open background task while a request waits for one of its resources. A session whose turn ended while holding a lease has finished or waits for the user; a background task (a test run started with `run_in_background`) keeps the lease. The background tasks come from the `background_tasks` stream event (stream-json) and the `Stop` payload (PTY), see section 6. The user's answers add a step before the end: the holder is asked to release or renew first (section 14, amendment 2).
 - **End with the session.** `session.exited` and `session.closed` end every lease of the session (`session_ended`) and drop its queued request. A resumed session starts without leases.
 - **App restart.** Leases live in memory, as access grants do (0043 section 4.10): sessions end with the app, so the state ends with it. Ended leases are written to `coord_lease_log` for the pane's history (7 days).
 - **Counted books.** For a measured disk resource, `available = measured free − floor − Σ outstanding`, where `outstanding = max(0, amount − reportedUse)` over the held and offered leases. A holder that reports its use shrinks its own outstanding part, so its writes are not counted twice; without a report the full amount counts until release, which is conservative. For a fixed capacity, `available = capacity − Σ amount`. `app-agents` reads the live count against the cap.
@@ -439,7 +441,7 @@ Errors: `invalid_input`, `not_found`, `out_of_scope`, `limit_reached` and `refus
 
 #### 5.10 Settings
 
-`ProfileSettings.coord`: `waitSeconds` 115 (0 to 115), `claimSeconds` 120, `offerMinutes` 10, `diskPollSeconds` 5, `dockerPollSeconds` 60, `waitAlertMinutes` 15, `messages.retentionDays` 7, `messages.enabled` true (B). `review.checkDiskMiB` 2,048 is a review setting that i-coord adds.
+`ProfileSettings.coord`: `waitSeconds` 115 (0 to 115), `claimSeconds` 120, `offerMinutes` 10, `diskPollSeconds` 5, `dockerPollSeconds` 60, `waitAlertMinutes` 15, `messages.retentionDays` 7, `messages.enabled` true (B), `trustedSenders` (leaf ids, default none) and `cliCrossSession` (default off); section 14 explains both. `yieldGraceMinutes` is a field of the resource definition (section 5.2). `review.checkDiskMiB` 2,048 is a review setting that i-coord adds.
 
 Inbox items (no new kind; origins `coord:*`, source `app`, `textAuthor: 'app'`):
 
@@ -492,9 +494,9 @@ P86 runs the helper under each provider before it is built.
 
 `coord (tree, profile, sessions, inbox, mcp, delivery, agents, swarm)` comes after `swarm` and right before `review`: it uses the shared `NoticeDelivery` that `main/modules.ts` creates for `ask` and `access`, posts inbox items, reads the live app-started count of `agents` for `app-agents` and the swarm facts (callers, agents, `messaging`) and the starting sessions for the message scope, and must exist before `review`, whose check executor books through `AppLeases`. Nothing before it needs `coord` in B; swarm and task starts that book through `AppLeases` (C) would need a late connection, as `review.connectUserEdits` does. Dispose runs in reverse: the module ends app holders (`app_stopped`) and writes the log before the session module disposes.
 
-### 6. Hooks for the contracts of 0043 now (proposals for the user)
+### 6. Hooks for the contracts of 0043 now
 
-These are small changes that would let this record land later without a migration or a contract break. They are proposals: this run does not edit 0043 or `app/src`. Each says what it costs if it waits.
+These are small changes that let this record land later without a migration or a contract break. Each says what it costs if it waits. The user took the first two rows on 2026-12-05 (answer R8); they are applied in `app/src` and in 0043 sections 4.4 and 4.10. The other rows come with the contract step.
 
 | Hook | Change now | Cost if it waits |
 |---|---|---|
@@ -505,7 +507,7 @@ These are small changes that would let this record land later without a migratio
 | Event names | reserve `coord.*` on the app bus | none |
 | The `untrusted-data` block | move `untrustedBlock` and `quotedValue` from `core/swarm/manager/inputs.ts` to a shared module | none; a move later touches one swarm file |
 
-Recommendation: take the access action and the record id rule now (question 8); the rest can wait for the contract step of this record.
+Taken now (question 8): the access action and the record id rule. The access migration was edited in place, since migrations record a version number only and no profile database had applied it. The TypeScript type of the access target kind keeps `note` and `mount`; the step that registers the `resource.define` handler widens it together with the card. The rest waits for the contract step of this record.
 
 ### 7. Builder tasks
 
@@ -630,6 +632,8 @@ Not verified: everything the probes above ask; whether Docker Desktop's disk ima
 
 ### 13. Questions for the user
 
+The user answered on 2026-12-05; section 14 holds the answers. The questions stay here as asked.
+
 1. Scope: build B first (leases for exclusive and counted resources with free disk built in, the app's checks in the same queue, a resources pane, and messages between sessions as data), with the helper for scripts, leases across profiles and remote resources later? Recommendation: yes; A (leases only, about 4.5 to 5.75 days) if you want the disk case first and the messages later. B is about 6.5 to 8.5 days.
 2. Agents of one swarm messaging each other: today a worker cannot reach its siblings, as a defence against one agent steering another. Keep that as the default and let a swarm definition switch it on (`messaging: 'swarm'`)? Recommendation: yes.
 3. A message from another agent is data, never an instruction: the receiver is told so in every read, the text arrives in a tagged block, and no message can approve, answer or decide anything. Your own instructions to an agent ("act on what the orchestrator tells you") can still make it follow messages. Recommendation: yes, as the default with no per-sender trust setting.
@@ -640,10 +644,45 @@ Not verified: everything the probes above ask; whether Docker Desktop's disk ima
 8. Small changes to the milestone 6 contracts now, before the access migration is deployed: the access action `resource.define` with target kind `resource`, and the rule that notice record ids are unique across asks, access requests and coordination (section 6). Recommendation: yes; the first otherwise costs a table rebuild later.
 9. Placement in your order of work: after milestone 6 and the notes integration, before apps (0033)? Recommendation: yes; it is independent of apps, and the disk case recurs in every parallel build.
 
+### 14. Decisions and differences
+
+The user answered the questions of section 13 on a decision page on 2026-12-05, with two comments. Question N2 of the same page belongs to 0044, which records it.
+
+| Question | Answer | Differs from the recommendation |
+|---|---|---|
+| 1. Scope of the first slice | B: leases and messages | no |
+| 2. Agents of one swarm messaging each other | siblings stay apart by default; a swarm can switch sibling messaging on | no |
+| 3. Messages are data | yes, and a trust setting per sender is added | yes: the recommendation had no trust setting (amendment 1) |
+| 4. Who defines resources | the user; agents may propose later | no |
+| 5. Idle holders | yes, 5 minutes, adjustable per resource; the idle session is asked before its lease ends (the user's comment, amendment 2) | no, with an addition |
+| 6. The CLI's own cross-session messaging | probe it and, if the CLI has a setting for it, turn it off by default, with a switch per profile | no |
+| 7. Across profiles and machines | leases across profiles are in the first slice | yes: the recommendation put them later (amendment 3) |
+| 8. Small changes to the milestone 6 contracts | yes, both now | no |
+| 9. Place in the order of work | after milestone 6 and the notes integration, before apps (0033) | no |
+
+The user's comment on resources: a remote resource does not have to be remote. It only coordinates access to something that sits elsewhere, for example a test device that is used for integration tests and experiments: declared as a resource, agent sessions coordinate around it. Nothing new is needed for this. A definition is a name, a kind and an amount (section 5.2), and what it stands for is the user's to say; Agide never reaches the thing. The remote backend of section 5.13 stays designed only and matters only for a resource that sessions of another machine must also respect.
+
+Amendments, each a decision of this record:
+
+1. A trust setting per sender (answer 3). A message is still data: it never approves, answers or decides anything, and no setting changes that. What the setting changes is the line that frames the data for the receiver. A sender is a session, named by its leaf of the tree; its level is `data` (the default) or `trusted`. For a `trusted` sender the untrusted-data block carries one more fixed app line that says the user marked the sender as trusted, so the receiver may treat the request in the message like a request of its caller; the block, the quoting and the limits stay. The setting never widens the scope rule of section 5.5: it applies only to senders that may message the receiver. The user sets it per sender in the Messages tab of the pane and in the profile settings (`coord.trustedSenders`, a list of leaf ids bounded like the other lists; an entry whose leaf is gone is dropped). Reason: the user's answer, with the default and the gates of the record kept.
+2. Asking before a lease ends (answer 5 and the comment: the idle session is asked whether it can release the lease or still needs it, and a lease is not to end without the session being told and asked to yield where that is possible). The idle rule and the hold maximum of section 5.3 start with a yield request. When a request waits and the lease has been idle for `idleReleaseMinutes` with no open background task, or has reached `maxHoldMinutes`, the app sets `yieldAskedAt` on the lease and sends the holder a fixed notice through `NoticeDelivery` that says another session waits for the resource and names the two replies: `resource_release` when the holder is done and `resource_renew` when it still needs the resource. The notice reaches an idle session as a line and starts a turn. The reply decides: a release grants the waiter; a renewal keeps the lease for at most `defaultHoldMinutes`, shows the waiter that the holder still needs it, and the holder is asked again at the next expiry; no reply within `yieldGraceMinutes` (default 2, adjustable per resource, `null` for no grace) ends the lease `idle` or `max_hold`, and the holder gets the end notice at its next turn. Nothing is asked when no one can answer: the end with the session (`session_ended`) is at once, and so is the user's own Release in the pane, which tells the holder afterwards. A session whose notice failed to deliver is treated as one that did not reply. The notice ids of a lease are `lease_<uuid>` for the offer and the end and `yield:<lease id>` for the yield request, so no id is shared (section 6). Reason: the user's comment.
+3. Leases across profiles in the first slice (answer 7). The first bullet of section 5.13 (the lock directory) moves from C into B as its own builder step, `w-lockdir`, with its own contract suite. The mechanism is measured first (probe P89), because Node's `fs` has no `flock`: what the design needs is a lock that the operating system gives up when its process dies (M7), and the probe finds the way to get it in Node. The other bullet of section 5.13, leases on another machine, stays designed only. Reason: the user's answer.
+4. The CLI's cross-session channel (answer 6). P85 runs before the contract step finishes. If the CLI has a setting that refuses inbound and outbound messages between sessions, the launch of every session that Agide starts turns it off, and the profile settings gain a switch (`coord.cliCrossSession`, default off) that turns it on again. If the CLI has no such setting, the row of 0022 section 7 says so and the question returns to the user.
+5. The order of work (answer 9). The slice follows the notes integration and comes before apps. Milestone 6, the notes integration, the extensions slice and the editor integration are on `main`, so c-coord starts after the two small changes of milestone 6.
+
+Differences of the plan:
+
+| Item | Record | Now | Reason |
+|---|---|---|---|
+| The two milestone 6 changes (section 6) | proposals | applied: `resource.define` in `ACCESS_ACTIONS` with its item text and card texts, in the `action` CHECK; `resource` in the `target_kind` CHECK; the rule that notice record ids are unique, with an optional `source` on `Notice` that the ask and access owners set | answer R8 |
+| Estimates of section 10 | B 6.5 to 8.5 days | about 8.5 to 11.5 days: `w-lockdir` 1.5 to 2 (moved from C), the trust setting 0.25 to 0.5, the yield request 0.25 to 0.5 | amendments 1 to 3 |
+| Builder tasks of section 7 | c-coord, w-leases, w-messages, w-coord-ui, i-coord | adds `w-lockdir` (owns `core/coord/lockdir/**`, in parallel with w-leases) | amendment 3 |
+| Probes of section 12 | P85 to P88 | adds P89, the lock that dies with its process, in Node | amendment 3 |
+
 ## Consequences
 
-- If accepted, a module `coord` joins the module graph after `swarm` and before `review`; the profile database gains module `coord`; the profile settings gain `coord`; `docs/parity.md` gains the commands of section 5.8; the app's checks wait in the same queue as agents.
+- A module `coord` joins the module graph after `swarm` and before `review`; the profile database gains module `coord`; the profile settings gain `coord`; `docs/parity.md` gains the commands of section 5.8; the app's checks wait in the same queue as agents.
 - Agents get tools to see shared resources, wait for them and release them, and, with B, to message the sessions their scope and their swarm allow; messages reach them only as tool results in untrusted-data blocks.
 - 0037, 0040, 0041, 0043, 0022 and the module order are amended as section 4 lists, by the contract step, after the user's decision.
-- Nothing in milestone 6 changes unless the user takes the hooks of section 6.
+- Milestone 6 changed by the two hooks of section 6 and nothing else.
 - Not verified: section 12.

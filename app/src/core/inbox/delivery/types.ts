@@ -9,9 +9,18 @@ import type { LaunchPath, SessionId, SessionStatus } from '../../session/types';
 
 export type NoticeDeliveryKind = 'notice' | 'stdin' | 'context' | 'failed';
 
+/** The service that made a notice. */
+export type NoticeSource = 'ask' | 'access' | 'coord';
+
 export interface Notice {
-  /** An ask id or an access request id: an id the app made. */
+  /**
+   * The id of the record the notice announces, an id the app made. The planner keys its queue by this id and a second notice
+   * of an id replaces the first, so the services that use the planner never share an id: ask ids and access request ids are inbox
+   * item ids, and a service without an inbox item gives its ids a prefix of its own.
+   */
   readonly recordId: string;
+  /** Which service made the notice. The planner does not branch on it. */
+  readonly source?: NoticeSource;
   readonly sessionId: SessionId;
   /** Typed into an idle PTY, or a stdin user message. */
   readonly noticeLine: string;

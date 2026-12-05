@@ -193,6 +193,7 @@ export class InMemoryAskService implements AskService {
     this.emit(row);
     this.options.delivery.enqueue({
       recordId: row.askId,
+      source: 'ask',
       sessionId: row.sessionId,
       noticeLine: askNoticeLine(row.askId),
       contextLine: askContextLine({ askId: row.askId, ...(row.answer === undefined ? {} : { answer: row.answer }) }),

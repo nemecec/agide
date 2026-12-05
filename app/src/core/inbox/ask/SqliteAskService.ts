@@ -259,6 +259,7 @@ export class SqliteAskService implements AskService {
     if (row.delivery !== 'queued') this.setDelivery(askId, 'queued');
     this.options.delivery.enqueue({
       recordId: askId,
+      source: 'ask',
       sessionId: row.session_id,
       noticeLine: askNoticeLine(askId),
       contextLine: askContextLine({ askId, answer: answerOf(row) }),
