@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { EXTENSION_CATALOG } from './catalog';
 import { REFUSAL_TEXT_LIMIT, manifestProblem } from './schemas';
 import { addedPermissions, compareVersions, cutAtCharacter, isDottedVersion, permissionKey, refusalsOf, summarize } from './manifestRules';
+import { BROWSER_NAMES, sourceKindOf, type ProfileBrowser } from './profileBrowsers';
 import type { ResolvedExtensionSettings } from './settings';
 import { fileTreeHash, folderTreeHash, isLeftOutOfCopy, isSourceMap, skipsHashCheck } from './treeHash';
 import {
@@ -18,14 +19,11 @@ import {
   type PermissionSummary,
   type RowRequest,
   type StartChecks,
-  type UpdateOffer,
   type Verification,
-  type WebStoreCheck,
-  type WebStoreDownloader,
-  type WebStoreUpdate,
 } from './types';
+import { compareCandidates, newerOffers } from './updateOffers';
 
-/** An entry of a simulated Chrome version folder: the text or the bytes of a file, or something that is not a regular file. */
+/** An entry of a simulated version folder of a browser profile: the text or the bytes of a file, or something that is not a regular file. */
 export type FixtureEntry = string | Uint8Array | { readonly link: string } | { readonly fifo: true };
 
 const isFileEntry = (entry: FixtureEntry): entry is string | Uint8Array => typeof entry === 'string' || entry instanceof Uint8Array;
@@ -38,26 +36,28 @@ const isFileEntry = (entry: FixtureEntry): entry is string | Uint8Array => typeo
  */
 export type ContentsKind = 'signed' | 'bad_signature' | 'unsigned' | 'absent' | 'other_version' | 'other_item';
 
-export interface ChromeVersionSpec {
+export interface BrowserVersionSpec {
+  /** `chrome` by default. */
+  readonly browser?: ProfileBrowser;
   readonly extensionId?: ExtensionId;
   readonly profileFolder: string;
-  /** The name Chrome's `Local State` shows for the profile. */
+  /** The name the browser's `Local State` shows for the profile. */
   readonly profileName?: string;
   readonly version: string;
-  /** When Chrome wrote the version folder: the folder's modification time, which a harness over a disk sets with `utimes`, because birth and change times cannot be set. */
+  /** When the browser wrote the version folder: the folder's modification time, which a harness over a disk sets with `utimes`, because birth and change times cannot be set. */
   readonly writtenAt?: string;
   readonly files: Readonly<Record<string, FixtureEntry>>;
   /** `signed` by default. The payload is built from `files` when the version is added; later changes are not in it. */
   readonly contents?: ContentsKind;
 }
 
-/** What a test changes in a simulated Chrome data folder. */
-export interface ChromeFixture {
+/** What a test changes in the simulated data folders of the browsers. A method without a browser means Chrome. */
+export interface BrowserFixture {
   /** Adds a version folder. The scan reports `spec.writtenAt` as the folder's modification time, so a harness over a disk gives the folder that time. */
-  add(spec: ChromeVersionSpec): void;
+  add(spec: BrowserVersionSpec): void;
   /** Another program changes or adds a file of a version folder; the payload of `verified_contents.json` is not updated. */
-  write(profileFolder: string, version: string, path: string, content: string | Uint8Array): void;
-  remove(profileFolder: string, version: string, path: string): void;
+  write(profileFolder: string, version: string, path: string, content: string | Uint8Array, browser?: ProfileBrowser): void;
+  remove(profileFolder: string, version: string, path: string, browser?: ProfileBrowser): void;
 }
 
 interface Payload {
@@ -68,19 +68,19 @@ interface Payload {
   readonly signature: 'valid' | 'invalid' | 'missing';
 }
 
-interface ChromeVersion {
-  readonly spec: ChromeVersionSpec;
+interface BrowserVersion {
+  readonly spec: BrowserVersionSpec & { readonly browser: ProfileBrowser; readonly extensionId: ExtensionId };
   readonly entries: Map<string, FixtureEntry>;
   readonly payload: Payload | undefined;
 }
 
-/** A simulated Chrome data folder: profile folders with version folders, as `scan` and `importFromChrome` read them. */
-export class InMemoryChromeData implements ChromeFixture {
-  private readonly versions: ChromeVersion[] = [];
+/** The simulated data folders of Chrome and Ardia: profile folders with version folders, as `scan` and `importFromProfile` read them. */
+export class InMemoryBrowserData implements BrowserFixture {
+  private readonly versions: BrowserVersion[] = [];
 
   constructor(private readonly defaultId: ExtensionId) {}
 
-  add(spec: ChromeVersionSpec): void {
+  add(spec: BrowserVersionSpec): void {
     const id = spec.extensionId ?? this.defaultId;
     const entries = new Map(Object.entries(spec.files));
     const kind = spec.contents ?? 'signed';
@@ -88,50 +88,43 @@ export class InMemoryChromeData implements ChromeFixture {
     for (const [path, entry] of entries) if (isFileEntry(entry) && !path.startsWith('_metadata/')) files.set(path, fileTreeHash(Buffer.from(entry)));
     const payload: Payload | undefined =
       kind === 'absent' ? undefined : { itemId: kind === 'other_item' ? 'p'.repeat(32) : id, itemVersion: kind === 'other_version' ? `${spec.version}.1` : spec.version, files, signature: kind === 'unsigned' ? 'missing' : kind === 'bad_signature' ? 'invalid' : 'valid' };
-    this.versions.push({ spec: { ...spec, extensionId: id }, entries, payload });
+    this.versions.push({ spec: { ...spec, browser: spec.browser ?? 'chrome', extensionId: id }, entries, payload });
   }
 
-  write(profileFolder: string, version: string, path: string, content: string | Uint8Array): void {
-    this.find(profileFolder, version).entries.set(path, content);
+  write(profileFolder: string, version: string, path: string, content: string | Uint8Array, browser: ProfileBrowser = 'chrome'): void {
+    this.find(browser, profileFolder, version).entries.set(path, content);
   }
 
-  remove(profileFolder: string, version: string, path: string): void {
-    this.find(profileFolder, version).entries.delete(path);
+  remove(profileFolder: string, version: string, path: string, browser: ProfileBrowser = 'chrome'): void {
+    this.find(browser, profileFolder, version).entries.delete(path);
   }
 
-  /** Every version folder of every profile. */
-  list(): readonly ChromeVersion[] {
+  /** Every version folder of every profile of every browser. */
+  list(): readonly BrowserVersion[] {
     return this.versions;
   }
 
-  lookup(extensionId: ExtensionId, profileFolder: string, version: string): ChromeVersion | undefined {
-    return this.versions.find((entry) => entry.spec.extensionId === extensionId && entry.spec.profileFolder === profileFolder && entry.spec.version === version);
+  lookup(browser: ProfileBrowser, extensionId: ExtensionId, profileFolder: string, version: string): BrowserVersion | undefined {
+    return this.versions.find(({ spec }) => spec.browser === browser && spec.extensionId === extensionId && spec.profileFolder === profileFolder && spec.version === version);
   }
 
-  private find(profileFolder: string, version: string): ChromeVersion {
-    const found = this.versions.find((entry) => entry.spec.profileFolder === profileFolder && entry.spec.version === version);
-    if (found === undefined) throw new Error(`no simulated Chrome version ${profileFolder} ${version}`);
+  private find(browser: ProfileBrowser, profileFolder: string, version: string): BrowserVersion {
+    const found = this.versions.find(({ spec }) => spec.browser === browser && spec.profileFolder === profileFolder && spec.version === version);
+    if (found === undefined) throw new Error(`no simulated ${BROWSER_NAMES[browser]} version ${profileFolder} ${version}`);
     return found;
   }
 }
 
 export interface InMemoryInstallerDeps {
   readonly store: ExtensionStore;
-  readonly chrome: InMemoryChromeData;
+  readonly browsers: InMemoryBrowserData;
   readonly settings: () => ResolvedExtensionSettings;
   readonly now: () => Date;
-  /** The Web Store port; without it the Web Store methods answer `unavailable`. */
-  readonly downloader?: WebStoreDownloader;
-  /** The files an extraction left in `folder`, by relative path (the in-memory downloader keeps them). */
-  readonly stagedFiles?: (folder: string) => Readonly<Record<string, string>> | undefined;
-  /** Frees what a download left in its staging directory (the in-memory downloader keeps it). */
-  readonly removeStaged?: (dir: string) => void;
   readonly catalog?: readonly CatalogEntry[];
   /** Defaults to 4,000 files and 300 MB, the limits of the import. */
   readonly limits?: { readonly maxFiles: number; readonly maxBytes: number };
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 const sha256 = (data: Uint8Array | string): string => createHash('sha256').update(data).digest('hex');
 const refused = (message: string, reason?: string): ExtensionError => new ExtensionError('refused', message, reason);
 
@@ -144,18 +137,13 @@ interface CopyResult {
 }
 
 /**
- * An `ExtensionInstaller` over a simulated Chrome data folder and an in-memory disk. It applies the steps of the import, the approval and the checks at start
+ * An `ExtensionInstaller` over simulated browser data folders and an in-memory disk. It applies the steps of the import, the approval and the checks at start
  * with the pure rules of this directory, so the contract suite holds the installer over the file system to the same behaviour.
- * The time of each extension's last answer to the Web Store check at start is kept in memory; the installer over the file system has to keep it on disk.
  */
 export class InMemoryExtensionInstaller implements ExtensionInstaller {
   private readonly disk = new Map<string, Map<string, string>>();
+  /** What `.incoming` holds: only what a test leaves there, since the copy of an import happens in memory. */
   private readonly staging = new Set<string>();
-  private readonly running = new Map<ExtensionId, AbortController>();
-  private readonly lastUpdate = new Map<ExtensionId, WebStoreUpdate>();
-  /** Per extension: when the Web Store last answered a check at start. A check that failed leaves no time, so the next start asks again. */
-  private readonly webStoreAnsweredAt = new Map<ExtensionId, number>();
-  private stagingCounter = 0;
 
   constructor(private readonly deps: InMemoryInstallerDeps) {}
 
@@ -169,80 +157,32 @@ export class InMemoryExtensionInstaller implements ExtensionInstaller {
 
   async scan(): Promise<ImportCandidate[]> {
     const newest = new Map<string, ImportCandidate>();
-    for (const { spec } of this.deps.chrome.list()) {
-      if (this.entry(spec.extensionId!) === undefined) continue;
-      const key = `${spec.extensionId}\0${spec.profileFolder}`;
+    for (const { spec } of this.deps.browsers.list()) {
+      if (this.entry(spec.extensionId) === undefined) continue;
+      const key = `${spec.browser}\0${spec.extensionId}\0${spec.profileFolder}`;
       const held = newest.get(key);
       if (held !== undefined && compareVersions(held.version, spec.version) >= 0) continue;
       newest.set(key, {
-        extensionId: spec.extensionId!,
+        extensionId: spec.extensionId,
+        browser: spec.browser,
         profileFolder: spec.profileFolder,
         ...(spec.profileName === undefined ? {} : { profileName: spec.profileName }),
         version: spec.version,
         writtenAt: spec.writtenAt ?? this.deps.now().toISOString(),
       });
     }
-    return [...newest.values()].sort((a, b) => compareVersions(b.version, a.version) || (a.writtenAt < b.writtenAt ? 1 : -1));
+    return [...newest.values()].sort(compareCandidates);
   }
 
-  async importFromChrome(request: ImportRequest): Promise<ExtensionVersion> {
+  async importFromProfile(request: ImportRequest): Promise<ExtensionVersion> {
     const entry = this.entry(request.extensionId);
     if (entry === undefined) throw refused('This extension is not in the catalog.', 'not_in_catalog');
-    const folder = this.deps.chrome.lookup(request.extensionId, request.profileFolder, request.version);
-    if (folder === undefined) throw new ExtensionError('not_found', 'Chrome has no such version of the extension.');
+    const folder = this.deps.browsers.lookup(request.browser, request.extensionId, request.profileFolder, request.version);
+    if (folder === undefined) throw new ExtensionError('not_found', `${BROWSER_NAMES[request.browser]} has no such version of the extension.`);
     const copied = this.copy(folder.entries);
-    const source = { kind: 'chrome_profile', profile: request.profileFolder, writtenAt: folder.spec.writtenAt ?? this.deps.now().toISOString() } as const;
-    const outcome = this.check(entry, copied.files, folder.payload, request.version, true);
-    return this.record(entry, copied, source, outcome, null, request.version);
-  }
-
-  async webStoreCheck(extensionId: ExtensionId, signal: AbortSignal = new AbortController().signal): Promise<WebStoreCheck> {
-    const downloader = this.requireDownloader(extensionId);
-    const approved = this.deps.store.approved(extensionId)?.version ?? null;
-    const update = await downloader.check(extensionId, approved, signal);
-    if (update === null) this.lastUpdate.delete(extensionId);
-    else this.lastUpdate.set(extensionId, update);
-    return { latest: update?.version ?? null, approved, newer: update !== null };
-  }
-
-  async download(
-    request: { readonly extensionId: ExtensionId; readonly version: string },
-    onProgress: (bytes: number, total?: number) => void = () => undefined,
-    signal?: AbortSignal,
-  ): Promise<ExtensionVersion> {
-    const downloader = this.requireDownloader(request.extensionId);
-    const entry = this.entry(request.extensionId)!;
-    const update = this.lastUpdate.get(request.extensionId);
-    if (update === undefined || update.version !== request.version) throw new ExtensionError('conflict', 'Check the Chrome Web Store for this version before downloading it.');
-    if (this.running.has(request.extensionId)) throw new ExtensionError('conflict', 'A download of this extension is already running.');
-    const controller = new AbortController();
-    this.running.set(request.extensionId, controller);
-    const abort = (): void => controller.abort();
-    if (signal?.aborted === true) abort();
-    else signal?.addEventListener('abort', abort, { once: true });
-    const dir = `.incoming/${(this.stagingCounter += 1)}`;
-    this.staging.add(dir);
-    try {
-      const result = await downloader.download(request.extensionId, update, dir, onProgress, controller.signal);
-      const staged = this.deps.stagedFiles?.(result.folder) ?? {};
-      const files = new Map(Object.entries(staged).map(([path, text]) => [path, Buffer.from(text)]));
-      const copied: CopyResult = { files, bytes: [...files.values()].reduce((sum, bytes) => sum + bytes.length, 0) };
-      const outcome = this.check(entry, files, undefined, request.version, false);
-      const source = { kind: 'web_store', writtenAt: this.deps.now().toISOString(), packageSha256: result.packageSha256 } as const;
-      return this.record(entry, copied, source, outcome, 'webstore_signature', request.version);
-    } finally {
-      signal?.removeEventListener('abort', abort);
-      this.running.delete(request.extensionId);
-      this.staging.delete(dir);
-      this.deps.removeStaged?.(dir);
-    }
-  }
-
-  cancelDownload(extensionId: ExtensionId): boolean {
-    const controller = this.running.get(extensionId);
-    if (controller === undefined) return false;
-    controller.abort();
-    return true;
+    const source = { kind: sourceKindOf(request.browser), profile: request.profileFolder, writtenAt: folder.spec.writtenAt ?? this.deps.now().toISOString() };
+    const outcome = this.check(entry, copied.files, folder.payload, request.version);
+    return this.record(entry, copied, source, outcome, request.version);
   }
 
   async approve(request: ApproveRequest): Promise<ExtensionVersion> {
@@ -280,33 +220,8 @@ export class InMemoryExtensionInstaller implements ExtensionInstaller {
     for (const row of store.list().filter((candidate) => candidate.state === 'approved')) {
       if (this.treeOf(row.dir) !== row.treeHash) changed.push(store.markChanged(row.extensionId, row.version, row.treeHash));
     }
-    const settings = this.deps.settings();
-    const offers: UpdateOffer[] = [];
-    const ids = [...new Set(store.list().map((row) => row.extensionId))];
-    const found = settings.scanChromeAtStart && ids.length > 0 ? await this.scan() : [];
-    const { downloader } = this.deps;
-    const now = this.deps.now().getTime();
-    const webStoreOn = settings.checkWebStoreAtStart && downloader !== undefined;
-    for (const id of ids) {
-      const approved = store.approved(id)?.version ?? null;
-      const newer = (version: string): boolean => approved === null || compareVersions(version, approved) > 0;
-      const candidate = found.find((item) => item.extensionId === id && newer(item.version));
-      if (candidate !== undefined) offers.push({ extensionId: id, version: candidate.version, source: { kind: 'chrome_profile', profile: candidate.profileFolder } });
-      if (!webStoreOn) continue;
-      const answeredAt = this.webStoreAnsweredAt.get(id);
-      if (answeredAt !== undefined && now - answeredAt < DAY_MS) continue;
-      try {
-        const update = await downloader.check(id, approved, new AbortController().signal);
-        this.webStoreAnsweredAt.set(id, now);
-        if (update !== null) {
-          this.lastUpdate.set(id, update);
-          if (!offers.some((offer) => offer.extensionId === id && offer.version === update.version)) offers.push({ extensionId: id, version: update.version, source: { kind: 'web_store' } });
-        }
-      } catch {
-        // A check that fails at start offers nothing and leaves the other results; the next start asks again.
-      }
-    }
-    return { changed, offers };
+    const scans = this.deps.settings().scanBrowsersAtStart && store.list().length > 0;
+    return { changed, offers: scans ? newerOffers(await this.scan(), store) : [] };
   }
 
   /** Relative paths of the files kept for a stored folder; empty when there are none. */
@@ -335,15 +250,9 @@ export class InMemoryExtensionInstaller implements ExtensionInstaller {
     return [...this.staging].sort();
   }
 
-  /** A download that a crash left behind. */
+  /** A copy that a crash left behind. */
   leaveIncomingLeftover(): void {
     this.staging.add('.incoming/crashed');
-  }
-
-  private requireDownloader(extensionId: ExtensionId): WebStoreDownloader {
-    if (this.entry(extensionId) === undefined) throw refused('This extension is not in the catalog.', 'not_in_catalog');
-    if (this.deps.downloader === undefined) throw new ExtensionError('unavailable', 'Downloading from the Chrome Web Store is not available.');
-    return this.deps.downloader;
   }
 
   /** Step 2: regular files and directories only, plain relative paths, within the limits, source maps, `_metadata` and the top-level `manifest.fingerprint` left out (`isLeftOutOfCopy`). */
@@ -362,13 +271,12 @@ export class InMemoryExtensionInstaller implements ExtensionInstaller {
     return { files, bytes };
   }
 
-  /** Step 3: the manifest rules, then (for an import) the check against the payload of `verified_contents.json`. */
+  /** Step 3: the manifest rules, then the check against the payload of `verified_contents.json`. */
   private check(
     entry: CatalogEntry,
     files: ReadonlyMap<string, Buffer>,
     payload: Payload | undefined,
     answeredVersion: string,
-    verify: boolean,
   ): { readonly summary: PermissionSummary; readonly refusal?: string; readonly verification: Verification } {
     const manifestBytes = files.get('manifest.json');
     let manifest: unknown;
@@ -391,22 +299,21 @@ export class InMemoryExtensionInstaller implements ExtensionInstaller {
     const refusals = refusalsOf(summary, entry);
     if (refusals.length > 0) return { summary, refusal: refusals.map((item) => item.message).join(' '), verification: 'none' };
     if (summary.version !== answeredVersion) return { summary, refusal: 'The version in the manifest is not the version that was asked for.', verification: 'none' };
-    if (!verify) return { summary, verification: 'none' };
     if (payload === undefined) return { summary, verification: 'none' };
-    if (payload.itemId !== entry.id || payload.itemVersion !== summary.version) return { summary, refusal: 'Chrome\'s record of the files is for another extension or another version.', verification: 'none' };
-    if (payload.signature === 'invalid') return { summary, refusal: 'The Web Store signature in Chrome\'s record of the files does not verify.', verification: 'none' };
+    if (payload.itemId !== entry.id || payload.itemVersion !== summary.version) return { summary, refusal: 'The browser\'s record of the files is for another extension or another version.', verification: 'none' };
+    if (payload.signature === 'invalid') return { summary, refusal: 'The Web Store signature in the browser\'s record of the files does not verify.', verification: 'none' };
     const skips = skipsHashCheck(manifest);
     for (const [path, root] of payload.files) {
       const data = files.get(path);
       if (skips(path, data)) continue;
       if (data === undefined) {
         if (isSourceMap(path)) continue;
-        return { summary, refusal: `The file ${path} is listed in Chrome's record and is missing.`, verification: 'none' };
+        return { summary, refusal: `The file ${path} is listed in the browser's record and is missing.`, verification: 'none' };
       }
-      if (!fileTreeHash(data).equals(root)) return { summary, refusal: `The file ${path} differs from Chrome's record.`, verification: 'none' };
+      if (!fileTreeHash(data).equals(root)) return { summary, refusal: `The file ${path} differs from the browser's record.`, verification: 'none' };
     }
     for (const path of files.keys()) {
-      if (!payload.files.has(path)) return { summary, refusal: `The file ${path} is not in Chrome's record.`, verification: 'none' };
+      if (!payload.files.has(path)) return { summary, refusal: `The file ${path} is not in the browser's record.`, verification: 'none' };
     }
     return { summary, verification: payload.signature === 'valid' ? 'webstore_signature' : 'tree_hashes' };
   }
@@ -420,7 +327,6 @@ export class InMemoryExtensionInstaller implements ExtensionInstaller {
     copied: CopyResult,
     source: ExtensionVersion['source'],
     outcome: { readonly summary: PermissionSummary; readonly refusal?: string; readonly verification: Verification },
-    forcedVerification: Verification | null,
     requestedVersion: string,
   ): ExtensionVersion {
     const { store } = this.deps;
@@ -442,7 +348,7 @@ export class InMemoryExtensionInstaller implements ExtensionInstaller {
       treeHash,
       manifestSha256: sha256(copied.files.get('manifest.json') ?? ''),
       permissions: outcome.summary,
-      verification: forcedVerification ?? outcome.verification,
+      verification: outcome.verification,
       bytes: copied.bytes,
       importedAt: this.deps.now().toISOString(),
     };

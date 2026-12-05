@@ -10,10 +10,8 @@ const HASH = 'a'.repeat(64);
 const SAMPLE: Record<string, unknown> = {
   browser_extensions_state: {},
   browser_extensions_scan: {},
-  browser_extension_import: { extensionId: ID, profileFolder: 'Default', version: '1.0' },
-  browser_extension_web_store_check: { extensionId: ID },
-  browser_extension_download: { extensionId: ID, version: '1.0' },
-  browser_extension_download_cancel: { extensionId: ID },
+  browser_extensions_set_monitor: { scanBrowsersAtStart: true, scanIntervalMinutes: 60 },
+  browser_extension_import: { extensionId: ID, browser: 'ardia', profileFolder: 'Default', version: '1.0' },
   browser_extension_approve: { extensionId: ID, version: '1.0', treeHash: HASH, acceptedPermissions: [] },
   browser_extension_discard: { extensionId: ID, version: '1.0', treeHash: HASH },
   browser_extension_rollback: { extensionId: ID },
@@ -48,7 +46,7 @@ describe('the extension commands', () => {
   it('refuse an input that its schema rejects before a handler runs', async () => {
     const registry = new CommandRegistry();
     registerExtensionCommands(registry);
-    expect(await registry.invoke('browser_extension_import', { extensionId: 'short', profileFolder: 'Default', version: '1.0' }, ui), 'a bad id').toMatchObject({ ok: false, error: { code: 'invalid_input' } });
+    expect(await registry.invoke('browser_extension_import', { extensionId: 'short', browser: 'chrome', profileFolder: 'Default', version: '1.0' }, ui), 'a bad id').toMatchObject({ ok: false, error: { code: 'invalid_input' } });
     expect(await registry.invoke('browser_extensions_state', { extra: 1 }, ui), 'an input with a key').toMatchObject({ ok: false, error: { code: 'invalid_input' } });
   });
 

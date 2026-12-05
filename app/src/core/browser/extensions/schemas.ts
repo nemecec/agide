@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { ServiceId } from '../types';
 import { isDottedVersion } from './dottedVersion';
+import { PROFILE_BROWSERS } from './profileBrowsers';
 
 /**
  * Schemas of the extension records, of the manifest fields Agide reads and of the command inputs. zod types an optional key as `T | undefined`, which `exactOptionalPropertyTypes` does not accept, so a parsed value is
@@ -64,7 +65,7 @@ export const permissionSummarySchema = z
 
 export const extensionSourceSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('chrome_profile'), profile: z.string().min(1).max(255), writtenAt: z.iso.datetime() }).strict(),
-  z.object({ kind: z.literal('web_store'), writtenAt: z.iso.datetime(), packageSha256: sha256HexSchema }).strict(),
+  z.object({ kind: z.literal('ardia_profile'), profile: z.string().min(1).max(255), writtenAt: z.iso.datetime() }).strict(),
   z.object({ kind: z.literal('directory') }).strict(),
 ]);
 
@@ -88,7 +89,6 @@ export const extensionVersionSchema = z
   .strict()
   .refine((row) => (row.state === 'refused') === (row.refusal !== undefined), { path: ['refusal'], message: 'a refusal is present exactly when the state is refused' })
   .refine((row) => (row.state !== 'approved' && row.state !== 'previous') || row.approvedAt !== undefined, { path: ['approvedAt'], message: 'an approved or previous row has the time of its approval' })
-  .refine((row) => row.source.kind !== 'web_store' || row.verification === 'webstore_signature', { path: ['verification'], message: 'a download is verified by the Web Store signature' })
   .refine((row) => row.dir === `browser-extensions/${row.extensionId}/${row.version}-${row.treeHash.slice(0, 12)}`, { path: ['dir'], message: 'the folder is browser-extensions/<extension id>/<version>-<first 12 hex of the tree hash>' });
 
 export const blockedHostSchema = z
@@ -166,11 +166,17 @@ const row = { ...request, version: versionSchema, treeHash: sha256HexSchema };
 export const browserExtensionsStateInput = z.object({}).strict();
 export const browserExtensionsScanInput = z.object({}).strict();
 export const browserExtensionImportInput = z
-  .object({ ...request, profileFolder: z.string().min(1).max(255).regex(/^[^/\\\p{Cc}]+$/u, 'a profile folder is a plain folder name').refine((name) => name !== '.' && name !== '..', 'a profile folder is a plain folder name'), version: versionSchema })
+  .object({ ...request, browser: z.enum(PROFILE_BROWSERS), profileFolder: z.string().min(1).max(255).regex(/^[^/\\\p{Cc}]+$/u, 'a profile folder is a plain folder name').refine((name) => name !== '.' && name !== '..', 'a profile folder is a plain folder name'), version: versionSchema })
   .strict();
-export const browserExtensionWebStoreCheckInput = z.object(request).strict();
-export const browserExtensionDownloadInput = z.object({ ...request, version: versionSchema }).strict();
-export const browserExtensionDownloadCancelInput = z.object(request).strict();
+/** The longest time between two scans of the browser profiles: one day. */
+export const MAX_SCAN_INTERVAL_MINUTES = 1440;
+/** Minutes between two scans of the browser profiles while Agide runs; 0 turns the scans off. */
+export const scanIntervalMinutesSchema = z.number().int().min(0).max(MAX_SCAN_INTERVAL_MINUTES);
+/** The monitor settings to change: either field or both; a field that is left out keeps its stored value. */
+export const browserExtensionsSetMonitorInput = z
+  .object({ scanBrowsersAtStart: z.boolean().optional(), scanIntervalMinutes: scanIntervalMinutesSchema.optional() })
+  .strict()
+  .refine((input) => input.scanBrowsersAtStart !== undefined || input.scanIntervalMinutes !== undefined, 'name at least one setting to change');
 export const browserExtensionApproveInput = z.object({ ...row, acceptedPermissions: z.array(z.string().min(1).max(1100)).max(2000) }).strict();
 export const browserExtensionDiscardInput = z.object(row).strict();
 export const browserExtensionRollbackInput = z.object(request).strict();

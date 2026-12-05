@@ -1,10 +1,12 @@
 import { useCallback, useState } from 'react';
+import type { ProfileBrowser } from '../../../../core/browser/extensions/profileBrowsers';
 import type { ExtensionVersion } from '../../../../core/browser/extensions/types';
 import { extensionCommand, isConflict, messageOf } from './commands';
 
-/** The Chrome copy that the user chose to import. */
+/** The copy in a browser profile that the user chose to import. */
 export interface ImportTarget {
   readonly extensionId: string;
+  readonly browser: ProfileBrowser;
   readonly profileFolder: string;
   readonly version: string;
   /** The profile's display name, when the scan had one. */
@@ -19,7 +21,7 @@ export type ImportFlowState =
 export interface ImportFlow {
   /** Undefined while no Dialog is open. */
   readonly state: ImportFlowState | undefined;
-  /** Copies the version from Chrome into the store and opens the review of the copy. */
+  /** Copies the version from the browser profile into the store and opens the review of the copy. */
   readonly start: (target: ImportTarget) => void;
   /** Opens the review of a version that waits for approval. */
   readonly review: (version: ExtensionVersion) => void;
@@ -45,7 +47,7 @@ export function useImportFlow(refresh: () => Promise<void>, onApproved: (extensi
 
   const start = useCallback((target: ImportTarget) => {
     setState({ phase: 'importing' });
-    extensionCommand<{ version: ExtensionVersion }>('browser_extension_import', { extensionId: target.extensionId, profileFolder: target.profileFolder, version: target.version }).then(
+    extensionCommand<{ version: ExtensionVersion }>('browser_extension_import', { extensionId: target.extensionId, browser: target.browser, profileFolder: target.profileFolder, version: target.version }).then(
       (answer) => setState({ phase: 'review', version: answer.version, profileName: target.profileName, busy: false }),
       (failure: unknown) => setState({ phase: 'failed', message: messageOf(failure) }),
     );

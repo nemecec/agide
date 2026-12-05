@@ -846,6 +846,19 @@ Each table says what the record said, what was built and why. The measurement no
 | The real Web Store script | i-ext | not written | answer W1: no download |
 | `app/README.md`, the real-Claude script and the acceptance checklist | i-ext | not written yet | not part of the integration run; they remain with the coordinator |
 
+**ext-ardia**
+
+| Item | Record (4.5a) | Built | Reason |
+|---|---|---|---|
+| A root of the scan | a root that does not exist is skipped | a root that is a link or a file is skipped too, and the import looks for the version only under a root that is a real directory | links are never followed in the browsers' folders |
+| Roots in hidden runs | set through the test seam of the imports | `chrome-data` and `ardia-data` under the data directory in hidden runs and outside Electron; the module's options give any roots to a unit test | the e2e plants folders there before it scans |
+| The timer | a scan every `scanIntervalMinutes` while the app runs | the same, at most 1440 minutes; the timer scans only while the store has a row, and a failed scan keeps the timer and the offers of the scan before | nothing to offer before an import |
+| The opening of the section | a scan | the section calls the scan command once when it mounts and reads the state again after it | the state read stays cheap |
+| The `update` item | resolves when the version is imported or the approved version is the newest found | kind `status` (see w-ext-host); one item per extension, for the newest version that is newer than the approved one and than the version that waits for approval; each change sweeps the open update items of the inbox (`new`, `seen` and `snoozed`), those of earlier runs included. Until a scan, or the checks at start with the start scan on, looked at the browsers, the sweep resolves only the items of extensions that are no longer imported and posts nothing. After that it resolves every item that is not the item of a current best offer (an older version, a version no longer found, a removed extension) with `superseded`, before it posts the item of a best offer that has none. A resolved item is not posted again while its version stays the best offer of the run; a version that is found again after a scan lost it is offered again, and so is a version that is still the best offer at the next start with the start scan on (with it off, at the first scan). An item that cannot be resolved holds back the new item of its extension until a later sweep, and a sweep that cannot read the inbox changes nothing | the dedupe key holds the version, and items outlive a run |
+| Two finds of one version | one item | the folder written later wins, then Chrome before Ardia, then the profile folder name | a stable order across scans |
+| The monitor settings | `scanBrowsersAtStart` and `scanIntervalMinutes` | stored in the profile's `browserExtensions` settings; `browser_extensions_state` answers them as `monitor`, and the UI-only command `browser_extensions_set_monitor` writes the one or both it is given; a save that holds the minutes restarts the timer, and a save of the switch alone leaves it | the section needs a command that changes them; each control sends only its own setting |
+| Scans that overlap | not said | each scan takes a ticket when it starts, and a result older than the last one applied is ignored; a timer that comes due while a scan of the timer runs waits for the next interval | a slow scan must not replace a newer result |
+
 #### Known limits
 
 - Content scripts of the manifest run on the manifest's matches whatever the allowed hosts say; Electron's own `chrome.scripting` and the MV2 `tabs.executeScript` do not pass through the library and are checked against the manifest alone.

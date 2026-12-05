@@ -9,8 +9,7 @@ import { createFakeExtensions, FAKE_COMMANDS, type FakeExtensions, type FakeInit
  * settings section and the buttons in the tab chrome. Both run in the test process; the page reaches the handlers through
  * `window.__agideApi` and the toolbar API through `window.__agideBrowserAction` (see `renderer/api.ts` and
  * `renderer/panes/browser/extensionActionsApi.ts`), so the real window runs its own code against stand-ins. The handlers are
- * `fakeBackend.ts`, the ones the unit tests use. The three Web Store commands are not answered: they reach the app, which answers
- * `not_built`, and the interface does not call them.
+ * `fakeBackend.ts`, the ones the unit tests use.
  *
  * `browser_tab_state` is the app's own answer with `contentsId` and `extensions` added for the services a test names, since the
  * extension host that reports them for a real tab is another part of the build.

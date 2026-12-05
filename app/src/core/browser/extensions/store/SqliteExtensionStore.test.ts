@@ -79,13 +79,11 @@ describe('SqliteExtensionStore: the tables', () => {
     databases.push(db);
     const store = new SqliteExtensionStore(db);
     store.insert(pendingRow({ version: '1.0', treeSeed: 'a', importedAt: T(1), state: 'refused', refusal: 'x' } as Partial<NewExtensionVersion>));
-    store.insert(pendingRow({ extensionId: OTHER_ID, version: '2.0', treeSeed: 'b', source: { kind: 'web_store', writtenAt: T(2), packageSha256: hash('e') } }));
     store.insert(pendingRow({ extensionId: 'p'.repeat(32), version: '3.0', treeSeed: 'c', source: { kind: 'directory' }, verification: 'none' }));
-    const rows = db.prepare('SELECT version, source_kind, source_profile, source_written_at, package_sha256 FROM browser_extension_versions ORDER BY version').all();
+    const rows = db.prepare('SELECT version, source_kind, source_profile, source_written_at FROM browser_extension_versions ORDER BY version').all();
     expect(rows, 'the source columns').toEqual([
-      { version: '1.0', source_kind: 'chrome_profile', source_profile: 'Default', source_written_at: T(0), package_sha256: null },
-      { version: '2.0', source_kind: 'web_store', source_profile: null, source_written_at: T(2), package_sha256: hash('e') },
-      { version: '3.0', source_kind: 'directory', source_profile: null, source_written_at: null, package_sha256: null },
+      { version: '1.0', source_kind: 'chrome_profile', source_profile: 'Default', source_written_at: T(0) },
+      { version: '3.0', source_kind: 'directory', source_profile: null, source_written_at: null },
     ]);
   });
 
@@ -125,8 +123,6 @@ describe('SqliteExtensionStore: rows the tables refuse', () => {
     expect(insertWith({ extensionId: 'z'.repeat(32) }), 'an id outside a to p').toBe('invalid_input');
     expect(insertWith({ treeHash: 'abc' }), 'a tree hash of the wrong length').toBe('invalid_input');
     expect(insertWith({ version: 'beta' }), 'a version that does not start with a digit').toBe('invalid_input');
-    expect(insertWith({ source: { kind: 'web_store', writtenAt: T(1), packageSha256: 'abc' }, verification: 'webstore_signature' }), 'a package hash of the wrong length').toBe('invalid_input');
-    expect(insertWith({ source: { kind: 'web_store', writtenAt: T(1), packageSha256: hash('e') }, verification: 'none' }), 'a download that is not verified by the Web Store signature').toBe('invalid_input');
     expect(insertWith({ state: 'refused' } as Partial<NewExtensionVersion>), 'a refused row without a reason').toBe('invalid_input');
   });
 

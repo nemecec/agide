@@ -25,7 +25,6 @@ interface VersionRow {
   source_kind: ExtensionSource['kind'];
   source_profile: string | null;
   source_written_at: string | null;
-  package_sha256: string | null;
   tree_hash: string;
   manifest_sha256: string;
   permissions_json: string;
@@ -49,14 +48,13 @@ interface BlockedRow {
 type Param = string | number | null;
 
 const VERSION_COLUMNS =
-  'extension_id, version, name, dir, source_kind, source_profile, source_written_at, package_sha256, tree_hash, manifest_sha256, permissions_json, verification, state, refusal, bytes, imported_at, approved_at';
+  'extension_id, version, name, dir, source_kind, source_profile, source_written_at, tree_hash, manifest_sha256, permissions_json, verification, state, refusal, bytes, imported_at, approved_at';
 const BLOCKED_COLUMNS = 'extension_id, service, host, count, first_at, last_at';
 /** Newest import first; rows of one time by insertion, the later one first. */
 const NEWEST_FIRST = 'ORDER BY imported_at DESC, rowid DESC';
 
 function sourceOf(row: VersionRow): ExtensionSource {
-  if (row.source_kind === 'chrome_profile') return { kind: 'chrome_profile', profile: row.source_profile ?? '', writtenAt: row.source_written_at ?? '' };
-  if (row.source_kind === 'web_store') return { kind: 'web_store', writtenAt: row.source_written_at ?? '', packageSha256: row.package_sha256 ?? '' };
+  if (row.source_kind !== 'directory') return { kind: row.source_kind, profile: row.source_profile ?? '', writtenAt: row.source_written_at ?? '' };
   return { kind: 'directory' };
 }
 
@@ -276,16 +274,15 @@ export class SqliteExtensionStore implements ExtensionStore {
     const source = row.source;
     try {
       this.db
-        .prepare(`INSERT INTO browser_extension_versions (${VERSION_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`)
+        .prepare(`INSERT INTO browser_extension_versions (${VERSION_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`)
         .run(
           row.extensionId,
           row.version,
           row.name,
           row.dir,
           source.kind,
-          source.kind === 'chrome_profile' ? source.profile : null,
+          source.kind === 'directory' ? null : source.profile,
           source.kind === 'directory' ? null : source.writtenAt,
-          source.kind === 'web_store' ? source.packageSha256 : null,
           row.treeHash,
           row.manifestSha256,
           JSON.stringify(row.permissions),

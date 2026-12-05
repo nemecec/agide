@@ -12,7 +12,7 @@ import { pendingRow, refusedRow } from '../extensionStoreContract';
 import { DEFAULT_EXTENSION_SETTINGS, type ResolvedExtensionSettings } from '../settings';
 import { SqliteExtensionStore } from '../store/SqliteExtensionStore';
 import { DAMAGED_RECORD, ExtensionError, isDamaged, type ExtensionVersion } from '../types';
-import { NodeChromeData } from './chromeFolderFixture';
+import { NodeBrowserData } from './browserFolderFixture';
 import { NodeExtensionInstaller } from './NodeExtensionInstaller';
 import { removeTree } from './storeFiles';
 import { sharedSigningKey } from './verifiedContentsFixture';
@@ -63,13 +63,12 @@ interface Parts {
   readonly dataDir: string;
   readonly db: Database;
   readonly store: SqliteExtensionStore;
-  readonly chrome: NodeChromeData;
+  readonly browsers: NodeBrowserData;
   readonly installer: NodeExtensionInstaller;
   readonly developer: ReturnType<typeof sharedDeveloperKey>;
   readonly second: ReturnType<typeof newDeveloperKey> | undefined;
   readonly storeRoot: string;
   setSettings(change: Partial<ResolvedExtensionSettings>): void;
-  advanceClock(ms: number): void;
 }
 
 function parts(options: { readonly withSecondExtension?: boolean } = {}): Parts {
@@ -82,13 +81,13 @@ function parts(options: { readonly withSecondExtension?: boolean } = {}): Parts 
   const db = openStore(':memory:');
   closers.push(() => db.close());
   const store = new SqliteExtensionStore(db);
-  const chrome = new NodeChromeData(join(base, 'Chrome'), developer.id, sharedSigningKey(), { makeFifo });
+  const browsers = new NodeBrowserData({ chrome: join(base, 'Chrome'), ardia: join(base, 'Ardia') }, developer.id, sharedSigningKey(), { makeFifo });
   let settings: ResolvedExtensionSettings = DEFAULT_EXTENSION_SETTINGS;
-  let now = Date.parse('2026-12-04T08:00:00.000Z');
+  const now = Date.parse('2026-12-04T08:00:00.000Z');
   const installer = new NodeExtensionInstaller({
     store,
     dataDir,
-    chromeDataDir: chrome.chromeDir,
+    roots: browsers.roots(),
     settings: () => settings,
     now: () => new Date(now),
     catalog: [{ ...EXTENSION_CATALOG[0]!, id: developer.id }, ...(second === undefined ? [] : [{ ...EXTENSION_CATALOG[0]!, id: second.id }])],
@@ -100,16 +99,13 @@ function parts(options: { readonly withSecondExtension?: boolean } = {}): Parts 
     dataDir,
     db,
     store,
-    chrome,
+    browsers,
     installer,
     developer,
     second,
     storeRoot: join(dataDir, 'browser-extensions'),
     setSettings: (change) => {
       settings = { ...settings, ...change };
-    },
-    advanceClock: (ms) => {
-      now += ms;
     },
   };
 }
@@ -123,10 +119,9 @@ function harness(): InstallerHarness {
     store: p.store,
     extensionId: p.developer.id,
     developerKey: p.developer.base64,
-    chrome: p.chrome,
+    browsers: p.browsers,
     limits: LIMITS,
     setSettings: p.setSettings,
-    advanceClock: p.advanceClock,
     storedFiles: (row) => filesUnder(folder(row)),
     readStored: (row, path) => {
       const file = join(folder(row), path);
@@ -160,14 +155,14 @@ describe('NodeExtensionInstaller: the files on disk', () => {
   const importVersion = async (p: Parts, version: string, over: { readonly profileFolder?: string; readonly files?: Record<string, string>; readonly id?: string; readonly key?: string } = {}) => {
     const id = over.id ?? p.developer.id;
     const profileFolder = over.profileFolder ?? 'Default';
-    p.chrome.add({
+    p.browsers.add({
       extensionId: id,
       profileFolder,
       version,
       writtenAt: '2026-11-10T08:00:00.000Z',
       files: { 'manifest.json': fixtureManifest(version, { key: over.key ?? p.developer.base64 }), ...(over.files ?? FIXTURE_FILES) },
     });
-    return p.installer.importFromChrome({ extensionId: id, profileFolder, version });
+    return p.installer.importFromProfile({ browser: 'chrome', extensionId: id, profileFolder, version });
   };
   const approve = (p: Parts, row: ExtensionVersion) => p.installer.approve({ extensionId: row.extensionId, version: row.version, treeHash: row.treeHash, acceptedPermissions: [] });
   const codeOf = async (run: () => Promise<unknown>): Promise<string | undefined> => {
@@ -205,8 +200,8 @@ describe('NodeExtensionInstaller: the files on disk', () => {
       const p = parts();
       await importVersion(p, '1.0');
       await importVersion(p, '1.1', { key: Buffer.from('another key').toString('base64') });
-      p.chrome.add({ profileFolder: 'Default', version: '1.2', files: { 'manifest.json': fixtureManifest('1.2', { key: p.developer.base64 }), ...FIXTURE_FILES, 'link.js': { link: '/etc/passwd' } } });
-      expect(await codeOf(() => p.installer.importFromChrome({ extensionId: p.developer.id, profileFolder: 'Default', version: '1.2' })), 'a link refuses the copy').toBe('refused:not_regular');
+      p.browsers.add({ profileFolder: 'Default', version: '1.2', files: { 'manifest.json': fixtureManifest('1.2', { key: p.developer.base64 }), ...FIXTURE_FILES, 'link.js': { link: '/etc/passwd' } } });
+      expect(await codeOf(() => p.installer.importFromProfile({ browser: 'chrome', extensionId: p.developer.id, profileFolder: 'Default', version: '1.2' })), 'a link refuses the copy').toBe('refused:not_regular');
       expect(readdirSync(join(p.storeRoot, '.incoming')), 'the staging folder is empty').toEqual([]);
     });
 
@@ -222,10 +217,10 @@ describe('NodeExtensionInstaller: the files on disk', () => {
 
     it('refuses a record of the files that is present and unusable, as a refused row with no folder', async () => {
       const p = parts();
-      p.chrome.add({ profileFolder: 'Default', version: '2.0', contents: 'absent', files: { 'manifest.json': fixtureManifest('2.0', { key: p.developer.base64 }), ...FIXTURE_FILES } });
-      mkdirSync(join(p.chrome.directoryOf('Default', '2.0'), '_metadata'));
-      writeFileSync(join(p.chrome.directoryOf('Default', '2.0'), '_metadata', 'verified_contents.json'), 'not JSON');
-      const row = await p.installer.importFromChrome({ extensionId: p.developer.id, profileFolder: 'Default', version: '2.0' });
+      p.browsers.add({ profileFolder: 'Default', version: '2.0', contents: 'absent', files: { 'manifest.json': fixtureManifest('2.0', { key: p.developer.base64 }), ...FIXTURE_FILES } });
+      mkdirSync(join(p.browsers.directoryOf('Default', '2.0'), '_metadata'));
+      writeFileSync(join(p.browsers.directoryOf('Default', '2.0'), '_metadata', 'verified_contents.json'), 'not JSON');
+      const row = await p.installer.importFromProfile({ browser: 'chrome', extensionId: p.developer.id, profileFolder: 'Default', version: '2.0' });
       expect(row, 'refused').toMatchObject({ state: 'refused', verification: 'none', refusal: expect.stringContaining('verified_contents.json') });
       expect(existsSync(folderOf(p, row)), 'no folder').toBe(false);
     });
@@ -233,20 +228,37 @@ describe('NodeExtensionInstaller: the files on disk', () => {
     it('does not follow a link in place of the version folder, and says Chrome has no such version', async () => {
       const p = parts();
       await importVersion(p, '2.0', { profileFolder: 'Real' });
-      mkdirSync(join(p.chrome.chromeDir, 'Linked', 'Extensions', p.developer.id), { recursive: true });
-      symlinkSync(p.chrome.directoryOf('Real', '2.0'), join(p.chrome.chromeDir, 'Linked', 'Extensions', p.developer.id, '2.0_0'));
-      expect(await codeOf(() => p.installer.importFromChrome({ extensionId: p.developer.id, profileFolder: 'Linked', version: '2.0' })), 'a link').toBe('not_found');
-      expect(await codeOf(() => p.installer.importFromChrome({ extensionId: p.developer.id, profileFolder: '..', version: '2.0' })), 'a profile name that is a path').toBe('not_found');
+      mkdirSync(join(p.browsers.dirOf('chrome'), 'Linked', 'Extensions', p.developer.id), { recursive: true });
+      symlinkSync(p.browsers.directoryOf('Real', '2.0'), join(p.browsers.dirOf('chrome'), 'Linked', 'Extensions', p.developer.id, '2.0_0'));
+      expect(await codeOf(() => p.installer.importFromProfile({ browser: 'chrome', extensionId: p.developer.id, profileFolder: 'Linked', version: '2.0' })), 'a link').toBe('not_found');
+      expect(await codeOf(() => p.installer.importFromProfile({ browser: 'chrome', extensionId: p.developer.id, profileFolder: '..', version: '2.0' })), 'a profile name that is a path').toBe('not_found');
+    });
+
+    it('copies an Ardia version into the store with the files of the Ardia folder', async () => {
+      const p = parts();
+      p.browsers.add({ browser: 'ardia', profileFolder: 'Profile 1', version: '3.0', writtenAt: '2026-11-12T08:00:00.000Z', files: { 'manifest.json': fixtureManifest('3.0', { key: p.developer.base64 }), ...FIXTURE_FILES } });
+      const row = await p.installer.importFromProfile({ browser: 'ardia', extensionId: p.developer.id, profileFolder: 'Profile 1', version: '3.0' });
+      expect(row, 'the row').toMatchObject({ state: 'pending', source: { kind: 'ardia_profile', profile: 'Profile 1', writtenAt: '2026-11-12T08:00:00.000Z' } });
+      expect(readFileSync(join(folderOf(p, row), 'background.js'), 'utf8'), 'a file of the Ardia folder').toBe(FIXTURE_FILES['background.js']);
+    });
+
+    it('says a browser without a data folder has no such version', async () => {
+      const p = parts();
+      p.browsers.add({ browser: 'ardia', profileFolder: 'Default', version: '3.0', files: { 'manifest.json': fixtureManifest('3.0', { key: p.developer.base64 }), ...FIXTURE_FILES } });
+      const chromeOnly = new NodeExtensionInstaller({ store: p.store, dataDir: p.dataDir, roots: [{ browser: 'chrome', dir: p.browsers.dirOf('chrome') }], settings: () => DEFAULT_EXTENSION_SETTINGS, now: () => new Date(), catalog: [{ ...EXTENSION_CATALOG[0]!, id: p.developer.id }] });
+      const error = await chromeOnly.importFromProfile({ browser: 'ardia', extensionId: p.developer.id, profileFolder: 'Default', version: '3.0' }).catch((failure: unknown) => failure);
+      expect([(error as ExtensionError).code, (error as ExtensionError).message], 'no Ardia folder is given').toEqual(['not_found', 'Ardia has no such version of the extension.']);
+      expect(await chromeOnly.scan(), 'the scan reads the given folders only').toEqual([]);
     });
   });
 
   describe('operations that change the store', () => {
     it('runs two imports one after the other, so the later version replaces the earlier pending one with no conflict', async () => {
       const p = parts();
-      p.chrome.add({ profileFolder: 'Default', version: '1.0', files: { 'manifest.json': fixtureManifest('1.0', { key: p.developer.base64 }), ...FIXTURE_FILES } });
-      p.chrome.add({ profileFolder: 'Default', version: '2.0', files: { 'manifest.json': fixtureManifest('2.0', { key: p.developer.base64 }), ...FIXTURE_FILES } });
-      const request = (version: string) => ({ extensionId: p.developer.id, profileFolder: 'Default', version });
-      const [first, second] = await Promise.all([p.installer.importFromChrome(request('1.0')), p.installer.importFromChrome(request('2.0'))]);
+      p.browsers.add({ profileFolder: 'Default', version: '1.0', files: { 'manifest.json': fixtureManifest('1.0', { key: p.developer.base64 }), ...FIXTURE_FILES } });
+      p.browsers.add({ profileFolder: 'Default', version: '2.0', files: { 'manifest.json': fixtureManifest('2.0', { key: p.developer.base64 }), ...FIXTURE_FILES } });
+      const request = (version: string) => ({ browser: 'chrome' as const, extensionId: p.developer.id, profileFolder: 'Default', version });
+      const [first, second] = await Promise.all([p.installer.importFromProfile(request('1.0')), p.installer.importFromProfile(request('2.0'))]);
       expect([first.state, second.state], 'both imports finish').toEqual(['pending', 'pending']);
       expect(p.store.list().map((row) => row.version), 'the later one is the pending row').toEqual(['2.0']);
       expect(readdirSync(join(p.storeRoot, p.developer.id)), 'one folder is kept').toEqual([`2.0-${second.treeHash.slice(0, 12)}`]);
@@ -327,8 +339,8 @@ describe('NodeExtensionInstaller: the files on disk', () => {
       chmodSync(file, 0o644);
       writeFileSync(file, '// changed\n');
       await p.installer.startChecks();
-      p.chrome.add({ profileFolder: 'Default', version: '1.0', files: { 'manifest.json': fixtureManifest('1.0', { key: p.developer.base64 }), ...FIXTURE_FILES }, contents: 'bad_signature' });
-      const again = await p.installer.importFromChrome({ extensionId: p.developer.id, profileFolder: 'Default', version: '1.0' });
+      p.browsers.add({ profileFolder: 'Default', version: '1.0', files: { 'manifest.json': fixtureManifest('1.0', { key: p.developer.base64 }), ...FIXTURE_FILES }, contents: 'bad_signature' });
+      const again = await p.installer.importFromProfile({ browser: 'chrome', extensionId: p.developer.id, profileFolder: 'Default', version: '1.0' });
       expect([again.state, again.treeHash], 'a refused row of the same files').toEqual(['refused', first.treeHash]);
       expect(p.store.list().map((row) => row.state), 'the changed row is replaced').toEqual(['refused']);
       expect(existsSync(folderOf(p, first)), 'the folder of the changed copy is gone').toBe(false);
@@ -396,7 +408,7 @@ describe('NodeExtensionInstaller: the files on disk', () => {
       const first = await importVersion(p, '1.0');
       p.store.discard(first.extensionId, first.version, first.treeHash);
       expect(existsSync(folderOf(p, first)), 'the folder is left without a row').toBe(true);
-      const again = await p.installer.importFromChrome({ extensionId: p.developer.id, profileFolder: 'Default', version: '1.0' });
+      const again = await p.installer.importFromProfile({ browser: 'chrome', extensionId: p.developer.id, profileFolder: 'Default', version: '1.0' });
       expect(again.state, 'a pending row').toBe('pending');
       expect(filesUnder(folderOf(p, again)).length, 'the folder holds the files').toBeGreaterThan(0);
     });
@@ -411,14 +423,14 @@ describe('NodeExtensionInstaller: the files on disk', () => {
       p.store.approve(p.developer.id, '1.0', lookalike, '2026-12-04T09:00:00.000Z');
       mkdirSync(folderOf(p, real), { recursive: true });
       writeFileSync(join(folderOf(p, real), 'marker.txt'), 'the approved folder');
-      expect(await codeOf(() => p.installer.importFromChrome({ extensionId: p.developer.id, profileFolder: 'Default', version: '1.0' })), 'a conflict').toBe('conflict');
+      expect(await codeOf(() => p.installer.importFromProfile({ browser: 'chrome', extensionId: p.developer.id, profileFolder: 'Default', version: '1.0' })), 'a conflict').toBe('conflict');
       expect(readFileSync(join(folderOf(p, real), 'marker.txt'), 'utf8'), 'the folder of the approved row is not replaced').toBe('the approved folder');
       expect(readdirSync(join(p.storeRoot, '.incoming')), 'nothing is left in .incoming').toEqual([]);
     });
   });
 
   describe('the move into the store', () => {
-    const request = (p: Parts, version: string) => ({ extensionId: p.developer.id, profileFolder: 'Default', version });
+    const request = (p: Parts, version: string) => ({ browser: 'chrome' as const, extensionId: p.developer.id, profileFolder: 'Default', version });
     const lookalikeOf = (row: ExtensionVersion): string => `${row.treeHash.slice(0, 12)}${'0'.repeat(52)}`;
 
     it('does not remove another version\'s folder when a refused row with the same folder name is discarded', async () => {
@@ -435,17 +447,17 @@ describe('NodeExtensionInstaller: the files on disk', () => {
       const first = await importVersion(p, '1.0');
       p.store.discard(first.extensionId, first.version, first.treeHash);
       p.store.insert(refusedRow({ extensionId: p.developer.id, version: '1.0', treeSeed: 'd', treeHash: lookalikeOf(first) }));
-      const again = await p.installer.importFromChrome(request(p, '1.0'));
+      const again = await p.installer.importFromProfile(request(p, '1.0'));
       expect(again.state, 'a pending row').toBe('pending');
     });
 
     it('removes the folder it moved when the row cannot be recorded', async () => {
       const p = parts();
-      p.chrome.add({ profileFolder: 'Default', version: '1.0', files: { 'manifest.json': fixtureManifest('1.0', { key: p.developer.base64 }), ...FIXTURE_FILES } });
+      p.browsers.add({ profileFolder: 'Default', version: '1.0', files: { 'manifest.json': fixtureManifest('1.0', { key: p.developer.base64 }), ...FIXTURE_FILES } });
       vi.spyOn(p.store, 'replacePending').mockImplementationOnce(() => {
         throw new ExtensionError('conflict', 'recorded in the meantime');
       });
-      expect(await codeOf(() => p.installer.importFromChrome(request(p, '1.0'))), 'the failure reaches the caller').toBe('conflict');
+      expect(await codeOf(() => p.installer.importFromProfile(request(p, '1.0'))), 'the failure reaches the caller').toBe('conflict');
       expect(readdirSync(join(p.storeRoot, p.developer.id)), 'no folder is left under the extension').toEqual([]);
       expect(readdirSync(join(p.storeRoot, '.incoming')), 'nothing is left in .incoming').toEqual([]);
     });
@@ -470,7 +482,7 @@ describe('NodeExtensionInstaller: the files on disk', () => {
   });
 
   describe('a row whose stored record is damaged', () => {
-    const request = (p: Parts, version: string) => ({ extensionId: p.developer.id, profileFolder: 'Default', version });
+    const request = (p: Parts, version: string) => ({ browser: 'chrome' as const, extensionId: p.developer.id, profileFolder: 'Default', version });
     const rowOf = (row: ExtensionVersion) => ({ extensionId: row.extensionId, version: row.version, treeHash: row.treeHash });
     const corrupt = (p: Parts, row: ExtensionVersion): void =>
       void p.db.prepare('UPDATE browser_extension_versions SET permissions_json = ? WHERE extension_id = ? AND version = ? AND tree_hash = ?').run('{', row.extensionId, row.version, row.treeHash);
@@ -569,7 +581,7 @@ describe('NodeExtensionInstaller: the files on disk', () => {
       const p = parts();
       const damaged = await importVersion(p, '1.0');
       corrupt(p, damaged);
-      const again = await p.installer.importFromChrome(request(p, '1.0'));
+      const again = await p.installer.importFromProfile(request(p, '1.0'));
       expect([again.state, again.treeHash], 'a pending row of the same tree').toEqual(['pending', damaged.treeHash]);
       expect(p.store.list().map((row) => row.state), 'one row').toEqual(['pending']);
       expect(readdirSync(join(p.storeRoot, p.developer.id)), 'one folder').toEqual([`1.0-${damaged.treeHash.slice(0, 12)}`]);
@@ -596,23 +608,23 @@ describe('NodeExtensionInstaller: the files on disk', () => {
       p.db.prepare('UPDATE browser_extension_versions SET permissions_json = ? WHERE tree_hash = ?').run('{', lookalikeOf(real));
       mkdirSync(folderOf(p, real), { recursive: true });
       writeFileSync(join(folderOf(p, real), 'marker.txt'), 'the folder of the damaged row');
-      expect(await codeOf(() => p.installer.importFromChrome(request(p, '1.0'))), 'a conflict').toBe('conflict');
+      expect(await codeOf(() => p.installer.importFromProfile(request(p, '1.0'))), 'a conflict').toBe('conflict');
       expect(readFileSync(join(folderOf(p, real), 'marker.txt'), 'utf8'), 'the folder is not replaced').toBe('the folder of the damaged row');
     });
   });
 
   describe('when the store cannot record the new pending row', () => {
-    const request = (p: Parts, version: string) => ({ extensionId: p.developer.id, profileFolder: 'Default', version });
+    const request = (p: Parts, version: string) => ({ browser: 'chrome' as const, extensionId: p.developer.id, profileFolder: 'Default', version });
 
     it('keeps the pending row that was there with its folder, removes only the folder it just placed, and passes the error of the store', async () => {
       const p = parts();
       const older = await importVersion(p, '1.0');
-      p.chrome.add({ profileFolder: 'Default', version: '2.0', files: { 'manifest.json': fixtureManifest('2.0', { key: p.developer.base64 }), ...FIXTURE_FILES } });
+      p.browsers.add({ profileFolder: 'Default', version: '2.0', files: { 'manifest.json': fixtureManifest('2.0', { key: p.developer.base64 }), ...FIXTURE_FILES } });
       const failure = new Error('the database is locked');
       vi.spyOn(p.store, 'replacePending').mockImplementationOnce(() => {
         throw failure;
       });
-      await expect(p.installer.importFromChrome(request(p, '2.0')), 'the error of the store reaches the caller as it is').rejects.toBe(failure);
+      await expect(p.installer.importFromProfile(request(p, '2.0')), 'the error of the store reaches the caller as it is').rejects.toBe(failure);
       expect(p.store.pending(p.developer.id)?.treeHash, 'the pending row that was there stays').toBe(older.treeHash);
       expect(readdirSync(join(p.storeRoot, p.developer.id)), 'and so does its folder, alone').toEqual([`1.0-${older.treeHash.slice(0, 12)}`]);
       expect(readdirSync(join(p.storeRoot, '.incoming')), 'nothing is left in .incoming').toEqual([]);
@@ -620,14 +632,14 @@ describe('NodeExtensionInstaller: the files on disk', () => {
 
     it('passes the error of the store when the folder it placed cannot be removed either', async () => {
       const p = parts();
-      p.chrome.add({ profileFolder: 'Default', version: '1.0', files: { 'manifest.json': fixtureManifest('1.0', { key: p.developer.base64 }), ...FIXTURE_FILES } });
+      p.browsers.add({ profileFolder: 'Default', version: '1.0', files: { 'manifest.json': fixtureManifest('1.0', { key: p.developer.base64 }), ...FIXTURE_FILES } });
       const extensionFolder = join(p.storeRoot, p.developer.id);
       vi.spyOn(p.store, 'replacePending').mockImplementationOnce(() => {
         chmodSync(extensionFolder, 0o500);
         throw new ExtensionError('conflict', 'recorded in the meantime');
       });
       try {
-        expect(await codeOf(() => p.installer.importFromChrome(request(p, '1.0'))), 'the error of the store, not of the removal').toBe('conflict');
+        expect(await codeOf(() => p.installer.importFromProfile(request(p, '1.0'))), 'the error of the store, not of the removal').toBe('conflict');
       } finally {
         chmodSync(extensionFolder, 0o700);
       }
@@ -636,7 +648,7 @@ describe('NodeExtensionInstaller: the files on disk', () => {
     it('records the new version when the folder of the pending version it replaces cannot be removed', async () => {
       const p = parts();
       const older = await importVersion(p, '1.0');
-      p.chrome.add({ profileFolder: 'Default', version: '2.0', files: { 'manifest.json': fixtureManifest('2.0', { key: p.developer.base64 }), ...FIXTURE_FILES } });
+      p.browsers.add({ profileFolder: 'Default', version: '2.0', files: { 'manifest.json': fixtureManifest('2.0', { key: p.developer.base64 }), ...FIXTURE_FILES } });
       const extensionFolder = join(p.storeRoot, p.developer.id);
       const replacePending = p.store.replacePending.bind(p.store);
       vi.spyOn(p.store, 'replacePending').mockImplementationOnce((row) => {
@@ -645,7 +657,7 @@ describe('NodeExtensionInstaller: the files on disk', () => {
         return result;
       });
       try {
-        expect((await p.installer.importFromChrome(request(p, '2.0'))).state, 'the import stands').toBe('pending');
+        expect((await p.installer.importFromProfile(request(p, '2.0'))).state, 'the import stands').toBe('pending');
       } finally {
         chmodSync(extensionFolder, 0o700);
       }
@@ -669,7 +681,7 @@ describe('NodeExtensionInstaller: the files on disk', () => {
 
     it('returns the row of a refused import when the staging folder cannot be removed afterwards, and start empties it later', async () => {
       const p = parts();
-      p.chrome.add({ profileFolder: 'Default', version: '1.0', files: { 'manifest.json': fixtureManifest('1.0', { key: p.developer.base64 }), ...FIXTURE_FILES }, contents: 'bad_signature' });
+      p.browsers.add({ profileFolder: 'Default', version: '1.0', files: { 'manifest.json': fixtureManifest('1.0', { key: p.developer.base64 }), ...FIXTURE_FILES }, contents: 'bad_signature' });
       const incoming = join(p.storeRoot, '.incoming');
       const insert = p.store.insert.bind(p.store);
       vi.spyOn(p.store, 'insert').mockImplementationOnce((row) => {
@@ -677,7 +689,7 @@ describe('NodeExtensionInstaller: the files on disk', () => {
         return insert(row);
       });
       try {
-        expect((await p.installer.importFromChrome(request(p, '1.0'))).state, 'the refused row is the answer').toBe('refused');
+        expect((await p.installer.importFromProfile(request(p, '1.0'))).state, 'the refused row is the answer').toBe('refused');
       } finally {
         chmodSync(incoming, 0o700);
       }
@@ -708,11 +720,11 @@ describe('NodeExtensionInstaller: the files on disk', () => {
 
     it('reaches the caller as an unavailable error with a fixed text, whichever step of an import failed', async () => {
       const looking = parts();
-      looking.chrome.add({ profileFolder: 'Default', version: '1.0', files: { 'manifest.json': fixtureManifest('1.0', { key: looking.developer.base64 }), ...FIXTURE_FILES } });
-      const source = looking.chrome.directoryOf('Default', '1.0');
+      looking.browsers.add({ profileFolder: 'Default', version: '1.0', files: { 'manifest.json': fixtureManifest('1.0', { key: looking.developer.base64 }), ...FIXTURE_FILES } });
+      const source = looking.browsers.directoryOf('Default', '1.0');
       let looks = 0;
       faults.lstat = (path) => (path === source && (looks += 1) > 1 ? Object.assign(new Error(`EACCES: permission denied, lstat '${path}'`), { code: 'EACCES' }) : undefined);
-      expectFixed(looking, await failure(() => looking.installer.importFromChrome({ extensionId: looking.developer.id, profileFolder: 'Default', version: '1.0' })), 'the look at the version folder');
+      expectFixed(looking, await failure(() => looking.installer.importFromProfile({ browser: 'chrome', extensionId: looking.developer.id, profileFolder: 'Default', version: '1.0' })), 'the look at the version folder');
       faults.lstat = undefined;
 
       const makingStore = parts();
@@ -740,18 +752,18 @@ describe('NodeExtensionInstaller: the files on disk', () => {
 
     it('answers not_found when the version folder is gone at the look that reads its time, and unavailable for any other failure of that look', async () => {
       const gone = parts();
-      gone.chrome.add({ profileFolder: 'Default', version: '1.0', files: { 'manifest.json': fixtureManifest('1.0', { key: gone.developer.base64 }), ...FIXTURE_FILES } });
-      const source = gone.chrome.directoryOf('Default', '1.0');
+      gone.browsers.add({ profileFolder: 'Default', version: '1.0', files: { 'manifest.json': fixtureManifest('1.0', { key: gone.developer.base64 }), ...FIXTURE_FILES } });
+      const source = gone.browsers.directoryOf('Default', '1.0');
       const failLook = (code: string): void => {
         let looks = 0;
         faults.lstat = (path) => (path === source && (looks += 1) > 1 ? Object.assign(new Error(`${code}: failed, lstat '${path}'`), { code }) : undefined);
       };
       failLook('ENOENT');
-      const error = await failure(() => gone.installer.importFromChrome({ extensionId: gone.developer.id, profileFolder: 'Default', version: '1.0' }));
+      const error = await failure(() => gone.installer.importFromProfile({ browser: 'chrome', extensionId: gone.developer.id, profileFolder: 'Default', version: '1.0' }));
       expect(error, 'an extension error').toBeInstanceOf(ExtensionError);
       expect([(error as ExtensionError).code, (error as ExtensionError).message], 'not found, with the text of a version that is not there').toEqual(['not_found', 'Chrome has no such version of the extension.']);
       failLook('ENOTDIR');
-      expectFixed(gone, await failure(() => gone.installer.importFromChrome({ extensionId: gone.developer.id, profileFolder: 'Default', version: '1.0' })), 'a failure that is not a missing folder');
+      expectFixed(gone, await failure(() => gone.installer.importFromProfile({ browser: 'chrome', extensionId: gone.developer.id, profileFolder: 'Default', version: '1.0' })), 'a failure that is not a missing folder');
     });
 
     it('reaches the caller the same way when the removal of an extension fails, after its rows are gone', async () => {
@@ -781,7 +793,7 @@ describe('NodeExtensionInstaller: the files on disk', () => {
 
     it('passes an error that is not one of the system as it is: a plain error, a database error, a lower-case code, a thrown text and a thrown null', async () => {
       const p = parts();
-      p.chrome.add({ profileFolder: 'Default', version: '1.0', files: { 'manifest.json': fixtureManifest('1.0', { key: p.developer.base64 }), ...FIXTURE_FILES } });
+      p.browsers.add({ profileFolder: 'Default', version: '1.0', files: { 'manifest.json': fixtureManifest('1.0', { key: p.developer.base64 }), ...FIXTURE_FILES } });
       const plain = new Error('not a system error');
       const database = Object.assign(new Error('database is locked'), { code: 'ERR_SQLITE_ERROR' });
       const lower = Object.assign(new Error('odd'), { code: 'eacces' });
@@ -789,7 +801,7 @@ describe('NodeExtensionInstaller: the files on disk', () => {
         vi.spyOn(p.store, 'replacePending').mockImplementationOnce(() => {
           throw error;
         });
-        await expect(p.installer.importFromChrome({ extensionId: p.developer.id, profileFolder: 'Default', version: '1.0' }), `the thrown value ${String(error)}`).rejects.toBe(error);
+        await expect(p.installer.importFromProfile({ browser: 'chrome', extensionId: p.developer.id, profileFolder: 'Default', version: '1.0' }), `the thrown value ${String(error)}`).rejects.toBe(error);
       }
     });
   });
@@ -803,7 +815,7 @@ describe('NodeExtensionInstaller: the files on disk', () => {
 
     it('does not look into Chrome while nothing is imported', async () => {
       const p = parts();
-      p.chrome.add({ profileFolder: 'Default', version: '1.0', files: { 'manifest.json': fixtureManifest('1.0', { key: p.developer.base64 }), ...FIXTURE_FILES } });
+      p.browsers.add({ profileFolder: 'Default', version: '1.0', files: { 'manifest.json': fixtureManifest('1.0', { key: p.developer.base64 }), ...FIXTURE_FILES } });
       const scan = vi.spyOn(p.installer, 'scan');
       await p.installer.startChecks();
       expect(scan, 'no scan').not.toHaveBeenCalled();
@@ -872,7 +884,7 @@ describe('NodeExtensionInstaller: the files on disk', () => {
     it('offers nothing and does not fail when the Chrome data folder is gone', async () => {
       const p = parts();
       await approve(p, await importVersion(p, '1.0'));
-      removeLockedSync(p.chrome.chromeDir);
+      removeLockedSync(p.browsers.dirOf('chrome'));
       await expect(p.installer.startChecks(), 'a missing Chrome folder').resolves.toMatchObject({ changed: [], offers: [] });
     });
 
@@ -880,8 +892,10 @@ describe('NodeExtensionInstaller: the files on disk', () => {
       const p = parts({ withSecondExtension: true });
       await approve(p, await importVersion(p, '1.0'));
       await approve(p, await importVersion(p, '5.0', { id: p.second!.id, key: p.second!.base64 }));
-      await importVersion(p, '2.0', { profileFolder: 'Profile 2' });
-      await importVersion(p, '4.0', { id: p.second!.id, key: p.second!.base64, profileFolder: 'Profile 2' });
+      const plant = (extensionId: string, key: string, version: string) =>
+        p.browsers.add({ extensionId, profileFolder: 'Profile 2', version, files: { 'manifest.json': fixtureManifest(version, { key }), ...FIXTURE_FILES } });
+      plant(p.developer.id, p.developer.base64, '2.0');
+      plant(p.second!.id, p.second!.base64, '4.0');
       const { offers } = await p.installer.startChecks();
       expect(offers.map((offer) => [offer.extensionId === p.developer.id ? 'first' : 'second', offer.version]), 'the second extension has nothing newer than 5.0').toEqual([['first', '2.0']]);
     });
@@ -900,44 +914,22 @@ describe('NodeExtensionInstaller: the files on disk', () => {
   describe('the defaults', () => {
     it('uses the catalog of the program when it is given none: it lists and imports its extension and not the id of a test key', async () => {
       const p = parts();
-      const installer = new NodeExtensionInstaller({ store: p.store, dataDir: p.dataDir, chromeDataDir: p.chrome.chromeDir, settings: () => DEFAULT_EXTENSION_SETTINGS, now: () => new Date('2026-12-04T08:00:00.000Z') });
+      const installer = new NodeExtensionInstaller({ store: p.store, dataDir: p.dataDir, roots: p.browsers.roots(), settings: () => DEFAULT_EXTENSION_SETTINGS, now: () => new Date('2026-12-04T08:00:00.000Z') });
       const catalogId = EXTENSION_CATALOG[0]!.id;
       await importVersion(p, '1.0');
-      p.chrome.add({ extensionId: catalogId, profileFolder: 'Default', version: '1.0', files: { 'manifest.json': fixtureManifest('1.0', { key: p.developer.base64 }), ...FIXTURE_FILES } });
+      p.browsers.add({ extensionId: catalogId, profileFolder: 'Default', version: '1.0', files: { 'manifest.json': fixtureManifest('1.0', { key: p.developer.base64 }), ...FIXTURE_FILES } });
       expect((await installer.scan()).map((candidate) => candidate.extensionId), 'the scan lists the extension of the catalog only').toEqual([catalogId]);
-      expect(await codeOf(() => installer.importFromChrome({ extensionId: p.developer.id, profileFolder: 'Default', version: '1.0' })), 'a test key is not in the catalog').toBe('refused:not_in_catalog');
-      const imported = await installer.importFromChrome({ extensionId: catalogId, profileFolder: 'Default', version: '1.0' });
+      expect(await codeOf(() => installer.importFromProfile({ browser: 'chrome', extensionId: p.developer.id, profileFolder: 'Default', version: '1.0' })), 'a test key is not in the catalog').toBe('refused:not_in_catalog');
+      const imported = await installer.importFromProfile({ browser: 'chrome', extensionId: catalogId, profileFolder: 'Default', version: '1.0' });
       expect([imported.extensionId, imported.state], 'the extension of the catalog is checked, and refused here since the key is not its own').toEqual([catalogId, 'refused']);
     });
 
     it('records a copy without a manifest as a refused row with the hash of nothing', async () => {
       const p = parts();
-      p.chrome.add({ profileFolder: 'Default', version: '1.0', files: { 'background.js': '// only a script\n' } });
-      const row = await p.installer.importFromChrome({ extensionId: p.developer.id, profileFolder: 'Default', version: '1.0' });
+      p.browsers.add({ profileFolder: 'Default', version: '1.0', files: { 'background.js': '// only a script\n' } });
+      const row = await p.installer.importFromProfile({ browser: 'chrome', extensionId: p.developer.id, profileFolder: 'Default', version: '1.0' });
       expect([row.state, row.manifestSha256], 'refused, with the hash of an empty manifest').toEqual(['refused', createHash('sha256').update('').digest('hex')]);
       expect(row.name, 'named as the catalog names it').toBe(EXTENSION_CATALOG[0]!.name);
-    });
-  });
-
-  describe('the Web Store, which this build does not reach', () => {
-    it('answers unavailable for the check and the download of a catalog extension, and cancels nothing', async () => {
-      const p = parts();
-      expect(await codeOf(() => p.installer.webStoreCheck(p.developer.id)), 'the check').toBe('unavailable');
-      expect(await codeOf(() => p.installer.download({ extensionId: p.developer.id, version: '1.0' })), 'the download').toBe('unavailable');
-      expect(p.installer.cancelDownload(p.developer.id), 'nothing runs').toBe(false);
-    });
-
-    it('refuses an id outside the catalog before it says anything about availability', async () => {
-      const p = parts();
-      expect(await codeOf(() => p.installer.webStoreCheck('p'.repeat(32))), 'the check').toBe('refused:not_in_catalog');
-      expect(await codeOf(() => p.installer.download({ extensionId: 'p'.repeat(32), version: '1.0' })), 'the download').toBe('refused:not_in_catalog');
-    });
-
-    it('asks nothing of the Web Store at start whatever the setting says', async () => {
-      const p = parts();
-      await approve(p, await importVersion(p, '1.0'));
-      p.setSettings({ checkWebStoreAtStart: true });
-      await expect(p.installer.startChecks(), 'no failure and no web offer').resolves.toMatchObject({ offers: [] });
     });
   });
 

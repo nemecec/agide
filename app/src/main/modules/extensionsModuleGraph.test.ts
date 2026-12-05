@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -67,12 +67,19 @@ describe('the extensions module in the real module graph', () => {
     expect(names.filter((name) => name.startsWith('browser_extension')), 'no extension tool').toEqual([]);
   });
 
-  it('answers not_built to the download commands, which wait for the user\'s decision about the Web Store', async () => {
+  it('answers the scan settings with the state, takes a change of them, and finds an Ardia version under the data directory', async () => {
     app = await startAppModules({ dataDir: dir });
-    expect(await app.commands.invoke('browser_extension_web_store_check', { extensionId: ID }, ui), 'the check').toMatchObject({ ok: false, error: { code: 'not_built' } });
-    expect(await app.commands.invoke('browser_extension_download', { extensionId: ID, version: '1.0' }, ui), 'the download').toMatchObject({ ok: false, error: { code: 'not_built' } });
-    expect(await app.commands.invoke('browser_extension_download_cancel', { extensionId: ID }, ui), 'the cancel').toMatchObject({ ok: false, error: { code: 'not_built' } });
-    await expect(app.services.extensions.installer.webStoreCheck(ID), 'the installer has no Web Store port').rejects.toMatchObject({ code: 'unavailable' });
+    const state = await app.commands.invoke('browser_extensions_state', {}, ui);
+    expect(state.ok && (state.value as { monitor: unknown }).monitor, 'the defaults').toEqual({ scanBrowsersAtStart: true, scanIntervalMinutes: 60 });
+    expect(await app.commands.invoke('browser_extensions_set_monitor', { scanBrowsersAtStart: false, scanIntervalMinutes: 0 }, ui), 'the change').toEqual({ ok: true, value: { monitor: { scanBrowsersAtStart: false, scanIntervalMinutes: 0 } } });
+    mkdirSync(join(dir, 'ardia-data', 'Default', 'Extensions', ID, '2026.12.0_0'), { recursive: true });
+    const scanned = await app.commands.invoke('browser_extensions_scan', {}, ui);
+    expect(scanned.ok && (scanned.value as { candidates: { browser: string; version: string }[] }).candidates.map((candidate) => [candidate.browser, candidate.version]), 'the Ardia folder').toEqual([['ardia', '2026.12.0']]);
+  });
+
+  it('registers no command that downloads an extension', async () => {
+    app = await startAppModules({ dataDir: dir });
+    for (const id of ['browser_extension_web_store_check', 'browser_extension_download', 'browser_extension_download_cancel']) expect(app.commands.get(id), id).toBeUndefined();
   });
 });
 

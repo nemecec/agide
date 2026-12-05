@@ -1,10 +1,11 @@
 import { join } from 'node:path';
 import { registerExtensionCommands } from '../../core/browser/extensions/commands';
 import { createExtensionHandlers } from '../../core/browser/extensions/createExtensionHandlers';
-import { defaultChromeDataDir } from '../../core/browser/extensions/install/chromeProfiles';
+import { defaultArdiaDataDir, defaultChromeDataDir } from '../../core/browser/extensions/install/browserProfiles';
 import { NodeExtensionInstaller } from '../../core/browser/extensions/install/NodeExtensionInstaller';
+import type { BrowserRoot } from '../../core/browser/extensions/profileBrowsers';
 import { SqliteExtensionStore } from '../../core/browser/extensions/store/SqliteExtensionStore';
-import type { ExtensionInstaller, ExtensionStatus, ExtensionStore, ExtensionVersion, UpdateOffer } from '../../core/browser/extensions/types';
+import type { ExtensionInstaller, ExtensionStatus, ExtensionStore, ExtensionVersion } from '../../core/browser/extensions/types';
 import type { BrowserService } from '../../core/browser/index';
 import type { ServiceId } from '../../core/browser/types';
 import type { InboxService } from '../../core/inbox/index';
@@ -20,8 +21,9 @@ import { addDirectoryImports, importDirectory } from '../browser/extensions/impo
 import { LIBRARY } from '../browser/extensions/library';
 import { SHUTDOWN_HOOKS } from '../browser/extensions/requestDecision';
 import { StartCheckGate, within } from '../browser/extensions/startCheckGate';
-import { CHECKS_FAILED_NOTICE, noticesOf } from '../browser/extensions/startNotices';
+import { CHECKS_FAILED_NOTICE, EXTENSION_ORIGIN, noticesOf, UPDATE_KEY_PREFIX } from '../browser/extensions/startNotices';
 import { writeStubPreloads } from '../browser/extensions/stubs';
+import { UpdateMonitor } from '../browser/extensions/updateMonitor';
 import type { ModuleContext, ModuleHandle } from '../context';
 
 export interface ExtensionsDeps {
@@ -41,6 +43,11 @@ export interface ExtensionsService {
   readonly host: ExtensionSessionHooks;
   /** One entry per catalog extension, for the settings section and `browser_tab_state`. */
   status(): ExtensionStatus[];
+}
+
+export interface ExtensionsOptions {
+  /** The data folders of the browsers whose profiles are read. By default the user's Chrome and Ardia folders in a normal Electron run, and `chrome-data` and `ardia-data` under the data directory otherwise. */
+  readonly roots?: readonly BrowserRoot[];
 }
 
 /** The test seam of hidden runs, on `globalThis.__agideExtensions` in the main process. */
@@ -64,19 +71,27 @@ export const DISPOSE_CHECK_WAIT_MS = 5_000;
  */
 export const COMMAND_CHECK_WAIT_MS = 10_000;
 
+/** The data folders the module reads: the user's own only in a normal Electron run. */
+function defaultRoots(dataDir: string, hidden: boolean): BrowserRoot[] {
+  if (ELECTRON === undefined || hidden) return [{ browser: 'chrome', dir: join(dataDir, 'chrome-data') }, { browser: 'ardia', dir: join(dataDir, 'ardia-data') }];
+  const appData = ELECTRON.app.getPath('appData');
+  return [{ browser: 'chrome', dir: defaultChromeDataDir(appData) }, { browser: 'ardia', dir: defaultArdiaDataDir(appData) }];
+}
+
 /**
  * Extensions module. It comes right after browser: it reads the browser service, posts inbox items and hands its hooks to the
  * views before the renderer places the first one. The store lives in the profile database; the installer reads the user's Chrome
- * folder only in a normal Electron run (a hidden run and plain Node give it an empty folder under the data directory). The Web
- * Store download stays unbuilt: its commands answer `not_built` until the user has decided whether this app may download from
- * the store. In Electron with views, an `ExtensionHost` answers for the sessions; it loads nothing before a check of the saved
+ * and Ardia folders only in a normal Electron run (a hidden run and plain Node give it empty folders under the data directory),
+ * and the options can name others. An `UpdateMonitor` keeps the offers of newer versions in those profiles and their inbox items:
+ * it takes the offers of the checks at start, the candidates of each scan command, and those of its own scan every
+ * `scanIntervalMinutes`, from a timer that starts at the end of init and stops at dispose. In Electron with views, an `ExtensionHost` answers for the sessions; it loads nothing before a check of the saved
  * copies has succeeded (a failed check posts one alert, and the next command that changes what the sessions load checks again),
  * and the commands that change what the sessions load bring them up to date before they answer. A hidden run
  * (`AGIDE_HIDDEN=1`) gets the test seam `__agideExtensions`. Dispose runs in reverse: the seam and the commands go, the views get
  * `SHUTDOWN_HOOKS`, which block every request of an extension while the sessions still have them loaded, extension windows and
  * popups close, the checks at start finish, then the browser module disposes.
  */
-export function init(ctx: ModuleContext, deps: ExtensionsDeps): ModuleHandle<ExtensionsService> {
+export function init(ctx: ModuleContext, deps: ExtensionsDeps, options: ExtensionsOptions = {}): ModuleHandle<ExtensionsService> {
   const hidden = process.env['AGIDE_HIDDEN'] === '1';
   const catalog = new RunCatalog();
   const store = new SqliteExtensionStore(ctx.db);
@@ -86,25 +101,54 @@ export function init(ctx: ModuleContext, deps: ExtensionsDeps): ModuleHandle<Ext
   const installer = new NodeExtensionInstaller({
     store,
     dataDir: ctx.dataDir,
-    chromeDataDir: ELECTRON === undefined || hidden ? join(ctx.dataDir, 'chrome-data') : defaultChromeDataDir(ELECTRON.app.getPath('appData')),
+    roots: options.roots ?? defaultRoots(ctx.dataDir, hidden),
     settings,
     now: () => new Date(),
     catalog: catalog.entries,
   });
 
-  let offers: readonly UpdateOffer[] = [];
-  const post = (item: NewItem): void => {
+  const post = (item: NewItem): boolean => {
     try {
       deps.inbox.post(item);
+      return true;
     } catch (error) {
       console.error('extensions: could not post an inbox item:', messageOf(error));
+      return false;
     }
   };
+  const monitor = new UpdateMonitor({
+    installer,
+    store,
+    catalog,
+    settings,
+    post,
+    resolve: (dedupeKey) => {
+      try {
+        deps.inbox.resolveByDedupeKey(dedupeKey, 'superseded');
+        return true;
+      } catch (error) {
+        console.error('extensions: could not resolve an inbox item:', messageOf(error));
+        return false;
+      }
+    },
+    openKeys: () => {
+      try {
+        return deps.inbox
+          .list({ kinds: ['status'], sources: ['app'], states: ['new', 'seen', 'snoozed'] })
+          .filter((item) => item.origin === EXTENSION_ORIGIN)
+          .flatMap((item) => (item.dedupeKey?.startsWith(UPDATE_KEY_PREFIX) ? [item.dedupeKey] : []));
+      } catch (error) {
+        console.error('extensions: could not read the inbox items:', messageOf(error));
+        return undefined;
+      }
+    },
+    log: (error) => console.error('extensions: the scan of the browser profiles failed:', messageOf(error)),
+  });
   const gate = new StartCheckGate({
     run: () => installer.startChecks(),
     passed: (checks) => {
-      offers = checks.offers;
       for (const item of noticesOf(checks, catalog)) post(item);
+      monitor.started(checks.offers);
     },
     failed: () => post(CHECKS_FAILED_NOTICE),
     log: (error) => console.error('extensions: the checks of the saved extensions failed:', messageOf(error)),
@@ -123,8 +167,12 @@ export function init(ctx: ModuleContext, deps: ExtensionsDeps): ModuleHandle<Ext
     },
     now: () => new Date(),
     catalog: catalog.entries,
-    startOffers: () => offers,
-    emit: (event) => ctx.events.emit(event),
+    offers: monitor,
+    monitorChanged: () => monitor.schedule(),
+    emit: (event) => {
+      ctx.events.emit(event);
+      monitor.reconcile();
+    },
     reloadTabs: (service) => reloadTabs((id) => host?.tabsOf(id) ?? [], service),
     clearData: (extensionId) => (ELECTRON === undefined ? Promise.resolve() : clearExtensionData(ELECTRON, ctx.dataDir, extensionId)),
   });
@@ -140,9 +188,12 @@ export function init(ctx: ModuleContext, deps: ExtensionsDeps): ModuleHandle<Ext
     };
   }
 
+  monitor.schedule();
+
   return {
     service,
     dispose: async () => {
+      monitor.dispose();
       delete global[SEAM];
       unregister();
       // The extensions stay loaded until the views are disposed: their requests are blocked from now on.

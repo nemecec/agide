@@ -1,9 +1,8 @@
 import { CommandError } from '../../commands/types';
 import type { ServiceId } from '../types';
 import { EXTENSION_CATALOG } from './catalog';
-import { NOT_BUILT_EXTENSION_HANDLERS, type ExtensionCommandHandlers } from './commands';
+import type { ExtensionCommandHandlers } from './commands';
 import { firstRefusedPattern, hostAllowed } from './hostRules';
-import { compareVersions } from './manifestRules';
 import { resolveExtensionSettings, type BrowserExtensionSettingsInput } from './settings';
 import {
   ExtensionError,
@@ -15,8 +14,8 @@ import {
   type ExtensionStatus,
   type ExtensionStore,
   type ExtensionVersion,
-  type UpdateOffer,
 } from './types';
+import { bestOffer, LatestOffers, type OfferSource } from './updateOffers';
 import { withoutPath } from './withoutPath';
 
 /** The profile's `browserExtensions` settings: read as stored and written whole. */
@@ -32,8 +31,10 @@ export interface ExtensionHandlerDeps {
   readonly now: () => Date;
   /** The extensions the handlers know; the settings resolve over it. A list that grows is read as it is at each call. */
   readonly catalog?: readonly CatalogEntry[];
-  /** The offers that the checks at start found; the status adds what the scan command finds later. */
-  readonly startOffers?: () => readonly UpdateOffer[];
+  /** The offers of the last scan, which the status reads and the scan command fills. Defaults to a list in memory. */
+  readonly offers?: OfferSource;
+  /** Called after a save that changed the scan interval, so that the timer of the scans follows it. */
+  readonly monitorChanged?: () => void;
   readonly emit: (event: BrowserExtensionEvent) => void;
   /** Reloads the open tabs of a service and answers how many. */
   readonly reloadTabs: (service: ServiceId) => number | Promise<number>;
@@ -75,7 +76,7 @@ async function guarded<T>(work: () => T | Promise<T>): Promise<T> {
   }
 }
 
-/** When Chrome wrote the folder or the package was downloaded; a directory that a test imported has only its import time. */
+/** When the browser wrote the folder; a directory that a test imported has only its import time. */
 function writtenAtMs(row: ExtensionVersion): number | undefined {
   const time = Date.parse(row.source.kind === 'directory' ? row.importedAt : row.source.writtenAt);
   return Number.isNaN(time) ? undefined : time;
@@ -87,33 +88,16 @@ function writtenAtMs(row: ExtensionVersion): number | undefined {
  */
 const isNotLoaded = (row: ExtensionVersion): boolean => row.state === 'changed' || row.damagedFrom === 'approved';
 
-/** The newest offer that is newer than the approved version and is not the version that waits for approval; the Chrome profile wins a tie. */
-function bestOffer(offers: readonly UpdateOffer[], approved: ExtensionVersion | null, pending: ExtensionVersion | null): UpdateOffer | null {
-  let best: UpdateOffer | null = null;
-  for (const offer of offers) {
-    if (approved !== null && compareVersions(offer.version, approved.version) <= 0) continue;
-    if (pending !== null && offer.version === pending.version) continue;
-    if (best === null) {
-      best = offer;
-      continue;
-    }
-    const order = compareVersions(offer.version, best.version);
-    if (order > 0 || (order === 0 && offer.source.kind === 'chrome_profile' && best.source.kind !== 'chrome_profile')) best = offer;
-  }
-  return best;
-}
-
 /**
  * The handlers of the extension commands. The user's commands go to the installer and the store; each change says
- * `browser.extensions_changed`, which the host and the settings section follow. The commands that need the Chrome Web Store answer
- * `not_built`. Settings are the user's intent: the services and hosts an extension runs with are written to the profile's
+ * `browser.extensions_changed`, which the host and the settings section follow. Settings are the user's intent: the services and hosts an extension runs with are written to the profile's
  * `browserExtensions` and everything else in them stays as it was.
  */
 export function createExtensionHandlers(deps: ExtensionHandlerDeps): ExtensionHandlers {
   const { store, installer } = deps;
   const catalog = deps.catalog ?? EXTENSION_CATALOG;
   const lookup = (id: ExtensionId): CatalogEntry | undefined => catalog.find((entry) => entry.id === id);
-  const scanOffers = new Map<ExtensionId, UpdateOffer>();
+  const offers = deps.offers ?? new LatestOffers();
 
   const changed = (extensionId: ExtensionId): void => deps.emit({ type: 'browser.extensions_changed', extensionId });
 
@@ -138,14 +122,13 @@ export function createExtensionHandlers(deps: ExtensionHandlerDeps): ExtensionHa
   const status = (): ExtensionStatus[] => {
     const settings = resolveExtensionSettings(deps.settings.stored(), lookup);
     const nowMs = deps.now().getTime();
-    const startOffers = deps.startOffers?.() ?? [];
+    const found = offers.current();
     return catalog.map((entry) => {
       const approved = store.approved(entry.id) ?? null;
       const pending = store.pending(entry.id) ?? null;
       const enabled = settings.enabled[entry.id];
       const written = approved === null ? undefined : writtenAtMs(approved);
       const age = written === undefined ? undefined : nowMs - written;
-      const scanned = scanOffers.get(entry.id);
       const allowHosts = enabled?.allowHosts ?? entry.defaultAllowHosts;
       // A row whose host the list allows now is not blocked, whatever the order of the change and of a request under the old list.
       const blocked: BlockedHost[] = store.blocked(entry.id).filter((row) => !hostAllowed(row.host, allowHosts));
@@ -160,28 +143,40 @@ export function createExtensionHandlers(deps: ExtensionHandlerDeps): ExtensionHa
         allowHosts,
         ageDays: age === undefined ? null : Math.max(0, Math.floor(age / DAY_MS)),
         stale: age !== undefined && age > settings.staleAfterDays * DAY_MS,
-        update: bestOffer([...(scanned === undefined ? [] : [scanned]), ...startOffers.filter((offer) => offer.extensionId === entry.id)], approved, pending),
+        update: bestOffer(found.filter((offer) => offer.extensionId === entry.id), approved, pending),
         blocked,
       };
     });
   };
 
+  const monitorSettings = (): { scanBrowsersAtStart: boolean; scanIntervalMinutes: number } => {
+    const { scanBrowsersAtStart, scanIntervalMinutes } = resolveExtensionSettings(deps.settings.stored(), lookup);
+    return { scanBrowsersAtStart, scanIntervalMinutes };
+  };
+
   const handlers: ExtensionCommandHandlers = {
-    ...NOT_BUILT_EXTENSION_HANDLERS,
-    browser_extensions_state: () => ({ extensions: status() }),
+    browser_extensions_state: () => ({ extensions: status(), monitor: monitorSettings() }),
     browser_extensions_scan: () =>
       guarded(async () => {
+        const ticket = offers.begin();
         const candidates = await installer.scan();
-        scanOffers.clear();
-        for (const entry of catalog) {
-          const newest = candidates.find((candidate) => candidate.extensionId === entry.id);
-          if (newest !== undefined) scanOffers.set(entry.id, { extensionId: entry.id, version: newest.version, source: { kind: 'chrome_profile', profile: newest.profileFolder } });
-        }
+        offers.found(ticket, candidates);
         return { candidates };
+      }),
+    browser_extensions_set_monitor: (input) =>
+      guarded(() => {
+        // Each control sends only its own field, so a save that is still on its way is not undone by the other control.
+        deps.settings.write({
+          ...deps.settings.stored(),
+          ...(input.scanBrowsersAtStart === undefined ? {} : { scanBrowsersAtStart: input.scanBrowsersAtStart }),
+          ...(input.scanIntervalMinutes === undefined ? {} : { scanIntervalMinutes: input.scanIntervalMinutes }),
+        });
+        if (input.scanIntervalMinutes !== undefined) deps.monitorChanged?.();
+        return { monitor: monitorSettings() };
       }),
     browser_extension_import: (input) =>
       guarded(async () => {
-        const version = await installer.importFromChrome(input);
+        const version = await installer.importFromProfile(input);
         changed(input.extensionId);
         return { version };
       }),

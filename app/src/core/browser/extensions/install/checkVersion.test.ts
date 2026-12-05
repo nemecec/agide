@@ -113,7 +113,7 @@ describe('checkVersion: the manifest rules', () => {
   });
 });
 
-describe('checkVersion: Chrome\'s record of the files', () => {
+describe('checkVersion: the browser\'s record of the files', () => {
   it('verifies a copy against a record with a valid Web Store signature', () => {
     expect(check().verification, 'signed').toBe('webstore_signature');
   });
@@ -137,7 +137,7 @@ describe('checkVersion: Chrome\'s record of the files', () => {
   it('refuses a Web Store signature that does not verify, whatever else the record holds', () => {
     for (const signature of ['wrong_bytes', 'not_text', 'valid_and_wrong'] as const) {
       const outcome = check({ signature });
-      expect(outcome.refusal, signature).toBe('The Web Store signature in Chrome\'s record of the files does not verify.');
+      expect(outcome.refusal, signature).toBe('The Web Store signature in the browser\'s record of the files does not verify.');
       expect(outcome.verification, `${signature}: none`).toBe('none');
     }
   });
@@ -147,8 +147,8 @@ describe('checkVersion: Chrome\'s record of the files', () => {
   });
 
   it('refuses a record that is for another extension or another version', () => {
-    expect(check({ itemId: 'p'.repeat(32) }).refusal, 'another extension').toBe('Chrome\'s record of the files is for another extension or another version.');
-    expect(check({ itemVersion: '2.0.1' }).refusal, 'another version').toBe('Chrome\'s record of the files is for another extension or another version.');
+    expect(check({ itemId: 'p'.repeat(32) }).refusal, 'another extension').toBe('The browser\'s record of the files is for another extension or another version.');
+    expect(check({ itemVersion: '2.0.1' }).refusal, 'another version').toBe('The browser\'s record of the files is for another extension or another version.');
   });
 
   it('refuses a record that is present and cannot be read', () => {
@@ -158,7 +158,7 @@ describe('checkVersion: Chrome\'s record of the files', () => {
       ['an object', '{}'],
     ] as const) {
       const outcome = check({ verifiedContents: text });
-      expect(outcome.refusal, what).toMatch(/^Chrome's record of the files \(verified_contents.json\) is not usable/);
+      expect(outcome.refusal, what).toMatch(/^The browser's record of the files \(verified_contents.json\) is not usable/);
       expect(outcome.verification, `${what}: none`).toBe('none');
     }
   });
@@ -167,14 +167,14 @@ describe('checkVersion: Chrome\'s record of the files', () => {
     const files = copiedFiles('2.0');
     const roots = rootsOf(files);
     files.set('background.js', Buffer.from('// changed\n'));
-    expect(check({ files, roots }).refusal, 'the changed file').toBe('The file background.js differs from Chrome\'s record.');
+    expect(check({ files, roots }).refusal, 'the changed file').toBe('The file background.js differs from the browser\'s record.');
   });
 
   it('refuses a listed file that is missing, except a source map', () => {
     const files = copiedFiles('2.0');
     const roots = rootsOf(files);
     roots.set('gone.js', fileTreeHash(Buffer.from('x')));
-    expect(check({ files, roots }).refusal, 'a script that is listed and absent').toBe('The file gone.js is listed in Chrome\'s record and is missing.');
+    expect(check({ files, roots }).refusal, 'a script that is listed and absent').toBe('The file gone.js is listed in the browser\'s record and is missing.');
     roots.delete('gone.js');
     roots.set('popup.js.map', fileTreeHash(Buffer.from('{}')));
     expect(check({ files, roots }).refusal, 'a source map is not copied and may be listed').toBeUndefined();
@@ -184,18 +184,18 @@ describe('checkVersion: Chrome\'s record of the files', () => {
     const files = copiedFiles('2.0');
     const roots = rootsOf(files);
     files.set('extra.js', Buffer.from('x'));
-    expect(check({ files, roots }).refusal, 'the extra file').toBe('The file extra.js is not in Chrome\'s record.');
+    expect(check({ files, roots }).refusal, 'the extra file').toBe('The file extra.js is not in the browser\'s record.');
   });
 
   it('compares a file that the manifest names as a script even when it is listed under an icon or catalog path', () => {
     const files = copiedFiles('2.0');
     const roots = rootsOf(files);
     files.set('_locales/en/messages.json', Buffer.from('// script text'));
-    expect(check({ files, roots }).refusal, 'a catalog that is not JSON is compared').toBe('The file _locales/en/messages.json differs from Chrome\'s record.');
+    expect(check({ files, roots }).refusal, 'a catalog that is not JSON is compared').toBe('The file _locales/en/messages.json differs from the browser\'s record.');
     const icon = copiedFiles('2.0');
     const iconRoots = rootsOf(icon);
     icon.set('images/icon.png', Buffer.from('not a png'));
-    expect(check({ files: icon, roots: iconRoots }).refusal, 'an icon that is not a PNG is compared').toBe('The file images/icon.png differs from Chrome\'s record.');
+    expect(check({ files: icon, roots: iconRoots }).refusal, 'an icon that is not a PNG is compared').toBe('The file images/icon.png differs from the browser\'s record.');
   });
 
   it('does not compare the files that Chrome rewrites: the manifest, a catalog that is JSON and a PNG icon', () => {
@@ -213,6 +213,6 @@ describe('checkVersion: Chrome\'s record of the files', () => {
     const files = copiedFiles('2.0');
     const roots = rootsOf(files);
     files.delete('images/icon.png');
-    expect(check({ files, roots }).refusal, 'the icon').toBe('The file images/icon.png is listed in Chrome\'s record and is missing.');
+    expect(check({ files, roots }).refusal, 'the icon').toBe('The file images/icon.png is listed in the browser\'s record and is missing.');
   });
 });

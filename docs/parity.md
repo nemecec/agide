@@ -25,16 +25,14 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `browser_devtools` | none | no | ok |
 | `browser_extension_approve` | bound | no | exempt: an agent must not install, enable or configure code that reads every page of a service |
 | `browser_extension_discard` | bound | no | exempt: an agent must not install, enable or configure code that reads every page of a service |
-| `browser_extension_download` | bound | no | exempt: an agent must not install, enable or configure code that reads every page of a service |
-| `browser_extension_download_cancel` | bound | no | exempt: an agent must not install, enable or configure code that reads every page of a service |
 | `browser_extension_import` | bound | no | exempt: an agent must not install, enable or configure code that reads every page of a service |
 | `browser_extension_reload_tabs` | bound | no | exempt: an agent must not install, enable or configure code that reads every page of a service |
 | `browser_extension_remove` | bound | no | exempt: an agent must not install, enable or configure code that reads every page of a service |
 | `browser_extension_rollback` | bound | no | exempt: an agent must not install, enable or configure code that reads every page of a service |
 | `browser_extension_set_hosts` | bound | no | exempt: an agent must not install, enable or configure code that reads every page of a service |
 | `browser_extension_set_services` | bound | no | exempt: an agent must not install, enable or configure code that reads every page of a service |
-| `browser_extension_web_store_check` | bound | no | exempt: an agent must not install, enable or configure code that reads every page of a service |
 | `browser_extensions_scan` | bound | no | exempt: an agent must not install, enable or configure code that reads every page of a service |
+| `browser_extensions_set_monitor` | bound | no | exempt: an agent must not install, enable or configure code that reads every page of a service |
 | `browser_extensions_state` | bound | no | exempt: an agent must not install, enable or configure code that reads every page of a service |
 | `browser_find` | none | no | ok |
 | `browser_form_input` | none | no | ok |

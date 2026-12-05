@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readdir, rename } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { EXTENSION_CATALOG } from '../catalog';
-import { addedPermissions, compareVersions, cutAtCharacter, isDottedVersion, permissionKey } from '../manifestRules';
+import { addedPermissions, cutAtCharacter, isDottedVersion, permissionKey } from '../manifestRules';
+import { BROWSER_NAMES, sourceKindOf, type BrowserRoot, type ProfileBrowser } from '../profileBrowsers';
 import { REFUSAL_TEXT_LIMIT, extensionIdSchema } from '../schemas';
 import type { ResolvedExtensionSettings } from '../settings';
 import { WEB_STORE_CONTENT_KEY_SPKI, folderTreeHash } from '../treeHash';
@@ -19,12 +20,11 @@ import {
   type ImportRequest,
   type RowRequest,
   type StartChecks,
-  type UpdateOffer,
-  type WebStoreCheck,
 } from '../types';
+import { newerOffers } from '../updateOffers';
 import { withoutPath } from '../withoutPath';
+import { findVersionFolder, scanBrowserProfiles } from './browserProfiles';
 import { checkVersion, type CheckOutcome } from './checkVersion';
-import { findVersionFolder, scanChromeProfiles } from './chromeProfiles';
 import { copyVersionFolder, type CopiedVersion } from './copyVersion';
 import { IMPORT_LIMITS, hashStoredFolder, lockFolder, removeTree, type FolderLimits } from './storeFiles';
 import { relativeDir, storeRoot, versionFolder, type FolderKey } from './storeLayout';
@@ -33,20 +33,20 @@ export interface NodeInstallerDeps {
   readonly store: ExtensionStore;
   /** The profile data directory; the extensions are kept in `browser-extensions` below it. */
   readonly dataDir: string;
-  /** Chrome's own data directory, which is only read. */
-  readonly chromeDataDir: string;
+  /** The data folders of the browsers whose profiles are read, and only read. A browser without a folder here has no versions. */
+  readonly roots: readonly BrowserRoot[];
   readonly settings: () => ResolvedExtensionSettings;
   readonly now: () => Date;
   readonly catalog?: readonly CatalogEntry[];
   /** Defaults to 4,000 files and 300 MB, the limits of the import. */
   readonly limits?: FolderLimits;
-  /** Base64 of the DER SubjectPublicKeyInfo of the Web Store key; defaults to the key of Chrome's record check. A test passes its own. */
+  /** Base64 of the DER SubjectPublicKeyInfo of the Web Store key; defaults to the key of the browser's record check. A test passes its own. */
   readonly webStoreKey?: string;
 }
 
 const sha256 = (data: Uint8Array | string): string => createHash('sha256').update(data).digest('hex');
 const refused = (message: string, reason?: string): ExtensionError => new ExtensionError('refused', message, reason);
-const NO_SUCH_VERSION = 'Chrome has no such version of the extension.';
+const noSuchVersion = (browser: ProfileBrowser): ExtensionError => new ExtensionError('not_found', `${BROWSER_NAMES[browser]} has no such version of the extension.`);
 
 /** The text of a refused row is cut to what the record holds; a long path or a long list of refused permissions would pass it. */
 const cappedRefusal = (text: string): string => (text.length <= REFUSAL_TEXT_LIMIT ? text : `${cutAtCharacter(text, REFUSAL_TEXT_LIMIT - 1)}…`);
@@ -64,12 +64,11 @@ async function exists(path: string): Promise<boolean> {
 }
 
 /**
- * An `ExtensionInstaller` over the file system: Chrome's data directory is read, the checked copy is made in `.incoming`, and a
+ * An `ExtensionInstaller` over the file system: the data folders of the browsers are read, the checked copy is made in `.incoming`, and a
  * version that passes the check is moved to `browser-extensions/<id>/<version>-<12 hex of the tree hash>` with files 0444 and
  * directories 0555. Operations that change the store or the folders run one at a time. The folder of a row is computed from the
  * row's id, version and tree hash, never read from its `dir`. An error of the operating system leaves an operation as an
- * `unavailable` error with a fixed text, without a path. The Chrome Web Store download is not part of this installer: its methods
- * answer `unavailable`, and the check at start asks the Web Store nothing.
+ * `unavailable` error with a fixed text, without a path.
  */
 export class NodeExtensionInstaller implements ExtensionInstaller {
   private readonly root: string;
@@ -130,32 +129,33 @@ export class NodeExtensionInstaller implements ExtensionInstaller {
   }
 
   async scan(): Promise<ImportCandidate[]> {
-    return scanChromeProfiles({ chromeDir: this.deps.chromeDataDir, catalog: this.deps.catalog ?? EXTENSION_CATALOG });
+    return scanBrowserProfiles({ roots: this.deps.roots, catalog: this.deps.catalog ?? EXTENSION_CATALOG });
   }
 
-  /** When Chrome wrote the version folder. A folder that another program removed since it was found is a version that Chrome does not have. */
-  private async modifiedAt(source: string): Promise<string> {
+  /** When the browser wrote the version folder. A folder that another program removed since it was found is a version that the browser does not have. */
+  private async modifiedAt(source: string, browser: ProfileBrowser): Promise<string> {
     try {
       return (await lstat(source)).mtime.toISOString();
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new ExtensionError('not_found', NO_SUCH_VERSION);
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw noSuchVersion(browser);
       throw error;
     }
   }
 
-  importFromChrome(request: ImportRequest): Promise<ExtensionVersion> {
+  importFromProfile(request: ImportRequest): Promise<ExtensionVersion> {
     return this.exclusive(async () => {
       const entry = this.entry(request.extensionId);
       if (entry === undefined) throw refused('This extension is not in the catalog.', 'not_in_catalog');
-      const source = await findVersionFolder(this.deps.chromeDataDir, request.profileFolder, request.extensionId, request.version);
-      if (source === undefined) throw new ExtensionError('not_found', NO_SUCH_VERSION);
-      const writtenAt = await this.modifiedAt(source);
+      const root = this.deps.roots.find((candidate) => candidate.browser === request.browser);
+      const source = root === undefined ? undefined : await findVersionFolder(root.dir, request.profileFolder, request.extensionId, request.version);
+      if (source === undefined) throw noSuchVersion(request.browser);
+      const writtenAt = await this.modifiedAt(source, request.browser);
       await mkdir(this.incoming, { recursive: true, mode: 0o700 });
       const staging = await mkdtemp(join(this.incoming, 'import-'));
       try {
         const copied = await copyVersionFolder(source, staging, this.limits());
         const outcome = checkVersion({ entry, files: copied.files, verifiedContents: copied.verifiedContents, answeredVersion: request.version, webStoreKey: this.deps.webStoreKey ?? WEB_STORE_CONTENT_KEY_SPKI });
-        const origin = { kind: 'chrome_profile', profile: request.profileFolder, writtenAt } as const;
+        const origin = { kind: sourceKindOf(request.browser), profile: request.profileFolder, writtenAt };
         return await this.record(entry, staging, copied, origin, outcome, request.version);
       } finally {
         await removeTree(staging).catch(() => undefined);
@@ -279,7 +279,7 @@ export class NodeExtensionInstaller implements ExtensionInstaller {
       }
       // A row whose record cannot be read is not loaded and is not written here; it is reported at each start until it is gone.
       changed.push(...rows.filter(isDamaged));
-      return { changed, offers: await this.chromeOffers() };
+      return { changed, offers: await this.startOffers() };
     });
   }
 
@@ -292,35 +292,10 @@ export class NodeExtensionInstaller implements ExtensionInstaller {
     }
   }
 
-  /** For each extension that has a row, the newest version in a Chrome profile when it is newer than the approved one. */
-  private async chromeOffers(): Promise<UpdateOffer[]> {
+  /** Under `scanBrowsersAtStart`, for each extension that has a row, the newest version in a browser profile that is newer than the approved one. */
+  private async startOffers(): Promise<StartChecks['offers']> {
     const { store } = this.deps;
-    const ids = [...new Set(store.list().map((row) => row.extensionId))];
-    if (!this.deps.settings().scanChromeAtStart || ids.length === 0) return [];
-    const found = await this.scan();
-    const offers: UpdateOffer[] = [];
-    for (const id of ids) {
-      const approved = store.approved(id)?.version ?? null;
-      const candidate = found.find((item) => item.extensionId === id && (approved === null || compareVersions(item.version, approved) > 0));
-      if (candidate !== undefined) offers.push({ extensionId: id, version: candidate.version, source: { kind: 'chrome_profile', profile: candidate.profileFolder } });
-    }
-    return offers;
-  }
-
-  private notAvailable(extensionId: ExtensionId): ExtensionError {
-    if (this.entry(extensionId) === undefined) return refused('This extension is not in the catalog.', 'not_in_catalog');
-    return new ExtensionError('unavailable', 'Downloading from the Chrome Web Store is not available.');
-  }
-
-  webStoreCheck(extensionId: ExtensionId): Promise<WebStoreCheck> {
-    return Promise.reject(this.notAvailable(extensionId));
-  }
-
-  download(request: { readonly extensionId: ExtensionId; readonly version: string }): Promise<ExtensionVersion> {
-    return Promise.reject(this.notAvailable(request.extensionId));
-  }
-
-  cancelDownload(_extensionId: ExtensionId): boolean {
-    return false;
+    if (!this.deps.settings().scanBrowsersAtStart || store.list().length === 0) return [];
+    return newerOffers(await this.scan(), store);
   }
 }

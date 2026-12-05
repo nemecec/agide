@@ -20,7 +20,6 @@ const base = {
   source_kind: 'chrome_profile',
   source_profile: 'Default',
   source_written_at: AT,
-  package_sha256: null,
   tree_hash: HASH,
   manifest_sha256: HASH,
   permissions_json: '{}',
@@ -35,8 +34,8 @@ const base = {
 function insert(db: Database, change: Record<string, unknown> = {}): void {
   const row = { ...base, ...change };
   db.prepare(
-    `INSERT INTO browser_extension_versions (extension_id, version, name, dir, source_kind, source_profile, source_written_at, package_sha256, tree_hash, manifest_sha256, permissions_json, verification, state, refusal, bytes, imported_at, approved_at)
-     VALUES (:extension_id, :version, :name, :dir, :source_kind, :source_profile, :source_written_at, :package_sha256, :tree_hash, :manifest_sha256, :permissions_json, :verification, :state, :refusal, :bytes, :imported_at, :approved_at)`,
+    `INSERT INTO browser_extension_versions (extension_id, version, name, dir, source_kind, source_profile, source_written_at, tree_hash, manifest_sha256, permissions_json, verification, state, refusal, bytes, imported_at, approved_at)
+     VALUES (:extension_id, :version, :name, :dir, :source_kind, :source_profile, :source_written_at, :tree_hash, :manifest_sha256, :permissions_json, :verification, :state, :refusal, :bytes, :imported_at, :approved_at)`,
   ).run(row as never);
 }
 
@@ -106,20 +105,30 @@ describe('browser_extensions migration 1: versions', () => {
     expect(taken({ state: 'approved', approved_at: AT }), 'approved with a time').toBe(true);
   });
 
-  it('names the Chrome profile of a row from a Chrome profile', () => {
+  it('names the profile of a row from a Chrome or an Ardia profile', () => {
     expect(taken({ source_profile: null }), 'a Chrome row without a profile').toBe(false);
+    expect(taken({ source_kind: 'ardia_profile', source_profile: null }), 'an Ardia row without a profile').toBe(false);
     expect(taken({ source_kind: 'directory', source_profile: null, source_written_at: null }), 'a directory row').toBe(true);
   });
 
-  it('has a package hash exactly for a download, and a download is verified by the Web Store signature', () => {
-    const download = { source_kind: 'web_store', source_profile: null, package_sha256: 'd'.repeat(64) };
-    expect(taken(download), 'a signed download').toBe(true);
-    expect(taken({ ...download, package_sha256: null }), 'a download without its package hash').toBe(false);
-    expect(taken({ ...download, package_sha256: 'short' }), 'a package hash of the wrong length').toBe(false);
-    expect(taken({ ...download, package_sha256: 'd'.repeat(65) }), 'a package hash that is too long').toBe(false);
-    expect(taken({ package_sha256: 'e'.repeat(64) }), 'a package hash on a Chrome row').toBe(false);
-    expect(taken({ ...download, verification: 'tree_hashes' }), 'a download verified by hashes only').toBe(false);
-    expect(taken({ ...download, verification: 'none' }), 'an unverified download').toBe(false);
+  it('takes a row from an Ardia profile', () => {
+    expect(taken({ source_kind: 'ardia_profile', source_profile: 'Profile 1' }), 'an Ardia row').toBe(true);
+  });
+
+  it('refuses a source kind that the record does not hold', () => {
+    expect(taken({ source_kind: 'web_store', source_profile: null }), 'a download').toBe(false);
+    expect(taken({ source_kind: 'firefox_profile' }), 'an unknown kind').toBe(false);
+  });
+
+  it('has no column for a package hash', () => {
+    const db = database();
+    try {
+      const columns = (db.prepare('PRAGMA table_info(browser_extension_versions)').all() as { name: string }[]).map((column) => column.name);
+      expect(columns, 'the columns of the source').toEqual(expect.arrayContaining(['source_kind', 'source_profile', 'source_written_at']));
+      expect(columns, 'no package hash').not.toContain('package_sha256');
+    } finally {
+      db.close();
+    }
   });
 
   it('keys a row by id, version and tree hash', () => {

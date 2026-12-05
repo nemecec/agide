@@ -11,11 +11,12 @@ import { CandidatesTable } from './extensions/CandidatesTable';
 import { extensionCommand, messageOf } from './extensions/commands';
 import { ExtensionCard } from './extensions/ExtensionCard';
 import { ImportDialog } from './extensions/ImportDialog';
+import { MonitorSettings } from './extensions/MonitorSettings';
 import { SERVICES, visibleCandidates } from './extensions/model';
 import { ReloadNotice } from './extensions/ReloadNotice';
 import { RemoveDialog } from './extensions/RemoveDialog';
 import { useApplyLock } from './extensions/useApplyLock';
-import { useExtensionsState } from './extensions/useExtensionsState';
+import { useExtensionsState, type MonitorSettings as Monitor } from './extensions/useExtensionsState';
 import { useImportFlow } from './extensions/useImportFlow';
 import './extensions/extensions.css';
 
@@ -27,11 +28,14 @@ function allowHostsOf(extensionId: string, statuses: readonly ExtensionStatus[] 
 }
 
 /**
- * The profile settings section of the browser extensions: find a copy in Chrome, review and approve it, choose the services it runs in,
- * the servers it may reach and what it was stopped from reaching. Extensions come from the user's own Chrome; nothing is downloaded.
+ * The profile settings section of the browser extensions: find a copy in Chrome or Ardia, review and approve it, choose the services it
+ * runs in, the servers it may reach and what it was stopped from reaching, and how Agide looks for newer versions. Extensions come from
+ * the user's own Chrome and Ardia profiles; nothing is downloaded. When the section opens it asks for one scan, so the offers of newer
+ * versions are current; that scan shows nothing of its own and a failure of it is not shown.
  */
 export function ExtensionsSection() {
-  const { statuses, error, refresh } = useExtensionsState();
+  const { statuses, monitor, error, refresh } = useExtensionsState();
+  const scannedOnOpen = useRef(false);
   const latestStatuses = useRef(statuses);
   latestStatuses.current = statuses;
   const [scan, setScan] = useState<Scan | undefined>(undefined);
@@ -73,7 +77,16 @@ export function ExtensionsSection() {
     [refresh],
   );
 
-  /** Scans Chrome; `notice` stays on screen after the scan, as the reason for it. */
+  useEffect(() => {
+    if (scannedOnOpen.current) return;
+    scannedOnOpen.current = true;
+    void extensionCommand('browser_extensions_scan').then(
+      () => refresh(),
+      () => undefined,
+    );
+  }, [refresh]);
+
+  /** Scans Chrome and Ardia; `notice` stays on screen after the scan, as the reason for it. */
   const find = useCallback(
     async (purpose: 'find' | 'check', notice?: string): Promise<void> => {
       setScan({ phase: 'running' });
@@ -102,6 +115,8 @@ export function ExtensionsSection() {
 
   /** Runs a change to extensions. Their controls wait until the state after the change is read, so the next change is built from it. */
   const apply = useCallback((extensionIds: readonly string[], id: ExtensionCommandId, input: unknown): Promise<boolean> => guard(extensionIds, () => run(id, input)), [guard, run]);
+
+  const changeMonitor = (change: Partial<Monitor>): Promise<boolean> => run('browser_extensions_set_monitor', change);
 
   const toggleService = async (status: ExtensionStatus, service: ServiceId, on: boolean): Promise<void> => {
     const services = SERVICES.map((entry) => entry.id).filter((id) => (id === service ? on : status.services.includes(id)));
@@ -155,11 +170,11 @@ export function ExtensionsSection() {
         <EmptyState
           icon={EXTENSION_ICONS.extension.icon}
           title="No browser extensions"
-          help="Agide can run the Bitwarden extension in the services you choose, from your Chrome."
+          help="Agide can run the Bitwarden extension in the services you choose, from your Chrome or Ardia."
           data-testid="extensions-empty"
           action={
-            <Button size="sm" icon={EXTENSION_ICONS['find-in-chrome'].icon} loading={scan?.phase === 'running'} onClick={() => void find('find')} data-testid="extensions-find">
-              Find in Chrome
+            <Button size="sm" icon={EXTENSION_ICONS['find-in-browsers'].icon} loading={scan?.phase === 'running'} onClick={() => void find('find')} data-testid="extensions-find">
+              Find in Chrome and Ardia
             </Button>
           }
         />
@@ -171,7 +186,7 @@ export function ExtensionsSection() {
           scan={scan?.phase === 'done' ? scan : undefined}
           reloadPending={reloadPending.filter((entry) => entry.extensionId === status.extensionId).map((entry) => entry.service)}
           applying={isApplying(status.extensionId)}
-          onCheckChrome={() => void find('check')}
+          onCheckBrowsers={() => void find('check')}
           onImport={flow.start}
           onReview={() => status.pending !== null && flow.review(status.pending)}
           onToggleService={(service, on) => void toggleService(status, service, on)}
@@ -191,8 +206,8 @@ export function ExtensionsSection() {
       )}
       {statuses !== undefined && statuses.length > 0 ? (
         <div className="settings-actions">
-          <Button size="sm" icon={EXTENSION_ICONS['find-in-chrome'].icon} loading={scan?.phase === 'running'} onClick={() => void find('find')} data-testid="extensions-find">
-            Find in Chrome
+          <Button size="sm" icon={EXTENSION_ICONS['find-in-browsers'].icon} loading={scan?.phase === 'running'} onClick={() => void find('find')} data-testid="extensions-find">
+            Find in Chrome and Ardia
           </Button>
         </div>
       ) : null}
@@ -200,9 +215,10 @@ export function ExtensionsSection() {
         <CandidatesTable candidates={shown} onImport={flow.start} />
       ) : (
         <Notice tone="info" data-testid="extensions-none-found">
-          {found.candidates.length === 0 ? 'No Bitwarden found in your Chrome profiles.' : 'Chrome has no other version to import.'}
+          {found.candidates.length === 0 ? 'No Bitwarden found in your Chrome or Ardia profiles.' : 'Chrome and Ardia have no other version to import.'}
         </Notice>
       )}
+      {monitor === undefined ? null : <MonitorSettings monitor={monitor} onChange={changeMonitor} />}
       {(problem ?? error) !== undefined ? (
         <Notice tone="danger" data-testid="extensions-problem">
           {problem ?? error}

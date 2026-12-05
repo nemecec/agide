@@ -1,12 +1,15 @@
 import { lstat, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { compareVersions, cutAtCharacter, isDottedVersion } from '../manifestRules';
+import type { BrowserRoot } from '../profileBrowsers';
 import type { CatalogEntry, ExtensionId, ImportCandidate } from '../types';
+import { compareCandidates } from '../updateOffers';
 import { HAS_CONTROL_CHARACTER, readRegularFile } from './storeFiles';
 
 /**
- * The scan of Chrome's data folder: which catalog extensions the user's Chrome profiles hold, and in which version. Only the
- * names of folders are read, plus `Local State` for the profile names. Links are never followed, and an entry that cannot be read is
+ * The scan of the data folders of Chrome and Ardia: which catalog extensions the user's browser profiles hold, and in which version.
+ * Both browsers keep their profiles the same way, so one scan reads both. Only the names of folders are read, plus `Local State`
+ * for the profile names. Links are never followed, a data folder that is not there is skipped, and an entry that cannot be read is
  * skipped, so one odd profile does not hide the others.
  */
 
@@ -18,6 +21,9 @@ const EXTENSION_ID = /^[a-p]{32}$/;
 
 /** The Chrome data folder of a user on macOS, under their Application Support folder. */
 export const defaultChromeDataDir = (appData: string): string => join(appData, 'Google', 'Chrome');
+
+/** The Ardia data folder of a user on macOS, under their Application Support folder. */
+export const defaultArdiaDataDir = (appData: string): string => join(appData, 'com.ardia.browser', 'Chromium');
 
 interface VersionFolder {
   readonly version: string;
@@ -75,11 +81,11 @@ async function versionFolders(extensionDir: string, wanted?: string): Promise<Ve
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/** The names Chrome shows for its profiles, by folder, from `Local State`. A missing or odd file gives none. */
-async function profileNames(chromeDir: string): Promise<Map<string, string>> {
+/** The names the browser shows for its profiles, by folder, from `Local State`. A missing or odd file gives none. */
+async function profileNames(rootDir: string): Promise<Map<string, string>> {
   const names = new Map<string, string>();
   try {
-    const data = await readRegularFile(join(chromeDir, 'Local State'), MAX_LOCAL_STATE_BYTES);
+    const data = await readRegularFile(join(rootDir, 'Local State'), MAX_LOCAL_STATE_BYTES);
     if (data === undefined) return names;
     const root: unknown = JSON.parse(data.toString('utf8'));
     const cache = isObject(root) && isObject(root.profile) ? root.profile.info_cache : undefined;
@@ -96,20 +102,18 @@ async function profileNames(chromeDir: string): Promise<Map<string, string>> {
 }
 
 export interface ScanOptions {
-  readonly chromeDir: string;
+  readonly roots: readonly BrowserRoot[];
   readonly catalog: readonly CatalogEntry[];
 }
 
-/**
- * The newest version of each catalog extension in each profile, newest first (by version, then by when Chrome wrote the folder,
- * then by profile folder name). `writtenAt` is the modification time of the version folder.
- */
-export async function scanChromeProfiles({ chromeDir, catalog }: ScanOptions): Promise<ImportCandidate[]> {
-  const names = await profileNames(chromeDir);
+/** The newest version of each catalog extension in each profile of one data folder, which must be a real directory. */
+async function scanRoot({ browser, dir }: BrowserRoot, catalog: readonly CatalogEntry[]): Promise<ImportCandidate[]> {
+  if (!(await isRealDirectory(dir))) return [];
+  const names = await profileNames(dir);
   const candidates: ImportCandidate[] = [];
-  for (const profileFolder of (await namesIn(chromeDir)).filter(isProfileFolderName)) {
-    const extensions = join(chromeDir, profileFolder, 'Extensions');
-    if (!(await isRealDirectory(join(chromeDir, profileFolder))) || !(await isRealDirectory(extensions))) continue;
+  for (const profileFolder of (await namesIn(dir)).filter(isProfileFolderName)) {
+    const extensions = join(dir, profileFolder, 'Extensions');
+    if (!(await isRealDirectory(join(dir, profileFolder))) || !(await isRealDirectory(extensions))) continue;
     for (const entry of catalog) {
       const extensionDir = join(extensions, entry.id);
       if (!(await isRealDirectory(extensionDir))) continue;
@@ -118,6 +122,7 @@ export async function scanChromeProfiles({ chromeDir, catalog }: ScanOptions): P
       const profileName = names.get(profileFolder);
       candidates.push({
         extensionId: entry.id,
+        browser,
         profileFolder,
         ...(profileName === undefined ? {} : { profileName }),
         version: newest.version,
@@ -125,21 +130,29 @@ export async function scanChromeProfiles({ chromeDir, catalog }: ScanOptions): P
       });
     }
   }
-  return candidates.sort(
-    (a, b) => compareVersions(b.version, a.version) || (a.writtenAt < b.writtenAt ? 1 : a.writtenAt > b.writtenAt ? -1 : 0) || (a.profileFolder < b.profileFolder ? -1 : 1),
-  );
+  return candidates;
 }
 
 /**
- * The folder of one version of an extension in a profile, or `undefined` when it is not there as a real directory. When Chrome
- * wrote the version more than once, the later install. The profile folder name must be one folder name; the version is only
- * compared with the names of the folders that are there, so it cannot name another place.
+ * The newest version of each catalog extension in each profile of each data folder, in the order of `compareCandidates`.
+ * `writtenAt` is the modification time of the version folder. A data folder that is missing or is a link gives nothing.
  */
-export async function findVersionFolder(chromeDir: string, profileFolder: string, id: ExtensionId, version: string): Promise<string | undefined> {
+export async function scanBrowserProfiles({ roots, catalog }: ScanOptions): Promise<ImportCandidate[]> {
+  const candidates: ImportCandidate[] = [];
+  for (const root of roots) candidates.push(...(await scanRoot(root, catalog)));
+  return candidates.sort(compareCandidates);
+}
+
+/**
+ * The folder of one version of an extension in a profile of a browser's data folder, or `undefined` when it is not there as a
+ * real directory. When the browser wrote the version more than once, the later install. The profile folder name must be one
+ * folder name; the version is only compared with the names of the folders that are there, so it cannot name another place.
+ */
+export async function findVersionFolder(rootDir: string, profileFolder: string, id: ExtensionId, version: string): Promise<string | undefined> {
   if (!isProfileFolderName(profileFolder) || !EXTENSION_ID.test(id)) return undefined;
-  const profile = join(chromeDir, profileFolder);
+  const profile = join(rootDir, profileFolder);
   const extensions = join(profile, 'Extensions');
   const extensionDir = join(extensions, id);
-  for (const directory of [profile, extensions, extensionDir]) if (!(await isRealDirectory(directory))) return undefined;
+  for (const directory of [rootDir, profile, extensions, extensionDir]) if (!(await isRealDirectory(directory))) return undefined;
   return (await versionFolders(extensionDir, version))[0]?.path;
 }

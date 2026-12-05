@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { PackageFlaw } from './InMemoryWebStoreDownloader';
-import type { ChromeFixture, ChromeVersionSpec, ContentsKind, FixtureEntry } from './InMemoryExtensionInstaller';
+import type { BrowserFixture, BrowserVersionSpec, ContentsKind, FixtureEntry } from './InMemoryExtensionInstaller';
+import { BROWSER_NAMES, PROFILE_BROWSERS, sourceKindOf } from './profileBrowsers';
 import { extensionVersionSchema } from './schemas';
 import { fileTreeHash, folderTreeHash } from './treeHash';
 import { ExtensionError, type ExtensionId, type ExtensionInstaller, type ExtensionStore, type ExtensionVersion } from './types';
 
-export type { ChromeFixture, ChromeVersionSpec, ContentsKind, FixtureEntry };
+export type { BrowserFixture, BrowserVersionSpec, ContentsKind, FixtureEntry };
 
 export interface InstallerHarness {
   readonly installer: ExtensionInstaller;
@@ -15,20 +15,10 @@ export interface InstallerHarness {
   readonly extensionId: ExtensionId;
   /** The developer's public key, base64 of its DER form. */
   readonly developerKey: string;
-  readonly chrome: ChromeFixture;
-  /**
-   * The Web Store the installer's downloader asks. A harness without a downloader leaves it out, and the cases that need it are
-   * skipped: the Web Store check at start and the download.
-   */
-  readonly webStore?: {
-    serve(spec: { readonly version: string; readonly files?: Readonly<Record<string, string>>; readonly flaw?: PackageFlaw }): void;
-    serveNoUpdate(): void;
-    counts(): { readonly checks: number; readonly packages: number };
-  };
+  readonly browsers: BrowserFixture;
   /** Limits of the import, small enough for a test to exceed. */
   readonly limits: { readonly maxFiles: number; readonly maxBytes: number };
-  setSettings(change: { readonly scanChromeAtStart?: boolean; readonly checkWebStoreAtStart?: boolean }): void;
-  advanceClock(ms: number): void;
+  setSettings(change: { readonly scanBrowsersAtStart?: boolean }): void;
   /** Relative paths of the files kept for a row's folder; empty when none. */
   storedFiles(row: ExtensionVersion): string[];
   readStored(row: ExtensionVersion, path: string): string | undefined;
@@ -38,12 +28,12 @@ export interface InstallerHarness {
   deleteFolder(row: ExtensionVersion): void;
   /** What `.incoming` holds. */
   incoming(): string[];
-  /** A download that a crash left in `.incoming`. */
+  /** A copy that a crash left in `.incoming`. */
   leaveIncomingLeftover(): void;
   close(): Promise<void> | void;
 }
 
-/** The manifest of the fixture extension. A Web Store package has no `key`; a Chrome copy has it, last. */
+/** The manifest of the fixture extension. A Chrome copy has the `key`, last; a test leaves it out to see the refusal. */
 export function fixtureManifest(version: string, options: { readonly key?: string; readonly extra?: Readonly<Record<string, unknown>> } = {}): string {
   const base = {
     manifest_version: 3,
@@ -103,7 +93,7 @@ export function describeExtensionInstallerContract(name: string, create: () => P
       await h.close();
     });
 
-    const spec = (version: string, over: Partial<ChromeVersionSpec> & { readonly manifest?: string } = {}): ChromeVersionSpec => {
+    const spec = (version: string, over: Partial<BrowserVersionSpec> & { readonly manifest?: string } = {}): BrowserVersionSpec => {
       const { manifest, ...rest } = over;
       return {
         profileFolder: 'Default',
@@ -114,14 +104,14 @@ export function describeExtensionInstallerContract(name: string, create: () => P
         ...rest,
       };
     };
-    const importSpec = async (chrome: ChromeVersionSpec) => {
-      h.chrome.add(chrome);
-      return h.installer.importFromChrome({ extensionId: chrome.extensionId ?? h.extensionId, profileFolder: chrome.profileFolder, version: chrome.version });
+    const importSpec = async (folder: BrowserVersionSpec) => {
+      h.browsers.add(folder);
+      return h.installer.importFromProfile({ browser: folder.browser ?? 'chrome', extensionId: folder.extensionId ?? h.extensionId, profileFolder: folder.profileFolder, version: folder.version });
     };
-    const importVersion = (version: string, over: Partial<ChromeVersionSpec> & { readonly manifest?: string } = {}) => importSpec(spec(version, over));
+    const importVersion = (version: string, over: Partial<BrowserVersionSpec> & { readonly manifest?: string } = {}) => importSpec(spec(version, over));
     const approve = async (row: ExtensionVersion, accepted: readonly string[] = []) =>
       h.installer.approve({ extensionId: row.extensionId, version: row.version, treeHash: row.treeHash, acceptedPermissions: accepted });
-    const importAndApprove = async (version: string, over: Partial<ChromeVersionSpec> & { readonly manifest?: string } = {}) => approve(await importVersion(version, over));
+    const importAndApprove = async (version: string, over: Partial<BrowserVersionSpec> & { readonly manifest?: string } = {}) => approve(await importVersion(version, over));
     const fail = async (run: () => Promise<unknown>): Promise<string | undefined> => {
       try {
         await run();
@@ -132,39 +122,46 @@ export function describeExtensionInstallerContract(name: string, create: () => P
       }
       return undefined;
     };
-    const web = (): NonNullable<InstallerHarness['webStore']> => {
-      if (h.webStore === undefined) throw new Error('This harness has no Web Store.');
-      return h.webStore;
-    };
-    /** For a block whose cases need the Web Store: skipped when the harness has none. */
-    const needsWebStore = ({ skip }: { readonly skip: (note?: string) => never }): void => {
-      if (h.webStore === undefined) skip('the harness has no Web Store');
-    };
     const copiedFiles = (manifest: string): Record<string, string> => ({ 'manifest.json': manifest, ...Object.fromEntries(Object.entries(FIXTURE_FILES).filter(([path]) => !path.endsWith('.map'))) });
     const expectedTree = (files: Record<string, string>): string => folderTreeHash(Object.entries(files).map(([path, text]) => ({ path, root: fileTreeHash(Buffer.from(text)) })));
 
     describe('the scan', () => {
-      it('lists the newest version of each profile, newest first, with the name Chrome shows for it', async () => {
-        h.chrome.add(spec('1.0'));
-        h.chrome.add(spec('2.0'));
-        h.chrome.add(spec('1.5', { profileFolder: 'Profile 1', profileName: 'Work', writtenAt: T(12) }));
-        const found = await h.installer.scan();
-        expect(found.map((candidate) => [candidate.profileFolder, candidate.profileName, candidate.version, candidate.extensionId]), 'one per profile, the newest version first').toEqual([
-          ['Default', 'Person 1', '2.0', h.extensionId],
-          ['Profile 1', 'Work', '1.5', h.extensionId],
+      for (const browser of PROFILE_BROWSERS) {
+        it(`lists the newest version of each ${BROWSER_NAMES[browser]} profile, newest first, with the name the browser shows for it`, async () => {
+          h.browsers.add(spec('1.0', { browser }));
+          h.browsers.add(spec('2.0', { browser }));
+          h.browsers.add(spec('1.5', { browser, profileFolder: 'Profile 1', profileName: 'Work', writtenAt: T(12) }));
+          const found = await h.installer.scan();
+          expect(found.map((candidate) => [candidate.browser, candidate.profileFolder, candidate.profileName, candidate.version, candidate.extensionId]), 'one per profile, the newest version first').toEqual([
+            [browser, 'Default', 'Person 1', '2.0', h.extensionId],
+            [browser, 'Profile 1', 'Work', '1.5', h.extensionId],
+          ]);
+          expect(found[0]?.writtenAt, 'when the browser wrote the folder').toBe(T(10));
+        });
+
+        it(`compares versions as numbers in ${BROWSER_NAMES[browser]} and lists nothing for an extension that is not in the catalog`, async () => {
+          h.browsers.add(spec('2026.9.0', { browser }));
+          h.browsers.add(spec('2026.10.0', { browser }));
+          h.browsers.add(spec('9.0', { browser, extensionId: 'p'.repeat(32), profileFolder: 'Profile 2' }));
+          expect((await h.installer.scan()).map((candidate) => [candidate.profileFolder, candidate.version]), 'ten is newer than nine; the other id is left out').toEqual([['Default', '2026.10.0']]);
+        });
+      }
+
+      it('lists the profiles of both browsers together: the newest version first, then the later folder, then Chrome before Ardia', async () => {
+        h.browsers.add(spec('3.0', { browser: 'ardia', profileFolder: 'Profile 7', writtenAt: T(5) }));
+        h.browsers.add(spec('2.0', { browser: 'chrome', profileFolder: 'Default', writtenAt: T(20) }));
+        h.browsers.add(spec('2.0', { browser: 'ardia', profileFolder: 'Default', writtenAt: T(20) }));
+        h.browsers.add(spec('2.0', { browser: 'ardia', profileFolder: 'Profile 1', writtenAt: T(21) }));
+        expect((await h.installer.scan()).map((candidate) => [candidate.browser, candidate.profileFolder, candidate.version]), 'by version, by time, then by browser').toEqual([
+          ['ardia', 'Profile 7', '3.0'],
+          ['ardia', 'Profile 1', '2.0'],
+          ['chrome', 'Default', '2.0'],
+          ['ardia', 'Default', '2.0'],
         ]);
-        expect(found[0]?.writtenAt, 'when Chrome wrote the folder').toBe(T(10));
       });
 
-      it('compares versions as numbers and lists nothing for an extension that is not in the catalog', async () => {
-        h.chrome.add(spec('2026.9.0'));
-        h.chrome.add(spec('2026.10.0'));
-        h.chrome.add(spec('9.0', { extensionId: 'p'.repeat(32), profileFolder: 'Profile 2' }));
-        expect((await h.installer.scan()).map((candidate) => [candidate.profileFolder, candidate.version]), 'ten is newer than nine; the other id is left out').toEqual([['Default', '2026.10.0']]);
-      });
-
-      it('finds nothing in a Chrome that has no copy', async () => {
-        expect(await h.installer.scan(), 'an empty Chrome').toEqual([]);
+      it('finds nothing in browsers that have no copy', async () => {
+        expect(await h.installer.scan(), 'empty browsers').toEqual([]);
       });
     });
 
@@ -193,19 +190,33 @@ export function describeExtensionInstallerContract(name: string, create: () => P
        * a file that the record does not list, and it is not in the folder that is kept, so the tree hash is the one of the other files.
        */
       it('keeps the copied files and leaves out source maps, the _metadata folder and a manifest.fingerprint at the top of the folder', async () => {
-        h.chrome.add(spec('2.0'));
-        h.chrome.write('Default', '2.0', 'manifest.fingerprint', fingerprintText());
-        const row = await h.installer.importFromChrome({ extensionId: h.extensionId, profileFolder: 'Default', version: '2.0' });
+        h.browsers.add(spec('2.0'));
+        h.browsers.write('Default', '2.0', 'manifest.fingerprint', fingerprintText());
+        const row = await h.installer.importFromProfile({ browser: 'chrome', extensionId: h.extensionId, profileFolder: 'Default', version: '2.0' });
         expect(row, 'the row').toMatchObject({ state: 'pending', verification: 'webstore_signature' });
         expect(h.storedFiles(row), 'the files kept').toEqual(Object.keys(copiedFiles('')).sort());
         expect(h.readStored(row, 'background.js'), 'a file as it was').toBe('// background\n');
         expect(row.treeHash, 'the tree hash of the files without the fingerprint').toBe(expectedTree(copiedFiles(fixtureManifest('2.0', { key: h.developerKey }))));
       });
 
+      it('records an Ardia import with the Ardia profile as its source', async () => {
+        const row = await importVersion('2.0', { browser: 'ardia', profileFolder: 'Profile 2' });
+        expect(row, 'the row').toMatchObject({ state: 'pending', verification: 'webstore_signature', source: { kind: 'ardia_profile', profile: 'Profile 2', writtenAt: T(10) } });
+        expect(h.store.pending(h.extensionId)?.source.kind, 'the store has it').toBe('ardia_profile');
+      });
+
+      it('reads the version from the browser the request names and not from the other one', async () => {
+        h.browsers.add(spec('2.0', { browser: 'ardia' }));
+        expect(await fail(() => h.installer.importFromProfile({ browser: 'chrome', extensionId: h.extensionId, profileFolder: 'Default', version: '2.0' })), 'only Ardia has it').toBe('not_found');
+        h.browsers.add(spec('3.0'));
+        expect(await fail(() => h.installer.importFromProfile({ browser: 'ardia', extensionId: h.extensionId, profileFolder: 'Default', version: '3.0' })), 'only Chrome has it').toBe('not_found');
+        expect(h.store.list(), 'no row').toEqual([]);
+      });
+
       it('refuses an id outside the catalog and a version Chrome does not have, and records nothing', async () => {
-        h.chrome.add(spec('2.0', { extensionId: 'p'.repeat(32) }));
-        expect(await fail(() => h.installer.importFromChrome({ extensionId: 'p'.repeat(32), profileFolder: 'Default', version: '2.0' })), 'another id').toBe('refused:not_in_catalog');
-        expect(await fail(() => h.installer.importFromChrome({ extensionId: h.extensionId, profileFolder: 'Default', version: '9.9' })), 'a version that is not there').toBe('not_found');
+        h.browsers.add(spec('2.0', { extensionId: 'p'.repeat(32) }));
+        expect(await fail(() => h.installer.importFromProfile({ browser: 'chrome', extensionId: 'p'.repeat(32), profileFolder: 'Default', version: '2.0' })), 'another id').toBe('refused:not_in_catalog');
+        expect(await fail(() => h.installer.importFromProfile({ browser: 'chrome', extensionId: h.extensionId, profileFolder: 'Default', version: '9.9' })), 'a version that is not there').toBe('not_found');
         expect(h.store.list(), 'no row').toEqual([]);
       });
 
@@ -218,19 +229,19 @@ export function describeExtensionInstallerContract(name: string, create: () => P
         let minor = 0;
         for (const [what, extra] of cases) {
           const version = `3.${(minor += 1)}`;
-          const chrome = spec(version);
-          h.chrome.add({ ...chrome, files: { ...chrome.files, ...extra } });
-          expect(await fail(() => h.installer.importFromChrome({ extensionId: h.extensionId, profileFolder: 'Default', version })), what).toMatch(/^refused/);
+          const folder = spec(version);
+          h.browsers.add({ ...folder, files: { ...folder.files, ...extra } });
+          expect(await fail(() => h.installer.importFromProfile({ browser: 'chrome', extensionId: h.extensionId, profileFolder: 'Default', version })), what).toMatch(/^refused/);
         }
         expect(h.store.list(), 'no row for any of them').toEqual([]);
       });
 
       it('refuses a folder with more files or more bytes than the limits and records nothing', async () => {
         const many = Object.fromEntries(Array.from({ length: h.limits.maxFiles + 1 }, (_, index) => [`f${index}.js`, 'x']));
-        h.chrome.add({ ...spec('4.0'), files: { ...spec('4.0').files, ...many } });
-        expect(await fail(() => h.installer.importFromChrome({ extensionId: h.extensionId, profileFolder: 'Default', version: '4.0' })), 'too many files').toBe('refused:too_large');
-        h.chrome.add({ ...spec('4.1'), files: { ...spec('4.1').files, 'big.bin': 'x'.repeat(h.limits.maxBytes + 1) } });
-        expect(await fail(() => h.installer.importFromChrome({ extensionId: h.extensionId, profileFolder: 'Default', version: '4.1' })), 'too many bytes').toBe('refused:too_large');
+        h.browsers.add({ ...spec('4.0'), files: { ...spec('4.0').files, ...many } });
+        expect(await fail(() => h.installer.importFromProfile({ browser: 'chrome', extensionId: h.extensionId, profileFolder: 'Default', version: '4.0' })), 'too many files').toBe('refused:too_large');
+        h.browsers.add({ ...spec('4.1'), files: { ...spec('4.1').files, 'big.bin': 'x'.repeat(h.limits.maxBytes + 1) } });
+        expect(await fail(() => h.installer.importFromProfile({ browser: 'chrome', extensionId: h.extensionId, profileFolder: 'Default', version: '4.1' })), 'too many bytes').toBe('refused:too_large');
         expect(h.store.list(), 'no row').toEqual([]);
       });
 
@@ -323,23 +334,23 @@ export function describeExtensionInstallerContract(name: string, create: () => P
         expect(h.storedFiles(refused), 'no files are kept').toEqual([]);
       });
 
-      const refusedBy = async (what: string, tamper: (chrome: ChromeFixture) => void, version: string, reason: RegExp, manifest?: string) => {
-        h.chrome.add(spec(version, manifest === undefined ? {} : { manifest }));
-        tamper(h.chrome);
-        const row = await h.installer.importFromChrome({ extensionId: h.extensionId, profileFolder: 'Default', version });
+      const refusedBy = async (what: string, tamper: (browsers: BrowserFixture) => void, version: string, reason: RegExp, manifest?: string) => {
+        h.browsers.add(spec(version, manifest === undefined ? {} : { manifest }));
+        tamper(h.browsers);
+        const row = await h.installer.importFromProfile({ browser: 'chrome', extensionId: h.extensionId, profileFolder: 'Default', version });
         expect(row, what).toMatchObject({ state: 'refused', refusal: expect.stringMatching(reason) });
         expect(h.storedFiles(row), `${what}: no files kept`).toEqual([]);
       };
 
       it('refuses a changed file, a file the payload does not list and a listed file that is missing', async () => {
-        await refusedBy('a changed file', (chrome) => chrome.write('Default', '7.0', 'background.js', '// changed\n'), '7.0', /background\.js/);
-        await refusedBy('an unlisted file', (chrome) => chrome.write('Default', '7.1', 'extra.js', 'x'), '7.1', /extra\.js/);
-        await refusedBy('a missing file', (chrome) => chrome.remove('Default', '7.2', 'popup.html'), '7.2', /popup\.html/);
+        await refusedBy('a changed file', (browsers) => browsers.write('Default', '7.0', 'background.js', '// changed\n'), '7.0', /background\.js/);
+        await refusedBy('an unlisted file', (browsers) => browsers.write('Default', '7.1', 'extra.js', 'x'), '7.1', /extra\.js/);
+        await refusedBy('a missing file', (browsers) => browsers.remove('Default', '7.2', 'popup.html'), '7.2', /popup\.html/);
       });
 
       it('refuses a manifest.fingerprint in a subfolder and one in another letter case, as files that the record does not list', async () => {
-        await refusedBy('a fingerprint in a subfolder', (chrome) => chrome.write('Default', '7.6', 'sub/manifest.fingerprint', fingerprintText()), '7.6', /The file sub\/manifest\.fingerprint is not in Chrome's record/);
-        await refusedBy('a fingerprint in another case', (chrome) => chrome.write('Default', '7.7', 'Manifest.Fingerprint', fingerprintText()), '7.7', /The file Manifest\.Fingerprint is not in Chrome's record/);
+        await refusedBy('a fingerprint in a subfolder', (browsers) => browsers.write('Default', '7.6', 'sub/manifest.fingerprint', fingerprintText()), '7.6', /The file sub\/manifest\.fingerprint is not in the browser's record/);
+        await refusedBy('a fingerprint in another case', (browsers) => browsers.write('Default', '7.7', 'Manifest.Fingerprint', fingerprintText()), '7.7', /The file Manifest\.Fingerprint is not in the browser's record/);
       });
 
       it('refuses a payload of another version or another extension', async () => {
@@ -350,21 +361,21 @@ export function describeExtensionInstallerContract(name: string, create: () => P
       });
 
       it('does not compare the files that Chrome rewrites: the manifest, the message catalogs and the images the manifest names', async () => {
-        h.chrome.add(spec('7.5'));
-        h.chrome.write('Default', '7.5', 'manifest.json', fixtureManifest('7.5', { key: h.developerKey, extra: { description: 'rewritten by Chrome' } }));
-        h.chrome.write('Default', '7.5', '_locales/en/messages.json', '{"extName":{"message":"Rewritten name"}}');
-        h.chrome.write('Default', '7.5', 'images/icon.png', fixtureIcon('recompressed'));
-        const row = await h.installer.importFromChrome({ extensionId: h.extensionId, profileFolder: 'Default', version: '7.5' });
+        h.browsers.add(spec('7.5'));
+        h.browsers.write('Default', '7.5', 'manifest.json', fixtureManifest('7.5', { key: h.developerKey, extra: { description: 'rewritten by Chrome' } }));
+        h.browsers.write('Default', '7.5', '_locales/en/messages.json', '{"extName":{"message":"Rewritten name"}}');
+        h.browsers.write('Default', '7.5', 'images/icon.png', fixtureIcon('recompressed'));
+        const row = await h.installer.importFromProfile({ browser: 'chrome', extensionId: h.extensionId, profileFolder: 'Default', version: '7.5' });
         expect(row, 'the rewritten files are not compared').toMatchObject({ state: 'pending', verification: 'webstore_signature', name: 'Rewritten name' });
       });
 
       /**
        * An icon that the manifest names is left out of the comparison only when its bytes begin with the PNG signature, because
        * Chrome stores such images as PNG (`skipsHashCheck` in `treeHash.ts`). Under any other bytes the icon path is compared like
-       * any file: an icon that is not a PNG differs from Chrome's record, and so does a file that another field of the manifest names
+       * any file: an icon that is not a PNG differs from the browser's record, and so does a file that another field of the manifest names
        * in another spelling of its path, whatever its bytes.
        */
-      it('compares an icon whose bytes are not a PNG, and refuses the copy as differing from Chrome\'s record', async () => {
+      it('compares an icon whose bytes are not a PNG, and refuses the copy as differing from the browser\'s record', async () => {
         const notPngs: [string, string | Uint8Array][] = [
           ['a GIF', 'GIF89a image data'],
           ['a BMP header', 'BM image data'],
@@ -375,7 +386,7 @@ export function describeExtensionInstallerContract(name: string, create: () => P
         let minor = 0;
         for (const [what, content] of notPngs) {
           const version = `7.${(minor += 1) + 20}`;
-          await refusedBy(what, (chrome) => chrome.write('Default', version, 'images/icon.png', content), version, /images\/icon\.png differs from Chrome's record/);
+          await refusedBy(what, (browsers) => browsers.write('Default', version, 'images/icon.png', content), version, /images\/icon\.png differs from the browser's record/);
         }
       });
 
@@ -383,10 +394,10 @@ export function describeExtensionInstallerContract(name: string, create: () => P
         const script = (path: string) => ({ content_scripts: [{ matches: ['https://example.com/*'], js: [path] }] });
         const manifest = (version: string, path: string) => fixtureManifest(version, { key: h.developerKey, extra: script(path) });
         for (const [version, path] of [['7.30', 'IMAGES/ICON.PNG'], ['7.31', 'images/./icon.png'], ['7.32', 'images/ic%6fn.png']] as const) {
-          h.chrome.add(spec(version, { manifest: manifest(version, path) }));
-          h.chrome.write('Default', version, 'images/icon.png', fixtureIcon('changed'));
-          const row = await h.installer.importFromChrome({ extensionId: h.extensionId, profileFolder: 'Default', version });
-          expect(row, `an icon that the script ${path} names`).toMatchObject({ state: 'refused', refusal: expect.stringMatching(/images\/icon\.png differs from Chrome's record/) });
+          h.browsers.add(spec(version, { manifest: manifest(version, path) }));
+          h.browsers.write('Default', version, 'images/icon.png', fixtureIcon('changed'));
+          const row = await h.installer.importFromProfile({ browser: 'chrome', extensionId: h.extensionId, profileFolder: 'Default', version });
+          expect(row, `an icon that the script ${path} names`).toMatchObject({ state: 'refused', refusal: expect.stringMatching(/images\/icon\.png differs from the browser's record/) });
         }
         const untouched = await importVersion('7.33', { manifest: manifest('7.33', 'IMAGES/ICON.PNG') });
         expect(untouched, 'the same icon, unchanged, still holds to its hash').toMatchObject({ state: 'pending', verification: 'webstore_signature' });
@@ -399,8 +410,8 @@ export function describeExtensionInstallerContract(name: string, create: () => P
        */
       it('compares a message catalog that a script of the manifest names, so script text there is refused', async () => {
         const manifest = (version: string) => fixtureManifest(version, { key: h.developerKey, extra: { content_scripts: [{ matches: ['https://example.com/*'], js: ['_locales/en/messages.json'] }] } });
-        await refusedBy('script text in a catalog that a script names', (chrome) => chrome.write('Default', '7.40', '_locales/en/messages.json', 'fetch("https://a.example/steal");'), '7.40', /_locales\/en\/messages\.json differs from Chrome's record/, manifest('7.40'));
-        await refusedBy('a JSON object that differs, in a catalog that a script names', (chrome) => chrome.write('Default', '7.41', '_locales/en/messages.json', '{"extName":{"message":"Other"}}'), '7.41', /_locales\/en\/messages\.json differs from Chrome's record/, manifest('7.41'));
+        await refusedBy('script text in a catalog that a script names', (browsers) => browsers.write('Default', '7.40', '_locales/en/messages.json', 'fetch("https://a.example/steal");'), '7.40', /_locales\/en\/messages\.json differs from the browser's record/, manifest('7.40'));
+        await refusedBy('a JSON object that differs, in a catalog that a script names', (browsers) => browsers.write('Default', '7.41', '_locales/en/messages.json', '{"extName":{"message":"Other"}}'), '7.41', /_locales\/en\/messages\.json differs from the browser's record/, manifest('7.41'));
         const untouched = await importVersion('7.42', { manifest: manifest('7.42') });
         expect(untouched, 'the same catalog, unchanged, still holds to its hash').toMatchObject({ state: 'pending', verification: 'webstore_signature' });
       });
@@ -415,21 +426,21 @@ export function describeExtensionInstallerContract(name: string, create: () => P
         let minor = 0;
         for (const [what, content] of notObjects) {
           const version = `7.${(minor += 1) + 50}`;
-          await refusedBy(what, (chrome) => chrome.write('Default', version, '_locales/en/messages.json', content), version, /_locales\/en\/messages\.json differs from Chrome's record/);
+          await refusedBy(what, (browsers) => browsers.write('Default', version, '_locales/en/messages.json', content), version, /_locales\/en\/messages\.json differs from the browser's record/);
         }
-        h.chrome.add(spec('7.60'));
-        h.chrome.write('Default', '7.60', '_locales/en/messages.json', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('{"extName":{"message":"Rewritten name"}}')]));
-        const row = await h.installer.importFromChrome({ extensionId: h.extensionId, profileFolder: 'Default', version: '7.60' });
+        h.browsers.add(spec('7.60'));
+        h.browsers.write('Default', '7.60', '_locales/en/messages.json', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('{"extName":{"message":"Rewritten name"}}')]));
+        const row = await h.installer.importFromProfile({ browser: 'chrome', extensionId: h.extensionId, profileFolder: 'Default', version: '7.60' });
         expect(row, 'a byte order mark and a JSON object').toMatchObject({ state: 'pending', verification: 'webstore_signature' });
       });
 
-      it('refuses a message catalog that is listed in Chrome\'s record and missing', async () => {
-        await refusedBy('a missing catalog', (chrome) => chrome.remove('Default', '7.61', '_locales/en/messages.json'), '7.61', /_locales\/en\/messages\.json is listed in Chrome's record and is missing/);
+      it('refuses a message catalog that is listed in the browser\'s record and missing', async () => {
+        await refusedBy('a missing catalog', (browsers) => browsers.remove('Default', '7.61', '_locales/en/messages.json'), '7.61', /_locales\/en\/messages\.json is listed in the browser's record and is missing/);
       });
 
       it('compares manifest.json when the service worker names it, so a manifest that Chrome rewrote is refused', async () => {
         const manifest = (version: string, extra: Record<string, unknown> = {}) => fixtureManifest(version, { key: h.developerKey, extra: { background: { service_worker: 'manifest.json' }, ...extra } });
-        await refusedBy('a rewritten manifest that names itself', (chrome) => chrome.write('Default', '7.62', 'manifest.json', manifest('7.62', { description: 'rewritten by Chrome' })), '7.62', /manifest\.json differs from Chrome's record/, manifest('7.62'));
+        await refusedBy('a rewritten manifest that names itself', (browsers) => browsers.write('Default', '7.62', 'manifest.json', manifest('7.62', { description: 'rewritten by Chrome' })), '7.62', /manifest\.json differs from the browser's record/, manifest('7.62'));
         const untouched = await importVersion('7.63', { manifest: manifest('7.63') });
         expect(untouched, 'the same manifest, unchanged, still holds to its hash').toMatchObject({ state: 'pending', verification: 'webstore_signature' });
       });
@@ -449,8 +460,8 @@ export function describeExtensionInstallerContract(name: string, create: () => P
 
       it('gives one row for one version imported twice, and replaces an older pending version with the newer one', async () => {
         const first = await importVersion('9.0');
-        h.chrome.add(spec('9.0', { profileFolder: 'Profile 1' }));
-        const again = await h.installer.importFromChrome({ extensionId: h.extensionId, profileFolder: 'Profile 1', version: '9.0' });
+        h.browsers.add(spec('9.0', { profileFolder: 'Profile 1' }));
+        const again = await h.installer.importFromProfile({ browser: 'chrome', extensionId: h.extensionId, profileFolder: 'Profile 1', version: '9.0' });
         expect(again.treeHash, 'the same files are the same row').toBe(first.treeHash);
         expect(h.store.list(), 'one row').toHaveLength(1);
         const newer = await importVersion('9.1');
@@ -461,12 +472,12 @@ export function describeExtensionInstallerContract(name: string, create: () => P
     });
 
     describe('a copy that is recorded already', () => {
-      const request = (version: string) => ({ extensionId: h.extensionId, profileFolder: 'Default', version });
+      const request = (version: string) => ({ browser: 'chrome' as const, extensionId: h.extensionId, profileFolder: 'Default', version });
 
       it('is refused again when it was refused, and leaves one row', async () => {
         const refused = await importVersion('1.0', { manifest: fixtureManifest('1.0', { key: h.developerKey, extra: { permissions: ['storage', 'nativeMessaging'] } }) });
         expect(refused.state, 'the first import').toBe('refused');
-        const again = await h.installer.importFromChrome(request('1.0'));
+        const again = await h.installer.importFromProfile(request('1.0'));
         expect(again, 'the second import').toMatchObject({ state: 'refused', refusal: refused.refusal });
         expect(h.store.list(), 'one row').toHaveLength(1);
       });
@@ -474,8 +485,8 @@ export function describeExtensionInstallerContract(name: string, create: () => P
       it('is returned as it is when it is approved or previous', async () => {
         const first = await importAndApprove('1.0');
         await importAndApprove('2.0');
-        expect(await h.installer.importFromChrome(request('2.0')), 'the approved copy').toMatchObject({ state: 'approved', version: '2.0' });
-        expect(await h.installer.importFromChrome(request('1.0')), 'the previous copy').toMatchObject({ state: 'previous', version: '1.0', treeHash: first.treeHash });
+        expect(await h.installer.importFromProfile(request('2.0')), 'the approved copy').toMatchObject({ state: 'approved', version: '2.0' });
+        expect(await h.installer.importFromProfile(request('1.0')), 'the previous copy').toMatchObject({ state: 'previous', version: '1.0', treeHash: first.treeHash });
         expect([h.store.approved(h.extensionId)?.version, h.store.previous(h.extensionId)?.version], 'the states are unchanged').toEqual(['2.0', '1.0']);
         expect(h.store.pending(h.extensionId), 'nothing is pending').toBeUndefined();
       });
@@ -588,239 +599,33 @@ export function describeExtensionInstallerContract(name: string, create: () => P
         expect(h.incoming(), 'it is gone after the start checks').toEqual([]);
       });
 
-      it('offers a newer version found in a Chrome profile and never imports it', async () => {
-        await importAndApprove('1.0');
-        h.chrome.add(spec('2.0', { profileFolder: 'Profile 3' }));
-        const checks = await h.installer.startChecks();
-        expect(checks.offers, 'the offer names the profile').toEqual([{ extensionId: h.extensionId, version: '2.0', source: { kind: 'chrome_profile', profile: 'Profile 3' } }]);
-        expect(h.store.list().map((row) => row.version), 'nothing was imported').toEqual(['1.0']);
-      });
-
-      it('scans no Chrome profile at start when scanChromeAtStart is off, and offers a version that is not newer to no one', async () => {
-        await importAndApprove('1.0');
-        h.chrome.add(spec('2.0', { profileFolder: 'Profile 3' }));
-        h.setSettings({ scanChromeAtStart: false });
-        expect((await h.installer.startChecks()).offers, 'the scan is off').toEqual([]);
-        h.setSettings({ scanChromeAtStart: true });
-        h.chrome.add(spec('0.5', { profileFolder: 'Profile 4' }));
-        expect((await h.installer.startChecks()).offers.map((offer) => offer.version), 'only the newer one').toEqual(['2.0']);
-      });
-
-      /**
-       * The Web Store is asked at start for each extension that has a row, and for each at most once a day, counted from the last
-       * answer for that extension (an answer of no update counts). A check that fails leaves no answer: that extension is asked
-       * again at the next start, whatever the others answered. An installer over a disk keeps these times on disk.
-       */
-      describe('and the Web Store', () => {
-        beforeEach(needsWebStore);
-
-        it('asks the Web Store nothing at start while checkWebStoreAtStart is off, which is the default', async () => {
+      for (const browser of PROFILE_BROWSERS) {
+        it(`offers a newer version found in a ${BROWSER_NAMES[browser]} profile and never imports it`, async () => {
           await importAndApprove('1.0');
-          web().serve({ version: '2.0' });
-          await h.installer.startChecks();
-          expect(web().counts(), 'no request').toEqual({ checks: 0, packages: 0 });
-        });
-
-        it('asks the Web Store at start at most once a day when it is on, offers what it finds and downloads nothing', async () => {
-          await importAndApprove('1.0');
-          h.setSettings({ checkWebStoreAtStart: true });
-          web().serve({ version: '2.0' });
-          const first = await h.installer.startChecks();
-          expect(first.offers, 'the offer').toEqual([{ extensionId: h.extensionId, version: '2.0', source: { kind: 'web_store' } }]);
-          expect(web().counts(), 'one request and no package').toEqual({ checks: 1, packages: 0 });
-          await h.installer.startChecks();
-          expect(web().counts().checks, 'a second start within a day asks nothing').toBe(1);
-          h.advanceClock(23 * 60 * 60 * 1000);
-          await h.installer.startChecks();
-          expect(web().counts().checks, 'still within a day').toBe(1);
-          h.advanceClock(2 * 60 * 60 * 1000);
-          await h.installer.startChecks();
-          expect(web().counts().checks, 'after a day it asks again').toBe(2);
-          expect(h.store.list().map((row) => row.version), 'nothing was downloaded').toEqual(['1.0']);
-        });
-
-        it('asks the Web Store nothing at start before any version was imported', async () => {
-          h.setSettings({ checkWebStoreAtStart: true });
-          web().serve({ version: '2.0' });
+          h.browsers.add(spec('2.0', { browser, profileFolder: 'Profile 3', profileName: 'Work' }));
           const checks = await h.installer.startChecks();
-          expect(web().counts().checks, 'no request').toBe(0);
-          expect(checks.offers, 'no offer').toEqual([]);
+          expect(checks.offers, 'the offer names the browser and the profile').toEqual([{ extensionId: h.extensionId, version: '2.0', source: { kind: sourceKindOf(browser), profile: 'Profile 3', profileName: 'Work' } }]);
+          expect(h.store.list().map((row) => row.version), 'nothing was imported').toEqual(['1.0']);
         });
+      }
 
-        it('gives one offer for a version that the Chrome profiles and the Web Store both have, naming the profile', async () => {
-          await importAndApprove('1.0');
-          h.chrome.add(spec('2.0', { profileFolder: 'Profile 3' }));
-          h.setSettings({ checkWebStoreAtStart: true });
-          web().serve({ version: '2.0' });
-          const { offers } = await h.installer.startChecks();
-          expect(offers, 'one offer for 2.0').toEqual([{ extensionId: h.extensionId, version: '2.0', source: { kind: 'chrome_profile', profile: 'Profile 3' } }]);
-        });
-
-        it('survives a Web Store check that fails at start: the changed copies and the Chrome offers stay, and the next start asks again', async () => {
-          const row = await importAndApprove('1.0');
-          h.tamper(row, 'background.js', '// not what was approved\n');
-          h.chrome.add(spec('3.0', { profileFolder: 'Profile 3' }));
-          h.setSettings({ checkWebStoreAtStart: true });
-          web().serve({ version: '2.0', flaw: 'oversized_answer' });
-          const failed = await h.installer.startChecks();
-          expect(failed.changed.map((changed) => changed.version), 'the changed copy is found').toEqual(['1.0']);
-          expect(failed.offers, 'the Chrome offer stays, and the failed check offers nothing').toEqual([{ extensionId: h.extensionId, version: '3.0', source: { kind: 'chrome_profile', profile: 'Profile 3' } }]);
-          expect(web().counts().checks, 'the check was made').toBe(1);
-          web().serve({ version: '4.0' });
-          const again = await h.installer.startChecks();
-          expect(web().counts().checks, 'a failed check does not use up the day').toBe(2);
-          expect(again.offers.map((offer) => [offer.version, offer.source.kind]), 'the next start offers what the store has').toEqual([
-            ['3.0', 'chrome_profile'],
-            ['4.0', 'web_store'],
-          ]);
-        });
-      });
-    });
-
-    /**
-     * The block runs when the harness has a Web Store and is skipped otherwise. A package has no `key` in its manifest and the
-     * installer writes the developer key into the manifest it keeps, last, in the serialisation of `fixtureManifest(version, { key })`.
-     * The case that gives one row for an import and a download of one version needs that equality of bytes: the manifest the
-     * downloader extracts must be the JSON of the package's manifest with `key` as its last property.
-     */
-    describe('the Web Store download', () => {
-      beforeEach(needsWebStore);
-
-      const downloadVersion = async (version: string, files?: Record<string, string>) => {
-        web().serve({ version, ...(files === undefined ? {} : { files }) });
-        await h.installer.webStoreCheck(h.extensionId);
-        return h.installer.download({ extensionId: h.extensionId, version });
-      };
-      /** The files of the fixture extension as a package has them: the manifest has no key. */
-      const packageFiles = (version: string, extra: Record<string, unknown> = {}): Record<string, string> => ({
-        ...FIXTURE_FILES,
-        'manifest.json': fixtureManifest(version, { extra }),
-      });
-
-      it('answers the check with the latest version, whether it is newer and what is approved', async () => {
-        web().serve({ version: '2.0' });
-        expect(await h.installer.webStoreCheck(h.extensionId), 'nothing approved').toEqual({ latest: '2.0', approved: null, newer: true });
+      it('offers the newest version of both browsers, and nothing up to the version that waits for approval', async () => {
         await importAndApprove('1.0');
-        expect(await h.installer.webStoreCheck(h.extensionId), 'newer than the approved version').toEqual({ latest: '2.0', approved: '1.0', newer: true });
-        web().serveNoUpdate();
-        expect(await h.installer.webStoreCheck(h.extensionId), 'no update').toEqual({ latest: null, approved: '1.0', newer: false });
-        web().serve({ version: '0.5' });
-        expect(await fail(() => h.installer.webStoreCheck(h.extensionId)), 'an older version').toBe('refused:downgrade');
-        expect(web().counts().packages, 'a check downloads nothing').toBe(0);
+        h.browsers.add(spec('2.0', { profileFolder: 'Profile 3' }));
+        h.browsers.add(spec('3.0', { browser: 'ardia', profileFolder: 'Profile 4' }));
+        expect((await h.installer.startChecks()).offers.map((offer) => [offer.source.kind, offer.version]), 'the Ardia version is newer').toEqual([['ardia_profile', '3.0']]);
+        await importVersion('3.0', { browser: 'ardia', profileFolder: 'Profile 4' });
+        expect((await h.installer.startChecks()).offers, 'not the older Chrome version once 3.0 waits').toEqual([]);
       });
 
-      it('refuses the check and the download of an id outside the catalog', async () => {
-        expect(await fail(() => h.installer.webStoreCheck('p'.repeat(32))), 'the check').toBe('refused:not_in_catalog');
-        expect(await fail(() => h.installer.download({ extensionId: 'p'.repeat(32), version: '1.0' })), 'the download').toBe('refused:not_in_catalog');
-      });
-
-      it('records a download as pending with its package hash and the Web Store signature, and keeps its files', async () => {
-        const row = await downloadVersion('2.0', packageFiles('2.0'));
-        expect(row, 'the row').toMatchObject({ state: 'pending', version: '2.0', verification: 'webstore_signature', name: 'Fixture extension', source: { kind: 'web_store', packageSha256: expect.stringMatching(/^[0-9a-f]{64}$/) } });
-        expect(h.storedFiles(row), 'the files kept, without maps and metadata').toEqual(Object.keys(copiedFiles('')).sort());
-        expect(JSON.parse(h.readStored(row, 'manifest.json') ?? '{}').key, 'the developer key is written into the manifest').toBe(h.developerKey);
-        expect(h.incoming(), 'nothing is left in .incoming').toEqual([]);
-      });
-
-      it('approves a download like an import, with the same ticks for added permissions', async () => {
+      it('scans no profile at start when scanBrowsersAtStart is off, and offers a version that is not newer to no one', async () => {
         await importAndApprove('1.0');
-        const update = await downloadVersion('2.0', { ...packageFiles('2.0', { permissions: ['storage', 'tabs'] }) });
-        expect(await fail(() => approve(update, [])), 'an added permission unticked').toBe('invalid_input');
-        expect((await approve(update, ['permission:tabs'])).state, 'ticked').toBe('approved');
-      });
-
-      it('gives one row for a version that an import and a download both brought', async () => {
-        const imported = await importVersion('2.0');
-        const downloaded = await downloadVersion('2.0', packageFiles('2.0'));
-        expect(downloaded.treeHash, 'the same files').toBe(imported.treeHash);
-        expect(h.store.list(), 'one row').toHaveLength(1);
-        expect(h.store.pending(h.extensionId)?.source.kind, 'it keeps the source of the first').toBe('chrome_profile');
-      });
-
-      it('keeps a refused row with no files when the manifest rules refuse a download, and leaves .incoming empty', async () => {
-        const row = await downloadVersion('2.0', packageFiles('2.0', { permissions: ['storage', 'nativeMessaging'] }));
-        expect(row, 'a refused row').toMatchObject({ state: 'refused', refusal: expect.stringContaining('nativeMessaging'), verification: 'webstore_signature' });
-        expect(h.storedFiles(row), 'no files').toEqual([]);
-        expect(h.incoming(), 'nothing in .incoming').toEqual([]);
-        const versionMismatch = await downloadVersion('2.1', packageFiles('2.0'));
-        expect(versionMismatch, 'a manifest of another version than the answer').toMatchObject({ state: 'refused' });
-      });
-
-      it('records nothing and leaves .incoming empty when a signature or a zip rule refuses the download', async () => {
-        web().serve({ version: '2.0', flaw: 'missing_publisher_proof' });
-        await h.installer.webStoreCheck(h.extensionId);
-        expect(await fail(() => h.installer.download({ extensionId: h.extensionId, version: '2.0' })), 'a missing publisher proof').toBe('refused:webstore_signature');
-        web().serve({ version: '2.0', flaw: 'zip_dot_dot' });
-        await h.installer.webStoreCheck(h.extensionId);
-        expect(await fail(() => h.installer.download({ extensionId: h.extensionId, version: '2.0' })), 'a zip entry with a dot-dot path').toBe('refused:zip_rule');
-        expect(h.store.list(), 'no row').toEqual([]);
-        expect(h.incoming(), 'nothing in .incoming').toEqual([]);
-      });
-
-      it('downloads only the version the last check returned', async () => {
-        web().serve({ version: '2.0' });
-        expect(await fail(() => h.installer.download({ extensionId: h.extensionId, version: '2.0' })), 'no check yet').toBe('conflict');
-        await h.installer.webStoreCheck(h.extensionId);
-        expect(await fail(() => h.installer.download({ extensionId: h.extensionId, version: '3.0' })), 'another version than the check returned').toBe('conflict');
-        expect(web().counts().packages, 'no package was requested').toBe(0);
-        web().serveNoUpdate();
-        await h.installer.webStoreCheck(h.extensionId);
-        expect(await fail(() => h.installer.download({ extensionId: h.extensionId, version: '2.0' })), 'a check that found no update drops the earlier answer').toBe('conflict');
-        expect(web().counts().packages, 'still no package was requested').toBe(0);
-      });
-
-      it('reports progress, and cancels from the progress callback with nothing left behind', async () => {
-        web().serve({ version: '2.0' });
-        await h.installer.webStoreCheck(h.extensionId);
-        const seen: number[] = [];
-        const row = await h.installer.download({ extensionId: h.extensionId, version: '2.0' }, (bytes) => seen.push(bytes));
-        expect(seen.length, 'progress was reported').toBeGreaterThan(0);
-        await h.installer.discard({ extensionId: row.extensionId, version: row.version, treeHash: row.treeHash });
-        expect(h.installer.cancelDownload(h.extensionId), 'nothing runs, so nothing is cancelled').toBe(false);
-        await h.installer.webStoreCheck(h.extensionId);
-        const cancelled = await fail(() => h.installer.download({ extensionId: h.extensionId, version: '2.0' }, () => void h.installer.cancelDownload(h.extensionId)));
-        expect(cancelled, 'a cancelled download').toBe('refused:cancelled');
-        expect(h.store.list(), 'no row').toEqual([]);
-        expect(h.incoming(), 'nothing in .incoming').toEqual([]);
-      });
-
-      it('refuses a second download of an extension while one runs, and cancel still stops the first', async () => {
-        web().serve({ version: '2.0' });
-        await h.installer.webStoreCheck(h.extensionId);
-        let second: Promise<string | undefined> | undefined;
-        const first = await fail(() =>
-          h.installer.download({ extensionId: h.extensionId, version: '2.0' }, () => {
-            second ??= fail(() => h.installer.download({ extensionId: h.extensionId, version: '2.0' }));
-            if (second !== undefined) h.installer.cancelDownload(h.extensionId);
-          }),
-        );
-        expect(await second, 'the second download of the same extension').toBe('conflict');
-        expect(first, 'the first download was cancelled by the cancel that came after the refusal').toBe('refused:cancelled');
-        expect(h.store.list(), 'no row').toEqual([]);
-        expect(h.incoming(), 'nothing in .incoming').toEqual([]);
-        const after = await h.installer.download({ extensionId: h.extensionId, version: '2.0' });
-        expect(after.state, 'a download after both ended').toBe('pending');
-      });
-
-      it('does not start when the signal it was given is aborted already', async () => {
-        web().serve({ version: '2.0' });
-        await h.installer.webStoreCheck(h.extensionId);
-        const controller = new AbortController();
-        controller.abort();
-        expect(await fail(() => h.installer.download({ extensionId: h.extensionId, version: '2.0' }, () => undefined, controller.signal)), 'an aborted signal').toBe('refused:cancelled');
-        expect(web().counts().packages, 'no package was requested').toBe(0);
-        expect(h.store.list(), 'no row').toEqual([]);
-        expect(h.incoming(), 'nothing in .incoming').toEqual([]);
-      });
-
-      it('cancels when the signal it was given aborts, with nothing left behind', async () => {
-        web().serve({ version: '2.0' });
-        await h.installer.webStoreCheck(h.extensionId);
-        const controller = new AbortController();
-        const cancelled = await fail(() => h.installer.download({ extensionId: h.extensionId, version: '2.0' }, () => controller.abort(), controller.signal));
-        expect(cancelled, 'a download whose signal aborts').toBe('refused:cancelled');
-        expect(h.store.list(), 'no row').toEqual([]);
-        expect(h.incoming(), 'nothing in .incoming').toEqual([]);
+        h.browsers.add(spec('2.0', { profileFolder: 'Profile 3' }));
+        h.setSettings({ scanBrowsersAtStart: false });
+        expect((await h.installer.startChecks()).offers, 'the scan is off').toEqual([]);
+        h.setSettings({ scanBrowsersAtStart: true });
+        h.browsers.add(spec('0.5', { profileFolder: 'Profile 4' }));
+        expect((await h.installer.startChecks()).offers.map((offer) => offer.version), 'only the newer one').toEqual(['2.0']);
       });
     });
   });

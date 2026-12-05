@@ -1,5 +1,6 @@
 import { cutAtCharacter } from '../../../core/browser/extensions/manifestRules';
-import { isDamaged, type ExtensionVersion, type StartChecks } from '../../../core/browser/extensions/types';
+import { BROWSER_NAMES, browserOfSource } from '../../../core/browser/extensions/profileBrowsers';
+import { isDamaged, type ExtensionId, type ExtensionVersion, type StartChecks, type UpdateOffer } from '../../../core/browser/extensions/types';
 import type { NewItem } from '../../../core/inbox/types';
 import type { RunCatalog } from './extensionState';
 
@@ -22,12 +23,41 @@ export const CHECKS_FAILED_NOTICE: NewItem = {
   dedupeKey: 'browser-extension-checks-failed',
 };
 
+/** The start of the dedupe key of every update item. */
+export const UPDATE_KEY_PREFIX = 'browser-extension-update:';
+
+/** The dedupe key of the update offer of a version of an extension. */
+export const updateKey = (offer: UpdateOffer): string => `${UPDATE_KEY_PREFIX}${offer.extensionId}:${offer.version}`;
+
+const UPDATE_KEY = /^browser-extension-update:([a-p]{32}):[^:]+$/;
+
+/** The extension id of an update item's dedupe key, or `undefined` for a key that `updateKey` did not make. */
+export function extensionIdOfUpdateKey(key: string): ExtensionId | undefined {
+  return UPDATE_KEY.exec(key)?.[1];
+}
+
 /**
- * The inbox items of the checks at start: an `alert` per approved copy that changed on disk, and an offer per newer version found
- * in a Chrome profile or the Web Store. The inbox has no `update` kind, so an offer is a `status` item; its dedupe key per id and
- * version gives one item for a version that both sources found.
+ * The inbox item of a newer version found in a Chrome or Ardia profile. The inbox has no `update` kind, so an offer is a `status`
+ * item; its dedupe key is per id and version. The profile is named as the browser shows it, or by its folder when it has no name.
  */
-export function noticesOf(checks: StartChecks, catalog: RunCatalog): NewItem[] {
+export function offerNotice(offer: UpdateOffer, catalog: RunCatalog): NewItem {
+  const name = catalog.get(offer.extensionId)?.name ?? `The extension ${offer.extensionId}`;
+  const browser = BROWSER_NAMES[browserOfSource(offer.source.kind)];
+  return {
+    folderId: null,
+    source: 'app',
+    origin: EXTENSION_ORIGIN,
+    textAuthor: 'app',
+    kind: 'status',
+    urgency: 'normal',
+    message: line(`${name} ${offer.version} is in your ${browser} profile ${offer.source.profileName ?? offer.source.profile}. Import it?`),
+    payload: { extensionId: offer.extensionId, version: offer.version, action: 'open_settings' },
+    dedupeKey: updateKey(offer),
+  };
+}
+
+/** The alerts of the checks at start: one per approved copy that changed on disk, and one per record that cannot be read. */
+export function noticesOf(checks: Pick<StartChecks, 'changed'>, catalog: RunCatalog): NewItem[] {
   const base = { folderId: null, source: 'app', origin: EXTENSION_ORIGIN, textAuthor: 'app' } as const;
   const alerts = checks.changed.filter((row) => !isDamaged(row)).map(
     (row): NewItem => ({
@@ -39,19 +69,7 @@ export function noticesOf(checks: StartChecks, catalog: RunCatalog): NewItem[] {
       dedupeKey: `browser-extension-changed:${row.extensionId}:${row.treeHash}`,
     }),
   );
-  const offers = checks.offers.map((offer): NewItem => {
-    const name = catalog.get(offer.extensionId)?.name ?? `The extension ${offer.extensionId}`;
-    const where = offer.source.kind === 'chrome_profile' ? `is in your Chrome profile ${offer.source.profile}. Import it?` : 'is in the Chrome Web Store. Download it?';
-    return {
-      ...base,
-      kind: 'status',
-      urgency: 'normal',
-      message: line(`${name} ${offer.version} ${where}`),
-      payload: { extensionId: offer.extensionId, version: offer.version, action: 'open_settings' },
-      dedupeKey: `browser-extension-update:${offer.extensionId}:${offer.version}`,
-    };
-  });
-  return [...alerts, ...damagedRecordAlerts(checks.changed, catalog), ...offers];
+  return [...alerts, ...damagedRecordAlerts(checks.changed, catalog)];
 }
 
 /**

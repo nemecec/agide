@@ -5,10 +5,11 @@ import { createExtensionHandlers } from './createExtensionHandlers';
 import { sharedDeveloperKey } from './developerKeyFixture';
 import { FIXTURE_FILES, fixtureManifest } from './extensionInstallerContract';
 import { pendingRow } from './extensionStoreContract';
-import { InMemoryChromeData, InMemoryExtensionInstaller } from './InMemoryExtensionInstaller';
+import { InMemoryBrowserData, InMemoryExtensionInstaller } from './InMemoryExtensionInstaller';
 import { InMemoryExtensionStore } from './InMemoryExtensionStore';
 import { resolveExtensionSettings, type BrowserExtensionSettingsInput } from './settings';
-import { ExtensionError, type BrowserExtensionEvent, type NewExtensionVersion, type UpdateOffer } from './types';
+import { ExtensionError, type BrowserExtensionEvent, type ImportCandidate, type NewExtensionVersion, type UpdateOffer } from './types';
+import { offerOf } from './updateOffers';
 
 const ctx: CommandContext = { caller: { kind: 'ui' } };
 const DAY = 24 * 60 * 60 * 1000;
@@ -26,14 +27,22 @@ function rig(options: { readonly stored?: BrowserExtensionSettingsInput; readonl
   const own = options.developer === true ? [{ ...EXTENSION_CATALOG[0]!, id: developer.id }] : EXTENSION_CATALOG;
   const catalog = options.withOther === true ? [...own, { ...EXTENSION_CATALOG[0]!, id: OTHER_ID, name: 'Other' }] : [...own];
   const store = new InMemoryExtensionStore();
-  const chrome = new InMemoryChromeData(developer.id);
+  const browsers = new InMemoryBrowserData(developer.id);
   const clock = { now: NOW };
   const state: { stored: BrowserExtensionSettingsInput | undefined } = { stored: options.stored };
   const writes: BrowserExtensionSettingsInput[] = [];
   const failing: { write?: Error; read?: Error } = {};
   const events: BrowserExtensionEvent[] = [];
-  const startOffers: UpdateOffer[] = [];
-  const installer = new InMemoryExtensionInstaller({ store, chrome, settings: () => resolveExtensionSettings(state.stored), now: () => new Date(clock.now), catalog });
+  /** The offers the status reads: a test sets them as the checks at start would, and the scan command replaces them. */
+  const offers = {
+    list: [] as UpdateOffer[],
+    tickets: [] as number[],
+    current: () => offers.list,
+    begin: () => offers.tickets.push(offers.tickets.length + 1),
+    found: (_ticket: number, candidates: readonly ImportCandidate[]) => void (offers.list = candidates.map(offerOf)),
+  };
+  const monitorChanged = vi.fn();
+  const installer = new InMemoryExtensionInstaller({ store, browsers, settings: () => resolveExtensionSettings(state.stored), now: () => new Date(clock.now), catalog });
   const reloadTabs = vi.fn((_service: string): number | Promise<number> => 3);
   const clearData = vi.fn(async (_id: string): Promise<void> => undefined);
   const handlers = createExtensionHandlers({
@@ -53,17 +62,18 @@ function rig(options: { readonly stored?: BrowserExtensionSettingsInput; readonl
         writes.push(next);
       },
     },
-    startOffers: () => startOffers,
+    offers,
+    monitorChanged,
     emit: (event) => void events.push(event),
     reloadTabs,
     clearData,
   });
   const id = catalog[0]!.id;
-  const addChrome = (version: string, profileFolder = 'Default', over: { readonly manifest?: string } = {}) =>
-    chrome.add({ profileFolder, version, writtenAt: '2026-11-10T08:00:00.000Z', files: { 'manifest.json': over.manifest ?? fixtureManifest(version, { key: developer.base64 }), ...FIXTURE_FILES } });
-  const importVersion = (version: string, profileFolder = 'Default', over: { readonly manifest?: string } = {}) => {
+  const addChrome = (version: string, profileFolder = 'Default', over: { readonly manifest?: string; readonly browser?: 'chrome' | 'ardia' } = {}) =>
+    browsers.add({ ...(over.browser === undefined ? {} : { browser: over.browser }), profileFolder, version, writtenAt: '2026-11-10T08:00:00.000Z', files: { 'manifest.json': over.manifest ?? fixtureManifest(version, { key: developer.base64 }), ...FIXTURE_FILES } });
+  const importVersion = (version: string, profileFolder = 'Default', over: { readonly manifest?: string; readonly browser?: 'chrome' | 'ardia' } = {}) => {
     addChrome(version, profileFolder, over);
-    return handlers.browser_extension_import({ extensionId: id, profileFolder, version }, ctx) as Promise<{ version: ReturnType<typeof store.list>[number] }>;
+    return handlers.browser_extension_import({ extensionId: id, browser: over.browser ?? 'chrome', profileFolder, version }, ctx) as Promise<{ version: ReturnType<typeof store.list>[number] }>;
   };
   const row = (over: Partial<NewExtensionVersion> & { readonly treeSeed?: string } = {}) => store.insert(pendingRow({ extensionId: id, ...over }));
   const approveRow = (over: Partial<NewExtensionVersion> & { readonly treeSeed?: string } = {}) => {
@@ -72,7 +82,7 @@ function rig(options: { readonly stored?: BrowserExtensionSettingsInput; readonl
     return store.approved(id)!;
   };
   const status = () => handlers.status()[0]!;
-  return { id, developer, catalog, store, chrome, installer, clock, state, writes, failing, events, startOffers, reloadTabs, clearData, handlers, addChrome, importVersion, row, approveRow, status };
+  return { id, developer, catalog, store, browsers, installer, clock, state, writes, failing, events, offers, monitorChanged, reloadTabs, clearData, handlers, addChrome, importVersion, row, approveRow, status };
 }
 
 async function failure(run: () => unknown): Promise<CommandError> {
@@ -202,10 +212,10 @@ describe('createExtensionHandlers: the status of each extension', () => {
       expect(r.status().stale, '31 days against 30').toBe(true);
     });
 
-    it('counts from the download time of a Web Store package and from the import time of a directory', () => {
-      const store = rig();
-      store.approveRow({ source: { kind: 'web_store', writtenAt: at(store, 10 * DAY), packageSha256: 'a'.repeat(64) }, importedAt: at(store, 200 * DAY) });
-      expect(store.status().ageDays, 'the download time').toBe(10);
+    it('counts from the time the profile wrote the folder, and from the import time of a directory', () => {
+      const profile = rig();
+      profile.approveRow({ source: { kind: 'chrome_profile', profile: 'Default', writtenAt: at(profile, 10 * DAY) }, importedAt: at(profile, 200 * DAY) });
+      expect(profile.status().ageDays, 'the time the folder was written').toBe(10);
       const directory = rig();
       directory.approveRow({ source: { kind: 'directory' }, importedAt: at(directory, 5 * DAY) });
       expect(directory.status().ageDays, 'the import time').toBe(5);
@@ -229,40 +239,39 @@ describe('createExtensionHandlers: the status of each extension', () => {
 
   describe('the update offer', () => {
     const chromeOffer = (r: ReturnType<typeof rig>, version: string, profile = 'Default'): UpdateOffer => ({ extensionId: r.id, version, source: { kind: 'chrome_profile', profile } });
-    const webOffer = (r: ReturnType<typeof rig>, version: string): UpdateOffer => ({ extensionId: r.id, version, source: { kind: 'web_store' } });
 
     it('shows the offer found at start when it is newer than the approved version', () => {
       const r = rig();
       r.approveRow({ version: '1.0' });
-      r.startOffers.push(chromeOffer(r, '2.0', 'Profile 1'));
+      r.offers.list.push(chromeOffer(r, '2.0', 'Profile 1'));
       expect(r.status().update, 'the offer').toEqual(chromeOffer(r, '2.0', 'Profile 1'));
     });
 
     it('drops an offer that is not newer than the approved version', () => {
       const r = rig();
       r.approveRow({ version: '2.0' });
-      r.startOffers.push(chromeOffer(r, '2.0'), chromeOffer(r, '1.5'));
+      r.offers.list.push(chromeOffer(r, '2.0'), chromeOffer(r, '1.5'));
       expect(r.status().update, 'no newer version').toBeNull();
     });
 
     it('offers any version while nothing is approved, and takes the newest of several', () => {
       const r = rig();
-      r.startOffers.push(chromeOffer(r, '1.0'), webOffer(r, '3.0'), chromeOffer(r, '2.0'));
+      r.offers.list.push(chromeOffer(r, '1.0'), chromeOffer(r, '3.0', 'Profile 2'), chromeOffer(r, '2.0'));
       expect(r.status().update?.version, 'the newest').toBe('3.0');
     });
 
-    it('prefers the Chrome profile when both sources found the same version', () => {
+    it('keeps the first offer when two profiles hold the same version', () => {
       const r = rig();
-      r.startOffers.push(webOffer(r, '2.0'), chromeOffer(r, '2.0', 'Profile 4'));
-      expect(r.status().update?.source, 'the profile is named').toEqual({ kind: 'chrome_profile', profile: 'Profile 4' });
+      r.offers.list.push(chromeOffer(r, '2.0', 'Profile 4'), chromeOffer(r, '2.0', 'Profile 5'));
+      expect(r.status().update?.source, 'the first profile is named').toEqual({ kind: 'chrome_profile', profile: 'Profile 4' });
       const other = rig();
-      other.startOffers.push(chromeOffer(other, '2.0', 'Profile 4'), webOffer(other, '2.0'));
-      expect(other.status().update?.source.kind, 'whatever the order').toBe('chrome_profile');
+      other.offers.list.push(chromeOffer(other, '2.0', 'Profile 5'), chromeOffer(other, '2.0', 'Profile 4'));
+      expect(other.status().update?.source, 'in the other order too').toEqual({ kind: 'chrome_profile', profile: 'Profile 5' });
     });
 
     it('shows an offer under the extension it names and under no other', () => {
       const r = rig({ withOther: true });
-      r.startOffers.push({ extensionId: OTHER_ID, version: '2.0', source: { kind: 'chrome_profile', profile: 'Default' } });
+      r.offers.list.push({ extensionId: OTHER_ID, version: '2.0', source: { kind: 'chrome_profile', profile: 'Default' } });
       const [first, other] = r.handlers.status();
       expect(first?.update, 'the first extension has no offer').toBeNull();
       expect(other?.update?.version, 'the other extension has its own').toBe('2.0');
@@ -271,14 +280,22 @@ describe('createExtensionHandlers: the status of each extension', () => {
     it('does not offer the version that waits for approval', () => {
       const r = rig();
       r.row({ version: '2.0' });
-      r.startOffers.push(chromeOffer(r, '2.0'));
+      r.offers.list.push(chromeOffer(r, '2.0'));
       expect(r.status().update, 'it is imported already').toBeNull();
+    });
+
+    it('offers no version between the approved one and the one that waits for approval', () => {
+      const r = rig();
+      r.approveRow({ version: '1.0' });
+      r.row({ version: '3.0' });
+      r.offers.list.push(chromeOffer(r, '2.0'));
+      expect(r.status().update, '2.0 is older than the pending 3.0').toBeNull();
     });
 
     it('keeps the offer of a version newer than the pending one', () => {
       const r = rig();
       r.row({ version: '2.0' });
-      r.startOffers.push(chromeOffer(r, '3.0'));
+      r.offers.list.push(chromeOffer(r, '3.0'));
       expect(r.status().update?.version, 'a newer version is still offered').toBe('3.0');
     });
 
@@ -288,7 +305,7 @@ describe('createExtensionHandlers: the status of each extension', () => {
       r.addChrome('2.0', 'Profile 2');
       await r.handlers.browser_extensions_scan({}, ctx);
       expect(r.status().update, 'the scan found 2.0').toEqual(chromeOffer(r, '2.0', 'Profile 2'));
-      r.chrome.remove('Profile 2', '2.0', 'background.js');
+      r.browsers.remove('Profile 2', '2.0', 'background.js');
       r.addChrome('3.0', 'Profile 3');
       await r.handlers.browser_extensions_scan({}, ctx);
       expect(r.status().update?.version, 'the newest of the second scan').toBe('3.0');
@@ -309,7 +326,60 @@ describe('createExtensionHandlers: the status of each extension', () => {
 describe('createExtensionHandlers: the commands', () => {
   it('answers the state with the status of each extension', async () => {
     const r = rig();
-    expect(await r.handlers.browser_extensions_state({}, ctx), 'the state').toEqual({ extensions: r.handlers.status() });
+    expect(await r.handlers.browser_extensions_state({}, ctx), 'the state').toEqual({ extensions: r.handlers.status(), monitor: { scanBrowsersAtStart: true, scanIntervalMinutes: 60 } });
+  });
+
+  it('answers the state with the scan settings that are stored', async () => {
+    const r = rig({ stored: { scanBrowsersAtStart: false, scanIntervalMinutes: 0 } });
+    expect(((await r.handlers.browser_extensions_state({}, ctx)) as { monitor: unknown }).monitor, 'the stored settings').toEqual({ scanBrowsersAtStart: false, scanIntervalMinutes: 0 });
+  });
+
+  it('writes the scan settings, keeps every other setting, answers them and tells the monitor', async () => {
+    const r = rig({ stored: { staleAfterDays: 30, enabled: { [ID]: { services: ['jira'] } } } });
+    const result = await r.handlers.browser_extensions_set_monitor({ scanBrowsersAtStart: false, scanIntervalMinutes: 15 }, ctx);
+    expect(result, 'the answer').toEqual({ monitor: { scanBrowsersAtStart: false, scanIntervalMinutes: 15 } });
+    expect(r.state.stored, 'the other settings stay').toEqual({ staleAfterDays: 30, enabled: { [ID]: { services: ['jira'] } }, scanBrowsersAtStart: false, scanIntervalMinutes: 15 });
+    expect(r.monitorChanged, 'the monitor follows the change').toHaveBeenCalledTimes(1);
+    expect(r.events, 'no extension changed').toEqual([]);
+  });
+
+  it('writes only the field it is given and keeps the other one as stored', async () => {
+    const r = rig({ stored: { scanBrowsersAtStart: true, scanIntervalMinutes: 30 } });
+    expect(await r.handlers.browser_extensions_set_monitor({ scanBrowsersAtStart: false }, ctx), 'the switch alone').toEqual({ monitor: { scanBrowsersAtStart: false, scanIntervalMinutes: 30 } });
+    expect(r.monitorChanged, 'the switch alone leaves the timer').not.toHaveBeenCalled();
+    expect(await r.handlers.browser_extensions_set_monitor({ scanIntervalMinutes: 10 }, ctx), 'the minutes alone').toEqual({ monitor: { scanBrowsersAtStart: false, scanIntervalMinutes: 10 } });
+    expect(r.monitorChanged, 'the minutes restart the timer').toHaveBeenCalledTimes(1);
+    expect(r.state.stored, 'both stored').toEqual({ scanBrowsersAtStart: false, scanIntervalMinutes: 10 });
+  });
+
+  it('answers failed and does not tell the monitor when the scan settings cannot be written', async () => {
+    const r = rig();
+    r.failing.write = new ExtensionError('unavailable', 'the disk is full');
+    const error = await failure(() => r.handlers.browser_extensions_set_monitor({ scanBrowsersAtStart: true, scanIntervalMinutes: 5 }, ctx));
+    expect([error.code, error.details], 'failed').toEqual(['failed', { reason: 'unavailable' }]);
+    expect(r.monitorChanged, 'not told').not.toHaveBeenCalled();
+  });
+
+  it('hands the candidates of a scan to the offers', async () => {
+    const r = rig({ developer: true });
+    r.addChrome('2.0');
+    r.addChrome('3.0', 'Profile 2', { browser: 'ardia' });
+    await r.handlers.browser_extensions_scan({}, ctx);
+    expect(r.offers.list.map((offer) => [offer.source.kind, offer.source.profile, offer.version]), 'both candidates').toEqual([
+      ['ardia_profile', 'Profile 2', '3.0'],
+      ['chrome_profile', 'Default', '2.0'],
+    ]);
+    expect(r.status().update, 'the Ardia version is offered').toMatchObject({ version: '3.0', source: { kind: 'ardia_profile', profile: 'Profile 2' } });
+  });
+
+  it('takes the ticket of a scan before the scan runs, so a scan that ends late cannot pass a newer one', async () => {
+    const r = rig({ developer: true });
+    let finish: (candidates: ImportCandidate[]) => void = () => undefined;
+    vi.spyOn(r.installer, 'scan').mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    const answer = r.handlers.browser_extensions_scan({}, ctx);
+    expect(r.offers.tickets, 'the ticket is taken while the scan runs').toEqual([1]);
+    finish([]);
+    await answer;
   });
 
   it('answers the scan with the candidates and changes nothing', async () => {
@@ -329,6 +399,12 @@ describe('createExtensionHandlers: the commands', () => {
       expect(r.events, 'the event').toEqual([{ type: 'browser.extensions_changed', extensionId: r.id }]);
     });
 
+    it('imports from the browser the request names', async () => {
+      const r = rig({ developer: true });
+      const result = await r.importVersion('2.0', 'Profile 1', { browser: 'ardia' });
+      expect(result.version, 'an Ardia row').toMatchObject({ state: 'pending', source: { kind: 'ardia_profile', profile: 'Profile 1' } });
+    });
+
     it('answers a refused row as a result, since the refusal is the answer', async () => {
       const r = rig({ developer: true });
       const result = await r.importVersion('2.0', 'Default', { manifest: fixtureManifest('2.0') });
@@ -337,17 +413,17 @@ describe('createExtensionHandlers: the commands', () => {
 
     it('answers refused with the reason for an id outside the catalog, and not_found for a version Chrome does not have', async () => {
       const r = rig();
-      const other = await failure(() => r.handlers.browser_extension_import({ extensionId: 'p'.repeat(32), profileFolder: 'Default', version: '1.0' }, ctx));
+      const other = await failure(() => r.handlers.browser_extension_import({ browser: 'chrome', extensionId: 'p'.repeat(32), profileFolder: 'Default', version: '1.0' }, ctx));
       expect([other.code, other.details], 'outside the catalog').toEqual(['refused', { reason: 'not_in_catalog' }]);
-      const missing = await failure(() => r.handlers.browser_extension_import({ extensionId: r.id, profileFolder: 'Default', version: '9.9' }, ctx));
+      const missing = await failure(() => r.handlers.browser_extension_import({ browser: 'chrome', extensionId: r.id, profileFolder: 'Default', version: '9.9' }, ctx));
       expect(missing.code, 'no such version').toBe('not_found');
       expect(r.events, 'no event for a failure').toEqual([]);
     });
 
     it('answers refused with a reason for a folder that the copy refuses, and says nothing changed', async () => {
       const r = rig({ developer: true });
-      r.chrome.add({ profileFolder: 'Default', version: '1.0', files: { 'manifest.json': fixtureManifest('1.0', { key: r.developer.base64 }), ...FIXTURE_FILES, 'link.js': { link: '/etc/passwd' } } });
-      const error = await failure(() => r.handlers.browser_extension_import({ extensionId: r.id, profileFolder: 'Default', version: '1.0' }, ctx));
+      r.browsers.add({ profileFolder: 'Default', version: '1.0', files: { 'manifest.json': fixtureManifest('1.0', { key: r.developer.base64 }), ...FIXTURE_FILES, 'link.js': { link: '/etc/passwd' } } });
+      const error = await failure(() => r.handlers.browser_extension_import({ browser: 'chrome', extensionId: r.id, profileFolder: 'Default', version: '1.0' }, ctx));
       expect([error.code, error.details], 'a link').toEqual(['refused', { reason: 'not_regular' }]);
       expect(r.events, 'no event').toEqual([]);
     });
@@ -421,10 +497,10 @@ describe('createExtensionHandlers: the commands', () => {
 
   describe('set_services and set_hosts', () => {
     it('writes the services of the extension, keeps every other setting, answers them and says that the extension changed', async () => {
-      const r = rig({ stored: { staleAfterDays: 30, checkWebStoreAtStart: true, enabled: { [ID]: { services: ['jira'], allowHosts: ['example.com'] } } } });
+      const r = rig({ stored: { staleAfterDays: 30, scanBrowsersAtStart: false, enabled: { [ID]: { services: ['jira'], allowHosts: ['example.com'] } } } });
       const result = await r.handlers.browser_extension_set_services({ extensionId: r.id, services: ['web', 'slack'] }, ctx);
       expect(result, 'the services').toEqual({ services: ['web', 'slack'] });
-      expect(r.state.stored, 'the other settings and the hosts stay').toEqual({ staleAfterDays: 30, checkWebStoreAtStart: true, enabled: { [r.id]: { services: ['web', 'slack'], allowHosts: ['example.com'] } } });
+      expect(r.state.stored, 'the other settings and the hosts stay').toEqual({ staleAfterDays: 30, scanBrowsersAtStart: false, enabled: { [r.id]: { services: ['web', 'slack'], allowHosts: ['example.com'] } } });
       expect(r.events, 'the event').toEqual([{ type: 'browser.extensions_changed', extensionId: r.id }]);
     });
 
@@ -592,34 +668,18 @@ describe('createExtensionHandlers: the commands', () => {
     });
   });
 
-  describe('the Chrome Web Store, which this build does not reach', () => {
-    it('answers not_built for the check, the download and the cancel, and never calls the installer', async () => {
-      const r = rig();
-      const check = vi.spyOn(r.installer, 'webStoreCheck');
-      const download = vi.spyOn(r.installer, 'download');
-      const cancel = vi.spyOn(r.installer, 'cancelDownload');
-      const calls: [string, () => unknown][] = [
-        ['the check', () => r.handlers.browser_extension_web_store_check({ extensionId: r.id }, ctx)],
-        ['the download', () => r.handlers.browser_extension_download({ extensionId: r.id, version: '2.0' }, ctx)],
-        ['the cancel', () => r.handlers.browser_extension_download_cancel({ extensionId: r.id }, ctx)],
-      ];
-      for (const [what, run] of calls) expect((await failure(run)).code, what).toBe('not_built');
-      expect([check.mock.calls.length, download.mock.calls.length, cancel.mock.calls.length], 'the installer is not asked').toEqual([0, 0, 0]);
-    });
-  });
-
   describe('a refusal without a reason', () => {
     it('answers refused with no details', async () => {
       const r = rig({ developer: true });
-      vi.spyOn(r.installer, 'importFromChrome').mockRejectedValueOnce(new ExtensionError('refused', 'no reason given'));
-      const error = await failure(() => r.handlers.browser_extension_import({ extensionId: r.id, profileFolder: 'Default', version: '1.0' }, ctx));
+      vi.spyOn(r.installer, 'importFromProfile').mockRejectedValueOnce(new ExtensionError('refused', 'no reason given'));
+      const error = await failure(() => r.handlers.browser_extension_import({ browser: 'chrome', extensionId: r.id, profileFolder: 'Default', version: '1.0' }, ctx));
       expect([error.code, error.details], 'refused and nothing more').toEqual(['refused', undefined]);
     });
 
     it('answers failed with the reason unavailable for a store that cannot be reached', async () => {
       const r = rig({ developer: true });
-      vi.spyOn(r.installer, 'importFromChrome').mockRejectedValueOnce(new ExtensionError('unavailable', 'try later'));
-      const error = await failure(() => r.handlers.browser_extension_import({ extensionId: r.id, profileFolder: 'Default', version: '1.0' }, ctx));
+      vi.spyOn(r.installer, 'importFromProfile').mockRejectedValueOnce(new ExtensionError('unavailable', 'try later'));
+      const error = await failure(() => r.handlers.browser_extension_import({ browser: 'chrome', extensionId: r.id, profileFolder: 'Default', version: '1.0' }, ctx));
       expect([error.code, error.details], 'failed with a reason').toEqual(['failed', { reason: 'unavailable' }]);
     });
   });
@@ -627,8 +687,8 @@ describe('createExtensionHandlers: the commands', () => {
   describe('an error that is not the store\'s', () => {
     it('reaches the caller as it is, so a bug is not shown as a refusal', async () => {
       const r = rig();
-      vi.spyOn(r.installer, 'importFromChrome').mockRejectedValueOnce(new TypeError('a bug'));
-      await expect(r.handlers.browser_extension_import({ extensionId: r.id, profileFolder: 'Default', version: '1.0' }, ctx), 'the error').rejects.toThrow(TypeError);
+      vi.spyOn(r.installer, 'importFromProfile').mockRejectedValueOnce(new TypeError('a bug'));
+      await expect(r.handlers.browser_extension_import({ browser: 'chrome', extensionId: r.id, profileFolder: 'Default', version: '1.0' }, ctx), 'the error').rejects.toThrow(TypeError);
     });
   });
 });

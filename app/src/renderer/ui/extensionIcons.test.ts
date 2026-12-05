@@ -19,6 +19,6 @@ describe('extension icons', () => {
   });
 
   it('cover the controls of the extensions section and the toolbar', () => {
-    expect(Object.keys(EXTENSION_ICONS).sort(), 'the keys the interface asks for').toEqual(['allow', 'blocked', 'download', 'extension', 'find-in-chrome', 'reload-tabs', 'rollback', 'stale', 'unverified', 'update', 'verified']);
+    expect(Object.keys(EXTENSION_ICONS).sort(), 'the keys the interface asks for').toEqual(['allow', 'blocked', 'extension', 'find-in-browsers', 'reload-tabs', 'rollback', 'stale', 'unverified', 'update', 'verified']);
   });
 });

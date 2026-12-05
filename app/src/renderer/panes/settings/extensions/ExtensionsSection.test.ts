@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { act, createElement, StrictMode } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flush, render, type Rendered } from '../../../testing/render';
 import { click, setValue } from '../../../testing/dom';
 import { ExtensionsSection } from '../ExtensionsSection';
@@ -14,10 +14,16 @@ afterEach(async () => {
   document.body.replaceChildren();
 });
 
+/** The calls the section made when it opened: it reads the state and asks for one scan. */
+let opened: { readonly command: string; readonly input: unknown }[] = [];
+
+/** Opens the section; the calls of the opening are kept in `opened`, so a test counts only the calls that come after. */
 async function mount(initial: Parameters<typeof installBackend>[0] = {}): Promise<void> {
   backend = installBackend(initial);
   rendered = await render(createElement(ExtensionsSection));
+  await vi.waitFor(() => expect(backend.callsOf('browser_extensions_state').length, 'the read after the scan of the opening').toBe(2));
   await flush();
+  opened = backend.calls.splice(0);
 }
 
 const byId = (id: string): HTMLElement | null => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
@@ -39,21 +45,42 @@ function hold(command: string): () => void {
   });
   return release;
 }
-const downloads = (): string[] => backend.fake.invoke.mock.calls.map((call) => String(call[0])).filter((command) => /download|web_store/.test(command));
 
 describe('the section before any extension is imported', () => {
+  it('scans the browsers once when it opens and reads the state again after the scan', async () => {
+    await mount({ statuses: [status()] });
+    expect(opened.map((call) => call.command), 'the opening').toEqual(['browser_extensions_state', 'browser_extensions_scan', 'browser_extensions_state']);
+    expect(byId('extensions-candidates'), 'the scan of the opening shows no table').toBeNull();
+  });
+
+  it('scans once also when React runs the effects of the opening twice, as the app\'s strict mode does', async () => {
+    backend = installBackend({ statuses: [status()] });
+    rendered = await render(createElement(StrictMode, null, createElement(ExtensionsSection)));
+    await vi.waitFor(() => expect(backend.callsOf('browser_extensions_scan').length, 'the scan of the opening').toBe(1));
+    await flush();
+    expect(backend.callsOf('browser_extensions_scan'), 'one scan').toHaveLength(1);
+  });
+
+  it('shows nothing of a scan of the opening that fails', async () => {
+    backend = installBackend({ statuses: [status()] });
+    backend.failNext('browser_extensions_scan', 'failed', 'The Ardia folder cannot be read');
+    rendered = await render(createElement(ExtensionsSection));
+    await flush();
+    expect(byId('extensions-problem'), 'no problem shown').toBeNull();
+    expect(byId(`extension-${BITWARDEN}`), 'the card is shown').not.toBeNull();
+  });
+
   it('says that there are none and offers to look in Chrome, and offers no download', async () => {
     await mount();
     expect(textOf('extensions-empty'), 'the empty state').toContain('No browser extensions');
-    expect(buttonNamed('Find in Chrome'), 'the Chrome button').toBeDefined();
+    expect(buttonNamed('Find in Chrome and Ardia'), 'the button of both browsers').toBeDefined();
     expect(document.querySelectorAll('[data-testid="extensions-find"]'), 'one button, not one in the empty state and one below').toHaveLength(1);
     expect([...document.querySelectorAll('button')].map((one) => one.textContent).filter((text) => /web store|download/i.test(text ?? '')), 'no button for the Chrome Web Store').toEqual([]);
-    expect(downloads(), 'nothing is asked of the Chrome Web Store').toEqual([]);
   });
 
   it('shows what Chrome has as a table and names the profile by its display name', async () => {
     await mount({ candidates: [candidate({ version: '2026.11.0', writtenAt: '2026-11-25T08:00:00.000Z' }), candidate({ profileFolder: 'Profile 2', profileName: null, version: '2026.9.0' })] });
-    await pressed('Find in Chrome');
+    await pressed('Find in Chrome and Ardia');
     expect(backend.callsOf('browser_extensions_scan'), 'one scan').toHaveLength(1);
     const text = textOf('extensions-candidates');
     expect(text, 'the extension\'s name from the catalog').toContain('Bitwarden Password Manager');
@@ -66,7 +93,7 @@ describe('the section before any extension is imported', () => {
 
   it('hides the earlier version of an extension as well as the approved one', async () => {
     await mount({ statuses: [status({ previous: row({ version: '2026.9.0', state: 'previous' }) })], candidates: [candidate({ version: '2026.9.0' }), candidate({ profileFolder: 'Profile 2', version: '2026.11.0' })] });
-    await pressed('Find in Chrome');
+    await pressed('Find in Chrome and Ardia');
     const rows = [...document.querySelectorAll('[data-testid="extensions-candidates"] tbody tr')].map((one) => one.textContent);
     expect(rows, 'only the version that changes something is listed').toHaveLength(1);
     expect(rows[0], 'the newer version').toContain('2026.11.0');
@@ -74,28 +101,28 @@ describe('the section before any extension is imported', () => {
 
   it('hides the version that is imported already, with the other versions, and says so when nothing else is left', async () => {
     await mount({ statuses: [status()], candidates: [candidate({ version: '2026.10.2' }), candidate({ profileFolder: 'Profile 2', version: '2026.11.0' })] });
-    await pressed('Find in Chrome');
+    await pressed('Find in Chrome and Ardia');
     expect(textOf('extensions-candidates'), 'the newer version is listed').toContain('2026.11.0');
     expect(document.querySelectorAll('[data-testid^="candidate-import-"]'), 'the imported one has no row').toHaveLength(1);
     backend.candidates = [candidate({ version: '2026.10.2' })];
-    await pressed('Find in Chrome');
-    expect(textOf('extensions-none-found'), 'nothing else to import').toContain('Chrome has no other version to import');
+    await pressed('Find in Chrome and Ardia');
+    expect(textOf('extensions-none-found'), 'nothing else to import').toContain('Chrome and Ardia have no other version to import');
   });
 
   it('says so when Chrome has nothing to import', async () => {
     await mount();
-    await pressed('Find in Chrome');
+    await pressed('Find in Chrome and Ardia');
     expect(byId('extensions-candidates'), 'no table').toBeNull();
-    expect(textOf('extensions-none-found'), 'the note').toContain('No Bitwarden found in your Chrome profiles');
+    expect(textOf('extensions-none-found'), 'the note').toContain('No Bitwarden found in your Chrome or Ardia profiles');
   });
 
   it('shows the reason when the scan fails, frees the button and drops the reason when the next scan works', async () => {
     await mount();
     backend.failNext('browser_extensions_scan', 'failed', 'The Chrome folder cannot be read');
-    await pressed('Find in Chrome');
+    await pressed('Find in Chrome and Ardia');
     expect(textOf('extensions-problem'), 'the failure').toContain('The Chrome folder cannot be read');
-    expect(buttonNamed('Find in Chrome')?.hasAttribute('aria-busy'), 'the button is free again').toBe(false);
-    await pressed('Find in Chrome');
+    expect(buttonNamed('Find in Chrome and Ardia')?.hasAttribute('aria-busy'), 'the button is free again').toBe(false);
+    await pressed('Find in Chrome and Ardia');
     expect(byId('extensions-problem'), 'the failure is gone after a scan that works').toBeNull();
   });
 
@@ -107,11 +134,11 @@ describe('the section before any extension is imported', () => {
       await held;
       return { candidates: [] };
     });
-    await pressed('Find in Chrome');
-    expect(buttonNamed('Find in Chrome')?.getAttribute('aria-busy'), 'busy while the scan runs').toBe('true');
+    await pressed('Find in Chrome and Ardia');
+    expect(buttonNamed('Find in Chrome and Ardia')?.getAttribute('aria-busy'), 'busy while the scan runs').toBe('true');
     release();
     await flush();
-    expect(buttonNamed('Find in Chrome')?.hasAttribute('aria-busy'), 'free again').toBe(false);
+    expect(buttonNamed('Find in Chrome and Ardia')?.hasAttribute('aria-busy'), 'free again').toBe(false);
   });
 });
 
@@ -122,7 +149,7 @@ describe('the extensions the state lists', () => {
     await mount({ statuses: [status(never)] });
     expect(byId(`extension-${BITWARDEN}`), 'no card').toBeNull();
     expect(byId('extensions-empty'), 'the empty state').not.toBeNull();
-    expect(backend.callsOf('browser_extensions_state'), 'the state command lists the extension all the same').toHaveLength(1);
+    expect(opened.filter((call) => call.command === 'browser_extensions_state').length, 'the state command lists the extension all the same').toBeGreaterThan(0);
   });
 
   it('shows a card for an extension whose only version waits for approval', async () => {
@@ -165,7 +192,7 @@ describe('an imported extension', () => {
   it('warns with the age when the folder is stale and when the copy on disk changed', async () => {
     await mount({ statuses: [status({ stale: true, ageDays: 120, changedOnDisk: true })] });
     expect(textOf('extension-stale'), 'age').toBe('120 days old');
-    expect(textOf('extension-changed'), 'changed copy, and the way out').toBe('The saved copy changed on disk, so Agide does not load it. Find it in Chrome and import it again.');
+    expect(textOf('extension-changed'), 'changed copy, and the way out').toBe('The saved copy changed on disk, so Agide does not load it. Find it in Chrome or Ardia and import it again.');
   });
 
   it('shows the extension ID on the card as text that can be selected', async () => {
@@ -175,8 +202,8 @@ describe('an imported extension', () => {
   });
 
   it.each([
-    ['tree_hashes', 'No Web Store signature', 'Chrome\'s record of these files has no Web Store signature, so the files cannot be tied to the Chrome Web Store.'],
-    ['none', 'Not verified', 'Chrome left no record of these files, so Agide cannot check them.'],
+    ['tree_hashes', 'No Web Store signature', 'The browser\'s record of these files has no Web Store signature, so the files cannot be tied to the Chrome Web Store.'],
+    ['none', 'Not verified', 'The browser left no record of these files, so Agide cannot check them.'],
   ] as const)('warns in danger style on the card of an approved copy whose verification is %s', async (verification, label, notice) => {
     await mount({ statuses: [status({ approved: row({ verification }) })] });
     expect(textOf('extension-verification'), 'the chip does not read as a good sign').toBe(label);
@@ -251,6 +278,8 @@ describe('reading the state', () => {
   it('shows why the state could not be read, and drops the message when a later read works', async () => {
     backend = installBackend({ statuses: [status()] });
     backend.failNext('browser_extensions_state', 'failed', 'The extension store is not open');
+    // The scan of the opening fails too, so no read follows it before the test asks for one.
+    backend.failNext('browser_extensions_scan', 'failed', 'The installer cannot read');
     rendered = await render(createElement(ExtensionsSection));
     await flush();
     expect(textOf('extensions-problem'), 'the reason').toContain('The extension store is not open');
@@ -774,28 +803,21 @@ describe('the reload notice after a rollback and a removal', () => {
 describe('updates, rollback and removal', () => {
   it('offers the update that the scan found, newest first, and none when Chrome has nothing newer', async () => {
     await mount({ statuses: [status()], candidates: [candidate({ version: '2026.10.2' })] });
-    await pressed('Check Chrome for updates');
+    await pressed('Check Chrome and Ardia for updates');
     expect(backend.callsOf('browser_extensions_scan'), 'one scan').toHaveLength(1);
-    expect(textOf('extension-up-to-date'), 'nothing newer').toContain('Chrome has no newer version');
+    expect(textOf('extension-up-to-date'), 'nothing newer').toContain('Chrome and Ardia have no newer version');
     expect(byId('extension-update'), 'no offer').toBeNull();
     backend.candidates = [candidate({ version: '2026.11.0' }), candidate({ version: '2026.10.5' })];
-    await pressed('Check Chrome for updates');
-    expect(textOf('extension-update'), 'the offer').toContain('Version 2026.11.0 is in Chrome profile Work');
+    await pressed('Check Chrome and Ardia for updates');
+    expect(textOf('extension-update'), 'the offer').toContain('Version 2026.11.0 is in your Chrome profile Work');
     expect(byId('extensions-candidates'), 'the check shows the offer on the card and no table').toBeNull();
     expect(byId('extension-up-to-date'), 'the line that says there is nothing newer is gone').toBeNull();
   });
 
   it('shows the offer the host recorded, without a scan', async () => {
     await mount({ statuses: [status({ update: { extensionId: BITWARDEN, version: '2026.12.0', source: { kind: 'chrome_profile', profile: 'Profile 2' } } })] });
-    expect(textOf('extension-update'), 'the recorded offer').toContain('Version 2026.12.0 is in Chrome profile Profile 2');
+    expect(textOf('extension-update'), 'the recorded offer').toContain('Version 2026.12.0 is in your Chrome profile Profile 2');
     expect(byId('extension-update-import'), 'a Chrome offer can be imported').not.toBeNull();
-  });
-
-  it('names the version of a Web Store offer and offers no way to download it', async () => {
-    await mount({ statuses: [status({ update: { extensionId: BITWARDEN, version: '2026.12.0', source: { kind: 'web_store' } } })] });
-    expect(textOf('extension-update'), 'the version').toContain('Version 2026.12.0 is in the Chrome Web Store');
-    expect(byId('extension-update-import'), 'no import button for it').toBeNull();
-    expect(downloads(), 'nothing asked of the store').toEqual([]);
   });
 
   it('rolls back to the previous version, and then offers the version it replaced', async () => {
@@ -842,5 +864,120 @@ describe('updates, rollback and removal', () => {
     expect(byId('extension-remove-dialog'), 'closed').toBeNull();
     expect(backend.callsOf('browser_extension_remove'), 'nothing was removed').toEqual([]);
     expect(byId(`extension-${BITWARDEN}`), 'the extension stays').not.toBeNull();
+  });
+});
+
+describe('Chrome and Ardia', () => {
+  it('names the browsers in the help of the empty state', async () => {
+    await mount();
+    expect(textOf('extensions-empty'), 'the help line').toContain('Agide can run the Bitwarden extension in the services you choose, from your Chrome or Ardia.');
+  });
+
+  it('lists the browser of each candidate and imports from the browser of the row', async () => {
+    await mount({ candidates: [candidate({ browser: 'ardia', version: '2026.11.0', profileName: 'Home' }), candidate({ version: '2026.10.9' })], imported: { '2026.11.0': pendingRow({ source: { kind: 'ardia_profile', profile: 'Profile 1', writtenAt: '2026-11-25T08:00:00.000Z' } }) } });
+    await pressed('Find in Chrome and Ardia');
+    const rows = [...document.querySelectorAll('[data-testid="extensions-candidates"] tbody tr')].map((one) => [...one.querySelectorAll('td')].slice(1, 4).map((cell) => cell.textContent));
+    expect(rows, 'the browser, the profile and the version of each').toEqual([
+      ['Ardia', 'Home', '2026.11.0'],
+      ['Chrome', 'Work', '2026.10.9'],
+    ]);
+    await pressed('Import… 2026.11.0 from Ardia profile Home');
+    expect(backend.callsOf('browser_extension_import'), 'the Ardia profile').toEqual([{ extensionId: BITWARDEN, browser: 'ardia', profileFolder: 'Profile 1', version: '2026.11.0' }]);
+    expect(textOf('extension-import-source'), 'the Dialog names the Ardia profile').toBe('from Ardia profile Home');
+  });
+
+  it('offers an update found in an Ardia profile and imports it from there', async () => {
+    await mount({ statuses: [status({ update: { extensionId: BITWARDEN, version: '2026.12.0', source: { kind: 'ardia_profile', profile: 'Profile 3', profileName: 'Home' } } })], imported: { '2026.12.0': pendingRow({ version: '2026.12.0' }) } });
+    expect(textOf('extension-update'), 'the offer').toContain('Version 2026.12.0 is in your Ardia profile Home.');
+    await click(byId('extension-update-import')!);
+    await flush();
+    expect(backend.callsOf('browser_extension_import'), 'from Ardia').toEqual([{ extensionId: BITWARDEN, browser: 'ardia', profileFolder: 'Profile 3', version: '2026.12.0' }]);
+  });
+
+  it('shows the source of an approved Ardia import on the card', async () => {
+    await mount({ statuses: [status({ approved: row({ source: { kind: 'ardia_profile', profile: 'Profile 2', writtenAt: '2026-11-20T10:00:00.000Z' } }) })] });
+    expect(textOf(`extension-${BITWARDEN}`), 'the source').toContain('from Ardia profile Profile 2');
+  });
+
+  it('says what to do about a stale version, and nothing for a fresh one', async () => {
+    await mount({ statuses: [status({ stale: true, ageDays: 120 })] });
+    expect(textOf('extension-stale-help'), 'the stale line').toBe('The browser wrote this version long ago. If Bitwarden asks you to update, import a newer version from Chrome or Ardia.');
+    await rendered?.unmount();
+    rendered = undefined;
+    await mount({ statuses: [status()] });
+    expect(byId('extension-stale-help'), 'not stale').toBeNull();
+  });
+});
+
+describe('the settings of the scans', () => {
+  const minutes = (): HTMLInputElement => byId('extensions-monitor-minutes') as HTMLInputElement;
+  const blur = (field: HTMLElement): Promise<void> => act(async () => void field.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+
+  it('shows the stored settings', async () => {
+    await mount({ statuses: [status()], monitor: { scanBrowsersAtStart: false, scanIntervalMinutes: 15 } });
+    expect(byId('extensions-monitor-start')?.getAttribute('aria-checked'), 'the switch').toBe('false');
+    expect(minutes().value, 'the minutes').toBe('15');
+    expect(textOf('extensions-monitor'), 'what 0 means').toContain('0 turns the checks off. At most 1440.');
+  });
+
+  it('saves the switch at once, and only the switch', async () => {
+    await mount({ statuses: [status()] });
+    await click(byId('extensions-monitor-start')!);
+    await flush();
+    expect(backend.callsOf('browser_extensions_set_monitor'), 'the change').toEqual([{ scanBrowsersAtStart: false }]);
+    expect(byId('extensions-monitor-start')?.getAttribute('aria-checked'), 'read back').toBe('false');
+  });
+
+  it('saves the minutes when the field is left, 0 included, and nothing when they did not change', async () => {
+    await mount({ statuses: [status()] });
+    await setValue(minutes(), '0');
+    await blur(minutes());
+    await flush();
+    expect(backend.callsOf('browser_extensions_set_monitor'), 'off').toEqual([{ scanIntervalMinutes: 0 }]);
+    await blur(minutes());
+    await flush();
+    expect(backend.callsOf('browser_extensions_set_monitor'), 'no second call for the same value').toHaveLength(1);
+  });
+
+  it('saves the minutes on Enter', async () => {
+    await mount({ statuses: [status()] });
+    await setValue(minutes(), '30');
+    await act(async () => minutes().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    await flush();
+    expect(backend.callsOf('browser_extensions_set_monitor'), 'the change').toEqual([{ scanIntervalMinutes: 30 }]);
+  });
+
+  it('keeps the saved minutes when the switch is clicked before the save of the minutes has been read back', async () => {
+    await mount({ statuses: [status()] });
+    const releaseMinutes = hold('browser_extensions_set_monitor');
+    await setValue(minutes(), '30');
+    await blur(minutes());
+    await click(byId('extensions-monitor-start')!);
+    releaseMinutes();
+    await flush();
+    await vi.waitFor(() => expect(backend.callsOf('browser_extensions_set_monitor'), 'each control sends its own setting').toEqual([{ scanIntervalMinutes: 30 }, { scanBrowsersAtStart: false }]));
+    await flush();
+    expect(backend.monitor, 'the stored interval stays 30').toEqual({ scanBrowsersAtStart: false, scanIntervalMinutes: 30 });
+    expect(minutes().value, 'the field shows it').toBe('30');
+  });
+
+  it('says what is wrong with minutes that cannot be saved, and sends nothing', async () => {
+    await mount({ statuses: [status()] });
+    for (const typed of ['1441', '-1', '2.5', 'ten', '']) {
+      await setValue(minutes(), typed);
+      await blur(minutes());
+      await flush();
+      expect(minutes().getAttribute('aria-invalid'), `${typed} is marked`).toBe('true');
+      expect(textOf('extensions-monitor'), `the reason for "${typed}"`).toContain('Type a whole number from 0 to 1440.');
+    }
+    expect(backend.callsOf('browser_extensions_set_monitor'), 'nothing sent').toEqual([]);
+  });
+
+  it('shows the reason when the settings cannot be saved', async () => {
+    await mount({ statuses: [status()] });
+    backend.failNext('browser_extensions_set_monitor', 'failed', 'The disk is full', 'unavailable');
+    await click(byId('extensions-monitor-start')!);
+    await flush();
+    expect(textOf('extensions-problem'), 'the words').toBe('Agide could not save this change. Try again.');
   });
 });

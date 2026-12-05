@@ -35,7 +35,7 @@ const version = (over: Partial<ExtensionVersion> = {}): ExtensionVersion => ({
   ...over,
 });
 
-const candidate = (over: Partial<ImportCandidate> = {}): ImportCandidate => ({ extensionId: ID, profileFolder: 'Profile 1', version: '2026.11.0', writtenAt: '2026-11-25T08:00:00.000Z', ...over });
+const candidate = (over: Partial<ImportCandidate> = {}): ImportCandidate => ({ extensionId: ID, browser: 'chrome', profileFolder: 'Profile 1', version: '2026.11.0', writtenAt: '2026-11-25T08:00:00.000Z', ...over });
 
 describe('the services in the order of the section', () => {
   it('names every service the extension can run in, in the order the record gives, and labels one by its id', () => {
@@ -66,8 +66,8 @@ describe('the way a version was checked', () => {
 
   it('has a danger notice for a copy that is not tied to the Chrome Web Store, and none for a signed copy', () => {
     expect(unsignedNotice('webstore_signature'), 'a signed copy needs none').toBeUndefined();
-    expect(unsignedNotice('tree_hashes'), 'the record has no signature').toBe('Chrome\'s record of these files has no Web Store signature, so the files cannot be tied to the Chrome Web Store.');
-    expect(unsignedNotice('none'), 'no record at all').toBe('Chrome left no record of these files, so Agide cannot check them.');
+    expect(unsignedNotice('tree_hashes'), 'the record has no signature').toBe('The browser\'s record of these files has no Web Store signature, so the files cannot be tied to the Chrome Web Store.');
+    expect(unsignedNotice('none'), 'no record at all').toBe('The browser left no record of these files, so Agide cannot check them.');
   });
 });
 
@@ -77,12 +77,16 @@ describe('where a version came from', () => {
     expect(sourceText(version().source), 'folder name').toBe('from Chrome profile Profile 1');
     expect(sourceText(version().source, 'W\u202Eork\u0000'), 'a display name without control or format characters').toBe('from Chrome profile Work');
     expect(sourceText({ kind: 'chrome_profile', profile: 'Pro\u200Bfile 1', writtenAt: 'x' }), 'a folder name without format characters').toBe('from Chrome profile Profile 1');
-    expect(sourceText({ kind: 'web_store', writtenAt: 'x', packageSha256: 'y' }), 'store').toBe('from the Chrome Web Store');
     expect(sourceText({ kind: 'directory' }), 'directory').toBe('from a folder');
+  });
+
+  it('names the Ardia profile of an Ardia import', () => {
+    expect(sourceText({ kind: 'ardia_profile', profile: 'Profile 3', writtenAt: 'x' }, 'Home'), 'display name').toBe('from Ardia profile Home');
+    expect(sourceText({ kind: 'ardia_profile', profile: 'Profile 3', writtenAt: 'x' }), 'folder name').toBe('from Ardia profile Profile 3');
   });
 });
 
-describe('the name of a Chrome profile', () => {
+describe('the name of a browser profile', () => {
   it('is the display name, else the folder, without control or format characters', () => {
     expect(profileLabel('Work', 'Profile 1'), 'the display name').toBe('Work');
     expect(profileLabel(undefined, 'Profile 1'), 'no display name').toBe('Profile 1');
@@ -247,13 +251,14 @@ describe('the candidates the Chrome scan found', () => {
 describe('the update on offer for an extension', () => {
   const recorded = (over: Partial<NonNullable<ReturnType<typeof status>['update']>> = {}) => ({ extensionId: ID, version: '2026.10.5', source: { kind: 'chrome_profile' as const, profile: 'Profile 2' }, ...over });
 
-  it('is the newer Chrome candidate with the profile\'s display name when the scan found one', () => {
-    expect(offerOf(status(), [scanned({ version: '2026.11.0', profileName: 'Work' })]), 'from the scan').toEqual({ kind: 'chrome_profile', version: '2026.11.0', profileFolder: 'Profile 1', profileName: 'Work' });
+  it('is the newer candidate with its browser and the profile\'s display name when the scan found one', () => {
+    expect(offerOf(status(), [scanned({ version: '2026.11.0', profileName: 'Work' })]), 'from the scan').toEqual({ version: '2026.11.0', browser: 'chrome', profileFolder: 'Profile 1', profileName: 'Work' });
+    expect(offerOf(status(), [scanned({ browser: 'ardia', version: '2026.11.0', profileName: 'Home' })]), 'an Ardia candidate').toEqual({ version: '2026.11.0', browser: 'ardia', profileFolder: 'Profile 1', profileName: 'Home' });
   });
 
-  it('is the offer the host recorded when the scan found nothing newer', () => {
-    expect(offerOf(status({ update: recorded() }), []), 'from the host').toEqual({ kind: 'chrome_profile', version: '2026.10.5', profileFolder: 'Profile 2' });
-    expect(offerOf(status({ update: recorded({ source: { kind: 'web_store' } }) }), []), 'a store offer has a version and no profile').toEqual({ kind: 'web_store', version: '2026.10.5' });
+  it('is the offer the host recorded when the scan found nothing newer, with the browser of its source', () => {
+    expect(offerOf(status({ update: recorded() }), []), 'from the host').toEqual({ version: '2026.10.5', browser: 'chrome', profileFolder: 'Profile 2' });
+    expect(offerOf(status({ update: recorded({ source: { kind: 'ardia_profile', profile: 'Profile 4', profileName: 'Home' } }) }), []), 'an Ardia offer').toEqual({ version: '2026.10.5', browser: 'ardia', profileFolder: 'Profile 4', profileName: 'Home' });
   });
 
   it('is the newer of the two when both exist, and none when there is neither', () => {

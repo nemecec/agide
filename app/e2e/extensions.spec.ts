@@ -1,11 +1,11 @@
-import { chmodSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { addedPermissions, permissionKey, summarize } from '../src/core/browser/extensions/manifestRules';
-import type { ExtensionStatus, ExtensionVersion } from '../src/core/browser/extensions/types';
+import type { ExtensionStatus, ExtensionVersion, ImportCandidate } from '../src/core/browser/extensions/types';
 import type { CommandResult } from '../src/core/commands/types';
 import type { InboxItem } from '../src/core/inbox/types';
 import type { TreeNode } from '../src/core/tree/types';
@@ -18,8 +18,9 @@ import { buildFixtureExtension } from './fixtures/extensions/fixtureExtension';
  * `AGIDE_HIDDEN=1 pnpm exec playwright test e2e/extensions.spec.ts`. The fixture extension comes in through the test seam
  * `__agideExtensions.importDirectory` of the main process, is approved with the approval command and switched on for `web`.
  * The popup is opened as the toolbar button does, with `window.browserAction.activate` from the app window. The app runs on a
- * profile root, so the settings are kept in a file and a restart sees them. The download cases of the record wait for the user's
- * decision about the Web Store and are not here.
+ * profile root, so the settings are kept in a file and a restart sees them. A hidden run reads the browser profiles from
+ * `chrome-data` and `ardia-data` under the data directory, so a test plants a version folder there and imports it from the
+ * profile with the commands.
  */
 
 const MAIN = join(import.meta.dirname, '..', 'out', 'main', 'index.js');
@@ -207,6 +208,36 @@ test('loads the extension again after a restart before the first page, and unloa
   await expect.poll(() => tabScript<string>('document.title'), { message: 'the tab loaded again' }).toBe('Extension fixture');
   expect(await marked(), 'no content script after the reload').toBeNull();
   await expect(page.getByRole('button', { name: 'Agide test action' }), 'the toolbar has no action').toHaveCount(0);
+});
+
+/** Writes a newer version of the fixture into the Ardia profile `Default`, named `Home` in `Local State`, as Ardia keeps it. */
+function plantInArdia(extensionId: string, version: string): void {
+  const ardia = join(profilePaths(root, 'default').data, 'ardia-data');
+  const folder = join(ardia, 'Default', 'Extensions', extensionId, `${version}_0`);
+  mkdirSync(folder, { recursive: true });
+  cpSync(join(scratch, 'agide-test-extension'), folder, { recursive: true });
+  const manifestPath = join(folder, 'manifest.json');
+  writeFileSync(manifestPath, JSON.stringify({ ...(JSON.parse(readFileSync(manifestPath, 'utf8')) as object), version }));
+  writeFileSync(join(ardia, 'Local State'), JSON.stringify({ profile: { info_cache: { Default: { name: 'Home' } } } }));
+}
+
+test('finds a newer version in an Ardia profile, offers it in the inbox, and imports it from there', async () => {
+  const page = await launch();
+  const approved = await enableFixture(page);
+  plantInArdia(approved.extensionId, '1.0.1');
+
+  const { candidates } = await value<{ candidates: ImportCandidate[] }>(page, 'browser_extensions_scan', {});
+  expect(
+    candidates.filter((candidate) => candidate.extensionId === approved.extensionId).map((candidate) => [candidate.browser, candidate.profileFolder, candidate.profileName, candidate.version]),
+    'the Ardia folder',
+  ).toEqual([['ardia', 'Default', 'Home', '1.0.1']]);
+  expect((await state(page, approved.extensionId))?.update, 'the offer').toEqual({ extensionId: approved.extensionId, version: '1.0.1', source: { kind: 'ardia_profile', profile: 'Default', profileName: 'Home' } });
+  const offers = async () => (await value<{ items: InboxItem[] }>(page, 'inbox_list', { text: 'is in your' })).items.filter((item) => item.origin === 'browser:extension').map((item) => item.message);
+  expect(await offers(), 'the inbox item').toEqual([`${approved.name} 1.0.1 is in your Ardia profile Home. Import it?`]);
+
+  const imported = await value<{ version: ExtensionVersion }>(page, 'browser_extension_import', { extensionId: approved.extensionId, browser: 'ardia', profileFolder: 'Default', version: '1.0.1' });
+  expect([imported.version.state, imported.version.source], 'a pending row from the Ardia profile').toEqual(['pending', expect.objectContaining({ kind: 'ardia_profile', profile: 'Default' })]);
+  expect(await offers(), 'the item is resolved once the version is imported').toEqual([]);
 });
 
 test('does not load a copy that changed on disk and posts the alert', async () => {

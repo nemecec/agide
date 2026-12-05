@@ -11,12 +11,12 @@ import { BITWARDEN, candidate, pendingRow, row, status, summary, TREE_PENDING } 
 import { attachExtensionsBackend, createExtensionsBackend, type ExtensionsBackend } from './extensionsBackend';
 
 /**
- * The interface of the browser extensions in the app with hidden windows: the settings section (find a copy in Chrome, the import
- * Dialog, the ticks for added permissions, the service switches and the reload notice, the allowed servers, the blocked requests,
+ * The interface of the browser extensions in the app with hidden windows: the settings section (find a copy in Chrome or Ardia,
+ * the settings of the checks for newer versions, the import Dialog, the ticks for added permissions, the service switches and the reload notice, the allowed servers, the blocked requests,
  * removal) and the buttons in the tab chrome (name, badge, activation, focus back to the button when the popup closes). The
  * handlers of the commands and the library's toolbar API are stand-ins in the test process (`extensionsBackend.ts`); the window, the
- * Dialogs and the tab chrome are the real ones. Every click is a hit-tested click of the mouse. The interface has no part in
- * downloading from the Chrome Web Store, and the first case checks that the window asks no Google server for anything.
+ * Dialogs and the tab chrome are the real ones. Every click is a hit-tested click of the mouse. The interface takes extensions only
+ * from the browser profiles, and the first case checks that the window asks no Google server for anything.
  */
 const MAIN = join(import.meta.dirname, '..', 'out', 'main', 'index.js');
 const FAKE = join(import.meta.dirname, '..', 'src', 'core', 'swarm', 'fixtures', 'fake-claude-stream.mjs');
@@ -78,8 +78,9 @@ test('finds a copy in Chrome, shows what it is and what it can do, and approves 
   await openSettings();
   await expect(id('extensions-empty'), 'nothing is imported').toContainText('No browser extensions');
   await expect(page.getByRole('button', { name: /web store|download/i }), 'no way to download from the Chrome Web Store').toHaveCount(0);
+  await expect(id('extensions-find'), 'the button names both browsers').toHaveText('Find in Chrome and Ardia');
   await id('extensions-find').click();
-  await expect(id('extensions-candidates'), 'the table of what Chrome has').toContainText('Work');
+  await expect(id('extensions-candidates'), 'the table of what the browsers have').toContainText('Work');
   await expect(id('extensions-candidates')).toContainText('2026.11.0');
   await id('candidate-import-0').click();
   const dialog = id('extension-import-dialog');
@@ -93,6 +94,32 @@ test('finds a copy in Chrome, shows what it is and what it can do, and approves 
   await expect(card(), 'the extension has a card').toContainText('Vault');
   await expect.poll(() => backend.callsOf('browser_extension_approve'), { message: 'the approval names the version by its tree hash' }).toEqual([{ extensionId: BITWARDEN, version: '2026.11.0', treeHash: TREE_PENDING, acceptedPermissions: [] }]);
   expect(requests.filter((url) => /(^|\.)(google|googleapis|gvt1|gstatic)\.com/.test(new URL(url).hostname)), 'the window asked no Google server for anything').toEqual([]);
+});
+
+test('finds a copy in Ardia, imports it from the Ardia profile, and keeps the settings of the checks', async () => {
+  await launch({
+    statuses: [status({ update: { extensionId: BITWARDEN, version: '2026.11.0', source: { kind: 'ardia_profile', profile: 'Default', profileName: 'Home' } } })],
+    candidates: [candidate({ browser: 'ardia', profileFolder: 'Default', profileName: 'Home', version: '2026.11.0' })],
+    imported: { '2026.11.0': pendingRow({ source: { kind: 'ardia_profile', profile: 'Default', writtenAt: '2026-11-25T08:00:00.000Z' } }) },
+    monitor: { scanBrowsersAtStart: true, scanIntervalMinutes: 60 },
+  });
+  await openSettings();
+  await expect(id('extension-update'), 'the offer names the browser and the profile').toContainText('Version 2026.11.0 is in your Ardia profile Home.');
+  await expect(id('extension-check-browsers'), 'the card checks both browsers').toHaveText('Check Chrome and Ardia for updates');
+
+  await expect(id('extensions-monitor-start'), 'the checks at start are on').toHaveAttribute('aria-checked', 'true');
+  await id('extensions-monitor-start').click();
+  await expect.poll(() => backend.callsOf('browser_extensions_set_monitor'), { message: 'the switch saves only itself' }).toEqual([{ scanBrowsersAtStart: false }]);
+  const minutes = id('extensions-monitor-minutes');
+  await minutes.fill('15');
+  await minutes.press('Enter');
+  await expect.poll(() => backend.callsOf('browser_extensions_set_monitor').at(-1), { message: 'the interval saves on Enter, only itself' }).toEqual({ scanIntervalMinutes: 15 });
+
+  await id('extension-update-import').click();
+  await expect(id('extension-import-source'), 'where it came from').toHaveText('from Ardia profile Home');
+  await id('extension-import-confirm').click();
+  await expect(id('extension-import-dialog')).toBeHidden();
+  expect(backend.callsOf('browser_extension_import'), 'the import names the browser').toEqual([{ extensionId: BITWARDEN, browser: 'ardia', profileFolder: 'Default', version: '2026.11.0' }]);
 });
 
 test('asks for a tick on each permission that an update adds before it enables Import', async () => {

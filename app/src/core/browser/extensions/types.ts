@@ -1,4 +1,5 @@
 import type { ServiceId } from '../types';
+import type { ProfileBrowser, ProfileSourceKind } from './profileBrowsers';
 
 /**
  * Browser extensions in the embedded browser. Pure types: the library, the sessions and the file system live in
@@ -21,10 +22,8 @@ export interface CatalogEntry {
 }
 
 export type ExtensionSource =
-  /** A version folder of a Chrome profile. `profile` is the folder name such as "Profile 1"; `writtenAt` when Chrome wrote it. */
-  | { readonly kind: 'chrome_profile'; readonly profile: string; readonly writtenAt: string }
-  /** A package from the Chrome Web Store. `writtenAt` is the download time. */
-  | { readonly kind: 'web_store'; readonly writtenAt: string; readonly packageSha256: string }
+  /** A version folder of a Chrome or Ardia profile. `profile` is the folder name such as "Profile 1"; `writtenAt` when the browser wrote it. */
+  | { readonly kind: ProfileSourceKind; readonly profile: string; readonly writtenAt: string }
   /** A directory that a test seam imported. */
   | { readonly kind: 'directory' };
 
@@ -103,12 +102,14 @@ export const isDamaged = (row: ExtensionVersion): boolean => row.state === 'refu
 
 export interface ImportCandidate {
   readonly extensionId: ExtensionId;
-  /** The Chrome profile folder name. */
+  /** The browser whose profile holds the version. */
+  readonly browser: ProfileBrowser;
+  /** The profile folder name. */
   readonly profileFolder: string;
-  /** The display name from Chrome's `Local State`; shown and never stored. */
+  /** The display name from the browser's `Local State`; shown and never stored. */
   readonly profileName?: string;
   readonly version: string;
-  /** When Chrome wrote the version folder. */
+  /** When the browser wrote the version folder. */
   readonly writtenAt: string;
 }
 
@@ -121,11 +122,12 @@ export interface BlockedHost {
   readonly lastAt: string;
 }
 
-/** A newer version than the approved one, found in a Chrome profile or in the Web Store. */
+/** A newer version than the approved one, found in a Chrome or Ardia profile. */
 export interface UpdateOffer {
   readonly extensionId: ExtensionId;
   readonly version: string;
-  readonly source: { readonly kind: 'chrome_profile'; readonly profile: string } | { readonly kind: 'web_store' };
+  /** `profile` is the folder; `profileName` the display name of `Local State`, when it has one. */
+  readonly source: { readonly kind: ProfileSourceKind; readonly profile: string; readonly profileName?: string };
 }
 
 export interface ExtensionStatus {
@@ -139,7 +141,7 @@ export interface ExtensionStatus {
   /** Services whose session loads the extension. */
   readonly services: readonly ServiceId[];
   readonly allowHosts: readonly HostPattern[];
-  /** Whole days since Chrome wrote the approved folder or since the download; null without an approved version. */
+  /** Whole days since the browser wrote the approved folder; null without an approved version. */
   readonly ageDays: number | null;
   readonly stale: boolean;
   readonly update: UpdateOffer | null;
@@ -148,7 +150,7 @@ export interface ExtensionStatus {
 
 export type ExtensionErrorCode = 'not_found' | 'invalid_input' | 'refused' | 'conflict' | 'unavailable';
 
-/** `reason` of a refusal is a `DownloadRefusal` or a rule of `manifestRules.ts`. */
+/** `reason` of a refusal names the rule that refused, such as a rule of `manifestRules.ts`. */
 export class ExtensionError extends Error {
   constructor(
     readonly code: ExtensionErrorCode,
@@ -216,6 +218,7 @@ export interface ExtensionStore {
 
 export interface ImportRequest {
   readonly extensionId: ExtensionId;
+  readonly browser: ProfileBrowser;
   readonly profileFolder: string;
   readonly version: string;
 }
@@ -234,91 +237,31 @@ export interface RowRequest {
   readonly treeHash: string;
 }
 
-export interface WebStoreCheck {
-  readonly latest: string | null;
-  readonly approved: string | null;
-  readonly newer: boolean;
-}
-
 export interface StartChecks {
   /**
    * Approved rows whose folder differs from the record; they were set to `changed` and not loaded. Also the rows whose stored record
    * cannot be read (`isDamaged`), which nothing loads from and which the check leaves as they are.
    */
   readonly changed: readonly ExtensionVersion[];
-  /** One per version, whichever source found it; the Chrome profile is named when both did. */
+  /** One per extension: the newest version that a profile holds and that is newer than the approved one. */
   readonly offers: readonly UpdateOffer[];
 }
 
-/**
- * Import, download, approval and the checks at start. An import and a download end in the same rows
- * and the same approval. Methods throw `ExtensionError`.
- */
+/** Import, approval and the checks at start. Methods throw `ExtensionError`. */
 export interface ExtensionInstaller {
-  /** The newest version per Chrome profile, newest first. Nothing is copied. */
+  /** The newest version per profile of each browser, newest first. Nothing is copied. */
   scan(): Promise<ImportCandidate[]>;
   /** Copies, checks and records the version: a `pending` row, or a `refused` row that says why. */
-  importFromChrome(request: ImportRequest): Promise<ExtensionVersion>;
-  /** One update request; nothing is downloaded. */
-  webStoreCheck(extensionId: ExtensionId, signal?: AbortSignal): Promise<WebStoreCheck>;
-  /** `version` is the one that the last check returned. A `pending` row, a `refused` row for the manifest rules, or an error. */
-  download(
-    request: { readonly extensionId: ExtensionId; readonly version: string },
-    onProgress?: (bytes: number, total?: number) => void,
-    signal?: AbortSignal,
-  ): Promise<ExtensionVersion>;
-  cancelDownload(extensionId: ExtensionId): boolean;
+  importFromProfile(request: ImportRequest): Promise<ExtensionVersion>;
   approve(request: ApproveRequest): Promise<ExtensionVersion>;
   discard(request: RowRequest): Promise<void>;
   rollback(extensionId: ExtensionId): Promise<ExtensionVersion>;
   remove(extensionId: ExtensionId): Promise<void>;
-  /** The tree hash check of the approved folders, the scan of the Chrome profiles under `scanChromeAtStart` and the Web Store check under `checkWebStoreAtStart`. */
+  /** The tree hash check of the approved folders and the scan of the browser profiles under `scanBrowsersAtStart`. */
   startChecks(): Promise<StartChecks>;
-}
-
-/** Port between the installer and the download, steps 1 to 5. */
-export interface WebStoreUpdate {
-  /** Dotted integers, from the answer's `updatecheck`. */
-  readonly version: string;
-  /** An https URL on a host of `WEB_STORE_HOSTS`. */
-  readonly codebase: string;
-  /** `hash_sha256` of the answer, when given. */
-  readonly sha256?: string;
-}
-
-export type DownloadRefusal =
-  | 'unexpected_answer'
-  | 'downgrade'
-  | 'host_not_allowed'
-  | 'too_large'
-  | 'timeout'
-  | 'hash_mismatch'
-  | 'not_crx3'
-  | 'bad_header'
-  | 'id_mismatch'
-  | 'developer_signature'
-  | 'webstore_signature'
-  | 'zip_rule'
-  | 'cancelled';
-
-export interface WebStoreDownloader {
-  /** Step 1: one request; nothing is written to disk. `null` when the store has no update for the id. */
-  check(id: ExtensionId, approved: string | null, signal: AbortSignal): Promise<WebStoreUpdate | null>;
-  /**
-   * Steps 2 to 5 into `stagingDir` (created by the installer under `.incoming`, removed by it on any failure). Resolves with
-   * the extracted folder and the package's SHA-256, or throws `ExtensionError('refused', message, reason)` with a `DownloadRefusal`.
-   */
-  download(
-    id: ExtensionId,
-    update: WebStoreUpdate,
-    stagingDir: string,
-    onProgress: (bytes: number, total?: number) => void,
-    signal: AbortSignal,
-  ): Promise<{ readonly folder: string; readonly packageSha256: string }>;
 }
 
 export type BrowserExtensionEvent =
   | { readonly type: 'browser.extensions_changed'; readonly extensionId: ExtensionId }
   | { readonly type: 'browser.extension_host_blocked'; readonly extensionId: ExtensionId; readonly service: ServiceId; readonly host: string }
-  | { readonly type: 'browser.extension_popup_closed'; readonly service: ServiceId; readonly extensionId: ExtensionId }
-  | { readonly type: 'browser.extension_download_progress'; readonly extensionId: ExtensionId; readonly bytes: number; readonly total?: number };
+  | { readonly type: 'browser.extension_popup_closed'; readonly service: ServiceId; readonly extensionId: ExtensionId };

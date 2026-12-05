@@ -8,7 +8,8 @@ const ID = EXTENSION_CATALOG[0]!.id;
 describe('browserExtensionSettingsSchema', () => {
   it('accepts an empty object and every key with a value in range', () => {
     expect(browserExtensionSettingsSchema.safeParse({}).success, 'empty').toBe(true);
-    expect(browserExtensionSettingsSchema.safeParse({ enabled: { [ID]: { services: ['web'], allowHosts: ['bitwarden.com'] } }, staleAfterDays: 14, scanChromeAtStart: false, checkWebStoreAtStart: true }).success, 'every key').toBe(true);
+    expect(browserExtensionSettingsSchema.safeParse({ enabled: { [ID]: { services: ['web'], allowHosts: ['bitwarden.com'] } }, staleAfterDays: 14, scanBrowsersAtStart: false, scanIntervalMinutes: 0 }).success, 'every key').toBe(true);
+    expect(browserExtensionSettingsSchema.safeParse({ scanIntervalMinutes: 1440 }).success, 'the longest interval').toBe(true);
     expect(browserExtensionSettingsSchema.safeParse({ staleAfterDays: 365 }).success, 'the upper bound').toBe(true);
   });
 
@@ -17,6 +18,10 @@ describe('browserExtensionSettingsSchema', () => {
     expect(browserExtensionSettingsSchema.safeParse({ staleAfterDays: 13 }).success, 'below 14 days').toBe(false);
     expect(browserExtensionSettingsSchema.safeParse({ staleAfterDays: 366 }).success, 'above 365 days').toBe(false);
     expect(browserExtensionSettingsSchema.safeParse({ staleAfterDays: 90.5 }).success, 'a fraction').toBe(false);
+    expect(browserExtensionSettingsSchema.safeParse({ scanIntervalMinutes: -1 }).success, 'a negative interval').toBe(false);
+    expect(browserExtensionSettingsSchema.safeParse({ scanIntervalMinutes: 1441 }).success, 'an interval above a day').toBe(false);
+    expect(browserExtensionSettingsSchema.safeParse({ scanIntervalMinutes: 2.5 }).success, 'a fraction of a minute').toBe(false);
+    expect(browserExtensionSettingsSchema.safeParse({ scanChromeAtStart: true }).success, 'the key of the Chrome scan, which no profile holds').toBe(false);
     expect(browserExtensionSettingsSchema.safeParse({ enabled: { nope: {} } }).success, 'an id that is not 32 letters').toBe(false);
     expect(browserExtensionSettingsSchema.safeParse({ enabled: { [ID]: { services: ['mail'] } } }).success, 'a service that does not exist').toBe(false);
     expect(browserExtensionSettingsSchema.safeParse({ enabled: { [ID]: { extra: 1 } } }).success, 'an unknown key of an extension').toBe(false);
@@ -48,9 +53,14 @@ describe('the profile settings file', () => {
 });
 
 describe('resolveExtensionSettings', () => {
-  it('reads absent keys as the defaults: nothing enabled, 90 days, a Chrome scan at start, no Web Store check at start', () => {
-    expect(resolveExtensionSettings(undefined), 'no settings').toEqual({ enabled: {}, staleAfterDays: 90, scanChromeAtStart: true, checkWebStoreAtStart: false });
+  it('reads absent keys as the defaults: nothing enabled, 90 days, a scan of the browsers at start and every 60 minutes', () => {
+    expect(resolveExtensionSettings(undefined), 'no settings').toEqual({ enabled: {}, staleAfterDays: 90, scanBrowsersAtStart: true, scanIntervalMinutes: 60 });
     expect(resolveExtensionSettings({}), 'empty settings').toEqual(DEFAULT_EXTENSION_SETTINGS);
+  });
+
+  it('keeps the stored scan settings, an interval of 0 included', () => {
+    expect(resolveExtensionSettings({ scanBrowsersAtStart: false, scanIntervalMinutes: 0 }), 'both stored').toMatchObject({ scanBrowsersAtStart: false, scanIntervalMinutes: 0 });
+    expect(resolveExtensionSettings({ scanIntervalMinutes: 15 }), 'the interval only').toMatchObject({ scanBrowsersAtStart: true, scanIntervalMinutes: 15 });
   });
 
   it('gives an enabled extension no services and the catalog hosts unless the user chose others', () => {

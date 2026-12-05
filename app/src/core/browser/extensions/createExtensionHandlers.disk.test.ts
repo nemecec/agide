@@ -8,7 +8,7 @@ import { EXTENSION_CATALOG } from './catalog';
 import { createExtensionHandlers } from './createExtensionHandlers';
 import { sharedDeveloperKey } from './developerKeyFixture';
 import { FIXTURE_FILES, fixtureManifest } from './extensionInstallerContract';
-import { NodeChromeData } from './install/chromeFolderFixture';
+import { NodeBrowserData } from './install/browserFolderFixture';
 import { NodeExtensionInstaller } from './install/NodeExtensionInstaller';
 import { removeTree } from './install/storeFiles';
 import { sharedSigningKey } from './install/verifiedContentsFixture';
@@ -24,7 +24,7 @@ afterEach(async () => {
   for (const base of bases.splice(0)) await removeTree(base);
 });
 
-/** The handlers over the SQLite store, the installer over a temporary data folder and a temporary Chrome folder. */
+/** The handlers over the SQLite store, the installer over a temporary data folder and temporary Chrome and Ardia folders. */
 function rig() {
   const base = mkdtempSync(join(tmpdir(), 'agide-ext-handlers-'));
   bases.push(base);
@@ -35,13 +35,13 @@ function rig() {
   const db = openStore(':memory:');
   closers.push(() => db.close());
   const store = new SqliteExtensionStore(db);
-  const chrome = new NodeChromeData(join(base, 'Chrome'), developer.id, sharedSigningKey());
+  const browsers = new NodeBrowserData({ chrome: join(base, 'Chrome'), ardia: join(base, 'Ardia') }, developer.id, sharedSigningKey());
   const state: { stored: BrowserExtensionSettingsInput | undefined } = { stored: undefined };
   const events: BrowserExtensionEvent[] = [];
   const installer = new NodeExtensionInstaller({
     store,
     dataDir,
-    chromeDataDir: chrome.chromeDir,
+    roots: browsers.roots(),
     settings: () => resolveExtensionSettings(state.stored),
     now: () => new Date('2026-12-04T08:00:00.000Z'),
     catalog,
@@ -63,9 +63,9 @@ function rig() {
     reloadTabs: () => 0,
     clearData,
   });
-  const addChrome = (version: string) =>
-    chrome.add({ profileFolder: 'Default', profileName: 'Person 1', version, writtenAt: '2026-11-10T08:00:00.000Z', files: { 'manifest.json': fixtureManifest(version, { key: developer.base64 }), ...FIXTURE_FILES } });
-  return { base, dataDir, developer, db, store, chrome, installer, handlers, state, events, clearData, addChrome };
+  const addChrome = (version: string, browser: 'chrome' | 'ardia' = 'chrome') =>
+    browsers.add({ browser, profileFolder: 'Default', profileName: 'Person 1', version, writtenAt: '2026-11-10T08:00:00.000Z', files: { 'manifest.json': fixtureManifest(version, { key: developer.base64 }), ...FIXTURE_FILES } });
+  return { base, dataDir, developer, db, store, browsers, installer, handlers, state, events, clearData, addChrome };
 }
 
 describe('createExtensionHandlers over the SQLite store and the installer on disk', () => {
@@ -75,7 +75,7 @@ describe('createExtensionHandlers over the SQLite store and the installer on dis
     const scanned = (await r.handlers.browser_extensions_scan({}, ctx)) as { candidates: { profileName?: string; version: string }[] };
     expect(scanned.candidates.map((candidate) => [candidate.profileName, candidate.version]), 'the scan names the profile as Chrome shows it').toEqual([['Person 1', '2.0']]);
 
-    const imported = (await r.handlers.browser_extension_import({ extensionId: r.developer.id, profileFolder: 'Default', version: '2.0' }, ctx)) as { version: ExtensionVersion };
+    const imported = (await r.handlers.browser_extension_import({ browser: 'chrome', extensionId: r.developer.id, profileFolder: 'Default', version: '2.0' }, ctx)) as { version: ExtensionVersion };
     expect(imported.version, 'a pending row').toMatchObject({ state: 'pending', verification: 'webstore_signature' });
     expect(r.handlers.status()[0]?.pending?.version, 'the status shows it pending').toBe('2.0');
 
@@ -95,10 +95,26 @@ describe('createExtensionHandlers over the SQLite store and the installer on dis
     expect(r.events.map((event) => event.type), 'one event for each change').toEqual(Array(4).fill('browser.extensions_changed'));
   });
 
+  it('takes a version from an Ardia profile through the scan and the import', async () => {
+    const r = rig();
+    r.addChrome('2.0');
+    r.addChrome('3.0', 'ardia');
+    const scanned = (await r.handlers.browser_extensions_scan({}, ctx)) as { candidates: { browser: string; version: string }[] };
+    expect(scanned.candidates.map((candidate) => [candidate.browser, candidate.version]), 'the Ardia version first').toEqual([
+      ['ardia', '3.0'],
+      ['chrome', '2.0'],
+    ]);
+    expect(r.handlers.status()[0]?.update, 'the offer names Ardia').toMatchObject({ version: '3.0', source: { kind: 'ardia_profile', profile: 'Default', profileName: 'Person 1' } });
+    const imported = (await r.handlers.browser_extension_import({ browser: 'ardia', extensionId: r.developer.id, profileFolder: 'Default', version: '3.0' }, ctx)) as { version: ExtensionVersion };
+    expect(imported.version, 'a pending Ardia row').toMatchObject({ state: 'pending', verification: 'webstore_signature', source: { kind: 'ardia_profile', profile: 'Default' } });
+    expect(r.store.pending(r.developer.id)?.source.kind, 'stored with its kind').toBe('ardia_profile');
+    expect(r.handlers.status()[0]?.update ?? null, 'neither the pending version nor the older Chrome version is offered').toBeNull();
+  });
+
   it('shows an approved copy that changed on disk after the checks at start as changed, with nothing approved', async () => {
     const r = rig();
     r.addChrome('2.0');
-    const imported = (await r.handlers.browser_extension_import({ extensionId: r.developer.id, profileFolder: 'Default', version: '2.0' }, ctx)) as { version: ExtensionVersion };
+    const imported = (await r.handlers.browser_extension_import({ browser: 'chrome', extensionId: r.developer.id, profileFolder: 'Default', version: '2.0' }, ctx)) as { version: ExtensionVersion };
     const approved = (await r.handlers.browser_extension_approve({ extensionId: r.developer.id, version: '2.0', treeHash: imported.version.treeHash, acceptedPermissions: [] }, ctx)) as { version: ExtensionVersion };
     const folder = join(r.dataDir, approved.version.dir);
     chmodSync(folder, 0o755);
@@ -113,7 +129,7 @@ describe('createExtensionHandlers over the SQLite store and the installer on dis
     writeFileSync(join(r.dataDir, 'browser-extensions'), 'a file where the store folder belongs');
     let error: unknown;
     try {
-      await r.handlers.browser_extension_import({ extensionId: r.developer.id, profileFolder: 'Default', version: '2.0' }, ctx);
+      await r.handlers.browser_extension_import({ browser: 'chrome', extensionId: r.developer.id, profileFolder: 'Default', version: '2.0' }, ctx);
     } catch (caught) {
       error = caught;
     }
@@ -127,7 +143,7 @@ describe('createExtensionHandlers over the SQLite store and the installer on dis
   it('keeps the state command working when the stored record of the approved row is damaged, and shows nothing approved from it and the copy as not loaded', async () => {
     const r = rig();
     r.addChrome('2.0');
-    const imported = (await r.handlers.browser_extension_import({ extensionId: r.developer.id, profileFolder: 'Default', version: '2.0' }, ctx)) as { version: ExtensionVersion };
+    const imported = (await r.handlers.browser_extension_import({ browser: 'chrome', extensionId: r.developer.id, profileFolder: 'Default', version: '2.0' }, ctx)) as { version: ExtensionVersion };
     await r.handlers.browser_extension_approve({ extensionId: r.developer.id, version: '2.0', treeHash: imported.version.treeHash, acceptedPermissions: [] }, ctx);
     r.db.prepare('UPDATE browser_extension_versions SET permissions_json = ?').run('{');
     const state = (await r.handlers.browser_extensions_state({}, ctx)) as { extensions: { approved: unknown; pending: unknown; changedOnDisk: boolean }[] };
@@ -140,7 +156,7 @@ describe('createExtensionHandlers over the SQLite store and the installer on dis
     const r = rig();
     const take = async (version: string): Promise<{ readonly row: ExtensionVersion; readonly treeHash: string }> => {
       r.addChrome(version);
-      const imported = (await r.handlers.browser_extension_import({ extensionId: r.developer.id, profileFolder: 'Default', version }, ctx)) as { version: ExtensionVersion };
+      const imported = (await r.handlers.browser_extension_import({ browser: 'chrome', extensionId: r.developer.id, profileFolder: 'Default', version }, ctx)) as { version: ExtensionVersion };
       return { row: imported.version, treeHash: imported.version.treeHash };
     };
     const approve = async (version: string, treeHash: string): Promise<void> => {
@@ -171,7 +187,7 @@ describe('createExtensionHandlers over the SQLite store and the installer on dis
     const r = rig();
     const take = async (version: string): Promise<ExtensionVersion> => {
       r.addChrome(version);
-      const imported = (await r.handlers.browser_extension_import({ extensionId: r.developer.id, profileFolder: 'Default', version }, ctx)) as { version: ExtensionVersion };
+      const imported = (await r.handlers.browser_extension_import({ browser: 'chrome', extensionId: r.developer.id, profileFolder: 'Default', version }, ctx)) as { version: ExtensionVersion };
       const approved = (await r.handlers.browser_extension_approve({ extensionId: r.developer.id, version, treeHash: imported.version.treeHash, acceptedPermissions: [] }, ctx)) as { version: ExtensionVersion };
       return approved.version;
     };

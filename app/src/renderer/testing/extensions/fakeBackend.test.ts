@@ -16,6 +16,18 @@ const value = (result: CommandResult): Record<string, unknown> => {
 };
 const approve = (version: string, treeHash: string, acceptedPermissions: string[] = []) => ({ extensionId: BITWARDEN, version, treeHash, acceptedPermissions });
 
+describe('the scan settings the fake answers', () => {
+  it('answers them with the state and stores a change of them', () => {
+    const fake = createFakeExtensions();
+    expect(value(fake.invoke('browser_extensions_state', {}))['monitor'], 'the defaults').toEqual({ scanBrowsersAtStart: true, scanIntervalMinutes: 60 });
+    expect(value(fake.invoke('browser_extensions_set_monitor', { scanBrowsersAtStart: false, scanIntervalMinutes: 0 })), 'the answer').toEqual({ monitor: { scanBrowsersAtStart: false, scanIntervalMinutes: 0 } });
+    expect(value(fake.invoke('browser_extensions_state', {}))['monitor'], 'stored').toEqual({ scanBrowsersAtStart: false, scanIntervalMinutes: 0 });
+    expect(error(fake.invoke('browser_extensions_set_monitor', { scanBrowsersAtStart: true, scanIntervalMinutes: 1441 })).code, 'above a day').toBe('invalid_input');
+    expect(value(fake.invoke('browser_extensions_set_monitor', { scanIntervalMinutes: 30 })), 'the minutes alone keep the switch').toEqual({ monitor: { scanBrowsersAtStart: false, scanIntervalMinutes: 30 } });
+    expect(value(fake.invoke('browser_extensions_set_monitor', { scanBrowsersAtStart: true })), 'the switch alone keeps the minutes').toEqual({ monitor: { scanBrowsersAtStart: true, scanIntervalMinutes: 30 } });
+  });
+});
+
 describe('the state the fake answers', () => {
   it('lists each catalog extension, imported or not, and no extension outside the catalog', () => {
     const fake = createFakeExtensions({ catalog: catalogWith(OTHER), statuses: [status(), status({ extensionId: OUTSIDE, name: 'Outside' })] });
@@ -41,12 +53,12 @@ describe('the input the fake accepts', () => {
   });
 
   it('answers not_built for a command it does not know', () => {
-    expect(error(createFakeExtensions().invoke('browser_extension_download', { extensionId: BITWARDEN, version: '2026.11.0' })).code, 'the Web Store commands are not answered').toBe('not_built');
+    expect(error(createFakeExtensions().invoke('browser_extension_unknown', { extensionId: BITWARDEN })).code, 'a command outside the table').toBe('not_built');
   });
 });
 
 describe('an import', () => {
-  const importInput = { extensionId: BITWARDEN, profileFolder: 'Profile 1', version: '2026.11.0' };
+  const importInput = { extensionId: BITWARDEN, browser: 'chrome', profileFolder: 'Profile 1', version: '2026.11.0' };
 
   it('records the row that Chrome has as the version that waits, so the state lists it and an approval finds it', () => {
     const fake = createFakeExtensions({ imported: { '2026.11.0': pendingRow() } });
@@ -56,8 +68,9 @@ describe('an import', () => {
     expect(value(fake.invoke('browser_extension_approve', approve('2026.11.0', TREE_PENDING)))['version'], 'the approval finds it').toMatchObject({ state: 'approved' });
   });
 
-  it('answers not_found for a version that Chrome does not have', () => {
-    expect(error(createFakeExtensions().invoke('browser_extension_import', importInput)).code, 'no such version').toBe('not_found');
+  it('answers not_found, in the words of the browser asked, for a version that the browser does not have', () => {
+    expect(error(createFakeExtensions().invoke('browser_extension_import', importInput)), 'no such version in Chrome').toMatchObject({ code: 'not_found', message: 'Chrome has no such version of the extension.' });
+    expect(error(createFakeExtensions().invoke('browser_extension_import', { ...importInput, browser: 'ardia' })), 'no such version in Ardia').toMatchObject({ code: 'not_found', message: 'Ardia has no such version of the extension.' });
   });
 
   it('refuses an extension outside the catalog with the reason not_in_catalog', () => {
@@ -215,8 +228,8 @@ describe('a failure that a test asks for', () => {
   it('answers the code, the message and the reason in the details, once', () => {
     const fake = createFakeExtensions();
     fake.failNext('browser_extension_import', 'failed', 'Another version already uses this folder name.', 'conflict');
-    expect(error(fake.invoke('browser_extension_import', { extensionId: BITWARDEN, profileFolder: 'Profile 1', version: '2026.11.0' })), 'the failure').toEqual({ code: 'failed', message: 'Another version already uses this folder name.', details: { reason: 'conflict' } });
-    expect(error(fake.invoke('browser_extension_import', { extensionId: BITWARDEN, profileFolder: 'Profile 1', version: '2026.11.0' })).code, 'the next call answers as usual').toBe('not_found');
+    expect(error(fake.invoke('browser_extension_import', { extensionId: BITWARDEN, browser: 'chrome', profileFolder: 'Profile 1', version: '2026.11.0' })), 'the failure').toEqual({ code: 'failed', message: 'Another version already uses this folder name.', details: { reason: 'conflict' } });
+    expect(error(fake.invoke('browser_extension_import', { extensionId: BITWARDEN, browser: 'chrome', profileFolder: 'Profile 1', version: '2026.11.0' })).code, 'the next call answers as usual').toBe('not_found');
   });
 
   it('leaves the details out without a reason', () => {

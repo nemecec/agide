@@ -3,8 +3,6 @@ import { notBuiltHandlers, registerTable, type CommandTable, type TableHandlers 
 import {
   browserExtensionApproveInput,
   browserExtensionDiscardInput,
-  browserExtensionDownloadCancelInput,
-  browserExtensionDownloadInput,
   browserExtensionImportInput,
   browserExtensionReloadTabsInput,
   browserExtensionRemoveInput,
@@ -12,61 +10,45 @@ import {
   browserExtensionSetHostsInput,
   browserExtensionSetServicesInput,
   browserExtensionsScanInput,
+  browserExtensionsSetMonitorInput,
   browserExtensionsStateInput,
-  browserExtensionWebStoreCheckInput,
 } from './schemas';
 
 const EXEMPT = 'an agent must not install, enable or configure code that reads every page of a service';
 
 /**
  * The extension commands. Every one is the user's: the settings section and the toolbar call them, and no
- * agent does. `createExtensionHandlers` answers them; the commands of the Chrome Web Store answer `not_built`.
+ * agent does. `createExtensionHandlers` answers them.
  */
 export const EXTENSION_COMMANDS = {
   browser_extensions_state: {
     title: 'Browser extensions',
-    description: 'The imported extensions with their versions, settings, update offers and blocked requests.',
+    description: 'The imported extensions with their versions, settings, update offers and blocked requests, and the settings of the scans for newer versions.',
     input: browserExtensionsStateInput,
     ui: {},
     mcp: false,
     mcpExempt: EXEMPT,
   },
   browser_extensions_scan: {
-    title: 'Find extensions in Chrome',
-    description: 'Looks in the Chrome profiles for the newest version of each extension Agide can import. Nothing is copied.',
+    title: 'Find extensions in Chrome and Ardia',
+    description: 'Looks in the Chrome and Ardia profiles for the newest version of each extension Agide can import. Nothing is copied.',
     input: browserExtensionsScanInput,
     ui: {},
     mcp: false,
     mcpExempt: EXEMPT,
   },
+  browser_extensions_set_monitor: {
+    title: 'Set how Agide looks for newer extension versions',
+    description: 'Sets whether Agide scans the Chrome and Ardia profiles at start, how many minutes pass between two scans while it runs (0 turns the scans off), or both; a setting that is left out keeps its value.',
+    input: browserExtensionsSetMonitorInput,
+    ui: {},
+    mcp: false,
+    mcpExempt: EXEMPT,
+  },
   browser_extension_import: {
-    title: 'Import an extension from Chrome',
-    description: 'Copies a version from a Chrome profile into the extension store, checks it and records it as pending the user\'s approval.',
+    title: 'Import an extension from Chrome or Ardia',
+    description: 'Copies a version from a Chrome or Ardia profile into the extension store, checks it and records it as pending the user\'s approval.',
     input: browserExtensionImportInput,
-    ui: {},
-    mcp: false,
-    mcpExempt: EXEMPT,
-  },
-  browser_extension_web_store_check: {
-    title: 'Check the Chrome Web Store for an update',
-    description: 'Asks the Chrome Web Store whether a newer version of the extension exists. Nothing is downloaded.',
-    input: browserExtensionWebStoreCheckInput,
-    ui: {},
-    mcp: false,
-    mcpExempt: EXEMPT,
-  },
-  browser_extension_download: {
-    title: 'Download an extension from the Chrome Web Store',
-    description: 'Downloads the version that the last check returned, verifies its signatures and records it as pending the user\'s approval.',
-    input: browserExtensionDownloadInput,
-    ui: {},
-    mcp: false,
-    mcpExempt: EXEMPT,
-  },
-  browser_extension_download_cancel: {
-    title: 'Cancel a download',
-    description: 'Stops a running download and removes what it wrote.',
-    input: browserExtensionDownloadCancelInput,
     ui: {},
     mcp: false,
     mcpExempt: EXEMPT,

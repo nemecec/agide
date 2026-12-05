@@ -1,6 +1,7 @@
 import { EXTENSION_CATALOG } from '../../../core/browser/extensions/catalog';
 import { firstRefusedPattern, hostAllowed } from '../../../core/browser/extensions/hostRules';
 import { addedPermissions, permissionKey } from '../../../core/browser/extensions/permissionRules';
+import { BROWSER_NAMES, type ProfileBrowser } from '../../../core/browser/extensions/profileBrowsers';
 import {
   browserExtensionApproveInput,
   browserExtensionDiscardInput,
@@ -11,6 +12,7 @@ import {
   browserExtensionSetHostsInput,
   browserExtensionSetServicesInput,
   browserExtensionsScanInput,
+  browserExtensionsSetMonitorInput,
   browserExtensionsStateInput,
 } from '../../../core/browser/extensions/schemas';
 import type { CatalogEntry, ExtensionStatus, ExtensionVersion, ImportCandidate, PermissionSummary } from '../../../core/browser/extensions/types';
@@ -22,7 +24,7 @@ import type { CommandErrorCode, CommandResult } from '../../../core/commands/typ
  * `invalid_input`; a store conflict and an unavailable installer are `failed` with the code in `details.reason`; `refused` is for an
  * id outside the catalog. It follows the effect of each command on the status the section shows (an import records a version that waits
  * for approval, a discard removes it, an approval makes it the approved one, a rollback swaps the approved and the earlier version),
- * without the installer's file checks, the services' sessions or the Chrome profiles. The unit tests of the section and the e2e of the
+ * without the installer's file checks, the services' sessions or the Chrome and Ardia profiles. The unit tests of the section and the e2e of the
  * interface (`e2e/extensionsBackend.ts`) both use it; they check the interface against this double, and the handlers have tests of
  * their own.
  */
@@ -87,19 +89,20 @@ export const status = (over: Partial<ExtensionStatus> = {}): ExtensionStatus => 
   ...over,
 });
 
-/** A scan result; `profileName: null` leaves the display name out, as Chrome does for a profile without one. */
+/** A scan result; `profileName: null` leaves the display name out, as the browser does for a profile without one. */
 export const candidate = (over: Partial<Omit<ImportCandidate, 'profileName'>> & { readonly profileName?: string | null } = {}): ImportCandidate => {
   const { profileName = 'Work', ...rest } = over;
-  return { extensionId: BITWARDEN, profileFolder: 'Profile 1', version: '2026.10.2', writtenAt: '2026-11-20T10:00:00.000Z', ...rest, ...(profileName === null ? {} : { profileName }) };
+  return { extensionId: BITWARDEN, browser: 'chrome', profileFolder: 'Profile 1', version: '2026.10.2', writtenAt: '2026-11-20T10:00:00.000Z', ...rest, ...(profileName === null ? {} : { profileName }) };
 };
 
 const fail = (code: CommandErrorCode, message: string, reason?: string): CommandResult => ({ ok: false, error: { code, message, ...(reason === undefined ? {} : { details: { reason } }) } });
 const ok = (value: unknown): CommandResult => ({ ok: true, value });
 
-/** The input schema of each command the fake answers; the three Web Store commands are not among them. */
+/** The input schema of each command the fake answers. */
 const INPUTS = {
   browser_extensions_state: browserExtensionsStateInput,
   browser_extensions_scan: browserExtensionsScanInput,
+  browser_extensions_set_monitor: browserExtensionsSetMonitorInput,
   browser_extension_import: browserExtensionImportInput,
   browser_extension_approve: browserExtensionApproveInput,
   browser_extension_discard: browserExtensionDiscardInput,
@@ -120,6 +123,7 @@ export const FAKE_COMMANDS = Object.keys(INPUTS) as FakeCommand[];
 const ANSWERS: Readonly<Record<FakeCommand, readonly CommandErrorCode[]>> = {
   browser_extensions_state: ['invalid_input', 'failed'],
   browser_extensions_scan: ['invalid_input', 'failed'],
+  browser_extensions_set_monitor: ['invalid_input', 'failed'],
   browser_extension_import: ['invalid_input', 'not_found', 'refused', 'failed'],
   browser_extension_approve: ['invalid_input', 'not_found', 'failed'],
   browser_extension_discard: ['invalid_input', 'not_found', 'failed'],
@@ -135,7 +139,9 @@ export interface FakeExtensions {
   statuses: ExtensionStatus[];
   /** What `browser_extensions_scan` answers. */
   candidates: ImportCandidate[];
-  /** The row that `browser_extension_import` finds in Chrome and records, by version. */
+  /** The scan settings that the state answers and `browser_extensions_set_monitor` writes. */
+  monitor: MonitorSettings;
+  /** The row that `browser_extension_import` finds in the browser and records, by version. */
   imported: Record<string, ExtensionVersion>;
   /** Every call, in order. */
   readonly calls: { readonly command: string; readonly input: unknown }[];
@@ -145,9 +151,15 @@ export interface FakeExtensions {
   invoke(command: string, input: unknown): CommandResult;
 }
 
+export interface MonitorSettings {
+  readonly scanBrowsersAtStart: boolean;
+  readonly scanIntervalMinutes: number;
+}
+
 export interface FakeInitial {
   readonly statuses?: ExtensionStatus[];
   readonly candidates?: ImportCandidate[];
+  readonly monitor?: MonitorSettings;
   readonly imported?: Record<string, ExtensionVersion>;
   /** The extensions the handlers know; the catalog of the program unless a test adds a second extension. */
   readonly catalog?: readonly CatalogEntry[];
@@ -176,6 +188,7 @@ export function createFakeExtensions(initial: FakeInitial = {}): FakeExtensions 
   const fake: FakeExtensions = {
     statuses: initial.statuses ?? [],
     candidates: initial.candidates ?? [],
+    monitor: initial.monitor ?? { scanBrowsersAtStart: true, scanIntervalMinutes: 60 },
     imported: initial.imported ?? {},
     calls: [],
     callsOf: (command) => fake.calls.filter((call) => call.command === command).map((call) => call.input),
@@ -213,16 +226,22 @@ export function createFakeExtensions(initial: FakeInitial = {}): FakeExtensions 
     const inCatalog = catalog.some((entry) => entry.id === id);
     switch (command) {
       case 'browser_extensions_state':
-        return ok({ extensions: catalog.map((entry) => listed(fake.statuses.find((one) => one.extensionId === entry.id) ?? neverImported(entry))) });
+        return ok({ extensions: catalog.map((entry) => listed(fake.statuses.find((one) => one.extensionId === entry.id) ?? neverImported(entry))), monitor: fake.monitor });
       case 'browser_extensions_scan':
         return ok({ candidates: fake.candidates });
+      case 'browser_extensions_set_monitor':
+        fake.monitor = {
+          scanBrowsersAtStart: typeof input['scanBrowsersAtStart'] === 'boolean' ? input['scanBrowsersAtStart'] : fake.monitor.scanBrowsersAtStart,
+          scanIntervalMinutes: typeof input['scanIntervalMinutes'] === 'number' ? input['scanIntervalMinutes'] : fake.monitor.scanIntervalMinutes,
+        };
+        return ok({ monitor: fake.monitor });
       case 'browser_extension_import': {
         if (!inCatalog) return fail('refused', 'This extension is not in the catalog.', 'not_in_catalog');
         const version = String(input['version']);
         const held = [current?.pending, current?.approved, current?.previous].find((row) => row != null && row.version === version);
         if (held != null) return ok({ version: held });
         const found = fake.imported[version];
-        if (found === undefined) return fail('not_found', 'Chrome has no such version of the extension.');
+        if (found === undefined) return fail('not_found', `${BROWSER_NAMES[input['browser'] as ProfileBrowser]} has no such version of the extension.`);
         if (found.state === 'refused') {
           refusedRows = [...refusedRows.filter((row) => row.treeHash !== found.treeHash), found];
           return ok({ version: found });

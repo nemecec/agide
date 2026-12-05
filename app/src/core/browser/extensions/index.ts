@@ -6,10 +6,10 @@ export { decideExtensionFrame, type EnabledExtension, type FrameVerdict } from '
 export { firstRefusedPattern, hostAllowed, isLoopbackHost, normalizeHost, parseHostPattern, type HostPatternResult } from './hostRules';
 export { CREDENTIAL_MESSAGES, GATE_TABLE, gateFor, type CredentialFacts, type GatedTool, type GateVerdict } from './credentialGate';
 export { WEB_STORE_CONTENT_KEY_SHA256, WEB_STORE_CONTENT_KEY_SPKI, chromeRewrites, fileTreeHash, folderTreeHash, isLeftOutOfCopy, isSourceMap, rootOfBlockHashes, skipsHashCheck, startsWithPngSignature, type FileRoot } from './treeHash';
-export { REAL_ENDPOINT_RULES, WEB_STORE_HOSTS, WEB_STORE_PUBLISHER_KEY_SHA256, ZIP_RULES, downloadUrl, judgeUpdate, parseUpdateResponse, updateCheckUrl, type DownloadUrlResult, type EndpointRules } from './webStore';
 export { DEFAULT_EXTENSION_SETTINGS, browserExtensionSettingsSchema, resolveExtensionSettings, type BrowserExtensionSettingsInput, type ResolvedExtensionSettings } from './settings';
 export { EXTENSION_COMMANDS, EXTENSION_COMMAND_INPUTS, NOT_BUILT_EXTENSION_HANDLERS, registerExtensionCommands, type ExtensionCommandHandlers, type ExtensionCommandId } from './commands';
 export { EXTENSIONS_MODULE, extensionsMigrations } from './extensionsMigrations';
 export { InMemoryExtensionStore } from './InMemoryExtensionStore';
-export { InMemoryChromeData, InMemoryExtensionInstaller, type ChromeFixture, type ChromeVersionSpec, type ContentsKind, type FixtureEntry, type InMemoryInstallerDeps } from './InMemoryExtensionInstaller';
-export { FLAW_PHASE, FLAW_REFUSALS, InMemoryWebStoreDownloader, PACKAGE_FLAWS, defaultPackageFiles, type PackageFlaw } from './InMemoryWebStoreDownloader';
+export { InMemoryBrowserData, InMemoryExtensionInstaller, type BrowserFixture, type BrowserVersionSpec, type ContentsKind, type FixtureEntry, type InMemoryInstallerDeps } from './InMemoryExtensionInstaller';
+export { BROWSER_NAMES, PROFILE_BROWSERS, browserOfSource, sourceKindOf, type BrowserRoot, type ProfileBrowser, type ProfileSourceKind } from './profileBrowsers';
+export { LatestOffers, bestOffer, compareCandidates, newerOffers, offerOf, type OfferSource } from './updateOffers';

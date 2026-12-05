@@ -4,9 +4,18 @@ import { api } from '../../../api';
 import { extensionCommand, messageOf } from './commands';
 import { isImported } from './model';
 
+/** How Agide looks for newer versions in the Chrome and Ardia profiles. */
+export interface MonitorSettings {
+  readonly scanBrowsersAtStart: boolean;
+  /** Minutes between two scans while Agide runs; 0 means none. */
+  readonly scanIntervalMinutes: number;
+}
+
 export interface ExtensionsState {
   /** Undefined until the first answer. */
   readonly statuses: readonly ExtensionStatus[] | undefined;
+  /** Undefined until the first answer. */
+  readonly monitor: MonitorSettings | undefined;
   /** Why the last read failed. */
   readonly error: string | undefined;
   readonly refresh: () => Promise<void>;
@@ -16,6 +25,7 @@ export interface ExtensionsState {
 export function useExtensionsState(): ExtensionsState {
   const [statuses, setStatuses] = useState<readonly ExtensionStatus[] | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
+  const [monitor, setMonitor] = useState<MonitorSettings | undefined>(undefined);
   const running = useRef<Promise<void> | undefined>(undefined);
   const again = useRef(false);
 
@@ -24,21 +34,25 @@ export function useExtensionsState(): ExtensionsState {
       again.current = true;
       return running.current;
     }
+    // The read is marked done in the same step as the last look at `again`, so a change that arrives after that look starts a new read.
     const run = (async () => {
-      do {
-        again.current = false;
-        try {
-          const answer = await extensionCommand<{ extensions: ExtensionStatus[] }>('browser_extensions_state');
-          const imported = answer.extensions.filter(isImported);
-          setStatuses((current) => (JSON.stringify(current) === JSON.stringify(imported) ? current : imported));
-          setError(undefined);
-        } catch (failure) {
-          setError(messageOf(failure));
-        }
-      } while (again.current);
-    })().finally(() => {
-      running.current = undefined;
-    });
+      try {
+        do {
+          again.current = false;
+          try {
+            const answer = await extensionCommand<{ extensions: ExtensionStatus[]; monitor: MonitorSettings }>('browser_extensions_state');
+            const imported = answer.extensions.filter(isImported);
+            setStatuses((current) => (JSON.stringify(current) === JSON.stringify(imported) ? current : imported));
+            setMonitor((current) => (JSON.stringify(current) === JSON.stringify(answer.monitor) ? current : answer.monitor));
+            setError(undefined);
+          } catch (failure) {
+            setError(messageOf(failure));
+          }
+        } while (again.current);
+      } finally {
+        running.current = undefined;
+      }
+    })();
     running.current = run;
     return run;
   }, []);
@@ -50,5 +64,5 @@ export function useExtensionsState(): ExtensionsState {
     });
   }, [refresh]);
 
-  return { statuses, error, refresh };
+  return { statuses, monitor, error, refresh };
 }

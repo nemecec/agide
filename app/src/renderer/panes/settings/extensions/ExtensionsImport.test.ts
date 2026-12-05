@@ -14,10 +14,16 @@ afterEach(async () => {
   document.body.replaceChildren();
 });
 
+/** The calls the section made when it opened: it reads the state and asks for one scan. */
+let opened: { readonly command: string; readonly input: unknown }[] = [];
+
+/** Opens the section; the calls of the opening are kept in `opened`, so a test counts only the calls that come after. */
 async function mount(initial: Parameters<typeof installBackend>[0] = {}): Promise<void> {
   backend = installBackend(initial);
   rendered = await render(createElement(ExtensionsSection));
+  await vi.waitFor(() => expect(backend.callsOf('browser_extensions_state').length, 'the read after the scan of the opening').toBe(2));
   await flush();
+  opened = backend.calls.splice(0);
 }
 
 const byId = (id: string): HTMLElement | null => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
@@ -35,7 +41,7 @@ describe('importing from a Chrome profile', () => {
     await mount({ candidates: [candidate({ version: '2026.11.0' })], imported: { '2026.11.0': pendingRow({ permissions: summary({ permissions: ['storage', 'tabs'], optionalPermissions: ['clipboardWrite'], hostPermissions: ['<all_urls>'], contentScriptMatches: ['https://a.test/*'] }) }) } });
     await press('extensions-find');
     await press('candidate-import-0');
-    expect(backend.callsOf('browser_extension_import'), 'the chosen candidate').toEqual([{ extensionId: BITWARDEN, profileFolder: 'Profile 1', version: '2026.11.0' }]);
+    expect(backend.callsOf('browser_extension_import'), 'the chosen candidate').toEqual([{ extensionId: BITWARDEN, browser: 'chrome', profileFolder: 'Profile 1', version: '2026.11.0' }]);
     expect(textOf('extension-import-dialog'), 'name and version').toContain('Vault');
     expect(textOf('extension-import-source'), 'source with the display name of the profile').toBe('from Chrome profile Work');
     expect(textOf('extension-import-verification'), 'verification').toBe('Signed by the Chrome Web Store');
@@ -99,7 +105,7 @@ describe('importing from a Chrome profile', () => {
   it.each([
     ['approved', { approved: row({ version: '2026.11.0' }) }, 'This version is imported already.', 0],
     ['previous', { previous: row({ version: '2026.11.0', state: 'previous' }) }, 'This version is kept as the earlier one. Roll back on the extension\'s card runs it again.', 0],
-    ['changed', { pending: pendingRow({ state: 'changed' }) }, 'The saved copy of this version changed on disk. Find it in Chrome and import it again.', 1],
+    ['changed', { pending: pendingRow({ state: 'changed' }) }, 'The saved copy of this version changed on disk. Find it in Chrome or Ardia and import it again.', 1],
   ] as const)('says where a version is that the store holds as %s, offers no Import, and sends a discard only for a row the store takes', async (_state, held, notice, discards) => {
     await mount({ candidates: [candidate({ version: '2026.11.0' })] });
     await press('extensions-find');
@@ -137,7 +143,7 @@ describe('importing from a Chrome profile', () => {
   it('says that the installer cannot do it now when the import finds the installer unavailable', async () => {
     await mount({ candidates: [candidate({ version: '2026.11.0' })], imported: { '2026.11.0': pendingRow() } });
     await press('extensions-find');
-    backend.failNext('browser_extension_import', 'failed', 'Downloading from the Chrome Web Store is not available.', 'unavailable');
+    backend.failNext('browser_extension_import', 'failed', 'The installer could not copy the folder.', 'unavailable');
     await press('candidate-import-0');
     expect(textOf('extension-import-failure'), 'the words for an unavailable installer').toBe('The installer cannot do this now.');
   });
@@ -352,15 +358,15 @@ describe('approving an update', () => {
   it('imports the version that Chrome offers from the offer on the card', async () => {
     await mount({ statuses: [status({ approved, update: { extensionId: BITWARDEN, version: '2026.11.0', source: { kind: 'chrome_profile', profile: 'Profile 2' } } })], imported: { '2026.11.0': pending } });
     await press('extension-update-import');
-    expect(backend.callsOf('browser_extension_import'), 'the profile of the offer').toEqual([{ extensionId: BITWARDEN, profileFolder: 'Profile 2', version: '2026.11.0' }]);
+    expect(backend.callsOf('browser_extension_import'), 'the profile of the offer').toEqual([{ extensionId: BITWARDEN, browser: 'chrome', profileFolder: 'Profile 2', version: '2026.11.0' }]);
     expect(byId('extension-import-added-0'), 'the added permissions show').not.toBeNull();
   });
 });
 
 describe('a copy that is not tied to the Chrome Web Store', () => {
   const NOTICES = {
-    tree_hashes: 'Chrome\'s record of these files has no Web Store signature, so the files cannot be tied to the Chrome Web Store.',
-    none: 'Chrome left no record of these files, so Agide cannot check them.',
+    tree_hashes: 'The browser\'s record of these files has no Web Store signature, so the files cannot be tied to the Chrome Web Store.',
+    none: 'The browser left no record of these files, so Agide cannot check them.',
   } as const;
   const LABELS = { tree_hashes: 'No Web Store signature', none: 'Not verified' } as const;
   const checkbox = () => byId('extension-import-unsigned-confirm');
@@ -466,9 +472,9 @@ describe('importing the offer of a scan from the card', () => {
     const approved = row();
     const pending = pendingRow({ permissions: approved.permissions });
     await mount({ statuses: [status({ approved })], candidates: [candidate({ version: '2026.11.0', profileFolder: 'Profile 2', profileName: 'Home' })], imported: { '2026.11.0': pending } });
-    await press('extension-check-chrome');
+    await press('extension-check-browsers');
     await press('extension-update-import');
-    expect(backend.callsOf('browser_extension_import'), 'the profile folder of the offer').toEqual([{ extensionId: BITWARDEN, profileFolder: 'Profile 2', version: '2026.11.0' }]);
+    expect(backend.callsOf('browser_extension_import'), 'the profile folder of the offer').toEqual([{ extensionId: BITWARDEN, browser: 'chrome', profileFolder: 'Profile 2', version: '2026.11.0' }]);
     expect(textOf('extension-import-source'), 'the display name, not the folder').toBe('from Chrome profile Home');
   });
 });

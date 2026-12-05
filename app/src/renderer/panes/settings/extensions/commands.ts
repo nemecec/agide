@@ -36,6 +36,7 @@ const UNAVAILABLE: Readonly<Partial<Record<ExtensionCommandId, string>>> = {
   browser_extension_approve: INSTALLER_UNAVAILABLE,
   browser_extension_rollback: INSTALLER_UNAVAILABLE,
   browser_extension_discard: INSTALLER_UNAVAILABLE,
+  browser_extensions_set_monitor: SAVE_UNAVAILABLE,
   browser_extension_set_services: SAVE_UNAVAILABLE,
   browser_extension_set_hosts: SAVE_UNAVAILABLE,
   browser_extension_remove: SAVE_UNAVAILABLE,

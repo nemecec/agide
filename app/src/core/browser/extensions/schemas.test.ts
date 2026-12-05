@@ -4,6 +4,8 @@ import {
   blockedHostSchema,
   browserExtensionApproveInput,
   browserExtensionImportInput,
+  browserExtensionsSetMonitorInput,
+  MAX_SCAN_INTERVAL_MINUTES,
   browserExtensionReloadTabsInput,
   browserExtensionSetHostsInput,
   browserExtensionSetServicesInput,
@@ -61,7 +63,6 @@ describe('the value schemas', () => {
 describe('extensionVersionSchema', () => {
   it('accepts a row of each source and state', () => {
     expect(extensionVersionSchema.safeParse(version).success, 'a chrome row').toBe(true);
-    expect(extensionVersionSchema.safeParse({ ...version, source: { kind: 'web_store', writtenAt: at, packageSha256: HASH } }).success, 'a download row').toBe(true);
     expect(extensionVersionSchema.safeParse({ ...version, source: { kind: 'directory' } }).success, 'a directory row').toBe(true);
     expect(extensionVersionSchema.safeParse({ ...version, state: 'refused', refusal: 'why' }).success, 'a refused row').toBe(true);
     expect(extensionVersionSchema.safeParse({ ...version, state: 'approved', approvedAt: at }).success, 'an approved row').toBe(true);
@@ -71,7 +72,8 @@ describe('extensionVersionSchema', () => {
     expect(extensionVersionSchema.safeParse({ ...version, extra: 1 }).success, 'an unknown key').toBe(false);
     expect(extensionVersionSchema.safeParse({ ...version, treeHash: 'abc' }).success, 'a short hash').toBe(false);
     expect(extensionVersionSchema.safeParse({ ...version, state: 'loaded' }).success, 'a state').toBe(false);
-    expect(extensionVersionSchema.safeParse({ ...version, source: { kind: 'web_store', writtenAt: at } }).success, 'a download without its package hash').toBe(false);
+    expect(extensionVersionSchema.safeParse({ ...version, source: { kind: 'web_store', writtenAt: at, packageSha256: HASH } }).success, 'a source of a kind the record does not hold').toBe(false);
+    expect(extensionVersionSchema.safeParse({ ...version, source: { kind: 'chrome_profile', writtenAt: at } }).success, 'a profile source without the profile').toBe(false);
     expect(extensionVersionSchema.safeParse({ ...version, name: 'x'.repeat(81) }).success, 'a name of 81 characters').toBe(false);
   });
 
@@ -96,11 +98,8 @@ describe('extensionVersionSchema', () => {
     expect(extensionVersionSchema.safeParse({ ...version, state: 'changed' }).success, 'a changed row may lack it').toBe(true);
   });
 
-  it('verifies a download by the Web Store signature only', () => {
-    const download = { ...version, source: { kind: 'web_store', writtenAt: at, packageSha256: HASH } };
-    expect(extensionVersionSchema.safeParse({ ...download, verification: 'webstore_signature' }).success, 'a download with the signature').toBe(true);
-    for (const verification of ['tree_hashes', 'none']) expect(extensionVersionSchema.safeParse({ ...download, verification }).success, `a download with ${verification}`).toBe(false);
-    expect(extensionVersionSchema.safeParse({ ...version, verification: 'none' }).success, 'an import may have none').toBe(true);
+  it('takes every verification for a profile import', () => {
+    for (const verification of ['webstore_signature', 'tree_hashes', 'none']) expect(extensionVersionSchema.safeParse({ ...version, verification }).success, `an import with ${verification}`).toBe(true);
   });
 
   it('keeps the folder to browser-extensions/<id>/<version>-<12 hex of the tree hash>', () => {
@@ -248,9 +247,23 @@ describe('a manifest that manifestProblem accepts', () => {
 });
 
 describe('the command inputs', () => {
-  it('check an import by extension, a plain profile folder and a version', () => {
-    expect(browserExtensionImportInput.safeParse({ extensionId: ID, profileFolder: 'Profile 1', version: '1.0' }).success, 'a profile folder').toBe(true);
-    for (const profileFolder of ['', '..', '.', 'a/b', 'a\\b', '../x']) expect(browserExtensionImportInput.safeParse({ extensionId: ID, profileFolder, version: '1.0' }).success, `"${profileFolder}"`).toBe(false);
+  it('check an import by extension, browser, a plain profile folder and a version', () => {
+    for (const browser of ['chrome', 'ardia']) expect(browserExtensionImportInput.safeParse({ extensionId: ID, browser, profileFolder: 'Profile 1', version: '1.0' }).success, `a profile folder of ${browser}`).toBe(true);
+    for (const profileFolder of ['', '..', '.', 'a/b', 'a\\b', '../x']) expect(browserExtensionImportInput.safeParse({ extensionId: ID, browser: 'chrome', profileFolder, version: '1.0' }).success, `"${profileFolder}"`).toBe(false);
+    expect(browserExtensionImportInput.safeParse({ extensionId: ID, profileFolder: 'Default', version: '1.0' }).success, 'no browser').toBe(false);
+    expect(browserExtensionImportInput.safeParse({ extensionId: ID, browser: 'firefox', profileFolder: 'Default', version: '1.0' }).success, 'another browser').toBe(false);
+  });
+
+  it('check the scan settings: a switch and whole minutes from 0 to 1440', () => {
+    const accepts = (scanIntervalMinutes: unknown): boolean => browserExtensionsSetMonitorInput.safeParse({ scanBrowsersAtStart: true, scanIntervalMinutes }).success;
+    for (const minutes of [0, 1, 60, MAX_SCAN_INTERVAL_MINUTES]) expect(accepts(minutes), `${minutes} minutes`).toBe(true);
+    for (const minutes of [-1, 1.5, MAX_SCAN_INTERVAL_MINUTES + 1, '60', null]) expect(accepts(minutes), `${String(minutes)}`).toBe(false);
+    expect(MAX_SCAN_INTERVAL_MINUTES, 'one day').toBe(1440);
+    expect(browserExtensionsSetMonitorInput.safeParse({ scanIntervalMinutes: 5 }).success, 'the minutes alone').toBe(true);
+    expect(browserExtensionsSetMonitorInput.safeParse({ scanBrowsersAtStart: false }).success, 'the switch alone').toBe(true);
+    expect(browserExtensionsSetMonitorInput.safeParse({}).success, 'neither').toBe(false);
+    expect(browserExtensionsSetMonitorInput.safeParse({ scanIntervalMinutes: MAX_SCAN_INTERVAL_MINUTES + 1 }).success, 'the minutes alone are checked').toBe(false);
+    expect(browserExtensionsSetMonitorInput.safeParse({ scanBrowsersAtStart: 'yes' }).success, 'the switch alone is checked').toBe(false);
   });
 
   it('bind an approval to the tree hash and carry the ticked permissions as text', () => {

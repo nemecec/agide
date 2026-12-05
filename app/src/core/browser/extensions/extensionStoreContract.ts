@@ -90,11 +90,14 @@ export function describeExtensionStoreContract(name: string, setup: () => Promis
       expect(store.find(CATALOG_ID, '2026.10.2', hash('c')), 'another tree hash').toBeUndefined();
     });
 
-    it('stores the source of a download and of a directory import as they were given', () => {
-      const download = pendingRow({ version: '2.0', treeSeed: 'd', source: { kind: 'web_store', writtenAt: T(2), packageSha256: hash('e') } });
+    it('stores the source of a profile import of each browser and of a directory import as they were given', () => {
+      const profile = pendingRow({ version: '2.0', treeSeed: 'd', source: { kind: 'chrome_profile', profile: 'Profile 2', writtenAt: T(2) } });
       const directory = pendingRow({ extensionId: OTHER_ID, version: '3.0', treeSeed: 'f', source: { kind: 'directory' }, verification: 'none' });
-      expect(store.insert(download).source, 'a download').toEqual({ kind: 'web_store', writtenAt: T(2), packageSha256: hash('e') });
+      expect(store.insert(profile).source, 'a Chrome import').toEqual({ kind: 'chrome_profile', profile: 'Profile 2', writtenAt: T(2) });
       expect(store.insert(directory).source, 'a directory').toEqual({ kind: 'directory' });
+      store.insert(refusedRow({ version: '2.1', treeSeed: 'g', source: { kind: 'ardia_profile', profile: 'Profile 3', writtenAt: T(3) } }));
+      expect(store.list(CATALOG_ID).find((row) => row.version === '2.1')?.source, 'an Ardia import, read back').toEqual({ kind: 'ardia_profile', profile: 'Profile 3', writtenAt: T(3) });
+      expect(store.pending(CATALOG_ID)?.source, 'the Chrome import, read back').toEqual({ kind: 'chrome_profile', profile: 'Profile 2', writtenAt: T(2) });
     });
 
     it('stores a refused row with its reason and lets it stand beside a pending row', () => {

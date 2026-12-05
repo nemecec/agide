@@ -71,7 +71,7 @@ export const isSourceMap = (path: string): boolean => /\.(?:js|css|mjs|cjs)\.map
 /**
  * Whether the copy of a Chrome version folder leaves a file out: the `_metadata` folder, which is read for the check, source maps,
  * and the file `manifest.fingerprint` at the top of the folder, which Chrome writes into some folders and which neither the
- * publisher's package nor Chrome's record holds. The name is matched exactly and at the top only: the same name in another
+ * publisher's package nor the browser's record holds. The name is matched exactly and at the top only: the same name in another
  * case or in a subfolder is an ordinary file, and the check refuses it when the record does not list it.
  */
 export const isLeftOutOfCopy = (path: string): boolean => path.startsWith('_metadata/') || isSourceMap(path) || path === 'manifest.fingerprint';
@@ -189,7 +189,7 @@ function isJsonObject(bytes: Uint8Array | undefined): boolean {
 }
 
 /**
- * Whether the installer leaves a listed file out of the comparison with Chrome's record. A candidate of `chromeRewrites` is left
+ * Whether the installer leaves a listed file out of the comparison with the browser's record. A candidate of `chromeRewrites` is left
  * out when its bytes are what Chrome wrote there: `manifest.json` whatever they are, a message catalog when they are a JSON
  * object, an icon when they begin with the PNG signature. Anything else under such a path, for example script text under the path
  * of a catalog or an icon, is compared and refused, and so is a catalog or an icon that is missing and has no bytes. Every other

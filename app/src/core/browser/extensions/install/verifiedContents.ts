@@ -28,7 +28,7 @@ export type VerifiedContentsResult = { readonly ok: true; readonly contents: Ver
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** A reason in the sentence of a refused row. */
-const unusable = (detail: string): VerifiedContentsResult => ({ ok: false, problem: `Chrome's record of the files (verified_contents.json) is not usable: ${detail}.` });
+const unusable = (detail: string): VerifiedContentsResult => ({ ok: false, problem: `The browser's record of the files (verified_contents.json) is not usable: ${detail}.` });
 
 /** Base64url text that decodes and encodes back to the same text, which excludes padding, other characters and loose trailing bits. */
 function canonicalBase64Url(text: unknown): Buffer | undefined {

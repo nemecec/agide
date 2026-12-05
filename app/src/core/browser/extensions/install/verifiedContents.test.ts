@@ -116,7 +116,7 @@ describe('parseVerifiedContents: a file that is not usable', () => {
   });
 
   it('starts every problem with the name of the file so that a refused row reads as the record of the files', () => {
-    expect(problemOf('not json'), 'the sentence').toMatch(/^Chrome's record of the files \(verified_contents\.json\) is not usable: /);
+    expect(problemOf('not json'), 'the sentence').toMatch(/^The browser's record of the files \(verified_contents\.json\) is not usable: /);
   });
 
   it('refuses a file larger than the limit before it parses it', () => {

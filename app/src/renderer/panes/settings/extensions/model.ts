@@ -1,5 +1,6 @@
 import { hostAllowed, parseHostPattern } from '../../../../core/browser/extensions/hostRules';
 import { compareVersions, type AddedKind, type AddedPermission } from '../../../../core/browser/extensions/permissionRules';
+import { BROWSER_NAMES, browserOfSource, type ProfileBrowser } from '../../../../core/browser/extensions/profileBrowsers';
 import type { ExtensionSource, ExtensionStatus, ExtensionVersion, HostPattern, ImportCandidate, PermissionSummary, Verification } from '../../../../core/browser/extensions/types';
 import type { ServiceId } from '../../../../core/browser/types';
 import type { ExtensionIconKind, Tone } from '../../../ui/icons';
@@ -41,8 +42,8 @@ const VERIFICATION: Readonly<Record<Verification, VerificationView>> = {
 export const verificationOf = (verification: Verification): VerificationView => VERIFICATION[verification];
 
 const UNSIGNED_NOTICES: Readonly<Partial<Record<Verification, string>>> = {
-  tree_hashes: 'Chrome\'s record of these files has no Web Store signature, so the files cannot be tied to the Chrome Web Store.',
-  none: 'Chrome left no record of these files, so Agide cannot check them.',
+  tree_hashes: 'The browser\'s record of these files has no Web Store signature, so the files cannot be tied to the Chrome Web Store.',
+  none: 'The browser left no record of these files, so Agide cannot check them.',
 };
 
 /**
@@ -52,12 +53,14 @@ const UNSIGNED_NOTICES: Readonly<Partial<Record<Verification, string>>> = {
  */
 export const unsignedNotice = (verification: Verification): string | undefined => UNSIGNED_NOTICES[verification];
 
-/** The name of a Chrome profile: its display name when there is one, else its folder; Chrome's own text, shown without control or format characters. */
+/** The name of a browser profile: its display name when there is one, else its folder; the browser's own text, shown without control or format characters. */
 export const profileLabel = (profileName: string | undefined, profileFolder: string): string => plainText(profileName ?? '') || plainText(profileFolder);
 
+/** A profile as the user knows it, such as "Chrome profile Work" or "Ardia profile Profile 2". */
+export const profileText = (browser: ProfileBrowser, profileName: string | undefined, profileFolder: string): string => `${BROWSER_NAMES[browser]} profile ${profileLabel(profileName, profileFolder)}`;
+
 export function sourceText(source: ExtensionSource, profileName?: string): string {
-  if (source.kind === 'chrome_profile') return `from Chrome profile ${profileLabel(profileName, source.profile)}`;
-  return source.kind === 'web_store' ? 'from the Chrome Web Store' : 'from a folder';
+  return source.kind === 'directory' ? 'from a folder' : `from ${profileText(browserOfSource(source.kind), profileName, source.profile)}`;
 }
 
 /** A size in decimal units, as the record writes sizes: 1 KB is 1,000 bytes and 1 MB is 1,000,000. */
@@ -126,19 +129,23 @@ export function newerCandidate(approved: ExtensionVersion | null, candidates: re
   return newest;
 }
 
-export type Offer =
-  | { readonly kind: 'chrome_profile'; readonly version: string; readonly profileFolder: string; readonly profileName?: string }
-  | { readonly kind: 'web_store'; readonly version: string };
+export interface Offer {
+  readonly version: string;
+  readonly browser: ProfileBrowser;
+  readonly profileFolder: string;
+  readonly profileName?: string;
+}
 
-/** The newer version on offer: what the host recorded or what a scan of Chrome found, whichever is newer. */
+/** The newer version on offer: what the host recorded or what a scan of the browsers found, whichever is newer. */
 export function offerOf(status: ExtensionStatus, candidates: readonly ImportCandidate[]): Offer | undefined {
   const recorded = status.update;
   const found = newerCandidate(status.approved, candidates.filter((candidate) => candidate.extensionId === status.extensionId));
   if (found !== undefined && (recorded === null || compareVersions(found.version, recorded.version) > 0)) {
-    return { kind: 'chrome_profile', version: found.version, profileFolder: found.profileFolder, ...(found.profileName === undefined ? {} : { profileName: found.profileName }) };
+    return { version: found.version, browser: found.browser, profileFolder: found.profileFolder, ...(found.profileName === undefined ? {} : { profileName: found.profileName }) };
   }
   if (recorded === null) return undefined;
-  return recorded.source.kind === 'chrome_profile' ? { kind: 'chrome_profile', version: recorded.version, profileFolder: recorded.source.profile } : { kind: 'web_store', version: recorded.version };
+  const { source } = recorded;
+  return { version: recorded.version, browser: browserOfSource(source.kind), profileFolder: source.profile, ...(source.profileName === undefined ? {} : { profileName: source.profileName }) };
 }
 
 /** The state command lists every catalog extension; the section shows those with a version that was imported: approved, waiting, kept for a rollback or changed on disk. */

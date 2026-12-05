@@ -40,7 +40,7 @@ function Details({ version }: { readonly version: ExtensionVersion }) {
 const NOT_WAITING: Readonly<Record<Exclude<VersionState, 'pending' | 'refused'>, string>> = {
   approved: 'This version is imported already.',
   previous: 'This version is kept as the earlier one. Roll back on the extension\'s card runs it again.',
-  changed: 'The saved copy of this version changed on disk. Find it in Chrome and import it again.',
+  changed: 'The saved copy of this version changed on disk. Find it in Chrome or Ardia and import it again.',
 };
 
 /**
@@ -68,7 +68,7 @@ export function ImportDialog({ state, approved, allowHosts, onApprove, onClose }
       onOpenChange={(next) => {
         if (!next) onClose();
       }}
-      title={version === undefined ? 'Import from Chrome' : `Import ${version.name}`}
+      title={version === undefined ? 'Import from Chrome or Ardia' : `Import ${version.name}`}
       size={480}
       data-testid="extension-import-dialog"
       footer={

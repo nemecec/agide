@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { ServiceId } from '../types';
 import { catalogEntry } from './catalog';
 import { parseHostPattern } from './hostRules';
-import { extensionIdSchema, hostPatternTextSchema, serviceIdSchema } from './schemas';
+import { extensionIdSchema, hostPatternTextSchema, scanIntervalMinutesSchema, serviceIdSchema } from './schemas';
 import type { CatalogEntry, ExtensionId, HostPattern } from './types';
 
 /**
@@ -25,12 +25,12 @@ export const browserExtensionSettingsSchema = z
           .strict(),
       )
       .optional(),
-    /** A version whose Chrome folder (or download) is older than this shows a warning. Default 90, bounds 14 to 365. */
+    /** A version whose folder the browser wrote longer ago than this shows a warning. Default 90, bounds 14 to 365. */
     staleAfterDays: z.number().int().min(14).max(365).optional(),
-    /** Look for newer versions in the Chrome profiles at each start once an extension was imported. Default true. */
-    scanChromeAtStart: z.boolean().optional(),
-    /** Ask the Chrome Web Store for a newer version at start, at most once a day, once an extension was imported or downloaded. It checks and offers; it never downloads. Default false. */
-    checkWebStoreAtStart: z.boolean().optional(),
+    /** Look for newer versions in the Chrome and Ardia profiles at each start once an extension was imported. Default true. */
+    scanBrowsersAtStart: z.boolean().optional(),
+    /** Minutes between two scans of the Chrome and Ardia profiles while Agide runs. Default 60; 0 turns the scans off; at most 1440. */
+    scanIntervalMinutes: scanIntervalMinutesSchema.optional(),
   })
   .strict();
 
@@ -39,15 +39,15 @@ export type BrowserExtensionSettingsInput = z.infer<typeof browserExtensionSetti
 export interface ResolvedExtensionSettings {
   readonly enabled: Readonly<Record<ExtensionId, { readonly services: readonly ServiceId[]; readonly allowHosts: readonly HostPattern[] }>>;
   readonly staleAfterDays: number;
-  readonly scanChromeAtStart: boolean;
-  readonly checkWebStoreAtStart: boolean;
+  readonly scanBrowsersAtStart: boolean;
+  readonly scanIntervalMinutes: number;
 }
 
 export const DEFAULT_EXTENSION_SETTINGS: ResolvedExtensionSettings = {
   enabled: {},
   staleAfterDays: 90,
-  scanChromeAtStart: true,
-  checkWebStoreAtStart: false,
+  scanBrowsersAtStart: true,
+  scanIntervalMinutes: 60,
 };
 
 /** A host list as stored: each pattern valid, in its canonical spelling and once. Others are dropped, not reported. */
@@ -77,7 +77,7 @@ export function resolveExtensionSettings(input: BrowserExtensionSettingsInput | 
   return {
     enabled,
     staleAfterDays: input?.staleAfterDays ?? DEFAULT_EXTENSION_SETTINGS.staleAfterDays,
-    scanChromeAtStart: input?.scanChromeAtStart ?? DEFAULT_EXTENSION_SETTINGS.scanChromeAtStart,
-    checkWebStoreAtStart: input?.checkWebStoreAtStart ?? DEFAULT_EXTENSION_SETTINGS.checkWebStoreAtStart,
+    scanBrowsersAtStart: input?.scanBrowsersAtStart ?? DEFAULT_EXTENSION_SETTINGS.scanBrowsersAtStart,
+    scanIntervalMinutes: input?.scanIntervalMinutes ?? DEFAULT_EXTENSION_SETTINGS.scanIntervalMinutes,
   };
 }

@@ -33,7 +33,7 @@ function parsedJson(bytes: Buffer | undefined): unknown {
 }
 
 /**
- * The check of a copy: the manifest rules, then Chrome's record of the files. A copy that breaks a rule is refused, as is a copy
+ * The check of a copy: the manifest rules, then the browser's record of the files. A copy that breaks a rule is refused, as is a copy
  * whose record names another extension or version, whose `webstore` signature does not verify, whose files differ from the record
  * or are missing, or that holds a file the record does not list. A copy with no record is accepted with verification `none`, one
  * whose record has no `webstore` signature entry with `tree_hashes`, and a verified one with `webstore_signature`.
@@ -52,20 +52,20 @@ export function checkVersion({ entry, files, verifiedContents, answeredVersion, 
   const parsed = parseVerifiedContents(verifiedContents, webStoreKey);
   if (!parsed.ok) return { summary, refusal: parsed.problem, verification: 'none' };
   const record = parsed.contents;
-  if (record.itemId !== entry.id || record.itemVersion !== summary.version) return { summary, refusal: 'Chrome\'s record of the files is for another extension or another version.', verification: 'none' };
-  if (record.signature === 'invalid') return { summary, refusal: 'The Web Store signature in Chrome\'s record of the files does not verify.', verification: 'none' };
+  if (record.itemId !== entry.id || record.itemVersion !== summary.version) return { summary, refusal: 'The browser\'s record of the files is for another extension or another version.', verification: 'none' };
+  if (record.signature === 'invalid') return { summary, refusal: 'The Web Store signature in the browser\'s record of the files does not verify.', verification: 'none' };
   const skips = skipsHashCheck(manifest);
   for (const [path, root] of record.files) {
     const data = files.get(path);
     if (skips(path, data)) continue;
     if (data === undefined) {
       if (isSourceMap(path)) continue;
-      return { summary, refusal: `The file ${path} is listed in Chrome's record and is missing.`, verification: 'none' };
+      return { summary, refusal: `The file ${path} is listed in the browser's record and is missing.`, verification: 'none' };
     }
-    if (!fileTreeHash(data).equals(root)) return { summary, refusal: `The file ${path} differs from Chrome's record.`, verification: 'none' };
+    if (!fileTreeHash(data).equals(root)) return { summary, refusal: `The file ${path} differs from the browser's record.`, verification: 'none' };
   }
   for (const path of files.keys()) {
-    if (!record.files.has(path)) return { summary, refusal: `The file ${path} is not in Chrome's record.`, verification: 'none' };
+    if (!record.files.has(path)) return { summary, refusal: `The file ${path} is not in the browser's record.`, verification: 'none' };
   }
   return { summary, verification: record.signature === 'valid' ? 'webstore_signature' : 'tree_hashes' };
 }
