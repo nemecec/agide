@@ -160,6 +160,7 @@ test('asks before it deletes a task and removes its due reminder with it', async
   await expect(page.getByTestId('confirm-delete-title'), 'the question names the task').toHaveText('Doomed');
   await page.getByTestId('confirm-cancel').click();
   await expect(titles(), 'cancel deletes nothing').toHaveText(['Doomed', 'Safe']);
+  await expect(row('Doomed').getByTestId('task-delete'), 'focus returns to the button that opened the question').toBeFocused();
 
   await row('Doomed').focus();
   await page.keyboard.press('Delete');
