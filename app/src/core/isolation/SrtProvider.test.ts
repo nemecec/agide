@@ -442,6 +442,24 @@ sandboxed(`SrtProvider under the real sandbox runtime${srtTestsUnavailable() ===
     expect(['db=0', 'other=0', 'otherjournal=0'].map((text) => open.includes(text)), 'without the settings the files are readable').toEqual([true, true, true]);
   }, 60_000);
 
+  it('denies a session the read of the lock directory of the machine, and leaves a file beside it readable', async () => {
+    const workspace = join(dir, 'work');
+    const root = join(dir, 'app-root');
+    const locks = join(root, 'coord');
+    mkdirSync(workspace, { recursive: true });
+    mkdirSync(locks, { recursive: true });
+    writeFileSync(join(locks, 'ledger.db'), 'rows');
+    writeFileSync(join(root, 'coord-notes.txt'), 'beside-content');
+    const script = join(dir, 'read-locks.sh');
+    writeFileSync(script, ['#!/bin/sh', 'cat "$1" >/dev/null 2>&1; echo "ledger=$?"', 'ls "$2" >/dev/null 2>&1; echo "listing=$?"', 'cat "$3"; echo', 'echo end'].join('\n'), { mode: 0o755 });
+    const environment = await real(script, { machineLockDirectory: locks }).prepare({ ...spec, workspace: { mode: 'bind', hostPath: workspace } });
+    const command = await environment.processCommand?.({ sessionId: 's1', cwd: workspace, args: [join(locks, 'ledger.db'), locks, join(root, 'coord-notes.txt')] });
+    const output = spawnSync(command!.file, [...command!.args], { cwd: command!.cwd, env: { ...command!.env }, encoding: 'utf8', timeout: 30_000 }).stdout;
+    expect(output, `the session ran: ${output}`).toContain('end');
+    expect([/ledger=[1-9]/.test(output), /listing=[1-9]/.test(output)], 'a file of the lock directory and its listing are not readable').toEqual([true, true]);
+    expect(output, 'a file beside the lock directory stays readable').toContain('beside-content');
+  }, 60_000);
+
   it('starts an agent session under a hostile profile PATH with programs planted in the workspace and in an agent-writable directory on the app PATH, and runs none of them outside the sandbox', async () => {
     const workspace = join(dir, 'work');
     const cargo = join(dir, 'cargo');

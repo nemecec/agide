@@ -4,6 +4,7 @@ import type { Unsubscribe } from '../events/EventBus';
 import type { NoticeDelivery } from '../inbox/delivery/types';
 import { cleanLine, cleanText } from '../inbox/text';
 import type { SessionId } from '../session/types';
+import { cutToCodePoints, storedInstant } from './messages/text';
 import { messageRelation } from './rules';
 import type { CoordSettings } from './settings';
 import {
@@ -62,11 +63,11 @@ export class InMemoryMessageService implements MessageService {
   private readonly messages: MessageRecord[] = [];
   private readonly deliveries = new Map<string, Map<SessionId, Delivery>>();
   private readonly muted = new Set<SessionId>();
-  private readonly sent = new Map<SessionId, { at: number; count: number }[]>();
   private readonly notices = new Map<SessionId, NoticeState>();
   private readonly readers = new Map<SessionId, Set<() => void>>();
   private readonly listeners = new Set<(event: CoordEvent) => void>();
   private seq = 0;
+  private disposed = false;
 
   constructor(private readonly deps: InMemoryMessageServiceDeps) {}
 
@@ -80,11 +81,12 @@ export class InMemoryMessageService implements MessageService {
   }
 
   send(caller: Mcp, input: MessageSendInput): MessageSendResult {
+    if (this.disposed) throw new CoordError('refused', 'the app is stopping');
     if (!this.deps.settings().messages.enabled) throw new CoordError('refused', 'messages between sessions are off in this profile');
     if (this.muted.has(caller.sessionId)) throw new CoordError('refused', 'the user muted your messages');
     const sender = this.deps.facts.session(caller.sessionId);
     if (sender === undefined) throw new CoordError('not_found', 'your session is not known');
-    const subject = cleanLine(input.subject).slice(0, MESSAGE_SUBJECT_MAX);
+    const subject = cutToCodePoints(cleanLine(input.subject), MESSAGE_SUBJECT_MAX);
     if (subject === '') throw new CoordError('invalid_input', 'the subject is empty');
     // Only messages inside retention count against the unread cap.
     this.prune();
@@ -96,26 +98,24 @@ export class InMemoryMessageService implements MessageService {
     const open = results.filter((result) => result.outcome === 'delivered').map((result) => result.sessionId);
     if (open.length === 0) throw new CoordError('limit_reached', `the recipients have ${UNREAD_PER_RECIPIENT} unread messages; wait until they read them`);
     const now = this.deps.clock.now();
-    const window = this.window(caller.sessionId, now.getTime());
-    const used = window.reduce((sum, entry) => sum + entry.count, 0);
+    const used = this.deliveriesSince(caller.sessionId, new Date(now.getTime() - MESSAGE_WINDOW_MINUTES * MINUTE_MS).toISOString());
     if (used + open.length > MESSAGES_PER_WINDOW) {
-      throw new CoordError('limit_reached', `you may send ${MESSAGES_PER_WINDOW} deliveries in ${MESSAGE_WINDOW_MINUTES} minutes; ${MESSAGES_PER_WINDOW - used} remain`);
+      throw new CoordError('limit_reached', `you may send ${MESSAGES_PER_WINDOW} deliveries in ${MESSAGE_WINDOW_MINUTES} minutes; ${Math.max(0, MESSAGES_PER_WINDOW - used)} remain`);
     }
     this.seq += 1;
     const record: MessageRecord = {
       messageId: `msg_${randomUUID()}`,
       seq: this.seq,
       fromSessionId: caller.sessionId,
-      fromTitle: cleanLine(sender.title).slice(0, MESSAGE_SUBJECT_MAX) || caller.sessionId,
+      fromTitle: cutToCodePoints(cleanLine(sender.title) || caller.sessionId, MESSAGE_SUBJECT_MAX),
       to: input.to,
       subject,
-      body: cleanText(input.body).slice(0, MESSAGE_BODY_MAX),
+      body: cutToCodePoints(cleanText(input.body), MESSAGE_BODY_MAX),
       ...('replyTo' in input.to ? { replyTo: input.to.replyTo } : {}),
       sentAt: now.toISOString(),
     };
     this.messages.push(record);
     this.deliveries.set(record.messageId, new Map(results.map((result) => [result.sessionId, { state: result.outcome === 'delivered' ? 'unread' : 'dropped' }])));
-    window.push({ at: now.getTime(), count: open.length });
     for (const sessionId of open) {
       this.notify(sessionId);
       for (const wake of [...(this.readers.get(sessionId) ?? [])]) wake();
@@ -125,9 +125,13 @@ export class InMemoryMessageService implements MessageService {
   }
 
   async read(caller: Mcp, input: { readonly limit: number; readonly waitSeconds: number }, signal?: AbortSignal): Promise<readonly MessageView[]> {
+    const cancelled = (): boolean => this.disposed || signal?.aborted === true;
+    if (cancelled()) return [];
     this.prune();
     const waitSeconds = Math.max(0, Math.min(input.waitSeconds, WAIT_SECONDS_MAX));
-    if (this.unread(caller.sessionId).length === 0 && waitSeconds > 0 && signal?.aborted !== true) await this.waitForMessage(caller.sessionId, waitSeconds * 1000, signal);
+    if (this.unread(caller.sessionId).length === 0 && waitSeconds > 0) await this.waitForMessage(caller.sessionId, waitSeconds * 1000, signal);
+    // A cancelled call drops its result, so it must not mark messages as read.
+    if (cancelled()) return [];
     const limit = Math.max(1, Math.min(input.limit, MESSAGE_READ_MAX));
     const taken = this.unread(caller.sessionId).slice(0, limit);
     const readAt = this.deps.clock.now().toISOString();
@@ -148,8 +152,9 @@ export class InMemoryMessageService implements MessageService {
 
   list(query: { readonly sessionId?: SessionId; readonly since?: string; readonly limit: number }): readonly MessageRecord[] {
     this.prune();
+    const since = query.since === undefined ? undefined : storedInstant(query.since);
     const matching = this.messages.filter((record) => {
-      if (query.since !== undefined && record.sentAt < query.since) return false;
+      if (since !== undefined && record.sentAt < since) return false;
       if (query.sessionId === undefined) return true;
       return record.fromSessionId === query.sessionId || this.deliveries.get(record.messageId)?.has(query.sessionId) === true;
     });
@@ -161,7 +166,12 @@ export class InMemoryMessageService implements MessageService {
     else this.muted.delete(sessionId);
   }
 
+  mutedSenders(): readonly SessionId[] {
+    return [...this.muted];
+  }
+
   sessionRemoved(sessionId: SessionId): void {
+    this.muted.delete(sessionId);
     for (const deliveries of this.deliveries.values()) deliveries.delete(sessionId);
     this.cancelNotice(sessionId);
     this.notices.delete(sessionId);
@@ -175,6 +185,7 @@ export class InMemoryMessageService implements MessageService {
   }
 
   dispose(): void {
+    this.disposed = true;
     for (const state of this.notices.values()) state.cancelDeferred?.();
     for (const readers of this.readers.values()) for (const wake of [...readers]) wake();
   }
@@ -216,10 +227,17 @@ export class InMemoryMessageService implements MessageService {
     return this.messages.filter((record) => this.deliveries.get(record.messageId)?.get(sessionId)?.state === 'unread');
   }
 
-  private window(sessionId: SessionId, now: number): { at: number; count: number }[] {
-    const kept = (this.sent.get(sessionId) ?? []).filter((entry) => now - entry.at < MESSAGE_WINDOW_MINUTES * MINUTE_MS);
-    this.sent.set(sessionId, kept);
-    return kept;
+  /**
+   * The recipients the sender's messages sent after the time reached; recipients left out at the cap do not count. Messages
+   * stamped later than now, after the clock stepped back, still count.
+   */
+  private deliveriesSince(sessionId: SessionId, since: string): number {
+    let count = 0;
+    for (const record of this.messages) {
+      if (record.fromSessionId !== sessionId || record.sentAt <= since) continue;
+      for (const delivery of this.deliveries.get(record.messageId)?.values() ?? []) if (delivery.state !== 'dropped') count += 1;
+    }
+    return count;
   }
 
   private waitForMessage(sessionId: SessionId, ms: number, signal: AbortSignal | undefined): Promise<void> {
@@ -248,7 +266,9 @@ export class InMemoryMessageService implements MessageService {
     this.notices.set(sessionId, state);
     const now = this.deps.clock.now().getTime();
     if (!state.queued && state.lastDeliveredAt !== undefined && now - state.lastDeliveredAt < MESSAGE_NOTICE_MINUTES * MINUTE_MS) {
-      state.cancelDeferred ??= this.deps.clock.setTimer(state.lastDeliveredAt + MESSAGE_NOTICE_MINUTES * MINUTE_MS - now, () => {
+      // A clock that stepped back would otherwise defer the notice by the length of the step.
+      const delay = Math.min(MESSAGE_NOTICE_MINUTES * MINUTE_MS, state.lastDeliveredAt + MESSAGE_NOTICE_MINUTES * MINUTE_MS - now);
+      state.cancelDeferred ??= this.deps.clock.setTimer(delay, () => {
         delete state.cancelDeferred;
         if (this.unread(sessionId).length > 0) this.enqueueNotice(sessionId, state);
       });
@@ -280,14 +300,24 @@ export class InMemoryMessageService implements MessageService {
     delete state.cancelDeferred;
   }
 
-  /** Messages older than `coord.messages.retentionDays` go with their deliveries. */
+  /** Messages older than `coord.messages.retentionDays` go with their deliveries; a reply to one keeps its text and loses `replyTo`. */
   private prune(): void {
     const cutoff = new Date(this.deps.clock.now().getTime() - this.deps.settings().messages.retentionDays * 24 * 60 * MINUTE_MS).toISOString();
+    const gone = new Set<string>();
     for (let index = this.messages.length - 1; index >= 0; index -= 1) {
       const record = this.messages[index];
       if (record !== undefined && record.sentAt < cutoff) {
         this.messages.splice(index, 1);
         this.deliveries.delete(record.messageId);
+        gone.add(record.messageId);
+      }
+    }
+    if (gone.size === 0) return;
+    for (let index = 0; index < this.messages.length; index += 1) {
+      const record = this.messages[index];
+      if (record?.replyTo !== undefined && gone.has(record.replyTo)) {
+        const { replyTo: _gone, ...rest } = record;
+        this.messages[index] = rest;
       }
     }
   }

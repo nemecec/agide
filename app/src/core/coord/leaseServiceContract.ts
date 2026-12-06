@@ -1003,6 +1003,106 @@ export function describeLeaseServiceContract(name: string, create: (options?: Le
       });
     });
 
+    describe('forgetting ended leases', () => {
+      it('forgets only what ended before the cutoff, at most the limit, the oldest end first', async () => {
+        const h = setup();
+        h.resources.exclusive('desktop');
+        const first = await granted(h, 's1', one('desktop'));
+        h.service.release(mcp('s1'), first.leaseId);
+        const endedAt = h.clock.now();
+        await h.clock.advance(MINUTE);
+        const second = await granted(h, 's2', one('desktop'));
+        h.service.release(mcp('s2'), second.leaseId);
+        const later = new Date(h.clock.now().getTime() + MINUTE);
+        expect(h.service.forgetEnded(endedAt), 'a cutoff at the end itself keeps the lease').toBe(0);
+        expect(h.service.forgetEnded(later, 1), 'at most the limit').toBe(1);
+        expect(h.service.forgetEnded(new Date(endedAt.getTime() + 1)), 'the oldest end went first').toBe(0);
+        expect(h.service.forgetEnded(later), 'the later end stayed past the limit').toBe(1);
+      });
+
+      it('forgets the oldest end first after the clock steps back', async () => {
+        const h = setup();
+        h.resources.exclusive('desktop');
+        await h.clock.advance(10 * MINUTE);
+        const first = await granted(h, 's1', one('desktop'));
+        h.service.release(mcp('s1'), first.leaseId);
+        h.clock.stepBack(5 * MINUTE);
+        const second = await granted(h, 's2', one('desktop'));
+        h.service.release(mcp('s2'), second.leaseId);
+        const between = new Date(h.clock.now().getTime() + MINUTE);
+        expect(h.service.forgetEnded(between), 'only the lease that ended after the step back is before the cutoff').toBe(1);
+        expect(h.service.forgetEnded(new Date(h.clock.now().getTime() + 10 * MINUTE)), 'then the earlier one').toBe(1);
+      });
+
+      it('the holder reads an ended lease after it is forgotten', async () => {
+        const h = setup();
+        h.resources.exclusive('desktop');
+        const lease = await granted(h, 's1', one('desktop'));
+        const ended = h.service.revoke(lease.leaseId, 'the user needs it');
+        expect(h.service.forgetEnded(new Date(h.clock.now().getTime() + MINUTE)), 'the lease left memory').toBe(1);
+        const read = h.service.status(mcp('s1'), lease.leaseId);
+        expect(read, 'the end as it was').toMatchObject({ state: 'ended', endReason: 'user', endedAt: ended.endedAt, userMessage: 'the user needs it' });
+        expect(h.service.status(ui, lease.leaseId).state, 'the user reads it too').toBe('ended');
+        expect(() => h.service.status(mcp('s2'), lease.leaseId), 'another session').toThrow(expect.objectContaining({ code: 'not_found' }));
+        expect(() => h.service.release(mcp('s2'), lease.leaseId), 'another session releasing').toThrow(expect.objectContaining({ code: 'not_found' }));
+        expect(h.service.release(mcp('s1'), lease.leaseId), 'a release answers with the ended lease').toMatchObject({ state: 'ended', endReason: 'user' });
+        expect(() => h.service.renew(mcp('s1'), lease.leaseId, {}), 'no renewal').toThrow(expect.objectContaining({ code: 'refused' }));
+        expect(() => h.service.revoke(lease.leaseId), 'no second end').toThrow(expect.objectContaining({ code: 'refused' }));
+        expect(h.service.history({ limit: 10 }).map((entry) => entry.leaseId), 'the history lists it').toEqual([lease.leaseId]);
+      });
+
+      it('reads a forgotten lease back with the fields of the lease log only', async () => {
+        const h = setup();
+        h.resources.exclusive('desktop');
+        const lease = await granted(h, 's1', one('desktop'));
+        h.service.renew(mcp('s1'), lease.leaseId, { reportedUse: 1 });
+        h.service.release(mcp('s1'), lease.leaseId);
+        h.service.forgetEnded(new Date(h.clock.now().getTime() + MINUTE));
+        const read = h.service.status(mcp('s1'), lease.leaseId);
+        expect(Object.keys(read).sort(), 'the logged fields').toEqual(['endReason', 'endedAt', 'grantedAt', 'holder', 'leaseId', 'parts', 'reason', 'reportedUse', 'requestedAt', 'state']);
+      });
+
+      it('answers the user releasing a session lease not_found, before and after it is forgotten', async () => {
+        const h = setup();
+        h.resources.exclusive('desktop');
+        const lease = await granted(h, 's1', one('desktop'));
+        h.service.release(mcp('s1'), lease.leaseId);
+        expect(() => h.service.release(ui, lease.leaseId), 'in memory').toThrow(expect.objectContaining({ code: 'not_found' }));
+        h.service.forgetEnded(new Date(h.clock.now().getTime() + MINUTE));
+        expect(() => h.service.release(ui, lease.leaseId), 'forgotten').toThrow(expect.objectContaining({ code: 'not_found' }));
+      });
+
+      it('never forgets a lease that has not ended, whatever the cutoff', async () => {
+        const h = setup();
+        h.resources.exclusive('desktop');
+        h.resources.exclusive('printer');
+        const held = await granted(h, 's1', one('desktop'));
+        const waiting = await queued(h, 's2', one('desktop'));
+        const user = await h.service.acquire(ui, { parts: one('printer'), reason: 'mine', waitSeconds: 0 });
+        expect(h.service.forgetEnded(new Date(h.clock.now().getTime() + 365 * 24 * 60 * MINUTE)), 'nothing ended').toBe(0);
+        expect(
+          [held.leaseId, waiting.leaseId, (user as { lease: Lease }).lease.leaseId].map((id) => h.service.status(ui, id).state),
+          'held, queued, held for the user',
+        ).toEqual(['held', 'queued', 'held']);
+      });
+
+      it('changes no grant and no order when it forgets', async () => {
+        const h = setup();
+        h.resources.exclusive('desktop');
+        h.resources.exclusive('printer');
+        const done = await granted(h, 's3', one('printer'));
+        h.service.release(mcp('s3'), done.leaseId);
+        const held = await granted(h, 's1', one('desktop'));
+        const second = await queued(h, 's2', one('desktop'));
+        const third = await queued(h, 's3', one('desktop'));
+        expect(h.service.forgetEnded(new Date(h.clock.now().getTime() + MINUTE)), 'the printer lease').toBe(1);
+        expect([state(h, 's2', second.leaseId).position, state(h, 's3', third.leaseId).position], 'the order').toEqual([1, 2]);
+        h.service.release(mcp('s1'), held.leaseId);
+        expect(state(h, 's2', second.leaseId).state, 'the head is served').not.toBe('queued');
+        expect(state(h, 's3', third.leaseId).position, 'the next waits first in line').toBe(1);
+      });
+    });
+
     describe('what a caller sees', () => {
       it('shows holders outside the caller\'s folder without session, title or reason', async () => {
         const h = setup();
@@ -1090,6 +1190,25 @@ export function describeLeasesAcrossProfiles(name: string, setup: () => ProfileP
       first.service.release(mcp('s1'), (held as { lease: Lease }).lease.leaseId);
       await second.clock.advance(1_000);
       expect(second.service.status(mcp('s1'), (waiting as { lease: Lease }).lease.leaseId).state, 'offered and claimed in the second profile').toBe('held');
+    });
+
+    it('keeps the locks and the waiting markers when either profile forgets its ended leases', async () => {
+      const { first, second } = prepare();
+      const far = (h: LeaseHarness) => new Date(h.clock.now().getTime() + 365 * 24 * 60 * MINUTE);
+      for (const h of [first, second]) {
+        const done = await h.service.acquire(mcp('s3'), { parts: [{ resourceId: 'printer', amount: 1 }], reason: 'done', waitSeconds: 0 });
+        h.service.release(mcp('s3'), (done as { lease: Lease }).lease.leaseId);
+      }
+      const held = await first.service.acquire(mcp('s1'), { parts: [{ resourceId: 'desktop', amount: 1 }], reason: 'e2e', waitSeconds: 0 });
+      const waiting = await second.service.acquire(mcp('s1'), { parts: [{ resourceId: 'desktop', amount: 1 }], reason: 'e2e', waitSeconds: 0 });
+      await first.clock.advance(1_000);
+      const local = await first.service.acquire(mcp('s2'), { parts: [{ resourceId: 'desktop', amount: 1 }], reason: 'later', waitSeconds: 0 });
+      expect([first.service.forgetEnded(far(first)), second.service.forgetEnded(far(second))], 'one ended lease each').toEqual([1, 1]);
+      expect(second.service.resources({ kind: 'ui' }).find((view) => view.definition.id === 'desktop')?.elsewhere, 'the lock of the first profile').toEqual({ held: true, reserved: 0 });
+      first.service.release(mcp('s1'), (held as { lease: Lease }).lease.leaseId);
+      await second.clock.advance(1_000);
+      expect(second.service.status(mcp('s1'), (waiting as { lease: Lease }).lease.leaseId).state, 'the earlier waiter of the other profile is served').toBe('held');
+      expect(first.service.status(mcp('s2'), (local as { lease: Lease }).lease.leaseId).state, 'the later local request still waits').toBe('queued');
     });
 
     it('sums a counted resource over the profiles', async () => {
@@ -1254,9 +1373,48 @@ export function describeLeasesAcrossProfiles(name: string, setup: () => ProfileP
         await first.clock.advance(1_000);
         const remote = ((await second.service.acquire(mcp('s1'), { parts: desktop, reason: 'e2e', waitSeconds: 0 })) as { lease: Lease }).lease;
         first.service.release(mcp('s1'), held.leaseId);
+        await first.clock.advance(1_000);
         expect((await first.service.acquire(mcp('s2'), { parts: desktop, reason: 'e2e', waitSeconds: 0 })).status, 'a new local request waits behind the other profile').toBe('queued');
         await second.clock.advance(1_000);
         expect(ownOf(second, 's1', remote.leaseId)?.state, 'the other profile offers it to its waiter').toBe('offered');
+      });
+
+      it('grants no new request for a free exclusive resource that an earlier waiter of another profile waits for in a set', async () => {
+        const { first, second } = prepare();
+        const printer = ((await second.service.acquire(mcp('s3'), { parts: [{ resourceId: 'printer', amount: 1 }], reason: 'print', waitSeconds: 0 })) as { lease: Lease }).lease;
+        const both = [{ resourceId: 'desktop', amount: 1 }, { resourceId: 'printer', amount: 1 }];
+        const remote = await second.service.acquire(mcp('s1'), { parts: both, reason: 'e2e', waitSeconds: 0 });
+        expect(remote.status, 'the set waits for the printer').toBe('queued');
+        await first.clock.advance(1_000);
+        const local = await first.service.acquire(mcp('s2'), { parts: desktop, reason: 'later', waitSeconds: 0 });
+        expect(local.status, 'the desktop is free, yet the later request waits behind the earlier set').toBe('queued');
+        second.service.release(mcp('s3'), printer.leaseId);
+        await first.clock.advance(1_000);
+        const set = ownOf(second, 's1', (remote as { lease: Lease }).lease.leaseId);
+        expect(set?.state, 'the earlier set is served first').toBe('offered');
+        expect(ownOf(first, 's2', (local as { lease: Lease }).lease.leaseId)?.state, 'the later request still waits').toBe('queued');
+        second.service.release(mcp('s1'), set?.leaseId ?? '');
+        await first.clock.advance(1_000);
+        expect(ownOf(first, 's2', (local as { lease: Lease }).lease.leaseId)?.state, 'then the later request gets the desktop').toBe('offered');
+      });
+
+      it('grants no new request for an amount that fits while an earlier waiter of another profile waits for more', async () => {
+        const { first, second } = prepare();
+        const held = ((await first.service.acquire(mcp('s1'), { parts: [{ resourceId: 'runs', amount: 2 }], reason: 'tests', waitSeconds: 0 })) as { lease: Lease }).lease;
+        await first.clock.advance(1_000);
+        const remote = await second.service.acquire(mcp('s1'), { parts: [{ resourceId: 'runs', amount: 3 }], reason: 'tests', waitSeconds: 0 });
+        expect(remote.status, 'three do not fit next to two').toBe('queued');
+        await first.clock.advance(1_000);
+        const local = await first.service.acquire(mcp('s2'), { parts: [{ resourceId: 'runs', amount: 1 }], reason: 'later', waitSeconds: 0 });
+        expect(local.status, 'one fits, yet the later request waits behind the earlier one').toBe('queued');
+        first.service.release(mcp('s1'), held.leaseId);
+        await first.clock.advance(1_000);
+        const three = ownOf(second, 's1', (remote as { lease: Lease }).lease.leaseId);
+        expect(three?.state, 'the earlier request is served first').toBe('offered');
+        expect(ownOf(first, 's2', (local as { lease: Lease }).lease.leaseId)?.state, 'the later request still waits').toBe('queued');
+        second.service.release(mcp('s1'), three?.leaseId ?? '');
+        await first.clock.advance(1_000);
+        expect(ownOf(first, 's2', (local as { lease: Lease }).lease.leaseId)?.state, 'then the later request gets its run').toBe('offered');
       });
 
       it('follows a move to the front across profiles: the moved request takes the earliest queue time, and nothing sticks', async () => {

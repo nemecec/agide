@@ -1,0 +1,74 @@
+# Messages between sessions (w-messages)
+
+End: 2026-12-06
+
+The messages between agent sessions of record 0050: sections 5.5 to 5.8, 5.10, 8, 9 and the rows of section 14 that concern
+messages.
+
+## Built
+
+- `core/coord/messages/SqliteMessageService.ts`: the `MessageService` over the tables of migration 1 of module `coord`. A message is a row of `coord_messages` with a row per recipient in `coord_message_recipients` (`unread`, `read`, or `dropped` for a recipient whose unread messages were at the cap); muted senders are rows of `coord_muted_senders`, and `mutedSenders()` lists them in the order they were muted. Messages, read marks and mutes survive a restart. The rate window counts the deliveries of the sender's stored messages in the last ten minutes, recipients left out at the cap excluded, so the window survives a restart too. Retention deletes the messages older than `coord.messages.retentionDays` before every read of the tables (the recipient rows go by cascade; a reply to a deleted message keeps its text and loses `replyTo` through `ON DELETE SET NULL`), so only unread messages inside retention count against the cap; a read deletes the expired messages before it decides whether to wait. `seq` goes on from the largest stored `seq`, read at the start before the startup prune and counted on in memory, so retention never makes a number come back within a run or at the next start; only when retention emptied the table in an earlier run does it start again at 1. The rate window counts every stored delivery sent after the window's start, also those stamped later than now after the clock stepped back. A send stores the message and its recipient rows in one transaction. Subjects, bodies and sender titles are cut on code points, so a cut never splits a surrogate pair; a sender title that cleans to nothing becomes the session id. The `since` filter of the list compares times, also when the query has no milliseconds. A refusal at the rate window never names a negative count, also after the clock stepped back. A `message_read` cancelled at its start or during its wait returns nothing and marks nothing read. A read takes the trust flags before it marks the messages read; a sender whose facts cannot be read is not trusted, and the read goes on. After `dispose` a send is refused and a read returns at once. The waits of `message_read`, the notices and the listeners live in memory. At the start the service queues the message notice for every session that has unread messages; the planner types it at the session's first idle. `sessionRemoved` deletes the session's recipient rows and its mute; the messages it sent stay for the user's list. The coord module calls it at `session.closed`, which removing a session's leaf also emits.
+- `core/coord/messages/scope.ts`: the expansion of an address into recipients, over `messageRelation` of `rules.ts` (the scope table is not copied): replies to a received message, session addresses, and swarm addresses narrowed over the agents in scope, with `outOfScope` as a count and the same `out_of_scope` answer for an unknown and a hidden session or swarm.
+- `core/coord/messages/MessageNotices.ts`: the notice `msgs:<sessionId>` with `source: 'coord'` and the lines of `MESSAGE_LINES`: one record per session, replaced while queued, at most one delivered notice in `MESSAGE_NOTICE_MINUTES`, cancelled by a read and by the removal of the session. A failed delivery does not start the spacing, and a deferred notice waits at most `MESSAGE_NOTICE_MINUTES`, also after the clock stepped back. It has no check of unread messages when a deferred notice fires: a read cancels the deferred notice, so such a check could never decide anything.
+- `core/coord/messages/createMessageService.ts`: builds the stored service. It runs migration 1 of module `coord` first, a step that does nothing once the module has run it (the notes, mounts, inbox and extension stores migrate the same way), since the service reads its tables in its constructor.
+- `core/coord/messages/createMessageHandlers.ts`: the handlers of 5.8. `message_peers`, `message_send` and `message_read` answer agent sessions only (`refused` for the UI). `message_read` returns the text of `renderMessageRead` as a string, which the MCP server passes through as the tool's text: the preamble, the trusted line before the block of a trusted sender, and each message in an untrusted-data block with a new nonce per result. Its wait is capped by `coord.waitSeconds` as well as by the schema's 115 s. `message_peers` refuses while messages are off in the profile, as `message_send` does. `message_list` and `message_mute_sender` are the user's, and the handler refuses a caller that is not the UI (`userOnly`), as the lease commands of the user do: `message_list` answers `{ messages, muted }` (the newest `limit`, default 100, at most 500, of the messages that match `sessionId` and `since`, in `seq` order, and the muted senders in the order muted), `message_mute_sender` answers `{ sessionId, muted }`. `CoordError` maps through `toCommandError`.
+- `main/modules/coordFacts.ts`: `messageFactsOf` gives the title, the status and the leaf of a session, the folder test, and the swarm facts from the swarm manager, read with the UI caller so that every swarm counts whatever its state and number (`list` is called with no practical limit; its default is 20). A swarm agent's facts carry its swarm, name and role, and its swarm's caller as `parentSessionId`; any other session gets as its parent the agent session whose `task_start` created it (`TasksService.startedBy`, `i-coord-contract.md`). `swarm(id)` gives the caller, the definition's `messaging` and the agents that have a session, for every swarm; a swarm that the user started has no caller, and its agents no parent; under `messaging: 'swarm'` they reach each other by session and swarm address. The facts come from a snapshot taken at the first question and dropped by a microtask: one read of the session list, one `tree.list()`, one swarm list and one status per swarm. Every call made before that microtask runs shares the snapshot, which can be more than one operation when several wait in the same microtask queue; a call from a later task (a new command, a timer, an I/O callback) reads fresh. A session's existence, title and status come from the session service on every call (a map lookup), so a session closed while a snapshot is held answers as unknown in the peers and at a send; its leaf and its swarm come from the snapshot. This costs one lookup per call; dropping the snapshot when a session closes would need a subscription to the session events and still leave the leaf and swarm reads of that turn. An unknown session costs the same as a known one out of scope. A failed read of the session, tree or swarm service answers `refused` with a plain message. An agent listed in two swarms belongs to the newest only, the first the manager lists.
+- The indexes `coord_messages_by_reply`, `_by_sent` and `_by_sender` are part of migration 1 of `coordMigrations.ts`.
+
+## Tests
+
+- `SqliteMessageService.test.ts`: `describeMessageServiceContract`, on a database file with the tree, inbox, access and coord migrations; a restart (messages, read marks, mutes and the order survive a reopen of the database; the notice of unread messages is queued at the start and typed at the first idle; the rate window survives; the order goes on after a restart whose prune deletes every message); the tables (the rows of a send, a subject and body cut on characters with `length()` in SQL equal to the limits, retention deleting the rows and nulling a reply's reference, a shorter retention set in the profile, the removal of a session, unmute); the window of a later send counting only the recipients a stored message reached; a read whose sender facts fail returns the messages untrusted and marks them read; waiting reads that return at a removal and at dispose; the startup notice only for sessions with unread messages; a prune of a thousand expired messages in a large table of replies to each other in well under a second.
+- `messageServiceContract.ts`, over both services: besides the cases of c-coord, a swarm the user started under `messaging: 'swarm'` and `'caller'`; the window at exactly ten minutes and after the clock stepped back, with the deliveries stamped later than now still counted; a read that prunes first, a cancelled read, a title that cleans to nothing, a cut on code points of the title, the subject and the body, a `seq` above every one handed out after retention deleted the newest messages, a reply to a pruned message, `since` without milliseconds, the mute of a removed session, the muted senders in order; the notices cancelled by a read and a removal, a failed delivery, a deferred notice after a step back; `dispose` with a deferred notice and a waiting read, leaving no timer. `InMemoryMessageService` follows the same rules: it counts the window from its stored deliveries, a removed session's mute goes, a reply to a pruned message loses `replyTo`, and the cancel, dispose, cut and `since` rules are the stored service's.
+- `createMessageHandlers.test.ts`: input and output of every message command through the command registry: results and outcomes, schema refusals, the error mapping, the text of `message_read` (fixed text when empty, preamble, blocks, order, limit, a new nonce, the profile's wait, a cancelled call), peers, the list with its filters and the muted senders, mute, and the UI and agent boundaries. Security (section 9): a body that forges the trusted line, the preamble and closing tags stays inside its block and a subject stays one line; the trusted line is app text before the block of a trusted sender only; trust does not widen the scope; a hidden session answers exactly as an unknown one and is not listed in the peers; siblings of a swarm without sibling messaging are refused by session and swarm address and reached in a swarm with it.
+- `main/modules/coordFacts.test.ts`: the adapter over fakes of the session, tree, swarm and tasks services: session facts, the agent's swarm and parent, the parent of a task session, the swarm facts, a swarm the user started (facts with no caller, agents with no parent), more swarms than the manager's default list size, the UI view, the scope rule fed by the facts, the reads per operation (one tree scan, one swarm list, one status per swarm, nothing more for an unknown session or swarm), a session closed within one turn answering as an unknown one in the peers and at a send, `refused` when a service cannot be read, fresh reads in a later task, a swarm gone between the list and its status, an agent listed in two swarms, and tree nodes that are not a Claude session leaf.
+
+## Cost of the facts
+
+Measured on the host with a scratch bench over the real `SqliteTreeService` and fakes of the other services, a mean over repeated calls:
+
+| World | `message_peers` | `message_send` to an unknown session | to a session out of scope |
+|---|---|---|---|
+| 200 sessions, 20 swarms | 3.8 ms | 0.67 ms | 0.54 ms |
+| 600 sessions, 100 swarms | 13.7 ms | 1.40 ms | 1.24 ms |
+
+An unknown and an out-of-scope session cost the same: both are one lookup in the session service and lookups in the snapshot.
+
+## Where the build differs from the record
+
+| Item | Record | Built | Reason |
+|---|---|---|---|
+| The rate window | in memory | counted from the stored deliveries, in both services | it survives a restart. Deliveries stamped later than now after the clock stepped back still count, and a removed recipient's deliveries leave the sender's window with its rows |
+| Retention after a restart | the in-memory model keeps messages in memory | the stored service deletes expired rows at the start | raising `retentionDays` after a restart prune does not bring the deleted messages back |
+| `seq` after a restart | increasing | goes on from the largest `seq` stored at the start | when retention emptied the table in an earlier run, `seq` starts again at 1; keeping it then needs a row outside `coord_messages`, a migration change |
+| `message_read` wait | 0 to 115 | capped by `coord.waitSeconds` as well | the profile's one setting for a wait in a call |
+| `message_peers` while messages are off | not stated | `refused` | the same answer as `message_send` |
+
+## Mutation entries
+
+The w-messages entries are in `scripts/mutation-checks.mjs` under the comment `w-messages`, with the test lists `W_MESSAGES_*`; `pnpm mutation 'w-messages '` runs them. None of their test files lies in the folders whose suites signal process groups (`core/isolation`, `core/review/capture`, `core/swarm`), so they run on the host as well as in a container. The `rules` entries run the contract over both message services and fail only the contract cases of a swarm the user started, also with the run limited to them (`-t "swarm the user started"`). The case on the window of a later send kills the entry where the window counts the recipients not reached; the contract cases leave that mutant alone, because the stored window does not change the current send. `MessageNotices` has no entry for a check of unread messages when a deferred notice fires, because it has no such check: a read cancels the deferred notice, so the check could never decide anything.
+
+## Coverage
+
+Measured in the container with `docker-suite.sh --coverage --coverage.include='src/core/coord/messages/**' --coverage.include='src/main/modules/coordFacts.ts'` on `src/core/coord/messages`, `InMemoryMessageService.test.ts` and `coordFacts.test.ts`:
+
+| Path | Statements | Branches | Functions | Lines |
+|---|---|---|---|---|
+| `src/core/coord/messages` | 97.56 | 95.32 | 98.57 | 99 |
+| `SqliteMessageService.ts` | 96.79 | 94.82 | 97.43 | 98.43 |
+| `MessageNotices.ts` | 100 | 100 | 100 | 100 |
+| `createMessageHandlers.ts` | 100 | 92.85 | 100 | 100 |
+| `createMessageService.ts` | 100 | 100 | 100 | 100 |
+| `scope.ts` | 96.15 | 95.45 | 100 | 100 |
+| `text.ts` | 100 | 100 | 100 | 100 |
+| `main/modules/coordFacts.ts` | 100 | 100 | 100 | 100 |
+
+The lines left in `SqliteMessageService.ts` are the rollback of a failed transaction. `vitest.config.ts` has the thresholds `'src/core/coord/messages/**'` (statements 96, branches 90, functions 98, lines 98) and `'src/main/modules/coordFacts.ts'` (100 in every column). `src/core/coord/**` (lines 99) also covers `messages/**`; the directory measures 99 lines alone, at the edge of that glob, so its own line is the one to rely on. The combined run of `i-coord-wrap.md` measured `src/core/coord/messages` at 97.98, 95.32, 100 and 99.
+
+## Gate
+
+| Command | Result |
+|---|---|
+| `pnpm typecheck` | exit 0 |
+| `hygiene.sh` | exit 0 |
+| host vitest of `src/core/coord/messages`, `InMemoryMessageService.test.ts` and `coordFacts.test.ts` | exit 0 |
+| container run of the same paths, with coverage | exit 0, no failures |

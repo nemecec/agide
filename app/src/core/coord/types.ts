@@ -2,6 +2,7 @@ import type { Caller } from '../commands/types';
 import type { Unsubscribe } from '../events/EventBus';
 import type { SessionId, SessionStatus } from '../session/types';
 import type { NodeId } from '../tree/types';
+import type { CoordSettings } from './settings';
 
 /**
  * Agent coordination (0050): leases on shared resources and messages between sessions. Leases live in memory and end with
@@ -157,6 +158,11 @@ export type AcquireResult =
 /** The app note of a request that keeps its place in the queue after the call returned. */
 export const QUEUED_NOTE = 'Others hold this resource. You will be told when it is yours; then call resource_lease_status to take it.';
 
+/** The app note of a request that waits for the first reading of a measured resource, not for a holder. */
+export function noReadingNote(resourceId: ResourceId): string {
+  return `${resourceId} has no reading yet; the request waits until it has one. You will be told when it is yours; then call resource_lease_status to take it.`;
+}
+
 /** The refusal of a holder's request that cannot be granted at once (no waiting while holding). */
 export function heldRefusalMessage(held: readonly ResourceId[], asked: readonly ResourceId[]): string {
   return `You hold ${held.join(', ')}. Release them and acquire them together with ${asked.join(', ')} in one call.`;
@@ -222,14 +228,18 @@ export interface LeaseService {
   resources(caller: Caller): readonly ResourceView[];
   /** Grants at once, or queues and waits up to `waitSeconds` (at most `coord.waitSeconds`) or until the signal aborts. A UI caller acquires for the user. */
   acquire(caller: Caller, input: AcquireInput, signal?: AbortSignal): Promise<AcquireResult>;
-  /** The caller's own lease, also after it ended. Reading an offered lease claims it. A UI caller reads any lease and claims none. */
+  /**
+   * The caller's own lease, also after it ended and after it left memory (`forgetEnded`), for `LEASE_LOG_DAYS`. A lease read back
+   * after it left memory carries only the fields the lease log keeps (no hold, offer or question times). Reading an offered lease
+   * claims it. A UI caller reads any lease and claims none.
+   */
   status(caller: Caller, leaseId: string): Lease;
   /**
    * Extends the hold up to the resource's maximum; refused past `maxHoldMinutes` while a request waits, unless it answers a
    * yield request. A renewal past the maximum holds for at most `defaultHoldMinutes`. Records `reportedUse`.
    */
   renew(caller: Caller, leaseId: string, input: { readonly minutes?: number; readonly reportedUse?: number }): Lease;
-  /** Ends a held lease, or withdraws a queued or offered one. A UI caller releases the user's own leases. */
+  /** Ends a held lease, or withdraws a queued or offered one; an ended lease of the caller's comes back as it is. A UI caller releases the user's own leases. */
   release(caller: Caller, leaseId: string): Lease;
   /** UI only: ends any lease with the reason `user`; the holder is told afterwards. */
   revoke(leaseId: string, message?: string): Lease;
@@ -241,8 +251,13 @@ export interface LeaseService {
   sessionEnded(sessionId: SessionId): void;
   /** The definition is gone: its leases end with `resource_removed`. */
   resourceRemoved(resourceId: ResourceId): void;
-  /** Ended leases, newest first, for the History tab. */
+  /** Ended leases, newest first, for the History tab, also those that left memory. */
   history(query: { readonly since?: string; readonly limit: number }): readonly Lease[];
+  /**
+   * Drops from memory at most `limit` leases that ended before `before`, oldest end first, and returns how many. A lease that has
+   * not ended is never dropped; `status`, `release` and `history` still answer for a dropped lease from the service's archive.
+   */
+  forgetEnded(before: Date, limit?: number): number;
   subscribe(listener: (event: CoordEvent) => void): Unsubscribe;
   /** App quit: app holders end with `app_stopped`, every timer stops, the machine locks of this profile go. */
   dispose(): void;
@@ -411,6 +426,8 @@ export interface MessageService {
   /** UI: the messages in `seq` order, the newest `limit` of those that match. */
   list(query: { readonly sessionId?: SessionId; readonly since?: string; readonly limit: number }): readonly MessageRecord[];
   mute(sessionId: SessionId, muted: boolean): void;
+  /** UI: the senders the user muted, in the order they were muted. */
+  mutedSenders(): readonly SessionId[];
   sessionRemoved(sessionId: SessionId): void;
   /** `coord.message_sent` for each send; no text. */
   subscribe(listener: (event: CoordEvent) => void): Unsubscribe;
@@ -441,7 +458,8 @@ export interface MessageSessionFacts {
 
 export interface SwarmFacts {
   readonly swarmId: string;
-  readonly callerSessionId: SessionId;
+  /** Absent when the user started the swarm. */
+  readonly callerSessionId?: SessionId;
   /** The definition's `messaging`. */
   readonly messaging: 'caller' | 'swarm';
   readonly agents: readonly { readonly sessionId: SessionId; readonly agent: string; readonly role: 'worker' | 'reviewer' | 'mechanical' }[];
@@ -494,7 +512,9 @@ export type CoordEvent =
   /** At most once per poll. */
   | { readonly type: 'coord.figure_changed'; readonly resourceId: ResourceId; readonly value: number; readonly at: string }
   /** No text. */
-  | { readonly type: 'coord.message_sent'; readonly messageId: string; readonly recipients: number };
+  | { readonly type: 'coord.message_sent'; readonly messageId: string; readonly recipients: number }
+  /** The user changed the profile's `coord` settings; the keys whose resolved value changed, no values. */
+  | { readonly type: 'coord.settings_changed'; readonly keys: readonly (keyof CoordSettings)[] };
 
 /** The origins of the inbox items of the module (0050 section 5.10). */
 export const COORD_ORIGINS = { wait: 'coord:wait', floor: 'coord:floor' } as const;

@@ -52,6 +52,8 @@ export interface SrtSettingsInput {
   readonly profileDatabase?: string;
   /** The `profiles` directory of the app root: the session may not read the database of any profile below it (`<id>/data/<name of profileDatabase>`). */
   readonly profilesDirectory?: string;
+  /** The lock directory that the profiles of the machine share (`<app root>/coord/`): the session may read none of its files, those of its own profile included. */
+  readonly machineLockDirectory?: string;
   readonly network: NetworkPolicy;
   readonly home?: string;
   readonly uid?: number;
@@ -84,6 +86,12 @@ function databaseFiles(database: string | undefined): string[] {
   return [...new Set(withResolved(dirname(database)).flatMap((directory) => DATABASE_SUFFIXES.map((suffix) => join(directory, `${name}${suffix}`))))];
 }
 
+/** The lock directory in both spellings, from its parent: the directory itself may not exist yet at the launch. */
+function lockDirectory(directory: string | undefined): string[] {
+  if (directory === undefined) return [];
+  return [...new Set([directory, ...withResolved(dirname(directory)).map((parent) => join(parent, basename(directory)))])];
+}
+
 /**
  * The same files of every profile, as patterns that `srt` reads as globs: a `*` in place of the profile id stands for
  * one name, in both spellings of the profiles directory, so a profile made after the launch is covered as well.
@@ -109,7 +117,12 @@ export function buildSrtSettings(input: SrtSettingsInput): SrtSettings {
     allowPty: true,
     network: { allowedDomains: srtAllowedDomains(input.network), deniedDomains: [], allowLocalBinding: true },
     filesystem: {
-      denyRead: [...(input.extraDenyRead ?? []), ...databaseFiles(input.profileDatabase), ...profileDatabaseFiles(input.profilesDirectory, input.profileDatabase)],
+      denyRead: [
+        ...(input.extraDenyRead ?? []),
+        ...databaseFiles(input.profileDatabase),
+        ...profileDatabaseFiles(input.profilesDirectory, input.profileDatabase),
+        ...lockDirectory(input.machineLockDirectory),
+      ],
       allowRead: [],
       denyWrite: [...new Set(protectedPaths.flatMap(withResolved))],
       allowWrite: [...new Set(writes.flatMap(withResolved))],

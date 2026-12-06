@@ -43,15 +43,17 @@ export interface DialogContentProps extends Omit<ComponentProps<'div'>, 'title' 
   readonly footer?: ReactNode;
   /** Wraps the body and footer in a form, so Enter outside a text area presses the primary button. */
   readonly onSubmit?: (event: FormEvent<HTMLFormElement>) => void;
+  /** Where focus goes when the dialog closes and the element that opened it is gone, for example a row the dialog removed. */
+  readonly fallbackFocus?: () => HTMLElement | null | undefined;
   readonly children: ReactNode;
 }
 
 /**
  * Title, optional description, scrolling body and footer. Focus goes to the element marked `data-autofocus`, or
- * to the first focusable element, and returns to the element that had it before the dialog opened. A press
- * outside does not close it, because a form holds typed values.
+ * to the first focusable element, and returns to the element that had it before the dialog opened, or to
+ * `fallbackFocus` when that element is gone. A press outside does not close it, because a form holds typed values.
  */
-export function DialogContent({ title, meta, description, size = 480, footer, onSubmit, className, children, ...rest }: DialogContentProps) {
+export function DialogContent({ title, meta, description, size = 480, footer, onSubmit, fallbackFocus, className, children, ...rest }: DialogContentProps) {
   const body = useRef<HTMLDivElement>(null);
   const scrolls = useOverflow(body);
   const opener = useRef(document.activeElement);
@@ -79,6 +81,7 @@ export function DialogContent({ title, meta, description, size = 480, footer, on
       onCloseAutoFocus={(event) => {
         event.preventDefault();
         if (opener.current instanceof HTMLElement && opener.current.isConnected) opener.current.focus();
+        else fallbackFocus?.()?.focus();
       }}
     >
       <header className="ui-dialog-header">

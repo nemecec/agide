@@ -11,16 +11,21 @@ const humanise = (segment: string): string => {
   return words === '' ? segment : words.charAt(0).toUpperCase() + words.slice(1);
 };
 
+/** Pane types whose tab title is not their type id in words. */
+const TITLES_BY_TYPE: ReadonlyMap<string, string> = new Map([['agide/coord', 'Resources']]);
+
 const plainTitleOf = (layout: LayoutDocument, id: string): string => {
   const instance = layout.instances[id];
   const config = instance?.config['title'];
   if (typeof config === 'string') return config;
-  return instance === undefined ? id : humanise(instance.type.split('/').at(-1) ?? id);
+  if (instance === undefined) return id;
+  return TITLES_BY_TYPE.get(instance.type) ?? humanise(instance.type.split('/').at(-1) ?? id);
 };
 
 /**
- * The tab title: the instance's `title` config, else the last segment of its type id in words ("Usage ranking"),
- * else its id. Panes that would show the same title get a number so their tabs differ.
+ * The tab title: the instance's `title` config, else the title of its type where that is not the type id in words, else the last
+ * segment of its type id in words ("Usage ranking"), else its id. Panes that would show the same title get a number so their tabs
+ * differ.
  */
 export function titleOf(layout: LayoutDocument, id: string): string {
   const title = plainTitleOf(layout, id);

@@ -15,7 +15,8 @@ export function summaryArgs(): string[] {
     '--no-chrome',
     '--tools', '',
     '--no-session-persistence',
-    '--settings', '{"disableAllHooks":true}',
+    // The run is no session of a profile, so the profile's `coord.cliCrossSession` does not apply: it always refuses the messages of other sessions.
+    '--settings', '{"disableAllHooks":true,"crossSessionInbound":"refuse"}',
     '--output-format', 'json',
   ];
 }

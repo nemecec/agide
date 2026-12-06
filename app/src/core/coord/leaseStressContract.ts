@@ -4,7 +4,7 @@ import type { Notice } from '../inbox/delivery/types';
 import type { FakeCoordWorld, FakeMeasurer, FakeResources } from './fakes';
 import type { MachineEntry, MachineIdentity, MachineLocks } from './machineLocks';
 import type { CoordSettings } from './settings';
-import { CoordError, yieldLines, type AcquireResult, type AppLeases, type CoordClock, type CoordEvent, type LeasePart, type LeaseService, type ResourceDefinition } from './types';
+import { CoordError, yieldLines, type AcquireResult, type AppLeases, type CoordClock, type CoordEvent, type Lease, type LeasePart, type LeaseService, type ResourceDefinition } from './types';
 
 /** One profile of the machine as the stress suite drives it. */
 export interface StressProfile {
@@ -62,7 +62,7 @@ function weights(focused: boolean): readonly (readonly [string, number])[] {
     ['idle', 6], ['busy', 4], ['background', 2], ['claim', 10], ['moveToFront', 5], ['abortCall', 2],
     ['pause', 2], ['resume', 3], ['remove', 1], ['removeDefinitionOnly', 0.7], ['announceRemoval', 0.7], ['restore', 2],
     ['figureSet', 3], ['figureGoneHere', 1], ['figureBack', 2],
-    ['advanceSmall', 8], ['advanceMedium', 3], ['stepBack', 3], ['sweep', 4], ['kill', 1], ['quit', 0.5], ['spawn', 1.5], ['quiet', 3],
+    ['advanceSmall', 8], ['advanceMedium', 3], ['stepBack', 3], ['sweep', 4], ['kill', 1], ['quit', 0.5], ['spawn', 1.5], ['quiet', 3], ['forget', 2], ['readEnded', 2],
   ];
   if (!focused) return base;
   // More moves, clock steps back and single requests; fewer long waits, deaths and removals.
@@ -760,6 +760,30 @@ class Sequence {
       case 'quiet':
         await this.quiet();
         return 'quiet check';
+      case 'forget': {
+        if (profile === undefined) return skip;
+        const before = new Date(this.clock.now().getTime() - Math.floor(r1 * 10 * 60_000));
+        return `${profile.id} forgets ${profile.p.service.forgetEnded(before)} leases that ended before ${before.toISOString()}`;
+      }
+      case 'readEnded': {
+        const lease = pick([...profile.leases.values()].filter((candidate) => candidate.state === 'ended' && candidate.caller !== undefined), r1);
+        if (lease?.caller === undefined) return skip;
+        const caller = lease.caller;
+        const forgotten = r2 < 0.5 ? service.forgetEnded(new Date(this.clock.now().getTime() + 1)) : 0;
+        const reads = (read: () => Lease, who: string): void => {
+          let state: string;
+          try {
+            state = read().state;
+          } catch (error) {
+            state = error instanceof CoordError ? error.code : String(error);
+          }
+          if (state !== 'ended') this.fail('read.ended', `${profile.id}: ${who} reads the ended ${lease.leaseId} as ${state}`);
+        };
+        reads(() => service.status(caller, lease.leaseId), 'the holder');
+        reads(() => service.status({ kind: 'ui' }, lease.leaseId), 'the user');
+        reads(() => service.release(caller, lease.leaseId), 'a release by the holder');
+        return `${profile.id} reads the ended ${lease.leaseId}` + (forgotten > 0 ? ` after forgetting ${forgotten} leases` : '');
+      }
     }
     return skip;
   }
@@ -854,7 +878,8 @@ function numbers(text: string | undefined): number[] | undefined {
  * `AGIDE_STRESS_SEEDS` and `AGIDE_STRESS_SEQUENCES` raise the run; `AGIDE_STRESS_WEIGHTS` picks `default` or `focused` only.
  */
 export function describeLeaseStress(name: string, machine: () => StressMachine, options: LeaseStressOptions): void {
-  const seeds = numbers(process.env.AGIDE_STRESS_SEEDS) ?? options.seeds ?? [31, 34];
+  // Seed 27 with the default weights reaches a request that must be raised to an earlier queued request than the last one.
+  const seeds = numbers(process.env.AGIDE_STRESS_SEEDS) ?? options.seeds ?? [31, 27];
   const sequences = numbers(process.env.AGIDE_STRESS_SEQUENCES)?.[0] ?? options.sequences ?? 150;
   const weightSets = process.env.AGIDE_STRESS_WEIGHTS === 'focused' ? [true] : process.env.AGIDE_STRESS_WEIGHTS === 'default' ? [false] : [false, true];
   describe(`${name} (lease stress)`, () => {

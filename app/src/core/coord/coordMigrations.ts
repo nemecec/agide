@@ -4,8 +4,8 @@ export const COORD_MODULE = 'coord';
 
 /**
  * Module `coord`, migration 1 (0050 section 5.7), after the tree, inbox and access migrations: the resource definitions, the
- * history of ended leases, and the messages between sessions with their deliveries and the muted senders. Leases that have not
- * ended live in memory only.
+ * history of ended leases, the messages between sessions with their deliveries and the muted senders, and the facts the module
+ * keeps about its own rows. Leases that have not ended live in memory only.
  */
 export const coordMigrations: readonly Migration[] = [
   {
@@ -41,6 +41,7 @@ CREATE TABLE coord_lease_log (
   holder_kind TEXT NOT NULL CHECK (holder_kind IN ('session', 'app', 'user')),
   holder_session_id TEXT,
   holder_label TEXT,
+  holder_run_id TEXT,
   reason TEXT NOT NULL CHECK (length(reason) <= 140),
   requested_at TEXT NOT NULL,
   granted_at TEXT,
@@ -48,6 +49,7 @@ CREATE TABLE coord_lease_log (
   end_reason TEXT NOT NULL CHECK (end_reason IN ('released', 'session_ended', 'max_hold', 'idle', 'user',
                                                  'claim_lapsed', 'resource_removed', 'app_stopped', 'holder_lost')),
   reported_use INTEGER CHECK (reported_use IS NULL OR reported_use >= 0),
+  user_message TEXT CHECK (user_message IS NULL OR length(user_message) <= 500),
   CHECK ((holder_kind = 'session') = (holder_session_id IS NOT NULL)),
   CHECK ((holder_kind = 'app') = (holder_label IS NOT NULL)),
   CHECK (granted_at IS NOT NULL OR end_reason IN ('released', 'session_ended', 'claim_lapsed', 'resource_removed', 'user', 'app_stopped'))
@@ -65,6 +67,9 @@ CREATE TABLE coord_messages (
   reply_to TEXT REFERENCES coord_messages(id) ON DELETE SET NULL,
   sent_at TEXT NOT NULL
 );
+CREATE INDEX coord_messages_by_reply ON coord_messages (reply_to);
+CREATE INDEX coord_messages_by_sent ON coord_messages (sent_at);
+CREATE INDEX coord_messages_by_sender ON coord_messages (from_session_id, sent_at);
 
 CREATE TABLE coord_message_recipients (
   message_id TEXT NOT NULL REFERENCES coord_messages(id) ON DELETE CASCADE,
@@ -79,6 +84,11 @@ CREATE INDEX coord_unread ON coord_message_recipients (session_id, state);
 CREATE TABLE coord_muted_senders (
   session_id TEXT PRIMARY KEY,
   created_at TEXT NOT NULL
+);
+
+CREATE TABLE coord_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
 );
 `,
   },

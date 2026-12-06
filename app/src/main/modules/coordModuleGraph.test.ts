@@ -1,20 +1,41 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { COORD_COMMANDS, LEASE_COMMANDS } from '../../core/coord/index';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { COORD_COMMANDS, DEFAULT_COORD_SETTINGS, LEASE_COMMANDS, type CoordCommandId, type MachineLocks } from '../../core/coord/index';
+import { createMachineLocks } from '../../core/coord/lockdir/createMachineLocks';
 import { toolsFrom } from '../../core/mcp/tools';
+import { DEFAULT_PROFILE_ID, FileProfileStore, profilePaths } from '../../core/profile/index';
+import { openStore } from '../../core/store/index';
 import { startAppModules, type AppModules } from '../appForTests';
 
 /**
- * The coordination module as the contracts step leaves it: its place in the module order, the in-memory services over the
- * built-in definitions, and the commands that answer `not_built`. The builders of the leases and the messages replace the
- * services and the answers, and the cases about the `not_built` answers change with them; the place in the order, the tool
- * lists and the parity of the commands stay.
+ * The coordination module in the real module graph: its place in the order of init, the built-in resources of a new profile,
+ * the commands that the lease and message handlers answer, the agent tools of each tool set, the end of every lease when the app
+ * closes and the events that reach the app bus. The handlers' own rules have their tests beside the handlers; here each command
+ * is invoked once to show that the module registers the built handlers.
  */
+
+/** The names of the modules whose `init` ran, in the order they ran. */
+const inits = vi.hoisted(() => {
+  const order: string[] = [];
+  const recorded = <M extends { init: (...args: never[]) => unknown }>(name: string, actual: M): M => ({
+    ...actual,
+    init: (...args: Parameters<M['init']>) => {
+      order.push(name);
+      return actual.init(...args);
+    },
+  });
+  return { order, recorded };
+});
+vi.mock('./session', async (importOriginal) => inits.recorded('session', await importOriginal<typeof import('./session')>()));
+vi.mock('./swarm', async (importOriginal) => inits.recorded('swarm', await importOriginal<typeof import('./swarm')>()));
+vi.mock('./coord', async (importOriginal) => inits.recorded('coord', await importOriginal<typeof import('./coord')>()));
+vi.mock('./review', async (importOriginal) => inits.recorded('review', await importOriginal<typeof import('./review')>()));
 
 let dir: string;
 let app: AppModules | undefined;
+let probe: MachineLocks | undefined;
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'coord-graph-'));
@@ -22,16 +43,43 @@ beforeEach(() => {
 afterEach(async () => {
   await app?.close();
   app = undefined;
+  probe?.dispose();
+  probe = undefined;
   rmSync(dir, { recursive: true, force: true });
 });
 
 const ui = { kind: 'ui' } as const;
 
+/** A valid input for every command; the ids of leases and sessions are unknown, so those commands answer with a typed error. */
+const INPUTS: Readonly<Record<CoordCommandId, unknown>> = {
+  resource_list: {},
+  resource_acquire: { parts: [{ resourceId: 'app-agents', amount: 1 }], reason: 'graph test', waitSeconds: 0 },
+  resource_lease_status: { leaseId: 'unknown-lease' },
+  resource_renew: { leaseId: 'unknown-lease' },
+  resource_release: { leaseId: 'unknown-lease' },
+  resource_lease_revoke: { leaseId: 'unknown-lease' },
+  resource_queue_move: { leaseId: 'unknown-lease' },
+  resource_set_paused: { resourceId: 'app-agents', paused: false },
+  resource_define: { definition: { id: 'graph-device', title: 'Graph device', kind: 'exclusive' } },
+  resource_update: { resourceId: 'graph-device', changes: { title: 'Graph device, renamed' } },
+  resource_delete: { resourceId: 'graph-device' },
+  resource_reorder: { resourceIds: ['app-agents', 'disk-home'] },
+  resource_set_builtin: { resourceId: 'docker-disk', on: false },
+  coord_settings: {},
+  coord_settings_set: {},
+  coord_lease_log: {},
+  message_peers: {},
+  message_send: { to: { session: 'unknown-session' }, subject: 'graph test', body: 'body' },
+  message_read: {},
+  message_list: {},
+  message_mute_sender: { sessionId: 'unknown-session', muted: false },
+};
+
 describe('the coordination module in the real module graph', () => {
-  it('provides its service after swarm and right before review', async () => {
+  it('starts after session and swarm and before review', async () => {
+    inits.order.length = 0;
     app = await startAppModules({ dataDir: dir });
-    const keys = Object.keys(app.services);
-    expect(keys.slice(keys.indexOf('swarm'), keys.indexOf('swarm') + 3), 'swarm, coord, review').toEqual(['swarm', 'coord', 'review']);
+    expect(inits.order, 'the order in which the modules ran their init').toEqual(['session', 'swarm', 'coord', 'review']);
   });
 
   it('lists the built-in resources that are on by default for the user', async () => {
@@ -39,11 +87,31 @@ describe('the coordination module in the real module graph', () => {
     expect(app.services.coord.leases.resources(ui).map((view) => view.definition.id), 'free disk and the app-started count').toEqual(['disk-home', 'app-agents']);
   });
 
-  it('registers every command, answering not_built', async () => {
+  it('registers every command with its built handler', async () => {
     app = await startAppModules({ dataDir: dir });
-    for (const id of Object.keys(COORD_COMMANDS)) expect(app.commands.get(id), `${id} is registered`).toBeDefined();
-    expect(await app.commands.invoke('resource_list', {}, ui), 'the lease commands').toMatchObject({ ok: false, error: { code: 'not_built' } });
-    expect(await app.commands.invoke('message_list', {}, ui), 'the message commands').toMatchObject({ ok: false, error: { code: 'not_built' } });
+    expect(Object.keys(INPUTS).sort(), 'an input for every command of the registry').toEqual(Object.keys(COORD_COMMANDS).sort());
+    for (const [id, input] of Object.entries(INPUTS)) {
+      expect(app.commands.get(id), `${id} is registered`).toBeDefined();
+      const result = await app.commands.invoke(id, input, ui);
+      if (!result.ok) {
+        expect(result.error.code, `${id} answers the user with a typed error of its handler`).not.toBe('not_built');
+        expect(result.error.code, `${id} accepts its input`).not.toBe('invalid_input');
+      }
+    }
+  });
+
+  it('answers the reads of the user with the state of a new profile', async () => {
+    app = await startAppModules({ dataDir: dir });
+    const list = await app.commands.invoke('resource_list', {}, ui);
+    expect(list.ok, 'resource_list answers').toBe(true);
+    const resources = list.ok ? (list.value as { resources: { definition: { id: string } }[] }).resources : [];
+    expect(
+      resources.map((view) => view.definition.id),
+      'resource_list answers the built-in resources',
+    ).toEqual(['disk-home', 'app-agents']);
+    expect(await app.commands.invoke('coord_settings', {}, ui), 'coord_settings answers the resolved settings').toEqual({ ok: true, value: { settings: DEFAULT_COORD_SETTINGS } });
+    expect(await app.commands.invoke('message_list', {}, ui), 'message_list answers no messages and no muted senders').toEqual({ ok: true, value: { messages: [], muted: [] } });
+    expect(await app.commands.invoke('coord_lease_log', {}, ui), 'coord_lease_log answers an empty history').toEqual({ ok: true, value: { leases: [] } });
   });
 
   it('offers the agent tools to default and worker sessions and none to reviewers, and never the commands of the user', async () => {
@@ -64,6 +132,31 @@ describe('the coordination module in the real module graph', () => {
     expect(Object.keys(LEASE_COMMANDS), 'the lease table').toContain('resource_define');
   });
 
+  it('ends every lease when the app closes: the history holds them as app_stopped and the lock directory keeps no row of the profile', async () => {
+    const root = join(dir, 'app-root');
+    new FileProfileStore({ root, ownerId: DEFAULT_PROFILE_ID }).create({ id: DEFAULT_PROFILE_ID, name: 'Default', colour: '#5b7fa6' });
+    const dbPath = join(dir, 'app.db');
+    app = await startAppModules({ dbPath, dataDir: profilePaths(root, DEFAULT_PROFILE_ID).data, profile: { root, id: DEFAULT_PROFILE_ID } });
+    probe = createMachineLocks({ profile: { root, id: 'probe' }, dataDir: join(dir, 'probe-data') });
+    for (const id of ['graph-desktop', 'graph-phone']) expect((await app.commands.invoke('resource_define', { definition: { id, title: id, kind: 'exclusive' } }, ui)).ok, `${id} defined`).toBe(true);
+    expect(await app.commands.invoke('resource_acquire', { parts: [{ resourceId: 'graph-desktop', amount: 1 }], reason: 'graph test', waitSeconds: 0 }, ui), 'the user holds one').toMatchObject({ ok: true, value: { status: 'granted' } });
+    await app.services.coord.appLeases.acquire('review-check', 'run-1', [{ resourceId: 'graph-phone', amount: 1 }], new AbortController().signal);
+    const rowsOfProfile = () => probe!.entries().filter((entry) => entry.profileId === DEFAULT_PROFILE_ID).map((entry) => entry.resourceId);
+    expect(rowsOfProfile().sort(), 'both hold their machine locks').toEqual(['graph-desktop', 'graph-phone']);
+    await app.close();
+    app = undefined;
+    const db = openStore(dbPath);
+    try {
+      expect(db.prepare('SELECT holder_kind, end_reason FROM coord_lease_log ORDER BY holder_kind').all(), 'both written as ended by the quit').toEqual([
+        { holder_kind: 'app', end_reason: 'app_stopped' },
+        { holder_kind: 'user', end_reason: 'app_stopped' },
+      ]);
+    } finally {
+      db.close();
+    }
+    expect(rowsOfProfile(), 'the rows of the profile went with it').toEqual([]);
+  });
+
   it('forwards the events of the services to the app bus', async () => {
     app = await startAppModules({ dataDir: dir });
     const events: string[] = [];
@@ -73,7 +166,7 @@ describe('the coordination module in the real module graph', () => {
     const controller = new AbortController();
     const request = app.services.coord.appLeases.acquire('review-check', 'run-1', [{ resourceId: 'disk-home', amount: 1 }], controller.signal);
     controller.abort();
-    await expect(request, 'no figure is measured, so the app request waits until the abort').rejects.toBeDefined();
+    await expect(request, 'the first disk reading has not come in, so the app request waits until the abort').rejects.toBeDefined();
     expect(events, 'lease events reached the bus').toContain('coord.lease_changed');
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ANTHROPIC_HOSTS, buildSrtSettings, buildToolSrtSettings, claudeTempDir, DEVELOPMENT_HOSTS, srtAllowedDomains } from './srtSettings';
@@ -62,6 +62,39 @@ describe('buildSrtSettings', () => {
       const patterns = (root: string): string[] => ['app.db', 'app.db-wal', 'app.db-shm', 'app.db-journal'].map((name) => join(root, 'profiles', '*', 'data', name));
       expect(denyRead, 'a pattern for each file of a database of any profile, under the spelling given and under the real directory').toEqual(expect.arrayContaining([...patterns(dir), ...patterns(realpathSync(dir))]));
       expect(buildSrtSettings({ ...base, profilesDirectory: join(dir, 'profiles') }).filesystem.denyRead, 'no pattern without the name of the database').toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('denies reading the lock directory of the machine, in both spellings, for a session of any profile, and not the paths beside it', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'srt-coord-'));
+    const root = join(dir, 'root');
+    mkdirSync(join(root, 'coord'), { recursive: true });
+    try {
+      const lockDirectory = join(root, 'coord');
+      const sessionOf = (profileId: string): readonly string[] =>
+        buildSrtSettings({ ...base, profileDatabase: join(root, 'profiles', profileId, 'data', 'app.db'), profilesDirectory: join(root, 'profiles'), machineLockDirectory: lockDirectory }).filesystem.denyRead;
+      for (const profileId of ['default', 'work']) {
+        expect(sessionOf(profileId), `the lock directory for a session of profile ${profileId}`).toEqual(expect.arrayContaining([lockDirectory, join(realpathSync(root), 'coord')]));
+      }
+      const beside = [join(root, 'coord-notes'), join(root, 'registry'), root];
+      expect(beside.filter((path) => sessionOf('default').includes(path)), 'no path beside the lock directory and not the app root').toEqual([]);
+      expect(buildSrtSettings(base).filesystem.denyRead, 'nothing without the directory').toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('denies both spellings of the lock directory under an app root that is a link, before the directory exists', () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'srt-coord-link-')));
+    const target = join(dir, 'target');
+    mkdirSync(target);
+    const linked = join(dir, 'linked');
+    symlinkSync(target, linked);
+    try {
+      const { denyRead } = buildSrtSettings({ ...base, machineLockDirectory: join(linked, 'coord') }).filesystem;
+      expect([existsSync(join(target, 'coord')), denyRead], 'the spelling through the link and the resolved one').toEqual([false, [join(linked, 'coord'), join(target, 'coord')]]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

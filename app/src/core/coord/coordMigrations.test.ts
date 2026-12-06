@@ -61,13 +61,15 @@ const LEASE = {
   ended_at: AT,
   end_reason: 'released',
   reported_use: null,
+  holder_run_id: null,
+  user_message: null,
 };
 
 function insertLease(db: Database, change: Record<string, unknown> = {}): void {
   const row = { ...LEASE, ...change };
   db.prepare(
-    `INSERT INTO coord_lease_log (lease_id, parts, holder_kind, holder_session_id, holder_label, reason, requested_at, granted_at, ended_at, end_reason, reported_use)
-     VALUES (:lease_id, :parts, :holder_kind, :holder_session_id, :holder_label, :reason, :requested_at, :granted_at, :ended_at, :end_reason, :reported_use)`,
+    `INSERT INTO coord_lease_log (lease_id, parts, holder_kind, holder_session_id, holder_label, holder_run_id, reason, requested_at, granted_at, ended_at, end_reason, reported_use, user_message)
+     VALUES (:lease_id, :parts, :holder_kind, :holder_session_id, :holder_label, :holder_run_id, :reason, :requested_at, :granted_at, :ended_at, :end_reason, :reported_use, :user_message)`,
   ).run(row as never);
 }
 
@@ -149,7 +151,8 @@ describe('coord migration 1: the lease log', () => {
     expect(taken((db) => insertLease(db)), 'a released session lease').toBe(true);
     expect(taken((db) => insertLease(db, { granted_at: null, end_reason: 'claim_lapsed' })), 'a lapsed offer').toBe(true);
     expect(taken((db) => insertLease(db, { granted_at: null, end_reason: 'released' })), 'a withdrawn request').toBe(true);
-    expect(taken((db) => insertLease(db, { holder_kind: 'app', holder_session_id: null, holder_label: 'review-check', end_reason: 'app_stopped', granted_at: null })), 'a stopped app request').toBe(true);
+    expect(taken((db) => insertLease(db, { holder_kind: 'app', holder_session_id: null, holder_label: 'review-check', holder_run_id: 'run-1', end_reason: 'app_stopped', granted_at: null })), 'a stopped app request').toBe(true);
+    expect(taken((db) => insertLease(db, { holder_kind: 'user', holder_session_id: null, end_reason: 'user', user_message: 'm'.repeat(500) })), 'a message of the longest length').toBe(true);
     expect(taken((db) => insertLease(db, { end_reason: 'holder_lost' })), 'a lost holder').toBe(true);
   });
 
@@ -162,6 +165,7 @@ describe('coord migration 1: the lease log', () => {
     ['a negative use', { reported_use: -1 }],
     ['parts that are not JSON', { parts: 'disk' }],
     ['a reason over 140 characters', { reason: 'r'.repeat(141) }],
+    ['a user message over 500 characters', { user_message: 'm'.repeat(501) }],
   ])('refuses %s', (_name, change) => {
     expect(taken((db) => insertLease(db, change)), 'refused').toBe(false);
   });
@@ -202,5 +206,17 @@ describe('coord migration 1: messages', () => {
 
   it('keeps the muted senders by session', () => {
     expect(taken((db) => db.prepare("INSERT INTO coord_muted_senders (session_id, created_at) VALUES ('s1', ?)").run(AT)), 'a muted sender').toBe(true);
+  });
+
+  it('keeps one value per key of the module', () => {
+    expect(taken((db) => db.prepare("INSERT INTO coord_meta (key, value) VALUES ('builtins', '1')").run()), 'a value').toBe(true);
+    expect(taken((db) => db.prepare("INSERT INTO coord_meta (key, value) VALUES ('builtins', NULL)").run()), 'no value').toBe(false);
+    expect(
+      taken((db) => {
+        db.prepare("INSERT INTO coord_meta (key, value) VALUES ('builtins', '1')").run();
+        db.prepare("INSERT INTO coord_meta (key, value) VALUES ('builtins', '2')").run();
+      }),
+      'a second value of a key',
+    ).toBe(false);
   });
 });

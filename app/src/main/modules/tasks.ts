@@ -212,7 +212,7 @@ export function init(
   ];
 
   return {
-    service: { starter, directories, setSpawnContext: (context) => starter.setSpawnContext(context) },
+    service: { starter, directories, setSpawnContext: (context) => starter.setSpawnContext(context), startedBy: (sessionId) => store.startedBy(sessionId) },
     dispose: () => {
       for (const off of [...unregister, unsubscribe, unregisterLaunch]) off();
       trust.dispose();

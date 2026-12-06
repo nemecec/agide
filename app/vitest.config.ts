@@ -41,6 +41,8 @@ export default defineConfig({
         'src/core/browser/extensions/install/{browserFolderFixture,verifiedContentsFixture}.ts',
         'src/core/agents/agentStoreContract.ts',
         'src/core/coord/{leaseServiceContract,leaseStressContract,messageServiceContract,machineLocksContract,fakes}.ts',
+        // Test support of the lease service and the lock directory.
+        'src/core/coord/{leases/testing,lockdir/lockdirTestKit}.ts',
         // Test doubles, contracts and fixtures of the review ladder.
         'src/core/review/fakes/**',
         'src/core/review/base/baseChecksContract.ts',
@@ -54,6 +56,7 @@ export default defineConfig({
         // Electron wiring of the appearance adapter; the end-to-end theme tests cover it.
         'src/main/appearanceIpc.ts',
         'src/renderer/testing/**',
+        'src/renderer/panes/coord/testing/**',
         // The Monaco entry points that only the bundle loads (the chunk and its workers), and files of types and re-exports.
         'src/renderer/editor/{monacoModules,monacoWorkers,index,types}.ts',
       ],
@@ -76,6 +79,9 @@ export default defineConfig({
         'src/core/notes/**': { statements: 94, branches: 88, functions: 95, lines: 96 },
         'src/core/mounts/**': { statements: 95, branches: 90, functions: 97, lines: 96 },
         'src/core/coord/**': { statements: 96, branches: 90, functions: 98, lines: 99 },
+        'src/core/coord/messages/**': { statements: 96, branches: 90, functions: 98, lines: 98 },
+        'src/main/modules/coordFacts.ts': { statements: 100, branches: 100, functions: 100, lines: 100 },
+        'src/renderer/panes/{coord/**,settings/ResourcesSection.tsx,settings/resources/**,tree/LeaseChip.tsx}': { statements: 94, branches: 88, functions: 93, lines: 95 },
         'src/renderer/panes/notes/**': { statements: 93, branches: 82, functions: 96, lines: 95 },
         'src/renderer/panes/mounts/**': { statements: 95, branches: 88, functions: 95, lines: 98 },
         'src/renderer/editor/**': { statements: 97, branches: 93, functions: 94, lines: 98 },

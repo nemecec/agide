@@ -254,6 +254,74 @@ describe('review module in the real module graph', () => {
     expect(await app.services.review.manager.mergeGate(swarmId).open, 'nothing left to merge keeps the gate open').toBe(true);
   });
 
+  it('books the free disk of each check run as review-check through the lease service of the profile, and waits while disk-home is paused', async () => {
+    const repo = join(taskBase, 'repo');
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, env: { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't.invalid', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't.invalid' }, encoding: 'utf8' }).trim();
+    mkdirSync(join(repo, '.agide'), { recursive: true });
+    git('init', '-q', '-b', 'main');
+    writeFileSync(join(repo, 'a.txt'), 'one\n');
+    writeFileSync(join(repo, '.agide', 'review-policy.json'), JSON.stringify({ version: 1, check: { command: ['true'] } }));
+    git('add', '-A');
+    git('commit', '-q', '-m', 'base');
+    app = await startAppModules({ dataDir: dir });
+    app.services.profile.store.updateSettings(app.services.profile.id, { review: { checkDiskMiB: 1_024 } } as never);
+    const { leases } = app.services.coord;
+    leases.setPaused('disk-home', true);
+    const started = (await invoke('swarm_start', { definition: { version: 1, goal: 'booked check', repository: { path: repo, base: 'main' }, budget: { usdTotal: 2 }, agents: [{ name: 'worker', workspace: 'worktree', prompt: '/sleep 600\n/text done' }] } })) as { ok: boolean; value: { swarmId: string } };
+    const swarmId = started.value.swarmId;
+    const cwd = await until(() => app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).agents[0]?.cwd, 'the worktree');
+    writeFileSync(join(cwd, 'b.ts'), 'export const work = 1;\n');
+    const { store } = app.services.review;
+    const unit = await until(() => store.list({ swarmId })[0], 'the capture');
+    const waiting = await until(() => leases.waiting().find((lease) => lease.holder.kind === 'app'), 'the request of the check');
+    expect([waiting.holder, waiting.parts], 'the check waits for its disk as review-check').toMatchObject([{ kind: 'app', label: 'review-check' }, [{ resourceId: 'disk-home', amount: 1_024 }]]);
+    expect(store.checks(unit.id).some((check) => check.outcome !== 'running'), 'no check ended while it waits').toBe(false);
+    leases.setPaused('disk-home', false);
+    await until(() => (store.checks(unit.id).length > 0 && store.checks(unit.id).every((check) => check.outcome !== 'running') ? true : undefined), 'the check');
+    const booked = await until(() => leases.history({ limit: 20 }).find((lease) => lease.holder.kind === 'app'), 'the ended lease of the check');
+    expect([booked.endReason, booked.grantedAt !== undefined], 'the check held its disk and released it at its end').toEqual(['released', true]);
+  });
+
+  it('runs the check of a capture without a booking when the review module gets no coord service', async () => {
+    const leaseServices: { waiting(): readonly { holder: { kind: string } }[]; history(query: { limit: number }): readonly { holder: { kind: string } }[] }[] = [];
+    vi.resetModules();
+    vi.doMock('./coord', async (importOriginal) => {
+      const original = await importOriginal<typeof import('./coord')>();
+      const init: typeof original.init = (...args) => {
+        const handle = original.init(...args);
+        leaseServices.push(handle.service.leases);
+        return { ...handle, service: undefined as never };
+      };
+      return { ...original, init };
+    });
+    try {
+      const { startAppModules: startWithoutCoord } = await import('../appForTests');
+      const repo = join(taskBase, 'repo');
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, env: { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't.invalid', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't.invalid' }, encoding: 'utf8' }).trim();
+      mkdirSync(join(repo, '.agide'), { recursive: true });
+      git('init', '-q', '-b', 'main');
+      writeFileSync(join(repo, 'a.txt'), 'one\n');
+      writeFileSync(join(repo, '.agide', 'review-policy.json'), JSON.stringify({ version: 1, check: { command: ['true'] } }));
+      git('add', '-A');
+      git('commit', '-q', '-m', 'base');
+      app = await startWithoutCoord({ dataDir: dir });
+      expect([app.services.coord, leaseServices.length], 'the review module is built without a coord service').toEqual([undefined, 1]);
+      const started = (await invoke('swarm_start', { definition: { version: 1, goal: 'unbooked check', repository: { path: repo, base: 'main' }, budget: { usdTotal: 2 }, agents: [{ name: 'worker', workspace: 'worktree', prompt: '/sleep 600\n/text done' }] } })) as { ok: boolean; value: { swarmId: string } };
+      const swarmId = started.value.swarmId;
+      const cwd = await until(() => app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).agents[0]?.cwd, 'the worktree');
+      writeFileSync(join(cwd, 'b.ts'), 'export const work = 1;\n');
+      const { store } = app.services.review;
+      const unit = await until(() => store.list({ swarmId })[0], 'the capture');
+      const ended = await until(() => (store.checks(unit.id).length > 0 && store.checks(unit.id).every((check) => check.outcome !== 'running') ? store.checks(unit.id) : undefined), 'the check');
+      expect(ended.map((check) => check.notRunReason ?? '').filter((reason) => reason.includes('free disk')), 'no check ended over a booking').toEqual([]);
+      const leases = leaseServices[0]!;
+      expect([...leases.waiting(), ...leases.history({ limit: 20 })].filter((lease) => lease.holder.kind === 'app'), 'the check asked the lease service for nothing').toEqual([]);
+    } finally {
+      vi.doUnmock('./coord');
+      vi.resetModules();
+    }
+  });
+
   it.each([
     ['a local profile with the Bash sandbox on', { permissions: { defaultMode: 'auto', network: { bashSandbox: true, allow: [], deny: [] }, trustAppCreatedFolders: false } }],
     ['the srt provider without the Bash sandbox', { isolation: { provider: 'srt' }, permissions: { defaultMode: 'auto', network: { bashSandbox: false, allow: [], deny: [] }, trustAppCreatedFolders: false } }],

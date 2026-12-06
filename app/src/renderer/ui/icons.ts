@@ -175,6 +175,14 @@ export const PANE_ICONS = {
 } as const;
 export type PaneKind = keyof typeof PANE_ICONS;
 
+/** The lease glyphs of the coordination pane and the lease chip of a session leaf. */
+export const COORD_ICONS = {
+  holds: spec(Lock, 'Holds a lease'),
+  waits: spec(Clock, 'Waits for a lease'),
+  hold: spec(Hand, 'Hold for me'),
+} as const;
+export type CoordIconKind = keyof typeof COORD_ICONS;
+
 export const STATUS_ICONS = {
   busy: spec(LoaderCircle, 'Busy'),
   waiting: spec(MessageCircleQuestionMark, 'Waiting'),

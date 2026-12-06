@@ -31,6 +31,7 @@
     "e2e:real-claude-m3": "electron-vite build && node scripts/e2e-real-claude-m3.mjs",
     "e2e:real-notes": "electron-vite build && node scripts/e2e-real-notes.mjs",
     "e2e:real-review-threads": "electron-vite build && node scripts/e2e-real-review-threads.mjs",
+    "e2e:real-coord": "electron-vite build && node scripts/e2e-real-coord.mjs",
     "check": "pnpm typecheck && pnpm test && pnpm e2e"
   },
   "dependencies": {

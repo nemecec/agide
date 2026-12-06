@@ -6,7 +6,21 @@ import { COORD_COMMAND_INPUTS, COORD_COMMANDS, LEASE_COMMANDS, MESSAGE_COMMANDS,
 import { CoordError, endLines, holdEndLines, MESSAGE_LINES, messageRecordId, offerLines, yieldLines, yieldRecordId } from './types';
 
 const AGENT_TOOLS = ['resource_list', 'resource_acquire', 'resource_lease_status', 'resource_renew', 'resource_release', 'message_peers', 'message_send', 'message_read'];
-const USER_ONLY = ['resource_lease_revoke', 'resource_queue_move', 'resource_set_paused', 'resource_define', 'resource_update', 'resource_delete', 'resource_reorder', 'coord_lease_log', 'message_list', 'message_mute_sender'];
+const USER_ONLY = [
+  'resource_lease_revoke',
+  'resource_queue_move',
+  'resource_set_paused',
+  'resource_define',
+  'resource_update',
+  'resource_delete',
+  'resource_reorder',
+  'resource_set_builtin',
+  'coord_settings',
+  'coord_settings_set',
+  'coord_lease_log',
+  'message_list',
+  'message_mute_sender',
+];
 
 describe('coordination commands', () => {
   it('make the tools of 0050 section 5.8 for the default and worker sets and none for reviewers', () => {
@@ -96,6 +110,8 @@ function sample(id: string): Record<string, unknown> {
       return { resourceId: 'desk' };
     case 'resource_reorder':
       return { resourceIds: ['desk'] };
+    case 'resource_set_builtin':
+      return { resourceId: 'docker-disk', on: true };
     case 'message_mute_sender':
       return { sessionId: 's', muted: true };
     default:

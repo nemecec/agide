@@ -118,6 +118,8 @@ export interface PtySessionServiceOptions {
    * launch, and records the inspector's decision on each `PreToolUse` that arrives over `http`.
    */
   readonly gates?: GateRecorder & { set(sessionId: SessionId, gate: unknown): void; forget(sessionId: SessionId): void };
+  /** The profile's `coord.cliCrossSession`, read before every launch: true keeps the CLI's own channel between sessions open. Defaults to closed. */
+  readonly cliCrossSession?: () => boolean;
 }
 
 /** What a launch context tells contributors beyond `LaunchContext`: the hook transport of the session (0043 section 4.1). */
@@ -489,6 +491,7 @@ export class PtySessionService implements SessionService {
         settings: merged.settings,
         replacesBaseHooks: merged.replacesBaseHooks,
         extraArgs: [...merged.args, ...((await this.options.extraArgs?.(info)) ?? [])],
+        cliCrossSession: this.options.cliCrossSession?.() ?? false,
         ...(delivery.kind === 'http'
           ? {
               httpHooks: httpHookEntries({ url: delivery.url, token: delivery.token }, hookSettings),

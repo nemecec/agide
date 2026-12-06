@@ -18,6 +18,11 @@ describe('titleOf', () => {
     expect(titleOf(layout, 'unknown'), 'unknown instance').toBe('unknown');
   });
 
+  it('names the resources pane by its title, not by its type id', () => {
+    const layout = { ...SESSION_PRESET, instances: { a: { ...SESSION_PRESET.instances['tree']!, type: 'agide/coord', config: {} }, b: { ...SESSION_PRESET.instances['tree']!, type: 'agide/coord', config: { title: 'Shared' } } } };
+    expect([titleOf(layout, 'a'), titleOf(layout, 'b')], 'a pane without a title config, and one with it').toEqual(['Resources', 'Shared']);
+  });
+
   it('numbers panes that would otherwise show the same title', () => {
     const surface = { ...SESSION_PRESET.instances['tree']!, type: 'agide/surface-host', config: {} };
     const layout = { ...SESSION_PRESET, instances: { a: surface, b: surface, c: { ...surface, type: 'agide/usage-ranking' } } };

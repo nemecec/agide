@@ -23,6 +23,8 @@ export interface ProviderSetup {
   readonly profileDatabase?: string;
   /** The `profiles` directory of the app root: an srt session may not read the database of any profile. */
   readonly profilesDirectory?: string;
+  /** The lock directory of the machine, which an srt session may not read. */
+  readonly machineLockDirectory?: string;
   /** The profile's Bash sandbox: while it is on, the local provider records its launches in `host.writable`. */
   readonly bashSandbox?: () => boolean;
   /**
@@ -57,6 +59,7 @@ export function buildIsolatingProvider(id: ProviderId, setup: ProviderSetup, opt
       ...(options.extraDenyRead === undefined ? {} : { extraDenyRead: options.extraDenyRead }),
       ...(setup.profileDatabase === undefined ? {} : { profileDatabase: setup.profileDatabase }),
       ...(setup.profilesDirectory === undefined ? {} : { profilesDirectory: setup.profilesDirectory }),
+      ...(setup.machineLockDirectory === undefined ? {} : { machineLockDirectory: setup.machineLockDirectory }),
     });
   }
   if (id !== 'container') throw new IsolationError('unsupported', `the isolation provider ${id} is not built from options`);

@@ -104,7 +104,7 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   const tasks = keep(tasksModule.init(ctx, { tree, sessions, profile, permissions, inbox, browser, launch, agents }));
   const swarm = keep(swarmModule.init(ctx, { tree, sessions, profile, permissions, inbox, agents, tasks, launch, streams, mcp }));
   const coord = keep(coordModule.init(ctx, { tree, profile, sessions, inbox, mcp, delivery, agents, swarm, tasks }));
-  const review = keep(reviewModule.init(ctx, { tree, sessions, profile, inbox, mcp, swarm }));
+  const review = keep(reviewModule.init(ctx, { tree, sessions, profile, inbox, mcp, swarm, coord }));
   const notes = keep(notesModule.init(ctx, { tree, profile, inbox, access, mcp, browser, sessions, removal }));
   const mounts = keep(mountsModule.init(ctx, { tree, profile, access, mcp, browser, sessions }));
   const files = keep(filesModule.init(ctx, { profile, swarm, mounts, fs: filesModule.worktreeFs() }));

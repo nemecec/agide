@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ACTION_ICONS, INBOX_KIND_ICONS, MOUNT_ENTRY_ICONS, NOTE_ICONS, PANE_ICONS, REVIEW_ICONS, STATUS_ICONS, STATUS_TONES, SURFACE_ICONS, THEME_ICONS, TONE_ICONS, type IconSpec } from './icons';
+import { ACTION_ICONS, COORD_ICONS, INBOX_KIND_ICONS, MOUNT_ENTRY_ICONS, NOTE_ICONS, PANE_ICONS, REVIEW_ICONS, STATUS_ICONS, STATUS_TONES, SURFACE_ICONS, THEME_ICONS, TONE_ICONS, type IconSpec } from './icons';
 
 const groups: Record<string, Record<string, IconSpec>> = {
   surfaces: SURFACE_ICONS,
@@ -12,6 +12,7 @@ const groups: Record<string, Record<string, IconSpec>> = {
   'mount entries': MOUNT_ENTRY_ICONS,
   'note pane': NOTE_ICONS,
   'review diff': REVIEW_ICONS,
+  coordination: COORD_ICONS,
 };
 
 describe('icon mapping', () => {
@@ -32,6 +33,11 @@ describe('icon mapping', () => {
   it('draws each status with its own shape, so a status never rests on colour alone', () => {
     const glyphs = Object.values(STATUS_ICONS).map((spec) => spec.icon);
     expect(new Set(glyphs).size, 'no two statuses share a glyph').toBe(glyphs.length);
+  });
+
+  it('draws holding, waiting and holding for the user each with its own shape', () => {
+    const glyphs = Object.values(COORD_ICONS).map((spec) => spec.icon);
+    expect(new Set(glyphs).size, 'no two lease glyphs are the same').toBe(glyphs.length);
   });
 
   it('keeps the failure kind of the inbox apart from the failed status by shape', () => {

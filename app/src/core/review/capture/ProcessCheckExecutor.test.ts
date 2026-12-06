@@ -17,6 +17,11 @@ import { maxRung } from '../rungs';
 import { assess } from '../rules/ruleFixtures';
 import type { CheckProcesses, SweepOutcome } from './ProcessSweep';
 import { IsolationError, type PtyCommand, type ToolLaunch } from '../../isolation/types';
+import { FakeClock, FakeCoordWorld, FakeMeasurer, FakeResources } from '../../coord/fakes';
+import { InMemoryLeaseService } from '../../coord/InMemoryLeaseService';
+import { DEFAULT_COORD_SETTINGS } from '../../coord/settings';
+import type { AppLeases } from '../../coord/types';
+import { InMemoryNoticeDelivery } from '../../inbox/delivery/InMemoryNoticeDelivery';
 
 let repo: Repo | undefined;
 afterEach(() => {
@@ -104,7 +109,7 @@ const GREEN_ID = 'chk_green';
 
 const greenBase = (commitId: string): CheckRecord => ({ id: GREEN_ID, changesetId: null, target: 'base', commitId, policyHash: POLICY_HASH, command: ['x'], outcome: 'passed', notRunReason: null, exitCode: 0, signal: null, durationMs: 1, outputPath: null, outputTail: '', truncated: false, startedAt: '2026-11-21T10:00:00.000Z', endedAt: '2026-11-21T10:00:01.000Z' });
 
-function setup(options: { clones?: CloneService; files?: Record<string, string>; checkpointFiles?: Record<string, string>; environment?: CheckEnvironment; maxConcurrent?: number; baseCheck?: CheckRecord | null | (() => CheckRecord | undefined); clone?: CloneFunction; home?: string; processes?: CheckProcesses; checkoutRoot?: CheckExecutorDeps['checkoutRoot'] } = {}): Setup {
+function setup(options: { clones?: CloneService; files?: Record<string, string>; checkpointFiles?: Record<string, string>; environment?: CheckEnvironment; maxConcurrent?: number; baseCheck?: CheckRecord | null | (() => CheckRecord | undefined); clone?: CloneFunction; home?: string; processes?: CheckProcesses; checkoutRoot?: CheckExecutorDeps['checkoutRoot']; leases?: AppLeases; diskMiB?: number } = {}): Setup {
   repo = makeRepo({ '.gitignore': 'stub.txt\n', 'base.txt': 'base\n', ...options.files });
   for (const [path, content] of Object.entries(options.checkpointFiles ?? { 'agent.txt': 'agent\n' })) write(join(repo.main, path), content);
   sh(repo.main, ['add', '-A']);
@@ -136,6 +141,8 @@ function setup(options: { clones?: CloneService; files?: Record<string, string>;
     processes,
     store: { baseCheck: () => (typeof storedBase === 'function' ? storedBase() : (storedBase ?? undefined)) },
     maxConcurrent: () => options.maxConcurrent ?? 1,
+    ...(options.leases === undefined ? {} : { leases: options.leases }),
+    ...(options.diskMiB === undefined ? {} : { diskMiB: () => options.diskMiB! }),
   };
   const executor = new ProcessCheckExecutor(deps);
   const r = repo;
@@ -956,6 +963,156 @@ describe('cancel and queue', () => {
     const command = (name: string): string[] => ['sh', '-c', `echo start-${name} >> '${log}'; sleep 0.3; echo end-${name} >> '${log}'`];
     await Promise.all([s.executor.run(s.request(command('a'), {}, 'cs_aaaaaaaaaaaaaaa1')), s.executor.run(s.request(command('b'), {}, 'cs_aaaaaaaaaaaaaaa2'))]);
     expect(readFileSync(log, 'utf8').split('\n').filter(Boolean), 'no overlap').toEqual(['start-a', 'end-a', 'start-b', 'end-b']);
+  }, 20_000);
+});
+
+/** A lease service of one profile whose `disk-home` has a fixed capacity, with the agents' queue the check waits in. */
+function diskLeases(capacityMiB: number) {
+  const clock = new FakeClock();
+  const resources = new FakeResources();
+  resources.counted('disk-home', capacityMiB, { unit: 'MiB' });
+  const world = new FakeCoordWorld(clock);
+  const service = new InMemoryLeaseService({ clock, settings: () => DEFAULT_COORD_SETTINGS, resources, sessions: world, delivery: new InMemoryNoticeDelivery(world), measurer: new FakeMeasurer(clock) });
+  const disk = () => service.resources({ kind: 'ui' }).find((view) => view.definition.id === 'disk-home');
+  return { service, resources, disk, holders: () => (disk()?.holders ?? []).map((holder) => ({ kind: holder.holderKind, label: holder.label, amount: holder.amount })) };
+}
+
+async function until(read: () => boolean, what: string): Promise<void> {
+  for (let i = 0; i < 200; i++) {
+    if (read()) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+/** A command that marks its start and runs until the test writes the go file. */
+const gated = (dir: string): string[] => ['sh', '-c', `touch '${join(dir, 'started')}'; while [ ! -e '${join(dir, 'go')}' ]; do sleep 0.05; done`];
+
+describe('the booking of free disk', () => {
+  it('books the amount of the setting on disk-home as review-check while the check runs, and gives it back when it ends', async () => {
+    const leases = diskLeases(10_000);
+    const s = setup({ leases: leases.service.app, diskMiB: 4_096 });
+    const running = s.executor.run(s.request(gated(s.scratch)));
+    await until(() => existsSync(join(s.scratch, 'started')), 'the start of the command');
+    expect(leases.holders(), 'the check holds its disk while its command runs').toEqual([{ kind: 'app', label: 'review-check', amount: 4_096 }]);
+    writeFileSync(join(s.scratch, 'go'), '');
+    const result = await running;
+    expect(result.checkpoint.outcome, 'the check passed').toBe('passed');
+    expect([leases.holders(), leases.disk()?.reserved], 'nothing held after the run').toEqual([[], 0]);
+    expect(result.checkpoint.outputTail, 'a booking granted at once adds no note').not.toContain('waited');
+  }, 20_000);
+
+  it('gives the disk back after a failure, a timeout and a cancel', async () => {
+    const leases = diskLeases(10_000);
+    const s = setup({ leases: leases.service.app });
+    expect((await s.executor.run(s.request(['false']))).checkpoint.outcome, 'a failed check').toBe('failed');
+    expect(leases.disk()?.reserved, 'after the failure').toBe(0);
+    expect((await s.executor.run(s.request(['sleep', '30'], { timeoutSeconds: 1 }))).checkpoint.outcome, 'a check past its time').toBe('timed_out');
+    expect(leases.disk()?.reserved, 'after the timeout').toBe(0);
+    const running = s.executor.run(s.request(gated(s.scratch)));
+    await until(() => existsSync(join(s.scratch, 'started')), 'the start of the command');
+    expect(leases.disk()?.reserved, 'the default amount while it runs').toBe(2_048);
+    await s.executor.cancel('cs_aaaaaaaaaaaaaaaa');
+    expect((await running).checkpoint.notRunReason, 'a cancelled check').toBe('the check was cancelled');
+    expect([leases.holders(), leases.disk()?.reserved], 'after the cancel').toEqual([[], 0]);
+  }, 30_000);
+
+  it('waits in the queue behind an earlier holder, starts when that lease ends, and says in its log that it waited', async () => {
+    const leases = diskLeases(4_096);
+    const before = await leases.service.app.acquire('task-start', 'run-before', [{ resourceId: 'disk-home', amount: 3_000 }], new AbortController().signal);
+    const s = setup({ leases: leases.service.app });
+    const running = s.executor.run(s.request(['sh', '-c', `touch '${join(s.scratch, 'started')}'`]));
+    await until(() => leases.service.queued().length === 1, 'the request of the check in the queue');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(existsSync(join(s.scratch, 'started')), 'nothing runs while the check waits').toBe(false);
+    before.release();
+    const result = await running;
+    expect([result.checkpoint.outcome, existsSync(join(s.scratch, 'started'))], 'the check ran after the release').toEqual(['passed', true]);
+    expect(result.checkpoint.outputTail, 'the wait in the output of the check').toMatch(/note: the check waited \d+ s in the queue of disk-home for 2048 MiB of free disk before it started/);
+  }, 20_000);
+
+  it.each([
+    ['the user releases its waiting request', (leases: ReturnType<typeof diskLeases>) => leases.service.revoke(leases.service.queued()[0]!.leaseId)],
+    ['the resource is removed while it waits', (leases: ReturnType<typeof diskLeases>) => {
+      leases.resources.remove('disk-home');
+      leases.service.resourceRemoved('disk-home');
+    }],
+  ])('ends not_run and starts nothing when %s', async (_case, end) => {
+    const leases = diskLeases(4_096);
+    const before = await leases.service.app.acquire('task-start', 'run-before', [{ resourceId: 'disk-home', amount: 4_096 }], new AbortController().signal);
+    const s = setup({ leases: leases.service.app });
+    const running = s.executor.run(s.request(['sh', '-c', `touch '${join(s.scratch, 'started')}'`]));
+    await until(() => leases.service.queued().length === 1, 'the request of the check in the queue');
+    end(leases);
+    const result = await running;
+    expect([result.checkpoint.outcome, result.checkpoint.notRunReason], 'the check did not run').toEqual(['not_run', 'the request of the check for free disk (disk-home) ended before it was granted, by a release in the Resources pane, the removal or switch-off of the resource, or the app stopping; the check did not run']);
+    expect([existsSync(join(s.scratch, 'started')), s.launches.length], 'no command started').toEqual([false, 0]);
+    before.release();
+  }, 20_000);
+
+  it('withdraws its waiting request when the check is cancelled, and frees its slot for the next check', async () => {
+    const leases = diskLeases(4_096);
+    const before = await leases.service.app.acquire('task-start', 'run-before', [{ resourceId: 'disk-home', amount: 4_096 }], new AbortController().signal);
+    const s = setup({ leases: leases.service.app, maxConcurrent: 1 });
+    const waiting = s.executor.run(s.request(['true'], {}, 'cs_1111111111111111'));
+    await until(() => leases.service.queued().length === 1, 'the request of the check in the queue');
+    const next = s.executor.run(s.request(['true'], {}, 'cs_2222222222222222'));
+    await s.executor.cancel('cs_1111111111111111');
+    expect((await waiting).checkpoint.notRunReason, 'the cancelled check').toBe('the check was cancelled');
+    await until(() => leases.service.queued().length === 1, 'the request of the next check');
+    before.release();
+    expect((await next).checkpoint.outcome, 'the next check ran').toBe('passed');
+    expect(leases.disk()?.reserved, 'nothing held at the end').toBe(0);
+  }, 20_000);
+
+  it('keeps running when its lease is revoked while it runs, and lets the next check book', async () => {
+    const leases = diskLeases(4_096);
+    const s = setup({ leases: leases.service.app });
+    const running = s.executor.run(s.request(gated(s.scratch)));
+    await until(() => existsSync(join(s.scratch, 'started')), 'the start of the command');
+    leases.service.revoke(leases.disk()!.holders[0]!.leaseId!);
+    writeFileSync(join(s.scratch, 'go'), '');
+    expect((await running).checkpoint.outcome, 'the check ends as its command did').toBe('passed');
+    expect((await s.executor.run(s.request(['true']))).checkpoint.outcome, 'the next check books and runs').toBe('passed');
+  }, 20_000);
+
+  it('keeps the disk of a cancelled check until the run and its cleanup are done, then gives it back', async () => {
+    const leases = diskLeases(10_000);
+    const checkoutAtRelease: boolean[] = [];
+    const launches: { cwd: string }[] = [];
+    const recording: AppLeases = {
+      acquire: async (label, runId, parts, signal) => {
+        const granted = await leases.service.app.acquire(label, runId, parts, signal);
+        return { release: () => { checkoutAtRelease.push(existsSync(launches[0]!.cwd)); granted.release(); } };
+      },
+    };
+    const s = setup({ leases: recording });
+    const running = s.executor.run(s.request(gated(s.scratch)));
+    await until(() => existsSync(join(s.scratch, 'started')), 'the start of the command');
+    launches.push(s.launches[0]!);
+    await s.executor.cancel('cs_aaaaaaaaaaaaaaaa');
+    expect(leases.disk()?.reserved, 'the disk is still booked right after the cancel').toBe(2_048);
+    expect((await running).checkpoint.notRunReason, 'a cancelled check').toBe('the check was cancelled');
+    expect(checkoutAtRelease, 'released once, after the checkout of the run was removed').toEqual([false]);
+    expect(leases.disk()?.reserved, 'nothing held at the end').toBe(0);
+  }, 20_000);
+
+  it.each([
+    ['throws at once', (): Promise<{ release(): void }> => { throw new Error('EIO: the lock directory'); }],
+    ['rejects with an error of its own', (): Promise<{ release(): void }> => Promise.reject(new Error('EIO: the lock directory'))],
+  ])('ends not_run with a fixed reason when the lease service %s, and frees its slot', async (_case, acquire) => {
+    const s = setup({ leases: { acquire }, maxConcurrent: 1 });
+    const result = await s.executor.run(s.request(['true']));
+    expect([result.checkpoint.outcome, result.checkpoint.notRunReason], 'the check did not run, and the reason carries no error text').toEqual(['not_run', 'the request of the check for free disk (disk-home) could not be made; the check did not run']);
+    expect((await s.executor.run(s.request(['true']))).checkpoint.outcome, 'the next check gets the slot under a limit of one').toBe('not_run');
+    expect(s.launches.length, 'no command started').toBe(0);
+  }, 20_000);
+
+  it('runs without a booking when disk-home is switched off', async () => {
+    const leases = diskLeases(4_096);
+    leases.resources.remove('disk-home');
+    const s = setup({ leases: leases.service.app });
+    expect((await s.executor.run(s.request(['true']))).checkpoint.outcome, 'the check ran').toBe('passed');
   }, 20_000);
 });
 

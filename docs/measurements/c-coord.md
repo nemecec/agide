@@ -56,7 +56,7 @@ After every operation and every timer the stress checks:
 
 A failure is shrunk to a short list of operations and reported with its seed and sequence number.
 
-The default run takes a few seconds on the host: seeds 31 and 34, 150 sequences each with the default and the focused weights. Environment variables raise it: `AGIDE_STRESS_SEEDS` (comma-separated seeds), `AGIDE_STRESS_SEQUENCES` (sequences per seed and weight set) and `AGIDE_STRESS_WEIGHTS` (`default` or `focused` alone). A long run in the container:
+The default run takes a few seconds on the host: seeds 31 and 27, 150 sequences each with the default and the focused weights. Environment variables raise it: `AGIDE_STRESS_SEEDS` (comma-separated seeds), `AGIDE_STRESS_SEQUENCES` (sequences per seed and weight set) and `AGIDE_STRESS_WEIGHTS` (`default` or `focused` alone). A long run in the container:
 
 ```sh
 docker exec -u node -w /home/node/<copy>/app -e AGIDE_STRESS_SEEDS=11,22,33,303,101,202,404 -e AGIDE_STRESS_SEQUENCES=30000 -e AGIDE_STRESS_WEIGHTS=focused agide-suite \
@@ -108,131 +108,7 @@ One owner per file for the later steps; no file is edited by more than one of th
 
 ## Mutation entries
 
-In `scripts/mutation-checks.mjs`, after the editor entries, with the test lists `C_COORD_*` (`C_COORD_SESSION` runs the PTY hook test, in the container only; `C_COORD_STRESS` runs the stress test alone, with its default seeds). Every entry was checked first with `docker-mutate.sh` from a copy in the scratch directory; each tail showed failed tests, no failed suite.
-
-| Entry (`c-coord ...`) | Result |
-|---|---|
-| rules: a fixed capacity ignores the leases of other profiles | killed |
-| rules: a measured disk ignores its floor | killed |
-| rules: a renewal past the maximum passes while a request waits | killed |
-| rules: the answer to a yield request holds for as long as asked | killed |
-| rules: siblings message each other without messaging swarm | killed |
-| rules: a session messages itself | killed |
-| rules: a trusted sender gets no app line | killed |
-| untrusted: a quote in an attribute is not escaped | killed |
-| untrusted: the body is not cleaned | killed |
-| settings: a removed leaf stays a trusted sender | killed |
-| settings: the list of trusted senders has no bound | killed |
-| leases: a session waits while it holds | killed |
-| leases: a later request overtakes a waiting one | killed |
-| machine: a lock that another profile holds is given again | killed |
-| commands: the user's revoke is offered as a tool | killed |
-| leases: an offer never lapses | killed |
-| leases: the holder gets no grace after the question | killed |
-| leases: a null grace still asks first (re-targeted) | killed |
-| leases: an open background task does not keep a lease | killed |
-| leases: a release sends an end notice | killed |
-| leases: a session reads another holder's lease | killed |
-| leases: a resource of another folder is granted | killed |
-| messages: a muted sender still sends | killed |
-| messages: every known sender is trusted | killed |
-| messages: notices are not coalesced | killed |
-| machine: a killed instance keeps its locks | killed |
-| migration: a grace of more than an hour is stored | killed |
-| migration: a session holder without a session id is stored | killed |
-| schemas: a measured resource in processes is accepted | killed |
-| leases: a failed question ends the lease at once | killed |
-| messages: no rate limit | killed |
-| messages: the rate window counts the recipients not reached | killed |
-| messages: a dropped recipient replies | killed |
-| leases: a hold end with nobody waiting claims a waiter | killed |
-| leases: a hold end with a waiter asks the hold-end question | killed |
-| leases: a waiter question stays when the waiter goes | killed |
-| leases: a renewal after the hold-end question is capped | killed |
-| leases: a waiter in another profile is not seen | killed |
-| machine: a waiting marker is not visible | killed |
-| leases: dispose ends the app holders before it stops | killed |
-| leases: the parts are booked in request order | killed |
-| leases: a released app lease keeps its abort listener | killed |
-| session: the Stop count is not kept | killed |
-| session: the status time is not kept | killed |
-| messages: a recipient out of scope is reached (re-targeted at the filter of the agents in scope) | killed |
-| leases: leaving the queue keeps the waiting markers | killed |
-| leases: a grant leaves the queue without clearing its markers | killed |
-| leases: an end leaves the queue without clearing its markers | killed |
-| lines: the hold-end question claims a waiter | killed |
-| leases: an end keeps a question that waits to be typed | killed |
-| leases: a renewal keeps a question that waits to be typed | killed |
-| leases: a renewal keeps the kind of the answered question | killed |
-| leases: a set takes the longest grace | killed |
-| leases: a request that ended during the wait answers queued | killed |
-| messages: an unknown session answers not_found | killed |
-| messages: an unknown swarm answers not_found | killed |
-| messages: old unread messages count against the cap | killed |
-| leases: a request is granted at once ahead of an earlier waiter elsewhere | killed, after a case for a new request with no local queue was added |
-| leases: the queue grants ahead of an earlier waiter elsewhere | killed |
-| machine: a later waiter elsewhere goes first | killed |
-| machine: a tie goes to the larger instance id | killed |
-| machine: a dead waiter still goes first | killed |
-| leases: the sweep does not write busy rows again | killed |
-| leases: a renewal without a reported use writes nothing | killed |
-| leases: a busy write is forgotten | killed |
-| session: the count outlives the process | killed |
-| leases: a request that ended during the wait answers paused | killed |
-| leases: a move to the front keeps the queue time of the request (re-targeted) | killed |
-| leases: a move to the front keeps the old marker | killed, after a case with a request held back in its profile was added |
-| leases: a clock step back orders a request before the one in front of it | killed |
-| leases: a held-back request keeps its marker | killed |
-| leases: a pause does not hold a request back | killed |
-| leases: a missing figure does not hold a request back | killed |
-| leases: a resume does not mark the request again (re-targeted) | killed |
-| leases: the sweep does not mark a request at its first figure | killed |
-| leases: the order across profiles reads the request time | killed |
-| leases: the marker carries the request time | killed |
-| leases: the end of the wait in the call clears the marker | killed, after a case with an abort between two sweeps was added |
-| leases: a busy expiry write is not retried | killed |
-| leases: a claim does not write the expiry | killed |
-| leases: a refused renewal does not write the reported use (re-targeted) | killed |
-| leases: a request that ends after its call returned is not told | killed |
-| leases: the end line goes to a request whose call still waits | killed, after the case of a request that ended during the wait checked that no end line goes out |
-| leases: the own release of a request is told | killed |
-| leases: an app run waits while it holds | killed |
-| messages: a filter narrows over agents out of scope | killed |
-| messages: outOfScope counts only the agents the filter names | killed |
-| messages: an agent out of scope answers out_of_scope by name | killed |
-| messages: a swarm address reaches the sender too | killed |
-| leases: a held-back request blocks the queue behind it | killed |
-| leases: a held-back request counts as a waiter | killed |
-| leases: a pause does not pump | killed, after a case where a pause frees the request behind a held-back set was added |
-| leases: an app run that waits takes another lease | killed |
-| leases: a move to the front takes the time of every queued request | killed |
-| leases: a clock step back raises to the first queued request | killed |
-| leases: a request for a removed resource is not held back | killed |
-| leases: only a measured disk is held back without a figure | killed |
-| messages: outOfScope counts the agents the filter leaves out | killed |
-| leases: a gone holder gets an end line | killed |
-| leases: a refused renewal is not announced | killed |
-| leases: a clock step back orders a request before the one in front of it | killed, re-targeted at the loop that raises a new request |
-| leases: a new request is raised to the last queued request only | killed by the directed cases of one order after a move and a clock step back |
-| leases: a lease whose definition is gone is not ended by the sweep | killed |
-| leases: a renewal of a lease whose definition is gone computes over the rest | killed |
-| leases: a status of a lease whose definition is gone claims it | killed |
-| stress: a request is granted at once ahead of an earlier waiter elsewhere | killed by the stress alone |
-| stress: the queue grants ahead of an earlier waiter elsewhere | killed by the stress alone |
-| stress: a later waiter elsewhere goes first | killed by the stress alone |
-| stress: a dead waiter still goes first | killed by the stress alone, after the stress stopped reading service views, whose reads purge dead instances |
-| stress: a held-back request blocks the queue behind it | killed by the stress alone |
-| stress: a held-back request counts as a waiter | killed by the stress alone |
-| stress: a request for a removed resource is not held back | killed by the stress alone |
-| stress: leaving the queue keeps the waiting markers | killed by the stress alone |
-| stress: a grant leaves the queue without clearing its markers | killed by the stress alone |
-| stress: an end leaves the queue without clearing its markers | killed by the stress alone |
-| stress: a move to the front keeps the queue time of the request | killed by the stress alone |
-| stress: a move to the front takes the time of every queued request | killed by the stress alone |
-| stress: a move to the front keeps the old marker | killed by the stress alone |
-| stress: a clock step back raises to the first queued request | killed by the stress alone |
-| stress: a new request is raised to the last queued request only | killed by the stress alone |
-| stress: a lease whose definition is gone is not ended | killed by the stress alone |
+The c-coord entries are in `scripts/mutation-checks.mjs`, after the editor entries, under the comment `c-coord`, with the test lists `C_COORD_*`; `pnpm mutation 'c-coord '` runs them. None of their test files lies in the folders whose suites signal process groups (`core/isolation`, `core/review/capture`, `core/swarm`), so they run on the host as well as in a container. The `stress` entries break the same code as directed entries and run the stress test alone (`C_COORD_STRESS`, with its default seeds); the stress test reads no service views, because those reads purge dead instances and would hide the mutant of a dead waiter that still goes first. Every c-coord entry is killed on the current tree.
 
 ## Coverage
 

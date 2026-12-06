@@ -3,6 +3,8 @@ import { notBuiltHandlers, registerTable, type CommandTable, type TableHandlers 
 import { CommandError, type CommandErrorCode } from '../commands/types';
 import {
   coordLeaseLogInput,
+  coordSettingsInput,
+  coordSettingsSetInput,
   messageListInput,
   messageMuteSenderInput,
   messagePeersInput,
@@ -18,6 +20,7 @@ import {
   resourceReleaseInput,
   resourceRenewInput,
   resourceReorderInput,
+  resourceSetBuiltinInput,
   resourceSetPausedInput,
   resourceUpdateInput,
 } from './schemas';
@@ -27,7 +30,8 @@ const DEFINE_EXEMPT = 'Only the user decides what is shared and how much; an age
 
 /**
  * The lease commands (0050 section 5.8). Agents reach the resources in their scope and their own leases; ending another holder's
- * lease, the order of a queue, pausing and the definitions are the user's. `createLeaseHandlers` answers them.
+ * lease, the order of a queue, pausing, the definitions, the built-in switch and the profile's coordination settings are the
+ * user's. `createLeaseHandlers` answers them.
  */
 export const LEASE_COMMANDS = {
   resource_list: {
@@ -48,7 +52,7 @@ export const LEASE_COMMANDS = {
   },
   resource_lease_status: {
     title: 'Lease status',
-    description: 'Reads one of your leases, also after it ended, with the reason it ended. Reading a lease that is ready takes it.',
+    description: 'Reads one of your leases, also for seven days after it ended, with the reason it ended. Reading a lease that is ready takes it.',
     input: resourceLeaseStatusInput,
     ui: {},
     mcp: true,
@@ -123,6 +127,30 @@ export const LEASE_COMMANDS = {
     ui: {},
     mcp: false,
     mcpExempt: DEFINE_EXEMPT,
+  },
+  resource_set_builtin: {
+    title: 'Switch a built-in resource',
+    description: 'Switches a built-in resource on with its default settings at the end of the order, or off; switched off, its leases end.',
+    input: resourceSetBuiltinInput,
+    ui: {},
+    mcp: false,
+    mcpExempt: DEFINE_EXEMPT,
+  },
+  coord_settings: {
+    title: 'Coordination settings',
+    description: "The profile's coordination settings, with the defaults filled in.",
+    input: coordSettingsInput,
+    ui: {},
+    mcp: false,
+    mcpExempt: "The profile's coordination settings are the user's.",
+  },
+  coord_settings_set: {
+    title: 'Change the coordination settings',
+    description: 'Changes the given coordination settings and keeps the others; a list replaces the stored list.',
+    input: coordSettingsSetInput,
+    ui: {},
+    mcp: false,
+    mcpExempt: 'Only the user changes the coordination settings.',
   },
   coord_lease_log: {
     title: 'Lease history',

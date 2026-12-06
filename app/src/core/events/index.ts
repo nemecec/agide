@@ -49,7 +49,7 @@ export type AppEvent =
   | NoteEvent
   | MountEvent
   | FileEvent
-  /** `coord.*`: leases, figures and message counts, with no agent text (0050 section 5.9). */
+  /** `coord.*`: leases, figures, message counts and the names of changed settings, with no agent text (0050 section 5.9). */
   | CoordEvent;
 
 export type AppEventBus = EventBus<AppEvent>;

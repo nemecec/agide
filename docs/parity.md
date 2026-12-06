@@ -57,6 +57,8 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `browser_views_resume` | none | no | ok |
 | `browser_views_suspend` | none | no | ok |
 | `coord_lease_log` | bound | no | exempt: The user's history of holders. |
+| `coord_settings` | bound | no | exempt: The profile's coordination settings are the user's. |
+| `coord_settings_set` | bound | no | exempt: Only the user changes the coordination settings. |
 | `editor_settings` | bound | no | exempt: view settings of the user's editor; agents have no editor |
 | `file_list_dir` | bound | no | exempt: the user's file browser; agents use mount_list_dir or their own tools |
 | `file_read` | bound | no | exempt: the user's editor |
@@ -160,6 +162,7 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `resource_release` | bound | yes | ok |
 | `resource_renew` | none | yes | ok |
 | `resource_reorder` | bound | no | exempt: Only the user decides what is shared and how much; an agent proposes a resource through an access request. |
+| `resource_set_builtin` | bound | no | exempt: Only the user decides what is shared and how much; an agent proposes a resource through an access request. |
 | `resource_set_paused` | bound | no | exempt: Only the user stops grants. |
 | `resource_update` | bound | no | exempt: Only the user decides what is shared and how much; an agent proposes a resource through an access request. |
 | `review_accept` | bound | no | exempt: agents never decide reviews |

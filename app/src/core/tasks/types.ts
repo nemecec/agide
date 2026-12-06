@@ -143,4 +143,6 @@ export interface TasksService {
   readonly directories: WorkingDirectoryManager;
   /** The swarm module supplies the depth of swarm agents; a session an agent starts sits one level deeper. */
   setSpawnContext(context: SpawnContext): void;
+  /** The agent session whose `task_start` created the session; undefined for a session the user started and any other session. */
+  startedBy(sessionId: SessionId): SessionId | undefined;
 }

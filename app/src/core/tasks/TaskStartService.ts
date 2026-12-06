@@ -12,7 +12,7 @@ import type { GitWorkingDirectoryManager } from './GitWorkingDirectoryManager';
 import { newNonce, composePrompt, composeTaskSourceFile } from './promptComposer';
 import { parseTaskSource, sourceTitle } from './parseSource';
 import { slugOf } from './remotes';
-import type { StartedBy, TaskStartStore } from './TaskStartStore';
+import type { TaskStartStore } from './TaskStartStore';
 import {
   TaskStartError,
   type PullRequestInfo,
@@ -54,6 +54,7 @@ export interface TaskStartDeps {
 }
 
 interface AgentStart {
+  readonly sessionId: string;
   readonly sessionTitle: string;
   readonly mode: PermissionMode;
   readonly spawnDepth: number;
@@ -174,7 +175,7 @@ export class TaskStartService implements TaskStarter {
         permissionMode: session?.permissionMode ?? input.permissionMode ?? 'default',
         createdAt: (this.deps.now ?? (() => new Date()))().toISOString(),
       };
-      store.insert(record, agent === undefined ? 'user' satisfies StartedBy : 'agent', agent?.spawnDepth);
+      store.insert(record, agent === undefined ? { kind: 'user' } : { kind: 'agent', sessionId: agent.sessionId, spawnDepth: agent.spawnDepth });
       await this.link(folder.id, sessionId, source, plan);
       if (caller.kind === 'ui') await commands.invoke('ui_focus_node', { nodeId: leafId }, { kind: 'ui' });
       this.deps.emit({ type: 'tasks.started', record });
@@ -225,7 +226,7 @@ export class TaskStartService implements TaskStarter {
     }
     // A session below a swarm agent keeps counting up, so a hop through task_start does not reset the depth.
     const callerDepth = this.spawnContext(caller.sessionId)?.depth ?? store.depthOf(caller.sessionId);
-    return { sessionTitle: callerSession?.title ?? 'unknown', mode, spawnDepth: callerDepth > 0 ? callerDepth + 1 : 0 };
+    return { sessionId: caller.sessionId, sessionTitle: callerSession?.title ?? 'unknown', mode, spawnDepth: callerDepth > 0 ? callerDepth + 1 : 0 };
   }
 
   private async plan(source: TaskSource, input: TaskStartInput): Promise<Plan> {

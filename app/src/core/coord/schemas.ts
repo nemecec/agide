@@ -1,5 +1,7 @@
 import { z } from 'zod';
+import { coordSettingsSchema } from './settings';
 import {
+  BUILTIN_RESOURCES,
   LEASE_PARTS_MAX,
   LEASE_REASON_MAX,
   MESSAGE_BODY_MAX,
@@ -113,6 +115,11 @@ export const resourceDeleteInput = z.object({ resourceId: resourceIdSchema }).st
 export const resourceReorderInput = z
   .object({ resourceIds: z.array(resourceIdSchema).min(1).max(200).refine((ids) => new Set(ids).size === ids.length, 'each resource once') })
   .strict();
+/** A built-in switched on with its defaults at the end of the order, or off as `resource_delete` does. */
+export const resourceSetBuiltinInput = z.object({ resourceId: z.enum(BUILTIN_RESOURCES), on: z.boolean() }).strict();
+export const coordSettingsInput = z.object({}).strict();
+/** The keys to change; `coord_settings_set` merges them into the stored settings. */
+export const coordSettingsSetInput = coordSettingsSchema;
 export const coordLeaseLogInput = z.object({ since: z.iso.datetime().optional(), limit: z.number().int().min(1).max(500).default(100) }).strict();
 
 const swarmRoleSchema = z.enum(['worker', 'reviewer', 'mechanical']);

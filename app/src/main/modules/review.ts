@@ -47,6 +47,7 @@ import { taskBaseDir } from '../../core/tasks/index';
 import { TreeFolders } from '../../core/swarm/manager/TreeFolders';
 import type { TreeService } from '../../core/tree/index';
 import type { ModuleContext, ModuleHandle } from '../context';
+import type { CoordModuleService } from './coord';
 import type { SwarmModuleService } from './swarm';
 
 /** The services of the capture and reviewer builders, connected by the integration step. */
@@ -73,8 +74,8 @@ export interface ReviewModuleService {
 const UI: SwarmCaller = { kind: 'ui' };
 
 /**
- * Review module (0040, 0041). Initialized after `swarm`: it reads the swarm manager for callers, captures and the
- * merge gate and posts inbox items. It builds the SQLite store, the persistent manager and the budget over the
+ * Review module (0040, 0041). Initialized after `swarm` and `coord`: it reads the swarm manager for callers, captures and the
+ * merge gate, posts inbox items, and books each check run through the lease service (0050 section 5.3). It builds the SQLite store, the persistent manager and the budget over the
  * swarm's ledger numbers, registers the `review_*` commands and the review handler of `swarm_merge`, and
  * picks up the work an earlier run left open. The capture, rules, check and reviewer services are connected by
  * `connect`; until then a changeset waits for a person and a reviewer run ends with `spawn`.
@@ -88,6 +89,8 @@ export function init(
     inbox: InboxService;
     mcp: AppMcpServer;
     swarm: SwarmModuleService;
+    /** The lease service the check executor books its runs through; without it a check books nothing. */
+    coord?: Pick<CoordModuleService, 'appLeases'>;
   },
   options: { readonly connectPipeline?: boolean } = {},
 ): ModuleHandle<ReviewModuleService> {
@@ -312,7 +315,7 @@ export function init(
  */
 function pipelineServices(
   ctx: ModuleContext,
-  deps: { readonly profile: ProfileService; readonly swarm: SwarmModuleService },
+  deps: { readonly profile: ProfileService; readonly swarm: SwarmModuleService; readonly coord?: Pick<CoordModuleService, 'appLeases'> },
   parts: { readonly store: ChangesetStore; readonly facts: ReviewSwarmFacts; readonly manager: PersistentReviewManager; readonly settings: () => ReturnType<typeof resolveReviewSettings> },
 ): Required<ReviewServices> {
   const { profile, swarm } = deps;
@@ -359,6 +362,8 @@ function pipelineServices(
     ready,
     store: parts.store,
     maxConcurrent: () => parts.settings().maxConcurrentChecks,
+    ...(deps.coord === undefined ? {} : { leases: deps.coord.appLeases }),
+    diskMiB: () => parts.settings().checkDiskMiB,
   });
   const reviewer = new StreamReviewerRuntime({
     runtime: swarm.runtime,

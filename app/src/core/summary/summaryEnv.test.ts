@@ -53,7 +53,7 @@ describe('summaryArgs', () => {
     expect(args, 'the Chrome server is off').toContain('--no-chrome');
     expect(at('--tools'), 'the empty tool list').toBe('');
     expect(args, 'no session file').toContain('--no-session-persistence');
-    expect(JSON.parse(at('--settings') ?? ''), 'hooks are off').toEqual({ disableAllHooks: true });
+    expect(JSON.parse(at('--settings') ?? ''), 'hooks are off, and messages of other sessions are refused').toEqual({ disableAllHooks: true, crossSessionInbound: 'refuse' });
     expect(at('--output-format'), 'JSON output').toBe('json');
   });
 

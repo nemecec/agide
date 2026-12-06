@@ -40,7 +40,19 @@ export interface LaunchArgsInput {
   readonly replacesBaseHooks?: readonly HookEventName[];
   /** Arguments the integrator adds, such as the app MCP server config. */
   readonly extraArgs?: readonly string[];
+  /**
+   * The profile's `coord.cliCrossSession`: true keeps the CLI's own channel between sessions open. Absent or false, the session
+   * refuses inbound peer messages and may not list the user's other sessions (0050 section 14, amendment 4).
+   */
+  readonly cliCrossSession?: boolean;
 }
+
+/**
+ * What closes the CLI's own channel between sessions: a refusing session does not receive the messages other sessions send it,
+ * and the listing of the user's other sessions is denied. `SendMessage` stays allowed, since a session messages its own subagents with it.
+ */
+export const CROSS_SESSION_INBOUND = 'refuse';
+export const CROSS_SESSION_DENY_RULES: readonly string[] = ['ListAgents'];
 
 /** Claude Code settings write an absolute path with a leading double slash. */
 function denyRules(paths: readonly string[]): string[] {
@@ -49,10 +61,11 @@ function denyRules(paths: readonly string[]): string[] {
 
 /**
  * The `--settings` JSON: the app's hooks (`http` entries for the events of `httpHooks`, the command that writes into
- * the inbox directory for the others), its deny rules for the app root, the merged contributions and, for a session
- * under the CLI's Bash sandbox with the loopback switch on, the loopback entry in the allowed hosts.
+ * the inbox directory for the others), its deny rules for the app root, the merged contributions, the closed channel between
+ * sessions unless the profile opens it, and, for a session under the CLI's Bash sandbox with the loopback switch on, the
+ * loopback entry in the allowed hosts. The app's keys come after the contributions', so a contribution cannot reopen the channel.
  */
-export function launchSettings(input: Pick<LaunchArgsInput, 'inboxDir' | 'denyPaths' | 'settings' | 'replacesBaseHooks' | 'httpHooks' | 'loopbackEntry' | 'userSandbox'>): Record<string, unknown> {
+export function launchSettings(input: Pick<LaunchArgsInput, 'inboxDir' | 'denyPaths' | 'settings' | 'replacesBaseHooks' | 'httpHooks' | 'loopbackEntry' | 'userSandbox' | 'cliCrossSession'>): Record<string, unknown> {
   const { hooks: extraHooks, permissions: extraRules, ...rest } = input.settings ?? {};
   const replaced = new Set(input.replacesBaseHooks ?? []);
   const command = hookCommand(input.inboxDir);
@@ -65,7 +78,8 @@ export function launchSettings(input: Pick<LaunchArgsInput, 'inboxDir' | 'denyPa
   for (const [event, list] of Object.entries(extraHooks ?? {})) {
     if (list && list.length > 0) hooks[event] = [...(hooks[event] ?? []), { hooks: [...list] }];
   }
-  const deny = [...denyRules(input.denyPaths ?? []), ...(extraRules?.deny ?? [])];
+  const closed = input.cliCrossSession !== true;
+  const deny = [...denyRules(input.denyPaths ?? []), ...(extraRules?.deny ?? []), ...(closed ? CROSS_SESSION_DENY_RULES : [])];
   const permissions = {
     ...(deny.length === 0 ? {} : { deny }),
     ...(extraRules?.ask?.length ? { ask: [...extraRules.ask] } : {}),
@@ -73,7 +87,13 @@ export function launchSettings(input: Pick<LaunchArgsInput, 'inboxDir' | 'denyPa
   };
   const sandboxBase = (rest['sandbox'] as Readonly<Record<string, unknown>> | undefined) ?? input.userSandbox;
   const sandbox = input.loopbackEntry === undefined || sandboxBase === undefined ? rest['sandbox'] : withLoopbackEntry(sandboxBase, input.loopbackEntry);
-  return { ...rest, ...(sandbox === undefined ? {} : { sandbox }), hooks, ...(Object.keys(permissions).length === 0 ? {} : { permissions }) };
+  return {
+    ...rest,
+    ...(sandbox === undefined ? {} : { sandbox }),
+    hooks,
+    ...(Object.keys(permissions).length === 0 ? {} : { permissions }),
+    ...(closed ? { crossSessionInbound: CROSS_SESSION_INBOUND } : {}),
+  };
 }
 
 /**

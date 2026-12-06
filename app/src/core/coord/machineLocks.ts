@@ -4,14 +4,16 @@ import type { ResourceId } from './types';
  * Leases across the Agide profiles of one machine (0050 section 5.13 and section 14, amendment 3). Each profile process has one
  * instance of the port; a resource id names the same machine resource in every profile. `w-lockdir` implements it in
  * `core/coord/lockdir/` over a directory `<app root>/coord/` (0700) with `node:sqlite`: an exclusive transaction held open on a
- * lock file of its own per exclusive resource, a ledger database per counted resource written with `BEGIN IMMEDIATE`, and a
- * liveness lock per profile process instance. The operating system gives up a transaction when its process dies (M10), so an
- * exclusive lock of a dead process frees at once, and the ledger rows of a dead instance go when another instance finds its
- * liveness lock free and purges them.
+ * lock file of its own per exclusive resource, one ledger database for the directory written with `BEGIN IMMEDIATE` (a row per
+ * lock, per counted booking and per waiting marker), and a liveness file per profile process instance, held in an exclusive
+ * transaction. The operating system gives up a transaction when its process dies (M10), so an exclusive lock of a dead process
+ * frees at once, and the ledger rows of a dead instance go when another instance finds its liveness file missing or free and
+ * purges them.
  *
  * The entries hold no titles, reasons, paths or session ids (0022 section 3): the resource id, the amounts, the profile id,
  * the instance id, the pid, the expiry and, for a waiting marker, the queue time of its request. Agents never reach the
- * directory, and the files of the directory are not readable to an agent session (the sandbox denies reads of it).
+ * directory through the port. An agent session in the srt sandbox cannot read its files (the sandbox denies reads of it); a
+ * session without that sandbox runs as the user and can.
  *
  * - A waiting marker (`markWaiting`) is a committed row of kind `waiting` that says only that a request of this instance waits
  *   for the resource, with the request's queue time: the request time, never earlier than the queue time of the request in
@@ -22,9 +24,12 @@ import type { ResourceId } from './types';
  * - The metadata of a lock (pid, profile, expiry) that is written inside the open exclusive transaction of its lock file is
  *   invisible to other processes until that transaction ends. `entries()` and the pane therefore read a separate committed row
  *   per lock, written beside the lock and purged with its instance.
- * - `markWaiting`, `MachineWaiting.clear` and `MachineBooking.release` always complete: the SQLite implementation waits with a
- *   busy timeout and tries again until the write is done or the instance dies, and then the purge removes its rows. So a busy
- *   store never leaves a marker behind or keeps capacity booked.
+ * - No call blocks for long on a store that another process holds. The SQLite implementation waits at most one budget (about
+ *   1.5 s) in all while the store stays busy, then answers every call at once until a write goes through. `markWaiting`,
+ *   `MachineWaiting.clear` and `MachineBooking.release` answer at once in any case: a release frees its file lock at once, and a
+ *   marker or a delete that could not be written is kept and written at a later call or at `dispose`. Until then a row left
+ *   behind only makes other profiles more cautious, and a marker not yet written lets other profiles go first. `tryLock` and `tryBook` answer `undefined`, and the request
+ *   waits in its queue; a read answers cautiously (held, waiting, no room).
  * - Only `setOutstanding` and `setExpiry` may answer `busy`, when another process holds the ledger at that moment
  *   (`SQLITE_BUSY`). The lease service then marks the lease's rows as stale and writes both figures again at every sweep and
  *   every renewal until a write is done. A row frees nothing at its expiry (rows go only with a release or a dead instance), so a

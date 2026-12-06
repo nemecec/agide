@@ -1,0 +1,417 @@
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AgentsService } from '../../core/agents/index';
+import { CommandRegistry } from '../../core/commands/index';
+import type { Caller } from '../../core/commands/types';
+import { FakeClock, settle } from '../../core/coord/fakes';
+import { NO_MACHINE_LOCKS, type AcquireResult, type Lease } from '../../core/coord/index';
+import type { VolumeStats } from '../../core/coord/leases/measurers';
+import { createAppEventBus, type AppEvent } from '../../core/events/index';
+import { InMemoryNoticeDelivery, ScriptedDeliverySessions } from '../../core/inbox/delivery/index';
+import type { Notice, NoticeDelivery } from '../../core/inbox/delivery/types';
+import { SqliteInboxService } from '../../core/inbox/SqliteInboxService';
+import type { ProfileService, ProfileSettings, ResolvedProfile } from '../../core/profile/index';
+import { FakeSessionService } from '../../core/session/FakeSessionService';
+import type { SessionId, SessionInfo } from '../../core/session/types';
+import { openStore, type Database } from '../../core/store/index';
+import type { RuntimeEvent } from '../../core/swarm/runtime/types';
+import type { TasksService } from '../../core/tasks/index';
+import { SURFACE_CLAUDE_SESSION } from '../../core/surfaces/types';
+import { SqliteTreeService } from '../../core/tree/SqliteTreeService';
+import { startAppModules, type AppModules } from '../appForTests';
+import type { ModuleHandle } from '../context';
+import type { AppMcpServer } from '../../core/mcp/index';
+import { init, type CoordModuleService } from './coord';
+import type { SwarmModuleService } from './swarm';
+
+/**
+ * The coordination module over the fakes of its deps and a fake clock: the order of its start (the migration before the stores
+ * and the factories, the built-ins, the first disk reading), the forward of the stream-json background tasks, the ends of sessions,
+ * folders and leaves, the events on the app bus, the notices on the shared planner and the timer that dispose clears. The last case
+ * runs the real module graph, where the commands answer.
+ */
+
+const MINUTE = 60_000;
+
+/** The session service of the tests, with the time of the last status change that the idle rule reads. */
+class TimedSessions extends FakeSessionService {
+  readonly since = new Map<SessionId, string>();
+
+  override get(id: SessionId): SessionInfo | undefined {
+    const session = super.get(id);
+    const since = this.since.get(id);
+    return session === undefined || since === undefined ? session : { ...session, statusSince: since };
+  }
+}
+
+const handles: ModuleHandle<CoordModuleService>[] = [];
+const dbs: Database[] = [];
+const roots: string[] = [];
+afterEach(() => {
+  for (const handle of handles.splice(0)) void handle.dispose?.();
+  for (const db of dbs.splice(0)) db.close();
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+/** A fresh app root, which holds the lock directory of the machine; the cleanup removes it. */
+function appRoot(): string {
+  const root = mkdtempSync(join(tmpdir(), 'coord-root-'));
+  roots.push(root);
+  return root;
+}
+
+function start(options: { readonly db?: Database; readonly profile?: ResolvedProfile; readonly free?: number; readonly statfs?: (path: string) => Promise<VolumeStats>; readonly dockerDf?: (signal: AbortSignal) => Promise<string> } = {}) {
+  const db = options.db ?? openStore(':memory:');
+  dbs.push(db);
+  const tree = new SqliteTreeService(db);
+  const inbox = new SqliteInboxService(db, tree);
+  const sessions = new TimedSessions();
+  const clock = new FakeClock();
+  const bus = createAppEventBus();
+  const events: AppEvent[] = [];
+  bus.onAny((event) => events.push(event));
+  const notices: Notice[] = [];
+  const planner = new InMemoryNoticeDelivery(new ScriptedDeliverySessions());
+  const delivery: NoticeDelivery = { enqueue: (notice) => (notices.push(notice), planner.enqueue(notice)), cancel: (id) => planner.cancel(id), takeContext: (id) => planner.takeContext(id), flush: (id) => planner.flush(id) };
+  let settings: ProfileSettings = { coord: {} } as unknown as ProfileSettings;
+  const updates: unknown[] = [];
+  const profile = {
+    id: 'default',
+    settings: () => settings,
+    store: {
+      updateSettings: (_id: string, change: Partial<ProfileSettings>) => {
+        updates.push(change);
+        settings = { ...settings, ...change };
+        return settings;
+      },
+    },
+  } as unknown as ProfileService;
+  const runtimeListeners = new Set<(event: RuntimeEvent) => void>();
+  const swarm = {
+    runtime: { subscribe: (listener: (event: RuntimeEvent) => void) => (runtimeListeners.add(listener), () => runtimeListeners.delete(listener)) },
+    manager: { list: () => [], status: () => { throw new Error('no swarm'); } },
+  } as unknown as SwarmModuleService;
+  const agents = { store: { list: () => [] } } as unknown as AgentsService;
+  const statfsCalls: string[] = [];
+  let free = options.free ?? 40_000;
+  const commands = new CommandRegistry();
+  const handle = init(
+    { events: bus, commands, db, dataDir: '/nonexistent', ...(options.profile === undefined ? {} : { profile: options.profile }) },
+    { tree, profile, sessions, inbox, mcp: {} as AppMcpServer, delivery, agents, swarm, tasks: { startedBy: () => undefined } as unknown as TasksService },
+    {
+      clock,
+      homeDir: '/home/u',
+      statfs:
+        options.statfs ??
+        (async (path): Promise<VolumeStats> => {
+          statfsCalls.push(path);
+          return { bavail: free * 256, bsize: 4096 };
+        }),
+      dockerDf: options.dockerDf ?? (async () => ''),
+      appStarted: () => 0,
+    },
+  );
+  handles.push(handle);
+  const coord = handle.service;
+  const runtime = (event: RuntimeEvent) => runtimeListeners.forEach((listener) => listener(event));
+  const folder = tree.createFolder({ title: 'P' });
+  const ui = async (id: string, input: unknown): Promise<unknown> => {
+    const result = await commands.invoke(id, input, { kind: 'ui' });
+    if (!result.ok) throw new Error(`${id}: ${result.error.code} ${result.error.message}`);
+    return result.value;
+  };
+  return { db, tree, inbox, sessions, clock, events, notices, profile, updates, coord, handle, runtime, folder, statfsCalls, setFree: (mib: number) => (free = mib), runtimeListeners, ui };
+}
+
+const mcp = (sessionId: string, folderId: string): Caller & { kind: 'mcp' } => ({ kind: 'mcp', sessionId, folderId });
+
+async function acquire(m: ReturnType<typeof start>, sessionId: string, resourceId = 'desktop'): Promise<AcquireResult> {
+  return m.coord.leases.acquire(mcp(sessionId, m.folder.id), { parts: [{ resourceId, amount: 1 }], reason: `work of ${sessionId}`, waitSeconds: 0 });
+}
+
+const leaseOf = (result: AcquireResult): Lease => (result as { lease: Lease }).lease;
+
+describe('the coordination module', () => {
+  it('migrates module coord before it builds the stores, writes the built-ins at the first start and starts the disk reading', async () => {
+    const m = start();
+    expect(m.db.prepare("SELECT version FROM schema_versions WHERE module = 'coord'").get(), 'migration 1 ran').toEqual({ version: 1 });
+    expect(m.coord.resources.list().map((definition) => [definition.id, definition.builtin]), 'the built-ins on by default').toEqual([
+      ['disk-home', true],
+      ['app-agents', true],
+    ]);
+    expect(m.statfsCalls, 'the home volume read started during init').toEqual(['/home/u']);
+    await settle();
+    expect(m.coord.leases.resources({ kind: 'ui' })[0]?.figure?.value, 'the first figure').toBe(40_000);
+    expect(m.db.prepare("SELECT name FROM sqlite_master WHERE name IN ('coord_messages', 'coord_lease_log') ORDER BY name").all(), 'the tables the factories use').toEqual([{ name: 'coord_lease_log' }, { name: 'coord_messages' }]);
+  });
+
+  it('returns from init while a disk reading hangs, and serves the disk once a reading answers', async () => {
+    let answer: (stats: VolumeStats) => void = () => undefined;
+    const m = start({ statfs: () => new Promise((resolve) => (answer = resolve)) });
+    const session = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
+    const queued = await m.coord.leases.acquire(mcp(session.id, m.folder.id), { parts: [{ resourceId: 'disk-home', amount: 1024 }], reason: 'build', waitSeconds: 0 });
+    expect(queued.status, 'no figure yet: the request waits').toBe('queued');
+    await m.clock.advance(2000);
+    expect(m.coord.leases.resources({ kind: 'ui' })[0]?.figure, 'the reading timed out').toBeUndefined();
+    answer({ bavail: 40_000 * 256, bsize: 4096 });
+    await m.clock.advance(6000);
+    expect(m.coord.leases.status({ kind: 'ui' }, leaseOf(queued).leaseId).state, 'served after the reading').not.toBe('queued');
+  });
+
+  it('counts the open background tasks of a stream-json session from the runtime events, so the idle rule waits for them', async () => {
+    const m = start();
+    m.coord.resources.define({ id: 'desktop', title: 'Desktop', kind: 'exclusive' });
+    const agent = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent', launchPath: 'stream-json' });
+    const other = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
+    m.sessions.since.set(agent.id, m.clock.now().toISOString());
+    const held = leaseOf(await acquire(m, agent.id));
+    await acquire(m, other.id);
+    m.runtime({ type: 'background_tasks', sessionId: agent.id, tasks: [{ task_id: 'e2e' }] });
+    await m.clock.advance(6 * MINUTE);
+    expect(m.coord.leases.status({ kind: 'ui' }, held.leaseId).yieldAskedAt, 'a running background task keeps the holder from being asked').toBeUndefined();
+    m.runtime({ type: 'background_tasks', sessionId: agent.id, tasks: [] });
+    await m.clock.advance(2000);
+    expect(m.coord.leases.status({ kind: 'ui' }, held.leaseId).yieldAskedAt, 'asked once the task ended').toBeDefined();
+    expect(m.notices.map((notice) => [notice.recordId, notice.source]), 'the question went through the shared planner').toContainEqual([`yield:${held.leaseId}`, 'coord']);
+  });
+
+  it('ends the leases of a session that exits or is closed, and drops the unread messages and the mute of a closed one', async () => {
+    const m = start();
+    m.coord.resources.define({ id: 'desktop', title: 'Desktop', kind: 'exclusive' });
+    m.coord.resources.define({ id: 'phone', title: 'Phone', kind: 'exclusive' });
+    const first = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
+    const second = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
+    for (const session of [first, second]) m.tree.createLeaf({ title: session.id, parentId: m.folder.id, surfaceType: SURFACE_CLAUDE_SESSION, surfaceId: session.id });
+    const exited = leaseOf(await acquire(m, first.id));
+    const closed = leaseOf(await acquire(m, second.id, 'phone'));
+    expect(m.coord.messages.send(mcp(first.id, m.folder.id), { to: { session: second.id }, subject: 'build', body: 'done' }).results, 'delivered').toHaveLength(1);
+    m.coord.messages.mute(second.id, true);
+    const unread = (sessionId: string) => (m.db.prepare('SELECT count(*) AS n FROM coord_message_recipients WHERE session_id = ?').get(sessionId) as { n: number }).n;
+    expect([unread(second.id), m.coord.messages.mutedSenders()], 'an unread message and a mute').toEqual([1, [second.id]]);
+    m.sessions.exit(first.id);
+    await m.sessions.close(second.id);
+    expect([m.coord.leases.status({ kind: 'ui' }, exited.leaseId).endReason, m.coord.leases.status({ kind: 'ui' }, closed.leaseId).endReason], 'both ended with their session').toEqual(['session_ended', 'session_ended']);
+    expect(m.coord.leases.history({ limit: 10 }).length, 'written to the history').toBe(2);
+    expect([unread(second.id), m.coord.messages.mutedSenders()], 'the deliveries and the mute of the closed session are gone').toEqual([0, []]);
+  });
+
+  it('offers a waiting session its lease through the shared planner with the source coord', async () => {
+    const m = start();
+    m.coord.resources.define({ id: 'desktop', title: 'Desktop', kind: 'exclusive' });
+    const first = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
+    const second = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
+    const held = leaseOf(await acquire(m, first.id));
+    const waiting = leaseOf(await acquire(m, second.id));
+    m.coord.leases.release(mcp(first.id, m.folder.id), held.leaseId);
+    expect(m.notices.at(-1), 'the offer line').toMatchObject({ recordId: waiting.leaseId, source: 'coord', sessionId: second.id, noticeLine: `Lease ${waiting.leaseId} is ready. Take it with resource_lease_status.` });
+  });
+
+  it('ends the leases of the resources a removed folder takes with it, and drops a removed leaf from the trusted senders', async () => {
+    const m = start();
+    const inner = m.tree.createFolder({ title: 'Inner', parentId: m.folder.id });
+    m.coord.resources.define({ id: 'desktop', title: 'Desktop', kind: 'exclusive', folderId: inner.id });
+    const leaf = m.tree.createLeaf({ title: 'S', parentId: inner.id, surfaceType: 'note', surfaceId: 'n1' });
+    const kept = m.tree.createLeaf({ title: 'T', parentId: m.folder.id, surfaceType: 'note', surfaceId: 'n2' });
+    m.profile.store.updateSettings('default', { coord: { trustedSenders: [leaf.id, kept.id] } } as never);
+    const session = await m.sessions.create({ folderId: inner.id, cwd: '/nonexistent' });
+    const held = leaseOf(await m.coord.leases.acquire(mcp(session.id, inner.id), { parts: [{ resourceId: 'desktop', amount: 1 }], reason: 'x', waitSeconds: 0 }));
+    m.tree.remove(inner.id);
+    expect(m.coord.resources.get('desktop'), 'the definition went with its folder').toBeUndefined();
+    // The history holds ended leases only; a status read would end an orphaned lease itself, so it proves nothing here.
+    expect(m.coord.leases.history({ limit: 10 }).map((lease) => [lease.leaseId, lease.endReason]), 'its lease ended in the same step').toEqual([[held.leaseId, 'resource_removed']]);
+    expect(m.profile.settings().coord?.trustedSenders, 'the removed leaf is no longer trusted').toEqual([kept.id]);
+    expect(m.events.filter((event) => event.type === 'coord.settings_changed'), 'the change is announced, so the pane reads the settings again').toEqual([{ type: 'coord.settings_changed', keys: ['trustedSenders'] }]);
+  });
+
+  it('forwards the events of leases, figures and definitions to the app bus', async () => {
+    const m = start();
+    await settle();
+    m.coord.resources.define({ id: 'desktop', title: 'Desktop', kind: 'exclusive' });
+    const session = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
+    await acquire(m, session.id);
+    m.setFree(39_000);
+    await m.clock.advance(5000);
+    const types = new Set(m.events.map((event) => event.type));
+    expect([...types].filter((type) => type.startsWith('coord.')).sort(), 'every kind of lease event').toEqual(['coord.figure_changed', 'coord.lease_changed', 'coord.resource_changed']);
+    const figures = m.events.flatMap((event) => (event.type === 'coord.figure_changed' ? [[event.resourceId, event.value]] : []));
+    expect(figures, 'the init reading, the first app-started count and the disk poll').toEqual([
+      ['disk-home', 40_000],
+      ['app-agents', 0],
+      ['disk-home', 39_000],
+    ]);
+  });
+
+  it('reads the disk again after a grant and a release of a disk part', async () => {
+    const m = start();
+    await settle();
+    const session = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
+    const held = leaseOf(await m.coord.leases.acquire(mcp(session.id, m.folder.id), { parts: [{ resourceId: 'disk-home', amount: 1024 }], reason: 'run', waitSeconds: 0 }));
+    await settle();
+    m.coord.leases.release(mcp(session.id, m.folder.id), held.leaseId);
+    expect(m.statfsCalls.length, 'init, the grant and the release').toBe(3);
+  });
+
+  it('reads the new folder of a disk resource that moved, and judges its floor alert by the figure there', async () => {
+    const free = new Map([['/home/u', 1000], ['/data', 3072 + 100]]);
+    const read: string[] = [];
+    const m = start({
+      statfs: async (path) => {
+        read.push(path);
+        return { bavail: (free.get(path) ?? 0) * 256, bsize: 4096 };
+      },
+    });
+    await settle();
+    await m.clock.advance(1000);
+    const floor = () => m.inbox.list({ states: ['new', 'seen', 'snoozed'] }).filter((item) => item.origin === 'coord:floor');
+    expect(floor(), 'the home volume is below the floor').toHaveLength(1);
+    m.coord.resources.update('disk-home', { measure: { source: 'disk', folder: '/data', floorMiB: 3072 } });
+    expect(read.at(-1), 'the new folder is read at once').toBe('/data');
+    await settle();
+    await m.clock.advance(1000);
+    expect(floor(), 'above the floor there, inside the margin: resolved').toEqual([]);
+  });
+
+  it('reads Docker at once for a resource switched to the Docker measure, and drops the figure of one switched to none', async () => {
+    let runs = 0;
+    const m = start({ dockerDf: () => ((runs += 1), runs === 1 ? Promise.resolve('{"Size":"2GB"}') : new Promise<string>(() => undefined)) });
+    m.coord.resources.define({ id: 'scratch', title: 'Scratch', kind: 'counted', unit: 'MiB', measure: { source: 'disk', folder: '/home/u', floorMiB: 1024 } });
+    await settle();
+    const figureOf = () => m.coord.leases.resources({ kind: 'ui' }).find((view) => view.definition.id === 'scratch')?.figure?.value;
+    expect(figureOf(), 'the free space').toBe(40_000);
+    m.coord.resources.update('scratch', { measure: { source: 'docker-disk', limitMiB: 80_000 } });
+    expect(runs, 'Docker read at once').toBe(1);
+    await settle();
+    expect(figureOf(), 'the Docker use').toBe(Math.round(2e9 / (1024 * 1024)));
+    m.coord.resources.update('scratch', { measure: { source: 'none' }, capacity: 4 });
+    expect(figureOf(), 'no figure').toBeUndefined();
+    m.coord.resources.remove('scratch');
+    m.coord.resources.define({ id: 'scratch', title: 'Scratch', kind: 'counted', unit: 'MiB', measure: { source: 'docker-disk', limitMiB: 80_000 } });
+    expect([runs, figureOf()], 'defined again while Docker does not answer: the old figure was dropped').toEqual([2, undefined]);
+  });
+
+  it('writes coord_settings_set to the profile and announces coord.settings_changed on the app bus once', async () => {
+    const m = start();
+    m.profile.store.updateSettings('default', { coord: { messages: { retentionDays: 3 } } } as never);
+    await m.ui('coord_settings_set', { messages: { enabled: false } });
+    expect(m.profile.settings().coord, 'merged into the stored settings').toEqual({ messages: { retentionDays: 3, enabled: false } });
+    expect(m.events.filter((event) => event.type === 'coord.settings_changed'), 'one event with the key').toEqual([{ type: 'coord.settings_changed', keys: ['messages'] }]);
+    expect(await m.ui('coord_settings', {}), 'read back resolved').toMatchObject({ settings: { messages: { retentionDays: 3, enabled: false } } });
+  });
+
+  it('applies a shorter disk poll interval at the next tick, without a restart', async () => {
+    const m = start();
+    await m.ui('coord_settings_set', { diskPollSeconds: 3600 });
+    await m.clock.advance(5000);
+    expect(m.statfsCalls.length, 'init and the first poll').toBe(2);
+    await m.clock.advance(10_000);
+    expect(m.statfsCalls.length, 'the next poll is an hour away').toBe(2);
+    await m.ui('coord_settings_set', { diskPollSeconds: 10 });
+    await m.clock.advance(1000);
+    expect(m.statfsCalls.length, 'read at the next tick').toBe(3);
+    await m.clock.advance(10_000);
+    expect(m.statfsCalls.length, 'then every ten seconds').toBe(4);
+  });
+
+  it('applies a lower wait alert threshold without a restart', async () => {
+    const m = start();
+    m.coord.resources.define({ id: 'desktop', title: 'Desktop', kind: 'exclusive' });
+    const first = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
+    const second = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
+    await acquire(m, first.id);
+    expect((await acquire(m, second.id)).status, 'the second waits').toBe('queued');
+    await m.clock.advance(2 * MINUTE);
+    expect(m.inbox.list().filter((item) => item.origin === 'coord:wait'), 'no alert under the default of 15 minutes').toEqual([]);
+    await m.ui('coord_settings_set', { waitAlertMinutes: 1 });
+    await m.clock.advance(1000);
+    expect(m.inbox.list().filter((item) => item.origin === 'coord:wait').length, 'the alert at the next tick').toBe(1);
+  });
+
+  it('switches a built-in off and on through resource_set_builtin, ending its leases and announcing the change', async () => {
+    const m = start();
+    await settle();
+    const session = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
+    const held = leaseOf(await m.coord.leases.acquire(mcp(session.id, m.folder.id), { parts: [{ resourceId: 'disk-home', amount: 1024 }], reason: 'run', waitSeconds: 0 }));
+    await m.ui('resource_set_builtin', { resourceId: 'disk-home', on: false });
+    expect(m.coord.leases.history({ limit: 10 }).map((lease) => [lease.leaseId, lease.endReason]), 'the lease ended').toEqual([[held.leaseId, 'resource_removed']]);
+    expect(m.notices.filter((notice) => notice.recordId === held.leaseId).length, 'the holder is told').toBe(1);
+    const on = (await m.ui('resource_set_builtin', { resourceId: 'disk-home', on: true })) as { measure: unknown; rank: number };
+    expect([on.measure, on.rank], 'the home folder the module knows, last in the order').toEqual([{ source: 'disk', folder: '/home/u', floorMiB: 3072 }, 2]);
+    expect(m.events.filter((event) => event.type === 'coord.resource_changed' && event.resourceId === 'disk-home').length, 'off and on announced').toBe(2);
+  });
+
+  it('posts the floor alert from its timer, and stops the timer and a Docker run at dispose', async () => {
+    let docker: AbortSignal | undefined;
+    const m = start({ free: 1000, dockerDf: (signal) => ((docker = signal), new Promise<string>(() => undefined)) });
+    m.coord.resources.define({ id: 'docker-disk', title: 'Docker disk', kind: 'counted', unit: 'MiB' });
+    await settle();
+    expect(m.inbox.list().filter((item) => item.origin === 'coord:floor'), 'no alert before the first tick').toEqual([]);
+    await m.clock.advance(1000);
+    expect(m.inbox.list().filter((item) => item.origin === 'coord:floor').length, 'the floor alert').toBe(1);
+    expect(m.clock.pending, 'the timer runs').toBeGreaterThan(0);
+    await m.handle.dispose?.();
+    handles.splice(handles.indexOf(m.handle), 1);
+    expect(m.clock.pending, 'no timer after dispose').toBe(0);
+    expect(docker?.aborted, 'the Docker run was stopped').toBe(true);
+    expect(m.runtimeListeners.size, 'the runtime listener is gone').toBe(0);
+  });
+});
+
+describe('the coordination module over the lock directory of the machine', () => {
+  it('opens the lock directory under the app root of its profile, where another profile sees its leases', async () => {
+    const root = appRoot();
+    const work = start({ profile: { root, id: 'work' } });
+    const home = start({ profile: { root, id: 'home' } });
+    expect(work.coord.machine, 'the lock directory, not a profile alone').not.toBe(NO_MACHINE_LOCKS);
+    expect(existsSync(join(root, 'coord', 'ledger.sqlite')), 'the ledger under the app root').toBe(true);
+    for (const m of [work, home]) m.coord.resources.define({ id: 'desktop', title: 'Desktop', kind: 'exclusive' });
+    const holder = await work.sessions.create({ folderId: work.folder.id, cwd: '/nonexistent' });
+    const waiter = await home.sessions.create({ folderId: home.folder.id, cwd: '/nonexistent' });
+    expect((await acquire(work, holder.id)).status, 'held in the first profile').toBe('granted');
+    expect((await acquire(home, waiter.id)).status, 'the second profile waits for it').toBe('queued');
+  });
+
+  it('ends every lease at dispose: the history holds them as app_stopped and the lock directory keeps no row of the profile', async () => {
+    const root = appRoot();
+    const work = start({ profile: { root, id: 'work' } });
+    const home = start({ profile: { root, id: 'home' } });
+    work.coord.resources.define({ id: 'desktop', title: 'Desktop', kind: 'exclusive' });
+    work.coord.resources.define({ id: 'phone', title: 'Phone', kind: 'exclusive' });
+    const session = await work.sessions.create({ folderId: work.folder.id, cwd: '/nonexistent' });
+    await acquire(work, session.id);
+    await work.coord.appLeases.acquire('review-check', 'run-1', [{ resourceId: 'phone', amount: 1 }], new AbortController().signal);
+    const rowsOfWork = () => home.coord.machine.entries().filter((entry) => entry.profileId === 'work').map((entry) => [entry.resourceId, entry.kind]);
+    expect(rowsOfWork().sort(), 'both leases hold their machine locks').toEqual([['desktop', 'lock'], ['phone', 'lock']]);
+    await work.handle.dispose?.();
+    handles.splice(handles.indexOf(work.handle), 1);
+    expect(work.db.prepare('SELECT holder_kind, end_reason FROM coord_lease_log ORDER BY holder_kind').all(), 'both written as ended by the quit').toEqual([
+      { holder_kind: 'app', end_reason: 'app_stopped' },
+      { holder_kind: 'session', end_reason: 'app_stopped' },
+    ]);
+    expect(rowsOfWork(), 'the rows of the profile went with it').toEqual([]);
+  });
+});
+
+describe('the coordination module in the real module graph', () => {
+  let dir: string | undefined;
+  let app: AppModules | undefined;
+  afterEach(async () => {
+    await app?.close();
+    app = undefined;
+    if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('answers the lease commands with their handlers', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'coord-module-'));
+    app = await startAppModules({ dataDir: dir });
+    const list = async () => {
+      const listed = await app?.commands.invoke('resource_list', {}, { kind: 'ui' });
+      expect(listed?.ok, 'answered').toBe(true);
+      return (listed as { value: { resources: { definition: { id: string }; figure?: unknown }[] } }).value;
+    };
+    expect((await list()).resources.map((view) => view.definition.id), 'the built-ins').toEqual(['disk-home', 'app-agents']);
+    await vi.waitFor(async () => expect((await list()).resources[0]?.figure, 'the home volume is measured').toBeDefined());
+    expect(await app.commands.invoke('coord_lease_log', {}, { kind: 'ui' }), 'the history').toEqual({ ok: true, value: { leases: [] } });
+  });
+});

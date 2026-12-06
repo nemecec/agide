@@ -14,6 +14,7 @@ import {
   LEASES_HELD_PER_SESSION,
   QUEUED_NOTE,
   endLines,
+  noReadingNote,
   heldRefusalMessage,
   holdEndLines,
   offerLines,
@@ -48,6 +49,64 @@ export interface InMemoryLeaseServiceDeps {
   readonly measurer: Measurer;
   /** The lock directory of the machine; `NO_MACHINE_LOCKS` when absent. */
   readonly machine?: MachineLocks;
+  /** Where an ended lease is read back after it left memory; an `InMemoryEndedLeases` when absent. */
+  readonly archive?: EndedLeaseArchive;
+}
+
+/** The ended leases that left the memory of the service: read back by id for their holder, and listed for the history. */
+export interface EndedLeaseArchive {
+  /** Called when the service drops an ended lease from memory; an archive that already holds every ended lease does nothing. */
+  keep(lease: Lease): void;
+  find(leaseId: string): Lease | undefined;
+  /** Newest first, within `LEASE_LOG_DAYS`. */
+  list(query: { readonly since?: string; readonly limit: number }): readonly Lease[];
+}
+
+/** The fields of an ended lease that the lease log keeps; a lease read back from an archive carries these only. */
+export function archivedLease(lease: Lease): Lease {
+  return {
+    leaseId: lease.leaseId,
+    holder: lease.holder,
+    parts: lease.parts.map((part) => ({ resourceId: part.resourceId, amount: part.amount })),
+    reason: lease.reason,
+    state: lease.state,
+    ...(lease.endReason === undefined ? {} : { endReason: lease.endReason }),
+    requestedAt: lease.requestedAt,
+    ...(lease.grantedAt === undefined ? {} : { grantedAt: lease.grantedAt }),
+    ...(lease.endedAt === undefined ? {} : { endedAt: lease.endedAt }),
+    ...(lease.reportedUse === undefined ? {} : { reportedUse: lease.reportedUse }),
+    ...(lease.userMessage === undefined ? {} : { userMessage: lease.userMessage }),
+  };
+}
+
+/** The archive of a service with no lease log: the dropped leases by id, with the fields of the log, kept for `LEASE_LOG_DAYS`. */
+export class InMemoryEndedLeases implements EndedLeaseArchive {
+  private readonly leases = new Map<string, Lease>();
+
+  constructor(private readonly clock: CoordClock) {}
+
+  keep(lease: Lease): void {
+    this.prune();
+    this.leases.set(lease.leaseId, archivedLease(lease));
+  }
+
+  find(leaseId: string): Lease | undefined {
+    this.prune();
+    return this.leases.get(leaseId);
+  }
+
+  list(query: { readonly since?: string; readonly limit: number }): readonly Lease[] {
+    this.prune();
+    return [...this.leases.values()]
+      .filter((lease) => query.since === undefined || (lease.endedAt ?? '') >= query.since)
+      .sort((a, b) => (b.endedAt ?? '').localeCompare(a.endedAt ?? ''))
+      .slice(0, query.limit);
+  }
+
+  private prune(): void {
+    const cutoff = this.clock.now().getTime() - LEASE_LOG_DAYS * 24 * 60 * MINUTE_MS;
+    for (const [id, lease] of this.leases) if (Date.parse(lease.endedAt ?? '') < cutoff) this.leases.delete(id);
+  }
 }
 
 interface Entry {
@@ -83,12 +142,15 @@ const LIVE = new Set(['queued', 'offered', 'held']);
  * question before the idle rule and the hold maximum end a lease, the counted books, and the machine locks and waiting markers
  * of other profiles. A request of another profile counts as a waiter for the hold maximum, the renewal past it and the idle rule,
  * and no request is granted ahead of a request of another profile with an earlier queue time for one of its resources; that
- * profile's service grants its own request at its next sweep. A request that a local reason holds back blocks nobody. A sweep runs every second while a lease has not ended. The session-backed service of w-leases passes the same suite.
+ * profile's service grants its own request at its next sweep. A request that a local reason holds back blocks nobody. A sweep runs every second while a lease has not ended. `SessionLeaseService` passes the same suite.
  */
 export class InMemoryLeaseService implements LeaseService {
   /** The app's own work in the same queue. */
   readonly app: AppLeases;
   private readonly entries = new Map<string, Entry>();
+  /** The ended leases sorted by their end time, equal ends in the order they ended, so a forget walks only what it removes. */
+  private readonly ended: { readonly leaseId: string; readonly endedAt: number }[] = [];
+  private readonly archive: EndedLeaseArchive;
   /** The queued leases in one order across every queue. */
   private queue: string[] = [];
   private readonly paused = new Map<ResourceId, boolean>();
@@ -99,6 +161,7 @@ export class InMemoryLeaseService implements LeaseService {
 
   constructor(private readonly deps: InMemoryLeaseServiceDeps) {
     this.machine = deps.machine ?? NO_MACHINE_LOCKS;
+    this.archive = deps.archive ?? new InMemoryEndedLeases(deps.clock);
     this.app = { acquire: (label, runId, parts, signal) => this.acquireForApp(label, runId, parts, signal) };
   }
 
@@ -133,10 +196,14 @@ export class InMemoryLeaseService implements LeaseService {
     if (waitSeconds > 0 && signal?.aborted !== true) await this.waitInCall(entry, waitSeconds * 1000, signal);
     const lease = this.snapshot(entry);
     if (lease.state === 'ended') return { status: 'refused', reason: 'ended', message: endedWhileWaiting(lease), lease };
-    return lease.state === 'held' ? { status: 'granted', lease } : { status: 'queued', lease, note: QUEUED_NOTE };
+    if (lease.state === 'held') return { status: 'granted', lease };
+    const unread = this.unread(entry);
+    return { status: 'queued', lease, note: unread === undefined ? QUEUED_NOTE : noReadingNote(unread) };
   }
 
   status(caller: Caller, leaseId: string): Lease {
+    const archived = this.ownArchived(caller, leaseId, true);
+    if (archived !== undefined) return archived;
     const entry = this.own(caller, leaseId, true);
     this.endIfOrphaned(entry);
     if (caller.kind === 'mcp' && entry.lease.state === 'offered') this.claim(entry);
@@ -144,6 +211,7 @@ export class InMemoryLeaseService implements LeaseService {
   }
 
   renew(caller: Caller, leaseId: string, input: { readonly minutes?: number; readonly reportedUse?: number }): Lease {
+    if (this.ownArchived(caller, leaseId) !== undefined) throw new CoordError('refused', `lease ${leaseId} is ended; only a held lease can be renewed`);
     const entry = this.own(caller, leaseId);
     const gone = entry.lease.parts.find((part) => this.definition(part.resourceId) === undefined);
     if (this.endIfOrphaned(entry) && gone !== undefined) throw new CoordError('not_found', `no resource ${gone.resourceId}; lease ${leaseId} ended with it`);
@@ -184,6 +252,8 @@ export class InMemoryLeaseService implements LeaseService {
   }
 
   release(caller: Caller, leaseId: string): Lease {
+    const archived = this.ownArchived(caller, leaseId);
+    if (archived !== undefined) return archived;
     const entry = this.own(caller, leaseId);
     if (entry.lease.state === 'ended') return this.snapshot(entry);
     this.end(entry, 'released');
@@ -192,6 +262,7 @@ export class InMemoryLeaseService implements LeaseService {
 
   revoke(leaseId: string, message?: string): Lease {
     const entry = this.entries.get(leaseId);
+    if (entry === undefined && this.archive.find(leaseId) !== undefined) throw new CoordError('refused', `lease ${leaseId} has ended`);
     if (entry === undefined) throw new CoordError('not_found', `no lease ${leaseId}`);
     if (entry.lease.state === 'ended') throw new CoordError('refused', `lease ${leaseId} has ended`);
     this.end(entry, 'user', message === undefined || message.trim() === '' ? undefined : message);
@@ -248,13 +319,32 @@ export class InMemoryLeaseService implements LeaseService {
     this.paused.delete(resourceId);
   }
 
+  /**
+   * Drops from memory at most `limit` ended leases whose end is before `before`, oldest end first, and returns how many. A lease
+   * that has not ended is never dropped. The archive keeps it, so `status`, `release` and `history` still answer about it.
+   */
+  forgetEnded(before: Date, limit = Number.POSITIVE_INFINITY): number {
+    const cutoff = before.getTime();
+    let forgotten = 0;
+    while (forgotten < limit && this.ended.length > 0 && (this.ended[0]?.endedAt ?? cutoff) < cutoff) {
+      const head = this.ended.shift();
+      const entry = head === undefined ? undefined : this.entries.get(head.leaseId);
+      if (entry === undefined) continue;
+      this.archive.keep(entry.lease);
+      this.entries.delete(entry.lease.leaseId);
+      forgotten += 1;
+    }
+    return forgotten;
+  }
+
   history(query: { readonly since?: string; readonly limit: number }): readonly Lease[] {
     this.pruneHistory();
-    return [...this.entries.values()]
+    const recent = [...this.entries.values()]
       .filter((entry) => entry.lease.state === 'ended' && (query.since === undefined || (entry.lease.endedAt ?? '') >= query.since))
-      .map((entry) => entry.lease)
-      .sort((a, b) => (b.endedAt ?? '').localeCompare(a.endedAt ?? ''))
-      .slice(0, query.limit);
+      .map((entry) => entry.lease);
+    // A lease still in memory reads from memory: the archive may hold an older row of it (a lease written at quit reads as live).
+    const archived = this.archive.list(query).filter((lease) => !this.entries.has(lease.leaseId));
+    return [...recent, ...archived].sort((a, b) => (b.endedAt ?? '').localeCompare(a.endedAt ?? '')).slice(0, query.limit);
   }
 
   subscribe(listener: (event: CoordEvent) => void): Unsubscribe {
@@ -561,6 +651,7 @@ export class InMemoryLeaseService implements LeaseService {
     this.deps.delivery.cancel(yieldRecordId(leaseId));
     const { position: _position, ...rest } = entry.lease;
     entry.lease = { ...rest, state: 'ended', endReason: reason, endedAt: this.deps.clock.now().toISOString(), ...(userMessage === undefined ? {} : { userMessage }) };
+    this.remember(leaseId, Date.parse(entry.lease.endedAt ?? ''));
     delete entry.yieldReason;
     delete entry.yieldKind;
     entry.waiter?.();
@@ -753,6 +844,30 @@ export class InMemoryLeaseService implements LeaseService {
     return [...this.entries.values()].filter((entry) => LIVE.has(entry.lease.state) && sameHolder(entry.lease.holder, holder));
   }
 
+  /** Sorted by end time; a clock set back can end a lease before one that ended earlier in the run. */
+  private remember(leaseId: string, endedAt: number): void {
+    let index = this.ended.length;
+    while (index > 0 && (this.ended[index - 1]?.endedAt ?? 0) > endedAt) index -= 1;
+    this.ended.splice(index, 0, { leaseId, endedAt });
+  }
+
+  /** The caller's own lease that left memory, from the archive; `undefined` when memory still has it or it is not the caller's. */
+  private ownArchived(caller: Caller, leaseId: string, uiReadsAny = false): Lease | undefined {
+    if (this.entries.has(leaseId)) return undefined;
+    const lease = this.archive.find(leaseId);
+    const mine: HolderRef = caller.kind === 'ui' ? { kind: 'user' } : { kind: 'session', sessionId: caller.sessionId };
+    if (lease === undefined || !((uiReadsAny && caller.kind === 'ui') || sameHolder(lease.holder, mine))) return undefined;
+    return lease;
+  }
+
+  /** A measured resource of the request that has no reading yet: the request waits for the reading, not for a holder. */
+  private unread(entry: Entry): ResourceId | undefined {
+    return entry.lease.parts.find((part) => {
+      const definition = this.definition(part.resourceId);
+      return definition !== undefined && definition.measure.source !== 'none' && this.deps.measurer.figure(definition) === undefined;
+    })?.resourceId;
+  }
+
   /** The caller's own lease; another holder's answers `not_found`, so a lease id says nothing about its holder. */
   private own(caller: Caller, leaseId: string, uiReadsAny = false): Entry {
     const entry = this.entries.get(leaseId);
@@ -825,8 +940,7 @@ export class InMemoryLeaseService implements LeaseService {
   }
 
   private pruneHistory(): void {
-    const cutoff = this.deps.clock.now().getTime() - LEASE_LOG_DAYS * 24 * 60 * MINUTE_MS;
-    for (const [id, entry] of this.entries) if (entry.lease.state === 'ended' && Date.parse(entry.lease.endedAt ?? '') < cutoff) this.entries.delete(id);
+    this.forgetEnded(new Date(this.deps.clock.now().getTime() - LEASE_LOG_DAYS * 24 * 60 * MINUTE_MS));
   }
 
   private emitQueued(): void {

@@ -2,6 +2,8 @@ import { mkdirSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { CommandError, requireInScope, type Caller } from '../../core/commands/index';
+import { machineLockDirectory } from '../../core/coord/lockdir/createMachineLocks';
+import { resolveCoordSettings } from '../../core/coord/settings';
 import { withCloseSignals } from '../../core/hooks/approvals/closeSignal';
 import { withLaunchWaits } from '../../core/hooks/approvals/launchWait';
 import type { HeldApprovalBroker } from '../../core/hooks/approvals/HeldApprovalBroker';
@@ -84,6 +86,7 @@ export async function init(
     options: () => deps.profile.settings().isolation.options,
     ...(database === undefined ? {} : { profileDatabase: database }),
     profilesDirectory: join(appRoot, 'profiles'),
+    machineLockDirectory: machineLockDirectory(appRoot),
     bashSandbox: () => permissions.settings().network.bashSandbox,
     host,
   });
@@ -113,6 +116,7 @@ export async function init(
     bashSandbox: (_session, capabilities) => isBashSandboxed(permissions.settings(), capabilities),
     userSandbox: (profile) => readUserSandbox(profile.claudeConfigDir),
     ...(gates === undefined ? {} : { gates }),
+    cliCrossSession: () => resolveCoordSettings(deps.profile.settings().coord).cliCrossSession,
   });
   // The same facts the next launch decides on, for the loopback row of the settings screen.
   provideHookLaunchFacts(deps.hooks, () => ({

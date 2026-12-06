@@ -57,6 +57,7 @@ const ALLOWED: readonly Allowed[] = [
   { file: 'core/session/fixtures/fake-claude.mjs', calls: [/^'\/bin\/sh'$/], reason: 'fixture: a stand-in for claude that tests run as a program; the app never loads it' },
   { file: 'core/inbox/fixtures/fake-claude-hooks.mjs', calls: [/^'\/bin\/sh'$/], reason: 'fixture: a stand-in for claude that tests run as a program; the app never loads it' },
   { file: 'core/swarm/fixtures/standIn.mjs', calls: [/^process\.execPath$/, /^'ps'$/], reason: 'fixture: a child process that tests start and look up by its command line; the app never loads it' },
+  { file: 'core/coord/lockdir/lockdirTestKit.ts', calls: [/^process\.execPath$/], reason: 'test support: a node child that loads the lock directory, so a test can end it and see its locks purged' },
 ];
 
 const SPAWNERS = ['execFile', 'execFileSync', 'spawn', 'spawnSync', 'exec', 'execSync', 'fork'];

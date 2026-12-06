@@ -48,7 +48,7 @@ describe('launch settings with contributions', () => {
     expect(settings.hooks['PreToolUse']?.map((entry) => entry.hooks[0]?.command), 'replaced base hook').toEqual(['inspect']);
     expect(settings.hooks['Stop']?.length, 'base hook and the contributed one').toBe(2);
     expect(settings.hooks['SessionStart']?.length, 'other base hooks unchanged').toBe(1);
-    expect(settings.permissions.deny, 'app root rules first, then contributed').toEqual(['Read(//app/**)', 'Edit(//app/**)', 'Bash(rm *)']);
+    expect(settings.permissions.deny, 'app root rules first, then contributed, then the listing of other sessions').toEqual(['Read(//app/**)', 'Edit(//app/**)', 'Bash(rm *)', 'ListAgents']);
     expect(settings.permissions.ask, 'contributed ask rules').toEqual(['Bash(git push *)']);
     expect(settings.statusLine, 'other keys pass through').toEqual({ type: 'command', command: 's' });
   });

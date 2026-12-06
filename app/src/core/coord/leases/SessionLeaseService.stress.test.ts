@@ -1,0 +1,29 @@
+import { InMemoryNoticeDelivery } from '../../inbox/delivery/InMemoryNoticeDelivery';
+import type { Notice, NoticeDelivery } from '../../inbox/delivery/types';
+import { FakeCoordWorld, FakeMeasurer, FakeResources } from '../fakes';
+import { InMemoryMachineDirectory } from '../InMemoryMachineLocks';
+import { describeLeaseStress, stressSettings, type StressMachine } from '../leaseStressContract';
+import { DEFAULT_COORD_SETTINGS } from '../settings';
+import { sessionLeaseService } from './testing';
+
+/** A planner that tells the suite of each notice before it passes it on. */
+function observedDelivery(inner: NoticeDelivery, onNotice: (notice: Notice) => void): NoticeDelivery {
+  return { enqueue: (notice) => (onNotice(notice), inner.enqueue(notice)), cancel: (recordId) => inner.cancel(recordId), takeContext: (sessionId) => inner.takeContext(sessionId), flush: (sessionId) => inner.flush(sessionId) };
+}
+
+function machine(): StressMachine {
+  const directory = new InMemoryMachineDirectory();
+  return {
+    profile: (identity, clock, settings, onNotice) => {
+      const world = new FakeCoordWorld(clock);
+      const measurer = new FakeMeasurer(clock);
+      const resources = new FakeResources();
+      const machineLocks = directory.instance(identity);
+      const service = sessionLeaseService({ clock, settings: () => settings, world, resources, measurer, delivery: observedDelivery(new InMemoryNoticeDelivery(world), onNotice), machine: machineLocks });
+      return { service, app: service.app, world, measurer, resources, machine: machineLocks, queue: () => service.queued() };
+    },
+    kill: (instanceId) => directory.kill(instanceId),
+  };
+}
+
+describeLeaseStress('SessionLeaseService', machine, { settings: stressSettings(DEFAULT_COORD_SETTINGS) });

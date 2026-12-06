@@ -64,12 +64,13 @@ export function describeMachineLocksContract(name: string, create: () => Machine
       work.tryBook('runs', 2, fitsAll);
       lab.tryBook('runs', 4, fitsAll)?.setOutstanding(1);
       work.tryBook('other', 8, fitsAll);
+      home.tryBook('runs', 5, fitsAll);
       let seen: unknown;
       home.tryBook('runs', 1, (others) => {
         seen = others;
         return false;
       });
-      expect(seen, 'two rows of one instance and one of another, not the other resource').toEqual({ amount: 7, outstanding: 4 });
+      expect(seen, 'two rows of one instance and one of another, not the other resource and not its own').toEqual({ amount: 7, outstanding: 4 });
       expect(home.elsewhere('runs'), 'the same sums').toMatchObject({ amount: 7, outstanding: 4 });
     });
 

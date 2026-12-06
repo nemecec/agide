@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { CoordError, type AppLeases } from '../../coord/types';
 import { IsolationError, type AgentEnvironment, type PtyCommand } from '../../isolation/types';
 import type { ChangesetId, CheckRecord } from '../schemas';
 import type { ChangesetStore, CheckExecutor, CheckOutcomeSet, CheckRequest } from '../types';
@@ -59,11 +60,20 @@ export interface CheckExecutorDeps {
   readonly ready?: Promise<unknown>;
   /** Directories a check may write besides its checkout, for example a temporary directory. */
   readonly writeDirs?: () => readonly string[];
+  /**
+   * The lease service of the profile (0050 section 5.3): each check books `diskMiB` of `disk-home` as `review-check` while it
+   * runs, in the queue the agents wait in. Without it a check books nothing.
+   */
+  readonly leases?: AppLeases;
+  /** The free disk in MiB a check books, read for each check. Defaults to 2,048. */
+  readonly diskMiB?: () => number;
   readonly exec?: GitExec;
   readonly now?: () => Date;
 }
 
 const TAIL_CHARACTERS = 8_000;
+const DEFAULT_DISK_MIB = 2_048;
+const DISK_RESOURCE = 'disk-home';
 
 /** One run with what the comparison needs to know about it. */
 interface Run {
@@ -80,9 +90,16 @@ const logName = (changesetId: ChangesetId | null, commitId: string): string => c
 interface Active {
   running: RunningProcess | undefined;
   cancelled: boolean;
-  /** Ends a clone that is being made when the check is cancelled. */
+  /** Ends a clone that is being made when the check is cancelled, and the check's lease or its waiting request. */
   readonly abort: AbortController;
+  /** The note of a wait for the lease, for the log of the first run that starts. */
+  leaseNote?: string | undefined;
 }
+
+/** What a check holds on the shared resources while it runs; `release` ends it. */
+type Booking = { readonly release: () => void };
+const NO_BOOKING: Booking = { release: () => undefined };
+const QUEUED = Symbol('queued');
 
 /**
  * Only a green base result is reused. A red one is run again with every capture, so that a base that was red for a
@@ -112,11 +129,17 @@ export class ProcessCheckExecutor implements CheckExecutor {
       if (!(await this.acquire(request.changesetId))) return { checkpoint: this.notRun(request, 'checkpoint', request.checkpointCommit, request.changesetId, 'the check was cancelled') };
       try {
         if (request.policy.check === undefined) return { checkpoint: this.notRun(request, 'checkpoint', request.checkpointCommit, request.changesetId, 'the policy has no check command') };
-        // The base run comes first, once for a pair of base commit and policy: its verdict does not depend on this capture's checkpoint run, and a green stored result makes every later failure of a checkpoint a plain check.failed.
-        const base = await this.baseRun(request, state);
-        if (state.cancelled) return { checkpoint: this.notRun(request, 'checkpoint', request.checkpointCommit, request.changesetId, 'the check was cancelled') };
-        const checkpoint = await this.runTarget(request, 'checkpoint', request.checkpointCommit, request.changesetId, state);
-        return this.compared(checkpoint, base);
+        const booking = await this.book(state);
+        if (typeof booking === 'string') return { checkpoint: this.notRun(request, 'checkpoint', request.checkpointCommit, request.changesetId, booking) };
+        try {
+          // The base run comes first, once for a pair of base commit and policy: its verdict does not depend on this capture's checkpoint run, and a green stored result makes every later failure of a checkpoint a plain check.failed.
+          const base = await this.baseRun(request, state);
+          if (state.cancelled) return { checkpoint: this.notRun(request, 'checkpoint', request.checkpointCommit, request.changesetId, 'the check was cancelled') };
+          const checkpoint = await this.runTarget(request, 'checkpoint', request.checkpointCommit, request.changesetId, state);
+          return this.compared(checkpoint, base);
+        } finally {
+          booking.release();
+        }
       } finally {
         this.release();
       }
@@ -146,6 +169,42 @@ export class ProcessCheckExecutor implements CheckExecutor {
     state.running?.cancel();
     const queued = this.waiting.findIndex((entry) => entry.changesetId === changesetId);
     if (queued >= 0) this.waiting.splice(queued, 1)[0]!.resolve(false);
+  }
+
+  /**
+   * Books the free disk of the check on `disk-home` and waits in its queue as long as it takes: until the grant, the cancel of
+   * the check, or the end of the request in the lease service. The wait shows in the Resources pane as a request of
+   * `review-check`, and in the log of the check. A resource that is switched off books nothing. Returns the reason when the
+   * check does not run.
+   *
+   * A cancel ends only the waiting request. A granted booking is released by the caller once the run and its cleanup are
+   * done, so the next holder does not get the disk while the checkout and the clones of the run are still on it.
+   */
+  private async book(state: Active): Promise<Booking | string> {
+    const leases = this.deps.leases;
+    if (leases === undefined) return NO_BOOKING;
+    if (state.cancelled) return 'the check was cancelled';
+    const request = new AbortController();
+    const cancelRequest = (): void => request.abort();
+    state.abort.signal.addEventListener('abort', cancelRequest, { once: true });
+    try {
+      const amount = this.deps.diskMiB?.() ?? DEFAULT_DISK_MIB;
+      const started = Date.now();
+      const pending = leases.acquire('review-check', this.id(), [{ resourceId: DISK_RESOURCE, amount }], request.signal);
+      // A request granted or refused at once has settled already, so it wins the race against the marker.
+      const first = await Promise.race([pending, Promise.resolve(QUEUED)]);
+      if (first !== QUEUED) return first;
+      const booking = await pending;
+      state.leaseNote = `note: the check waited ${Math.round((Date.now() - started) / 1_000)} s in the queue of ${DISK_RESOURCE} for ${amount} MiB of free disk before it started\n`;
+      return booking;
+    } catch (error) {
+      if (state.cancelled) return 'the check was cancelled';
+      if (error instanceof CoordError && error.code === 'not_found') return NO_BOOKING;
+      if (error instanceof CoordError && error.code === 'refused') return `the request of the check for free disk (${DISK_RESOURCE}) ended before it was granted, by a release in the Resources pane, the removal or switch-off of the resource, or the app stopping; the check did not run`;
+      return `the request of the check for free disk (${DISK_RESOURCE}) could not be made; the check did not run`;
+    } finally {
+      state.abort.signal.removeEventListener('abort', cancelRequest);
+    }
   }
 
   /** True when a slot was granted; false when the check was cancelled while it waited. */
@@ -223,7 +282,8 @@ export class ProcessCheckExecutor implements CheckExecutor {
     environment: Extract<CheckEnvironment, { kind: 'ready' }>,
     runId: string,
   ): Promise<Run> {
-    const notes: string[] = [];
+    const notes: string[] = state.leaseNote === undefined ? [] : [state.leaseNote];
+    state.leaseNote = undefined;
     // Processes that an earlier run left (a killed app, a sweep that could not end one) can hold a port or a file this run needs. They are ended first. A base run after such a find says nothing about the code.
     try {
       const stale = await this.deps.processes.endStale(this.live);

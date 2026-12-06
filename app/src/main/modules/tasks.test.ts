@@ -76,6 +76,7 @@ describe('task start from a prompt', () => {
     const result = await startTask(modules, { source: 'ABC-77' });
     const value = (result.ok ? result.value : undefined) as TaskStartResult;
     expect(events.some((event) => event.type === 'tasks.started' && event.record.sourceRef === 'ABC-77'), 'tasks.started event').toBe(true);
+    expect(modules.services.tasks.startedBy(value.sessionId), 'a start by the user names no starting session').toBeUndefined();
     const tasks = await modules.commands.invoke('task_list', { folderId: value.folderId }, ui);
     expect(tasks.ok && (tasks.value as { tasks: { title: string; state: string; owner: { sessionId?: string } }[] }).tasks, 'task row').toMatchObject([{ title: 'ABC-77', state: 'in_progress', owner: { sessionId: value.sessionId } }]);
   });
@@ -178,6 +179,8 @@ describe('task start by an agent', () => {
     const value = (result.ok ? result.value : undefined) as TaskStartResult;
     expect(modules.services.tree.get(value.folderId)?.parentId, 'inside the caller folder').toBe(folderId);
     expect(modules.services.sessions.get(value.sessionId)?.permissionMode, 'caller mode by default').toBe('acceptEdits');
+    expect(modules.services.tasks.startedBy(value.sessionId), 'the starting session is recorded').toBe((caller as { sessionId: string }).sessionId);
+    expect(modules.services.tasks.startedBy((caller as { sessionId: string }).sessionId), 'the caller itself was started by the user').toBeUndefined();
   });
 
   it('refuses a looser mode, bypass, a parent outside the folder and a repository the user never used', async () => {

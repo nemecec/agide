@@ -45,6 +45,8 @@ export interface SrtProviderOptions {
   readonly profileDatabase?: string;
   /** The `profiles` directory of the app root: a session may not read the database of any profile below it either. */
   readonly profilesDirectory?: string;
+  /** The lock directory of the machine (`<app root>/coord/`): a session may not read it. */
+  readonly machineLockDirectory?: string;
   /** Programs the profile configures for the host beyond this provider's own, such as the docker client. */
   readonly hostPrograms?: () => readonly string[];
 }
@@ -214,6 +216,7 @@ class SrtEnvironment extends HostEnvironment {
       ...(this.options.extraDenyRead === undefined ? {} : { extraDenyRead: this.options.extraDenyRead }),
       ...(this.options.profileDatabase === undefined ? {} : { profileDatabase: this.options.profileDatabase }),
       ...(this.options.profilesDirectory === undefined ? {} : { profilesDirectory: this.options.profilesDirectory }),
+      ...(this.options.machineLockDirectory === undefined ? {} : { machineLockDirectory: this.options.machineLockDirectory }),
     });
     const settingsPath = this.settings.writePrivate(launch.sessionId, SETTINGS_FILE, JSON.stringify(settings));
     this.sessions.add(launch.sessionId);

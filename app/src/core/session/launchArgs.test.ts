@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { httpHookEntries } from '../hooks/httpHookSettings';
 import { HTTP_HOOK_EVENTS } from '../hooks/types';
 import { buildLaunchArgs, cliPermissionMode, launchSettings } from './launchArgs';
+import type { SettingsFragment } from './launchContributions';
 
 const base = { sessionId: '11111111-1111-4111-8111-111111111111', inboxDir: '/tmp/inbox' } as const;
 
@@ -30,9 +31,10 @@ describe('launch arguments', () => {
   it('add permission rules that deny reading and editing the listed paths', () => {
     const args = buildLaunchArgs({ ...base, resume: false, permissionMode: 'default', denyPaths: ['/app/root'] });
     const settings = JSON.parse(args[args.indexOf('--settings') + 1] ?? '') as { permissions?: { deny: string[] } };
-    expect(settings.permissions?.deny, 'absolute paths use a double slash').toEqual(['Read(//app/root/**)', 'Edit(//app/root/**)']);
-    const none = JSON.parse(buildLaunchArgs({ ...base, resume: false, permissionMode: 'default' }).at(buildLaunchArgs({ ...base, resume: false, permissionMode: 'default' }).indexOf('--settings') + 1) ?? '') as object;
-    expect(Object.keys(none), 'no permissions without paths').toEqual(['hooks']);
+    expect(settings.permissions?.deny, 'absolute paths use a double slash').toEqual(['Read(//app/root/**)', 'Edit(//app/root/**)', 'ListAgents']);
+    const open = buildLaunchArgs({ ...base, resume: false, permissionMode: 'default', cliCrossSession: true });
+    const none = JSON.parse(open[open.indexOf('--settings') + 1] ?? '') as object;
+    expect(Object.keys(none), 'no permissions without paths and with the channel open').toEqual(['hooks']);
   });
 
   it('name the prompting mode manual for the CLI', () => {
@@ -93,5 +95,42 @@ describe('launch settings of the http hook transport', () => {
     const args = buildLaunchArgs({ ...base, resume: false, permissionMode: 'default', httpHooks, settingsPath: '/s/settings.json' });
     expect(args[args.indexOf('--settings') + 1], 'the path of the settings file').toBe('/s/settings.json');
     expect(args.join(' '), 'no argument holds the token').not.toContain(token);
+  });
+});
+
+describe('launch settings of the CLI\'s channel between sessions', () => {
+  type Settings = { crossSessionInbound?: string; permissions?: { deny?: string[]; ask?: string[]; allow?: string[] } };
+  const contributed: SettingsFragment = { permissions: { deny: ['Edit(/src/**)'], ask: ['Bash(git push:*)'], allow: ['Read(/docs/**)'] } };
+
+  it('refuses inbound peer messages and denies ListAgents after the app\'s and the contributed rules, keeping SendMessage', () => {
+    const settings = launchSettings({ inboxDir: '/tmp/inbox', denyPaths: ['/app/root'], settings: contributed }) as Settings;
+    expect(settings.crossSessionInbound, 'the session refuses inbound peer messages').toBe('refuse');
+    expect(settings.permissions?.deny, 'the deny list is extended, not replaced').toEqual(['Read(//app/root/**)', 'Edit(//app/root/**)', 'Edit(/src/**)', 'ListAgents']);
+    expect([settings.permissions?.ask, settings.permissions?.allow], 'the ask and allow rules stay').toEqual([['Bash(git push:*)'], ['Read(/docs/**)']]);
+    expect(JSON.stringify(settings), 'subagent messaging stays allowed').not.toContain('SendMessage');
+  });
+
+  it('closes the channel when the profile setting is off and when it is absent', () => {
+    const off = launchSettings({ inboxDir: '/tmp/inbox', cliCrossSession: false }) as Settings;
+    const absent = launchSettings({ inboxDir: '/tmp/inbox' }) as Settings;
+    expect([off.crossSessionInbound, off.permissions?.deny], 'setting off').toEqual(['refuse', ['ListAgents']]);
+    expect([absent.crossSessionInbound, absent.permissions?.deny], 'setting absent').toEqual(['refuse', ['ListAgents']]);
+  });
+
+  it('leaves the setting and the rule out when the profile opens the channel, and keeps the other rules', () => {
+    const settings = launchSettings({ inboxDir: '/tmp/inbox', denyPaths: ['/app/root'], settings: contributed, cliCrossSession: true }) as Settings;
+    expect('crossSessionInbound' in settings, 'no inbound setting').toBe(false);
+    expect(settings.permissions?.deny, 'the other deny rules without ListAgents').toEqual(['Read(//app/root/**)', 'Edit(//app/root/**)', 'Edit(/src/**)']);
+  });
+
+  it('does not let a contribution reopen a closed channel', () => {
+    const settings = launchSettings({ inboxDir: '/tmp/inbox', settings: { crossSessionInbound: 'accept' } }) as Settings;
+    expect(settings.crossSessionInbound, 'the app\'s value wins').toBe('refuse');
+  });
+
+  it('carries the closed channel in the inline --settings of a launch', () => {
+    const args = buildLaunchArgs({ ...base, resume: false, permissionMode: 'default' });
+    const settings = JSON.parse(args[args.indexOf('--settings') + 1] ?? '') as Settings;
+    expect([settings.crossSessionInbound, settings.permissions?.deny], 'inline settings').toEqual(['refuse', ['ListAgents']]);
   });
 });

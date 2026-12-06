@@ -48,7 +48,9 @@ describe('milestone 3 modules in the real module graph', () => {
     app.services.agents.store.apply({ kind: 'started', ref: { sessionId: 's1', agentKey: 'a1' }, at: '2026-11-17T10:00:00.000Z' });
     // The agents module coalesces changes into one event per 250 ms (0027 section 2).
     await new Promise((resolve) => setTimeout(resolve, 400));
-    expect(events.map((event) => event.type), 'events on the bus').toEqual(['browser.observation_changed', 'agents.changed']);
+    // The coordination module reads the disk at start and announces the figure when the reading arrives, within this wait or not.
+    const own = events.map((event) => event.type).filter((type) => !type.startsWith('coord.'));
+    expect(own, 'events on the bus').toEqual(['browser.observation_changed', 'agents.changed']);
   });
 
   it('refuse a browser tab in a folder that does not exist', async () => {

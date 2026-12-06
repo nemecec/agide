@@ -1,24 +1,28 @@
+import { statfs } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import type { AgentsService } from '../../core/agents/index';
 import {
-  DEFAULT_BUILTINS,
-  InMemoryLeaseService,
-  builtinDefinition,
+  pruneTrustedSenders,
   registerCoordCommands,
   resolveCoordSettings,
   type AppLeases,
   type CoordClock,
-  type LeaseService,
   type MachineLocks,
   type MessageService,
-  type ResourceDefinition,
-  type ResourceSource,
 } from '../../core/coord/index';
-import { createLeaseHandlers } from '../../core/coord/leases/createLeaseHandlers';
+import { CoordAlerts } from '../../core/coord/leases/alerts';
+import { CoordSweep } from '../../core/coord/leases/CoordSweep';
+import { createLeaseHandlers, type CoordSettingsPort } from '../../core/coord/leases/createLeaseHandlers';
+import { CoordMeasurer, type MeasureIo } from '../../core/coord/leases/measurers';
+import { SessionLeaseService } from '../../core/coord/leases/SessionLeaseService';
+import { BackgroundTaskCounts, coordSessionsOf } from '../../core/coord/leases/sessionPorts';
+import { SqliteLeaseLog } from '../../core/coord/leases/SqliteLeaseLog';
+import { migrateCoord, SqliteResourceStore, type ResourceStore } from '../../core/coord/leases/SqliteResourceStore';
 import { createMachineLocks } from '../../core/coord/lockdir/createMachineLocks';
 import { createMessageHandlers } from '../../core/coord/messages/createMessageHandlers';
 import { createMessageService } from '../../core/coord/messages/createMessageService';
 import type { InboxService, NoticeDelivery } from '../../core/inbox/index';
+import { hostTools } from '../../core/isolation/hostTools';
 import type { AppMcpServer } from '../../core/mcp/index';
 import type { ProfileService } from '../../core/profile/index';
 import type { SessionService } from '../../core/session/index';
@@ -38,23 +42,32 @@ export interface CoordDeps {
   /** The wait and floor alerts. */
   readonly inbox: InboxService;
   readonly mcp: AppMcpServer;
-  /** The planner that `ask` and `access` share; the notices of leases and messages go through it. */
+  /** The planner that `ask` and `access` share; the notices of leases and messages go through it, and the ask module drives it. */
   readonly delivery: NoticeDelivery;
   /** The live app-started count of `app-agents`. */
   readonly agents: AgentsService;
-  /** Swarm callers, agents and `messaging`, for the message scope; the runtime, whose `background_tasks` events w-leases reads. */
+  /** Swarm callers, agents and `messaging`, for the message scope; the runtime, whose `background_tasks` events give the count of stream-json sessions. */
   readonly swarm: SwarmModuleService;
   /** The task starts, from which the message facts take a session's parent (`startedBy`). */
   readonly tasks: TasksService;
 }
 
 export interface CoordModuleService {
-  readonly leases: LeaseService;
+  readonly leases: SessionLeaseService;
   /** The app's own work in the same queue: the check executor books through it (`review-check`). */
   readonly appLeases: AppLeases;
   readonly messages: MessageService;
   /** The lock directory of the machine (0050 section 14, amendment 3). */
   readonly machine: MachineLocks;
+  /** The resource definitions of the profile. */
+  readonly resources: ResourceStore;
+}
+
+/** What the module reads from the machine; the tests replace it. */
+export interface CoordIo extends MeasureIo {
+  readonly clock: CoordClock;
+  /** The folder of the built-in `disk-home`. */
+  readonly homeDir: string;
 }
 
 /** Real time, with timers that do not keep the process alive. */
@@ -67,62 +80,110 @@ export const SYSTEM_CLOCK: CoordClock = {
   },
 };
 
+const DOCKER_DF_TIMEOUT_MS = 30_000;
+
+function systemIo(agents: AgentsService): CoordIo {
+  return {
+    clock: SYSTEM_CLOCK,
+    homeDir: homedir(),
+    statfs: (path) => statfs(path),
+    dockerDf: async (signal) => (await hostTools().run('docker', ['system', 'df', '--format', '{{json .}}'], { timeout: DOCKER_DF_TIMEOUT_MS, signal })).stdout,
+    appStarted: () => agents.store.list({ states: ['running', 'waiting'] }).filter((record) => record.origin === 'app-started').length,
+  };
+}
+
 /**
  * Coordination module (0050 section 5.14). It comes after swarm and right before review: it uses the shared `NoticeDelivery`,
- * posts inbox items, reads the app-started count of agents and the swarm facts, and must exist before review, whose check
- * executor books through `appLeases`. This stub stands in for the pieces the builders fill: the leases live in the in-memory
- * service over the built-in definitions, no figure is measured, the messages come from `createMessageService` (w-messages), the
- * lock directory from `createMachineLocks` (w-lockdir), the idle facts from `SessionInfo.statusSince` and `backgroundTasks`, the
- * message facts from `coordFacts.ts` (w-messages, which gets the swarm and tasks services here), and the commands are registered
- * with the handlers of `createLeaseHandlers` and `createMessageHandlers`, which answer `not_built`. Migration 1 of module `coord` holds the lease and the message tables; w-leases runs it here before it calls either factory, once it builds the stores. Dispose runs in reverse: the
- * commands go, app holders end with `app_stopped`, waiting reads return, then swarm disposes.
+ * posts inbox items, reads the app-started count of agents and the swarm runtime, and must exist before review, whose check
+ * executor books through `appLeases`. It runs migration 1 of module `coord` (the resource, lease log and message tables) before
+ * it builds anything, then builds the stored definitions (which write the built-in resources once), the lease log, the measurer,
+ * whose first disk readings run in the background, the lock directory (`createMachineLocks`), the lease service over the
+ * sessions and the message service (`createMessageService`). A request for a disk resource waits for the first reading, which
+ * the lease service's sweep picks up. Session ends end leases; a stream-json session's `background_tasks` events give its count
+ * for the idle rule; a removed folder takes its resources with it, and a removed leaf leaves the trusted senders. A sweep timer
+ * polls the figures and checks the alerts. Dispose runs in reverse: the timer stops; the measurer stops a Docker run and returns
+ * the polls that wait for a disk reading; the commands go; the lease service ends the app holders and writes every lease that has
+ * not ended to the history as ended `app_stopped`; the message service returns its waiting reads; the subscriptions go. Swarm
+ * disposes after this module.
  */
-export function init(ctx: ModuleContext, deps: CoordDeps): ModuleHandle<CoordModuleService> {
+export function init(ctx: ModuleContext, deps: CoordDeps, io: CoordIo = systemIo(deps.agents)): ModuleHandle<CoordModuleService> {
+  // Every service reads the settings through this call on each use, so a change applies without a restart.
   const settings = () => resolveCoordSettings(deps.profile.settings().coord);
-  const definitions: readonly ResourceDefinition[] = DEFAULT_BUILTINS.map((id, rank) => builtinDefinition(id, homedir(), rank));
-  const resources: ResourceSource = { list: () => definitions };
-  const machine = createMachineLocks({ dataDir: ctx.dataDir, ...(ctx.profile === undefined ? {} : { profile: ctx.profile }) });
-  const folderOf = (sessionId: string) => deps.sessions.get(sessionId)?.folderId;
-  const isWithin = (sessionId: string, folderId: string): boolean => {
-    const folder = folderOf(sessionId);
-    return folder !== undefined && (folder === folderId || deps.tree.isWithin(folder, folderId));
+  const profileSettings: CoordSettingsPort = {
+    stored: () => deps.profile.settings().coord,
+    write: (next) => void deps.profile.store.updateSettings(deps.profile.id, { coord: next }),
   };
-  const leaseService = new InMemoryLeaseService({
-    clock: SYSTEM_CLOCK,
-    settings,
-    resources,
-    sessions: {
-      info: (sessionId) => {
-        const session = deps.sessions.get(sessionId);
-        if (session === undefined) return undefined;
-        const idleSince = session.status === 'idle' ? session.statusSince : undefined;
-        // An unknown count counts as none: a `Stop` without the list, and every stream-json session (swarm agents) until w-leases
-        // forwards their `background_tasks` runtime event. The idle rule asks before it ends a lease, so a holder with a running
-        // background task can still answer with a renewal; probe P88 settles whether `Stop` always carries the list.
-        return { title: session.title, status: session.status, backgroundTasks: session.backgroundTasks ?? 0, ...(idleSince === undefined ? {} : { idleSince }) };
-      },
-      isWithin,
-    },
-    delivery: deps.delivery,
-    measurer: { figure: () => undefined },
-    machine,
-  });
+  const leafExists = (leafId: string): boolean => deps.tree.get(leafId)?.kind === 'leaf';
+  migrateCoord(ctx.db);
+  const resources = new SqliteResourceStore(ctx.db, { homeDir: io.homeDir, now: () => io.clock.now(), isFolder: (id) => deps.tree.get(id)?.kind === 'folder' });
+  const log = new SqliteLeaseLog(ctx.db, () => io.clock.now());
+  const backgroundTasks = new BackgroundTaskCounts();
+  const measurer = new CoordMeasurer({ clock: io.clock, resources, io, emit: (event) => ctx.events.emit(event) });
+  void measurer.pollDisks();
+  const machine = createMachineLocks({ dataDir: ctx.dataDir, ...(ctx.profile === undefined ? {} : { profile: ctx.profile }) });
+  const folderWithin = (folderId: string, ancestorId: string): boolean => folderId === ancestorId || deps.tree.isWithin(folderId, ancestorId);
+  const sessions = coordSessionsOf({ session: (id) => deps.sessions.get(id), folderWithin, streamTasks: (id) => backgroundTasks.get(id) });
+  const leases = new SessionLeaseService({ clock: io.clock, settings, resources, sessions, delivery: deps.delivery, measurer, machine, log });
   const messages = createMessageService({
     db: ctx.db,
-    clock: SYSTEM_CLOCK,
+    clock: io.clock,
     settings,
     delivery: deps.delivery,
-    facts: messageFactsOf({ sessions: deps.sessions, tree: deps.tree, isWithin, swarm: deps.swarm, tasks: deps.tasks }),
+    facts: messageFactsOf({ sessions: deps.sessions, tree: deps.tree, isWithin: sessions.isWithin, swarm: deps.swarm, tasks: deps.tasks }),
   });
-  const offEvents = [leaseService.subscribe((event) => ctx.events.emit(event)), messages.subscribe((event) => ctx.events.emit(event))];
-  const unregister = registerCoordCommands(ctx.commands, createLeaseHandlers({ leases: leaseService, resources, settings }), createMessageHandlers({ messages, settings }));
+
+  const offs = [
+    leases.subscribe((event) => {
+      ctx.events.emit(event);
+      // The disk figures follow each grant and release.
+      if (event.type === 'coord.lease_changed' && (event.state === 'held' || event.state === 'ended') && event.resourceIds.some((id) => resources.get(id)?.measure.source === 'disk')) void measurer.pollDisks();
+    }),
+    messages.subscribe((event) => ctx.events.emit(event)),
+    resources.subscribe((event) => {
+      // The leases of a removed definition end in the same step as the removal.
+      if (event.type === 'removed') leases.resourceRemoved(event.resourceId);
+      // A figure read by another measure goes; a resource measured anew is read at once.
+      measurer.forgetStale();
+      const source = resources.get(event.resourceId)?.measure.source;
+      if (source === 'disk') void measurer.pollDisks();
+      else if (source === 'docker-disk') void measurer.pollDocker();
+      ctx.events.emit({ type: 'coord.resource_changed', resourceId: event.resourceId });
+    }),
+    deps.swarm.runtime.subscribe((event) => backgroundTasks.observe(event)),
+    deps.sessions.subscribe((event) => {
+      if (event.type === 'session.exited') {
+        backgroundTasks.forget(event.session.id);
+        leases.sessionEnded(event.session.id);
+      } else if (event.type === 'session.closed') {
+        backgroundTasks.forget(event.sessionId);
+        leases.sessionEnded(event.sessionId);
+        messages.sessionRemoved(event.sessionId);
+      }
+    }),
+    deps.tree.subscribe((event) => {
+      if (event.type !== 'tree.subtree_removed') return;
+      resources.reload();
+      const current = settings().trustedSenders;
+      const pruned = pruneTrustedSenders(current, leafExists);
+      if (pruned.length === current.length) return;
+      // The same write and announcement as `coord_settings_set`: the pane reads the settings again on the event.
+      profileSettings.write({ ...profileSettings.stored(), trustedSenders: pruned });
+      ctx.events.emit({ type: 'coord.settings_changed', keys: ['trustedSenders'] });
+    }),
+  ];
+  const alerts = new CoordAlerts({ inbox: deps.inbox, clock: io.clock, settings, resources, measurer, leases });
+  const unregister = registerCoordCommands(ctx.commands, createLeaseHandlers({ leases, resources, settings, profileSettings, leafExists, homeDir: io.homeDir, emit: (event) => ctx.events.emit(event) }), createMessageHandlers({ messages, settings }));
+  const sweep = new CoordSweep({ clock: io.clock, settings, measurer, alerts, leases });
+  sweep.start();
   return {
-    service: { leases: leaseService, appLeases: leaseService.app, messages, machine },
+    service: { leases, appLeases: leases.app, messages, machine, resources },
     dispose: () => {
+      sweep.stop();
+      measurer.dispose();
       unregister();
-      for (const off of offEvents) off();
-      leaseService.dispose();
+      leases.dispose();
       messages.dispose();
+      for (const off of offs) off();
     },
   };
 }

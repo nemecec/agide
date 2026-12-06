@@ -180,7 +180,7 @@ export class FakeCoordWorld implements DeliverySessions, CoordSessions, MessageF
   /** A thrown error stands for a terminal that no longer takes input. */
   failWith: Error | undefined;
   private readonly known = new Map<SessionId, ScriptedSession>();
-  private readonly swarms = new Map<string, { callerSessionId: SessionId; messaging: 'caller' | 'swarm' }>();
+  private readonly swarms = new Map<string, { callerSessionId: SessionId | undefined; messaging: 'caller' | 'swarm' }>();
 
   constructor(private readonly clock: CoordClock) {}
 
@@ -220,11 +220,11 @@ export class FakeCoordWorld implements DeliverySessions, CoordSessions, MessageF
     this.known.delete(sessionId);
   }
 
-  /** A swarm that `callerSessionId` started, with the given agents, each a new session in `folders`. */
-  addSwarm(swarmId: string, callerSessionId: SessionId, agents: readonly { sessionId: SessionId; agent: string; role?: 'worker' | 'reviewer' | 'mechanical' }[], messaging: 'caller' | 'swarm' = 'caller', folders: readonly NodeId[] = ['swarm-folder', 'root']): void {
+  /** A swarm that `callerSessionId` started, or the user when it is `undefined`, with the given agents, each a new session in `folders`. */
+  addSwarm(swarmId: string, callerSessionId: SessionId | undefined, agents: readonly { sessionId: SessionId; agent: string; role?: 'worker' | 'reviewer' | 'mechanical' }[], messaging: 'caller' | 'swarm' = 'caller', folders: readonly NodeId[] = ['swarm-folder', 'root']): void {
     this.swarms.set(swarmId, { callerSessionId, messaging });
     for (const spec of agents) {
-      this.add(spec.sessionId, { folders, parentSessionId: callerSessionId });
+      this.add(spec.sessionId, { folders, ...(callerSessionId === undefined ? {} : { parentSessionId: callerSessionId }) });
       this.get(spec.sessionId).swarm = { swarmId, agent: spec.agent, role: spec.role ?? 'worker' };
     }
   }
@@ -284,7 +284,7 @@ export class FakeCoordWorld implements DeliverySessions, CoordSessions, MessageF
     const swarm = this.swarms.get(swarmId);
     if (swarm === undefined) return undefined;
     const agents = [...this.known.entries()].flatMap(([sessionId, session]) => (session.swarm?.swarmId === swarmId ? [{ sessionId, agent: session.swarm.agent, role: session.swarm.role }] : []));
-    return { swarmId, callerSessionId: swarm.callerSessionId, messaging: swarm.messaging, agents };
+    return { swarmId, ...(swarm.callerSessionId === undefined ? {} : { callerSessionId: swarm.callerSessionId }), messaging: swarm.messaging, agents };
   }
 
   private get(sessionId: SessionId): ScriptedSession {

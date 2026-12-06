@@ -21,6 +21,7 @@ const MIGRATIONS: readonly Migration[] = [
     CREATE INDEX task_starts_session ON task_starts (session_id);`,
   },
   { version: 2, sql: 'ALTER TABLE task_starts ADD COLUMN spawn_depth INTEGER NOT NULL DEFAULT 0;' },
+  { version: 3, sql: 'ALTER TABLE task_starts ADD COLUMN started_by_session TEXT;' },
 ];
 
 interface Row {
@@ -37,7 +38,11 @@ interface Row {
   created_at: string;
 }
 
-export type StartedBy = 'user' | 'agent';
+/**
+ * Who started a task: the user, or an agent session with the spawn depth of the session it starts (0 when the agent is not
+ * below a swarm agent).
+ */
+export type StartedBy = { readonly kind: 'user' } | { readonly kind: 'agent'; readonly sessionId: string; readonly spawnDepth: number };
 
 /** The `task_starts` table (0028 section 10). The folder title, this row and `task-source.md` hold the source text. */
 export class TaskStartStore {
@@ -45,12 +50,12 @@ export class TaskStartStore {
     migrate(db, 'taskstart', MIGRATIONS);
   }
 
-  /** `spawnDepth` is 0 for a start by the user and for an agent that is not below a swarm agent. */
-  insert(record: TaskStartRecord, startedBy: StartedBy, spawnDepth = 0): void {
+  insert(record: TaskStartRecord, startedBy: StartedBy): void {
+    const agent = startedBy.kind === 'agent' ? startedBy : undefined;
     this.db
       .prepare(
-        `INSERT INTO task_starts (folder_id, source_kind, source_ref, repo_path, worktree_path, branch, base, session_id, permission_mode, started_by, created_at, spawn_depth)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO task_starts (folder_id, source_kind, source_ref, repo_path, worktree_path, branch, base, session_id, permission_mode, started_by, created_at, spawn_depth, started_by_session)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         record.folderId,
@@ -62,10 +67,17 @@ export class TaskStartStore {
         record.base ?? null,
         record.sessionId,
         record.permissionMode,
-        startedBy,
+        startedBy.kind,
         record.createdAt,
-        spawnDepth,
+        agent?.spawnDepth ?? 0,
+        agent?.sessionId ?? null,
       );
+  }
+
+  /** The agent session whose `task_start` created the session; undefined for a session the user started and any other session. */
+  startedBy(sessionId: string): string | undefined {
+    const row = this.db.prepare('SELECT started_by_session FROM task_starts WHERE session_id = ?').get(sessionId) as { started_by_session: string | null } | undefined;
+    return row?.started_by_session ?? undefined;
   }
 
   /** The spawn depth recorded for a session a task start created; 0 for any other session. */
