@@ -15,6 +15,7 @@ export const PANE_TYPES = {
   review: 'agide/review',
   tasks: 'agide/tasks',
   file: 'agide/file',
+  coord: 'agide/coord',
 } as const;
 
 export type FirstPartyPaneType = (typeof PANE_TYPES)[keyof typeof PANE_TYPES];
@@ -124,5 +125,6 @@ export const FIRST_PARTY_MANIFEST = {
       },
       size: { minWidth: 320, preferredWidth: 560 },
     },
+    { type: PANE_TYPES.coord, title: 'Resources', tier: 'builtin', configVersion: 1, size: { minWidth: 360, preferredWidth: 560 } },
   ],
 } as const;

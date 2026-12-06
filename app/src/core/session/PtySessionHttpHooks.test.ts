@@ -166,6 +166,35 @@ describe('a session on the http hook transport', () => {
     expect(service?.get(session.id)?.status, 'the forged prompt does not make the session busy').toBe('idle');
   });
 
+  it('keeps the time of the last status change and the background tasks of the latest Stop payload', async () => {
+    const s = start();
+    const session = await s.create({ folderId: 'f', cwd: workdir });
+    await idle(session.id);
+    const idleAt = s.get(session.id)?.statusSince;
+    expect(idleAt, 'the time of the change to idle').toBeDefined();
+    expect(s.get(session.id)?.backgroundTasks, 'unknown before a Stop').toBeUndefined();
+    expect((await post(grants[0]!, { session_id: session.id, hook_event_name: 'Stop', background_tasks: [{ type: 'bash', id: 'b1' }, { type: 'bash', id: 'b2' }] })).status, 'posted').toBe(200);
+    expect(s.get(session.id), 'the listed tasks counted; idle stays idle').toMatchObject({ status: 'idle', backgroundTasks: 2, statusSince: idleAt });
+    expect((await post(grants[0]!, { session_id: session.id, hook_event_name: 'Stop', background_tasks: [] })).status, 'posted').toBe(200);
+    expect(s.get(session.id)?.backgroundTasks, 'an empty list').toBe(0);
+    expect((await post(grants[0]!, { session_id: session.id, hook_event_name: 'Stop' })).status, 'posted').toBe(200);
+    expect(s.get(session.id)?.backgroundTasks, 'a Stop without the list makes the count unknown').toBeUndefined();
+    expect((await post(grants[0]!, { session_id: session.id, hook_event_name: 'UserPromptSubmit' })).status, 'posted').toBe(200);
+    expect(s.get(session.id)?.statusSince, 'a new time with the change to busy').not.toBe(idleAt);
+  });
+
+  it('drops the count of background tasks when the process exits and when it is resumed', async () => {
+    const s = start();
+    const session = await s.create({ folderId: 'f', cwd: workdir });
+    await idle(session.id);
+    expect((await post(grants[0]!, { session_id: session.id, hook_event_name: 'Stop', background_tasks: [{ type: 'bash', id: 'b1' }] })).status, 'posted').toBe(200);
+    expect(s.get(session.id)?.backgroundTasks, 'counted').toBe(1);
+    await s.stop(session.id);
+    expect(s.get(session.id)?.backgroundTasks, 'the tasks ended with the process').toBeUndefined();
+    await s.resume(session.id);
+    expect(s.get(session.id)?.backgroundTasks, 'unknown for the new process').toBeUndefined();
+  });
+
   it('ends the hook token with the process and issues a new one at resume', async () => {
     const s = start();
     const session = await s.create({ folderId: 'f', cwd: workdir });

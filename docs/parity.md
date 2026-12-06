@@ -56,6 +56,7 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `browser_view_place` | none | no | ok |
 | `browser_views_resume` | none | no | ok |
 | `browser_views_suspend` | none | no | ok |
+| `coord_lease_log` | bound | no | exempt: The user's history of holders. |
 | `editor_settings` | bound | no | exempt: view settings of the user's editor; agents have no editor |
 | `file_list_dir` | bound | no | exempt: the user's file browser; agents use mount_list_dir or their own tools |
 | `file_read` | bound | no | exempt: the user's editor |
@@ -91,6 +92,11 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `layout_switch` | menu app | yes | ok |
 | `layout_undo` | key CmdOrCtrl+Z | yes | ok |
 | `layout_validate` | none | yes | ok |
+| `message_list` | bound | no | exempt: The user's view of the messages between agents. |
+| `message_mute_sender` | bound | no | exempt: Only the user mutes a sender. |
+| `message_peers` | none | yes | ok |
+| `message_read` | none | yes | ok |
+| `message_send` | none | yes | ok |
 | `mount_create` | menu tree-node | no | exempt: An agent cannot add paths of the user's disk to the tree. |
 | `mount_get` | bound | no | exempt: The settings popover shows it; agents read mount_list. |
 | `mount_list` | bound | yes | ok |
@@ -144,6 +150,18 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `reminder_update` | bound | yes | ok |
 | `report_outcome` | none | worker set only | ok |
 | `report_review` | none | reviewer set only | ok |
+| `resource_acquire` | bound | yes | ok |
+| `resource_define` | bound | no | exempt: Only the user decides what is shared and how much; an agent proposes a resource through an access request. |
+| `resource_delete` | bound | no | exempt: Only the user decides what is shared and how much; an agent proposes a resource through an access request. |
+| `resource_lease_revoke` | bound | no | exempt: Only the user ends another holder's lease. |
+| `resource_lease_status` | bound | yes | ok |
+| `resource_list` | bound | yes | ok |
+| `resource_queue_move` | bound | no | exempt: Only the user changes the order of a queue. |
+| `resource_release` | bound | yes | ok |
+| `resource_renew` | none | yes | ok |
+| `resource_reorder` | bound | no | exempt: Only the user decides what is shared and how much; an agent proposes a resource through an access request. |
+| `resource_set_paused` | bound | no | exempt: Only the user stops grants. |
+| `resource_update` | bound | no | exempt: Only the user decides what is shared and how much; an agent proposes a resource through an access request. |
 | `review_accept` | bound | no | exempt: agents never decide reviews |
 | `review_accept_repo_change` | bound | no | exempt: agents never accept changes outside their worktrees |
 | `review_base_fix_draft` | bound | no | exempt: the user starts a fix swarm from the start dialog; agents use swarm_start |

@@ -149,7 +149,7 @@ CREATE TABLE inbox_policies (
 Column notes:
 
 - `folder_id` NULL means the top level. Deleting a folder moves its items there, marked "folder removed" in the card, so a removed folder never hides an open approval.
-- `origin` names the producer: `hook:Stop`, `hook:StopFailure`, `hook:PermissionRequest`, `hook:Notification:permission_prompt`, `mcp:inbox_post`, `mcp:inbox_ask`, `review`, `outward`, `swarm`, `usage`, `reminder`, `schedule`.
+- `origin` names the producer: `hook:Stop`, `hook:StopFailure`, `hook:PermissionRequest`, `hook:Notification:permission_prompt`, `mcp:inbox_post`, `mcp:inbox_ask`, `review`, `outward`, `swarm`, `usage`, `reminder`, `schedule`, and the prefix `coord:` (`coord:wait`, `coord:floor`) that 0050 section 6 reserves for the alerts of shared resources, with no new item kind.
 - `link_anchor` is JSON: `{ "transcriptPath", "byteOffset" }` (the transcript size when the hook arrived, so the peek opens at that point), `{ "changesetId", "file", "hunk" }`, `{ "url" }` or `{ "surfaceId" }`.
 - `payload` is JSON per kind: `{ "toolName", "toolInput", "mcpServer", "permissionSuggestions" }` for a hook approval; the exact draft for an outward action; the alert's numbers and offered actions.
 - `text_author` says who wrote `message` and `details`. `agent` text is untrusted (section 9). Text the app builds from agent output (a tool command, a last assistant message) is also `agent`.

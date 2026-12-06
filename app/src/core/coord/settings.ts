@@ -1,0 +1,82 @@
+import { z } from 'zod';
+import type { NodeId } from '../tree/types';
+import { WAIT_SECONDS_MAX } from './types';
+
+/** The most leaf ids `coord.trustedSenders` holds. */
+export const TRUSTED_SENDERS_MAX = 200;
+
+/** Profile settings of agent coordination (0050 section 5.10). Every key is optional; absent keys read as the defaults. */
+export const coordSettingsSchema = z
+  .object({
+    /** How long `resource_acquire` waits in the call. */
+    waitSeconds: z.number().int().min(0).max(WAIT_SECONDS_MAX).optional(),
+    /** How long an offered lease waits for its claim after the notice was delivered. */
+    claimSeconds: z.number().int().min(10).max(3600).optional(),
+    /** The outer limit of an offer, from the offer on. */
+    offerMinutes: z.number().int().min(1).max(120).optional(),
+    diskPollSeconds: z.number().int().min(1).max(3600).optional(),
+    dockerPollSeconds: z.number().int().min(10).max(3600).optional(),
+    /** A request that waited this long raises the wait alert. */
+    waitAlertMinutes: z.number().int().min(1).max(1440).optional(),
+    messages: z
+      .object({
+        retentionDays: z.number().int().min(1).max(365).optional(),
+        enabled: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
+    /** The leaves of the sessions whose messages carry the trusted line (0050 section 14, amendment 1). */
+    trustedSenders: z.array(z.string().min(1).max(64)).max(TRUSTED_SENDERS_MAX).optional(),
+    /** On: sessions that Agide launches keep the CLI's own cross-session channel (0050 section 14, amendment 4). */
+    cliCrossSession: z.boolean().optional(),
+  })
+  .strict();
+
+export type CoordSettingsInput = z.infer<typeof coordSettingsSchema>;
+
+export interface CoordSettings {
+  readonly waitSeconds: number;
+  readonly claimSeconds: number;
+  readonly offerMinutes: number;
+  readonly diskPollSeconds: number;
+  readonly dockerPollSeconds: number;
+  readonly waitAlertMinutes: number;
+  readonly messages: { readonly retentionDays: number; readonly enabled: boolean };
+  readonly trustedSenders: readonly NodeId[];
+  readonly cliCrossSession: boolean;
+}
+
+export const DEFAULT_COORD_SETTINGS: CoordSettings = {
+  waitSeconds: WAIT_SECONDS_MAX,
+  claimSeconds: 120,
+  offerMinutes: 10,
+  diskPollSeconds: 5,
+  dockerPollSeconds: 60,
+  waitAlertMinutes: 15,
+  messages: { retentionDays: 7, enabled: true },
+  trustedSenders: [],
+  cliCrossSession: false,
+};
+
+export function resolveCoordSettings(input: CoordSettingsInput | undefined): CoordSettings {
+  const d = DEFAULT_COORD_SETTINGS;
+  return {
+    waitSeconds: input?.waitSeconds ?? d.waitSeconds,
+    claimSeconds: input?.claimSeconds ?? d.claimSeconds,
+    offerMinutes: input?.offerMinutes ?? d.offerMinutes,
+    diskPollSeconds: input?.diskPollSeconds ?? d.diskPollSeconds,
+    dockerPollSeconds: input?.dockerPollSeconds ?? d.dockerPollSeconds,
+    waitAlertMinutes: input?.waitAlertMinutes ?? d.waitAlertMinutes,
+    messages: {
+      retentionDays: input?.messages?.retentionDays ?? d.messages.retentionDays,
+      enabled: input?.messages?.enabled ?? d.messages.enabled,
+    },
+    trustedSenders: [...new Set(input?.trustedSenders ?? d.trustedSenders)],
+    cliCrossSession: input?.cliCrossSession ?? d.cliCrossSession,
+  };
+}
+
+/** The trusted senders whose leaf still exists, in their order. The module writes the result back when a leaf is removed. */
+export function pruneTrustedSenders(leafIds: readonly NodeId[], exists: (leafId: NodeId) => boolean): NodeId[] {
+  return [...new Set(leafIds)].filter(exists);
+}

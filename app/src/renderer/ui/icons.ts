@@ -4,6 +4,7 @@ import {
   ArrowRight,
   ArrowUpToLine,
   Ban,
+  Boxes,
   Bot,
   Check,
   CheckCheck,
@@ -170,6 +171,7 @@ export const PANE_ICONS = {
   layout: spec(LayoutDashboard, 'Layout'),
   swarm: spec(Network, 'Swarm'),
   review: spec(FileDiff, 'Review'),
+  coord: spec(Boxes, 'Resources'),
 } as const;
 export type PaneKind = keyof typeof PANE_ICONS;
 

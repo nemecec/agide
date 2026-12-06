@@ -266,7 +266,8 @@ export class PtySessionService implements SessionService {
   async resume(id: SessionId): Promise<SessionInfo> {
     const entry = this.require(id);
     if (entry.info.status !== 'exited') throw new SessionError('already_running', `session ${id} runs`);
-    this.setInfo(entry, ({ exitCode: _previousExit, ...info }) => ({ ...info, status: 'starting' }));
+    // Background tasks die with their process: a new process starts with an unknown count.
+    this.setInfo(entry, ({ exitCode: _previousExit, backgroundTasks: _tasks, ...info }) => ({ ...info, status: 'starting' }));
     try {
       await this.launch(entry, true);
     } catch (error) {
@@ -638,6 +639,10 @@ export class PtySessionService implements SessionService {
       void entry.environment?.removeSessionFile(entry.info.id, 'settings.json').catch(() => undefined);
     }
     entry.subagents = subagentsAfterHook(entry.subagents, entry.info.status, hookEvent, record as Readonly<Record<string, unknown>>);
+    if (hookEvent === 'Stop') {
+      const tasks = (record as { background_tasks?: unknown }).background_tasks;
+      this.setInfo(entry, ({ backgroundTasks: _previous, ...info }) => (Array.isArray(tasks) ? { ...info, backgroundTasks: tasks.length } : info));
+    }
     const next = statusAfterHook(entry.info.status, hookEvent);
     if (next === undefined) return;
     const wasStarting = entry.info.status === 'starting';
@@ -660,7 +665,7 @@ export class PtySessionService implements SessionService {
     entry.stream = undefined;
     entry.subagents = new Set();
     void entry.environment?.releaseSession(entry.info.id).catch(() => undefined);
-    const session = this.setInfo(entry, (info) => ({ ...info, status: 'exited', exitCode }));
+    const session = this.setInfo(entry, ({ backgroundTasks: _tasks, ...info }) => ({ ...info, status: 'exited', exitCode }));
     this.emit({ type: 'session.exited', session, exitCode, signal });
   }
 
@@ -680,7 +685,8 @@ export class PtySessionService implements SessionService {
   /** Replaces the info and emits a status change when the status differs. */
   private setInfo(entry: Entry, change: (info: SessionInfo) => SessionInfo): SessionInfo {
     const previous = entry.info;
-    const next = change(previous);
+    const changed = change(previous);
+    const next = changed.status === previous.status ? changed : { ...changed, statusSince: new Date().toISOString() };
     entry.info = next;
     if (next.status !== 'starting') {
       entry.markStarted?.();

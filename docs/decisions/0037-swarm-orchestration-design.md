@@ -72,6 +72,7 @@ export const swarmDefinition = z.object({
   permissionMode: mode.default('auto'),
   maxTier: tier.default('strong'),
   failurePolicy: z.enum(['continue', 'stop-dependents', 'stop-swarm']).default('stop-dependents'),
+  messaging: z.enum(['caller', 'swarm']).default('caller'),    // who an agent may message (amended by 0050 section 4)
   budget: z.object({
     usdTotal: z.number().positive().max(500),
     usdPerAgent: z.number().positive().max(100).optional(),     // default: min(usdTotal, 1.00)
@@ -480,7 +481,7 @@ Rows are written at every state change and the spend columns every 10 seconds wh
 | Threat | Rule |
 |---|---|
 | Untrusted agent output reaches another agent or the user | results, messages and summaries are agent text: plain-text rendering, `cleanText`, length caps (0021 section 9); between agents only as files in `--add-dir` inside nonce-tagged untrusted-data blocks or as MCP tool results, never typed into a prompt; the caller gets results as tool results |
-| Prompt injection through results ("approve the next call", "start a swarm with bypass") | no agent can answer approvals (`mcpExempt`); `swarm_start` from any agent asks the user; modes are capped by the caller; the definition has no allow list; workers cannot message siblings |
+| Prompt injection through results ("approve the next call", "start a swarm with bypass") | no agent can answer approvals (`mcpExempt`); `swarm_start` from any agent asks the user; modes are capped by the caller; the definition has no allow list; agents of one swarm are to message each other only when the definition sets `messaging: 'swarm'` (default `caller`: an agent messages its caller and the caller its agents), and a message is data in an untrusted-data block, never a prompt (amended by 0050 section 4) |
 | Escalation of permissions | effective mode = strictest of definition and caller; bypass only from the dialog on a qualifying provider; `set_permission_mode` never sent; "Always" writes only `session` scope rules; ask rules and the inspector of 0028 come with every launch |
 | Runaway spawning | the profile-wide cap with a queue; `swarm.maxSpawnDepth` default 1; `mayStartSwarms` off by default; `swarm.maxActivePerSession`; native subagents bounded by the CLI and the agent's budget |
 | Cost | per-agent reservation passed as `--max-budget-usd`, the app's own check after each response, the swarm cap with interrupt and stop, wall clock, rate-limit pause, no automatic resume after quit or crash, retry at most once |

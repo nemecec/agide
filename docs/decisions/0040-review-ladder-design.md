@@ -683,6 +683,8 @@ export const reviewPolicySchema = z.object({
 }).strict();
 ```
 
+Later (C of 0050 section 3, amended by 0050 section 4): `check.resources` names the resources a project's check needs, for example `desktop` for an end-to-end check, so the check asks the lease service for what the project knows it uses. The schema above does not have the field yet.
+
 Example:
 
 ```json

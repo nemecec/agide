@@ -2,6 +2,7 @@ import type { Unsubscribe } from '../events/EventBus';
 import type { AccessSettingsInput } from '../access/settings';
 import type { AgentSettingsInput } from '../agents/settings';
 import type { BrowserExtensionSettingsInput } from '../browser/extensions/settings';
+import type { CoordSettingsInput } from '../coord/settings';
 import type { HookSettingsInput } from '../hooks/hookSettings';
 import type { InboxSettingsInput } from '../inbox/inboxSettings';
 import type { EditorSettingsInput } from '../editor/settings';
@@ -82,6 +83,8 @@ export interface ProfileSettings {
   readonly editor?: EditorSettingsInput;
   /** The extensions each service loads, the servers they may reach, the stale warning and the start checks (0049 section 4.4). Absent keys read as the defaults. */
   readonly browserExtensions?: BrowserExtensionSettingsInput;
+  /** The waits and windows of leases, the retention and the switch of messages, the trusted senders and the CLI's own cross-session channel (0050 section 5.10). Absent keys read as the defaults. */
+  readonly coord?: CoordSettingsInput;
 }
 
 export interface NewProfileInput {

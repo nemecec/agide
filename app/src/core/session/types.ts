@@ -44,6 +44,13 @@ export interface SessionInfo {
   readonly exitCode?: number | null;
   /** The latest mode the session reported over `http`. A reported mode at or below the launch mode's rank is stored for the next launch; a looser one is shown and never stored (0043 section 4.3). */
   readonly reportedMode?: ReportedMode;
+  /** When `status` last changed; the idle rule of 0050 section 5.3 reads it as the start of an idle stretch. Absent before the first change. */
+  readonly statusSince?: string;
+  /**
+   * The open background tasks the latest `Stop` payload listed (PTY sessions). Absent when no `Stop` carried the list. Stream-json
+   * sessions do not fill it: their `background_tasks` runtime event stays in the swarm runtime.
+   */
+  readonly backgroundTasks?: number;
 }
 
 export interface SessionCreateInput {

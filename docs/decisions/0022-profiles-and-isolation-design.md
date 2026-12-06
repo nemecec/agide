@@ -379,6 +379,7 @@ Limits the design states:
 | `docker exec` client killed, agent keeps running | `terminate` signals inside the environment |
 | Reverse tunnel port on a shared remote host | per-session token; `ExitOnForwardFailure yes`; a host the user owns |
 | OpenShell `best_effort` Landlock starts without file rules | the provider sets `hard_requirement` and fails otherwise |
+| The CLI's own cross-session channel crosses the profile boundary: it is on by default, and a session can list the user's other sessions and message them (M8 of 0050) | decided by 0050 section 14, amendment 4: the launch of every session that Agide starts is to add `crossSessionInbound: "refuse"` to the launch settings and `ListAgents` to its deny rules, and the profile setting `coord.cliCrossSession` (default off) is to leave both out; `SendMessage` stays allowed for the session's own subagents; i-coord of 0050 builds it and checks it with a real CLI (P85b) |
 
 ### 8. First M2 slice
 

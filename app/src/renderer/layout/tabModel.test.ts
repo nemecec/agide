@@ -17,6 +17,7 @@ describe('dock tab content', () => {
     expect(tabIconFor('agide/surface-host', session), 'session').toBe(SURFACE_ICONS.session.icon);
     expect(tabIconFor('agide/surface-host', tab), 'browser tab').toBe(SURFACE_ICONS['browser-tab'].icon);
     expect(tabIconFor('agide/inbox', undefined), 'inbox').toBe(PANE_ICONS.inbox.icon);
+    expect(tabIconFor('agide/coord', undefined), 'resources').toBe(PANE_ICONS.coord.icon);
     expect(tabIconFor('agide/unknown', undefined), 'unknown type').toBe(SURFACE_ICONS.note.icon);
   });
 });

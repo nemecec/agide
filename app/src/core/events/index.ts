@@ -3,6 +3,7 @@ import type { BlocksEvent } from '../blocks/types';
 import type { BrowserExtensionEvent } from '../browser/extensions/types';
 import type { BrowserEvent } from '../browser/types';
 import type { UiEvent } from '../commands/uiEvents';
+import type { CoordEvent } from '../coord/types';
 import type { AccessEvent } from '../access/types';
 import type { AskEvent } from '../inbox/askTypes';
 import type { InboxEvent } from '../inbox/types';
@@ -47,7 +48,9 @@ export type AppEvent =
   | SummaryEvent
   | NoteEvent
   | MountEvent
-  | FileEvent;
+  | FileEvent
+  /** `coord.*`: leases, figures and message counts, with no agent text (0050 section 5.9). */
+  | CoordEvent;
 
 export type AppEventBus = EventBus<AppEvent>;
 

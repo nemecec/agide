@@ -107,7 +107,7 @@ Runtime (`swarm/runtime/types.ts`): `AgentLaunchSpec` gains `allowedTools`, `too
 
 Migration (`store/reviewMigrations.ts`): module `review`, migration 1, the SQL of 0040 section 3.3 with the decision actions of this record, a `warnings` column on `review_policies`, `policy_hash` and `base_differs` on `review_repo_snapshots` (the policy read at swarm start), and `prompt_version` on `review_runs` (0040 section 10.3 stores it on the run; its table had no column). The review module migrates at init, after the swarm module created `swarms`.
 
-Settings (`settings.ts`): `ProfileSettings.review` with `dailyBudgetUsd` (5), `maxConcurrentChecks` (1), `dwellMs` (1,500) and `policy` (the overlay). `swarm.backgroundWaitMinutes` is w-manager's addition to the swarm settings.
+Settings (`settings.ts`): `ProfileSettings.review` with `dailyBudgetUsd` (5), `maxConcurrentChecks` (1), `dwellMs` (1,500) and `policy` (the overlay). Amended by 0050 section 4: within `maxConcurrentChecks` the check executor also books each run through the lease service as the app holder `review-check`, with its disk estimate on `disk-home`, so agents and checks wait in one queue; i-coord of 0050 builds it. `swarm.backgroundWaitMinutes` is w-manager's addition to the swarm settings.
 
 Inbox: `REVIEW_ITEM_ORIGIN` is `review:changeset`; `ReviewItemPayload` is the item's payload (`swarmId`, `agent`, `changesetId`, `rung`, `contentHash`, `state`, `cardAccept`). w-manager writes it; `ReviewCardActions` reads only that payload.
 
@@ -132,6 +132,7 @@ Main module (`main/modules/review.ts`): migrates the tables and registers the re
 10. agents (tree, sessions, inbox, profile, launch).
 11. tasks (tree, sessions, profile, permissions, inbox, browser, launch, agents).
 12. swarm (tree, sessions, profile, permissions, inbox, agents, tasks, launch, streams).
+12a. coord (tree, profile, sessions, inbox, mcp, delivery, agents, swarm): after swarm and right before review, whose check executor books through it (amended by 0050 section 5.14; the later numbers stay).
 13. review (tree, sessions, profile, inbox, mcp, swarm): last, because it reads the swarm manager for callers, captures and the merge gate, runs reviewers on the swarm's runtime and posts inbox items; its tables refer to `swarms`.
 14. `mcp.start()` once more after every module registered its tools.
 

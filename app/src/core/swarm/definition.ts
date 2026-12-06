@@ -66,6 +66,11 @@ export const swarmDefinitionSchema = z
     permissionMode: swarmModeSchema.default('auto'),
     maxTier: tierSchema.default('strong'),
     failurePolicy: z.enum(['continue', 'stop-dependents', 'stop-swarm']).default('stop-dependents'),
+    /**
+     * Who the agents may message with `message_send` (0050 section 5.5): `caller`, the swarm's caller and the agents of swarms they
+     * started; `swarm` adds the other agents of this swarm. A message is data in an untrusted-data block, never a prompt.
+     */
+    messaging: z.enum(['caller', 'swarm']).default('caller'),
     budget: z
       .object({
         usdTotal: z.number().positive().max(500),

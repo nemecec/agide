@@ -2,6 +2,7 @@ import { SURFACE_BROWSER_TAB, SURFACE_CLAUDE_SESSION, SURFACE_MOUNT, SURFACE_NOT
 import { MountDecorations } from '../mounts/MountDecorations';
 import { NoteDecorations } from '../notes/NoteDecorations';
 import { BrowserTabDecorations } from './BrowserTabDecorations';
+import { LeaseChip } from './LeaseChip';
 import { SessionDecorations } from './SessionDecorations';
 import { SessionNoteLinks } from './SessionNoteLinks';
 import { SessionSummaryMark } from './SessionSummaryMark';
@@ -16,6 +17,7 @@ export function LeafDecorations({ nodeId, surfaceType, surfaceId }: { readonly n
         <SessionDecorations sessionId={surfaceId} />
         <SessionNoteLinks leafId={nodeId} />
         <SessionSummaryMark sessionId={surfaceId} />
+        <LeaseChip sessionId={surfaceId} />
       </>
     );
   }

@@ -42,6 +42,7 @@ describe('swarm definition schema', () => {
       permissionMode: 'auto',
       maxTier: 'strong',
       failurePolicy: 'stop-dependents',
+      messaging: 'caller',
       budget: { maxTurnsPerMessage: 40, wallClockMinutes: 60 },
     });
     expect(parsed.agents[0], 'agent defaults').toMatchObject({
@@ -55,6 +56,11 @@ describe('swarm definition schema', () => {
       budget: {},
     });
     expect(checkDefinitionGraph(parsed), 'no graph issue').toEqual([]);
+  });
+
+  it('keeps the agents of a swarm apart unless the definition opens messaging between them', () => {
+    expect(swarmDefinitionSchema.parse({ ...example, messaging: 'swarm' }).messaging, 'sibling messaging on').toBe('swarm');
+    expect(swarmDefinitionSchema.safeParse({ ...example, messaging: 'all' }).success, 'an unknown messaging value').toBe(false);
   });
 
   it('refuses bypass, unknown keys and bad names', () => {

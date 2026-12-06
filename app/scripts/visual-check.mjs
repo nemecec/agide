@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { createRun, MAIN } from './lib/visual/harness.mjs';
 import { phaseAppearance } from './lib/visual/phaseAppearance.mjs';
 import { phaseBrowser } from './lib/visual/phaseBrowser.mjs';
+import { phaseCoord } from './lib/visual/phaseCoord.mjs';
 import { phaseEditor } from './lib/visual/phaseEditor.mjs';
 import { phaseErrors } from './lib/visual/phaseErrors.mjs';
 import { phaseExtensions } from './lib/visual/phaseExtensions.mjs';
@@ -37,6 +38,7 @@ const PHASES = {
   notes: phaseNotes,
   editor: phaseEditor,
   extensions: phaseExtensions,
+  coord: phaseCoord,
 };
 
 const argument = (name) => {

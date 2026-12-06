@@ -19,6 +19,7 @@ import type { TasksService } from '../core/tasks/index';
 import type { ThemeService } from '../core/theme/service';
 import type { TreeService } from '../core/tree/index';
 import type { BrowserViews } from './browser/views';
+import type { CoordModuleService } from './modules/coord';
 import type { ExtensionsService } from './modules/extensions';
 import type { ReviewModuleService } from './modules/review';
 
@@ -77,8 +78,9 @@ export interface Desktop {
 }
 
 /**
- * Services the modules provide, in init order (0029, 0038, 0041, 0043, 0044): profile, tree, mcp, hooks, permissions, session,
- * layout, theme, inbox, ask, access, browser, extensions, agents, tasks, swarm, review, notes, mounts, files. `delivery` is shared by `ask` and `access`.
+ * Services the modules provide, in init order (0029, 0038, 0041, 0043, 0044, 0050): profile, tree, mcp, hooks, permissions, session,
+ * layout, theme, inbox, ask, access, browser, extensions, agents, tasks, swarm, coord, review, notes, mounts, files. `delivery` is shared by
+ * `ask`, `access` and `coord`.
  */
 export interface Services {
   readonly profile: ProfileService;
@@ -98,6 +100,7 @@ export interface Services {
   readonly agents: AgentsService;
   readonly tasks: TasksService;
   readonly swarm: SwarmService;
+  readonly coord: CoordModuleService;
   readonly review: ReviewModuleService;
   readonly notes: NoteService;
   readonly mounts: MountService;

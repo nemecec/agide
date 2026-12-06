@@ -1,7 +1,9 @@
-import { randomBytes } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { cleanLine, cleanText } from '../../inbox/text';
+import { quotedValue, untrustedBlock } from '../../coord/untrusted';
+import { cleanText } from '../../inbox/text';
+
+export { quotedValue, untrustedBlock } from '../../coord/untrusted';
 
 export const INPUT_RESULT_MAX = 4_000;
 
@@ -13,16 +15,6 @@ export interface DependencyInput {
   readonly files: readonly { readonly path: string; readonly added: number; readonly removed: number }[];
   readonly text?: string | undefined;
   readonly error?: string | undefined;
-}
-
-/** Wraps agent text so a reader can tell data from instructions; the tag carries a nonce the text cannot guess. */
-export function untrustedBlock(name: string, text: string, nonce = randomBytes(6).toString('hex')): string {
-  return `<untrusted-data-${nonce} source="swarm-agent" name="${name}">\n${cleanText(text)}\n</untrusted-data-${nonce}>`;
-}
-
-/** A value an agent chose, such as a path or a commit subject, as one quoted line that cannot start a new line of the document. */
-export function quotedValue(value: string, max = 300): string {
-  return JSON.stringify(cleanLine(value).slice(0, max));
 }
 
 export function renderInputs(dependencies: readonly DependencyInput[]): string {
