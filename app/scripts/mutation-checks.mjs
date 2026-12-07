@@ -343,6 +343,8 @@ const W_SETUP_FIX3_ENGINE = ['src/core/setup/copy/CopyEngine.test.ts'];
 const W_SETUP_FIX3_LINKS = ['src/core/setup/copy/CopyEngine.test.ts', 'src/core/setup/copy/links.test.ts'];
 const W_SETUP_FIX3_HOOKS = ['src/core/setup/copy/settingsFile.test.ts'];
 const W_SETUP_FIX3_SERVICE = ['src/core/setup/SetupService.test.ts'];
+const W_SETUP_FIX5_ENGINE = ['src/core/setup/copy/CopyEngine.test.ts'];
+const W_SETUP_FIX5_HOOKS = ['src/core/setup/copy/settingsFile.test.ts'];
 
 const mutations = [
   // Folder scope of browser tools and surfaces_observe
@@ -4738,9 +4740,9 @@ const mutations = [
   { name: "w-setup-fix3: a login reached through a link of another name is copied", file: "src/core/setup/copy/walk.ts", from: " || isLoginFile(readAt)) skipped.push", to: ") skipped.push", tests: W_SETUP_FIX3_ENGINE },
   { name: "w-setup-fix3: a link named like a login is copied", file: "src/core/setup/copy/walk.ts", from: " || isLoginFile(rel) || ", to: " || ", tests: W_SETUP_FIX3_ENGINE },
   { name: "w-setup-fix3: a string that is not a command is escaped for the shell", file: "src/core/setup/copy/settingsFile.ts", from: "        if (!command) {", to: "        if (false) {", tests: W_SETUP_FIX3_HOOKS },
-  { name: "w-setup-fix3: a string under the key command is not a command", file: "src/core/setup/copy/settingsFile.ts", from: "command || key === 'command' || (top && HELPER_COMMANDS.has(key))", to: "command || (top && HELPER_COMMANDS.has(key))", tests: W_SETUP_FIX3_HOOKS },
-  { name: "w-setup-fix3: a top-level helper setting is not a command", file: "src/core/setup/copy/settingsFile.ts", from: " || (top && HELPER_COMMANDS.has(key))", to: "", tests: W_SETUP_FIX3_HOOKS },
-  { name: "w-setup-fix3: a helper name below the top level is a command", file: "src/core/setup/copy/settingsFile.ts", from: "(top && HELPER_COMMANDS.has(key))", to: "HELPER_COMMANDS.has(key)", tests: W_SETUP_FIX3_HOOKS },
+  { name: "w-setup-fix3: a string under the key command is not a command", file: "src/core/setup/copy/settingsFile.ts", from: "scope.command || (!scope.mcp && key === 'command') || (scope.top && HELPER_COMMANDS.has(key))", to: "scope.command || (scope.top && HELPER_COMMANDS.has(key))", tests: ['src/core/setup/copy/settingsFile.test.ts'] },
+  { name: "w-setup-fix3: a top-level helper setting is not a command", file: "src/core/setup/copy/settingsFile.ts", from: " || (scope.top && HELPER_COMMANDS.has(key))", to: "", tests: ['src/core/setup/copy/settingsFile.test.ts'] },
+  { name: "w-setup-fix3: a helper name below the top level is a command", file: "src/core/setup/copy/settingsFile.ts", from: "(scope.top && HELPER_COMMANDS.has(key))", to: "HELPER_COMMANDS.has(key)", tests: ['src/core/setup/copy/settingsFile.test.ts'] },
   { name: "w-setup-fix3: a command with a form the scanner does not follow is rewritten", file: "src/core/setup/copy/settingsFile.ts", from: "  if (needsEscaping(path) && UNFOLLOWED.test(command)) return { text: command, replaced: 0 };\n", to: "", tests: W_SETUP_FIX3_HOOKS },
   { name: "w-setup-fix3: a command with such a form is left also for a plain target path", file: "src/core/setup/copy/settingsFile.ts", from: "if (needsEscaping(path) && UNFOLLOWED.test(command))", to: "if (UNFOLLOWED.test(command))", tests: W_SETUP_FIX3_HOOKS },
   { name: "w-setup-fix3: a command substitution is followed", file: "src/core/setup/copy/settingsFile.ts", from: "const UNFOLLOWED = /\\$\\(|`|<<|\\$'/;", to: "const UNFOLLOWED = /`|<<|\\$'/;", tests: W_SETUP_FIX3_HOOKS },
@@ -4749,6 +4751,16 @@ const mutations = [
   { name: "w-setup-fix3: a $'...' string is followed", file: "src/core/setup/copy/settingsFile.ts", from: "const UNFOLLOWED = /\\$\\(|`|<<|\\$'/;", to: "const UNFOLLOWED = /\\$\\(|`|<</;", tests: W_SETUP_FIX3_HOOKS },
   { name: "w-setup-fix3: a settings file with nothing rewritten is written again", file: "src/core/setup/copy/settingsFile.ts", from: "text: rewritten > 0 ?", to: "text: rewriteHooks ?", tests: W_SETUP_FIX3_HOOKS },
   { name: "w-setup-fix3: a profile with the tools of the environment keeps its reminders", file: "src/core/setup/SetupService.ts", from: "  private reconcile(): void {\n    const { inputs, status } = this.compute();", to: "  private reconcile(): void {\n    if (!isIsolated(this.deps.settings())) return;\n    const { inputs, status } = this.compute();", tests: W_SETUP_FIX3_SERVICE },
+  // w-setup-fix5: the fifth round of fixes (the letter case of the login names, default value forms and MCP commands in the hooks rewrite)
+  { name: "w-setup-fix5: a login name in other letter case is copied when the case is folded", file: "src/core/setup/copy/walk.ts", from: "fold ? basename(path).toLowerCase() : basename(path)", to: "basename(path)", tests: W_SETUP_FIX5_ENGINE },
+  { name: "w-setup-fix5: a login name in other letter case is skipped when the case is not folded", file: "src/core/setup/copy/walk.ts", from: "fold ? basename(path).toLowerCase() : basename(path)", to: "basename(path).toLowerCase()", tests: W_SETUP_FIX5_ENGINE },
+  { name: "w-setup-fix5: the engine does not hand the case flag to the walk", file: "src/core/setup/copy/CopyEngine.ts", from: "return { ticked, foldCase, refusesTarget:", to: "return { ticked, refusesTarget:", tests: W_SETUP_FIX5_ENGINE },
+  { name: "w-setup-fix5: a path after the - of the default value form is not a place", file: "src/core/setup/copy/settingsFile.ts", from: "(?<!(?<!:)-)", to: "(?<!-)", tests: W_SETUP_FIX5_HOOKS },
+  { name: "w-setup-fix5: a path after any - is a place", file: "src/core/setup/copy/settingsFile.ts", from: "(?<![A-Za-z0-9._/])(?<!(?<!:)-)", to: "(?<![A-Za-z0-9._/])", tests: W_SETUP_FIX5_HOOKS },
+  { name: "w-setup-fix5: a path after =, + or ? is not a place", file: "src/core/setup/copy/settingsFile.ts", from: "(?<![A-Za-z0-9._/])", to: "(?<![A-Za-z0-9._/+?=])", tests: W_SETUP_FIX5_HOOKS },
+  { name: "w-setup-fix5: the command of an MCP server is a shell command", file: "src/core/setup/copy/settingsFile.ts", from: "(!scope.mcp && key === 'command')", to: "(key === 'command')", tests: W_SETUP_FIX5_HOOKS },
+  { name: "w-setup-fix5: a command deeper below mcpServers is a shell command", file: "src/core/setup/copy/settingsFile.ts", from: "mcp: scope.mcp || key === 'mcpServers',", to: "mcp: key === 'mcpServers',", tests: W_SETUP_FIX5_HOOKS },
+  { name: "w-setup-fix5: no key is mcpServers", file: "src/core/setup/copy/settingsFile.ts", from: "mcp: scope.mcp || key === 'mcpServers',", to: "mcp: false,", tests: W_SETUP_FIX5_HOOKS },
 ];
 
 const filter = process.argv[2];

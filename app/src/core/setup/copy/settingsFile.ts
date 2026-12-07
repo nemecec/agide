@@ -6,10 +6,11 @@ const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\
 
 /**
  * The path of one of the `folders` at a path boundary: not inside a longer name before it, and not the start of a longer
- * name after it. So `/u/.claude-other/hooks` is not `/u/.claude/hooks`.
+ * name after it. So `/u/.claude-other/hooks` is not `/u/.claude/hooks`. A `-` before the path ends a longer name, except
+ * the one of the shell's default value form `${NAME:-path}`, which follows a colon.
  */
 const folderPattern = (folders: readonly string[], suffix = ''): RegExp =>
-  new RegExp(`(?<![A-Za-z0-9._/-])(?:${folders.map(escapeRegExp).join('|')})${escapeRegExp(suffix)}(?![A-Za-z0-9._-])`, 'g');
+  new RegExp(`(?<![A-Za-z0-9._/])(?<!(?<!:)-)(?:${folders.map(escapeRegExp).join('|')})${escapeRegExp(suffix)}(?![A-Za-z0-9._-])`, 'g');
 
 const trimSlashes = (path: string): string => path.replace(/\/+$/, '');
 
@@ -36,15 +37,33 @@ export function sourceSpellings(source: string, typed: string, homes: readonly s
 /** Top-level settings whose value is a shell command the CLI runs. */
 const HELPER_COMMANDS = new Set(['apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport', 'otelHeadersHelper']);
 
+interface Scope {
+  /** The string is a shell command. */
+  readonly command: boolean;
+  /** The string lies below a key named `mcpServers`, where a `command` starts a program without a shell. */
+  readonly mcp: boolean;
+  readonly top: boolean;
+}
+
 /**
  * Calls `change` for each string of a parsed settings file, with `command` true for a shell command: a string below a key
- * named `command` at any depth, or the value of a top-level helper setting of `HELPER_COMMANDS`.
+ * named `command` at any depth, except below a key named `mcpServers`, or the value of a top-level helper setting of
+ * `HELPER_COMMANDS`.
  */
-function mapSettingStrings(value: unknown, change: (text: string, command: boolean) => string, command = false, top = true): unknown {
-  if (typeof value === 'string') return change(value, command);
-  if (Array.isArray(value)) return value.map((item) => mapSettingStrings(item, change, command, false));
+function mapSettingStrings(value: unknown, change: (text: string, command: boolean) => string, scope: Scope = { command: false, mcp: false, top: true }): unknown {
+  if (typeof value === 'string') return change(value, scope.command);
+  if (Array.isArray(value)) return value.map((item) => mapSettingStrings(item, change, { ...scope, top: false }));
   if (typeof value === 'object' && value !== null) {
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, mapSettingStrings(item, change, command || key === 'command' || (top && HELPER_COMMANDS.has(key)), false)]));
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [
+        key,
+        mapSettingStrings(item, change, {
+          command: scope.command || (!scope.mcp && key === 'command') || (scope.top && HELPER_COMMANDS.has(key)),
+          mcp: scope.mcp || key === 'mcpServers',
+          top: false,
+        }),
+      ]),
+    );
   }
   return value;
 }

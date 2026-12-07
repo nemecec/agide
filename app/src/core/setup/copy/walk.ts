@@ -34,9 +34,6 @@ export interface Walked {
   readonly overLimit: boolean;
 }
 
-/** A file named like the login or the account file of a Claude folder, at any depth. */
-const isLoginFile = (path: string): boolean => LOGIN_FILE_NAMES.includes(basename(path));
-
 export interface LinkRules {
   /** The ids of the outside links the user ticked. */
   readonly ticked: ReadonlySet<string>;
@@ -55,13 +52,16 @@ export interface LinkRules {
  * Inside a ticked link, a link is followed when it stays inside the folder the ticked link leads to; any other is skipped.
  * Every link the walk does not follow, a missing target, a link back into a folder being walked, a device, a socket, a
  * pipe, a path inside a sensitive folder and a file named `.credentials.json` or `.claude.json` (by its own name or the
- * name of the file a link leads to) are skipped and named. The walk stops once the files or bytes pass the limits.
+ * name of the file a link leads to; with `foldCase`, in any letter case) are skipped and named. The walk stops once the
+ * files or bytes pass the limits.
  */
 export function walkItem(fs: CopyFs, root: string, name: CopyItemId, rules: LinkRules): Walked {
   const files: WalkedFile[] = [];
   const skipped: SkippedEntry[] = [];
   const outsideLinks: FoundOutsideLink[] = [];
   const fold = rules.foldCase ?? false;
+  /** A file named like the login or the account file of a Claude folder, at any depth; the letter case counts as the volume's does. */
+  const isLoginFile = (path: string): boolean => LOGIN_FILE_NAMES.includes(fold ? basename(path).toLowerCase() : basename(path));
   let bytes = 0;
   let overLimit = false;
 

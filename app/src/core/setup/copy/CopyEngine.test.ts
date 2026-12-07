@@ -692,6 +692,64 @@ describe('a file named like a login', () => {
   });
 });
 
+describe('a file named like a login with other letter case', () => {
+  const spellings = ['.Credentials.json', '.CREDENTIALS.JSON', '.Claude.json'];
+
+  /**
+   * Every spelling as a regular file, as the target of a link of another name and inside a ticked outside folder. Each lies in
+   * a folder of its own, so a volume that folds case does not make two of them one file.
+   */
+  const layout = (r: Rig) => {
+    const paths = { regular: [] as string[], linked: [] as string[], outside: [] as string[] };
+    const ticked = ['skills/shared'];
+    spellings.forEach((name, index) => {
+      write(join(r.source, 'skills', `own${index}`, name), derived(`own ${name}`));
+      paths.regular.push(`skills/own${index}/${name}`);
+      write(join(r.home, 'elsewhere', String(index), name), derived(`linked ${name}`));
+      symlinkSync(join(r.home, 'elsewhere', String(index), name), join(r.source, 'skills', `plain${index}.json`));
+      ticked.push(`skills/plain${index}.json`);
+      paths.linked.push(`skills/plain${index}.json`);
+      write(join(r.home, 'shared', `x${index}`, name), derived(`outside ${name}`));
+      paths.outside.push(`skills/shared/x${index}/${name}`);
+    });
+    write(join(r.home, 'shared', 'a.md'), 'shared');
+    symlinkSync(join(r.home, 'shared'), join(r.source, 'skills', 'shared'));
+    return { paths, ticked };
+  };
+  const engine = (r: Rig, foldCase: boolean) =>
+    new CopyEngine({ fs: nodeCopyFs, home: r.home, foldCase, env: {}, now: () => new Date(), target: () => r.target, others: () => [], hasRunningSession: () => false });
+
+  it('reproduces the review finding: with the case folded, each spelling is skipped as a file, behind a link of another name and inside a ticked link', () => {
+    const r = rig();
+    const { paths, ticked } = layout(r);
+    const result = engine(r, true).apply({ source: r.source, items: ['skills'], mcpServers: [], outsideLinks: ticked, replace: false });
+    const all = [...paths.regular, ...paths.linked, ...paths.outside];
+    expect(result.skipped.filter((entry) => entry.reason === 'sensitive').map((entry) => entry.path).sort(), 'all nine skipped as sensitive').toEqual([...all].sort());
+    expect(result.copied.filter((path) => all.includes(path)), 'none of them copied').toEqual([]);
+    expect(result.copied, 'the other file of the ticked link is').toContain('skills/shared/a.md');
+    expect(listTree(r.target).filter((path) => /\.(credentials|claude)\.json$/i.test(path)), 'none is in the target').toEqual([]);
+  });
+
+  it('copies them when the case is not folded, since a volume that keeps case holds other files under those names', () => {
+    const r = rig();
+    const { paths, ticked } = layout(r);
+    const result = engine(r, false).apply({ source: r.source, items: ['skills'], mcpServers: [], outsideLinks: ticked, replace: false });
+    const all = [...paths.regular, ...paths.linked, ...paths.outside];
+    expect(result.copied.filter((path) => all.includes(path)).sort(), 'all nine copied').toEqual([...all].sort());
+    expect(result.skipped.filter((entry) => entry.reason === 'sensitive'), 'nothing skipped as sensitive').toEqual([]);
+  });
+
+  it('skips the exact names whatever the flag says', () => {
+    for (const foldCase of [true, false]) {
+      const r = rig();
+      write(join(r.source, 'skills', 'review', '.credentials.json'), derived('exact login'));
+      write(join(r.source, 'skills', 'review', '.claude.json'), derived('exact account'));
+      const result = engine(r, foldCase).apply({ source: r.source, items: ['skills'], mcpServers: [], replace: false });
+      expect(result.skipped.map((entry) => entry.path).sort(), `both skipped with foldCase ${String(foldCase)}`).toEqual(['skills/review/.claude.json', 'skills/review/.credentials.json']);
+    }
+  });
+});
+
 describe('a link to a name of the source that is never copied', () => {
   it('reproduces the review finding: links to history.jsonl and projects are refused', () => {
     const r = rig();
