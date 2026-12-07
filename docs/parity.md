@@ -144,7 +144,6 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `profile_list` | none | no | ok |
 | `profile_open` | menu app | no | exempt: Agents do not manage profiles: 0017 allows no action across profiles. |
 | `profile_set_git` | none | no | ok |
-| `profile_setup_status` | none | no | ok |
 | `reminder_create` | bound | yes | ok |
 | `reminder_delete` | bound | yes | ok |
 | `reminder_list` | bound | yes | ok |
@@ -193,6 +192,17 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `session_summarize` | menu tree-node | no | exempt: It starts a model run on the user's subscription; only a click of the user does. |
 | `session_summary_get` | bound | no | exempt: The tree row shows it to the user. |
 | `session_write` | none | no | ok |
+| `setup_check` | none | no | ok |
+| `setup_copy_apply` | none | no | ok |
+| `setup_copy_preview` | none | no | ok |
+| `setup_copy_sources` | none | no | ok |
+| `setup_github_info` | none | no | ok |
+| `setup_github_login_cancel` | none | no | ok |
+| `setup_github_login_start` | none | no | ok |
+| `setup_login_start` | none | no | ok |
+| `setup_open` | menu app | no | exempt: Agents do not set up profiles: 0017 allows no action across profiles and the steps hold the login and the credentials of the user. |
+| `setup_set_ssh` | none | no | ok |
+| `setup_status` | none | no | ok |
 | `surface_highlight` | none | yes | ok |
 | `surfaces_list` | none | yes | ok |
 | `surfaces_observe` | none | yes | ok |

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { FileProfileStore } from '../src/core/profile/index';
+import { fakeGhEnvironment } from './fakeTools';
 
 const MAIN = join(import.meta.dirname, '..', 'out', 'main', 'index.js');
 const FAKE_CLAUDE = join(import.meta.dirname, '..', 'src', 'core', 'session', 'fixtures', 'fake-claude.mjs');
@@ -13,7 +14,7 @@ let app: ElectronApplication | undefined;
 const launch = async (env: Record<string, string>): Promise<Page> => {
   app = await electron.launch({
     args: [MAIN, '--profile=default'],
-    env: { ...process.env, AGIDE_HIDDEN: '1', AGIDE_ROOT: root, AGIDE_CLAUDE_BIN: FAKE_CLAUDE, ...env },
+    env: { ...fakeGhEnvironment(root).env, AGIDE_HIDDEN: '1', AGIDE_ROOT: root, AGIDE_CLAUDE_BIN: FAKE_CLAUDE, ...env },
   });
   const page = await app.firstWindow();
   await expect(page.getByRole('tree', { name: 'Task tree' }), 'the window rendered').toBeVisible();

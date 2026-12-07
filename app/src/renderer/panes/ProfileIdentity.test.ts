@@ -53,13 +53,12 @@ describe('profile identity in the title bar', () => {
     expect(identity()?.querySelector('[data-testid="profile-temporary-chip"]'), 'no chip for a saved profile').toBeNull();
   });
 
-  it('is a plain element until something opens from it, then a button', async () => {
+  it('is a plain group and never a button, whatever props it gets', async () => {
     installFakeApi({ profile_list: persistent });
-    rendered = await render(createElement(ProfileIdentity));
-    expect(identity()?.tagName, 'plain').toBe('DIV');
-    await rendered.rerender(createElement(ProfileIdentity, { onClick: () => undefined }));
-    expect(identity()?.tagName, 'button').toBe('BUTTON');
-    expect(identity()?.getAttribute('aria-label'), 'names the profile and the action').toBe('Default, profile setup');
+    rendered = await render(createElement(ProfileIdentity, { onClick: () => undefined }));
+    expect(identity()?.tagName, 'a div').toBe('DIV');
+    expect(identity()?.getAttribute('role'), 'a group').toBe('group');
+    expect(identity()?.getAttribute('aria-label'), 'names the profile and its kind').toBe('Default, profile');
   });
 });
 

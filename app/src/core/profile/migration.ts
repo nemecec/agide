@@ -1,10 +1,11 @@
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { ensureDir, sleepSync, writeFileAtomic } from './fsio';
-import { rootPaths } from './paths';
+import { profilePaths, rootPaths, type ProfilePaths } from './paths';
 import { defaultSettings } from './schemas';
 import { processLiveness } from './registryStatus';
+import { renderGitConfig, renderSshConfig } from './toolFiles';
 import { DEFAULT_PROFILE_ID, type ProfileDefinition, type ProfileSettings } from './types';
 
 export type MigrationResult =
@@ -30,8 +31,10 @@ const M1_DIRECTORIES = ['session-events', 'Partitions'];
 
 /**
  * On the first start of the profile build, creates `profiles/default/` from the milestone 1 data at the root
- * (design 0022 section 1). The default profile adopts the login the app sees: a `CLAUDE_CONFIG_DIR` in the
- * environment is stored in the settings, since an app started from the Finder has no shell environment.
+ * (design 0022 section 1). With milestone 1 data the default profile adopts the login the app sees: a
+ * `CLAUDE_CONFIG_DIR` in the environment is stored in the settings, since an app started from the Finder has no
+ * shell environment. A root without milestone 1 data gets a default profile that owns its Claude folder and its
+ * tool credentials like a created profile, and `CLAUDE_CONFIG_DIR` of the environment is ignored (0052 section 2).
  *
  * The profile is built in `profiles.migrating/` and renamed to `profiles/` last. Milestone 1 files are copied,
  * and removed only after the rename, so a crash never loses them. A process that finds the lock held waits for
@@ -96,11 +99,18 @@ function migrate(options: MigrationOptions): void {
     }
   }
 
-  const inherited = options.env['CLAUDE_CONFIG_DIR'];
-  const settings: ProfileSettings = {
-    ...defaultSettings({ isDefaultProfile: true, claudeConfigDir: '' }),
-    ...(inherited && inherited.startsWith('/') ? { claudeConfig: { mode: 'directory' as const, path: inherited } } : {}),
-  };
+  const finalPaths = profilePaths(options.root, DEFAULT_PROFILE_ID);
+  let settings: ProfileSettings;
+  if (copied.length === 0) {
+    settings = defaultSettings({ isDefaultProfile: false, claudeConfigDir: finalPaths.claude });
+    writeOwnFolders(settings, finalPaths, dir);
+  } else {
+    const inherited = options.env['CLAUDE_CONFIG_DIR'];
+    settings = {
+      ...defaultSettings({ isDefaultProfile: true, claudeConfigDir: '' }),
+      ...(inherited && inherited.startsWith('/') ? { claudeConfig: { mode: 'directory' as const, path: inherited } } : {}),
+    };
+  }
   const definition: ProfileDefinition = {
     schema: 1,
     id: DEFAULT_PROFILE_ID,
@@ -120,6 +130,17 @@ function migrate(options: MigrationOptions): void {
     throw error;
   }
   for (const source of copied) rmSync(source, { recursive: true, force: true });
+}
+
+/**
+ * The folders and generated files that `FileProfileStore.create` makes for a profile, written under `stage`, the
+ * staging directory that is renamed to the profile's directory. The files name the final paths.
+ */
+function writeOwnFolders(settings: ProfileSettings, paths: ProfilePaths, stage: string): void {
+  const staged = (path: string): string => join(stage, relative(paths.dir, path));
+  for (const dir of [paths.claude, paths.tools.gh, paths.tools.docker, dirname(paths.tools.awsConfig)]) ensureDir(staged(dir));
+  writeFileAtomic(staged(paths.tools.gitconfig), renderGitConfig(settings, paths));
+  writeFileAtomic(staged(paths.tools.sshConfig), renderSshConfig(settings, paths));
 }
 
 /** Chromium's `SingletonLock` at the root is a symbolic link `<host>-<pid>` while a milestone 1 process runs. */

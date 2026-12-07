@@ -27,7 +27,7 @@ describe('pull request reader', () => {
 
   it('reports the first line of stderr and hints at sign-in for a signed-out gh', async () => {
     const { reader: r } = reader({ error: 'To get started with GitHub CLI, please run:  gh auth login' });
-    await expect(r.read(source), 'signed out').rejects.toMatchObject({ code: 'gh_failed', message: expect.stringContaining('not signed in') });
+    await expect(r.read(source), 'signed out').rejects.toMatchObject({ code: 'gh_not_signed_in', message: expect.stringContaining('not signed in') });
     const other = reader({ error: 'GraphQL: Could not resolve to a PullRequest' });
     await expect(other.reader.read(source), 'other failure').rejects.toMatchObject({ code: 'gh_failed', message: 'gh failed: GraphQL: Could not resolve to a PullRequest' });
   });

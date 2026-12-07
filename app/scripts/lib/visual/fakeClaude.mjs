@@ -9,7 +9,7 @@
 //   /agentfail <id>           an API error line in the agent transcript, then SubagentStop
 //   /lines <n> <input>        n assistant lines with <input> input tokens each in the main transcript
 //   /status <cost> <percent>  the status line command with a cost and a five-hour plan percentage
-// `claude auth status` answers logged out when the file `logged-out` exists in $CLAUDE_CONFIG_DIR.
+// `claude auth status` answers logged out, with the exit code 1, when the file `logged-out` exists in $CLAUDE_CONFIG_DIR.
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -19,7 +19,7 @@ const args = process.argv.slice(2);
 if (args[0] === 'auth') {
   const loggedOut = existsSync(join(process.env.CLAUDE_CONFIG_DIR ?? '/nonexistent', 'logged-out'));
   process.stdout.write(`{"loggedIn":${!loggedOut}}\n`);
-  process.exit(0);
+  process.exit(loggedOut ? 1 : 0);
 }
 const flag = (name) => args[args.indexOf(name) + 1];
 const resumed = args.includes('--resume');

@@ -7,23 +7,25 @@ import { _electron as electron, expect, test, type ElectronApplication, type Pag
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { FileProfileStore, profilePaths, registryFile } from '../src/core/profile/index';
 import type { RendererApi } from '../src/shared/ipc';
+import { fakeGhEnvironment } from './fakeTools';
 import { connectAsSession, recordedLaunches } from './sessionMcp';
 
 const electronPath = createRequire(import.meta.url)('electron') as string;
-const { CLAUDE_CONFIG_DIR: _inheritedLogin, ...cleanEnv } = process.env;
 const mainEntry = join(import.meta.dirname, '..', 'out', 'main', 'index.js');
-const fakeClaude = join(import.meta.dirname, '..', 'src', 'core', 'session', 'fixtures', 'fake-claude.mjs');
+const fakeClaude = join(import.meta.dirname, 'fixtures', 'fake-claude-login.mjs');
 
 let root: string;
 let workdir: string;
 let client: Client | undefined;
 const apps: ElectronApplication[] = [];
-const launchesFile = (profile: string) => join(root, `launches-${profile}.jsonl`);
+// A profile with its own folders starts the CLI with a clean environment, so the stand-in records into the Claude folder of the profile.
+const launchesFile = (profile: string) => join(profilePaths(root, profile).claude, 'fake-claude-launches.jsonl');
+let cleanEnv: NodeJS.ProcessEnv;
 
 const launch = async (profile: string): Promise<{ app: ElectronApplication; page: Page }> => {
   const app = await electron.launch({
     args: [mainEntry, `--profile=${profile}`],
-    env: { ...cleanEnv, AGIDE_HIDDEN: '1', AGIDE_ROOT: root, AGIDE_CLAUDE_BIN: fakeClaude, AGIDE_SESSION_CWD: workdir, FAKE_CLAUDE_RECORD: launchesFile(profile) },
+    env: { ...cleanEnv, AGIDE_HIDDEN: '1', AGIDE_ROOT: root, AGIDE_CLAUDE_BIN: fakeClaude, AGIDE_SESSION_CWD: workdir },
   });
   apps.push(app);
   return { app, page: await app.firstWindow() };
@@ -38,6 +40,7 @@ const focusRequests = (app: ElectronApplication): Promise<unknown[]> =>
 test.beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'agide-profiles-e2e-'));
   workdir = mkdtempSync(join(tmpdir(), 'agide-profiles-cwd-'));
+  cleanEnv = fakeGhEnvironment(root).env;
 });
 
 test.afterEach(async () => {
@@ -61,7 +64,7 @@ test('two profiles run side by side with separate data, trees and Claude directo
 
   const defaultSettings = JSON.parse(readFileSync(profilePaths(root, 'default').settings, 'utf8')) as { claudeConfig: unknown };
   const workSettings = JSON.parse(readFileSync(profilePaths(root, 'work').settings, 'utf8')) as { claudeConfig: unknown };
-  expect(defaultSettings.claudeConfig, 'default adopts the CLI login').toEqual({ mode: 'cli-default' });
+  expect(defaultSettings.claudeConfig, 'default of a fresh root has its own Claude directory').toEqual({ mode: 'directory', path: profilePaths(root, 'default').claude });
   expect(workSettings.claudeConfig, 'work has its own Claude directory').toEqual({ mode: 'directory', path: profilePaths(root, 'work').claude });
 
   await invoke(a.page, 'ui_create_folder', { title: 'only in default' });
@@ -98,7 +101,7 @@ test('clicking a running profile in the rail focuses it, and an inbox item poste
   const folder = await invoke<{ id: string }>(a.page, 'ui_create_folder', { title: 'Billing' });
   const session = await invoke<{ sessionId: string }>(a.page, 'session_create', { folderId: folder.value?.id });
   expect(session.ok, 'a session starts in the default profile').toBe(true);
-  // The setup pane also runs `claude auth status` through the same executable; the session launch is the one with a session id.
+  // The setup checks also run `claude auth status` through the same executable; the session launch is the one with a session id.
   const sessionLaunch = () => recordedLaunches(launchesFile('default')).find((launch) => launch.args.includes('--session-id'));
   await expect.poll(() => sessionLaunch() !== undefined, { message: 'the fake claude recorded the session launch' }).toBe(true);
   client = await connectAsSession(sessionLaunch()!);

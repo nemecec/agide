@@ -139,7 +139,7 @@ describe('task start from a pull request', () => {
     const modules = await start();
     const before = modules.services.tree.list().length;
     const result = await startTask(modules, { source: 'acme/app#1' });
-    expect(result, 'gh failure is reported').toMatchObject({ ok: false, error: { message: expect.stringContaining('not signed in') } });
+    expect(result, 'gh failure is reported with the code the dialog reads').toMatchObject({ ok: false, error: { message: expect.stringContaining('not signed in'), details: { code: 'gh_not_signed_in' } } });
     expect(modules.services.tree.list().length, 'tree unchanged').toBe(before);
   });
 

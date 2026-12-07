@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron } from '@playwright/test';
+import { seedDefaultProfile } from './seedDefaultProfile.mjs';
 
 export const LAUNCH_ARGS = ['--model', 'haiku', '--max-budget-usd', '0.25', '--strict-mcp-config'];
 export const TIMEOUT_MS = 180_000;
@@ -45,8 +46,12 @@ export function timeline() {
   };
 }
 
-/** Launches the built app hidden with a temporary data directory and records bus events and terminal output in the page. `env` adds variables. */
+/**
+ * Launches the built app hidden with a temporary data directory and records bus events and terminal output in the page. `env` adds variables.
+ * An `AGIDE_ROOT` in `env` gets a default profile that shares the CLI login of the environment, written before the app starts.
+ */
 export async function launchApp({ cwd, env = {} }) {
+  if (env.AGIDE_ROOT) seedDefaultProfile(env.AGIDE_ROOT);
   const userData = mkdtempSync(join(tmpdir(), 'agide-real-e2e-'));
   let app;
   try {

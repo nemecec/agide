@@ -16,6 +16,9 @@ import { createRepositoryWithRemote, type TestRepository } from '../src/core/tas
 import type { TreeNode } from '../src/core/tree/types';
 import type { UsageState } from '../src/core/usage/types';
 import type { RendererApi } from '../src/shared/ipc';
+import { FileProfileStore } from '../src/core/profile/index';
+import { defaultSettings } from '../src/core/profile/schemas';
+import { fakeGhEnvironment } from './fakeTools';
 
 // The modules of milestone 3 working together in one app: task start, permission policy, isolation provider,
 // browser tabs with observation, agent nodes, usage and the inbox.
@@ -69,11 +72,18 @@ const inputs = () => jsonLines<{ sessionId: string; text: string }>(file('inputs
 const flag = (args: readonly string[], name: string): string | undefined => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 const hookCommands = (launch: Launch, event: string): string => (launch.settings.hooks[event] ?? []).flatMap((group) => group.hooks.map((hook) => hook.command)).join('\n');
 
+/** The default profile of a fresh root owns its Claude folder and starts the CLI with a clean environment. These tests steer the stand-in through the environment, so the profile shares the login of the environment. */
+function seedSharedLoginProfile(): void {
+  const store = new FileProfileStore({ root: file('agide-root'), ownerId: 'default' });
+  if (store.get('default') === undefined) store.create({ id: 'default', name: 'Default', colour: '#5b7fa6', settings: defaultSettings({ isDefaultProfile: true, claudeConfigDir: '' }) });
+}
+
 async function launchApp(env: Record<string, string> = {}): Promise<Page> {
+  seedSharedLoginProfile();
   running = await electron.launch({
     args: [MAIN, '--profile=default'],
     env: {
-      ...process.env,
+      ...fakeGhEnvironment(root).env,
       AGIDE_HIDDEN: '1',
       AGIDE_ROOT: file('agide-root'),
       AGIDE_CLAUDE_BIN: FAKE_CLAUDE,

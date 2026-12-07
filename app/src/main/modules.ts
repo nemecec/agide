@@ -20,6 +20,7 @@ import * as permissionsModule from './modules/permissions';
 import * as profileModule from './modules/profile';
 import * as reviewModule from './modules/review';
 import * as sessionModule from './modules/session';
+import * as setupModule from './modules/setup';
 import * as swarmModule from './modules/swarm';
 import * as themeModule from './modules/theme';
 import * as tasksModule from './modules/tasks';
@@ -72,6 +73,9 @@ export interface InitializedModules {
  *   opens. It reads the disk through a Node path guard of its own (`worktreeFs()`), with the listing limit of the file service. The
  *   review module is built earlier, so it reads the user's edits for the send-back through `connectUserEdits`, which this file
  *   calls once the files service exists.
+ * - setup comes after files and before the final `mcp.start()` (0052 section 5): it needs the profile, the tree, the inbox, the sessions and
+ *   the command registry, and starts the checks of `claude` and `gh` at once. Dispose runs in reverse, so its timers, listeners and a
+ *   running GitHub sign-in end first.
  */
 export async function initModules(ctx: ModuleContext): Promise<InitializedModules> {
   const handles: ModuleHandle<unknown>[] = [];
@@ -109,11 +113,12 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   const mounts = keep(mountsModule.init(ctx, { tree, profile, access, mcp, browser, sessions }));
   const files = keep(filesModule.init(ctx, { profile, swarm, mounts, fs: filesModule.worktreeFs() }));
   review.connectUserEdits(files);
+  const setup = keep(setupModule.init(ctx, { tree, inbox, sessions, profile }, ctx.setup));
   handles.push({ service: undefined, dispose: registerEditorCommands(ctx.commands, () => profile.settings()) });
   await mcp.start();
 
   return {
-    services: { profile, tree, mcp, hooks, permissions, sessions, layout, theme, inbox, delivery, ask, access, browser, extensions, agents, tasks, swarm, coord, review, notes, mounts, files },
+    services: { profile, tree, mcp, hooks, permissions, sessions, layout, theme, inbox, delivery, ask, access, browser, extensions, agents, tasks, swarm, coord, review, notes, mounts, files, setup },
     dispose: async () => {
       for (const handle of handles.reverse()) await handle.dispose?.();
     },

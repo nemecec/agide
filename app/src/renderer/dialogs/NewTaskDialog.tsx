@@ -3,6 +3,7 @@ import type { TaskStartResult } from '../../core/tasks/types';
 import type { TreeNode } from '../../core/tree/types';
 import type { PermissionOptions } from '../../core/permissions/options';
 import { api } from '../api';
+import { openSetupStep } from '../panes/setup/openSetupStep';
 import { buildStartInput, detectKind, KIND_LABEL, type ModeChoice, type TaskForm } from './task/taskForm';
 import { Button } from '../ui/Button';
 import { Chip } from '../ui/Chip';
@@ -39,6 +40,8 @@ export function NewTaskDialog({ parentFolderId, onClose }: { readonly parentFold
   const [preview, setPreview] = useState<Preview | undefined>();
   const [previewOpen, setPreviewOpen] = useState(false);
   const [error, setError] = useState<string | undefined>();
+  const [signIn, setSignIn] = useState(false);
+  const [signInProblem, setSignInProblem] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
   const [profileMode, setProfileMode] = useState<string | undefined>();
   const kind = detectKind(form.source);
@@ -74,10 +77,22 @@ export function NewTaskDialog({ parentFolderId, onClose }: { readonly parentFold
   const start = async (): Promise<void> => {
     setBusy(true);
     setError(undefined);
+    setSignIn(false);
+    setSignInProblem(undefined);
     const result = await api().invoke<TaskStartResult>('task_start', buildStartInput(form));
     setBusy(false);
     if (result.ok) onClose();
-    else setError(result.error.message);
+    else {
+      setError(result.error.message);
+      setSignIn((result.error.details as { code?: unknown } | undefined)?.code === 'gh_not_signed_in');
+    }
+  };
+
+  // The setup leaf of the GitHub step is where the profile signs in; the dialog closes so the leaf shows.
+  const setUpGithub = async (): Promise<void> => {
+    const problem = await openSetupStep('github');
+    if (problem === undefined) onClose();
+    else setSignInProblem(problem);
   };
 
   const repoFromPreview = preview?.repoPath;
@@ -159,6 +174,18 @@ export function NewTaskDialog({ parentFolderId, onClose }: { readonly parentFold
       {error && (
         <Notice tone="danger" data-testid="task-error">
           {error}
+        </Notice>
+      )}
+      {signIn && (
+        <div>
+          <Button data-testid="task-setup-github" onClick={() => void setUpGithub()}>
+            Set up GitHub
+          </Button>
+        </div>
+      )}
+      {signInProblem !== undefined && (
+        <Notice tone="warning" data-testid="task-setup-problem">
+          {signInProblem}
         </Notice>
       )}
     </DialogContent>

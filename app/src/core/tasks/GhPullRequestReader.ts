@@ -36,7 +36,7 @@ export class GhPullRequestReader implements PullRequestReader {
         timeoutMs: GH_TIMEOUT_MS,
       }));
     } catch (error) {
-      throw new TaskStartError('gh_failed', ghMessage(error));
+      throw ghFailure(error);
     }
     const parsed = ghPullRequest.safeParse(safeJson(stdout));
     if (!parsed.success) throw new TaskStartError('gh_failed', 'gh returned a pull request in a form Agide does not read');
@@ -64,11 +64,14 @@ function safeJson(text: string): unknown {
   }
 }
 
-function ghMessage(error: unknown): string {
+const SIGNED_OUT = /not logged in|gh auth login|authentication/i;
+
+/** A gh that is not signed in gets its own code, so the start dialog can offer the sign-in; every other failure is `gh_failed`. */
+function ghFailure(error: unknown): TaskStartError {
   if (error instanceof ExecError) {
-    if ((error as { code?: unknown }).code === 'ENOENT' || error.message.includes('ENOENT') || error.message.includes('was not found as an executable') || error.message.includes('is not an executable file at the configured path')) return 'gh is not installed or not on the PATH of this app';
+    if ((error as { code?: unknown }).code === 'ENOENT' || error.message.includes('ENOENT') || error.message.includes('was not found as an executable') || error.message.includes('is not an executable file at the configured path')) return new TaskStartError('gh_failed', 'gh is not installed or not on the PATH of this app');
     const line = error.firstLine;
-    return /not logged in|gh auth login|authentication/i.test(error.stderr) ? `gh is not signed in: ${line}` : `gh failed: ${line}`;
+    return SIGNED_OUT.test(error.stderr) ? new TaskStartError('gh_not_signed_in', `gh is not signed in: ${line}`) : new TaskStartError('gh_failed', `gh failed: ${line}`);
   }
-  return `gh failed: ${error instanceof Error ? error.message : String(error)}`;
+  return new TaskStartError('gh_failed', `gh failed: ${error instanceof Error ? error.message : String(error)}`);
 }

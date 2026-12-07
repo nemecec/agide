@@ -16,6 +16,7 @@ import { arrangementToSave, fixedWidth, hidesHeader, knownAfter, resolveInputs, 
 import { inboxInstanceId } from './inboxInstance';
 import { LayoutContext, useLayoutContext } from './LayoutContext';
 import { PaneTab } from './PaneTab';
+import { onShowSurface, surfaceInstanceIds } from './showSurface';
 import { TitleBar } from './TitleBar';
 import { useLayoutState, type LayoutViewState } from './useLayoutState';
 import './dock-theme.css';
@@ -226,6 +227,14 @@ export function LayoutHost() {
   const value = useMemo(() => (view ? { view, context } : undefined), [view, context]);
   const dock = useRef<DockviewApi | null>(null);
   useOpenInboxItem(dock, value?.view.layout);
+  const current = value?.view.layout;
+  useEffect(
+    () =>
+      onShowSurface(() => {
+        if (current !== undefined) for (const id of surfaceInstanceIds(current)) dock.current?.getPanel(id)?.api.setActive();
+      }),
+    [current],
+  );
   const tabLayout = useFolderInboxTitles(value?.view.layout);
   // The tabs and pane bodies read the derived titles from the context. The engine keeps the stored layout and takes only the titles of
   // the derived one, so a rename does not rebuild the dock.

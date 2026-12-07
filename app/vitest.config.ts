@@ -51,6 +51,9 @@ export default defineConfig({
         'src/core/review/store/{changesetStoreContract,sqliteHarness}.ts',
         'src/core/review/capture/gitFixtures.ts',
         'src/core/review/rules/ruleFixtures.ts',
+        // Test rig and fixtures of the profile setup.
+        'src/core/setup/setupRig.ts',
+        'src/core/setup/copy/copyFixtures.ts',
         'src/main/appForTests.ts',
         'src/main/modules/notesTestKit.ts',
         // Electron wiring of the appearance adapter; the end-to-end theme tests cover it.
@@ -89,7 +92,7 @@ export default defineConfig({
         'src/renderer/panes/{inbox/ItemCardExtras.tsx,inbox/CaptureNoteAction.tsx,inbox/RestoreRemovedNotes.tsx,tasks/TaskNoteLinks.tsx,tree/SessionNoteLinks.tsx,tree/createLeaf.ts}': { statements: 97, branches: 93, functions: 99, lines: 99 },
         'src/renderer/panes/{browser/{ExtensionActions,extensionActionsApi}.ts*,browser/extensions/**,settings/ExtensionsSection.tsx,settings/extensions/**}': { statements: 99, branches: 96, functions: 99, lines: 99 },
         // Renderer files with logic that runs in Node or jsdom; the components without a unit test are covered by the end-to-end tests only.
-        'src/renderer/{layout/{dockviewAdapter,hostModel,useLayoutState},panes/{tree/swarmMenu,treeModel,profileModel,useTreeNodes,useProfiles,TerminalPane,InboxPane,SetupPane},panes/inbox/{format,useInbox,ItemCard},panes/browser/{model,useBrowserTab,ObservationControl,ApprovalBar},dialogs/{newSession,NewTaskDialog,task/taskForm}}.{ts,tsx}': {
+        'src/renderer/{layout/{dockviewAdapter,hostModel,useLayoutState},panes/{tree/swarmMenu,treeModel,profileModel,useTreeNodes,useProfiles,TerminalPane,InboxPane},panes/inbox/{format,useInbox,ItemCard},panes/browser/{model,useBrowserTab,ObservationControl,ApprovalBar},dialogs/{newSession,NewTaskDialog,task/taskForm}}.{ts,tsx}': {
           statements: 95,
           branches: 89,
           functions: 91,

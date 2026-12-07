@@ -1,15 +1,12 @@
 import { z } from 'zod';
 import { CommandError } from '../../core/commands/index';
 import {
-  checkClaudeLogin,
-  ensureDir,
   DEFAULT_PROFILE_ID,
   FileProfileRegistry,
   FileProfileStore,
   InMemoryProfileRegistry,
   InMemoryProfileStore,
   InMemoryRegistryHub,
-  profileEnv,
   profilePaths,
   ProfileError,
   writeToolFiles,
@@ -17,7 +14,6 @@ import {
   type ProfileService,
   type ProfileStore,
 } from '../../core/profile/index';
-import { defaultSessionCwd, resolveClaudeBinary } from '../../core/session/index';
 import type { ModuleContext, ModuleHandle } from '../context';
 import { profileHost } from '../profileHost';
 
@@ -28,8 +24,8 @@ const colour = z.string().regex(/^#[0-9a-f]{6}$/i);
  * Profile module. Owner: w-profiles.
  * With a profile resolved before `ready` (`ctx.profile`) the store and registry are the file implementations
  * under its root. Without one (tests, `AGIDE_USER_DATA`) one in-memory `default` profile runs on `dataDir`.
- * Registers `profile_list`, `profile_open`, `profile_create`, `profile_set_git` and `profile_setup_status`;
- * none is an MCP tool, since 0017 allows no agent action across profiles.
+ * Registers `profile_list`, `profile_open`, `profile_create` and `profile_set_git`;
+ * none is an MCP tool, since 0017 allows no agent action across profiles. The setup steps are the module `setup` (0052).
  */
 export async function init(ctx: ModuleContext): Promise<ModuleHandle<ProfileService>> {
   const id = ctx.profile?.id ?? DEFAULT_PROFILE_ID;
@@ -169,37 +165,6 @@ export async function init(ctx: ModuleContext): Promise<ModuleHandle<ProfileServ
           return failed(error);
         }
         return { saved: true };
-      },
-    }),
-    ctx.commands.register({
-      id: 'profile_setup_status',
-      title: 'Profile setup status',
-      description: 'Reports which setup steps of this profile are done: Claude login, git identity, ssh key. Returns the directory for the login terminal.',
-      input: z.object({}),
-      ui: false,
-      mcp: false,
-      run: async () => {
-        const settings = service.settings();
-        const paths = root ? profilePaths(root, id) : undefined;
-        // Outside the app root, because a session cannot run inside it.
-        const loginDirectory = defaultSessionCwd(`login-${id}`);
-        ensureDir(loginDirectory);
-        let login: { signedIn: boolean; authMethod?: string } = { signedIn: false };
-        if (paths) {
-          try {
-            login = await checkClaudeLogin(resolveClaudeBinary(), profileEnv(process.env, settings, paths));
-          } catch {
-            login = { signedIn: false };
-          }
-        }
-        return {
-          needed: settings.tools.mode === 'isolated',
-          login,
-          git: settings.tools.mode === 'isolated' && settings.tools.git !== undefined,
-          ssh: settings.tools.mode === 'isolated' && settings.tools.ssh !== undefined,
-          loginDirectory,
-          agentAccess: 'host-user',
-        };
       },
     }),
   ];

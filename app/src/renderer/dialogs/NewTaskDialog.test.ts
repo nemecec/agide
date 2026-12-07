@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { chooseOption, click, setValue } from '../testing/dom';
 import { installFakeApi, type FakeApi } from '../testing/fakeApi';
 import { render, type Rendered } from '../testing/render';
+import { resetSetupStore } from '../panes/setup/setupStore';
 import { DialogRoot } from '../ui/Dialog';
 import { NewTaskDialog } from './NewTaskDialog';
 
@@ -13,6 +14,7 @@ const onClose = vi.fn();
 afterEach(async () => {
   await rendered?.unmount();
   rendered = undefined;
+  resetSetupStore();
   onClose.mockReset();
 });
 
@@ -94,6 +96,48 @@ describe('NewTaskDialog', () => {
     expect(text('task-error'), 'error shown').toBe('gh is not signed in');
     expect(onClose, 'stays open').not.toHaveBeenCalled();
     expect(byId<HTMLButtonElement>('task-start')!.disabled, 'Start usable again').toBe(false);
+  });
+
+  it('offers Set up GitHub only for the error code of a gh that is not signed in, and shows no such action for other refusals', async () => {
+    await mount({ task_start: { ok: false, error: { code: 'failed', message: 'gh failed: no pull request', details: { code: 'gh_failed' } } } });
+    await setValue(byId<HTMLTextAreaElement>('task-source')!, 'acme/widgets#3');
+    await click(byId('task-start')!);
+    expect(byId('task-setup-github'), 'no action for another gh failure').toBeNull();
+    fake.respond('task_start', { ok: false, error: { code: 'failed', message: 'gh is not signed in: run gh auth login', details: { code: 'gh_not_signed_in' } } });
+    await click(byId('task-start')!);
+    expect(text('task-error'), 'the message stays').toBe('gh is not signed in: run gh auth login');
+    expect(text('task-setup-github'), 'the action').toBe('Set up GitHub');
+    fake.respond('task_start', {});
+    await click(byId('task-start')!);
+    expect(byId('task-setup-github'), 'the action goes away with the next start').toBeNull();
+  });
+
+  it('opens the github step leaf from Set up GitHub and closes the dialog', async () => {
+    const steps = ['login', 'git', 'copy', 'github', 'ssh'].map((id) => ({ id, title: id, required: false, state: 'open', leafId: `leaf-${id}` }));
+    await mount({
+      task_start: { ok: false, error: { code: 'failed', message: 'gh is not signed in', details: { code: 'gh_not_signed_in' } } },
+      setup_open: { focusedNodeId: 'leaf-github', status: { needed: true, steps, allSet: false } },
+      ui_focus_node: {},
+    });
+    await setValue(byId<HTMLTextAreaElement>('task-source')!, 'acme/widgets#3');
+    await click(byId('task-start')!);
+    await click(byId('task-setup-github')!);
+    expect(fake.invoke, 'setup_open names the github step').toHaveBeenCalledWith('setup_open', { step: 'github' });
+    expect(fake.invoke, 'the answer focused the leaf, so no second focus call').not.toHaveBeenCalledWith('ui_focus_node', expect.anything());
+    expect(onClose, 'the dialog closes so the leaf shows').toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the dialog open and says why when the github step cannot be shown', async () => {
+    await mount({
+      task_start: { ok: false, error: { code: 'failed', message: 'gh is not signed in', details: { code: 'gh_not_signed_in' } } },
+      setup_open: { status: { needed: false, steps: [], allSet: true } },
+    });
+    await setValue(byId<HTMLTextAreaElement>('task-source')!, 'acme/widgets#3');
+    await click(byId('task-start')!);
+    await click(byId('task-setup-github')!);
+    expect(text('task-setup-problem'), 'the reason').toContain('no setup steps');
+    expect(text('task-error'), 'the original error stays').toBe('gh is not signed in');
+    expect(onClose, 'still open').not.toHaveBeenCalled();
   });
 
   it('closes without starting when Cancel is pressed', async () => {

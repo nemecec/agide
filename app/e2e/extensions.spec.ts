@@ -11,6 +11,7 @@ import type { InboxItem } from '../src/core/inbox/types';
 import type { TreeNode } from '../src/core/tree/types';
 import { profilePaths } from '../src/core/profile/paths';
 import type { RendererApi } from '../src/shared/ipc';
+import { fakeGhEnvironment } from './fakeTools';
 import { buildFixtureExtension } from './fixtures/extensions/fixtureExtension';
 
 /*
@@ -71,7 +72,7 @@ function makeWritable(path: string): void {
 }
 
 async function launch(): Promise<Page> {
-  running = await electron.launch({ args: [MAIN, '--profile=default', `--host-resolver-rules=MAP ${OUTSIDE} 127.0.0.1`], env: { ...process.env, AGIDE_HIDDEN: '1', AGIDE_ROOT: root } });
+  running = await electron.launch({ args: [MAIN, '--profile=default', `--host-resolver-rules=MAP ${OUTSIDE} 127.0.0.1`], env: { ...fakeGhEnvironment(root).env, AGIDE_HIDDEN: '1', AGIDE_ROOT: root } });
   const page = await running.firstWindow();
   await expect(page.getByRole('tree', { name: 'Task tree' }), 'tree is rendered').toBeVisible();
   return page;

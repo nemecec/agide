@@ -1,0 +1,155 @@
+# 0052 Profile setup as tree leaves and inbox reminders, an own-folder default profile, and copying from a Claude folder
+
+Status: accepted (2026-12-07, the user answered "Go" to the proposal below)
+Date: 2026-12-07
+Proposed by: the main session, from the user's first start of the app
+Inputs: 0016, 0017, 0021, 0022, 0033, 0050; `app/src/renderer/panes/SetupPane.tsx` and its tests, `app/src/main/modules/profile.ts`, `app/src/core/profile`, the inbox and tree services
+
+## Context
+
+The user set up a new profile for the first time on 2026-12-07 and said:
+
+> "Open login terminal" opens the terminal behind the setup dialog window so it is not really visible and not intuitive.
+
+Earlier the same day the user asked for Agide to run on its own copies of the Claude login and settings, so that it does not touch `~/.claude`, `~/.claude.json` or the default Keychain entry, since the CLI default moves when the account is switched with cswap. The user then proposed that setup be a leaf in the tree, and then that the setup steps be reminders in the inbox, tied to leaves in the tree:
+
+> I would like to have some sort of reminder / bookmark for people, in case they skip some of setup initially. Also, this allows people to set things up in the order they see fit.
+
+Findings in the code that this record builds on:
+
+- The setup card is a popover anchored to the profile name in the title bar. "Open login terminal" creates a folder and a terminal session and never closes the popover or focuses the new leaf, while task start focuses its leaf. The terminal therefore stays behind the popover.
+- The default profile adopts the CLI's login (`cli-default`) and uses the tool credentials of the environment (`inherit`). Only profiles with isolated tool credentials show the setup card.
+- The settings of a profile have a step for git identity (`profile_set_git`). The settings for an ssh key exist in the schema and in the generated files (`toolFiles.ts`) and have no command and no view. GitHub login has no command and no view either.
+- A tree leaf can sit at the top level. The inbox has the kind `reminder`, the state machine `new`, `seen`, `snoozed`, `done`, a link to a tree node, a dedupe key, and a low urgency that never notifies and never counts as unread.
+
+## Decision
+
+### 1. Summary
+
+1. Setup is a folder of leaves at the top of the profile's tree. Each step has its own leaf, and the steps are independent: the user does them in any order.
+2. Each step that is not done has a reminder in the inbox. The reminder links to the step's leaf. The leaf stays in the tree as the bookmark after the reminder is dismissed.
+3. The app checks the steps by itself and resolves the reminder and marks the leaf when a step is done. The setup popover is removed.
+4. The `default` profile of a fresh app root gets its own Claude folder and isolated tool credentials, like every other new profile.
+5. A step copies settings from an existing Claude folder into the profile's own folder, as a one-time copy of files the user ticks.
+
+### 2. Amendment of 0022
+
+0022 section 1 ("Default profile and the existing login") says the default profile adopts the Claude login the app sees. That applies only to an app root that holds data of milestone 1 (the migration copies at least one milestone 1 file or directory). The migration of a fresh root, one without such data, writes the default profile as `{ mode: 'directory', path: profiles/default/claude }` with `tools: { mode: 'isolated' }`, and ignores `CLAUDE_CONFIG_DIR` of the environment. The store that runs without an app root (tests and `AGIDE_USER_DATA`) is unchanged.
+
+Using the CLI's own login stays possible as an explicit choice: the user edits `profiles/<id>/settings.json` and sets `claudeConfig` to `{ "mode": "cli-default" }`. The README says so. A choice in the new-profile form is a follow-up.
+
+0022 section 4 step 3 (the setup pane in a new profile's window) is replaced by section 3 to 6 of this record. The login still runs in a terminal session with the profile's `CLAUDE_CONFIG_DIR`; the app still reads only the exit code and `authMethod` of `claude auth status`.
+
+### 3. Steps
+
+| Step id | Title | Required | Done when | Surface |
+|---|---|---|---|---|
+| `login` | Sign in to Claude | yes | `claude auth status` with the profile's environment exits 0 | the leaf starts a login terminal and opens it beside itself |
+| `git` | Set the git identity | yes | `settings.tools.git` is set | name and e-mail fields |
+| `copy` | Copy settings from a Claude folder | no | the setup state file holds `copy`, written by a successful apply | source choice, checklist, result |
+| `github` | Sign in to GitHub | no | `gh auth status` with the profile's environment exits 0 | a button that signs in with the browser (the one-time code and the address show in the leaf), and the command for the user's own Terminal as a fallback, with a copy button and a check button |
+| `ssh` | Choose an ssh key | no | `settings.tools.ssh` is set | agent socket and public key file fields |
+
+A step has one of three states: `done`, `open`, `skipped`. After seeding, `skipped` is a step that is not done and has no open reminder: the user dismissed it, deleted its leaf, or the reminder is gone. The exception is a lost login (the check fails and the latest login reminder was resolved with `acted`): that step is `open` and gets its reminder posted again. The `copy` step does not exist for a profile whose `claudeConfig` is `cli-default`: it has no leaf and no reminder, since there is no folder of its own to copy into. The overall state `allSet` holds when the required steps are done. Nothing is removed from the tree by the app when everything is done.
+
+GitHub and plugins: the app has no terminal for a command other than `claude`. The `github` step signs in without one: the app runs `gh auth login --hostname github.com --git-protocol https --web --insecure-storage --skip-ssh-key --clipboard=false` as a child process with the profile's environment and no standard input. gh writes the one-time code and the address to standard error and waits for the browser, and the leaf shows both. Cancel ends only that child. The command with `GH_CONFIG_DIR` for the user's own Terminal stays as the fallback. The plugin list of the `copy` step shows shell commands with `CLAUDE_CONFIG_DIR` set, for the user to run in their own Terminal. A terminal leaf for such commands is a follow-up.
+
+A task started from a pull request in a profile where `gh` is not signed in fails with the code `gh_not_signed_in`, and the dialog that shows the error offers "Set up GitHub", which opens the `github` leaf.
+
+### 4. Tree, leaves and reminders
+
+- The folder is titled "Set up <profile name>" and is created at the top of the tree. Its children are one leaf per step, in the order of the table, of the surface type `profile-setup` (constant `SURFACE_PROFILE_SETUP`) with the step id as `surfaceId`. The leaf title is the step title. The login terminal is a normal session leaf in the same folder.
+- The surface type is not offered by the tree's "add" menus.
+- A reminder is an inbox item: `kind: 'reminder'`, `urgency: 'low'`, `source: 'app'`, `origin: 'setup'`, `folderId: null`, `linkNodeId` the step's leaf, `message` the step title, `details` one sentence of what the step does, `textAuthor: 'app'`, `payload: { step }`, `dedupeKey: 'setup:<step id>'`. Low urgency never notifies and does not count toward the badge. The items show in the inbox pane.
+- Every reminder that links a leaf has an Open button. It focuses the leaf and, in the Session layout where the inbox and the surface host share a tab group, brings the step view to the front. Later is the existing snooze. Dismiss resolves the item with `dismissed` and the step becomes `skipped`; the leaf stays.
+- The app resolves a reminder with `acted` when its step is done. A leaf shows a done chip and no actions in that case.
+- Deleting a step leaf resolves its open reminder with `dismissed`, since the reminder would point at nothing. Deleting the folder does so for every step.
+- If the `login` check fails later for a step whose latest reminder was resolved with `acted`, the app posts a new reminder "Sign in to Claude again" and recreates the leaf if it is missing. This is the only step that is re-posted.
+- The command `setup_open` (app menu entry "Profile setup") focuses the first open step, recreating the folder, the missing leaves and the reminders of every step that is not done, `skipped` ones included. With a `step` it touches only that step: it recreates the leaf (and the folder when missing), posts the reminder again when the step is pending, and focuses the leaf. The answer carries the status and the `focusedNodeId`.
+- The reminder column that links to the leaf is cleared by the database when the leaf is removed, so the module listens to the tree's removal events and dismisses the reminders by their dedupe key.
+
+### 5. Seeding and checks
+
+- On its first start, a profile with isolated tool credentials gets the folder, the leaves and the reminders of the steps that are not done. The file `profiles/<id>/setup.json` (mode 0600, atomic writes, schema 1) holds the marker `seededAt` (ISO time) and the record of the copy step. It is a file of its own, and `settings.json` is not changed by setup: the settings schema refuses keys it does not know, so a build older than this one still opens a profile that this build has seeded. With the marker present, later starts neither create nor repeat anything. The checks of the steps run on every start, resolve what is done, and re-post the login reminder as in section 4. A `setup.json` written by a newer build (a `schema` above 1) counts as seeded and this build never rewrites it. A file that cannot be read in any other way reads as empty, so the profile is seeded again and the file is replaced on the next write. A step that the profile does not have (the `copy` step under `cli-default`) has no reminder: an open one from before a change of the setting is dismissed.
+- The first start focuses the `login` leaf, or the first open step when the login is done. The request is held until the window can show it.
+- A profile that is not isolated (the milestone 1 default) has no setup.
+- The login check and the GitHub check spawn their tools with injected runners, so tests run without the real binaries. The checks run at start, after a step action, when a login session of the profile exits, on "Check again", and every few seconds while a login session of the profile is running.
+- The module `setup` comes last in the module order, after `files`: it needs the profile service, the tree, the inbox, the sessions and the command registry.
+
+### 6. The copy step
+
+Sources offered: `~/.claude` when it exists, the Claude folder named by `CLAUDE_CONFIG_DIR` of the environment when it differs, the Claude folders of the other profiles of this app, and a path the user types. The source is never modified.
+
+What is offered for copying, as an allow-list; nothing else is read or copied:
+
+| Item | How |
+|---|---|
+| `settings.json` | copied as is; the preview names the environment variables it defines (names only; names that look like a secret are marked) and says that absolute paths into the source folder stay unless the folder they point to is copied too |
+| `CLAUDE.md` | copied |
+| `skills`, `commands`, `agents`, `hooks` | copied as directories |
+| user-level MCP servers | the entries of `mcpServers` in the source's `.claude.json`, merged into `<profile claude dir>/.claude.json`; each server is ticked on its own; the preview shows name and transport and marks a server whose entry has `env`, `headers` or a URL with credentials; values are never shown in the app |
+| plugins | not copied: they store absolute paths into the source folder; the preview lists the marketplaces and plugins and builds the commands that add them in the profile |
+
+Never copied: the login, `.claude.json` apart from the ticked servers, `projects`, `history.jsonl`, `sessions`, caches, `plugins`, `shell-snapshots`, `ide`, and everything else not in the table.
+
+Rules of the copy:
+
+- No existing file or entry in the target is overwritten unless the user ticks "Replace what exists". The result lists what was copied, skipped and replaced.
+- When `hooks` is copied together with `settings.json`, occurrences of the hooks folder of the source in the copied settings are rewritten to `<target>/hooks`, in the forms `<source>/hooks`, `~/...`, `$HOME/...` and `${HOME}/...` when the source lies below the home folder. A string that is a shell command (any string under a key named `command`, and the helper command settings `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` and `otelHeadersHelper`) gets the path in the shell quoting of its place: inside quotes as it is, outside quotes with a backslash before each character the shell treats specially (the default app folder has a space in its name). A command that holds a command substitution, a here-document or `$'...'` quoting is left as it is when the path needs escaping, and the occurrence is counted as left. Every other string, a permission rule or an environment value, gets the path as it is. A settings file without an occurrence is copied byte for byte. Other paths into the source are left and counted.
+- The source path is resolved (`..`, relative parts and links) before anything is read, and the resolved path is the one used everywhere, including the path rewrite below.
+- A symbolic link under a copied item is followed only when its real path lies inside the real path of that item and it ends at a regular file or a directory. Every other link is an outside link, also one that points to another place inside the source (`skills/all -> ..`) and an item that is itself a link: the preview lists it (the link name and the folder it points to) and the user can tick it, one by one. A ticked link is copied as a copy of what it points to; a link inside that content that leaves it again is not followed and is reported as skipped. A link is refused, and cannot be ticked, when its target lies under one of these paths or contains one of them: `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/Library/Keychains`, the app root, the `.credentials.json` and `.claude.json` of the source and of every other Claude folder the app knows (the CLI folder, the folder `CLAUDE_CONFIG_DIR` names, the folders of the profiles) with `~/.claude.json`, and the `projects`, `history.jsonl`, `sessions` and `shell-snapshots` of the source. The paths are compared as real paths of the volume (the case on disk; folded on macOS), and the home folder is both the one of the environment and the one of the account. The walk also skips any visited path under a refused path, except that a source which lies inside the app root (the folder of another profile) is walked, and a link from it into the app root is refused. A file named `.credentials.json` or `.claude.json` is never copied, wherever the walk reaches it. A hard link is a second name for a file and is read like any file. A ticked link of an item that is not ticked is ignored; an id that is unknown or refused is an error and nothing is copied. Anything else that is not a regular file or a directory is skipped and reported. The copy stops with an error above fixed limits on files and bytes (50 MiB, 5000 files).
+- The merge into `.claude.json` is refused while a session of this profile runs, because the CLI rewrites that file; the view says to close the login terminal first. The write is atomic with mode 0600.
+- A successful apply writes `copy = { appliedAt, source }` to `setup.json` and resolves the reminder with `acted`.
+- This does not weaken 0001 and 0018: the app still never reads, stores or forwards a Claude login. MCP entries are configuration that the user ticks one by one, and the app writes them from one of the user's folders into another.
+
+### 7. Contracts
+
+Paths are relative to `app/src`. Builders keep to these names and say where they deviate.
+
+- `core/setup/types.ts`: `STEP_IDS`, `StepId`, `StepState`, `StepStatus { id, title, required, state, detail?, leafId?, itemId? }`, `SetupStatus { needed, folderId?, steps, allSet }`.
+- `core/setup/` also holds the pure parts: the step table, `computeSteps`, the seeding plan, the reminder builder, and the copy engine under `core/setup/copy/` (source discovery, preview, apply) with the file system and the clock injected.
+- `core/profile/paths.ts` names `setup.json`; `core/setup` reads and writes it through a state store (a file store, and an in-memory one for a run without an app root). The profile settings schema is unchanged by setup. `core/profile/migration.ts` changes as in section 2; `schemas.ts` and `types.ts` do not change.
+- `core/surfaces/types.ts`: `SURFACE_PROFILE_SETUP`.
+- `core/events`: `SetupEvent` `{ type: 'setup.changed'; status: SetupStatus }`, in the `AppEvent` union.
+- `main/modules/setup.ts` with `init(ctx, deps)` returning the `SetupService`; `main/context.ts` and `main/modules.ts` list it; the module-order test names it.
+- Commands (none is an MCP tool, each states `mcpExempt` that agents do not set up profiles, 0017): `setup_status`, `setup_open` (menu `app`; an optional `step` limits it to that step: only that leaf is recreated and focused and only that reminder is posted again), `setup_check`, `setup_login_start`, `setup_github_info` (answers the command, the folder and `inAppLogin`), `setup_github_login_start`, `setup_github_login_cancel`, `setup_set_ssh`, `setup_copy_sources`, `setup_copy_preview` (its answer lists `outsideLinks`), `setup_copy_apply` (its input has `outsideLinks`, the ticked ones). The shapes are in `core/setup/types.ts` and `core/setup/copy/types.ts`. `profile_setup_status` is removed by the renderer part; `profile_set_git` stays. The events are `setup.changed` (the whole status) and `setup.github_login` (`state` of `waiting`, `done`, `failed`, `cancelled`, and while waiting the code and the address).
+- `core/isolation/hostTools.ts`: `HostTools.execFile` returns the child process, so a caller that must end a long run (the GitHub sign-in) can read its output while it runs and end it by its own handle. The spawn site stays the one the guard test allows. `main/modules/setup.ts` passes a spawner built on it to the service as `githubSpawn`; without one the sign-in answers `failed` and `inAppLogin` is false.
+- Renderer: `renderer/panes/setup/` with a step view per step and a shared header; `SurfacePane` shows it for `SURFACE_PROFILE_SETUP`; the tree gets an icon for it; `SetupPane.tsx`, its css and tests are removed; the title bar shows the profile name without the popover.
+
+### 8. Tests
+
+- Core: seeding leaves `settings.json` byte for byte as it was; step states from injected checks; the seeding plan; the marker makes a second start a no-op; a deleted leaf dismisses its reminder; the login re-post; `skipped` stays skipped across starts; the default profile of a fresh root is `directory` and `isolated`, of a root with milestone 1 data is unchanged, of the in-memory store is unchanged.
+- Copy: allow-list only; symbolic link rules; limits; no overwrite without the flag; the rewrite of `hooks` paths; the merge into `.claude.json` keeps unrelated keys and is refused while a session runs; names only in the preview and no value of an env variable or a header anywhere in the output.
+- Module graph: the module order; the reminders are low urgency and do not count toward the unread count; the parity table is regenerated.
+- End to end, hidden: a new isolated profile on a temporary root shows the folder, the leaves and the reminders, focuses the login leaf, signs in through the fake CLI and the step turns done and its reminder resolves, a dismissed reminder keeps its leaf, and the app menu entry recreates it.
+
+### 9. Security
+
+- The setup commands are not MCP tools. The folder is at the top level, outside the folder scope of agents that run in other folders. The login terminal is a session in the setup folder, and like any session it can use the app tools within its folder: it can list, rename and remove the step leaves, and removing one dismisses its reminder. The leaves hold no credentials.
+- The copy reads only the allow-listed names of a source folder the user chose and writes only into the profile's own Claude folder.
+- Values of settings, environment variables and MCP entries never reach the renderer; the preview carries names and flags.
+- The login terminal is an ordinary session leaf with the profile's login, as before.
+
+### 10. Builder tasks
+
+| Task | Owns | Estimate |
+|---|---|---|
+| `w-setup-core` | `core/setup`, `core/profile` (settings key, migration, defaults), `core/surfaces/types.ts`, `core/events`, `main/modules/setup.ts` and its entries in `main/modules.ts`, `main/context.ts`, `main/modules/profile.ts` (removal of `profile_setup_status`), tests, the note `docs/measurements/w-setup.md` | 1.5 to 2 days |
+| `w-setup-host` | `core/isolation/hostTools.ts` (the child handle) and its tests, the allow-list entry if the guard needs one, `main/modules/setup.ts` (the `githubSpawn` wiring) | 0.25 day |
+| `w-setup-ui` | `renderer/panes/setup`, `SurfacePane`, tree icons and the add menu filter, title bar and `ProfileIdentity`, the removal of `SetupPane` and of `profile_setup_status`, the `gh_not_signed_in` code and the dialog action, e2e specs, README | 1 to 1.5 days |
+
+A fresh read-only reviewer reads the whole slice after both parts, in the manner of 0050.
+
+### 11. Risks and open points
+
+- The start check runs `claude auth status` and `gh auth status` at every start; they are short and do not block the window, since they run after the modules start.
+- The re-post of a lost login needs the earlier login reminder, resolved with `acted`, to still exist; the inbox purges done items after the retention time, 90 days by default, so a login lost after that shows the step as skipped.
+- Focusing the login leaf on a first start races the window; the module holds the request until the renderer asks for the status.
+- Claude Code's treatment of an enabled plugin whose marketplace is missing is not measured. The copy step copies `settings.json` as is and lists the plugin commands; a later measurement decides whether the preview should warn about `enabledPlugins`. The command names `claude plugin marketplace add <source>` and `claude plugin install <plugin>@<marketplace>` match the help output of CLI 2.1.337; running them is not measured.
+- `--clipboard=false` on `gh auth login` is accepted by the help of gh 2.105.0; its effect on the output was not measured in a second run.
+- A terminal leaf for arbitrary commands would let the `github` step and the plugin commands run inside the app. It is not part of this slice.
+- A choice of the CLI's own login in the new-profile form is not part of this slice.
+
+## Consequences
+
+The first start of Agide on a fresh machine creates a `default` profile that owns its Claude folder and tool credentials and opens on a setup folder instead of a popover. A user who skips a step finds it in the inbox and in the tree until it is done or dismissed, and a lost login brings the sign-in reminder back. The CLI's own folder is never touched unless the user chooses it by editing the settings.

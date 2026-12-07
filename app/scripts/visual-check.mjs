@@ -18,6 +18,7 @@ import { phaseTasks } from './lib/visual/phaseTasks.mjs';
 import { phaseTheme } from './lib/visual/phaseTheme.mjs';
 import { phaseProfiles } from './lib/visual/phaseProfiles.mjs';
 import { phaseReview } from './lib/visual/phaseReview.mjs';
+import { phaseSetup } from './lib/visual/phaseSetup.mjs';
 import { phaseWorkspace } from './lib/visual/phaseWorkspace.mjs';
 
 const PHASES = {
@@ -28,6 +29,7 @@ const PHASES = {
   inbox: phaseWorkspace.inbox,
   browser: phaseBrowser,
   profiles: phaseProfiles,
+  setup: phaseSetup,
   errors: phaseErrors,
   appearance: phaseAppearance,
   focus: phaseFocus,

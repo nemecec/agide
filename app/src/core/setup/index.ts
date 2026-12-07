@@ -1,0 +1,10 @@
+export * from './types';
+export type { SetupEvent } from './events';
+export { STEP_TABLE, computeSteps, loginRepostDue, pendingSteps, specOf, stepApplies, type ReminderFacts, type StepInputs, type StepSpec } from './steps';
+export { planSeeding, planStep, type SeedingPlan } from './plan';
+export { FileSetupStateStore, MemorySetupStateStore, setupStateSchema, type SetupStateStore } from './stateStore';
+export { buildReminder, reminderKey, SETUP_ORIGIN, type ReminderOptions } from './reminders';
+export { SetupService, SetupError, POLL_MS, LOGIN_SESSION_TITLE, type SetupDeps, type SetupErrorCode } from './SetupService';
+export { GithubLogin, GITHUB_LOGIN_ARGS, GITHUB_LOGIN_TIMEOUT_MS, parseLoginOutput, type GithubLoginProcess, type GithubLoginSpawn, type GithubLoginOptions } from './githubLogin';
+export { hostRunners, type SetupRunners } from './runners';
+export * from './copy/index';

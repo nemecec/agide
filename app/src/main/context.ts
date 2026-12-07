@@ -13,6 +13,7 @@ import type { NoteService } from '../core/notes/index';
 import type { PermissionService } from '../core/permissions/index';
 import type { ProfileService, ResolvedProfile } from '../core/profile/index';
 import type { SessionService } from '../core/session/index';
+import type { SetupService } from '../core/setup/index';
 import type { Database } from '../core/store/index';
 import type { SwarmService } from '../core/swarm/index';
 import type { TasksService } from '../core/tasks/index';
@@ -22,6 +23,7 @@ import type { BrowserViews } from './browser/views';
 import type { CoordModuleService } from './modules/coord';
 import type { ExtensionsService } from './modules/extensions';
 import type { ReviewModuleService } from './modules/review';
+import type { SetupModuleOptions } from './modules/setup';
 
 /** What every main-process module receives. */
 export interface ModuleContext {
@@ -41,6 +43,8 @@ export interface ModuleContext {
   readonly desktop?: Desktop;
   /** Browser views of `browser-tab` leaves (0026). Absent in tests that run without Electron. */
   readonly browserViews?: BrowserViews;
+  /** The tools, timers and directories that tests replace in the setup module (0052). Absent in the app. */
+  readonly setup?: SetupModuleOptions;
 }
 
 export interface DesktopNotification {
@@ -79,7 +83,7 @@ export interface Desktop {
 
 /**
  * Services the modules provide, in init order (0029, 0038, 0041, 0043, 0044, 0050): profile, tree, mcp, hooks, permissions, session,
- * layout, theme, inbox, ask, access, browser, extensions, agents, tasks, swarm, coord, review, notes, mounts, files. `delivery` is shared by
+ * layout, theme, inbox, ask, access, browser, extensions, agents, tasks, swarm, coord, review, notes, mounts, files, setup. `delivery` is shared by
  * `ask`, `access` and `coord`.
  */
 export interface Services {
@@ -105,6 +109,7 @@ export interface Services {
   readonly notes: NoteService;
   readonly mounts: MountService;
   readonly files: FileService;
+  readonly setup: SetupService;
 }
 
 export interface ModuleHandle<S> {

@@ -3,6 +3,7 @@ import { accessDismissTitle, isAccessRequestOrigin } from '../../../core/access/
 import { HOOK_APPROVAL_ORIGIN, isHeld } from '../../../core/hooks/approvals/heldItem';
 import { TERMINAL_DIALOG_ORIGIN } from '../../../core/inbox/InboxNotifier';
 import type { ItemContextInfo, ItemRow } from '../../../core/inbox/viewTypes';
+import { SETUP_ORIGIN } from '../../../core/setup/reminders';
 import { SWARM_APPROVAL_ORIGIN } from '../../../core/swarm/types';
 import { AccessRequestActions } from './AccessRequestActions';
 import { AskCardActions } from './AskCardActions';
@@ -13,6 +14,7 @@ import { ReviewCardActions } from './ReviewCardActions';
 import { SwarmApprovalActions } from './SwarmApprovalActions';
 import { TerminalDialogReminder } from './TerminalDialogReminder';
 import { api } from '../../api';
+import { showSurface } from '../../layout/showSurface';
 import { Button } from '../../ui/Button';
 import { Disclosure } from '../../ui/Disclosure';
 import { Hint } from '../../ui/Hint';
@@ -67,6 +69,8 @@ export function ItemCard({ item, canPeek, peeking, onPeek }: { item: ItemRow; ca
   const url = item.linkAnchor && 'url' in item.linkAnchor ? item.linkAnchor.url : undefined;
   const browserApprovalId = item.origin === 'browser:approval' ? (item.payload as { approvalId?: unknown } | undefined)?.approvalId : undefined;
   const openSession = (): void => act('ui_focus_node', { nodeId: item.linkNodeId });
+  // The card sits in the inbox pane, which can share a tab group with the surface host: the leaf is shown, not only focused.
+  const openLeaf = (): void => void api().invoke('ui_focus_node', { nodeId: item.linkNodeId }).then(showSurface);
   const swarmApproval = item.origin === SWARM_APPROVAL_ORIGIN;
   const accessRequest = isAccessRequestOrigin(item.origin);
   // A request the session holds open is answered on the card; its terminal stays the second way.
@@ -168,6 +172,11 @@ export function ItemCard({ item, canPeek, peeking, onPeek }: { item: ItemRow; ca
                 Open session
               </Button>
             )}
+            {item.kind === 'reminder' && item.linkNodeId !== undefined && (
+              <Button variant="primary" onClick={openLeaf} data-testid="inbox-open-reminder">
+                Open
+              </Button>
+            )}
             {!terminalDialog && (
               <Button
                 onClick={() => act('inbox_resolve', { itemId: item.id, resolution: 'dismissed' })}
@@ -182,7 +191,7 @@ export function ItemCard({ item, canPeek, peeking, onPeek }: { item: ItemRow; ca
                         : 'Hides this item. The request stays open in its session.'
                 }
               >
-                {item.kind === 'approval' ? (accessRequest ? 'Dismiss and deny' : 'Dismiss without answering') : 'Done'}
+                {item.kind === 'approval' ? (accessRequest ? 'Dismiss and deny' : 'Dismiss without answering') : item.origin === SETUP_ORIGIN ? 'Dismiss' : 'Done'}
               </Button>
             )}
             <Menu align="start" entries={snoozes} trigger={<Button chevron>Snooze</Button>} />

@@ -28,7 +28,7 @@ export async function phaseProfiles(context) {
     await sleep(8000);
     await shoot(context, first, '10-profiles-default-window', { screen: true });
     await shoot(context, second, '10-profiles-work-window-badge-and-setup', { screen: true });
-    await value(second, 'profile_setup_status', {}).then((status) => context.run.note(`work profile setup status: needed=${status.needed}, signedIn=${status.login.signedIn}`));
+    await value(second, 'setup_status', {}).then((status) => context.run.note(`work profile setup status: needed=${status.needed}, steps=${status.steps.map((step) => `${step.id}:${step.state}`).join(' ')}`));
   } finally {
     for (const app of apps) await closeApp(app);
     await close();

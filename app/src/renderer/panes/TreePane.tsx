@@ -9,7 +9,7 @@ import {
 } from '@headless-tree/core';
 import { useTree } from '@headless-tree/react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
-import { SURFACE_BROWSER_TAB, SURFACE_CLAUDE_SESSION, SURFACE_MOUNT } from '../../core/surfaces/types';
+import { SURFACE_BROWSER_TAB, SURFACE_CLAUDE_SESSION, SURFACE_MOUNT, SURFACE_PROFILE_SETUP } from '../../core/surfaces/types';
 import type { NodeId, TreeNode } from '../../core/tree/types';
 import { api } from '../api';
 import { openDialog } from '../dialogs/dialogStore';
@@ -170,6 +170,8 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
     () =>
       api().subscribe((event) => {
         if (event.type !== 'ui.focus_node') return;
+        // A node that is asked for shows: the folders above it open.
+        for (let parent = indexRef.current.byId.get(event.nodeId)?.parentId; parent; parent = indexRef.current.byId.get(parent)?.parentId) tree.getItemInstance(parent).expand();
         const item = tree.getItemInstance(event.nodeId);
         item.setFocused();
         tree.setSelectedItems([event.nodeId]);
@@ -341,5 +343,7 @@ function toggle(item: ItemInstance<TreeNode>): void {
 }
 
 function typeLabel(types: readonly SurfaceTypeInfo[], id: string): string {
+  // A setup step is made by the app, so the catalog of the add menu does not list it.
+  if (id === SURFACE_PROFILE_SETUP) return SURFACE_ICONS.setup.label;
   return types.find((type) => type.id === id)?.label ?? id;
 }

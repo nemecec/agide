@@ -18,6 +18,7 @@ import type { PermissionsEvent } from '../permissions/types';
 import type { ProfileEvent } from '../profile/types';
 import type { ReviewEvent } from '../review/types';
 import type { SessionEvent } from '../session/types';
+import type { SetupEvent } from '../setup/events';
 import type { SwarmEvent } from '../swarm/types';
 import type { TasksEvent } from '../tasks/types';
 import type { TreeEvent } from '../tree/types';
@@ -50,7 +51,9 @@ export type AppEvent =
   | MountEvent
   | FileEvent
   /** `coord.*`: leases, figures, message counts and the names of changed settings, with no agent text (0050 section 5.9). */
-  | CoordEvent;
+  | CoordEvent
+  /** `setup.changed` and `setup.github_login`: the status of the profile setup and the state of the in-app GitHub sign-in (0052). */
+  | SetupEvent;
 
 export type AppEventBus = EventBus<AppEvent>;
 

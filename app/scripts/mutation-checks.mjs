@@ -310,6 +310,40 @@ const W_COORD_UI_TESTS = [
 ];
 
 /** `from` must occur exactly once in the file. */
+const W_SETUP_CORE = ['src/core/setup', 'src/main/modules/setupModuleGraph.test.ts'];
+const W_SETUP_STEPS = ['src/core/setup/steps.test.ts', 'src/core/setup/SetupService.test.ts'];
+const W_SETUP_CORE_COPY = ['src/core/setup/copy/CopyEngine.test.ts'];
+const W_SETUP_CORE_GITHUB = ['src/core/setup/githubLogin.test.ts', 'src/core/setup/SetupService.test.ts'];
+const W_SETUP_PROFILE = ['src/core/profile'];
+const W_SETUP_HOST_TOOLS = ['src/core/isolation/hostTools.test.ts', 'src/main/modules/setupModuleGraph.test.ts'];
+const W_SETUP_HOST_GITHUB = ['src/main/modules/setupModuleGraph.test.ts'];
+const W_SETUP_UI_GITHUB = ['src/renderer/panes/setup/githubModel.test.ts', 'src/renderer/panes/setup/GithubStep.test.ts'];
+const W_SETUP_UI_COPY = ['src/renderer/panes/setup/copyModel.test.ts', 'src/renderer/panes/setup/CopyStep.test.ts'];
+const W_SETUP_UI_VIEW = ['src/renderer/panes/setup/SetupStepView.test.ts'];
+const W_SETUP_FIX_UI_VIEWS = ['src/renderer/panes/setup/SetupStepView.test.ts'];
+const W_SETUP_FIX_UI_COPY = ['src/renderer/panes/setup/CopyStep.test.ts', 'src/renderer/panes/setup/copyModel.test.ts'];
+const W_SETUP_FIX_UI_COPY_VIEW = ['src/renderer/panes/setup/CopyStep.test.ts'];
+const W_SETUP_FIX_UI_GITHUB = ['src/renderer/panes/setup/GithubStep.test.ts'];
+const W_SETUP_FIX_UI_SEED = ['src/renderer/scripts/seedDefaultProfile.test.ts'];
+const W_SETUP_FIX_SERVICE = ['src/core/setup/SetupService.test.ts'];
+const W_SETUP_FIX_STEPS = ['src/core/setup/steps.test.ts', 'src/core/setup/SetupService.test.ts'];
+const W_SETUP_FIX_MODULE = ['src/main/modules/setupModuleGraph.test.ts'];
+const W_SETUP_FIX_COPY = ['src/core/setup/copy/CopyEngine.test.ts'];
+const W_SETUP_FIX_STATE = ['src/core/setup/stateStore.test.ts'];
+const W_SETUP_FIX_CORE = ['src/core/setup', 'src/main/modules/setupModuleGraph.test.ts'];
+const W_SETUP_FIX2_ENGINE = ['src/core/setup/copy/CopyEngine.test.ts'];
+const W_SETUP_FIX2_LINKS = ['src/core/setup/copy/CopyEngine.test.ts', 'src/core/setup/copy/links.test.ts'];
+const W_SETUP_FIX2_LINKS_UNIT = ['src/core/setup/copy/links.test.ts'];
+const W_SETUP_FIX2_HOOKS = ['src/core/setup/copy/settingsFile.test.ts'];
+const W_SETUP_FIX2_SERVICE = ['src/core/setup/SetupService.test.ts'];
+const W_SETUP_FIX2_STATE = ['src/core/setup/stateStore.test.ts', 'src/main/modules/setupModuleGraph.test.ts'];
+const W_SETUP_FIX2_MODULE = ['src/main/modules/setupModuleGraph.test.ts'];
+const W_SETUP_FIX2_CARD = ['src/renderer/panes/inbox/ItemCardReminder.test.ts'];
+const W_SETUP_FIX3_ENGINE = ['src/core/setup/copy/CopyEngine.test.ts'];
+const W_SETUP_FIX3_LINKS = ['src/core/setup/copy/CopyEngine.test.ts', 'src/core/setup/copy/links.test.ts'];
+const W_SETUP_FIX3_HOOKS = ['src/core/setup/copy/settingsFile.test.ts'];
+const W_SETUP_FIX3_SERVICE = ['src/core/setup/SetupService.test.ts'];
+
 const mutations = [
   // Folder scope of browser tools and surfaces_observe
   { name: 'scope: MCP caller may name a node outside its folder', file: 'src/core/commands/scope.ts', from: 'if (!tree.isWithin(nodeId, caller.folderId)) {', to: 'if (false) {', tests: SCOPE },
@@ -4584,6 +4618,137 @@ const mutations = [
   { name: "i-coord module: a closed session keeps its unread messages and its mute", file: "src/main/modules/coord.ts", from: "        messages.sessionRemoved(event.sessionId);\n", to: "", tests: W_LEASES_MODULE },
   { name: "i-coord module: pruning a gone leaf from the trusted senders is not announced", file: "src/main/modules/coord.ts", from: "      ctx.events.emit({ type: 'coord.settings_changed', keys: ['trustedSenders'] });\n", to: "", tests: W_LEASES_MODULE },
   { name: "i-coord handlers: message_list and message_mute_sender answer an agent", file: "src/core/coord/messages/createMessageHandlers.ts", from: "  if (ctx.caller.kind !== 'ui') throw new CommandError('refused', `${id} is the user's; an agent cannot call it`);\n", to: "", tests: W_MESSAGES_HANDLERS },
+  // w-setup: the profile setup (0052): core, GitHub sign-in host change, renderer, scripts, and the fixes after the review
+  { name: "w-setup steps: a step without an open reminder stays skipped after seeding", file: "src/core/setup/steps.ts", from: "else if (!seeded || facts?.open !== undefined) state = 'open';", to: "else if (true) state = 'open';", tests: W_SETUP_STEPS },
+  { name: "w-setup service: a lost login posts its reminder again", file: "src/core/setup/SetupService.ts", from: "if (loginRepostDue(inputs)) {", to: "if (false) {", tests: W_SETUP_CORE },
+  { name: "w-setup service: a deleted leaf dismisses its reminder", file: "src/core/setup/SetupService.ts", from: "if (event.type !== 'tree.subtree_removed') return;", to: "return;", tests: W_SETUP_CORE },
+  { name: "w-setup copy: no overwrite without the replace flag", file: "src/core/setup/copy/CopyEngine.ts", from: "if (!replace) return 'exists';", to: "if (false) return 'exists';", tests: W_SETUP_CORE_COPY },
+  { name: "w-setup copy: only the names of the allow-list are copied", file: "src/core/setup/copy/CopyEngine.ts", from: "if (!COPY_ITEM_IDS.includes(id)) throw new CopyError(", to: "if (false) throw new CopyError(", tests: W_SETUP_CORE_COPY },
+  { name: "w-setup copy: the preview of a server carries no value", file: "src/core/setup/copy/claudeJson.ts", from: "return { name, transport: transportOf(object), marks, existsInTarget };", to: "return { name, transport: transportOf(object), marks, existsInTarget, env: object['env'] } as McpServerPreview;", tests: W_SETUP_CORE_COPY },
+  { name: "w-setup profile: a fresh root gets its own folders and isolated tools", file: "src/core/profile/migration.ts", from: "defaultSettings({ isDefaultProfile: false, claudeConfigDir: finalPaths.claude })", to: "defaultSettings({ isDefaultProfile: true, claudeConfigDir: '' })", tests: W_SETUP_PROFILE },
+  { name: "w-setup copy: the servers are not merged while a session runs", file: "src/core/setup/copy/CopyEngine.ts", from: "if (names.length > 0 && this.deps.hasRunningSession()) {", to: "if (false) {", tests: W_SETUP_CORE_COPY },
+  { name: "w-setup reminders: a reminder is low urgency and never unread", file: "src/core/setup/reminders.ts", from: "urgency: 'low',", to: "urgency: 'normal',", tests: W_SETUP_CORE },
+  { name: "w-setup github: the waiting state carries the code and the URL", file: "src/core/setup/githubLogin.ts", from: "this.publish({ state: 'waiting', code: found.code, url: found.url });", to: "this.publish({ state: 'waiting' });", tests: W_SETUP_CORE_GITHUB },
+  { name: "w-setup github: exit code 0 runs the check that resolves the reminder", file: "src/core/setup/SetupService.ts", from: "await this.check(['github']);", to: "await Promise.resolve();", tests: W_SETUP_CORE_GITHUB },
+  { name: "w-setup: spawnFile does not return the child", file: "src/core/isolation/hostTools.ts", from: "  return execFile(file, [...args],", to: "  execFile(file, [...args],", tests: W_SETUP_HOST_TOOLS },
+  { name: "w-setup: HostTools.start does not return the child", file: "src/core/isolation/hostTools.ts", from: "    return spawnFile(file,", to: "    spawnFile(file,", tests: W_SETUP_HOST_TOOLS },
+  { name: "w-setup: the GitHub sign-in cancel does not kill the child", file: "src/main/modules/setup.ts", from: "kill: () => void child.kill(),", to: "kill: () => undefined,", tests: W_SETUP_HOST_GITHUB },
+  { name: "w-setup: the GitHub sign-in does not forward standard error", file: "src/main/modules/setup.ts", from: "child.stderr?.on('data', forward);", to: "child.stderr?.on('data', () => undefined);", tests: W_SETUP_HOST_GITHUB },
+  { name: "w-setup: the GitHub sign-in child has no timeout", file: "src/main/modules/setup.ts", from: "{ env, timeout: timeoutMs, maxBuffer: GITHUB_OUTPUT_MAX_BYTES }", to: "{ env, maxBuffer: GITHUB_OUTPUT_MAX_BYTES }", tests: W_SETUP_HOST_GITHUB },
+  { name: "w-setup: the GitHub sign-in child keeps standard input open", file: "src/main/modules/setup.ts", from: "    child.stdin?.end();", to: "    void 0;", tests: W_SETUP_HOST_GITHUB },
+  { name: "w-setup: a clean exit of gh is reported as a failure code", file: "src/main/modules/setup.ts", from: "const exitCode = error === null ? 0 :", to: "const exitCode = error === null ? 1 :", tests: W_SETUP_HOST_GITHUB },
+  { name: "w-setup-ui github: a host that only ends in github.com gets the Open button", file: "src/renderer/panes/setup/githubModel.ts", from: "parsed.host === 'github.com'", to: "parsed.host.endsWith('github.com')", tests: W_SETUP_UI_GITHUB },
+  { name: "w-setup-ui github: an address with a user in front of the host gets the Open button", file: "src/renderer/panes/setup/githubModel.ts", from: " && parsed.username === ''", to: "", tests: W_SETUP_UI_GITHUB },
+  { name: "w-setup-ui skip: the skip action does not call the inbox command", file: "src/renderer/panes/setup/StepFrame.tsx", from: "'inbox_resolve'", to: "'inbox_snooze'", tests: W_SETUP_UI_VIEW },
+  { name: "w-setup-ui copy: items the profile already has are ticked by default", file: "src/renderer/panes/setup/copyModel.ts", from: "!item.existsInTarget && !item.overLimit", to: "!item.overLimit", tests: W_SETUP_UI_COPY },
+  { name: "w-setup-ui copy: MCP servers are ticked by default", file: "src/renderer/panes/setup/copyModel.ts", from: "servers: [], outsideLinks: [], replace: false }", to: "servers: preview.mcpServers.map((server) => server.name), outsideLinks: [], replace: false }", tests: W_SETUP_UI_COPY },
+  { name: "w-setup-ui gh: a signed-out gh is reported as a plain failure", file: "src/core/tasks/GhPullRequestReader.ts", from: "new TaskStartError('gh_not_signed_in'", to: "new TaskStartError('gh_failed'", tests: ['src/core/tasks/GhPullRequestReader.test.ts', 'src/main/modules/tasks.test.ts'] },
+  { name: "w-setup-ui add menu: the setup surface is offered in the add menus", file: "src/renderer/panes/tree/addMenu.ts", from: "!APP_ONLY.has(type.id) && ", to: "", tests: ['src/renderer/panes/tree/addMenu.test.ts'] },
+  { name: "w-setup-fix-ui inbox: Open on a reminder does not bring the surface host to the front", file: "src/renderer/panes/inbox/ItemCard.tsx", from: "ui_focus_node', { nodeId: item.linkNodeId }).then(showSurface)", to: "ui_focus_node', { nodeId: item.linkNodeId }).then(() => undefined)", tests: ['src/renderer/panes/inbox/ItemCardReminder.test.ts'] },
+  { name: "w-setup-fix-ui steps: the ssh step drops the agent access and ssh and scp sentences once done", file: "src/renderer/panes/setup/SshStep.tsx", from: "ssh addresses.</Notice>\n        <StandingNotes />", to: "ssh addresses.</Notice>", tests: W_SETUP_FIX_UI_VIEWS },
+  { name: "w-setup-fix-ui steps: the ssh step drops the agent access and ssh and scp sentences while open", file: "src/renderer/panes/setup/SshStep.tsx", from: "<StandingNotes />\n    </form>", to: "</form>", tests: W_SETUP_FIX_UI_VIEWS },
+  { name: "w-setup-fix-ui steps: the login step drops the permission mode note once done", file: "src/renderer/panes/setup/LoginStep.tsx", from: "You can close the terminal.</Notice>\n        {permissionNote}", to: "You can close the terminal.</Notice>", tests: W_SETUP_FIX_UI_VIEWS },
+  { name: "w-setup-fix-ui steps: the login step drops the permission mode note while open", file: "src/renderer/panes/setup/LoginStep.tsx", from: "{permissionNote}\n    </>", to: "</>", tests: W_SETUP_FIX_UI_VIEWS },
+  { name: "w-setup-fix-ui steps: an exited login terminal that comes first hides the running one", file: "src/renderer/panes/setup/setupModel.ts", from: "(statuses.get(node.surfaceId) ?? 'exited') !== 'exited'", to: "true", tests: W_SETUP_FIX_UI_VIEWS },
+  { name: "w-setup-fix-ui steps: a leaf of a step that the status does not list shows no mark", file: "src/renderer/panes/setup/SetupDecorations.tsx", from: 'label="Not needed"', to: 'label="Needed"', tests: ['src/renderer/panes/setup/SetupDecorations.test.ts'] },
+  { name: "w-setup-fix-ui copy: outside links are ticked by default", file: "src/renderer/panes/setup/copyModel.ts", from: "servers: [], outsideLinks: [], replace: false }", to: "servers: [], outsideLinks: tickableLinkIds(preview), replace: false }", tests: W_SETUP_FIX_UI_COPY },
+  { name: "w-setup-fix-ui copy: the apply input drops the ticked outside links", file: "src/renderer/panes/setup/copyModel.ts", from: "outsideLinks: [...choice.outsideLinks], replace", to: "outsideLinks: [], replace", tests: W_SETUP_FIX_UI_COPY },
+  { name: "w-setup-fix-ui copy: a link to a folder with credentials can be ticked", file: "src/renderer/panes/setup/CopyPreviewView.tsx", from: "disabled={link.refused !== undefined}", to: "disabled={false}", tests: W_SETUP_FIX_UI_COPY_VIEW },
+  { name: "w-setup-fix-ui copy: Tick all ticks a refused link too", file: "src/renderer/panes/setup/copyModel.ts", from: ".filter((link) => link.refused === undefined)", to: ".filter(() => true)", tests: W_SETUP_FIX_UI_COPY },
+  { name: "w-setup-fix-ui copy: Tick all ticks nothing", file: "src/renderer/panes/setup/CopyPreviewView.tsx", from: "outsideLinks: [...new Set([...choice.outsideLinks, ...tickable])]", to: "outsideLinks: choice.outsideLinks", tests: W_SETUP_FIX_UI_COPY_VIEW },
+  { name: "w-setup-fix-ui github: no Cancel while gh runs and has printed no code", file: "src/renderer/panes/setup/GithubStep.tsx", from: "{starting ? <CancelButton", to: "{false ? <CancelButton", tests: W_SETUP_FIX_UI_GITHUB },
+  { name: "w-setup-fix-ui github: a running gh without a code is not detected", file: "src/renderer/panes/setup/githubModel.ts", from: "typeof progress.code !== 'string'", to: "typeof progress.code === 'string'", tests: W_SETUP_FIX_UI_GITHUB },
+  { name: "w-setup-fix-ui github: Set up GitHub opens the setup without naming the step", file: "src/renderer/panes/setup/openSetupStep.ts", from: "'setup_open', { step }", to: "'setup_open', {}", tests: ['src/renderer/panes/setup/openSetupStep.test.ts', 'src/renderer/dialogs/NewTaskDialog.test.ts'] },
+  { name: "w-setup-fix-ui scripts: the seeded default profile does not share the CLI login", file: "scripts/lib/seedDefaultProfile.mjs", from: "claudeConfig: { mode: 'cli-default' }", to: "claudeConfig: { mode: 'directory', path: '/x' }", tests: W_SETUP_FIX_UI_SEED },
+  { name: "w-setup-fix-ui scripts: the seeded default profile has isolated tool credentials", file: "scripts/lib/seedDefaultProfile.mjs", from: "tools: { mode: 'inherit' }", to: "tools: { mode: 'isolated' }", tests: W_SETUP_FIX_UI_SEED },
+  { name: "w-setup-fix-ui scripts: the seed overwrites a default profile that exists", file: "scripts/lib/seedDefaultProfile.mjs", from: "if (existsSync(dir)) return false;", to: "", tests: W_SETUP_FIX_UI_SEED },
+  { name: "w-setup-fix: the seeding marker stops a second seeding", file: "src/core/setup/SetupService.ts", from: "if (this.deps.state.read().seededAt === undefined) this.seed();", to: "if (true) this.seed();", tests: W_SETUP_FIX_CORE },
+  // The settings file is not touched by seeding
+  { name: "w-setup-fix: seeding changes the profile settings", file: "src/core/setup/SetupService.ts", from: "    this.deps.state.update({ seededAt: (this.deps.now?.() ?? new Date()).toISOString() });", to: "    this.deps.updateSettings({});\n    this.deps.state.update({ seededAt: (this.deps.now?.() ?? new Date()).toISOString() });", tests: W_SETUP_FIX_SERVICE },
+  { name: "w-setup-fix: the state file of the module is the settings file", file: "src/main/modules/setup.ts", from: "new FileSetupStateStore(paths.setup)", to: "new FileSetupStateStore(paths.settings)", tests: W_SETUP_FIX_MODULE },
+  { name: "w-setup-fix: the copy record names the typed source, not the real path", file: "src/core/setup/SetupService.ts", from: "this.deps.state.update({ copy: { appliedAt, source } });", to: "this.deps.state.update({ copy: { appliedAt, source: input.source } });", tests: W_SETUP_FIX_SERVICE },
+  // The state store
+  { name: "w-setup-fix: a write to the state file drops the earlier keys", file: "src/core/setup/stateStore.ts", from: "const next = clean({ ...this.read(), ...change });", to: "const next = clean(change);", tests: W_SETUP_FIX_STATE },
+  { name: "w-setup-fix: an invalid state file is read as valid", file: "src/core/setup/stateStore.ts", from: "const parsed = setupStateSchema.safeParse(value);", to: "const parsed = { success: true, data: value };", tests: W_SETUP_FIX_STATE },
+  { name: "w-setup-fix: the state file write does not create the directory", file: "src/core/setup/stateStore.ts", from: "    ensureDir(dirname(this.path));\n", to: "", tests: W_SETUP_FIX_STATE },
+  { name: "w-setup-fix: the in-memory state store drops the earlier keys", file: "src/core/setup/stateStore.ts", from: "this.state = clean({ ...this.state, ...change });", to: "this.state = clean(change);", tests: W_SETUP_FIX_STATE },
+  // Symbolic links
+  { name: "w-setup-fix: a link out of the source is treated as inside", file: "src/core/setup/copy/walk.ts", from: "if (isInside(real, scope.folder, fold)) return scope;", to: "return scope;", tests: W_SETUP_FIX_COPY },
+  { name: "w-setup-fix: an unticked link out of the source is followed", file: "src/core/setup/copy/walk.ts", from: "if (!refused && rules.ticked.has(id)) return { folder: real, listed: false };", to: "if (!refused) return { folder: real, listed: false };", tests: W_SETUP_FIX_COPY },
+  { name: "w-setup-fix: a refused link is followed when its id is ticked", file: "src/core/setup/copy/walk.ts", from: "if (!refused && rules.ticked.has(id)) return { folder: real, listed: false };", to: "if (rules.ticked.has(id)) return { folder: real, listed: false };", tests: W_SETUP_FIX_COPY },
+  { name: "w-setup-fix: ticking a refused link is not an error", file: "src/core/setup/copy/CopyEngine.ts", from: "if (link.refused) throw new CopyError(", to: "if (false) throw new CopyError(", tests: W_SETUP_FIX_COPY },
+  { name: "w-setup-fix: an unknown link id is not an error", file: "src/core/setup/copy/CopyEngine.ts", from: "if (link === undefined) throw new CopyError(", to: "if (false) throw new CopyError(", tests: W_SETUP_FIX_COPY },
+  { name: "w-setup-fix: no link is sensitive", file: "src/core/setup/copy/CopyEngine.ts", from: "refusesTarget: (real) => sensitive.refusesTarget(real)", to: "refusesTarget: () => false", tests: W_SETUP_FIX_COPY },
+  { name: "w-setup-fix: ~/.aws is not a sensitive folder", file: "src/core/setup/copy/links.ts", from: "      join(home, '.aws'),\n", to: "", tests: W_SETUP_FIX_COPY },
+  { name: "w-setup-fix: the module does not pass the app root to the copy engine", file: "src/main/modules/setup.ts", from: "...(root === undefined ? {} : { appRoot: root }),", to: "", tests: W_SETUP_FIX_MODULE },
+  { name: "w-setup-fix: the source path is not resolved", file: "src/core/setup/copy/CopyEngine.ts", from: "const real = fs.realpath(source);", to: "const real = source;", tests: W_SETUP_FIX_COPY },
+  { name: "w-setup-fix: the outsideLinks input has no default", file: "src/main/modules/setup.ts", from: "outsideLinks: z.array(z.string().min(1).max(4200)).max(200).default([]),", to: "outsideLinks: z.array(z.string().min(1).max(4200)).max(200),", tests: W_SETUP_FIX_MODULE },
+  // The hooks rewrite
+  { name: "w-setup-fix: no home form of the hooks folder is rewritten", file: "src/core/setup/copy/settingsFile.ts", from: "for (const prefix of ['~', '$HOME', '${HOME}'])", to: "for (const prefix of ['~'])", tests: W_SETUP_FIX_COPY },
+  { name: "w-setup-fix: the ${HOME} form of the hooks folder is not rewritten", file: "src/core/setup/copy/settingsFile.ts", from: "for (const prefix of ['~', '$HOME', '${HOME}'])", to: "for (const prefix of ['~', '$HOME'])", tests: W_SETUP_FIX_COPY },
+  { name: "w-setup-fix: the typed spelling of the source is not rewritten", file: "src/core/setup/copy/settingsFile.ts", from: "if (typed.startsWith('/')) absolute.add(trimSlashes(posix.normalize(typed)));", to: "", tests: W_SETUP_FIX_COPY },
+  { name: "w-setup-fix: a longer name that starts with the source counts as the source", file: "src/core/setup/copy/settingsFile.ts", from: "${escapeRegExp(suffix)}(?![A-Za-z0-9._-])", to: "${escapeRegExp(suffix)}(?![A-Za-z0-9._])", tests: W_SETUP_FIX_COPY },
+  // setup_open with a step
+  { name: "w-setup-fix: setup_open with a step opens every step", file: "src/core/setup/SetupService.ts", from: "if (step !== undefined) return this.openStep(step);", to: "", tests: W_SETUP_FIX_SERVICE },
+  { name: "w-setup-fix: opening a step does not post its reminder", file: "src/core/setup/plan.ts", from: "postReminders: target.state !== 'done' && target.itemId === undefined ? [step] : [],", to: "postReminders: [],", tests: W_SETUP_FIX_STEPS },
+  { name: "w-setup-fix: opening a step does not create its leaf", file: "src/core/setup/plan.ts", from: "createLeaves: needsLeaf ? [step] : [],", to: "createLeaves: [],", tests: W_SETUP_FIX_STEPS },
+  { name: "w-setup-fix: the setup_open command drops the step", file: "src/main/modules/setup.ts", from: "run: (input) => service.open(input.step),", to: "run: () => service.open(),", tests: W_SETUP_FIX_MODULE },
+  // Dispose
+  { name: "w-setup-fix: a check that finishes after dispose writes on", file: "src/core/setup/SetupService.ts", from: "      await this.runChecks(steps);\n      if (this.disposed) return this.lastStatus;\n", to: "      await this.runChecks(steps);\n", tests: W_SETUP_FIX_SERVICE },
+  { name: "w-setup-fix: a check asked after dispose runs the tools", file: "src/core/setup/SetupService.ts", from: "      if (this.disposed) return this.lastStatus;\n      if (!isIsolated(this.deps.settings())) return this.compute().status;\n", to: "      if (!isIsolated(this.deps.settings())) return this.compute().status;\n", tests: W_SETUP_FIX_SERVICE },
+  { name: "w-setup-fix: the start seeds after dispose", file: "src/core/setup/SetupService.ts", from: "      await this.runChecks(CHECKED_STEPS);\n      if (this.disposed) return;\n", to: "      await this.runChecks(CHECKED_STEPS);\n", tests: W_SETUP_FIX_SERVICE },
+  { name: "w-setup-fix: the poll starts after dispose", file: "src/core/setup/SetupService.ts", from: "    if (this.disposed) return;\n    const wanted", to: "    const wanted", tests: W_SETUP_FIX_SERVICE },
+  // The copy step of a profile with the CLI folder, and the GitHub commands
+  { name: "w-setup-fix: the copy step exists for a profile with the CLI folder", file: "src/core/setup/steps.ts", from: "settings.claudeConfig.mode === 'directory'", to: "true", tests: W_SETUP_FIX_STEPS },
+  { name: "w-setup-fix: the copy commands are not refused without a copy step", file: "src/core/setup/SetupService.ts", from: "if (!stepApplies('copy', this.deps.settings())) throw", to: "if (false) throw", tests: W_SETUP_FIX_SERVICE },
+  { name: "w-setup-fix: the refusal of the copy commands is a failure code", file: "src/main/modules/setup.ts", from: "not_applicable: 'refused',", to: "not_applicable: 'failed',", tests: W_SETUP_FIX_MODULE },
+  { name: "w-setup-fix: the GitHub command text is given to a profile without isolated tools", file: "src/core/setup/SetupService.ts", from: "  githubInfo(): SetupGithubInfo {\n    this.requireIsolated();\n", to: "  githubInfo(): SetupGithubInfo {\n", tests: W_SETUP_FIX_SERVICE },
+  { name: "w-setup-fix: the GitHub sign-in starts for a profile without isolated tools", file: "src/core/setup/SetupService.ts", from: "  githubLoginStart(): GithubLoginProgress {\n    this.requireIsolated();\n", to: "  githubLoginStart(): GithubLoginProgress {\n", tests: W_SETUP_FIX_SERVICE },
+  // A ticked id of a link whose item is not ticked is ignored
+  { name: "w-setup-fix: the id of a link of an unticked item is an error", file: "src/core/setup/copy/CopyEngine.ts", from: "if (ticked.some((id) => !known.has(id))) {", to: "if (false) {", tests: W_SETUP_FIX_COPY },
+  // w-setup-fix2: the third round of fixes (links of the item, sensitive folders, quoting of the hooks rewrite, work after dispose, state file of a newer build)
+  { name: "w-setup-fix2: a link back into the source but out of its item is followed without a tick", file: "src/core/setup/copy/walk.ts", from: "if (isInside(real, scope.folder, fold)) return scope;", to: "if (isInside(real, root, fold)) return scope;", tests: W_SETUP_FIX2_ENGINE },
+  { name: "w-setup-fix2: an item that is a link to a sibling of the item is followed without a tick", file: "src/core/setup/copy/walk.ts", from: "{ folder: join(root, name), listed: true }", to: "{ folder: root, listed: true }", tests: W_SETUP_FIX2_ENGINE },
+  { name: "w-setup-fix2: the credentials file of the source is not a sensitive path", file: "src/core/setup/copy/links.ts", from: "...[sourceReal, ...input.claudeFolders].flatMap(loginFiles),", to: "...input.claudeFolders.flatMap(loginFiles),", tests: ['src/core/setup/copy/CopyEngine.test.ts', 'src/core/setup/copy/links.test.ts'] },
+  { name: "w-setup-fix2: a link to a folder that holds a sensitive folder can be ticked", file: "src/core/setup/copy/links.ts", from: "[...fixed, ...roots].some((path) => overlaps(real, path, foldCase))", to: "[...fixed, ...roots].some((path) => isInside(real, path, foldCase))", tests: W_SETUP_FIX2_LINKS },
+  { name: "w-setup-fix2: the walk copies a sensitive directory", file: "src/core/setup/copy/walk.ts", from: "else if (rules.isSensitive(here)) skipped.push", to: "else if (false) skipped.push", tests: W_SETUP_FIX2_ENGINE },
+  { name: "w-setup-fix2: the walk copies a sensitive file", file: "src/core/setup/copy/walk.ts", from: "if (rules.isSensitive(real ?? abs) ||", to: "if (false ||", tests: ['src/core/setup/copy/CopyEngine.test.ts'] },
+  { name: "w-setup-fix2: paths are compared with their case", file: "src/core/setup/copy/links.ts", from: "const a = foldCase ? path.toLowerCase() : path;", to: "const a = path;", tests: W_SETUP_FIX2_LINKS },
+  { name: "w-setup-fix2: the home of the account is not a sensitive home", file: "src/main/modules/setup.ts", from: "sensitiveHomes: [...new Set([home, ...(accountHome === undefined ? [] : [accountHome])])],", to: "sensitiveHomes: [home],", tests: W_SETUP_FIX2_MODULE },
+  { name: "w-setup-fix2: an unquoted hooks path keeps its special characters", file: "src/core/setup/copy/settingsFile.ts", from: "  return [...path].map((char) => (SHELL_SPECIAL.has(char) ? `\\\\${char}` : char)).join('');", to: "  return path;", tests: W_SETUP_FIX2_HOOKS },
+  { name: "w-setup-fix2: a hooks path with a dollar sign is written inside double quotes", file: "src/core/setup/copy/settingsFile.ts", from: "if (quote === 'double') return /[\"$`\\\\]/.test(path) ? undefined : path;", to: "if (quote === 'double') return path;", tests: W_SETUP_FIX2_HOOKS },
+  { name: "w-setup-fix2: a double quote in a hook command is not tracked", file: "src/core/setup/copy/settingsFile.ts", from: "else if (char === '\"') quote = 'double';", to: "else if (false) quote = 'double';", tests: W_SETUP_FIX2_HOOKS },
+  { name: "w-setup-fix2: setup_open queued before dispose runs after it", file: "src/core/setup/SetupService.ts", from: "      if (this.disposed) return { status: this.lastStatus };\n", to: "", tests: W_SETUP_FIX2_SERVICE },
+  { name: "w-setup-fix2: a login session that starts after dispose focuses its leaf", file: "src/core/setup/SetupService.ts", from: "    if (this.disposed) return result;\n    await this.deps.invoke('ui_focus_node'", to: "    await this.deps.invoke('ui_focus_node'", tests: W_SETUP_FIX2_SERVICE },
+  { name: "w-setup-fix2: a login session that starts after dispose opens beside its leaf", file: "src/core/setup/SetupService.ts", from: "    if (this.disposed) return result;\n    await this.deps.invoke('ui_open_to_side'", to: "    await this.deps.invoke('ui_open_to_side'", tests: W_SETUP_FIX2_SERVICE },
+  { name: "w-setup-fix2: a GitHub sign-in that ends after dispose announces its result", file: "src/core/setup/githubLogin.ts", from: "    if (this.disposed) return;\n    this.publish(", to: "    this.publish(", tests: W_SETUP_FIX2_SERVICE },
+  { name: "w-setup-fix2: a state file of a newer build is read as empty", file: "src/core/setup/stateStore.ts", from: "typeof schema === 'number' && schema > SCHEMA) {", to: "false) {", tests: W_SETUP_FIX2_STATE },
+  { name: "w-setup-fix2: a state file of a newer build is rewritten", file: "src/core/setup/stateStore.ts", from: "    if (this.newer) {", to: "    if (false) {", tests: W_SETUP_FIX2_STATE },
+  { name: "w-setup-fix2: the open reminder of a step the profile does not have stays", file: "src/core/setup/SetupService.ts", from: "if (open !== undefined && status.steps.every((step) => step.id !== id))", to: "if (false)", tests: W_SETUP_FIX2_SERVICE },
+  { name: "w-setup-fix2: a link that is not followed is not reported", file: "src/core/setup/copy/walk.ts", from: "    skipped.push({ path: rel, reason: refused ? 'sensitive' : 'outside-link' });\n", to: "", tests: W_SETUP_FIX2_ENGINE },
+  { name: "w-setup-fix2: a setup reminder card says Done", file: "src/renderer/panes/inbox/ItemCard.tsx", from: "item.origin === SETUP_ORIGIN ? 'Dismiss' : 'Done'", to: "'Done'", tests: W_SETUP_FIX2_CARD },
+  // w-setup-fix3: the fourth round of fixes (the login of other Claude folders, commands only in the hooks rewrite, shell forms left as they are, reminders of a profile without setup)
+  { name: "w-setup-fix3: the login of ~/.claude is not a sensitive path", file: "src/core/setup/copy/links.ts", from: "      join(home, '.claude', '.credentials.json'),\n", to: "", tests: W_SETUP_FIX3_LINKS },
+  { name: "w-setup-fix3: the account file beside ~/.claude is not a sensitive path", file: "src/core/setup/copy/links.ts", from: "      join(home, '.claude.json'),\n", to: "", tests: W_SETUP_FIX3_LINKS },
+  { name: "w-setup-fix3: the login files of the other Claude folders are not sensitive paths", file: "src/core/setup/copy/links.ts", from: "...[sourceReal, ...input.claudeFolders].flatMap(loginFiles),", to: "...[sourceReal].flatMap(loginFiles),", tests: W_SETUP_FIX3_LINKS },
+  { name: "w-setup-fix3: the names the copy never reads are not sensitive paths", file: "src/core/setup/copy/links.ts", from: "    ...UNCOPIED_SOURCE_NAMES.map((name) => join(sourceReal, name)),\n", to: "", tests: W_SETUP_FIX3_LINKS },
+  { name: "w-setup-fix3: the engine names no other Claude folder", file: "src/core/setup/copy/CopyEngine.ts", from: "claudeFolders: [...(configured?.startsWith('/') ? [configured] : []), ...this.deps.others().map((other) => other.claudeDir)],", to: "claudeFolders: [],", tests: W_SETUP_FIX3_ENGINE },
+  { name: "w-setup-fix3: the engine names not the Claude folders of the other profiles", file: "src/core/setup/copy/CopyEngine.ts", from: ", ...this.deps.others().map((other) => other.claudeDir)]", to: "]", tests: W_SETUP_FIX3_ENGINE },
+  { name: "w-setup-fix3: a file named like a login is copied", file: "src/core/setup/copy/walk.ts", from: " || isLoginFile(rel) || isLoginFile(readAt)) skipped.push", to: ") skipped.push", tests: W_SETUP_FIX3_ENGINE },
+  { name: "w-setup-fix3: a login reached through a link of another name is copied", file: "src/core/setup/copy/walk.ts", from: " || isLoginFile(readAt)) skipped.push", to: ") skipped.push", tests: W_SETUP_FIX3_ENGINE },
+  { name: "w-setup-fix3: a link named like a login is copied", file: "src/core/setup/copy/walk.ts", from: " || isLoginFile(rel) || ", to: " || ", tests: W_SETUP_FIX3_ENGINE },
+  { name: "w-setup-fix3: a string that is not a command is escaped for the shell", file: "src/core/setup/copy/settingsFile.ts", from: "        if (!command) {", to: "        if (false) {", tests: W_SETUP_FIX3_HOOKS },
+  { name: "w-setup-fix3: a string under the key command is not a command", file: "src/core/setup/copy/settingsFile.ts", from: "command || key === 'command' || (top && HELPER_COMMANDS.has(key))", to: "command || (top && HELPER_COMMANDS.has(key))", tests: W_SETUP_FIX3_HOOKS },
+  { name: "w-setup-fix3: a top-level helper setting is not a command", file: "src/core/setup/copy/settingsFile.ts", from: " || (top && HELPER_COMMANDS.has(key))", to: "", tests: W_SETUP_FIX3_HOOKS },
+  { name: "w-setup-fix3: a helper name below the top level is a command", file: "src/core/setup/copy/settingsFile.ts", from: "(top && HELPER_COMMANDS.has(key))", to: "HELPER_COMMANDS.has(key)", tests: W_SETUP_FIX3_HOOKS },
+  { name: "w-setup-fix3: a command with a form the scanner does not follow is rewritten", file: "src/core/setup/copy/settingsFile.ts", from: "  if (needsEscaping(path) && UNFOLLOWED.test(command)) return { text: command, replaced: 0 };\n", to: "", tests: W_SETUP_FIX3_HOOKS },
+  { name: "w-setup-fix3: a command with such a form is left also for a plain target path", file: "src/core/setup/copy/settingsFile.ts", from: "if (needsEscaping(path) && UNFOLLOWED.test(command))", to: "if (UNFOLLOWED.test(command))", tests: W_SETUP_FIX3_HOOKS },
+  { name: "w-setup-fix3: a command substitution is followed", file: "src/core/setup/copy/settingsFile.ts", from: "const UNFOLLOWED = /\\$\\(|`|<<|\\$'/;", to: "const UNFOLLOWED = /`|<<|\\$'/;", tests: W_SETUP_FIX3_HOOKS },
+  { name: "w-setup-fix3: a backtick is followed", file: "src/core/setup/copy/settingsFile.ts", from: "const UNFOLLOWED = /\\$\\(|`|<<|\\$'/;", to: "const UNFOLLOWED = /\\$\\(|<<|\\$'/;", tests: W_SETUP_FIX3_HOOKS },
+  { name: "w-setup-fix3: a here-document is followed", file: "src/core/setup/copy/settingsFile.ts", from: "const UNFOLLOWED = /\\$\\(|`|<<|\\$'/;", to: "const UNFOLLOWED = /\\$\\(|`|\\$'/;", tests: W_SETUP_FIX3_HOOKS },
+  { name: "w-setup-fix3: a $'...' string is followed", file: "src/core/setup/copy/settingsFile.ts", from: "const UNFOLLOWED = /\\$\\(|`|<<|\\$'/;", to: "const UNFOLLOWED = /\\$\\(|`|<</;", tests: W_SETUP_FIX3_HOOKS },
+  { name: "w-setup-fix3: a settings file with nothing rewritten is written again", file: "src/core/setup/copy/settingsFile.ts", from: "text: rewritten > 0 ?", to: "text: rewriteHooks ?", tests: W_SETUP_FIX3_HOOKS },
+  { name: "w-setup-fix3: a profile with the tools of the environment keeps its reminders", file: "src/core/setup/SetupService.ts", from: "  private reconcile(): void {\n    const { inputs, status } = this.compute();", to: "  private reconcile(): void {\n    if (!isIsolated(this.deps.settings())) return;\n    const { inputs, status } = this.compute();", tests: W_SETUP_FIX3_SERVICE },
 ];
 
 const filter = process.argv[2];

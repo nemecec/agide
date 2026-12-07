@@ -57,3 +57,13 @@ test('the OS window title names the profile', async () => {
   const title = await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.getTitle());
   expect(title, 'the window title carries the profile name').toContain('Agide');
 });
+
+test('the profile name in the title bar is plain text with no setup popover', async () => {
+  const page = await launch();
+  const identity = page.getByTestId('profile-identity');
+  await expect(identity, 'the identity names the profile').toContainText('Default');
+  expect(await identity.evaluate((element) => element.tagName), 'the identity is not a button').not.toBe('BUTTON');
+  await identity.click();
+  await expect(page.getByRole('dialog'), 'a click on the name opens nothing').toHaveCount(0);
+  await expect(page.getByTestId('setup-view'), 'and shows no setup step').toHaveCount(0);
+});

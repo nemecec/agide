@@ -102,3 +102,5 @@ export const SURFACE_SLACK_THREAD = 'slack-thread';
 export const SURFACE_NOTE = 'note';
 /** A mounted file or directory whose entries are drawn under its leaf (0044). */
 export const SURFACE_MOUNT = 'mount';
+/** One step of a profile's setup, shown in the setup folder (0052). The step id is the surface id. Not offered by the add menus. */
+export const SURFACE_PROFILE_SETUP = 'profile-setup';

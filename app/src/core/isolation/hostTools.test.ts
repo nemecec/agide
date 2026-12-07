@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -370,6 +370,64 @@ describe('HostTools.execFile', () => {
     const { error } = await exec(tools, 'tool', [], { cwd: join(dir, 'work'), env: { PATH: '.:bin' } });
     expect(error, 'the program is not found').toBeInstanceOf(IsolationError);
     expect(existsSync(marker), 'nothing ran').toBe(false);
+  });
+
+  describe('the child it returns', () => {
+    const alive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    it('lets the caller read the output while the program runs and end it by its own handle', async () => {
+      const pidFile = join(dir, 'pid');
+      program(join(dir, 'bin'), 'keeper', `#!/bin/sh\necho $$ > '${pidFile}'\necho ready\nexec sleep 300\n`);
+      const tools = new HostTools({ excluded: () => [], appPath: join(dir, 'bin'), fixedDirectories: [] });
+      try {
+        let finish: (error: Error | null) => void = () => undefined;
+        const finished = new Promise<Error | null>((resolve) => {
+          finish = resolve;
+        });
+        const child = tools.execFile('keeper', [], { timeout: 60_000 }, (error) => finish(error));
+        expect(child, 'the child process is returned').toBeDefined();
+        if (child === undefined) return;
+        const pid = child.pid ?? 0;
+        const line = await new Promise<string>((resolve) => child.stdout?.once('data', (chunk: unknown) => resolve(String(chunk))));
+        expect(line, 'a line arrived while the program still runs').toBe('ready\n');
+        expect([child.exitCode, child.signalCode], 'the program is still running').toEqual([null, null]);
+        expect(Number(readFileSync(pidFile, 'utf8')), 'the handle is the process of the program').toBe(pid);
+        child.kill();
+        const error = await finished;
+        expect((error as { signal?: string } | null)?.signal, 'the program ended by the signal of kill').toBe('SIGTERM');
+        expect(alive(pid), 'the process is gone').toBe(false);
+      } finally {
+        if (existsSync(pidFile)) {
+          const recorded = Number(readFileSync(pidFile, 'utf8'));
+          if (Number.isInteger(recorded) && recorded > 1 && alive(recorded)) process.kill(recorded);
+        }
+      }
+    });
+
+    it('returns the child of a buffer call too', async () => {
+      program(join(dir, 'bin'), 'bytes', '#!/bin/sh\nprintf "a"\n');
+      const tools = new HostTools({ excluded: () => [], appPath: join(dir, 'bin'), fixedDirectories: [] });
+      const child = await new Promise<ReturnType<HostTools['execFileBuffer']>>((resolve) => {
+        const started = tools.execFileBuffer('bytes', [], {}, () => resolve(started));
+      });
+      expect(typeof child?.pid, 'the child process is returned').toBe('number');
+    });
+
+    it('returns no child for a program that is not found', async () => {
+      const tools = new HostTools({ excluded: () => [], appPath: join(dir, 'none'), fixedDirectories: [] });
+      const done = new Promise<Error | null>((resolve) => {
+        const child = tools.execFile('host-tools-missing', [], {}, (error) => resolve(error));
+        expect(child, 'no process was started').toBeUndefined();
+      });
+      expect(await done, 'the error goes to the callback').toBeInstanceOf(IsolationError);
+    });
   });
 
   it('reports a program that is not found through the callback, after the call returns', async () => {

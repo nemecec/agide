@@ -11,11 +11,12 @@ describe('tree row icons', () => {
     expect(surfaceKindOf(folder, true), 'expanded folder').toBe('folder-open');
   });
 
-  it('gives a session, a browser tab and a mount their own glyph and every other surface the note glyph', () => {
+  it('gives a session, a browser tab, a mount and a setup step their own glyph and every other surface the note glyph', () => {
     expect(surfaceKindOf(leaf('claude-session'), false), 'session').toBe('session');
     expect(surfaceKindOf(leaf('browser-tab'), false), 'browser tab').toBe('browser-tab');
     expect(surfaceKindOf(leaf('mount'), false), 'mount').toBe('mount');
     expect(surfaceKindOf(leaf('note'), false), 'note').toBe('note');
+    expect(surfaceKindOf(leaf('profile-setup'), false), 'setup step').toBe('setup');
     expect(surfaceKindOf(leaf('slack-thread'), false), 'other surface').toBe('note');
   });
 

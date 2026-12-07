@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { closeDialog, currentDialog } from '../dialogs/dialogStore';
 import { resetAgentsFeeds } from '../panes/agents/useAgents';
 import type { ProfileList } from '../panes/profileModel';
+import { resetSetupStore } from '../panes/setup/setupStore';
 import { click } from '../testing/dom';
 import { installFakeApi } from '../testing/fakeApi';
 import { render, type Rendered } from '../testing/render';
@@ -11,10 +12,14 @@ import { TitleBar } from './TitleBar';
 import type { LayoutViewState } from './useLayoutState';
 
 let rendered: Rendered | undefined;
-beforeEach(() => resetAgentsFeeds());
+beforeEach(() => {
+  resetAgentsFeeds();
+  resetSetupStore();
+});
 afterEach(async () => {
   await rendered?.unmount();
   rendered = undefined;
+  resetSetupStore();
   closeDialog();
   document.body.innerHTML = '';
 });
@@ -28,7 +33,7 @@ const view = {
   ],
 } as unknown as LayoutViewState;
 const answers = (over: Record<string, unknown> = {}) =>
-  installFakeApi({ profile_list: profiles, inbox_list: { items: [], unread: 2 }, usage_state: undefined, profile_setup_status: { needed: false }, layout_switch: {}, ...over });
+  installFakeApi({ profile_list: profiles, inbox_list: { items: [], unread: 2 }, usage_state: undefined, setup_status: { needed: false, steps: [], allSet: true }, layout_switch: {}, ...over });
 const bar = () => rendered!.container.querySelector<HTMLElement>('[data-testid="title-bar"]')!;
 const mount = async (onShowInbox: (() => void) | null = () => undefined) => {
   rendered = await render(createElement(TitleBar, { view, onShowInbox: onShowInbox ?? undefined }));
@@ -42,6 +47,20 @@ describe('TitleBar', () => {
     expect(bar().querySelector('[data-testid="layout-switcher"]')?.textContent, 'active layout name, capitalised').toBe('Session');
     expect(bar().querySelector('[data-testid="title-bar-unread"]')?.textContent, 'unread count on the inbox button').toContain('2');
     expect(bar().style.getPropertyValue('--profile-mark'), 'border colour comes from the profile').toMatch(/^#[0-9a-f]{6}$/);
+  });
+
+  it('reads the setup status once when the window starts, and again for no re-render', async () => {
+    const fake = answers();
+    await mount();
+    await rendered!.rerender(createElement(TitleBar, { view, onShowInbox: () => undefined }));
+    expect(fake.invoke.mock.calls.filter((call) => call[0] === 'setup_status'), 'one early read').toHaveLength(1);
+  });
+
+  it('shows the profile name as a plain element: nothing opens from it', async () => {
+    answers();
+    await mount();
+    expect(bar().querySelector('button[data-testid="profile-identity"]'), 'not a button').toBeNull();
+    expect(document.querySelector('[data-testid="setup-pane"]'), 'no setup popover').toBeNull();
   });
 
   it('puts the unread badge in a slot that the window capture masks, because it counts the inbox of every folder', async () => {

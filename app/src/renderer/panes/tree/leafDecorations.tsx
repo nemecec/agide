@@ -1,6 +1,7 @@
-import { SURFACE_BROWSER_TAB, SURFACE_CLAUDE_SESSION, SURFACE_MOUNT, SURFACE_NOTE } from '../../../core/surfaces/types';
+import { SURFACE_BROWSER_TAB, SURFACE_CLAUDE_SESSION, SURFACE_MOUNT, SURFACE_NOTE, SURFACE_PROFILE_SETUP } from '../../../core/surfaces/types';
 import { MountDecorations } from '../mounts/MountDecorations';
 import { NoteDecorations } from '../notes/NoteDecorations';
+import { SetupDecorations } from '../setup/SetupDecorations';
 import { BrowserTabDecorations } from './BrowserTabDecorations';
 import { LeaseChip } from './LeaseChip';
 import { SessionDecorations } from './SessionDecorations';
@@ -24,5 +25,6 @@ export function LeafDecorations({ nodeId, surfaceType, surfaceId }: { readonly n
   if (surfaceType === SURFACE_BROWSER_TAB) return <BrowserTabDecorations surfaceId={surfaceId} />;
   if (surfaceType === SURFACE_NOTE) return <NoteDecorations surfaceId={surfaceId} />;
   if (surfaceType === SURFACE_MOUNT) return <MountDecorations surfaceId={surfaceId} />;
+  if (surfaceType === SURFACE_PROFILE_SETUP) return <SetupDecorations surfaceId={surfaceId} />;
   return null;
 }

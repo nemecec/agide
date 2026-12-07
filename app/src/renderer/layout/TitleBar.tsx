@@ -2,7 +2,7 @@ import { api } from '../api';
 import { openDialog } from '../dialogs/dialogStore';
 import { ProfileIdentity } from '../panes/ProfileIdentity';
 import { profileMarkColour } from '../../core/theme/profileColour';
-import { SetupPane } from '../panes/SetupPane';
+import { useSetupStart } from '../panes/setup/useSetupStart';
 import { useProfiles } from '../panes/useProfiles';
 import { Badge, Button, IconButton, Menu } from '../ui/index';
 import type { MenuEntry } from '../ui/menuModel';
@@ -24,11 +24,12 @@ const capitalised = (title: string): string => title.charAt(0).toUpperCase() + t
 
 /**
  * The one 38 px row above the panes, in the window surface. It holds the profile identity, the layout switcher, the
- * usage meter, the inbox and the settings. The free space drags the window; every control opts out of dragging.
+ * usage meter, the inbox and the settings. It also starts the window's one read of the profile setup (`useSetupStart`). The free space drags the window; every control opts out of dragging.
  * Its bottom border carries the profile colour.
  */
 export function TitleBar({ view, onShowInbox }: TitleBarProps) {
   const { list } = useProfiles();
+  useSetupStart();
   const { resolved } = useTheme();
   const fullScreen = useFullScreen();
   const unread = useUnread();
@@ -46,7 +47,7 @@ export function TitleBar({ view, onShowInbox }: TitleBarProps) {
   return (
     <header className="title-bar" data-testid="title-bar" data-full-screen={fullScreen || undefined} data-temporary={own ? undefined : true} style={style}>
       <div className="title-bar-start">
-        <SetupPane trigger={<ProfileIdentity />} />
+        <ProfileIdentity />
         <Menu
           align="start"
           entries={layouts}

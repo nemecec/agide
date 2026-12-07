@@ -1,0 +1,126 @@
+import { useEffect, useState } from 'react';
+import type { CopyListing, CopyPreview, CopyResult, StepStatus } from '../../../core/setup/types';
+import { api } from '../../api';
+import { Button } from '../../ui/Button';
+import { TextField } from '../../ui/Field';
+import { Hint } from '../../ui/Hint';
+import { Notice } from '../../ui/Notice';
+import { RadioGroup, RadioItem } from '../../ui/RadioGroup';
+import { applyInput, defaultChoice, type CopyChoice } from './copyModel';
+import { CopyPreviewView } from './CopyPreviewView';
+import { CopyResultView } from './CopyResultView';
+import { refreshSetup } from './setupStore';
+
+/** The value of the "Another folder" choice. A source path is absolute, so it never equals this. */
+const OTHER = 'other';
+
+/**
+ * Copies settings from a Claude folder once: the choice of a source, a preview with a checklist, and the result. The
+ * preview and the result carry names and flags only; no value of a setting, variable, header or server entry is shown.
+ */
+export function CopyStep({ step }: { readonly step: StepStatus }) {
+  const [listing, setListing] = useState<CopyListing | undefined>(undefined);
+  const [selected, setSelected] = useState<string>('');
+  const [other, setOther] = useState('');
+  const [preview, setPreview] = useState<CopyPreview | undefined>(undefined);
+  const [choice, setChoice] = useState<CopyChoice>({ items: [], servers: [], outsideLinks: [], replace: false });
+  const [result, setResult] = useState<CopyResult | undefined>(undefined);
+  const [busy, setBusy] = useState<'preview' | 'apply' | undefined>(undefined);
+  const [problem, setProblem] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    let live = true;
+    void api()
+      .invoke<CopyListing>('setup_copy_sources', {})
+      .then((answer) => {
+        if (!live) return;
+        if (answer.ok) {
+          setListing(answer.value);
+          setSelected((current) => (current === '' ? (answer.value.sources[0]?.path ?? OTHER) : current));
+        } else setProblem(answer.error.message);
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  if (step.state === 'done' && result === undefined) return <Notice tone="success">Settings were copied from a Claude folder.</Notice>;
+  if (result !== undefined) return <CopyResultView result={result} />;
+
+  const source = selected === OTHER ? other.trim() : selected;
+  const select = (value: string): void => {
+    setSelected(value);
+    setPreview(undefined);
+    setProblem(undefined);
+  };
+
+  const showPreview = async (event?: { preventDefault(): void }): Promise<void> => {
+    event?.preventDefault();
+    if (source === '' || busy !== undefined) return;
+    setBusy('preview');
+    setProblem(undefined);
+    const answer = await api().invoke<CopyPreview>('setup_copy_preview', { source });
+    setBusy(undefined);
+    if (!answer.ok) {
+      setPreview(undefined);
+      return setProblem(answer.error.message);
+    }
+    setPreview(answer.value);
+    setChoice(defaultChoice(answer.value));
+  };
+
+  const apply = async (): Promise<void> => {
+    if (preview === undefined || busy !== undefined) return;
+    setBusy('apply');
+    setProblem(undefined);
+    const answer = await api().invoke<CopyResult>('setup_copy_apply', applyInput(preview.source, choice));
+    setBusy(undefined);
+    if (!answer.ok) return setProblem(answer.error.message);
+    setResult(answer.value);
+    void refreshSetup();
+  };
+
+  return (
+    <>
+      <form className="setup-form" onSubmit={(event) => void showPreview(event)} data-testid="setup-copy-form">
+        <fieldset className="setup-group">
+          <legend className="setup-legend">Copy from</legend>
+          <RadioGroup value={selected} onValueChange={select} aria-label="Source folder">
+            {(listing?.sources ?? []).map((entry) => (
+              <RadioItem
+                key={entry.path}
+                value={entry.path}
+                data-testid="setup-copy-source"
+                label={
+                  <span className="setup-source">
+                    {entry.label}
+                    <span className="setup-path">{entry.path}</span>
+                  </span>
+                }
+              />
+            ))}
+            <RadioItem value={OTHER} label="Another folder" data-testid="setup-copy-source-other" />
+          </RadioGroup>
+          <TextField
+            label="Path of the other folder"
+            mono
+            value={other}
+            onChange={(event) => {
+              setOther(event.target.value);
+              if (selected !== OTHER) select(OTHER);
+              else setPreview(undefined);
+            }}
+          />
+        </fieldset>
+        <div className="setup-actions">
+          <Button type="submit" variant={preview === undefined ? 'primary' : 'secondary'} data-testid="setup-copy-preview-button" loading={busy === 'preview'} disabled={source === '' || busy !== undefined} focusableWhenDisabled>
+            {busy === 'preview' ? 'Reading…' : 'Preview'}
+          </Button>
+          <Hint>The source folder is never changed. Nothing is copied before you press Copy.</Hint>
+        </div>
+      </form>
+      {problem === undefined ? null : <Notice tone="danger">{problem}</Notice>}
+      {preview === undefined ? null : <CopyPreviewView preview={preview} choice={choice} busy={busy === 'apply'} onChange={setChoice} onApply={() => void apply()} />}
+    </>
+  );
+}

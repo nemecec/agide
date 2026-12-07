@@ -49,6 +49,7 @@ import {
   Inbox,
   Info,
   LayoutDashboard,
+  ListChecks,
   ListPlus,
   ListTodo,
   Lock,
@@ -111,6 +112,7 @@ export const SURFACE_ICONS = {
   task: spec(ListTodo, 'Task'),
   note: spec(StickyNote, 'Note'),
   mount: spec(HardDrive, 'Mount'),
+  setup: spec(ListChecks, 'Setup step'),
 } as const;
 export type SurfaceKind = keyof typeof SURFACE_ICONS;
 

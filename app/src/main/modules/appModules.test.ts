@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -152,24 +152,6 @@ describe('session launch', () => {
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
-  });
-});
-
-describe('profile setup', () => {
-  it('gives the login terminal an empty directory that holds no session file and lies outside the app root', async () => {
-    const running = await start();
-    const status = await value<{ loginDirectory: string }>(running, 'profile_setup_status', {});
-    expect(status.loginDirectory, 'directory for the login terminal, outside the data directory').toBe(work);
-    expect(readdirSync(status.loginDirectory), 'it is empty').toEqual([]);
-    expect(statSync(status.loginDirectory).mode & 0o777, 'owner only').toBe(0o700);
-  });
-
-  it('reports a login directory that session_create accepts', async () => {
-    const running = await start();
-    const status = await value<{ loginDirectory: string }>(running, 'profile_setup_status', {});
-    const created = await folder(running, 'Claude login');
-    const result = await running.commands.invoke('session_create', { folderId: created.id, cwd: status.loginDirectory, title: 'Claude login' }, ui);
-    expect(result, 'the session starts in the reported directory').toMatchObject({ ok: true });
   });
 });
 

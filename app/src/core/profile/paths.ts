@@ -9,6 +9,8 @@ export interface ProfilePaths {
   readonly dir: string;
   readonly definition: string;
   readonly settings: string;
+  /** The setup state of the profile: the seeding marker and the record of the copy step. */
+  readonly setup: string;
   /** Electron `userData` of the profile: `app.db`, session inboxes, session files, Chromium state. */
   readonly data: string;
   /** `CLAUDE_CONFIG_DIR` of a new profile. */
@@ -39,6 +41,7 @@ export function profilePaths(root: string, id: ProfileId): ProfilePaths {
     dir,
     definition: join(dir, 'profile.json'),
     settings: join(dir, 'settings.json'),
+    setup: join(dir, 'setup.json'),
     data,
     claude: join(dir, 'claude'),
     sessionFiles: join(data, 'sessions'),

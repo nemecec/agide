@@ -1,4 +1,4 @@
-import { execFile, execFileSync, type ExecFileException } from 'node:child_process';
+import { execFile, execFileSync, type ChildProcess, type ExecFileException } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
@@ -71,8 +71,8 @@ type ExecCallback<T> = (error: ExecFileException | null, stdout: T, stderr: T) =
 
 const SYSTEM_ENVIRONMENT = { PATH: SYSTEM_DIRECTORIES.join(delimiter), LC_ALL: 'C' } as const;
 
-function spawnFile(file: string, args: readonly string[], options: HostExecOptions, env: NodeJS.ProcessEnv, callback: ExecCallback<never>, bytes = false): void {
-  execFile(file, [...args], { env, cwd: options.cwd ?? hostDirectory(), encoding: bytes ? 'buffer' : (options.encoding ?? 'utf8'), ...(options.timeout === undefined ? {} : { timeout: options.timeout }), ...(options.maxBuffer === undefined ? {} : { maxBuffer: options.maxBuffer }), ...(options.signal === undefined ? {} : { signal: options.signal }) } as never, callback as never);
+function spawnFile(file: string, args: readonly string[], options: HostExecOptions, env: NodeJS.ProcessEnv, callback: ExecCallback<never>, bytes = false): ChildProcess {
+  return execFile(file, [...args], { env, cwd: options.cwd ?? hostDirectory(), encoding: bytes ? 'buffer' : (options.encoding ?? 'utf8'), ...(options.timeout === undefined ? {} : { timeout: options.timeout }), ...(options.maxBuffer === undefined ? {} : { maxBuffer: options.maxBuffer }), ...(options.signal === undefined ? {} : { signal: options.signal }) } as never, callback as never);
 }
 
 /** Runs a system tool by its fixed absolute path, with a fixed environment and a working directory that holds nothing. */
@@ -332,25 +332,29 @@ export class HostTools {
     return { ...options.env, PATH: this.path(options.excluded ?? []) };
   }
 
-  /** `execFile` for a program found by this module, with the trusted PATH and a working directory that holds nothing. A program that is not found is an error of the callback. Output is text. */
-  execFile(binary: string, args: readonly string[], options: HostExecOptions, callback: ExecCallback<string>): void {
-    this.start(binary, args, options, callback as ExecCallback<never>, false);
+  /**
+   * `execFile` for a program found by this module, with the trusted PATH and a working directory that holds nothing.
+   * Output is text. Returns the child, so a caller can read its streams while it runs and end it by its own handle.
+   * A program that is not found starts no child: the callback gets the error and the return value is undefined.
+   */
+  execFile(binary: string, args: readonly string[], options: HostExecOptions, callback: ExecCallback<string>): ChildProcess | undefined {
+    return this.start(binary, args, options, callback as ExecCallback<never>, false);
   }
 
   /** `execFile` with the output as bytes. */
-  execFileBuffer(binary: string, args: readonly string[], options: HostExecOptions, callback: ExecCallback<Buffer>): void {
-    this.start(binary, args, options, callback as ExecCallback<never>, true);
+  execFileBuffer(binary: string, args: readonly string[], options: HostExecOptions, callback: ExecCallback<Buffer>): ChildProcess | undefined {
+    return this.start(binary, args, options, callback as ExecCallback<never>, true);
   }
 
-  private start(binary: string, args: readonly string[], options: HostExecOptions, callback: ExecCallback<never>, bytes: boolean): void {
+  private start(binary: string, args: readonly string[], options: HostExecOptions, callback: ExecCallback<never>, bytes: boolean): ChildProcess | undefined {
     let file: string;
     try {
       file = this.require(binary, options.excluded ?? []);
     } catch (error) {
       process.nextTick(() => callback(error as ExecFileException, (bytes ? Buffer.alloc(0) : '') as never, (bytes ? Buffer.alloc(0) : '') as never));
-      return;
+      return undefined;
     }
-    spawnFile(file, args, options, this.environment(options), callback, bytes);
+    return spawnFile(file, args, options, this.environment(options), callback, bytes);
   }
 
   /** The promise form of `execFile`: text output, rejects on a failure with the error of `execFile` (its `stderr` holds the error output). */

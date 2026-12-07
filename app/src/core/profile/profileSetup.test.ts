@@ -38,13 +38,47 @@ describe('milestone 1 migration', () => {
     expect(new FileProfileStore({ root, ownerId: 'default' }).list().map((p) => p.id), 'default profile listed').toEqual(['default']);
   });
 
-  it('keeps a CLAUDE_CONFIG_DIR of the environment as the default login and otherwise the CLI default', () => {
+  it('keeps a CLAUDE_CONFIG_DIR of the environment as the default login and otherwise the CLI default when milestone 1 data exists', () => {
     const withDir = freshRoot();
+    writeFileSync(join(withDir, 'app.db'), 'db');
     ensureProfilesRoot({ root: withDir, env: { CLAUDE_CONFIG_DIR: '/cfg' } });
-    expect(new FileProfileStore({ root: withDir, ownerId: 'default' }).readSettings('default').claudeConfig, 'stored directory').toEqual({ mode: 'directory', path: '/cfg' });
+    const adopted = new FileProfileStore({ root: withDir, ownerId: 'default' }).readSettings('default');
+    expect(adopted.claudeConfig, 'stored directory').toEqual({ mode: 'directory', path: '/cfg' });
+    expect(adopted.tools, 'tool credentials of the environment').toEqual({ mode: 'inherit' });
     const without = freshRoot();
+    mkdirSync(join(without, 'session-events'));
     ensureProfilesRoot({ root: without, env: {} });
-    expect(new FileProfileStore({ root: without, ownerId: 'default' }).readSettings('default').claudeConfig, 'CLI default').toEqual({ mode: 'cli-default' });
+    const cli = new FileProfileStore({ root: without, ownerId: 'default' }).readSettings('default');
+    expect(cli.claudeConfig, 'CLI default').toEqual({ mode: 'cli-default' });
+    expect(cli.tools, 'tool credentials of the environment').toEqual({ mode: 'inherit' });
+  });
+
+  it('gives the default profile of a root without milestone 1 data its own Claude folder and isolated tools, whatever CLAUDE_CONFIG_DIR says', () => {
+    const root = freshRoot();
+    ensureProfilesRoot({ root, env: { CLAUDE_CONFIG_DIR: '/cfg' } });
+    const paths = profilePaths(root, 'default');
+    const settings = new FileProfileStore({ root, ownerId: 'default' }).readSettings('default');
+    expect(settings.claudeConfig, 'own directory under the profile').toEqual({ mode: 'directory', path: paths.claude });
+    expect(settings.tools, 'isolated tool credentials').toEqual({ mode: 'isolated' });
+    expect(existsSync(paths.setup), 'nothing seeded by the migration').toBe(false);
+  });
+
+  it('makes the default profile of a fresh root as complete as a created one, with the same modes and generated files', () => {
+    const root = freshRoot();
+    ensureProfilesRoot({ root, env: {} });
+    const made = profilePaths(root, 'default');
+    new FileProfileStore({ root, ownerId: 'other' }).create({ name: 'Other', colour: '#336699' });
+    const reference = profilePaths(root, 'other');
+    for (const [name, path] of Object.entries({ data: made.data, claude: made.claude, gh: made.tools.gh, docker: made.tools.docker, aws: join(made.tools.awsConfig, '..') })) {
+      expect(statSync(path).mode & 0o777, `${name} directory mode`).toBe(0o700);
+    }
+    for (const file of [made.settings, made.definition, made.tools.gitconfig, made.tools.sshConfig]) expect(statSync(file).mode & 0o777, `${file} mode`).toBe(0o600);
+    const git = readFileSync(made.tools.gitconfig, 'utf8').replaceAll(made.dir, '<profile>');
+    expect(git, 'git file as the created profile gets it, with the paths of the default profile').toBe(readFileSync(reference.tools.gitconfig, 'utf8').replaceAll(reference.dir, '<profile>'));
+    expect(readFileSync(made.tools.sshConfig, 'utf8'), 'ssh file names the final path of the default profile').toContain(`${made.dir}/tools/no-identity`);
+    expect(readFileSync(made.tools.gitconfig, 'utf8'), 'git file names the final ssh file').toContain(`ssh -F '${made.tools.sshConfig}'`);
+    expect(readdirSync(join(made.dir, 'tools')).sort(), 'tool folders').toEqual(readdirSync(join(reference.dir, 'tools')).sort());
+    expect(readdirSync(rootPaths(root).profiles).sort(), 'no staging directory remains').toEqual(['default', 'other']);
   });
 
   it('does nothing when profiles exist', () => {

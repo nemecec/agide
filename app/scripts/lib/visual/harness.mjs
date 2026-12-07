@@ -7,6 +7,7 @@ import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { _electron as electron } from '@playwright/test';
+import { seedDefaultProfile } from '../seedDefaultProfile.mjs';
 
 const run = promisify(execFile);
 const APP_DIR = fileURLToPath(new URL('../../..', import.meta.url));
@@ -87,19 +88,30 @@ button{padding:8px 14px;border-radius:6px;border:1px solid #2f5d8a;background:#2
   return { origin, close: () => new Promise((resolve) => server.close(resolve)) };
 }
 
-/** Launches the built app. `visible` shows the window; otherwise AGIDE_HIDDEN keeps it off the screen. */
+/**
+ * Launches the built app. `visible` shows the window; otherwise AGIDE_HIDDEN keeps it off the screen. A fresh `root` gets a
+ * default profile that shares the CLI login of the environment, so the fake CLI of the run is the one the sessions start;
+ * `freshDefault: true` leaves the root empty, so the app creates the isolated default profile with its setup folder.
+ */
 export async function startApp(context, options) {
-  const { name, visible = false, root, userData, profile, env = {}, size = DEFAULT_SIZE } = options;
+  const { name, visible = false, root, userData, profile, env = {}, size = DEFAULT_SIZE, freshDefault = false } = options;
+  if (root && !freshDefault) seedDefaultProfile(root);
   const dataDir = join(context.run.data, name);
   mkdirSync(dataDir, { recursive: true });
   const work = join(dataDir, 'work');
   const claudeConfig = join(dataDir, 'claude-config');
   mkdirSync(work, { recursive: true });
   mkdirSync(claudeConfig, { recursive: true });
+  // A profile with its own folders runs `gh auth status` at every start: a stand-in that answers "not signed in" keeps the real tool out.
+  const fakeBin = join(dataDir, 'fake-bin');
+  mkdirSync(fakeBin, { recursive: true });
+  writeFileSync(join(fakeBin, 'gh'), '#!/bin/sh\nexit 1\n');
+  chmodSync(join(fakeBin, 'gh'), 0o755);
   const userDataDir = userData ?? join(dataDir, 'user');
   const layoutsDir = root ? join(root, 'profiles', profile ?? 'default', 'data', 'layouts') : join(userDataDir, 'layouts');
   const launchEnv = {
     ...process.env,
+    PATH: `${fakeBin}${delimiter}${process.env.PATH ?? ''}`,
     ...(visible && !context.forceHidden ? {} : { AGIDE_HIDDEN: '1' }),
     ...(root ? { AGIDE_ROOT: root } : { AGIDE_USER_DATA: userDataDir }),
     AGIDE_CLAUDE_BIN: FAKE_CLAUDE,

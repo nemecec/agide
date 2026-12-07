@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
-import { SURFACE_BROWSER_TAB, SURFACE_MOUNT, SURFACE_NOTE, SURFACE_SLACK_THREAD } from '../../../core/surfaces/types';
+import { SURFACE_BROWSER_TAB, SURFACE_MOUNT, SURFACE_NOTE, SURFACE_PROFILE_SETUP, SURFACE_SLACK_THREAD } from '../../../core/surfaces/types';
 import { installFakeApi, type FakeApi } from '../../testing/fakeApi';
 import { createSurfaceLeaf } from './createLeaf';
 
@@ -36,6 +36,12 @@ describe('createSurfaceLeaf', () => {
     const fake = installFakeApi({ mount_create: { ok: false, error: { code: 'failed', message: 'no access' } } });
     expect(await createSurfaceLeaf({ surfaceType: SURFACE_MOUNT, title: 'x', parentId: 'f' }), 'the failure').toEqual({ error: 'no access' });
     expect(input(fake, 'mount_create'), 'the mount goes into the folder').toEqual([{ parentId: 'f' }]);
+  });
+
+  it('makes no setup step leaf, since the setup module owns them, and sends no command', async () => {
+    const fake = installFakeApi({});
+    expect(await createSurfaceLeaf({ surfaceType: SURFACE_PROFILE_SETUP, title: 'x', parentId: 'f' }), 'refused').toEqual({ error: 'setup steps are made by the app' });
+    expect(fake.invoke, 'no command').not.toHaveBeenCalled();
   });
 
   it('refuses a note, a mount and a tab at the top of the tree without a command', async () => {

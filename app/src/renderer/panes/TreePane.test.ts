@@ -373,3 +373,13 @@ describe('TreePane: a new mount', () => {
     expect(rendered!.container.querySelector('.tree-error'), 'a closed dialog is no failure').toBeNull();
   });
 });
+
+describe('TreePane: showing a node that is asked for', () => {
+  it('opens the folders above a node that ui.focus_node names, and selects it', async () => {
+    await show([folder('f', 'Set up'), leaf('n', 'Sign in', 'f', 'profile-setup')]);
+    expect([...rendered!.container.querySelectorAll('.tree-item')].map((item) => item.textContent), 'the folder starts closed').toEqual(['Set up']);
+    await act(async () => fake.emit({ type: 'ui.focus_node', nodeId: 'n' }));
+    expect(row('Sign in').getAttribute('aria-selected'), 'the leaf shows and is selected').toBe('true');
+    expect(row('Set up').getAttribute('aria-expanded'), 'its folder is open').toBe('true');
+  });
+});
