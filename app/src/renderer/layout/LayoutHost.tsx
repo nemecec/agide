@@ -4,6 +4,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type Component
 import type { PaneProps } from '../panes/paneTypes';
 import { api } from '../api';
 import { PANE_COMPONENTS } from '../panes/paneComponents';
+import { LockdirBanner } from '../panes/coord/LockdirBanner';
 import { useFolderInboxTitles, useOpenInboxItem } from '../panes/inbox/useInbox';
 import { PlaceholderPane } from '../panes/PlaceholderPane';
 import { useTheme } from '../theme/themeContext';
@@ -164,6 +165,7 @@ function Notices({ view }: { view: LayoutViewState }) {
   const showChange = change !== undefined && (change.source === 'mcp' || change.source === 'file') && change.revision > dismissed;
   return (
     <>
+      <LockdirBanner />
       {view.fileIssues.length > 0 && !errorHidden && (
         <Banner
           className="layout-notice"

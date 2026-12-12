@@ -356,7 +356,9 @@ describe('stages and failure policies', () => {
     ]);
     const inputs = readFileSync(join(rig.root, 'agents', swarm.swarmId, 'inputs', 'b', 'inputs.md'), 'utf8');
     expect(inputs, 'the inputs file says a failed and shows its error').toMatch(/## a[\s\S]*Outcome: failed \(error-result\)[\s\S]*Error: fake failure: max_turns/);
-    expect(rig.runtime.launches[1]?.firstMessage, 'the first message points at the file').toContain('inputs.md');
+    expect(rig.runtime.launches[1]?.firstMessage, 'the first message points at the file, then tells the agent that task sessions report to it').toMatch(
+      /^\/text b\n\nThe results of the agents you depend on are in [^\n]*inputs\.md\.[^\n]*\n\nTask sessions that you start with task_start report their progress to you as messages\. Read them with message_read and answer with replyTo\.$/,
+    );
     expect(rig.runtime.launches[1]?.addDirs, 'the inputs directory is added').toEqual([join(rig.root, 'agents', swarm.swarmId, 'inputs', 'b')]);
   });
 

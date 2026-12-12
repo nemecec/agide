@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { profilePaths } from '../../profile/index';
-import { NO_MACHINE_LOCKS, type MachineLocks } from '../machineLocks';
+import { NO_MACHINE_LOCKS } from '../machineLocks';
 import { describeMachineLocksContract } from '../machineLocksContract';
 import { createMachineLocks, machineLockDirectory } from './createMachineLocks';
 import { LockdirKit, startChild } from './lockdirTestKit';
@@ -503,15 +503,17 @@ describe('createMachineLocks', () => {
   const profileRoot = (): string => join(kit.directory(), '..');
 
   it('runs a profile without a profile process alone on the machine', () => {
-    expect(createMachineLocks({ dataDir: kit.directory() }), 'no profile').toBe(NO_MACHINE_LOCKS);
+    expect(createMachineLocks({ dataDir: kit.directory() }), 'no profile, which is a test setup').toEqual({ locks: NO_MACHINE_LOCKS, outcome: 'no_profile' });
   });
 
   it('opens the lock directory under the app root beside the profiles, with a random instance id per call', () => {
     const root = profileRoot();
     const paths = profilePaths(root, 'work');
-    const first = createMachineLocks({ profile: { root, id: 'work' }, dataDir: paths.data });
-    const second = createMachineLocks({ profile: { root, id: 'home' }, dataDir: profilePaths(root, 'home').data });
+    const opened = createMachineLocks({ profile: { root, id: 'work' }, dataDir: paths.data });
+    const first = opened.locks;
+    const second = createMachineLocks({ profile: { root, id: 'home' }, dataDir: profilePaths(root, 'home').data }).locks;
     try {
+      expect(opened.outcome, 'the case it met').toBe('open');
       expect(first, 'a lock directory').toBeInstanceOf(SqliteMachineLocks);
       first.tryLock('desktop');
       expect(second.tryLock('desktop'), 'shared by the profiles of the machine').toBeUndefined();
@@ -535,10 +537,10 @@ describe('createMachineLocks', () => {
     const database = new DatabaseSync(join(directory, LEDGER_FILE));
     database.exec(`CREATE TABLE tree_nodes (id TEXT PRIMARY KEY); INSERT INTO tree_nodes VALUES ('root')`);
     database.close();
-    const warnings: string[] = [];
-    const locks = createMachineLocks({ profile: { root, id: 'work' }, dataDir: profilePaths(root, 'work').data, onError: (message) => warnings.push(message) });
-    expect(locks, 'alone').toBe(NO_MACHINE_LOCKS);
-    expect(warnings, 'told why').toEqual([expect.stringMatching(/not a ledger of the lock directory/)]);
+    const warnings: [string, string][] = [];
+    const opening = createMachineLocks({ profile: { root, id: 'work' }, dataDir: profilePaths(root, 'work').data, onError: (message, kind) => warnings.push([message, kind]) });
+    expect(opening, 'alone, and the open failed').toEqual({ locks: NO_MACHINE_LOCKS, outcome: 'open_failed' });
+    expect(warnings, 'told why, as a fault').toEqual([[expect.stringMatching(/not a ledger of the lock directory/), 'fault']]);
     const check = new DatabaseSync(join(directory, LEDGER_FILE), { readOnly: true });
     const tables = (check.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as { name: string }[]).map((row) => row.name);
     const applicationId = (check.prepare('PRAGMA application_id').get() as { application_id: number }).application_id;
@@ -550,11 +552,11 @@ describe('createMachineLocks', () => {
 
   it('marks its ledger so that it is known again, and keeps the lock directory apart from a profile named coord', () => {
     const root = profileRoot();
-    createMachineLocks({ profile: { root, id: 'work' }, dataDir: profilePaths(root, 'work').data }).dispose();
+    createMachineLocks({ profile: { root, id: 'work' }, dataDir: profilePaths(root, 'work').data }).locks.dispose();
     const check = new DatabaseSync(join(machineLockDirectory(root), LEDGER_FILE), { readOnly: true });
     expect((check.prepare('PRAGMA application_id').get() as { application_id: number }).application_id, 'the ledger mark').toBe(LEDGER_APPLICATION_ID);
     check.close();
-    const again = createMachineLocks({ profile: { root, id: 'coord' }, dataDir: profilePaths(root, 'coord').data });
+    const again = createMachineLocks({ profile: { root, id: 'coord' }, dataDir: profilePaths(root, 'coord').data }).locks;
     expect(again, 'opened again, by a profile whose id is coord').toBeInstanceOf(SqliteMachineLocks);
     expect(profilePaths(root, 'coord').data.startsWith(machineLockDirectory(root)), 'that profile\'s data lies elsewhere').toBe(false);
     again.dispose();
@@ -563,10 +565,11 @@ describe('createMachineLocks', () => {
   it('runs alone when the lock directory and the data directory overlap', () => {
     const root = profileRoot();
     const warnings: string[] = [];
-    const onError = (message: string): void => void warnings.push(message);
-    expect(createMachineLocks({ profile: { root, id: 'work' }, dataDir: join(machineLockDirectory(root), 'data'), onError }), 'data inside the lock directory').toBe(NO_MACHINE_LOCKS);
-    expect(createMachineLocks({ profile: { root, id: 'work' }, dataDir: root, onError }), 'the lock directory inside the data directory').toBe(NO_MACHINE_LOCKS);
-    expect(warnings, 'told twice').toHaveLength(2);
+    const onError = (message: string, kind: string): void => void warnings.push(kind);
+    const overlap = { locks: NO_MACHINE_LOCKS, outcome: 'overlap' };
+    expect(createMachineLocks({ profile: { root, id: 'work' }, dataDir: join(machineLockDirectory(root), 'data'), onError }), 'data inside the lock directory').toEqual(overlap);
+    expect(createMachineLocks({ profile: { root, id: 'work' }, dataDir: root, onError }), 'the lock directory inside the data directory').toEqual(overlap);
+    expect(warnings, 'told twice, as faults').toEqual(['fault', 'fault']);
     expect(existsSync(machineLockDirectory(root)), 'nothing created').toBe(false);
   });
 
@@ -574,10 +577,24 @@ describe('createMachineLocks', () => {
     const root = profileRoot();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
-      expect(createMachineLocks({ profile: { root, id: 'work' }, dataDir: root }), 'alone').toBe(NO_MACHINE_LOCKS);
+      expect(createMachineLocks({ profile: { root, id: 'work' }, dataDir: root }).locks, 'alone').toBe(NO_MACHINE_LOCKS);
       expect(warn, 'one warning').toHaveBeenCalledTimes(1);
     } finally {
       warn.mockRestore();
+    }
+  });
+
+  it('runs alone and says why when the open throws something that is not an error', () => {
+    const root = profileRoot();
+    const open = vi.spyOn(SqliteMachineLocks, 'open').mockImplementation(() => {
+      throw 'a thrown text';
+    });
+    try {
+      const warnings: string[] = [];
+      expect(createMachineLocks({ profile: { root, id: 'work' }, dataDir: profilePaths(root, 'work').data, onError: (message) => warnings.push(message) }), 'alone').toEqual({ locks: NO_MACHINE_LOCKS, outcome: 'open_failed' });
+      expect(warnings, 'the thrown text is in the warning').toEqual([expect.stringContaining('a thrown text')]);
+    } finally {
+      open.mockRestore();
     }
   });
 
@@ -585,8 +602,8 @@ describe('createMachineLocks', () => {
     const root = profileRoot();
     writeFileSync(machineLockDirectory(root), '');
     const warnings: string[] = [];
-    const locks: MachineLocks = createMachineLocks({ profile: { root, id: 'work' }, dataDir: profilePaths(root, 'work').data, onError: (message) => warnings.push(message) });
-    expect(locks, 'alone').toBe(NO_MACHINE_LOCKS);
+    const opening = createMachineLocks({ profile: { root, id: 'work' }, dataDir: profilePaths(root, 'work').data, onError: (message) => warnings.push(message) });
+    expect(opening, 'alone, and the open failed').toEqual({ locks: NO_MACHINE_LOCKS, outcome: 'open_failed' });
     expect(warnings, 'told why').toHaveLength(1);
   });
 });

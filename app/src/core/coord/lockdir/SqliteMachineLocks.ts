@@ -32,12 +32,25 @@ const NOTHING_ELSEWHERE: MachineElsewhere = { held: false, waiting: false, amoun
 /** What a read answers when the ledger cannot be read: everything is taken and someone waits. */
 const CAUTIOUS_ELSEWHERE: MachineElsewhere = { held: true, waiting: true, amount: Number.POSITIVE_INFINITY, outstanding: Number.POSITIVE_INFINITY };
 
+/**
+ * The kind of a report of the lock directory. `routine`: the instance mended it on its own (a new liveness file) or leaves it to
+ * the purge of another profile. `fault`: machine-wide locks are not what they should be until a later write commits (a lock let
+ * go, rows or a marker left for a later call, a liveness check that failed).
+ */
+export type MachineLocksReportKind = 'routine' | 'fault';
+
 export interface SqliteMachineLocksOptions {
   /** The lock directory, `<app root>/coord/`. Created with mode 0700. */
   readonly directory: string;
   readonly identity: MachineIdentity;
-  /** Hears the failures that the port answers on its own: a probe that could not read, a write left for a later call. */
-  readonly onError?: (message: string) => void;
+  /** Hears the failures that the port answers on its own: a probe that could not read, a write left for a later call. Busy errors are not reported. */
+  readonly onError?: (message: string, kind: MachineLocksReportKind) => void;
+  /**
+   * Called once when every `fault` has ended. A fault of a write ends at the first later ledger write that commits. A fault of the
+   * liveness check of an instance ends when a later check of that instance succeeds, or when the instance has no rows left in the
+   * ledger.
+   */
+  readonly onRecover?: () => void;
 }
 
 interface StoredRow {
@@ -64,7 +77,7 @@ const isBusy = (error: unknown): boolean => {
   return typeof code === 'number' && (code & 0xff) === 5;
 };
 
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+export const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /**
  * Narrows a file that SQLite created to mode 0600, and refuses a symbolic link put in its place. The file is never opened with
@@ -95,7 +108,12 @@ function narrowMode(path: string): void {
 export class SqliteMachineLocks implements MachineLocks {
   private readonly directory: string;
   private readonly identity: MachineIdentity;
-  private readonly onError: (message: string) => void;
+  private readonly onError: (message: string, kind: MachineLocksReportKind) => void;
+  private readonly onRecover: () => void;
+  /** A `fault` of a write was reported and no ledger write has committed since. */
+  private faulted = false;
+  /** The instances whose liveness check failed, until a check of them succeeds or their rows are gone. */
+  private readonly livenessFaults = new Set<string>();
   private live: DatabaseSync;
   private liveInode: number;
   private liveCheckedAt = 0;
@@ -121,19 +139,33 @@ export class SqliteMachineLocks implements MachineLocks {
     this.directory = options.directory;
     this.identity = options.identity;
     this.onError = options.onError ?? ((message) => console.warn(message));
+    this.onRecover = options.onRecover ?? (() => undefined);
     ensurePrivateDirectory(this.directory);
     const own = this.liveFile(this.identity.instanceId);
-    this.live = takeLiveness(own);
-    this.liveInode = lstatSync(own).ino;
-    this.liveCheckedAt = performance.now();
+    const existed = exists(own);
     try {
-      this.ledger = openLedger(join(this.directory, LEDGER_FILE));
+      this.live = takeLiveness(own);
     } catch (error) {
+      // A file that was there belongs to another instance with this id; one that this call made goes.
+      if (!existed) unlinkQuietly(own);
+      throw error;
+    }
+    let ledger: DatabaseSync | undefined;
+    try {
+      this.liveInode = lstatSync(own).ino;
+      this.liveCheckedAt = performance.now();
+      ledger = openLedger(join(this.directory, LEDGER_FILE));
+      this.ledger = ledger;
+      this.removeStrayLiveFiles();
+    } catch (error) {
+      // A failed open leaves no handle and no liveness file, so a retry loop leaks nothing.
+      for (const probe of this.probes.values()) probe.db.close();
+      this.probes.clear();
+      ledger?.close();
       this.live.close();
       unlinkQuietly(own);
       throw error;
     }
-    this.removeStrayLiveFiles();
   }
 
   tryLock(resourceId: ResourceId, expiresAt?: string): MachineBooking | undefined {
@@ -157,7 +189,7 @@ export class SqliteMachineLocks implements MachineLocks {
         rowId = this.insert(resourceId, 'lock', 1, expiresAt ?? null, null);
       });
     } catch (error) {
-      this.onError(`The lock of ${resourceId} was let go: its row could not be written (${messageOf(error)}).`);
+      this.report(`The lock of ${resourceId} was let go: its row could not be written (${messageOf(error)}).`, 'fault');
     }
     if (rowId === undefined) {
       lock.close();
@@ -274,7 +306,7 @@ export class SqliteMachineLocks implements MachineLocks {
       this.sql('DELETE FROM machine_entries WHERE instance_id = ?').run(this.identity.instanceId);
     } catch (error) {
       // The rows stay until another instance finds this one dead.
-      this.onError(`The rows of this instance stay for the purge of another profile (${messageOf(error)}).`);
+      this.report(`The rows of this instance stay for the purge of another profile (${messageOf(error)}).`, 'routine');
     }
     this.closeAll();
     unlinkQuietly(this.liveFile(this.identity.instanceId));
@@ -287,6 +319,55 @@ export class SqliteMachineLocks implements MachineLocks {
   abandon(): void {
     if (this.stopped) return;
     this.closeAll();
+  }
+
+  private report(message: string, kind: MachineLocksReportKind): void {
+    if (kind === 'fault') this.faulted = true;
+    this.onError(message, kind);
+  }
+
+  /** A failed liveness check of an instance: reported when the instance has no open fault, silent while the fault stays open. */
+  private livenessFault(instanceId: string, error: unknown): void {
+    if (this.livenessFaults.has(instanceId)) return;
+    this.livenessFaults.add(instanceId);
+    this.onError(`The liveness of instance ${instanceId} could not be checked (${messageOf(error)}); it counts as alive.`, 'fault');
+  }
+
+  /** A liveness check of an instance succeeded: it ends the fault of that instance. */
+  private livenessChecked(instanceId: string): void {
+    if (this.livenessFaults.delete(instanceId)) this.recoverWhenClear();
+  }
+
+  /** Ends the liveness faults of instances that have no rows in the ledger: no later sweep checks them, and no row waits on them. */
+  private dropLivenessFaultsWithoutRows(idsWithRows: readonly string[]): void {
+    let dropped = false;
+    for (const id of this.livenessFaults) {
+      if (idsWithRows.includes(id)) continue;
+      this.livenessFaults.delete(id);
+      dropped = true;
+    }
+    if (dropped) this.recoverWhenClear();
+  }
+
+  /** A ledger write committed: the first one after a fault of a write ends it. */
+  private committed(): void {
+    if (!this.faulted) return;
+    this.faulted = false;
+    this.recoverWhenClear();
+  }
+
+  private recoverWhenClear(): void {
+    if (this.faulted || this.livenessFaults.size > 0) return;
+    this.recovered();
+  }
+
+  /** The listener cannot turn a write that committed into a failed one. */
+  private recovered(): void {
+    try {
+      this.onRecover();
+    } catch (error) {
+      console.warn(`The recovery of the lock directory was not heard (${messageOf(error)}).`);
+    }
   }
 
   /** Starts a call: false once the instance stopped. Checks the own liveness file and writes what earlier calls could not. */
@@ -310,7 +391,7 @@ export class SqliteMachineLocks implements MachineLocks {
       inode = undefined;
     }
     if (inode === this.liveInode) return;
-    this.onError('The liveness file of this instance was gone or replaced; it takes a new one.');
+    this.report('The liveness file of this instance was gone or replaced; it takes a new one.', 'routine');
     this.live.close();
     unlinkQuietly(path);
     this.live = takeLiveness(path);
@@ -324,7 +405,7 @@ export class SqliteMachineLocks implements MachineLocks {
     try {
       this.ledger.exec('BEGIN IMMEDIATE');
     } catch (error) {
-      if (!isBusy(error)) this.onError(`Rows left for a later call stay pending (${messageOf(error)}).`);
+      if (!isBusy(error)) this.report(`Rows left for a later call stay pending (${messageOf(error)}).`, 'fault');
       return;
     }
     try {
@@ -340,8 +421,10 @@ export class SqliteMachineLocks implements MachineLocks {
       this.stallStarted = undefined;
     } catch (error) {
       if (this.ledger.isTransaction) this.ledger.exec('ROLLBACK');
-      if (!isBusy(error)) this.onError(`Rows left for a later call stay pending (${messageOf(error)}).`);
+      if (!isBusy(error)) this.report(`Rows left for a later call stay pending (${messageOf(error)}).`, 'fault');
+      return;
     }
+    this.committed();
   }
 
   private closeAll(): void {
@@ -388,18 +471,19 @@ export class SqliteMachineLocks implements MachineLocks {
     this.setTimeout(0);
     try {
       this.sql(sql).run(value, rowId);
-      return WRITTEN;
     } catch (error) {
       if (isBusy(error)) return BUSY;
       throw error;
     }
+    this.committed();
+    return WRITTEN;
   }
 
   private insertMarker(marker: Marker): void {
     try {
       if (this.write(() => (marker.rowId = this.insert(marker.resourceId, 'waiting', 0, null, marker.since)))) return;
     } catch (error) {
-      this.onError(`A waiting marker is left for a later call (${messageOf(error)}).`);
+      this.report(`A waiting marker is left for a later call (${messageOf(error)}).`, 'fault');
     }
     this.pendingMarkers.add(marker);
   }
@@ -425,7 +509,7 @@ export class SqliteMachineLocks implements MachineLocks {
     try {
       if (this.write(() => void this.sql('DELETE FROM machine_entries WHERE row_id = ?').run(rowId))) return;
     } catch (error) {
-      this.onError(`A row is left for a later call (${messageOf(error)}).`);
+      this.report(`A row is left for a later call (${messageOf(error)}).`, 'fault');
     }
     this.pendingDeletes.add(rowId);
   }
@@ -454,13 +538,15 @@ export class SqliteMachineLocks implements MachineLocks {
       this.setTimeout(spent ? 0 : TRY_WAIT_MS);
       try {
         run();
-        this.stallStarted = undefined;
-        return true;
       } catch (error) {
         if (!isBusy(error)) throw error;
         this.stallStarted ??= performance.now();
         if (spent) return false;
+        continue;
       }
+      this.stallStarted = undefined;
+      this.committed();
+      return true;
     }
   }
 
@@ -475,15 +561,21 @@ export class SqliteMachineLocks implements MachineLocks {
     return JSON.stringify(dead);
   }
 
+  /** The other instances that have rows in the ledger. */
+  private instancesWithRows(): string[] {
+    return (this.sql('SELECT DISTINCT instance_id FROM machine_entries WHERE instance_id <> ?').all(this.identity.instanceId) as { instance_id: string }[]).map((row) => row.instance_id);
+  }
+
   /** The other instances with rows that are dead. */
   private deadInstances(): string[] {
-    const ids = (this.sql('SELECT DISTINCT instance_id FROM machine_entries WHERE instance_id <> ?').all(this.identity.instanceId) as { instance_id: string }[]).map((row) => row.instance_id);
+    const ids = this.instancesWithRows();
     for (const [id, probe] of this.probes) {
       if (ids.includes(id)) continue;
       // The instance stopped in order and took its rows with it.
       probe.db.close();
       this.probes.delete(id);
     }
+    this.dropLivenessFaultsWithoutRows(ids);
     return ids.filter((id) => !this.isAlive(id));
   }
 
@@ -519,8 +611,11 @@ export class SqliteMachineLocks implements MachineLocks {
       try {
         lstatSync(path);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-        this.onError(`The liveness of instance ${instanceId} could not be checked (${messageOf(error)}); it counts as alive.`);
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          this.livenessChecked(instanceId);
+          return false;
+        }
+        this.livenessFault(instanceId, error);
         return true;
       }
       try {
@@ -529,18 +624,23 @@ export class SqliteMachineLocks implements MachineLocks {
         // `user_version` compiles without the schema, so it can be prepared while the owner holds the file; reading it needs the lock.
         probe = { db, read: db.prepare('PRAGMA user_version') };
       } catch (error) {
-        this.onError(`The liveness of instance ${instanceId} could not be checked (${messageOf(error)}); it counts as alive.`);
+        this.livenessFault(instanceId, error);
         return true;
       }
       this.probes.set(instanceId, probe);
     }
     try {
       probe.read.get();
-      return false;
     } catch (error) {
-      if (!isBusy(error)) this.onError(`The liveness of instance ${instanceId} could not be checked (${messageOf(error)}); it counts as alive.`);
+      if (!isBusy(error)) {
+        this.livenessFault(instanceId, error);
+        return true;
+      }
+      this.livenessChecked(instanceId);
       return true;
     }
+    this.livenessChecked(instanceId);
+    return false;
   }
 
   /** Liveness files of instances that died with no rows: removed once they are old enough not to belong to a starting instance. */
@@ -561,6 +661,7 @@ export class SqliteMachineLocks implements MachineLocks {
     }
     for (const probe of this.probes.values()) probe.db.close();
     this.probes.clear();
+    this.dropLivenessFaultsWithoutRows(this.instancesWithRows());
   }
 
   private liveFile(instanceId: string): string {
@@ -636,6 +737,16 @@ function openLedger(path: string): DatabaseSync {
     throw error;
   }
   return ledger;
+}
+
+/** Whether a file is at the path; a path that cannot be looked at counts as taken. */
+function exists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
 }
 
 function unlinkQuietly(path: string): void {

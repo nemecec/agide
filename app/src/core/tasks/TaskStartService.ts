@@ -147,6 +147,7 @@ export class TaskStartService implements TaskStarter {
         ...(claudeMd === undefined ? {} : { claudeMd }),
         ...(sourceFile === undefined ? {} : { sourceFile }),
         ...(plan.pr?.isCrossRepository === true ? { crossRepository: true } : {}),
+        ...(agent === undefined ? {} : { starterSessionId: agent.sessionId }),
       });
 
       const created = await commands.invoke(

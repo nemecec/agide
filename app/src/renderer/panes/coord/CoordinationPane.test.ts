@@ -44,8 +44,9 @@ const busyWorld = (): FakeCoordInitial => ({
   titles: { s1: 'Builder', s2: 'Tester', s3: 'Checker' },
 });
 
-async function mount(initial: FakeCoordInitial = busyWorld(), nodes = [sessionLeaf('leaf-1', 's1', 'Builder'), sessionLeaf('leaf-2', 's2', 'Tester'), sessionLeaf('leaf-3', 's3', 'Checker')]): Promise<void> {
+async function mount(initial: FakeCoordInitial = busyWorld(), nodes = [sessionLeaf('leaf-1', 's1', 'Builder'), sessionLeaf('leaf-2', 's2', 'Tester'), sessionLeaf('leaf-3', 's3', 'Checker')], lockdir?: unknown): Promise<void> {
   installed = installCoord(initial, nodes);
+  if (lockdir !== undefined) installed.api.respond('coord_lockdir_state', lockdir);
   rendered = await render(createElement(CoordinationPane, { instanceId: 'p1', config: {}, inputs: {} }));
   await vi.waitFor(() => expect(installed.coord.callsOf('resource_list').length, 'the first read').toBeGreaterThan(0));
   await flush();
@@ -509,5 +510,56 @@ describe('the History tab', () => {
     installed.coord.state.leases = installed.coord.state.leases.map((lease) => (lease.leaseId === holder.leaseId ? { ...lease, state: 'ended', endReason: 'max_hold', endedAt: NOW.toISOString() } : lease));
     await act(async () => installed.api.emit({ type: 'coord.lease_changed', leaseId: holder.leaseId, resourceIds: ['e2e-desktop'], state: 'ended', endReason: 'max_hold' }));
     await vi.waitFor(() => expect(textOf('coord-history-reason'), 'the ended lease').toBe('Hold ended'));
+  });
+});
+
+describe('the state of the machine-wide locks in the header', () => {
+  const nodes = [sessionLeaf('leaf-1', 's1', 'Builder')];
+  const SINCE = '2026-12-12T10:00:00.000Z';
+  const mark = (): HTMLElement | null => byId('coord-lockdir');
+
+  it('says in words that the locks are on', async () => {
+    await mount(busyWorld(), nodes, { available: true, localLeases: false });
+    expect(textOf('coord-lockdir'), 'the words of the header').toBe('Machine-wide locks on');
+    expect(byId('coord-lockdir')?.dataset.tone, 'no warning').toBe('neutral');
+  });
+
+  it('names an open that failed, an overlap and a fault in words', async () => {
+    const words: [string, string][] = [
+      ['open_failed', 'Machine-wide locks off, retrying'],
+      ['overlap', 'Machine-wide locks off'],
+      ['degraded', 'Machine-wide locks have a fault'],
+    ];
+    for (const [reason, label] of words) {
+      await mount(busyWorld(), nodes, { available: false, since: SINCE, reason, localLeases: false });
+      expect(textOf('coord-lockdir'), `the header for ${reason}`).toBe(label);
+      expect(mark()?.dataset.tone, `a warning for ${reason}`).toBe('warning');
+      await rendered?.unmount();
+      rendered = undefined;
+    }
+  });
+
+  it('says that leases from before the switch stay local while the locks are on', async () => {
+    await mount(busyWorld(), nodes, { available: true, localLeases: true });
+    expect(textOf('coord-lockdir'), 'the words of the header').toBe('Machine-wide locks on, some leases stay local');
+  });
+
+  it('shows no state until one is read, and none for an answer that is not a state', async () => {
+    await mount(busyWorld(), nodes, { available: 'yes' });
+    expect(mark(), 'no mark').toBeNull();
+    expect(byId('coord-pane'), 'the pane itself is shown').not.toBeNull();
+  });
+
+  it('follows the state: off, then on again', async () => {
+    await mount(busyWorld(), nodes, { available: true, localLeases: false });
+    await act(async () => installed.api.emit({ type: 'coord.lockdir_changed', available: false, since: SINCE, reason: 'open_failed', localLeases: false }));
+    expect(textOf('coord-lockdir'), 'the open failed').toBe('Machine-wide locks off, retrying');
+    await act(async () => installed.api.emit({ type: 'coord.lockdir_changed', available: true, localLeases: false }));
+    expect(textOf('coord-lockdir'), 'the locks came on').toBe('Machine-wide locks on');
+  });
+
+  it('holds no path and no e-mail address', async () => {
+    await mount(busyWorld(), nodes, { available: false, since: SINCE, reason: 'overlap', localLeases: true });
+    expect(textOf('coord-lockdir'), 'the words of the header').not.toMatch(/[/\\@]/);
   });
 });

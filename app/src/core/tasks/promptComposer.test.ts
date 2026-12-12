@@ -94,6 +94,21 @@ describe('initial prompt', () => {
     expect(prompt, 'cut note').toContain('Cut by Agide at the prompt limit.');
   });
 
+  it('asks a session started by another session to report its progress to that session by its id', () => {
+    const starterSessionId = 'starter-session-7';
+    const prompt = composePrompt({ source: { kind: 'prompt', text: 'Do it' }, author: { kind: 'agent', sessionTitle: 'Plan' }, workdir: {}, starterSessionId });
+    expect(prompt, 'the report paragraph with the starter id').toContain(
+      'Report your progress to the session that started you with message_send, to { "session": "starter-session-7" }: when you start the work, when you are blocked, and when you are finished. One line each, with a subject that starts with "progress:".',
+    );
+    expect(prompt.indexOf('Report your progress') < prompt.indexOf('Instruction from agent session'), 'before the instruction, so the cap never cuts it').toBe(true);
+  });
+
+  it('asks for no report when no session started the task', () => {
+    const prompt = composePrompt({ source: { kind: 'prompt', text: 'Do it' }, author: { kind: 'user' }, workdir: {} });
+    expect(prompt, 'no report paragraph').not.toContain('Report your progress');
+    expect(prompt, 'no message tool named').not.toContain('message_send');
+  });
+
   it('reads the default pull request fixture without throwing', () => {
     expect(() => composeTaskSourceFile(pullRequestSource, { ...info(), files: samplePullRequest().files.map((f) => f.path) }, 'n'), 'sample').not.toThrow();
   });

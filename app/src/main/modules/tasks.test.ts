@@ -181,6 +181,18 @@ describe('task start by an agent', () => {
     expect(modules.services.sessions.get(value.sessionId)?.permissionMode, 'caller mode by default').toBe('acceptEdits');
     expect(modules.services.tasks.startedBy(value.sessionId), 'the starting session is recorded').toBe((caller as { sessionId: string }).sessionId);
     expect(modules.services.tasks.startedBy((caller as { sessionId: string }).sessionId), 'the caller itself was started by the user').toBeUndefined();
+    const readOutput = (id: string): string => (modules.services.sessions as unknown as { readOutput(id: string): string }).readOutput(id);
+    await until(() => readOutput(value.sessionId).includes('echo:'), 'typed prompt echoed');
+    expect(readOutput(value.sessionId), 'the prompt asks for progress reports to the starting session').toContain(`to { "session": "${(caller as { sessionId: string }).sessionId}" }`);
+  });
+
+  it('asks for no progress report in a task the user started', async () => {
+    const modules = await start();
+    const result = await startTask(modules, { source: 'Review the build' });
+    const value = (result.ok ? result.value : undefined) as TaskStartResult;
+    const readOutput = (): string => (modules.services.sessions as unknown as { readOutput(id: string): string }).readOutput(value.sessionId);
+    await until(() => readOutput().includes('echo:'), 'typed prompt echoed');
+    expect(readOutput(), 'no report paragraph').not.toContain('Report your progress');
   });
 
   it('refuses a looser mode, bypass, a parent outside the folder and a repository the user never used', async () => {

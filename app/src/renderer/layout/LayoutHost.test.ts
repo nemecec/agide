@@ -144,6 +144,42 @@ describe('LayoutHost folder inbox tabs', () => {
 });
 
 
+describe('LayoutHost notices', () => {
+  const OPEN_FAILED_TEXT = 'Machine-wide locks are off. This profile cannot see leases of other profiles. Agide keeps trying to turn them on.';
+  const byId = (id: string): HTMLElement | null => rendered?.container.querySelector<HTMLElement>(`[data-testid="${id}"]`) ?? null;
+  const withIssue = (): LayoutViewState => ({ ...view('Inbox: Billing'), fileIssues: [{ path: '/instances/main', message: 'An unknown pane type.' }] }) as unknown as LayoutViewState;
+
+  it('shows the banner of the lock directory when the machine-wide locks are off at start, and it goes when the state clears', async () => {
+    fake.respond('coord_lockdir_state', { available: false, since: '2026-12-12T10:00:00.000Z', reason: 'open_failed', localLeases: false });
+    rendered = await render(createElement(LayoutHost));
+    await settle();
+    expect(byId('lockdir-banner')?.textContent, 'the banner with the words of the reason and Retry').toBe(`${OPEN_FAILED_TEXT}Retry`);
+    await act(async () => fake.emit({ type: 'coord.lockdir_changed', available: true, localLeases: false } as never));
+    await settle();
+    expect(byId('lockdir-banner'), 'the banner is gone when the state clears').toBeNull();
+  });
+
+  it('shows no banner of the lock directory while the locks work', async () => {
+    fake.respond('coord_lockdir_state', { available: true, localLeases: false });
+    rendered = await render(createElement(LayoutHost));
+    await settle();
+    expect(byId('lockdir-banner'), 'no banner').toBeNull();
+  });
+
+  it('shows the banner of the lock directory beside the notice of an invalid layout file, and each goes by its own', async () => {
+    fake.respond('layout_get', withIssue());
+    fake.respond('coord_lockdir_state', { available: false, since: '2026-12-12T10:00:00.000Z', reason: 'overlap', localLeases: false });
+    rendered = await render(createElement(LayoutHost));
+    await settle();
+    expect(byId('layout-error'), 'the layout notice').not.toBeNull();
+    expect(byId('lockdir-banner'), 'the lock directory banner').not.toBeNull();
+    await act(async () => byId('layout-error-dismiss')?.click());
+    expect(byId('layout-error'), 'the layout notice is dismissed').toBeNull();
+    expect(byId('lockdir-banner'), 'the lock directory banner stays').not.toBeNull();
+  });
+});
+
+
 /**
  * The layout as main holds it: one tab group with the main pane, an inbox and a swarm pane. `layout_apply` refuses a stale revision
  * and a read-only layout, and stores the tab in front under the next revision. The event that makes the window read the layout

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { COORD_COMMANDS, DEFAULT_COORD_SETTINGS, LEASE_COMMANDS, type CoordCommandId, type MachineLocks } from '../../core/coord/index';
 import { createMachineLocks } from '../../core/coord/lockdir/createMachineLocks';
+import { LOCKDIR_COMMANDS } from '../../core/coord/lockdir/lockdirCommands';
 import { toolsFrom } from '../../core/mcp/tools';
 import { DEFAULT_PROFILE_ID, FileProfileStore, profilePaths } from '../../core/profile/index';
 import { openStore } from '../../core/store/index';
@@ -100,6 +101,15 @@ describe('the coordination module in the real module graph', () => {
     }
   });
 
+  it('registers the commands of the machine lock state for the window only, and the allow rules of the message tools for launches', async () => {
+    app = await startAppModules({ dataDir: dir });
+    for (const id of Object.keys(LOCKDIR_COMMANDS)) expect(app.commands.get(id), `${id} is registered for the window and is no agent tool`).toMatchObject({ ui: {}, mcp: false });
+    expect(await app.commands.invoke('coord_lockdir_state', {}, ui), 'a profile without a lock directory runs alone and available').toEqual({ ok: true, value: { available: true, localLeases: false } });
+    expect(await app.commands.invoke('coord_lockdir_retry', {}, ui), 'nothing to retry').toEqual({ ok: true, value: { started: false } });
+    expect(toolsFrom(app.commands, 'app', 'default').map((tool) => tool.name), 'no agent tool').not.toContain('coord_lockdir_state');
+    expect(app.services.coord.lockdir.state(), 'the state of the service').toEqual({ available: true, localLeases: false });
+  });
+
   it('answers the reads of the user with the state of a new profile', async () => {
     app = await startAppModules({ dataDir: dir });
     const list = await app.commands.invoke('resource_list', {}, ui);
@@ -137,7 +147,7 @@ describe('the coordination module in the real module graph', () => {
     new FileProfileStore({ root, ownerId: DEFAULT_PROFILE_ID }).create({ id: DEFAULT_PROFILE_ID, name: 'Default', colour: '#5b7fa6' });
     const dbPath = join(dir, 'app.db');
     app = await startAppModules({ dbPath, dataDir: profilePaths(root, DEFAULT_PROFILE_ID).data, profile: { root, id: DEFAULT_PROFILE_ID } });
-    probe = createMachineLocks({ profile: { root, id: 'probe' }, dataDir: join(dir, 'probe-data') });
+    probe = createMachineLocks({ profile: { root, id: 'probe' }, dataDir: join(dir, 'probe-data') }).locks;
     for (const id of ['graph-desktop', 'graph-phone']) expect((await app.commands.invoke('resource_define', { definition: { id, title: id, kind: 'exclusive' } }, ui)).ok, `${id} defined`).toBe(true);
     expect(await app.commands.invoke('resource_acquire', { parts: [{ resourceId: 'graph-desktop', amount: 1 }], reason: 'graph test', waitSeconds: 0 }, ui), 'the user holds one').toMatchObject({ ok: true, value: { status: 'granted' } });
     await app.services.coord.appLeases.acquire('review-check', 'run-1', [{ resourceId: 'graph-phone', amount: 1 }], new AbortController().signal);

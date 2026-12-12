@@ -58,6 +58,8 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `browser_views_resume` | none | no | ok |
 | `browser_views_suspend` | none | no | ok |
 | `coord_lease_log` | bound | no | exempt: The user's history of holders. |
+| `coord_lockdir_retry` | bound | no | exempt: Only the user retries the machine locks. |
+| `coord_lockdir_state` | bound | no | exempt: The state of the machine locks is for the user's window. |
 | `coord_settings` | bound | no | exempt: The profile's coordination settings are the user's. |
 | `coord_settings_set` | bound | no | exempt: Only the user changes the coordination settings. |
 | `editor_settings` | bound | no | exempt: view settings of the user's editor; agents have no editor |

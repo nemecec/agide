@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { MachineIdentity } from '../machineLocks';
-import { SqliteMachineLocks } from './SqliteMachineLocks';
+import { SqliteMachineLocks, type MachineLocksReportKind } from './SqliteMachineLocks';
 
 /**
  * Lock directories of the tests: each in a temporary folder of its own, with the instances that stand for profile processes in
@@ -23,9 +23,21 @@ export class LockdirKit {
 
   /** The messages that the instances gave to `onError`. */
   readonly errors: string[] = [];
+  /** The kind of each message, in the same order. */
+  readonly kinds: MachineLocksReportKind[] = [];
+  /** How often the instances called `onRecover`. */
+  recoveries = 0;
 
   instance(directory: string, identity: Partial<MachineIdentity> & { readonly profileId: string }): SqliteMachineLocks {
-    const locks = SqliteMachineLocks.open({ directory, identity: { instanceId: randomUUID(), pid: process.pid, ...identity }, onError: (message) => this.errors.push(message) });
+    const locks = SqliteMachineLocks.open({
+      directory,
+      identity: { instanceId: randomUUID(), pid: process.pid, ...identity },
+      onError: (message, kind) => {
+        this.errors.push(message);
+        this.kinds.push(kind);
+      },
+      onRecover: () => void this.recoveries++,
+    });
     this.instances.push(locks);
     return locks;
   }
@@ -35,6 +47,8 @@ export class LockdirKit {
     for (const locks of this.instances.splice(0)) locks.abandon();
     for (const root of this.roots.splice(0)) rmSync(root, { recursive: true, force: true });
     this.errors.splice(0);
+    this.kinds.splice(0);
+    this.recoveries = 0;
   }
 }
 

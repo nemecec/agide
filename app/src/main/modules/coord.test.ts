@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -13,7 +13,10 @@ import { InMemoryNoticeDelivery, ScriptedDeliverySessions } from '../../core/inb
 import type { Notice, NoticeDelivery } from '../../core/inbox/delivery/types';
 import { SqliteInboxService } from '../../core/inbox/SqliteInboxService';
 import type { ProfileService, ProfileSettings, ResolvedProfile } from '../../core/profile/index';
+import { createMachineLocks, machineLockDirectory, type MachineLocksDeps, type MachineLocksOpening } from '../../core/coord/lockdir/createMachineLocks';
+import { LEDGER_FILE } from '../../core/coord/lockdir/SqliteMachineLocks';
 import { FakeSessionService } from '../../core/session/FakeSessionService';
+import { LaunchContributors, type LaunchContext } from '../../core/session/index';
 import type { SessionId, SessionInfo } from '../../core/session/types';
 import { openStore, type Database } from '../../core/store/index';
 import type { RuntimeEvent } from '../../core/swarm/runtime/types';
@@ -62,7 +65,17 @@ function appRoot(): string {
   return root;
 }
 
-function start(options: { readonly db?: Database; readonly profile?: ResolvedProfile; readonly free?: number; readonly statfs?: (path: string) => Promise<VolumeStats>; readonly dockerDf?: (signal: AbortSignal) => Promise<string> } = {}) {
+function start(
+  options: {
+    readonly db?: Database;
+    readonly profile?: ResolvedProfile;
+    readonly dataDir?: string;
+    readonly free?: number;
+    readonly statfs?: (path: string) => Promise<VolumeStats>;
+    readonly dockerDf?: (signal: AbortSignal) => Promise<string>;
+    readonly openMachineLocks?: (deps: MachineLocksDeps) => MachineLocksOpening;
+  } = {},
+) {
   const db = options.db ?? openStore(':memory:');
   dbs.push(db);
   const tree = new SqliteTreeService(db);
@@ -97,9 +110,10 @@ function start(options: { readonly db?: Database; readonly profile?: ResolvedPro
   const statfsCalls: string[] = [];
   let free = options.free ?? 40_000;
   const commands = new CommandRegistry();
+  const launch = new LaunchContributors();
   const handle = init(
-    { events: bus, commands, db, dataDir: '/nonexistent', ...(options.profile === undefined ? {} : { profile: options.profile }) },
-    { tree, profile, sessions, inbox, mcp: {} as AppMcpServer, delivery, agents, swarm, tasks: { startedBy: () => undefined } as unknown as TasksService },
+    { events: bus, commands, db, dataDir: options.dataDir ?? '/nonexistent', ...(options.profile === undefined ? {} : { profile: options.profile }) },
+    { tree, profile, sessions, inbox, mcp: {} as AppMcpServer, delivery, agents, swarm, tasks: { startedBy: () => undefined } as unknown as TasksService, launch },
     {
       clock,
       homeDir: '/home/u',
@@ -111,6 +125,7 @@ function start(options: { readonly db?: Database; readonly profile?: ResolvedPro
         }),
       dockerDf: options.dockerDf ?? (async () => ''),
       appStarted: () => 0,
+      ...(options.openMachineLocks === undefined ? {} : { openMachineLocks: options.openMachineLocks }),
     },
   );
   handles.push(handle);
@@ -122,7 +137,7 @@ function start(options: { readonly db?: Database; readonly profile?: ResolvedPro
     if (!result.ok) throw new Error(`${id}: ${result.error.code} ${result.error.message}`);
     return result.value;
   };
-  return { db, tree, inbox, sessions, clock, events, notices, profile, updates, coord, handle, runtime, folder, statfsCalls, setFree: (mib: number) => (free = mib), runtimeListeners, ui };
+  return { db, tree, inbox, sessions, clock, events, notices, profile, updates, coord, handle, runtime, folder, statfsCalls, setFree: (mib: number) => (free = mib), runtimeListeners, ui, launch };
 }
 
 const mcp = (sessionId: string, folderId: string): Caller & { kind: 'mcp' } => ({ kind: 'mcp', sessionId, folderId });
@@ -390,6 +405,138 @@ describe('the coordination module over the lock directory of the machine', () =>
       { holder_kind: 'session', end_reason: 'app_stopped' },
     ]);
     expect(rowsOfWork(), 'the rows of the profile went with it').toEqual([]);
+  });
+});
+
+/** An app root whose lock directory holds a file in the ledger's place that is not a database: the open fails until it goes. */
+function brokenLedger(): { readonly root: string; readonly ledger: string } {
+  const root = appRoot();
+  const directory = machineLockDirectory(root);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const ledger = join(directory, LEDGER_FILE);
+  writeFileSync(ledger, 'not a database, not a ledger either');
+  return { root, ledger };
+}
+
+const lockdirEvents = (m: ReturnType<typeof start>) => m.events.filter((event) => event.type === 'coord.lockdir_changed');
+
+describe('the coordination module and a lock directory that cannot open', () => {
+  it('gives the state set at init through coord_lockdir_state before any event, and announces the open of a later retry', async () => {
+    const { root, ledger } = brokenLedger();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const m = start({ profile: { root, id: 'work' } });
+      expect(await m.ui('coord_lockdir_state', {}), 'the state of the failed open').toEqual({ available: false, since: m.clock.now().toISOString(), reason: 'open_failed', localLeases: false });
+      expect(lockdirEvents(m), 'no event before the renderer subscribes').toEqual([]);
+      expect(warn.mock.calls.map(([message]) => String(message)), 'the reason is in the log').toEqual([expect.stringMatching(/not a database/)]);
+      unlinkSync(ledger);
+      await m.clock.advance(1_000);
+      expect(lockdirEvents(m), 'one event with the state only: no message and no path').toEqual([{ type: 'coord.lockdir_changed', available: true, localLeases: false }]);
+      expect(await m.ui('coord_lockdir_state', {}), 'available').toEqual({ available: true, localLeases: false });
+      expect(existsSync(ledger), 'the ledger is made').toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('retries at the press of Retry, and answers started only while the open failed', async () => {
+    const { root, ledger } = brokenLedger();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const m = start({ profile: { root, id: 'work' } });
+      expect(await m.ui('coord_lockdir_retry', {}), 'a retry that fails again').toEqual({ started: true });
+      expect(warn, 'the same message is not logged again').toHaveBeenCalledTimes(1);
+      unlinkSync(ledger);
+      expect(await m.ui('coord_lockdir_retry', {}), 'a retry that opens').toEqual({ started: true });
+      expect(lockdirEvents(m).at(-1), 'available').toMatchObject({ available: true });
+      expect(await m.ui('coord_lockdir_retry', {}), 'nothing to retry').toEqual({ started: false });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('keeps the leases held across the switch local: their renewal and release never reach the ledger, and new leases do', async () => {
+    const { root, ledger } = brokenLedger();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const work = start({ profile: { root, id: 'work' } });
+      for (const id of ['desktop', 'phone']) work.coord.resources.define({ id, title: id, kind: 'exclusive' });
+      const session = await work.sessions.create({ folderId: work.folder.id, cwd: '/nonexistent' });
+      const local = leaseOf(await acquire(work, session.id));
+      unlinkSync(ledger);
+      await work.clock.advance(1_000);
+      expect(lockdirEvents(work).at(-1), 'available, with a local lease').toEqual({ type: 'coord.lockdir_changed', available: true, localLeases: true });
+      const home = start({ profile: { root, id: 'home' } });
+      const rowsOfWork = () => home.coord.machine.entries().filter((entry) => entry.profileId === 'work').map((entry) => entry.resourceId);
+      expect(rowsOfWork(), 'the lease from before the switch is not in the ledger').toEqual([]);
+      work.coord.leases.renew(mcp(session.id, work.folder.id), local.leaseId, { minutes: 30 });
+      expect(rowsOfWork(), 'its renewal writes nothing').toEqual([]);
+      expect((await acquire(work, session.id, 'phone')).status, 'a new lease').toBe('granted');
+      expect(rowsOfWork(), 'the new lease is in the ledger').toEqual(['phone']);
+      work.coord.leases.release(mcp(session.id, work.folder.id), local.leaseId);
+      expect(rowsOfWork(), 'the release of the local lease touches no row').toEqual(['phone']);
+      expect(lockdirEvents(work).at(-1), 'no local lease is left').toEqual({ type: 'coord.lockdir_changed', available: true, localLeases: false });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('runs alone without a retry when the lock directory and the data directory overlap', async () => {
+    const root = appRoot();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const m = start({ profile: { root, id: 'work' }, dataDir: join(root, 'coord', 'data') });
+      expect(await m.ui('coord_lockdir_state', {}), 'overlap').toMatchObject({ available: false, reason: 'overlap' });
+      expect(await m.ui('coord_lockdir_retry', {}), 'nothing to retry').toEqual({ started: false });
+      await m.clock.advance(10 * MINUTE);
+      expect(lockdirEvents(m), 'no change').toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('sets degraded at a fault of the open lock directory, and clears it at the next write that commits', async () => {
+    let reports: Pick<MachineLocksDeps, 'onError' | 'onRecover'> = {};
+    const root = appRoot();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const m = start({ profile: { root, id: 'work' }, openMachineLocks: (deps) => ((reports = deps), createMachineLocks(deps)) });
+      reports.onError?.('a lock was let go', 'fault');
+      expect(lockdirEvents(m), 'degraded').toEqual([{ type: 'coord.lockdir_changed', available: false, since: m.clock.now().toISOString(), reason: 'degraded', localLeases: false }]);
+      await m.clock.advance(10 * MINUTE);
+      reports.onRecover?.();
+      expect(lockdirEvents(m).at(-1), 'available again').toEqual({ type: 'coord.lockdir_changed', available: true, localLeases: false });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('stops its retries at dispose', async () => {
+    const { root } = brokenLedger();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const m = start({ profile: { root, id: 'work' } });
+      await m.handle.dispose?.();
+      handles.splice(handles.indexOf(m.handle), 1);
+      expect(m.clock.pending, 'no timer after dispose').toBe(0);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe('the coordination module at the launch of a session', () => {
+  it('gives a PTY launch the allow rules of the message tools, and a stream-json launch none', async () => {
+    const m = start();
+    const contributor = m.launch.list().find((entry) => entry.id === 'coord-messages');
+    expect(contributor, 'registered on the launch contributors').toBeDefined();
+    const session = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
+    const contextOf = (launchPath: 'pty' | 'stream-json') => ({ session: { ...session, launchPath } }) as unknown as LaunchContext;
+    expect(await contributor?.contribute(contextOf('pty')), 'PTY').toEqual({ settings: { permissions: { allow: ['mcp__app__message_send', 'mcp__app__message_read', 'mcp__app__message_peers'] } } });
+    expect(await contributor?.contribute(contextOf('stream-json')), 'stream-json').toEqual({});
+    await m.handle.dispose?.();
+    handles.splice(handles.indexOf(m.handle), 1);
+    expect(m.launch.list().map((entry) => entry.id), 'unregistered at dispose').not.toContain('coord-messages');
   });
 });
 

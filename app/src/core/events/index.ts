@@ -3,6 +3,7 @@ import type { BlocksEvent } from '../blocks/types';
 import type { BrowserExtensionEvent } from '../browser/extensions/types';
 import type { BrowserEvent } from '../browser/types';
 import type { UiEvent } from '../commands/uiEvents';
+import type { LockdirEvent } from '../coord/lockdir/lockdirState';
 import type { CoordEvent } from '../coord/types';
 import type { AccessEvent } from '../access/types';
 import type { AskEvent } from '../inbox/askTypes';
@@ -53,6 +54,8 @@ export type AppEvent =
   | FileEvent
   /** `coord.*`: leases, figures, message counts and the names of changed settings, with no agent text (0050 section 5.9). */
   | CoordEvent
+  /** `coord.lockdir_changed`: the state of the machine lock directory, with no message text and no path (0051 section 9.1). */
+  | LockdirEvent
   /** `setup.changed` and `setup.github_login`: the status of the profile setup and the state of the in-app GitHub sign-in (0052). */
   | SetupEvent
   /** `quickbar.open` and `quickbar.settings_changed`: the quick command bar opens, or its setting changed (0053). */

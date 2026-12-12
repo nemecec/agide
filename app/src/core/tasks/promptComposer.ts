@@ -74,6 +74,13 @@ export interface PromptInput {
   /** Host path of `task-source.md` for a pull request. */
   readonly sourceFile?: string;
   readonly crossRepository?: boolean;
+  /** The session that started the task with `task_start`; the new session reports its progress to it. */
+  readonly starterSessionId?: string;
+}
+
+/** The paragraph that asks a task session to report its progress to the session that started it (0051 section 9.2). */
+export function progressReportParagraph(starterSessionId: string): string {
+  return `Report your progress to the session that started you with message_send, to { "session": "${starterSessionId}" }: when you start the work, when you are blocked, and when you are finished. One line each, with a subject that starts with "progress:".`;
 }
 
 const ORIGIN = {
@@ -124,6 +131,7 @@ export function composePrompt(input: PromptInput): string {
     if (input.crossRepository === true) lines.push(CROSS_REPOSITORY_INSTRUCTION);
     lines.push('');
   }
+  if (input.starterSessionId !== undefined) lines.push(progressReportParagraph(cleanLine(input.starterSessionId)), '');
   const wanted = source.kind === 'prompt' ? source.text : (input.instruction ?? '').trim() || DEFAULT_INSTRUCTION[source.kind];
   lines.push(heading);
   const head = cleanText(lines.join('\n')) + '\n';

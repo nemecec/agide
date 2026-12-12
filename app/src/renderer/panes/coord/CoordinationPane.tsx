@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Button } from '../../ui/Button';
-import { ACTION_ICONS, COORD_ICONS } from '../../ui/icons';
+import { Chip } from '../../ui/Chip';
+import { ACTION_ICONS, COORD_ICONS, TONE_ICONS } from '../../ui/icons';
 import { Menu } from '../../ui/Menu';
 import { Notice } from '../../ui/Notice';
 import { Tab, TabList, TabPanel, Tabs } from '../../ui/Tabs';
@@ -12,11 +13,13 @@ import { useTreeChoices } from '../settings/resources/useTreeChoices';
 import { coordCall, failureText, readSettings, setCoordSettings, type Outcome } from './coordCommands';
 import { holdable, USER_HOLD_REASON } from './coordModel';
 import { HistoryTab } from './HistoryTab';
+import { lockdirMark } from './lockdirModel';
 import { MessagesTab, type MessageActions } from './MessagesTab';
 import type { ResourceActions } from './ResourceDetail';
 import { ResourcesTab } from './ResourcesTab';
 import { useCoordPaneData } from './useCoordPaneData';
 import { reloadCoordResources, useCoordResources, useNow } from './useCoordResources';
+import { useLockdirState } from './useLockdirState';
 import './coord.css';
 
 type AcquireAnswer = { readonly status: 'granted' } | { readonly status: 'queued'; readonly lease: { readonly position?: number } } | { readonly status: 'refused'; readonly reason?: string; readonly message: string };
@@ -38,6 +41,7 @@ function refusalWords(reason: string | undefined, title: string, waits: boolean)
 export function CoordinationPane(_props: PaneProps) {
   const { resources, loaded, error } = useCoordResources();
   const data = useCoordPaneData();
+  const lockMark = lockdirMark(useLockdirState());
   const { folders } = useTreeChoices();
   const now = useNow();
   const [selected, setSelected] = useState<string | undefined>(undefined);
@@ -106,7 +110,10 @@ export function CoordinationPane(_props: PaneProps) {
   return (
     <div className="coord-pane" data-testid="coord-pane">
       <header className="coord-header">
-        <h2 className="coord-title">Resources</h2>
+        <div className="coord-heading">
+          <h2 className="coord-title">Resources</h2>
+          {lockMark === undefined ? null : <Chip tone={lockMark.tone} {...(lockMark.tone === 'warning' ? { icon: TONE_ICONS.warning.icon } : {})} label={lockMark.label} data-testid="coord-lockdir" />}
+        </div>
         <Toolbar aria-label="Resources" className="coord-toolbar">
           <ToolbarItem asChild>
             <Button size="sm" icon={ACTION_ICONS.add.icon} onClick={() => setDefining(true)} data-testid="coord-new">

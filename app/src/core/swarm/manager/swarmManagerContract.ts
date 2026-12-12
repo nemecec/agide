@@ -244,6 +244,25 @@ export function describeSwarmManagerContract(name: string, setup: () => Promise<
       expect(h.runtime.launches[1]?.firstMessage, 'with the message').toContain('/text again');
     });
 
+    it('tells a fresh agent that the task sessions it starts report to it, and leaves the message of a continued agent as it is', async () => {
+      const started = await h.manager.start({ definition: scratchSwarm([{ name: 'one', prompt: '/text first' }]) }, UI);
+      await until(started.swarmId, (s) => stateOf(s, 'one') === 'done', 'done');
+      const line = 'Task sessions that you start with task_start report their progress to you as messages. Read them with message_read and answer with replyTo.';
+      expect(h.runtime.launches[0]?.firstMessage, 'the fresh launch: the prompt, then the line').toBe(`/text first\n\n${line}`);
+      await h.manager.send(started.swarmId, { agent: 'one', message: '/text again' }, UI);
+      await until(started.swarmId, (s) => stateOf(s, 'one') === 'done' && h.runtime.launches.length === 2, 'done again');
+      expect(h.runtime.launches[1]?.firstMessage, 'the continued agent gets the message alone').toBe('/text again');
+    });
+
+    it('ends the first message of a fresh agent with a dependency with the line, after what the manager adds for the dependency', async () => {
+      const started = await h.manager.start({ definition: scratchSwarm([{ name: 'a', prompt: '/text a' }, { name: 'b', dependsOn: ['a'], prompt: '/text b' }]) }, UI);
+      await until(started.swarmId, (s) => s.state === 'done', 'swarm done');
+      const line = 'Task sessions that you start with task_start report their progress to you as messages. Read them with message_read and answer with replyTo.';
+      const message = h.runtime.launches.find((spec) => spec.title === 'b')?.firstMessage ?? '';
+      expect(message.startsWith('/text b'), 'the prompt first').toBe(true);
+      expect(message.endsWith(`\n\n${line}`), 'the line last').toBe(true);
+    });
+
     it('stops one agent and the whole swarm', async () => {
       const started = await h.manager.start(
         {

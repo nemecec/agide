@@ -32,6 +32,17 @@ import {
   type SwarmSummary,
 } from '../types';
 
+/**
+ * The line a fresh swarm agent gets after its prompt (0051 section 9.2): the task sessions it starts report to it. A continued
+ * agent's message is the user's and gets nothing.
+ */
+export const SWARM_REPORTS_LINE = 'Task sessions that you start with task_start report their progress to you as messages. Read them with message_read and answer with replyTo.';
+
+/** The first message of a fresh launch: the prompt and the reports line. */
+export function withReportsLine(prompt: string): string {
+  return `${prompt}\n\n${SWARM_REPORTS_LINE}`;
+}
+
 /** Folders for swarms. The persistent manager uses the tree; the in-memory one keeps its own parent map. */
 export interface SwarmFolders {
   create(title: string, parentId: NodeId | null): NodeId;
@@ -387,7 +398,7 @@ export class InMemorySwarmManager implements SwarmManager {
   private async launch(swarm: SwarmEntry, agent: AgentEntry): Promise<void> {
     const resume = agent.resumeWith;
     const sessionId = agent.sessionId ?? this.newId();
-    const spec = this.launchSpec(swarm, agent, sessionId, resume ?? agent.spec.prompt);
+    const spec = this.launchSpec(swarm, agent, sessionId, resume ?? withReportsLine(agent.spec.prompt));
     agent.sessionId = sessionId;
     agent.resumeWith = undefined;
     agent.startedAt ??= this.iso();

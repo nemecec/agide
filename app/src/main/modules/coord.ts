@@ -18,14 +18,17 @@ import { SessionLeaseService } from '../../core/coord/leases/SessionLeaseService
 import { BackgroundTaskCounts, coordSessionsOf } from '../../core/coord/leases/sessionPorts';
 import { SqliteLeaseLog } from '../../core/coord/leases/SqliteLeaseLog';
 import { migrateCoord, SqliteResourceStore, type ResourceStore } from '../../core/coord/leases/SqliteResourceStore';
-import { createMachineLocks } from '../../core/coord/lockdir/createMachineLocks';
+import { createMachineLocks, type MachineLocksDeps, type MachineLocksOpening } from '../../core/coord/lockdir/createMachineLocks';
+import { registerLockdirCommands } from '../../core/coord/lockdir/lockdirCommands';
+import { LockdirService } from '../../core/coord/lockdir/LockdirService';
 import { createMessageHandlers } from '../../core/coord/messages/createMessageHandlers';
 import { createMessageService } from '../../core/coord/messages/createMessageService';
+import { MessageLaunchContributor } from '../../core/coord/messages/messageLaunchContributor';
 import type { InboxService, NoticeDelivery } from '../../core/inbox/index';
 import { hostTools } from '../../core/isolation/hostTools';
 import type { AppMcpServer } from '../../core/mcp/index';
 import type { ProfileService } from '../../core/profile/index';
-import type { SessionService } from '../../core/session/index';
+import type { LaunchContributors, SessionService } from '../../core/session/index';
 import type { TasksService } from '../../core/tasks/index';
 import type { TreeService } from '../../core/tree/index';
 import type { ModuleContext, ModuleHandle } from '../context';
@@ -50,6 +53,8 @@ export interface CoordDeps {
   readonly swarm: SwarmModuleService;
   /** The task starts, from which the message facts take a session's parent (`startedBy`). */
   readonly tasks: TasksService;
+  /** The allow rules of the message tools at each PTY launch. */
+  readonly launch: LaunchContributors;
 }
 
 export interface CoordModuleService {
@@ -61,6 +66,8 @@ export interface CoordModuleService {
   readonly machine: MachineLocks;
   /** The resource definitions of the profile. */
   readonly resources: ResourceStore;
+  /** The state of the lock directory, its retries and the machine locks it swaps in when it opens. */
+  readonly lockdir: LockdirService;
 }
 
 /** What the module reads from the machine; the tests replace it. */
@@ -68,6 +75,8 @@ export interface CoordIo extends MeasureIo {
   readonly clock: CoordClock;
   /** The folder of the built-in `disk-home`. */
   readonly homeDir: string;
+  /** Opens the lock directory of the machine; default `createMachineLocks`. */
+  readonly openMachineLocks?: (deps: MachineLocksDeps) => MachineLocksOpening;
 }
 
 /** Real time, with timers that do not keep the process alive. */
@@ -97,13 +106,16 @@ function systemIo(agents: AgentsService): CoordIo {
  * posts inbox items, reads the app-started count of agents and the swarm runtime, and must exist before review, whose check
  * executor books through `appLeases`. It runs migration 1 of module `coord` (the resource, lease log and message tables) before
  * it builds anything, then builds the stored definitions (which write the built-in resources once), the lease log, the measurer,
- * whose first disk readings run in the background, the lock directory (`createMachineLocks`), the lease service over the
+ * whose first disk readings run in the background, the lock directory (`LockdirService` over `createMachineLocks`, which retries an
+ * open that failed and swaps the lock directory in when it opens), the lease service over the
  * sessions and the message service (`createMessageService`). A request for a disk resource waits for the first reading, which
  * the lease service's sweep picks up. Session ends end leases; a stream-json session's `background_tasks` events give its count
  * for the idle rule; a removed folder takes its resources with it, and a removed leaf leaves the trusted senders. A sweep timer
- * polls the figures and checks the alerts. Dispose runs in reverse: the timer stops; the measurer stops a Docker run and returns
+ * polls the figures and checks the alerts. PTY launches get the allow rules of the message tools (`MessageLaunchContributor`). The
+ * state of the lock directory reaches the window through `coord_lockdir_state` and `coord.lockdir_changed`. Dispose runs in
+ * reverse: the timer stops; the measurer stops a Docker run and returns
  * the polls that wait for a disk reading; the commands go; the lease service ends the app holders and writes every lease that has
- * not ended to the history as ended `app_stopped`; the message service returns its waiting reads; the subscriptions go. Swarm
+ * not ended to the history as ended `app_stopped`; the retries of the lock directory stop; the message service returns its waiting reads; the subscriptions go. Swarm
  * disposes after this module.
  */
 export function init(ctx: ModuleContext, deps: CoordDeps, io: CoordIo = systemIo(deps.agents)): ModuleHandle<CoordModuleService> {
@@ -120,7 +132,12 @@ export function init(ctx: ModuleContext, deps: CoordDeps, io: CoordIo = systemIo
   const backgroundTasks = new BackgroundTaskCounts();
   const measurer = new CoordMeasurer({ clock: io.clock, resources, io, emit: (event) => ctx.events.emit(event) });
   void measurer.pollDisks();
-  const machine = createMachineLocks({ dataDir: ctx.dataDir, ...(ctx.profile === undefined ? {} : { profile: ctx.profile }) });
+  const openMachineLocks = io.openMachineLocks ?? createMachineLocks;
+  const lockdir = new LockdirService({
+    clock: io.clock,
+    open: (reports) => openMachineLocks({ dataDir: ctx.dataDir, ...(ctx.profile === undefined ? {} : { profile: ctx.profile }), onError: reports.onError, onRecover: reports.onRecover }),
+  });
+  const machine = lockdir.machine;
   const folderWithin = (folderId: string, ancestorId: string): boolean => folderId === ancestorId || deps.tree.isWithin(folderId, ancestorId);
   const sessions = coordSessionsOf({ session: (id) => deps.sessions.get(id), folderWithin, streamTasks: (id) => backgroundTasks.get(id) });
   const leases = new SessionLeaseService({ clock: io.clock, settings, resources, sessions, delivery: deps.delivery, measurer, machine, log });
@@ -139,6 +156,9 @@ export function init(ctx: ModuleContext, deps: CoordDeps, io: CoordIo = systemIo
       if (event.type === 'coord.lease_changed' && (event.state === 'held' || event.state === 'ended') && event.resourceIds.some((id) => resources.get(id)?.measure.source === 'disk')) void measurer.pollDisks();
     }),
     messages.subscribe((event) => ctx.events.emit(event)),
+    lockdir.subscribe((state) => ctx.events.emit({ type: 'coord.lockdir_changed', ...state })),
+    deps.launch.register(new MessageLaunchContributor()),
+    registerLockdirCommands(ctx.commands, lockdir),
     resources.subscribe((event) => {
       // The leases of a removed definition end in the same step as the removal.
       if (event.type === 'removed') leases.resourceRemoved(event.resourceId);
@@ -176,12 +196,13 @@ export function init(ctx: ModuleContext, deps: CoordDeps, io: CoordIo = systemIo
   const sweep = new CoordSweep({ clock: io.clock, settings, measurer, alerts, leases });
   sweep.start();
   return {
-    service: { leases, appLeases: leases.app, messages, machine, resources },
+    service: { leases, appLeases: leases.app, messages, machine, resources, lockdir },
     dispose: () => {
       sweep.stop();
       measurer.dispose();
       unregister();
       leases.dispose();
+      lockdir.dispose();
       messages.dispose();
       for (const off of offs) off();
     },

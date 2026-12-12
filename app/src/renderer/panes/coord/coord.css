@@ -14,6 +14,13 @@
   justify-content: space-between;
   gap: var(--agide-space-3);
 }
+.coord-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--agide-space-2);
+  min-width: 0;
+}
 .coord-title {
   margin: 0;
   font-size: var(--agide-type-title-size);
