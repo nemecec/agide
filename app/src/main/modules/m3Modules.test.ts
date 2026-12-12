@@ -1,29 +1,36 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppEvent } from '../../core/events/index';
 import { startAppModules, type AppModules } from '../appForTests';
 
+let home: string;
 let dir: string;
 let app: AppModules | undefined;
 const saved = { ...process.env };
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'm3-modules-'));
-  delete process.env['CLAUDE_CONFIG_DIR'];
+  home = mkdtempSync(join(tmpdir(), 'm3-modules-'));
+  dir = join(home, 'data');
+  mkdirSync(dir);
+  process.env['HOME'] = home;
+  process.env['CLAUDE_CONFIG_DIR'] = join(home, 'config');
   delete process.env['AGIDE_PERMISSION_MODE'];
 });
 afterEach(async () => {
   await app?.close();
   app = undefined;
   process.env = { ...saved };
-  rmSync(dir, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true });
 });
 
 describe('milestone 3 modules in the real module graph', () => {
   it('provide every service in the documented order', async () => {
     app = await startAppModules({ dataDir: dir });
+    expect(app.services.profile.settings().claudeConfig).toEqual({ mode: 'directory', path: join(home, 'config') });
+    expect(process.env['HOME']).toBe(home);
+    expect(await app.commands.invoke('import_log', {}, { kind: 'ui' }), 'import history is ready with the profile services').toEqual({ ok: true, value: { rows: [] } });
     expect(Object.keys(app.services), 'service order').toEqual(['profile', 'tree', 'mcp', 'hooks', 'permissions', 'sessions', 'layout', 'theme', 'inbox', 'delivery', 'ask', 'access', 'browser', 'extensions', 'agents', 'tasks', 'swarm', 'coord', 'review', 'notes', 'mounts', 'files', 'setup']);
   });
 

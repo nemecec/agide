@@ -1,0 +1,159 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { nodeClaudeFs, type ClaudeFs } from '../../core/claudefs/index';
+import { notBuiltHandlers } from '../../core/commands/commandTable';
+import { CommandError } from '../../core/commands/types';
+import { IMPORT_COMMANDS, registerImportCommands } from '../../core/import/commands';
+import { createImportHandlers, profileTarget } from '../../core/import/handlers';
+import { ImportLogOpenError, openImportLog } from '../../core/import/log';
+import type { SourceHandlers } from '../../core/import/sourceHandlers';
+import { createImportPlacesStore, createSourceFinder, createSourceHandlers, createTranscriptScanner, readSourceAccount, type SourceHandlerDeps } from '../../core/import/sources/index';
+import type { ReadClaudeLocation } from '../../core/import/types';
+import { ImportWorker, type ImportWorkerDeps } from '../../core/import/worker/ImportWorker';
+import { JobError, type ImportSources } from '../../core/import/worker/transcript';
+import { claudeConfigDirOf, profilePaths, readClaudeLocation, type ProfileService } from '../../core/profile/index';
+import { projectFolderOf, type SessionService } from '../../core/session/index';
+import type { TreeService } from '../../core/tree/index';
+import type { ModuleContext, ModuleHandle } from '../context';
+import type { SessionModuleHandle } from './session';
+
+export interface ImportSourceBindings extends ImportSources {
+  sourceHandlers: SourceHandlers & { dispose?(): void };
+}
+
+export interface ImportsDeps {
+  profile: ProfileService;
+  tree: TreeService;
+  sessions: SessionService;
+  createSessionWithLeaf: SessionModuleHandle['createSessionWithLeaf'];
+  home?: string;
+  fs?: ClaudeFs;
+  now?: () => number;
+  every?: ImportWorkerDeps['every'];
+  createSources?(inputs: SourceHandlerDeps): ImportSourceBindings;
+}
+
+export function importSources(inputs: SourceHandlerDeps): ImportSourceBindings {
+  const finder = createSourceFinder(inputs);
+  return {
+    fs: inputs.fs,
+    finder,
+    places: createImportPlacesStore(inputs),
+    scanner: createTranscriptScanner(inputs, finder),
+    sourceFolder: source => finder.details(source)?.folder,
+    sourceHandlers: createSourceHandlers(inputs),
+  };
+}
+
+function disabled(ctx: ModuleContext, error: ImportLogOpenError): ModuleHandle<undefined> {
+  const fail = () => { throw new CommandError('refused', error.message, { reason: error.reason }); };
+  const handlers = { ...notBuiltHandlers(IMPORT_COMMANDS), ...Object.fromEntries(Object.keys(IMPORT_COMMANDS).filter(id => id.startsWith('import_')).map(id => [id, fail])) };
+  return { service: undefined, dispose: registerImportCommands(ctx.commands, handlers) };
+}
+
+export function init(ctx: ModuleContext, options: ImportsDeps): ModuleHandle<undefined> {
+  const { profile, tree, sessions } = options;
+  const root = ctx.profile?.root ?? ctx.dataDir;
+  const home = options.home ?? homedir();
+  const fs = options.fs ?? nodeClaudeFs;
+  const now = options.now ?? Date.now;
+  let log;
+  try {
+    log = openImportLog(root, () => new Date(now()));
+  } catch (error) {
+    if (error instanceof ImportLogOpenError) return disabled(ctx, error);
+    throw error;
+  }
+
+  const read: ReadClaudeLocation = (rootPath, id) => {
+    if (ctx.profile || id !== profile.id) return readClaudeLocation(rootPath, id);
+    const { claudeConfig, isolation } = profile.settings();
+    return { ok: true, claudeConfig, provider: isolation.provider };
+  };
+  const target = (id: string) => profileTarget(root, id, home, read, claudeConfigDirOf);
+  const loginEmail = (id: string) => {
+    const folder = target(id).folder;
+    return folder ? readSourceAccount(fs, home, fs.realpath(folder) ?? folder)?.email : undefined;
+  };
+  const sessionIndex = () => new Map(sessions.list().map(session => [session.id.toLowerCase(), session]));
+  const sessionMembership: SourceHandlerDeps['sessionMembership'] = profileId => {
+    if (profileId !== profile.id) return () => false;
+    const index = sessionIndex();
+    return id => index.has(id.toLowerCase());
+  };
+  let deps: ImportSourceBindings | undefined;
+  let unregister: (() => void) | undefined;
+  try {
+    deps = (options.createSources ?? importSources)({
+      fs, home, importsDir: join(root, 'imports'), importedIds: ids => log.importedIds(ids), targetLogin: loginEmail,
+      profileFolders: () => profile.store.list().flatMap(({ id }) => {
+        const location = read(root, id);
+        if (!location.ok || location.claudeConfig.mode !== 'directory') return [];
+        const path = claudeConfigDirOf(location, { home, profileData: profilePaths(root, id).data });
+        return path ? [{ profileId: id, path }] : [];
+      }),
+      profileOfFolder: folder => profile.store.list().find(({ id }) => {
+        const path = target(id).folder;
+        return path !== undefined && fs.realpath(path) === folder;
+      })?.id,
+      providerOf: id => {
+        const location = read(root, id);
+        return location.ok ? location.provider : undefined;
+      },
+      profileId: profile.id, ownFolder: () => target(profile.id).folder,
+      sessionMembership,
+      chooseDirectory: () => {
+        const desktop = ctx.desktop;
+        return desktop && 'chooseDirectory' in desktop && typeof desktop.chooseDirectory === 'function' ? desktop.chooseDirectory() : Promise.resolve(undefined);
+      },
+    });
+    const worker = new ImportWorker({
+      ...deps, log, profileId: profile.id, target, projectFolderOf, now,
+      createSessionWithLeaf: options.createSessionWithLeaf,
+      storedSessions: () => {
+        const index = sessionIndex();
+        return id => {
+          const session = index.get(id.toLowerCase());
+          if (!session) return undefined;
+          const leaf = tree.children(session.folderId).find(n => n.kind === 'leaf' && n.surfaceType === 'claude-session' && n.surfaceId === session.id);
+          return { ...(session.importId && { importId: session.importId }), ...(leaf && { leafId: leaf.id }) };
+        };
+      },
+      selectFolder: row => {
+        const folderId = log.folderFor(row, () => tree.createFolder({ title: row.folderTitle ?? 'Imported' }).id);
+        if (tree.get(folderId)?.kind !== 'folder') throw new JobError('folder_gone');
+        return folderId;
+      },
+      publish: event => ctx.events.emit(event),
+      every: options.every ?? ((ms, fn) => {
+        const timer = setInterval(fn, ms);
+        timer.unref();
+        return () => clearInterval(timer);
+      }),
+    });
+    const ownHandlers = createImportHandlers({
+      sources: deps, log, profileId: profile.id, profiles: () => profile.store.list(), target, loginEmail, sessionMembership,
+      folderExists: id => tree.get(id)?.kind === 'folder',
+      changed: (ids, wake) => {
+        worker.changed(ids);
+        if (wake) void worker.requestWork();
+      },
+    });
+    unregister = registerImportCommands(ctx.commands, { ...notBuiltHandlers(IMPORT_COMMANDS), ...deps.sourceHandlers, ...ownHandlers });
+    void worker.start();
+    const sourceHandlers = deps.sourceHandlers;
+    return {
+      service: undefined,
+      dispose: async () => {
+        unregister?.();
+        sourceHandlers.dispose?.();
+        try { await worker.dispose(); } finally { log.close(); }
+      },
+    };
+  } catch (error) {
+    unregister?.();
+    deps?.sourceHandlers.dispose?.();
+    log.close();
+    throw error;
+  }
+}

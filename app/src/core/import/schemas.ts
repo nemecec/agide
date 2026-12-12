@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { profileDefinitionSchema, profileIdSchema } from '../profile/schemas';
-import { IMPORT_BATCH_MAX, PAGE, REFS_PER_SESSION } from './types';
+import { IMPORT_BATCH_MAX, IMPORT_TOOLTIP_MAX, PAGE, REFS_PER_SESSION } from './types';
 
 const text = z.string().max(4096);
 const id = z.string().min(1).max(128);
@@ -32,7 +32,9 @@ export const importSourceSchema = z.strictObject({
   kind: z.enum(['claude', 'desktop']),
   folderName: text,
   account: account.extend({ accountUuid: z.string().uuid() }).optional(),
+  accountNote: z.literal('link').optional(),
   sessionCount: count,
+  incomplete: z.literal(true).optional(),
   profileId: profileIdSchema.optional(),
 });
 const history = z.strictObject({ at: text, targetProfileId: profileIdSchema, state });
@@ -49,6 +51,8 @@ export const importCandidateSchema = z.strictObject({
   sizeBytes: count,
   account: account.optional(),
   accountFrom: z.enum(['desktop', 'folder']),
+  otherSourceIds: z.array(sourceId).max(IMPORT_TOOLTIP_MAX).optional(),
+  priorCliSessionIds: z.array(z.string().uuid()).max(IMPORT_TOOLTIP_MAX).optional(),
   archived: z.boolean().optional(),
   maybeRunning: z.boolean(),
   imports: z.array(history).max(unpagedListMax),

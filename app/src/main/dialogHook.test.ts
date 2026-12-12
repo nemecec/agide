@@ -22,3 +22,11 @@ describe('the quiet dialogs of notes and mounts', () => {
     expect(state.reveals, 'the revealed path').toEqual(['/a/b.md']);
   });
 });
+
+it('records and answers the import directory picker', async () => {
+  const { desktop, state } = createQuietDialogs();
+  state.answers.push('/source');
+  expect(await desktop.chooseDirectory()).toBe('/source');
+  expect(await desktop.chooseDirectory()).toBeUndefined();
+  expect(state.calls).toEqual([{ dialog: 'directory' }, { dialog: 'directory' }]);
+});

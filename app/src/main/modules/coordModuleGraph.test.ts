@@ -34,18 +34,23 @@ vi.mock('./swarm', async (importOriginal) => inits.recorded('swarm', await impor
 vi.mock('./coord', async (importOriginal) => inits.recorded('coord', await importOriginal<typeof import('./coord')>()));
 vi.mock('./review', async (importOriginal) => inits.recorded('review', await importOriginal<typeof import('./review')>()));
 
+vi.mock('./imports', async (importOriginal) => inits.recorded('imports', await importOriginal<typeof import('./imports')>()));
+
 let dir: string;
 let app: AppModules | undefined;
 let probe: MachineLocks | undefined;
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'coord-graph-'));
+  vi.stubEnv('HOME', dir);
+  vi.stubEnv('CLAUDE_CONFIG_DIR', join(dir, 'config'));
 });
 afterEach(async () => {
   await app?.close();
   app = undefined;
   probe?.dispose();
   probe = undefined;
+  vi.unstubAllEnvs();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -80,7 +85,7 @@ describe('the coordination module in the real module graph', () => {
   it('starts after session and swarm and before review', async () => {
     inits.order.length = 0;
     app = await startAppModules({ dataDir: dir });
-    expect(inits.order, 'the order in which the modules ran their init').toEqual(['session', 'swarm', 'coord', 'review']);
+    expect(inits.order, 'the order in which the modules ran their init').toEqual(['session', 'swarm', 'coord', 'review', 'imports']);
   });
 
   it('lists the built-in resources that are on by default for the user', async () => {
@@ -146,7 +151,8 @@ describe('the coordination module in the real module graph', () => {
     const root = join(dir, 'app-root');
     new FileProfileStore({ root, ownerId: DEFAULT_PROFILE_ID }).create({ id: DEFAULT_PROFILE_ID, name: 'Default', colour: '#5b7fa6' });
     const dbPath = join(dir, 'app.db');
-    app = await startAppModules({ dbPath, dataDir: profilePaths(root, DEFAULT_PROFILE_ID).data, profile: { root, id: DEFAULT_PROFILE_ID } });
+    app = await startAppModules({ dbPath, dataDir: profilePaths(root, DEFAULT_PROFILE_ID).data, profile: { root, id: DEFAULT_PROFILE_ID },
+      setup: { home: dir, accountHome: dir, runners: { claude: async () => ({ ok: false }), gh: async () => ({ ok: false }) } } });
     probe = createMachineLocks({ profile: { root, id: 'probe' }, dataDir: join(dir, 'probe-data') }).locks;
     for (const id of ['graph-desktop', 'graph-phone']) expect((await app.commands.invoke('resource_define', { definition: { id, title: id, kind: 'exclusive' } }, ui)).ok, `${id} defined`).toBe(true);
     expect(await app.commands.invoke('resource_acquire', { parts: [{ resourceId: 'graph-desktop', amount: 1 }], reason: 'graph test', waitSeconds: 0 }, ui), 'the user holds one').toMatchObject({ ok: true, value: { status: 'granted' } });

@@ -45,3 +45,10 @@ describe('the dialogs of notes and mounts', () => {
     expect(shown, 'only the absolute path was shown').toEqual(['/vault/a.md']);
   });
 });
+
+it('chooses a directory for session import', async () => {
+  const { calls, methods } = rig({ path: '/source' });
+  expect(await methods.chooseDirectory()).toBe('/source');
+  expect(calls[0]?.options).toMatchObject({ title: expect.stringMatching(/import/i), properties: ['openDirectory'] });
+  expect(await rig().methods.chooseDirectory()).toBeUndefined();
+});

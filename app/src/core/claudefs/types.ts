@@ -1,7 +1,9 @@
-import type { CopyFs, FsStat } from '../setup/copy/index';
-import type { ReadJson } from '../setup/copy/claudeJson';
+import type { CopyFs, FsStat } from './fsPort';
+import type { ReadJson } from './claudeJson';
 
 export interface ClaudeFs extends CopyFs {
+  readonly currentUid: number;
+  entriesNoFollow(path: string): Iterable<string>;
   lstatFull(path: string): (FsStat & { uid: number; mtimeMs: number }) | undefined;
   /** Open with O_NOFOLLOW and O_NONBLOCK. Read only a regular file owned by the current user. */
   readRange(path: string, offset: number, length: number): Uint8Array | undefined;

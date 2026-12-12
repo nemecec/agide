@@ -61,7 +61,7 @@ describe('buildSrtSettings', () => {
       const { denyRead } = buildSrtSettings({ ...base, profileDatabase: join(dir, 'profiles', 'p1', 'data', 'app.db'), profilesDirectory: join(dir, 'profiles') }).filesystem;
       const patterns = (root: string): string[] => ['app.db', 'app.db-wal', 'app.db-shm', 'app.db-journal'].map((name) => join(root, 'profiles', '*', 'data', name));
       expect(denyRead, 'a pattern for each file of a database of any profile, under the spelling given and under the real directory').toEqual(expect.arrayContaining([...patterns(dir), ...patterns(realpathSync(dir))]));
-      expect(buildSrtSettings({ ...base, profilesDirectory: join(dir, 'profiles') }).filesystem.denyRead, 'no pattern without the name of the database').toEqual([]);
+      expect(buildSrtSettings({ ...base, profilesDirectory: join(dir, 'profiles') }).filesystem.denyRead, 'imports are protected without a database name').toEqual(expect.arrayContaining([join(dir, 'imports')]));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -98,6 +98,18 @@ describe('buildSrtSettings', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('denies access to the import log under both spellings of the app root before the directory exists', () => {
+    const root = mkdtempSync(join(tmpdir(), 'srt-imports-'));
+    const alias = join(root, 'alias');
+    symlinkSync(realpathSync(root), alias);
+    try {
+      const fs = buildSrtSettings({ ...base, profilesDirectory: join(alias, 'profiles'), extraWritePaths: [root] }).filesystem;
+      const paths = [join(alias, 'imports'), join(realpathSync(root), 'imports')];
+      expect(fs.denyRead, 'import history is private').toEqual(expect.arrayContaining(paths));
+      expect(fs.denyWrite, 'jobs and places are protected').toEqual(expect.arrayContaining(paths));
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   it('allows the resolved form of a workspace that is a link, because Seatbelt matches resolved paths', () => {

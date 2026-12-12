@@ -1,13 +1,9 @@
-import type { Desktop } from './context';
+import type { DialogMethods } from '../core/mounts/desktopDialogs';
 
-/**
- * The dialogs and Finder of a quiet desktop (hidden end-to-end runs) for notes and mounts (0044 section 4.4): nothing is
- * shown, and the test decides what each dialog answers. `main/desktop.ts` installs the state under this key when it is quiet
- * and uses `desktop` for the four methods; the end-to-end specs read and fill it through `app.evaluate`.
- */
+/** Hidden end-to-end runs queue dialog answers and inspect calls through this key. */
 export const QUIET_DIALOGS_KEY = '__agideDialogs';
 
-export type DialogKind = 'save' | 'mount' | 'open';
+export type DialogKind = 'save' | 'mount' | 'open' | 'directory';
 
 export interface QuietDialogsState {
   /** The paths the next dialogs answer with, in the order the dialogs open; a dialog with no answer left is cancelled. */
@@ -18,7 +14,7 @@ export interface QuietDialogsState {
   readonly reveals: string[];
 }
 
-export type QuietDialogMethods = Required<Pick<Desktop, 'chooseSavePath' | 'chooseMountPath' | 'chooseOpenFile' | 'revealInFinder'>>;
+export type QuietDialogMethods = DialogMethods;
 
 export function createQuietDialogs(): { readonly state: QuietDialogsState; readonly desktop: QuietDialogMethods } {
   const state: QuietDialogsState = { answers: [], calls: [], reveals: [] };
@@ -28,6 +24,10 @@ export function createQuietDialogs(): { readonly state: QuietDialogsState; reado
     desktop: {
       chooseSavePath: (defaultDir, defaultName) => {
         state.calls.push({ dialog: 'save', defaultDir, defaultName });
+        return next();
+      },
+      chooseDirectory: () => {
+        state.calls.push({ dialog: 'directory' });
         return next();
       },
       chooseMountPath: () => {

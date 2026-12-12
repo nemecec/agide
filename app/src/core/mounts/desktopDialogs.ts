@@ -26,6 +26,7 @@ export interface DialogApi<Window> {
 
 export interface DialogMethods {
   chooseSavePath(defaultDir: string, defaultName: string): Promise<string | undefined>;
+  chooseDirectory(): Promise<string | undefined>;
   chooseMountPath(): Promise<string | undefined>;
   chooseOpenFile(): Promise<string | undefined>;
   revealInFinder(path: string): void;
@@ -48,6 +49,7 @@ export function createDialogMethods<Window>(dialog: DialogApi<Window>, finder: {
       return answer.canceled ? undefined : answer.filePath;
     },
     // One dialog for a file or a directory: macOS lets the user pick either when both are allowed.
+    chooseDirectory: () => open({ title: 'Choose a folder for session import', buttonLabel: 'Choose folder', properties: ['openDirectory'] }),
     chooseMountPath: () => open({ title: 'Mount a file or a folder', buttonLabel: 'Mount', properties: ['openFile', 'openDirectory'] }),
     chooseOpenFile: () => open({ title: 'Locate the file', buttonLabel: 'Locate', properties: ['openFile'] }),
     revealInFinder: (path) => {

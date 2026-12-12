@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, Notification, powerMonitor, shell } from 'electron';
-import { createDialogMethods, type DialogApi } from '../core/mounts/desktopDialogs';
+import { createDialogMethods, type DialogApi, type DialogMethods } from '../core/mounts/desktopDialogs';
 import type { Desktop, DesktopNotification } from './context';
 import { createQuietDialogs, QUIET_DIALOGS_KEY } from './dialogHook';
 
@@ -36,7 +36,7 @@ const focusedWindow = (): BrowserWindow | undefined => BrowserWindow.getFocusedW
  * desktop (hidden end-to-end runs) records notifications in a global list and shows nothing; its dialogs answer what the
  * test queued under `__agideDialogs` and record the calls and the paths Finder was asked to show.
  */
-export function createDesktop(options: { readonly quiet: boolean }): Desktop {
+export function createDesktop(options: { readonly quiet: boolean }): Desktop & Pick<DialogMethods, 'chooseDirectory'> {
   const recorded: DesktopNotification[] = [];
   const globals = globalThis as Record<string, unknown>;
   if (options.quiet) globals[QUIET_NOTIFICATIONS_KEY] = recorded;
@@ -78,6 +78,7 @@ export function createDesktop(options: { readonly quiet: boolean }): Desktop {
       return () => void app.off('browser-window-focus', listener);
     },
     chooseSavePath: dialogs.chooseSavePath,
+    chooseDirectory: dialogs.chooseDirectory,
     chooseMountPath: dialogs.chooseMountPath,
     chooseOpenFile: dialogs.chooseOpenFile,
     revealInFinder: dialogs.revealInFinder,

@@ -86,8 +86,8 @@ function databaseFiles(database: string | undefined): string[] {
   return [...new Set(withResolved(dirname(database)).flatMap((directory) => DATABASE_SUFFIXES.map((suffix) => join(directory, `${name}${suffix}`))))];
 }
 
-/** The lock directory in both spellings, from its parent: the directory itself may not exist yet at the launch. */
-function lockDirectory(directory: string | undefined): string[] {
+/** Both spellings of a machine-wide directory, also when the directory is created after launch. */
+function sharedDirectory(directory: string | undefined): string[] {
   if (directory === undefined) return [];
   return [...new Set([directory, ...withResolved(dirname(directory)).map((parent) => join(parent, basename(directory)))])];
 }
@@ -112,6 +112,7 @@ export function buildSrtSettings(input: SrtSettingsInput): SrtSettings {
   const home = input.home ?? homedir();
   const configDir = input.claudeConfigDir ?? join(home, '.claude');
   const protectedPaths = CLAUDE_CONFIG_PROTECTED.map((name) => join(configDir, name));
+  const imports = sharedDirectory(input.profilesDirectory && join(dirname(input.profilesDirectory), 'imports'));
   const writes = sessionWriteAllowances({ ...input, home });
   return {
     allowPty: true,
@@ -121,10 +122,11 @@ export function buildSrtSettings(input: SrtSettingsInput): SrtSettings {
         ...(input.extraDenyRead ?? []),
         ...databaseFiles(input.profileDatabase),
         ...profileDatabaseFiles(input.profilesDirectory, input.profileDatabase),
-        ...lockDirectory(input.machineLockDirectory),
+        ...sharedDirectory(input.machineLockDirectory),
+        ...imports,
       ],
       allowRead: [],
-      denyWrite: [...new Set(protectedPaths.flatMap(withResolved))],
+      denyWrite: [...new Set([...protectedPaths.flatMap(withResolved), ...imports])],
       allowWrite: [...new Set(writes.flatMap(withResolved))],
     },
   };

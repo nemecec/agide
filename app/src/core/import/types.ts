@@ -10,6 +10,7 @@ export const PARENT_DEPTH = 3;
 export const PARENT_ENTRIES = 20_000;
 export const PAGE = 200;
 export const IMPORT_BATCH_MAX = 2000;
+export const IMPORT_TOOLTIP_MAX = 20_000;
 export const DESKTOP_META_MAX_BYTES = 1024 * 1024;
 export const IMPORT_COPY_MAX_BYTES = 256 * 1024 * 1024;
 export const REFS_PER_SESSION = 200;
@@ -29,7 +30,9 @@ export interface ImportSource {
   readonly kind: 'claude' | 'desktop';
   readonly folderName: string;
   readonly account?: { readonly email: string; readonly organization?: string; readonly accountUuid: string };
+  readonly accountNote?: 'link';
   readonly sessionCount: number;
+  readonly incomplete?: true;
   readonly profileId?: string;
 }
 
@@ -46,6 +49,8 @@ export interface ImportCandidate {
   readonly sizeBytes: number;
   readonly account?: { readonly email: string; readonly organization?: string };
   readonly accountFrom: 'desktop' | 'folder';
+  readonly otherSourceIds?: readonly string[];
+  readonly priorCliSessionIds?: readonly string[];
   readonly archived?: boolean;
   readonly maybeRunning: boolean;
   readonly imports: readonly { at: string; targetProfileId: string; state: ImportState }[];
@@ -54,6 +59,10 @@ export interface ImportCandidate {
 export type ImportState = 'pending' | 'running' | 'imported' | 'failed' | 'cancelled';
 
 export type ImportError = 'not_found' | 'folder_gone' | 'already_in_target' | 'source_changed' | 'too_large' | 'link_refused' | 'unavailable_target' | 'invalid_id' | 'copy_failed';
+
+export class JobError extends Error {
+  constructor(readonly code: ImportError) { super(code); }
+}
 
 export type Relation = 'created' | 'mentioned' | 'review';
 
@@ -103,12 +112,17 @@ export interface ImportPlacesStore {
   setEnabled(id: string, on: boolean): void;
 }
 
+export interface TranscriptLookup { readonly folder: string; readonly sessionId: string }
+
 export interface SourceFinder {
-  find(places: readonly ImportPlace[], signal: AbortSignal): Promise<ImportSource[]>;
+  find(places: readonly ImportPlace[], signal: AbortSignal, lookup?: TranscriptLookup): Promise<ImportSource[]>;
 }
 
 export interface TranscriptScanner {
-  scan(source: ImportSource, signal: AbortSignal): AsyncIterable<ImportCandidate>;
+  scan(source: ImportSource, signal: AbortSignal, selectedIds?: ReadonlySet<string>): AsyncIterable<ImportCandidate>;
+  candidateOf(source: ImportSource, sessionId: string, signal: AbortSignal): Promise<
+    { candidate: ImportCandidate; file: { path: string; size: number } } | undefined
+  >;
 }
 
 export interface ImportLog {

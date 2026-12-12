@@ -1,6 +1,5 @@
 import { RemovalGuards } from '../core/commands/index';
 import { registerEditorCommands } from '../core/editor/commands';
-import { registerImportCommands } from '../core/import/commands';
 import { PostRate } from '../core/inbox/postRate';
 import { LaunchContributors, StreamSpawners } from '../core/session/index';
 import type { ModuleContext, ModuleHandle, Services } from './context';
@@ -12,6 +11,7 @@ import * as coordModule from './modules/coord';
 import * as extensionsModule from './modules/extensions';
 import * as filesModule from './modules/files';
 import * as hooksModule from './modules/hooks';
+import * as importsModule from './modules/imports';
 import * as inboxModule from './modules/inbox';
 import * as layoutModule from './modules/layout';
 import * as mcpModule from './modules/mcp';
@@ -100,7 +100,8 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   const hooks = keep(hooksHandle);
   const { approvals, gates } = hooksHandle;
   const permissions = keep(permissionsModule.init(ctx, { profile, launch }));
-  const sessions = keep(await sessionModule.init(ctx, { tree, mcp, hooks, approvals, profile, permissions, launch, streams }));
+  const sessionHandle = await sessionModule.init(ctx, { tree, mcp, hooks, approvals, profile, permissions, launch, streams });
+  const sessions = keep(sessionHandle);
   const layout = keep(await layoutModule.init(ctx, { tree }));
   const theme = keep(themeModule.init(ctx));
   const postRate = new PostRate();
@@ -121,7 +122,7 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   review.connectUserEdits(files);
   const setup = keep(setupModule.init(ctx, { tree, inbox, sessions, profile }, ctx.setup));
   handles.push(quickbarModule.init(ctx, { tree, profile, layout }));
-  handles.push({ service: undefined, dispose: registerImportCommands(ctx.commands) });
+  handles.push(importsModule.init(ctx, { profile, tree, sessions, createSessionWithLeaf: sessionHandle.createSessionWithLeaf }));
   handles.push({ service: undefined, dispose: registerEditorCommands(ctx.commands, () => profile.settings()) });
   await mcp.start();
 
