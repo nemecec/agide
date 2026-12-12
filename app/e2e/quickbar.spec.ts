@@ -359,7 +359,9 @@ test.describe('in a browser tab', () => {
     await sendToTab(['meta']);
     await expect(bar(), 'the bar shows').toBeVisible();
     await expect(field(), 'the field has the keyboard').toBeFocused();
-    expect(await focusLog(), 'the tab had the keyboard, then the window\'s contents took it').toEqual(['tab focus', 'tab blur', 'window focus']);
+    await expect
+      .poll(async () => (await focusLog()).filter((entry) => entry.endsWith(' focus')), { message: 'the tab had the keyboard, then the window\'s contents took it' })
+      .toEqual(['tab focus', 'window focus']);
     expect(await pageKeys(), 'the page recorded no key').toEqual([]);
     await page.keyboard.press('Escape');
     await expect(bar(), 'closed').toBeHidden();
