@@ -8,6 +8,7 @@ import { PAGE, type ImportCandidate, type ImportSource } from '../types';
 import { createSourceFinder } from './discovery';
 import { createImportPlacesStore } from './places';
 import { createTranscriptScanner } from './scanner';
+import { createScanSnapshots } from './scanSnapshots';
 import type { SourceHandlerDeps } from './types';
 
 export const matchesText = (haystack: string, needle = ''): boolean => haystack.toLowerCase().includes(needle.trim().toLowerCase());
@@ -19,22 +20,90 @@ interface CandidateGroup {
   copies: Map<string, ImportCandidate>;
 }
 
+function pageStart(rows: CandidateGroup[], boundary: string | undefined): number {
+  if (boundary === undefined) return 0;
+  let start = 0;
+  let end = rows.length;
+  while (start < end) {
+    const mid = Math.floor((start + end) / 2);
+    if (cursorOf(rows[mid]!.listed).localeCompare(boundary) >= 0) start = mid + 1;
+    else end = mid;
+  }
+  return start;
+}
+
 function largerCandidate(first: ImportCandidate | undefined, next: ImportCandidate): ImportCandidate {
   return first && first.sizeBytes >= next.sizeBytes ? first : next;
 }
 
-export function createSourceHandlers(deps: SourceHandlerDeps): SourceHandlers & { dispose(): void } {
+export function createSourceHandlers(deps: SourceHandlerDeps, now: () => number = Date.now): SourceHandlers & { dispose(): void } {
   const places = createImportPlacesStore(deps);
   const finder = createSourceFinder(deps);
   const scanner = createTranscriptScanner(deps, finder);
   const lifetime = new AbortController();
   let opened = false;
 
+  async function buildScan(selected: Set<string>, signal: AbortSignal) {
+    const sources = await finder.find(places.list(), signal);
+    opened = true;
+    const groups = new Map<string, CandidateGroup>();
+    for (const source of sources) {
+      if (!selected.has(source.sourceId)) continue;
+      for await (const row of scanner.scan(source, signal)) {
+        const key = row.sessionId.toLowerCase();
+        const group = groups.get(key);
+        if (group) {
+          group.copies.set(row.sourceId, row);
+          group.listed = largerCandidate(group.listed, row);
+        } else {
+          groups.set(key, { listed: row, copies: new Map([[row.sourceId, row]]) });
+        }
+      }
+    }
+    const byId = new Map<string, ImportSource>();
+    const folders = new Map<string, Pick<ImportSource, 'sourceId' | 'profileId'>>();
+    const ownMembership = new Map<string, Set<string>>();
+    const rows = [...groups.values()].sort((a, b) => cursorOf(b.listed).localeCompare(cursorOf(a.listed)));
+    if (sources.length) {
+      // Each discovery owns its catalog. Keep only the facts used by these rows and their exact lookups.
+      const catalog = finder.details(sources[0]!)!.catalog;
+      const listedSources = new Set<string>();
+      const copySources = new Set<string>();
+      const retained: typeof catalog = { sourceIds: ownMembership, accounts: new Map(), desktop: new Map(),
+        prior: new Set(), transcripts: new Map() };
+      for (const [id, group] of groups) {
+        const ids = catalog.sourceIds.get(id);
+        if (ids) {
+          ownMembership.set(id, ids);
+          for (const sourceId of ids) copySources.add(sourceId);
+        }
+        for (const sourceId of group.copies.keys()) listedSources.add(sourceId);
+        const meta = catalog.desktop.get(id);
+        if (meta) {
+          retained.desktop.set(id, meta);
+          const account = catalog.accounts.get(meta.accountId);
+          if (account) retained.accounts.set(meta.accountId, account);
+        }
+      }
+      for (const source of sources) {
+        const details = finder.details(source)!;
+        if (copySources.has(source.sourceId)) folders.set(details.folder, { ...source });
+        if (listedSources.has(source.sourceId) && source.incomplete && source.kind === 'claude') byId.set(source.sourceId, source);
+        details.catalog = retained;
+        details.files = [];
+      }
+    }
+    signal.throwIfAborted();
+    return { rows, byId, folders, ownMembership };
+  }
+
+  const snapshots = createScanSnapshots<Awaited<ReturnType<typeof buildScan>>>(now, lifetime.signal);
+
   async function resolveGroup(group: CandidateGroup, byId: ReadonlyMap<string, ImportSource>, signal: AbortSignal) {
     let largest: ImportCandidate | undefined;
     for (const copy of group.copies.values()) {
-      const source = byId.get(copy.sourceId)!;
-      const resolved = source.incomplete && source.kind === 'claude'
+      const source = byId.get(copy.sourceId);
+      const resolved = source
         ? await scanner.resolveListed(source, copy.sessionId, signal) : copy;
       if (resolved) largest = largerCandidate(largest, resolved);
     }
@@ -60,61 +129,48 @@ export function createSourceHandlers(deps: SourceHandlerDeps): SourceHandlers & 
     import_place_add: (_, ctx) => run(ctx, async signal => {
       const path = await deps.chooseDirectory();
       signal.throwIfAborted();
-      return path === undefined ? { cancelled: true } : { place: places.add(path) };
+      if (path === undefined) return { cancelled: true };
+      const place = places.add(path);
+      snapshots.clear();
+      return { place };
     }),
     import_place_set: ({ placeId, enabled }, ctx) => run(ctx, () => {
       places.setEnabled(placeId, enabled);
+      snapshots.clear();
       return { place: places.list().find(p => p.placeId === placeId)! };
     }),
     import_place_remove: ({ placeId }, ctx) => run(ctx, () => {
       const removed = places.list().some(place => place.placeId === placeId);
       places.remove(placeId);
+      if (removed) snapshots.clear();
       return { removed };
     }),
     import_sources: (_, ctx) => run(ctx, async signal => {
+      snapshots.clear();
       const sources = await finder.find(places.list(), signal);
       opened = true;
       return { sources };
     }),
     import_candidates: (input, ctx) => run(ctx, async signal => {
-      const sources = await finder.find(places.list(), signal);
-      opened = true;
-      const byId = new Map(sources.map(source => [source.sourceId, source]));
-      const selected = new Set(input.sourceIds);
-      const groups = new Map<string, CandidateGroup>();
-      for (const source of sources) {
-        if (!selected.has(source.sourceId)) continue;
-        for await (const row of scanner.scan(source, signal)) {
-          const key = row.sessionId.toLowerCase();
-          const group = groups.get(key);
-          if (group) {
-            group.copies.set(row.sourceId, row);
-            group.listed = largerCandidate(group.listed, row);
-          } else {
-            groups.set(key, { listed: row, copies: new Map([[row.sourceId, row]]) });
-          }
-        }
-      }
+      const { id, scan, boundary } = await snapshots.open(input.cursor, input.sourceIds, selected => buildScan(selected, signal));
+      const { rows, byId, folders, ownMembership } = scan;
       const own = deps.ownFolder();
       const ownFolder = own && deps.fs.realpath(own);
-      const ownSource = sources.find(s => ownFolder && finder.details(s)?.folder === ownFolder);
-      const ownMembership = ownSource && finder.details(ownSource)!.catalog.sourceIds;
+      const ownSource = ownFolder && folders.get(ownFolder);
       const hasSession = input.hideImported && ownSource ? deps.sessionMembership(deps.profileId) : undefined;
-      const rows = [...groups.values()]
-        .filter(({ listed }) => (!input.hideArchived || !listed.archived) && matchesText(listed.title, input.query))
-        .sort((a, b) => cursorOf(b.listed).localeCompare(cursorOf(a.listed)));
       const items: ImportCandidate[] = [];
       let lastScanCursor = '';
-      for (let at = 0; at < rows.length; at += PAGE) {
-        const batch = rows.slice(at, at + PAGE);
+      for (let at = pageStart(rows, boundary); at < rows.length; at += PAGE) {
+        const batch = rows.slice(at, at + PAGE).filter(({ listed }) =>
+          (!input.hideArchived || !listed.archived) && matchesText(listed.title, input.query));
+        if (!batch.length) continue;
         const history = deps.importedIds(batch.map(group => group.listed.sessionId));
         for (const group of batch) {
           const row = group.listed;
-          if (input.cursor !== undefined && cursorOf(row).localeCompare(input.cursor) >= 0) continue;
           const imports = history.get(row.sessionId) ?? [];
           if (input.hideImported && (imports.some(r => r.state === 'pending' || r.state === 'running' || r.state === 'imported')
-            || (ownSource && ownMembership?.get(row.sessionId.toLowerCase())?.has(ownSource.sourceId) && hasSession?.(row.sessionId)))) continue;
-          if (items.length === PAGE) return { items, next: lastScanCursor };
+            || (ownSource && ownMembership.get(row.sessionId.toLowerCase())?.has(ownSource.sourceId) && hasSession?.(row.sessionId)))) continue;
+          if (items.length === PAGE) return { items, next: id + '~' + lastScanCursor };
           const resolved = await resolveGroup(group, byId, signal);
           if (!resolved) continue;
           items.push({ ...resolved, imports });

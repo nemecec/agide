@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { IMPORT_RESULTS } from '../schemas';
 import { IMPORT_BATCH_MAX, PAGE, PARENT_ENTRIES } from '../types';
 import { fixture } from './fixtures';
@@ -147,4 +147,61 @@ it('cancels a preview between project probes for a selected session', async () =
   await expect(task).rejects.toThrow('Import cancelled.');
   expect(probes).toBeGreaterThan(0);
   expect(probes).toBeLessThan(200);
+});
+
+it('reads each transcript head and tail once across all candidate pages', async () => {
+  const f = fixture();
+  const ids = Array.from({ length: 1000 }, () => randomUUID());
+  const paths = ids.map(id => f.transcript(f.cli, [], id));
+  // The files share their contents. The middle of each file lies outside both read ranges.
+  const head = Buffer.alloc(256 * 1024, 32);
+  const tail = Buffer.alloc(512 * 1024 + 1, 32);
+  const title = Buffer.from('\n{"type":"custom-title","customTitle":"Example","timestamp":"2020-01-01"}\n');
+  title.copy(tail, tail.length - title.length);
+  const size = 2 * 1024 * 1024;
+  const stat = f.fs.lstatFull.bind(f.fs);
+  f.fs.lstatFull = path => {
+    const info = stat(path);
+    return info && path.endsWith('.jsonl') ? { ...info, size, mtimeMs: 0 } : info;
+  };
+  const range = vi.spyOn(f.fs, 'readRange').mockImplementation((_path, offset, length) => {
+    if (offset === 0 && length === head.length) return head;
+    if (offset === size - tail.length && length === tail.length) return tail;
+    throw new Error('Unexpected transcript read range.');
+  });
+  const handlers = createSourceHandlers(f.deps);
+  const { sources } = IMPORT_RESULTS.import_sources.parse(await handlers.import_sources({}, ctx));
+  const input = { sourceIds: sources.map(s => s.sourceId), hideImported: true, hideArchived: true };
+  const page = async (h: typeof handlers, cursor?: string) =>
+    IMPORT_RESULTS.import_candidates.parse(await h.import_candidates({ ...input, cursor }, ctx));
+  const pages = [];
+  let cursor: string | undefined;
+  do {
+    const result = await page(handlers, cursor);
+    pages.push(result);
+    cursor = result.next;
+  } while (cursor && pages.length <= ids.length / PAGE);
+  expect(pages.flatMap(p => p.items.map(row => row.sessionId))).toEqual(ids.sort((a, b) => b.localeCompare(a)));
+  expect(range).toHaveBeenCalledTimes(paths.length * 2);
+  const offsets = new Map<string, number[]>();
+  for (const [path, offset] of range.mock.calls) {
+    const seen = offsets.get(path) ?? [];
+    seen.push(offset);
+    offsets.set(path, seen);
+  }
+  for (const path of paths) expect(offsets.get(path)).toEqual([0, size - tail.length]);
+
+  const rescan = createSourceHandlers(f.deps);
+  const snapshotId = pages[0]!.next!.split('~')[0];
+  let boundary: string | undefined;
+  for (const result of pages) {
+    range.mockClear();
+    const fresh = await page(rescan, boundary);
+    expect(range).toHaveBeenCalledTimes(paths.length * 2);
+    expect(result.items).toEqual(fresh.items);
+    const last = fresh.items.at(-1)!;
+    boundary = fresh.next && last.lastActiveAt + '|' + last.sessionId;
+    expect(fresh.next?.split('~').at(-1)).toBe(boundary);
+    expect(result.next).toBe(boundary && snapshotId + '~' + boundary);
+  }
 });

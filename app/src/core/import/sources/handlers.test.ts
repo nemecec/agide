@@ -5,6 +5,7 @@ import { IMPORT_RESULTS } from '../schemas';
 import { PAGE, PARENT_ENTRIES, type ImportState } from '../types';
 import { fixture } from './fixtures';
 import { createSourceHandlers } from './index';
+import { createScanSnapshots } from './scanSnapshots';
 
 const ctx = { caller: { kind: 'ui' } } as const;
 const filters = { hideArchived: true, hideImported: true };
@@ -255,4 +256,186 @@ it('continues a capped page from the activity used to sort its last session', as
   expect(first.items.at(-1)).toMatchObject({ sessionId: ids[1], title: 'Larger copy', lastActiveAt: new Date(0).toISOString() });
   expect(first.next).toBeDefined();
   expect((await page(first.next)).items.map(item => item.sessionId)).toEqual([ids[0]]);
+});
+
+async function pagedSource() {
+  const f = fixture();
+  const ids = Array.from({ length: PAGE + 4 }, () => randomUUID());
+  for (const [i, id] of ids.entries()) {
+    f.transcript(f.cli, [{ type: 'custom-title', customTitle: i === 1 ? 'Other' : 'Topic',
+      timestamp: new Date(i * 1000).toISOString() }], id);
+  }
+  f.metadata({ cliSessionId: ids[2], isArchived: true });
+  f.transcript(f.profile, [], f.id);
+  f.deps.chooseDirectory = async () => '/picked';
+  let time = 0;
+  const h = createSourceHandlers(f.deps, () => time);
+  const { sources } = IMPORT_RESULTS.import_sources.parse(await h.import_sources({}, ctx));
+  const own = sources.find(s => s.folderName === '~/.claude')!.sourceId;
+  const other = sources.find(s => s.profileId === 'other')!.sourceId;
+  const input = { sourceIds: [own], hideArchived: false, hideImported: false };
+  const page = async (cursor?: string, extra: Partial<typeof input> & { query?: string } = {}) =>
+    IMPORT_RESULTS.import_candidates.parse(await h.import_candidates({ ...input, cursor, ...extra }, ctx));
+  const read = f.fs.readRange.bind(f.fs);
+  const reads = vi.spyOn(f.fs, 'readRange');
+  return { f, h, ids, input, own, other, page, read, reads, advance: (ms: number) => { time += ms; } };
+}
+
+it('rescans from a legacy or unknown cursor boundary', async () => {
+  const { page, reads } = await pagedSource();
+  const first = await page();
+  const last = first.items.at(-1)!;
+  const boundary = last.lastActiveAt + '|' + last.sessionId;
+  const expected = await page(first.next);
+  for (const cursor of [boundary, randomUUID() + '~' + boundary]) {
+    reads.mockClear();
+    expect(await page(cursor)).toEqual(expected);
+    expect(reads).toHaveBeenCalled();
+  }
+});
+
+it('matches a snapshot by the set of selected sources', async () => {
+  const { page, own, other, reads } = await pagedSource();
+  const both = await page(undefined, { sourceIds: [own, other] });
+  reads.mockClear();
+  const same = await page(both.next, { sourceIds: [other, own, own] });
+  expect(reads).not.toHaveBeenCalled();
+  const changed = await page(both.next, { sourceIds: [own] });
+  expect(reads).toHaveBeenCalled();
+  const boundary = both.next!.split('~').at(-1);
+  expect(changed).toEqual(await page(boundary, { sourceIds: [own] }));
+  expect(same.items.length).toBeGreaterThan(0);
+});
+
+it('expires a snapshot five minutes after the last page request', async () => {
+  const { page, reads, advance } = await pagedSource();
+  const { next } = await page();
+  reads.mockClear();
+  advance(299_999);
+  const expected = await page(next);
+  advance(299_999);
+  expect(await page(next)).toEqual(expected);
+  expect(reads).not.toHaveBeenCalled();
+  advance(300_000);
+  expect(await page(next)).toEqual(expected);
+  expect(reads).toHaveBeenCalled();
+});
+
+it('evicts the least recently used snapshot on the third scan', async () => {
+  const { page, reads } = await pagedSource();
+  const first = await page();
+  const second = await page();
+  expect(first.next).not.toBe(second.next);
+  const expected = await page(first.next);
+  const third = await page();
+  reads.mockClear();
+  expect(await page(first.next)).toEqual(expected);
+  expect(await page(third.next)).toEqual(expected);
+  expect(reads).not.toHaveBeenCalled();
+  expect(await page(second.next)).toEqual(expected);
+  expect(reads).toHaveBeenCalled();
+});
+
+it.each(['open', 'add', 'set', 'remove'] as const)('drops candidate snapshots on %s', async action => {
+  const { h, page, reads } = await pagedSource();
+  const { next } = await page();
+  const expected = await page(next);
+  reads.mockClear();
+  expect(await page(next)).toEqual(expected);
+  expect(reads).not.toHaveBeenCalled();
+  if (action === 'open') await h.import_sources({}, ctx);
+  if (action === 'add') await h.import_place_add({}, ctx);
+  if (action === 'set') await h.import_place_set({ placeId: 'profile:other', enabled: false }, ctx);
+  if (action === 'remove') await h.import_place_remove({ placeId: 'profile:other' }, ctx);
+  reads.mockClear();
+  expect(await page(next)).toEqual(expected);
+  expect(reads).toHaveBeenCalled();
+});
+
+it('rejects a disposed cursor and rescans its boundary in a new handler', async () => {
+  const { h, f, input, reads, page } = await pagedSource();
+  const { next } = await page();
+  const expected = await page(next);
+  h.dispose();
+  await expect(page(next)).rejects.toThrow('Import cancelled.');
+  const reopened = createSourceHandlers(f.deps);
+  reads.mockClear();
+  expect(await reopened.import_candidates({ ...input, cursor: next }, ctx)).toEqual(expected);
+  expect(reads).toHaveBeenCalled();
+});
+
+it('applies current title, archive, import history and own-session filters to a snapshot page', async () => {
+  const { page, ids, reads, f } = await pagedSource();
+  const { next } = await page(undefined, { hideImported: true, hideArchived: true, query: 'Topic' });
+  f.deps.importedIds = () => new Map([[ids[0]!, [{ at: '', targetProfileId: 'other', state: 'running' }]]]);
+  f.deps.sessionMembership = () => id => id === ids[3];
+  reads.mockClear();
+  expect((await page(next, { hideImported: true, hideArchived: true, query: 'Topic' })).items).toEqual([]);
+  const visible = await page(next);
+  expect(visible.items.map(row => row.sessionId)).toEqual(ids.slice(0, 4).reverse());
+  expect(visible.items.at(-1)?.imports[0]?.state).toBe('running');
+  expect(reads).not.toHaveBeenCalled();
+});
+
+it('keeps completed snapshots when a new scan is cancelled during a transcript read', async () => {
+  const { h, input, page, reads } = await pagedSource();
+  const first = await page();
+  const second = await page();
+  const expected = await page(first.next);
+  const controller = new AbortController();
+  reads.mockImplementationOnce(() => { controller.abort(); return undefined; });
+  await expect(h.import_candidates(input, { ...ctx, signal: controller.signal })).rejects.toThrow('Import cancelled.');
+  reads.mockClear();
+  expect(await page(first.next)).toEqual(expected);
+  expect(await page(second.next)).toEqual(expected);
+  expect(reads).not.toHaveBeenCalled();
+});
+
+it('releases the scan when its handler lifetime ends', async () => {
+  const lifetime = new AbortController();
+  const snapshots = createScanSnapshots(() => 0, lifetime.signal);
+  const build = vi.fn(async () => ({}));
+  const first = await snapshots.open(undefined, ['source'], build);
+  const cursor = first.id + '~boundary';
+  await snapshots.open(cursor, ['source'], build);
+  expect(build).toHaveBeenCalledTimes(1);
+  lifetime.abort();
+  const after = await snapshots.open(cursor, ['source'], build);
+  expect(after.boundary).toBe('boundary');
+  expect(build).toHaveBeenCalledTimes(2);
+});
+
+it('discards a scan that overlaps a new dialog opening', async () => {
+  const { h, page, read, reads } = await pagedSource();
+  let opening: ReturnType<typeof h.import_sources> | undefined;
+  reads.mockImplementationOnce((...args) => {
+    opening = h.import_sources({}, ctx);
+    return read(...args);
+  });
+  const first = await page();
+  await opening;
+  reads.mockClear();
+  expect((await page(first.next)).items).toHaveLength(4);
+  expect(reads).toHaveBeenCalled();
+});
+
+it('releases idle scans while the dialog receives no page requests', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const start = Date.now();
+    const snapshots = createScanSnapshots(Date.now, new AbortController().signal);
+    const build = vi.fn(async () => ({}));
+    const first = await snapshots.open(undefined, ['source'], build);
+    const cursor = first.id + '~boundary';
+    vi.advanceTimersByTime(299_999);
+    await snapshots.open(cursor, ['source'], build);
+    vi.advanceTimersByTime(299_999);
+    expect((await snapshots.open(cursor, ['source'], build)).id).toBe(first.id);
+    expect(build).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(300_000);
+    // Moving the clock back cannot recover a released scan.
+    vi.setSystemTime(start);
+    expect((await snapshots.open(cursor, ['source'], build)).id).not.toBe(first.id);
+    expect(build).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
 });
