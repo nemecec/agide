@@ -103,7 +103,7 @@ describe('stream-json sessions in the session service', () => {
     expect(() => slot.set(spawner), 'one spawner at a time').toThrow();
     const withSpawner = new PtySessionService({ eventsDir: join(dir, 'events2'), claudeBinary: FAKE_CLAUDE, streamSpawner: slot, killTimeoutMs: 300 });
     await withSpawner.create({ id: 'dup', folderId: 'f1', cwd: workdir, launchPath: 'stream-json' });
-    await expect(withSpawner.create({ id: 'dup', folderId: 'f1', cwd: workdir, launchPath: 'stream-json' }), 'the id is in use').rejects.toMatchObject({ code: 'launch_failed' });
+    await expect(withSpawner.create({ id: 'dup', folderId: 'f1', cwd: workdir, launchPath: 'stream-json' }), 'the id is in use').rejects.toMatchObject({ code: 'invalid_input' });
     await withSpawner.shutdown();
     unset();
     await expect(slot.spawn({} as StreamSpawnRequest), 'an unset slot refuses').rejects.toThrow('no stream-json runtime');

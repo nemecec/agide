@@ -14,7 +14,7 @@ import {
   type ProfileStore,
 } from './types';
 
-const MAX_FILE_BYTES = 64 * 1024;
+export const MAX_FILE_BYTES = 64 * 1024;
 
 export interface FileProfileStoreOptions {
   /** App root holding `profiles/`. */
@@ -87,9 +87,9 @@ export class FileProfileStore implements ProfileStore {
 
   readSettings(id: ProfileId): ProfileSettings {
     this.requireOwner(id);
-    const text = readOwnRegularFile(profilePaths(this.options.root, id).settings, { maxBytes: MAX_FILE_BYTES });
+    const text = readOwnRegularFile(profilePaths(this.options.root, id).settings, { maxBytes: MAX_FILE_BYTES, reportInvalidEncoding: true });
     if (text === undefined) throw new ProfileError('not_found', `profile ${id} has no settings`);
-    const settings = parseJson(text, profileSettingsSchema);
+    const settings = text === null ? undefined : parseJson(text, profileSettingsSchema);
     if (!settings) throw new ProfileError('invalid', `settings of profile ${id} are not valid`);
     return settings as ProfileSettings;
   }

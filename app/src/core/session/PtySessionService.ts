@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, statSync } from 'node:fs';
 import { constants as osConstants } from 'node:os';
 import { dirname, join } from 'node:path';
 import * as nodePty from 'node-pty';
-import type { Unsubscribe } from '../events/EventBus';
+import { EventBus, type Unsubscribe } from '../events/EventBus';
 import { DEFAULT_HOOK_SETTINGS, type HookSettings } from '../hooks/hookSettings';
 import { hookRouting, httpHookEntries, loopbackEntry, type HookRouting } from '../hooks/httpHookSettings';
 import { HTTP_HOOK_EVENTS, type GateRecorder, type HookEndpoint, type HookRequest } from '../hooks/types';
@@ -12,26 +12,36 @@ import type { AgentEnvironment, HookDelivery, HookTarget, IsolationProvider, Mcp
 import { resolveClaudeBinary } from './env';
 import { DEFAULT_PROFILE_ID, type ProfileId } from '../profile/types';
 
+import { adoptedSession, checkFork, createSessionId, hasCaseAlias, publicSessionEvent, requireFreeTranscript, validAdoptionIds, validId, type TranscriptExists } from './adoption';
 import { HookInbox } from './HookInbox';
 import { buildLaunchArgs, launchSettings } from './launchArgs';
 import { mergeContributions, type LaunchContext, type LaunchContributor } from './launchContributions';
 import { OutputBuffer } from './OutputBuffer';
 import { logDropped, requireAbsoluteFile } from '../isolation/hostTools';
-import { MemorySessionStore, type SessionStore } from './SessionStore';
+import { MemorySessionStore, type PersistedSession, type SessionStore } from './SessionStore';
 import { PERMISSION_REQUEST_CLOSED, statusAfterHook, subagentsAfterHook } from './status';
 import type { StreamProcess, StreamSpawner } from './streamSpawner';
 import {
   SessionError,
   type PermissionMode,
+  type SessionAdoptInput,
   type SessionCreateInput,
   type SessionEvent,
   type SessionId,
   type SessionInfo,
+  type SessionRecord,
   type SessionService,
   type SessionStatus,
   type TextDelivery,
   type TypingGuard,
 } from './types';
+
+interface SessionLaunchProfile extends ProfileLaunchSpec {
+  readonly provider?: IsolationProvider;
+  readonly hookSettings?: HookSettings;
+  readonly cliCrossSession?: boolean;
+  readonly transcriptConfigDir?: string | undefined;
+}
 
 export interface PtySessionServiceOptions {
   /** Directory that holds one hook inbox directory per session. */
@@ -45,7 +55,7 @@ export interface PtySessionServiceOptions {
    * `CLAUDE_CONFIG_DIR`, `GH_CONFIG_DIR`, extra environment and tool files. Defaults to `baseEnv` plus `env` with
    * no Claude directory, which is milestone 1 behaviour.
    */
-  readonly profileLaunch?: () => ProfileLaunchSpec;
+  readonly profileLaunch?: () => SessionLaunchProfile;
   /** Port of the app HTTP listener, read before every launch. */
   readonly appPort?: () => number;
   /**
@@ -62,6 +72,7 @@ export interface PtySessionServiceOptions {
   readonly claudeBinary?: string;
   /** Defaults to a store in memory. */
   readonly store?: SessionStore;
+  readonly transcriptLookup?: (session: SessionInfo, configDir: string | undefined) => TranscriptExists | undefined;
   /** Environment the launched process inherits when `profileLaunch` is absent. Defaults to `process.env`. */
   readonly baseEnv?: NodeJS.ProcessEnv;
   /** Variables added after the scrub when `profileLaunch` is absent. */
@@ -134,7 +145,8 @@ const DEFAULT_COLS = 120;
 const DEFAULT_ROWS = 32;
 
 interface Entry {
-  info: SessionInfo;
+  info: SessionRecord;
+  transcriptExists?: ((id: SessionId) => boolean) | undefined;
   readonly output: OutputBuffer;
   cols: number;
   rows: number;
@@ -169,6 +181,30 @@ interface Entry {
   closing?: Promise<void>;
 }
 
+function persistedOf(info: SessionRecord): PersistedSession {
+  const { id, folderId, title, cwd, launchPath, permissionMode, createdAt, forkFrom, importId } = info;
+  return {
+    id, folderId, title, cwd, launchPath, permissionMode, createdAt,
+    ...(forkFrom === undefined ? {} : { forkFrom }),
+    ...(importId === undefined ? {} : { importId }),
+  };
+}
+
+function newEntry(info: SessionRecord, input?: SessionCreateInput): Entry {
+  return {
+    info,
+    output: new OutputBuffer(),
+    cols: input?.cols ?? DEFAULT_COLS,
+    rows: input?.rows ?? DEFAULT_ROWS,
+    pendingPrompt: input?.prompt,
+    typing: Promise.resolve(),
+    textsOnTheirWay: 0,
+    statusWaiters: new Set(),
+    subagents: new Set(),
+    started: Promise.resolve(),
+  };
+}
+
 const SENT: TextDelivery = { sent: true };
 const EARLIER_TEXT = 'earlier text of the session is still on its way; send again once the session took it';
 const typingFailed = (typed: boolean, error: unknown): TextDelivery => ({ sent: false, typed, reason: `the typing failed: ${error instanceof Error ? error.message : String(error)}` });
@@ -176,7 +212,7 @@ const typingFailed = (typed: boolean, error: unknown): TextDelivery => ({ sent: 
 /** Runs the interactive `claude` CLI in a PTY per session (0004). */
 export class PtySessionService implements SessionService {
   private readonly entries = new Map<SessionId, Entry>();
-  private readonly listeners = new Set<(event: SessionEvent) => void>();
+  private readonly events = new EventBus<SessionEvent>();
   private readonly store: SessionStore;
   private readonly provider: IsolationProvider;
   private readonly environments = new Set<AgentEnvironment>();
@@ -206,24 +242,26 @@ export class PtySessionService implements SessionService {
     this.newId = options.newId ?? randomUUID;
     this.offHooks = options.hookEndpoint?.subscribe((request) => this.onHttpHook(request));
     for (const row of this.store.load()) {
-      this.entries.set(row.id, {
-        info: { ...row, status: 'exited' },
-        output: new OutputBuffer(),
-        cols: DEFAULT_COLS,
-        rows: DEFAULT_ROWS,
-        typing: Promise.resolve(),
-        textsOnTheirWay: 0,
-        statusWaiters: new Set(),
-        subagents: new Set(),
-        started: Promise.resolve(),
-      });
+      this.entries.set(row.id, newEntry({ ...row, status: 'exited' }));
     }
   }
 
-  async create(input: SessionCreateInput): Promise<SessionInfo> {
-    if (input.id !== undefined && this.entries.has(input.id)) throw new SessionError('launch_failed', `session id ${input.id} is in use`);
-    const info: SessionInfo = {
-      id: input.id ?? this.newId(),
+  adopt(input: SessionAdoptInput): SessionRecord {
+    const info = adoptedSession(input, this.defaultPermissionMode);
+    if (info.forkFrom !== undefined) {
+      const exists = this.options.transcriptLookup?.(info, this.profileLaunch().transcriptConfigDir);
+      requireFreeTranscript(info.id, exists);
+    }
+    this.reserve(info);
+    this.entries.set(info.id, newEntry(info));
+    this.emit({ type: 'session.created', session: info });
+    return info;
+  }
+
+  async create(input: SessionCreateInput): Promise<SessionRecord> {
+    const id = createSessionId(input.id, this.newId);
+    const info: SessionRecord = {
+      id,
       folderId: input.folderId,
       title: input.title ?? 'Claude session',
       cwd: input.cwd,
@@ -232,44 +270,32 @@ export class PtySessionService implements SessionService {
       status: 'starting',
       createdAt: new Date().toISOString(),
     };
-    const entry: Entry = {
-      info,
-      output: new OutputBuffer(),
-      cols: input.cols ?? DEFAULT_COLS,
-      rows: input.rows ?? DEFAULT_ROWS,
-      pendingPrompt: input.prompt,
-      typing: Promise.resolve(),
-      textsOnTheirWay: 0,
-      statusWaiters: new Set(),
-      subagents: new Set(),
-      started: Promise.resolve(),
-    };
+    this.reserve(info, input.id === undefined ? 'launch_failed' : 'invalid_input');
+    const entry = newEntry(info, input);
     this.entries.set(info.id, entry);
     try {
       await this.launch(entry, false);
     } catch (error) {
+      this.store.remove(info.id);
       this.entries.delete(info.id);
       rmSync(this.inboxDir(info.id), { recursive: true, force: true });
       throw error;
     }
-    this.store.save({
-      id: info.id,
-      folderId: info.folderId,
-      title: info.title,
-      cwd: info.cwd,
-      launchPath: info.launchPath,
-      permissionMode: info.permissionMode,
-      createdAt: info.createdAt,
-    });
     this.emit({ type: 'session.created', session: entry.info });
     return entry.info;
   }
 
-  async resume(id: SessionId): Promise<SessionInfo> {
+  async resume(id: SessionId): Promise<SessionRecord> {
     const entry = this.require(id);
     if (entry.info.status !== 'exited') throw new SessionError('already_running', `session ${id} runs`);
+    const { exitCode: _exit, ...info } = entry.info;
+    if (!validAdoptionIds(info.id, info.forkFrom) || this.hasCaseAlias(id)) {
+      entry.info = info;
+      throw new SessionError('launch_failed', 'invalid or ambiguous stored session or fork parent id');
+    }
     // Background tasks die with their process: a new process starts with an unknown count.
-    this.setInfo(entry, ({ exitCode: _previousExit, backgroundTasks: _tasks, ...info }) => ({ ...info, status: 'starting' }));
+    const { backgroundTasks: _tasks, ...running } = info;
+    this.setInfo(entry, () => ({ ...running, status: 'starting' }));
     try {
       await this.launch(entry, true);
     } catch (error) {
@@ -284,8 +310,9 @@ export class PtySessionService implements SessionService {
     entry.closing ??= this.shutdownEntry(entry).then(() => {
       this.options.hookEndpoint?.revoke(id);
       this.options.gates?.forget(id);
+      const removeInbox = validId(id) && !this.hasCaseAlias(id);
       this.store.remove(id);
-      rmSync(this.inboxDir(id), { recursive: true, force: true });
+      if (removeInbox) rmSync(this.inboxDir(id), { recursive: true, force: true });
       this.entries.delete(id);
       this.emit({ type: 'session.closed', sessionId: id });
     });
@@ -300,7 +327,7 @@ export class PtySessionService implements SessionService {
     const entry = this.require(id);
     if (entry.info.permissionMode === permissionMode) return;
     this.setInfo(entry, (info) => ({ ...info, permissionMode }));
-    this.store.save(this.persistedOf(entry));
+    this.store.save(persistedOf(entry.info));
   }
 
   /** Ends every process and keeps the sessions, so the next start lists them as exited. For app quit. */
@@ -411,7 +438,7 @@ export class PtySessionService implements SessionService {
   setFolder(id: SessionId, folderId: string): void {
     const entry = this.require(id);
     this.setInfo(entry, (info) => ({ ...info, folderId }));
-    this.store.save({ ...this.persistedOf(entry), folderId });
+    this.store.save(persistedOf(entry.info));
   }
 
   /** The recent terminal output, for a renderer that reloaded. */
@@ -419,32 +446,37 @@ export class PtySessionService implements SessionService {
     return this.require(id).output.read();
   }
 
-  get(id: SessionId): SessionInfo | undefined {
+  get(id: SessionId): SessionRecord | undefined {
     return this.entries.get(id)?.info;
   }
 
-  list(): SessionInfo[] {
+  list(): SessionRecord[] {
     return [...this.entries.values()].map((entry) => entry.info);
   }
 
   subscribe(listener: (event: SessionEvent) => void): Unsubscribe {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    return this.events.onAny(listener);
   }
 
   private async launch(entry: Entry, resume: boolean): Promise<void> {
-    const { info } = entry;
+    let info = entry.info;
     mkdirSync(this.options.eventsDir, { recursive: true, mode: 0o700 });
     const inboxDir = this.inboxDir(info.id);
     let environment: AgentEnvironment | undefined;
     try {
       if (!statSync(info.cwd).isDirectory()) throw new Error(`${info.cwd} is not a directory`);
-      const provider = this.options.selectProvider?.(info) ?? this.provider;
+      const { provider: profileProvider, transcriptConfigDir, hookSettings: profileHooks, cliCrossSession, ...profile } = this.profileLaunch();
+      const provider = profileProvider ?? this.options.selectProvider?.(info) ?? this.provider;
+      if (info.forkFrom !== undefined) {
+        entry.transcriptExists = this.options.transcriptLookup?.(info, transcriptConfigDir);
+        info = this.reconcileFork(info, entry);
+        entry.info = info;
+      }
       const check = await provider.check();
       if (!check.ok) throw new Error(check.fix === undefined ? check.reason : `${check.reason}. ${check.fix}`);
       const prepared = await provider.prepare({
         key: { profileId: this.profileId },
-        profile: this.profileLaunch(),
+        profile,
         workspace: { mode: 'bind', hostPath: info.cwd },
         network: this.options.networkPolicy?.(info) ?? { mode: 'unrestricted' },
         appEndpoint: { port: this.options.appPort?.() ?? 0 },
@@ -452,9 +484,8 @@ export class PtySessionService implements SessionService {
       environment = prepared;
       this.environments.add(prepared);
       const endpoint = prepared.mcpEndpoint(info.id);
-      const profile = this.profileLaunch();
       const userSandbox = this.options.userSandbox?.(profile);
-      const hookSettings = this.options.hookSettings?.() ?? DEFAULT_HOOK_SETTINGS;
+      const hookSettings = profileHooks ?? this.options.hookSettings?.() ?? DEFAULT_HOOK_SETTINGS;
       const delivery = this.hookDelivery(info, prepared, provider.capabilities, inboxDir, endpoint, hookSettings, userSandbox !== undefined);
       entry.hookTransport = delivery.kind;
       const config = (await this.options.mcpConfig?.(info, endpoint)) as { mcpServers?: Record<string, object> } | undefined;
@@ -483,6 +514,7 @@ export class PtySessionService implements SessionService {
       entry.mcpFileWritten = mcpConfigPath !== undefined;
       const launch = {
         sessionId: info.id,
+        ...(info.forkFrom === undefined ? {} : { forkFrom: info.forkFrom }),
         resume,
         permissionMode: info.permissionMode,
         inboxDir: delivery.dir,
@@ -491,7 +523,7 @@ export class PtySessionService implements SessionService {
         settings: merged.settings,
         replacesBaseHooks: merged.replacesBaseHooks,
         extraArgs: [...merged.args, ...((await this.options.extraArgs?.(info)) ?? [])],
-        cliCrossSession: this.options.cliCrossSession?.() ?? false,
+        cliCrossSession: cliCrossSession ?? this.options.cliCrossSession?.() ?? false,
         ...(delivery.kind === 'http'
           ? {
               httpHooks: httpHookEntries({ url: delivery.url, token: delivery.token }, hookSettings),
@@ -583,7 +615,7 @@ export class PtySessionService implements SessionService {
    * endpoint issues a new token for the launch; a delivery that falls back to `inbox-dir` gives the token back.
    */
   private hookDelivery(
-    info: SessionInfo,
+    info: SessionRecord,
     environment: AgentEnvironment,
     capabilities: ProviderCapabilities,
     inboxDir: string,
@@ -619,7 +651,7 @@ export class PtySessionService implements SessionService {
     this.onHook(entry, record);
   }
 
-  private profileLaunch(): ProfileLaunchSpec {
+  private profileLaunch(): SessionLaunchProfile {
     if (this.options.profileLaunch) return this.options.profileLaunch();
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(this.options.baseEnv ?? process.env)) if (value !== undefined) env[key] = value;
@@ -686,9 +718,17 @@ export class PtySessionService implements SessionService {
   }
 
   /** Replaces the info and emits a status change when the status differs. */
-  private setInfo(entry: Entry, change: (info: SessionInfo) => SessionInfo): SessionInfo {
+  private setInfo(entry: Entry, change: (info: SessionRecord) => SessionRecord): SessionRecord {
     const previous = entry.info;
-    const changed = change(previous);
+    let changed = change(previous);
+    if (changed.status !== previous.status && (changed.status === 'idle' || changed.status === 'exited')) {
+      try {
+        changed = this.reconcileFork(changed, entry);
+      } catch {
+        console.error('could not save session fork completion');
+      }
+      if (changed.status === 'exited') entry.transcriptExists = undefined;
+    }
     const next = changed.status === previous.status ? changed : { ...changed, statusSince: new Date().toISOString() };
     entry.info = next;
     if (next.status !== 'starting') {
@@ -702,9 +742,21 @@ export class PtySessionService implements SessionService {
     return next;
   }
 
-  private persistedOf(entry: Entry) {
-    const { id, folderId, title, cwd, launchPath, permissionMode, createdAt } = entry.info;
-    return { id, folderId, title, cwd, launchPath, permissionMode, createdAt };
+  private reconcileFork(info: SessionRecord, entry: Entry): SessionRecord {
+    if (info.forkFrom === undefined || !entry.transcriptExists || this.hasCaseAlias(info.id)) return info;
+    const checked = checkFork(info, entry.transcriptExists);
+    if (checked !== info) this.store.save(persistedOf(checked));
+    return checked;
+  }
+
+  private reserve(info: SessionRecord, code: 'invalid_input' | 'launch_failed' = 'invalid_input'): void {
+    if (this.entries.has(info.id) || hasCaseAlias(info.id, this.entries.keys()) || !this.store.insert(persistedOf(info))) {
+      throw new SessionError(code, `session id ${info.id} is in use`);
+    }
+  }
+
+  private hasCaseAlias(id: SessionId): boolean {
+    return hasCaseAlias(id, this.entries.keys()) || this.store.hasCaseAlias(id);
   }
 
   private inboxDir(id: SessionId): string {
@@ -731,7 +783,7 @@ export class PtySessionService implements SessionService {
   }
 
   private emit(event: SessionEvent): void {
-    for (const listener of this.listeners) listener(event);
+    this.events.emit(publicSessionEvent(event));
   }
 }
 

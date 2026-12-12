@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
 export const DIR_MODE = 0o700;
@@ -36,23 +36,46 @@ export interface ReadLimits {
   readonly maxBytes: number;
 }
 
-/**
- * Reads a regular file of this user: a symbolic link, another uid, a larger file or a missing file gives
- * `undefined`. Other profiles' files are read this way, so the check happens before the content is used.
- */
-export function readOwnRegularFile(path: string, limits: ReadLimits): string | undefined {
-  let info;
+function readOwnRegularBytes(path: string, maxBytes: number): Buffer | undefined {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    info = lstatSync(path);
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.size > maxBytes) return undefined;
+    if (typeof process.getuid === 'function' && info.uid !== process.getuid()) return undefined;
+    const readLimit = maxBytes + 1;
+    let bytes = Buffer.allocUnsafe(info.size + 1);
+    let used = 0;
+    while (used < readLimit) {
+      if (used === bytes.length) {
+        const larger = Buffer.allocUnsafe(Math.min(bytes.length * 2, readLimit));
+        bytes.copy(larger);
+        bytes = larger;
+      }
+      const count = readSync(fd, bytes, used, bytes.length - used, null);
+      if (count === 0) break;
+      used += count;
+    }
+    return used > maxBytes ? undefined : bytes.subarray(0, used);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** An unreadable file gives undefined. Callers that distinguish malformed UTF-8 can request null for it. */
+export function readOwnRegularFile(path: string, limits: ReadLimits & { reportInvalidEncoding?: false }): string | undefined;
+export function readOwnRegularFile(path: string, limits: ReadLimits & { reportInvalidEncoding?: boolean }): string | null | undefined;
+export function readOwnRegularFile(path: string, limits: ReadLimits & { reportInvalidEncoding?: boolean }): string | null | undefined {
+  let bytes;
+  try {
+    bytes = readOwnRegularBytes(path, limits.maxBytes);
   } catch {
     return undefined;
   }
-  if (!info.isFile() || info.size > limits.maxBytes) return undefined;
-  if (typeof process.getuid === 'function' && info.uid !== process.getuid()) return undefined;
+  if (bytes === undefined) return undefined;
   try {
-    return readFileSync(path, 'utf8');
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
-    return undefined;
+    return limits.reportInvalidEncoding ? null : undefined;
   }
 }
 

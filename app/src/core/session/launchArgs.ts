@@ -13,6 +13,7 @@ export interface LaunchArgsInput {
   readonly sessionId: string;
   /** True for a reopened session: `--resume` in place of `--session-id`. */
   readonly resume: boolean;
+  readonly forkFrom?: string;
   readonly permissionMode: PermissionMode;
   /** Directory the hook commands write their payload files to. */
   readonly inboxDir: string;
@@ -103,8 +104,9 @@ export function launchSettings(input: Pick<LaunchArgsInput, 'inboxDir' | 'denyPa
  */
 export function buildLaunchArgs(input: LaunchArgsInput): string[] {
   return [
-    input.resume ? '--resume' : '--session-id',
-    input.sessionId,
+    ...(input.resume && input.forkFrom !== undefined
+      ? ['--resume', input.forkFrom, '--fork-session', '--session-id', input.sessionId]
+      : [input.resume ? '--resume' : '--session-id', input.sessionId]),
     '--permission-mode',
     cliPermissionMode(input.permissionMode),
     '--setting-sources',

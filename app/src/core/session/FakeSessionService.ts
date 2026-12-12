@@ -1,12 +1,14 @@
+import { adoptedSession, checkFork, createSessionId, hasCaseAlias, publicSessionEvent, requireFreeTranscript, sessionDirectory, validAdoptionIds, type TranscriptExists } from './adoption';
 import { randomUUID } from 'node:crypto';
-import type { Unsubscribe } from '../events/EventBus';
+import { EventBus, type Unsubscribe } from '../events/EventBus';
 import {
   SessionError,
+  type SessionAdoptInput,
   type SessionCreateInput,
   type SessionEvent,
   type SessionId,
   type PermissionMode,
-  type SessionInfo,
+  type SessionRecord,
   type SessionService,
   type SessionStatus,
   type TextDelivery,
@@ -18,15 +20,26 @@ import {
  * `sendText` echoes the text as output and passes through `busy` back to `idle`.
  */
 export class FakeSessionService implements SessionService {
-  private readonly sessions = new Map<SessionId, SessionInfo>();
-  private readonly listeners = new Set<(event: SessionEvent) => void>();
+  private readonly sessions = new Map<SessionId, SessionRecord>();
+  private readonly events = new EventBus<SessionEvent>();
   readonly written: { id: SessionId; data: string }[] = [];
 
-  constructor(private readonly newId: () => SessionId = randomUUID) {}
+  constructor(private readonly newId: () => SessionId = randomUUID, private readonly transcriptExists?: TranscriptExists) {}
 
-  async create(input: SessionCreateInput): Promise<SessionInfo> {
-    const session: SessionInfo = {
-      id: this.newId(),
+  adopt(input: SessionAdoptInput): SessionRecord {
+    const session = adoptedSession(input, 'default');
+    this.requireAvailable(session.id);
+    if (session.forkFrom !== undefined) requireFreeTranscript(session.id, this.transcriptExists);
+    this.sessions.set(session.id, session);
+    this.emit({ type: 'session.created', session });
+    return session;
+  }
+
+  async create(input: SessionCreateInput): Promise<SessionRecord> {
+    const id = createSessionId(input.id, this.newId);
+    this.requireAvailable(id, input.id === undefined ? 'launch_failed' : 'invalid_input');
+    const session: SessionRecord = {
+      id,
       folderId: input.folderId,
       title: input.title ?? 'Claude session',
       cwd: input.cwd,
@@ -41,9 +54,19 @@ export class FakeSessionService implements SessionService {
     return session;
   }
 
-  async resume(id: SessionId): Promise<SessionInfo> {
+  async resume(id: SessionId): Promise<SessionRecord> {
     const session = this.require(id);
     if (session.status !== 'exited') throw new SessionError('already_running', `session ${id} runs`);
+    const { exitCode: _previousExit, ...running } = session;
+    this.sessions.set(id, running);
+    if (!validAdoptionIds(id, session.forkFrom) || hasCaseAlias(id, this.sessions.keys())) throw new SessionError('launch_failed', 'invalid stored session or fork parent id');
+    sessionDirectory(session.cwd, 'launch_failed');
+    try {
+      this.sessions.set(id, checkFork(running, this.transcriptExists));
+    } catch {
+      throw new SessionError('launch_failed', 'could not check session fork completion');
+    }
+    this.setStatus(id, 'starting');
     return this.setStatus(id, 'idle');
   }
 
@@ -87,28 +110,39 @@ export class FakeSessionService implements SessionService {
     this.emit({ type: 'session.exited', session, exitCode, signal: null });
   }
 
-  get(id: SessionId): SessionInfo | undefined {
+  get(id: SessionId): SessionRecord | undefined {
     return this.sessions.get(id);
   }
 
-  list(): SessionInfo[] {
+  list(): SessionRecord[] {
     return [...this.sessions.values()];
   }
 
   subscribe(listener: (event: SessionEvent) => void): Unsubscribe {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    return this.events.onAny(listener);
   }
 
-  private setStatus(id: SessionId, status: SessionStatus, exitCode?: number): SessionInfo {
+  private setStatus(id: SessionId, status: SessionStatus, exitCode?: number): SessionRecord {
     const previous = this.require(id);
-    const session: SessionInfo = { ...previous, status, ...(exitCode === undefined ? {} : { exitCode }) };
+    let info = previous;
+    if (status === 'idle' || status === 'exited') {
+      try {
+        if (previous.forkFrom !== undefined && !hasCaseAlias(id, this.sessions.keys())) info = checkFork(previous, this.transcriptExists);
+      } catch {
+        console.error('could not check session fork completion');
+      }
+    }
+    const session: SessionRecord = { ...info, status, ...(exitCode === undefined ? {} : { exitCode }) };
     this.sessions.set(id, session);
     if (status !== previous.status) this.emit({ type: 'session.status_changed', session, previous: previous.status });
     return session;
   }
 
-  private require(id: SessionId): SessionInfo {
+  private requireAvailable(id: SessionId, code: 'invalid_input' | 'launch_failed' = 'invalid_input'): void {
+    if (this.sessions.has(id) || hasCaseAlias(id, this.sessions.keys())) throw new SessionError(code, `session id ${id} is in use`);
+  }
+
+  private require(id: SessionId): SessionRecord {
     const session = this.sessions.get(id);
     if (!session) throw new SessionError('not_found', `no session ${id}`);
     return session;
@@ -119,6 +153,6 @@ export class FakeSessionService implements SessionService {
   }
 
   private emit(event: SessionEvent): void {
-    for (const listener of this.listeners) listener(event);
+    this.events.emit(publicSessionEvent(event));
   }
 }

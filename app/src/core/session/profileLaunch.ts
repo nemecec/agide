@@ -1,7 +1,12 @@
+import { join } from 'node:path';
 import type { ProfileLaunchSpec } from '../isolation/types';
 import { profileEnv } from '../profile/profileEnv';
 import type { ProfilePaths } from '../profile/paths';
 import type { ProfileSettings } from '../profile/types';
+
+export function containerClaudeDir(profileData: string): string {
+  return join(profileData, 'isolation', 'container', 'claude');
+}
 
 /**
  * The provider launch inputs of a profile: the scrubbed environment of `profileEnv`, the Claude configuration

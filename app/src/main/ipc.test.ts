@@ -114,6 +114,46 @@ describe('registerIpc', () => {
     expect(popup.webContents.send, 'pop-up window').not.toHaveBeenCalled();
   });
 
+  it('drops invalid import and reference events before sending to a window', () => {
+    const { events, dispose } = setup();
+    const send = vi.fn();
+    windows.push({ isDestroyed: () => false, webContents: { send, getURL: () => PAGE } });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const refs = { type: 'sessionrefs.changed', sessionId: 'session' } as const;
+      const jobs = { type: 'import.jobs_changed', importIds: ['job'] } as const;
+      const extra = { ...refs, title: 'private title' };
+      events.emit({ ...refs, sessionId: '/private/folder' });
+      events.emit(extra);
+      events.emit({ ...jobs, importIds: ['/private/job'] });
+      expect(send, 'invalid events reaching the window').not.toHaveBeenCalled();
+      expect(warn.mock.calls, 'diagnostics contain only the event type').toEqual([
+        ['Dropped invalid sessionrefs.changed event'], ['Dropped invalid sessionrefs.changed event'], ['Dropped invalid import.jobs_changed event'],
+      ]);
+      events.emit(refs);
+      events.emit(jobs);
+      expect(send.mock.calls, 'valid events reaching the window').toEqual([[IPC.event, refs], [IPC.event, jobs]]);
+    } finally {
+      warn.mockRestore();
+      dispose();
+    }
+  });
+
+  it.each([[2000, true], [2001, false]] as const)('checks a job event with %i ids before forwarding', (length, accepted) => {
+    const { events, dispose } = setup();
+    const send = vi.fn();
+    windows.push({ isDestroyed: () => false, webContents: { send, getURL: () => PAGE } });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const event = { type: 'import.jobs_changed', importIds: Array.from({ length }, (_, i) => String(i)) } as const;
+      events.emit(event);
+      expect(send.mock.calls, 'window deliveries for ' + length + ' job ids').toEqual(accepted ? [[IPC.event, event]] : []);
+    } finally {
+      warn.mockRestore();
+      dispose();
+    }
+  });
+
   it('removes its handlers and stops broadcasting when disposed', () => {
     const { events, dispose } = setup();
     const live = { isDestroyed: () => false, webContents: { send: vi.fn(), getURL: () => PAGE } };

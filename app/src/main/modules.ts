@@ -1,5 +1,6 @@
 import { RemovalGuards } from '../core/commands/index';
 import { registerEditorCommands } from '../core/editor/commands';
+import { registerImportCommands } from '../core/import/commands';
 import { PostRate } from '../core/inbox/postRate';
 import { LaunchContributors, StreamSpawners } from '../core/session/index';
 import type { ModuleContext, ModuleHandle, Services } from './context';
@@ -120,6 +121,7 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   review.connectUserEdits(files);
   const setup = keep(setupModule.init(ctx, { tree, inbox, sessions, profile }, ctx.setup));
   handles.push(quickbarModule.init(ctx, { tree, profile, layout }));
+  handles.push({ service: undefined, dispose: registerImportCommands(ctx.commands) });
   handles.push({ service: undefined, dispose: registerEditorCommands(ctx.commands, () => profile.settings()) });
   await mcp.start();
 

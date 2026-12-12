@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { projectFolderOf } from '../session/projectFolder';
 import { runPrint, type PrintRunInput } from './printRun';
 import type { SummaryCall, SummaryProcess } from './summaryProcess';
 
@@ -91,7 +92,7 @@ describe('runPrint', () => {
 
   it('removes the empty project directory the CLI makes, and keeps one that holds a file', async () => {
     const config = mkdtempSync(join(root, 'config-'));
-    const project = (cwd: string): string => join(config, 'projects', realpathSync(cwd).replace(/[^A-Za-z0-9]/g, '-'));
+    const project = (cwd: string): string => join(config, 'projects', projectFolderOf(realpathSync(cwd)));
     let made = '';
     await runPrint(
       input(
@@ -100,7 +101,7 @@ describe('runPrint', () => {
           mkdirSync(join(made, 'memory'), { recursive: true });
           return 'ok';
         },
-        { env: { CLAUDE_CONFIG_DIR: config } },
+        { env: { CLAUDE_CONFIG_DIR: config }, prefix: 's'.repeat(200) },
       ),
     );
     expect(existsSync(made), 'the empty project directory is gone').toBe(false);
@@ -113,7 +114,7 @@ describe('runPrint', () => {
           writeFileSync(join(kept, 'session.jsonl'), '{}\n');
           return 'ok';
         },
-        { env: { CLAUDE_CONFIG_DIR: config } },
+        { env: { CLAUDE_CONFIG_DIR: config }, prefix: 's'.repeat(200) },
       ),
     );
     expect(existsSync(join(kept, 'session.jsonl')), 'a project directory with a file stays').toBe(true);

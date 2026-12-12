@@ -1,5 +1,6 @@
-import { mkdirSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import * as fs from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { z } from 'zod';
 import { CommandError, requireInScope, type Caller } from '../../core/commands/index';
 import { machineLockDirectory } from '../../core/coord/lockdir/createMachineLocks';
@@ -12,11 +13,12 @@ import { readUserSandbox } from '../../core/hooks/httpHookSettings';
 import { registerHookCommands, resolveHookSettings, type HookEndpoint } from '../../core/hooks/index';
 import { SessionModeSource } from '../../core/hooks/mode/SessionModeSource';
 import { AgentWritableStore, createIsolationProviders, createProfileHostTools, registerIsolationCommands, setHostTools, type McpEndpoint } from '../../core/isolation/index';
+import { contains, realForms } from '../../core/isolation/hostLaunch';
 import { readIsolationOptions } from '../../core/isolation/providerOptions';
 import type { AppMcpServer } from '../../core/mcp/index';
 import { PermissionError, type PermissionService } from '../../core/permissions/index';
 import { isBashSandboxed } from '../../core/permissions/policyBuilder';
-import { profilePaths, type ProfileService } from '../../core/profile/index';
+import { claudeConfigDirOf, profilePaths, type ProfileService } from '../../core/profile/index';
 import { databaseFile } from '../../core/store/index';
 import { taskBaseDir } from '../../core/tasks/index';
 import {
@@ -28,17 +30,29 @@ import {
   claudeArgsFromEnv,
   defaultSessionCwd,
   profileLaunchSpec,
+  projectFolderOf,
   PtySessionService,
   SessionError,
   SqliteSessionStore,
   type LaunchContributors,
   type StreamSpawner,
+  type SessionAdoptInput,
+  type SessionCreateInput,
   type SessionService,
 } from '../../core/session/index';
+import { publicSession } from '../../core/session/adoption';
 import type { SessionInfo } from '../../core/session/index';
 import type { NodeId, TreeNode, TreeService } from '../../core/tree/index';
 import type { ModuleContext, ModuleHandle } from '../context';
 import { gateRecorderOf, provideHookLaunchFacts } from './hooks';
+
+export type SessionWithLeafInput =
+  | ({ kind: 'create'; cwd?: string } & Omit<SessionCreateInput, 'cwd'>)
+  | ({ kind: 'adopt' } & SessionAdoptInput);
+
+export interface SessionModuleHandle extends ModuleHandle<SessionService> {
+  createSessionWithLeaf(input: SessionWithLeafInput): Promise<{ sessionId: string; leafId: NodeId; status: SessionInfo['status'] }>;
+}
 
 const SURFACE_TYPE = 'claude-session';
 
@@ -61,8 +75,9 @@ export async function init(
     permissions: PermissionService;
     launch: LaunchContributors;
     streams?: StreamSpawner;
+    currentUid?: () => number;
   },
-): Promise<ModuleHandle<SessionService>> {
+): Promise<SessionModuleHandle> {
   const { tree, mcp, permissions } = deps;
   const launchArgs = claudeArgsFromEnv();
   const { port } = await mcp.start();
@@ -80,7 +95,7 @@ export async function init(
   const restoreTools = setHostTools(host.tools);
   const eventsDir = join(ctx.dataDir, 'session-events');
   const database = databaseFile(ctx.db);
-  const providers = createIsolationProviders({
+  const providerSetup = {
     sessionFilesDir: join(ctx.dataDir, 'sessions'),
     dataDir: ctx.dataDir,
     options: () => deps.profile.settings().isolation.options,
@@ -89,16 +104,48 @@ export async function init(
     machineLockDirectory: machineLockDirectory(appRoot),
     bashSandbox: () => permissions.settings().network.bashSandbox,
     host,
-  });
+  };
+  const providers = createIsolationProviders(providerSetup);
   const providerOf = () => providers.get(deps.profile.settings().isolation.provider);
   const gates = gateRecorderOf(deps.hooks);
-  const sessions = new PtySessionService({
+  const sessions: PtySessionService = new PtySessionService({
     eventsDir,
     provider: providers.get('local'),
-    selectProvider: providerOf,
     store: new SqliteSessionStore(ctx.db),
+    transcriptLookup: ({ cwd }, config) => {
+      // OpenShell and SSH profiles cannot receive an import in the first version.
+      if (config === undefined) return undefined;
+      const projects = join(config, 'projects');
+      let project: string;
+      try {
+        project = join(projects, projectFolderOf(fs.realpathSync(cwd)));
+      } catch {
+        return undefined;
+      }
+      return (id, onError) => {
+        try {
+          if (!fs.lstatSync(projects).isDirectory() || !fs.lstatSync(project).isDirectory()) return false;
+          const file = fs.lstatSync(join(project, id + '.jsonl'));
+          return file.isFile() && file.uid === (deps.currentUid ?? process.getuid)?.();
+        } catch (error) {
+          if (onError === 'throw' && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          return false;
+        }
+      };
+    },
     profileId: deps.profile.id,
-    profileLaunch: () => profileLaunchSpec(deps.profile.settings(), paths, process.env),
+    profileLaunch: () => {
+      const settings = deps.profile.settings();
+      const { claudeConfig, isolation } = settings;
+      const location = { ok: true as const, claudeConfig, provider: isolation.provider };
+      return {
+        ...profileLaunchSpec(settings, paths, process.env),
+        provider: providers.get(isolation.provider),
+        transcriptConfigDir: claudeConfigDirOf(location, { home: homedir(), profileData: providerSetup.dataDir }),
+        hookSettings: resolveHookSettings(settings.hooks),
+        cliCrossSession: resolveCoordSettings(settings.coord).cliCrossSession,
+      };
+    },
     appPort: () => port,
     denyPaths: [appRoot],
     onLaunchFailed: (session) => mcp.revoke(session.id),
@@ -112,11 +159,9 @@ export async function init(
     // The broker's close signal of a held request reaches the status machine and the mapper with the hooks, and the
     // broker holds each session's requests for the wait its launch wrote into the entry timeout (section 4.2).
     hookEndpoint: withLaunchWaits(withCloseSignals(deps.hooks, deps.approvals), deps.approvals),
-    hookSettings: () => resolveHookSettings(deps.profile.settings().hooks),
     bashSandbox: (_session, capabilities) => isBashSandboxed(permissions.settings(), capabilities),
     userSandbox: (profile) => readUserSandbox(profile.claudeConfigDir),
     ...(gates === undefined ? {} : { gates }),
-    cliCrossSession: () => resolveCoordSettings(deps.profile.settings().coord).cliCrossSession,
   });
   // The same facts the next launch decides on, for the loopback row of the settings screen.
   provideHookLaunchFacts(deps.hooks, () => ({
@@ -215,6 +260,27 @@ export async function init(
   // the mode chip and the bypass alert, and `session_get` carries the latest one for a window that did not see it.
   const modes = new SessionModeSource({ endpoint: deps.hooks, sessions, emit: (event) => ctx.events.emit(event) });
 
+  // A `..` after a link leads somewhere other than its lexical parent, so the real path is taken from the text as given.
+  const insideAppData = (cwd: string): boolean => {
+    const roots = realForms(appRoot);
+    return realForms(cwd).some((path) => roots.some((root) => contains(root, path)));
+  };
+
+  async function createSessionWithLeaf(input: SessionWithLeafInput) {
+    const cwd = input.cwd ?? defaultSessionCwd(input.folderId);
+    if (insideAppData(cwd)) throw new CommandError('invalid_input', 'a session cannot run inside the data directory of the app');
+    if (input.kind === 'create' && input.cwd === undefined) fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
+    const session = input.kind === 'adopt' ? sessions.adopt({ ...input, cwd }) : await sessions.create({ ...input, cwd });
+    try {
+      const leaf = tree.createLeaf({ title: session.title, parentId: session.folderId, surfaceType: SURFACE_TYPE, surfaceId: session.id });
+      leafIds.set(session.id, leaf.id);
+      return { sessionId: session.id, leafId: leaf.id, status: session.status };
+    } catch (error) {
+      await closeQuietly(session.id);
+      throw error;
+    }
+  }
+
   const unregister = [
     ctx.commands.register({
       id: 'session_create',
@@ -242,24 +308,14 @@ export async function init(
             ...(input.confirmBypassPermissions === undefined ? {} : { confirmBypassPermissions: input.confirmBypassPermissions }),
             capabilities: providerOf().capabilities,
           });
-          const cwd = input.cwd ?? defaultSessionCwd(folder.id);
-          if (isWithin(appRoot, cwd)) throw new CommandError('invalid_input', 'a session cannot run inside the data directory of the app');
-          if (input.cwd === undefined) mkdirSync(cwd, { recursive: true, mode: 0o700 });
-          const session = await sessions.create({
+          return createSessionWithLeaf({
+            kind: 'create',
             folderId: folder.id,
-            cwd,
+            ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
             ...(input.title === undefined ? {} : { title: input.title }),
             ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
             permissionMode,
           });
-          try {
-            const leaf = tree.createLeaf({ title: session.title, parentId: folder.id, surfaceType: SURFACE_TYPE, surfaceId: session.id });
-            leafIds.set(session.id, leaf.id);
-            return { sessionId: session.id, leafId: leaf.id, status: session.status };
-          } catch (error) {
-            await closeQuietly(session.id);
-            throw error;
-          }
         }),
     }),
     ctx.commands.register({
@@ -353,7 +409,7 @@ export async function init(
       input: sessionRef,
       ui: false,
       mcp: false,
-      run: ({ sessionId }) => guarded(() => ({ session: sessions.get(sessionId), data: sessions.readOutput(sessionId) })),
+      run: ({ sessionId }, { caller }) => guarded(() => ({ session: publicSession(scoped(caller, sessionId)), data: sessions.readOutput(sessionId) })),
     }),
     ctx.commands.register({
       id: 'session_get',
@@ -362,7 +418,7 @@ export async function init(
       input: sessionRef,
       ui: false,
       mcp: true,
-      run: ({ sessionId }, { caller }) => guarded(() => modes.withReport(scoped(caller, sessionId))),
+      run: ({ sessionId }, { caller }) => guarded(() => publicSession(modes.withReport(scoped(caller, sessionId)))),
     }),
     ctx.commands.register({
       id: 'session_list',
@@ -374,7 +430,8 @@ export async function init(
       run: (_input, { caller }) =>
         sessions
           .list()
-          .filter((session) => caller.kind === 'ui' || tree.isWithin(session.folderId, caller.folderId)),
+          .filter((session) => caller.kind === 'ui' || tree.isWithin(session.folderId, caller.folderId))
+          .map(publicSession),
     }),
   ];
 
@@ -393,6 +450,7 @@ export async function init(
 
   return {
     service: sessions,
+    createSessionWithLeaf,
     dispose: async () => {
       for (const off of [...unregister, ...unsubscribers]) off();
       await sessions.shutdown();
@@ -440,10 +498,4 @@ function rescope(mcp: AppMcpServer, sessionId: string, folderId: string): void {
 
 function logError(error: unknown): void {
   console.error(error);
-}
-
-/** True when `path` is `root` or lies below it. */
-function isWithin(root: string, path: string): boolean {
-  const from = relative(resolve(root), resolve(path));
-  return from === '' || (!from.startsWith('..') && !isAbsolute(from));
 }

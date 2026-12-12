@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -182,6 +182,15 @@ describe('user themes and imports', () => {
     service.rescan();
     expect(service.list().some((theme) => theme.id === 'plain-dark' && theme.source === 'vscode-file'), 'imported theme is listed').toBe(true);
     expect(service.userThemeProblems().map((problem) => problem.file), 'broken file reported').toEqual(['broken-theme.json']);
+  });
+
+  it('reports malformed UTF-8 in a theme file', () => {
+    mkdirSync(join(dir, 'themes'));
+    writeFileSync(join(dir, 'themes', 'broken-theme.json'), Buffer.from([0xff]));
+    expect(create().userThemeProblems(), 'the theme file has an encoding error').toMatchObject([{
+      file: 'broken-theme.json',
+      issues: [{ code: 'invalid_json', severity: 'error', message: expect.stringContaining('UTF-8'), hint: expect.stringContaining('UTF-8') }],
+    }]);
   });
 
   it('does not save a dry run', () => {

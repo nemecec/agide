@@ -109,7 +109,7 @@ export function init(
   const onSessionEvent = (event: SessionEvent): void => {
     switch (event.type) {
       case 'session.created':
-        watch(event.session.id, event.session.cwd, event.session.launchPath);
+        if (event.session.status !== 'exited') watch(event.session.id, event.session.cwd, event.session.launchPath);
         break;
       case 'session.status_changed':
         if (event.session.status === 'starting') watch(event.session.id, event.session.cwd, event.session.launchPath);

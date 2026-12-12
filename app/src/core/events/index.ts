@@ -12,6 +12,7 @@ import type { TaskListEvent } from '../inbox/taskService';
 import type { InboxViewEvent } from '../inbox/viewTypes';
 import type { FileEvent } from '../files/types';
 import type { HooksEvent } from '../hooks/types';
+import type { ImportEvent, SessionRefsEvent } from '../import/types';
 import type { MountEvent } from '../mounts/types';
 import type { NoteEvent } from '../notes/types';
 import type { SummaryEvent } from '../summary/types';
@@ -56,6 +57,8 @@ export type AppEvent =
   | CoordEvent
   /** `coord.lockdir_changed`: the state of the machine lock directory, with no message text and no path (0051 section 9.1). */
   | LockdirEvent
+  | ImportEvent
+  | SessionRefsEvent
   /** `setup.changed` and `setup.github_login`: the status of the profile setup and the state of the in-app GitHub sign-in (0052). */
   | SetupEvent
   /** `quickbar.open` and `quickbar.settings_changed`: the quick command bar opens, or its setting changed (0053). */

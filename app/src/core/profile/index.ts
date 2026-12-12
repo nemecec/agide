@@ -13,3 +13,5 @@ export { renderGitConfig, renderSshConfig, writeToolFiles } from './toolFiles';
 export { isUnderDataDir, partitionName } from './partition';
 export { ensureDir, writeFileAtomic } from './fsio';
 export { checkClaudeLogin, type LoginStatus, type RunStatus } from './claudeLogin';
+export { readClaudeLocation, claudeConfigDirOf } from './claudeLocation';
+export type { ClaudeLocation, ClaudeLocationOk } from '../import/types';

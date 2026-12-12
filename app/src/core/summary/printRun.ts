@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { projectFolderOf } from '../session/projectFolder';
 import { hostToolsProcess, type SummaryProcess } from './summaryProcess';
 
 /** One headless print run of the CLI: the prompt, the arguments and environment, and the limits of the call. */
@@ -27,7 +28,7 @@ export interface PrintRunInput {
 function removeProjectDirectory(env: Record<string, string>, cwd: string): void {
   try {
     const configDir = env['CLAUDE_CONFIG_DIR'] ?? join(env['HOME'] ?? homedir(), '.claude');
-    const directory = join(configDir, 'projects', realpathSync(cwd).replace(/[^A-Za-z0-9]/g, '-'));
+    const directory = join(configDir, 'projects', projectFolderOf(realpathSync(cwd)));
     for (const path of [join(directory, 'memory'), directory]) rmdirSync(path);
   } catch {
     // The CLI made no such directory, or it holds a file.

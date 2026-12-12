@@ -88,6 +88,20 @@ describe('AgentsController over session hooks', () => {
     expect(exited, 'main transcript passed on').toEqual([transcript]);
   });
 
+  it('polls an adopted session only after resume', () => {
+    const { controller, usage } = setup();
+    const info = session('s1');
+    const dir = join(root!, 'events', info.id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'status.snapshot'), JSON.stringify({ cost: { total_cost_usd: 0.4 } }));
+    controller.handleSession({ type: 'session.created', session: { ...info, status: 'exited' } });
+    controller.tick();
+    expect(usage.sessionTotals(info.id)?.costUsd).toBeUndefined();
+    controller.handleSession({ type: 'session.status_changed', previous: 'exited', session: { ...info, status: 'starting' } });
+    controller.tick();
+    expect(usage.sessionTotals(info.id)?.costUsd).toBe(0.4);
+  });
+
   it('reads the status snapshot of a launched session into the session cost and plan', () => {
     const { controller, usage, clock } = setup();
     controller.handleSession({ type: 'session.created', session: session('s1') });

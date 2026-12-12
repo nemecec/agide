@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { containerClaudeDir } from '../session/profileLaunch';
 import { z } from 'zod';
 import { CommandError, type CommandRegistry } from '../commands/index';
 import type { ProfileService } from '../profile/types';
@@ -67,7 +68,7 @@ export function buildIsolatingProvider(id: ProviderId, setup: ProviderSetup, opt
     sessionFilesDir: setup.sessionFilesDir,
     dockerBinary: options.dockerBinary ?? 'docker',
     image: options.containerImage ?? 'agide-claude',
-    claudeConfigDir: join(setup.dataDir, 'isolation', 'container', 'claude'),
+    claudeConfigDir: containerClaudeDir(setup.dataDir),
     user: `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`,
     ownerId: ownerIdOf(setup.dataDir),
     ...hostToolOptions(setup),

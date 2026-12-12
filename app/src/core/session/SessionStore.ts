@@ -1,3 +1,4 @@
+import { hasCaseAlias } from './adoption';
 import { migrate, type Database } from '../store/Store';
 import type { LaunchPath, PermissionMode, SessionId } from './types';
 import type { NodeId } from '../tree/types';
@@ -11,10 +12,14 @@ export interface PersistedSession {
   readonly launchPath: LaunchPath;
   readonly permissionMode: PermissionMode;
   readonly createdAt: string;
+  readonly forkFrom?: SessionId;
+  readonly importId?: string;
 }
 
 export interface SessionStore {
   load(): PersistedSession[];
+  hasCaseAlias(id: SessionId): boolean;
+  insert(session: PersistedSession): boolean;
   save(session: PersistedSession): void;
   remove(id: SessionId): void;
 }
@@ -24,6 +29,16 @@ export class MemorySessionStore implements SessionStore {
 
   load(): PersistedSession[] {
     return [...this.rows.values()];
+  }
+
+  insert(session: PersistedSession): boolean {
+    if (this.rows.has(session.id) || this.hasCaseAlias(session.id)) return false;
+    this.save(session);
+    return true;
+  }
+
+  hasCaseAlias(id: SessionId): boolean {
+    return hasCaseAlias(id, this.rows.keys());
   }
 
   save(session: PersistedSession): void {
@@ -48,6 +63,11 @@ const MIGRATIONS = [
       created_at TEXT NOT NULL
     )`,
   },
+  {
+    version: 2,
+    sql: `ALTER TABLE sessions ADD COLUMN fork_from TEXT;
+          ALTER TABLE sessions ADD COLUMN import_id TEXT;`,
+  },
 ];
 
 interface Row {
@@ -58,6 +78,15 @@ interface Row {
   launch_path: string;
   permission_mode: string;
   created_at: string;
+  fork_from: string | null;
+  import_id: string | null;
+}
+
+const INSERT_SESSION = `INSERT INTO sessions (id, folder_id, title, cwd, launch_path, permission_mode, created_at, fork_from, import_id)`;
+const SESSION_PARAMS = '?, ?, ?, ?, ?, ?, ?, ?, ?';
+
+function values(session: PersistedSession): (string | null)[] {
+  return [session.id, session.folderId, session.title, session.cwd, session.launchPath, session.permissionMode, session.createdAt, session.forkFrom ?? null, session.importId ?? null];
 }
 
 export class SqliteSessionStore implements SessionStore {
@@ -75,17 +104,23 @@ export class SqliteSessionStore implements SessionStore {
       launchPath: row.launch_path as LaunchPath,
       permissionMode: row.permission_mode as PermissionMode,
       createdAt: row.created_at,
+      ...(row.fork_from === null ? {} : { forkFrom: row.fork_from }),
+      ...(row.import_id === null ? {} : { importId: row.import_id }),
     }));
   }
 
+  insert(session: PersistedSession): boolean {
+    return this.db.prepare(`${INSERT_SESSION} SELECT ${SESSION_PARAMS}
+      WHERE NOT EXISTS (SELECT 1 FROM sessions WHERE id = ? COLLATE NOCASE)`).run(...values(session), session.id).changes === 1;
+  }
+
+  hasCaseAlias(id: SessionId): boolean {
+    return this.db.prepare('SELECT 1 FROM sessions WHERE id = ? COLLATE NOCASE AND id <> ?').get(id, id) !== undefined;
+  }
+
   save(session: PersistedSession): void {
-    this.db
-      .prepare(
-        `INSERT INTO sessions (id, folder_id, title, cwd, launch_path, permission_mode, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET folder_id = excluded.folder_id, title = excluded.title`,
-      )
-      .run(session.id, session.folderId, session.title, session.cwd, session.launchPath, session.permissionMode, session.createdAt);
+    this.db.prepare(`${INSERT_SESSION} VALUES (${SESSION_PARAMS}) ON CONFLICT(id) DO UPDATE SET
+      folder_id = excluded.folder_id, title = excluded.title, fork_from = excluded.fork_from`).run(...values(session));
   }
 
   remove(id: SessionId): void {

@@ -22,6 +22,7 @@ import { archiveTranscript, pruneArchive, readTranscript, safeTranscriptPath, tr
 import { CommandError } from '../../core/commands/index';
 import type { InboxService } from '../../core/inbox/index';
 import type { ProfileService } from '../../core/profile/index';
+import { validId } from '../../core/session/adoption';
 import type { LaunchContributors, SessionService } from '../../core/session/index';
 import type { TreeService } from '../../core/tree/index';
 import { AlertEvaluator, alertActionSession, costOf, heatLevel, rollupFolders, SqliteUsageStore, statusLineCommand, topSessionId, UsageEngine, type AlertSpec, type UsageState } from '../../core/usage/index';
@@ -324,6 +325,11 @@ export function init(
       ui: false,
       mcp: false,
       run: (ref) => {
+        if (!validId(ref.sessionId)) throw new CommandError('invalid_input', 'invalid session id');
+        const folded = ref.sessionId.toLowerCase();
+        if (sessions.list().filter(({ id }) => validId(id) && id.toLowerCase() === folded).length > 1) {
+          throw new CommandError('not_found', 'session transcript unavailable');
+        }
         const record = store.get(ref);
         const candidates: { path: string; compressed: boolean }[] = [];
         if (record?.transcriptPath !== undefined) candidates.push({ path: record.transcriptPath, compressed: false });

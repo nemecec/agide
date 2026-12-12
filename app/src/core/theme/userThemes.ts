@@ -32,9 +32,13 @@ export class UserThemeStore {
     }
     const taken = new Set(BUILTIN_THEMES.map((theme) => theme.id));
     for (const name of names) {
-      const text = readOwnRegularFile(join(this.directory, name), { maxBytes: MAX_THEME_BYTES });
+      const text = readOwnRegularFile(join(this.directory, name), { maxBytes: MAX_THEME_BYTES, reportInvalidEncoding: true });
       if (text === undefined) {
         problems.push({ file: name, issues: [{ code: 'invalid_json', severity: 'error', path: '', message: 'The file cannot be read.', hint: 'Use a regular file of this user under 1 MiB.' }] });
+        continue;
+      }
+      if (text === null) {
+        problems.push({ file: name, issues: [{ code: 'invalid_json', severity: 'error', path: '', message: 'The theme contains invalid UTF-8.', hint: 'Save the theme file as UTF-8.' }] });
         continue;
       }
       const result = validateThemeText(text);

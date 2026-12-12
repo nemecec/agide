@@ -59,7 +59,7 @@ export class AgentsController {
     }
     switch (event.type) {
       case 'session.created':
-        this.watcher(event.session.id);
+        if (event.session.status !== 'exited') this.watcher(event.session.id);
         return;
       case 'session.status_changed':
         // A resumed session starts a new process; its hook directory is new.

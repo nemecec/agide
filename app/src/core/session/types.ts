@@ -53,6 +53,15 @@ export interface SessionInfo {
   readonly backgroundTasks?: number;
 }
 
+export interface SessionRecord extends SessionInfo {
+  readonly forkFrom?: SessionId;
+  readonly importId?: string;
+}
+
+export type SessionAdoptInput = Pick<SessionRecord, 'id' | 'folderId' | 'cwd' | 'title' | 'forkFrom' | 'importId'> & {
+  readonly permissionMode?: PermissionMode;
+};
+
 export interface SessionCreateInput {
   /** App-chosen session id, for a caller that must know it before the launch (swarm agents). Must be unused. */
   readonly id?: SessionId;
@@ -69,7 +78,7 @@ export interface SessionCreateInput {
   readonly rows?: number;
 }
 
-export type SessionErrorCode = 'not_found' | 'not_running' | 'already_running' | 'launch_failed' | 'limit_reached';
+export type SessionErrorCode = 'invalid_input' | 'not_found' | 'not_running' | 'already_running' | 'launch_failed' | 'limit_reached';
 
 export class SessionError extends Error {
   constructor(
@@ -111,9 +120,10 @@ export type TextDelivery = { readonly sent: true } | { readonly sent: false; rea
  * readiness shows as `session.status_changed` to `idle`.
  */
 export interface SessionService {
-  create(input: SessionCreateInput): Promise<SessionInfo>;
+  adopt(input: SessionAdoptInput): SessionRecord;
+  create(input: SessionCreateInput): Promise<SessionRecord>;
   /** Starts a new process with `--resume <id>` for an exited session. Throws `already_running` otherwise. */
-  resume(id: SessionId): Promise<SessionInfo>;
+  resume(id: SessionId): Promise<SessionRecord>;
   /** Ends the process if it runs and forgets the session. Emits `session.closed`. */
   close(id: SessionId): Promise<void>;
   /** Ends the process (SIGTERM, then SIGKILL after the kill timeout) and keeps the session as `exited`, so it can be resumed. */
@@ -133,7 +143,7 @@ export interface SessionService {
   /** Passes raw terminal input (keystrokes, paste) to the PTY unchanged. */
   write(id: SessionId, data: string): void;
   resize(id: SessionId, cols: number, rows: number): void;
-  get(id: SessionId): SessionInfo | undefined;
-  list(): SessionInfo[];
+  get(id: SessionId): SessionRecord | undefined;
+  list(): SessionRecord[];
   subscribe(listener: (event: SessionEvent) => void): Unsubscribe;
 }

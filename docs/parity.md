@@ -72,6 +72,18 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `hook_approval_answer` | bound | no | exempt: Agents never answer permission requests; the user does. |
 | `hooks_settings` | bound | no | exempt: The settings screen of the user; an agent has no use for how its own hooks are delivered. |
 | `hooks_settings_set` | bound | no | exempt: Agents never change how their own hooks reach the app or open loopback for themselves. |
+| `import_candidates` | none | no | ok |
+| `import_log` | none | no | ok |
+| `import_log_remove` | none | no | ok |
+| `import_place_add` | none | no | ok |
+| `import_place_remove` | none | no | ok |
+| `import_place_set` | none | no | ok |
+| `import_places_get` | none | no | ok |
+| `import_preview` | none | no | ok |
+| `import_run` | none | no | ok |
+| `import_sources` | none | no | ok |
+| `import_stop` | none | no | ok |
+| `import_targets` | none | no | ok |
 | `inbox_answer` | bound | no | exempt: Only the user answers questions; an agent must not answer for the user. |
 | `inbox_ask` | none | yes | ok |
 | `inbox_ask_result` | none | yes | ok |
@@ -191,8 +203,14 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `session_close` | none | no | ok |
 | `session_create` | menu tree-node | no | exempt: Agents do not start Claude sessions; the user does. |
 | `session_get` | none | yes | ok |
+| `session_label_add` | none | no | ok |
+| `session_label_remove` | none | no | ok |
+| `session_label_set` | none | no | ok |
+| `session_labels_get` | none | no | ok |
+| `session_labels_open` | menu tree-node | no | exempt: The Labels dialog is for the user's window. |
 | `session_list` | none | yes | ok |
 | `session_read_output` | none | no | ok |
+| `session_refs_find` | none | no | ok |
 | `session_resize` | none | no | ok |
 | `session_resume` | none | no | ok |
 | `session_send_text` | none | yes | ok |
