@@ -83,6 +83,10 @@ export class SqliteImportLog implements ImportLog {
       .all(profileId, ownFolder ?? null, cursor ?? null, cursor ?? null, PAGE + 1);
     return page(rows.map(readRow));
   }
+  byIds(ids: readonly string[]) {
+    return this.db.prepare(`SELECT ${columns} FROM imports WHERE import_id IN (SELECT value FROM json_each(?))`)
+      .all(JSON.stringify(ids)).map(readRow);
+  }
   remove(ids: readonly string[]) {
     return Number(this.db.prepare("DELETE FROM imports WHERE import_id IN (SELECT value FROM json_each(?)) AND state IN ('failed','imported','cancelled')").run(JSON.stringify(ids)).changes);
   }

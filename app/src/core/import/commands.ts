@@ -76,7 +76,7 @@ export const IMPORT_COMMANDS = {
   },
   import_log: {
     title: 'Import history',
-    description: 'Reads a page of imports to this profile or from its Claude folder.',
+    description: 'Reads profile import history or the status of requested jobs.',
     input: schemas.importLogInput,
     ui: false,
     mcp: false,

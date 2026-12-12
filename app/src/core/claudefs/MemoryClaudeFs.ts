@@ -41,20 +41,30 @@ export class MemoryClaudeFs implements ClaudeFs {
   }
 
   realpath(path: string): string | undefined {
-    let parts = resolve(path).split('/').filter(Boolean);
+    if (!path) return undefined;
+    let parts = path.split('/');
+    if (!path.startsWith('/')) parts.unshift(...resolve().split('/'));
     let at = '/';
     let links = 0;
     while (parts.length) {
-      at = join(at, parts.shift()!);
+      const part = parts.shift()!;
+      if (!part || part === '.') continue;
+      if (part === '..') { at = dirname(at); continue; }
+      at = join(at, part);
       const entry = this.nodes.get(at);
       if (!entry) return undefined;
       if (entry.target !== undefined) {
         if (++links > 40) return undefined;
-        parts = [...resolve(dirname(at), entry.target).split('/').filter(Boolean), ...parts];
-        at = '/';
+        parts = [...entry.target.split('/'), ...parts];
+        at = entry.target.startsWith('/') ? '/' : dirname(at);
       } else if (parts.length && entry.kind !== 'directory') return undefined;
     }
     return at;
+  }
+
+  directoryExists(path: string): boolean {
+    const real = this.realpath(path);
+    return real !== undefined && this.nodes.get(real)?.kind === 'directory';
   }
 
   lstatFull(path: string) {

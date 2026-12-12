@@ -16,9 +16,9 @@ export function isTrustedSource(source: InvokeSource, isAppFrame: (url: string) 
 const REJECTED: CommandResult = { ok: false, error: { code: 'not_found', message: 'rejected' } };
 
 /** Runs a command as the UI caller. A foreign source or a non-string command id gets the same answer as an unknown command. */
-export function invokeFromRenderer(commands: CommandRegistry, trusted: boolean, commandId: unknown, input: unknown): Promise<CommandResult> {
+export function invokeFromRenderer(commands: CommandRegistry, trusted: boolean, commandId: unknown, input: unknown, signal?: AbortSignal): Promise<CommandResult> {
   if (!trusted || typeof commandId !== 'string') return Promise.resolve(REJECTED);
-  return commands.invoke(commandId, input, { kind: 'ui' });
+  return commands.invoke(commandId, input, { kind: 'ui' }, signal);
 }
 
 /** The command list is for trusted sources only. */

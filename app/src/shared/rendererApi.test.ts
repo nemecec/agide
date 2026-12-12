@@ -27,15 +27,19 @@ describe('createRendererApi', () => {
     const { ipc, calls } = fakeIpc();
     const api = createRendererApi(ipc);
     await api.invoke('ui_list_tree', { a: 1 });
+    await api.invoke('import_sources', {}, 'scan');
+    await api.cancel('scan');
     await api.listCommands();
     expect(calls, 'channels and arguments').toEqual([
       { channel: IPC.invoke, args: ['ui_list_tree', { a: 1 }] },
+      { channel: IPC.invoke, args: ['import_sources', {}, 'scan'] },
+      { channel: IPC.cancel, args: ['scan'] },
       { channel: IPC.list, args: [] },
     ]);
   });
 
-  it('exposes nothing beyond the three calls', () => {
-    expect(Object.keys(createRendererApi(fakeIpc().ipc)).sort(), 'api surface').toEqual(['invoke', 'listCommands', 'subscribe']);
+  it('exposes nothing beyond the command and event methods', () => {
+    expect(Object.keys(createRendererApi(fakeIpc().ipc)).sort(), 'api surface').toEqual(['cancel', 'invoke', 'listCommands', 'subscribe']);
   });
 
   it('passes the event payload to the listener without the Electron event object', () => {

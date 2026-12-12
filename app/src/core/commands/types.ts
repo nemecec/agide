@@ -20,9 +20,8 @@ export const inToolSet = (command: { readonly toolSets?: readonly ToolSet[] }, s
 export interface CommandContext {
   readonly caller: Caller;
   /**
-   * Aborted when the caller no longer waits for the result: the CLI sent `notifications/cancelled` for the call,
-   * its HTTP request closed, or the session ended (0043 section 4.4). Absent for callers that cannot cancel, such
-   * as the UI; a command that waits for the user passes it on.
+   * Aborted when the renderer cancels its request, the CLI cancels the call, the HTTP request closes,
+   * or the session ends. A command that waits for the user passes the signal on.
    */
   readonly signal?: AbortSignal;
   /** `_meta["claudecode/toolUseId"]` of the MCP call that runs the command. Absent for the UI and for a call without it. */

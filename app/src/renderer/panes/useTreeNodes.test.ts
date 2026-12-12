@@ -68,7 +68,17 @@ describe('useTreeNodes', () => {
   it('stays unloaded when the command fails', async () => {
     installFakeApi({ ui_list_tree: { ok: false, error: { code: 'failed', message: 'x' } } });
     const hook = await mount();
-    expect(hook.current(), 'failed listing').toEqual({ nodes: [], loaded: false });
+    expect(hook.current(), 'failed listing').toEqual({ nodes: [], loaded: false, error: 'x' });
+  });
+
+  it('reports a rejected tree read and clears the error after a successful refresh', async () => {
+    const fake = installFakeApi({ ui_list_tree: () => Promise.reject(new Error('Tree unavailable.')) });
+    const hook = await mount();
+    expect(hook.current().error).toBe('Tree unavailable.');
+    fake.respond('ui_list_tree', { nodes: [node('a')] });
+    fake.emit({ type: 'tree.changed' } as never);
+    await flush();
+    expect(hook.current()).toEqual({ nodes: [node('a')], loaded: true });
   });
 
   it('unsubscribes on unmount', async () => {

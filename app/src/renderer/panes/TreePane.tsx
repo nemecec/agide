@@ -235,6 +235,7 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
       { label: 'New folder', icon: ACTION_ICONS['new-folder'].icon, run: () => void create(parentId, 'folder') },
       { label: 'New task…', icon: ACTION_ICONS['new-task'].icon, run: () => openDialog({ kind: 'new-task', parentFolderId: parentId }) },
       { label: 'New swarm…', icon: ACTION_ICONS['new-swarm'].icon, run: () => openDialog({ kind: 'new-swarm', parentFolderId: parentId }) },
+      { label: 'Import sessions…', icon: SURFACE_ICONS.session.icon, run: () => openDialog({ kind: 'import-sessions' }) },
       // A Claude session, a note and a mount belong to a folder: the session's MCP access and the note's and mount's agent scope are that folder.
       ...addMenuTypes(surfaceTypes, parentId).map((type) => ({
         label: type.id === SURFACE_CLAUDE_SESSION ? `New ${type.label}…` : `New ${type.label}`,

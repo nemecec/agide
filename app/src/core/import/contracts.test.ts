@@ -13,6 +13,8 @@ import {
 import { DESKTOP_META_MAX_BYTES, IMPORT_COPY_MAX_BYTES, IMPORT_POLL_MS, IMPORT_BATCH_MAX, LABELS_PER_SESSION, PAGE, PARENT_DEPTH, PARENT_ENTRIES, REFS_PER_SESSION } from './types';
 
 const sessionId = randomUUID();
+const firstCursor = randomUUID() + '~';
+const boundary = new Date(0).toISOString() + '|' + sessionId;
 const item = { sourceId: 'source', sessionId };
 const selection = { items: [item], targetProfileId: 'default' };
 const labelEdit = { sessionId, ref: 'tools/demo#3', relation: 'review' };
@@ -37,7 +39,7 @@ const samples = {
   import_place_set: [{ placeId: place.placeId, enabled: false }, { place }],
   import_place_remove: [{ placeId: place.placeId }, { removed: true }],
   import_sources: [{}, { sources: [source] }],
-  import_candidates: [{ sourceIds: ['source'], query: 'topic', hideImported: true, hideArchived: true, cursor: 'a' }, { items: [candidate], next: 'b' }],
+  import_candidates: [{ sourceIds: ['source'], query: 'topic', hideImported: true, hideArchived: true, cursor: boundary }, { items: [candidate], firstCursor, cursor: firstCursor + boundary, next: firstCursor + boundary }],
   import_targets: [{}, { profiles: [{ id: 'default', name: 'Local', colour: '#123456', loginEmail: 'mailbox', own: true, unavailable: 'unreadable' }] }],
   import_preview: [selection, { warnings: [{ sessionId, kind: 'wide_cwd', detail: 'Home folder' }] }],
   import_run: [{ ...selection, mode: 'fork', newFolderTitle: 'Imported' }, { importIds: ['job'] }],
@@ -142,7 +144,7 @@ it('keeps command limits and union results at the boundary', () => {
   expect(accepts('import_place_remove', { placeId: 'a'.repeat(128) }), 'place id at the length limit').toBe(true);
   expect(IMPORT_RESULTS.session_labels_get.safeParse({ labels: Array(201).fill(label) }).success, 'stored reference limit').toBe(false);
   expect(IMPORT_RESULTS.session_label_add.safeParse({ applied: true, labels: Array(21).fill(label) }).success, 'response can include labels added by the user').toBe(true);
-  expect(IMPORT_RESULTS.import_candidates.safeParse({ items: [{ ...candidate, titleFrom: 'prompt', title: 'x'.repeat(121) }] }).success, 'first prompt title limit').toBe(false);
+  expect(IMPORT_RESULTS.import_candidates.safeParse({ firstCursor, cursor: firstCursor, items: [{ ...candidate, titleFrom: 'prompt', title: 'x'.repeat(121) }] }).success, 'first prompt title limit').toBe(false);
   expect(IMPORT_RESULTS.import_places_get.safeParse({ places: [{ ...place, removed: true }] }).success, 'removed places stay out of the list').toBe(false);
   checkShape(IMPORT_RESULTS.import_place_add, { cancelled: true }, 'cancelled picker');
   checkShape(IMPORT_RESULTS.session_label_add, { applied: false, access: 'pending', requestId: 'request' }, 'label proposal');
@@ -224,7 +226,7 @@ it('accepts import data with optional fields omitted', () => {
   expect(importRowSchema.safeParse(bareRow).success, 'row with only required fields').toBe(true);
   expect(importCandidatesInput.safeParse(bareSearch).success, 'search without query or cursor').toBe(true);
   expect(importLogInput.safeParse({}).success, 'log without cursor').toBe(true);
-  expect(IMPORT_RESULTS.import_candidates.safeParse({ items: [bareCandidate] }).success, 'last candidate page').toBe(true);
+  expect(IMPORT_RESULTS.import_candidates.safeParse({ firstCursor, cursor: firstCursor, items: [bareCandidate] }).success, 'last candidate page').toBe(true);
   expect(IMPORT_RESULTS.import_log.safeParse({ rows: [bareRow] }).success, 'last log page').toBe(true);
   expect(IMPORT_RESULTS.import_targets.safeParse({ profiles: [bareTarget] }).success, 'target without login or reason').toBe(true);
   expect(sessionRefsFindInput.safeParse({}).success, 'reference search without filters').toBe(true);
@@ -283,7 +285,7 @@ it('accepts a full import batch and enforces the batch and page limits', () => {
     expect(IMPORT_RESULTS.import_preview.safeParse({ warnings }).success, 'preview warnings ' + length).toBe(expected);
   }
   for (const [length, expected] of [[200, true], [201, false]] as const) {
-    expect(IMPORT_RESULTS.import_candidates.safeParse({ items: Array(length).fill(candidate) }).success, 'candidate page ' + length).toBe(expected);
+    expect(IMPORT_RESULTS.import_candidates.safeParse({ firstCursor, cursor: firstCursor, items: Array(length).fill(candidate) }).success, 'candidate page ' + length).toBe(expected);
     expect(IMPORT_RESULTS.import_log.safeParse({ rows: Array(length).fill(row) }).success, 'log page ' + length).toBe(expected);
   }
 });

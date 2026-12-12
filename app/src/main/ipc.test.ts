@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
 import { z } from 'zod';
 import { CommandRegistry } from '../core/commands/index';
 import { createAppEventBus } from '../core/events/index';
@@ -28,7 +29,7 @@ const PAGE = new URL('../renderer/index.html', `file://${import.meta.dirname}/`)
 
 function senderEvent(options: { url?: string; inWindow?: boolean; mainFrame?: boolean } = {}) {
   const frame = { url: options.url ?? PAGE };
-  const sender = { mainFrame: options.mainFrame === false ? { url: PAGE } : frame };
+  const sender = Object.assign(new EventEmitter(), { id: known.size + 1, mainFrame: options.mainFrame === false ? { url: PAGE } : frame });
   if (options.inWindow !== false) known.add(sender);
   return { sender, senderFrame: frame };
 }
@@ -87,6 +88,96 @@ describe('registerIpc', () => {
     expect(await handlers.get(IPC.invoke)?.(event, 'test_run', {}), 'surface contents').toMatchObject({ ok: false, error: { message: 'rejected' } });
     expect(handlers.get(IPC.list)?.(event), 'no command list either').toEqual([]);
     expect(ran, 'nothing ran').toEqual([]);
+  });
+
+  it('cancels only the matching request of the trusted sender', async () => {
+    const { commands } = setup();
+    const signals: (AbortSignal | undefined)[] = [];
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    commands.register({
+      id: 'test_wait', title: 'Wait', description: 'Waits for release.', ui: false, mcp: false,
+      input: z.object({}), run: (_, ctx) => { signals.push(ctx.signal); return pending; },
+    });
+    const first = senderEvent();
+    const second = senderEvent();
+    const invoke = handlers.get(IPC.invoke)!;
+    const cancel = handlers.get(IPC.cancel);
+    const calls = [invoke(first, 'test_wait', {}, 'a'), invoke(second, 'test_wait', {}, 'a'), invoke(first, 'test_wait', {}, 'b')];
+    try {
+      expect(signals.map(signal => signal?.aborted)).toEqual([false, false, false]);
+      expect(await invoke(first, 'test_wait', {}, 'a')).toMatchObject({ ok: false });
+      await cancel?.({ ...first, senderFrame: second.senderFrame }, 'a');
+      await cancel?.(second, 'b');
+      await cancel?.(first, 'unknown');
+      expect(signals.map(signal => signal?.aborted)).toEqual([false, false, false]);
+      await cancel?.(first, 'a');
+      expect(signals.map(signal => signal?.aborted)).toEqual([true, false, false]);
+    } finally { finish(); await Promise.all(calls); }
+  });
+
+  it('bounds pending requests per sender before invoking another command', async () => {
+    const { commands, ran } = setup();
+    const gate = Promise.withResolvers<void>();
+    commands.register({ id: 'test_hold', title: 'Hold', description: 'Waits for release.', ui: false, mcp: false,
+      input: z.object({}), run: () => gate.promise });
+    const first = senderEvent();
+    const invoke = handlers.get(IPC.invoke)!;
+    const pending = Array.from({ length: 256 }, (_, i) => invoke(first, 'test_hold', {}, String(i)));
+    try {
+      expect(await invoke(first, 'test_run', {}, 'extra')).toMatchObject({ ok: false, error: { code: 'invalid_input' } });
+      expect(ran).toHaveLength(0);
+      expect(await invoke(senderEvent(), 'test_run', {}, 'extra')).toMatchObject({ ok: true });
+    } finally { gate.resolve(); await Promise.all(pending); }
+    expect(await invoke(first, 'test_run', {}, 'extra')).toMatchObject({ ok: true });
+  });
+
+  it('aborts and releases all requests for a destroyed sender before they settle', async () => {
+    const { commands } = setup();
+    const signals: (AbortSignal | undefined)[] = [];
+    const gate = Promise.withResolvers<void>();
+    commands.register({ id: 'test_hold', title: 'Hold', description: 'Records active signals.', ui: false, mcp: false,
+      input: z.object({}), run: (_, ctx) => { signals.push(ctx.signal); return gate.promise; } });
+    const first = senderEvent();
+    const other = senderEvent();
+    const invoke = handlers.get(IPC.invoke)!;
+    const pending = [invoke(first, 'test_hold', {}, 'a'), invoke(first, 'test_hold', {}, 'b'), invoke(other, 'test_hold', {}, 'a')];
+    try {
+      first.sender.emit('destroyed');
+      expect(signals.map(signal => signal?.aborted)).toEqual([true, true, false]);
+      expect(first.sender.listenerCount('destroyed')).toBe(0);
+      // Reusing the fake sender exposes any request ids retained until the old commands settle.
+      for (const id of ['a', 'b']) pending.push(invoke(first, 'test_hold', {}, id));
+      expect(signals.map(signal => signal?.aborted)).toEqual([true, true, false, false, false]);
+      first.sender.emit('destroyed');
+      expect(signals.map(signal => signal?.aborted)).toEqual([true, true, false, true, true]);
+    } finally { gate.resolve(); await Promise.all(pending); }
+  });
+
+  it('releases completed request ids after a successful or failed command', async () => {
+    const { commands } = setup();
+    const signals: (AbortSignal | undefined)[] = [];
+    commands.register({
+      id: 'test_finish', title: 'Finish', description: 'Completes a request.', ui: false, mcp: false,
+      input: z.boolean(), run: (fail, ctx) => {
+        signals.push(ctx.signal);
+        if (fail) throw new Error('test failure');
+      },
+    });
+    const sender = senderEvent();
+    const invoke = handlers.get(IPC.invoke)!;
+    for (let i = 0; i < 10_000; i++) await invoke(sender, 'test_finish', i === 0, String(i));
+    for (let i = 0; i < 10_000; i++) await handlers.get(IPC.cancel)?.(sender, String(i));
+    expect(signals.length).toBe(10_000);
+    expect(signals.every(signal => signal?.aborted === false), 'finished signals ignore cancellation').toBe(true);
+    expect(await invoke(sender, 'test_finish', false, '0')).toMatchObject({ ok: true });
+  });
+
+  it.each(['', 'a'.repeat(129), 10, null])('rejects invalid request id %s before running the command', async id => {
+    const { ran } = setup();
+    const sender = senderEvent();
+    expect(await handlers.get(IPC.invoke)?.(sender, 'test_run', {}, id)).toMatchObject({ ok: false, error: { code: 'invalid_input' } });
+    expect(ran).toEqual([]);
   });
 
   it('lists the commands for the app page', () => {

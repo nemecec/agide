@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { nodeClaudeFs } from '../../claudefs';
 import { expect, it, vi } from 'vitest';
-import { IMPORT_RESULTS } from '../schemas';
+import { IMPORT_RESULTS, importCandidatesInput } from '../schemas';
+import { CommandRegistry } from '../../commands/CommandRegistry';
+import { notBuiltHandlers } from '../../commands/commandTable';
+import { IMPORT_COMMANDS, registerImportCommands } from '../commands';
 import { PAGE, PARENT_ENTRIES, type ImportState } from '../types';
 import { fixture } from './fixtures';
 import { createSourceHandlers } from './index';
@@ -255,7 +261,14 @@ it('continues a capped page from the activity used to sort its last session', as
   const first = await page();
   expect(first.items.at(-1)).toMatchObject({ sessionId: ids[1], title: 'Larger copy', lastActiveAt: new Date(0).toISOString() });
   expect(first.next).toBeDefined();
-  expect((await page(first.next)).items.map(item => item.sessionId)).toEqual([ids[0]]);
+  const reads = vi.spyOn(f.fs, 'readRange');
+  const second = await page(first.next);
+  expect(second.items.map(item => item.sessionId)).toEqual([ids[0]]);
+  expect(reads, 'the exact file has a title in the scan').not.toHaveBeenCalled();
+  const stats = vi.spyOn(f.fs, 'lstatFull');
+  expect((await page(second.cursor)).items).toEqual(second.items);
+  expect(stats).toHaveBeenCalledTimes(second.items.length);
+  expect(reads).not.toHaveBeenCalled();
 });
 
 async function pagedSource() {
@@ -289,7 +302,7 @@ it('rescans from a legacy or unknown cursor boundary', async () => {
   const expected = await page(first.next);
   for (const cursor of [boundary, randomUUID() + '~' + boundary]) {
     reads.mockClear();
-    expect(await page(cursor)).toEqual(expected);
+    expect(await page(cursor)).toMatchObject({ items: expected.items });
     expect(reads).toHaveBeenCalled();
   }
 });
@@ -303,7 +316,7 @@ it('matches a snapshot by the set of selected sources', async () => {
   const changed = await page(both.next, { sourceIds: [own] });
   expect(reads).toHaveBeenCalled();
   const boundary = both.next!.split('~').at(-1);
-  expect(changed).toEqual(await page(boundary, { sourceIds: [own] }));
+  expect(changed.items).toEqual((await page(boundary, { sourceIds: [own] })).items);
   expect(same.items.length).toBeGreaterThan(0);
 });
 
@@ -317,7 +330,7 @@ it('expires a snapshot five minutes after the last page request', async () => {
   expect(await page(next)).toEqual(expected);
   expect(reads).not.toHaveBeenCalled();
   advance(300_000);
-  expect(await page(next)).toEqual(expected);
+  expect((await page(next)).items).toEqual(expected.items);
   expect(reads).toHaveBeenCalled();
 });
 
@@ -330,9 +343,9 @@ it('evicts the least recently used snapshot on the third scan', async () => {
   const third = await page();
   reads.mockClear();
   expect(await page(first.next)).toEqual(expected);
-  expect(await page(third.next)).toEqual(expected);
+  expect((await page(third.next)).items).toEqual(expected.items);
   expect(reads).not.toHaveBeenCalled();
-  expect(await page(second.next)).toEqual(expected);
+  expect((await page(second.next)).items).toEqual(expected.items);
   expect(reads).toHaveBeenCalled();
 });
 
@@ -348,7 +361,7 @@ it.each(['open', 'add', 'set', 'remove'] as const)('drops candidate snapshots on
   if (action === 'set') await h.import_place_set({ placeId: 'profile:other', enabled: false }, ctx);
   if (action === 'remove') await h.import_place_remove({ placeId: 'profile:other' }, ctx);
   reads.mockClear();
-  expect(await page(next)).toEqual(expected);
+  expect((await page(next)).items).toEqual(expected.items);
   expect(reads).toHaveBeenCalled();
 });
 
@@ -360,7 +373,7 @@ it('rejects a disposed cursor and rescans its boundary in a new handler', async 
   await expect(page(next)).rejects.toThrow('Import cancelled.');
   const reopened = createSourceHandlers(f.deps);
   reads.mockClear();
-  expect(await reopened.import_candidates({ ...input, cursor: next }, ctx)).toEqual(expected);
+  expect(await reopened.import_candidates({ ...input, cursor: next }, ctx)).toMatchObject({ items: expected.items });
   expect(reads).toHaveBeenCalled();
 });
 
@@ -387,7 +400,7 @@ it('keeps completed snapshots when a new scan is cancelled during a transcript r
   await expect(h.import_candidates(input, { ...ctx, signal: controller.signal })).rejects.toThrow('Import cancelled.');
   reads.mockClear();
   expect(await page(first.next)).toEqual(expected);
-  expect(await page(second.next)).toEqual(expected);
+  expect((await page(second.next)).items).toEqual(expected.items);
   expect(reads).not.toHaveBeenCalled();
 });
 
@@ -438,4 +451,153 @@ it('releases idle scans while the dialog receives no page requests', async () =>
     expect((await snapshots.open(cursor, ['source'], build)).id).not.toBe(first.id);
     expect(build).toHaveBeenCalledTimes(2);
   } finally { vi.useRealTimers(); }
+});
+
+it('reopens the first page without transcript reads and rebuilds an expired snapshot once', async () => {
+  const { page, reads, advance, h } = await pagedSource();
+  try {
+    const first = await page(undefined, { query: 'Other' });
+    const scanReads = reads.mock.calls.length;
+    expect(scanReads).toBeGreaterThan(0);
+    expect(first.next).toBeUndefined();
+    expect(first.firstCursor).toEqual(expect.any(String));
+    reads.mockClear();
+    const refresh = (cursor: string) => page(cursor, { query: 'Other' });
+    expect((await refresh(first.firstCursor)).items).toEqual(first.items);
+    expect(reads).not.toHaveBeenCalled();
+    advance(300_000);
+    const rebuilt = await refresh(first.firstCursor);
+    expect(rebuilt.items).toEqual(first.items);
+    expect(rebuilt.firstCursor).not.toBe(first.firstCursor);
+    expect(reads).toHaveBeenCalledTimes(scanReads);
+    await refresh(rebuilt.firstCursor);
+    expect(reads).toHaveBeenCalledTimes(scanReads);
+  } finally { h.dispose(); }
+});
+
+it('refreshes folder existence and transcript size with one file stat per served row', async () => {
+  const f = fixture();
+  f.fs.ensureDir('/work');
+  const moved = f.transcript(f.cli, [{ type: 'user', cwd: '/work' }]);
+  const empty = f.transcript(f.cli, [{ type: 'user', cwd: f.home }], randomUUID());
+  const h = createSourceHandlers(f.deps);
+  try {
+    const { sources } = IMPORT_RESULTS.import_sources.parse(await h.import_sources({}, ctx));
+    const input = { ...filters, sourceIds: sources.map(source => source.sourceId) };
+    const first = IMPORT_RESULTS.import_candidates.parse(await h.import_candidates(input, ctx));
+    expect(first.items.every(row => row.cwdExists && row.sizeBytes > 0)).toBe(true);
+    f.fs.symlink('/moved-away', '/work');
+    f.put(empty, '');
+    const stat = vi.spyOn(f.fs, 'lstatFull');
+    const reads = vi.spyOn(f.fs, 'readRange');
+    const page = IMPORT_RESULTS.import_candidates.parse(await h.import_candidates({ ...input, cursor: first.cursor }, ctx));
+    expect(page.items.find(row => row.sessionId === f.id)?.cwdExists).toBe(false);
+    expect(page.items.find(row => row.sessionId !== f.id)?.sizeBytes).toBe(0);
+    expect(page.items.map(row => [row.sessionId, row.title])).toEqual(first.items.map(row => [row.sessionId, row.title]));
+    expect(reads).not.toHaveBeenCalled();
+    expect(stat.mock.calls.map(([path]) => path).sort()).toEqual([moved, empty].sort());
+  } finally { h.dispose(); }
+});
+
+it('rechecks a moved working directory and an emptied transcript on disk', async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'import-page-')));
+  const cli = join(home, '.claude');
+  const projects = join(cli, 'projects', 'sample');
+  const cwd = join(home, 'work');
+  const ids = [randomUUID(), randomUUID(), randomUUID()];
+  const paths = ids.map(id => join(projects, id + '.jsonl'));
+  const fs = { ...nodeClaudeFs };
+  const handlers = createSourceHandlers({ ...fixture().deps, fs, home, importsDir: join(home, 'imports'),
+    profileFolders: () => [], ownFolder: () => cli });
+  try {
+    mkdirSync(projects, { recursive: true });
+    mkdirSync(cwd);
+    for (const [i, path] of paths.entries()) {
+      writeFileSync(path, JSON.stringify({ type: 'user', cwd: i === 0 ? cwd : home, message: { content: 'Draft ' + i } }));
+    }
+    const { sources } = IMPORT_RESULTS.import_sources.parse(await handlers.import_sources({}, ctx));
+    const page = async (cursor?: string) => IMPORT_RESULTS.import_candidates.parse(await handlers.import_candidates({
+      ...filters, sourceIds: sources.map(source => source.sourceId), cursor,
+    }, ctx));
+    const first = await page();
+    expect(first.items).toHaveLength(3);
+    expect(first.items.every(row => row.cwdExists && row.sizeBytes > 0)).toBe(true);
+    renameSync(cwd, cwd + '-moved');
+    writeFileSync(cwd, '');
+    writeFileSync(paths[1]!, '');
+    const reads = vi.spyOn(fs, 'readRange');
+    const stats = vi.spyOn(fs, 'lstatFull');
+    const refreshed = await page(first.cursor);
+    expect(refreshed.items.map(row => row.title)).toEqual(first.items.map(row => row.title));
+    expect(refreshed.items.find(row => row.sessionId === ids[0])?.cwdExists).toBe(false);
+    expect(refreshed.items.find(row => row.sessionId === ids[1])?.sizeBytes).toBe(0);
+    expect(refreshed.items.filter(row => row.cwdExists && row.sizeBytes).map(row => row.sessionId)).toEqual([ids[2]]);
+    expect(reads).not.toHaveBeenCalled();
+    expect(stats.mock.calls.map(([path]) => path).sort()).toEqual(paths.sort());
+  } finally {
+    handlers.dispose();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it('rejects malformed candidate cursors at the command input and round trips every issued cursor', async () => {
+  const { h, input } = await pagedSource();
+  const registry = new CommandRegistry();
+  registerImportCommands(registry, { ...notBuiltHandlers(IMPORT_COMMANDS), ...h });
+  const call = (cursor?: string) => registry.invoke('import_candidates', { ...input, cursor }, ctx.caller);
+  async function page(cursor?: string) {
+    const result = await call(cursor);
+    if (!result.ok) throw new Error(result.error.code);
+    return IMPORT_RESULTS.import_candidates.parse(result.value);
+  }
+  try {
+    for (const cursor of ['x'.repeat(4096), 'x'.repeat(4097), randomUUID() + '~bad', 'bad~', '~', '', 'yesterday|' + randomUUID(), new Date(0).toISOString() + '|bad']) {
+      expect(importCandidatesInput.safeParse({ ...input, cursor }).success).toBe(false);
+      expect(await call(cursor)).toMatchObject({ ok: false, error: { code: 'invalid_input' } });
+    }
+    const first = await page();
+    const last = first.items.at(-1)!;
+    const boundary = last.lastActiveAt + '|' + last.sessionId;
+    const next = await page(first.next);
+    for (const cursor of [boundary, boundary.replace('|', '~'), randomUUID() + '~' + boundary]) {
+      const result = await page(cursor);
+      expect(result.items).toEqual(next.items);
+      for (const issued of [first.next!, result.firstCursor, result.cursor]) {
+        expect(importCandidatesInput.safeParse({ ...input, cursor: issued }).success).toBe(true);
+        await page(issued);
+      }
+    }
+  } finally { h.dispose(); }
+});
+
+it('stops checking a snapshot page when the first transcript stat aborts', async () => {
+  const { h, f, input, page } = await pagedSource();
+  const first = await page();
+  const controller = new AbortController();
+  const stat = f.fs.lstatFull.bind(f.fs);
+  const checks = vi.spyOn(f.fs, 'lstatFull').mockImplementation(path => {
+    controller.abort();
+    return stat(path);
+  });
+  await expect(h.import_candidates({ ...input, cursor: first.cursor }, { ...ctx, signal: controller.signal }))
+    .rejects.toThrow('Import cancelled.');
+  expect(checks.mock.calls.length, 'transcript stats after cancellation').toBe(1);
+});
+
+it('stops between the directory check and transcript stat on a retained page', async () => {
+  const f = fixture();
+  for (let i = 0; i < 3; i++) f.transcript(f.cli, [{ type: 'user', cwd: f.home }], randomUUID());
+  const h = createSourceHandlers(f.deps);
+  try {
+    const { sources } = IMPORT_RESULTS.import_sources.parse(await h.import_sources({}, ctx));
+    const input = { ...filters, sourceIds: sources.map(source => source.sourceId) };
+    const first = IMPORT_RESULTS.import_candidates.parse(await h.import_candidates(input, ctx));
+    const controller = new AbortController();
+    const directory = vi.spyOn(f.fs, 'directoryExists').mockImplementation(() => { controller.abort(); return true; });
+    const stat = vi.spyOn(f.fs, 'lstatFull');
+    await expect(h.import_candidates({ ...input, cursor: first.cursor }, { ...ctx, signal: controller.signal }))
+      .rejects.toThrow('Import cancelled.');
+    expect(directory, 'directory checks before cancellation').toHaveBeenCalledTimes(1);
+    expect(stat, 'transcript stats after the directory check aborted').not.toHaveBeenCalled();
+  } finally { h.dispose(); }
 });

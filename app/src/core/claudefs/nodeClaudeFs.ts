@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { constants, closeSync, fchmodSync, fstatSync, lstatSync, opendirSync, openSync, readSync, type Stats } from 'node:fs';
+import { constants, closeSync, existsSync, fchmodSync, fstatSync, lstatSync, opendirSync, openSync, readSync, type Stats } from 'node:fs';
 import { link, open, rename, unlink } from 'node:fs/promises';
 import { basename, dirname, join, normalize } from 'node:path';
 import type { ClaudeFs } from './types';
@@ -109,6 +109,10 @@ export function createNodeClaudeFs(uid: () => number): ClaudeFs {
       catch { throw new Error('Write failed.'); }
     },
     get currentUid() { return uid(); },
+    directoryExists(path) {
+      // The trailing slash requires the entry to be a directory.
+      return existsSync(path + '/');
+    },
     lstatFull(path) {
       const s = inspect(path);
       if (!s) return undefined;

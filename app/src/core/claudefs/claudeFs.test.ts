@@ -57,6 +57,22 @@ export function describeClaudeFsContract(name: string, make: () => Rig): void {
       expect(fs.lstat(join(root, 'file-link'))?.kind).toBe('symlink');
     });
 
+    it('follows a link before resolving the next parent component', () => {
+      const { fs, root, link } = make();
+      fs.ensureDir(join(root, 'real/nested'));
+      fs.ensureDir(join(root, 'real/project'));
+      link('real/nested', join(root, 'alias'));
+      const path = root + '/alias/../project';
+      expect(fs.realpath(path)).toBe(join(root, 'real/project'));
+      expect(fs.directoryExists(path)).toBe(true);
+      link('absent', join(root, 'broken'));
+      link('loop', join(root, 'loop'));
+      for (const name of ['broken', 'loop']) {
+        expect(fs.realpath(root + '/' + name + '/..')).toBeUndefined();
+        expect(fs.directoryExists(join(root, name))).toBe(false);
+      }
+    });
+
     it.each(['copyExclusive', 'replaceExclusive'] as const)('checks bytes appended during %s', async method => {
       const { fs, root, growDuringCopy } = make();
       const src = join(root, 'src');
@@ -112,6 +128,13 @@ describeClaudeFsContract('memory Claude folders', () => {
         return read(from, offset, length);
       });
     }, link: (target, path) => fs.symlink(target, path) };
+});
+
+it('resolves relative paths through the working directory in memory', () => {
+  const fs = new MemoryClaudeFs();
+  expect(fs.realpath('.')).toBeUndefined();
+  fs.ensureDir(process.cwd());
+  expect(fs.realpath('.')).toBe(process.cwd());
 });
 
 it('refuses private directory creation through a linked component', () => {

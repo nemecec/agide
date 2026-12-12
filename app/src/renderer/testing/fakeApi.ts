@@ -29,6 +29,7 @@ export function installFakeApi(responders: Record<string, Responder> = {}): Fake
   });
   const api: RendererApi = {
     invoke: invoke as unknown as RendererApi['invoke'],
+    cancel: vi.fn(async () => {}),
     listCommands: async () => [],
     subscribe: (listener) => {
       subscribers.add(listener);

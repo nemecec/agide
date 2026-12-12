@@ -1,0 +1,15 @@
+.import-dialog.ui-dialog[data-size] { width: min(58rem, calc(100vw - 32px)); overflow-wrap: anywhere; }
+.import-fields { display: grid; min-width: 0; gap: var(--agide-space-2); border: 0; padding: 0; margin: 0; }
+.import-dialog h3, .import-dialog p { margin: 0; }
+.import-dialog small { display: block; color: var(--agide-text-secondary); }
+.import-line, .import-actions, .import-profile { display: flex; align-items: center; flex-wrap: wrap; gap: var(--agide-space-2); }
+.import-line { justify-content: space-between; }
+.import-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.import-table th, .import-table td { text-align: start; vertical-align: top; padding: var(--agide-space-1); border-bottom: 1px solid var(--agide-border-subtle); }
+.import-table th:first-child { width: 36%; }
+.import-swatch { display: inline-block; width: 0.8em; height: 0.8em; border-radius: 50%; }
+.import-dialog summary { cursor: pointer; }
+.import-footer { width: 100%; display: grid; gap: var(--agide-space-2); }
+.import-footer .import-actions { justify-content: flex-end; }
+.import-warnings { max-height: 15vh; overflow: auto; }
+.import-history { padding-block: var(--agide-space-2); border-bottom: 1px solid var(--agide-border-subtle); }

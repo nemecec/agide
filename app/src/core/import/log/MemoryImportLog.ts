@@ -49,6 +49,14 @@ export class MemoryImportLog implements ImportLog {
       (r.targetProfile === profileId || r.sourceFolder === ownFolder) && (cursor === undefined || r.requestedAt + '|' + r.importId < cursor)
     ).sort(compare).reverse());
   }
+  byIds(ids: readonly string[]) {
+    const rows: ImportRow[] = [];
+    for (const id of new Set(ids)) {
+      const row = this.rows.get(id);
+      if (row) rows.push(row);
+    }
+    return rows;
+  }
   remove(ids: readonly string[]) {
     let count = 0;
     for (const id of ids) {

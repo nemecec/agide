@@ -139,9 +139,17 @@ export function init(ctx: ModuleContext, options: ImportsDeps): ModuleHandle<und
         if (wake) void worker.requestWork();
       },
     });
-    unregister = registerImportCommands(ctx.commands, { ...notBuiltHandlers(IMPORT_COMMANDS), ...deps.sourceHandlers, ...ownHandlers });
-    void worker.start();
     const sourceHandlers = deps.sourceHandlers;
+    unregister = registerImportCommands(ctx.commands, { ...notBuiltHandlers(IMPORT_COMMANDS), ...sourceHandlers, ...ownHandlers,
+      async import_candidates(input, context) {
+        if (process.env.AGIDE_HIDDEN === '1') {
+          const hooks = (globalThis as { __agideTestHooks?: { beforeCandidateScan?: (signal?: AbortSignal) => Promise<void> } }).__agideTestHooks;
+          if (hooks?.beforeCandidateScan) await hooks.beforeCandidateScan(context.signal);
+        }
+        return sourceHandlers.import_candidates(input, context);
+      },
+    });
+    void worker.start();
     return {
       service: undefined,
       dispose: async () => {

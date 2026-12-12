@@ -1,11 +1,12 @@
 import { z } from 'zod';
+import { normalizeCandidateCursor } from './candidateCursor';
 import { profileDefinitionSchema, profileIdSchema } from '../profile/schemas';
-import { IMPORT_BATCH_MAX, IMPORT_TOOLTIP_MAX, PAGE, REFS_PER_SESSION } from './types';
+import { IMPORT_BATCH_MAX, IMPORT_ID_PATTERN, IMPORT_TOOLTIP_MAX, PAGE, REFS_PER_SESSION } from './types';
 
 const text = z.string().max(4096);
 const id = z.string().min(1).max(128);
 const sourceId = id.regex(/^[A-Za-z0-9_-]+$/);
-const importId = id.regex(/^[A-Za-z0-9_:-]+$/);
+const importId = z.string().regex(IMPORT_ID_PATTERN);
 const sessionId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 const mode = z.enum(['fork', 'in-place']);
 const state = z.enum(['pending', 'running', 'imported', 'failed', 'cancelled']);
@@ -16,6 +17,7 @@ const unpagedListMax = 20_000;
 const empty = z.strictObject({});
 const cursor = text.optional();
 const next = text.optional();
+const candidateCursor = text.refine(value => normalizeCandidateCursor(value) !== undefined);
 
 export const importPlaceSchema = z.strictObject({
   placeId: id,
@@ -79,6 +81,11 @@ export const importRowSchema = z.strictObject({
   error: error.optional(),
 });
 
+const jobStatus = importRowSchema.pick({
+  importId: true, targetProfile: true, state: true, error: true,
+  newSessionId: true, requestedAt: true, finishedAt: true,
+});
+
 export const importPreviewItemSchema = z.strictObject({ sourceId, sessionId });
 const selection = { items: z.array(importPreviewItemSchema).min(1).max(IMPORT_BATCH_MAX), targetProfileId: profileIdSchema };
 const warningKind = z.enum(['account_differs', 'folder_gone', 'may_be_running', 'already_in_target', 'from_agent_folder', 'wide_cwd']);
@@ -113,13 +120,13 @@ export const importPlaceSetInput = z.strictObject({ placeId: id, enabled: z.bool
 export const importPlaceRemoveInput = z.strictObject({ placeId: id });
 export const importSourcesInput = empty;
 export const importCandidatesInput = z.strictObject({
-  sourceIds: z.array(sourceId).max(unpagedListMax), query: text.optional(), hideImported: z.boolean(), hideArchived: z.boolean(), cursor,
+  sourceIds: z.array(sourceId).max(unpagedListMax), query: text.optional(), hideImported: z.boolean(), hideArchived: z.boolean(), cursor: candidateCursor.optional(),
 });
 export const importTargetsInput = empty;
 export const importPreviewInput = z.strictObject(selection);
 export const importRunInput = z.strictObject({ ...selection, mode, folderId: id.optional(), newFolderTitle: text.optional() });
 export const importStopInput = z.strictObject({ importId });
-export const importLogInput = z.strictObject({ cursor });
+export const importLogInput = z.strictObject({ cursor, importIds: z.array(importId).max(IMPORT_BATCH_MAX).optional() });
 export const importLogRemoveInput = z.strictObject({ importIds });
 export const sessionRefsFindInput = z.strictObject({ text: text.optional(), ref: ref.optional(), relation: relation.optional() });
 export const sessionLabelsGetInput = z.strictObject({ sessionId });
@@ -128,18 +135,23 @@ export const sessionLabelSetInput = labelEdit;
 export const sessionLabelRemoveInput = labelEdit;
 export const sessionLabelAddInput = z.strictObject({ ref, relation: z.literal('review') });
 
+export const importHistoryPage = z.strictObject({ rows: z.array(importRowSchema).max(PAGE), next });
+
 export const IMPORT_RESULTS = {
   import_places_get: z.strictObject({ places: z.array(listedPlace).max(unpagedListMax) }),
   import_place_add: z.union([z.strictObject({ place: listedPlace }), z.strictObject({ cancelled: z.literal(true) })]),
   import_place_set: z.strictObject({ place: listedPlace }),
   import_place_remove: z.strictObject({ removed: z.boolean() }),
   import_sources: z.strictObject({ sources: z.array(importSourceSchema).max(unpagedListMax) }),
-  import_candidates: z.strictObject({ items: z.array(importCandidateSchema).max(PAGE), next }),
+  import_candidates: z.strictObject({ items: z.array(importCandidateSchema).max(PAGE), firstCursor: candidateCursor, cursor: candidateCursor, next: candidateCursor.optional() }),
   import_targets: z.strictObject({ profiles: z.array(profile).max(unpagedListMax) }),
   import_preview: z.strictObject({ warnings: z.array(warning).max(IMPORT_BATCH_MAX * warningKind.options.length) }),
   import_run: z.strictObject({ importIds: z.array(importId).max(IMPORT_BATCH_MAX) }),
   import_stop: z.strictObject({ stopped: z.boolean() }),
-  import_log: z.strictObject({ rows: z.array(importRowSchema).max(PAGE), next }),
+  import_log: z.union([
+    importHistoryPage,
+    z.strictObject({ rows: z.array(jobStatus).max(IMPORT_BATCH_MAX) }),
+  ]),
   import_log_remove: z.strictObject({ removed: count }),
   session_refs_find: z.strictObject({ leafIds: z.array(id).max(unpagedListMax) }),
   session_labels_get: labels,

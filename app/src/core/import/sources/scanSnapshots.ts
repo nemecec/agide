@@ -28,14 +28,14 @@ export function createScanSnapshots<T>(now: () => number, lifetime: AbortSignal)
         if (at - entry.lastUsed >= IDLE_MS) forget(id);
       }
       const [prefix, suffix] = cursor?.split('~', 2) ?? [];
-      const boundary = suffix ?? prefix;
+      const boundary = suffix === '' ? undefined : suffix ?? prefix;
       const entry = suffix === undefined ? undefined : current.get(prefix!);
       if (entry && entry.sources === sources) {
         current.delete(entry.id);
         current.set(entry.id, entry);
         entry.lastUsed = at;
         entry.expiry.refresh();
-        return { id: entry.id, scan: entry.scan, boundary };
+        return { id: entry.id, scan: entry.scan, boundary, retained: true };
       }
 
       const scan = await build(selected);
@@ -46,7 +46,7 @@ export function createScanSnapshots<T>(now: () => number, lifetime: AbortSignal)
         const expiry = setTimeout(() => current.delete(id), IDLE_MS).unref();
         current.set(id, { id, sources, scan, expiry, lastUsed: now() });
       }
-      return { id, scan, boundary };
+      return { id, scan, boundary, retained: false };
     },
   };
 }

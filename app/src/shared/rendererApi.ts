@@ -11,10 +11,12 @@ export interface IpcRendererLike {
   removeListener(channel: string, listener: Listener): unknown;
 }
 
-/** What the preload exposes as `window.api`: three calls, all through the fixed IPC channels. */
+/** What the preload exposes as `window.api` through the fixed IPC channels. */
 export function createRendererApi(ipc: IpcRendererLike): RendererApi {
   return {
-    invoke: <O>(commandId: string, input?: unknown) => ipc.invoke(IPC.invoke, commandId, input) as Promise<CommandResult<O>>,
+    invoke: <O>(commandId: string, input?: unknown, requestId?: string) =>
+      (requestId === undefined ? ipc.invoke(IPC.invoke, commandId, input) : ipc.invoke(IPC.invoke, commandId, input, requestId)) as Promise<CommandResult<O>>,
+    cancel: requestId => ipc.invoke(IPC.cancel, requestId) as Promise<void>,
     listCommands: () => ipc.invoke(IPC.list) as Promise<CommandDescriptor[]>,
     subscribe: (listener) => {
       const handler: Listener = (_event, appEvent) => listener(appEvent as AppEvent);

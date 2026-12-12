@@ -22,7 +22,7 @@ import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs';
 const args = process.argv.slice(2);
 const flag = (name) => args[args.indexOf(name) + 1];
 const resumed = args.includes('--resume');
-const sessionId = resumed ? flag('--resume') : flag('--session-id');
+const sessionId = resumed && !args.includes('--fork-session') ? flag('--resume') : flag('--session-id');
 const jsonArg = (value) => JSON.parse(value.trim().startsWith('{') ? value : readFileSync(value, 'utf8'));
 const settings = args.includes('--settings') ? jsonArg(flag('--settings')) : { hooks: {} };
 

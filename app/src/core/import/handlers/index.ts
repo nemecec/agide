@@ -104,6 +104,7 @@ function makeRow(input: Selection, candidate: ImportCandidate, source: ImportSou
 }
 
 export function createImportHandlers(deps: ImportHandlerDeps) {
+  const queuedHere = new Set<string>();
   return {
     import_targets(_input, _ctx) {
       const profiles = deps.profiles().map(({ id, name, colour }) => {
@@ -117,6 +118,7 @@ export function createImportHandlers(deps: ImportHandlerDeps) {
       try {
         const rows = await selectedRows(input, deps, ctx.signal ?? new AbortController().signal);
         const importIds = deps.log.enqueue(rows);
+        for (const id of importIds) queuedHere.add(id);
         deps.changed(importIds, input.targetProfileId === deps.profileId);
         return { importIds };
       } catch (error) {
@@ -124,9 +126,18 @@ export function createImportHandlers(deps: ImportHandlerDeps) {
         throw new CommandError('failed', 'The import could not be queued.');
       }
     },
-    import_log({ cursor }, _ctx) {
+    import_log({ cursor, importIds }, _ctx) {
       const folder = deps.target(deps.profileId).folder;
-      return deps.log.list(deps.profileId, folder && deps.sources.fs.realpath(folder), cursor);
+      const ownFolder = folder && deps.sources.fs.realpath(folder);
+      if (importIds === undefined) return deps.log.list(deps.profileId, ownFolder, cursor);
+      const rows = deps.log.byIds(importIds).filter(row =>
+        queuedHere.has(row.importId) || row.targetProfile === deps.profileId || row.sourceFolder === ownFolder
+      ).map(row => ({
+        importId: row.importId, targetProfile: row.targetProfile, state: row.state,
+        newSessionId: row.newSessionId, requestedAt: row.requestedAt,
+        ...(row.error && { error: row.error }), ...(row.finishedAt && { finishedAt: row.finishedAt }),
+      }));
+      return { rows };
     },
     import_stop({ importId }, _ctx) {
       const stopped = deps.log.stop(importId);

@@ -4,6 +4,9 @@ import { join } from 'node:path';
 import { fixture } from '../sources/fixtures';
 import { createImportPlacesStore, createSourceFinder, createSourceHandlers, createTranscriptScanner } from '../sources';
 import { IMPORT_RESULTS } from '../schemas';
+import { openImportLog } from '../log';
+import { CommandRegistry } from '../../commands/CommandRegistry';
+import { IMPORT_COMMANDS } from '../commands';
 import { IMPORT_BATCH_MAX } from '../types';
 import { importFixture } from '../worker/importFixture.testkit';
 import { createImportHandlers, profileTarget } from './index';
@@ -163,4 +166,67 @@ it('uses one target membership index to assign free fork ids for the batch', asy
   expect(occupied).toHaveBeenCalledTimes(3);
   const ids = f.log.claim('own').map(row => row.newSessionId);
   expect(occupied.mock.calls.slice(1).map(call => call[0])).toEqual(expect.arrayContaining(ids));
+});
+
+describe.each(['memory', 'sqlite'])('%s job status lookup', backend => {
+  function jobs() {
+    const f = rig();
+    const disk = backend === 'sqlite' ? openImportLog(f.root) : undefined;
+    const log = disk ?? f.log;
+    const h = createImportHandlers({ ...f.deps, log });
+    const commands = new CommandRegistry();
+    commands.register({ id: 'import_log', ...IMPORT_COMMANDS.import_log, run: h.import_log });
+    return { ...f, log, h, close: () => disk?.close(),
+      lookup: (ids: string[]) => commands.invoke('import_log', { importIds: ids }, context.caller) };
+  }
+
+  it('returns only requested jobs enqueued here or visible to the profile', async () => {
+    const f = jobs();
+    try {
+      vi.mocked(f.sources.finder.find).mockResolvedValue([{ ...f.source,
+        account: { email: 'private-account', accountUuid: randomUUID() } }]);
+      const { importIds: [own] } = await f.h.import_run({ ...f.input, targetProfileId: 'other' }, context);
+      const [foreign, visible, fromHere] = f.log.enqueue([
+        { ...f.row, targetProfile: 'other' }, f.row,
+        { ...f.row, sourceFolder: f.target, targetProfile: 'other', sourceEmail: 'another-account', sourceOrg: 'Group',
+          sourceTitle: '/path/with' + '@' + 'email.example/x' },
+      ]);
+      f.log.claim('other');
+      f.log.finish(own!, { state: 'imported', resultSessionId: 'result', resultLeafId: 'leaf' });
+      const reply = await f.lookup([own!, foreign!, fromHere!, 'missing', own!]);
+      expect(reply).toMatchObject({ ok: true });
+      if (!reply.ok) return;
+      for (const row of f.h.import_log({ importIds: [fromHere!] }, context).rows) {
+        for (const key of ['sourceTitle', 'sourceCwd', 'sourceFolder', 'sourceEmail', 'sourceOrg']) {
+          expect(row).not.toHaveProperty(key);
+          expect(IMPORT_RESULTS.import_log.safeParse({ rows: [{ ...row, [key]: 'private' }] }).success).toBe(false);
+        }
+      }
+      const { rows } = IMPORT_RESULTS.import_log.parse(reply.value);
+      expect(rows.map(row => row.importId).sort()).toEqual([own, fromHere].sort());
+      const status = rows.find(row => row.importId === own);
+      expect(status).toEqual({ importId: own, state: 'imported', newSessionId: expect.any(String),
+        requestedAt: expect.any(String), finishedAt: expect.any(String), targetProfile: 'other' });
+      expect(await f.lookup([visible!])).toMatchObject({ ok: true, value: { rows: [{ importId: visible }] } });
+      expect(await f.lookup([])).toEqual({ ok: true, value: { rows: [] } });
+      expect(f.h.import_log({}, context).rows.map(row => row.importId).sort()).toEqual([visible, fromHere].sort());
+      f.log.finish(fromHere!, { state: 'failed', error: 'copy_failed' });
+      expect(await f.lookup([fromHere!])).toMatchObject({ ok: true, value: { rows: [{ state: 'failed', error: 'copy_failed' }] } });
+    } finally { f.close(); }
+  });
+
+  it('accepts a full batch and rejects oversized batches and ids', async () => {
+    const f = jobs();
+    try {
+      const ids = f.log.enqueue(Array.from({ length: IMPORT_BATCH_MAX }, () => f.row));
+      const reply = await f.lookup(ids);
+      expect(reply.ok).toBe(true);
+      if (reply.ok) {
+        const { rows } = IMPORT_RESULTS.import_log.parse(reply.value);
+        expect(rows.map(row => row.importId).sort()).toEqual([...ids].sort());
+      }
+      expect(await f.lookup([...ids, 'extra'])).toMatchObject({ ok: false, error: { code: 'invalid_input' } });
+      expect(await f.lookup(['x'.repeat(129)])).toMatchObject({ ok: false, error: { code: 'invalid_input' } });
+    } finally { f.close(); }
+  });
 });

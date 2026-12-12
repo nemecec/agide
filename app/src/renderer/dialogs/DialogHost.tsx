@@ -1,4 +1,5 @@
 import { NewSessionDialog } from './NewSessionDialog';
+import { ImportDialog } from './import/ImportDialog';
 import { NewTaskDialog } from './NewTaskDialog';
 import { SettingsPanel } from './SettingsPanel';
 import { StartSwarmDialog } from './swarm/StartSwarmDialog';
@@ -20,6 +21,8 @@ export function DialogHost() {
 
 function body(dialog: NonNullable<ReturnType<typeof useDialog>>) {
   switch (dialog.kind) {
+    case 'import-sessions':
+      return <ImportDialog onClose={closeDialog} />;
     case 'new-session':
       return <NewSessionDialog folderId={dialog.folderId} onClose={closeDialog} />;
     case 'new-task':

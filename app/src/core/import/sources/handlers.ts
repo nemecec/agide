@@ -1,7 +1,8 @@
 import { isAbsolute, relative, sep } from 'node:path';
 import type { z } from 'zod';
 import type { IMPORT_RESULTS } from '../schemas';
-import type { CommandContext } from '../../commands/types';
+import { CommandError, type CommandContext } from '../../commands/types';
+import { normalizeCandidateCursor } from '../candidateCursor';
 import { summaryTextOf } from '../../summary/summaryText';
 import type { SourceHandlers } from '../sourceHandlers';
 import { PAGE, type ImportCandidate, type ImportSource } from '../types';
@@ -17,6 +18,7 @@ const cursorOf = (c: ImportCandidate): string => c.lastActiveAt + '|' + c.sessio
 
 interface CandidateGroup {
   listed: ImportCandidate;
+  resolved?: ImportCandidate;
   copies: Map<string, ImportCandidate>;
 }
 
@@ -100,13 +102,15 @@ export function createSourceHandlers(deps: SourceHandlerDeps, now: () => number 
   const snapshots = createScanSnapshots<Awaited<ReturnType<typeof buildScan>>>(now, lifetime.signal);
 
   async function resolveGroup(group: CandidateGroup, byId: ReadonlyMap<string, ImportSource>, signal: AbortSignal) {
+    if (group.resolved) return group.resolved;
     let largest: ImportCandidate | undefined;
     for (const copy of group.copies.values()) {
       const source = byId.get(copy.sourceId);
       const resolved = source
-        ? await scanner.resolveListed(source, copy.sessionId, signal) : copy;
+        ? await scanner.resolveListed(source, copy.sessionId, signal, copy) : copy;
       if (resolved) largest = largerCandidate(largest, resolved);
     }
+    if (largest) group.resolved = largest;
     return largest;
   }
 
@@ -121,6 +125,41 @@ export function createSourceHandlers(deps: SourceHandlerDeps, now: () => number 
       if (signal.aborted) throw new Error('Import cancelled.');
       throw new Error(sourceId && /^[a-f0-9]{64}$/.test(sourceId) ? 'Cannot read import source ' + sourceId : 'Cannot read or update import places.');
     }
+  }
+
+  function candidatePage(input: Parameters<SourceHandlers['import_candidates']>[0], ctx: CommandContext, normalized?: string) {
+    return run(ctx, async signal => {
+      const { id, scan, boundary, retained } = await snapshots.open(normalized, input.sourceIds, selected => buildScan(selected, signal));
+      const firstCursor = id + '~';
+      const cursor = firstCursor + (boundary ?? '');
+      const { rows, byId, folders, ownMembership } = scan;
+      const own = deps.ownFolder();
+      const ownFolder = own && deps.fs.realpath(own);
+      const ownSource = ownFolder && folders.get(ownFolder);
+      const hasSession = input.hideImported && ownSource ? deps.sessionMembership(deps.profileId) : undefined;
+      const items: ImportCandidate[] = [];
+      let lastScanCursor = '';
+      for (let at = pageStart(rows, boundary); at < rows.length; at += PAGE) {
+        const batch = rows.slice(at, at + PAGE).filter(({ listed }) =>
+          (!input.hideArchived || !listed.archived) && matchesText(listed.title, input.query));
+        if (!batch.length) continue;
+        const history = deps.importedIds(batch.map(group => group.listed.sessionId));
+        for (const group of batch) {
+          signal.throwIfAborted();
+          const row = group.listed;
+          const imports = history.get(row.sessionId) ?? [];
+          if (input.hideImported && (imports.some(r => r.state === 'pending' || r.state === 'running' || r.state === 'imported')
+            || (ownSource && ownMembership.get(row.sessionId.toLowerCase())?.has(ownSource.sourceId) && hasSession?.(row.sessionId)))) continue;
+          if (items.length === PAGE) return { items, firstCursor, cursor, next: firstCursor + lastScanCursor };
+          const resolved = await resolveGroup(group, byId, signal);
+          if (!resolved) continue;
+          const current = retained ? scanner.refreshListed(resolved, signal) : resolved;
+          items.push({ ...current, imports });
+          lastScanCursor = cursorOf(row);
+        }
+      }
+      return { items, firstCursor, cursor };
+    }, input.sourceIds.length === 1 ? input.sourceIds[0] : undefined);
   }
 
   return {
@@ -151,34 +190,11 @@ export function createSourceHandlers(deps: SourceHandlerDeps, now: () => number 
       opened = true;
       return { sources };
     }),
-    import_candidates: (input, ctx) => run(ctx, async signal => {
-      const { id, scan, boundary } = await snapshots.open(input.cursor, input.sourceIds, selected => buildScan(selected, signal));
-      const { rows, byId, folders, ownMembership } = scan;
-      const own = deps.ownFolder();
-      const ownFolder = own && deps.fs.realpath(own);
-      const ownSource = ownFolder && folders.get(ownFolder);
-      const hasSession = input.hideImported && ownSource ? deps.sessionMembership(deps.profileId) : undefined;
-      const items: ImportCandidate[] = [];
-      let lastScanCursor = '';
-      for (let at = pageStart(rows, boundary); at < rows.length; at += PAGE) {
-        const batch = rows.slice(at, at + PAGE).filter(({ listed }) =>
-          (!input.hideArchived || !listed.archived) && matchesText(listed.title, input.query));
-        if (!batch.length) continue;
-        const history = deps.importedIds(batch.map(group => group.listed.sessionId));
-        for (const group of batch) {
-          const row = group.listed;
-          const imports = history.get(row.sessionId) ?? [];
-          if (input.hideImported && (imports.some(r => r.state === 'pending' || r.state === 'running' || r.state === 'imported')
-            || (ownSource && ownMembership.get(row.sessionId.toLowerCase())?.has(ownSource.sourceId) && hasSession?.(row.sessionId)))) continue;
-          if (items.length === PAGE) return { items, next: id + '~' + lastScanCursor };
-          const resolved = await resolveGroup(group, byId, signal);
-          if (!resolved) continue;
-          items.push({ ...resolved, imports });
-          lastScanCursor = cursorOf(row);
-        }
-      }
-      return { items };
-    }, input.sourceIds.length === 1 ? input.sourceIds[0] : undefined),
+    import_candidates: async (input, ctx) => {
+      const normalized = input.cursor === undefined ? undefined : normalizeCandidateCursor(input.cursor);
+      if (input.cursor !== undefined && normalized === undefined) throw new CommandError('invalid_input', 'Invalid candidate cursor.');
+      return candidatePage(input, ctx, normalized);
+    },
     import_preview: (input, ctx) => run(ctx, async signal => {
       const warnings: z.infer<typeof IMPORT_RESULTS.import_preview>['warnings'] = [];
       const selected = new Map<string, Set<string>>();

@@ -59,28 +59,28 @@ export async function launchApp({ cwd, env = {} }) {
       args: [join(appRoot, 'out', 'main', 'index.js')],
       env: cleanEnv({ AGIDE_HIDDEN: '1', AGIDE_USER_DATA: userData, AGIDE_SESSION_CWD: cwd, AGIDE_CLAUDE_ARGS: JSON.stringify(LAUNCH_ARGS), ...env }),
     });
+    const page = await app.firstWindow();
+    await page.evaluate(() => {
+      window.seen = [];
+      window.screen = '';
+      window.api.subscribe((event) => {
+        if (event.type === 'session.output') window.screen += event.data;
+        else window.seen.push(event);
+      });
+    });
+    return {
+      app,
+      page,
+      userData,
+      invoke: (id, input) => page.evaluate(([commandId, payload]) => window.api.invoke(commandId, payload), [id, input]),
+      seen: () => page.evaluate(() => window.seen),
+      screenTail: async (chars) => plain(await page.evaluate(() => window.screen)).slice(-chars),
+    };
   } catch (error) {
-    // No caller gets the directory when the launch fails, so it goes here.
-    rmSync(userData, { recursive: true, force: true });
+    try { await app?.close(); }
+    finally { rmSync(userData, { recursive: true, force: true }); }
     throw error;
   }
-  const page = await app.firstWindow();
-  await page.evaluate(() => {
-    window.seen = [];
-    window.screen = '';
-    window.api.subscribe((event) => {
-      if (event.type === 'session.output') window.screen += event.data;
-      else window.seen.push(event);
-    });
-  });
-  return {
-    app,
-    page,
-    userData,
-    invoke: (id, input) => page.evaluate(([commandId, payload]) => window.api.invoke(commandId, payload), [id, input]),
-    seen: () => page.evaluate(() => window.seen),
-    screenTail: async (chars) => plain(await page.evaluate(() => window.screen)).slice(-chars),
-  };
 }
 
 export async function waitFor(log, what, probe) {

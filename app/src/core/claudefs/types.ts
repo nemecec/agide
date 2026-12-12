@@ -3,6 +3,7 @@ import type { ReadJson } from './claudeJson';
 
 export interface ClaudeFs extends CopyFs {
   readonly currentUid: number;
+  directoryExists(path: string): boolean;
   entriesNoFollow(path: string): Iterable<string>;
   lstatFull(path: string): (FsStat & { uid: number; mtimeMs: number }) | undefined;
   /** Open with O_NOFOLLOW and O_NONBLOCK. Read only a regular file owned by the current user. */

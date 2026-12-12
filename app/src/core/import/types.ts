@@ -5,6 +5,7 @@ import type { importJobsChangedSchema, sessionRefsChangedSchema } from './schema
 export type ImportEvent = Readonly<z.infer<typeof importJobsChangedSchema>>;
 export type SessionRefsEvent = Readonly<z.infer<typeof sessionRefsChangedSchema>>;
 
+export const IMPORT_ID_PATTERN = /^[A-Za-z0-9_:-]{1,128}$/;
 export const IMPORT_POLL_MS = 2_000;
 export const PARENT_DEPTH = 3;
 export const PARENT_ENTRIES = 20_000;
@@ -100,6 +101,8 @@ export interface ImportRow extends NewImportRow {
   readonly error?: ImportError;
 }
 
+export type ImportJobStatus = Pick<ImportRow, 'importId' | 'targetProfile' | 'state' | 'error' | 'newSessionId' | 'requestedAt' | 'finishedAt'>;
+
 export interface ImportPreviewItem {
   readonly sourceId: string;
   readonly sessionId: string;
@@ -133,6 +136,7 @@ export interface ImportLog {
   stop(importId: string): boolean;
   importedIds(sessionIds: readonly string[]): ReadonlyMap<string, readonly { at: string; targetProfileId: string; state: ImportState }[]>;
   list(profileId: string, ownFolder: string | undefined, cursor?: string): { rows: ImportRow[]; next?: string };
+  byIds(importIds: readonly string[]): ImportRow[];
   remove(importIds: readonly string[]): number;
 }
 

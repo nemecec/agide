@@ -10,7 +10,7 @@ import { createAppEventBus } from '../../core/events/index';
 import { projectFolderOf } from '../../core/session/projectFolder';
 import { caseInsensitiveVolume } from '../../core/isolation/caseProbe';
 import { PARENT_ENTRIES } from '../../core/import/types';
-import { IMPORT_RESULTS } from '../../core/import/schemas';
+import { IMPORT_RESULTS, importHistoryPage } from '../../core/import/schemas';
 import { IMPORT_COMMANDS } from '../../core/import/commands';
 import { openImportLog } from '../../core/import/log';
 import { importFixture } from '../../core/import/worker/importFixture.testkit';
@@ -122,7 +122,7 @@ it('discovers and imports a desktop conversation into a resumable leaf with the 
       const off = ctx.events.on('import.jobs_changed', () => {
 
         void invoke('import_log', {}).then(result => {
-          const { rows } = IMPORT_RESULTS.import_log.parse(result);
+          const { rows } = importHistoryPage.parse(result);
           const row = rows.find(r => r.state === 'failed');
           if (rows.length === 2 && rows.every(r => r.state === 'imported')) { off(); resolve(); }
           if (row?.state === 'failed') { off(); reject(new Error(row.error)); }
@@ -132,7 +132,7 @@ it('discovers and imports a desktop conversation into a resumable leaf with the 
     await invoke('import_run', { targetProfileId: deps.profile.id, mode: 'fork', newFolderTitle: 'From desktop', items: items.map(({ sourceId, sessionId }) => ({ sourceId, sessionId })) });
     await completed;
     for (const value of [source, basename(source), email, organization]) expect(JSON.stringify(events)).not.toContain(value);
-    const job = IMPORT_RESULTS.import_log.parse(await invoke('import_log', {})).rows.find(r => r.sourceSessionId === id)!;
+    const job = importHistoryPage.parse(await invoke('import_log', {})).rows.find(r => r.sourceSessionId === id)!;
     expect(deps.tree.children(null).filter(n => n.kind === 'folder' && n.title === 'From desktop')).toHaveLength(1);
     expect(job).toMatchObject({ state: 'imported', sourceFolder: source, sourceEmail: email, sourceCwd: cwd, sourceTitle: 'Desk conversation' });
     expect(deps.sessions.get(job.newSessionId)).toMatchObject({ cwd, title: 'Desk conversation', status: 'exited', forkFrom: id, importId: job.importId });
@@ -196,14 +196,14 @@ function importCommands(ctx: Awaited<ReturnType<typeof rig>>['ctx']) {
       const finished = Promise.withResolvers<void>();
       const off = ctx.events.on('import.jobs_changed', () => {
         void invoke('import_log', {}).then(value => {
-          const { rows } = IMPORT_RESULTS.import_log.parse(value);
+          const { rows } = importHistoryPage.parse(value);
           if (rows.some(row => row.state === 'imported' || row.state === 'failed')) finished.resolve();
         }).catch(finished.reject);
       });
       try {
         await invoke('import_run', { ...selection, mode });
         await finished.promise;
-        return IMPORT_RESULTS.import_log.parse(await invoke('import_log', {})).rows[0];
+        return importHistoryPage.parse(await invoke('import_log', {})).rows[0];
       } finally { off(); }
     },
   };

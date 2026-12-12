@@ -118,34 +118,53 @@ function readFacts(fs: ClaudeFs, path: string, size: number, facts: Facts): bool
 }
 
 export function createTranscriptScanner({ fs }: { fs: ClaudeFs }, finder: LocatedSourceFinder): TranscriptScanner & {
-  resolveListed(source: ImportSource, id: string, signal: AbortSignal): Promise<ImportCandidate | undefined>;
+  refreshListed(row: ImportCandidate, signal: AbortSignal): ImportCandidate;
+  resolveListed(source: ImportSource, id: string, signal: AbortSignal, listed?: ImportCandidate): Promise<ImportCandidate | undefined>;
 } {
+  const locations = new WeakMap<ImportCandidate, { path: string | undefined; cwd: string }>();
+
+  function transcriptStat(path: string | undefined) {
+    const stat = path === undefined ? undefined : fs.lstatFull(path);
+    return stat?.kind === 'file' && stat.uid === fs.currentUid ? stat : undefined;
+  }
+
+  function workingDirectory(path: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const real = path && fs.realpath(path);
+    signal?.throwIfAborted();
+    return { cwd: real || path, cwdExists: !!real && fs.directoryExists(real) };
+  }
+
+  function fileFacts(stat: ReturnType<typeof transcriptStat>) {
+    const age = stat ? Date.now() - stat.mtimeMs : Infinity;
+    return { sizeBytes: stat?.size ?? 0, maybeRunning: age >= 0 && age <= 120_000 };
+  }
+
   function candidate(source: ImportSource, id: string, path: string | undefined, meta: DesktopEntry | undefined): ImportCandidate | undefined {
     const catalog = finder.details(source)!.catalog;
-    const stat = path === undefined ? undefined : fs.lstatFull(path);
-    if (path && (stat?.kind !== 'file' || stat.uid !== fs.currentUid)) return undefined;
+    const stat = transcriptStat(path);
+    if (path && !stat) return undefined;
     const facts: Facts = { titles: {}, cwd: '', entrypoint: 'unknown' };
     if (path && !readFacts(fs, path, stat!.size, facts)) return undefined;
     const desktopAccount = meta && catalog.accounts.get(meta.accountId);
     const account = meta ? desktopAccount : source.account;
-    const cwd = facts.cwd ? fs.realpath(facts.cwd) : undefined;
     const otherSourceIds = [...(catalog.sourceIds.get(id.toLowerCase()) ?? [])].filter(sourceId => sourceId !== source.sourceId).slice(0, IMPORT_TOOLTIP_MAX);
     if (meta?.title) facts.titles.desktop = meta.title;
-    const age = stat ? Date.now() - stat.mtimeMs : Infinity;
-    return {
-      sourceId: source.sourceId, sessionId: id, ...titleOf(facts.titles), cwd: cwd ?? facts.cwd,
-      cwdExists: !!cwd && fs.lstatFull(cwd)?.kind === 'directory',
+    const row: ImportCandidate = {
+      sourceId: source.sourceId, sessionId: id, ...titleOf(facts.titles), ...workingDirectory(facts.cwd),
       ...(facts.gitBranch && { gitBranch: facts.gitBranch }), entrypoint: facts.entrypoint,
       lastActiveAt: timestamp(meta?.lastActivityAt) ?? facts.timestamp ?? (stat ? new Date(stat.mtimeMs).toISOString() : ''),
-      sizeBytes: stat?.size ?? 0, maybeRunning: age >= 0 && age <= 120_000,
+      ...fileFacts(stat),
       accountFrom: meta ? 'desktop' : 'folder',
       ...(otherSourceIds.length > 0 && { otherSourceIds }),
       ...(meta && meta.prior.length > 0 && { priorCliSessionIds: meta.prior }),
       ...(account && { account: { email: account.email, ...(account.organization !== undefined && { organization: account.organization }) } }),
       ...(meta?.archived !== undefined && { archived: meta.archived }), imports: [],
     };
+    locations.set(row, { path, cwd: facts.cwd });
+    return row;
   }
-  async function candidateOf(source: ImportSource, id: string, signal: AbortSignal) {
+  async function candidateOf(source: ImportSource, id: string, signal: AbortSignal, listed?: ImportCandidate) {
     signal.throwIfAborted();
     const details = finder.details(source);
     if (!details || source.kind !== 'claude' || details.catalog.prior.has(id.toLowerCase())) return;
@@ -164,13 +183,19 @@ export function createTranscriptScanner({ fs }: { fs: ClaudeFs }, finder: Locate
       } finally { files.return(undefined); }
     }
     if (!best) return;
+    const location = listed && locations.get(listed);
+    if (listed && location?.path === best.path) {
+      const row = { ...listed, sizeBytes: best.size };
+      locations.set(row, location);
+      return { candidate: row, file: best };
+    }
     const row = candidate(source, id, best.path, details.catalog.desktop.get(id.toLowerCase()));
     return row && { candidate: row, file: { path: best.path, size: row.sizeBytes } };
   }
 
-  async function resolveListed(source: ImportSource, id: string, signal: AbortSignal) {
+  async function resolveListed(source: ImportSource, id: string, signal: AbortSignal, listed?: ImportCandidate) {
     try {
-      return (await candidateOf(source, id, signal))?.candidate;
+      return (await candidateOf(source, id, signal, listed))?.candidate;
     } catch (error) {
       if (!(error instanceof JobError && error.code === 'link_refused')) throw error;
       return undefined;
@@ -179,6 +204,12 @@ export function createTranscriptScanner({ fs }: { fs: ClaudeFs }, finder: Locate
 
   return {
     candidateOf,
+    refreshListed(row, signal) {
+      const { path, cwd } = locations.get(row)!;
+      const directory = workingDirectory(cwd, signal);
+      signal.throwIfAborted();
+      return { ...row, ...directory, ...fileFacts(transcriptStat(path)) };
+    },
     resolveListed,
     async *scan(source, signal, selectedIds) {
       signal.throwIfAborted();
