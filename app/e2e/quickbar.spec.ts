@@ -155,6 +155,7 @@ test('P4: Cmd+T with a terminal focused opens the bar and the session receives n
   await expect(bar(), 'the bar shows over the terminal').toBeVisible();
   await page.keyboard.press('Escape');
   await expect(bar()).toBeHidden();
+  await expect(terminal.locator('textarea.xterm-helper-textarea'), 'the terminal has the keyboard again').toBeFocused();
   await page.keyboard.type('hi');
   await page.keyboard.press('Enter');
   await expect(terminal.locator('.xterm-rows'), 'the session read the line it was typed').toContainText('echo: hi');
