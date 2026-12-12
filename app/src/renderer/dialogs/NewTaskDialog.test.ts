@@ -23,7 +23,7 @@ const folders = [
   { id: 'l1', kind: 'leaf', title: 'A session', parentId: 'f1' },
 ];
 
-async function mount(responders: Record<string, unknown> = {}, parentFolderId: string | null = null) {
+async function mount(responders: Record<string, unknown> = {}, parentFolderId: string | null = null, source?: string) {
   fake = installFakeApi({
     ui_list_tree: { nodes: folders },
     task_repositories: { repositories: ['/repos/one', '/repos/two'] },
@@ -31,7 +31,7 @@ async function mount(responders: Record<string, unknown> = {}, parentFolderId: s
     task_start: {},
     ...responders,
   });
-  rendered = await render(createElement(DialogRoot, { open: true, onOpenChange: () => undefined, children: createElement(NewTaskDialog, { parentFolderId, onClose }) }));
+  rendered = await render(createElement(DialogRoot, { open: true, onOpenChange: () => undefined, children: createElement(NewTaskDialog, { parentFolderId, ...(source === undefined ? {} : { source }), onClose }) }));
 }
 const byId = <T extends HTMLElement>(id: string): T | null => document.querySelector<T>(`[data-testid="${id}"]`);
 const text = (id: string) => byId(id)?.textContent;
@@ -47,6 +47,22 @@ describe('NewTaskDialog', () => {
     });
     expect([...document.querySelectorAll('[role="option"]')].map((option) => option.textContent), 'top level and folders only').toEqual(['Top level', 'Work']);
     expect([...document.querySelectorAll('datalist option')].map((option) => option.getAttribute('value')), 'repositories').toEqual(['/repos/one', '/repos/two']);
+  });
+
+  it('starts with the source it was opened with, names its kind, and starts nothing until Start is pressed', async () => {
+    await mount({}, 'f1', 'https://github.com/acme/widgets/pull/3');
+    expect(byId<HTMLTextAreaElement>('task-source')!.value, 'the field holds the source').toBe('https://github.com/acme/widgets/pull/3');
+    expect(text('task-kind'), 'the chip names a pull request').toBe('Pull request');
+    expect(byId<HTMLButtonElement>('task-start')!.disabled, 'Start is usable').toBe(false);
+    expect(fake.invoke, 'no task was started by opening the dialog').not.toHaveBeenCalledWith('task_start', expect.anything());
+    await click(byId('task-start')!);
+    expect(fake.invoke, 'Start runs task_start with the source').toHaveBeenCalledWith('task_start', { source: 'https://github.com/acme/widgets/pull/3', parentFolderId: 'f1' });
+  });
+
+  it('starts with an empty source when it was opened without one', async () => {
+    await mount();
+    expect(byId<HTMLTextAreaElement>('task-source')!.value, 'empty field').toBe('');
+    expect(text('task-kind'), 'nothing entered').toBe('Nothing entered');
   });
 
   it('names the kind of the source and keeps Start disabled until something is entered', async () => {

@@ -3,7 +3,7 @@ import { useSyncExternalStore } from 'react';
 /** Dialogs that float above the layout (0029). One shows at a time; opening another replaces it. */
 export type DialogRequest =
   | { readonly kind: 'new-session'; readonly folderId: string }
-  | { readonly kind: 'new-task'; readonly parentFolderId: string | null }
+  | { readonly kind: 'new-task'; readonly parentFolderId: string | null; readonly source?: string }
   | { readonly kind: 'new-swarm'; readonly parentFolderId: string | null }
   | { readonly kind: 'settings' };
 

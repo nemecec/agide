@@ -49,4 +49,6 @@ export type TabEvent =
   | { readonly type: 'focus'; readonly leafId: string; readonly focused: boolean }
   /** A cross-service link or `window.open`: the module opens a tab of the target service next to the source. */
   | { readonly type: 'open_tab'; readonly leafId: string; readonly url: string }
-  | { readonly type: 'download_blocked'; readonly leafId: string };
+  | { readonly type: 'download_blocked'; readonly leafId: string }
+  /** A key chord that belongs to the app, pressed while the tab had the keyboard; the page never saw it. */
+  | { readonly type: 'shortcut'; readonly leafId: string; readonly shortcut: 'quickbar' };

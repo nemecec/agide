@@ -23,7 +23,7 @@ function body(dialog: NonNullable<ReturnType<typeof useDialog>>) {
     case 'new-session':
       return <NewSessionDialog folderId={dialog.folderId} onClose={closeDialog} />;
     case 'new-task':
-      return <NewTaskDialog parentFolderId={dialog.parentFolderId} onClose={closeDialog} />;
+      return <NewTaskDialog parentFolderId={dialog.parentFolderId} {...(dialog.source === undefined ? {} : { source: dialog.source })} onClose={closeDialog} />;
     case 'new-swarm':
       return <StartSwarmDialog parentFolderId={dialog.parentFolderId} onClose={closeDialog} />;
     case 'settings':

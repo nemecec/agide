@@ -1,8 +1,7 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { IsolationError } from '../isolation/types';
-import { hostToolsProcess, type SummaryProcess } from './summaryProcess';
+import { cliResultOf, type CliResult } from './cliResult';
+import { runPrint } from './printRun';
+import type { SummaryProcess } from './summaryProcess';
 import { SUMMARY_MODEL, summaryArgs, summaryPrompt } from './summaryPrompt';
 import { summaryTextOf } from './summaryText';
 import { readSummaryInput } from './transcriptInput';
@@ -24,21 +23,6 @@ export class SummaryError extends Error {
   ) {
     super(message);
     this.name = 'SummaryError';
-  }
-}
-
-/**
- * The CLI makes a directory for the working directory of a run under `projects/` of its configuration directory, with an
- * empty `memory` directory in it, even without a session file. The directory of a run has a random name, so no other
- * session shares it, and `rmdir` removes a directory only when it is empty: a file that the CLI did write stays.
- */
-function removeProjectDirectory(env: Record<string, string>, cwd: string): void {
-  try {
-    const configDir = env['CLAUDE_CONFIG_DIR'] ?? join(env['HOME'] ?? homedir(), '.claude');
-    const directory = join(configDir, 'projects', realpathSync(cwd).replace(/[^A-Za-z0-9]/g, '-'));
-    for (const path of [join(directory, 'memory'), directory]) rmdirSync(path);
-  } catch {
-    // The CLI made no such directory, or it holds a file.
   }
 }
 
@@ -69,19 +53,12 @@ const dayOf = (date: Date): string => `${date.getFullYear()}-${date.getMonth() +
 /** The refusal text for a daily cap. */
 export const capReason = (cap: number): string => `The limit of ${cap} summaries a day is reached. It starts again tomorrow.`;
 
-/** The text a run of the CLI returns, in its JSON output: the result string of a successful run, or undefined. */
-function resultOf(stdout: string): { readonly text: string | undefined; readonly reason: string | undefined } {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    return { text: undefined, reason: 'The summary run returned output the app could not read.' };
-  }
-  const object = typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : {};
-  if (object['subtype'] === 'error_max_budget_usd') return { text: undefined, reason: 'The summary run stopped at its budget.' };
-  if (object['is_error'] === true || typeof object['result'] !== 'string') return { text: undefined, reason: 'The summary run ended with an error.' };
-  return { text: object['result'], reason: undefined };
-}
+/** The app's text for an envelope that holds no summary. */
+const RESULT_REASONS: Record<Exclude<CliResult['kind'], 'text'>, string> = {
+  unreadable: 'The summary run returned output the app could not read.',
+  budget: 'The summary run stopped at its budget.',
+  error: 'The summary run ended with an error.',
+};
 
 /**
  * Runs `claude -p` for a summary (0043 section 4.7, 0021 section 5). One run at a time per profile (a later request waits
@@ -134,35 +111,25 @@ export class ClaudeSessionSummarizer implements SessionSummarizer {
     const input = this.input(request);
     if (input.text === '') throw new SummaryError('no_input', 'The session has no text to summarize yet.');
     this.countRun();
-    const directory = mkdtempSync(join(this.options.tempRoot ?? tmpdir(), 'agide-summary-'));
+    let stdout: string;
     try {
-      const cwd = join(directory, 'work');
-      mkdirSync(cwd, { mode: 0o700 });
-      const inputFile = join(directory, 'prompt.txt');
-      writeFileSync(inputFile, summaryPrompt(input.text), { mode: 0o600 });
-      const env = this.options.env();
-      let stdout: string;
-      try {
-        stdout = await (this.options.run ?? hostToolsProcess())({
-          args: summaryArgs(),
-          inputFile,
-          env,
-          cwd,
-          timeoutMs: this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-          signal: this.stopped.signal,
-        });
-      } catch (error) {
-        throw new SummaryError('failed', failureReason(error));
-      } finally {
-        removeProjectDirectory(env, cwd);
-      }
-      const { text, reason } = resultOf(stdout);
-      const summary = text === undefined ? '' : summaryTextOf(text);
-      if (summary === '') throw new SummaryError('failed', reason ?? 'The model returned no text.');
-      return { summary, model: SUMMARY_MODEL, generatedAt: this.now().toISOString(), transcriptBytes: input.transcriptBytes };
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
+      stdout = await runPrint({
+        prompt: summaryPrompt(input.text),
+        args: summaryArgs(),
+        env: this.options.env(),
+        timeoutMs: this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        signal: this.stopped.signal,
+        prefix: 'agide-summary-',
+        ...(this.options.run === undefined ? {} : { run: this.options.run }),
+        ...(this.options.tempRoot === undefined ? {} : { tempRoot: this.options.tempRoot }),
+      });
+    } catch (error) {
+      throw new SummaryError('failed', failureReason(error));
     }
+    const result = cliResultOf(stdout);
+    const summary = result.kind === 'text' ? summaryTextOf(result.text) : '';
+    if (summary === '') throw new SummaryError('failed', result.kind === 'text' ? 'The model returned no text.' : RESULT_REASONS[result.kind]);
+    return { summary, model: SUMMARY_MODEL, generatedAt: this.now().toISOString(), transcriptBytes: input.transcriptBytes };
   }
 
   private input(request: SummaryRequest) {

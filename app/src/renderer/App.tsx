@@ -1,6 +1,7 @@
 import { DialogHost } from './dialogs/DialogHost';
 import { SwarmActionDialogs } from './panes/swarm/SwarmActionDialogs';
 import { LayoutHost } from './layout/LayoutHost';
+import { QuickBarHost } from './quickbar/QuickBarHost';
 import { ThemeNotice } from './theme/ThemeNotice';
 import { TooltipProvider } from './ui/index';
 
@@ -10,6 +11,7 @@ export function App() {
     <TooltipProvider>
       <LayoutHost />
       <DialogHost />
+      <QuickBarHost />
       <SwarmActionDialogs />
       <ThemeNotice />
     </TooltipProvider>

@@ -114,7 +114,10 @@ class FakeViews implements BrowserViews {
     this.devtools.push(leafId);
   }
   zoom(): void {}
-  focus(): void {}
+  readonly focused: string[] = [];
+  focus(leafId: string): void {
+    this.focused.push(leafId);
+  }
   setActingProbe(): void {}
   policy: (leafId: string, url: string) => boolean = () => true;
   setRequestPolicy(policy: (leafId: string, url: string) => boolean): void {
@@ -355,7 +358,7 @@ describe('browser module in the real module graph', () => {
     expect(appTools, 'surfaces_observe on the app server').toContain('surfaces_observe');
     expect(appTools, 'surface_highlight on the app server').toContain('surface_highlight');
     expect(appTools, 'browser_open_in_chrome on the app server').toContain('browser_open_in_chrome');
-    for (const name of ['navigate', 'read_page', 'ui_set_observation', 'browser_view_place', 'browser_nav', 'browser_answer_approval', 'browser_stop_agent', 'browser_tab_state', 'browser_access_log']) {
+    for (const name of ['navigate', 'read_page', 'ui_set_observation', 'browser_view_place', 'browser_view_focus', 'browser_nav', 'browser_answer_approval', 'browser_stop_agent', 'browser_tab_state', 'browser_access_log']) {
       expect(appTools, `${name} is not an app tool`).not.toContain(name);
     }
   });
@@ -798,10 +801,11 @@ describe('browser module commands of the tab chrome', () => {
   it('does not offer the chrome commands to agents', async () => {
     const { folder, leafId } = await tab();
     const agent = { kind: 'mcp', sessionId: 's1', folderId: folder.id } as const;
-    for (const [id, input] of [['browser_nav', { leafId, action: 'reload' }], ['ui_set_observation', { nodeId: leafId, mode: 'live' }], ['browser_clear_site_data', { leafId }], ['browser_answer_approval', { id: 'x', answer: 'always' }]] as const) {
+    for (const [id, input] of [['browser_nav', { leafId, action: 'reload' }], ['browser_view_focus', { leafId }], ['ui_set_observation', { nodeId: leafId, mode: 'live' }], ['browser_clear_site_data', { leafId }], ['browser_answer_approval', { id: 'x', answer: 'always' }]] as const) {
       expect((await registry.invoke(id, input, agent)).ok, `${id} for an agent`).toBe(false);
     }
     expect(views.histories, 'nothing ran').toEqual([]);
+    expect(views.focused, 'no view took the keyboard for an agent').toEqual([]);
   });
 
   it('refuses to change the observation of a leaf that is not a tab', async () => {
@@ -857,6 +861,29 @@ describe('browser module commands of the tab chrome', () => {
     expect(((await run('browser_tab_state', { leafId })) as { value: { dialog: boolean } }).value.dialog, 'open').toBe(true);
     views.fire({ type: 'dialog', leafId, open: false });
     expect(((await run('browser_tab_state', { leafId })) as { value: { dialog: boolean } }).value.dialog, 'closed').toBe(false);
+  });
+
+  it('gives the keyboard to the view of a tab and refuses a leaf that is not a tab', async () => {
+    const { folder, leafId } = await tab();
+    expect(await run('browser_view_focus', { leafId }), 'focused').toMatchObject({ ok: true, value: { focused: true } });
+    expect(views.focused, 'the view of the tab took the keyboard').toEqual([leafId]);
+    expect((await failure('browser_view_focus', { leafId: folder.id }))?.code, 'a folder is no tab').toBe('not_found');
+    expect((await failure('browser_view_focus', { leafId: 'nope' }))?.code, 'an unknown leaf').toBe('not_found');
+    expect(views.focused, 'no view focused for a leaf that is not a tab').toEqual([leafId]);
+  });
+
+  it('opens the quick command bar with the tab that had the keyboard when its view reports the shortcut', async () => {
+    const { folder } = await tab();
+    const second = await services().browser.openTab({ folderId: folder.id, url: 'https://example.org/', createdBy: 'user' });
+    views.fire({ type: 'shortcut', leafId: second.leafId, shortcut: 'quickbar' });
+    await vi.waitFor(() => expect(events.filter((event) => event.type === 'quickbar.open'), 'one open event that names the second tab').toEqual([{ type: 'quickbar.open', leafId: second.leafId }]));
+  });
+
+  it('ignores a shortcut of a view that has no recorded tab', async () => {
+    const { leafId } = await tab();
+    views.fire({ type: 'shortcut', leafId: 'gone', shortcut: 'quickbar' });
+    views.fire({ type: 'shortcut', leafId, shortcut: 'quickbar' });
+    await vi.waitFor(() => expect(events.filter((event) => event.type === 'quickbar.open'), 'only the tab that exists opens the bar').toEqual([{ type: 'quickbar.open', leafId }]));
   });
 
   it('opens a tab beside the source when a page asks for one', async () => {

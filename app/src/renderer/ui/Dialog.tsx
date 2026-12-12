@@ -51,7 +51,8 @@ export interface DialogContentProps extends Omit<ComponentProps<'div'>, 'title' 
 /**
  * Title, optional description, scrolling body and footer. Focus goes to the element marked `data-autofocus`, or
  * to the first focusable element, and returns to the element that had it before the dialog opened, or to
- * `fallbackFocus` when that element is gone. A press outside does not close it, because a form holds typed values.
+ * `fallbackFocus` when that element is gone. A press outside does not close it, because a form holds typed values. It is
+ * modal, as `DialogRoot` makes it, and says so with `aria-modal`, which Radix leaves out.
  */
 export function DialogContent({ title, meta, description, size = 480, footer, onSubmit, fallbackFocus, className, children, ...rest }: DialogContentProps) {
   const body = useRef<HTMLDivElement>(null);
@@ -69,6 +70,7 @@ export function DialogContent({ title, meta, description, size = 480, footer, on
     <Primitive.Content
       {...rest}
       {...(description === undefined ? { 'aria-describedby': undefined } : {})}
+      aria-modal="true"
       className={cx('ui-dialog', className)}
       data-size={size}
       onOpenAutoFocus={(event) => {

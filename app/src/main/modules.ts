@@ -18,6 +18,7 @@ import * as mountsModule from './modules/mounts';
 import * as notesModule from './modules/notes';
 import * as permissionsModule from './modules/permissions';
 import * as profileModule from './modules/profile';
+import * as quickbarModule from './modules/quickbar';
 import * as reviewModule from './modules/review';
 import * as sessionModule from './modules/session';
 import * as setupModule from './modules/setup';
@@ -76,6 +77,9 @@ export interface InitializedModules {
  * - setup comes after files and before the final `mcp.start()` (0052 section 5): it needs the profile, the tree, the inbox, the sessions and
  *   the command registry, and starts the checks of `claude` and `gh` at once. Dispose runs in reverse, so its timers, listeners and a
  *   running GitHub sign-in end first.
+ * - quickbar comes after setup (0053): it reads the tree, the layouts and the profile, and calls `ui_get_context` and
+ *   `browser_tab_state` through the registry. It is a handle without a `Services` entry, as the editor commands are; dispose
+ *   aborts a running model run.
  */
 export async function initModules(ctx: ModuleContext): Promise<InitializedModules> {
   const handles: ModuleHandle<unknown>[] = [];
@@ -114,6 +118,7 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   const files = keep(filesModule.init(ctx, { profile, swarm, mounts, fs: filesModule.worktreeFs() }));
   review.connectUserEdits(files);
   const setup = keep(setupModule.init(ctx, { tree, inbox, sessions, profile }, ctx.setup));
+  handles.push(quickbarModule.init(ctx, { tree, profile, layout }));
   handles.push({ service: undefined, dispose: registerEditorCommands(ctx.commands, () => profile.settings()) });
   await mcp.start();
 

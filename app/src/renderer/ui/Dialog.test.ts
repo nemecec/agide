@@ -74,3 +74,12 @@ describe('Dialog focus on close', () => {
     expect(document.activeElement, 'nothing in the list has focus').not.toBe(byId('heading'));
   });
 });
+
+describe('Dialog semantics', () => {
+  it('is a modal dialog for assistive technology: Radix sets the role and this component adds aria-modal', async () => {
+    rendered = await render(createElement(Dialog, { open: true, onOpenChange: () => undefined, title: 'Confirm', children: 'Sure?' }));
+    const dialog = document.querySelector('.ui-dialog');
+    expect(dialog?.getAttribute('role'), 'role').toBe('dialog');
+    expect(dialog?.getAttribute('aria-modal'), 'the dialog says it is modal').toBe('true');
+  });
+});

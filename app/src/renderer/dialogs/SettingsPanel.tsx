@@ -1,6 +1,7 @@
 import { ExtensionsSection } from '../panes/settings/ExtensionsSection';
 import { IsolationSection } from '../panes/settings/IsolationSection';
 import { PermissionsSection } from '../panes/settings/PermissionsSection';
+import { QuickbarSection } from '../panes/settings/QuickbarSection';
 import { ResourcesSection } from '../panes/settings/ResourcesSection';
 import { ThemePicker } from '../panes/settings/ThemePicker';
 import { useProfiles } from '../panes/useProfiles';
@@ -34,6 +35,7 @@ export function SettingsPanel({ onClose }: { readonly onClose: () => void }) {
       <IsolationSection />
       <ExtensionsSection />
       <ResourcesSection />
+      <QuickbarSection />
       <Hint>Agents run as your user on this computer unless the profile uses an isolating provider.</Hint>
     </DialogContent>
   );

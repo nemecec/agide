@@ -1,4 +1,4 @@
-import { BaseWindow, BrowserWindow, session as electronSession, shell, WebContentsView, type OnBeforeRequestListenerDetails, type Session } from 'electron';
+import { BaseWindow, BrowserWindow, session as electronSession, shell, WebContentsView, type Input, type OnBeforeRequestListenerDetails, type Session } from 'electron';
 import { PageSession } from '../../core/browser/PageSession';
 import type { HistoryAction, TabEvent, TabInfo } from '../../core/browser/runtime';
 import type { BrowserTabState, ServiceId } from '../../core/browser/types';
@@ -267,12 +267,33 @@ export class ElectronViews implements BrowserViews {
       this.emit({ type: 'focus', leafId, focused: true });
     });
     contents.on('blur', () => this.emit({ type: 'focus', leafId, focused: false }));
+    contents.on('before-input-event', (event, input) => this.appShortcut(leafId, event, input));
     contents.on('context-menu', () => undefined);
     this.parkingWindow().contentView.addChildView(view);
     view.setBounds(PARKED_BOUNDS);
     const preparation = this.prepared.get(service);
     if (preparation === undefined || preparation.settled) this.start(entry, state);
     else entry.ready = preparation.promise.then(() => this.start(entry, state)).catch(() => undefined);
+  }
+
+  /**
+   * Cmd+T belongs to the app, not to the page. The page never sees it. The app window's web contents take the keyboard before the
+   * module hears of it, so the field the app focuses next receives the keys; the module then opens the quick command bar.
+   */
+  private appShortcut(leafId: string, event: { preventDefault(): void }, input: Input): void {
+    if (input.type !== 'keyDown' || input.isAutoRepeat || !input.meta || input.control || input.alt || input.shift) return;
+    if (input.key !== 't' && input.key !== 'T') return;
+    event.preventDefault();
+    this.focusWindowContents();
+    this.emit({ type: 'shortcut', leafId, shortcut: 'quickbar' });
+  }
+
+  private focusWindowContents(): void {
+    try {
+      this.options.mainWindow()?.webContents.focus();
+    } catch {
+      // The window is closing.
+    }
   }
 
   /** Runs a call into the extension host; a failure there never stops the page. */

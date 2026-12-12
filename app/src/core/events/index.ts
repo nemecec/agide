@@ -16,6 +16,7 @@ import type { NoteEvent } from '../notes/types';
 import type { SummaryEvent } from '../summary/types';
 import type { PermissionsEvent } from '../permissions/types';
 import type { ProfileEvent } from '../profile/types';
+import type { QuickbarEvent } from '../quickbar/types';
 import type { ReviewEvent } from '../review/types';
 import type { SessionEvent } from '../session/types';
 import type { SetupEvent } from '../setup/events';
@@ -53,7 +54,9 @@ export type AppEvent =
   /** `coord.*`: leases, figures, message counts and the names of changed settings, with no agent text (0050 section 5.9). */
   | CoordEvent
   /** `setup.changed` and `setup.github_login`: the status of the profile setup and the state of the in-app GitHub sign-in (0052). */
-  | SetupEvent;
+  | SetupEvent
+  /** `quickbar.open` and `quickbar.settings_changed`: the quick command bar opens, or its setting changed (0053). */
+  | QuickbarEvent;
 
 export type AppEventBus = EventBus<AppEvent>;
 

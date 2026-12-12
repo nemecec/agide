@@ -31,10 +31,11 @@ const MODES: { readonly value: ModeChoice; readonly label: string }[] = [
 
 /**
  * The new-task dialog of 0028 section 13: source with a detected-kind chip, instruction, repository, base,
- * parent folder, permission mode and a preview. The isolation provider is the profile's.
+ * parent folder, permission mode and a preview. The isolation provider is the profile's. A `source` fills the
+ * field when the dialog opens; the dialog starts nothing until Start is pressed.
  */
-export function NewTaskDialog({ parentFolderId, onClose }: { readonly parentFolderId: string | null; readonly onClose: () => void }) {
-  const [form, setForm] = useState<TaskForm>({ source: '', instruction: '', repoPath: '', base: '', parentFolderId: parentFolderId ?? '', mode: 'profile' });
+export function NewTaskDialog({ parentFolderId, source, onClose }: { readonly parentFolderId: string | null; readonly source?: string; readonly onClose: () => void }) {
+  const [form, setForm] = useState<TaskForm>({ source: source ?? '', instruction: '', repoPath: '', base: '', parentFolderId: parentFolderId ?? '', mode: 'profile' });
   const [folders, setFolders] = useState<readonly TreeNode[]>([]);
   const [repositories, setRepositories] = useState<readonly string[]>([]);
   const [preview, setPreview] = useState<Preview | undefined>();

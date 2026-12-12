@@ -84,6 +84,24 @@ describe('hostToolsProcess', () => {
     expect((error as IsolationError).message, 'the reason holds no path').not.toContain(root);
   });
 
+  it('names the given purpose in the refusal of a program that is not found', async () => {
+    const inputFile = join(root, 'p5.txt');
+    writeFileSync(inputFile, 'x');
+    const error = await hostToolsProcess(() => 'agide-no-such-claude-binary', 'the Claude CLI for the quick bar')(call(inputFile)).catch((reason: unknown) => reason);
+    expect((error as IsolationError).message, 'the refusal names the purpose of the caller').toContain('the Claude CLI for the quick bar');
+    expect((error as IsolationError).message, 'and not the default purpose').not.toContain('session summaries');
+  });
+
+  it('kills a program whose output passes the output limit of the call, and allows 1 MiB without one', async () => {
+    const chatty = standIn('claude-chatty', `cat > /dev/null\nhead -c 1000000 /dev/zero | tr '\\0' 'a'`);
+    const inputFile = join(root, 'p6.txt');
+    writeFileSync(inputFile, 'x');
+    const error = await hostToolsProcess(() => chatty)(call(inputFile, { outputLimit: 1024 })).catch((reason: unknown) => reason);
+    expect((error as { code?: unknown } | undefined)?.code, 'the output passed the limit of the call').toBe('ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
+    const stdout = await hostToolsProcess(() => chatty)(call(inputFile));
+    expect(stdout.length, 'the default limit keeps the whole output').toBe(1_000_000);
+  });
+
   it('stops a program that runs past the timeout of the call', async () => {
     const hanging = standIn('claude-hangs', 'cat > /dev/null\nexec /bin/sleep 30');
     const inputFile = join(root, 'p4.txt');

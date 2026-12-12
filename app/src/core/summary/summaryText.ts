@@ -3,7 +3,7 @@ import { SUMMARY_MAX_CHARS } from './types';
 /** ANSI CSI, OSC and other ESC sequences. */
 const ANSI = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g;
 /** Control characters, and the format characters that hide or reorder text: soft hyphen, bidirectional controls, zero-width characters, Unicode tag characters, line and paragraph separators and variation selectors. */
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Variation_Selector}]/u;
+export const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Variation_Selector}]/u;
 
 const escapeChar = (char: string): string => `\\u{${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}}`;
 

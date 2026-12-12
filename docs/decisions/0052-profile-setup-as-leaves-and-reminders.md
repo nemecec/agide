@@ -65,7 +65,7 @@ A task started from a pull request in a profile where `gh` is not signed in fail
 - The app resolves a reminder with `acted` when its step is done. A leaf shows a done chip and no actions in that case.
 - Deleting a step leaf resolves its open reminder with `dismissed`, since the reminder would point at nothing. Deleting the folder does so for every step.
 - If the `login` check fails later for a step whose latest reminder was resolved with `acted`, the app posts a new reminder "Sign in to Claude again" and recreates the leaf if it is missing. This is the only step that is re-posted.
-- The command `setup_open` (app menu entry "Profile setup") focuses the first open step, recreating the folder, the missing leaves and the reminders of every step that is not done, `skipped` ones included. With a `step` it touches only that step: it recreates the leaf (and the folder when missing), posts the reminder again when the step is pending, and focuses the leaf. The answer carries the status and the `focusedNodeId`.
+- The command `setup_open` (the quick command bar of 0053 proposes it as "Open Set up <profile>" and, with a step, as "Open the setup step <step>"; no application menu entry offers it) focuses the first open step, recreating the folder, the missing leaves and the reminders of every step that is not done, `skipped` ones included. With a `step` it touches only that step: it recreates the leaf (and the folder when missing), posts the reminder again when the step is pending, and focuses the leaf. The answer carries the status and the `focusedNodeId`.
 - The reminder column that links to the leaf is cleared by the database when the leaf is removed, so the module listens to the tree's removal events and dismisses the reminders by their dedupe key.
 
 ### 5. Seeding and checks
@@ -121,7 +121,7 @@ Paths are relative to `app/src`. Builders keep to these names and say where they
 - Core: seeding leaves `settings.json` byte for byte as it was; step states from injected checks; the seeding plan; the marker makes a second start a no-op; a deleted leaf dismisses its reminder; the login re-post; `skipped` stays skipped across starts; the default profile of a fresh root is `directory` and `isolated`, of a root with milestone 1 data is unchanged, of the in-memory store is unchanged.
 - Copy: allow-list only; symbolic link rules; limits; no overwrite without the flag; the rewrite of `hooks` paths; the merge into `.claude.json` keeps unrelated keys and is refused while a session runs; names only in the preview and no value of an env variable or a header anywhere in the output.
 - Module graph: the module order; the reminders are low urgency and do not count toward the unread count; the parity table is regenerated.
-- End to end, hidden: a new isolated profile on a temporary root shows the folder, the leaves and the reminders, focuses the login leaf, signs in through the fake CLI and the step turns done and its reminder resolves, a dismissed reminder keeps its leaf, and the app menu entry recreates it.
+- End to end, hidden: a new isolated profile on a temporary root shows the folder, the leaves and the reminders, focuses the login leaf, signs in through the fake CLI and the step turns done and its reminder resolves, a dismissed reminder keeps its leaf, and the command `setup_open` recreates it.
 
 ### 9. Security
 

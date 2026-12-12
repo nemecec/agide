@@ -56,6 +56,7 @@ export default defineConfig({
         'src/core/setup/copy/copyFixtures.ts',
         'src/main/appForTests.ts',
         'src/main/modules/notesTestKit.ts',
+        'src/core/quickbar/quickbarTestKit.ts',
         // Electron wiring of the appearance adapter; the end-to-end theme tests cover it.
         'src/main/appearanceIpc.ts',
         'src/renderer/testing/**',

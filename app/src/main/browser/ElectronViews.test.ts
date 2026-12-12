@@ -99,7 +99,7 @@ class FakeView {
 class FakeWindow {
   readonly children = new Set<FakeView>();
   destroyed = false;
-  readonly webContents = { getZoomFactor: () => 1 };
+  readonly webContents = { getZoomFactor: () => 1, focus: vi.fn(() => void trace.push('window focus')) };
   readonly contentView = {
     addChildView: (view: FakeView) => {
       for (const window of allWindows) if (window !== this) window.children.delete(view);
@@ -590,6 +590,105 @@ describe('ElectronViews: navigation and events', () => {
     session.emit('will-download', download, {}, views[0]!.webContents);
     expect(download.preventDefault, 'not cancelled').not.toHaveBeenCalled();
     expect(events, 'no event').toEqual([]);
+  });
+});
+
+interface FakeInput {
+  type: string;
+  key: string;
+  meta: boolean;
+  control: boolean;
+  alt: boolean;
+  shift: boolean;
+  isAutoRepeat: boolean;
+}
+
+const chord = (over: Partial<FakeInput> = {}): FakeInput => ({ type: 'keyDown', key: 't', meta: true, control: false, alt: false, shift: false, isAutoRepeat: false, ...over });
+
+/** Presses the key in the view's contents; true when the listener kept the page from seeing it. */
+function press(contents: FakeContents, input: FakeInput): boolean {
+  let prevented = false;
+  contents.emit(
+    'before-input-event',
+    {
+      preventDefault: () => {
+        prevented = true;
+        trace.push('prevent');
+      },
+    },
+    input,
+  );
+  return prevented;
+}
+
+describe('ElectronViews: keys that belong to the app', () => {
+  async function shownView(leafId = 'a'): Promise<FakeContents> {
+    electronViews.ensure(leafId, state());
+    electronViews.place(leafId, { x: 1, y: 2, width: 30, height: 40 }, true);
+    await settled();
+    return views[views.length - 1]!.webContents;
+  }
+
+  it('takes Cmd+T from the page, gives the keyboard to the window itself and only then announces the shortcut', async () => {
+    const contents = await shownView();
+    electronViews.onEvent((event) => trace.push(`event ${event.type}`));
+    trace.length = 0;
+    expect(press(contents, chord()), 'the page is kept from seeing Cmd+T').toBe(true);
+    expect(trace, 'order of calls: the page is stopped, the window takes the keyboard, then the module hears of it').toEqual(['prevent', 'window focus', 'event shortcut']);
+    expect(events, 'the tab event names the shortcut and the tab').toEqual([{ type: 'shortcut', leafId: 'a', shortcut: 'quickbar' }]);
+  });
+
+  it('gives the keyboard away while the view is shown, so that it does not wait for the views to hide', async () => {
+    const contents = await shownView();
+    press(contents, chord());
+    expect(main.webContents.focus, 'the window contents were focused by the listener').toHaveBeenCalledTimes(1);
+    expect(views[0]!.visible, 'the listener did not hide the view').toBe(true);
+    expect(contents.focus, 'the view did not focus itself').not.toHaveBeenCalled();
+  });
+
+  it('accepts the capital letter as well', async () => {
+    const contents = await shownView();
+    expect(press(contents, chord({ key: 'T' })), 'prevented').toBe(true);
+    expect(events.map((event) => event.type), 'announced').toEqual(['shortcut']);
+  });
+
+  it('names the tab whose view had the keyboard', async () => {
+    await shownView('a');
+    const second = await shownView('b');
+    press(second, chord());
+    expect(events, 'the tab of the second view').toEqual([{ type: 'shortcut', leafId: 'b', shortcut: 'quickbar' }]);
+  });
+
+  it.each([
+    ['Cmd+Shift+T', chord({ shift: true, key: 'T' })],
+    ['Ctrl+T', chord({ meta: false, control: true })],
+    ['Cmd+Ctrl+T', chord({ control: true })],
+    ['Cmd+Alt+T', chord({ alt: true })],
+    ['T without a modifier', chord({ meta: false })],
+    ['Cmd+A', chord({ key: 'a' })],
+    ['the release of Cmd+T', chord({ type: 'keyUp' })],
+    ['a key repeat of Cmd+T', chord({ isAutoRepeat: true })],
+  ])('lets %s through to the page and announces nothing', async (_label, input) => {
+    const contents = await shownView();
+    trace.length = 0;
+    expect(press(contents, input), 'the page gets the key').toBe(false);
+    expect(trace, 'nothing happened for the key').toEqual([]);
+    expect(events, 'no tab event').toEqual([]);
+  });
+
+  it('announces the shortcut when there is no window to give the keyboard to or the window is closing', async () => {
+    const contents = await shownView();
+    main.webContents.focus.mockImplementation(() => {
+      throw new Error('Object has been destroyed');
+    });
+    expect(press(contents, chord()), 'closing window: prevented').toBe(true);
+    expect(events.map((event) => event.type), 'closing window: announced').toEqual(['shortcut']);
+    events.length = 0;
+    const detached = new ElectronViews({ mainWindow: () => undefined });
+    detached.onEvent((event) => events.push(event));
+    detached.ensure('x', state());
+    expect(press(views[views.length - 1]!.webContents, chord()), 'no window: prevented').toBe(true);
+    expect(events, 'no window: announced').toEqual([{ type: 'shortcut', leafId: 'x', shortcut: 'quickbar' }]);
   });
 });
 

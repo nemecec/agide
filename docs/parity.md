@@ -53,6 +53,7 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `browser_tabs_close_mcp` | none | no | ok |
 | `browser_tabs_context_mcp` | none | no | ok |
 | `browser_tabs_create_mcp` | none | no | ok |
+| `browser_view_focus` | none | no | ok |
 | `browser_view_place` | none | no | ok |
 | `browser_views_resume` | none | no | ok |
 | `browser_views_suspend` | none | no | ok |
@@ -144,6 +145,11 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `profile_list` | none | no | ok |
 | `profile_open` | menu app | no | exempt: Agents do not manage profiles: 0017 allows no action across profiles. |
 | `profile_set_git` | none | no | ok |
+| `quickbar_cancel` | bound | no | exempt: It stops the user's own run. |
+| `quickbar_open` | key CmdOrCtrl+T | no | exempt: It changes the user's screen. |
+| `quickbar_resolve` | bound | no | exempt: It sends the user's typed text to a model run on the user's subscription; agents call the commands themselves. |
+| `quickbar_settings_get` | bound | no | exempt: The settings of the user. |
+| `quickbar_settings_set` | bound | no | exempt: Only the user decides whether typed text goes to a model. |
 | `reminder_create` | bound | yes | ok |
 | `reminder_delete` | bound | yes | ok |
 | `reminder_list` | bound | yes | ok |

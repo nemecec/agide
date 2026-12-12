@@ -370,6 +370,9 @@ export function init(
       case 'download_blocked':
         noteChange(event.leafId, 'download blocked');
         break;
+      case 'shortcut':
+        void ctx.commands.invoke('quickbar_open', { leafId: event.leafId }, { kind: 'ui' });
+        break;
     }
   });
 
@@ -613,6 +616,20 @@ export function init(
       if (input.visible) views?.ensure(input.leafId, record.state);
       views?.place(input.leafId, input.bounds, input.visible);
       return { placed: input.visible };
+    },
+  });
+
+  registry.register({
+    id: 'browser_view_focus',
+    title: 'Focus browser view',
+    description: 'Give the keyboard to the view of a browser tab, such as when the quick command bar closes over it.',
+    input: leafInput,
+    ...uiOnly,
+    mcpExempt: 'It changes the user\'s screen.',
+    run: ({ leafId }) => {
+      if (!catalog.get(leafId)) throw new CommandError('not_found', `${leafId} is not a browser tab of this app`);
+      views?.focus(leafId);
+      return { focused: true };
     },
   });
 

@@ -1,0 +1,34 @@
+import type { QuickbarProposal } from '../../core/quickbar/types';
+import type { RendererApi } from '../../shared/ipc';
+import type { DialogRequest } from '../dialogs/dialogStore';
+
+export interface RunDeps {
+  readonly api: () => RendererApi;
+  readonly openDialog: (request: DialogRequest) => void;
+}
+
+/** `undefined` when the action ran; else the one-line message the bar shows. */
+export type RunFailure = string | undefined;
+
+const REFUSED_TASK = 'A task starts only from the New task dialog.';
+const UNREACHABLE = 'The command could not be run.';
+
+/**
+ * Runs a proposal the way a click in the app runs its command (0053 section 7): a dialog action opens the dialog the command's
+ * menu entry opens, and an invoke action calls the command as the UI caller. The New task dialog is the only way to start a
+ * task, so an invoke action that names `task_start` is refused.
+ */
+export async function runProposal(proposal: QuickbarProposal, deps: RunDeps): Promise<RunFailure> {
+  const { action } = proposal;
+  if (action.kind === 'dialog') {
+    deps.openDialog(action.dialog);
+    return undefined;
+  }
+  if (action.commandId === 'task_start') return REFUSED_TASK;
+  try {
+    const result = await deps.api().invoke(action.commandId, action.input);
+    return result.ok ? undefined : result.error.message;
+  } catch {
+    return UNREACHABLE;
+  }
+}

@@ -11,6 +11,8 @@ export interface ProfilePaths {
   readonly settings: string;
   /** The setup state of the profile: the seeding marker and the record of the copy step. */
   readonly setup: string;
+  /** The quick bar's setting (`modelHelp`), apart from `settings.json` so that older builds still read the settings. */
+  readonly quickbar: string;
   /** Electron `userData` of the profile: `app.db`, session inboxes, session files, Chromium state. */
   readonly data: string;
   /** `CLAUDE_CONFIG_DIR` of a new profile. */
@@ -42,6 +44,7 @@ export function profilePaths(root: string, id: ProfileId): ProfilePaths {
     definition: join(dir, 'profile.json'),
     settings: join(dir, 'settings.json'),
     setup: join(dir, 'setup.json'),
+    quickbar: join(dir, 'quickbar.json'),
     data,
     claude: join(dir, 'claude'),
     sessionFiles: join(data, 'sessions'),
