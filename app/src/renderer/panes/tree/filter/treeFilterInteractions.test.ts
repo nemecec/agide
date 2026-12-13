@@ -221,6 +221,37 @@ it('keeps a manual collapse across tree and result refreshes for the same criter
   } finally { await t.view.unmount(); }
 });
 
+it('releases a collapse when the filter is cleared and the same criteria are typed again', async () => {
+  const nodes = [folder('f', 'Workspace'), leaf('o', 'Orchid', 'f')];
+  const t = await show(nodes, { leafIds: ['o'] });
+  try {
+    await type(t.text, 'orchid');
+    await settle();
+    await act(async () => { t.row('Workspace').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
+    expect(t.titles(), 'collapsed under the criteria').toEqual(['Workspace']);
+    await key(t.text, 'Escape');
+    await type(t.text, 'orchid');
+    await settle();
+    expect(t.titles(), 'the same criteria after clearing start from the matching path').toEqual(['Workspace', 'Orchid']);
+  } finally { await t.view.unmount(); }
+});
+
+it('releases a collapse when an invalid reference replaces the criteria and the criteria return', async () => {
+  const nodes = [folder('f', 'Workspace'), leaf('o', 'Orchid', 'f')];
+  const t = await show(nodes, { leafIds: ['o'] });
+  try {
+    await type(t.text, 'orchid');
+    await settle();
+    await act(async () => { t.row('Workspace').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
+    expect(t.titles(), 'collapsed under the criteria').toEqual(['Workspace']);
+    await type(t.ref, 'not a reference');
+    expect(t.titles(), 'an invalid reference shows nothing').toEqual([]);
+    await type(t.ref, '');
+    await settle();
+    expect(t.titles(), 'the original criteria after the invalid view start from the matching path').toEqual(['Workspace', 'Orchid']);
+  } finally { await t.view.unmount(); }
+});
+
 it('keeps the settled folder collapsed until a replacement search succeeds', async () => {
   const nodes = [folder('f', 'Workspace'), leaf('o', 'Orchid', 'f'), leaf('w', 'Willow', 'f')];
   const t = await show(nodes, { leafIds: ['o'] });
