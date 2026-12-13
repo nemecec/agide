@@ -183,3 +183,17 @@ describe('AgentsController over stream-json', () => {
     expect(usage.sessionTotals('p1')?.costUsd, 'the cost the starter knew plus the new process').toBeCloseTo(0.85, 9);
   });
 });
+
+it.each(['pty', 'stream-json'] as const)('keeps the %s transcript available on resume until the next hook', launchPath => {
+  const { controller, hook, transcript, launchPaths } = setup();
+  const id = 's1';
+  launchPaths.set(id, launchPath);
+  const info = { ...session(id), launchPath };
+  hook('SessionStart', {});
+  controller.handleSession({ type: 'session.exited', session: { ...info, status: 'exited' }, exitCode: 0, signal: null });
+  controller.handleSession({ type: 'session.status_changed', previous: 'exited', session: { ...info, status: 'starting' } });
+  expect(controller.transcriptOf(id)).toBe(transcript);
+  const current = join(transcript, '..', 'current.jsonl');
+  hook('SessionStart', { transcript_path: current });
+  expect(controller.transcriptOf(id)).toBe(current);
+});

@@ -2,7 +2,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync } from
 import { z } from 'zod';
 import { ensureDir, readOwnRegularFile, writeFileAtomic } from './fsio';
 import { profilePaths, rootPaths } from './paths';
-import { defaultSettings, profileDefinitionSchema, profileIdFromName, profileIdSchema, profileSettingsSchema } from './schemas';
+import { defaultSettings, profileDefinitionSchema, profileIdFromName, profileIdSchema, profileSettingsReadSchema, profileSettingsSchema } from './schemas';
 import { writeToolFiles } from './toolFiles';
 import {
   DEFAULT_PROFILE_ID,
@@ -15,6 +15,8 @@ import {
 } from './types';
 
 export const MAX_FILE_BYTES = 64 * 1024;
+
+const warnedSettingsFiles = new Set<string>();
 
 export interface FileProfileStoreOptions {
   /** App root holding `profiles/`. */
@@ -29,7 +31,15 @@ export class FileProfileStore implements ProfileStore {
   private readonly profilesDir: string;
   private readonly now: () => Date;
 
+  private readonly readSchema: ReturnType<typeof profileSettingsReadSchema>;
+
   constructor(private readonly options: FileProfileStoreOptions) {
+    this.readSchema = profileSettingsReadSchema(() => {
+      const file = profilePaths(options.root, options.ownerId).settings;
+      if (warnedSettingsFiles.has(file)) return;
+      warnedSettingsFiles.add(file);
+      console.warn('Ignoring invalid session reference settings.');
+    });
     this.profilesDir = rootPaths(options.root).profiles;
     this.now = options.now ?? (() => new Date());
   }
@@ -75,7 +85,7 @@ export class FileProfileStore implements ProfileStore {
     try {
       for (const dir of [paths.data, paths.claude, paths.tools.gh]) ensureDir(dir);
       const { definition, settings } = this.build(id, input, preview.definition.createdAt);
-      writeFileAtomic(paths.settings, json(settings));
+      writeFileAtomic(paths.settings, settingsJson(settings));
       writeToolFiles(settings, paths);
       writeFileAtomic(paths.definition, json(definition));
       return definition;
@@ -89,7 +99,7 @@ export class FileProfileStore implements ProfileStore {
     this.requireOwner(id);
     const text = readOwnRegularFile(profilePaths(this.options.root, id).settings, { maxBytes: MAX_FILE_BYTES, reportInvalidEncoding: true });
     if (text === undefined) throw new ProfileError('not_found', `profile ${id} has no settings`);
-    const settings = text === null ? undefined : parseJson(text, profileSettingsSchema);
+    const settings = text === null ? undefined : parseJson(text, this.readSchema);
     if (!settings) throw new ProfileError('invalid', `settings of profile ${id} are not valid`);
     return settings as ProfileSettings;
   }
@@ -97,8 +107,9 @@ export class FileProfileStore implements ProfileStore {
   updateSettings(id: ProfileId, change: Partial<Omit<ProfileSettings, 'schema'>>): ProfileSettings {
     const next = parse<ProfileSettings>(profileSettingsSchema, { ...this.readSettings(id), ...change, schema: 1 });
     const paths = profilePaths(this.options.root, id);
+    const content = settingsJson(next);
     writeToolFiles(next, paths);
-    writeFileAtomic(paths.settings, json(next));
+    writeFileAtomic(paths.settings, content);
     return next;
   }
 
@@ -155,6 +166,12 @@ export class FileProfileStore implements ProfileStore {
 export const hasProfilesDirectory = (root: string): boolean => existsSync(rootPaths(root).profiles);
 
 const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
+
+function settingsJson(settings: ProfileSettings): string {
+  const content = json(settings);
+  if (Buffer.byteLength(content) > MAX_FILE_BYTES) throw new ProfileError('invalid', 'Profile settings are too large.');
+  return content;
+}
 
 function parseJson(text: string, schema: z.ZodType): unknown {
   try {

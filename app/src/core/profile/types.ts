@@ -1,3 +1,4 @@
+import type { SessionRefsSettingsInput } from './sessionRefsSettings';
 import type { Unsubscribe } from '../events/EventBus';
 import type { AccessSettingsInput } from '../access/settings';
 import type { AgentSettingsInput } from '../agents/settings';
@@ -85,6 +86,7 @@ export interface ProfileSettings {
   readonly browserExtensions?: BrowserExtensionSettingsInput;
   /** The waits and windows of leases, the retention and the switch of messages, the trusted senders and the CLI's own cross-session channel (0050 section 5.10). Absent keys read as the defaults. */
   readonly coord?: CoordSettingsInput;
+  readonly sessionrefs?: SessionRefsSettingsInput;
 }
 
 export interface NewProfileInput {

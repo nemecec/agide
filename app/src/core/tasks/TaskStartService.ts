@@ -1,3 +1,4 @@
+import type { RefWriteResult } from '../import/types';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { BrowserTabOpener } from '../browser/types';
@@ -9,7 +10,7 @@ import type { InboxService } from '../inbox/types';
 import type { PermissionMode, SessionService } from '../session/types';
 import type { FolderNode, TreeService } from '../tree/types';
 import type { GitWorkingDirectoryManager } from './GitWorkingDirectoryManager';
-import { newNonce, composePrompt, composeTaskSourceFile } from './promptComposer';
+import { DEFAULT_INSTRUCTION, newNonce, composePrompt, composeTaskSourceFile } from './promptComposer';
 import { parseTaskSource, sourceTitle } from './parseSource';
 import { slugOf } from './remotes';
 import type { TaskStartStore } from './TaskStartStore';
@@ -38,6 +39,9 @@ export interface TaskStartDeps {
   readonly inbox: InboxService;
   readonly browser: BrowserTabOpener;
   readonly reader: PullRequestReader;
+  readonly labels?: {
+    addTaskStartLabel(sessionId: string, ref: string, relation: 'review' | 'mentioned'): void | RefWriteResult | Promise<void | RefWriteResult>;
+  };
   readonly directories: GitWorkingDirectoryManager;
   readonly store: TaskStartStore;
   /** Where `task-source.md` of a folder's session lives, outside the application's data directory. */
@@ -177,6 +181,15 @@ export class TaskStartService implements TaskStarter {
         createdAt: (this.deps.now ?? (() => new Date()))().toISOString(),
       };
       store.insert(record, agent === undefined ? { kind: 'user' } : { kind: 'agent', sessionId: agent.sessionId, spawnDepth: agent.spawnDepth });
+      if (source.kind !== 'prompt' && this.deps.labels) {
+        const instruction = input.instruction?.trim() || DEFAULT_INSTRUCTION[source.kind];
+        const review = source.kind === 'pull-request' && instruction === DEFAULT_INSTRUCTION['pull-request'];
+        try {
+          await this.deps.labels.addTaskStartLabel(sessionId, record.sourceRef, review ? 'review' : 'mentioned');
+        } catch {
+          console.warn('Could not write the task start label.');
+        }
+      }
       await this.link(folder.id, sessionId, source, plan);
       if (caller.kind === 'ui') await commands.invoke('ui_focus_node', { nodeId: leafId }, { kind: 'ui' });
       this.deps.emit({ type: 'tasks.started', record });

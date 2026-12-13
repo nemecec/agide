@@ -34,6 +34,7 @@ async function rig() {
   const sourceHandlers = { ...notBuiltHandlers(IMPORT_COMMANDS), import_places_get: vi.fn(() => ({ places: [] })), dispose: vi.fn() };
   const deps = {
     profile: profile.service, tree, sessions, home, fs: sources.fs,
+    refs: { scanTranscript: sources.deps.scanRefs, projectKeys: sources.deps.projectKeys },
     createSessionWithLeaf: vi.fn(async () => ({ sessionId: 'session', leafId: 'leaf', status: 'exited' as const })),
     createSources: () => ({ ...sources.sources, sourceHandlers }),
   };
@@ -98,7 +99,7 @@ it('discovers and imports a desktop conversation into a resumable leaf with the 
   const offSessions = deps.sessions.subscribe(event => ctx.events.emit(event));
   const offTree = deps.tree.subscribe(event => ctx.events.emit(event));
   const handle = imports.init(ctx, {
-    home, profile: deps.profile, tree: deps.tree, sessions: deps.sessions,
+    home, refs: deps.refs, profile: deps.profile, tree: deps.tree, sessions: deps.sessions,
     createSessionWithLeaf: async input => {
       if (input.kind !== 'adopt') throw new Error('Expected adoption');
       const session = deps.sessions.adopt(input);
@@ -138,6 +139,7 @@ it('discovers and imports a desktop conversation into a resumable leaf with the 
     expect(deps.sessions.get(job.newSessionId)).toMatchObject({ cwd, title: 'Desk conversation', status: 'exited', forkFrom: id, importId: job.importId });
     expect(deps.tree.get(job.resultLeafId!)).toMatchObject({ kind: 'leaf', surfaceId: job.newSessionId });
     const copy = join(home, '.claude', 'projects', projectFolderOf(cwd), id + '.jsonl');
+    expect(deps.refs.scanTranscript).toHaveBeenCalledWith(job.newSessionId, copy, { anchor: join(home, '.claude'), startedByTask: false, jiraProjectKeys: [] });
     expect(readFileSync(copy, 'utf8')).toBe(conversation);
     expect(statSync(copy).mode & 0o777).toBe(0o600);
     expect(statSync(dirname(copy)).mode & 0o777).toBe(0o700);
@@ -290,7 +292,7 @@ it.skipIf(!caseInsensitiveVolume())('hides, previews and rejects an in-place col
   writeFileSync(file, JSON.stringify({ type: 'user', cwd: home }));
   utimesSync(file, 1, 1);
   await deps.sessions.create({ id, folderId: 'root', cwd: home });
-  const handle = imports.init(ctx, { home, profile: deps.profile, sessions: deps.sessions, tree: deps.tree,
+  const handle = imports.init(ctx, { home, refs: deps.refs, profile: deps.profile, sessions: deps.sessions, tree: deps.tree,
     createSessionWithLeaf: deps.createSessionWithLeaf });
   try {
     const commands = importCommands(ctx);
@@ -334,7 +336,7 @@ it('lists one backup across UUID spellings and hides it for the owning profile',
     utimesSync(file, 1, 1);
   }
   await deps.sessions.create({ id, folderId: 'root', cwd: home });
-  const handle = imports.init(ctx, { home, profile: deps.profile, sessions: deps.sessions, tree: deps.tree,
+  const handle = imports.init(ctx, { home, refs: deps.refs, profile: deps.profile, sessions: deps.sessions, tree: deps.tree,
     createSessionWithLeaf: deps.createSessionWithLeaf });
   try {
     const commands = importCommands(ctx);

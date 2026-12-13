@@ -1,8 +1,9 @@
-import { closeSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { outcomeFromTail, readTailLines } from '../agents/normalise/outcomeCheck';
 import { parseCostState, parseUsageLine, usageFact } from '../agents/normalise/transcriptAdapter';
 import type { AgentFact } from '../agents/types';
+import { readAppendedFrom } from './readAppended';
 import { parseStatusSnapshot, snapshotFacts, STATUS_SNAPSHOT_FILE } from './statusLine';
 
 const MAX_LINE_BYTES = 1024 * 1024;
@@ -116,38 +117,21 @@ export class SessionWatcher {
   }
 
   private readAppended(path: string, cursor: FileCursor): string[] {
-    let size: number;
-    try {
-      size = statSync(path).size;
-    } catch {
-      return [];
+    let read = readAppendedFrom(path, cursor.offset, MAX_READ_BYTES);
+    if (read.status === 'truncated') {
+      cursor.offset = 0;
+      cursor.discarding = false;
+      read = readAppendedFrom(path, 0, MAX_READ_BYTES);
     }
-    if (size < cursor.offset) cursor.offset = 0;
-    if (size === cursor.offset) return [];
-    const length = Math.min(size - cursor.offset, MAX_READ_BYTES);
-    const buffer = Buffer.alloc(length);
-    try {
-      const fd = openSync(path, 'r');
-      try {
-        readSync(fd, buffer, 0, length, cursor.offset);
-      } finally {
-        closeSync(fd);
-      }
-    } catch {
-      return [];
+    if (read.status !== 'ok') return [];
+    if (cursor.discarding && read.lines.length) {
+      read.lines.shift();
+      cursor.discarding = false;
     }
-    const lines: string[] = [];
-    let start = 0;
-    for (;;) {
-      const end = buffer.indexOf(0x0a, start);
-      if (end < 0) break;
-      if (cursor.discarding) cursor.discarding = false;
-      else if (end - start <= MAX_LINE_BYTES) lines.push(buffer.toString('utf8', start, end));
-      start = end + 1;
-    }
-    cursor.offset += start;
-    if (length - start > MAX_LINE_BYTES) {
-      cursor.offset += length - start;
+    const lines = read.lines.filter(line => Buffer.byteLength(line) <= MAX_LINE_BYTES);
+    cursor.offset = read.offset;
+    if (read.tail.length > MAX_LINE_BYTES || cursor.discarding) {
+      cursor.offset = read.readEnd;
       cursor.discarding = true;
     }
     return lines;
@@ -155,7 +139,12 @@ export class SessionWatcher {
 
   private exitCost(): number | undefined {
     if (this.transcriptPath === undefined) return undefined;
-    const lines = readTailLines(this.transcriptPath, 256 * 1024) ?? [];
+    const budget = 256 * 1024;
+    const tail = readAppendedFrom(this.transcriptPath, 'tail', budget);
+    if (tail.status !== 'ok') return;
+    const lines = tail.lines;
+    if (tail.tail.length) lines.push(tail.tail.toString('utf8'));
+    if (tail.size > budget) lines.shift();
     for (let index = lines.length - 1; index >= 0; index -= 1) {
       const cost = parseCostState(lines[index] ?? '');
       if (cost !== undefined) return cost;

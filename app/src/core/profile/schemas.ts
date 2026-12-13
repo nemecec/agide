@@ -10,6 +10,7 @@ import { notesSettingsSchema } from '../notes/settings';
 import { permissionSettingsSchema } from '../permissions/schemas';
 import { reviewSettingsSchema } from '../review/settings';
 import { swarmSettingsSchema } from '../swarm/settings';
+import { sessionRefsSettingsSchema } from './sessionRefsSettings';
 import type { ProfileSettings } from './types';
 
 // The schemas mirror the interfaces in types.ts. zod types an optional key as `T | undefined`, which
@@ -67,8 +68,18 @@ export const profileSettingsSchema = z
     editor: editorSettingsSchema.optional(),
     browserExtensions: browserExtensionSettingsSchema.optional(),
     coord: coordSettingsSchema.optional(),
+    sessionrefs: sessionRefsSettingsSchema.optional(),
   })
   .strict();
+
+export function profileSettingsReadSchema(onInvalidSessionRefs: () => void) {
+  return profileSettingsSchema.extend({
+    sessionrefs: profileSettingsSchema.shape.sessionrefs.catch(() => {
+      onInvalidSessionRefs();
+      return undefined;
+    }),
+  });
+}
 
 /** Readers apply this to every registry file; the file name must also equal `profileId`. */
 export const registryEntrySchema = z

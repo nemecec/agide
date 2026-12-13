@@ -140,14 +140,42 @@ export interface ImportLog {
   remove(importIds: readonly string[]): number;
 }
 
+export const TASK_SOURCES_PER_SESSION = 8;
+
+export interface RefScanEvidence {
+  readonly taskLabels?: readonly Label[];
+  readonly undatedAt?: string;
+  readonly sawPrompt: boolean;
+  readonly sawPrCreate: boolean;
+  readonly links: readonly [key: string, firstSeenAt: string][];
+  readonly independentMentions?: readonly Label[];
+  readonly jiraTools: readonly [id: string, creates: boolean | 'command'][];
+}
+
+export interface SessionRefOffset {
+  path: string;
+  offset: number;
+  mtimeMs: number;
+  fingerprint?: string;
+  identity?: string;
+  evidence?: RefScanEvidence;
+}
+
+export interface RefWriteResult { status: 'ok' | 'capacity' }
+export interface RefChanges { removed: readonly Label[]; updated: readonly Label[] }
+
 export interface SessionRefsStore {
-  upsert(sessionId: string, labels: readonly Label[]): void;
-  remove(sessionId: string, ref: string, relation: Relation): void;
+  commitScan(sessionId: string, changes: RefChanges, checkpoint: SessionRefOffset): void;
+  upsert(sessionId: string, labels: readonly Label[], source?: 'task-start'): RefWriteResult;
+  remove(sessionId: string, ref: string, relation: Relation): RefWriteResult;
   deleteSession(sessionId: string): void;
+  set(sessionId: string, label: Label): RefWriteResult;
+  hasScanned(sessionId: string): boolean;
   labelsOf(sessionId: string): Label[];
   find(query: { ref?: string; relation?: Relation }): string[];
-  offsetOf(sessionId: string): { path: string; offset: number; mtimeMs: number } | undefined;
-  setOffset(sessionId: string, value: { path: string; offset: number; mtimeMs: number }): void;
+  evidenceOf(sessionId: string): RefScanEvidence | undefined;
+  offsetOf(sessionId: string): SessionRefOffset | undefined;
+  setOffset(sessionId: string, value: SessionRefOffset): void;
 }
 
 export interface ClaudeLocationOk {

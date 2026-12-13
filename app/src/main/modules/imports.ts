@@ -26,6 +26,7 @@ export interface ImportsDeps {
   tree: TreeService;
   sessions: SessionService;
   createSessionWithLeaf: SessionModuleHandle['createSessionWithLeaf'];
+  refs: { scanTranscript: ImportWorkerDeps['scanRefs']; projectKeys: ImportWorkerDeps['projectKeys'] };
   home?: string;
   fs?: ClaudeFs;
   now?: () => number;
@@ -110,6 +111,7 @@ export function init(ctx: ModuleContext, options: ImportsDeps): ModuleHandle<und
     const worker = new ImportWorker({
       ...deps, log, profileId: profile.id, target, projectFolderOf, now,
       createSessionWithLeaf: options.createSessionWithLeaf,
+      scanRefs: options.refs.scanTranscript, projectKeys: options.refs.projectKeys,
       storedSessions: () => {
         const index = sessionIndex();
         return id => {

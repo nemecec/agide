@@ -1,6 +1,26 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { build } from 'vite';
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
+  // Electron Vite bundles modulePath entries for Node workers in the application build.
+  plugins: [{
+    name: 'node-worker-module-path',
+    async configureServer() {
+      const dir = mkdtempSync(join(tmpdir(), 'agide-test-worker-'));
+      process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
+      await build({ configFile: false, logLevel: 'silent', build: {
+        ssr: 'src/core/sessionrefs/quitScanWorker.ts', outDir: dir,
+        rollupOptions: { output: { format: 'cjs', entryFileNames: 'worker.cjs' } },
+      } });
+      process.env.AGIDE_TEST_QUIT_WORKER = join(dir, 'worker.cjs');
+    },
+    load(id) {
+      if (id.endsWith('/quitScanWorker.ts?modulePath')) return 'export default process.env.AGIDE_TEST_QUIT_WORKER';
+    },
+  }],
   test: {
     environment: 'node',
     testTimeout: 30_000,

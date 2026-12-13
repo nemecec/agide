@@ -22,6 +22,7 @@ import * as profileModule from './modules/profile';
 import * as quickbarModule from './modules/quickbar';
 import * as reviewModule from './modules/review';
 import * as sessionModule from './modules/session';
+import * as sessionRefsModule from './modules/sessionrefs';
 import * as setupModule from './modules/setup';
 import * as swarmModule from './modules/swarm';
 import * as themeModule from './modules/theme';
@@ -101,6 +102,8 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   const { approvals, gates } = hooksHandle;
   const permissions = keep(permissionsModule.init(ctx, { profile, launch }));
   const sessionHandle = await sessionModule.init(ctx, { tree, mcp, hooks, approvals, profile, permissions, launch, streams });
+  // The final reference pass reads after session shutdown and before the profile database closes.
+  handles.push({ service: undefined, dispose: () => refs.dispose() });
   const sessions = keep(sessionHandle);
   const layout = keep(await layoutModule.init(ctx, { tree }));
   const theme = keep(themeModule.init(ctx));
@@ -112,7 +115,11 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   const browser = keep(browserModule.init(ctx, { tree, mcp, sessions, profile, permissions, inbox, launch }));
   const extensions = keep(extensionsModule.init(ctx, { tree, profile, inbox, browser }));
   const agents = keep(agentsModule.init(ctx, { tree, sessions, inbox, profile, launch }));
-  const tasks = keep(tasksModule.init(ctx, { tree, sessions, profile, permissions, inbox, browser, launch, agents }));
+  const refs = sessionRefsModule.init(ctx, {
+    sessions, profile, launch,
+    startedByTask: (id): boolean => tasks.startedBy(id) !== undefined,
+  });
+  const tasks = keep(tasksModule.init(ctx, { tree, sessions, profile, permissions, inbox, browser, launch, agents, labels: refs.service }));
   const swarm = keep(swarmModule.init(ctx, { tree, sessions, profile, permissions, inbox, agents, tasks, launch, streams, mcp }));
   const coord = keep(coordModule.init(ctx, { tree, profile, sessions, inbox, mcp, delivery, agents, swarm, tasks, launch }));
   const review = keep(reviewModule.init(ctx, { tree, sessions, profile, inbox, mcp, swarm, coord }));
@@ -122,7 +129,11 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   review.connectUserEdits(files);
   const setup = keep(setupModule.init(ctx, { tree, inbox, sessions, profile }, ctx.setup));
   handles.push(quickbarModule.init(ctx, { tree, profile, layout }));
-  handles.push(importsModule.init(ctx, { profile, tree, sessions, createSessionWithLeaf: sessionHandle.createSessionWithLeaf }));
+  const imports = importsModule.init(ctx, { profile, tree, sessions, refs: refs.service, createSessionWithLeaf: sessionHandle.createSessionWithLeaf });
+  handles.push({ service: undefined, dispose: async () => {
+    // The worker can be waiting for a scan when the profile closes.
+    await Promise.all([imports.dispose?.(), refs.stopPolling()]);
+  } });
   handles.push({ service: undefined, dispose: registerEditorCommands(ctx.commands, () => profile.settings()) });
   await mcp.start();
 

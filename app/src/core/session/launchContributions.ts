@@ -31,6 +31,7 @@ export interface SettingsFragment {
 export interface LaunchContext {
   readonly session: SessionInfo;
   readonly resume: boolean;
+  readonly transcriptConfigDir?: string | undefined;
   readonly permissionMode: PermissionMode;
   readonly provider: { readonly id: ProviderId; readonly capabilities: ProviderCapabilities };
   /** The session's hook inbox directory as the CLI inside the environment sees it. */
@@ -44,6 +45,7 @@ export interface LaunchContext {
 }
 
 export interface LaunchContribution {
+  readonly onStarted?: () => void;
   readonly settings?: SettingsFragment;
   /**
    * Base hook events whose write-only app command this contribution replaces with its own `settings.hooks`

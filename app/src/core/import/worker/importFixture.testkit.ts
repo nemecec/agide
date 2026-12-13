@@ -6,6 +6,7 @@ import { MemoryClaudeFs } from '../../claudefs/MemoryClaudeFs';
 import { projectFolderOf } from '../../session/index';
 import type { SessionAdoptInput } from '../../session/types';
 import { MemoryImportLog } from '../log';
+import type { ImportWorkerDeps } from './ImportWorker';
 import { JobError } from '../types';
 import type { ImportCandidate, ImportEvent, ImportPlacesStore, ImportSource, NewImportRow, SourceFinder, TranscriptScanner } from '../types';
 
@@ -52,6 +53,7 @@ export function importFixture() {
       const index = new Map(stored);
       return (id: string) => index.get(id);
     },
+    scanRefs: vi.fn<ImportWorkerDeps['scanRefs']>(async () => {}), projectKeys: () => [],
     createSessionWithLeaf, selectFolder: vi.fn(() => 'tree-folder'),
     publish: vi.fn((_event: ImportEvent) => { }),
     every: vi.fn((_ms: number, _call: () => void) => () => { }),

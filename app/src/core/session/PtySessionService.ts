@@ -459,6 +459,14 @@ export class PtySessionService implements SessionService {
   }
 
   private async launch(entry: Entry, resume: boolean): Promise<void> {
+    const started: (() => void)[] = [];
+    await this.prepareAndSpawn(entry, resume, started);
+    for (const notify of started) {
+      try { notify(); } catch { console.warn('Could not notify a session launch contributor.'); }
+    }
+  }
+
+  private async prepareAndSpawn(entry: Entry, resume: boolean, started: (() => void)[]): Promise<void> {
     let info = entry.info;
     mkdirSync(this.options.eventsDir, { recursive: true, mode: 0o700 });
     const inboxDir = this.inboxDir(info.id);
@@ -493,6 +501,7 @@ export class PtySessionService implements SessionService {
       for (const contributor of this.options.contributors?.() ?? []) {
         const context: HookLaunchContext = {
           session: info,
+          transcriptConfigDir,
           resume,
           permissionMode: info.permissionMode,
           provider: { id: provider.id, capabilities: provider.capabilities },
@@ -507,6 +516,7 @@ export class PtySessionService implements SessionService {
         };
         const contribution = await contributor.contribute(context);
         contributions.push({ id: contributor.id, contribution });
+        if (contribution.onStarted) started.push(contribution.onStarted);
       }
       const merged = mergeContributions(contributions);
       const fullConfig = config === undefined ? undefined : { ...config, mcpServers: { ...config.mcpServers, ...merged.mcpServers } };

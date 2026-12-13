@@ -1,0 +1,59 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { CommandRegistry } from '../commands';
+import { InMemoryInboxService } from '../inbox/InMemoryInboxService';
+import { FakeSessionService } from '../session/FakeSessionService';
+import { openStore } from '../store';
+import { InMemoryTreeService } from '../tree/InMemoryTreeService';
+import { GitWorkingDirectoryManager } from './GitWorkingDirectoryManager';
+import { DEFAULT_INSTRUCTION } from './promptComposer';
+import { TaskStartService } from './TaskStartService';
+import { TaskStartStore } from './TaskStartStore';
+
+function rig() {
+  const dir = mkdtempSync(join(tmpdir(), 'task-label-'));
+  const tree = new InMemoryTreeService();
+  const db = openStore(':memory:');
+  const inbox = new InMemoryInboxService(tree);
+  onTestFinished(() => { inbox.dispose(); db.close(); rmSync(dir, { recursive: true, force: true }); });
+  const commands = new CommandRegistry();
+  vi.spyOn(commands, 'invoke').mockResolvedValue({ ok: true, value: { sessionId: 'started', leafId: 'leaf' } });
+  const directories = new GitWorkingDirectoryManager({ baseDir: dir, appRoot: dir, env: () => ({}), knownRepositories: () => [] });
+  vi.spyOn(directories, 'defaultDir').mockReturnValue(dir);
+  vi.spyOn(directories, 'findRepository').mockResolvedValue({ repoPath: dir, remote: 'origin' });
+  vi.spyOn(directories, 'createWorktree').mockResolvedValue({ path: dir, branch: 'task', base: 'main' });
+  vi.spyOn(directories, 'readFileAtRevision').mockResolvedValue(undefined);
+  const addTaskStartLabel = vi.fn();
+  const service = new TaskStartService({
+    tree, commands, directories, inbox, store: new TaskStartStore(db), sessions: new FakeSessionService(),
+    browser: { openTab: async () => ({ leafId: 'browser' }) },
+    reader: { read: async source => ({ ...source, url: '', title: 'Sample', author: 'author', state: 'open',
+      headRefName: 'topic', baseRefName: 'main', isCrossRepository: false, body: '', files: [] }) },
+    labels: { addTaskStartLabel }, sourceDir: () => dir, emit: () => {},
+  });
+  return { service, addTaskStartLabel };
+}
+
+it.each([
+  ['sample/repo#2', undefined, 'review'],
+  ['sample/repo#2', '', 'review'],
+  ['sample/repo#2', ' \t ', 'review'],
+  ['sample/repo#2', DEFAULT_INSTRUCTION['pull-request'], 'review'],
+  ['sample/repo#2', 'Update the tests', 'mentioned'],
+  ['DEMO-2', undefined, 'mentioned'],
+  ['Describe the project', undefined, undefined],
+] as const)('labels a task from %s with instruction %j', async (source, instruction, relation) => {
+  const { service, addTaskStartLabel } = rig();
+  const result = await service.start({ source, instruction }, { kind: 'ui' });
+  if (relation) expect(addTaskStartLabel).toHaveBeenCalledExactlyOnceWith(result.sessionId, source, relation);
+  else expect(addTaskStartLabel).not.toHaveBeenCalled();
+});
+
+it('keeps the task session when its label cannot be written', async () => {
+  const { service, addTaskStartLabel } = rig();
+  addTaskStartLabel.mockRejectedValue(new Error('store unavailable'));
+  await expect(service.start({ source: 'DEMO-2' }, { kind: 'ui' })).resolves.toMatchObject({ sessionId: 'started' });
+  expect(addTaskStartLabel).toHaveBeenCalledOnce();
+});

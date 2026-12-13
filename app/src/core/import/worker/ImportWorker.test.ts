@@ -9,6 +9,7 @@ import { IMPORT_BATCH_MAX, IMPORT_COPY_MAX_BYTES, IMPORT_POLL_MS } from '../type
 import { openImportLog } from '../log';
 import { ImportWorker } from './ImportWorker';
 import { importFixture } from './importFixture.testkit';
+import { MemorySessionRefsStore, scanTranscriptForRefs } from '../../sessionrefs';
 
 function rig() {
   const f = importFixture();
@@ -320,4 +321,71 @@ it.each(['linked', 'foreign'])('refuses a %s transcript during the exact lookup'
   expect(f.fs.copyExclusive).not.toHaveBeenCalled();
   expect(f.createSessionWithLeaf).not.toHaveBeenCalled();
   await worker.dispose();
+});
+
+it.each(['fork', 'in-place'] as const)('indexes the prepared transcript after the %s leaf exists', async mode => {
+  const f = importFixture();
+  const store = new MemorySessionRefsStore();
+  const id = mode === 'fork' ? 'child' : 'parent';
+  const expected = mode === 'fork' ? f.destination : f.file;
+  if (mode === 'in-place') f.deps.target.mockReturnValue({ folder: f.folder });
+  const bytes = Buffer.from(JSON.stringify({ type: 'user', message: { content: 'DEMO-2 OTHER-3' } }) + '\n');
+  nodeClaudeFs.ensureDir(f.cwd);
+  nodeClaudeFs.ensureDir(dirname(f.file));
+  nodeClaudeFs.writeNew(f.file, bytes, 0o600);
+  f.fs.writeReplace(f.file, bytes, 0o600);
+  const observations: unknown[] = [];
+  const worker = new ImportWorker({ ...f.deps, fs: nodeClaudeFs, projectKeys: () => ['DEMO'],
+    scanRefs: async (sessionId, path, context) => {
+      observations.push([f.stored.get(sessionId)?.leafId, f.log.list('own', undefined).rows[0]?.state, path, context]);
+      await scanTranscriptForRefs({ sessionId, path, anchor: context.anchor, store, projectKeys: context.jiraProjectKeys, taskStart: context.startedByTask });
+    },
+  });
+  f.log.enqueue([{ ...f.row, mode, newSessionId: id }]);
+  try {
+    await worker.start();
+    expect(observations).toEqual([['leaf', 'running', expected, { anchor: nodeClaudeFs.realpath(mode === 'fork' ? f.target : f.folder), startedByTask: false, jiraProjectKeys: ['DEMO'] }]]);
+    expect(store.labelsOf(id).map(label => label.refKey)).toEqual(['DEMO-2']);
+    expect(store.offsetOf(id)).toMatchObject({ path: expected, offset: bytes.length });
+    f.log.enqueue([{ ...f.row, mode, newSessionId: id }]);
+    await worker.requestWork();
+    expect(f.log.list('own', undefined).rows).toEqual(expect.arrayContaining([expect.objectContaining({ state: 'failed', error: 'already_in_target' })]));
+    expect(store.labelsOf(id)).toHaveLength(1);
+  } finally { await worker.dispose(); }
+});
+
+it('finishes the import when its reference scan fails and warns without the path', async () => {
+  const f = importFixture();
+  const scanRefs = vi.fn().mockRejectedValue(new Error(f.file));
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const worker = new ImportWorker({ ...f.deps, scanRefs, projectKeys: () => [] });
+  try {
+    f.log.enqueue([f.row]);
+    await worker.start();
+    expect(f.log.list('own', undefined).rows[0]?.state).toBe('imported');
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn.mock.calls.flat().map(String).join(' ')).not.toContain(f.root);
+  } finally { await worker.dispose(); warn.mockRestore(); }
+});
+
+it('requeues the job when the profile closes during its scan and reuses the adopted leaf on retry', async () => {
+  const f = importFixture();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  f.deps.scanRefs.mockImplementationOnce(async () => { entered.resolve(); await release.promise; });
+  const first = new ImportWorker(f.deps);
+  f.log.enqueue([f.row]);
+  void first.start();
+  await entered.promise;
+  const closing = first.dispose();
+  release.resolve();
+  await closing;
+  expect(f.log.list('own', undefined).rows[0]?.state).toBe('pending');
+  const next = new ImportWorker(f.deps);
+  try {
+    await next.start();
+    expect(f.deps.scanRefs.mock.calls.map(call => call[1])).toEqual([f.destination]);
+    expect(f.log.list('own', undefined).rows[0]?.state).toBe('imported');
+    expect(f.createSessionWithLeaf).toHaveBeenCalledOnce();
+  } finally { await next.dispose(); }
 });

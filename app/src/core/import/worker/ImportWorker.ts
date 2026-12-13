@@ -1,6 +1,7 @@
+import type { RefScanContext } from '../../sessionrefs/tailer';
 import type { SessionAdoptInput } from '../../session/types';
 import { IMPORT_BATCH_MAX, IMPORT_POLL_MS, type ImportEvent, type ImportLog, type ImportRow } from '../types';
-import { JobError, prepareTranscript, readCandidate, realWorkingDirectory, validSessionId, type ImportSources } from './transcript';
+import { JobError, prepareTranscript, readCandidate, realWorkingDirectory, validSessionId, type ImportSources, type PreparedTranscript } from './transcript';
 
 export interface ImportWorkerDeps extends ImportSources {
   log: ImportLog & { dataVersion(): number };
@@ -11,6 +12,8 @@ export interface ImportWorkerDeps extends ImportSources {
   storedSessions(): (id: string) => { importId?: string; leafId?: string } | undefined;
   selectFolder(row: ImportRow): string;
   createSessionWithLeaf(input: SessionAdoptInput & { kind: 'adopt' }): Promise<{ sessionId: string; leafId: string }>;
+  scanRefs(sessionId: string, path: string, context: RefScanContext & { anchor: string }): Promise<void>;
+  projectKeys(): readonly string[];
   publish(event: ImportEvent): void;
   every(ms: number, work: () => void): () => void;
 }
@@ -87,6 +90,7 @@ export class ImportWorker {
       let outcome: Parameters<ImportLog['finish']>[1];
       try {
         const result = await this.adopt(row);
+        if (this.controller.signal.aborted) break;
         outcome = { state: 'imported', resultSessionId: result.sessionId, resultLeafId: result.leafId };
       } catch (error) {
         if (this.controller.signal.aborted) break;
@@ -115,19 +119,34 @@ export class ImportWorker {
     if (row.mode === 'fork' ? sameId : row.newSessionId !== row.sourceSessionId) throw new JobError('invalid_id');
     const storedSession = d.storedSessions();
     const existing = storedSession(row.newSessionId);
-    if (existing?.importId === row.importId && existing.leafId) return { sessionId: row.newSessionId, leafId: existing.leafId };
     const signal = this.controller.signal;
+    if (existing?.importId === row.importId && existing.leafId) {
+      return { sessionId: row.newSessionId, leafId: existing.leafId };
+    }
     const { candidate, file } = await readCandidate(d, row, signal);
     if (row.mode === 'in-place' && candidate.maybeRunning) throw new JobError('source_changed');
     const cwd = realWorkingDirectory(d.fs, candidate);
     const target = d.target(row.targetProfile);
     if (!target.folder || target.unavailable) throw new JobError('unavailable_target');
     signal.throwIfAborted();
-    await prepareTranscript(d.fs, row, file, target.folder, d.projectFolderOf(cwd), () => !!storedSession(row.sourceSessionId), !!existing);
+    const prepared = await prepareTranscript(d.fs, row, file, target.folder, d.projectFolderOf(cwd), () => !!storedSession(row.sourceSessionId), !!existing);
     signal.throwIfAborted();
-    return d.createSessionWithLeaf({
-      kind: 'adopt', id: row.newSessionId, importId: row.importId, folderId: d.selectFolder(row),
+    const folderId = d.selectFolder(row);
+    const result = await d.createSessionWithLeaf({
+      kind: 'adopt', id: row.newSessionId, importId: row.importId, folderId,
       cwd, title: candidate.title, ...(row.mode === 'fork' ? { forkFrom: row.sourceSessionId } : {}),
     });
+    await this.scan(row, prepared);
+    return result;
+  }
+
+  private async scan(row: ImportRow, { path, anchor }: PreparedTranscript): Promise<void> {
+    try {
+      if (!this.controller.signal.aborted) {
+        await this.deps.scanRefs(row.newSessionId, path, { anchor, startedByTask: false, jiraProjectKeys: this.deps.projectKeys() });
+      }
+    } catch {
+      console.warn('Could not scan references for the imported session.');
+    }
   }
 }

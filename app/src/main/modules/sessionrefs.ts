@@ -1,0 +1,234 @@
+import { statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join } from 'node:path';
+import { asRecord, str } from '../../core/agents/normalise/payload';
+import { nodeClaudeFs } from '../../core/claudefs';
+import { realForms } from '../../core/isolation/hostLaunch';
+import { claudeConfigDirOf, type ProfileService } from '../../core/profile';
+import { validId } from '../../core/session/adoption';
+import { projectFolderOf, type LaunchContributors, type SessionRecord, type SessionService } from '../../core/session';
+import { parseRef, scanTranscriptForRefs, SqliteSessionRefsStore } from '../../core/sessionrefs';
+import { SessionRefsTailer, type RefScanContext } from '../../core/sessionrefs/tailer';
+import { selectTranscript } from '../../core/sessionrefs/selectTranscript';
+import { inspectTranscript } from '../../core/sessionrefs/tailerFiles';
+import { drainOnQuit } from '../../core/sessionrefs/quitScan';
+import { databaseFile } from '../../core/store';
+import type { QuitScan } from '../../core/sessionrefs/quitScan';
+import type { ModuleContext } from '../context';
+
+interface SessionRefsDeps {
+  profile: ProfileService;
+  sessions: SessionService;
+  launch?: LaunchContributors;
+  startedByTask(id: string): boolean;
+  every?(tick: () => void): () => void;
+  nextTurn?(): Promise<void>;
+}
+
+function every(tick: () => void): () => void {
+  const timer = setInterval(tick, 2000);
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
+interface LaunchRoot {
+  root: string | undefined;
+  fallback: string | undefined;
+  task?: boolean;
+  hint?: string | undefined;
+}
+
+function sameRoot(root: string, reported: string): boolean {
+  let resolved = nodeClaudeFs.realpath(reported);
+  while (!resolved && basename(reported) === basename(root) && root !== dirname(root)) {
+    reported = dirname(reported);
+    root = dirname(root);
+    resolved = nodeClaudeFs.realpath(reported);
+  }
+  if (!resolved) return false;
+  if (resolved === root) return true;
+  try {
+    const expected = statSync(root, { bigint: true });
+    const actual = statSync(resolved, { bigint: true });
+    return expected.isDirectory() && actual.isDirectory() && expected.dev === actual.dev && expected.ino === actual.ino;
+  } catch { return false; }
+}
+
+export function transcriptCandidate(root: string, path: string, id: string): string | undefined {
+  const project = dirname(path);
+  if (!validId(id) || !isAbsolute(path) || path !== join(project, id + '.jsonl')) return;
+  const projects = dirname(project);
+  if (basename(projects) !== 'projects' || !sameRoot(root, dirname(projects))) return;
+  return join(root, 'projects', basename(project), id + '.jsonl');
+}
+
+export function init(ctx: ModuleContext, deps: SessionRefsDeps) {
+  const { sessions, profile } = deps;
+  const store = new SqliteSessionRefsStore(ctx.db);
+  const database = databaseFile(ctx.db);
+  const launches = new Map<string, LaunchRoot>();
+  const stamps = new Map<string, { path: string; stamp: string }>();
+  const projectKeys = (): readonly string[] => profile.settings().sessionrefs?.jiraProjectKeys ?? [];
+  let settings = profile.settings();
+  const beginTick = () => { settings = profile.settings(); };
+
+  function prepareLaunch(session: SessionRecord, config: string | undefined) {
+    const root = config && realForms(config)[0];
+    const cwd = nodeClaudeFs.realpath(session.cwd);
+    const fallback = root && cwd && validId(session.id) ? join(root, 'projects', projectFolderOf(cwd), session.id + '.jsonl') : undefined;
+    const launch = { root, fallback, task: deps.startedByTask(session.id) };
+    return () => {
+      launches.set(session.id, launch);
+      stamps.delete(session.id);
+    };
+  }
+
+  const unregister = deps.launch?.register({ id: 'sessionrefs', contribute: ({ session, transcriptConfigDir }) => ({
+    onStarted: prepareLaunch(session, transcriptConfigDir),
+  }) });
+
+  function rememberCurrent(session: SessionRecord) {
+    const { claudeConfig, isolation } = profile.settings();
+    const retain = prepareLaunch(session, claudeConfigDirOf({ ok: true, claudeConfig, provider: isolation.provider },
+      { home: homedir(), profileData: ctx.dataDir }));
+    retain();
+  }
+
+  // Session services without a process launcher publish their launch through session events.
+  if (!deps.launch) for (const session of sessions.list()) {
+    if (session.status !== 'exited') rememberCurrent(session);
+  }
+  const offTask = ctx.events.on('tasks.started', ({ record }) => {
+    const launch = launches.get(record.sessionId);
+    if (launch) launch.task = deps.startedByTask(record.sessionId);
+  });
+  function forgetLaunch(id: string) {
+    launches.delete(id);
+    stamps.delete(id);
+  }
+
+  const finalScans = new Map<string, QuitScan>();
+  let stopping: Promise<void> | undefined;
+  const unsubscribe = sessions.subscribe(event => {
+    if (event.type === 'session.closed') {
+      forgetLaunch(event.sessionId);
+      finalScans.delete(event.sessionId);
+      if (stopping) store.deleteSession(event.sessionId);
+    } else if (event.type === 'session.hook') {
+      const launch = launches.get(event.sessionId);
+      const payload = asRecord(event.payload);
+      const path = str(payload?.['transcript_path']);
+      const id = payload?.['session_id'];
+      if (launch?.root && path && (id === undefined || id === event.sessionId)) {
+        const root = launch.root;
+        const candidate = transcriptCandidate(root, path, event.sessionId);
+        const { hint } = selectTranscript(candidate, undefined, file => inspectTranscript(file, root));
+        if (hint !== undefined || candidate === launch.hint) launch.hint = hint;
+        if (stopping) {
+          const session = sessions.get(event.sessionId);
+          if (session) rememberFinal(session);
+        }
+      }
+    } else if (event.type === 'session.exited') {
+      if (!stopping) beginTick();
+      rememberFinal(event.session);
+    } else if (!deps.launch && ((event.type === 'session.created' && event.session.status !== 'exited') ||
+        (event.type === 'session.status_changed' && event.session.status === 'starting'))) rememberCurrent(event.session);
+  });
+
+  function currentPath(session: SessionRecord) {
+    const launch = launches.get(session.id);
+    if (!launch?.root) return;
+    const root = launch.root;
+    const choice = selectTranscript(launch.hint, launch.fallback, file => inspectTranscript(file, root));
+    launch.hint = choice.hint;
+    return choice.selected;
+  }
+
+  function pathOf(session: SessionRecord, pending: boolean) {
+    const selected = currentPath(session);
+    if (!selected) return;
+    const { file, stamp } = selected;
+    const previous = stamps.get(session.id);
+    if (!pending && previous?.path === file && previous.stamp === stamp) return;
+    stamps.set(session.id, { path: file, stamp });
+    return file;
+  }
+
+  const contextOf = (id: string) => ({
+    anchor: launches.get(id)?.root, startedByTask: deps.startedByTask(id), jiraProjectKeys: settings.sessionrefs?.jiraProjectKeys ?? [],
+  });
+  const tailer = new SessionRefsTailer({
+    sessions, pathOf, beginTick, ...(deps.nextTurn && { nextTurn: deps.nextTurn }), every: deps.every ?? every, contextOf,
+    scan: async (sessionId, path, context, signal, pause) => {
+      try {
+        const session = sessions.get(sessionId);
+        if (!session || !context.anchor) return { status: 'aborted' };
+        if (context.importCopy && store.hasScanned(sessionId)) return { status: 'ok' };
+        const result = await scanTranscriptForRefs({
+          sessionId, path, store, signal, anchor: context.anchor, taskStart: context.startedByTask, projectKeys: context.jiraProjectKeys, yield: pause,
+          firstSeenAt: session.createdAt,
+        });
+        if (result.status !== 'ok' && result.status !== 'capacity') stamps.delete(sessionId);
+        return result;
+      } catch (error) {
+        stamps.delete(sessionId);
+        throw error;
+      }
+    },
+    deleteSession: id => store.deleteSession(id), exitQueued: forgetLaunch,
+    exitFinished: id => { if (!stopping) finalScans.delete(id); },
+  });
+
+  async function scanTranscript(id: string, path: string, context: RefScanContext & { anchor: string }): Promise<void> {
+    const session = sessions.get(id);
+    if (!session || store.hasScanned(id)) return;
+    const file = transcriptCandidate(context.anchor, path, id) ?? (session.forkFrom && transcriptCandidate(context.anchor, path, session.forkFrom));
+    if (!file || typeof inspectTranscript(file, context.anchor) !== 'object') throw new Error('Invalid session transcript.');
+    const result = await tailer.scanTranscript(id, file, { ...context, importCopy: true });
+    if (result && result.status !== 'ok' && result.status !== 'aborted') throw new Error('Session transcript scan failed.');
+  }
+
+  function addTaskStartLabel(id: string, ref: string, relation: 'review' | 'mentioned') {
+    const parsed = parseRef(ref);
+    if (!parsed || !sessions.get(id)) return;
+    return store.upsert(id, [{ refKind: parsed.kind, refKey: parsed.key, relation, addedBy: 'scan',
+      inUserMessage: false, suppressed: false, firstSeenAt: new Date().toISOString() }], 'task-start');
+  }
+
+  function rememberFinal(session: SessionRecord) {
+    const launch = launches.get(session.id);
+    if (!launch?.root || (!launch.hint && !launch.fallback)) {
+      finalScans.delete(session.id);
+      return;
+    }
+    finalScans.set(session.id, { sessionId: session.id, path: launch.fallback, hint: launch.hint, anchor: launch.root,
+      firstSeenAt: session.createdAt, taskStart: launch.task ?? false });
+  }
+
+  function stopPolling() {
+    if (!stopping) {
+      beginTick();
+      for (const session of sessions.list()) {
+        if (session.status !== 'exited' && launches.has(session.id)) rememberFinal(session);
+      }
+      stopping = tailer.dispose();
+    }
+    return stopping;
+  }
+
+  let closing: Promise<void> | undefined;
+  function dispose() {
+    return closing ??= stopPolling().then(async () => {
+      unregister?.();
+      unsubscribe();
+      offTask();
+      const keys = settings.sessionrefs?.jiraProjectKeys ?? [];
+      const scans = Array.from(finalScans.values(), scan => ({ ...scan, projectKeys: keys }));
+      await drainOnQuit(database, store, scans);
+      finalScans.clear();
+      launches.clear();
+    });
+  }
+  return { service: { store, scanTranscript, projectKeys, addTaskStartLabel, idle: () => tailer.idle() }, stopPolling, dispose };
+}

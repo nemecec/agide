@@ -53,6 +53,8 @@ export function realWorkingDirectory(fs: ClaudeFs, candidate: ImportCandidate) {
   return cwd;
 }
 
+export interface PreparedTranscript { path: string; anchor: string }
+
 export async function prepareTranscript(
   fs: ClaudeFs,
   row: ImportRow,
@@ -61,7 +63,7 @@ export async function prepareTranscript(
   project: string,
   storedParent: () => boolean,
   occupied: boolean,
-) {
+): Promise<PreparedTranscript> {
   let realTarget = fs.realpath(target);
   if (!realTarget) {
     requireDirectory(fs, target);
@@ -70,7 +72,7 @@ export async function prepareTranscript(
   if (!realTarget) throw new JobError('unavailable_target');
   if (realTarget === row.sourceFolder) {
     if (occupied) throw new JobError('already_in_target');
-    return;
+    return { path: src.path, anchor: realTarget };
   }
   if (src.size > IMPORT_COPY_MAX_BYTES) throw new JobError('too_large');
   const projects = join(realTarget, 'projects');
@@ -83,7 +85,7 @@ export async function prepareTranscript(
     if (occupied) throw new JobError('already_in_target');
     try {
       await fs.copyExclusive(src.path, path, IMPORT_COPY_MAX_BYTES);
-      return;
+      return { path, anchor: realTarget };
     } catch (error) {
       // A profile sharing this Claude folder can publish the parent during the copy.
       existing = fs.lstatFull(path);
@@ -94,4 +96,5 @@ export async function prepareTranscript(
   if (existing.size !== src.size && storedParent()) throw new JobError('source_changed');
   if (occupied) throw new JobError('already_in_target');
   if (existing.size !== src.size) await fs.replaceExclusive(src.path, path, IMPORT_COPY_MAX_BYTES);
+  return { path, anchor: realTarget };
 }

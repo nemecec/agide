@@ -20,6 +20,7 @@ import {
   TaskStartStore,
   taskStartInputSchema,
   TrustAutomation,
+  type TaskStartDeps,
   type TasksService,
   type TrustState,
 } from '../../core/tasks/index';
@@ -47,6 +48,7 @@ export function init(
     browser: BrowserService;
     launch: LaunchContributors;
     agents: AgentsRuntime;
+    labels?: NonNullable<TaskStartDeps['labels']>;
   },
 ): ModuleHandle<TasksService> {
   const { tree, sessions, profile, permissions, inbox } = deps;
@@ -63,6 +65,7 @@ export function init(
     commands: ctx.commands,
     inbox,
     browser: deps.browser,
+    ...(deps.labels && { labels: deps.labels }),
     reader: new GhPullRequestReader({ env: launchEnv }),
     directories,
     store,
