@@ -91,6 +91,10 @@ export class SessionRefsTailer {
     return work;
   }
 
+  scanning(id: string): boolean {
+    return this.pending.has(id);
+  }
+
   async idle(): Promise<void> {
     await Promise.allSettled([...this.exiting.values(), ...Array.from(this.pending.values(), entry => entry.work)]);
   }

@@ -117,7 +117,8 @@ property('checks the global read budget, progress, exit, rebuild, delete, abort 
         steps.push('create new', early ? 'no poll' : 'poll', 'append', 'dispose', 'reopen exited', 'tick');
         check('quit indexes the final append', seed, h.service.store.labelsOf(newId).map(r => r.refKey),
           [key(90), key(91)], witness);
-        check('an exited session keeps its index', seed, h.service.store.labelsOf(id).map(r => r.refKey), [key(800)], witness);
+        check('an exited session is caught up when its transcript grew', seed, h.service.store.labelsOf(id).map(r => r.refKey),
+          restore ? [key(800)] : [key(800), key(801)], witness);
         if (gone) check('removed session after reopen', seed, h.service.store.labelsOf(gone), [], () => 'remove then reopen');
         check('per-turn byte limit', seed, Math.max(0, ...bytes.values()) <= REF_SCAN_TURN_BYTES, true,
           () => 'peak ' + Math.max(...bytes.values()) + ', allowed ' + REF_SCAN_TURN_BYTES);

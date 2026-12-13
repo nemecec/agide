@@ -12,7 +12,7 @@ export function inspectTranscript(path: string, anchor: string) {
     const stat = lstatSync(path, { throwIfNoEntry: false, bigint: true });
     if (!stat) return 'missing';
     if (stat.isFile() && Number(stat.uid) === process.getuid?.() && stat.nlink === 1n) {
-      return { stamp: [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':') };
+      return { stamp: [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':'), size: Number(stat.size) };
     }
     return 'refused';
   } catch { return 'refused'; }

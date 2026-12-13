@@ -9,6 +9,8 @@ import { validId } from '../../core/session/adoption';
 import { projectFolderOf, type LaunchContributors, type SessionRecord, type SessionService } from '../../core/session';
 import { parseRef, scanTranscriptForRefs, SqliteSessionRefsStore } from '../../core/sessionrefs';
 import { SessionRefsTailer, type RefScanContext } from '../../core/sessionrefs/tailer';
+import { needsBackfill } from '../../core/sessionrefs/needsBackfill';
+import { nextScanTurn } from '../../core/sessionrefs/tailerTurns';
 import { selectTranscript } from '../../core/sessionrefs/selectTranscript';
 import { inspectTranscript } from '../../core/sessionrefs/tailerFiles';
 import { drainOnQuit } from '../../core/sessionrefs/quitScan';
@@ -65,6 +67,10 @@ export function transcriptCandidate(root: string, path: string, id: string): str
   return join(root, 'projects', basename(project), id + '.jsonl');
 }
 
+function transcriptOf(root: string, cwd: string, id: string): string {
+  return join(root, 'projects', projectFolderOf(cwd), id + '.jsonl');
+}
+
 export function init(ctx: ModuleContext, deps: SessionRefsDeps) {
   const { sessions, profile } = deps;
   const store = new SqliteSessionRefsStore(ctx.db, sessionId => ctx.events.emit({ type: 'sessionrefs.changed', sessionId }));
@@ -76,10 +82,15 @@ export function init(ctx: ModuleContext, deps: SessionRefsDeps) {
   let settings = profile.settings();
   const beginTick = () => { settings = profile.settings(); };
 
+  const configDirOf = ({ claudeConfig, isolation }: ReturnType<ProfileService['settings']>) =>
+    claudeConfigDirOf({ ok: true, claudeConfig, provider: isolation.provider }, { home: homedir(), profileData: ctx.dataDir });
+
+  const rootOf = (config: string | undefined) => config && realForms(config)[0];
+
   function prepareLaunch(session: SessionRecord, config: string | undefined) {
-    const root = config && realForms(config)[0];
+    const root = rootOf(config);
     const cwd = nodeClaudeFs.realpath(session.cwd);
-    const fallback = root && cwd && validId(session.id) ? join(root, 'projects', projectFolderOf(cwd), session.id + '.jsonl') : undefined;
+    const fallback = root && cwd && validId(session.id) ? transcriptOf(root, cwd, session.id) : undefined;
     const launch = { root, fallback, task: deps.startedByTask(session.id) };
     return () => {
       launches.set(session.id, launch);
@@ -92,9 +103,7 @@ export function init(ctx: ModuleContext, deps: SessionRefsDeps) {
   }) });
 
   function rememberCurrent(session: SessionRecord) {
-    const { claudeConfig, isolation } = profile.settings();
-    const retain = prepareLaunch(session, claudeConfigDirOf({ ok: true, claudeConfig, provider: isolation.provider },
-      { home: homedir(), profileData: ctx.dataDir }));
+    const retain = prepareLaunch(session, configDirOf(profile.settings()));
     retain();
   }
 
@@ -193,6 +202,36 @@ export function init(ctx: ModuleContext, deps: SessionRefsDeps) {
     if (result && result.status !== 'ok' && result.status !== 'aborted') throw new Error('Session transcript scan failed.');
   }
 
+  const pause = deps.nextTurn ?? nextScanTurn;
+  const scanFailed = () => console.warn('Session reference scan failed.');
+
+  const exitedWithId = (session: SessionRecord | undefined): session is SessionRecord => session?.status === 'exited' && validId(session.id);
+  const backfillCandidate = (session: SessionRecord | undefined): session is SessionRecord => exitedWithId(session) && !tailer.scanning(session.id);
+
+  async function backfillOne(session: SessionRecord, root: string, jiraProjectKeys: readonly string[]) {
+    const file = transcriptOf(root, nodeClaudeFs.realpath(session.cwd) ?? session.cwd, session.id);
+    const found = inspectTranscript(file, root);
+    if (typeof found !== 'object' || !needsBackfill(store.offsetOf(session.id), file, found.size)) return;
+    await tailer.scanTranscript(session.id, file, { anchor: root, startedByTask: deps.startedByTask(session.id), jiraProjectKeys });
+  }
+
+  async function backfill() {
+    // The first turn lets init and the modules built after it finish before the pass reads anything.
+    await pause();
+    const current = profile.settings();
+    const root = rootOf(configDirOf(current));
+    if (!root) return;
+    const jiraProjectKeys = current.sessionrefs?.jiraProjectKeys ?? [];
+    const queue = sessions.list().filter(exitedWithId)
+      .sort((a, b) => a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0);
+    for (const listed of queue) {
+      if (stopping) return;
+      const session = sessions.get(listed.id);
+      if (backfillCandidate(session)) await backfillOne(session, root, jiraProjectKeys).catch(scanFailed);
+      await pause();
+    }
+  }
+
   function addTaskStartLabel(id: string, ref: string, relation: 'review' | 'mentioned') {
     const parsed = parseRef(ref);
     if (!parsed || !sessions.get(id)) return;
@@ -234,5 +273,10 @@ export function init(ctx: ModuleContext, deps: SessionRefsDeps) {
       launches.clear();
     });
   }
-  return { service: { store, labelHandlers, scanTranscript, projectKeys, addTaskStartLabel, idle: () => tailer.idle() }, stopPolling, dispose };
+  const pass = backfill().catch(scanFailed);
+  const idle = async () => {
+    await pass;
+    await tailer.idle();
+  };
+  return { service: { store, labelHandlers, scanTranscript, projectKeys, addTaskStartLabel, idle }, stopPolling, dispose };
 }

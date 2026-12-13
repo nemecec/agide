@@ -61,7 +61,7 @@ it('resolves a fork from its working directory on the first poll without a hook'
   } finally { await handle.dispose(); }
 });
 
-property('leaves exited transcripts untouched and continues a resumed session at its checkpoint', async (seeds, signal) => {
+property('catches up an exited transcript that grew and continues a resumed session at its checkpoint', async (seeds, signal) => {
   const root = scratch();
   const rig = await moduleRig(root, signal);
   for await (const seed of seeds) {
@@ -84,15 +84,15 @@ property('leaves exited transcripts untouched and continues a resumed session at
       db = openStore(rig.dbPath);
       handle = rig.start(sessions, db);
       handle.tick(); await handle.service.idle();
-      expect(handle.service.store.labelsOf(id).map(row => row.refKey)).toEqual([key(n)]);
-      expect(handle.service.store.offsetOf(id)?.offset).toBe(Buffer.byteLength(first));
+      expect(handle.service.store.labelsOf(id).map(row => row.refKey), 'the reopened module found the line appended while the session did not run').toEqual([key(n), key(n + 1)]);
+      expect(handle.service.store.offsetOf(id)?.offset, 'the checkpoint sits at the end of both lines').toBe(Buffer.byteLength(first + next));
       await sessions.resume(id);
       const read = vi.spyOn(reader, 'readAppendedFrom');
       try {
         handle.tick(); await handle.service.idle();
-        expect(read.mock.calls.map(call => call[1])).toEqual([Buffer.byteLength(first)]);
+        expect(read.mock.calls.map(call => call[1]), 'the resumed session is read once from the checkpoint at the end of the file').toEqual([Buffer.byteLength(first + next)]);
       } finally { read.mockRestore(); }
-      expect(handle.service.store.labelsOf(id).map(row => row.refKey)).toEqual([key(n), key(n + 1)]);
+      expect(handle.service.store.labelsOf(id).map(row => row.refKey), 'the labels are the same after the resume').toEqual([key(n), key(n + 1)]);
     } finally { await sessions.close(id); await handle.dispose(); db.close(); }
   }
 });
