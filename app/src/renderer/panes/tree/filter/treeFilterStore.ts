@@ -22,6 +22,8 @@ export const refHint = 'Enter a Jira key or a pull request.';
 export function createTreeFilter(clock: Pick<Window, 'setTimeout' | 'clearTimeout'> = window) {
   let state = empty;
   let timer: number | undefined;
+  let waiting = false;
+  let stale = false;
   let request: AbortController | undefined;
   const listeners = new Set<() => void>();
   function publish(next: FilterState) {
@@ -30,6 +32,8 @@ export function createTreeFilter(clock: Pick<Window, 'setTimeout' | 'clearTimeou
   }
   function cancel() {
     clock.clearTimeout(timer);
+    waiting = false;
+    stale = false;
     request?.abort();
     request = undefined;
   }
@@ -48,7 +52,9 @@ export function createTreeFilter(clock: Pick<Window, 'setTimeout' | 'clearTimeou
       return;
     }
     publish({ ...next, active, invalid, error: '', pending: true });
+    waiting = true;
     timer = clock.setTimeout(async () => {
+      waiting = false;
       const current = new AbortController();
       request = current;
       try {
@@ -57,7 +63,9 @@ export function createTreeFilter(clock: Pick<Window, 'setTimeout' | 'clearTimeou
         if (!result.ok) throw new Error(result.error.message);
         if (request === current) {
           const folderText = !ref && relation === 'any' ? text : '';
+          request = undefined;
           publish({ ...state, pending: false, leafIds: result.value.leafIds, folderText, resultCriteria: criteria });
+          if (stale) change({});
         }
       } catch (reason) {
         if (request === current) publish({ ...state, pending: false, folderText: '', leafIds: null, error: reason instanceof Error ? reason.message : 'Filter failed.' });
@@ -66,7 +74,11 @@ export function createTreeFilter(clock: Pick<Window, 'setTimeout' | 'clearTimeou
       }
     }, 200);
   }
-  function refresh() { if (state.active) change({}); }
+  function refresh() {
+    if (!state.active || waiting) return;
+    if (request) stale = true;
+    else change({});
+  }
   return {
     snapshot: () => state,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },

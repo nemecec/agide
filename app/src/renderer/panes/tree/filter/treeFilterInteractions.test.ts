@@ -221,6 +221,52 @@ it('keeps a manual collapse across tree and result refreshes for the same criter
   } finally { await t.view.unmount(); }
 });
 
+it('sends the search after the wait although the tree keeps changing during it', async () => {
+  const nodes = [folder('f', 'Workspace'), leaf('o', 'Orchid', 'f')];
+  const t = await show(nodes, { leafIds: ['o'] });
+  try {
+    await type(t.text, 'orchid');
+    for (let step = 1; step <= 6; step++) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(40); });
+      await t.update([...nodes, leaf('x' + step, 'Extra ' + step)]);
+    }
+    expect(t.api.invoke.mock.calls.filter(([id]) => id === 'session_refs_find'), 'one request after 200 ms of changes').toHaveLength(1);
+    await settle();
+    expect(t.titles(), 'the follow-up search shows the match').toEqual(['Workspace', 'Orchid']);
+  } finally { await t.view.unmount(); }
+});
+
+it('shows a reply although the tree keeps changing while the request is outstanding', async () => {
+  const nodes = [folder('f', 'Workspace'), leaf('o', 'Orchid', 'f')];
+  const t = await show(nodes, { leafIds: ['o'] });
+  t.api.respond('session_refs_find', () => new Promise(resolve => { window.setTimeout(() => resolve({ leafIds: ['o'] }), 100); }));
+  try {
+    await type(t.text, 'orchid');
+    for (let step = 1; step <= 25; step++) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(40); });
+      await t.update([...nodes, leaf('x' + step, 'Extra ' + step)]);
+    }
+    expect(t.titles(), 'the reply of an outstanding request is shown').toEqual(['Workspace', 'Orchid']);
+  } finally { await t.view.unmount(); }
+});
+
+it('searches once for new criteria typed after a change that left the old result stale', async () => {
+  const nodes = [folder('f', 'Workspace'), leaf('o', 'Orchid', 'f'), leaf('w', 'Willow', 'f')];
+  const t = await show(nodes, { leafIds: ['o'] });
+  t.api.respond('session_refs_find', () => new Promise(resolve => { window.setTimeout(() => resolve({ leafIds: ['w'] }), 100); }));
+  const searches = () => t.api.invoke.mock.calls.filter(([id]) => id === 'session_refs_find').length;
+  try {
+    await type(t.text, 'orchid');
+    await act(async () => { await vi.advanceTimersByTimeAsync(220); });
+    expect(searches(), 'the first request is outstanding').toBe(1);
+    await t.update([...nodes, leaf('x', 'Extra')]);
+    await type(t.text, 'willow');
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(searches(), 'one request per set of criteria').toBe(2);
+    expect(t.titles(), 'the reply of the new criteria is shown').toEqual(['Workspace', 'Willow']);
+  } finally { await t.view.unmount(); }
+});
+
 it('releases a collapse when the filter is cleared and the same criteria are typed again', async () => {
   const nodes = [folder('f', 'Workspace'), leaf('o', 'Orchid', 'f')];
   const t = await show(nodes, { leafIds: ['o'] });

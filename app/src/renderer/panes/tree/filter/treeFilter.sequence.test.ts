@@ -103,14 +103,20 @@ async function sequence(seed: number) {
     const before = titles();
     call.done = true;
     await act(async () => call.finish(fail));
-    checkExpansion();
+    if (current && !fail) settledExpansion = expandedFolders();
+    else checkExpansion();
     if (!current) expect(titles(), 'F1 late reply leaves the rows alone').toEqual(before);
     else failed = fail;
   };
   const unfiltered = () => nodes.filter(n => n.parentId === null || (expanded && n.parentId === 'f')).map(n => n.title).sort();
+  const filtering = () => view.container.querySelector('.tree-filter-bar [role=status]')?.textContent === 'Filtering…';
   const settle = async () => {
-    await tick();
-    for (const call of live()) await finish(call, false);
+    for (let round = 0; round < 6; round++) {
+      await tick();
+      for (const call of live()) await finish(call, false);
+      if (!filtering()) break;
+    }
+    expect(filtering(), 'F12 a change during a request ends in a settled search').toBe(false);
   };
   const checkSettled = async (q: Query, action: string) => {
     await settle();
@@ -146,6 +152,23 @@ async function sequence(seed: number) {
     await act(async () => fake.emit({ type: 'sessionrefs.changed', sessionId: 's-a' }));
     await checkSettled({ ref: pr }, 'changing a label');
     await type(1, '');
+    await type(1, pr);
+    await tick();
+    expect(live(), 'F12 the request is outstanding').toHaveLength(1);
+    labels.set('b', { key: jira, relation: 'mentioned' });
+    labels.set('a', { key: pr, relation: 'review' });
+    await act(async () => fake.emit({ type: 'sessionrefs.changed', sessionId: 's-a' }));
+    expect(live(), 'F12 a label change does not abort the request').toHaveLength(1);
+    await checkSettled({ ref: pr }, 'changing labels during a request');
+    await type(1, '');
+    await type(0, 'Amber');
+    await tick();
+    expect(live(), 'F12 the request is outstanding').toHaveLength(1);
+    nodes = [...nodes, leaf('late', 'Amber late', null)];
+    await view.rerender(component());
+    expect(live(), 'F12 a tree change does not abort the request').toHaveLength(1);
+    await checkSettled({ text: 'Amber' }, 'adding a matching leaf during a request');
+    await type(0, '');
     await type(0, 'project');
     await checkSettled({ text: 'project' }, 'matching nested and empty folders');
     await toggleFolder(rows().find(row => row.getAttribute('aria-label') === 'Project')!);
@@ -256,7 +279,7 @@ async function sequence(seed: number) {
         }
       }
     }
-    await tick();
+    await settle();
     for (const call of calls.filter(c => !c.done)) await finish(call, false);
     if ((text || ref || relation !== 'any') && ref !== 'invalid' && !failed) {
       expect(titles(), 'F3 final settled rows').toEqual(expectedTitles({ text, ref, ...(relation === 'any' ? {} : { relation }) }));
@@ -264,7 +287,7 @@ async function sequence(seed: number) {
   } finally { await view.unmount(); }
 }
 
-for (const seeds of seedChunks(3)) it('filter actions F1–F11, seeds ' + seeds[0] + '–' + seeds.at(-1), async () => {
+for (const seeds of seedChunks(3)) it('filter actions F1–F12, seeds ' + seeds[0] + '–' + seeds.at(-1), async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   for (const seed of seeds) await sequence(seed);
 });
