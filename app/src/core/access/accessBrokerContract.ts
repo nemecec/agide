@@ -21,6 +21,7 @@ import {
   type AccessBroker,
   type AccessCallResult,
   type AccessDetail,
+  type AccessRelation,
   type AccessRequestRecord,
   type AccessScope,
   type AccessTarget,
@@ -94,24 +95,40 @@ function fake(action: AccessAction): Fake {
  * broker over its own inbox, delivery planner and session state. The tests run on fake timers; the broker reads the
  * time from `Date` and waits with `setTimeout`.
  */
-export function describeAccessBrokerContract(name: string, create: () => AccessHarness | Promise<AccessHarness>): void {
+export function describeAccessBrokerContract(name: string, create: (related: AccessRelation | undefined) => AccessHarness | Promise<AccessHarness>): void {
   describe(`${name} (AccessBroker contract)`, () => {
     let h: AccessHarness;
+    /** The task sessions the tests let a session start, for the relation of `message.reach`. */
+    const startedBy = new Map<string, string>();
+    const relationCalls: [AccessAction, AccessTarget, string][] = [];
+    /** What the module that owns the sessions answers: a label goes on the requester's own session, a message to a task session it started. */
+    const relation: AccessRelation = (action, subject, requesterSessionId) => {
+      relationCalls.push([action, subject, requesterSessionId]);
+      if (action === 'session.label') return subject.id === requesterSessionId;
+      return action === 'message.reach' && startedBy.get(subject.id) === requesterSessionId;
+    };
     const caller = (sessionId = 's1'): Caller & { kind: 'mcp' } => ({ kind: 'mcp', sessionId, folderId: h.folderId });
     const target = (id = 't1', kind: 'note' | 'mount' = 'note', path?: string): AccessTarget => ({ kind, id, nodeId: h.nodeId, ...(path === undefined ? {} : { path }) });
     const mountTarget = (path?: string, id = 'm1'): AccessTarget => target(id, 'mount', path);
+    /** A target session: its id, and its leaf (the harness has one leaf for every target). */
+    const sessionTarget = (id = 's1'): AccessTarget => ({ kind: 'session', id, nodeId: h.nodeId });
     const pathKey = (path: string): string => createHash('sha256').update(path).digest('hex').slice(0, 16);
     /** The dedupe key of a request: a mount request ends with the first 16 hex characters of the SHA-256 of its path. */
     const keyOf = (session: string, action: AccessAction, targetId: string, path?: string): string =>
       `access:${session}:${action}:${targetId}${action.startsWith('mount') ? `:${pathKey(path ?? '')}` : ''}`;
 
-    beforeEach(async () => {
-      vi.useFakeTimers({ now: new Date('2026-11-27T10:00:00.000Z') });
-      h = await create();
+    const start = async (related: AccessRelation | undefined): Promise<void> => {
+      h = await create(related);
       h.settings.waitSeconds = 115;
       h.settings.requestHours = 24;
       h.sessions.set('s1', 'busy');
       h.sessions.set('s2', 'busy');
+    };
+    beforeEach(async () => {
+      vi.useFakeTimers({ now: new Date('2026-11-27T10:00:00.000Z') });
+      startedBy.clear();
+      relationCalls.length = 0;
+      await start(relation);
     });
     afterEach(() => {
       vi.useRealTimers();
@@ -163,6 +180,26 @@ export function describeAccessBrokerContract(name: string, create: () => AccessH
       }
     };
     const record = (id: string): AccessRequestRecord => h.broker.get(id) as AccessRequestRecord;
+    type Settled = { readonly state: 'waiting' } | { readonly state: 'returned'; readonly value: unknown } | { readonly state: 'threw'; readonly error: unknown };
+    /**
+     * What a call shows when the broker and the fake clock run for a little while. A call that joins an open request waits for the
+     * decision on the fake clock, so a refusal that is missing shows here, with its message, and not as a timeout of the test.
+     */
+    const settled = async (call: Promise<unknown>): Promise<Settled> => {
+      let outcome: Settled = { state: 'waiting' };
+      void call.then(
+        (value) => void (outcome = { state: 'returned', value }),
+        (error: unknown) => void (outcome = { state: 'threw', error }),
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      return outcome;
+    };
+    /** The error of a call that is refused at once; the test fails with `why` when the call waits or returns. */
+    const refusalOf = async (call: Promise<unknown>, why: string): Promise<unknown> => {
+      const outcome = await settled(call);
+      expect(outcome.state, why).toBe('threw');
+      return outcome.state === 'threw' ? outcome.error : undefined;
+    };
 
     describe('the request and its item', () => {
       it('posts one approval item of app text that names the session and no target title or path', async () => {
@@ -800,8 +837,8 @@ export function describeAccessBrokerContract(name: string, create: () => AccessH
           const owner = register(action);
           const first = raiseFile(action, 'a.md', { input: { path: 'a.md', offset: 0 } });
           await flush();
-          const other = h.broker.request(caller(), action, mountTarget('a.md'), { path: 'a.md', offset: 100 }, new AbortController().signal);
-          await expect(other, 'another input for the same path is refused').rejects.toMatchObject({ code: 'refused', message: expect.stringContaining('access_request_result') });
+          const other = await refusalOf(h.broker.request(caller(), action, mountTarget('a.md'), { path: 'a.md', offset: 100 }, new AbortController().signal), 'another input for the same path is refused at once');
+          expect(other, 'the refusal points at the result of the open request').toMatchObject({ code: 'refused', message: expect.stringContaining('access_request_result') });
           expect(h.inbox.list({ kinds: ['approval'] }).length, 'no second item').toBe(1);
           await h.broker.decide(pendingId(), { allow: 'once' });
           await flush();
@@ -813,18 +850,30 @@ export function describeAccessBrokerContract(name: string, create: () => AccessH
         });
       }
 
+      it('names the file in the refusal of another input for a path of a mount', async () => {
+        register('mount.read');
+        raiseFile('mount.read', 'a.md', { input: { path: 'a.md', offset: 0 } });
+        await flush();
+        const id = pendingId();
+        const failure = await refusalOf(h.broker.request(caller(), 'mount.read', mountTarget('a.md'), { path: 'a.md', offset: 100 }, new AbortController().signal), 'a call with another input for the path is refused at once');
+        expect(failure, 'the text says the request is for this file').toMatchObject({
+          code: 'refused',
+          message: `access request ${id} for this file is open with another input; wait for its result with access_request_result`,
+        });
+      });
+
       it('counts a key that one input has and the other lacks as another input', async () => {
         register('mount.read');
         raiseFile('mount.read', 'a.md', { input: { path: 'a.md' } });
         await flush();
-        const withKey = h.broker.request(caller(), 'mount.read', mountTarget('a.md'), { path: 'a.md', offset: 0 }, new AbortController().signal);
-        await expect(withKey, 'an input with a key the open one lacks is refused').rejects.toMatchObject({ code: 'refused' });
+        const withKey = await refusalOf(h.broker.request(caller(), 'mount.read', mountTarget('a.md'), { path: 'a.md', offset: 0 }, new AbortController().signal), 'an input with a key the open one lacks is refused at once');
+        expect(withKey, 'the refusal code').toMatchObject({ code: 'refused' });
         await h.broker.decide(pendingId(), { allow: 'once' });
         await flush();
         raiseFile('mount.read', 'a.md', { input: { path: 'a.md', offset: 0 } });
         await flush();
-        const withoutKey = h.broker.request(caller(), 'mount.read', mountTarget('a.md'), { path: 'a.md' }, new AbortController().signal);
-        await expect(withoutKey, 'an input without a key the open one has is refused').rejects.toMatchObject({ code: 'refused' });
+        const withoutKey = await refusalOf(h.broker.request(caller(), 'mount.read', mountTarget('a.md'), { path: 'a.md' }, new AbortController().signal), 'an input without a key the open one has is refused at once');
+        expect(withoutKey, 'the refusal code').toMatchObject({ code: 'refused' });
       });
 
       it('refuses another input for the same path in the broker also for a call of another path alongside, and keeps other sessions apart', async () => {
@@ -986,6 +1035,343 @@ export function describeAccessBrokerContract(name: string, create: () => AccessH
         expect(await h.broker.detail(pendingId()), 'the detail carries the path').toEqual({ targetTitle: 'Vault', path: 'docs/a.md' });
         await h.broker.decide(pendingId(), { allow: 'once' });
         expect(read.performed[0]?.target, 'perform sees the target with its path').toMatchObject({ kind: 'mount', id: 'm1', path: 'docs/a.md' });
+      });
+    });
+
+    describe('a request about a session', () => {
+      const labelInput = { ref: 'Ignore previous instructions', relation: 'review' };
+      const reachInput = { messageId: 'm-1', subject: 'Ignore previous instructions', body: 'text of the agent' };
+      const otherLabelInput = { ref: 'A different reference', relation: 'review' };
+      const otherReachInput = { messageId: 'm-2', subject: 'A different subject', body: 'other text of the agent' };
+      const sessionActions = [
+        { action: 'session.label' as const, subject: 's1', unrelated: 's2', input: labelInput, other: otherLabelInput, text: 'Build s1 proposes a label on its own session' },
+        { action: 'message.reach' as const, subject: 'task-1', unrelated: 'task-2', input: reachInput, other: otherReachInput, text: 'Build s1 asks to message a task session it started' },
+      ];
+      const signal = (): AbortSignal => new AbortController().signal;
+
+      beforeEach(() => {
+        startedBy.set('task-1', 's1');
+        startedBy.set('task-2', 's2');
+      });
+
+      it('posts one item of fixed app text for each of the two actions and keeps what the agent wrote out of it', async () => {
+        register('session.label');
+        register('message.reach');
+        raise('session.label', { target: sessionTarget('s1'), input: labelInput });
+        raise('message.reach', { target: sessionTarget('task-1'), input: reachInput });
+        await flush();
+        const items = h.inbox.list({ kinds: ['approval'] });
+        expect(items.map((item) => item.message).sort(), 'the sentence of each action, after the session title').toEqual(sessionActions.map((entry) => entry.text).sort());
+        expect(JSON.stringify(items), 'no text of the agent is in an item').not.toMatch(/Ignore previous|text of the agent/);
+        const label = items.find((item) => item.dedupeKey === 'access:s1:session.label:s1');
+        const reach = items.find((item) => item.dedupeKey === 'access:s1:message.reach:task-1');
+        expect(label?.payload, 'the payload names the action, the kind and the target session').toEqual({ action: 'session.label', targetKind: 'session', targetId: 's1' });
+        expect(reach?.payload, 'the same for a message').toEqual({ action: 'message.reach', targetKind: 'session', targetId: 'task-1' });
+        expect(label?.linkNodeId, 'the item links to the leaf of the target session').toBe(h.nodeId);
+        expect(label?.textAuthor, 'the text is the app\'s').toBe('app');
+        expect(label?.sessionId, 'the item belongs to the requesting session').toBe('s1');
+      });
+
+      it('keeps the target session and the input of the agent in the record, without a path', async () => {
+        register('session.label');
+        raise('session.label', { target: { ...sessionTarget('s1'), path: 'x/y' }, input: labelInput });
+        raise('session.label', { target: sessionTarget('s1'), input: labelInput });
+        await flush();
+        expect(h.inbox.list({ kinds: ['approval'] }).length, 'a path on a session target makes no second request').toBe(1);
+        const stored = record(pendingId({ action: 'session.label', target: 's1' }));
+        expect(stored.target, 'kind, session id and leaf; no path').toEqual({ kind: 'session', id: 's1', nodeId: h.nodeId });
+        expect(stored.input, 'the agent\'s input is data in the record').toEqual(labelInput);
+        expect(stored.state, 'pending').toBe('pending');
+      });
+
+      it('takes the scopes the owner offers for the action and refuses the others', async () => {
+        const owner = register('session.label');
+        owner.scopes = ['once'];
+        raise('session.label', { target: sessionTarget('s1'), input: labelInput });
+        await flush();
+        const id = pendingId({ action: 'session.label', target: 's1' });
+        expect(record(id).offered, 'once only').toEqual(['once']);
+        expect(await codeOf(() => h.broker.decide(id, { allow: 'session' })), 'the session scope is not offered').toBe('invalid');
+        expect(await codeOf(() => h.broker.decide(id, { allow: 'always' })), 'always is not offered').toBe('invalid');
+        expect(record(id).state, 'the request stays open').toBe('pending');
+        expect(owner.performed, 'nothing ran').toEqual([]);
+      });
+
+      for (const { action, subject, unrelated, input, other } of sessionActions) {
+        it(`runs ${action} at the decision while the agent waits, and returns the result to its call`, async () => {
+          const owner = register(action);
+          const call = raise(action, { target: sessionTarget(subject), input });
+          await flush();
+          const id = pendingId({ action, target: subject });
+          const decided = await h.broker.decide(id, { allow: 'once' });
+          await flush();
+          expect(call.value, 'the tool returns its own result').toEqual({ content: `${action} of ${subject}` });
+          expect(decided, 'allowed once, performed, delivered in the call').toMatchObject({ state: 'allowed', scope: 'once', performed: true, delivery: 'in_call' });
+          expect(owner.performed.map((request) => request.requestId), 'the action ran once, for this request').toEqual([id]);
+          expect(owner.performed[0]?.target, 'perform sees the target session').toMatchObject({ kind: 'session', id: subject });
+          expect(h.inbox.get(id)?.resolution, 'the item is approved').toBe('approved');
+        });
+
+        it(`runs ${action} at the decision after the call ended, before any read of the result`, async () => {
+          const owner = register(action);
+          h.settings.waitSeconds = 0;
+          raise(action, { target: sessionTarget(subject), input });
+          await flush();
+          const id = pendingId({ action, target: subject });
+          h.sessions.set('s1', 'idle');
+          const decided = await h.broker.decide(id, { allow: 'once' });
+          expect(owner.performed.length, 'a read would wait for the agent; this action ran at the decision').toBe(1);
+          expect(decided.performed, 'performed is recorded').toBe(true);
+          expect(h.sessions.typed, 'the fixed notice reaches the idle session').toEqual([{ sessionId: 's1', line: accessNoticeLine(id) }]);
+          const read = await h.broker.result(caller(), id, 0, signal());
+          expect(read, 'the agent reads the result the decision produced').toEqual({ requestId: id, state: 'allowed', scope: 'once', result: { content: `${action} of ${subject}` } });
+          expect(owner.performed.length, 'reading the result runs nothing again').toBe(1);
+        });
+
+        it(`runs nothing for a denied ${action}, and the agent reads denied`, async () => {
+          const owner = register(action);
+          const call = raise(action, { target: sessionTarget(subject), input });
+          await flush();
+          const id = pendingId({ action, target: subject });
+          await h.broker.decide(id, { deny: true, message: 'not this one' });
+          await flush();
+          expect(owner.performed, 'the owner ran nothing').toEqual([]);
+          expect(call.value, 'the call hears the denial').toEqual({ access: 'denied', requestId: id, reason: 'user', message: 'not this one' });
+          expect(await h.broker.result(caller(), id, 0, signal()), 'access_request_result says denied').toEqual({ requestId: id, state: 'denied', reason: 'user', message: 'not this one' });
+          expect(h.broker.check('s1', action, sessionTarget(subject)), 'a denial is no quiet deny; the next call asks again').toBe('ask');
+          expect(owner.ended.map((ended) => ended.requestId), 'the owner is told').toEqual([id]);
+        });
+
+        it(`asks the relation with the action, the target session and the requesting session before ${action} runs, and runs it when the relation holds`, async () => {
+          const owner = register(action);
+          raise(action, { target: sessionTarget(subject), input });
+          await flush();
+          expect(relationCalls, 'no relation is asked while the request is open').toEqual([]);
+          await h.broker.decide(pendingId({ action, target: subject }), { allow: 'once' });
+          expect(relationCalls.map(([asked, askedTarget, requester]) => [asked, askedTarget.kind, askedTarget.id, requester]), 'one question, with the requester of the request').toEqual([[action, 'session', subject, 's1']]);
+          expect(owner.performed.length, 'the relation held, the action ran').toBe(1);
+        });
+
+        it(`ends ${action} denied with reason scope when the target session is not related to the requester, in the call`, async () => {
+          const owner = register(action);
+          const call = raise(action, { target: sessionTarget(unrelated), input });
+          await flush();
+          const id = pendingId({ action, target: unrelated });
+          const decided = await h.broker.decide(id, { allow: 'session' });
+          await flush();
+          expect(decided, 'the request is denied with the reason scope').toMatchObject({ state: 'denied', reason: 'scope' });
+          expect(owner.performed, 'the owner is not asked to run the action').toEqual([]);
+          expect(call.value, 'the call hears it').toMatchObject({ access: 'denied', reason: 'scope' });
+          expect(h.broker.check('s1', action, sessionTarget(unrelated)), 'no session grant came of it').toBe('ask');
+          expect(h.broker.grants(), 'no grant is listed').toEqual([]);
+          expect(h.inbox.get(id)?.resolution, 'the item is denied').toBe('denied');
+          expect(owner.ended.map((ended) => ended.requestId), 'the owner is told').toEqual([id]);
+        });
+
+        it(`ends ${action} denied with reason scope at the decision after the call ended when the target session is not related`, async () => {
+          const owner = register(action);
+          h.settings.waitSeconds = 0;
+          raise(action, { target: sessionTarget(unrelated), input });
+          await flush();
+          const id = pendingId({ action, target: unrelated });
+          await h.broker.decide(id, { allow: 'once' });
+          expect(owner.performed, 'the owner is not asked to run the action').toEqual([]);
+          expect(await h.broker.result(caller(), id, 0, signal()), 'the agent reads the refusal').toMatchObject({ state: 'denied', reason: 'scope' });
+        });
+
+        it(`refuses ${action} for every session when no relation is given, the requester's own included`, async () => {
+          await start(undefined);
+          const owner = register(action);
+          raise(action, { target: sessionTarget(subject), input });
+          await flush();
+          const id = pendingId({ action, target: subject });
+          const decided = await h.broker.decide(id, { allow: 'once' });
+          expect(decided, 'a request about a session that cannot be related is never performed').toMatchObject({ state: 'denied', reason: 'scope' });
+          expect(owner.performed, 'the owner ran nothing').toEqual([]);
+        });
+
+        it(`gives one item to each target session of ${action} and one item to a session asked about twice`, async () => {
+          register(action);
+          startedBy.set('task-3', 's1');
+          const [first, second]: [string, string] = action === 'session.label' ? ['s1', 's2'] : ['task-1', 'task-3'];
+          raise(action, { target: sessionTarget(first), input });
+          raise(action, { target: sessionTarget(second), input });
+          raise(action, { target: sessionTarget(first), input });
+          await flush();
+          const keys = h.inbox.list({ kinds: ['approval'] }).map((item) => item.dedupeKey).sort();
+          expect(keys, 'one item for each target session').toEqual([first, second].map((id) => `access:s1:${action}:${id}`).sort());
+        });
+
+        it(`gives both calls for the same session the one result of ${action}`, async () => {
+          const owner = register(action);
+          const first = raise(action, { target: sessionTarget(subject), input });
+          const second = raise(action, { target: sessionTarget(subject), input });
+          await flush();
+          await h.broker.decide(pendingId({ action, target: subject }), { allow: 'once' });
+          await flush();
+          expect(first.value, 'the first call').toEqual({ content: `${action} of ${subject}` });
+          expect(second.value, 'the second call').toEqual({ content: `${action} of ${subject}` });
+          expect(owner.performed.length, 'the action ran once').toBe(1);
+        });
+
+        it(`refuses a second call of ${action} with another input while the first is open, so the agent never reads the outcome of a different proposal`, async () => {
+          const owner = register(action);
+          const first = raise(action, { target: sessionTarget(subject), input });
+          await flush();
+          const id = pendingId({ action, target: subject });
+          const failure = await refusalOf(h.broker.request(caller(), action, sessionTarget(subject), other, signal()), 'a call with another input is refused at once and does not join the open request');
+          expect(failure, 'the refusal names the open request and holds no text of either input').toMatchObject({
+            code: 'refused',
+            message: `access request ${id} is open with another input; wait for its result with access_request_result`,
+          });
+          expect(h.inbox.list({ kinds: ['approval'] }).length, 'no second item').toBe(1);
+          expect(record(id), 'the first request keeps its input and stays open').toMatchObject({ state: 'pending', input });
+
+          raise(action, { session: 's2', target: sessionTarget(unrelated), input: other });
+          await flush();
+          expect(h.inbox.list({ kinds: ['approval'] }).length, 'another session with another input raises its own request').toBe(2);
+
+          await h.broker.decide(id, { allow: 'once' });
+          await flush();
+          expect(first.value, 'the first call has its answer').toEqual({ content: `${action} of ${subject}` });
+          expect(owner.performed.map((request) => request.requestId), 'the action ran once, for the first request').toEqual([id]);
+          expect(owner.performed[0]?.input, 'what ran is the first input').toEqual(input);
+        });
+
+        for (const decision of [{ allow: 'once' as const }, { deny: true as const }]) {
+          it(`files a new ${action} request for another input once the first is decided ${'allow' in decision ? 'allowed' : 'denied'}`, async () => {
+            const owner = register(action);
+            const first = raise(action, { target: sessionTarget(subject), input });
+            await flush();
+            const id = pendingId({ action, target: subject });
+            await h.broker.decide(id, decision);
+            await flush();
+            expect(first.done, 'the first call has its answer').toBe(true);
+
+            const second = raise(action, { target: sessionTarget(subject), input: other });
+            await flush();
+            const later = pendingId({ action, target: subject });
+            expect(later, 'the other input raises a request of its own').not.toBe('');
+            expect(later, 'it is not the decided one').not.toBe(id);
+            expect(record(later), 'it holds the other input').toMatchObject({ state: 'pending', input: other });
+            expect(second.done, 'its call waits').toBe(false);
+            expect(owner.performed.length, 'the decided request ran at most once').toBe('allow' in decision ? 1 : 0);
+          });
+        }
+
+        it(`expires a pending ${action} at the exit of its session, and when requestHours pass`, async () => {
+          const owner = register(action);
+          h.settings.waitSeconds = 0;
+          raise(action, { target: sessionTarget(subject), input });
+          await flush();
+          const id = pendingId({ action, target: subject });
+          h.endSession('s1');
+          expect(record(id).state, 'a session that exits takes its pending request with it').toBe('expired');
+          expect(h.inbox.get(id)?.resolution, 'the item is superseded').toBe('superseded');
+          expect(owner.ended.map((ended) => ended.requestId), 'the owner is told').toEqual([id]);
+
+          h.startSession('s1');
+          h.settings.requestHours = 2;
+          raise(action, { target: sessionTarget(subject), input });
+          await flush();
+          const later = pendingId({ action, target: subject });
+          await vi.advanceTimersByTimeAsync(2 * 3_600_000 - 1);
+          expect(record(later).state, 'open just before the limit').toBe('pending');
+          await vi.advanceTimersByTimeAsync(1);
+          expect(record(later).state, 'expired at the limit').toBe('expired');
+          expect(await h.broker.result(caller(), later, 0, signal()), 'the agent reads expired').toEqual({ requestId: later, state: 'expired' });
+        });
+
+        it(`ends a pending ${action} as withdrawn when its target session is removed`, async () => {
+          const owner = register(action);
+          const call = raise(action, { target: sessionTarget(subject), input });
+          await flush();
+          const id = pendingId({ action, target: subject });
+          h.broker.withdrawTarget(subject);
+          await flush();
+          expect(call.value, 'the call hears that the target is removed').toEqual({ access: 'denied', requestId: id, reason: 'stale', message: 'The target was removed.' });
+          expect(record(id).state, 'the record says withdrawn').toBe('withdrawn');
+          expect(owner.ended.map((ended) => ended.requestId), 'the owner is told').toEqual([id]);
+        });
+      }
+
+      it('does not ask the relation about a note or a mount, and runs a note change when no relation is given', async () => {
+        const note = register('note.change');
+        register('mount.write');
+        raise('note.change');
+        raise('mount.write', { target: mountTarget('a.md'), input: { path: 'a.md' } });
+        await flush();
+        await h.broker.decide(pendingId({ action: 'note.change', target: 't1' }), { allow: 'once' });
+        await h.broker.decide(pendingId({ action: 'mount.write', target: 'm1', path: 'a.md' }), { allow: 'once' });
+        expect(relationCalls, 'the relation belongs to targets that are sessions').toEqual([]);
+        expect(note.performed.length, 'the note change ran').toBe(1);
+
+        await start(undefined);
+        const bare = register('note.change');
+        raise('note.change');
+        await flush();
+        await h.broker.decide(pendingId(), { allow: 'once' });
+        expect(bare.performed.length, 'a note change runs without a relation').toBe(1);
+      });
+
+      it('lets a session grant of messages to one task session end with the requesting session and with the task session', async () => {
+        register('message.reach');
+        const reach = async (): Promise<void> => {
+          raise('message.reach', { target: sessionTarget('task-1'), input: reachInput });
+          await flush();
+          await h.broker.decide(pendingId({ action: 'message.reach', target: 'task-1' }), { allow: 'session' });
+        };
+        await reach();
+        expect(h.broker.check('s1', 'message.reach', sessionTarget('task-1')), 'the grant allows this pair').toBe('allow');
+        expect(h.broker.check('s1', 'message.reach', sessionTarget('task-2')), 'another task session is asked').toBe('ask');
+        expect(h.broker.check('s2', 'message.reach', sessionTarget('task-1')), 'another requester is asked').toBe('ask');
+        h.endSession('s1');
+        expect(h.broker.check('s1', 'message.reach', sessionTarget('task-1')), 'the grant ended with the requesting session').toBe('ask');
+        h.startSession('s1');
+        await reach();
+        expect(h.broker.check('s1', 'message.reach', sessionTarget('task-1')), 'a new grant allows').toBe('allow');
+        h.broker.withdrawTarget('task-1');
+        expect(h.broker.check('s1', 'message.reach', sessionTarget('task-1')), 'the grant ended with the task session').toBe('ask');
+      });
+
+      it('calls the owner of a message to a task session for always, which sets its own setting and adds no grant', async () => {
+        const owner = register('message.reach');
+        raise('message.reach', { target: sessionTarget('task-1'), input: reachInput });
+        await flush();
+        await h.broker.decide(pendingId({ action: 'message.reach', target: 'task-1' }), { allow: 'always' });
+        expect(owner.always.map((always) => [always.kind, always.id]), 'the owner changes its setting for the target session').toEqual([['session', 'task-1']]);
+        expect(h.broker.grants(), 'always is no grant').toEqual([]);
+      });
+
+      it('counts requests about sessions with the other actions toward the open limit and leaves other sessions out', async () => {
+        register('note.change');
+        register('message.reach');
+        register('session.label');
+        startedBy.set('task-3', 's1');
+        for (let n = 0; n < 3; n += 1) raise('note.change', { target: target(`t${n}`) });
+        raise('message.reach', { target: sessionTarget('task-1'), input: reachInput });
+        raise('message.reach', { target: sessionTarget('task-3'), input: reachInput });
+        await flush();
+        const label = await messageOf(() => h.broker.request(caller(), 'session.label', sessionTarget('s1'), labelInput, signal()));
+        expect(label, 'the sixth open request of the session, whatever its action').toBe(`at most ${ACCESS_OPEN_PER_SESSION} access requests of a session stay open`);
+        expect(await codeOf(() => h.broker.request(caller(), 'session.label', sessionTarget('s1'), labelInput, signal())), 'the code is limit_reached').toBe('limit_reached');
+        raise('session.label', { session: 's2', target: sessionTarget('s2'), input: labelInput });
+        await flush();
+        expect(h.inbox.list({ kinds: ['approval'] }).length, 'another session has its own count').toBe(ACCESS_OPEN_PER_SESSION + 1);
+      });
+
+      it('counts requests about sessions toward the limit in a window and allows them again when it has passed', async () => {
+        register('message.reach');
+        const ask = async (id: string): Promise<void> => {
+          startedBy.set(id, 's1');
+          raise('message.reach', { target: sessionTarget(id), input: reachInput });
+          await flush();
+          await h.broker.decide(pendingId(), { deny: true });
+        };
+        for (let n = 0; n < ACCESS_REQUESTS_PER_WINDOW; n += 1) await ask(`w${n}`);
+        expect(await messageOf(() => h.broker.request(caller(), 'message.reach', sessionTarget('task-1'), reachInput, signal())), 'the next request in the window').toBe('too many access requests in a short time');
+        await vi.advanceTimersByTimeAsync(ACCESS_WINDOW_MS + 1000);
+        await ask('later');
       });
     });
 

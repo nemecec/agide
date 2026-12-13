@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ACCESS_ACTIONS } from './types';
 import {
   ACCESS_CARD_TITLE,
   accessDismissTitle,
@@ -29,6 +30,21 @@ describe('the access card model', () => {
     expect(alwaysLabel({ target: { kind: 'mount', id: 'm', nodeId: 'x' } }), 'mount').toBe('Allow always for this mount');
     expect(openLabel({ target: { kind: 'note', id: 'n', nodeId: 'x' } }), 'note').toBe('Open note');
     expect(openLabel({ target: { kind: 'mount', id: 'm', nodeId: 'x' } }), 'mount').toBe('Open file');
+    expect(openLabel({ target: { kind: 'session', id: 's', nodeId: 'x' } }), 'session').toBe('Open session');
+    expect(openLabel({ target: { kind: 'resource', id: 'r', nodeId: 'x' } }), 'resource').toBe('Open resource');
+    expect(alwaysLabel({ target: { kind: 'session', id: 's', nodeId: 'x' } }), 'session').toBe('Allow always for this session');
+  });
+
+  it('has a card title, a session hint and a grant label for every action', () => {
+    for (const action of ACCESS_ACTIONS) {
+      expect(ACCESS_CARD_TITLE[action], `the card title of ${action}`).toMatch(/^The agent .+\.$/);
+      expect(typeof SESSION_HINT[action], `the session hint of ${action}`).toBe('string');
+      expect(grantLabel({ action, effect: 'allow' }), `the grant label of ${action}`).not.toBe('');
+    }
+    expect(ACCESS_CARD_TITLE['session.label'], 'a label on its own session').toBe('The agent proposes a label on its own session.');
+    expect(ACCESS_CARD_TITLE['message.reach'], 'a message to a task session').toBe('The agent asks to message a task session it started.');
+    expect(accessDismissTitle({ action: 'session.label' }), 'a dismissed label proposal is a deny with no quiet deny').toBe('Denies the request and hides this item.');
+    expect(accessDismissTitle({ action: 'message.reach' }), 'a dismissed message request is a deny with no quiet deny').toBe('Denies the request and hides this item.');
   });
 
   it('reads a mount write without a session scope as a write into a read-only mount', () => {

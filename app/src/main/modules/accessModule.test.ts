@@ -29,7 +29,7 @@ afterEach(() => {
   else process.env['AGIDE_HIDDEN'] = hidden;
 });
 
-function start(options: { readonly withTree?: boolean } = {}) {
+function start(options: { readonly withTree?: boolean; readonly startedTask?: (taskSessionId: string, requesterSessionId: string) => boolean } = {}) {
   const db = openStore(':memory:');
   dbs.push(db);
   const tree = new SqliteTreeService(db);
@@ -42,14 +42,14 @@ function start(options: { readonly withTree?: boolean } = {}) {
   const delivery = new InMemoryNoticeDelivery(new ScriptedDeliverySessions());
   const handle = init(
     { events: bus, commands: new CommandRegistry(), db, dataDir: '/nonexistent' },
-    { inbox, sessions, profile, delivery, ...(options.withTree === true ? { tree } : {}) },
+    { inbox, sessions, profile, delivery, ...(options.withTree === true ? { tree } : {}), ...(options.startedTask === undefined ? {} : { startedTask: options.startedTask }) },
   );
   handles.push(handle);
   const folder = tree.createFolder({ title: 'P' });
   const leaf = tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
   const broker = handle.service;
   const fakes = new Map<AccessAction, ReturnType<typeof createFakeAccessAction>>();
-  for (const action of ['note.read', 'note.change'] as const) {
+  for (const action of ['note.read', 'note.change', 'session.label', 'message.reach'] as const) {
     const fake = createFakeAccessAction(action);
     fakes.set(action, fake);
     broker.register(fake.handler);
@@ -59,7 +59,12 @@ function start(options: { readonly withTree?: boolean } = {}) {
     const value = (await broker.request({ kind: 'mcp', sessionId, folderId: folder.id }, action, target(targetId), {}, new AbortController().signal)) as { requestId: string };
     return value.requestId;
   };
-  return { tree, inbox, sessions, broker, folder, leaf, target, raise, fakes, events };
+  const sessionTarget = (id: string): AccessTarget => ({ kind: 'session', id, nodeId: leaf.id });
+  const raiseAbout = async (sessionId: string, action: AccessAction, about: string): Promise<string> => {
+    const value = (await broker.request({ kind: 'mcp', sessionId, folderId: folder.id }, action, sessionTarget(about), {}, new AbortController().signal)) as { requestId: string };
+    return value.requestId;
+  };
+  return { tree, inbox, sessions, broker, folder, leaf, target, raise, raiseAbout, fakes, events };
 }
 
 describe('the access module', () => {
@@ -114,6 +119,53 @@ describe('the access module', () => {
     const decided = await m.broker.decide(id, { allow: 'once' });
     expect(decided, 'a target moved out of the folder ends the request denied').toMatchObject({ state: 'denied', reason: 'scope' });
     expect(m.fakes.get('note.change')?.log.performed, 'the owner is not asked to run it').toEqual([]);
+  });
+
+  it('relates a label to the session that asks and to no other session, and not to a session the service does not know', async () => {
+    const m = start();
+    const own = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
+    const other = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
+    const label = m.fakes.get('session.label');
+
+    const ownId = await m.raiseAbout(own.id, 'session.label', own.id);
+    expect(await m.broker.decide(ownId, { allow: 'once' }), 'a session labels itself').toMatchObject({ state: 'allowed', performed: true });
+    expect(label?.log.performed, 'the owner of the action ran it').toEqual([ownId]);
+
+    const otherId = await m.raiseAbout(own.id, 'session.label', other.id);
+    expect(await m.broker.decide(otherId, { allow: 'once' }), 'another session of the profile is not its own').toMatchObject({ state: 'denied', reason: 'scope' });
+
+    const unknownId = await m.raiseAbout('no-such-session', 'session.label', 'no-such-session');
+    expect(await m.broker.decide(unknownId, { allow: 'once' }), 'a session the service does not know exists nowhere to label').toMatchObject({ state: 'denied', reason: 'scope' });
+    const missingId = await m.raiseAbout(own.id, 'session.label', 'no-such-session');
+    expect(await m.broker.decide(missingId, { allow: 'once' }), 'an unknown target session').toMatchObject({ state: 'denied', reason: 'scope' });
+    expect(label?.log.performed, 'only the first request ran').toEqual([ownId]);
+  });
+
+  it('relates a message to a task session only when the supplied check says that the requester started it, and to none without one', async () => {
+    const without = start();
+    const sender = await without.sessions.create({ folderId: without.folder.id, cwd: '/nonexistent' });
+    const task = await without.sessions.create({ folderId: without.folder.id, cwd: '/nonexistent' });
+    const refused = await without.raiseAbout(sender.id, 'message.reach', task.id);
+    expect(await without.broker.decide(refused, { allow: 'once' }), 'nothing says who started a session').toMatchObject({ state: 'denied', reason: 'scope' });
+    expect(without.fakes.get('message.reach')?.log.performed, 'the owner ran nothing').toEqual([]);
+
+    const asked: [string, string][] = [];
+    const m = start({
+      startedTask: (taskSessionId, requesterSessionId) => {
+        asked.push([taskSessionId, requesterSessionId]);
+        return taskSessionId === 'task-of-a' && requesterSessionId === 'a';
+      },
+    });
+    for (const id of ['a', 'b', 'task-of-a']) await m.sessions.create({ id, folderId: m.folder.id, cwd: '/nonexistent' });
+    const started = await m.raiseAbout('a', 'message.reach', 'task-of-a');
+    expect(await m.broker.decide(started, { allow: 'once' }), 'the requester started the task session').toMatchObject({ state: 'allowed', performed: true });
+    const notStarted = await m.raiseAbout('b', 'message.reach', 'task-of-a');
+    expect(await m.broker.decide(notStarted, { allow: 'once' }), 'another session did not').toMatchObject({ state: 'denied', reason: 'scope' });
+    const otherAction = await m.raiseAbout('a', 'note.change', 'task-of-a');
+    expect(await m.broker.decide(otherAction, { allow: 'once' }), 'only the two session actions have a relation').toMatchObject({ state: 'denied', reason: 'scope' });
+    const unknown = await m.raiseAbout('a', 'message.reach', 'task-that-is-gone');
+    expect(await m.broker.decide(unknown, { allow: 'once' }), 'a task session that does not exist').toMatchObject({ state: 'denied', reason: 'scope' });
+    expect(asked, 'the check got the task session and then the requester; an unknown task session and another action are not asked about').toEqual([['task-of-a', 'a'], ['task-of-a', 'b']]);
   });
 
   it('installs the test hook in hidden runs only', () => {

@@ -5,10 +5,11 @@ import type { NodeId } from '../tree/types';
 
 /**
  * Access requests (0043 section 4.10): an agent's call that a policy the user may lift refuses becomes an approval
- * item with Allow once, for this session, always, or Deny. One broker serves notes and mounts (0044).
+ * item with Allow once, for this session, always, or Deny. One broker serves notes and mounts (0044), and requests about
+ * a session: a label on its own session and a message to a task session it started.
  */
 
-export const ACCESS_ACTIONS = ['note.read', 'note.change', 'note.remove', 'mount.read', 'mount.write', 'resource.define'] as const;
+export const ACCESS_ACTIONS = ['note.read', 'note.change', 'note.remove', 'mount.read', 'mount.write', 'resource.define', 'session.label', 'message.reach'] as const;
 export type AccessAction = (typeof ACCESS_ACTIONS)[number];
 export type AccessScope = 'once' | 'session' | 'always';
 export type AccessDecision = { readonly allow: AccessScope } | { readonly deny: true; readonly message?: string };
@@ -17,15 +18,15 @@ export type AccessState = 'pending' | 'allowed' | 'denied' | 'expired' | 'withdr
 export type AccessCallState = 'waiting' | 'returned' | 'closed';
 export type AccessDelivery = 'none' | 'in_call' | 'notice' | 'stdin' | 'context' | 'read' | 'failed';
 
+/** The target kinds the table of requests allows. */
+export const ACCESS_TARGET_KINDS = ['note', 'mount', 'resource', 'session'] as const;
+export type AccessTargetKind = (typeof ACCESS_TARGET_KINDS)[number];
+
 export interface AccessTarget {
-  /**
-   * The table of requests also allows the kind `resource`, for `resource.define`. A widening of this type has to handle it in
-   * `keyedTarget`, `accessDedupeKey`, the row mapping of `AccessRequestStore` and `openLabel`, which treat any other kind as a note or a file.
-   */
-  readonly kind: 'note' | 'mount';
-  /** The note id or the mount id; for a mount never the path. */
+  readonly kind: AccessTargetKind;
+  /** The note id, the mount id (never the path) or, for a session, the id of the session the action is about. */
   readonly id: string;
-  /** Its leaf: folder scope and the item's link. */
+  /** Its leaf: folder scope and the item's link. For a session, the leaf of the target session. */
   readonly nodeId: NodeId;
   /**
    * Mount targets only: the path the request is about, in its lexical form (`mountPathSegments` joined by `/`), with the
@@ -38,9 +39,15 @@ export interface AccessTarget {
 /** The path part of a target's key: the lexical path of a mount target, and `''` for a mount target without one and for a note. */
 export const accessPathOf = (target: Pick<AccessTarget, 'kind' | 'path'>): string => (target.kind === 'mount' ? (target.path ?? '') : '');
 
-/** The target as the brokers keep it: a mount target always has its path, a note target never has one. */
+/** The target as the brokers keep it: a mount target always has its path, a target of any other kind never has one. */
 export const keyedTarget = (target: AccessTarget): AccessTarget =>
-  target.kind === 'mount' ? { kind: 'mount', id: target.id, nodeId: target.nodeId, path: accessPathOf(target) } : { kind: 'note', id: target.id, nodeId: target.nodeId };
+  target.kind === 'mount' ? { kind: 'mount', id: target.id, nodeId: target.nodeId, path: accessPathOf(target) } : { kind: target.kind, id: target.id, nodeId: target.nodeId };
+
+/**
+ * Whether the target session of a `session` target is one that the requesting session may act on for the action: its own
+ * session for `session.label`, a task session it started for `message.reach`. The module that owns the sessions supplies it.
+ */
+export type AccessRelation = (action: AccessAction, target: AccessTarget, requesterSessionId: SessionId) => boolean;
 
 /** One note of a removal: the title is data (an agent can set it), the other facts are the app's. */
 export interface AccessDetailItem {
@@ -103,6 +110,11 @@ export class AccessRefusal extends Error {
   }
 }
 
+/** For a request whose target is a session, the refusal of `perform` unless the relation accepts the pair; without a relation every such request is refused. */
+export function requireRelatedSession(related: AccessRelation | undefined, request: Pick<AccessRequestRecord, 'action' | 'target' | 'sessionId'>): void {
+  if (related?.(request.action, request.target, request.sessionId) !== true) throw new AccessRefusal('scope', 'the target session is not one this session may act on');
+}
+
 /** Registered once per action by the module that owns the target. */
 export interface AccessActionHandler<R = unknown> {
   readonly action: AccessAction;
@@ -162,8 +174,8 @@ export interface AccessBroker {
   check(sessionId: SessionId, action: AccessAction, target: AccessTarget): AccessCheck;
   /**
    * Raises or joins a request, posts the item, waits until a decision, `access.waitSeconds` or the call's signal. A call joins
-   * the open request of its session, action, target and, for a mount, path. For a mount path an open request takes only the
-   * same input; another input is refused (`AccessError('refused')`), since it would get the first call's answer.
+   * the open request of its session, action, target and, for a mount, path. For a mount path and for a session target an open
+   * request takes only the same input; another input is refused (`AccessError('refused')`), since it would get the first call's answer.
    */
   request<R>(caller: Caller & { kind: 'mcp' }, action: AccessAction, target: AccessTarget, input: Record<string, unknown>, signal: AbortSignal): Promise<R | AccessCallResult>;
   /**
@@ -203,6 +215,8 @@ export const ACCESS_ITEM_TEXT: Readonly<Record<AccessAction, string>> = {
   'mount.read': 'asks to read a file in a mount',
   'mount.write': 'asks to write a file in a mount',
   'resource.define': 'asks to share a resource',
+  'session.label': 'proposes a label on its own session',
+  'message.reach': 'asks to message a task session it started',
 };
 
 /** The item text of a `mount.read` request that lists a folder. */
@@ -221,7 +235,7 @@ export const QUIET_DENY_ACTIONS: readonly AccessAction[] = ['note.read', 'mount.
 export const OPEN_AFTER_SESSION_EXIT: readonly AccessAction[] = ['note.change', 'mount.write'];
 
 /** Actions whose allowed action runs when the decision is made; a read waits for the agent's `access_request_result`. */
-export const PERFORM_AT_DECISION: readonly AccessAction[] = ['note.change', 'note.remove', 'mount.write'];
+export const PERFORM_AT_DECISION: readonly AccessAction[] = ['note.change', 'note.remove', 'mount.write', 'session.label', 'message.reach'];
 
 export const ACCESS_QUIET_DENY_TEXT = 'The user denied this request for the rest of the session; ask in the conversation if you need it';
 export const ACCESS_PENDING_NOTE = 'The user has not decided yet. You will be told; read the decision with access_request_result.';

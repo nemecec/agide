@@ -1,4 +1,4 @@
-import { ACCESS_ITEM_ORIGIN, QUIET_DENY_ACTIONS, type AccessAction, type AccessDetail, type AccessGrant, type AccessRequestRecord, type AccessScope } from './types';
+import { ACCESS_ITEM_ORIGIN, QUIET_DENY_ACTIONS, type AccessAction, type AccessDetail, type AccessGrant, type AccessRequestRecord, type AccessScope, type AccessTargetKind } from './types';
 
 /**
  * The app text and the rules of the access card (0043 section 4.9) that need no React: the title line, the scopes the card
@@ -13,6 +13,8 @@ export const ACCESS_CARD_TITLE: Readonly<Record<AccessAction, string>> = {
   'mount.read': 'The agent asks to read this file or list this folder.',
   'mount.write': 'The agent asks to write this file in the mount.',
   'resource.define': 'The agent asks to share a resource.',
+  'session.label': 'The agent proposes a label on its own session.',
+  'message.reach': 'The agent asks to message a task session it started.',
 };
 
 /** What "Allow for this session" lets the session do, next to the button. */
@@ -23,6 +25,8 @@ export const SESSION_HINT: Readonly<Record<AccessAction, string>> = {
   'mount.read': 'Later listings and reads of this path by this session need no card until the session ends.',
   'mount.write': 'Later writes of this session to this file apply without a card until the session ends or the mount turns read-only.',
   'resource.define': '',
+  'session.label': '',
+  'message.reach': '',
 };
 
 /** The setting that "Allow always" changes, next to the button. */
@@ -33,6 +37,8 @@ export const ALWAYS_HINT: Readonly<Record<AccessAction, string>> = {
   'mount.read': "Sets the mount's agent access to read.",
   'mount.write': '',
   'resource.define': '',
+  'session.label': '',
+  'message.reach': '',
 };
 
 export const READ_ONLY_WRITE_HINT = 'This mount is read-only. Agide performs this one write; the mount stays read-only.';
@@ -63,7 +69,8 @@ export function accessDismissTitle(payload: unknown): string {
 }
 
 export const alwaysLabel = (record: Pick<AccessRequestRecord, 'target'>): string => `Allow always for this ${record.target.kind}`;
-export const openLabel = (record: Pick<AccessRequestRecord, 'target'>): string => (record.target.kind === 'note' ? 'Open note' : 'Open file');
+const OPEN_LABEL: Readonly<Record<AccessTargetKind, string>> = { note: 'Open note', mount: 'Open file', resource: 'Open resource', session: 'Open session' };
+export const openLabel = (record: Pick<AccessRequestRecord, 'target'>): string => OPEN_LABEL[record.target.kind];
 
 /** The scopes the card shows: those the owner offered, without the session scope for a session that has no running process. */
 export function cardScopes(record: Pick<AccessRequestRecord, 'offered'>, sessionRuns: boolean): readonly AccessScope[] {
@@ -140,6 +147,8 @@ const GRANT_ACTION: Readonly<Record<AccessAction, string>> = {
   'mount.read': 'Read or list a path',
   'mount.write': 'Write a file',
   'resource.define': 'Share a resource',
+  'session.label': 'Label its own session',
+  'message.reach': 'Message a task session it started',
 };
 
 /** The action column of the grants table: what the session may do, or what it is refused without a card. */

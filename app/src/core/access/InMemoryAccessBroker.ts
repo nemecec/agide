@@ -5,7 +5,7 @@ import type { NoticeDelivery, NoticeDeliveryKind } from '../inbox/delivery/types
 import { InboxError, MESSAGE_MAX, type InboxService } from '../inbox/types';
 import type { SessionId } from '../session/types';
 import { AccessGrants } from './AccessGrants';
-import { accessDedupeKey, sameStoredInput } from './accessKey';
+import { accessDedupeKey, anotherInputText, sameStoredInput } from './accessKey';
 import type { AccessSettings } from './settings';
 import {
   ACCESS_ITEM_ORIGIN,
@@ -25,6 +25,7 @@ import {
   OPEN_AFTER_SESSION_EXIT,
   PERFORM_AT_DECISION,
   QUIET_DENY_ACTIONS,
+  requireRelatedSession,
   type AccessAction,
   type AccessActionHandler,
   type AccessBroker,
@@ -37,6 +38,7 @@ import {
   type AccessDetail,
   type AccessExpected,
   type AccessGrant,
+  type AccessRelation,
   type AccessRequestRecord,
   type AccessResultValue,
   type AccessScope,
@@ -52,6 +54,8 @@ export interface InMemoryAccessBrokerOptions {
   readonly sessionTitle: (sessionId: SessionId) => string | undefined;
   /** Whether the session's process runs. A session without one takes no session grant and no quiet deny. */
   readonly isLive: (sessionId: SessionId) => boolean;
+  /** Whether a request about a session may be performed; see `SqliteAccessBrokerOptions`. Without it no such request is performed. */
+  readonly related?: AccessRelation;
   readonly now?: () => Date;
 }
 
@@ -133,8 +137,8 @@ export class InMemoryAccessBroker implements AccessBroker {
     if (!handler) throw new AccessError('invalid', `no owner handles ${action}`);
     const keyed = keyedTarget(target);
     const held = this.findOpen(caller.sessionId, action, keyed);
-    if (held !== undefined && keyed.kind === 'mount' && !sameStoredInput(held.input, input)) {
-      throw new AccessError('refused', `access request ${held.requestId} for this file is open with another input; wait for its result with access_request_result`);
+    if (held !== undefined && (keyed.kind === 'mount' || keyed.kind === 'session') && !sameStoredInput(held.input, input)) {
+      throw new AccessError('refused', anotherInputText(keyed.kind, held.requestId));
     }
     return this.wait<R>(held ?? this.open(caller, handler, keyed, input), signal);
   }
@@ -344,7 +348,9 @@ export class InMemoryAccessBroker implements AccessBroker {
   /** Runs the action. Returns false when it refused: the request then ended `denied`. */
   private async perform(row: Row, handler: AccessActionHandler, expected: AccessExpected): Promise<boolean> {
     try {
-      row.result = await handler.perform(this.record(row), expected);
+      const request = this.record(row);
+      if (request.target.kind === 'session') requireRelatedSession(this.options.related, request);
+      row.result = await handler.perform(request, expected);
     } catch (error) {
       const reason = error instanceof AccessRefusal ? error.reason : 'failed';
       const message = error instanceof AccessRefusal ? error.message : undefined;

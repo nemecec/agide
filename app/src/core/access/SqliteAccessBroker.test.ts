@@ -4,11 +4,12 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InMemoryNoticeDelivery, ScriptedDeliverySessions } from '../inbox/delivery/index';
 import { SqliteInboxService } from '../inbox/SqliteInboxService';
-import { openStore, type Database } from '../store/index';
+import { migrate, openStore, type Database } from '../store/index';
 import { SqliteTreeService } from '../tree/SqliteTreeService';
 import { describeAccessBrokerContract } from './accessBrokerContract';
+import { ACCESS_MODULE, accessMigrations } from './accessMigrations';
 import { SqliteAccessBroker } from './SqliteAccessBroker';
-import { AccessRefusal, type AccessAction, type AccessActionHandler, type AccessRequestRecord, type AccessTarget } from './types';
+import { AccessRefusal, type AccessAction, type AccessActionHandler, type AccessRelation, type AccessRequestRecord, type AccessTarget } from './types';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -45,7 +46,7 @@ interface World {
   readonly broker: SqliteAccessBroker;
 }
 
-function world(db: Database, options: { readonly ended?: Set<string>; readonly settings?: { waitSeconds: number; requestHours: number } } = {}): World {
+function world(db: Database, options: { readonly ended?: Set<string>; readonly settings?: { waitSeconds: number; requestHours: number }; readonly related?: AccessRelation } = {}): World {
   const tree = new SqliteTreeService(db);
   const inbox = new SqliteInboxService(db, tree);
   const sessions = new ScriptedDeliverySessions();
@@ -60,13 +61,14 @@ function world(db: Database, options: { readonly ended?: Set<string>; readonly s
     sessionTitle: (sessionId) => `Build ${sessionId}`,
     isLive: (sessionId) => !ended.has(sessionId),
     inScope: (target, folderId) => tree.get(target.nodeId) !== undefined && tree.isWithin(target.nodeId, folderId),
+    ...(options.related === undefined ? {} : { related: options.related }),
   });
   cleanups.push(() => broker.dispose());
   return { db, tree, inbox, sessions, delivery, settings, ended, broker };
 }
 
-describeAccessBrokerContract('SqliteAccessBroker', () => {
-  const w = world(databaseFile().open());
+describeAccessBrokerContract('SqliteAccessBroker', (related) => {
+  const w = world(databaseFile().open(), { ...(related === undefined ? {} : { related }) });
   const folder = w.tree.createFolder({ title: 'P' });
   const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
   return {
@@ -596,5 +598,103 @@ describe('SqliteAccessBroker and the path of a mount request', () => {
     second.broker.register(owner('mount.write').handler);
     await expect(second.broker.request(mcp('s1', folder.id), 'mount.write', target, { tool: 'mount_write', path: 'a.md', text: 'y' }, never()), 'another text for the same file is refused after the restart too').rejects.toMatchObject({ code: 'refused' });
     expect(second.broker.get(asked.requestId)?.input, 'the stored input is the tool input as it was').toEqual({ tool: 'mount_write', path: 'a.md', text: 'x' });
+  });
+});
+
+describe('SqliteAccessBroker and a request about a session', () => {
+  const ownSession: AccessRelation = (action, target, requesterSessionId) => action === 'session.label' && target.id === requesterSessionId;
+
+  it('reads the rows of the target kinds session and resource as targets without a path', () => {
+    const w = world(databaseFile().open());
+    const folder = w.tree.createFolder({ title: 'P' });
+    const leaf = w.tree.createLeaf({ title: 'Session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
+    for (const [kind, id, action] of [['session', 's1', 'session.label'], ['resource', 'r1', 'resource.define']] as const) {
+      const item = w.inbox.post({ folderId: folder.id, kind: 'approval', source: 'app', origin: 'access:request', message: 'asks', textAuthor: 'app', dedupeKey: `row:${id}` });
+      w.db
+        .prepare(
+          `INSERT INTO access_requests (item_id, session_id, action, target_kind, target_id, target_node_id, input, offered, call_state, created_at, expires_at)
+           VALUES (?, 's1', ?, ?, ?, ?, '{}', '["once"]', 'closed', '2026-12-04T10:00:00.000Z', '2026-12-05T10:00:00.000Z')`,
+        )
+        .run(item.item.id, action, kind, id, leaf.id);
+      expect(w.broker.get(item.item.id)?.target, `a ${kind} row keeps its kind and has no path`).toEqual({ kind, id, nodeId: leaf.id });
+    }
+  });
+
+  it('keeps a request about a session over a restart and runs it at the decision when the relation holds', async () => {
+    const file = databaseFile();
+    const first = world(file.open(), { settings: { waitSeconds: 0, requestHours: 24 }, related: ownSession });
+    const folder = first.tree.createFolder({ title: 'P' });
+    const leaf = first.tree.createLeaf({ title: 'Session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
+    const target: AccessTarget = { kind: 'session', id: 's1', nodeId: leaf.id };
+    first.broker.register(owner('session.label').handler);
+    const asked = (await first.broker.request(mcp('s1', folder.id), 'session.label', target, { ref: 'org/repo#1', relation: 'review' }, never())) as { requestId: string };
+    first.broker.dispose();
+    first.db.close();
+
+    const second = world(file.open(), { related: ownSession });
+    const label = owner('session.label');
+    second.broker.register(label.handler);
+    expect(second.broker.get(asked.requestId), 'the request survived with its target and input').toMatchObject({ state: 'pending', action: 'session.label', target, input: { ref: 'org/repo#1', relation: 'review' } });
+    const decided = await second.broker.decide(asked.requestId, { allow: 'once' });
+    expect(decided.performed, 'the action ran at the decision after the restart').toBe(true);
+    expect(label.performed.map((request) => request.requestId), 'once').toEqual([asked.requestId]);
+  });
+
+  it('refuses another input for an open request about a session after a restart, and joins the same input with its keys in another order', async () => {
+    const file = databaseFile();
+    const settings = { waitSeconds: 0, requestHours: 24 };
+    const first = world(file.open(), { settings, related: ownSession });
+    const folder = first.tree.createFolder({ title: 'P' });
+    const leaf = first.tree.createLeaf({ title: 'Session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
+    const target: AccessTarget = { kind: 'session', id: 's1', nodeId: leaf.id };
+    first.broker.register(owner('session.label').handler);
+    const asked = (await first.broker.request(mcp('s1', folder.id), 'session.label', target, { ref: 'org/repo#1', relation: 'review' }, never())) as { requestId: string };
+    first.broker.dispose();
+    first.db.close();
+
+    const second = world(file.open(), { settings, related: ownSession });
+    const label = owner('session.label');
+    second.broker.register(label.handler);
+    await expect(
+      second.broker.request(mcp('s1', folder.id), 'session.label', target, { ref: 'org/repo#2', relation: 'review' }, never()),
+      'another input is refused after the restart, not joined to the open request',
+    ).rejects.toMatchObject({ code: 'refused', message: `access request ${asked.requestId} is open with another input; wait for its result with access_request_result` });
+
+    const joined = await second.broker.request(mcp('s1', folder.id), 'session.label', target, { relation: 'review', ref: 'org/repo#1' }, never());
+    expect(joined, 'the same input with its keys in another order joins the open request').toMatchObject({ access: 'pending', requestId: asked.requestId });
+    expect(second.db.prepare('SELECT count(*) AS n FROM access_requests').get(), 'one request in the table').toEqual({ n: 1 });
+    expect(second.inbox.list({ kinds: ['approval'] }).length, 'one item').toBe(1);
+
+    await second.broker.decide(asked.requestId, { allow: 'once' });
+    expect(label.performed.map((request) => ({ requestId: request.requestId, input: request.input })), 'the action ran once, with the first input').toEqual([
+      { requestId: asked.requestId, input: { ref: 'org/repo#1', relation: 'review' } },
+    ]);
+  });
+
+  it('keeps a request that is open when the request table is rebuilt, with its input and its offered scopes, and decides it', async () => {
+    const file = databaseFile();
+    const old = file.open();
+    const tree = new SqliteTreeService(old);
+    const inbox = new SqliteInboxService(old, tree);
+    migrate(old, ACCESS_MODULE, accessMigrations.slice(0, 1));
+    const folder = tree.createFolder({ title: 'P' });
+    const leaf = tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const item = inbox.post({ folderId: folder.id, kind: 'approval', source: 'app', origin: 'access:request', message: 'Build s1 asks to change a note', textAuthor: 'app', dedupeKey: 'access:s1:note.change:n1' });
+    old
+      .prepare(
+        `INSERT INTO access_requests (item_id, session_id, action, target_kind, target_id, target_node_id, input, offered, call_state, created_at, expires_at)
+         VALUES (?, 's1', 'note.change', 'note', 'n1', ?, '{"text":"more"}', '["once","session"]', 'closed', '2026-12-04T10:00:00.000Z', ?)`,
+      )
+      .run(item.item.id, leaf.id, new Date(Date.now() + 3_600_000).toISOString());
+    old.close();
+
+    const reopened = world(file.open());
+    expect(reopened.db.prepare("SELECT version FROM schema_versions WHERE module = 'access'").get(), 'opening the broker migrated the request table').toEqual({ version: 2 });
+    expect(reopened.broker.get(item.item.id), 'the request has its stored values').toMatchObject({ state: 'pending', target: { kind: 'note', id: 'n1', nodeId: leaf.id }, input: { text: 'more' }, offered: ['once', 'session'] });
+    const change = owner('note.change');
+    reopened.broker.register(change.handler);
+    const decided = await reopened.broker.decide(item.item.id, { allow: 'once' });
+    expect(decided.state, 'the request can be decided').toBe('allowed');
+    expect(change.performed.length, 'the change ran').toBe(1);
   });
 });

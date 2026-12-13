@@ -1,11 +1,11 @@
-import { registerAccessCommands, resolveAccessSettings, type AccessBroker } from '../../core/access/index';
+import { registerAccessCommands, resolveAccessSettings, type AccessBroker, type AccessRelation } from '../../core/access/index';
 import { ACCESS_TEST_HOOK_KEY, createAccessTestHook } from '../../core/access/accessTestHook';
 import { createAccessHandlers } from '../../core/access/createAccessHandlers';
 import { SqliteAccessBroker } from '../../core/access/SqliteAccessBroker';
 import type { NoticeDelivery } from '../../core/inbox/index';
 import type { InboxService } from '../../core/inbox/index';
 import type { ProfileService } from '../../core/profile/index';
-import type { SessionService } from '../../core/session/index';
+import type { SessionId, SessionService } from '../../core/session/index';
 import type { Database } from '../../core/store/index';
 import type { TreeService } from '../../core/tree/index';
 import type { ModuleContext, ModuleHandle } from '../context';
@@ -17,11 +17,28 @@ export interface AccessDeps {
   readonly delivery: NoticeDelivery;
   /** The tree for the broker's own folder check before each action runs; the owners check the folder as well. */
   readonly tree?: TreeService;
+  /**
+   * Whether the requester started the task session. The relation of a message to a task session reads it; the coordination
+   * module, which knows who started a session, supplies it. Without it no message to a task session is related.
+   */
+  readonly startedTask?: (taskSessionId: SessionId, requesterSessionId: SessionId) => boolean;
+}
+
+/**
+ * What a request about a session needs between its requester and the target session: a label goes on the requester's own session,
+ * a message to a task session the requester started. The target session has to exist.
+ */
+function sessionRelation(sessions: SessionService, startedTask: NonNullable<AccessDeps['startedTask']>): AccessRelation {
+  return (action, target, requesterSessionId) => {
+    if (sessions.get(target.id) === undefined) return false;
+    if (action === 'session.label') return target.id === requesterSessionId;
+    return action === 'message.reach' && startedTask(target.id, requesterSessionId);
+  };
 }
 
 /** The SQLite broker on the app database, over the inbox items, the shared notice planner and the sessions' state. */
 export function createAccessBroker(db: Database, deps: AccessDeps): SqliteAccessBroker {
-  const { inbox, sessions, profile, delivery, tree } = deps;
+  const { inbox, sessions, profile, delivery, tree, startedTask = () => false } = deps;
   return new SqliteAccessBroker({
     db,
     inbox,
@@ -33,6 +50,7 @@ export function createAccessBroker(db: Database, deps: AccessDeps): SqliteAccess
       return status !== undefined && status !== 'exited';
     },
     ...(tree === undefined ? {} : { inScope: (target, folderId) => tree.get(target.nodeId) !== undefined && tree.isWithin(target.nodeId, folderId) }),
+    related: sessionRelation(sessions, startedTask),
   });
 }
 

@@ -7,7 +7,7 @@ import type { SessionId } from '../session/types';
 import type { Database } from '../store/index';
 import { AccessGrants } from './AccessGrants';
 import { AccessRequestStore } from './AccessRequestStore';
-import { accessDedupeKey, sameStoredInput } from './accessKey';
+import { accessDedupeKey, anotherInputText, sameStoredInput } from './accessKey';
 import type { AccessSettings } from './settings';
 import {
   ACCESS_ITEM_ORIGIN,
@@ -26,6 +26,7 @@ import {
   OPEN_AFTER_SESSION_EXIT,
   PERFORM_AT_DECISION,
   QUIET_DENY_ACTIONS,
+  requireRelatedSession,
   type AccessAction,
   type AccessActionHandler,
   type AccessBroker,
@@ -37,6 +38,7 @@ import {
   type AccessDetail,
   type AccessExpected,
   type AccessGrant,
+  type AccessRelation,
   type AccessRequestRecord,
   type AccessResultValue,
   type AccessScope,
@@ -57,6 +59,12 @@ export interface SqliteAccessBrokerOptions {
    * besides the owner's own checks; a target outside ends the request `denied` with reason `scope`.
    */
   readonly inScope?: (target: AccessTarget, folderId: string) => boolean;
+  /**
+   * Whether a request about a session may be performed: the target session is related to the requesting session as the action
+   * needs. Checked again before every `perform` of a request whose target is a session, in the place of `inScope`, since the
+   * leaf of a session that a swarm agent started can lie outside the folder of the request. Without it no such request is performed.
+   */
+  readonly related?: AccessRelation;
   readonly now?: () => Date;
 }
 
@@ -142,8 +150,8 @@ export class SqliteAccessBroker implements AccessBroker {
     const handler = this.handlers.get(action);
     if (!handler) throw new AccessError('invalid', `no owner handles ${action}`);
     const open = this.fresh(this.store.findOpen(caller.sessionId, action, target.id, accessPathOf(target)));
-    if (open !== undefined && target.kind === 'mount' && !sameStoredInput(open.input, input)) {
-      throw new AccessError('refused', `access request ${open.requestId} for this file is open with another input; wait for its result with access_request_result`);
+    if (open !== undefined && (target.kind === 'mount' || target.kind === 'session') && !sameStoredInput(open.input, input)) {
+      throw new AccessError('refused', anotherInputText(target.kind, open.requestId));
     }
     return this.wait<R>(open ?? this.open(caller, handler, target, input), signal);
   }
@@ -416,6 +424,10 @@ export class SqliteAccessBroker implements AccessBroker {
   }
 
   private checkScope(record: AccessRequestRecord): void {
+    if (record.target.kind === 'session') {
+      requireRelatedSession(this.options.related, record);
+      return;
+    }
     const { inScope } = this.options;
     if (inScope === undefined) return;
     const folderId = this.options.inbox.get(record.requestId)?.folderId;

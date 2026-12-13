@@ -387,6 +387,7 @@ Labelling by an agent and message reach can need the user's yes and have the sam
 - The table allows the target kind `resource` already. Widening `AccessTarget.kind` in the code touches `keyedTarget`, `accessDedupeKey`, the row mapping of the request store and `openLabel`.
 - SQLite cannot alter a check, so the migration creates the new table, copies the rows, drops the old one, renames the new one and recreates the indexes. No migration in the code does this (the only `DROP TABLE` is a data move in the review migrations). `access_requests` has a foreign key to `inbox_items`, so the builder checks which tables refer to `access_requests` and runs `PRAGMA foreign_key_check` as the migration's last step.
 - At `perform` the broker checks that the target's leaf lies in the requester's folder (`inScope`). For the target kind `session` that check is replaced by a relation check: the target is the requester's own session (`session.label`) or a task session the requester started (`message.reach`). A task session that a swarm agent started can lie outside the swarm's folder.
+- A call about a session joins an open request of the same requesting session, action and target session only with the same input. Another input is refused with the id of the open request, so an agent never reads the outcome of a different proposal.
 - The new actions are added to `PERFORM_AT_DECISION`, so the app acts when the user decides, whether or not the agent is waiting.
 
 #### 8.1 `session_label_add` (agent tool)

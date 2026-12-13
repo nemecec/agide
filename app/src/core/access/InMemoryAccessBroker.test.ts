@@ -5,7 +5,7 @@ import { InMemoryTreeService } from '../tree/InMemoryTreeService';
 import { describeAccessBrokerContract } from './accessBrokerContract';
 import { InMemoryAccessBroker } from './InMemoryAccessBroker';
 
-describeAccessBrokerContract('InMemoryAccessBroker', () => {
+describeAccessBrokerContract('InMemoryAccessBroker', (related) => {
   const tree = new InMemoryTreeService();
   const inbox = new InMemoryInboxService(tree);
   const sessions = new ScriptedDeliverySessions();
@@ -20,6 +20,7 @@ describeAccessBrokerContract('InMemoryAccessBroker', () => {
     settings: () => settings,
     sessionTitle: (sessionId) => `Build ${sessionId}`,
     isLive: (sessionId) => !ended.has(sessionId),
+    ...(related === undefined ? {} : { related }),
   });
   return {
     broker,

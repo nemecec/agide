@@ -11,13 +11,14 @@ import {
   type AccessRequestRecord,
   type AccessScope,
   type AccessState,
+  type AccessTargetKind,
 } from './types';
 
 interface Row {
   item_id: string;
   session_id: string;
   action: AccessAction;
-  target_kind: 'note' | 'mount';
+  target_kind: AccessTargetKind;
   target_id: string;
   target_path: string;
   target_node_id: string;
@@ -65,7 +66,7 @@ export interface Outcome {
   readonly decidedAt: string;
 }
 
-/** The `access_requests` table of migration 1 of module `access`: one row per request, keyed by its inbox item. */
+/** The `access_requests` table of module `access`: one row per request, keyed by its inbox item. */
 export class AccessRequestStore {
   constructor(private readonly db: Database) {
     migrate(db, ACCESS_MODULE, accessMigrations);
