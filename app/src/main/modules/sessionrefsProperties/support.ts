@@ -10,6 +10,7 @@ import type { Label } from '../../../core/import/types';
 import { projectFolderOf } from '../../../core/session/projectFolder';
 import type { SessionService } from '../../../core/session/types';
 import { openStore } from '../../../core/store';
+import { InMemoryTreeService } from '../../../core/tree/InMemoryTreeService';
 import * as profiles from '../profile';
 import * as refs from '../sessionrefs';
 
@@ -109,7 +110,7 @@ export async function moduleRig(root: string, signal?: AbortSignal) {
   function start(sessions: SessionService, database = db, nextTurn = async () => {}, task = false) {
     signal?.throwIfAborted();
     let tick: (() => void) | undefined;
-    const handle = refs.init({ ...ctx, db: database }, { sessions, profile: profile.service,
+    const handle = refs.init({ ...ctx, db: database }, { tree: new InMemoryTreeService(), sessions, profile: profile.service,
       startedByTask: () => task, nextTurn,
       every: cb => { tick = cb; return () => { tick = undefined; }; } });
     const abort = () => { void handle.dispose(); };

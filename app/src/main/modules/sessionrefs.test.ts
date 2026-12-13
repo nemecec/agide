@@ -13,6 +13,7 @@ import { CommandRegistry } from '../../core/commands';
 import { createAppEventBus } from '../../core/events';
 import { FakeSessionService } from '../../core/session/FakeSessionService';
 import { openStore } from '../../core/store';
+import { InMemoryTreeService } from '../../core/tree/InMemoryTreeService';
 import * as profiles from './profile';
 import * as refs from './sessionrefs';
 
@@ -28,11 +29,20 @@ async function rig() {
   mkdirSync(project, { recursive: true });
   const path = join(project, 'local.jsonl');
   let tick!: () => void;
-  const handle = refs.init(ctx, { profile: profile.service, sessions, startedByTask: () => true,
+  const handle = refs.init(ctx, { tree: new InMemoryTreeService(), profile: profile.service, sessions, startedByTask: () => true,
     every: callback => { tick = callback; return () => {}; } });
   onTestFinished(async () => { await handle.dispose?.(); await profile.dispose?.(); ctx.db.close(); rmSync(dataDir, { recursive: true, force: true }); });
-  return { ...handle.service, dispose: handle.dispose, profile: profile.service, sessions, dataDir, tick, path };
+  return { ...handle.service, events: ctx.events, dispose: handle.dispose, profile: profile.service, sessions, dataDir, tick, path };
 }
+
+it('publishes the session id when task labels change', async () => {
+  const f = await rig();
+  const events: unknown[] = [];
+  f.events.on('sessionrefs.changed', event => events.push(event));
+  f.addTaskStartLabel('local', 'Example/Repo#1', 'review');
+  f.addTaskStartLabel('local', 'Example/Repo#1', 'review');
+  expect(events).toEqual([{ type: 'sessionrefs.changed', sessionId: 'local' }]);
+});
 
 it('reads the current profile key list and excludes the composed prompt of an agent task', async () => {
   const f = await rig();
@@ -201,7 +211,7 @@ it('shares scan turns across growing transcripts and only checks each idle file 
     writeFileSync(file(id), message('DEMO-1'));
   }
   let tick!: () => void;
-  const h = refs.init(ctx, { profile: profile.service, sessions, startedByTask: () => false,
+  const h = refs.init(ctx, { tree: new InMemoryTreeService(), profile: profile.service, sessions, startedByTask: () => false,
     every: callback => { tick = callback; return () => {}; } });
   const range = vi.spyOn(reader, 'readAppendedFrom');
   const settings = vi.spyOn(profile.service, 'settings');

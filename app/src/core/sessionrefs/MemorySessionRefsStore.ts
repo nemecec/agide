@@ -1,14 +1,16 @@
 import type { Label, RefChanges, RefScanEvidence, Relation, SessionRefOffset, SessionRefsStore } from '../import/types';
 import { parseRef } from './extractRefs';
-import { suppressLabel, externalLabels, labelId } from './labels';
+import { hasRowChanges, scanChangesLabels, suppressLabel, externalLabels, labelId } from './labels';
 
 export class MemorySessionRefsStore implements SessionRefsStore {
+  constructor(private readonly notify?: (id: string) => void) {}
+
   private readonly rows = new Map<string, Map<string, Label>>();
   private readonly evidence = new Map<string, RefScanEvidence>();
   private readonly offsets = new Map<string, SessionRefOffset>();
 
   private apply(sessionId: string, changes: RefChanges): void {
-    if (!changes.removed.length && !changes.updated.length) return;
+    if (!hasRowChanges(changes)) return;
     const rows = this.rows.get(sessionId) ?? new Map<string, Label>();
     for (const row of changes.removed) rows.delete(labelId(row));
     for (const row of changes.updated) rows.set(labelId(row), { ...row });
@@ -16,14 +18,17 @@ export class MemorySessionRefsStore implements SessionRefsStore {
   }
 
   commitScan(sessionId: string, changes: RefChanges, checkpoint: SessionRefOffset): void {
+    const changed = this.notify && hasRowChanges(changes) && scanChangesLabels(this.labelsOf(sessionId), changes);
     this.setOffset(sessionId, checkpoint);
     this.apply(sessionId, changes);
+    if (changed) this.notify?.(sessionId);
   }
 
   private merge(sessionId: string, labels: readonly Label[], handEdit: boolean, source?: 'task-start') {
     const write = externalLabels(this.labelsOf(sessionId), labels, handEdit, this.evidence.get(sessionId), source);
     if (write.evidence) this.evidence.set(sessionId, write.evidence);
     this.apply(sessionId, write.changes);
+    if (hasRowChanges(write.changes)) this.notify?.(sessionId);
     return write.result;
   }
 
@@ -35,6 +40,7 @@ export class MemorySessionRefsStore implements SessionRefsStore {
   remove(sessionId: string, ref: string, relation: Relation) {
     const { changes, result } = suppressLabel(this.labelsOf(sessionId), ref, relation, this.evidence.get(sessionId)?.taskLabels);
     this.apply(sessionId, changes);
+    if (hasRowChanges(changes)) this.notify?.(sessionId);
     return result;
   }
 
@@ -49,9 +55,11 @@ export class MemorySessionRefsStore implements SessionRefsStore {
   }
 
   deleteSession(sessionId: string): void {
+    const hadRows = this.rows.get(sessionId)?.size;
     this.rows.delete(sessionId);
     this.offsets.delete(sessionId);
     this.evidence.delete(sessionId);
+    if (hadRows) this.notify?.(sessionId);
   }
   hasScanned(sessionId: string): boolean { return this.offsets.has(sessionId); }
   evidenceOf(sessionId: string) { return structuredClone(this.evidence.get(sessionId)); }

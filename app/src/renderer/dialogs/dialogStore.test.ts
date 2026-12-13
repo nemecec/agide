@@ -17,3 +17,9 @@ describe('dialog store', () => {
     expect(currentDialog(), 'closed').toBeNull();
   });
 });
+
+it('keeps the session and title of a Labels request', () => {
+  const request = { kind: 'session-labels', sessionId: 'sample', title: 'Sample title' } as const;
+  openDialog(request);
+  expect(currentDialog()).toEqual(request);
+});

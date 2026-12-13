@@ -35,3 +35,14 @@ describe('DialogHost', () => {
     expect(source()?.value, 'empty').toBe('');
   });
 });
+
+it('opens Labels for the requested session and closes with Escape', async () => {
+  await mount();
+  fake.respond('session_labels_get', { labels: [] });
+  await act(async () => openDialog({ kind: 'session-labels', sessionId: 'sample', title: 'Sample title' }));
+  const dialog = document.querySelector<HTMLElement>('[role=dialog]')!;
+  expect(dialog.textContent).toContain('Sample title');
+  expect(fake.invoke).toHaveBeenCalledWith('session_labels_get', { sessionId: 'sample' }, expect.any(String));
+  await act(async () => { dialog.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' })); });
+  expect(document.querySelector('[role=dialog]')).toBeNull();
+});

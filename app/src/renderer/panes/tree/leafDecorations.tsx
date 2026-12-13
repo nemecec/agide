@@ -4,6 +4,7 @@ import { NoteDecorations } from '../notes/NoteDecorations';
 import { SetupDecorations } from '../setup/SetupDecorations';
 import { BrowserTabDecorations } from './BrowserTabDecorations';
 import { LeaseChip } from './LeaseChip';
+import { SessionLabelChips } from './SessionLabelChips';
 import { SessionDecorations } from './SessionDecorations';
 import { SessionNoteLinks } from './SessionNoteLinks';
 import { SessionSummaryMark } from './SessionSummaryMark';
@@ -15,6 +16,7 @@ export function LeafDecorations({ nodeId, surfaceType, surfaceId }: { readonly n
     return (
       <>
         <SwarmAgentDecorations sessionId={surfaceId} />
+        <SessionLabelChips sessionId={surfaceId} />
         <SessionDecorations sessionId={surfaceId} />
         <SessionNoteLinks leafId={nodeId} />
         <SessionSummaryMark sessionId={surfaceId} />

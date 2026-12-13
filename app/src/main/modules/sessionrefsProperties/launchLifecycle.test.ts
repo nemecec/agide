@@ -12,6 +12,7 @@ import { PtySessionService } from '../../../core/session/PtySessionService';
 import { MemorySessionStore } from '../../../core/session/SessionStore';
 import { openStore } from '../../../core/store';
 import * as scanner from '../../../core/sessionrefs';
+import { InMemoryTreeService } from '../../../core/tree/InMemoryTreeService';
 import * as refs from '../sessionrefs';
 import { key, line, moduleRig, scratch, user } from './support';
 
@@ -92,7 +93,7 @@ it('uses the configuration selected for the running process when settings change
   const db = openStore(rig.dbPath);
   let tick = () => {};
   const h = refs.init({ db, dataDir: root, commands: new CommandRegistry(), events: createAppEventBus() }, {
-    sessions,
+    tree: new InMemoryTreeService(), sessions,
     profile: rig.profile,
     launch,
     startedByTask: () => false,
@@ -170,7 +171,7 @@ it.each(['import', 'unfinished exit'])('preserves the checkpoint when a poll ove
   });
   let tick = () => {};
   const handle = refs.init({ db: rig.db, dataDir: root, events: createAppEventBus(), commands: new CommandRegistry() }, {
-    sessions, launch, profile: rig.profile, startedByTask: () => false,
+    tree: new InMemoryTreeService(), sessions, launch, profile: rig.profile, startedByTask: () => false,
     every: callback => { tick = callback; return () => {}; },
   });
   const finishExit = Promise.withResolvers<void>();

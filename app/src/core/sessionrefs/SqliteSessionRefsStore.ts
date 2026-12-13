@@ -1,11 +1,11 @@
 import type { Label, RefChanges, RefScanEvidence, Relation, SessionRefOffset, SessionRefsStore } from '../import/types';
 import { migrate, type Database } from '../store/Store';
 import { parseRef } from './extractRefs';
-import { suppressLabel, externalLabels } from './labels';
+import { hasRowChanges, scanChangesLabels, suppressLabel, externalLabels } from './labels';
 import { sessionRefsMigrations } from './sessionRefsMigrations';
 
 export class SqliteSessionRefsStore implements SessionRefsStore {
-  constructor(private readonly db: Database) { migrate(db, 'sessionrefs', sessionRefsMigrations); }
+  constructor(private readonly db: Database, private readonly notify?: (id: string) => void) { migrate(db, 'sessionrefs', sessionRefsMigrations); }
 
   private write<T>(work: () => T): T {
     this.db.exec('SAVEPOINT sessionrefs_write');
@@ -27,19 +27,24 @@ export class SqliteSessionRefsStore implements SessionRefsStore {
   }
 
   commitScan(sessionId: string, changes: RefChanges, checkpoint: SessionRefOffset): void {
-    this.write(() => {
+    const changed = this.write(() => {
+      const changed = this.notify && hasRowChanges(changes) && scanChangesLabels(this.labelsOf(sessionId), changes);
       this.apply(sessionId, changes);
       this.setOffset(sessionId, checkpoint);
+      return changed;
     });
+    if (changed) this.notify?.(sessionId);
   }
 
   private merge(sessionId: string, labels: readonly Label[], handEdit: boolean, source?: 'task-start') {
-    return this.write(() => {
+    const write = this.write(() => {
       const write = externalLabels(this.labelsOf(sessionId), labels, handEdit, this.evidenceOf(sessionId), source);
       this.apply(sessionId, write.changes);
       if (write.evidence) this.setEvidence(sessionId, write.evidence);
-      return write.result;
+      return write;
     });
+    if (hasRowChanges(write.changes)) this.notify?.(sessionId);
+    return write.result;
   }
 
   upsert(sessionId: string, labels: readonly Label[], source?: 'task-start') {
@@ -48,11 +53,13 @@ export class SqliteSessionRefsStore implements SessionRefsStore {
   set(sessionId: string, label: Label) { return this.merge(sessionId, [label], true); }
 
   remove(sessionId: string, ref: string, relation: Relation) {
-    return this.write(() => {
-      const { changes, result } = suppressLabel(this.labelsOf(sessionId), ref, relation, this.evidenceOf(sessionId)?.taskLabels);
-      this.apply(sessionId, changes);
-      return result;
+    const { changes, result } = this.write(() => {
+      const write = suppressLabel(this.labelsOf(sessionId), ref, relation, this.evidenceOf(sessionId)?.taskLabels);
+      this.apply(sessionId, write.changes);
+      return write;
     });
+    if (hasRowChanges(changes)) this.notify?.(sessionId);
+    return result;
   }
 
   labelsOf(sessionId: string): Label[] {
@@ -77,11 +84,13 @@ export class SqliteSessionRefsStore implements SessionRefsStore {
   }
 
   deleteSession(sessionId: string): void {
-    this.write(() => {
-      this.db.prepare('DELETE FROM session_refs WHERE session_id=?').run(sessionId);
+    const removed = this.write(() => {
+      const rows = this.db.prepare('DELETE FROM session_refs WHERE session_id=?').run(sessionId);
       this.db.prepare('DELETE FROM session_ref_evidence WHERE session_id=?').run(sessionId);
       this.db.prepare('DELETE FROM session_ref_scan WHERE session_id=?').run(sessionId);
+      return rows.changes;
     });
+    if (removed) this.notify?.(sessionId);
   }
 
   hasScanned(sessionId: string): boolean {

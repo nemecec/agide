@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { extractRefs, parseRef } from './extractRefs';
+import { extractRefs, parseRef, parseUserRef } from './extractRefs';
 
 const key = 'DEMO-' + 27;
 const url = 'https://desk.atlassian.net/browse/' + key;
@@ -57,4 +57,30 @@ it('normalises pull request and Jira browse URLs with suffixes', () => {
   expect(parseRef(browse), 'normalises the browse filter').toEqual({ kind: 'jira', key });
   expect(extractRefs(browse), 'extracts the browse link').toEqual([{ kind: 'jira', key }]);
   expect(extractRefs('word_' + key), 'underscore belongs to the preceding word').toEqual([]);
+});
+
+const typedSpellings = [link + '/', link.replace('github.com', 'GitHub.com'), link.replace('https:', 'HTTPS:')];
+
+it.each(typedSpellings)('parseRef refuses the typed spelling %s of a pull request URL', value => {
+  expect(parseRef(value)).toBeUndefined();
+});
+
+it.each(typedSpellings)('parseUserRef normalises the typed spelling %s of a pull request URL', value => {
+  expect(parseUserRef(value)).toEqual(pr);
+  expect(extractRefs(value), 'text extraction does not read the whole value').toEqual([]);
+});
+
+it.each([link + '//', link.slice(0, -2), link.replace('github.com', 'github.com.evil.example'), link.replace('https:', 'http:')])(
+  'parseUserRef refuses the malformed pull request URL %s', value => {
+    expect(parseUserRef(value)).toBeUndefined();
+  },
+);
+
+it('parseUserRef returns what parseRef returns for every input that parseRef accepts', () => {
+  const accepted = [short, ' ' + link + ' ', link + '/files', link + '/commits/abc123', link + '?diff=split', link + '#discussion_r42',
+    key, key.toLowerCase(), url, url + '?focusedCommentId=3', 'RFC-' + 42];
+  for (const text of accepted) {
+    expect(parseRef(text), 'parseRef accepts ' + text).toBeDefined();
+    expect(parseUserRef(text), 'parseUserRef on ' + text).toEqual(parseRef(text));
+  }
 });

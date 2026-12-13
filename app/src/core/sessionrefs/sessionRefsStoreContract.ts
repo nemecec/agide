@@ -9,12 +9,46 @@ const ref = 'group/project#4';
 const base: Label = { refKind: 'pr', refKey: ref, relation: 'mentioned', addedBy: 'scan',
   suppressed: false, inUserMessage: false, firstSeenAt: '2026-01-01' };
 
-export function describeSessionRefsStoreContract(name: string, make: () => { store: SessionRefsStore; close(): void }): void {
+export function describeSessionRefsStoreContract(name: string, make: (notify: (id: string) => void) => { store: SessionRefsStore; close(): void }): void {
   describe(name, () => {
     let store: SessionRefsStore;
     let close: () => void;
-    beforeEach(() => { ({ store, close } = make()); });
+    let notifications: { id: string; rows: Label[]; offset?: number }[];
+    beforeEach(() => {
+      notifications = [];
+      ({ store, close } = make(id => {
+        const offset = store.offsetOf(id);
+        notifications.push({ id, rows: store.labelsOf(id), ...(offset && { offset: offset.offset }) });
+      }));
+    });
     afterEach(() => close());
+
+    it('notifies once after committing changed rows and skips unchanged writes', () => {
+      const checkpoint = { path: '/test/one', offset: 8, mtimeMs: 1 };
+      const scan = { removed: [], updated: [base] };
+      store.commitScan('s', scan, checkpoint);
+      store.commitScan('s', scan, checkpoint);
+      store.commitScan('s', { removed: [base], updated: [base] }, checkpoint);
+      store.commitScan('s', { removed: [], updated: [] }, { ...checkpoint, offset: 9 });
+      store.upsert('s', [base]);
+      store.upsert('s', [{ ...base, addedBy: 'agent' }]);
+      store.set('s', base);
+      store.set('s', base);
+      store.remove('s', ref, 'review');
+      store.remove('s', ref, 'mentioned');
+      store.remove('s', ref, 'mentioned');
+      store.deleteSession('s');
+      store.deleteSession('s');
+      store.setOffset('other', checkpoint);
+      store.deleteSession('other');
+      expect(notifications).toEqual([
+        { id: 's', rows: [base], offset: 8 },
+        { id: 's', rows: [{ ...base, addedBy: 'agent' }], offset: 9 },
+        { id: 's', rows: [{ ...base, addedBy: 'user' }], offset: 9 },
+        { id: 's', rows: [{ ...base, addedBy: 'user', suppressed: true }], offset: 9 },
+        { id: 's', rows: [] },
+      ]);
+    });
 
     it('merges evidence by strength and preserves first appearance and user text', () => {
       for (const addedBy of ['scan', 'agent', 'pr_link', 'user'] as const) {

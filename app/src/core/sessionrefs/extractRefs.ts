@@ -13,7 +13,8 @@ const number = '[0-9]{1,9}';
 const coordinates = '(' + component + ')/(' + component + ')';
 const github = 'https://github\\.com/';
 const queryOrFragment = '(?:[?#][^\\s<>"\x27`()]*)?';
-const prUrl = github + coordinates + '/pull/(' + number + ')(?:/files|/commits/[0-9a-fA-F]+)?' + queryOrFragment;
+const prPath = coordinates + '/pull/(' + number + ')(?:/files|/commits/[0-9a-fA-F]+)?';
+const prUrl = github + prPath + queryOrFragment;
 const shortPr = coordinates + '#(' + number + ')';
 const left = '(?<![^\\s(\\[{"\'=<,])[`*]{0,3}';
 const stop = new Set(['UTF', 'ISO', 'SHA', 'CVE', 'RFC', 'HTTP', 'HTTPS', 'ASCII', 'IEC', 'IEEE']);
@@ -32,6 +33,8 @@ function pattern(plainJira: boolean): RegExp {
 const all = pattern(true);
 const urlsOnlyForJira = pattern(false);
 const wholePr = new RegExp('^(?:' + prUrl + '|' + shortPr + ')$');
+const githubPrefix = new RegExp('^' + github, 'i');
+const wholeTypedPrPath = new RegExp('^' + prPath + '/?' + queryOrFragment + '$');
 const wholeJira = new RegExp('^(?:' + jiraSite + '(' + jiraKey + ')' + queryOrFragment + '|(' + jiraKey + '))$', 'i');
 
 export function parseRef(input: string): Reference | undefined {
@@ -41,6 +44,14 @@ export function parseRef(input: string): Reference | undefined {
   const ticket = wholeJira.exec(value);
   const key = ticket?.[1] ?? ticket?.[2];
   if (key) return { kind: 'jira', key: key.toUpperCase() };
+}
+
+/** The reference grammar for what a user types or pastes: `parseRef` plus a trailing slash and any case in the scheme and host of a pull request URL. */
+export function parseUserRef(input: string): Reference | undefined {
+  const value = input.trim();
+  const prefix = githubPrefix.exec(value);
+  const match = prefix && wholeTypedPrPath.exec(value.slice(prefix[0].length));
+  return match ? pull(match[1]!, match[2]!, match[3]!) : parseRef(value);
 }
 
 export function parseTranscriptJira(input: string, projectKeys: readonly string[] = []): Reference | undefined {

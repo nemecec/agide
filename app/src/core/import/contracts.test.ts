@@ -61,6 +61,7 @@ function* invalidValues(value: unknown, path: string): Generator<[string, unknow
   } else if (Array.isArray(value)) {
     let limit = /\.(places|sources|sourceIds|profiles|imports|leafIds)$/.test(path) ? 20000 : 200;
     if (path.endsWith('.warnings')) limit = 12000;
+    if (/^session_label\w* result\.labels$/.test(path)) limit = 2 * REFS_PER_SESSION;
     if (['import_preview input.items', 'import_run input.items', 'import_run result.importIds', 'import.jobs_changed.importIds'].includes(path)) limit = 2000;
     yield [path + ' length', Array(limit + 1).fill(value[0])];
     for (const [field, invalid] of invalidValues(value[0], path + '[0]')) yield [field, [invalid]];
@@ -142,7 +143,8 @@ it('keeps command limits and union results at the boundary', () => {
   expect(accepts('import_run', { ...samples.import_run[0], items: [{ ...item, sessionId: 'session_1' }] }), 'enqueue accepts safe session ids').toBe(true);
   expect(accepts('import_place_remove', { placeId: 'a'.repeat(129) }), 'place id length limit').toBe(false);
   expect(accepts('import_place_remove', { placeId: 'a'.repeat(128) }), 'place id at the length limit').toBe(true);
-  expect(IMPORT_RESULTS.session_labels_get.safeParse({ labels: Array(201).fill(label) }).success, 'stored reference limit').toBe(false);
+  expect(IMPORT_RESULTS.session_labels_get.safeParse({ labels: Array(2 * REFS_PER_SESSION + 1).fill(label) }).success, 'stored reference ceiling').toBe(false);
+  expect(IMPORT_RESULTS.session_labels_get.safeParse({ labels: Array(2 * REFS_PER_SESSION).fill(label) }).success, 'stored reference ceiling holds').toBe(true);
   expect(IMPORT_RESULTS.session_label_add.safeParse({ applied: true, labels: Array(21).fill(label) }).success, 'response can include labels added by the user').toBe(true);
   expect(IMPORT_RESULTS.import_candidates.safeParse({ firstCursor, cursor: firstCursor, items: [{ ...candidate, titleFrom: 'prompt', title: 'x'.repeat(121) }] }).success, 'first prompt title limit').toBe(false);
   expect(IMPORT_RESULTS.import_places_get.safeParse({ places: [{ ...place, removed: true }] }).success, 'removed places stay out of the list').toBe(false);

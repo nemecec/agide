@@ -1,4 +1,5 @@
 import { NewSessionDialog } from './NewSessionDialog';
+import { LabelsDialog } from './labels/LabelsDialog';
 import { ImportDialog } from './import/ImportDialog';
 import { NewTaskDialog } from './NewTaskDialog';
 import { SettingsPanel } from './SettingsPanel';
@@ -13,7 +14,7 @@ export function DialogHost() {
   useViewSuspension(dialog !== null);
   if (dialog === null) return null;
   return (
-    <DialogFrame key={dialog.kind} onClose={closeDialog}>
+    <DialogFrame key={dialog.kind === 'session-labels' ? dialog.kind + dialog.sessionId : dialog.kind} onClose={closeDialog}>
       {body(dialog)}
     </DialogFrame>
   );
@@ -21,6 +22,8 @@ export function DialogHost() {
 
 function body(dialog: NonNullable<ReturnType<typeof useDialog>>) {
   switch (dialog.kind) {
+    case 'session-labels':
+      return <LabelsDialog sessionId={dialog.sessionId} title={dialog.title} onClose={closeDialog} />;
     case 'import-sessions':
       return <ImportDialog onClose={closeDialog} />;
     case 'new-session':

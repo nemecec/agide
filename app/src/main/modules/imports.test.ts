@@ -17,6 +17,8 @@ import { importFixture } from '../../core/import/worker/importFixture.testkit';
 import { FakeSessionService } from '../../core/session/FakeSessionService';
 import { openStore } from '../../core/store/index';
 import { InMemoryTreeService } from '../../core/tree/InMemoryTreeService';
+import { MemorySessionRefsStore } from '../../core/sessionrefs';
+import { createSessionLabelHandlers } from './sessionLabels';
 import * as imports from './imports';
 import * as profiles from './profile';
 
@@ -34,7 +36,10 @@ async function rig() {
   const sourceHandlers = { ...notBuiltHandlers(IMPORT_COMMANDS), import_places_get: vi.fn(() => ({ places: [] })), dispose: vi.fn() };
   const deps = {
     profile: profile.service, tree, sessions, home, fs: sources.fs,
-    refs: { scanTranscript: sources.deps.scanRefs, projectKeys: sources.deps.projectKeys },
+    refs: {
+      labelHandlers: createSessionLabelHandlers(new MemorySessionRefsStore(), tree, sessions),
+      scanTranscript: sources.deps.scanRefs, projectKeys: sources.deps.projectKeys,
+    },
     createSessionWithLeaf: vi.fn(async () => ({ sessionId: 'session', leafId: 'leaf', status: 'exited' as const })),
     createSources: () => ({ ...sources.sources, sourceHandlers }),
   };
@@ -50,7 +55,7 @@ it('registers sources and imports, leaves later commands staged, and disposes re
     expect(await f.commands.invoke('import_places_get', {}, ui)).toEqual({ ok: true, value: { places: [] } });
     expect(await f.commands.invoke('import_log', {}, ui)).toEqual({ ok: true, value: { rows: [] } });
     expect(await f.commands.invoke('import_targets', {}, ui)).toMatchObject({ ok: true, value: { profiles: [{ own: true }] } });
-    expect(await f.commands.invoke('session_refs_find', {}, ui)).toMatchObject({ ok: false, error: { code: 'not_built' } });
+    expect(await f.commands.invoke('session_refs_find', {}, ui)).toEqual({ ok: true, value: { leafIds: [] } });
     expect(f.sourceHandlers.import_places_get).toHaveBeenCalledOnce();
   } finally { await handle.dispose?.(); }
   expect(f.commands.get('import_run'), 'import commands removed').toBeUndefined();
@@ -68,7 +73,7 @@ it('disables import commands for a newer database and keeps the remaining regist
       expect(await f.commands.invoke(id, {}, ui)).toMatchObject({ ok: false, error: { code: 'refused', details: { reason: 'newer_schema' }, message: expect.stringContaining('Import is off in this build') } });
     }
     expect(await f.commands.invoke('profile_list', {}, ui)).toMatchObject({ ok: true });
-    expect(await f.commands.invoke('session_refs_find', {}, ui)).toMatchObject({ ok: false, error: { code: 'not_built' } });
+    expect(await f.commands.invoke('session_refs_find', {}, ui)).toEqual({ ok: true, value: { leafIds: [] } });
     expect(f.sourceHandlers.import_places_get).not.toHaveBeenCalled();
   } finally { await handle.dispose?.(); }
 });

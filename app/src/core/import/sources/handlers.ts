@@ -1,5 +1,6 @@
 import { isAbsolute, relative, sep } from 'node:path';
 import type { z } from 'zod';
+import { matchesText } from '../../text/matchesText';
 import type { IMPORT_RESULTS } from '../schemas';
 import { CommandError, type CommandContext } from '../../commands/types';
 import { normalizeCandidateCursor } from '../candidateCursor';
@@ -11,8 +12,6 @@ import { createImportPlacesStore } from './places';
 import { createTranscriptScanner } from './scanner';
 import { createScanSnapshots } from './scanSnapshots';
 import type { SourceHandlerDeps } from './types';
-
-export const matchesText = (haystack: string, needle = ''): boolean => haystack.toLowerCase().includes(needle.trim().toLowerCase());
 
 const cursorOf = (c: ImportCandidate): string => c.lastActiveAt + '|' + c.sessionId;
 

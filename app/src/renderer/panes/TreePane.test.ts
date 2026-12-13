@@ -25,8 +25,8 @@ afterEach(async () => {
   document.body.replaceChildren();
 });
 
-async function show(nodes: TreeNode[]): Promise<void> {
-  fake = installFakeApi({ ui_list_surface_types: { surfaceTypes: [] }, ui_remove_node: {}, swarm_list: { swarms: [] }, agents_list: { agents: [], waitingSessions: [], settings: {} } });
+async function show(nodes: TreeNode[], responders: Record<string, unknown> = {}): Promise<void> {
+  fake = installFakeApi({ ui_list_surface_types: { surfaceTypes: [] }, ui_remove_node: {}, swarm_list: { swarms: [] }, agents_list: { agents: [], waitingSessions: [], settings: {} }, ...responders });
   rendered = await render(createElement(TreePane, { nodes, loaded: true, onOpen: () => undefined }));
   await flush();
 }
@@ -113,6 +113,28 @@ describe('TreePane: renaming', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('keeps the original title when the escaped rename field is accepted without edits', async () => {
+    await show([folder('f', 'Sample\u202e')]);
+    await menuEntry('Sample', 'Rename');
+    expect(renameBox()!.closest<HTMLElement>('[role=treeitem]')!.draggable, 'the rename box disables dragging').toBe(false);
+    expect(renameBox()!.value).toBe('Sample\\u{202E}');
+    await key(renameBox()!, 'Enter');
+    expect(fake.invoke.mock.calls.filter(([id]) => id === 'ui_rename_node')).toEqual([]);
+  });
+
+  it('opens the path to a new child after clearing a filter that expanded its ancestors', async () => {
+    const nodes = [folder('top', 'Top'), folder('inside', 'Inside', 'top'), leaf('match', 'Match', 'inside')];
+    const answer = await showWithNoteCommand(nodes, { session_refs_find: { leafIds: ['match'] } });
+    useFakeTimers();
+    await type(rendered!.container.querySelector('input')!, 'Match');
+    await runTimers();
+    await menuEntry('Inside', 'New Note');
+    const fresh = leaf('fresh', 'New note', 'inside');
+    await showNodes([...nodes, fresh]);
+    await answer(fresh);
+    expect(rowOf(renameBox()), 'the new child is visible and starts renaming').toBe('New note');
   });
 
   it('keeps a rename box that opens while the tree still moves the focus after the rename before it', async () => {
@@ -382,4 +404,30 @@ describe('TreePane: showing a node that is asked for', () => {
     expect(row('Sign in').getAttribute('aria-selected'), 'the leaf shows and is selected').toBe('true');
     expect(row('Set up').getAttribute('aria-expanded'), 'its folder is open').toBe('true');
   });
+});
+
+it('checks the Labels command before opening the dialog for a session leaf', async () => {
+  const { currentDialog, closeDialog } = await import('../dialogs/dialogStore');
+  await show([leaf('n', 'Sample\u202e', null, 'claude-session')], { session_summary_get: null, session_labels_get: { labels: [] }, note_backlinks: { notes: [] } });
+  const open = async () => {
+    await act(async () => { row('Sample').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })); });
+    const entry = [...document.querySelectorAll<HTMLElement>('[role=menuitem]')].find(e => e.textContent === 'Labels…');
+    expect(entry, 'the session menu offers Labels').toBeDefined();
+    await act(async () => entry!.click());
+  };
+  try {
+    expect(row('Sample').textContent).toContain('Sample\\u{202E}');
+    fake.respond('session_labels_open', { ok: false, error: { message: 'Session missing' } });
+    await open();
+    expect(currentDialog()).toBeNull();
+    expect(rendered!.container.querySelector('.tree-error')?.textContent).toContain('Session missing');
+    fake.respond('session_labels_open', () => Promise.reject(new Error('Connection closed')));
+    await open();
+    expect(currentDialog()).toBeNull();
+    expect(rendered!.container.querySelector('.tree-error')?.textContent).toContain('Connection closed');
+    fake.respond('session_labels_open', { opened: true });
+    await open();
+    expect(fake.invoke).toHaveBeenCalledWith('session_labels_open', { nodeId: 'n' });
+    expect(currentDialog()).toEqual({ kind: 'session-labels', sessionId: 's-n', title: 'Sample\u202e' });
+  } finally { closeDialog(); }
 });

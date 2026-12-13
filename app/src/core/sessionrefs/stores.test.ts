@@ -4,10 +4,10 @@ import { MemorySessionRefsStore } from './MemorySessionRefsStore';
 import { SqliteSessionRefsStore } from './SqliteSessionRefsStore';
 import { describeSessionRefsStoreContract } from './sessionRefsStoreContract';
 
-describeSessionRefsStoreContract('memory', () => ({ store: new MemorySessionRefsStore(), close() {} }));
-describeSessionRefsStoreContract('sqlite', () => {
+describeSessionRefsStoreContract('memory', notify => ({ store: new MemorySessionRefsStore(notify), close() {} }));
+describeSessionRefsStoreContract('sqlite', notify => {
   const db = openStore(':memory:');
-  return { store: new SqliteSessionRefsStore(db), close: () => db.close() };
+  return { store: new SqliteSessionRefsStore(db, notify), close: () => db.close() };
 });
 
 it('registers the profile migration and enforces row identity and checks', () => {

@@ -147,3 +147,35 @@
     display: none;
   }
 }
+
+.tree-filter-bar {
+  display: grid;
+  gap: var(--agide-space-1);
+  padding: var(--agide-space-2);
+  color: var(--agide-text-secondary);
+}
+
+.tree-filter-reference,
+.tree-filter-relations,
+.session-label-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--agide-space-1);
+}
+
+.tree-filter-reference > .ui-field {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.tree-item .session-ref-chip {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 18px;
+}
+
+.session-label-list li > span {
+  overflow-wrap: anywhere;
+}

@@ -13,7 +13,7 @@ const state = z.enum(['pending', 'running', 'imported', 'failed', 'cancelled']);
 const error = z.enum(['not_found', 'folder_gone', 'already_in_target', 'source_changed', 'too_large', 'link_refused', 'unavailable_target', 'invalid_id', 'copy_failed']);
 const relation = z.enum(['created', 'mentioned', 'review']);
 const count = z.number().int().nonnegative();
-const unpagedListMax = 20_000;
+export const unpagedListMax = 20_000;
 const empty = z.strictObject({});
 const cursor = text.optional();
 const next = text.optional();
@@ -105,7 +105,7 @@ export const labelSchema = z.discriminatedUnion('refKind', [
   z.strictObject({ ...labelFields, refKind: z.literal('pr'), refKey: z.string().regex(/^[a-z0-9_.-]{1,100}\/[a-z0-9_.-]{1,100}#[0-9]{1,9}$/), relation }),
   z.strictObject({ ...labelFields, refKind: z.literal('jira'), refKey: z.string().regex(jiraKey), relation: z.enum(['created', 'mentioned']) }),
 ]);
-const labels = z.strictObject({ labels: z.array(labelSchema).max(REFS_PER_SESSION) });
+const labels = z.strictObject({ labels: z.array(labelSchema).max(2 * REFS_PER_SESSION) });
 const ref = text.min(1);
 const labelRef = ref.refine(value => jiraKey.test(value) || pullRequestRef.test(value), 'Enter a Jira key or a pull request.');
 const labelEdit = z.strictObject({ sessionId, ref: labelRef, relation }).refine(edit => edit.relation !== 'review' || pullRequestRef.test(edit.ref), {

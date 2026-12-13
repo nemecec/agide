@@ -59,6 +59,14 @@ it('requires a link record and an actual creation call in either order', () => {
   }
 });
 
+it('indexes a pull request URL record under the transcript URL grammar', () => {
+  const record = (prUrl: string) => JSON.stringify({ type: 'pr-link', prUrl });
+  expect(scan(record(url))).toMatchObject([{ refKey: short.toLowerCase(), relation: 'mentioned' }]);
+  for (const spelling of [url + '/', url.replace('github.com', 'GitHub.com'), url.replace('https:', 'HTTPS:')]) {
+    expect(scan(record(spelling)), 'no label from ' + spelling).toEqual([]);
+  }
+});
+
 it('counts plain Jira keys only in typed text or a Jira tool exchange and counts Jira URLs in other content', () => {
   expect(scan(user(ticket))).toMatchObject([{ refKey: ticket, inUserMessage: true }]);
   expect(scan(assistant([{ type: 'text', text: ticket }]), use('Read', { path: ticket }), result(ticket))).toEqual([]);

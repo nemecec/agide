@@ -15,6 +15,7 @@ import { claudeConfigDirOf, profilePaths, readClaudeLocation, type ProfileServic
 import { projectFolderOf, type SessionService } from '../../core/session/index';
 import type { TreeService } from '../../core/tree/index';
 import type { ModuleContext, ModuleHandle } from '../context';
+import type { SessionLabelHandlers } from './sessionLabels';
 import type { SessionModuleHandle } from './session';
 
 export interface ImportSourceBindings extends ImportSources {
@@ -26,7 +27,11 @@ export interface ImportsDeps {
   tree: TreeService;
   sessions: SessionService;
   createSessionWithLeaf: SessionModuleHandle['createSessionWithLeaf'];
-  refs: { scanTranscript: ImportWorkerDeps['scanRefs']; projectKeys: ImportWorkerDeps['projectKeys'] };
+  refs: {
+    labelHandlers: SessionLabelHandlers;
+    scanTranscript: ImportWorkerDeps['scanRefs'];
+    projectKeys: ImportWorkerDeps['projectKeys'];
+  };
   home?: string;
   fs?: ClaudeFs;
   now?: () => number;
@@ -46,9 +51,10 @@ export function importSources(inputs: SourceHandlerDeps): ImportSourceBindings {
   };
 }
 
-function disabled(ctx: ModuleContext, error: ImportLogOpenError): ModuleHandle<undefined> {
+function disabled(ctx: ModuleContext, error: ImportLogOpenError, labelHandlers: SessionLabelHandlers): ModuleHandle<undefined> {
   const fail = () => { throw new CommandError('refused', error.message, { reason: error.reason }); };
-  const handlers = { ...notBuiltHandlers(IMPORT_COMMANDS), ...Object.fromEntries(Object.keys(IMPORT_COMMANDS).filter(id => id.startsWith('import_')).map(id => [id, fail])) };
+  const unavailable = Object.keys(IMPORT_COMMANDS).filter(id => id.startsWith('import_')).map(id => [id, fail]);
+  const handlers = { ...notBuiltHandlers(IMPORT_COMMANDS), ...Object.fromEntries(unavailable), ...labelHandlers };
   return { service: undefined, dispose: registerImportCommands(ctx.commands, handlers) };
 }
 
@@ -62,7 +68,7 @@ export function init(ctx: ModuleContext, options: ImportsDeps): ModuleHandle<und
   try {
     log = openImportLog(root, () => new Date(now()));
   } catch (error) {
-    if (error instanceof ImportLogOpenError) return disabled(ctx, error);
+    if (error instanceof ImportLogOpenError) return disabled(ctx, error, options.refs.labelHandlers);
     throw error;
   }
 
@@ -142,7 +148,8 @@ export function init(ctx: ModuleContext, options: ImportsDeps): ModuleHandle<und
       },
     });
     const sourceHandlers = deps.sourceHandlers;
-    unregister = registerImportCommands(ctx.commands, { ...notBuiltHandlers(IMPORT_COMMANDS), ...sourceHandlers, ...ownHandlers,
+    unregister = registerImportCommands(ctx.commands, {
+      ...notBuiltHandlers(IMPORT_COMMANDS), ...sourceHandlers, ...ownHandlers, ...options.refs.labelHandlers,
       async import_candidates(input, context) {
         if (process.env.AGIDE_HIDDEN === '1') {
           const hooks = (globalThis as { __agideTestHooks?: { beforeCandidateScan?: (signal?: AbortSignal) => Promise<void> } }).__agideTestHooks;

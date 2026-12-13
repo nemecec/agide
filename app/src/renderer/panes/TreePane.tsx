@@ -8,9 +8,16 @@ import {
   type ItemInstance,
 } from '@headless-tree/core';
 import { useTree } from '@headless-tree/react';
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from 'react';
+import { flushSync } from 'react-dom';
 import { SURFACE_BROWSER_TAB, SURFACE_CLAUDE_SESSION, SURFACE_MOUNT, SURFACE_PROFILE_SETUP } from '../../core/surfaces/types';
 import type { NodeId, TreeNode } from '../../core/tree/types';
+import { summaryTextOf } from '../../core/summary/summaryText';
+import { createTreeFilter } from './tree/filter/treeFilterStore';
+import { TreeFilterBar } from './tree/filter/TreeFilterBar';
+import { useFilterExpansion } from './tree/filter/useFilterExpansion';
+import { visibleChildren } from './tree/filter/visibleChildren';
+import { useMounted } from '../dialogs/import/useMounted';
 import { api } from '../api';
 import { openDialog } from '../dialogs/dialogStore';
 import { startNewSession } from '../dialogs/newSession';
@@ -48,6 +55,7 @@ const INDENT = 14;
 const ROW_INSET = 4;
 /** Disclosure slot, icon slot and the two gaps between them and the title. */
 const TITLE_OFFSET = 16 + 6 + 16 + 6;
+const INTERACTIVE_CONTROLS = 'button, a[href], input, textarea, select, [contenteditable], [role=button], [role=menuitem]';
 
 /** A new node to rename once it shows, and the element that had the focus when the user asked for the node. */
 interface RenameRequest {
@@ -66,6 +74,16 @@ interface TreePaneProps {
 /** Task tree. Every change goes through the command registry; the tree on screen follows `tree.*` events. */
 export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
   const index = useMemo(() => indexTree(nodes), [nodes]);
+  const mounted = useMounted();
+  const [filter] = useState(createTreeFilter);
+  const { active, leafIds, folderText, resultCriteria } = useSyncExternalStore(filter.subscribe, filter.snapshot);
+  const children = useMemo(() => visibleChildren(index, leafIds, folderText), [index, leafIds, folderText]);
+  const expansion = useFilterExpansion(leafIds === null ? null : children, resultCriteria);
+  useEffect(filter.mount, [filter]);
+  useLayoutEffect(() => filter.refresh(), [filter, index]);
+  const clearForAction = useCallback(() => {
+    if (filter.snapshot().active) flushSync(filter.clear);
+  }, [filter]);
   const indexRef = useRef<TreeIndex>(index);
   indexRef.current = index;
 
@@ -78,33 +96,41 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
   useEffect(() => {
     void api()
       .invoke<{ surfaceTypes: SurfaceTypeInfo[] }>('ui_list_surface_types')
-      .then((result) => result.ok && setSurfaceTypes(result.value.surfaceTypes));
-  }, []);
+      .then((result) => mounted.current && result.ok && setSurfaceTypes(result.value.surfaceTypes));
+  }, [mounted]);
 
   const run = useCallback(async <T,>(command: string, input: unknown): Promise<T | undefined> => {
-    const result = await api().invoke<T>(command, input);
-    if (result.ok) {
-      setError(null);
-      return result.value;
+    try {
+      const result = await api().invoke<T>(command, input);
+      if (!mounted.current) return;
+      if (result.ok) {
+        setError(null);
+        return result.value;
+      }
+      setError(result.error.message);
+    } catch (reason) {
+      if (mounted.current) setError(reason instanceof Error ? reason.message : 'The command failed.');
     }
-    setError(result.error.message);
     return undefined;
-  }, []);
+  }, [mounted]);
 
   const tree = useTree<TreeNode>({
+    ...expansion,
     rootItemId: ROOT_ID,
-    getItemName: (item) => item.getItemData().title,
+    getItemName: (item) => summaryTextOf(item.getItemData().title, 4096),
     isItemFolder: (item) => item.getItemData().kind === 'folder',
     indent: INDENT,
-    canReorder: true,
+    canReorder: !active,
+    canDrag: () => !filter.snapshot().active,
     onPrimaryAction: (item) => onOpen(item.getId()),
     dataLoader: {
       getItem: (id) => (id === ROOT_ID ? ROOT_ENTRY : (indexRef.current.byId.get(id) ?? ROOT_ENTRY)),
-      getChildren: (id) => [...(indexRef.current.childIds.get(id) ?? [])],
+      getChildren: (id) => [...(children.get(id) ?? [])],
     },
     canDrop: (items, target) =>
-      items.every((item) => !isWithin(indexRef.current, target.item.getId(), item.getId())),
+      !filter.snapshot().active && items.every((item) => !isWithin(indexRef.current, target.item.getId(), item.getId())),
     onDrop: async (items, target) => {
+      if (filter.snapshot().active) return;
       const parentId = target.item.getId() === ROOT_ID ? null : target.item.getId();
       const start = 'insertionIndex' in target ? target.insertionIndex : undefined;
       let offset = 0;
@@ -120,7 +146,7 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
     },
     canRename: () => true,
     onRename: (item, value) => {
-      if (value.trim() && value.trim() !== item.getItemData().title) {
+      if (value.trim() && value.trim() !== item.getItemName()) {
         void run('ui_rename_node', { nodeId: item.getId(), title: value });
       }
     },
@@ -157,27 +183,37 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
     [startRenaming],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     tree.rebuildTree();
+    const items = tree.getItems();
+    if (!items.some(item => item.isFocused())) items[0]?.setFocused();
     const request = pendingRename.current;
     if (request && index.byId.has(request.id)) {
       pendingRename.current = null;
       startRenaming(request);
     }
-  }, [tree, index, startRenaming]);
+  }, [tree, index, children, expansion.state.expandedItems, startRenaming]);
+
+  const expandPath = useCallback((folderId: NodeId | null) => {
+    for (let id = folderId; id !== null; id = indexRef.current.byId.get(id)?.parentId ?? null) {
+      const folder = tree.getItemInstance(id);
+      if (!folder.isExpanded()) folder.expand();
+    }
+  }, [tree]);
 
   useEffect(
     () =>
       api().subscribe((event) => {
         if (event.type !== 'ui.focus_node') return;
+        if (filter.snapshot().active && !tree.getItems().some(item => item.getId() === event.nodeId)) clearForAction();
         // A node that is asked for shows: the folders above it open.
-        for (let parent = indexRef.current.byId.get(event.nodeId)?.parentId; parent; parent = indexRef.current.byId.get(parent)?.parentId) tree.getItemInstance(parent).expand();
+        expandPath(indexRef.current.byId.get(event.nodeId)?.parentId ?? null);
         const item = tree.getItemInstance(event.nodeId);
         item.setFocused();
         tree.setSelectedItems([event.nodeId]);
         onOpen(event.nodeId);
       }),
-    [tree, onOpen],
+    [tree, onOpen, filter, clearForAction, expandPath],
   );
 
   const parentFor = (target: ItemInstance<TreeNode> | null): NodeId | null => {
@@ -188,9 +224,10 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
 
   const create = useCallback(
     async (parentId: NodeId | null, kind: 'folder' | { surfaceType: string; label: string }) => {
+      clearForAction();
       pendingRename.current = null;
       const focus = document.activeElement;
-      if (parentId) tree.getItemInstance(parentId).expand();
+      expandPath(parentId);
       const where = parentId === null ? {} : { parentId };
       const title = kind === 'folder' ? 'New folder' : `New ${kind.label.toLowerCase()}`;
       if (kind !== 'folder' && kind.surfaceType === SURFACE_CLAUDE_SESSION && parentId !== null) {
@@ -215,7 +252,7 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
         renameWhenShown({ id: leaf.id, focus });
       }
     },
-    [run, tree, onOpen, renameWhenShown],
+    [run, onOpen, renameWhenShown, clearForAction, expandPath],
   );
 
   const remove = useCallback(
@@ -233,8 +270,8 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
     const parentId = parentFor(target);
     const entries: MenuEntry[] = [
       { label: 'New folder', icon: ACTION_ICONS['new-folder'].icon, run: () => void create(parentId, 'folder') },
-      { label: 'New task…', icon: ACTION_ICONS['new-task'].icon, run: () => openDialog({ kind: 'new-task', parentFolderId: parentId }) },
-      { label: 'New swarm…', icon: ACTION_ICONS['new-swarm'].icon, run: () => openDialog({ kind: 'new-swarm', parentFolderId: parentId }) },
+      { label: 'New task…', icon: ACTION_ICONS['new-task'].icon, run: () => { clearForAction(); openDialog({ kind: 'new-task', parentFolderId: parentId }); } },
+      { label: 'New swarm…', icon: ACTION_ICONS['new-swarm'].icon, run: () => { clearForAction(); openDialog({ kind: 'new-swarm', parentFolderId: parentId }); } },
       { label: 'Import sessions…', icon: SURFACE_ICONS.session.icon, run: () => openDialog({ kind: 'import-sessions' }) },
       // A Claude session, a note and a mount belong to a folder: the session's MCP access and the note's and mount's agent scope are that folder.
       ...addMenuTypes(surfaceTypes, parentId).map((type) => ({
@@ -244,6 +281,16 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
       })),
     ];
     if (target) {
+      const node = target.getItemData();
+      if (node.kind === 'leaf' && node.surfaceType === SURFACE_CLAUDE_SESSION) {
+        entries.push({ label: 'Labels…', run: async () => {
+          const result = await run<{ opened: true }>('session_labels_open', { nodeId: node.id });
+          const current = indexRef.current.byId.get(node.id);
+          if (result?.opened && current?.kind === 'leaf' && current.surfaceId === node.surfaceId) {
+            openDialog({ kind: 'session-labels', sessionId: node.surfaceId, title: current.title });
+          }
+        } });
+      }
       entries.push(
         ...swarmMenuEntries(target.getItemData()),
         ...summaryMenuEntries(target.getItemData()),
@@ -266,7 +313,9 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key !== 'Delete' && event.key !== 'Backspace') return;
-    if (event.target instanceof HTMLInputElement) return;
+    const target = event.target;
+    if (!(target instanceof Element) || target.closest(INTERACTIVE_CONTROLS)) return;
+    if (target !== tree.getElement() && !tree.getItems().some((item) => item.getElement() === target)) return;
     const focused = tree.getItems().find((item) => item.isFocused());
     if (focused) {
       event.preventDefault();
@@ -276,9 +325,11 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
 
   return (
     <div className="tree-root" onContextMenu={(event) => openMenu(event, null)} onKeyDown={onKeyDown}>
+      <TreeFilterBar store={filter} />
       <div {...tree.getContainerProps('Task tree')} className="tree-items">
         {tree.getItems().map((item) => {
           const node = item.getItemData();
+          const title = item.getItemName();
           const folder = node.kind === 'folder';
           const level = item.getItemMeta().level;
           const type = node.kind === 'leaf' ? typeLabel(surfaceTypes, node.surfaceType) : undefined;
@@ -286,8 +337,9 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
             <Fragment key={item.getId()}>
               <div
                 {...item.getProps()}
+                {...(active && { draggable: false })}
                 className="tree-item"
-                title={rowTooltip(node.title, type)}
+                title={rowTooltip(title, type)}
                 data-selected={item.isSelected()}
                 data-focused={item.isFocused()}
                 data-drop-target={item.isDragTarget()}
@@ -309,7 +361,7 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
                 {item.isRenaming() ? (
                   <input {...item.getRenameInputProps()} className="tree-rename" aria-label="Rename" />
                 ) : (
-                  <span className="tree-title">{node.title}</span>
+                  <span className="tree-title">{title}</span>
                 )}
                 {node.kind === 'folder' && <SwarmFolderDecorations folderId={node.id} />}
                 {node.kind === 'folder' && <FolderDecorations folderId={node.id} />}

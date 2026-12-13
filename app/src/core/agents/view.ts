@@ -1,3 +1,4 @@
+import { matchesText } from '../text/matchesText';
 import type { AgentOutcome, AgentRecord, OutcomeBasis, TokenUsage } from './types';
 import type { AgentState } from './types';
 
@@ -98,14 +99,13 @@ export interface HistoryFilter {
 
 /** Finished agents (done or failed) that match the filter, newest end first. */
 export function historyOf(views: readonly AgentNodeView[], filter: HistoryFilter = {}): AgentNodeView[] {
-  const text = filter.text?.trim().toLowerCase();
   return views
     .filter((view) => view.state === 'done' || view.state === 'failed')
     .filter((view) => filter.states === undefined || filter.states.includes(view.state))
     .filter((view) => filter.origin === undefined || view.origin === filter.origin)
     .filter((view) => filter.folderIds === undefined || (view.folderId !== undefined && filter.folderIds.includes(view.folderId)))
     .filter((view) => filter.endedSince === undefined || (view.endedAt !== undefined && view.endedAt >= filter.endedSince))
-    .filter((view) => !text || `${view.label} ${view.agentType ?? ''} ${view.summary ?? ''}`.toLowerCase().includes(text))
+    .filter((view) => matchesText(`${view.label} ${view.agentType ?? ''} ${view.summary ?? ''}`, filter.text))
     .sort((a, b) => (b.endedAt ?? '').localeCompare(a.endedAt ?? ''));
 }
 

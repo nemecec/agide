@@ -116,7 +116,7 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   const extensions = keep(extensionsModule.init(ctx, { tree, profile, inbox, browser }));
   const agents = keep(agentsModule.init(ctx, { tree, sessions, inbox, profile, launch }));
   const refs = sessionRefsModule.init(ctx, {
-    sessions, profile, launch,
+    sessions, profile, launch, tree,
     startedByTask: (id): boolean => tasks.startedBy(id) !== undefined,
   });
   const tasks = keep(tasksModule.init(ctx, { tree, sessions, profile, permissions, inbox, browser, launch, agents, labels: refs.service }));

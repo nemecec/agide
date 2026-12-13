@@ -1,4 +1,5 @@
-import { REFS_PER_SESSION, type Label, TASK_SOURCES_PER_SESSION, type RefScanEvidence, type RefWriteResult, type Relation } from '../import/types';
+import { isDeepStrictEqual } from 'node:util';
+import { REFS_PER_SESSION, type Label, type RefChanges, TASK_SOURCES_PER_SESSION, type RefScanEvidence, type RefWriteResult, type Relation } from '../import/types';
 import { parseRef } from './extractRefs';
 
 const strengths = { scan: 0, agent: 1, pr_link: 2, user: 3 };
@@ -80,11 +81,23 @@ export class LabelRows {
   }
 }
 
+export function hasRowChanges(changes: RefChanges): boolean {
+  return changes.removed.length > 0 || changes.updated.length > 0;
+}
+
+// A rebuild may remove a row and put the same row back in one commit.
+export function scanChangesLabels(before: readonly Label[], changes: RefChanges): boolean {
+  const rows = new Map(before.map(row => [labelId(row), row]));
+  for (const row of changes.removed) rows.delete(labelId(row));
+  for (const row of changes.updated) rows.set(labelId(row), row);
+  return !isDeepStrictEqual(before, [...rows.values()]);
+}
+
 export function changesSince(before: readonly Label[], rows: Map<string, Label>, removed: ReadonlySet<string>) {
   const originals = new Map(before.map(row => [labelId(row), row]));
   return {
     removed: before.filter(row => removed.has(labelId(row)) || !rows.has(labelId(row))),
-    updated: [...rows.values()].filter(row => removed.has(labelId(row)) || originals.get(labelId(row)) !== row),
+    updated: [...rows.values()].filter(row => removed.has(labelId(row)) || !isDeepStrictEqual(originals.get(labelId(row)), row)),
   };
 }
 

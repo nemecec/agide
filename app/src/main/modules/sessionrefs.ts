@@ -14,9 +14,12 @@ import { inspectTranscript } from '../../core/sessionrefs/tailerFiles';
 import { drainOnQuit } from '../../core/sessionrefs/quitScan';
 import { databaseFile } from '../../core/store';
 import type { QuitScan } from '../../core/sessionrefs/quitScan';
+import type { TreeService } from '../../core/tree/types';
 import type { ModuleContext } from '../context';
+import { createSessionLabelHandlers } from './sessionLabels';
 
 interface SessionRefsDeps {
+  tree: TreeService;
   profile: ProfileService;
   sessions: SessionService;
   launch?: LaunchContributors;
@@ -64,7 +67,8 @@ export function transcriptCandidate(root: string, path: string, id: string): str
 
 export function init(ctx: ModuleContext, deps: SessionRefsDeps) {
   const { sessions, profile } = deps;
-  const store = new SqliteSessionRefsStore(ctx.db);
+  const store = new SqliteSessionRefsStore(ctx.db, sessionId => ctx.events.emit({ type: 'sessionrefs.changed', sessionId }));
+  const labelHandlers = createSessionLabelHandlers(store, deps.tree, sessions);
   const database = databaseFile(ctx.db);
   const launches = new Map<string, LaunchRoot>();
   const stamps = new Map<string, { path: string; stamp: string }>();
@@ -230,5 +234,5 @@ export function init(ctx: ModuleContext, deps: SessionRefsDeps) {
       launches.clear();
     });
   }
-  return { service: { store, scanTranscript, projectKeys, addTaskStartLabel, idle: () => tailer.idle() }, stopPolling, dispose };
+  return { service: { store, labelHandlers, scanTranscript, projectKeys, addTaskStartLabel, idle: () => tailer.idle() }, stopPolling, dispose };
 }
