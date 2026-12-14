@@ -1,8 +1,9 @@
 import type { SessionId } from '../session/types';
 import type { NodeId } from '../tree/types';
 import type { MachineTotals } from './machineLocks';
+import type { StartedTaskReach } from './settings';
 import { newNonce, untrustedDataBlock } from './untrusted';
-import { MESSAGE_PREAMBLE, NO_MESSAGES, trustedSenderLine, type MessageFacts, type MessageView, type PeerRelation, type ResourceDefinition, type ResourceFigure } from './types';
+import { MESSAGE_PREAMBLE, NO_MESSAGES, trustedSenderLine, type MessageFacts, type MessageSessionFacts, type MessageView, type PeerRelation, type ResourceDefinition, type ResourceFigure } from './types';
 
 /** The pure rules of leases and messages (0050 sections 5.3 and 5.5) that every implementation shares. */
 
@@ -80,27 +81,53 @@ export function renewal(input: {
 
 /**
  * How a sender relates to a recipient it may message (0050 section 5.5, the scope table), or `undefined` when it may not. A
- * swarm agent reaches its swarm's caller, the agents of swarms it started, and its siblings only under `messaging: 'swarm'`;
- * any other session reaches the sessions within its folder, the session that started it, the sessions it started and the agents
- * of swarms it started. A reply to a received message is checked apart, by the service. Nobody messages itself.
+ * swarm agent reaches its swarm's caller, the agents of swarms it started, its siblings only under `messaging: 'swarm'`, and the
+ * task sessions it started only under `reach: 'allow'` (0051 section 9.2); any other session reaches the sessions within its
+ * folder, the session that started it, the sessions it started and the agents of swarms it started. A reply to a received message
+ * is checked apart, by the service. Nobody messages itself.
  */
-export function messageRelation(facts: MessageFacts, senderId: SessionId, senderFolder: NodeId, recipientId: SessionId): PeerRelation | undefined {
+export function messageRelation(facts: MessageFacts, senderId: SessionId, senderFolder: NodeId, recipientId: SessionId, reach: StartedTaskReach): PeerRelation | undefined {
   if (senderId === recipientId) return undefined;
   const sender = facts.session(senderId);
   const recipient = facts.session(recipientId);
   if (sender === undefined || recipient === undefined) return undefined;
-  const startedBySender = recipient.swarm !== undefined && facts.swarm(recipient.swarm.swarmId)?.callerSessionId === senderId;
-  if (sender.swarm !== undefined) {
-    const own = facts.swarm(sender.swarm.swarmId);
-    if (own?.callerSessionId === recipientId) return 'swarm_caller';
-    if (startedBySender) return 'swarm_agent';
-    if (own?.messaging === 'swarm' && recipient.swarm?.swarmId === own.swarmId) return 'swarm_sibling';
-    return undefined;
-  }
+  if (sender.swarm !== undefined) return swarmAgentRelation(facts, senderId, sender.swarm, recipientId, recipient, reach);
   if (sender.parentSessionId === recipientId) return 'parent';
-  if (startedBySender) return 'swarm_agent';
+  if (startedSwarmAgent(facts, senderId, recipient)) return 'swarm_agent';
   if (recipient.parentSessionId === senderId) return 'child';
   if (facts.isWithin(recipientId, senderFolder)) return 'scope';
+  return undefined;
+}
+
+/**
+ * Whether the scope table keeps a message from the sender to the recipient until the user allows it: the sender is a swarm agent,
+ * the recipient is a task session it started, the setting is `ask`, and nothing else of the table reaches the recipient.
+ */
+export function startedTaskNeedsAccess(facts: MessageFacts, senderId: SessionId, recipientId: SessionId, reach: StartedTaskReach): boolean {
+  if (reach !== 'ask' || senderId === recipientId) return false;
+  const sender = facts.session(senderId);
+  const recipient = facts.session(recipientId);
+  if (sender?.swarm === undefined || recipient?.parentSessionId !== senderId) return false;
+  return swarmAgentRelation(facts, senderId, sender.swarm, recipientId, recipient, 'never') === undefined;
+}
+
+function startedSwarmAgent(facts: MessageFacts, senderId: SessionId, recipient: MessageSessionFacts): boolean {
+  return recipient.swarm !== undefined && facts.swarm(recipient.swarm.swarmId)?.callerSessionId === senderId;
+}
+
+function swarmAgentRelation(
+  facts: MessageFacts,
+  senderId: SessionId,
+  swarm: NonNullable<MessageSessionFacts['swarm']>,
+  recipientId: SessionId,
+  recipient: MessageSessionFacts,
+  reach: StartedTaskReach,
+): PeerRelation | undefined {
+  const own = facts.swarm(swarm.swarmId);
+  if (own?.callerSessionId === recipientId) return 'swarm_caller';
+  if (startedSwarmAgent(facts, senderId, recipient)) return 'swarm_agent';
+  if (own?.messaging === 'swarm' && recipient.swarm?.swarmId === own.swarmId) return 'swarm_sibling';
+  if (reach === 'allow' && recipient.parentSessionId === senderId) return 'child';
   return undefined;
 }
 

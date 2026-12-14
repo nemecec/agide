@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Caller } from '../commands/types';
 import type { NoticeDelivery } from '../inbox/delivery/types';
 import type { SessionStatus } from '../session/types';
-import type { FakeClock, FakeCoordWorld } from './fakes';
+import type { FakeClock, FakeCoordWorld, FakeReachGrants } from './fakes';
 import { renderMessageRead } from './rules';
 import type { CoordSettings } from './settings';
 import { MESSAGE_BODY_MAX, MESSAGE_LINES, MESSAGE_PREAMBLE, MESSAGE_READ_MAX, MESSAGE_SUBJECT_MAX, MESSAGES_PER_WINDOW, UNREAD_PER_RECIPIENT, trustedSenderLine, type MessageAddress, type MessageService } from './types';
@@ -16,6 +16,8 @@ export interface MessageHarness {
   readonly world: FakeCoordWorld;
   readonly delivery: NoticeDelivery;
   readonly settings: Mutable<CoordSettings>;
+  /** The pairs of swarm agent and task session that the user allowed, as the access broker holds them. */
+  readonly grants: FakeReachGrants;
 }
 
 const MINUTE = 60_000;
@@ -171,6 +173,348 @@ export function describeMessageServiceContract(name: string, create: () => Messa
         expect(peers, 'the peers of a').toEqual({ b: 'scope', child: 'child', w1: 'swarm_agent', w2: 'swarm_agent', r1: 'swarm_agent' });
         expect(h.service.peers(as('w1')).map((peer) => [peer.sessionId, peer.relation]), 'the peers of an agent').toEqual([['a', 'swarm_caller']]);
         expect(h.service.peers(as('w1'))[0], 'with title, status and no swarm of a caller').toMatchObject({ title: 'Planner', status: 'busy' });
+      });
+    });
+
+    describe('a swarm agent and the task sessions it started', () => {
+      const folders = ['tasks', 'root'];
+      /** `t1` is the task session of the agent `w1`, `t2` the one of its sibling `w2`; neither lies in a folder of a session that talks to them. */
+      function withTasks(): MessageHarness {
+        const h = setup();
+        h.world.add('t1', { folders, status: 'busy', parentSessionId: 'w1', title: 'Task one' });
+        h.world.add('t2', { folders, status: 'busy', parentSessionId: 'w2' });
+        return h;
+      }
+      const folderOfTask: Record<string, string> = { t1: 'tasks', t2: 'tasks' };
+      const asAny = (sessionId: string): Caller & { kind: 'mcp' } => ({ kind: 'mcp', sessionId, folderId: folderOfTask[sessionId] ?? folderOf[sessionId] ?? 'root' });
+      const sendFrom = (h: MessageHarness, from: string, to: MessageAddress, body = 'hello', subject = `from ${from}`) => h.service.send(asAny(from), { to, subject, body });
+      const readAs = (h: MessageHarness, who: string) => h.service.read(asAny(who), { limit: 20, waitSeconds: 0 });
+      const peersOf = (h: MessageHarness, who: string): Record<string, string> => Object.fromEntries(h.service.peers(asAny(who)).map((peer) => [peer.sessionId, peer.relation]));
+      const refusalCode = (work: () => unknown): string | undefined => {
+        try {
+          work();
+          return undefined;
+        } catch (error) {
+          return (error as { code?: string }).code;
+        }
+      };
+
+      it('reports access_pending under ask, with a message id, no throw, nothing stored, no event and no notice', async () => {
+        const h = withTasks();
+        h.settings.swarmMayMessageStartedTasks = 'ask';
+        const events: unknown[] = [];
+        h.service.subscribe((event) => events.push(event));
+        const sent = sendFrom(h, 'w1', { session: 't1' }, 'a secret body');
+        expect(sent.results, 'the task session waits for the user').toEqual([{ sessionId: 't1', outcome: 'access_pending' }]);
+        expect(sent.recipients, 'nobody reached').toBe(0);
+        expect(sent.outOfScope, 'nothing out of scope').toBe(0);
+        expect(sent.messageId, 'an id is generated').toMatch(/^msg_/);
+        expect(h.service.list({ limit: 10 }), 'nothing is stored under the id').toEqual([]);
+        expect(await readAs(h, 't1'), 'the task session reads nothing').toEqual([]);
+        expect(events, 'no event: nothing is delivered').toEqual([]);
+        setStatus(h, 't1', 'idle');
+        expect(h.world.linesOf('t1'), 'no notice for the task session').toEqual([]);
+      });
+
+      it('delivers to the task session under allow, lists it as a child and keeps the report of the task session and the reply open', async () => {
+        const h = withTasks();
+        h.settings.swarmMayMessageStartedTasks = 'allow';
+        expect(sendFrom(h, 'w1', { session: 't1' }).results, 'delivered, no request').toEqual([{ sessionId: 't1', outcome: 'delivered' }]);
+        expect(peersOf(h, 'w1'), 'the task session is a child of the agent').toEqual({ a: 'swarm_caller', t1: 'child' });
+        expect((await readAs(h, 't1')).map((message) => message.body), 'it reads the message').toEqual(['hello']);
+        expect(refusalCode(() => sendFrom(h, 'w1', { session: 't2' })), 'not the task session of a sibling').toBe('out_of_scope');
+        expect(refusalCode(() => sendFrom(h, 'a', { session: 't1' })), 'not the caller of the swarm').toBe('out_of_scope');
+      });
+
+      it('keeps the task session out of scope under never', () => {
+        const h = withTasks();
+        h.settings.swarmMayMessageStartedTasks = 'never';
+        expect(refusalCode(() => sendFrom(h, 'w1', { session: 't1' })), 'out of scope').toBe('out_of_scope');
+        expect(peersOf(h, 'w1'), 'no peer').toEqual({ a: 'swarm_caller' });
+      });
+
+      it.each(['ask', 'allow', 'never'] as const)('lets the task session report to the agent that started it and the agent answer with replyTo whatever the setting says: %s', async (choice) => {
+        const h = withTasks();
+        h.settings.swarmMayMessageStartedTasks = choice;
+        const report = sendFrom(h, 't1', { session: 'w1' }, 'progress');
+        expect(report.results, 'the parent relation needs no request').toEqual([{ sessionId: 'w1', outcome: 'delivered' }]);
+        expect(peersOf(h, 't1'), 'the starter is a peer of the task session').toMatchObject({ w1: 'parent' });
+        const answer = sendFrom(h, 'w1', { replyTo: report.messageId }, 'thanks');
+        expect(answer.results, 'the reply needs no request').toEqual([{ sessionId: 't1', outcome: 'delivered' }]);
+        expect((await readAs(h, 't1')).map((message) => message.body), 'the task session reads the answer').toEqual(['thanks']);
+      });
+
+      it.each(['ask', 'allow', 'never'] as const)('gives a session that is no swarm agent its child whatever the swarm setting says: %s', (choice) => {
+        const h = withTasks();
+        h.settings.swarmMayMessageStartedTasks = choice;
+        expect(sendFrom(h, 'a', { session: 'child' }).results, 'the child').toEqual([{ sessionId: 'child', outcome: 'delivered' }]);
+      });
+
+      it('reads the setting at each send, so a change applies at once', () => {
+        const h = withTasks();
+        h.settings.swarmMayMessageStartedTasks = 'never';
+        expect(refusalCode(() => sendFrom(h, 'w1', { session: 't1' })), 'never').toBe('out_of_scope');
+        h.settings.swarmMayMessageStartedTasks = 'ask';
+        expect(sendFrom(h, 'w1', { session: 't1' }).results[0]?.outcome, 'ask').toBe('access_pending');
+        h.settings.swarmMayMessageStartedTasks = 'allow';
+        expect(sendFrom(h, 'w1', { session: 't1' }).results[0]?.outcome, 'allow').toBe('delivered');
+      });
+
+      it('treats the pair as in scope while the user holds a grant under ask, for this agent and this task session only', async () => {
+        const h = withTasks();
+        h.grants.grant('w1', 't1');
+        expect(sendFrom(h, 'w1', { session: 't1' }).results, 'delivered without a request').toEqual([{ sessionId: 't1', outcome: 'delivered' }]);
+        expect(peersOf(h, 'w1'), 'a peer while the grant lasts').toEqual({ a: 'swarm_caller', t1: 'child' });
+        expect(sendFrom(h, 'w2', { session: 't2' }).results[0]?.outcome, 'the grant of w1 does not open the task of w2').toBe('access_pending');
+        expect(refusalCode(() => sendFrom(h, 'w2', { session: 't1' })), 'nor lets w2 reach the task session of w1').toBe('out_of_scope');
+        expect((await readAs(h, 't1')).length, 'the message arrived').toBe(1);
+        h.grants.revoke('w1', 't1');
+        expect(sendFrom(h, 'w1', { session: 't1' }).results[0]?.outcome, 'with the grant gone, the user is asked again').toBe('access_pending');
+        expect(peersOf(h, 'w1'), 'the task session is not a peer').toEqual({ a: 'swarm_caller' });
+      });
+
+      it('does not let a grant widen the scope under never', () => {
+        const h = withTasks();
+        h.settings.swarmMayMessageStartedTasks = 'never';
+        h.grants.grant('w1', 't1');
+        expect(refusalCode(() => sendFrom(h, 'w1', { session: 't1' })), 'never wins').toBe('out_of_scope');
+      });
+
+      it('answers a session the sender has no reach to and an unknown session alike under ask', () => {
+        const h = withTasks();
+        expect(refusalCode(() => sendFrom(h, 'w1', { session: 'ghost' })), 'unknown').toBe('out_of_scope');
+        expect(refusalCode(() => sendFrom(h, 'w1', { session: 'out' })), 'out of scope').toBe('out_of_scope');
+      });
+
+      it('throws limit_reached only when nobody is delivered and nobody is access_pending', async () => {
+        const h = withTasks();
+        for (let index = 0; index < UNREAD_PER_RECIPIENT; index += 1) {
+          if (index > 0 && index % MESSAGES_PER_WINDOW === 0) await h.clock.advance(10 * MINUTE + 1_000);
+          send(h, 'child', { session: 'a' });
+        }
+        await h.clock.advance(10 * MINUTE + 1_000);
+        expect(refusalCode(() => sendFrom(h, 'w1', { session: 'a' })), 'one full recipient and nobody pending').toBe('limit_reached');
+        h.world.addSwarm('inner', 'a', [{ sessionId: 'x1', agent: 'x' }, { sessionId: 'x2', agent: 'y' }]);
+        for (const id of ['x1', 'x2']) {
+          h.world.setParent(id, 'w1');
+          h.world.setStatus(id, 'busy');
+        }
+        h.grants.grant('w1', 'x1');
+        await fill(h, 'x1');
+        expect(refusalCode(() => sendFrom(h, 'w1', { swarm: 'inner', agent: 'x' })), 'every recipient full, none pending').toBe('limit_reached');
+        const mixed = sendFrom(h, 'w1', { swarm: 'inner' });
+        expect(mixed.results, 'a full recipient beside a pending one is no limit').toEqual([
+          { sessionId: 'x1', outcome: 'limit_reached' },
+          { sessionId: 'x2', outcome: 'access_pending' },
+        ]);
+        expect(h.service.list({ sessionId: 'w1', limit: 10 }).map((record) => record.messageId), 'nothing stored under the id').not.toContain(mixed.messageId);
+      });
+
+      it('answers a swarm address of recipients with different outcomes in the order of the address and stores the delivered part', async () => {
+        const h = withTasks();
+        h.world.addSwarm('mixed', 'a', [{ sessionId: 'm1', agent: 'granted' }, { sessionId: 'm2', agent: 'asked' }, { sessionId: 'm3', agent: 'full' }]);
+        for (const id of ['m1', 'm2', 'm3']) {
+          h.world.setParent(id, 'w1');
+          h.world.setStatus(id, 'busy');
+        }
+        h.grants.grant('w1', 'm1');
+        h.grants.grant('w1', 'm3');
+        await fill(h, 'm3');
+        const sent = sendFrom(h, 'w1', { swarm: 'mixed' });
+        expect(sent.results, 'delivered, pending and left out, each with its outcome, in the order of the address').toEqual([
+          { sessionId: 'm1', outcome: 'delivered' },
+          { sessionId: 'm2', outcome: 'access_pending' },
+          { sessionId: 'm3', outcome: 'limit_reached' },
+        ]);
+        expect(sent.recipients, 'one delivery').toBe(1);
+        expect(h.service.list({ sessionId: 'm2', limit: 10 }), 'the pending recipient has no message').toEqual([]);
+        expect(h.service.list({ sessionId: 'm1', limit: 10 }).map((message) => message.messageId), 'the delivered recipient has it under the id of the send').toEqual([sent.messageId]);
+        expect(refusalCode(() => sendFrom(h, 'w1', { replyTo: sent.messageId })), 'a pending recipient received nothing to reply to').toBe('not_found');
+      });
+
+      it('leaves a pending recipient out of the window until it is delivered', async () => {
+        const h = withTasks();
+        for (let index = 0; index < MESSAGES_PER_WINDOW + 5; index += 1) expect(sendFrom(h, 'w1', { session: 't1' }).results[0]?.outcome, 'a request each time').toBe('access_pending');
+        for (let index = 0; index < MESSAGES_PER_WINDOW; index += 1) expect(sendFrom(h, 'w1', { session: 'a' }).recipients, 'the window has room').toBe(1);
+        expect(refusalCode(() => sendFrom(h, 'w1', { session: 'a' })), 'the window is full').toBe('limit_reached');
+        expect(sendFrom(h, 'w1', { session: 't1' }).results[0]?.outcome, 'pending needs no room in the window').toBe('access_pending');
+      });
+
+      it('refuses a mixed send over the window, whatever is pending', async () => {
+        const h = withTasks();
+        for (let index = 0; index < MESSAGES_PER_WINDOW; index += 1) sendFrom(h, 'w1', { session: 'a' });
+        h.world.addSwarm('inner', 'a', [{ sessionId: 'x1', agent: 'x' }, { sessionId: 'x2', agent: 'y' }]);
+        h.world.setParent('x1', 'w1');
+        h.world.setParent('x2', 'w1');
+        h.grants.grant('w1', 'x1');
+        expect(refusalCode(() => sendFrom(h, 'w1', { swarm: 'inner' })), 'one delivery would pass the window').toBe('limit_reached');
+        expect(h.service.list({ sessionId: 'x2', limit: 10 }), 'nothing stored for the pending recipient').toEqual([]);
+      });
+
+      it('refuses the send of a muted sender before it asks for anything', () => {
+        const h = withTasks();
+        h.service.mute('w1', true);
+        expect(refusalCode(() => sendFrom(h, 'w1', { session: 't1' })), 'muted').toBe('refused');
+      });
+    });
+
+    describe('delivery after the user allowed it', () => {
+      const asAgent = (sessionId: string): Caller & { kind: 'mcp' } => ({ kind: 'mcp', sessionId, folderId: sessionId.startsWith('t') ? 'tasks' : (folderOf[sessionId] ?? 'root') });
+      const readAgent = (h: MessageHarness, who: string) => h.service.read(asAgent(who), { limit: 50, waitSeconds: 0 });
+      const messageIn = (id = 'msg_00000000-0000-4000-8000-000000000001', body = 'granted body') => ({ messageId: id, subject: 'granted subject', body });
+      function granted(): MessageHarness {
+        const h = setup();
+        h.world.add('t1', { folders: ['tasks', 'root'], status: 'busy', parentSessionId: 'w1', title: 'Task one' });
+        return h;
+      }
+      const codeOf = (work: () => unknown): string | undefined => {
+        try {
+          work();
+          return undefined;
+        } catch (error) {
+          return (error as { code?: string }).code;
+        }
+      };
+
+      it('delivers to the one recipient without the scope rule, under every setting, with the id it was given', async () => {
+        for (const choice of ['ask', 'allow', 'never'] as const) {
+          const h = granted();
+          h.settings.swarmMayMessageStartedTasks = choice;
+          expect(h.service.deliverGranted('w1', 't1', messageIn()), `${choice}: delivered`).toBe('delivered');
+          const [message] = await readAgent(h, 't1');
+          expect(message, `${choice}: the message as the agent wrote it`).toMatchObject({ messageId: 'msg_00000000-0000-4000-8000-000000000001', subject: 'granted subject', body: 'granted body', fromSessionId: 'w1', to: { session: 't1' } });
+          expect(h.service.list({ limit: 10 }).map((record) => record.messageId), `${choice}: listed for the user`).toEqual(['msg_00000000-0000-4000-8000-000000000001']);
+        }
+      });
+
+      it('reaches a session that is out of every scope, since the grant replaces the scope rule', async () => {
+        const h = granted();
+        expect(h.service.deliverGranted('a', 'out', messageIn()), 'delivered').toBe('delivered');
+        expect((await readAgent(h, 'out')).length, 'readable').toBe(1);
+      });
+
+      it('queues the notice, wakes a waiting read and emits the event of a send, with no text', async () => {
+        const h = granted();
+        const events: unknown[] = [];
+        h.service.subscribe((event) => events.push(event));
+        const waiting = h.service.read(asAgent('t1'), { limit: 5, waitSeconds: 60 });
+        h.service.deliverGranted('w1', 't1', messageIn());
+        expect((await waiting).map((message) => message.body), 'the waiting read returned on the message').toEqual(['granted body']);
+        expect(events, 'one event with the id and the count').toEqual([{ type: 'coord.message_sent', messageId: 'msg_00000000-0000-4000-8000-000000000001', recipients: 1 }]);
+        h.service.deliverGranted('w1', 't1', messageIn('msg_00000000-0000-4000-8000-000000000002'));
+        setStatus(h, 't1', 'idle');
+        expect(h.world.linesOf('t1'), 'one notice line of app text').toEqual([MESSAGE_LINES.noticeLine]);
+      });
+
+      it('cleans the subject and the body as a send does, and cuts them to their limits', async () => {
+        const h = granted();
+        h.service.deliverGranted('w1', 't1', { messageId: 'msg_00000000-0000-4000-8000-000000000001', subject: 'line\none \u001b[31mred‮', body: `body \u001b[2Jcleared​${'b'.repeat(MESSAGE_BODY_MAX)}` });
+        const [message] = await readAgent(h, 't1');
+        expect(message?.subject, 'cleaned').toBe('line one red');
+        expect(message?.body.startsWith('body cleared'), 'cleaned').toBe(true);
+        expect([...(message?.body ?? '')].length, 'the cap').toBe(MESSAGE_BODY_MAX);
+        expect(message?.fromTitle, 'the title of the sender').toBe('Session w1');
+      });
+
+      it('stops at the unread cap of the recipient and stores nothing', async () => {
+        const h = granted();
+        const idOf = (index: number): string => `msg_${String(index).padStart(8, '0')}-0000-4000-8000-000000000000`;
+        for (let index = 0; index < UNREAD_PER_RECIPIENT; index += 1) expect(h.service.deliverGranted(index < MESSAGES_PER_WINDOW ? 'a' : 'b', 't1', messageIn(idOf(index))), 'below the cap').toBe('delivered');
+        expect(h.service.deliverGranted('w1', 't1', messageIn(idOf(99))), 'held back').toBe('limit_reached');
+        expect(h.service.list({ limit: 100 }).map((record) => record.messageId), 'the message is not stored').not.toContain(idOf(99));
+        await readAgent(h, 't1');
+        expect(h.service.deliverGranted('w1', 't1', messageIn(idOf(99))), 'delivered once the recipient read').toBe('delivered');
+      });
+
+      it('stops at the window of the sender, counts its own deliveries in it and opens again after ten minutes', async () => {
+        const h = granted();
+        for (let index = 0; index < MESSAGES_PER_WINDOW - 1; index += 1) h.service.send(asAgent('w1'), { to: { session: 'a' }, subject: 's', body: String(index) });
+        expect(h.service.deliverGranted('w1', 't1', messageIn()), 'the last place').toBe('delivered');
+        expect(h.service.deliverGranted('w1', 't1', messageIn('msg_00000000-0000-4000-8000-000000000002')), 'the window is full').toBe('limit_reached');
+        expect(codeOf(() => h.service.send(asAgent('w1'), { to: { session: 'a' }, subject: 's', body: '' })), 'a send is held back as well').toBe('limit_reached');
+        await h.clock.advance(10 * MINUTE + 1_000);
+        expect(h.service.deliverGranted('w1', 't1', messageIn('msg_00000000-0000-4000-8000-000000000002')), 'open again').toBe('delivered');
+      });
+
+      it('refuses while the sender is muted, while messages are off and after dispose, and when the sender or the recipient is gone', () => {
+        const h = granted();
+        h.service.mute('w1', true);
+        expect(codeOf(() => h.service.deliverGranted('w1', 't1', messageIn())), 'muted').toBe('refused');
+        h.service.mute('w1', false);
+        h.settings.messages = { ...h.settings.messages, enabled: false };
+        expect(codeOf(() => h.service.deliverGranted('w1', 't1', messageIn())), 'messages off').toBe('refused');
+        h.settings.messages = { ...h.settings.messages, enabled: true };
+        expect(codeOf(() => h.service.deliverGranted('ghost', 't1', messageIn())), 'unknown sender').toBe('not_found');
+        expect(codeOf(() => h.service.deliverGranted('w1', 'ghost', messageIn())), 'unknown recipient').toBe('not_found');
+        expect(h.service.list({ limit: 10 }), 'nothing stored by any refusal').toEqual([]);
+        h.service.dispose();
+        expect(codeOf(() => h.service.deliverGranted('w1', 't1', messageIn())), 'after dispose').toBe('refused');
+      });
+
+      it('adds the recipient to a message of a send that reached others, and refuses the id of another sender', async () => {
+        const h = granted();
+        h.world.addSwarm('mixed', 'a', [{ sessionId: 'm1', agent: 'granted' }, { sessionId: 'm2', agent: 'asked' }]);
+        for (const id of ['m1', 'm2']) {
+          h.world.setParent(id, 'w1');
+          h.world.setStatus(id, 'busy');
+        }
+        h.grants.grant('w1', 'm1');
+        const sent = h.service.send(asAgent('w1'), { to: { swarm: 'mixed' }, subject: 'both', body: 'text' });
+        expect(sent.results.map((result) => result.outcome), 'one delivered, one pending').toEqual(['delivered', 'access_pending']);
+        expect(h.service.deliverGranted('w1', 'm2', { messageId: sent.messageId, subject: 'both', body: 'text' }), 'the pending recipient gets it later').toBe('delivered');
+        expect(h.service.list({ limit: 10 }).map((record) => record.messageId), 'one stored message').toEqual([sent.messageId]);
+        expect((await readAgent(h, 'm1')).map((message) => message.messageId), 'the first recipient').toEqual([sent.messageId]);
+        expect((await readAgent(h, 'm2')).map((message) => [message.messageId, message.to]), 'the second recipient, under the address of the send').toEqual([[sent.messageId, { swarm: 'mixed' }]]);
+        expect(codeOf(() => h.service.deliverGranted('a', 'out', { messageId: sent.messageId, subject: 'x', body: 'y' })), 'another sender cannot use the id').toBe('refused');
+      });
+
+      it('refuses a second delivery of the same message to the same recipient, whether the first came through deliverGranted or through a send', async () => {
+        const h = granted();
+        const events: unknown[] = [];
+        h.service.subscribe((event) => events.push(event));
+        expect(h.service.deliverGranted('w1', 't1', messageIn()), 'the first delivery').toBe('delivered');
+        const again = (): unknown => h.service.deliverGranted('w1', 't1', messageIn());
+        expect(again, 'the second delivery of the id to the recipient').toThrow(expect.objectContaining({ code: 'refused', message: 'that message was delivered to this recipient already' }));
+        expect((await readAgent(h, 't1')).length, 'the recipient holds the message once').toBe(1);
+        expect(events.length, 'one event, none for the refusal').toBe(1);
+        expect(again, 'the refusal holds after the recipient read it').toThrow(expect.objectContaining({ code: 'refused' }));
+
+        h.world.addSwarm('mixed', 'a', [{ sessionId: 'm1', agent: 'granted' }, { sessionId: 'm2', agent: 'asked' }]);
+        for (const id of ['m1', 'm2']) {
+          h.world.setParent(id, 'w1');
+          h.world.setStatus(id, 'busy');
+        }
+        h.grants.grant('w1', 'm1');
+        const sent = h.service.send(asAgent('w1'), { to: { swarm: 'mixed' }, subject: 'both', body: 'text' });
+        const later = { messageId: sent.messageId, subject: 'both', body: 'text' };
+        expect(codeOf(() => h.service.deliverGranted('w1', 'm1', later)), 'refused for the recipient of the send').toBe('refused');
+        expect(h.service.deliverGranted('w1', 'm2', later), 'the pending recipient gets it once').toBe('delivered');
+        expect(codeOf(() => h.service.deliverGranted('w1', 'm2', later)), 'and not twice').toBe('refused');
+        expect((await readAgent(h, 'm2')).length, 'one copy').toBe(1);
+      });
+
+      it('refuses the delivery to a recipient that the send held back at the unread cap, and says so', async () => {
+        const h = granted();
+        h.world.addSwarm('mixed', 'a', [{ sessionId: 'm1', agent: 'granted' }, { sessionId: 'm2', agent: 'full' }]);
+        for (const id of ['m1', 'm2']) {
+          h.world.setParent(id, 'w1');
+          h.world.setStatus(id, 'busy');
+        }
+        h.grants.grant('w1', 'm1');
+        h.grants.grant('w1', 'm2');
+        await fill(h, 'm2');
+        const sent = h.service.send(asAgent('w1'), { to: { swarm: 'mixed' }, subject: 'both', body: 'text' });
+        expect(sent.results.map((result) => result.outcome), 'one delivered, one held back').toEqual(['delivered', 'limit_reached']);
+        expect(() => h.service.deliverGranted('w1', 'm2', { messageId: sent.messageId, subject: 'both', body: 'text' }), 'the held back recipient').toThrow(
+          expect.objectContaining({ code: 'refused', message: 'that message was held back for this recipient already' }),
+        );
+      });
+
+      it('lets the recipient reply to a granted message', async () => {
+        const h = granted();
+        h.service.deliverGranted('w1', 't1', messageIn());
+        const reply = h.service.send(asAgent('t1'), { to: { replyTo: 'msg_00000000-0000-4000-8000-000000000001' }, subject: 're', body: 'ok' });
+        expect(reply.results, 'the task session answers its starter').toEqual([{ sessionId: 'w1', outcome: 'delivered' }]);
       });
     });
 

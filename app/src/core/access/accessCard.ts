@@ -26,7 +26,7 @@ export const SESSION_HINT: Readonly<Record<AccessAction, string>> = {
   'mount.write': 'Later writes of this session to this file apply without a card until the session ends or the mount turns read-only.',
   'resource.define': '',
   'session.label': '',
-  'message.reach': '',
+  'message.reach': 'Later messages of this agent to this task session need no card until this run of the agent ends or the task session ends.',
 };
 
 /** The setting that "Allow always" changes, next to the button. */
@@ -38,7 +38,7 @@ export const ALWAYS_HINT: Readonly<Record<AccessAction, string>> = {
   'mount.write': '',
   'resource.define': '',
   'session.label': '',
-  'message.reach': '',
+  'message.reach': 'Lets swarm agents message the tasks they start without asking.',
 };
 
 export const READ_ONLY_WRITE_HINT = 'This mount is read-only. Agide performs this one write; the mount stays read-only.';
@@ -68,7 +68,10 @@ export function accessDismissTitle(payload: unknown): string {
   return quiet === undefined ? DISMISS_DENIES : `${DISMISS_DENIES} ${quiet}`;
 }
 
-export const alwaysLabel = (record: Pick<AccessRequestRecord, 'target'>): string => `Allow always for this ${record.target.kind}`;
+const ALWAYS_REACH_LABEL = 'Always allow swarm agents to message the tasks they start';
+
+/** The label of the always button: it names the target kind, except for a message to a task session, where it changes a setting of every swarm. */
+export const alwaysLabel = (record: Pick<AccessRequestRecord, 'action' | 'target'>): string => (record.action === 'message.reach' ? ALWAYS_REACH_LABEL : `Allow always for this ${record.target.kind}`);
 const OPEN_LABEL: Readonly<Record<AccessTargetKind, string>> = { note: 'Open note', mount: 'Open file', resource: 'Open resource', session: 'Open session' };
 export const openLabel = (record: Pick<AccessRequestRecord, 'target'>): string => OPEN_LABEL[record.target.kind];
 

@@ -1,5 +1,6 @@
 import { statfs } from 'node:fs/promises';
 import { homedir } from 'node:os';
+import type { AccessBroker } from '../../core/access/index';
 import type { AgentsService } from '../../core/agents/index';
 import {
   pruneTrustedSenders,
@@ -7,12 +8,13 @@ import {
   resolveCoordSettings,
   type AppLeases,
   type CoordClock,
+  type CoordEvent,
   type MachineLocks,
   type MessageService,
 } from '../../core/coord/index';
 import { CoordAlerts } from '../../core/coord/leases/alerts';
 import { CoordSweep } from '../../core/coord/leases/CoordSweep';
-import { createLeaseHandlers, type CoordSettingsPort } from '../../core/coord/leases/createLeaseHandlers';
+import { createLeaseHandlers, writeCoordSettings, type CoordSettingsPort } from '../../core/coord/leases/createLeaseHandlers';
 import { CoordMeasurer, type MeasureIo } from '../../core/coord/leases/measurers';
 import { SessionLeaseService } from '../../core/coord/leases/SessionLeaseService';
 import { BackgroundTaskCounts, coordSessionsOf } from '../../core/coord/leases/sessionPorts';
@@ -24,11 +26,12 @@ import { LockdirService } from '../../core/coord/lockdir/LockdirService';
 import { createMessageHandlers } from '../../core/coord/messages/createMessageHandlers';
 import { createMessageService } from '../../core/coord/messages/createMessageService';
 import { MessageLaunchContributor } from '../../core/coord/messages/messageLaunchContributor';
+import { brokerReachGrants, createReachAccessHandler } from '../../core/coord/messages/reachAccess';
 import type { InboxService, NoticeDelivery } from '../../core/inbox/index';
 import { hostTools } from '../../core/isolation/hostTools';
 import type { AppMcpServer } from '../../core/mcp/index';
 import type { ProfileService } from '../../core/profile/index';
-import type { LaunchContributors, SessionService } from '../../core/session/index';
+import type { LaunchContributors, SessionId, SessionService } from '../../core/session/index';
 import type { TasksService } from '../../core/tasks/index';
 import type { TreeService } from '../../core/tree/index';
 import type { ModuleContext, ModuleHandle } from '../context';
@@ -55,6 +58,8 @@ export interface CoordDeps {
   readonly tasks: TasksService;
   /** The allow rules of the message tools at each PTY launch. */
   readonly launch: LaunchContributors;
+  /** The broker that holds the requests of a swarm agent to message a task session it started (`message.reach`) and the user's grants. */
+  readonly access: AccessBroker;
 }
 
 export interface CoordModuleService {
@@ -68,6 +73,8 @@ export interface CoordModuleService {
   readonly resources: ResourceStore;
   /** The state of the lock directory, its retries and the machine locks it swaps in when it opens. */
   readonly lockdir: LockdirService;
+  /** Whether the requester started the task session (`task_start` or `swarm_start`): the relation that the access broker checks for `message.reach`. */
+  startedTask(taskSessionId: SessionId, requesterSessionId: SessionId): boolean;
 }
 
 /** What the module reads from the machine; the tests replace it. */
@@ -141,13 +148,9 @@ export function init(ctx: ModuleContext, deps: CoordDeps, io: CoordIo = systemIo
   const folderWithin = (folderId: string, ancestorId: string): boolean => folderId === ancestorId || deps.tree.isWithin(folderId, ancestorId);
   const sessions = coordSessionsOf({ session: (id) => deps.sessions.get(id), folderWithin, streamTasks: (id) => backgroundTasks.get(id) });
   const leases = new SessionLeaseService({ clock: io.clock, settings, resources, sessions, delivery: deps.delivery, measurer, machine, log });
-  const messages = createMessageService({
-    db: ctx.db,
-    clock: io.clock,
-    settings,
-    delivery: deps.delivery,
-    facts: messageFactsOf({ sessions: deps.sessions, tree: deps.tree, isWithin: sessions.isWithin, swarm: deps.swarm, tasks: deps.tasks }),
-  });
+  const facts = messageFactsOf({ sessions: deps.sessions, tree: deps.tree, isWithin: sessions.isWithin, swarm: deps.swarm, tasks: deps.tasks });
+  const messages = createMessageService({ db: ctx.db, clock: io.clock, settings, delivery: deps.delivery, facts, reach: brokerReachGrants(deps.access) });
+  const emit = (event: CoordEvent): void => ctx.events.emit(event);
 
   const offs = [
     leases.subscribe((event) => {
@@ -158,6 +161,14 @@ export function init(ctx: ModuleContext, deps: CoordDeps, io: CoordIo = systemIo
     messages.subscribe((event) => ctx.events.emit(event)),
     lockdir.subscribe((state) => ctx.events.emit({ type: 'coord.lockdir_changed', ...state })),
     deps.launch.register(new MessageLaunchContributor()),
+    deps.access.register(
+      createReachAccessHandler({
+        messages,
+        facts,
+        // The same write and announcement as `coord_settings_set`.
+        allowStartedTasks: () => void writeCoordSettings({ profileSettings, leafExists, emit }, { swarmMayMessageStartedTasks: 'allow' }),
+      }),
+    ),
     registerLockdirCommands(ctx.commands, lockdir),
     resources.subscribe((event) => {
       // The leases of a removed definition end in the same step as the removal.
@@ -174,10 +185,12 @@ export function init(ctx: ModuleContext, deps: CoordDeps, io: CoordIo = systemIo
       if (event.type === 'session.exited') {
         backgroundTasks.forget(event.session.id);
         leases.sessionEnded(event.session.id);
+        deps.access.withdrawTarget(event.session.id);
       } else if (event.type === 'session.closed') {
         backgroundTasks.forget(event.sessionId);
         leases.sessionEnded(event.sessionId);
         messages.sessionRemoved(event.sessionId);
+        deps.access.withdrawTarget(event.sessionId);
       }
     }),
     deps.tree.subscribe((event) => {
@@ -192,11 +205,15 @@ export function init(ctx: ModuleContext, deps: CoordDeps, io: CoordIo = systemIo
     }),
   ];
   const alerts = new CoordAlerts({ inbox: deps.inbox, clock: io.clock, settings, resources, measurer, leases });
-  const unregister = registerCoordCommands(ctx.commands, createLeaseHandlers({ leases, resources, settings, profileSettings, leafExists, homeDir: io.homeDir, emit: (event) => ctx.events.emit(event) }), createMessageHandlers({ messages, settings }));
+  const unregister = registerCoordCommands(
+    ctx.commands,
+    createLeaseHandlers({ leases, resources, settings, profileSettings, leafExists, homeDir: io.homeDir, emit }),
+    createMessageHandlers({ messages, settings, access: deps.access, leafOf: (sessionId) => facts.session(sessionId)?.leafId }),
+  );
   const sweep = new CoordSweep({ clock: io.clock, settings, measurer, alerts, leases });
   sweep.start();
   return {
-    service: { leases, appLeases: leases.app, messages, machine, resources, lockdir },
+    service: { leases, appLeases: leases.app, messages, machine, resources, lockdir, startedTask: (taskSessionId, requesterSessionId) => facts.session(taskSessionId)?.parentSessionId === requesterSessionId },
     dispose: () => {
       sweep.stop();
       measurer.dispose();

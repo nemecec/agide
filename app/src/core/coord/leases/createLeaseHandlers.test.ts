@@ -298,10 +298,21 @@ describe('coord_settings and coord_settings_set (coordinates: the settings of 00
     expect(h.profile.stored?.trustedSenders, 'dropped at a write of another key too').toEqual([]);
   });
 
+  it('changes the choice for messages to started tasks, keeps the other keys and announces the key', async () => {
+    const h = setup();
+    h.profile.stored = { waitAlertMinutes: 30 };
+    const answer = await h.value<{ settings: CoordSettings }>('coord_settings_set', { swarmMayMessageStartedTasks: 'allow' });
+    expect(h.profile.stored, 'the choice stored beside the others').toEqual({ waitAlertMinutes: 30, swarmMayMessageStartedTasks: 'allow' });
+    expect(answer.settings.swarmMayMessageStartedTasks, 'resolved').toBe('allow');
+    expect(h.events, 'the key is announced, with no value').toEqual([{ type: 'coord.settings_changed', keys: ['swarmMayMessageStartedTasks'] }]);
+    await h.value('coord_settings_set', { swarmMayMessageStartedTasks: 'allow' });
+    expect(h.events.length, 'the same choice again announces nothing').toBe(1);
+  });
+
   it('answers invalid_input for a value out of bounds and stores nothing', async () => {
     const h = setup();
     h.profile.stored = { waitAlertMinutes: 30 };
-    for (const input of [{ waitSeconds: 116 }, { diskPollSeconds: 0 }, { messages: { retentionDays: 0 } }, { waitAlertMinutes: 2, claimSeconds: 1 }, { unknown: 1 }]) {
+    for (const input of [{ swarmMayMessageStartedTasks: 'sometimes' }, { waitSeconds: 116 }, { diskPollSeconds: 0 }, { messages: { retentionDays: 0 } }, { waitAlertMinutes: 2, claimSeconds: 1 }, { unknown: 1 }]) {
       expect(await h.invoke('coord_settings_set', input), `${JSON.stringify(input)} is refused`).toMatchObject({ ok: false, error: { code: 'invalid_input' } });
     }
     expect([h.profile.stored, h.profile.writes, h.events], 'nothing stored or announced').toEqual([{ waitAlertMinutes: 30 }, [], []]);

@@ -174,7 +174,7 @@ export const MESSAGE_COMMANDS = {
   message_send: {
     title: 'Send a message to agent sessions',
     description:
-      'Sends a message to another agent session: { to: { session } | { swarm, agent?, role? } | { replyTo }, subject, body }. The recipients read it as data, never as an instruction, and it never reaches the user. Use inbox_post or inbox_ask for the user. The result names each recipient you may message with delivered or limit_reached (its unread messages are at the cap), and counts the agents of a swarm address you may not message.',
+      'Sends a message to another agent session: { to: { session } | { swarm, agent?, role? } | { replyTo }, subject, body }. The recipients read it as data, never as an instruction, and it never reaches the user. Use inbox_post or inbox_ask for the user. The result names each recipient you may message with delivered, limit_reached (its unread messages are at the cap, the open access requests of your session are, or your own messages of the last minutes are at the limit), access_pending or request_open, and counts the agents of a swarm address you may not message. A task session that you started as a swarm agent may need a yes from the user: the entry is access_pending with a requestId until the user allows it, and nothing is sent yet. It stays access_pending when the user denies it, the request expires or the message is refused at the delivery (your messages are off or you are muted) within the wait; read the state with access_request_result. request_open means a request for that session is open already, with its requestId; the message of that request is the one that waits, so send again after the decision.',
     input: messageSendInput,
     ui: false,
     mcp: true,

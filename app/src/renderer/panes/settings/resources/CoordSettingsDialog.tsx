@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { CoordSettings } from '../../../../core/coord/settings';
+import type { CoordSettings, StartedTaskReach } from '../../../../core/coord/settings';
 import { Button } from '../../../ui/Button';
 import { Dialog } from '../../../ui/Dialog';
 import { Field, TextField } from '../../../ui/Field';
@@ -27,9 +27,16 @@ const NUMBERS: readonly { readonly field: NumberField; readonly label: string; r
   { field: 'retentionDays', label: 'Keep messages for, days', help: 'Older messages between sessions are removed.' },
 ];
 
+const SWARM_TASK_REACH: readonly { readonly value: StartedTaskReach; readonly label: string }[] = [
+  { value: 'ask', label: 'Ask me first' },
+  { value: 'allow', label: 'Allow without asking' },
+  { value: 'never', label: 'Never allow' },
+];
+
 /**
  * The coordination settings of the profile in a Dialog (0050 section 5.10): the waits and polls, the messages between sessions, the
- * trusted senders and the CLI's own cross-session messaging. The form is checked with the contract's schema before it is saved.
+ * trusted senders, the messages of swarm agents to the task sessions they started and the CLI's own cross-session messaging. The form
+ * is checked with the contract's schema before it is saved.
  */
 export function CoordSettingsDialog({ settings, senders, onSaved, onClose }: { readonly settings: CoordSettings; readonly senders: readonly SenderChoice[]; readonly onSaved: () => void; readonly onClose: () => void }) {
   useViewSuspension(true);
@@ -107,6 +114,20 @@ export function CoordSettingsDialog({ settings, senders, onSaved, onClose }: { r
           />
         ))}
         <Switch checked={form.messagesEnabled} onCheckedChange={(value) => setForm((current) => ({ ...current, messagesEnabled: value }))} label="Agent sessions may message each other" data-testid="coord-setting-messages" />
+        <Field
+          label="Swarm agents and the task sessions they started"
+          help="For a swarm agent that wants to message a task session it started. Ask me first: the message waits on a card until you allow it. Allow without asking: the message goes through. Never allow: the agent cannot reach that session."
+        >
+          {(control) => (
+            <Select
+              {...control}
+              value={form.swarmMayMessageStartedTasks}
+              onValueChange={(value) => setForm((current) => ({ ...current, swarmMayMessageStartedTasks: value as StartedTaskReach }))}
+              options={SWARM_TASK_REACH}
+              data-testid="coord-setting-swarm-task-reach"
+            />
+          )}
+        </Field>
         <Field label="Trusted senders" help="A message from a trusted sender tells its recipient that you trust the sender. It is still data and never approves anything." error={errors.trustedSenders}>
           {() => (
             <div className="coord-trusted" data-testid="coord-setting-trusted">

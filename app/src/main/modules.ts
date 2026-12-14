@@ -66,7 +66,8 @@ export interface InitializedModules {
  *   No stream-json session launches during init.
  * - coord comes after swarm and right before review (0050 section 5.14): it uses the shared `delivery` for the notices of leases
  *   and messages, posts inbox items, reads the app-started count of agents and the swarm facts, and exists before review, whose
- *   check executor books through `appLeases`. It registers the allow rules of the message tools on `launch`. Dispose runs in
+ *   check executor books through `appLeases`. It registers the allow rules of the message tools on `launch` and the `message.reach`
+ *   action on the broker that `access` built, which in turn reads `coord.startedTask` for the relation of that action. Dispose runs in
  *   reverse, so app holders end with `app_stopped` before swarm goes.
  * - review comes after swarm (0041): it reads the swarm manager for callers, captures and the merge gate, runs
  *   reviewers on the swarm's runtime and posts inbox items. Its tables refer to `swarms`, so the swarm tables
@@ -114,7 +115,8 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   const inbox = keep(await inboxModule.init(ctx, { tree, sessions, hooks, approvals, gates, profile, postRate }));
   const delivery = askModule.createNoticeDelivery(sessions);
   const ask = keep(askModule.init(ctx, { inbox, sessions, hooks, delivery, tree, postRate }));
-  const access = keep(accessModule.init(ctx, { inbox, sessions, profile, delivery, tree }));
+  // The relation of a message to a task session reads the coordination facts, which exist when coord has started; a request is raised only after init.
+  const access = keep(accessModule.init(ctx, { inbox, sessions, profile, delivery, tree, startedTask: (task, requester): boolean => coord.startedTask(task, requester) }));
   const browser = keep(browserModule.init(ctx, { tree, mcp, sessions, profile, permissions, inbox, launch }));
   const extensions = keep(extensionsModule.init(ctx, { tree, profile, inbox, browser }));
   const agents = keep(agentsModule.init(ctx, { tree, sessions, inbox, profile, launch }));
@@ -124,7 +126,7 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   });
   const tasks = keep(tasksModule.init(ctx, { tree, sessions, profile, permissions, inbox, browser, launch, agents, labels: refs.service }));
   const swarm = keep(swarmModule.init(ctx, { tree, sessions, profile, permissions, inbox, agents, tasks, launch, streams, mcp }));
-  const coord = keep(coordModule.init(ctx, { tree, profile, sessions, inbox, mcp, delivery, agents, swarm, tasks, launch }));
+  const coord = keep(coordModule.init(ctx, { tree, profile, sessions, inbox, mcp, delivery, agents, swarm, tasks, launch, access }));
   const review = keep(reviewModule.init(ctx, { tree, sessions, profile, inbox, mcp, swarm, coord }));
   const notes = keep(notesModule.init(ctx, { tree, profile, inbox, access, mcp, browser, sessions, removal }));
   const mounts = keep(mountsModule.init(ctx, { tree, profile, access, mcp, browser, sessions }));

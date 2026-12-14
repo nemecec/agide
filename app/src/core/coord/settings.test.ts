@@ -15,6 +15,7 @@ describe('coordination settings', () => {
       messages: { retentionDays: 7, enabled: true },
       trustedSenders: [],
       cliCrossSession: false,
+      swarmMayMessageStartedTasks: 'ask',
     });
   });
 
@@ -25,6 +26,12 @@ describe('coordination settings', () => {
     expect(resolved.messages, 'one key of the group').toEqual({ retentionDays: 7, enabled: false });
     expect(resolved.trustedSenders, 'each leaf once').toEqual(['n1', 'n2']);
     expect(resolved.cliCrossSession, 'the CLI channel switched on').toBe(true);
+    expect(resolved.swarmMayMessageStartedTasks, 'absent: ask').toBe('ask');
+  });
+
+  it.each(['ask', 'allow', 'never'] as const)('keeps the choice %s for messages from a swarm agent to a task session it started', (choice) => {
+    expect(resolveCoordSettings({ swarmMayMessageStartedTasks: choice }).swarmMayMessageStartedTasks, 'the stored choice').toBe(choice);
+    expect(coordSettingsSchema.safeParse({ swarmMayMessageStartedTasks: choice }).success, 'accepted').toBe(true);
   });
 
   it.each([
@@ -38,6 +45,8 @@ describe('coordination settings', () => {
     ['too many trusted senders', { trustedSenders: Array.from({ length: TRUSTED_SENDERS_MAX + 1 }, (_, index) => `n${index}`) }],
     ['an empty leaf id', { trustedSenders: [''] }],
     ['a switch that is not a boolean', { cliCrossSession: 'yes' }],
+    ['a choice for started tasks that is none of ask, allow and never', { swarmMayMessageStartedTasks: 'always' }],
+    ['a boolean for the choice for started tasks', { swarmMayMessageStartedTasks: true }],
     ['an unknown key', { pollEverything: true }],
   ])('refuses %s', (_name, input) => {
     expect(coordSettingsSchema.safeParse(input).success, 'refused').toBe(false);

@@ -44,6 +44,15 @@ describe('coordination commands', () => {
     expect(Object.keys(COORD_COMMANDS).sort(), 'every command is listed once').toEqual([...AGENT_TOOLS, ...USER_ONLY].sort());
   });
 
+  it('tell an agent that message_send names access_pending for a denial, an expiry and a refused delivery too, and where to read the state', () => {
+    const description = COORD_COMMANDS.message_send.description;
+    for (const outcome of ['delivered', 'limit_reached', 'access_pending', 'request_open', 'requestId']) expect(description, `the description names ${outcome}`).toContain(outcome);
+    expect(description, 'access_pending also stands for a denial').toContain('denies it');
+    expect(description, 'and for an expiry').toContain('expires');
+    expect(description, 'and for a refusal at the delivery').toContain('refused at the delivery');
+    expect(description, 'where the agent reads the state').toContain('access_request_result');
+  });
+
   it('bind the UI as the record says', () => {
     const bound = Object.entries(COORD_COMMANDS).filter(([, spec]) => spec.ui !== false).map(([id]) => id);
     expect(bound.sort(), 'the bound commands').toEqual(['resource_list', 'resource_acquire', 'resource_lease_status', 'resource_release', ...USER_ONLY].sort());

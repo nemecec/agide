@@ -53,6 +53,24 @@ const STYLE = {
   removed: { display: 'block', background: 'var(--agide-danger-bg)' },
   same: { display: 'block' },
   buttons: { display: 'flex', flexWrap: 'wrap', gap: 'var(--agide-space-2)', alignItems: 'center' },
+  message: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 'var(--agide-space-1)',
+    padding: 'var(--agide-space-2)',
+    borderRadius: 'var(--agide-radius-md)',
+    background: 'var(--agide-surface-inset)',
+  },
+  messageBody: {
+    margin: 0,
+    maxHeight: '16em',
+    overflow: 'auto',
+    fontFamily: 'var(--agide-font-mono)',
+    fontSize: 'var(--agide-type-mono-size)',
+    lineHeight: 'var(--agide-type-mono-line)',
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+  },
   list: { margin: 0, paddingLeft: 'var(--agide-space-4)', fontSize: 'var(--agide-type-small-size)', lineHeight: 'var(--agide-type-small-line)' },
 } satisfies Record<string, CSSProperties>;
 
@@ -61,7 +79,8 @@ const MARK = { same: ' ', added: '+', removed: '-' } as const;
 /**
  * The detail and the buttons of an access request card (0043 sections 4.9 and 4.10), for items of origin `access:request`.
  * The title line is app text; the target's title, the path, the proposed label, the removal list and the diff come from the
- * agent, a note, a file or a session and show as plain text with control and bidirectional characters escaped. A decision
+ * agent, a note, a file or a session, and the sender, subject and body of a message, show as plain text with control and bidirectional
+ * characters escaped; the message is shown in an inset block under a label of the app, so no line of it reads as the app's own. A decision
  * carries back the revision, hash or digest of the detail that it rests on; when the target moved on, the card loads the new detail.
  */
 export function AccessRequestActions({ item }: { readonly item: ItemRow }) {
@@ -149,6 +168,24 @@ function AccessCard({ requestId, sessionId, linkNodeId }: { readonly requestId: 
         <p style={STYLE.detail} data-testid="access-label">
           {plainText(`PR ${detail.label.ref} · ${detail.label.relation}`)}
         </p>
+      )}
+      {detail.message !== undefined && (
+        <>
+          <p style={STYLE.detail} data-testid="access-message-label">
+            Message
+          </p>
+          <div style={STYLE.message} role="group" aria-label="Message" data-testid="access-message">
+            <p style={STYLE.detail} data-testid="access-message-from">
+              From: {plainText(detail.message.fromTitle)}
+            </p>
+            <p style={STYLE.detail} data-testid="access-message-subject">
+              Subject: {plainText(detail.message.subject)}
+            </p>
+            <p style={STYLE.messageBody} data-testid="access-message-body">
+              {plainText(detail.message.body, { multiline: true })}
+            </p>
+          </div>
+        </>
       )}
       {detail.items !== undefined && (
         <ul style={STYLE.list} data-testid="access-items">

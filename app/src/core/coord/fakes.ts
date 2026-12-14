@@ -7,6 +7,7 @@ import type {
   CoordSessions,
   Measurer,
   MessageFacts,
+  MessageReachGrants,
   MessageSessionFacts,
   ResourceDefinition,
   ResourceFigure,
@@ -200,6 +201,11 @@ export class FakeCoordWorld implements DeliverySessions, CoordSessions, MessageF
     this.known.set(sessionId, session);
   }
 
+  /** Names another session as the starter of the session, whatever started its swarm. */
+  setParent(sessionId: SessionId, parentSessionId: SessionId): void {
+    this.get(sessionId).parentSessionId = parentSessionId;
+  }
+
   setStatus(sessionId: SessionId, status: SessionStatus): void {
     const session = this.get(sessionId);
     if (status === 'idle' && session.status !== 'idle') session.idleSince = this.clock.now().toISOString();
@@ -291,6 +297,23 @@ export class FakeCoordWorld implements DeliverySessions, CoordSessions, MessageF
     const session = this.known.get(sessionId);
     if (session === undefined) throw new Error(`no scripted session ${sessionId}`);
     return session;
+  }
+}
+
+/** The grants of `message.reach` that a test sets: the pairs of sender and task session that the user allowed. */
+export class FakeReachGrants implements MessageReachGrants {
+  private readonly pairs = new Set<string>();
+
+  grant(senderId: SessionId, recipientId: SessionId): void {
+    this.pairs.add(`${senderId}\u0000${recipientId}`);
+  }
+
+  revoke(senderId: SessionId, recipientId: SessionId): void {
+    this.pairs.delete(`${senderId}\u0000${recipientId}`);
+  }
+
+  granted(senderId: SessionId, recipientId: SessionId): boolean {
+    return this.pairs.has(`${senderId}\u0000${recipientId}`);
   }
 }
 

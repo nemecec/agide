@@ -254,6 +254,10 @@ export class SqliteAccessBroker implements AccessBroker {
     return this.store.get(requestId);
   }
 
+  openRequestId(sessionId: SessionId, action: AccessAction, targetId: string): string | undefined {
+    return this.fresh(this.store.findOpen(sessionId, action, targetId, ''))?.requestId;
+  }
+
   subscribe(listener: (record: AccessRequestRecord) => void): Unsubscribe {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FakeClock, FakeCoordWorld, FakeResources } from './fakes';
-import { availableAmount, grantExpiry, holdLimits, messageRelation, outstandingOf, renderMessageRead, renewal } from './rules';
+import { availableAmount, grantExpiry, holdLimits, messageRelation, outstandingOf, renderMessageRead, renewal, startedTaskNeedsAccess } from './rules';
 import { MESSAGE_PREAMBLE, NO_MESSAGES, trustedSenderLine, type MessageView, type ResourceDefinition } from './types';
 
 const resources = new FakeResources();
@@ -75,18 +75,54 @@ describe('the scope of messages', () => {
   world.add('b', { folders: ['team', 'root'] });
   world.add('child', { folders: ['elsewhere', 'root'], parentSessionId: 'a' });
   world.addSwarm('sw', 'a', [{ sessionId: 'w1', agent: 'one' }, { sessionId: 'w2', agent: 'two' }], 'caller', ['far', 'root']);
+  world.add('task1', { folders: ['elsewhere', 'root'], parentSessionId: 'w1' });
+  world.add('task2', { folders: ['elsewhere', 'root'], parentSessionId: 'w2' });
 
   it('names the relation of each permitted pair and none for the others', () => {
-    expect(messageRelation(world, 'a', 'team', 'b'), 'scope').toBe('scope');
-    expect(messageRelation(world, 'a', 'team', 'child'), 'child, outside the folder').toBe('child');
-    expect(messageRelation(world, 'child', 'elsewhere', 'a'), 'parent').toBe('parent');
-    expect(messageRelation(world, 'a', 'team', 'w1'), 'an agent of its swarm, outside the folder').toBe('swarm_agent');
-    expect(messageRelation(world, 'w1', 'far', 'a'), 'the caller').toBe('swarm_caller');
-    expect(messageRelation(world, 'w1', 'far', 'w2'), 'a sibling under caller').toBeUndefined();
-    expect(messageRelation(world, 'b', 'team', 'w1'), 'an agent of another session outside the folder').toBeUndefined();
-    expect(messageRelation(world, 'a', 'team', 'a'), 'itself').toBeUndefined();
-    expect(messageRelation(world, 'a', 'team', 'ghost'), 'an unknown session').toBeUndefined();
-    expect(messageRelation(world, 'ghost', 'team', 'a'), 'an unknown sender').toBeUndefined();
+    expect(messageRelation(world, 'a', 'team', 'b', 'ask'), 'scope').toBe('scope');
+    expect(messageRelation(world, 'a', 'team', 'child', 'ask'), 'child, outside the folder').toBe('child');
+    expect(messageRelation(world, 'child', 'elsewhere', 'a', 'ask'), 'parent').toBe('parent');
+    expect(messageRelation(world, 'a', 'team', 'w1', 'ask'), 'an agent of its swarm, outside the folder').toBe('swarm_agent');
+    expect(messageRelation(world, 'w1', 'far', 'a', 'ask'), 'the caller').toBe('swarm_caller');
+    expect(messageRelation(world, 'w1', 'far', 'w2', 'ask'), 'a sibling under caller').toBeUndefined();
+    expect(messageRelation(world, 'b', 'team', 'w1', 'ask'), 'an agent of another session outside the folder').toBeUndefined();
+    expect(messageRelation(world, 'a', 'team', 'a', 'ask'), 'itself').toBeUndefined();
+    expect(messageRelation(world, 'a', 'team', 'ghost', 'ask'), 'an unknown session').toBeUndefined();
+    expect(messageRelation(world, 'ghost', 'team', 'a', 'ask'), 'an unknown sender').toBeUndefined();
+  });
+
+  it.each([
+    ['ask', undefined],
+    ['allow', 'child'],
+    ['never', undefined],
+  ] as const)('gives a swarm agent the relation to a task session it started only under allow: %s', (reach, expected) => {
+    expect(messageRelation(world, 'w1', 'far', 'task1', reach), 'the task session of the agent').toBe(expected);
+    expect(messageRelation(world, 'w1', 'far', 'task2', reach), 'the task session of a sibling').toBeUndefined();
+    expect(messageRelation(world, 'a', 'team', 'task1', reach), 'the task session of an agent of its swarm').toBeUndefined();
+  });
+
+  it.each(['ask', 'allow', 'never'] as const)('leaves a session that is no swarm agent its children whatever the swarm setting says: %s', (reach) => {
+    expect(messageRelation(world, 'a', 'team', 'child', reach), 'the task session it started').toBe('child');
+  });
+
+  it('keeps the relations a swarm agent has whatever the setting says', () => {
+    for (const reach of ['ask', 'allow', 'never'] as const) {
+      expect(messageRelation(world, 'w1', 'far', 'a', reach), `the caller under ${reach}`).toBe('swarm_caller');
+      expect(messageRelation(world, 'a', 'team', 'w1', reach), `an agent of the swarm of the caller under ${reach}`).toBe('swarm_agent');
+    }
+  });
+
+  it('says that only a swarm agent under ask needs the user for the task session it started', () => {
+    expect(startedTaskNeedsAccess(world, 'w1', 'task1', 'ask'), 'a swarm agent, its task session, ask').toBe(true);
+    expect(startedTaskNeedsAccess(world, 'w1', 'task1', 'allow'), 'allow needs no request').toBe(false);
+    expect(startedTaskNeedsAccess(world, 'w1', 'task1', 'never'), 'never is out of scope and needs no request').toBe(false);
+    expect(startedTaskNeedsAccess(world, 'w1', 'task2', 'ask'), 'the task session of a sibling').toBe(false);
+    expect(startedTaskNeedsAccess(world, 'a', 'child', 'ask'), 'a session that is no swarm agent messages its child freely').toBe(false);
+    expect(startedTaskNeedsAccess(world, 'a', 'w1', 'ask'), 'the agent of a swarm the sender started').toBe(false);
+    expect(startedTaskNeedsAccess(world, 'w1', 'a', 'ask'), 'the caller of the sender').toBe(false);
+    expect(startedTaskNeedsAccess(world, 'w1', 'w1', 'ask'), 'itself').toBe(false);
+    expect(startedTaskNeedsAccess(world, 'w1', 'ghost', 'ask'), 'an unknown recipient').toBe(false);
+    expect(startedTaskNeedsAccess(world, 'ghost', 'task1', 'ask'), 'an unknown sender').toBe(false);
   });
 });
 

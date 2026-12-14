@@ -198,6 +198,30 @@ describe('SqliteAccessBroker over a database file', () => {
     expect(second.requestId, 'a new call does not join the expired request').not.toBe(first.requestId);
   });
 
+  it('names the open request of a pair after a restart, and none once its time passed while no timer ran', async () => {
+    const file = databaseFile();
+    let clock = new Date('2026-12-01T10:00:00.000Z');
+    const db = file.open();
+    const tree = new SqliteTreeService(db);
+    const inbox = new SqliteInboxService(db, tree);
+    const delivery = new InMemoryNoticeDelivery(new ScriptedDeliverySessions());
+    const make = (): SqliteAccessBroker =>
+      new SqliteAccessBroker({ db, inbox, delivery, settings: () => ({ waitSeconds: 0, requestHours: 1 }), sessionTitle: () => 'S', isLive: () => true, related: () => true, now: () => clock });
+    const first = make();
+    const folder = tree.createFolder({ title: 'P' });
+    const leaf = tree.createLeaf({ title: 'Session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 'task-1' });
+    first.register(owner('message.reach').handler);
+    const asked = (await first.request(mcp('s1', folder.id), 'message.reach', { kind: 'session', id: 'task-1', nodeId: leaf.id }, { messageId: 'm', subject: 's', body: 'b' }, never())) as { requestId: string };
+    first.dispose();
+
+    const second = make();
+    cleanups.push(() => second.dispose());
+    expect(second.openRequestId('s1', 'message.reach', 'task-1'), 'the request of the earlier run is open').toBe(asked.requestId);
+    clock = new Date('2026-12-01T11:00:00.000Z');
+    expect(second.openRequestId('s1', 'message.reach', 'task-1'), 'is not open after the expiry').toBeUndefined();
+    expect(second.get(asked.requestId)?.state, 'and it ended expired').toBe('expired');
+  });
+
   it('checks the folder of the request again before the action runs and ends it denied with reason scope', async () => {
     const w = world(databaseFile().open());
     const folder = w.tree.createFolder({ title: 'P' });

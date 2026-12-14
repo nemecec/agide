@@ -136,7 +136,7 @@ export class InMemoryAccessBroker implements AccessBroker {
     const handler = this.handlers.get(action);
     if (!handler) throw new AccessError('invalid', `no owner handles ${action}`);
     const keyed = keyedTarget(target);
-    const held = this.findOpen(caller.sessionId, action, keyed);
+    const held = this.findOpen(caller.sessionId, action, keyed.id, accessPathOf(keyed));
     if (held !== undefined && (keyed.kind === 'mount' || keyed.kind === 'session') && !sameStoredInput(held.input, input)) {
       throw new AccessError('refused', anotherInputText(keyed.kind, held.requestId));
     }
@@ -214,6 +214,10 @@ export class InMemoryAccessBroker implements AccessBroker {
     return row ? this.record(row) : undefined;
   }
 
+  openRequestId(sessionId: SessionId, action: AccessAction, targetId: string): string | undefined {
+    return this.findOpen(sessionId, action, targetId, '')?.requestId;
+  }
+
   subscribe(listener: (record: AccessRequestRecord) => void): Unsubscribe {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -223,9 +227,8 @@ export class InMemoryAccessBroker implements AccessBroker {
     return this.grantStore.subscribe(listener);
   }
 
-  private findOpen(sessionId: SessionId, action: AccessAction, target: AccessTarget): Row | undefined {
-    const path = accessPathOf(target);
-    return [...this.rows.values()].find((row) => row.state === 'pending' && row.sessionId === sessionId && row.action === action && row.target.id === target.id && accessPathOf(row.target) === path);
+  private findOpen(sessionId: SessionId, action: AccessAction, targetId: string, path: string): Row | undefined {
+    return [...this.rows.values()].find((row) => row.state === 'pending' && row.sessionId === sessionId && row.action === action && row.target.id === targetId && accessPathOf(row.target) === path);
   }
 
   private open(caller: Caller & { kind: 'mcp' }, handler: AccessActionHandler, target: AccessTarget, input: Record<string, unknown>): Row {

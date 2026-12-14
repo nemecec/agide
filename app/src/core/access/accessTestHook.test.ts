@@ -38,6 +38,15 @@ describe('the access test hook', () => {
     expect(() => broker.register(owner), 'the owner holds the action again').toThrow();
   });
 
+  it('answers openRequestId from the broker it wraps', async () => {
+    const { broker, hook, folder, leaf, inbox } = setup();
+    hook.fake('note.read');
+    expect(broker.openRequestId('s1', 'note.read', 'n1'), 'nothing is open before the call').toBeUndefined();
+    hook.raise({ sessionId: 's1', folderId: folder.id, action: 'note.read', target: { kind: 'note', id: 'n1', nodeId: leaf.id } });
+    await tick();
+    expect(broker.openRequestId('s1', 'note.read', 'n1'), 'the request of the call').toBe(inbox.list({ kinds: ['approval'] })[0]?.id);
+  });
+
   it('keeps an owner that registers while a fake holds the action until the fake is gone', () => {
     const { broker, hook, owner, inner } = setup();
     hook.fake('note.read');

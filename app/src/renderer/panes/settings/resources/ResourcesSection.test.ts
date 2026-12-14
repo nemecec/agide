@@ -319,6 +319,27 @@ describe('the coordination settings Dialog', () => {
     expect(installed.coord.callsOf('coord_settings_set').at(-1), 'only the list').toEqual({ trustedSenders: [] });
   });
 
+  it('shows what a swarm agent may do about the task sessions it started, and saves the choice', async () => {
+    await mount();
+    await press(byId('resources-settings'));
+    const choice = byId('coord-setting-swarm-task-reach')!;
+    expect(choice.getAttribute('data-value'), 'asks first by default').toBe('ask');
+    expect(choice.textContent, 'the label of the default').toBe('Ask me first');
+    const help = choice.closest('.ui-field')?.textContent ?? '';
+    expect(help, 'the swarm agent and the task session it started').toContain('swarm agent that wants to message a task session it started');
+    for (const meaning of ['Ask me first: ', 'Allow without asking: ', 'Never allow: ']) expect(help, `what ${meaning} means`).toContain(meaning);
+    await chooseOption(choice, 'Never allow');
+    expect(choice.getAttribute('data-value'), 'the trigger shows the choice').toBe('never');
+    await press(byId('coord-settings-save'));
+    expect(installed.coord.callsOf('coord_settings_set'), 'only the choice').toEqual([{ swarmMayMessageStartedTasks: 'never' }]);
+    await vi.waitFor(() => expect(byId('coord-settings-dialog'), 'closed').toBeNull());
+    await press(byId('resources-settings'));
+    expect(byId('coord-setting-swarm-task-reach')?.getAttribute('data-value'), 'the saved choice').toBe('never');
+    await chooseOption(byId('coord-setting-swarm-task-reach')!, 'Allow without asking');
+    await press(byId('coord-settings-save'));
+    expect(installed.coord.callsOf('coord_settings_set').at(-1), 'the second choice').toEqual({ swarmMayMessageStartedTasks: 'allow' });
+  });
+
   it('closes without a call when nothing changed', async () => {
     await mount();
     await press(byId('resources-settings'));

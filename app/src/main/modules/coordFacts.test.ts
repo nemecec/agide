@@ -124,10 +124,10 @@ describe('messageFactsOf', () => {
 
   it('feeds the scope rule: the caller reaches its agents and an agent its caller, siblings only under swarm messaging', () => {
     const { facts: f } = facts();
-    expect(messageRelation(f, 'a', 'team', 'w1'), 'the caller to its agent').toBe('swarm_agent');
-    expect(messageRelation(f, 'w1', 'swarm-folder', 'a'), 'the agent to its caller').toBe('swarm_caller');
-    expect(messageRelation(f, 'w1', 'swarm-folder', 'r1'), 'siblings under caller messaging').toBeUndefined();
-    expect(messageRelation(f, 'a', 'team', 'b'), 'a session within the folder').toBe('scope');
+    expect(messageRelation(f, 'a', 'team', 'w1', 'ask'), 'the caller to its agent').toBe('swarm_agent');
+    expect(messageRelation(f, 'w1', 'swarm-folder', 'a', 'ask'), 'the agent to its caller').toBe('swarm_caller');
+    expect(messageRelation(f, 'w1', 'swarm-folder', 'r1', 'ask'), 'siblings under caller messaging').toBeUndefined();
+    expect(messageRelation(f, 'a', 'team', 'b', 'ask'), 'a session within the folder').toBe('scope');
   });
 
   it('reads the services once per operation: one tree scan, one swarm list and one status per swarm', () => {

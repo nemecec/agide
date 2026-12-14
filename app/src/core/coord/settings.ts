@@ -5,6 +5,13 @@ import { WAIT_SECONDS_MAX } from './types';
 /** The most leaf ids `coord.trustedSenders` holds. */
 export const TRUSTED_SENDERS_MAX = 200;
 
+/**
+ * What a swarm agent may do about a task session it started (0051 section 9.2): `ask` sends nothing until the user allows the
+ * pair, `allow` lets it message the task session as any session messages the sessions it started, `never` keeps it out of scope.
+ */
+export const STARTED_TASK_REACH = ['ask', 'allow', 'never'] as const;
+export type StartedTaskReach = (typeof STARTED_TASK_REACH)[number];
+
 /** Profile settings of agent coordination (0050 section 5.10). Every key is optional; absent keys read as the defaults. */
 export const coordSettingsSchema = z
   .object({
@@ -29,6 +36,8 @@ export const coordSettingsSchema = z
     trustedSenders: z.array(z.string().min(1).max(64)).max(TRUSTED_SENDERS_MAX).optional(),
     /** On: sessions that Agide launches keep the CLI's own cross-session channel (0050 section 14, amendment 4). */
     cliCrossSession: z.boolean().optional(),
+    /** Whether a swarm agent may message the task sessions it started with `task_start`. */
+    swarmMayMessageStartedTasks: z.enum(STARTED_TASK_REACH).optional(),
   })
   .strict();
 
@@ -44,6 +53,7 @@ export interface CoordSettings {
   readonly messages: { readonly retentionDays: number; readonly enabled: boolean };
   readonly trustedSenders: readonly NodeId[];
   readonly cliCrossSession: boolean;
+  readonly swarmMayMessageStartedTasks: StartedTaskReach;
 }
 
 export const DEFAULT_COORD_SETTINGS: CoordSettings = {
@@ -56,6 +66,7 @@ export const DEFAULT_COORD_SETTINGS: CoordSettings = {
   messages: { retentionDays: 7, enabled: true },
   trustedSenders: [],
   cliCrossSession: false,
+  swarmMayMessageStartedTasks: 'ask',
 };
 
 export function resolveCoordSettings(input: CoordSettingsInput | undefined): CoordSettings {
@@ -73,6 +84,7 @@ export function resolveCoordSettings(input: CoordSettingsInput | undefined): Coo
     },
     trustedSenders: [...new Set(input?.trustedSenders ?? d.trustedSenders)],
     cliCrossSession: input?.cliCrossSession ?? d.cliCrossSession,
+    swarmMayMessageStartedTasks: input?.swarmMayMessageStartedTasks ?? d.swarmMayMessageStartedTasks,
   };
 }
 

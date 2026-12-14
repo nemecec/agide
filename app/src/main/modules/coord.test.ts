@@ -2,6 +2,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { InMemoryAccessBroker } from '../../core/access/InMemoryAccessBroker';
+import { AccessError } from '../../core/access/types';
 import type { AgentsService } from '../../core/agents/index';
 import { CommandRegistry } from '../../core/commands/index';
 import type { Caller } from '../../core/commands/types';
@@ -37,6 +39,13 @@ import type { SwarmModuleService } from './swarm';
  */
 
 const MINUTE = 60_000;
+
+/** A swarm for the facts of a message: the session that started it and its agents. */
+interface TestSwarm {
+  readonly id: string;
+  readonly callerSessionId?: string;
+  readonly agents: readonly { readonly name: string; readonly sessionId: string }[];
+}
 
 /** The session service of the tests, with the time of the last status change that the idle rule reads. */
 class TimedSessions extends FakeSessionService {
@@ -74,6 +83,10 @@ function start(
     readonly statfs?: (path: string) => Promise<VolumeStats>;
     readonly dockerDf?: (signal: AbortSignal) => Promise<string>;
     readonly openMachineLocks?: (deps: MachineLocksDeps) => MachineLocksOpening;
+    /** The session that started each task session, as the task starts record it. */
+    readonly startedBy?: ReadonlyMap<string, string>;
+    /** Swarms that the user or an agent started, for the facts of a message. */
+    readonly swarms?: readonly TestSwarm[];
   } = {},
 ) {
   const db = options.db ?? openStore(':memory:');
@@ -102,18 +115,38 @@ function start(
     },
   } as unknown as ProfileService;
   const runtimeListeners = new Set<(event: RuntimeEvent) => void>();
+  const swarms = options.swarms ?? [];
   const swarm = {
     runtime: { subscribe: (listener: (event: RuntimeEvent) => void) => (runtimeListeners.add(listener), () => runtimeListeners.delete(listener)) },
-    manager: { list: () => [], status: () => { throw new Error('no swarm'); } },
+    manager: {
+      list: () => swarms.map((entry) => ({ id: entry.id })),
+      status: (id: string) => {
+        const found = swarms.find((entry) => entry.id === id);
+        if (found === undefined) throw new Error('no swarm');
+        return { id: found.id, callerSessionId: found.callerSessionId, definition: { messaging: 'caller' }, agents: found.agents.map((agent) => ({ name: agent.name, role: 'worker', sessionId: agent.sessionId })) };
+      },
+    },
   } as unknown as SwarmModuleService;
   const agents = { store: { list: () => [] } } as unknown as AgentsService;
   const statfsCalls: string[] = [];
   let free = options.free ?? 40_000;
   const commands = new CommandRegistry();
   const launch = new LaunchContributors();
+  let coordService: CoordModuleService | undefined;
+  const access = new InMemoryAccessBroker({
+    inbox,
+    delivery,
+    settings: () => ({ waitSeconds: 0, requestHours: 24 }),
+    sessionTitle: (sessionId) => sessions.get(sessionId)?.title,
+    isLive: (sessionId) => {
+      const status = sessions.get(sessionId)?.status;
+      return status !== undefined && status !== 'exited';
+    },
+    related: (action, target, requesterSessionId) => action === 'message.reach' && coordService?.startedTask(target.id, requesterSessionId) === true,
+  });
   const handle = init(
     { events: bus, commands, db, dataDir: options.dataDir ?? '/nonexistent', ...(options.profile === undefined ? {} : { profile: options.profile }) },
-    { tree, profile, sessions, inbox, mcp: {} as AppMcpServer, delivery, agents, swarm, tasks: { startedBy: () => undefined } as unknown as TasksService, launch },
+    { tree, profile, sessions, inbox, mcp: {} as AppMcpServer, delivery, agents, swarm, tasks: { startedBy: (id: string) => options.startedBy?.get(id) } as unknown as TasksService, launch, access },
     {
       clock,
       homeDir: '/home/u',
@@ -130,6 +163,7 @@ function start(
   );
   handles.push(handle);
   const coord = handle.service;
+  coordService = coord;
   const runtime = (event: RuntimeEvent) => runtimeListeners.forEach((listener) => listener(event));
   const folder = tree.createFolder({ title: 'P' });
   const ui = async (id: string, input: unknown): Promise<unknown> => {
@@ -137,7 +171,7 @@ function start(
     if (!result.ok) throw new Error(`${id}: ${result.error.code} ${result.error.message}`);
     return result.value;
   };
-  return { db, tree, inbox, sessions, clock, events, notices, profile, updates, coord, handle, runtime, folder, statfsCalls, setFree: (mib: number) => (free = mib), runtimeListeners, ui, launch };
+  return { db, tree, inbox, sessions, clock, events, notices, profile, updates, coord, handle, access, commands, runtime, folder, statfsCalls, setFree: (mib: number) => (free = mib), runtimeListeners, ui, launch };
 }
 
 const mcp = (sessionId: string, folderId: string): Caller & { kind: 'mcp' } => ({ kind: 'mcp', sessionId, folderId });
@@ -370,6 +404,128 @@ describe('the coordination module', () => {
     expect(m.clock.pending, 'no timer after dispose').toBe(0);
     expect(docker?.aborted, 'the Docker run was stopped').toBe(true);
     expect(m.runtimeListeners.size, 'the runtime listener is gone').toBe(0);
+  });
+});
+
+describe('the coordination module and the messages of swarm agents to the task sessions they start', () => {
+  /** A swarm agent `agent` of a swarm that `caller` started, and `task`, which `agent` started with `task_start`, each with a leaf. */
+  async function world(extra: { readonly started?: boolean } = {}) {
+    const started = new Map<string, string>();
+    const swarms: TestSwarm[] = [];
+    const m = start({ startedBy: started, swarms });
+    const caller = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
+    const agent = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
+    const task = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
+    for (const session of [caller, agent, task]) m.tree.createLeaf({ title: session.id, parentId: m.folder.id, surfaceType: SURFACE_CLAUDE_SESSION, surfaceId: session.id });
+    swarms.push({ id: 'sw', callerSessionId: caller.id, agents: [{ name: 'impl', sessionId: agent.id }] });
+    if (extra.started !== false) started.set(task.id, agent.id);
+    const target = (sessionId: string) => ({ kind: 'session' as const, id: sessionId, nodeId: m.tree.list().find((node) => node.kind === 'leaf' && node.surfaceId === sessionId)?.id ?? '' });
+    const message = { messageId: 'msg_00000000-0000-4000-8000-000000000001', subject: 'status', body: 'all green' };
+    const ask = (requester: string, taskId: string) => m.access.request(mcp(requester, m.folder.id), 'message.reach', target(taskId), message, new AbortController().signal);
+    const pendingId = async (requester: string, taskId: string): Promise<string> => ((await ask(requester, taskId)) as { requestId: string }).requestId;
+    return { m, caller, agent, task, target, message, ask, pendingId, started };
+  }
+
+  it('registers the message.reach action on the broker at init and takes it away at dispose', async () => {
+    const { m, agent, task, ask } = await world();
+    expect(await ask(agent.id, task.id), 'the module answers for the action').toMatchObject({ access: 'pending' });
+    await m.handle.dispose?.();
+    await expect(ask(agent.id, task.id), 'no owner after dispose').rejects.toBeInstanceOf(AccessError);
+  });
+
+  it('answers whether a requester started a task session from the task starts and the swarm callers', async () => {
+    const { m, caller, agent, task } = await world();
+    expect(m.coord.startedTask(task.id, agent.id), 'the agent is the starter of the task session').toBe(true);
+    expect(m.coord.startedTask(task.id, caller.id), 'the caller of the swarm is not').toBe(false);
+    expect(m.coord.startedTask(agent.id, caller.id), 'the caller of a swarm is the starter of its agents').toBe(true);
+    expect(m.coord.startedTask('unknown', agent.id), 'nobody started an unknown session').toBe(false);
+    expect(m.coord.startedTask(agent.id, agent.id), 'a session is not its own starter').toBe(false);
+  });
+
+  it('reads the grants of the broker when it applies the scope table, for the pair of the grant only', async () => {
+    const { m, agent, task, pendingId } = await world();
+    const send = () => m.coord.messages.send(mcp(agent.id, m.folder.id), { to: { session: task.id }, subject: 'status', body: 'text' });
+    expect(send().results, 'under ask the message waits for the user').toEqual([{ sessionId: task.id, outcome: 'access_pending' }]);
+    await m.access.decide(await pendingId(agent.id, task.id), { allow: 'session' });
+    expect(send().results, 'the grant puts the pair in scope').toEqual([{ sessionId: task.id, outcome: 'delivered' }]);
+    expect(m.access.grants(agent.id).map((grant) => [grant.action, grant.target.id]), 'one grant held').toEqual([['message.reach', task.id]]);
+  });
+
+  it('files the request of a send through message_send on the leaf of the task session', async () => {
+    const { m, agent, task, target } = await world();
+    const sent = await m.commands.invoke('message_send', { to: { session: task.id }, subject: 'status', body: 'text' }, mcp(agent.id, m.folder.id));
+    expect(sent, 'the entry names the request that the broker holds').toMatchObject({ ok: true, value: { recipients: 0, outOfScope: 0, results: [{ sessionId: task.id, outcome: 'access_pending', requestId: expect.any(String) }] } });
+    const requestId = (sent as { value: { results: { requestId: string }[] } }).value.results[0]?.requestId ?? '';
+    expect(m.access.get(requestId), 'a request of the pair, shown on the leaf of the task session').toMatchObject({ sessionId: agent.id, action: 'message.reach', target: target(task.id), state: 'pending' });
+  });
+
+  it('delivers the stored message of the request when the user allows it, under the limits of the service', async () => {
+    const { m, agent, task, pendingId } = await world();
+    const decided = await m.access.decide(await pendingId(agent.id, task.id), { allow: 'once' });
+    expect(decided, 'allowed and performed').toMatchObject({ state: 'allowed', performed: true });
+    expect(m.coord.messages.list({ limit: 10 }).map((message) => [message.messageId, message.fromSessionId, message.body]), 'stored under the id of the request').toEqual([['msg_00000000-0000-4000-8000-000000000001', agent.id, 'all green']]);
+    expect(await m.coord.messages.read(mcp(task.id, m.folder.id), { limit: 5, waitSeconds: 0 }), 'the task session reads it').toHaveLength(1);
+  });
+
+  it('refuses the delivery for a task session that the requester did not start', async () => {
+    const { m, caller, task, pendingId } = await world();
+    const decided = await m.access.decide(await pendingId(caller.id, task.id), { allow: 'once' });
+    expect(decided, 'the relation of the broker refuses it').toMatchObject({ state: 'denied', reason: 'scope' });
+    expect(m.coord.messages.list({ limit: 10 }), 'nothing stored').toEqual([]);
+  });
+
+  it('writes the always choice to the profile as coord_settings_set does and announces it once', async () => {
+    const { m, agent, task, pendingId } = await world();
+    m.profile.store.updateSettings('default', { coord: { messages: { retentionDays: 3 } } } as never);
+    await m.access.decide(await pendingId(agent.id, task.id), { allow: 'always' });
+    expect(m.profile.settings().coord, 'merged into the stored settings').toEqual({ messages: { retentionDays: 3 }, swarmMayMessageStartedTasks: 'allow' });
+    expect(m.events.filter((event) => event.type === 'coord.settings_changed'), 'one event with the key').toEqual([{ type: 'coord.settings_changed', keys: ['swarmMayMessageStartedTasks'] }]);
+    expect(await m.ui('coord_settings', {}), 'read back resolved').toMatchObject({ settings: { swarmMayMessageStartedTasks: 'allow' } });
+  });
+
+  it('leaves the setting alone when the delivery is refused at the decision', async () => {
+    const { m, agent, task, pendingId } = await world();
+    const id = await pendingId(agent.id, task.id);
+    m.coord.messages.mute(agent.id, true);
+    await m.access.decide(id, { allow: 'always' });
+    expect(m.profile.settings().coord, 'no setting written').toEqual({});
+    expect(m.events.filter((event) => event.type === 'coord.settings_changed'), 'no event').toEqual([]);
+  });
+
+  it('withdraws the requests and ends the grants about a task session when it exits', async () => {
+    const { m, agent, task, pendingId } = await world();
+    const granted = await pendingId(agent.id, task.id);
+    await m.access.decide(granted, { allow: 'session' });
+    const target = { kind: 'session' as const, id: task.id, nodeId: '' };
+    expect(m.access.check(agent.id, 'message.reach', target), 'the grant holds').toBe('allow');
+    const open = await pendingId(agent.id, task.id);
+    m.sessions.exit(task.id);
+    expect(m.access.check(agent.id, 'message.reach', target), 'the grant goes with the task session').toBe('ask');
+    expect(m.access.get(open)?.state, 'the open request ends withdrawn').toBe('withdrawn');
+  });
+
+  it('withdraws the requests and ends the grants about a task session when it is closed', async () => {
+    const { m, agent, task, pendingId } = await world();
+    await m.access.decide(await pendingId(agent.id, task.id), { allow: 'session' });
+    const target = { kind: 'session' as const, id: task.id, nodeId: '' };
+    const open = await pendingId(agent.id, task.id);
+    await m.sessions.close(task.id);
+    expect(m.access.check(agent.id, 'message.reach', target), 'the grant ended').toBe('ask');
+    expect(m.access.get(open)?.state, 'withdrawn').toBe('withdrawn');
+  });
+
+  it('calls withdrawTarget with the id of the session that exits and the id of the session that is closed, and with no other id', async () => {
+    const { m, agent, task, caller } = await world();
+    const withdrawn: string[] = [];
+    const original = m.access.withdrawTarget.bind(m.access);
+    m.access.withdrawTarget = (id: string): void => {
+      withdrawn.push(id);
+      original(id);
+    };
+    m.sessions.exit(task.id);
+    await m.sessions.close(agent.id);
+    expect(withdrawn, 'the exit of the task session, then the close of the agent').toEqual([task.id, agent.id]);
+    expect(withdrawn.includes(caller.id), 'a session that stays is not withdrawn').toBe(false);
   });
 });
 

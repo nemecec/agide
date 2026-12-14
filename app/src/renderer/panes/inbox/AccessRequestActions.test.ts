@@ -216,6 +216,74 @@ describe('AccessRequestActions', () => {
     expect(byId('access-label'), 'a note request has no label line').toBeNull();
   });
 
+  describe('a message to a task session', () => {
+    const reach = (patch: Partial<AccessRequestRecord> = {}): AccessRequestRecord =>
+      record({ action: 'message.reach', target: { kind: 'session', id: 't1', nodeId: 'leaf2' }, input: { messageId: 'msg_1', subject: 's', body: 'b' }, ...patch });
+    const message = { fromTitle: 'Agent <i>one</i> \u202Eexe', subject: 'Status\u0007 now', body: 'first line\nsecond <b>line</b>\u200B\ttab' };
+
+    it('shows the sender, the subject and the body inside a block labelled Message, as plain text with hidden characters escaped, and keeps line breaks of the body', async () => {
+      await mount(reach(), { targetTitle: 'Task <u>one</u>', message });
+      const block = byId('access-message');
+      expect(block?.getAttribute('aria-label'), 'the block is named for the reader of the card').toBe('Message');
+      expect(byId('access-message-label')?.textContent, 'the visible label is app text outside the block').toBe('Message');
+      expect(block?.contains(byId('access-message-label') ?? null), 'the label is not part of the block').toBe(false);
+      for (const id of ['access-message-from', 'access-message-subject', 'access-message-body']) expect(block?.contains(byId(id) ?? null), `${id} is inside the block`).toBe(true);
+      expect(block?.querySelectorAll('[data-testid]').length, 'only the three lines of the message are inside').toBe(3);
+      expect(block?.getAttribute('style'), 'the block is framed with the inset surface of the diff block').toContain('--agide-surface-inset');
+      expect(byId('access-message-body')?.getAttribute('style'), 'the body is set in the mono font like a diff').toContain('--agide-font-mono');
+      expect(byId('access-title')?.textContent, 'the title line is app text').toBe('The agent asks to message a task session it started.');
+      expect(byId('access-target')?.textContent, 'the task session title is text').toBe('Task <u>one</u>');
+      expect(byId('access-message-from')?.textContent, 'the title of the sender with the override escaped').toBe('From: Agent <i>one</i> \\u{202E}exe');
+      expect(byId('access-message-subject')?.textContent, 'a control character in the subject shows as an escape').toBe('Subject: Status\\u{0007} now');
+      expect(byId('access-message-body')?.textContent, 'the body keeps its line break and tab and escapes the zero-width character').toBe('first line\nsecond <b>line</b>\\u{200B}\ttab');
+      for (const id of ['access-target', 'access-message-from', 'access-message-subject', 'access-message-body']) {
+        expect(byId(id)?.querySelector('i, b, u'), `no element comes from the text of ${id}`).toBeNull();
+      }
+      expect(byId('access-open')?.textContent, 'the link opens the session').toBe('Open session');
+    });
+
+    it('shows no message block for another action', async () => {
+      await mount(record(), { targetTitle: 'Plan' });
+      for (const id of ['access-message', 'access-message-label', 'access-message-from', 'access-message-subject', 'access-message-body']) expect(byId(id), `${id} belongs to a message request`).toBeNull();
+    });
+
+    it('offers once, for the session and always, with the always button naming the setting it changes and the hints below', async () => {
+      await mount(reach(), { targetTitle: 'Task one', message });
+      expect(byId('access-allow-once')?.textContent, 'once').toBe('Allow once');
+      expect(byId('access-allow-session')?.textContent, 'session').toBe('Allow for this session');
+      expect(byId('access-allow-always')?.textContent, 'always changes the setting of every swarm').toBe('Always allow swarm agents to message the tasks they start');
+      expect(byId('access-session-hint')?.textContent, 'the grant ends with the run of the agent or the task session').toContain('until this run of the agent ends or the task session ends');
+      expect(byId('access-always-hint')?.textContent, 'the setting').toContain('without asking');
+      expect(byId('access-deny'), 'deny').not.toBeNull();
+    });
+
+    it('carries only the decision back, whichever scope the user picks, and carries no text of the message', async () => {
+      await mount(reach(), { targetTitle: 'Task one', message });
+      await click(byId('access-allow-once')!);
+      await click(byId('access-allow-session')!);
+      await click(byId('access-allow-always')!);
+      expect(decideCalls(), 'the three scopes with no expected values').toEqual([
+        { requestId: 'r1', decision: 'once' },
+        { requestId: 'r1', decision: 'session' },
+        { requestId: 'r1', decision: 'always' },
+      ]);
+    });
+
+    it('disables every button while a decision is pending and enables them when it ends', async () => {
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await mount(reach(), { targetTitle: 'Task one', message }, { decide: () => held.then(() => ({})) });
+      const pending = click(byId('access-allow-always')!);
+      await act(async () => undefined);
+      for (const id of ['access-allow-once', 'access-allow-session', 'access-allow-always', 'access-deny']) expect((byId(id) as HTMLButtonElement).disabled, `${id} while the decision runs`).toBe(true);
+      release();
+      await pending;
+      for (const id of ['access-allow-once', 'access-allow-session', 'access-allow-always', 'access-deny']) expect((byId(id) as HTMLButtonElement).disabled, `${id} after the decision`).toBe(false);
+    });
+  });
+
   it('says when the request cannot be read', async () => {
     fake = installFakeApi({ access_request_get: { ok: false, error: { code: 'not_found', message: 'no access request r1' } }, session_get: { id: 's1', status: 'idle' } });
     rendered = await render(createElement(AccessRequestActions, { item: item() }));

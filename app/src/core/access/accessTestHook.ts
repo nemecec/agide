@@ -58,6 +58,7 @@ export function createAccessTestHook(broker: AccessBroker): { readonly broker: A
     revoke: (grant) => broker.revoke(grant),
     withdrawTarget: (targetId) => broker.withdrawTarget(targetId),
     get: (requestId) => broker.get(requestId),
+    openRequestId: (...args) => broker.openRequestId(...args),
     subscribe: (listener) => broker.subscribe(listener),
     subscribeGrants: (listener) => broker.subscribeGrants(listener),
   };

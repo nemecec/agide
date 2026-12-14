@@ -1,4 +1,4 @@
-import { coordSettingsSchema, type CoordSettings, type CoordSettingsInput } from '../../../../core/coord/settings';
+import { coordSettingsSchema, type CoordSettings, type CoordSettingsInput, type StartedTaskReach } from '../../../../core/coord/settings';
 import { issueMessage } from './definitionModel';
 
 /** The form of the coordination settings Dialog (0050 section 5.10) and its check with the contract's `coordSettingsSchema`. */
@@ -12,6 +12,8 @@ export interface SettingsForm {
   /** Leaf ids. */
   readonly trustedSenders: readonly string[];
   readonly cliCrossSession: boolean;
+  /** What a swarm agent may do about a task session it started when it wants to message it. */
+  readonly swarmMayMessageStartedTasks: StartedTaskReach;
 }
 
 export type SettingsErrors = Partial<Record<NumberField | 'trustedSenders', string>>;
@@ -30,6 +32,7 @@ export function settingsFormOf(settings: CoordSettings): SettingsForm {
     messagesEnabled: settings.messages.enabled,
     trustedSenders: [...settings.trustedSenders],
     cliCrossSession: settings.cliCrossSession,
+    swarmMayMessageStartedTasks: settings.swarmMayMessageStartedTasks,
   };
 }
 
@@ -54,6 +57,7 @@ export function settingsInputOf(form: SettingsForm): { readonly input?: CoordSet
     messages: { retentionDays: value('retentionDays'), enabled: form.messagesEnabled },
     trustedSenders: [...form.trustedSenders],
     cliCrossSession: form.cliCrossSession,
+    swarmMayMessageStartedTasks: form.swarmMayMessageStartedTasks,
   };
   if (Object.keys(errors).length > 0) return { errors };
   const parsed = coordSettingsSchema.safeParse(raw);
@@ -72,7 +76,7 @@ export function settingsInputOf(form: SettingsForm): { readonly input?: CoordSet
  */
 export function changedSettings(before: CoordSettings, input: CoordSettingsInput): CoordSettingsInput {
   const changes: Record<string, unknown> = {};
-  for (const key of ['waitSeconds', 'claimSeconds', 'offerMinutes', 'diskPollSeconds', 'dockerPollSeconds', 'waitAlertMinutes', 'cliCrossSession'] as const) {
+  for (const key of ['waitSeconds', 'claimSeconds', 'offerMinutes', 'diskPollSeconds', 'dockerPollSeconds', 'waitAlertMinutes', 'cliCrossSession', 'swarmMayMessageStartedTasks'] as const) {
     if (input[key] !== undefined && input[key] !== before[key]) changes[key] = input[key];
   }
   if (input.trustedSenders !== undefined && JSON.stringify(input.trustedSenders) !== JSON.stringify(before.trustedSenders)) changes.trustedSenders = input.trustedSenders;

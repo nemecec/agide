@@ -27,13 +27,23 @@ describe('the access card model', () => {
   });
 
   it('names the target kind on the always and open buttons', () => {
-    expect(alwaysLabel({ target: { kind: 'note', id: 'n', nodeId: 'x' } }), 'note').toBe('Allow always for this note');
-    expect(alwaysLabel({ target: { kind: 'mount', id: 'm', nodeId: 'x' } }), 'mount').toBe('Allow always for this mount');
+    expect(alwaysLabel({ action: 'note.read', target: { kind: 'note', id: 'n', nodeId: 'x' } }), 'note').toBe('Allow always for this note');
+    expect(alwaysLabel({ action: 'mount.read', target: { kind: 'mount', id: 'm', nodeId: 'x' } }), 'mount').toBe('Allow always for this mount');
     expect(openLabel({ target: { kind: 'note', id: 'n', nodeId: 'x' } }), 'note').toBe('Open note');
     expect(openLabel({ target: { kind: 'mount', id: 'm', nodeId: 'x' } }), 'mount').toBe('Open file');
     expect(openLabel({ target: { kind: 'session', id: 's', nodeId: 'x' } }), 'session').toBe('Open session');
     expect(openLabel({ target: { kind: 'resource', id: 'r', nodeId: 'x' } }), 'resource').toBe('Open resource');
-    expect(alwaysLabel({ target: { kind: 'session', id: 's', nodeId: 'x' } }), 'session').toBe('Allow always for this session');
+    expect(alwaysLabel({ action: 'session.label', target: { kind: 'session', id: 's', nodeId: 'x' } }), 'session').toBe('Allow always for this session');
+  });
+
+  it('words the always button of a message to a task session as the setting it changes', () => {
+    expect(alwaysLabel({ action: 'message.reach', target: { kind: 'session', id: 's', nodeId: 'x' } }), 'the setting for every swarm agent').toBe('Always allow swarm agents to message the tasks they start');
+  });
+
+  it('describes what the session scope and the always scope of a message to a task session do', () => {
+    expect(SESSION_HINT['message.reach'], 'the grant is for the pair and ends with the run of the agent or the task session').toBe('Later messages of this agent to this task session need no card until this run of the agent ends or the task session ends.');
+    expect(ALWAYS_HINT['message.reach'], 'the setting').toBe('Lets swarm agents message the tasks they start without asking.');
+    for (const hint of [SESSION_HINT['message.reach'], ALWAYS_HINT['message.reach']]) expect(hint, 'a hint states the rule of the grant').not.toMatch(/\b(now|no longer|was|still|anymore)\b/i);
   });
 
   it('has a card title, a session hint and a grant label for every action', () => {

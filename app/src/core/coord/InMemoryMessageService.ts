@@ -4,8 +4,8 @@ import type { Unsubscribe } from '../events/EventBus';
 import type { NoticeDelivery } from '../inbox/delivery/types';
 import { cleanLine, cleanText } from '../inbox/text';
 import type { SessionId } from '../session/types';
-import { cutToCodePoints, storedInstant } from './messages/text';
-import { messageRelation } from './rules';
+import { addressedRecipients, NO_REACH_GRANTS, peerRelation, type ScopeRule } from './messages/scope';
+import { alreadyHandled, cutToCodePoints, storedInstant } from './messages/text';
 import type { CoordSettings } from './settings';
 import {
   CoordError,
@@ -21,8 +21,12 @@ import {
   messageRecordId,
   type CoordClock,
   type CoordEvent,
+  type GrantedMessage,
+  type GrantedOutcome,
   type MessageFacts,
+  type MessageReachGrants,
   type MessageRecord,
+  type MessageSessionFacts,
   type MessageSendInput,
   type MessageSendResult,
   type RecipientOutcome,
@@ -36,6 +40,8 @@ export interface InMemoryMessageServiceDeps {
   readonly settings: () => CoordSettings;
   readonly facts: MessageFacts;
   readonly delivery: NoticeDelivery;
+  /** The user's grants of `message.reach`; without it no pair is granted. */
+  readonly reach?: MessageReachGrants;
 }
 
 type Mcp = Caller & { kind: 'mcp' };
@@ -73,7 +79,7 @@ export class InMemoryMessageService implements MessageService {
 
   peers(caller: Mcp): readonly PeerView[] {
     return this.deps.facts.sessions().flatMap((sessionId) => {
-      const relation = messageRelation(this.deps.facts, caller.sessionId, caller.folderId, sessionId);
+      const relation = peerRelation(this.scopeRule(), caller, sessionId);
       const facts = this.deps.facts.session(sessionId);
       if (relation === undefined || facts === undefined) return [];
       return [{ sessionId, title: cleanLine(facts.title), status: facts.status, relation, ...(facts.swarm === undefined ? {} : { swarm: facts.swarm }) }];
@@ -81,47 +87,58 @@ export class InMemoryMessageService implements MessageService {
   }
 
   send(caller: Mcp, input: MessageSendInput): MessageSendResult {
-    if (this.disposed) throw new CoordError('refused', 'the app is stopping');
-    if (!this.deps.settings().messages.enabled) throw new CoordError('refused', 'messages between sessions are off in this profile');
-    if (this.muted.has(caller.sessionId)) throw new CoordError('refused', 'the user muted your messages');
-    const sender = this.deps.facts.session(caller.sessionId);
-    if (sender === undefined) throw new CoordError('not_found', 'your session is not known');
+    const sender = this.senderOf(caller.sessionId);
     const subject = cutToCodePoints(cleanLine(input.subject), MESSAGE_SUBJECT_MAX);
     if (subject === '') throw new CoordError('invalid_input', 'the subject is empty');
     // Only messages inside retention count against the unread cap.
     this.prune();
-    const { inScope, outOfScope: outOfScopeCount } = this.recipientsOf(caller, input);
+    const { inScope, needsAccess, outOfScope } = addressedRecipients(this.scopeRule(), caller, input.to, (messageId) => this.senderOfReceived(caller.sessionId, messageId));
     const results = inScope.map((sessionId) => ({
       sessionId,
-      outcome: (this.unread(sessionId).length >= UNREAD_PER_RECIPIENT ? 'limit_reached' : 'delivered') as RecipientOutcome,
+      outcome: (needsAccess.has(sessionId) ? 'access_pending' : this.unread(sessionId).length >= UNREAD_PER_RECIPIENT ? 'limit_reached' : 'delivered') as RecipientOutcome,
     }));
     const open = results.filter((result) => result.outcome === 'delivered').map((result) => result.sessionId);
-    if (open.length === 0) throw new CoordError('limit_reached', `the recipients have ${UNREAD_PER_RECIPIENT} unread messages; wait until they read them`);
+    const messageId = `msg_${randomUUID()}`;
+    if (open.length === 0) {
+      if (results.some((result) => result.outcome === 'access_pending')) return { messageId, recipients: 0, results, outOfScope };
+      throw new CoordError('limit_reached', `the recipients have ${UNREAD_PER_RECIPIENT} unread messages; wait until they read them`);
+    }
     const now = this.deps.clock.now();
     const used = this.deliveriesSince(caller.sessionId, new Date(now.getTime() - MESSAGE_WINDOW_MINUTES * MINUTE_MS).toISOString());
     if (used + open.length > MESSAGES_PER_WINDOW) {
       throw new CoordError('limit_reached', `you may send ${MESSAGES_PER_WINDOW} deliveries in ${MESSAGE_WINDOW_MINUTES} minutes; ${Math.max(0, MESSAGES_PER_WINDOW - used)} remain`);
     }
-    this.seq += 1;
-    const record: MessageRecord = {
-      messageId: `msg_${randomUUID()}`,
-      seq: this.seq,
-      fromSessionId: caller.sessionId,
-      fromTitle: cutToCodePoints(cleanLine(sender.title) || caller.sessionId, MESSAGE_SUBJECT_MAX),
-      to: input.to,
-      subject,
-      body: cutToCodePoints(cleanText(input.body), MESSAGE_BODY_MAX),
-      ...('replyTo' in input.to ? { replyTo: input.to.replyTo } : {}),
-      sentAt: now.toISOString(),
-    };
+    const record = this.recordOf(messageId, caller.sessionId, sender, input.to, subject, input.body, now);
     this.messages.push(record);
-    this.deliveries.set(record.messageId, new Map(results.map((result) => [result.sessionId, { state: result.outcome === 'delivered' ? 'unread' : 'dropped' }])));
-    for (const sessionId of open) {
-      this.notify(sessionId);
-      for (const wake of [...(this.readers.get(sessionId) ?? [])]) wake();
-    }
+    this.deliveries.set(record.messageId, new Map(results.filter((result) => result.outcome !== 'access_pending').map((result) => [result.sessionId, { state: result.outcome === 'delivered' ? 'unread' : 'dropped' }])));
+    this.reached(open);
     this.emit({ type: 'coord.message_sent', messageId: record.messageId, recipients: open.length });
-    return { messageId: record.messageId, recipients: open.length, results, outOfScope: outOfScopeCount };
+    return { messageId: record.messageId, recipients: open.length, results, outOfScope };
+  }
+
+  deliverGranted(senderId: SessionId, recipientId: SessionId, message: GrantedMessage): GrantedOutcome {
+    const sender = this.senderOf(senderId);
+    const recipient = this.deps.facts.session(recipientId);
+    if (recipient === undefined) throw new CoordError('not_found', 'the recipient is gone');
+    this.prune();
+    const stored = this.messages.find((record) => record.messageId === message.messageId);
+    if (stored !== undefined && stored.fromSessionId !== senderId) throw new CoordError('refused', 'that message belongs to another sender');
+    const held = this.deliveries.get(message.messageId)?.get(recipientId);
+    if (held !== undefined) throw new CoordError('refused', alreadyHandled(held.state));
+    if (this.unread(recipientId).length >= UNREAD_PER_RECIPIENT) return 'limit_reached';
+    const now = this.deps.clock.now();
+    if (this.deliveriesSince(senderId, new Date(now.getTime() - MESSAGE_WINDOW_MINUTES * MINUTE_MS).toISOString()) >= MESSAGES_PER_WINDOW) return 'limit_reached';
+    const subject = cutToCodePoints(cleanLine(message.subject), MESSAGE_SUBJECT_MAX);
+    if (stored === undefined) {
+      const record = this.recordOf(message.messageId, senderId, sender, { session: recipientId }, subject, message.body, now);
+      this.messages.push(record);
+      this.deliveries.set(record.messageId, new Map([[recipientId, { state: 'unread' }]]));
+    } else {
+      this.deliveries.get(stored.messageId)?.set(recipientId, { state: 'unread' });
+    }
+    this.reached([recipientId]);
+    this.emit({ type: 'coord.message_sent', messageId: message.messageId, recipients: 1 });
+    return 'delivered';
   }
 
   async read(caller: Mcp, input: { readonly limit: number; readonly waitSeconds: number }, signal?: AbortSignal): Promise<readonly MessageView[]> {
@@ -190,37 +207,48 @@ export class InMemoryMessageService implements MessageService {
     for (const readers of this.readers.values()) for (const wake of [...readers]) wake();
   }
 
-  /**
-   * The sessions in scope that an address names, and how many agents of a swarm address are out of scope. A reply reaches the
-   * sender of a message the caller received (a delivery left out at the cap is no message received). An unknown session or swarm
-   * answers as one out of scope, and a swarm none of whose agents the caller may message counts as out of scope, so an answer
-   * says nothing about what the caller may not see. `agent` and `role` narrow the agents in scope only, and the count of the
-   * others is that of the whole swarm, whatever the narrowing.
-   */
-  private recipientsOf(caller: Mcp, input: MessageSendInput): { readonly inScope: readonly SessionId[]; readonly outOfScope: number } {
-    const to = input.to;
-    if ('replyTo' in to) {
-      const original = this.messages.find((record) => record.messageId === to.replyTo);
-      const delivery = original === undefined ? undefined : this.deliveries.get(original.messageId)?.get(caller.sessionId);
-      if (original === undefined || delivery === undefined || delivery.state === 'dropped') throw new CoordError('not_found', `no message ${to.replyTo} to you`);
-      if (this.deps.facts.session(original.fromSessionId) === undefined) throw new CoordError('not_found', 'the sender of that message is gone');
-      return { inScope: [original.fromSessionId], outOfScope: 0 };
-    }
-    if ('session' in to) {
-      if (!this.allowed(caller, to.session)) throw outOfScope(to);
-      return { inScope: [to.session], outOfScope: 0 };
-    }
-    const swarm = this.deps.facts.swarm(to.swarm);
-    const others = (swarm?.agents ?? []).filter((agent) => agent.sessionId !== caller.sessionId);
-    const allowed = others.filter((agent) => this.allowed(caller, agent.sessionId));
-    if (allowed.length === 0) throw outOfScope(to);
-    const named = allowed.filter((agent) => (to.agent === undefined || agent.agent === to.agent) && (to.role === undefined || agent.role === to.role));
-    if (named.length === 0) throw new CoordError('not_found', 'the address names no agent you may message; call message_peers');
-    return { inScope: named.map((agent) => agent.sessionId), outOfScope: others.length - allowed.length };
+  private scopeRule(): ScopeRule {
+    return { facts: this.deps.facts, reach: this.deps.settings().swarmMayMessageStartedTasks, grants: this.deps.reach ?? NO_REACH_GRANTS };
   }
 
-  private allowed(caller: Mcp, sessionId: SessionId): boolean {
-    return messageRelation(this.deps.facts, caller.sessionId, caller.folderId, sessionId) !== undefined;
+  /** The sender's facts, after the checks every delivery makes: the app runs, messages are on, the user did not mute the sender. */
+  private senderOf(sessionId: SessionId): MessageSessionFacts {
+    if (this.disposed) throw new CoordError('refused', 'the app is stopping');
+    if (!this.deps.settings().messages.enabled) throw new CoordError('refused', 'messages between sessions are off in this profile');
+    if (this.muted.has(sessionId)) throw new CoordError('refused', 'the user muted your messages');
+    const sender = this.deps.facts.session(sessionId);
+    if (sender === undefined) throw new CoordError('not_found', 'your session is not known');
+    return sender;
+  }
+
+  /** The sender of a message that reached the caller; a recipient left out at the cap received nothing. */
+  private senderOfReceived(sessionId: SessionId, messageId: string): SessionId | undefined {
+    const original = this.messages.find((record) => record.messageId === messageId);
+    const delivery = original === undefined ? undefined : this.deliveries.get(original.messageId)?.get(sessionId);
+    return delivery === undefined || delivery.state === 'dropped' ? undefined : original?.fromSessionId;
+  }
+
+  private recordOf(messageId: string, senderId: SessionId, sender: MessageSessionFacts, to: MessageSendInput['to'], subject: string, body: string, now: Date): MessageRecord {
+    this.seq += 1;
+    return {
+      messageId,
+      seq: this.seq,
+      fromSessionId: senderId,
+      fromTitle: cutToCodePoints(cleanLine(sender.title) || senderId, MESSAGE_SUBJECT_MAX),
+      to,
+      subject,
+      body: cutToCodePoints(cleanText(body), MESSAGE_BODY_MAX),
+      ...('replyTo' in to ? { replyTo: to.replyTo } : {}),
+      sentAt: now.toISOString(),
+    };
+  }
+
+  /** The recipients got a message: their notice and their waiting reads. */
+  private reached(recipients: readonly SessionId[]): void {
+    for (const sessionId of recipients) {
+      this.notify(sessionId);
+      for (const wake of [...(this.readers.get(sessionId) ?? [])]) wake();
+    }
   }
 
   private unread(sessionId: SessionId): MessageRecord[] {
@@ -325,10 +353,4 @@ export class InMemoryMessageService implements MessageService {
   private emit(event: CoordEvent): void {
     for (const listener of [...this.listeners]) listener(event);
   }
-}
-
-/** The one answer for an address the caller may not message, whether it names something unknown or something out of scope. */
-function outOfScope(to: MessageSendInput['to']): CoordError {
-  const named = 'session' in to ? `session ${to.session}` : 'swarm' in to ? `swarm ${to.swarm}` : 'that address';
-  return new CoordError('out_of_scope', `you may not message ${named}; call message_peers to see whom you may message`);
 }

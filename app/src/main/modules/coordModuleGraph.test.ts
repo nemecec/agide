@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +8,7 @@ import { LOCKDIR_COMMANDS } from '../../core/coord/lockdir/lockdirCommands';
 import { toolsFrom } from '../../core/mcp/tools';
 import { DEFAULT_PROFILE_ID, FileProfileStore, profilePaths } from '../../core/profile/index';
 import { openStore } from '../../core/store/index';
+import { TaskStartStore } from '../../core/tasks/index';
 import { startAppModules, type AppModules } from '../appForTests';
 
 /**
@@ -184,5 +185,85 @@ describe('the coordination module in the real module graph', () => {
     controller.abort();
     await expect(request, 'the first disk reading has not come in, so the app request waits until the abort').rejects.toBeDefined();
     expect(events, 'lease events reached the bus').toContain('coord.lease_changed');
+  });
+});
+
+describe('the coordination module and the access module in the real module graph: message reach', () => {
+  /** Real sessions that run a script that reads its input and does nothing, a folder and a leaf for each, and a task start that names the agent as the starter of the task session. */
+  async function started() {
+    const cwd = join(dir, 'work');
+    mkdirSync(cwd);
+    const binary = join(dir, 'test-cli');
+    writeFileSync(binary, '#!/bin/sh\nwhile read -r line; do :; done\n', { mode: 0o700 });
+    vi.stubEnv('AGIDE_CLAUDE_BIN', binary);
+    vi.stubEnv('AGIDE_SESSION_CWD', cwd);
+    const dbPath = join(dir, 'app.db');
+    app = await startAppModules({ dbPath, dataDir: join(dir, 'data'), setup: { home: dir, accountHome: dir, runners: { claude: async () => ({ ok: false }), gh: async () => ({ ok: false }) } } });
+    const live = app;
+    const folder = live.services.tree.createFolder({ title: 'Work' });
+    const create = async (): Promise<{ sessionId: string; leafId: string }> => {
+      const result = await live.commands.invoke('session_create', { folderId: folder.id }, ui);
+      if (!result.ok) throw new Error(result.error.message);
+      return result.value as { sessionId: string; leafId: string };
+    };
+    const agent = await create();
+    const task = await create();
+    const stranger = await create();
+    const db = openStore(dbPath);
+    try {
+      const taskFolder = live.services.tree.createFolder({ title: 'Task' });
+      new TaskStartStore(db).insert(
+        { folderId: taskFolder.id, sourceKind: 'prompt', sourceRef: 'work', sessionId: task.sessionId, permissionMode: 'default', createdAt: new Date().toISOString() },
+        { kind: 'agent', sessionId: agent.sessionId, spawnDepth: 1 },
+      );
+    } finally {
+      db.close();
+    }
+    const caller = (sessionId: string) => ({ kind: 'mcp' as const, sessionId, folderId: folder.id });
+    const message = { messageId: 'msg_00000000-0000-4000-8000-000000000001', subject: 'status', body: 'all green' };
+    const request = (requester: string) =>
+      live.services.access.request(caller(requester), 'message.reach', { kind: 'session', id: task.sessionId, nodeId: task.leafId }, message, new AbortController().signal);
+    const openRequestId = async (): Promise<string> => {
+      await vi.waitFor(() => expect(live.services.inbox.list({ kinds: ['approval'] }).length, 'the request is a card').toBeGreaterThan(0));
+      return live.services.inbox.list({ kinds: ['approval'] })[0]?.id ?? '';
+    };
+    return { live, agent, task, stranger, request, openRequestId, folder };
+  }
+
+  it('delivers the message of the request to the task session the requester started when the user allows it, through the commands of the user', async () => {
+    const { live, agent, task, request, openRequestId } = await started();
+    const call = request(agent.sessionId);
+    const decided = await live.commands.invoke('access_decide', { requestId: await openRequestId(), decision: 'once' }, ui);
+    expect(decided.ok, 'the decision is accepted').toBe(true);
+    expect(await call, 'the waiting call gets the delivery').toEqual({ messageId: 'msg_00000000-0000-4000-8000-000000000001', outcome: 'delivered' });
+    expect(await live.commands.invoke('message_list', {}, ui), 'the user sees the stored message').toMatchObject({ ok: true, value: { messages: [{ fromSessionId: agent.sessionId, body: 'all green', to: { session: task.sessionId } }] } });
+  });
+
+  it('refuses the delivery for a requester that did not start the task session', async () => {
+    const { live, stranger, request, openRequestId } = await started();
+    const call = request(stranger.sessionId);
+    await live.commands.invoke('access_decide', { requestId: await openRequestId(), decision: 'once' }, ui);
+    expect(await call, 'the relation of the access module reads the coordination facts: no start, no delivery').toMatchObject({ access: 'denied', reason: 'scope' });
+    expect(await live.commands.invoke('message_list', {}, ui), 'nothing stored').toEqual({ ok: true, value: { messages: [], muted: [] } });
+  });
+
+  it('ends the session grant when the task session is removed from the tree', async () => {
+    const { live, agent, task, request, openRequestId } = await started();
+    const call = request(agent.sessionId);
+    await live.commands.invoke('access_decide', { requestId: await openRequestId(), decision: 'session' }, ui);
+    await call;
+    const target = { kind: 'session' as const, id: task.sessionId, nodeId: task.leafId };
+    expect(live.services.access.check(agent.sessionId, 'message.reach', target), 'the grant holds').toBe('allow');
+    const closed = Promise.withResolvers<void>();
+    const off = live.services.sessions.subscribe((event) => {
+      if (event.type === 'session.closed' && event.sessionId === task.sessionId) closed.resolve();
+    });
+    try {
+      expect((await live.commands.invoke('ui_remove_node', { nodeId: task.leafId }, ui)).ok, 'the leaf is removed').toBe(true);
+      await closed.promise;
+    } finally {
+      off();
+    }
+    expect(live.services.access.check(agent.sessionId, 'message.reach', target), 'the coordination module withdrew the target at the close').toBe('ask');
   });
 });

@@ -101,7 +101,7 @@ export function createLeaseHandlers(deps: LeaseHandlerDeps): LeaseCommandHandler
         return { removed: input.resourceId };
       }),
     coord_settings: (_input, ctx) => userOnly(ctx.caller, 'coord_settings', () => ({ settings: deps.settings() })),
-    coord_settings_set: (input, ctx) => userOnly(ctx.caller, 'coord_settings_set', () => ({ settings: writeSettings(deps, input) })),
+    coord_settings_set: (input, ctx) => userOnly(ctx.caller, 'coord_settings_set', () => ({ settings: writeCoordSettings(deps, input) })),
     coord_lease_log: (input, ctx) => userOnly(ctx.caller, 'coord_lease_log', () => ({ leases: leases.history({ limit: input.limit, ...(input.since === undefined ? {} : { since: input.since }) }) })),
   };
 }
@@ -111,7 +111,7 @@ export function createLeaseHandlers(deps: LeaseHandlerDeps): LeaseCommandHandler
  * a list in place of the stored list. Trusted senders whose leaf is gone are dropped. Nothing is written or announced when no
  * resolved value changed.
  */
-function writeSettings(deps: LeaseHandlerDeps, input: CoordSettingsInput): CoordSettings {
+export function writeCoordSettings(deps: Pick<LeaseHandlerDeps, 'profileSettings' | 'leafExists' | 'emit'>, input: CoordSettingsInput): CoordSettings {
   const stored = deps.profileSettings.stored() ?? {};
   const messages = input.messages === undefined ? stored.messages : { ...stored.messages, ...input.messages };
   const merged: CoordSettingsInput = { ...stored, ...input, ...(messages === undefined ? {} : { messages }) };

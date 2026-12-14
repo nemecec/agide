@@ -397,17 +397,44 @@ export interface MessageSendInput {
   readonly body: string;
 }
 
-/** What became of one recipient in scope of a send (0050 section 5.5: the scope and the unread cap are checked per recipient). */
-export type RecipientOutcome = 'delivered' | 'limit_reached';
+/**
+ * What became of one recipient in scope of a send (0050 section 5.5: the scope and the unread cap are checked per recipient).
+ * `access_pending`: the recipient is a task session that the sender, a swarm agent, started, and the user has not allowed the
+ * pair; nothing is stored for it. `request_open`: set by `message_send`, never by the service, when a request for the pair is open
+ * already.
+ */
+export type RecipientOutcome = 'delivered' | 'limit_reached' | 'access_pending' | 'request_open';
+
+/** What `deliverGranted` answers: the message reached the recipient, or a limit of 0050 held it back. */
+export type GrantedOutcome = Extract<RecipientOutcome, 'delivered' | 'limit_reached'>;
 
 export interface MessageSendResult {
+  /** Generated for every send; nothing is stored under it when no recipient is `delivered`. */
   readonly messageId: string;
   /** The recipients the message reached. */
   readonly recipients: number;
-  /** Every recipient of the address that the caller may message, with what became of it, in the order of the address. */
-  readonly results: readonly { readonly sessionId: SessionId; readonly outcome: RecipientOutcome }[];
+  /**
+   * Every recipient of the address that the caller may message, with what became of it, in the order of the address. An
+   * `access_pending` or `request_open` entry names the access request in `requestId` once `message_send` has filed or found it.
+   */
+  readonly results: readonly { readonly sessionId: SessionId; readonly outcome: RecipientOutcome; readonly requestId?: string }[];
   /** How many agents of the swarm of a swarm address the caller may not message, whatever `agent` or `role` narrow; a count only. */
   readonly outOfScope: number;
+}
+
+/** A message that the user's grant lets through: the id `send` generated and the text as the agent sent it. */
+export interface GrantedMessage {
+  readonly messageId: string;
+  readonly subject: string;
+  readonly body: string;
+}
+
+/**
+ * What the message service asks of the access broker, which `core/coord` does not import: whether the user allowed the swarm
+ * agent to message the task session it started, for the rest of the two sessions (access action `message.reach`, scope `session`).
+ */
+export interface MessageReachGrants {
+  granted(senderId: SessionId, recipientId: SessionId): boolean;
 }
 
 export interface MessageService {
@@ -417,10 +444,20 @@ export interface MessageService {
    * full recipients are named in `results`; the recipients out of scope of a swarm address only add to `outOfScope`. An unknown
    * session or swarm answers exactly as one out of scope (`out_of_scope`, the same text), and so does a swarm none of whose agents
    * the caller may message. `agent` and `role` narrow the agents in scope only: a name or role that matches none of them answers
-   * `not_found`, whether or not an agent out of scope has it. A send that reaches nobody stores nothing and answers
+   * `not_found`, whether or not an agent out of scope has it. A swarm agent's recipient that is a task session it started is
+   * `access_pending` under the setting `ask` while the user has not allowed the pair: nothing is stored for it, and it does not
+   * count against the window. A send that reaches nobody and leaves nobody `access_pending` stores nothing and answers
    * `limit_reached`. The deliveries count against the sender's window.
    */
   send(caller: Caller & { kind: 'mcp' }, input: MessageSendInput): MessageSendResult;
+  /**
+   * Delivers a message to one recipient without the scope rule, since the user's grant replaces it for this pair. The unread cap,
+   * the window of the sender, the mute and the switch of messages are checked at the call: a held-back delivery answers `limit_reached`
+   * and stores nothing, and a mute, the switch, a sender or recipient that is gone throws. A message whose id is stored already (a
+   * send that reached other recipients) gains the recipient; otherwise it is stored under that id, addressed to the recipient. A message that
+   * has an entry for the recipient already is refused (`refused`).
+   */
+  deliverGranted(senderId: SessionId, recipientId: SessionId, message: GrantedMessage): GrantedOutcome;
   /** Unread messages of the caller, oldest first, at most `limit`; waits up to `waitSeconds` for one when none is unread. Marks them read. */
   read(caller: Caller & { kind: 'mcp' }, input: { readonly limit: number; readonly waitSeconds: number }, signal?: AbortSignal): Promise<readonly MessageView[]>;
   /** UI: the messages in `seq` order, the newest `limit` of those that match. */

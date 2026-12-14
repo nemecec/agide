@@ -69,6 +69,8 @@ export interface AccessDetail {
   readonly digest?: string;
   /** For `session.label`: the reference and the relation of the proposed label. `targetTitle` is the title of the session. */
   readonly label?: { readonly ref: string; readonly relation: string };
+  /** For `message.reach`: the message that waits for the decision. `targetTitle` is the title of the task session. */
+  readonly message?: { readonly fromTitle: string; readonly subject: string; readonly body: string };
 }
 
 /** The revision, the file hash or the digest of the removal list that the card's detail was shown against. */
@@ -196,6 +198,11 @@ export interface AccessBroker {
   /** The owner calls it when a target is removed: its pending requests end `withdrawn` and its grants go, for every path of a mount. */
   withdrawTarget(targetId: string): void;
   get(requestId: string): AccessRequestRecord | undefined;
+  /**
+   * The id of the open request of the session for the action and a target that has no path (a note, a resource or a session), or
+   * `undefined` when none is open. A caller that must not file a second request for a pair asks here before it requests.
+   */
+  openRequestId(sessionId: SessionId, action: AccessAction, targetId: string): string | undefined;
   subscribe(listener: (record: AccessRequestRecord) => void): Unsubscribe;
   /** Called with the session id when its grants change. */
   subscribeGrants(listener: (sessionId: SessionId) => void): Unsubscribe;

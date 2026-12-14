@@ -9,7 +9,7 @@ import { INBOX_MODULE, inboxMigrations } from '../../inbox/inboxMigrations';
 import { migrate, openStore, type Database } from '../../store/index';
 import { TREE_MODULE, treeMigrations } from '../../tree/treeMigrations';
 import { COORD_MODULE, coordMigrations } from '../coordMigrations';
-import { FakeClock, FakeCoordWorld } from '../fakes';
+import { FakeClock, FakeCoordWorld, FakeReachGrants } from '../fakes';
 import { describeMessageServiceContract } from '../messageServiceContract';
 import { DEFAULT_COORD_SETTINGS, type CoordSettings } from '../settings';
 import { MESSAGE_BODY_MAX, MESSAGE_LINES, MESSAGE_SUBJECT_MAX, MESSAGES_PER_WINDOW, type MessageFacts } from '../types';
@@ -50,6 +50,7 @@ interface Rig {
   readonly world: FakeCoordWorld;
   readonly delivery: InMemoryNoticeDelivery;
   readonly settings: Mutable<CoordSettings>;
+  readonly grants: FakeReachGrants;
   readonly service: SqliteMessageService;
 }
 
@@ -58,14 +59,15 @@ function rig(db: Database, shared: { clock?: FakeClock; world?: FakeCoordWorld; 
   const world = shared.world ?? new FakeCoordWorld(clock);
   const delivery = new InMemoryNoticeDelivery(world);
   const settings = shared.settings ?? { ...DEFAULT_COORD_SETTINGS };
-  const service = new SqliteMessageService({ db, clock, settings: () => settings, facts: shared.facts ?? world, delivery });
+  const grants = new FakeReachGrants();
+  const service = new SqliteMessageService({ db, clock, settings: () => settings, facts: shared.facts ?? world, delivery, reach: grants });
   cleanups.push(() => service.dispose());
-  return { db, clock, world, delivery, settings, service };
+  return { db, clock, world, delivery, settings, grants, service };
 }
 
 describeMessageServiceContract('SqliteMessageService', () => {
-  const { service, clock, world, delivery, settings } = rig(databaseFile().open());
-  return { service, clock, world, delivery, settings };
+  const { service, clock, world, delivery, settings, grants } = rig(databaseFile().open());
+  return { service, clock, world, delivery, settings, grants };
 });
 
 describe('SqliteMessageService', () => {

@@ -5,7 +5,6 @@ import { cleanLine, cleanText } from '../../inbox/text';
 import type { SessionId } from '../../session/types';
 import type { Database } from '../../store/Store';
 import type { InMemoryMessageServiceDeps } from '../InMemoryMessageService';
-import { messageRelation } from '../rules';
 import {
   CoordError,
   MESSAGE_BODY_MAX,
@@ -16,8 +15,11 @@ import {
   UNREAD_PER_RECIPIENT,
   WAIT_SECONDS_MAX,
   type CoordEvent,
+  type GrantedMessage,
+  type GrantedOutcome,
   type MessageAddress,
   type MessageRecord,
+  type MessageSessionFacts,
   type MessageSendInput,
   type MessageSendResult,
   type MessageService,
@@ -26,8 +28,8 @@ import {
   type RecipientOutcome,
 } from '../types';
 import { MessageNotices } from './MessageNotices';
-import { addressedRecipients } from './scope';
-import { cutToCodePoints, storedInstant } from './text';
+import { addressedRecipients, NO_REACH_GRANTS, peerRelation, type ScopeRule } from './scope';
+import { alreadyHandled, cutToCodePoints, storedInstant } from './text';
 
 export type SqliteMessageServiceDeps = InMemoryMessageServiceDeps & { readonly db: Database };
 
@@ -77,7 +79,7 @@ export class SqliteMessageService implements MessageService {
   peers(caller: Mcp): readonly PeerView[] {
     const { facts } = this.deps;
     return facts.sessions().flatMap((sessionId) => {
-      const relation = messageRelation(facts, caller.sessionId, caller.folderId, sessionId);
+      const relation = peerRelation(this.scopeRule(), caller, sessionId);
       const session = facts.session(sessionId);
       if (relation === undefined || session === undefined) return [];
       return [{ sessionId, title: cleanLine(session.title), status: session.status, relation, ...(session.swarm === undefined ? {} : { swarm: session.swarm }) }];
@@ -85,44 +87,53 @@ export class SqliteMessageService implements MessageService {
   }
 
   send(caller: Mcp, input: MessageSendInput): MessageSendResult {
-    if (this.disposed) throw new CoordError('refused', 'the app is stopping');
-    if (!this.deps.settings().messages.enabled) throw new CoordError('refused', 'messages between sessions are off in this profile');
-    if (this.isMuted(caller.sessionId)) throw new CoordError('refused', 'the user muted your messages');
-    const sender = this.deps.facts.session(caller.sessionId);
-    if (sender === undefined) throw new CoordError('not_found', 'your session is not known');
+    const sender = this.senderOf(caller.sessionId);
     const subject = cutToCodePoints(cleanLine(input.subject), MESSAGE_SUBJECT_MAX);
     if (subject === '') throw new CoordError('invalid_input', 'the subject is empty');
     this.prune();
-    const { inScope, outOfScope } = addressedRecipients(this.deps.facts, caller, input.to, (messageId) => this.senderOfReceived(caller.sessionId, messageId));
+    const { inScope, needsAccess, outOfScope } = addressedRecipients(this.scopeRule(), caller, input.to, (messageId) => this.senderOfReceived(caller.sessionId, messageId));
     const results = inScope.map((sessionId) => ({
       sessionId,
-      outcome: (this.unreadCount(sessionId) >= UNREAD_PER_RECIPIENT ? 'limit_reached' : 'delivered') as RecipientOutcome,
+      outcome: (needsAccess.has(sessionId) ? 'access_pending' : this.unreadCount(sessionId) >= UNREAD_PER_RECIPIENT ? 'limit_reached' : 'delivered') as RecipientOutcome,
     }));
     const open = results.filter((result) => result.outcome === 'delivered').map((result) => result.sessionId);
-    if (open.length === 0) throw new CoordError('limit_reached', `the recipients have ${UNREAD_PER_RECIPIENT} unread messages; wait until they read them`);
+    const messageId = `msg_${randomUUID()}`;
+    if (open.length === 0) {
+      if (results.some((result) => result.outcome === 'access_pending')) return { messageId, recipients: 0, results, outOfScope };
+      throw new CoordError('limit_reached', `the recipients have ${UNREAD_PER_RECIPIENT} unread messages; wait until they read them`);
+    }
     const now = this.deps.clock.now();
     const used = this.deliveriesSince(caller.sessionId, new Date(now.getTime() - MESSAGE_WINDOW_MINUTES * MINUTE_MS));
     if (used + open.length > MESSAGES_PER_WINDOW) {
       throw new CoordError('limit_reached', `you may send ${MESSAGES_PER_WINDOW} deliveries in ${MESSAGE_WINDOW_MINUTES} minutes; ${Math.max(0, MESSAGES_PER_WINDOW - used)} remain`);
     }
-    const record: MessageRecord = {
-      messageId: `msg_${randomUUID()}`,
-      seq: this.nextSeq(),
-      fromSessionId: caller.sessionId,
-      fromTitle: cutToCodePoints(cleanLine(sender.title) || caller.sessionId, MESSAGE_SUBJECT_MAX),
-      to: input.to,
-      subject,
-      body: cutToCodePoints(cleanText(input.body), MESSAGE_BODY_MAX),
-      ...('replyTo' in input.to ? { replyTo: input.to.replyTo } : {}),
-      sentAt: now.toISOString(),
-    };
-    this.store(record, results);
-    for (const sessionId of open) {
-      this.notices.notify(sessionId);
-      this.wake(sessionId);
-    }
+    const record = this.recordOf(messageId, caller.sessionId, sender, input.to, subject, input.body, now);
+    this.store(record, results.filter((result) => result.outcome !== 'access_pending'));
+    this.reached(open);
     this.emit({ type: 'coord.message_sent', messageId: record.messageId, recipients: open.length });
     return { messageId: record.messageId, recipients: open.length, results, outOfScope };
+  }
+
+  deliverGranted(senderId: SessionId, recipientId: SessionId, message: GrantedMessage): GrantedOutcome {
+    const sender = this.senderOf(senderId);
+    if (this.deps.facts.session(recipientId) === undefined) throw new CoordError('not_found', 'the recipient is gone');
+    this.prune();
+    const stored = this.db.prepare('SELECT from_session_id FROM coord_messages WHERE id = ?').get(message.messageId) as { from_session_id: string } | undefined;
+    if (stored !== undefined && stored.from_session_id !== senderId) throw new CoordError('refused', 'that message belongs to another sender');
+    const held = this.db.prepare('SELECT state FROM coord_message_recipients WHERE message_id = ? AND session_id = ?').get(message.messageId, recipientId) as { state: string } | undefined;
+    if (held !== undefined) throw new CoordError('refused', alreadyHandled(held.state));
+    if (this.unreadCount(recipientId) >= UNREAD_PER_RECIPIENT) return 'limit_reached';
+    const now = this.deps.clock.now();
+    if (this.deliveriesSince(senderId, new Date(now.getTime() - MESSAGE_WINDOW_MINUTES * MINUTE_MS)) >= MESSAGES_PER_WINDOW) return 'limit_reached';
+    if (stored === undefined) {
+      const subject = cutToCodePoints(cleanLine(message.subject), MESSAGE_SUBJECT_MAX);
+      this.store(this.recordOf(message.messageId, senderId, sender, { session: recipientId }, subject, message.body, now), [{ sessionId: recipientId, outcome: 'delivered' }]);
+    } else {
+      this.db.prepare("INSERT INTO coord_message_recipients (message_id, session_id, state) VALUES (?, ?, 'unread')").run(message.messageId, recipientId);
+    }
+    this.reached([recipientId]);
+    this.emit({ type: 'coord.message_sent', messageId: message.messageId, recipients: 1 });
+    return 'delivered';
   }
 
   async read(caller: Mcp, input: { readonly limit: number; readonly waitSeconds: number }, signal?: AbortSignal): Promise<readonly MessageView[]> {
@@ -194,6 +205,42 @@ export class SqliteMessageService implements MessageService {
     this.disposed = true;
     this.notices.dispose();
     for (const sessionId of [...this.readers.keys()]) this.wake(sessionId);
+  }
+
+  private scopeRule(): ScopeRule {
+    return { facts: this.deps.facts, reach: this.deps.settings().swarmMayMessageStartedTasks, grants: this.deps.reach ?? NO_REACH_GRANTS };
+  }
+
+  /** The sender's facts, after the checks every delivery makes: the app runs, messages are on, the user did not mute the sender. */
+  private senderOf(sessionId: SessionId): MessageSessionFacts {
+    if (this.disposed) throw new CoordError('refused', 'the app is stopping');
+    if (!this.deps.settings().messages.enabled) throw new CoordError('refused', 'messages between sessions are off in this profile');
+    if (this.isMuted(sessionId)) throw new CoordError('refused', 'the user muted your messages');
+    const sender = this.deps.facts.session(sessionId);
+    if (sender === undefined) throw new CoordError('not_found', 'your session is not known');
+    return sender;
+  }
+
+  private recordOf(messageId: string, senderId: SessionId, sender: MessageSessionFacts, to: MessageAddress, subject: string, body: string, now: Date): MessageRecord {
+    return {
+      messageId,
+      seq: this.nextSeq(),
+      fromSessionId: senderId,
+      fromTitle: cutToCodePoints(cleanLine(sender.title) || senderId, MESSAGE_SUBJECT_MAX),
+      to,
+      subject,
+      body: cutToCodePoints(cleanText(body), MESSAGE_BODY_MAX),
+      ...('replyTo' in to ? { replyTo: to.replyTo } : {}),
+      sentAt: now.toISOString(),
+    };
+  }
+
+  /** The recipients got a message: their notice and their waiting reads. */
+  private reached(recipients: readonly SessionId[]): void {
+    for (const sessionId of recipients) {
+      this.notices.notify(sessionId);
+      this.wake(sessionId);
+    }
   }
 
   /** Whether each sender's leaf is a trusted sender; a sender whose facts cannot be read is not trusted, and the read goes on. */

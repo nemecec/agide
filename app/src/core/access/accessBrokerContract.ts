@@ -1295,6 +1295,50 @@ export function describeAccessBrokerContract(name: string, create: (related: Acc
         });
       }
 
+      for (const { action, subject, input } of sessionActions) {
+        it(`names the id of the open ${action} request of a session for a target session, and nothing before and after it`, async () => {
+          register(action);
+          expect(h.broker.openRequestId('s1', action, subject), 'nothing is open before the call').toBeUndefined();
+          raise(action, { target: sessionTarget(subject), input });
+          await flush();
+          const id = pendingId({ action, target: subject });
+          expect(h.broker.openRequestId('s1', action, subject), 'the open request').toBe(id);
+          expect(h.broker.openRequestId('s2', action, subject), 'another requester has none').toBeUndefined();
+          expect(h.broker.openRequestId('s1', action, `${subject}-other`), 'another target session has none').toBeUndefined();
+          expect(h.broker.openRequestId('s1', action === 'message.reach' ? 'session.label' : 'message.reach', subject), 'another action has none').toBeUndefined();
+          await h.broker.decide(id, { allow: 'once' });
+          expect(h.broker.openRequestId('s1', action, subject), 'a decided request is not open').toBeUndefined();
+        });
+      }
+
+      it('has no open request after a deny, an expiry, a withdrawal and the exit of the requester', async () => {
+        register('message.reach');
+        const open = async (task: string): Promise<string> => {
+          raise('message.reach', { target: sessionTarget(task), input: reachInput });
+          await flush();
+          return pendingId({ action: 'message.reach', target: task });
+        };
+        const denied = await open('task-1');
+        await h.broker.decide(denied, { deny: true });
+        expect(h.broker.openRequestId('s1', 'message.reach', 'task-1'), 'denied').toBeUndefined();
+        await open('task-1');
+        h.broker.withdrawTarget('task-1');
+        expect(h.broker.openRequestId('s1', 'message.reach', 'task-1'), 'withdrawn').toBeUndefined();
+        await open('task-1');
+        await vi.advanceTimersByTimeAsync(25 * 3_600_000);
+        expect(h.broker.openRequestId('s1', 'message.reach', 'task-1'), 'expired').toBeUndefined();
+        await open('task-2');
+        h.endSession('s1');
+        expect(h.broker.openRequestId('s1', 'message.reach', 'task-2'), 'the requester exited').toBeUndefined();
+      });
+
+      it('names the open request of a note target as well', async () => {
+        register('note.read');
+        raise('note.read');
+        await flush();
+        expect(h.broker.openRequestId('s1', 'note.read', 't1'), 'a note request').toBe(pendingId({ action: 'note.read', target: 't1' }));
+      });
+
       it('does not ask the relation about a note or a mount, and runs a note change when no relation is given', async () => {
         const note = register('note.change');
         register('mount.write');
