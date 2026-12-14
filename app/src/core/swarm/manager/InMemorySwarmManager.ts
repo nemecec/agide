@@ -7,7 +7,7 @@ import type { NodeId } from '../../tree/types';
 import { defaultAgentBudget } from '../budget';
 import { checkDefinitionGraph, defaultReviewShare, dependenciesOf, swarmDefinitionSchema, type AgentSpec, type SwarmDefinition } from '../definition';
 import { strictestMode } from '../policy';
-import type { AgentLaunchSpec, AgentRuntime, RuntimeEvent } from '../runtime/types';
+import { RuntimeError, type AgentLaunchSpec, type AgentRuntime, type RuntimeEvent } from '../runtime/types';
 import { DEFAULT_SWARM_SETTINGS, type SwarmSettings } from '../settings';
 import { resolveTier, type ResolvedTier } from '../tiers';
 import {
@@ -337,11 +337,14 @@ export class InMemorySwarmManager implements SwarmManager {
   }
 
   private async continueAgent(swarm: SwarmEntry, agent: AgentEntry, text: string, now: boolean): Promise<void> {
+    if (agent.state === 'queued' && agent.resumeWith !== undefined) {
+      throw new SwarmError('refused', `${agent.spec.name} has an earlier message that waits for the start; send again after it has started`);
+    }
     if (agent.sessionId !== undefined && this.deps.runtime.isLive(agent.sessionId)) {
       agent.ending = undefined;
       if (agent.state === 'interrupted') this.setAgent(swarm, agent, 'running');
-      this.deps.runtime.send(agent.sessionId, text, { now });
-      return;
+      if (this.sendToLive(agent.sessionId, text, now)) return;
+      // The process closed its input and its exit is not processed yet: the agent counts as ended, and the message resumes it after the exit.
     }
     if (agent.state === 'queued') throw new SwarmError('invalid_input', `${agent.spec.name} has not started yet`);
     if (agent.sessionId === undefined) throw new SwarmError('invalid_input', `${agent.spec.name} never started`);
@@ -353,6 +356,17 @@ export class InMemorySwarmManager implements SwarmManager {
       swarm.endedAt = undefined;
       swarm.stopReason = undefined;
       this.setSwarm(swarm, 'running');
+    }
+  }
+
+  /** False when the input of the process is closed. */
+  private sendToLive(sessionId: SessionId, text: string, now: boolean): boolean {
+    try {
+      this.deps.runtime.send(sessionId, text, { now });
+      return true;
+    } catch (error) {
+      if (error instanceof RuntimeError && error.code === 'not_running') return false;
+      throw error;
     }
   }
 
@@ -385,7 +399,7 @@ export class InMemorySwarmManager implements SwarmManager {
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
       .flatMap((swarm) =>
         swarm.agents
-          .filter((agent) => agent.state === 'queued' && this.queuedFor(swarm, agent) === 'slot')
+          .filter((agent) => agent.state === 'queued' && this.queuedFor(swarm, agent) === 'slot' && !this.processLives(agent))
           .sort((a, b) => a.spec.stage - b.spec.stage || a.position - b.position)
           .map((agent) => ({ swarm, agent })),
       );
@@ -484,6 +498,12 @@ export class InMemorySwarmManager implements SwarmManager {
       }
       case 'exited': {
         agent.approvals.clear();
+        // A message that met the closed input queued the agent: this exit lets the resume start and does not end the agent.
+        // A stop of that agent has set an ending, and the exit ends the agent with it.
+        if (agent.state === 'queued' && agent.ending === undefined) {
+          void this.schedule();
+          break;
+        }
         const ending = agent.ending ?? (agent.state === 'interrupted' ? undefined : { state: 'failed' as const, reason: 'exit' as const });
         agent.ending = undefined;
         if (ending !== undefined) {
@@ -549,6 +569,11 @@ export class InMemorySwarmManager implements SwarmManager {
     agent.interruptedBy = undefined;
     agent.endedAt = this.iso();
     this.setAgent(swarm, agent, state);
+  }
+
+  /** A queued agent whose earlier process has not exited yet waits for that exit: one agent never runs two processes. */
+  private processLives(agent: AgentEntry): boolean {
+    return agent.sessionId !== undefined && this.deps.runtime.isLive(agent.sessionId);
   }
 
   private liveCount(): number {

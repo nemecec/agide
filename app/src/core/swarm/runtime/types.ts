@@ -161,7 +161,8 @@ export interface AgentRuntime {
   /**
    * Writes a user message. While a turn runs the message waits for the turn's `result`, so each message starts
    * its own turn. With `now` the runtime interrupts the turn first and writes the message after its `result`.
-   * `not_running` when no process lives.
+   * `not_running` when no process lives and when its input is closed: after `end` or `stop`, or when the process
+   * closed it itself. `isLive` stays true until the exit is processed, so the two can differ for a short while.
    */
   send(sessionId: SessionId, text: string, options?: { readonly now?: boolean }): void;
   /** Answers an open `can_use_tool` request. Answers to unknown or cancelled requests are ignored. */

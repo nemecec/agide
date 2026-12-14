@@ -189,6 +189,16 @@ export function describeAgentRuntimeContract(name: string, setup: () => Promise<
       expect(harness.runtime.isLive(spec.sessionId), 'no live process').toBe(false);
     });
 
+    it('refuses a message after the end is requested, before and after the process exits', async () => {
+      const spec = contractSpec(harness, '/text last');
+      await harness.runtime.launch(spec);
+      await waitFor(spec.sessionId, 'result');
+      const ending = harness.runtime.end(spec.sessionId);
+      expect(() => harness.runtime.send(spec.sessionId, 'while it exits'), 'the input is closed at once and the exit may be pending').toThrow(expect.objectContaining({ code: 'not_running' }));
+      await ending;
+      expect(() => harness.runtime.send(spec.sessionId, 'after it exited'), 'the process is gone').toThrow(expect.objectContaining({ code: 'not_running' }));
+    });
+
     it('stops a process in the middle of a turn', async () => {
       const spec = contractSpec(harness, '/sleep 5000');
       await harness.runtime.launch(spec);

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -67,5 +67,42 @@ describe('a session the user closes while its process starts', () => {
     const swarm = await starting;
     const agent = manager.status(swarm.swarmId, UI).agents[0]!;
     expect([agent.state, agent.reason], 'a close by the user is a stop, not a failed start that waits for a retry').toEqual(['stopped', 'user']);
+  });
+});
+
+describe('a message that meets the end of an agent whose process has closed its input', () => {
+  it('queues the message and resumes the agent after the exit', async () => {
+    harness = await streamHarness();
+    rig = createRig({ overrides: { runtime: harness.runtime, retryDelayMs: false } });
+    off = harness.sessions.subscribe((event) => {
+      if (event.type === 'session.closed') void rig!.manager.sessionClosed(event.sessionId);
+    });
+    const manager = rig.manager;
+    const runtime = harness.runtime;
+    let outcome: Promise<unknown> | undefined;
+    // The manager listens first: at the first result it asks the runtime to end the process, which closes the input
+    // while the process is live. This listener runs right after, before the exit is processed.
+    runtime.subscribe((event) => {
+      if (event.type !== 'result' || outcome !== undefined) return;
+      outcome = manager.send(manager.list({}, UI)[0]!.id, { agent: 'a', message: '/text second' }, UI).then(
+        () => 'accepted',
+        (error: unknown) => error,
+      );
+    });
+    const started = await manager.start({ definition: scratchSwarm([{ name: 'a', prompt: '/text first' }]) }, UI);
+    const deadline = Date.now() + 15_000;
+    const pollUntil = async (check: () => boolean | Promise<boolean>): Promise<void> => {
+      while (!(await check()) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+    await pollUntil(() => outcome !== undefined);
+    expect(await outcome, 'the message is accepted, not refused with not_running').toBe('accepted');
+    const results = async () => (await manager.results(started.swarmId, { agent: 'a' }, UI)).agents[0]!;
+    await pollUntil(async () => (await results()).text === 'second' && manager.status(started.swarmId, UI).state === 'done');
+    expect(await results(), 'the resumed process answered the message and the agent is done').toMatchObject({ state: 'done', text: 'second' });
+    const launches = readFileSync(harness.recordFile, 'utf8').trim().split('\n').map((line) => (JSON.parse(line) as { args: string[] }).args);
+    expect(
+      launches.map((args) => args.includes('--resume')),
+      'the message met a process that had closed its input: one launch, then one resume of the session',
+    ).toEqual([false, true]);
   });
 });

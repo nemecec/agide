@@ -22,6 +22,8 @@ interface Proc {
   readonly exited: Promise<void>;
   markExited: () => void;
   byApp: boolean;
+  /** Set while `holdExits` keeps an ending process live: its input is closed and its exit waits for `finishExit`. */
+  closing?: { readonly code: number };
 }
 
 const MODELS = ['default', 'fable', 'opus', 'sonnet', 'haiku'];
@@ -38,8 +40,15 @@ export class InMemoryAgentRuntime implements AgentRuntime {
   private nextId = 1;
   /** The specs of every launch and resume, in order, for assertions. */
   readonly launches: AgentLaunchSpec[] = [];
+  /** The session of every call of `stop`, in order, for assertions. */
+  readonly stops: SessionId[] = [];
   /** The mode `system/init` reports for a launch; by default the requested one, as the CLI does (P30). */
   reportMode: (spec: AgentLaunchSpec) => string = (spec) => spec.permissionMode;
+  /**
+   * When true, a process that ends takes no more input at once but stays live, and reports no exit, until `finishExit`:
+   * the interval of a real process between closing its stdin and its exit being processed. `stop` and `end` wait for it.
+   */
+  holdExits = false;
 
   async launch(spec: AgentLaunchSpec): Promise<void> {
     if (this.procs.has(spec.sessionId)) throw new RuntimeError('already_running', `session ${spec.sessionId} runs`);
@@ -55,6 +64,7 @@ export class InMemoryAgentRuntime implements AgentRuntime {
 
   send(sessionId: SessionId, text: string, options: { readonly now?: boolean } = {}): void {
     const proc = this.live(sessionId);
+    if (proc.closing !== undefined) throw new RuntimeError('not_running', `session ${sessionId} takes no more input`);
     if (options.now === true && proc.busy) {
       proc.queue.unshift(text);
       this.abort(proc);
@@ -89,6 +99,7 @@ export class InMemoryAgentRuntime implements AgentRuntime {
   }
 
   async stop(sessionId: SessionId): Promise<void> {
+    this.stops.push(sessionId);
     const proc = this.procs.get(sessionId);
     if (proc === undefined) return;
     proc.queue.length = 0;
@@ -118,7 +129,20 @@ export class InMemoryAgentRuntime implements AgentRuntime {
     return () => this.listeners.delete(listener);
   }
 
+  /** Sessions whose process ended and waits, live, for `finishExit` (see `holdExits`). */
+  heldExits(): SessionId[] {
+    return [...this.procs.values()].filter((proc) => proc.closing !== undefined).map((proc) => proc.spec.sessionId);
+  }
+
+  /** Processes the exit of a process that `holdExits` kept live: the `exited` event, and the end of `end` and `stop`. */
+  finishExit(sessionId: SessionId): void {
+    const proc = this.procs.get(sessionId);
+    if (proc?.closing !== undefined) this.completeExit(proc, proc.closing.code);
+  }
+
   async dispose(): Promise<void> {
+    this.holdExits = false;
+    for (const id of this.heldExits()) this.finishExit(id);
     await Promise.all([...this.procs.keys()].map((id) => this.stop(id)));
   }
 
@@ -370,6 +394,14 @@ export class InMemoryAgentRuntime implements AgentRuntime {
 
   private exit(proc: Proc, code: number): void {
     if (this.procs.get(proc.spec.sessionId) !== proc) return;
+    if (this.holdExits) {
+      proc.closing ??= { code };
+      return;
+    }
+    this.completeExit(proc, code);
+  }
+
+  private completeExit(proc: Proc, code: number): void {
     this.procs.delete(proc.spec.sessionId);
     this.abort(proc);
     for (const done of proc.turnEnded) done();

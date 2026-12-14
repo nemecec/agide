@@ -447,6 +447,16 @@ describe('stages and failure policies', () => {
     ]);
   });
 
+  it('takes a message for an agent whose retry waits and resumes it with that message', async () => {
+    await rig.close();
+    rig = createRig({ timers: 'manual', overrides: { retryDelayMs: 30_000 } });
+    const swarm = await rig.manager.start({ definition: scratchSwarm([{ name: 'a', prompt: '/fail api_error' }]) }, UI);
+    await until(rig.manager, swarm.swarmId, (s) => stateOf(s, 'a') === 'queued' && !rig.runtime.isLive(s.agents[0]!.sessionId!), 'retry pending');
+    await rig.manager.send(swarm.swarmId, { agent: 'a', message: '/text mine' }, UI);
+    await until(rig.manager, swarm.swarmId, (s) => s.state === 'done', 'the resumed run to finish before the retry time');
+    expect(rig.runtime.launches[1]?.firstMessage, 'the resume carries the message of the caller').toBe('/text mine');
+  });
+
   it('does not retry a budget or turn failure, or a stop', async () => {
     await rig.close();
     rig = createRig({ timers: 'manual', overrides: { retryDelayMs: 30_000 } });

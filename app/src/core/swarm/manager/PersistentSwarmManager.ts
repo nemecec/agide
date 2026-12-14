@@ -11,7 +11,7 @@ import { systemExecFileSync } from '../../isolation/hostTools';
 import { signalProcess, signalProcessGroup } from '../../isolation/safeSignal';
 import { dependenciesOf } from '../definition';
 import { strictestMode } from '../policy';
-import type { AgentLaunchSpec, AgentRuntime, CanUseToolRequest, RuntimeEvent } from '../runtime/types';
+import { RuntimeError, type AgentLaunchSpec, type AgentRuntime, type CanUseToolRequest, type RuntimeEvent } from '../runtime/types';
 import { DEFAULT_SWARM_SETTINGS, type SwarmSettings } from '../settings';
 import { resolveTier } from '../tiers';
 import {
@@ -592,7 +592,7 @@ export class PersistentSwarmManager implements SwarmManager {
       .sort((a, b) => a.seq - b.seq)
       .flatMap((swarm) =>
         swarm.agents
-          .filter((agent) => agent.state === 'queued' && this.queuedFor(swarm, agent) === 'slot')
+          .filter((agent) => agent.state === 'queued' && this.queuedFor(swarm, agent) === 'slot' && !this.processLives(agent))
           .sort((a, b) => a.spec.stage - b.spec.stage || a.position - b.position)
           .map((agent) => ({ swarm, agent })),
       );
@@ -615,6 +615,11 @@ export class PersistentSwarmManager implements SwarmManager {
     }
   }
 
+  /** A queued agent whose earlier process has not exited yet waits for that exit: one agent never runs two processes. */
+  private processLives(agent: AgentEntry): boolean {
+    return agent.sessionId !== undefined && this.deps.runtime.isLive(agent.sessionId);
+  }
+
   private slotsUsed(): number {
     let count = this.deps.otherLive?.() ?? 0;
     for (const swarm of this.swarms.values()) for (const agent of swarm.agents) if (this.holdsSlot(agent)) count += 1;
@@ -623,7 +628,8 @@ export class PersistentSwarmManager implements SwarmManager {
 
   private holdsSlot(agent: AgentEntry): boolean {
     if (agent.state === 'running' || agent.state === 'waiting') return true;
-    return agent.state === 'interrupted' && agent.sessionId !== undefined && this.deps.runtime.isLive(agent.sessionId);
+    // A queued agent whose earlier process has not exited yet keeps its slot until the exit.
+    return (agent.state === 'interrupted' || agent.state === 'queued') && this.processLives(agent);
   }
 
   private queuedFor(swarm: SwarmEntry, agent: AgentEntry): QueueReason | undefined {
@@ -913,6 +919,13 @@ export class PersistentSwarmManager implements SwarmManager {
       void this.schedule();
       return;
     }
+    // A message that met the closed input queued the agent: this exit lets the resume start and does not end the agent.
+    // A stop of that agent has set an ending, and the exit ends the agent with it.
+    if (agent.state === 'queued' && agent.ending === undefined) {
+      this.persistAgent(swarm, agent);
+      void this.schedule();
+      return;
+    }
     const ending = agent.ending ?? (agent.state === 'interrupted' ? undefined : { state: 'failed' as const, reason: 'exit' as const });
     if (ending === undefined) {
       this.persistAgent(swarm, agent);
@@ -997,18 +1010,23 @@ export class PersistentSwarmManager implements SwarmManager {
   // ---------------------------------------------------------------------------------------------- ending
 
   private async continueAgent(swarm: SwarmEntry, agent: AgentEntry, text: string, now: boolean): Promise<void> {
+    if (agent.state === 'queued' && agent.resumeWith !== undefined && agent.resumeWith !== RETRY_MESSAGE) {
+      throw new SwarmError('refused', `${agent.spec.name} has an earlier message that waits for the start; send again after it has started`);
+    }
     this.clearTimers(agent);
     const note = agent.interruptedBy === 'crash' ? `${CRASH_NOTE}\n\n` : '';
     if (agent.sessionId !== undefined && this.deps.runtime.isLive(agent.sessionId)) {
       if (agent.ending !== undefined && agent.ending.state !== 'done') throw new SwarmError('refused', `${agent.spec.name} is ending; wait until it has ended`);
       agent.ending = undefined;
       if (agent.state === 'interrupted') this.setAgent(swarm, agent, 'running');
-      this.deps.runtime.send(agent.sessionId, `${note}${text}`, { now });
-      return;
+      if (this.sendToLive(agent.sessionId, `${note}${text}`, now)) return;
+      // The process closed its input and its exit is not processed yet: the agent counts as ended, and the message resumes it after the exit.
     }
     if (agent.state === 'queued' && agent.sessionId === undefined) throw new SwarmError('invalid_input', `${agent.spec.name} has not started yet`);
     if (agent.sessionId === undefined) throw new SwarmError('invalid_input', `${agent.spec.name} never started`);
     agent.resumeWith = `${note}${text}`;
+    // A message replaces the retry: the agent starts without waiting for the retry time.
+    agent.retryAt = undefined;
     agent.reason = undefined;
     agent.endedAt = undefined;
     // A new run starts after an ended one, so its denials are its own; a resumed run keeps the denials of its first part.
@@ -1022,6 +1040,17 @@ export class PersistentSwarmManager implements SwarmManager {
       swarm.stopReason = undefined;
       swarm.finalized = false;
       this.setSwarm(swarm, 'running');
+    }
+  }
+
+  /** False when the input of the process is closed. */
+  private sendToLive(sessionId: SessionId, text: string, now: boolean): boolean {
+    try {
+      this.deps.runtime.send(sessionId, text, { now });
+      return true;
+    } catch (error) {
+      if (error instanceof RuntimeError && error.code === 'not_running') return false;
+      throw error;
     }
   }
 
@@ -1055,7 +1084,7 @@ export class PersistentSwarmManager implements SwarmManager {
     this.clearTimers(agent);
     agent.resumeWith = undefined;
     agent.ending ??= { state: 'stopped', reason };
-    if (agent.sessionId !== undefined && agent.state !== 'queued' && this.deps.runtime.isLive(agent.sessionId)) {
+    if (agent.sessionId !== undefined && this.deps.runtime.isLive(agent.sessionId)) {
       await this.deps.runtime.stop(agent.sessionId);
       return;
     }
