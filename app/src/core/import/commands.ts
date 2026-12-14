@@ -126,10 +126,11 @@ export const IMPORT_COMMANDS = {
   },
   session_label_add: {
     title: 'Add a review label',
-    description: 'Use this on your own session when the user asked you to review a pull request. Never label on a guess.',
+    description:
+      'Use this on your own session when the user asked you to review a pull request. Never label on a guess. ref is the pull request URL or owner/repo#number. If the user typed the pull request in this session the label is attached and the result holds the labels. Otherwise the user is asked: the result is { applied: false, access: "pending", requestId } and access_request_result reads the decision. { applied: false, reason } says not_a_reference, cap_reached or removed_by_user.',
     input: schemas.sessionLabelAddInput,
     ui: false,
-    mcp: false,
+    mcp: true,
   },
 } as const satisfies CommandTable;
 

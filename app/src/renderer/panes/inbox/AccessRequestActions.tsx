@@ -60,9 +60,9 @@ const MARK = { same: ' ', added: '+', removed: '-' } as const;
 
 /**
  * The detail and the buttons of an access request card (0043 sections 4.9 and 4.10), for items of origin `access:request`.
- * The title line is app text; the target's title, the path, the removal list and the diff come from the agent, a note or a
- * file and show as plain text with control and bidirectional characters escaped. A decision carries back the revision, hash
- * or digest of the detail it was made on; when the target moved on, the card loads the new detail.
+ * The title line is app text; the target's title, the path, the proposed label, the removal list and the diff come from the
+ * agent, a note, a file or a session and show as plain text with control and bidirectional characters escaped. A decision
+ * carries back the revision, hash or digest of the detail that it rests on; when the target moved on, the card loads the new detail.
  */
 export function AccessRequestActions({ item }: { readonly item: ItemRow }) {
   if (item.origin !== ACCESS_ITEM_ORIGIN) return null;
@@ -143,6 +143,11 @@ function AccessCard({ requestId, sessionId, linkNodeId }: { readonly requestId: 
       {detail.path !== undefined && (
         <p style={STYLE.detail} data-testid="access-path">
           <code>{plainText(detail.path)}</code>
+        </p>
+      )}
+      {detail.label !== undefined && (
+        <p style={STYLE.detail} data-testid="access-label">
+          {plainText(`PR ${detail.label.ref} · ${detail.label.relation}`)}
         </p>
       )}
       {detail.items !== undefined && (

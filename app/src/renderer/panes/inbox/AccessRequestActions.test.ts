@@ -190,6 +190,32 @@ describe('AccessRequestActions', () => {
     expect(byId('access-request'), 'a decided request shows no buttons').toBeNull();
   });
 
+  it('shows a label proposal with the reference, the relation and the session title as plain text, and offers Allow once and Deny', async () => {
+    const proposal = record({ action: 'session.label', target: { kind: 'session', id: 's1', nodeId: 'leaf1' }, offered: ['once'], input: { ref: 'sample/repo#7', relation: 'review' } });
+    await mount(proposal, { targetTitle: 'Shed <b>x</b> \u202Egnp.exe', label: { ref: 'sample/repo#7', relation: 'review' } });
+    expect(byId('access-title')?.textContent, 'the title line is app text').toBe('The agent proposes a label on its own session.');
+    expect(byId('access-label')?.textContent, 'the reference and the relation as the chip of the tree row reads them').toBe('PR sample/repo#7 · review');
+    expect(byId('access-target')?.textContent, 'the title of the session is text with the override escaped').toBe('Shed <b>x</b> \\u{202E}gnp.exe');
+    expect(byId('access-target')?.querySelector('b'), 'no element comes from the title').toBeNull();
+    expect(byId('access-allow-once'), 'Allow once').not.toBeNull();
+    expect(byId('access-deny'), 'Deny').not.toBeNull();
+    expect(byId('access-allow-session'), 'no session scope').toBeNull();
+    expect(byId('access-allow-always'), 'no always scope').toBeNull();
+    expect(byId('access-open')?.textContent, 'the link opens the session').toBe('Open session');
+    await click(byId('access-open')!);
+    expect(fake.invoke.mock.calls.some(([id, input]) => id === 'ui_focus_node' && (input as { nodeId: string }).nodeId === 'leaf1'), 'the leaf of the session is focused').toBe(true);
+    await click(byId('access-allow-once')!);
+    expect(decideCalls(), 'the decision carries nothing from the detail').toEqual([{ requestId: 'r1', decision: 'once' }]);
+  });
+
+  it('escapes hidden characters in the reference of a label proposal and shows none for another action', async () => {
+    await mount(record({ action: 'session.label', target: { kind: 'session', id: 's1', nodeId: 'leaf1' }, offered: ['once'] }), { targetTitle: 'Shed', label: { ref: 'a/b#1\u0007', relation: 're\u202Eview' } });
+    expect(byId('access-label')?.textContent, 'control and bidirectional characters show as escapes').toBe('PR a/b#1\\u{0007} · re\\u{202E}view');
+    await rendered?.unmount();
+    await mount(record(), { targetTitle: 'Plan' });
+    expect(byId('access-label'), 'a note request has no label line').toBeNull();
+  });
+
   it('says when the request cannot be read', async () => {
     fake = installFakeApi({ access_request_get: { ok: false, error: { code: 'not_found', message: 'no access request r1' } }, session_get: { id: 's1', status: 'idle' } });
     rendered = await render(createElement(AccessRequestActions, { item: item() }));

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { AGENT_TEXT_PREFIX } from '../../session/agentText';
 import type { SwarmDefinitionInput } from '../definition';
 import type { InMemoryAgentRuntime } from '../runtime/InMemoryAgentRuntime';
 import type { AgentRunState, SwarmCaller, SwarmManager, SwarmStatus } from '../types';
@@ -242,6 +243,43 @@ export function describeSwarmManagerContract(name: string, setup: () => Promise<
       const sessionIds = new Set(h.runtime.launches.map((spec) => spec.sessionId));
       expect(sessionIds.size, 'the same session is resumed').toBe(1);
       expect(h.runtime.launches[1]?.firstMessage, 'with the message').toContain('/text again');
+    });
+
+    it('starts every text of an agent caller to an agent with the agent prefix, names the sender after it and leaves the text of the user as it is', async () => {
+      h.addFolder('p');
+      const owner: SwarmCaller = { kind: 'session', sessionId: 'owner', folderId: 'p', depth: 0, permissionMode: 'auto' };
+      const started = await h.manager.start({ definition: scratchSwarm([{ name: 'live', prompt: '/sleep 5000' }, { name: 'done', prompt: '/text first' }]) }, owner);
+      await until(started.swarmId, (s) => stateOf(s, 'live') === 'running' && stateOf(s, 'done') === 'done', 'one running, one done');
+      const sent: string[] = [];
+      const send = h.runtime.send.bind(h.runtime);
+      h.runtime.send = (sessionId, text, options) => {
+        sent.push(text);
+        send(sessionId, text, options);
+      };
+      await h.manager.send(started.swarmId, { agent: 'live', message: 'from the agent' }, owner);
+      await h.manager.send(started.swarmId, { agent: 'live', message: 'from the user' }, UI);
+      expect(sent, 'the agent text after the prefix and the sender, the user text as it is').toEqual([`${AGENT_TEXT_PREFIX}owner:\nfrom the agent`, 'from the user']);
+      await h.manager.send(started.swarmId, { agent: 'done', message: '/text again' }, owner);
+      await until(started.swarmId, (s) => h.runtime.launches.length === 3, 'the finished agent resumed');
+      expect(h.runtime.launches[2]?.firstMessage, 'the first message of a resume starts with the prefix too').toBe(`${AGENT_TEXT_PREFIX}owner:\n/text again`);
+    });
+
+    it('starts the default text that an agent caller sends to continue a paused swarm with the agent prefix too', async () => {
+      h.addFolder('p');
+      const owner: SwarmCaller = { kind: 'session', sessionId: 'owner', folderId: 'p', depth: 0, permissionMode: 'auto' };
+      const started = await h.manager.start({ definition: scratchSwarm([{ name: 'long', prompt: '/sleep 5000' }]) }, owner);
+      await until(started.swarmId, (s) => stateOf(s, 'long') === 'running', 'running');
+      await h.manager.interrupt(started.swarmId, {}, owner);
+      const sent: string[] = [];
+      const send = h.runtime.send.bind(h.runtime);
+      h.runtime.send = (sessionId, text, options) => {
+        sent.push(text);
+        send(sessionId, text, options);
+      };
+      await h.manager.send(started.swarmId, {}, owner);
+      await until(started.swarmId, (s) => stateOf(s, 'long') === 'done', 'the continued turn done');
+      const texts = [...sent, ...h.runtime.launches.slice(1).map((spec) => spec.firstMessage)];
+      expect(texts, 'the default text of the group resume reaches the agent behind the prefix, whether the process lives on or the agent is resumed').toEqual([`${AGENT_TEXT_PREFIX}owner:\nContinue where you stopped.`]);
     });
 
     it('tells a fresh agent that the task sessions it starts report to it, and leaves the message of a continued agent as it is', async () => {

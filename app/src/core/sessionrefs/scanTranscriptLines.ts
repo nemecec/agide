@@ -1,7 +1,9 @@
+import { accessNoticeLine } from '../access/types';
 import { endLines, holdEndLines, MESSAGE_LINES, offerLines, yieldLines } from '../coord/types';
 import { askNoticeLine } from '../inbox/askTypes';
 import type { Label, RefScanEvidence, Relation } from '../import/types';
 import { AGENT_TEXT_PREFIX } from '../session/agentText';
+import { isContextRecord, slashCommandText, splitInjectedSpans } from '../session/injectedText';
 import { extractRefs, parseRef, type Reference } from './extractRefs';
 import { LabelRows, mergeLabel } from './labels';
 import { createdIssue } from './jiraResult';
@@ -17,8 +19,17 @@ export interface ScanContext {
 type Obj = Record<string, unknown>;
 const object = (value: unknown): value is Obj => !!value && typeof value === 'object' && !Array.isArray(value);
 const marker = '<id>';
-const notices = [...[offerLines, endLines, yieldLines, holdEndLines].map(template => template(marker).noticeLine), askNoticeLine(marker)]
+const notices = [...[offerLines, endLines, yieldLines, holdEndLines].map(template => template(marker).noticeLine), askNoticeLine(marker), accessNoticeLine(marker)]
   .map(line => line.split(marker) as [string, string]);
+
+/** True when a line of `text` is a line that the app types into sessions, whatever its id holds, so an id that an agent chose cannot hide it. */
+function holdsAppNotice(text: string): boolean {
+  return text.split(/\r?\n/).some((line) => {
+    const trimmed = line.trim();
+    return trimmed === MESSAGE_LINES.noticeLine || notices.some(([before, after]) =>
+      trimmed.length >= before.length + after.length && trimmed.startsWith(before) && trimmed.endsWith(after));
+  });
+}
 
 function appNotice(text: string): boolean {
   return text === MESSAGE_LINES.noticeLine || notices.some(([before, after]) =>
@@ -163,20 +174,28 @@ export function scanSlice(lines: Iterable<ScanLine>, context: ScanContext, previ
     const content = record.message.content;
     const blocks: Obj[] = Array.isArray(content) ? content.filter(object) : [];
     const text = typeof content === 'string' ? content : blocks.filter(b => b.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n');
-    const eligible = record.type === 'user' && !record.isMeta && !blocks.some(b => b.type === 'tool_result') &&
-      !text.startsWith(AGENT_TEXT_PREFIX) && !appNotice(text);
+    const command = record.type === 'user' ? slashCommandText(text) : undefined;
+    const { rest, spans } = record.type === 'user' && command === undefined ? splitInjectedSpans(text) : { rest: text, spans: [] };
+    const own = command ?? (spans.length === 0 ? text : rest);
+    const fromApp = text.includes(AGENT_TEXT_PREFIX) || holdsAppNotice(text);
+    const eligible = record.type === 'user' && !isContextRecord(record) && !blocks.some(b => b.type === 'tool_result') && !fromApp &&
+      (spans.length === 0 || own !== '') && !appNotice(own);
     const typed = eligible && !(context.taskStart && !sawPrompt);
     if (text) {
       if (eligible) sawPrompt = true;
-      const end = text.search(/[\r\n]/);
-      const first = end < 0 ? text : text.slice(0, end);
-      if (typed && /^\/?review\b/i.test(first)) {
-        for (const ref of extractRefs(first, context.projectKeys)) {
-          add(ref, 'mentioned', true);
-          if (ref.kind === 'pr') add(ref, 'review');
-        }
-        if (end >= 0) detect(text.slice(end), true, true);
-      } else detect(text, typed, typed);
+      const end = own.search(/[\r\n]/);
+      const first = end < 0 ? own : own.slice(0, end);
+      if (!typed) detect(text, false);
+      else {
+        if (/^\/?review\b/i.test(first)) {
+          for (const ref of extractRefs(first, context.projectKeys)) {
+            add(ref, 'mentioned', true);
+            if (ref.kind === 'pr') add(ref, 'review');
+          }
+          if (end >= 0) detect(own.slice(end), true, true);
+        } else detect(own, true, true);
+        for (const span of spans) detect(span, false);
+      }
     }
     for (const block of blocks) {
       if (record.type === 'assistant' && block.type === 'tool_use' && typeof block.name === 'string') {

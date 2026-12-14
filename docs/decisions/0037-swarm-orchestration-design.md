@@ -360,7 +360,7 @@ The answer command `swarm_approval_answer` has a UI binding and `mcpExempt: 'age
 | Stop one agent | `swarm_stop { swarmId, agent }` | section 2.3; dependents follow the failure policy as if it failed |
 | Stop the group | `swarm_stop { swarmId }` | every running agent is stopped, queued agents become `stopped`, the swarm is `stopped`; worktrees stay |
 
-Messages from agents (`swarm_send` by a caller session) are agent text: the app prefixes them with "Message from agent session <title>:" and cleans them with `cleanText`. They carry no user consent (`notes/swarm-orchestration.md` section 1); approvals stay in section 7.
+Messages from agents (`swarm_send` by a caller session) are agent text: the app types them behind `AGENT_TEXT_PREFIX`, then the sender's title and a colon, and cleans them with `cleanText`. They carry no user consent (`notes/swarm-orchestration.md` section 1); approvals stay in section 7.
 
 ### 9. MCP tools
 

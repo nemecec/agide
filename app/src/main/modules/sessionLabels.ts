@@ -1,15 +1,24 @@
+import type { AccessBroker } from '../../core/access/types';
 import { CommandError } from '../../core/commands/types';
 import type { ImportCommandHandlers } from '../../core/import/commands';
 import { unpagedListMax } from '../../core/import/schemas';
 import type { SessionRefsStore } from '../../core/import/types';
 import type { SessionService } from '../../core/session/types';
+import { createAddReviewLabel } from '../../core/sessionrefs/addReviewLabel';
 import { parseUserRef } from '../../core/sessionrefs/extractRefs';
 import { SURFACE_CLAUDE_SESSION } from '../../core/surfaces/types';
 import { matchesText } from '../../core/text/matchesText';
 import type { TreeService } from '../../core/tree/types';
 
 export type SessionLabelHandlers = Pick<ImportCommandHandlers,
-  'session_refs_find' | 'session_labels_get' | 'session_labels_open' | 'session_label_set' | 'session_label_remove'>;
+  'session_refs_find' | 'session_labels_get' | 'session_labels_open' | 'session_label_set' | 'session_label_remove' | 'session_label_add'>;
+
+export interface SessionLabelAgentDeps {
+  /** Where a proposal of an agent goes. Without it the tool labels only what the user typed. */
+  readonly access?: AccessBroker;
+  /** Reads the transcript of a session up to its end at the time of the call, before the tool decides. */
+  readonly catchUp?: (sessionId: string) => Promise<void>;
+}
 
 function reference(value: string) {
   const ref = parseUserRef(value);
@@ -17,7 +26,7 @@ function reference(value: string) {
   return ref;
 }
 
-export function createSessionLabelHandlers(store: SessionRefsStore, tree: TreeService, sessions: SessionService) {
+export function createSessionLabelHandlers(store: SessionRefsStore, tree: TreeService, sessions: SessionService, agent: SessionLabelAgentDeps = {}) {
   function requireSession(id: string) {
     if (!sessions.get(id)) throw new CommandError('not_found', 'Session not found.');
   }
@@ -77,5 +86,8 @@ export function createSessionLabelHandlers(store: SessionRefsStore, tree: TreeSe
       store.remove(sessionId, reference(ref).key, relation);
       return labelsOf(sessionId);
     },
+    session_label_add: createAddReviewLabel({
+      store, sessions, tree, catchUp: agent.catchUp ?? (() => Promise.resolve()), ...(agent.access && { access: agent.access }),
+    }),
   } satisfies SessionLabelHandlers;
 }

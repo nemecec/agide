@@ -1,6 +1,7 @@
 import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
+import type { AccessBroker } from '../../core/access/types';
 import { asRecord, str } from '../../core/agents/normalise/payload';
 import { nodeClaudeFs } from '../../core/claudefs';
 import { realForms } from '../../core/isolation/hostLaunch';
@@ -8,6 +9,7 @@ import { claudeConfigDirOf, type ProfileService } from '../../core/profile';
 import { validId } from '../../core/session/adoption';
 import { projectFolderOf, type LaunchContributors, type SessionRecord, type SessionService } from '../../core/session';
 import { parseRef, scanTranscriptForRefs, SqliteSessionRefsStore } from '../../core/sessionrefs';
+import { createLabelAccessHandler } from '../../core/sessionrefs/labelAccess';
 import { SessionRefsTailer, type RefScanContext } from '../../core/sessionrefs/tailer';
 import { needsBackfill } from '../../core/sessionrefs/needsBackfill';
 import { nextScanTurn } from '../../core/sessionrefs/tailerTurns';
@@ -24,6 +26,8 @@ interface SessionRefsDeps {
   tree: TreeService;
   profile: ProfileService;
   sessions: SessionService;
+  /** The access broker that takes the proposals of `session_label_add`; without it only a reference that the user typed is labelled. */
+  access?: AccessBroker;
   launch?: LaunchContributors;
   startedByTask(id: string): boolean;
   every?(tick: () => void): () => void;
@@ -74,7 +78,6 @@ function transcriptOf(root: string, cwd: string, id: string): string {
 export function init(ctx: ModuleContext, deps: SessionRefsDeps) {
   const { sessions, profile } = deps;
   const store = new SqliteSessionRefsStore(ctx.db, sessionId => ctx.events.emit({ type: 'sessionrefs.changed', sessionId }));
-  const labelHandlers = createSessionLabelHandlers(store, deps.tree, sessions);
   const database = databaseFile(ctx.db);
   const launches = new Map<string, LaunchRoot>();
   const stamps = new Map<string, { path: string; stamp: string }>();
@@ -193,6 +196,12 @@ export function init(ctx: ModuleContext, deps: SessionRefsDeps) {
     exitFinished: id => { if (!stopping) finalScans.delete(id); },
   });
 
+  const labelHandlers = createSessionLabelHandlers(store, deps.tree, sessions, {
+    ...(deps.access && { access: deps.access }),
+    catchUp: id => { beginTick(); return tailer.catchUp(id); },
+  });
+  const unregisterLabelAction = deps.access?.register(createLabelAccessHandler({ store, sessions }));
+
   async function scanTranscript(id: string, path: string, context: RefScanContext & { anchor: string }): Promise<void> {
     const session = sessions.get(id);
     if (!session || store.hasScanned(id)) return;
@@ -263,6 +272,7 @@ export function init(ctx: ModuleContext, deps: SessionRefsDeps) {
   let closing: Promise<void> | undefined;
   function dispose() {
     return closing ??= stopPolling().then(async () => {
+      unregisterLabelAction?.();
       unregister?.();
       unsubscribe();
       offTask();

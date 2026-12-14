@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Unsubscribe } from '../../events/EventBus';
 import { isLooser, MODE_ORDER } from '../../permissions/modes';
+import { agentLine } from '../../session/agentText';
 import type { PermissionMode, SessionId } from '../../session/types';
 import type { NodeId } from '../../tree/types';
 import { defaultAgentBudget } from '../budget';
@@ -610,7 +611,7 @@ export class InMemorySwarmManager implements SwarmManager {
   }
 
   private messageText(message: string, caller: SwarmCaller): string {
-    return caller.kind === 'ui' ? message : `Message from agent session ${caller.sessionId}:\n${message}`;
+    return caller.kind === 'ui' ? message : agentLine(`${caller.sessionId}:\n${message}`);
   }
 
   private setAgent(swarm: SwarmEntry, agent: AgentEntry, state: AgentRunState): void {

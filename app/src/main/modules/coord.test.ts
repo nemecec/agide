@@ -526,13 +526,13 @@ describe('the coordination module and a lock directory that cannot open', () => 
 });
 
 describe('the coordination module at the launch of a session', () => {
-  it('gives a PTY launch the allow rules of the message tools, and a stream-json launch none', async () => {
+  it('gives a PTY launch the allow rules of the message tools and of session_label_add, and a stream-json launch none', async () => {
     const m = start();
     const contributor = m.launch.list().find((entry) => entry.id === 'coord-messages');
     expect(contributor, 'registered on the launch contributors').toBeDefined();
     const session = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
     const contextOf = (launchPath: 'pty' | 'stream-json') => ({ session: { ...session, launchPath } }) as unknown as LaunchContext;
-    expect(await contributor?.contribute(contextOf('pty')), 'PTY').toEqual({ settings: { permissions: { allow: ['mcp__app__message_send', 'mcp__app__message_read', 'mcp__app__message_peers'] } } });
+    expect(await contributor?.contribute(contextOf('pty')), 'PTY').toEqual({ settings: { permissions: { allow: ['mcp__app__message_send', 'mcp__app__message_read', 'mcp__app__message_peers', 'mcp__app__session_label_add'] } } });
     expect(await contributor?.contribute(contextOf('stream-json')), 'stream-json').toEqual({});
     await m.handle.dispose?.();
     handles.splice(handles.indexOf(m.handle), 1);

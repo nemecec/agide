@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RuntimeError } from '../runtime/types';
+import { AGENT_TEXT_PREFIX } from '../../session/agentText';
 import type { PermissionMode } from '../../session/types';
 import { DEFAULT_SWARM_SETTINGS } from '../settings';
 import { SWARM_APPROVAL_ORIGIN, type SwarmApprovalPayload, type SwarmCaller, type SwarmStatus } from '../types';
@@ -620,7 +621,7 @@ describe('steering', () => {
     expect((await rig.manager.results(swarm.swarmId, {}, UI)).agents[0]?.text, 'the queued turn ended it').toBe('two');
   });
 
-  it('prefixes a message from another session with its title and strips control characters from it', async () => {
+  it('starts a message from another session with the agent prefix and its title and strips control characters from it', async () => {
     await rig.close();
     rig = createRig({ overrides: { sessionTitle: (id) => (id === 'owner' ? 'Owner session' : undefined) } });
     rig.folders.add('p');
@@ -633,7 +634,7 @@ describe('steering', () => {
       send(sessionId, text, options);
     };
     await rig.manager.send(swarm.swarmId, { agent: 'w', message: 'hi\u001b[31m there' }, owner);
-    expect(sent, 'the sender line and the cleaned text').toEqual(['Message from agent session Owner session:\nhi there']);
+    expect(sent, 'the agent prefix, the title of the sender and the cleaned text').toEqual([`${AGENT_TEXT_PREFIX}Owner session:\nhi there`]);
     await rig.manager.send(swarm.swarmId, { agent: 'w', message: 'from the user' }, UI).catch(() => undefined);
   });
 

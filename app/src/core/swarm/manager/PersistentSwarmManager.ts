@@ -4,6 +4,7 @@ import type { Unsubscribe } from '../../events/EventBus';
 import type { InboxService } from '../../inbox/index';
 import { cleanText } from '../../inbox/text';
 import { isLooser, MODE_ORDER } from '../../permissions/modes';
+import { agentLine } from '../../session/agentText';
 import type { PermissionMode, SessionId } from '../../session/types';
 import type { NodeId } from '../../tree/types';
 import { systemExecFileSync } from '../../isolation/hostTools';
@@ -1291,7 +1292,7 @@ export class PersistentSwarmManager implements SwarmManager {
   }
 
   private messageText(message: string, caller: SwarmCaller): string {
-    return caller.kind === 'ui' ? message : `Message from agent session ${this.deps.sessionTitle?.(caller.sessionId) ?? caller.sessionId}:\n${cleanText(message)}`;
+    return caller.kind === 'ui' ? message : agentLine(`${this.deps.sessionTitle?.(caller.sessionId) ?? caller.sessionId}:\n${cleanText(message)}`);
   }
 
   private clearTimers(agent: AgentEntry): void {

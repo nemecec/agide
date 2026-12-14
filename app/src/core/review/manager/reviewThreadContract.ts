@@ -181,10 +181,11 @@ export function describeThreadCases(kit: ThreadCaseKit): void {
     const moved = await send(unit, changeset, 'please look');
     const message = kit.sent().at(-1)!.message;
     expect(message, 'the user message and the thread heading').toContain('please look');
-    expect(message, 'the heading names the lines, the path and the side').toContain(`## Thread ${made.id}: line 2 of "src/a.ts" (new side)`);
+    expect(message, 'the heading names the lines and the side').toContain(`## Thread ${made.id}: line 2 of the file named below (new side)`);
+    expect(message, 'the file is a name of the agent, so it is data in its own block').toMatch(/name="place">\nfile "src\/a\.ts"\n<\/untrusted-data-[0-9a-f]+>/u);
     expect(message, 'the code is a block of data with a nonce').toMatch(/<untrusted-data-[0-9a-f]+ source="swarm-agent" name="code context">[\s\S]*\+ new line[\s\S]*<\/untrusted-data-[0-9a-f]+>/u);
-    expect(message.indexOf('Why this value?'), 'the user text is outside the block').toBeGreaterThan(message.lastIndexOf('</untrusted-data-'));
-    expect(message, 'a file thread and a changeset thread').toContain('the file "src/a.ts"');
+    expect(message.indexOf('Why this value?'), 'the user text is outside the block').toBeGreaterThan(message.indexOf('</untrusted-data-', message.indexOf('name="code context"')));
+    expect(message, 'a file thread').toContain('the file named below');
     expect(message, 'and a changeset thread').toContain('the whole changeset');
     expect(message, 'the agent is told how to answer').toContain('replies');
     const decision = kit.detail(unit.id).decisions.at(-1)!;
@@ -224,7 +225,7 @@ export function describeThreadCases(kit: ThreadCaseKit): void {
     kit.userEdits().add('sw1', 'worker', 'src/a.ts');
     kit.userEdits().add('sw1', 'helper', 'src/other.ts');
     await send(unit, changeset);
-    expect(kit.sent().at(-1)!.message, 'the file of this agent is named, quoted').toContain('read them before you change them: "src/a.ts".');
+    expect(kit.sent().at(-1)!.message, 'the file of this agent is named, quoted, in a block of data').toMatch(/read them before you change them:\n<untrusted-data-[0-9a-f]+ source="swarm-agent" name="edited files">\n"src\/a\.ts"\n<\/untrusted-data-[0-9a-f]+>/u);
     expect(kit.sent().at(-1)!.message, 'not the file of another agent').not.toContain('src/other.ts');
     expect(kit.userEdits().rows.map((row) => [row.agent, row.mentionedIn !== null]), 'only this agent\'s edit is mentioned').toEqual([['worker', true], ['helper', false]]);
   });

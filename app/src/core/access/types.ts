@@ -67,6 +67,8 @@ export interface AccessDetail {
   readonly diff?: { readonly before: string; readonly after: string; readonly revision?: number; readonly sha256?: string | null };
   /** For `note.remove`: a digest of the listed notes (ids, titles, revisions) that a decision must carry back. */
   readonly digest?: string;
+  /** For `session.label`: the reference and the relation of the proposed label. `targetTitle` is the title of the session. */
+  readonly label?: { readonly ref: string; readonly relation: string };
 }
 
 /** The revision, the file hash or the digest of the removal list that the card's detail was shown against. */

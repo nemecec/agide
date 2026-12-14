@@ -8,7 +8,7 @@ import { SessionRefsTailer, type ScanRefs } from './tailer';
 
 const turn = (text: string) => JSON.stringify({ type: 'user', message: { content: text } }) + '\n';
 
-async function rig(customScan?: ScanRefs) {
+async function rig(customScan?: ScanRefs, withoutTranscript = false) {
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'reference-tail-'));
   const sessions = new FakeSessionService();
   const session = await sessions.create({ id: 'local', folderId: 'work', cwd: root });
@@ -20,7 +20,7 @@ async function rig(customScan?: ScanRefs) {
   let tick!: () => void;
   const cancel = vi.fn();
   const tailer = new SessionRefsTailer({
-    sessions, pathOf: () => path, contextOf: () => ({ jiraProjectKeys: [], startedByTask: false }),
+    sessions, pathOf: () => (withoutTranscript ? undefined : path), contextOf: () => ({ jiraProjectKeys: [], startedByTask: false }),
     scan: customScan ?? scan, deleteSession: id => store.deleteSession(id),
     every: callback => { tick = callback; return cancel; },
   });
@@ -110,4 +110,93 @@ it('waits for the running scan before the final pass even when another turn is a
     await f.tailer.idle();
     expect(scan).toHaveBeenCalledTimes(2);
   } finally { release.resolve(); vi.useRealTimers(); }
+});
+
+it('reads a transcript at once for a catch-up, without waiting for a tick', async () => {
+  const f = await rig();
+  writeFileSync(f.path, turn('DEMO-1'));
+  await f.tailer.catchUp('local');
+  expect(f.store.labelsOf('local').map(label => label.refKey), 'the labels of the text written before the call').toEqual(['DEMO-1']);
+  writeFileSync(f.path, turn('DEMO-1') + turn('DEMO-2'));
+  await f.tailer.catchUp('local');
+  expect(f.store.labelsOf('local').map(label => label.refKey), 'the next catch-up reads on from the stored offset').toEqual(['DEMO-1', 'DEMO-2']);
+});
+
+it('runs the catch-up scan after the scan that runs and returns when it ended', async () => {
+  const release = Promise.withResolvers<void>();
+  const log: string[] = [];
+  let calls = 0;
+  const scan: ScanRefs = vi.fn(async () => {
+    const n = ++calls;
+    log.push('start ' + n);
+    if (n === 1) await release.promise;
+    log.push('end ' + n);
+  });
+  const f = await rig(scan);
+  f.tick();
+  await Promise.resolve();
+  let caught = false;
+  const catching = f.tailer.catchUp('local').then(() => { caught = true; });
+  await Promise.resolve();
+  expect(caught, 'the catch-up waits for the running scan').toBe(false);
+  expect(log, 'the running scan has not ended and no second scan started').toEqual(['start 1']);
+  release.resolve();
+  await catching;
+  expect(log, 'one more scan ran after the first and ended before the catch-up returned').toEqual(['start 1', 'end 1', 'start 2', 'end 2']);
+});
+
+it('returns after the time it is given when the scan does not end', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const never = Promise.withResolvers<void>();
+  const scan: ScanRefs = vi.fn(() => never.promise);
+  const f = await rig(scan);
+  try {
+    let caught = false;
+    const catching = f.tailer.catchUp('local', 50).then(() => { caught = true; });
+    await vi.advanceTimersByTimeAsync(49);
+    expect(caught, 'the catch-up waits before the time is up').toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await catching;
+    expect(caught, 'the catch-up returns when the time is up').toBe(true);
+    expect(vi.getTimerCount(), 'the timer of the catch-up is gone once it returned').toBe(0);
+  } finally { never.resolve(); vi.useRealTimers(); }
+});
+
+it('gives up on a scan that does not end after three seconds when no time is given', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const never = Promise.withResolvers<void>();
+  const f = await rig(vi.fn(() => never.promise));
+  try {
+    let caught = false;
+    const catching = f.tailer.catchUp('local').then(() => { caught = true; });
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(caught, 'the catch-up waits just before three seconds').toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await catching;
+    expect(caught, 'returned after three seconds').toBe(true);
+  } finally { never.resolve(); vi.useRealTimers(); }
+});
+
+it('clears its timer when the scan ends first', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const f = await rig(vi.fn(async () => {}));
+  try {
+    await f.tailer.catchUp('local', 60_000);
+    expect(vi.getTimerCount(), 'no timer is left behind').toBe(0);
+  } finally { vi.useRealTimers(); }
+});
+
+it('does nothing for a catch-up of a session without a transcript or that is not known, and never rejects', async () => {
+  const scan = vi.fn(async () => {});
+  const f = await rig(scan, true);
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    await f.tailer.catchUp('local');
+    await f.tailer.catchUp('unknown');
+    expect(scan, 'no scan without a transcript path and none for an unknown session').not.toHaveBeenCalled();
+    expect(warn, 'an unknown session is left alone without a failed scan').not.toHaveBeenCalled();
+    const failing = await rig(vi.fn(async () => { throw new Error('read failed'); }));
+    await expect(failing.tailer.catchUp('local'), 'a failed scan is not an error of the caller').resolves.toBeUndefined();
+    expect(warn, 'the failure is logged without details').toHaveBeenCalledWith('Session reference scan failed.');
+  } finally { warn.mockRestore(); }
 });

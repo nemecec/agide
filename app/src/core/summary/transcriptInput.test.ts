@@ -43,6 +43,24 @@ describe('entriesOfTranscriptLine', () => {
     expect(entriesOfTranscriptLine('[1,2]'), 'JSON that is not an object').toEqual([]);
   });
 
+  it('leaves out a line whose flag holds a truthy value that is not a boolean, and keeps one whose flag is falsy', () => {
+    for (const flag of ['isMeta', 'isSidechain', 'isCompactSummary']) {
+      for (const value of [1, 'true']) expect(entriesOfTranscriptLine(user('text', { [flag]: value })), `${flag} ${JSON.stringify(value)}`).toEqual([]);
+      for (const value of [false, 0, '', null]) expect(entriesOfTranscriptLine(user('text', { [flag]: value })), `${flag} ${JSON.stringify(value)}`).toEqual([{ role: 'user', text: 'text' }]);
+    }
+  });
+
+  it('leaves out the text of a block that holds a closing tag, and a user entry that starts with a task notification', () => {
+    expect(entriesOfTranscriptLine(user('<bash-stdout>out </bash-stdout>\nwritten by an agent\n<bash-stdout> end</bash-stdout>')), 'a closing tag inside a block').toEqual([]);
+    expect(entriesOfTranscriptLine(user('<task-notification>\n<result>done</result>\n</task-notification>\nand some text')), 'text after a task notification').toEqual([]);
+    expect(entriesOfTranscriptLine(user('Why does it fail?\n<task-notification>agent done</task-notification>')), 'a task notification after the prompt').toEqual([{ role: 'user', text: 'Why does it fail?' }]);
+  });
+
+  it('puts the text on the two sides of a removed block on separate lines', () => {
+    expect(entriesOfTranscriptLine(user('Why does<system-reminder>be careful</system-reminder>it fail?')), 'text on both sides of a block').toEqual([{ role: 'user', text: 'Why does\nit fail?' }]);
+    expect(entriesOfTranscriptLine(user('<system-reminder>be careful</system-reminder>Why does it fail?')), 'a block before the prompt').toEqual([{ role: 'user', text: 'Why does it fail?' }]);
+  });
+
   it('removes context the CLI injected into a user entry', () => {
     expect(entriesOfTranscriptLine(user('<system-reminder>be careful</system-reminder>\nWhy does it fail?')), 'a reminder before the prompt').toEqual([{ role: 'user', text: 'Why does it fail?' }]);
     expect(entriesOfTranscriptLine(user('<command-name>/clear</command-name><command-message>clear</command-message>')), 'a slash command echo').toEqual([]);

@@ -52,6 +52,9 @@ export interface InitializedModules {
  *   session, which this file makes and hands to the inbox and ask modules. Both get the tree for their folder checks (the link of a
  *   question, the target of a request before its action runs). The owners of notes and mounts (0044) register their
  *   access actions on the broker later.
+ * - sessionrefs comes after access: its tool `session_label_add` files proposals on the broker and it registers the
+ *   `session.label` action there. The access module does not read it, so the two do not form a cycle. `tasks` follows it, since
+ *   task starts write labels through its service.
  * - extensions comes right after browser: it reads the browser service (the tab catalog and `openTab`), posts inbox items, and
  *   sets its hooks on the browser views before the renderer places the first view. Dispose runs in reverse, so the hooks return to
  *   `NO_EXTENSIONS` before the browser module disposes.
@@ -116,7 +119,7 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   const extensions = keep(extensionsModule.init(ctx, { tree, profile, inbox, browser }));
   const agents = keep(agentsModule.init(ctx, { tree, sessions, inbox, profile, launch }));
   const refs = sessionRefsModule.init(ctx, {
-    sessions, profile, launch, tree,
+    sessions, profile, launch, tree, access,
     startedByTask: (id): boolean => tasks.startedBy(id) !== undefined,
   });
   const tasks = keep(tasksModule.init(ctx, { tree, sessions, profile, permissions, inbox, browser, launch, agents, labels: refs.service }));

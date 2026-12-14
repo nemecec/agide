@@ -3,6 +3,7 @@ import { ACCESS_ACTIONS } from './types';
 import {
   ACCESS_CARD_TITLE,
   accessDismissTitle,
+  ALWAYS_HINT,
   alwaysLabel,
   callHint,
   CALL_ENDED_HINT,
@@ -45,6 +46,13 @@ describe('the access card model', () => {
     expect(ACCESS_CARD_TITLE['message.reach'], 'a message to a task session').toBe('The agent asks to message a task session it started.');
     expect(accessDismissTitle({ action: 'session.label' }), 'a dismissed label proposal is a deny with no quiet deny').toBe('Denies the request and hides this item.');
     expect(accessDismissTitle({ action: 'message.reach' }), 'a dismissed message request is a deny with no quiet deny').toBe('Denies the request and hides this item.');
+  });
+
+  it('has no hint of a session or an always scope for the label proposal, which the user can only allow once or deny', () => {
+    expect(SESSION_HINT['session.label'], 'no session scope to describe').toBe('');
+    expect(ALWAYS_HINT['session.label'], 'no always scope to describe').toBe('');
+    expect(cardScopes({ offered: ['once'] }, true), 'only Allow once is shown').toEqual(['once']);
+    expect(grantLabel({ action: 'session.label', effect: 'allow' }), 'the grant label of a label on its own session').toBe('Label its own session');
   });
 
   it('reads a mount write without a session scope as a write into a read-only mount', () => {

@@ -1,4 +1,5 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
+import { isContextRecord, splitInjectedSpans } from '../session/injectedText';
 import { SUMMARY_INPUT_MAX_CHARS } from './types';
 
 /**
@@ -13,8 +14,6 @@ const TAIL_BYTES = 4 * 1024 * 1024;
 const ENTRY_MAX_CHARS = 3_000;
 const FIRST_PROMPT_MAX_CHARS = 2_000;
 
-/** Blocks the CLI writes into user entries that the user did not type. */
-const INJECTED_SPANS = /<(system-reminder|local-command-caveat|local-command-stdout|local-command-stderr|command-name|command-message|command-args|task-notification|user-prompt-submit-hook|bash-input|bash-stdout|bash-stderr)>[\s\S]*?<\/\1>/g;
 /** A text that is one tagged block of another name (an IDE note, a hook result) is context, not a prompt. */
 const WHOLE_TAGGED_BLOCK = /^<([a-z][\w-]*)[\s>][\s\S]*<\/\1>$/;
 
@@ -35,7 +34,7 @@ function record(value: unknown): Record<string, unknown> | undefined {
 }
 
 function userText(text: string): string {
-  const rest = text.replace(INJECTED_SPANS, '').trim();
+  const rest = splitInjectedSpans(text).rest.trim();
   return WHOLE_TAGGED_BLOCK.test(rest) ? '' : rest;
 }
 
@@ -49,7 +48,7 @@ export function entriesOfTranscriptLine(line: string): SummaryEntry[] {
   }
   const role = parsed?.['type'];
   if (parsed === undefined || (role !== 'user' && role !== 'assistant')) return [];
-  if (parsed['isMeta'] === true || parsed['isSidechain'] === true || parsed['isCompactSummary'] === true) return [];
+  if (isContextRecord(parsed)) return [];
   const content = record(parsed['message'])?.['content'];
   const blocks: unknown[] = typeof content === 'string' ? [content] : Array.isArray(content) ? content : [];
   const entries: SummaryEntry[] = [];

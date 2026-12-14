@@ -91,12 +91,14 @@ describe('import and label command contracts', () => {
       const command = registry.get(id)!;
       expect(command, id + ' is registered').toBeDefined();
       expect(command.ui, id + ' UI binding').toEqual(id === 'session_labels_open' ? { menu: 'tree-node' } : false);
-      expect(command.mcp, id + ' tool exposure').toBe(false);
-      expect(await registry.invoke(id, input, agent), id + ' is unavailable through MCP').toMatchObject({ ok: false, error: { code: 'not_found' } });
+      expect(command.mcp, id + ' tool exposure').toBe(id === 'session_label_add');
+      const asAgent = await registry.invoke(id, input, agent);
       if (id === 'session_label_add') {
+        expect(asAgent, 'the agent reaches the tool, which reports its build state').toMatchObject({ ok: false, error: { code: 'not_built' } });
         expect(await registry.invoke(id, input, { kind: 'ui' }), 'only agents can add review labels').toMatchObject({ ok: false, error: { code: 'out_of_scope' } });
         expect(() => command.run(input, { caller: agent }), 'the agent handler reports its build state').toThrow(expect.objectContaining({ code: 'not_built' }));
       } else {
+        expect(asAgent, id + ' is unavailable through MCP').toMatchObject({ ok: false, error: { code: 'not_found' } });
         expect(await registry.invoke(id, input, { kind: 'ui' }), id + ' reports its build state').toMatchObject({ ok: false, error: { code: 'not_built' } });
       }
       checkShape(command.input, input, id + ' input');
@@ -136,9 +138,10 @@ it('keeps command limits and union results at the boundary', () => {
   registerImportCommands(registry);
   const accepts = (id: keyof typeof samples, input: unknown) => registry.get(id)!.input.safeParse(input).success;
   expect(accepts('session_label_add', { ...samples.session_label_add[0], sessionId }), 'agent cannot choose a session').toBe(false);
-  for (const relation of ['created', 'mentioned']) {
-    expect(accepts('session_label_add', { ref: labelEdit.ref, relation }), 'agent cannot add ' + relation).toBe(false);
+  for (const relation of ['created', 'mentioned', 'removed', '']) {
+    expect(accepts('session_label_add', { ref: labelEdit.ref, relation }), 'agent cannot add relation ' + (relation || 'empty')).toBe(false);
   }
+  expect(accepts('session_label_add', samples.session_label_add[0]), 'the agent adds review').toBe(true);
   expect(accepts('import_run', { ...samples.import_run[0], items: [{ ...item, sessionId: '../outside' }] }), 'session id cannot leave the folder').toBe(false);
   expect(accepts('import_run', { ...samples.import_run[0], items: [{ ...item, sessionId: 'session_1' }] }), 'enqueue accepts safe session ids').toBe(true);
   expect(accepts('import_place_remove', { placeId: 'a'.repeat(129) }), 'place id length limit').toBe(false);

@@ -1,9 +1,13 @@
 import type { SessionInfo, SessionStatus } from './types';
 
 /**
- * The start of every line that `session_send_text` types for an agent (0043 section 16). Behind it a slash command,
- * the `!` of bash mode or the `#` of memory is plain prompt text, and the receiving model reads that the text is not
- * the user's.
+ * The start of every line that `session_send_text` types for an agent (0043 section 16) and of every message that
+ * `swarm_send` sends from an agent to a swarm agent. Behind it a slash command, the `!` of bash mode or the `#` of memory
+ * is plain prompt text, and the receiving model reads that the text is not the user's. The transcript scan of the session
+ * references relies on a sender of agent text doing one of these: it starts the text with this prefix, it types
+ * a notice template that holds only an id that the app made, or it puts the agent-derived text inside an untrusted-data
+ * block (`untrustedDataBlock` in `core/coord/untrusted.ts`). Text that the app composes and types, such as a send-back, has
+ * its agent-derived parts in blocks. A new sender must do one of them.
  */
 export const AGENT_TEXT_PREFIX = 'Message from another agent session (not the user): ';
 /**

@@ -11,12 +11,15 @@ const element = (text: string, name: string): string | undefined => {
   return match?.[1]?.trim() || undefined;
 };
 
+/** True for a prompt or user record that starts with a `<task-notification>` block, which is how a background agent's result returns to the session. */
+export const startsWithTaskNotification = (prompt: string): boolean => prompt.trimStart().startsWith('<task-notification>');
+
 /**
  * Reads the `<task-notification>` prompt that returns a background subagent's result to the session (P13).
  * Returns undefined for any other prompt. Only the `completed` status is observed; others pass through as text.
  */
 export function parseTaskNotification(prompt: string): TaskNotification | undefined {
-  if (!prompt.trimStart().startsWith('<task-notification>')) return undefined;
+  if (!startsWithTaskNotification(prompt)) return undefined;
   const tokens = Number(element(prompt, 'subagent_tokens'));
   const taskId = element(prompt, 'task-id');
   const toolUseId = element(prompt, 'tool-use-id');

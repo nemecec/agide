@@ -1,5 +1,5 @@
-import { randomBytes } from 'node:crypto';
-import { cleanLine, cleanText } from '../../inbox/text';
+import { newNonce, untrustedDataBlock } from '../../coord/untrusted';
+import { cleanLine } from '../../inbox/text';
 import type { ChangesetFile, Claim, Hunk, StoredReason } from '../schemas';
 import type { ReviewRunRequest } from '../types';
 
@@ -36,7 +36,7 @@ export interface PromptOptions {
 const bytesOf = (text: string): number => Buffer.byteLength(text, 'utf8');
 
 function block(nonce: string, source: string, text: string): string {
-  return `<untrusted-data-${nonce} source="${source}">\n${cleanText(text)}\n</untrusted-data-${nonce}>`;
+  return untrustedDataBlock({ source }, text, nonce);
 }
 
 const pathOf = (file: ChangesetFile): string => (file.oldPath !== null && file.newPath !== null && file.oldPath !== file.newPath ? `${file.oldPath} -> ${file.newPath}` : (file.newPath ?? file.oldPath ?? '(no path)'));
@@ -100,7 +100,7 @@ You have no tool that changes files or reaches the network. Do not write the rev
  * sits in a tagged block with a fresh nonce. The transcript of the working agent is never part of it.
  */
 export function buildReviewPrompt(request: ReviewRunRequest, options: PromptOptions = {}): BuiltPrompt {
-  const nonce = options.nonce ?? randomBytes(6).toString('hex');
+  const nonce = options.nonce ?? newNonce();
   const limit = options.inlineDiffMaxBytes ?? INLINE_DIFF_MAX_BYTES;
   const hunkBytes = request.hunks.reduce((sum, hunk) => sum + bytesOf(hunk.body), 0);
   const diffInline = hunkBytes <= limit;

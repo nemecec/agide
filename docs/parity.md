@@ -203,7 +203,7 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `session_close` | none | no | ok |
 | `session_create` | menu tree-node | no | exempt: Agents do not start Claude sessions; the user does. |
 | `session_get` | none | yes | ok |
-| `session_label_add` | none | no | ok |
+| `session_label_add` | none | yes | ok |
 | `session_label_remove` | none | no | ok |
 | `session_label_set` | none | no | ok |
 | `session_labels_get` | none | no | ok |

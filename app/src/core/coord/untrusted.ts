@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { cleanLine, cleanText } from '../inbox/text';
+import { UNTRUSTED_DATA_TAG, UNTRUSTED_NONCE_BYTES } from '../session/untrustedDataTag';
 
 /** A new nonce for an untrusted-data block: 12 hex characters that the text inside cannot guess. */
 export function newNonce(): string {
-  return randomBytes(6).toString('hex');
+  return randomBytes(UNTRUSTED_NONCE_BYTES).toString('hex');
 }
 
 /** An attribute value of the opening tag: one cleaned line, with the characters that could end the value or the tag escaped. */
@@ -19,7 +20,7 @@ export function untrustedDataBlock(attributes: Readonly<Record<string, string>>,
   const attrs = Object.entries(attributes)
     .map(([key, value]) => ` ${key}="${attributeValue(value)}"`)
     .join('');
-  return `<untrusted-data-${nonce}${attrs}>\n${cleanText(text)}\n</untrusted-data-${nonce}>`;
+  return `<${UNTRUSTED_DATA_TAG}${nonce}${attrs}>\n${cleanText(text)}\n</${UNTRUSTED_DATA_TAG}${nonce}>`;
 }
 
 /** The block of a swarm agent's text (0037), named by the agent or the kind of text. */

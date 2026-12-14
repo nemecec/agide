@@ -12,6 +12,9 @@ export interface RefScanContext {
 
 export type ScanRefs = (sessionId: string, path: string, context: RefScanContext, signal: AbortSignal, pause: () => Promise<void>) => Promise<ScanTranscriptResult | void>;
 
+/** How long a catch-up waits for the scan of a session before it lets the caller go on. */
+export const CATCH_UP_MS = 3000;
+
 interface TailerDeps {
   sessions: Pick<SessionService, 'subscribe' | 'list' | 'get'>;
   beginTick?(): void;
@@ -71,6 +74,18 @@ export class SessionRefsTailer {
     } catch {
       console.warn('Session reference scan failed.');
     }
+  }
+
+  /**
+   * Reads the transcript of a session up to its end at the time of the call. The read waits behind the scan of the session that runs and returns when it
+   * ended, or after `ms` when it does not. It reads nothing for a session without a transcript and never fails.
+   */
+  async catchUp(id: string, ms = CATCH_UP_MS): Promise<void> {
+    const session = this.deps.sessions.get(id);
+    if (!session || this.closed) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<void>(resolve => { timer = setTimeout(resolve, ms); });
+    try { await Promise.race([this.tail(session), late]); } finally { clearTimeout(timer); }
   }
 
   scanTranscript(id: string, path: string, context: RefScanContext): ReturnType<ScanRefs> {

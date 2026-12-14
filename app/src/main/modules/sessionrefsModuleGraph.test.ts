@@ -318,3 +318,31 @@ it.each(['reported', 'moved'] as const)('reads appends from the %s transcript af
   await f.close();
   expect(f.refs.find({ ref: 'APP-' + 43 })).toEqual([sessionId]);
 });
+
+async function proposed(f: Awaited<ReturnType<typeof graph>>, title?: string) {
+  const folder = f.app.services.tree.createFolder({ title: 'Work' });
+  const { sessionId } = await f.invoke('session_create', { folderId: folder.id, ...(title && { title }) }) as { sessionId: string };
+  const agent = { kind: 'mcp' as const, sessionId, folderId: folder.id };
+  const call = f.app.commands.invoke('session_label_add', { ref: 'acme/web#42', relation: 'review' }, agent);
+  await vi.waitFor(() => expect(f.app.services.inbox.list({ kinds: ['approval'] }), 'the proposal is a card for the user').toHaveLength(1));
+  return { sessionId, agent, call, requestId: f.app.services.inbox.list({ kinds: ['approval'] })[0]!.id };
+}
+
+it('proposes a review label as an agent, and the user allows it through the registered access commands', async () => {
+  const f = await graph();
+  const { sessionId, agent, call, requestId } = await proposed(f, 'Garden shed');
+  expect(await f.invoke('session_labels_get', { sessionId }), 'nothing is labelled while the card is open').toEqual({ labels: [] });
+  await f.invoke('access_decide', { requestId, decision: 'once' });
+  expect(await call, 'the waiting call returns the labels').toMatchObject({ ok: true, value: { applied: true, labels: [{ refKey: 'acme/web#42', relation: 'review', addedBy: 'user' }] } });
+  expect(await f.invoke('session_labels_get', { sessionId }), 'the label is the user\'s').toMatchObject({ labels: [{ refKey: 'acme/web#42', relation: 'review', addedBy: 'user', suppressed: false }] });
+  expect(await f.app.commands.invoke('access_request_result', { requestId }, agent), 'the request id reads the decision').toMatchObject({ ok: true, value: { requestId, state: 'allowed' } });
+});
+
+it('lets the user deny a proposed label, and the label stays out', async () => {
+  const f = await graph();
+  const { sessionId, agent, call, requestId } = await proposed(f);
+  await f.invoke('access_decide', { requestId, decision: 'deny', message: 'not this one' });
+  expect(await call, 'the waiting call is refused with the text of the user').toEqual({ ok: false, error: { code: 'refused', message: 'The user declined the label: not this one.' } });
+  expect(await f.invoke('session_labels_get', { sessionId }), 'no label after a deny').toEqual({ labels: [] });
+  expect(await f.app.commands.invoke('access_request_result', { requestId }, agent), 'the request id reads the denial').toMatchObject({ ok: true, value: { state: 'denied' } });
+});
