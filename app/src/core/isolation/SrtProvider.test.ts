@@ -442,6 +442,54 @@ sandboxed(`SrtProvider under the real sandbox runtime${srtTestsUnavailable() ===
     expect(['db=0', 'other=0', 'otherjournal=0'].map((text) => open.includes(text)), 'without the settings the files are readable').toEqual([true, true, true]);
   }, 60_000);
 
+  it('denies a session the read of every other profile directory, also of a profile made after the launch, and leaves its own profile directory readable apart from its database', async () => {
+    const workspace = join(dir, 'work');
+    const profiles = join(dir, 'profiles');
+    const own = join(profiles, 'p1');
+    const other = join(profiles, 'p2');
+    const inbox = join(own, 'data', 'session-events', 's1');
+    mkdirSync(workspace, { recursive: true });
+    mkdirSync(inbox, { recursive: true });
+    for (const path of [join(own, 'claude'), join(other, 'claude'), join(other, 'tools', 'gh')]) mkdirSync(path, { recursive: true });
+    const files = {
+      othercredentials: join(other, 'claude', 'credentials.txt'),
+      othertools: join(other, 'tools', 'gh', 'hosts.yml'),
+      otherprofile: join(other, 'profile.json'),
+      owncredentials: join(own, 'claude', 'credentials.txt'),
+      ownprofile: join(own, 'profile.json'),
+      owndatabase: join(own, 'data', 'app.db'),
+      laterprofile: join(profiles, 'p3', 'profile.json'),
+    };
+    for (const [name, path] of Object.entries(files)) if (name !== 'laterprofile') writeFileSync(path, `${name}-content`);
+    const script = join(dir, 'read-profiles.sh');
+    const reads = Object.entries(files).map(([name, path]) => `cat "${path}" >/dev/null 2>&1; echo "${name}=$?"`);
+    writeFileSync(script, ['#!/bin/sh', ...reads, `ls "${other}" >/dev/null 2>&1; echo "listing=$?"`, `echo x > "${inbox}/hook" 2>/dev/null; echo "inbox=$?"`, `cat "${files.ownprofile}"; echo`, 'echo end'].join('\n'), { mode: 0o755 });
+    const outcome = async (withRule: boolean, extra: Partial<ConstructorParameters<typeof SrtProvider>[0]> = {}, label = String(withRule)): Promise<string> => {
+      const environment = await real(script, { profileDatabase: files.owndatabase, profilesDirectory: profiles, ...(withRule ? { profileDirectory: own } : {}), ...extra }).prepare({ ...spec, key: { profileId: 'default', sessionId: label }, workspace: { mode: 'bind', hostPath: workspace } });
+      environment.hookDelivery('s1', { inboxHostDir: inbox, httpPath: '/h', token: 't' });
+      const command = await environment.processCommand?.({ sessionId: 's1', cwd: workspace, args: [] });
+      mkdirSync(join(profiles, 'p3'), { recursive: true });
+      writeFileSync(files.laterprofile, 'laterprofile-content');
+      return spawnSync(command!.file, [...command!.args], { cwd: command!.cwd, env: { ...command!.env }, encoding: 'utf8', timeout: 30_000 }).stdout;
+    };
+    const confined = await outcome(true);
+    expect(confined, `the session ran: ${confined}`).toContain('end');
+    const refused = ['othercredentials', 'othertools', 'otherprofile', 'laterprofile', 'listing', 'owndatabase'];
+    expect(refused.map((name) => new RegExp(`${name}=[1-9]`).test(confined)), 'the files and the listing of another profile, a profile made after the launch and the own database are not readable').toEqual(refused.map(() => true));
+    expect(['owncredentials=0', 'ownprofile=0', 'inbox=0', 'ownprofile-content'].map((text) => confined.includes(text)), 'the own profile files are readable and the hook inbox below the own data directory is writable').toEqual([true, true, true, true]);
+    const open = await outcome(false);
+    expect(['othercredentials=0', 'othertools=0', 'otherprofile=0'].map((text) => open.includes(text)), 'without the own profile directory the other profiles are readable').toEqual([true, true, true]);
+    const above = await outcome(true, { extraDenyRead: [profiles] }, 'above');
+    expect(above, `the session ran: ${above}`).toContain('end');
+    const unreadable = ['owncredentials', 'ownprofile', 'owndatabase', 'othercredentials', 'otherprofile'];
+    expect(unreadable.map((name) => new RegExp(`${name}=[1-9]`).test(above)), 'a denial of the user above the own profile directory holds: the own directory is not re-allowed under it').toEqual(unreadable.map(() => true));
+    for (const [label, pattern] of [['glob', `${profiles}/*`], ['wildcard', `${profiles}/p?`]] as const) {
+      const matched = await outcome(true, { extraDenyRead: [pattern] }, label);
+      expect(matched, `the session ran with the denial ${pattern}: ${matched}`).toContain('end');
+      expect(unreadable.map((name) => new RegExp(`${name}=[1-9]`).test(matched)), `a pattern of the user that matches the own profile directory holds (${pattern}): the own directory is not re-allowed under it`).toEqual(unreadable.map(() => true));
+    }
+  }, 60_000);
+
   it('denies a session the read of the lock directory of the machine, and leaves a file beside it readable', async () => {
     const workspace = join(dir, 'work');
     const root = join(dir, 'app-root');

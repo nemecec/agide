@@ -1,6 +1,7 @@
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { contains, isWithinAny, realForms } from './hostLaunch';
+import { IsolationError } from './types';
 
 /**
  * The directories a sandboxed agent of a profile may write. One source for two readers: `buildSrtSettings` writes
@@ -79,10 +80,27 @@ export interface AgentWritableMemory {
   record(paths: readonly string[]): void;
   /** The text of the command that deletes `paths` from the memory, for a user who checked them; undefined when there is none. */
   forgetCommand?(paths: readonly string[]): string | undefined;
+  /** The text of the command that makes a memory that stays unreadable anew at the next start; undefined when there is none. */
+  resetCommand?(): string | undefined;
 }
 
 /** How long a registry waits after a failed read or write of its memory before it tries again. */
 export const MEMORY_RETRY_MS = 30_000;
+
+/** The reason of a launch whose directories could not be written to the memory (`AgentWritableRegistry.addForLaunch`); the error of the database is the detail. */
+export const UNRECORDED_LAUNCH = 'the directories of this launch could not be written to the profile database, so it was not started; free disk space or end the program that holds the database, then start it again';
+
+/** What a lookup of a program and a launch say when the memory could not be read. */
+export const UNREADABLE_CAUSE = 'the directories that agents may write could not be read from the profile database';
+
+/** The end of that reason for a launch: the status in the isolation settings holds the way out. */
+export const UNREADABLE_HINT = 'if the database stays unreadable, the isolation settings say what to do';
+
+/** The reason of a launch that the memory stopped because it could not be read: no row can be written to a table that is not read, and writing again does not help. */
+export const UNREADABLE_LAUNCH = `${UNREADABLE_CAUSE}, so this launch was not started; ${UNREADABLE_HINT}`;
+
+/** The text of a failure for the detail of an error. */
+const errorText = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure));
 
 /** The rows of `paths` that no other row contains, in their order. */
 function outermost(paths: readonly string[]): string[] {
@@ -105,7 +123,8 @@ function outermost(paths: readonly string[]): string[] {
  * the task base, an inbox below the directory of the inboxes) adds nothing, and a new directory that contains rows of
  * the set takes their place in memory (their rows stay in the database). A directory is kept as it is spelled and,
  * when it differs, as its real path at that moment, so a link that is changed later does not take it out of the set.
- * A failed write of the memory keeps the directory in memory and writes it again at a later lookup.
+ * A failed write of the memory keeps a directory that `add` gave in memory and writes it again at a later lookup; for
+ * the directories of a launch, `addForLaunch` refuses the launch instead.
  */
 export class AgentWritableRegistry {
   /** The directories in memory: no one lies within another. */
@@ -115,6 +134,8 @@ export class AgentWritableRegistry {
   private loaded = false;
   private sourced = false;
   private retryAt = 0;
+  /** What the last failed read or write of the memory said. */
+  private failure: unknown;
   private readonly reported = new Set<string>();
 
   constructor(
@@ -131,6 +152,29 @@ export class AgentWritableRegistry {
     this.insert(directories);
   }
 
+  /**
+   * `add` for the directories of a launch, which goes ahead only when its row is written: the memory is written at once,
+   * whatever an earlier failure says, and a failure throws an `IsolationError` with the error of the memory as its
+   * detail: `UNREADABLE_LAUNCH` while the memory cannot be read, whose way out is the reset command of the provider
+   * status, and `UNRECORDED_LAUNCH` when a write fails. The set is then what it was before the call, so a refused launch
+   * leaves no directory in memory and no row, and a later write does not add one.
+   */
+  addForLaunch(directories: Iterable<string | undefined>): void {
+    this.readSource();
+    this.retryAt = 0;
+    // The memory is read first, so that what is restored after a failed write holds its rows.
+    this.sync();
+    if (this.memory !== undefined && !this.loaded) throw new IsolationError('failed', UNREADABLE_LAUNCH, errorText(this.failure));
+    const rows = this.rows;
+    const unwritten = [...this.unwritten];
+    this.insert(directories);
+    if (this.memory === undefined || this.unwritten.size === 0) return;
+    this.rows = rows;
+    this.unwritten.clear();
+    for (const path of unwritten) this.unwritten.add(path);
+    throw new IsolationError('failed', UNRECORDED_LAUNCH, errorText(this.failure));
+  }
+
   /** Everything an agent may write now or could write before: what the profile says now, every added directory and everything the memory holds. */
   directories(): string[] {
     this.readSource();
@@ -142,6 +186,16 @@ export class AgentWritableRegistry {
   complete(): boolean {
     this.sync();
     return this.memory === undefined || this.loaded;
+  }
+
+  /** True when the memory holds every directory that was added (always true without a memory); false while it is not read, also before anything was added, and while a write failed and waits for a later try. */
+  written(): boolean {
+    return this.memory === undefined || (this.loaded && this.unwritten.size === 0);
+  }
+
+  /** The command that drops a memory that stays unreadable so that the next start makes it again, for the status of a provider; undefined when the memory names none. */
+  resetCommand(): string | undefined {
+    return this.memory?.resetCommand?.();
   }
 
   /**
@@ -203,6 +257,7 @@ export class AgentWritableRegistry {
         for (const path of batch) this.unwritten.delete(path);
       }
     } catch (error) {
+      this.failure = error;
       this.retryAt = this.now() + MEMORY_RETRY_MS;
       this.report(this.loaded ? 'written to' : 'read from', error);
     }

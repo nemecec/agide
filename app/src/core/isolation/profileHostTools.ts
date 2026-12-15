@@ -30,5 +30,5 @@ export interface ProfileHostTools {
  */
 export function createProfileHostTools(input: ProfileHostToolsInput): ProfileHostTools {
   const writable = new AgentWritableRegistry(() => ({ claudeConfigDir: input.claudeConfigDir(), extraWritePaths: input.options().extraWritePaths, agentRoots: input.agentRoots }), input.memory);
-  return { tools: new HostTools({ ...(input.appPath === undefined ? {} : { appPath: input.appPath }), excluded: () => writable.directories(), recorded: (paths) => writable.recordedHolding(paths), complete: () => writable.complete() }), writable };
+  return { tools: new HostTools({ ...(input.appPath === undefined ? {} : { appPath: input.appPath }), excluded: () => writable.directories(), recorded: (paths) => writable.recordedHolding(paths), complete: () => writable.complete(), reset: () => writable.resetCommand() }), writable };
 }

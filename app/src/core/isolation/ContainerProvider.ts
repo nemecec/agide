@@ -5,7 +5,7 @@ import { AgentWritableRegistry } from './agentWritable';
 import { buildDockerRunArgs, containerEnvNames, containerName, CONTAINER_RUN_FLAGS, type Mount } from './dockerArgs';
 import { HostEnvironment } from './HostEnvironment';
 import { signalProcess } from './safeSignal';
-import { HOST_PROGRAMS, hostDirectory, HostTools, INCOMPLETE_CAUSE, INCOMPLETE_FIX } from './hostTools';
+import { HOST_PROGRAMS, hostDirectory, HostTools, INCOMPLETE_CAUSE } from './hostTools';
 import { launchEnv } from './launchEnv';
 import { SessionFiles } from './SessionFiles';
 import type { SessionId } from '../session/types';
@@ -84,13 +84,13 @@ export class ContainerProvider implements IsolationProvider {
   constructor(readonly options: ContainerProviderOptions) {
     this.writable = options.writable ?? new AgentWritableRegistry(() => ({ claudeConfigDir: options.claudeConfigDir }));
     this.writable.add([options.claudeConfigDir]);
-    this.tools = options.hostTools ?? new HostTools({ ...(options.appPath === undefined ? {} : { appPath: options.appPath }), excluded: () => this.writable.directories(), complete: () => this.writable.complete() });
+    this.tools = options.hostTools ?? new HostTools({ ...(options.appPath === undefined ? {} : { appPath: options.appPath }), excluded: () => this.writable.directories(), complete: () => this.writable.complete(), reset: () => this.writable.resetCommand() });
   }
 
   async check(): Promise<ProviderCheck> {
     const { dockerBinary, image } = this.options;
     if (this.tools.find(dockerBinary) === undefined) {
-      if (this.tools.incomplete()) return { ok: false, reason: `Docker was not found: ${INCOMPLETE_CAUSE}`, fix: INCOMPLETE_FIX };
+      if (this.tools.incomplete()) return { ok: false, reason: `Docker was not found: ${INCOMPLETE_CAUSE}`, fix: this.tools.incompleteFix() };
       return { ok: false, reason: 'Docker is not installed', fix: 'Install Docker Desktop, or enter the docker path in the field of this provider.' };
     }
     try {
@@ -182,7 +182,7 @@ class ContainerEnvironment extends HostEnvironment {
     // Recorded only when the launch goes ahead: a workspace that holds the only docker, git or node of the app is refused and leaves no row.
     this.tools.refuseHolding(writableMounts, [this.options.dockerBinary, ...HOST_PROGRAMS, ...(this.options.hostPrograms?.() ?? [])]);
     for (const mount of mounts) if (!mount.readOnly || mount.hostPath === this.files.dirOf(launch.sessionId)) mkdirSync(mount.hostPath, { recursive: true, mode: 0o700 });
-    this.writable.add(writableMounts);
+    this.writable.addForLaunch(writableMounts);
     this.sessions.add(launch.sessionId);
 
     const env = launchEnv({ ...profile, claudeConfigDir: claudeDir }, this.paths.toEnv, launch.env);
@@ -225,7 +225,7 @@ class ContainerEnvironment extends HostEnvironment {
       tty: false,
     });
     if (launch.network === 'none') args.splice(1, 0, '--network', 'none');
-    this.writable.add(mounts.map((mount) => mount.hostPath));
+    this.writable.addForLaunch(mounts.map((mount) => mount.hostPath));
     return { ...this.dockerLaunch(launch.env), args };
   }
 

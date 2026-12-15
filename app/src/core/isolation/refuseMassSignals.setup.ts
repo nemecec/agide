@@ -1,5 +1,6 @@
 import { isProcessId } from './safeSignal';
 
+/** The mark that `process.kill` carries once this file has wrapped it. `refuseMassSignalsInstalled.test.ts` reads it by the same name. */
 const INSTALLED = Symbol.for('agide.refuseMassSignals');
 
 /**
@@ -17,8 +18,11 @@ export function refuseMassSignals(kill: typeof process.kill): typeof process.kil
   }) as typeof process.kill;
 }
 
-const marked = process as unknown as Record<symbol, boolean>;
-if (!marked[INSTALLED]) {
-  marked[INSTALLED] = true;
-  process.kill = refuseMassSignals(process.kill.bind(process));
+type Marked = typeof process.kill & Record<symbol, boolean | undefined>;
+
+// The wrapper carries the mark, so a module that loads again in the same process finds `process.kill` wrapped and wraps nothing.
+if ((process.kill as Marked)[INSTALLED] !== true) {
+  const guarded = refuseMassSignals(process.kill) as Marked;
+  guarded[INSTALLED] = true;
+  process.kill = guarded;
 }

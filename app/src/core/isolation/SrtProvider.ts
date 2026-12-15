@@ -4,7 +4,7 @@ import { AgentWritableRegistry } from './agentWritable';
 import { HostEnvironment } from './HostEnvironment';
 import { signalProcess, signalProcessGroup } from './safeSignal';
 import { findExecutable, insideRoute, splitHostVariables } from './hostLaunch';
-import { HOST_PROGRAMS, HostTools, hostDirectory, hostTools, INCOMPLETE_CAUSE, INCOMPLETE_FIX, RECORDED_CAUSE } from './hostTools';
+import { HOST_PROGRAMS, HostTools, hostDirectory, hostTools, INCOMPLETE_CAUSE, RECORDED_CAUSE } from './hostTools';
 import { launchEnv } from './launchEnv';
 import { SessionFiles } from './SessionFiles';
 import { insideArgv, launcherArgv } from './statusLauncher';
@@ -45,6 +45,8 @@ export interface SrtProviderOptions {
   readonly profileDatabase?: string;
   /** The `profiles` directory of the app root: a session may not read the database of any profile below it either. */
   readonly profilesDirectory?: string;
+  /** The directory of the own profile below `profilesDirectory`: with it, a session reads the directory of no other profile. */
+  readonly profileDirectory?: string;
   /** The lock directory of the machine (`<app root>/coord/`): a session may not read it. */
   readonly machineLockDirectory?: string;
   /** Programs the profile configures for the host beyond this provider's own, such as the docker client. */
@@ -86,7 +88,7 @@ export class SrtProvider implements IsolationProvider {
     this.writable = options.writable ?? new AgentWritableRegistry(() => ({ claudeConfigDir: undefined, extraWritePaths: options.extraWritePaths }));
     // The provider keeps the entries it was built with for every session it starts, also after the profile no longer names them.
     this.writable.add(options.extraWritePaths ?? []);
-    this.tools = options.hostTools ?? new HostTools({ ...(options.appPath === undefined ? {} : { appPath: options.appPath }), excluded: () => this.writable.directories(), recorded: (paths) => this.writable.recordedHolding(paths), complete: () => this.writable.complete() });
+    this.tools = options.hostTools ?? new HostTools({ ...(options.appPath === undefined ? {} : { appPath: options.appPath }), excluded: () => this.writable.directories(), recorded: (paths) => this.writable.recordedHolding(paths), complete: () => this.writable.complete(), reset: () => this.writable.resetCommand() });
     new SessionFiles(options.settingsDir).removeAll();
   }
 
@@ -97,7 +99,7 @@ export class SrtProvider implements IsolationProvider {
       const hidden = this.tools.shadowed(this.options.srtBinary);
       const recorded = hidden === undefined ? undefined : this.tools.recordedFor(hidden);
       if (recorded !== undefined) return Promise.resolve({ ok: false, reason: `The sandbox runtime (srt) ${RECORDED_CAUSE}`, fix: recorded });
-      if (hidden === undefined && this.tools.incomplete()) return Promise.resolve({ ok: false, reason: `The sandbox runtime (srt) was not found: ${INCOMPLETE_CAUSE}`, fix: INCOMPLETE_FIX });
+      if (hidden === undefined && this.tools.incomplete()) return Promise.resolve({ ok: false, reason: `The sandbox runtime (srt) was not found: ${INCOMPLETE_CAUSE}`, fix: this.tools.incompleteFix() });
       return Promise.resolve({ ok: false, reason: hidden === undefined ? named : 'The sandbox runtime (srt), or the code it runs, lies in a directory that an agent may write', fix: SRT_INSTALL_FIX });
     }
     try {
@@ -203,11 +205,11 @@ class SrtEnvironment extends HostEnvironment {
     if (workspace.mode !== 'bind') throw new IsolationError('unsupported', 'srt runs in a host directory only');
     const inbox = this.inboxes.get(launch.sessionId);
     const writeDirs = [workspace.hostPath, launch.cwd, ...(inbox === undefined ? [] : [inbox])];
-    // The programs are looked up as if the launch were recorded, and the launch is recorded only when it goes ahead: a session in a directory that holds srt, node or the CLI is refused and leaves no row.
+    // The programs are looked up as if the launch were recorded, and the launch is recorded only when it goes ahead: a session in a directory that holds srt, node or the CLI is refused and leaves no row, and so is a launch whose row cannot be written.
     this.tools.refuseHolding(writeDirs, [this.options.srtBinary, this.claudeBinary, ...HOST_PROGRAMS, ...(this.options.hostPrograms?.() ?? [])]);
     const env = launchEnv(profile, this.paths.toEnv, launch.env);
     const host = hostStart(this.tools, this.options.srtBinary, writeDirs, env);
-    this.writable.add([...writeDirs, profile.claudeConfigDir]);
+    this.writable.addForLaunch([...writeDirs, profile.claudeConfigDir]);
     const settings = buildSrtSettings({
       writeDirs,
       claudeConfigDir: profile.claudeConfigDir,
@@ -216,6 +218,7 @@ class SrtEnvironment extends HostEnvironment {
       ...(this.options.extraDenyRead === undefined ? {} : { extraDenyRead: this.options.extraDenyRead }),
       ...(this.options.profileDatabase === undefined ? {} : { profileDatabase: this.options.profileDatabase }),
       ...(this.options.profilesDirectory === undefined ? {} : { profilesDirectory: this.options.profilesDirectory }),
+      ...(this.options.profileDirectory === undefined ? {} : { profileDirectory: this.options.profileDirectory }),
       ...(this.options.machineLockDirectory === undefined ? {} : { machineLockDirectory: this.options.machineLockDirectory }),
     });
     const settingsPath = this.settings.writePrivate(launch.sessionId, SETTINGS_FILE, JSON.stringify(settings));
@@ -230,7 +233,7 @@ class SrtEnvironment extends HostEnvironment {
   }
 
   override async toolCommand(launch: ToolLaunch): Promise<PtyCommand> {
-    this.writable.add([launch.cwd, ...launch.writeDirs, this.spec.profile.claudeConfigDir]);
+    this.writable.addForLaunch([launch.cwd, ...launch.writeDirs, this.spec.profile.claudeConfigDir]);
     const command = srtToolCommand(this.options, this.tools, this.settings, launch);
     this.sessions.add(launch.key);
     return command;

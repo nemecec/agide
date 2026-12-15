@@ -28,8 +28,4 @@ describe('refuseMassSignals', () => {
     guarded(pid, 0);
     expect(kill, 'an existence check').toHaveBeenCalledWith(pid, 0);
   });
-
-  it('is installed in every test process', () => {
-    expect((process as unknown as Record<symbol, boolean>)[Symbol.for('agide.refuseMassSignals')], 'the setup file ran').toBe(true);
-  });
 });

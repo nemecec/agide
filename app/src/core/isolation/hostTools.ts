@@ -2,7 +2,7 @@ import { execFile, execFileSync, type ChildProcess, type ExecFileException } fro
 import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
-import { agentWritableDirectories } from './agentWritable';
+import { agentWritableDirectories, UNREADABLE_CAUSE, UNREADABLE_HINT } from './agentWritable';
 import { isWithinAny, trustedPath } from './hostLaunch';
 import { IsolationError } from './types';
 
@@ -120,16 +120,21 @@ export interface HostToolsOptions {
    * system directories only. Default: always complete.
    */
   readonly complete?: () => boolean;
+  /** The command that makes the table of the directories anew when it stays unreadable (`AgentWritableRegistry.resetCommand`); undefined when there is none. */
+  readonly reset?: () => string | undefined;
 }
 
 /** The cause in the reason of a program that a directory recorded at a launch holds. */
 export const RECORDED_CAUSE = 'lies in a directory that an earlier agent launch made writable (such as the home directory)';
 
 /** The cause in the reason of a program that is not found while the directories of earlier runs are unknown. */
-export const INCOMPLETE_CAUSE = 'the directories that agents may write could not be read from the profile database, so only the system and install directories are searched';
+export const INCOMPLETE_CAUSE = `${UNREADABLE_CAUSE}, so only the system and install directories are searched`;
 
-/** The way out of `INCOMPLETE_CAUSE` for the status of a provider. */
+/** The first way out of `INCOMPLETE_CAUSE` for the status of a provider. */
 export const INCOMPLETE_FIX = 'The app reads the profile database again after a short wait; the log of the app names the error of the database.';
+
+/** The end of the reason of a launch that `INCOMPLETE_CAUSE` stopped: the status in the isolation settings holds the rest. */
+export const INCOMPLETE_LAUNCH = UNREADABLE_HINT;
 
 /**
  * The programs that the app always looks up by name on the host. With the configured ones (the Claude CLI, `srt`,
@@ -195,6 +200,17 @@ export class HostTools {
   /** True while the excluded set lacks the directories of earlier runs (`HostToolsOptions.complete`). */
   incomplete(): boolean {
     return this.options.complete?.() === false;
+  }
+
+  /**
+   * The way out for the status of a provider while `incomplete` holds: the wait, and when the memory names a command,
+   * what to do if the table stays unreadable. The command makes the table anew at the next start, so the directories
+   * of earlier launches are gone from it and the user checks them first.
+   */
+  incompleteFix(): string {
+    const command = this.options.reset?.();
+    if (command === undefined) return INCOMPLETE_FIX;
+    return `${INCOMPLETE_FIX} If it stays unreadable, quit the app, check that no directory where an agent of this profile worked holds a program the app starts, and run: ${command}. The app makes the table again at its next start.`;
   }
 
   private fixed(): readonly string[] {
@@ -266,7 +282,7 @@ export class HostTools {
     const named = `${purpose} (${basename(binary)})`;
     const hidden = this.shadowed(binary, extra);
     if (hidden !== undefined) return this.hidden(named, hidden);
-    if (this.incomplete()) return new IsolationError('failed', `${named} was not started: ${INCOMPLETE_CAUSE}`, binary.includes('/') ? resolve(binary) : undefined);
+    if (this.incomplete()) return new IsolationError('failed', `${named} was not started: ${INCOMPLETE_CAUSE}; ${INCOMPLETE_LAUNCH}`, binary.includes('/') ? resolve(binary) : undefined);
     if (binary.includes('/')) return new IsolationError('failed', `${named} is not an executable file at the configured path`, resolve(binary));
     return new IsolationError('failed', `${named} was not found as an executable on the trusted PATH of the app (the absolute entries outside the directories that an agent may write)`);
   }

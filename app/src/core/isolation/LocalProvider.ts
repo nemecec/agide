@@ -2,7 +2,7 @@ import { accessSync, constants } from 'node:fs';
 import { resolveClaudeBinary } from '../session/env';
 import type { AgentWritableRegistry } from './agentWritable';
 import { HostEnvironment } from './HostEnvironment';
-import { HOST_PROGRAMS, hostTools, INCOMPLETE_CAUSE, INCOMPLETE_FIX, RECORDED_CAUSE, type HostTools } from './hostTools';
+import { HOST_PROGRAMS, hostTools, INCOMPLETE_CAUSE, RECORDED_CAUSE, type HostTools } from './hostTools';
 import { launchEnv } from './launchEnv';
 import { SessionFiles } from './SessionFiles';
 import {
@@ -72,7 +72,7 @@ export class LocalProvider implements IsolationProvider {
         fix: recorded ?? 'Install Claude Code in a directory that no agent may write, or set AGIDE_CLAUDE_BIN.',
       });
     }
-    if (!found && tools.incomplete()) return Promise.resolve({ ok: false, reason: `The Claude CLI was not found: ${INCOMPLETE_CAUSE}`, fix: INCOMPLETE_FIX });
+    if (!found && tools.incomplete()) return Promise.resolve({ ok: false, reason: `The Claude CLI was not found: ${INCOMPLETE_CAUSE}`, fix: tools.incompleteFix() });
     try {
       if (this.claudeBinary.includes('/')) accessSync(this.claudeBinary, constants.X_OK);
       return Promise.resolve({ ok: true });
@@ -119,7 +119,7 @@ class LocalEnvironment extends HostEnvironment {
     if (writable !== undefined) tools.refuseHolding(directories, [this.claudeBinary, ...HOST_PROGRAMS, ...(this.options.hostPrograms?.() ?? [])]);
     // A name or a relative path would resolve through the PATH of the profile in the workspace, which the agent writes.
     const file = tools.require(this.claudeBinary, directories, 'the Claude CLI');
-    writable?.add(directories);
+    writable?.addForLaunch(directories);
     return { file, args: [...launch.args], cwd: launch.cwd, env: launchEnv(this.spec.profile, this.paths.toEnv, launch.env) };
   }
 }

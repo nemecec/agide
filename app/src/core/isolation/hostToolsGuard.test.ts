@@ -69,8 +69,9 @@ const HOST_TOOLS_ROUTE = /\.\s*HostTools\b|\[\s*['"`]HostTools['"`]\s*\]|\{[^{}]
 /** An assignment, also a compound one (`??=`, `||=`, `+=`). */
 const ASSIGNS = '\\s*(?:\\?\\?|\\|\\||&&|\\*\\*|<<|>>>?|[-+*/%&|^])?=(?![=>])';
 
+/** The text without its comments, which are blanked: a `//` or a `/*` inside a string starts none. Length and lines are kept. */
 function stripComments(source: string): string {
-  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1');
+  return codeOf(source, false);
 }
 
 /** True when the file imports the class `HostTools` as a value: a named specifier without `type`, in a statement that is not `import type`. */
@@ -150,6 +151,239 @@ function declarations(source: string, name: string): string[] {
   return found;
 }
 
+/** A name as the text of a pattern: `$` is a character of a name. */
+const nameIn = (name: string): string => name.replace(/\$/g, '\\$');
+
+/** `globalThis.process`, `global.process` and `globalThis['process']` read as `process`. */
+const withoutGlobalProcess = (source: string): string => source.replace(/\b(?:globalThis|global)\s*(?:\.\s*process\b|\[\s*['"`]process['"`]\s*\])/g, 'process');
+
+/** The module `process` as a value: an import call or a require call, as the text of a pattern. */
+const PROCESS_LOAD = String.raw`(?:await\s+)?(?:require|import)\s*\(\s*['"\`](?:node:)?process['"\`]\s*\)`;
+
+/**
+ * The names a file gives to an object: the `roots`, and every name that is assigned one of them or a module `load`
+ * (`const p = process`, `p = process`, `const q = p`, `const p = require('node:process')`).
+ */
+function aliasesOf(source: string, roots: readonly string[], load?: string): string[] {
+  const names = new Set(roots);
+  for (let grown = true; grown; ) {
+    grown = false;
+    const alternatives = [...[...names].map(nameIn), ...(load === undefined ? [] : [load])].join('|');
+    const assigned = new RegExp(`(?<![\\w.$])([\\w$]+)\\s*(?::\\s*[^=;\\n]+?)?\\s*=\\s*(?:${alternatives})(?![\\w$])(?!\\s*(?:\\?\\.|[.\\[(]))`, 'g');
+    for (const match of source.matchAll(assigned)) {
+      const alias = match[1] ?? '';
+      if (!names.has(alias)) {
+        names.add(alias);
+        grown = true;
+      }
+    }
+  }
+  return [...names];
+}
+
+/** The names a file gives to `process`: the name itself, the default or namespace import of the module, and every alias of these. */
+function processNames(source: string): string[] {
+  const roots = ['process'];
+  for (const match of source.matchAll(/import\s+(?!type\b)([^;]*?)\s+from\s+['"](?:node:)?process['"]/g)) {
+    const clause = match[1] ?? '';
+    const namespace = /\*\s+as\s+([\w$]+)/.exec(clause)?.[1] ?? /^([\w$]+)\s*(?:,|$)/.exec(clause)?.[1];
+    if (namespace !== undefined) roots.push(namespace);
+  }
+  return aliasesOf(source, roots, PROCESS_LOAD);
+}
+
+/**
+ * The members of `process` that the sources of the app read: they report the state of this process or send it a
+ * signal, and none starts a program or loads code. Any other member (`binding`, `dlopen`, `execve`, `mainModule`,
+ * `getBuiltinModule`, `abort`, `chdir`) needs a reviewed addition here, and so does any other way to take `process`
+ * as a value.
+ */
+const PROCESS_MEMBERS: ReadonlySet<string> = new Set([
+  'argv', 'execArgv', 'execPath', 'env', 'cwd', 'platform', 'arch', 'version', 'versions', 'defaultApp', 'pid', 'ppid', 'getuid', 'getgid', 'geteuid',
+  'stdin', 'stdout', 'stderr', 'exit', 'exitCode', 'on', 'once', 'off', 'send', 'nextTick', 'kill', 'uptime', 'hrtime', 'memoryUsage', 'emitWarning',
+]);
+
+/** The rule that a use of `process` outside `process.<member>` with a member of the list breaks. */
+const PROCESS_VALUE_RULE = 'is used other than as a member from the short list of process members';
+
+/** The rule that a computed member of the global object, a `Reflect` call on it, or a destructuring that takes `process` from it breaks. */
+const GLOBAL_RULE = 'reaches process by a name the scan cannot read (a computed member of globalThis or global that is not a plain name, a Reflect call on one, or a destructuring with a process key)';
+
+/** The keywords after which a `/` begins a regular expression. A name of the same spelling after a `.` is none. `of` can be a name anywhere, so it is handled apart. */
+const KEYWORD_BEFORE_REGEX = /(?<![\w$.])(?:return|typeof|case|in|delete|void|yield|await|else|do)$/;
+/** An operand, then `of`: the `of` of `for (x of /re/.exec(text))`, and not a name that stands after an operator or a keyword. */
+const OF_BEFORE_REGEX = /(?:[)\]}]|(?<![\w$.])(?!(?:return|typeof|case|delete|void|await|else|do|in|new|throw|yield)\b)[\w$]+)\s+of$/;
+
+/** True when the parenthesis at `close` ends the head of an `if`, `while`, `for` or `with`, so a `/` after it begins a regular expression. */
+function closesCondition(code: string, close: number): boolean {
+  let depth = 0;
+  for (let at = close; at >= 0; at--) {
+    if (code[at] === ')') depth++;
+    else if (code[at] === '(' && --depth === 0) return /(?<![\w$.])(?:if|while|for|with)\s*$/.test(code.slice(Math.max(0, at - 12), at));
+  }
+  return false;
+}
+
+/**
+ * True when a `/` after `code` begins a regular expression: at the start, after an operator or a bracket that opens an
+ * expression, after the head of an `if`, `while` or `for`, or after a keyword that takes one. Where the text could be
+ * read either way the slash divides, since a regular expression read as a division hides less than a division read as
+ * a regular expression.
+ */
+function startsRegex(code: string): boolean {
+  let end = code.length;
+  while (end > 0 && /\s/.test(code[end - 1]!)) end--;
+  if (end === 0) return true;
+  const last = code[end - 1]!;
+  // `i++ / 2`: a postfix operator ends an operand, so the slash divides.
+  if (/(?:\+\+|--)$/.test(code.slice(Math.max(0, end - 2), end))) return false;
+  // `n! / 2`: a TypeScript non-null assertion right after an operand ends it.
+  if (last === '!' && /[\w$)\]]/.test(code[end - 2] ?? '')) return false;
+  if (last === ')') return closesCondition(code, end - 1);
+  const tail = code.slice(Math.max(0, end - 40), end);
+  return '(,=:[!&|?{};+-*%<>~^'.includes(last) || KEYWORD_BEFORE_REGEX.test(tail) || OF_BEFORE_REGEX.test(tail);
+}
+
+/**
+ * The text with its comments blanked and, when `blankStrings` is set, the inside of every string, template text and
+ * regular expression blanked too, so a word in a message or a pattern is not a use of a name. A comment mark inside a
+ * string or a pattern starts no comment. What a template interpolates stays, since code runs there. Length and lines are kept.
+ */
+function codeOf(text: string, blankStrings: boolean): string {
+  const blankAll = (part: string): string => part.replace(/[^\n]/g, ' ');
+  const blank = (part: string): string => (blankStrings ? blankAll(part) : part);
+  let out = '';
+  // Each open template and each interpolation: 'template', or the depth of braces inside the code of an interpolation or of the file.
+  const contexts: ('template' | { depth: number })[] = [{ depth: 0 }];
+  let index = 0;
+  while (index < text.length) {
+    const top = contexts[contexts.length - 1]!;
+    const char = text[index]!;
+    if (top === 'template') {
+      if (char === '\\') {
+        out += blank(text.slice(index, index + 2));
+        index += 2;
+      } else if (char === '`') {
+        out += char;
+        contexts.pop();
+        index++;
+      } else if (char === '$' && text[index + 1] === '{') {
+        out += '${';
+        contexts.push({ depth: 0 });
+        index += 2;
+      } else {
+        out += blank(char);
+        index++;
+      }
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      let end = index + 1;
+      while (end < text.length && text[end] !== char && text[end] !== '\n') end += text[end] === '\\' ? 2 : 1;
+      // A quote that nothing closes on its line is no string (a string ends on its line): the rest of the line stays visible.
+      if (text[end] === char) {
+        out += char + blank(text.slice(index + 1, end)) + char;
+        index = end + 1;
+      } else {
+        out += char;
+        index++;
+      }
+    } else if (char === '`') {
+      out += char;
+      contexts.push('template');
+      index++;
+    } else if (char === '/' && (text[index + 1] === '/' || text[index + 1] === '*')) {
+      const line = text[index + 1] === '/';
+      const close = line ? text.indexOf('\n', index) : text.indexOf('*/', index + 2);
+      const end = close === -1 ? text.length : line ? close : close + 2;
+      out += blankAll(text.slice(index, end));
+      index = end;
+    } else if (char === '/' && startsRegex(out)) {
+      let end = index + 1;
+      let inClass = false;
+      while (end < text.length && text[end] !== '\n' && (inClass || text[end] !== '/')) {
+        if (text[end] === '\\') end++;
+        else if (text[end] === '[') inClass = true;
+        else if (text[end] === ']') inClass = false;
+        end++;
+      }
+      // A slash that nothing closes on its line begins no regular expression: the rest of the line stays visible.
+      if (text[end] === '/') {
+        out += char + blank(text.slice(index + 1, end)) + '/';
+        index = end + 1;
+      } else {
+        out += char;
+        index++;
+      }
+    } else {
+      if (char === '{') top.depth++;
+      else if (char === '}') {
+        if (top.depth === 0 && contexts.length > 1) contexts.pop();
+        else top.depth--;
+      }
+      out += char;
+      index++;
+    }
+  }
+  return out;
+}
+
+/** The uses of `process`, or of a name bound to it, that are not a member of the short list, a key, or the operand of `typeof`: where the object is handed on or reached by a name the scan cannot read. */
+function processUses(scan: string, names: readonly string[]): { readonly index: number; readonly text: string }[] {
+  const uses: { index: number; text: string }[] = [];
+  // A name after a single dot is a member of another object; after `...` it is a spread.
+  for (const match of scan.matchAll(new RegExp(`(?<![\\w$])(?<![^.]\\.)(?:${names.map(nameIn).join('|')})(?![\\w$])`, 'g'))) {
+    const before = scan.slice(Math.max(0, match.index - 80), match.index);
+    const after = scan.slice(match.index + match[0].length, match.index + match[0].length + 80);
+    const member = /^\s*!?\s*(?:\?\.|\.)\s*([\w$]+)/.exec(after)?.[1];
+    if (member !== undefined) {
+      if (!PROCESS_MEMBERS.has(member)) uses.push({ index: match.index, text: `${match[0]}.${member}` });
+    } else if (/(?<![\w$.])typeof\s+$/.test(before) && !/^\s*\[/.test(after)) {
+      continue;
+    } else if (/(?:^|[{,;(])\s*(?:(?:readonly|public|private|protected|static)\s+)*$/.test(before) && /^\s*\??:(?!:)/.test(after)) {
+      continue;
+    } else uses.push({ index: match.index, text: match[0] });
+  }
+  return uses;
+}
+
+/**
+ * The loads of the module `process` (`require('node:process')`, `import('node:process')`) that are called, indexed,
+ * read through a member off the list, or handed on instead of being assigned to a name that the scan then follows.
+ * `text` keeps the module name; `scan` shows where the load is code and not the text of a string.
+ */
+function loadUses(text: string, scan: string): { readonly index: number; readonly text: string }[] {
+  const uses: { index: number; text: string }[] = [];
+  for (const match of text.matchAll(new RegExp(PROCESS_LOAD, 'g'))) {
+    if (!/^(?:await|require|import)/.test(scan.slice(match.index, match.index + 7))) continue;
+    const before = scan.slice(Math.max(0, match.index - 80), match.index);
+    const after = text.slice(match.index + match[0].length, match.index + match[0].length + 80);
+    const member = /^\s*(?:\?\.|\.)\s*([\w$]+)/.exec(after)?.[1];
+    if (member !== undefined ? !PROCESS_MEMBERS.has(member) : /^\s*[[(]/.test(after) || !/=\s*$/.test(before)) uses.push({ index: match.index, text: match[0] });
+  }
+  return uses;
+}
+
+/**
+ * The uses of `globalThis` or `global`, or of a name bound to one, that reach `process` by a name the scan cannot
+ * read: a computed member that is not a plain name or a string, a `Reflect` call, and a destructuring with a
+ * `process` key. A plain name as the member (`globalThis[KEY]`) is the test seam of the app and stays a limit of the scan.
+ */
+function globalUses(scan: string): { readonly index: number; readonly text: string }[] {
+  const uses: { index: number; text: string }[] = [];
+  const alias = aliasesOf(scan, ['globalThis', 'global']).map(nameIn).join('|');
+  for (const match of scan.matchAll(new RegExp(`(?<![\\w$.])(?:${alias})(?:\\s+as\\s+[\\w$.<>, ]+?)?\\s*\\)?\\s*\\[`, 'g'))) {
+    const member = firstArgument(scan, match.index + match[0].length - 1);
+    if (!/^(?:[A-Za-z_$][\w$]*|'[^']*'|"[^"]*")$/.test(member)) uses.push({ index: match.index, text: `${match[0].replace(/\s*\[$/, '')}[${member}]` });
+  }
+  const others = [
+    `\\bReflect\\s*\\.\\s*\\w+\\s*\\(\\s*(?:${alias})(?![\\w$])`,
+    `\\{[^=;]*?(?<![\\w$.])process(?![\\w$])[^=;]*?\\}\\s*(?::\\s*[^=;\\n]+?)?\\s*=\\s*(?:${alias})(?![\\w$])`,
+  ];
+  for (const match of scan.matchAll(new RegExp(others.join('|'), 'g'))) uses.push({ index: match.index, text: match[0].replace(/\s+/g, ' ') });
+  return uses;
+}
+
 /** What is wrong with the process starts of one source file, as lines for a message. */
 export function violations(file: string, original: string, allowed: readonly Allowed[] = ALLOWED): string[] {
   const source = stripComments(original);
@@ -168,8 +402,23 @@ export function violations(file: string, original: string, allowed: readonly All
   if (/getBuiltinModule|createRequire/.test(source)) found.push(`${file}: getBuiltinModule or createRequire can load child_process by a computed name`);
   if (/\bmodule\s*\.\s*require\b|\bmainModule\b/.test(source)) found.push(`${file}: module.require or process.mainModule can load child_process`);
   if (/\._load\b/.test(source)) found.push(`${file}: Module._load (through module.constructor) can load child_process`);
-  if (/\.\s*(?:binding|_linkedBinding|execve|dlopen)\s*\(|\bprocess\s*\[\s*['"`](?:binding|_linkedBinding|execve|dlopen)\b/.test(source)) found.push(`${file}: process.binding, process._linkedBinding, process.execve or process.dlopen starts or replaces a program, or loads native code, without child_process`);
-  if (/\bprocess\s*\[|\.\s*dlopen\b|\bReflect\s*\.\s*\w+\s*\(\s*process\b|(?:\{[^{}]*\}|\[[^\]]*\])\s*=\s*process\s*(?:[;,)\n]|$)/.test(source)) found.push(`${file}: a computed member, a destructuring or a Reflect call on process reaches its members by a name the scan cannot read`);
+  const processed = withoutGlobalProcess(source);
+  if (/\.\s*(?:binding|_linkedBinding|execve|dlopen)\s*\(|\bprocess\s*\[\s*['"`](?:binding|_linkedBinding|execve|dlopen)\b/.test(processed)) found.push(`${file}: process.binding, process._linkedBinding, process.execve or process.dlopen starts or replaces a program, or loads native code, without child_process`);
+  const processBound = processNames(processed);
+  const alias = processBound.map(nameIn).join('|');
+  const onProcess = [
+    `(?<![\\w$])(?:${alias})\\s*\\[`,
+    `\\bReflect\\s*\\.\\s*\\w+\\s*\\(\\s*(?:${alias})(?![\\w$])`,
+    `[}\\]]\\s*(?::\\s*[^=;\\n]+?)?\\s*=\\s*(?:(?:${alias})|${PROCESS_LOAD})(?![\\w$])(?!\\s*[.\\[(])`,
+  ];
+  if (/\.\s*dlopen\b/.test(processed) || new RegExp(onProcess.join('|')).test(processed)) found.push(`${file}: a computed member, a destructuring or a Reflect call on process or on a name bound to it (an alias, a namespace import) reaches its members by a name the scan cannot read`);
+  if (/import\s+(?!type\b)[^;]*\{[^}]*\b(?:binding|_linkedBinding|execve|dlopen)\b[^}]*\}\s*from\s+['"](?:node:)?process['"]/.test(processed)) found.push(`${file}: a named import of binding, _linkedBinding, execve or dlopen from process starts or replaces a program, or loads native code, without child_process`);
+  const scan = codeOf(
+    processed.replace(/import\s+[^;]*?\s+from\s+['"][^'"]+['"];?/g, (statement) => statement.replace(/[^\n]/g, ' ')),
+    true,
+  );
+  for (const use of [...processUses(scan, processBound), ...loadUses(processed, scan)]) found.push(`${file}:${lineOf(scan, use.index)}: ${use.text} ${PROCESS_VALUE_RULE}`);
+  for (const use of globalUses(scan)) found.push(`${file}:${lineOf(scan, use.index)}: ${use.text} ${GLOBAL_RULE}`);
   if (/worker_threads/.test(source) && (/\beval\s*:\s*(?!false\b)/.test(source) || /['"`]data:/.test(source))) found.push(`${file}: a Worker started with eval or from a data URL runs code that the scan cannot read`);
   if (/(?:\bfrom\s+|\b(?:require|import)\s*\(\s*)['"`](?:node:)?vm['"`]/.test(source)) found.push(`${file}: node:vm runs code that the scan cannot read`);
   if (/new\s*\(\s*[\w$.()]*\.\s*constructor\s*\)|\.\s*constructor\b|\[\s*['"`]constructor['"`]\s*\]|\bObject\s*\.\s*create\s*\(|\b(?:Object|Reflect)\s*\.\s*setPrototypeOf\s*\(/.test(source)) found.push(`${file}: the constructor of an object, Object.create or setPrototypeOf builds or changes a class that the scan cannot name`);
@@ -323,6 +572,85 @@ describe('host-side process starts', () => {
       ['Reflect.get on process', "Reflect.get(process, 'binding')('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process'],
       ['a computed member of process', "process['bind' + 'ing']('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process'],
       ['a destructuring of process', "const { binding } = process;\nbinding('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process'],
+      ['a computed member of globalThis.process', "globalThis.process['bind' + 'ing']('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process'],
+      ['a destructuring of globalThis.process', "const { binding } = globalThis.process;\nbinding('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process'],
+      ['a destructuring of global.process', "const { binding } = global.process;\nbinding('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process'],
+      ['Reflect.get on globalThis.process', "Reflect.get(globalThis.process, 'binding')('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process'],
+      ['a bracketed process on globalThis', "globalThis['process']['bind' + 'ing']('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process'],
+      ['a destructuring of process with a nested pattern', "const { a: { binding } } = process;\nbinding('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process'],
+      ['a destructuring of process with an array pattern', "const [binding] = process;\nbinding('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process'],
+      ['a destructuring of process assigned without a declaration', "let binding;\n({ binding } = process);\nbinding('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process'],
+      ['a computed member of an alias of process', "const p = process;\np['bind' + 'ing']('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process or on a name bound to it'],
+      ['a destructuring of an alias of process', "const p = process;\nconst { binding } = p;\nbinding('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process or on a name bound to it'],
+      ['Reflect.get on an alias of process', "const p = process;\nReflect.get(p, 'binding')('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process or on a name bound to it'],
+      ['an alias of an alias of process', "const p = process;\nconst q = p;\nq['binding']('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process or on a name bound to it'],
+      ['an alias of process assigned later', "let p;\np = process;\np['binding']('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process or on a name bound to it'],
+      ['an alias of process with a type', "const p: NodeJS.Process = process;\np['binding']('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process or on a name bound to it'],
+      ['an alias of globalThis.process', "const p = globalThis.process;\np['binding']('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process or on a name bound to it'],
+      ['an alias with a $ in its name', "const $p = process;\n$p['binding']('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process or on a name bound to it'],
+      ['a computed member of a namespace import of node:process', "import * as proc from 'node:process';\nproc['binding']('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process or on a name bound to it'],
+      ['a destructuring of a namespace import of node:process', "import * as proc from 'node:process';\nconst { binding } = proc;\nbinding('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process or on a name bound to it'],
+      ['a computed member of a default import of process', "import proc from 'process';\nproc['bind' + 'ing']('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process or on a name bound to it'],
+      ['a computed member of the module loaded by require', "const proc = require('node:process');\nproc['binding']('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process or on a name bound to it'],
+      ['a destructuring of the module loaded by import()', "const { binding } = await import('node:process');\nbinding('spawn_sync');", 'a computed member, a destructuring or a Reflect call on process or on a name bound to it'],
+      ['a named import of binding from node:process', "import { binding } from 'node:process';\nbinding('spawn_sync');", 'a named import of binding, _linkedBinding, execve or dlopen from process'],
+      ['a named import of dlopen under another name', "import { dlopen as load } from 'process';\nload(module, '/tmp/x.node');", 'a named import of binding, _linkedBinding, execve or dlopen from process'],
+      ['process in parentheses', "const p = (process);\np['bind' + 'ing']('spawn_sync');", PROCESS_VALUE_RULE],
+      ['process as a branch of a conditional', "const p = flag ? process : undefined;\np['bind' + 'ing']('spawn_sync');", PROCESS_VALUE_RULE],
+      ['process after ||', "const p = undefined || process;\np['bind' + 'ing']('spawn_sync');", PROCESS_VALUE_RULE],
+      ['process after ??', "const p = other ?? process;\np['bind' + 'ing']('spawn_sync');", PROCESS_VALUE_RULE],
+      ['process returned by an arrow', "const get = () => process;\nget()['bind' + 'ing']('spawn_sync');", PROCESS_VALUE_RULE],
+      ['process given to a function', "hand(process);", PROCESS_VALUE_RULE],
+      ['process as the default of a parameter', "function run(p = process) {\n  return p;\n}", PROCESS_VALUE_RULE],
+      ['process returned by a getter', "const holder = { get p() { return process; } };\nholder.p['bind' + 'ing']('spawn_sync');", PROCESS_VALUE_RULE],
+      ['Object.getOwnPropertyDescriptor on process', "Object.getOwnPropertyDescriptor(process, 'bind' + 'ing')?.value('spawn_sync');", PROCESS_VALUE_RULE],
+      ['process in an array', "const held = [process];\nheld[0]['bind' + 'ing']('spawn_sync');", PROCESS_VALUE_RULE],
+      ['Object.assign from process', "const copy = Object.assign({}, process);\ncopy['bind' + 'ing']('spawn_sync');", PROCESS_VALUE_RULE],
+      ['process spread into an object', "const copy = { ...process };", PROCESS_VALUE_RULE],
+      ['process as a shorthand property', "const held = { process };", PROCESS_VALUE_RULE],
+      ['process in an interpolation of a template', "const text = `${hand(process)}`;", PROCESS_VALUE_RULE],
+      ['process in an interpolation inside an interpolation', "const text = `a${`b${hand(process)}`}`;", PROCESS_VALUE_RULE],
+      ['process handed on after a regular expression and a string that hold the word', "const r = /process/.test('process');\nhand(process);", PROCESS_VALUE_RULE],
+      ['globalThis.process handed on', 'hand(globalThis.process);', PROCESS_VALUE_RULE],
+      ['global.process in an array', 'const held = [global.process];', PROCESS_VALUE_RULE],
+      ['an alias of process handed on', "const p = process;\nhand(p);", PROCESS_VALUE_RULE],
+      ['a namespace import of node:process handed on', "import * as proc from 'node:process';\nhand(proc);", PROCESS_VALUE_RULE],
+      ['a member that is not on the list: chdir', "process.chdir('/');", PROCESS_VALUE_RULE],
+      ['a member that is not on the list: abort', 'process.abort();', PROCESS_VALUE_RULE],
+      ['a member that is not on the list: reallyExit through an optional chain', "process?.reallyExit(0);", PROCESS_VALUE_RULE],
+      ['a member of a namespace import that is not on the list', "import * as proc from 'node:process';\nproc.chdir('/');", PROCESS_VALUE_RULE],
+      ['a computed member of globalThis built from parts', "(globalThis as any)['pro' + 'cess']['bind' + 'ing']('spawn_sync');", GLOBAL_RULE],
+      ['a computed member of global built from an array', "global[['pro', 'cess'].join('')].binding('spawn_sync');", GLOBAL_RULE],
+      ['a computed member of globalThis built in a template', "globalThis[`pro${'cess'}`].binding('spawn_sync');", GLOBAL_RULE],
+      ['a computed member of a name bound to globalThis', "const g = globalThis as Record<string, any>;\ng['pro' + 'cess'].binding('spawn_sync');", GLOBAL_RULE],
+      ['Reflect.get on globalThis', "Reflect.get(globalThis, 'pro' + 'cess').binding('spawn_sync');", GLOBAL_RULE],
+      ['Reflect.get on a name bound to global', "const g = global;\nReflect.get(g, 'pro' + 'cess');", GLOBAL_RULE],
+      ['a destructuring of globalThis that renames process', "const { process: p } = globalThis as any;\np.binding('spawn_sync');", GLOBAL_RULE],
+      ['a destructuring of global with process as a shorthand', "const { process } = global as any;", GLOBAL_RULE],
+      ['a destructuring of globalThis with a nested pattern for process', "const { process: { binding } } = globalThis as any;", GLOBAL_RULE],
+      ['a computed member right after require of node:process', "require('node:process')['bind' + 'ing']('spawn_sync');", PROCESS_VALUE_RULE],
+      ['a member off the list right after require of node:process', "require('node:process').chdir('/');", PROCESS_VALUE_RULE],
+      ['a computed member right after an assigned require of node:process', "const f = require('node:process')['bind' + 'ing'];", PROCESS_VALUE_RULE],
+      ['import() of node:process followed by then', "import('node:process').then((m) => m.default['bind' + 'ing']('spawn_sync'));", PROCESS_VALUE_RULE],
+      ['an awaited import() of node:process in parentheses', "const b = (await import('node:process')).default['bind' + 'ing'];", PROCESS_VALUE_RULE],
+      ['require of node:process handed on', "hand(require('node:process'));", PROCESS_VALUE_RULE],
+      ['a string that ends in // before code on the same line', "const url = 'x//'; hand(process);", PROCESS_VALUE_RULE],
+      ['a string that holds /* before code, and */ in a later string', "const open = '/*'; hand(process); const close = '*/';", PROCESS_VALUE_RULE],
+      ['a division after ++ before code on the same line', "let i = 0;\ni++ / 2; hand(process); const q = a / b;", PROCESS_VALUE_RULE],
+      ['a division after -- before code on the same line', "let i = 0;\ni-- / 2; hand(process); const q = a / b;", PROCESS_VALUE_RULE],
+      ['a division after a non-null assertion before code and a division on the same line', "const r = n! / 2; hand(process); const q = a / b;", PROCESS_VALUE_RULE],
+      ['a division after a parenthesized non-null assertion before code and a division on the same line', "const r = (n)! / 2; hand(process); const q = a / b;", PROCESS_VALUE_RULE],
+      ['a division of a name that is spelled of, before code and a division on the same line', "const of = 4;\nconst r = of / 2; hand(process); const q = a / b;", PROCESS_VALUE_RULE],
+      ['a division of a name that is spelled of, after a keyword', "const r = typeof of / 2; hand(process); const q = a / b;", PROCESS_VALUE_RULE],
+      ['a regular expression with a quote after the head of an if, before code and a quote on the same line', "if (s) /'/.test(s); hand(process); const t = '';", PROCESS_VALUE_RULE],
+      ['a regular expression with a quote after the head of a while, before code and a quote on the same line', "while (s) /'/.test(s); hand(process); const t = '';", PROCESS_VALUE_RULE],
+      ['a regular expression with a quote after the head of a for with a nested call, before code and a quote on the same line', "for (const x of list(a)) /'/.test(x); hand(process); const t = '';", PROCESS_VALUE_RULE],
+      ['a single quote that nothing closes on its line', "const s = 'unterminated; hand(process);", PROCESS_VALUE_RULE],
+      ['a double quote that nothing closes on its line', 'const s = "unterminated; hand(process);', PROCESS_VALUE_RULE],
+      ['a slash that nothing closes on its line, after an operator', "const bad = a * / 2; hand(process);", PROCESS_VALUE_RULE],
+      ['a template text that holds // before an interpolation with code', "const t = `// ${hand(process)}`;", PROCESS_VALUE_RULE],
+      ['a require of child_process after a string that ends in //', "const url = 'x//'; const cp = require('node:child_process');", 'loads a module that starts programs outside the import statement'],
+      ['a spawn after a string that holds /*', "const open = '/*'; spawn(program, []); const close = '*/';", 'starts a program that does not come from hostTools'],
       ['a Worker started from a data URL', "import { Worker } from 'node:worker_threads';\nnew Worker(new URL('data:text/javascript,1'));", 'a Worker started with eval or from a data URL'],
       ['HostTools as the value of an object literal', "import { HostTools } from './hostTools';\nexport const kinds = { T: HostTools };", 'imports the HostTools class as a value'],
       ['HostTools returned by an arrow', "import { hostTools, HostTools } from './hostTools';\nexport const kind = () => HostTools;", 'imports the HostTools class as a value'],
@@ -355,6 +683,54 @@ describe('host-side process starts', () => {
       const lists: Allowed[][] = /^a member of|^command is taken|parameter without a type|not the form|destructuring pattern in a parameter|a catch binding/.test(rule) ? [[entry]] : [[], [entry]];
       for (const allowed of lists) expect(violations('core/other.ts', imports + body, allowed).some((line) => line.includes(rule)), `${allowed.length === 0 ? 'outside' : 'inside'} the allow-list: ${rule}`).toBe(true);
     });
+
+    it('accepts every read of process that the app makes: a member of the short list, typeof, a key, and the word in a string, a regular expression, a template text and a longer name', () => {
+      const reads = [
+        "const dir = process.cwd();",
+        "const home = process.env['HOME'] ?? process.env.USERPROFILE;",
+        "const script = process.argv[1];",
+        "process.stdout.write('process');",
+        "process.on('exit', () => process.exit(1));",
+        "const uid = process?.getuid?.() ?? 0;",
+        "if (typeof process !== 'undefined' && process.platform === 'darwin') run();",
+        "type Env = typeof process.env;",
+        "process.kill(pid, 0);",
+        "process.nextTick(() => process.exitCode = 1);",
+        "interface Held { process?: Child; readonly process2: Child }",
+        "const held = { process: child, other: 1 };",
+        "function pick(process: Child) {\n  return process;\n}".replace('return process;', 'return 1;'),
+        "this.process = child;\nsession.process?.kill();",
+        "const text = `${process.cwd()} runs the process and its process`;",
+        "const filter = /^filter\\.(.+)\\.(clean|smudge|process|required)$/i.exec(key);",
+        "const processes = [];\nprocesses[0] = subprocess['x'];\nconst processed = processes;",
+        "const label = 'a process' + \"the process\";",
+        "const ratio = total / process.pid / 2;",
+        "const url = 'http://example.test/a'; process.cwd();",
+        "const origin = /^https?:\\/\\//.test(url) ? 'web' : 'file';",
+        "let i = 0;\ni++ / 2;\nj-- / 3;\nconst pattern = /x/.test(text);",
+        "const n = items.length;\nconst half = n! / 2;\nconst third = (n)! / 3;\nprocess.cwd();",
+        "for (const m of /process/.exec(text) ?? []) use(m);\nprocess.cwd();",
+        "if (ok) /process/.test(text);\nwhile (more) /process/.test(text);\nprocess.cwd();",
+        "const of = 8;\nconst share = of / 2;\nprocess.cwd();",
+        "const r = typeof /process/ === 'object';\nfunction* gen() {\n  yield /process/.exec(text);\n}",
+        "// process.binding('x')\n/* hand(process) */\nconst a = 1; // hand(process)",
+        "const home = require('node:process').env.HOME;",
+        "const hooks = (globalThis as Record<string, unknown>)[HOOKS_KEY] as TestHooks | undefined;",
+        "const globals = globalThis as Record<string, unknown>;\nglobals[QUIET_NOTIFICATIONS_KEY] = recorded;",
+        "delete (globalThis as Record<string, unknown>)[ACCESS_TEST_HOOK_KEY];",
+        "const global = globalThis as { [SEAM]?: ExtensionsTestSeam };\nglobal[SEAM] = value;\ndelete global[SEAM];",
+        "const chrome = globalThis.chrome;\nconst held = globalThis['held'];",
+      ];
+      for (const read of reads) expect(violations('core/other.ts', read, []), read).toEqual([]);
+    });
+
+    it.each(['binding', '_linkedBinding', 'dlopen', 'execve', 'chdir', 'abort', 'reallyExit', 'mainModule', 'getBuiltinModule', 'loadEnvFile', 'setuid', 'setgid', 'umask', '_kill', '_rawDebug', 'report'])(
+      'does not allow process.%s, which starts a program, loads code or changes the process',
+      (member) => {
+        expect(PROCESS_MEMBERS.has(member), `${member} is not on the list of members the app may use`).toBe(false);
+        expect(violations('core/other.ts', `process.${member}(1);`, []).length, `process.${member} is a violation`).toBeGreaterThan(0);
+      },
+    );
 
     it('flags a computed name given to import() and a program name of a call that has no declaration to check', () => {
       expect(violations('core/other.ts', 'const m = await import(name);', [listed]).length, 'a variable').toBe(1);

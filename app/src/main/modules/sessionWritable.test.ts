@@ -130,6 +130,91 @@ describe('the session module and the registry of agent-writable directories', ()
     expect(rows(), 'the working directory of the local session is no row').not.toContain(work);
   });
 
+  /** The state of a database that a build with the table but without the add of the stored sessions wrote: the table at its first version. */
+  const earlierTableVersion = (): void => {
+    const db = openStore(dbPath());
+    db.prepare("UPDATE schema_versions SET version = 1 WHERE module = 'agent_writable'").run();
+    db.close();
+  };
+
+  it('adds the sessions that a build with the table but without that add stored once, at the first start of this build, and not at a later start', async () => {
+    makeProfile();
+    mkdirSync(join(work, 'bin'));
+    process.env['AGIDE_SRT_BIN'] = writeFakeSrt(join(work, 'bin'));
+    await sessionInFolder(await withProfile());
+    await stop();
+    earlierTableVersion();
+    useProvider('srt');
+    const refused = await srtCheck(await withProfile());
+    await stop();
+    expect([refused.ok, refused.reason], 'the stored session was added although the table was there, and the status names the cause').toEqual([false, 'The sandbox runtime (srt) lies in a directory that an earlier agent launch made writable (such as the home directory)']);
+    expect(rows(), 'the row').toContain(work);
+    forgetRows([work]);
+    expect(await srtCheck(await withProfile()), 'a later start adds nothing: the forgotten row stays forgotten and srt is usable').toEqual({ ok: true });
+    await stop();
+    expect(rows(), 'no row came back').not.toContain(work);
+  });
+
+  it('adds the sessions that an earlier build stored under local with the Bash sandbox on, at the first start of this build', async () => {
+    profile.id = 'work';
+    try {
+      makeProfile();
+      await sessionInFolder(await withProfile());
+      await stop();
+      forgetRows([work]);
+      earlierTableVersion();
+      await withProfile();
+      await stop();
+      expect(rows(), 'the working directory of the stored local session under the Bash sandbox').toContain(work);
+      forgetRows([work]);
+      await withProfile();
+      await stop();
+      expect(rows(), 'a later start adds nothing').not.toContain(work);
+    } finally {
+      profile.id = 'default';
+    }
+  });
+
+  it('adds none of the sessions that an earlier build stored under local with the Bash sandbox off, and applies the second version of the table', async () => {
+    makeProfile();
+    await sessionInFolder(await withProfile());
+    await stop();
+    earlierTableVersion();
+    await withProfile();
+    await stop();
+    expect(rows(), 'the working directory of the stored local session without the Bash sandbox').not.toContain(work);
+    const db = openStore(dbPath());
+    const version = db.prepare("SELECT version FROM schema_versions WHERE module = 'agent_writable'").get();
+    db.close();
+    expect(version, 'the second version is applied').toEqual({ version: 2 });
+  });
+
+  it('leaves the add of the stored sessions due while the table cannot be read, so the start after the repair adds them', async () => {
+    makeProfile();
+    mkdirSync(join(work, 'bin'));
+    process.env['AGIDE_SRT_BIN'] = writeFakeSrt(join(work, 'bin'));
+    await sessionInFolder(await withProfile());
+    await stop();
+    earlierTableVersion();
+    const damage = (from: string, to: string): void => {
+      const db = openStore(dbPath());
+      db.exec(`ALTER TABLE agent_writable_directories RENAME COLUMN ${from} TO ${to}`);
+      db.close();
+    };
+    damage('path', 'broken');
+    useProvider('srt');
+    await withProfile();
+    await stop();
+    const db = openStore(dbPath());
+    const version = db.prepare("SELECT version FROM schema_versions WHERE module = 'agent_writable'").get();
+    db.close();
+    expect(version, 'the add did not finish, so the second version is not applied').toEqual({ version: 1 });
+    damage('broken', 'path');
+    await withProfile();
+    await stop();
+    expect(rows(), 'the start after the repair adds the stored session').toContain(work);
+  });
+
   it('adds the sessions that a build without the table stored once, at the start that makes the table, and the printed command forgets them for good', async () => {
     makeProfile();
     mkdirSync(join(work, 'bin'));
@@ -206,7 +291,7 @@ describe('the session module and the registry of agent-writable directories', ()
     expect(rows(), 'the row of the launch').toContain(work);
   });
 
-  it('denies an srt session of the profile process the read of the profile database and of the database of every profile', async () => {
+  it('denies an srt session of the profile process the read of the profile database, of the database of every profile and of the directory of every other profile', async () => {
     makeProfile();
     useProvider('srt');
     mkdirSync(join(dir, 'bin'));
@@ -215,8 +300,9 @@ describe('the session module and the registry of agent-writable directories', ()
     const settings = join(dir, 'isolation', 'srt', sessionId, 'srt.json');
     const deadline = Date.now() + 8000;
     while (!existsSync(settings) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
-    const { denyRead } = (JSON.parse(readFileSync(settings, 'utf8')) as { filesystem: { denyRead: string[] } }).filesystem;
+    const { denyRead, allowRead } = (JSON.parse(readFileSync(settings, 'utf8')) as { filesystem: { denyRead: string[]; allowRead: string[] } }).filesystem;
     expect(denyRead, 'the database file and its journal files').toEqual(expect.arrayContaining([dbPath(), `${dbPath()}-wal`, `${dbPath()}-shm`, `${dbPath()}-journal`]));
     expect(denyRead, 'the databases of every profile below the profiles directory of the app root').toEqual(expect.arrayContaining(['', '-wal', '-shm', '-journal'].map((suffix) => join(profile.root, 'profiles', '*', 'data', `app.db${suffix}`))));
+    expect([denyRead.includes(join(profile.root, 'profiles')), allowRead], 'the profiles directory is denied and only the directory of the profile of the session is read again').toEqual([true, [join(profile.root, 'profiles', profile.id)]]);
   });
 });

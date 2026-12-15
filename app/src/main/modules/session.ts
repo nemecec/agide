@@ -101,6 +101,7 @@ export async function init(
     options: () => deps.profile.settings().isolation.options,
     ...(database === undefined ? {} : { profileDatabase: database }),
     profilesDirectory: join(appRoot, 'profiles'),
+    profileDirectory: paths.dir,
     machineLockDirectory: machineLockDirectory(appRoot),
     bashSandbox: () => permissions.settings().network.bashSandbox,
     host,
@@ -171,8 +172,18 @@ export async function init(
 
   // The hook inbox of every session lies in this directory: one row for all of them.
   writable.add([eventsDir]);
-  // Every launch that a provider records writes its row when it goes ahead. The sessions stored by a build without the table were never recorded: their directories are added once, at the start that makes the table, when the profile then uses `srt` or `container`. A later start adds none, so a row that the user forgets stays forgotten.
-  if (memory.created && deps.profile.settings().isolation.provider !== 'local') writable.add(sessions.list().map((session) => session.cwd));
+  // Every launch that a provider records writes its row when it goes ahead. The sessions stored by a build without the table, or by a build whose table had no such add, were never recorded: their directories are added once, at the start that applies the second version of the table, when the profile then records its launches: with `srt` or `container`, and with `local` while the Bash sandbox is on. A write that fails leaves the add due for the next start; once it is done a later start adds none, so a row that the user forgets stays forgotten.
+  if (memory.storedAddDue) {
+    const recordsLaunches = deps.profile.settings().isolation.provider !== 'local' || permissions.settings().network.bashSandbox;
+    writable.add(recordsLaunches ? sessions.list().map((session) => session.cwd) : []);
+    if (writable.written()) {
+      try {
+        memory.finishStoredAdd();
+      } catch (error) {
+        console.warn(`The add of the stored sessions to the directories that agents may write is tried again at the next start: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
 
   // The leaf each session owns. Only that leaf drives the session: any other leaf with the same surface id is
   // ignored, so a copied or forged leaf cannot move, rescope or close a session.

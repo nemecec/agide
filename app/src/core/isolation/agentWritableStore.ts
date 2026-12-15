@@ -10,8 +10,19 @@ CREATE TABLE IF NOT EXISTS ${TABLE} (
   recorded_at TEXT NOT NULL
 );`;
 
-/** One row for each directory that an agent of the profile was able to write. The app adds rows and never deletes one. */
-export const agentWritableMigrations: readonly Migration[] = [{ version: 1, sql: CREATE_TABLE }];
+/** The version that makes the table, and the version that stands for the one-time add of the directories of the stored sessions. */
+const TABLE_VERSION = 1;
+const STORED_VERSION = 2;
+
+/**
+ * One row for each directory that an agent of the profile was able to write. The app adds rows and never deletes one.
+ * The second version changes nothing in the database: `AgentWritableStore.finishStoredAdd` applies it once the rows of
+ * the stored sessions are written, so a database that already has the table gets the add too, once.
+ */
+export const agentWritableMigrations: readonly Migration[] = [
+  { version: TABLE_VERSION, sql: CREATE_TABLE },
+  { version: STORED_VERSION, sql: 'SELECT 1' },
+];
 
 /** A word in single quotes for a POSIX shell: nothing inside is expanded, also `!` in an interactive zsh or bash. */
 const shellWord = (text: string): string => `'${text.replace(/'/g, "'\\''")}'`;
@@ -36,24 +47,35 @@ function tableExists(db: Database): boolean {
  * database says, which the registry reports and tries again later.
  */
 export class AgentWritableStore {
-  /** True when this start made the table: the database comes from a build without it, or its table was lost. */
-  readonly created: boolean;
+  /**
+   * True until the directories of the stored sessions are added once (`finishStoredAdd`): the database comes from a
+   * build without the table, from a build whose table had no such add, or its table was lost.
+   */
+  readonly storedAddDue: boolean;
 
   constructor(private readonly db: Database) {
-    const existed = tableExists(db);
+    let due = false;
     try {
-      migrate(db, AGENT_WRITABLE_MODULE, agentWritableMigrations);
+      // A table that is gone counts as not made, whatever the version table says.
+      if (!tableExists(db)) db.prepare('DELETE FROM schema_versions WHERE module = ?').run(AGENT_WRITABLE_MODULE);
+      const before = (db.prepare('SELECT version FROM schema_versions WHERE module = ?').get(AGENT_WRITABLE_MODULE) as { version: number } | undefined)?.version ?? 0;
+      // The table only: the second version waits for the add of the stored sessions.
+      migrate(db, AGENT_WRITABLE_MODULE, agentWritableMigrations.filter((migration) => migration.version <= Math.max(before, TABLE_VERSION)));
+      due = before < STORED_VERSION;
     } catch {
       // A version this build does not know, or a database that cannot be written: `load` and `record` report it.
     }
-    let made = false;
     try {
       db.exec(CREATE_TABLE);
-      made = !existed;
     } catch {
       // As above.
     }
-    this.created = made;
+    this.storedAddDue = due;
+  }
+
+  /** Marks the one-time add of the stored sessions as done, after their rows are written; a failure leaves it due, so the next start adds the rows again. */
+  finishStoredAdd(): void {
+    migrate(this.db, AGENT_WRITABLE_MODULE, agentWritableMigrations);
   }
 
   load(): string[] {
@@ -63,6 +85,12 @@ export class AgentWritableStore {
   record(paths: readonly string[], at: Date = new Date()): void {
     const insert = this.db.prepare(`INSERT INTO ${TABLE} (path, recorded_at) VALUES (?, ?) ON CONFLICT(path) DO NOTHING`);
     for (const path of paths) insert.run(path, at.toISOString());
+  }
+
+  /** `sqlite3 '<database>' 'DROP TABLE agent_writable_directories'`, which makes the table anew at the next start, or undefined for a database in memory. */
+  resetCommand(): string | undefined {
+    const file = databaseFile(this.db);
+    return file === undefined ? undefined : `sqlite3 ${shellWord(file)} ${shellWord(`DROP TABLE ${TABLE}`)}`;
   }
 
   /** `sqlite3 '<database>' 'DELETE FROM agent_writable_directories WHERE path IN (...)'`, each part one shell word in single quotes, or undefined for a database in memory. */

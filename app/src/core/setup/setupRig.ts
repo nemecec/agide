@@ -141,10 +141,10 @@ export class SetupRig {
       ...(this.options.withSpawn === true
         ? {
             githubSpawn: (args: readonly string[], env: Record<string, string>) => {
-              const process = new FakeGithubProcess();
-              this.processes.push(process);
+              const started = new FakeGithubProcess();
+              this.processes.push(started);
               this.spawned.push({ args, env });
-              return process;
+              return started;
             },
           }
         : {}),

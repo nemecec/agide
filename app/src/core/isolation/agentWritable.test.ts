@@ -359,7 +359,7 @@ describe('AgentWritableRegistry when its memory fails', () => {
     }
   });
 
-  it('names the unread table in the status of each provider and in the reason of a check, through the tools of the profile', async () => {
+  it('names the unread table in the status of each provider that records its launches and in the reason of a check, through the tools of the profile', async () => {
     const { state, memory } = flaky();
     state.failing.load = true;
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -368,7 +368,7 @@ describe('AgentWritableRegistry when its memory fails', () => {
       expect(tools.incomplete(), 'the tools of the profile read the state of the registry').toBe(true);
       const host = { hostTools: tools, writable };
       const srt = await new SrtProvider({ sessionFilesDir: join(dir, 'sessions'), srtBinary: 'agide-no-such-srt', settingsDir: join(dir, 'srt'), claudeBinary: '/bin/sh', ...host }).check();
-      const local = await new LocalProvider({ sessionFilesDir: join(dir, 'local'), claudeBinary: 'agide-no-such-claude', hostTools: tools }).check();
+      const local = await new LocalProvider({ sessionFilesDir: join(dir, 'local'), claudeBinary: 'agide-no-such-claude', hostTools: tools, writable, bashSandbox: () => true }).check();
       const container = await new ContainerProvider({ sessionFilesDir: join(dir, 'container'), dockerBinary: 'agide-no-such-docker', image: 'i', claudeConfigDir: join(dir, 'claude'), user: '1:1', ...host }).check();
       const cause = 'the directories that agents may write could not be read from the profile database, so only the system and install directories are searched';
       expect([srt, local, container], 'each status names the cause').toEqual([

@@ -1,7 +1,8 @@
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { claudeTempDir, sessionWriteAllowances } from './agentWritable';
+import { contains, realForms } from './hostLaunch';
 import type { NetworkPolicy } from './types';
 
 export { claudeTempDir };
@@ -52,6 +53,11 @@ export interface SrtSettingsInput {
   readonly profileDatabase?: string;
   /** The `profiles` directory of the app root: the session may not read the database of any profile below it (`<id>/data/<name of profileDatabase>`). */
   readonly profilesDirectory?: string;
+  /**
+   * The directory of this session's own profile (`<profiles directory>/<id>`). Given together with `profilesDirectory`,
+   * the session may read no other profile's directory (credentials, settings, Claude directory, tools), only this one.
+   */
+  readonly profileDirectory?: string;
   /** The lock directory that the profiles of the machine share (`<app root>/coord/`): the session may read none of its files, those of its own profile included. */
   readonly machineLockDirectory?: string;
   readonly network: NetworkPolicy;
@@ -92,6 +98,81 @@ function sharedDirectory(directory: string | undefined): string[] {
   return [...new Set([directory, ...withResolved(dirname(directory)).map((parent) => join(parent, basename(directory)))])];
 }
 
+/** Every spelling of an absolute path that a denial or an allowance may be matched by: as given, resolved, and the native form of the volume. */
+function spellings(path: string): string[] {
+  return [...new Set([resolve(path), ...withResolved(path), ...realForms(path)])];
+}
+
+const WILDCARD = /[*?[\]]/;
+
+/**
+ * The most runs of `*` in a pattern that is matched. A regular expression with many of them takes time that grows
+ * with the power of their number on a path that does not match (four runs take seconds on a path of a few hundred
+ * characters), so a pattern with more counts as covering without being matched.
+ */
+const MAX_STAR_RUNS = 3;
+
+/**
+ * The regular expression for the paths that a read denial of the user covers, read the way `srt` reads it: a pattern
+ * with a `*`, `?`, `[` or `]` covers what it matches and everything below it. A run of `*` (and the `/` after two or
+ * more, which `srt` reads as a star, a `**` and any number of directories) may stand for any run of characters, a
+ * `?` or a set for one, and the text of a set is matched as well, so a doubt about what a pattern covers counts it as
+ * covering.
+ */
+function denialPattern(pattern: string): RegExp {
+  return new RegExp(`^${patternSource(pattern)}(?:/.*)?$`);
+}
+
+/** The source of the regular expression for a pattern, without anchors. */
+function patternSource(pattern: string): string {
+  let source = '';
+  for (let at = 0; at < pattern.length; at++) {
+    const char = pattern.charAt(at);
+    const close = char === '[' ? pattern.indexOf(']', at + 1) : -1;
+    if (char === '*') {
+      let run = 1;
+      while (pattern.charAt(at + 1) === '*') {
+        at++;
+        run++;
+      }
+      if (run > 1 && pattern.charAt(at + 1) === '/') at++;
+      source += '.*';
+    } else if (close !== -1) {
+      // A set stands for one character. A span that spells no set (a reversed range) is its brackets as text around the pattern of its inside: `srt` reads a `*` or `?` there as a wildcard too.
+      source += `(?:.|\\[${patternSource(pattern.slice(at + 1, close))}\\])`;
+      at = close;
+    } else if (WILDCARD.test(char)) source += '.';
+    else source += escapeRegex(char);
+  }
+  return source;
+}
+
+function escapeRegex(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Whether a read denial of the user, a path or a pattern, covers one of the spellings of the directory: it is the directory, lies above it, or matches either. */
+function denies(entry: string, directory: readonly string[]): boolean {
+  const named = entry.replace(/\/\*\*$/, '') || '/';
+  if (!WILDCARD.test(named)) return directory.some((form) => contains(named, form));
+  if ((named.match(/\*+/g) ?? []).length > MAX_STAR_RUNS) return true;
+  const pattern = denialPattern(named);
+  return directory.some((form) => pattern.test(form));
+}
+
+/**
+ * The profiles directory that the session may not read, in both spellings, and the one directory below it that it may:
+ * its own profile's. Both are empty unless both directories are given. `srt` applies `allowRead` after `denyRead`, so an
+ * allowed directory is readable again where a denial of the user (`extraDenyRead`, a path or a pattern) covers it; the
+ * own directory is then left out and the denial holds. A denial below it stays in force with the allowance.
+ */
+function otherProfiles(profilesDirectory: string | undefined, profileDirectory: string | undefined, extraDenyRead: readonly string[]): { readonly deny: string[]; readonly allow: string[] } {
+  if (profilesDirectory === undefined || profileDirectory === undefined) return { deny: [], allow: [] };
+  const own = spellings(profileDirectory);
+  const covered = extraDenyRead.flatMap(spellings).some((entry) => denies(entry, own));
+  return { deny: withResolved(profilesDirectory), allow: covered ? [] : withResolved(profileDirectory) };
+}
+
 /**
  * The same files of every profile, as patterns that `srt` reads as globs: a `*` in place of the profile id stands for
  * one name, in both spellings of the profiles directory, so a profile made after the launch is covered as well.
@@ -114,6 +195,7 @@ export function buildSrtSettings(input: SrtSettingsInput): SrtSettings {
   const protectedPaths = CLAUDE_CONFIG_PROTECTED.map((name) => join(configDir, name));
   const imports = sharedDirectory(input.profilesDirectory && join(dirname(input.profilesDirectory), 'imports'));
   const writes = sessionWriteAllowances({ ...input, home });
+  const profiles = otherProfiles(input.profilesDirectory, input.profileDirectory, input.extraDenyRead ?? []);
   return {
     allowPty: true,
     network: { allowedDomains: srtAllowedDomains(input.network), deniedDomains: [], allowLocalBinding: true },
@@ -124,8 +206,10 @@ export function buildSrtSettings(input: SrtSettingsInput): SrtSettings {
         ...profileDatabaseFiles(input.profilesDirectory, input.profileDatabase),
         ...sharedDirectory(input.machineLockDirectory),
         ...imports,
+        ...profiles.deny,
       ],
-      allowRead: [],
+      // Read after the denials above: the own profile's directory is readable again, while its database files stay denied; none while a denial of the user covers it.
+      allowRead: profiles.allow,
       denyWrite: [...new Set([...protectedPaths.flatMap(withResolved), ...imports])],
       allowWrite: [...new Set(writes.flatMap(withResolved))],
     },

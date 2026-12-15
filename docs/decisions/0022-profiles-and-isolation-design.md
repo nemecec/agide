@@ -348,6 +348,7 @@ Properties the design gives:
 
 - Profiles do not share Claude logins, transcripts, settings, browser cookies, gh tokens, git identity or app data, as long as each profile uses its own Claude directory and `isolated` tools.
 - Only definitions (id, name, colour, creation time) and registry entries (pid, liveness, unread count) cross profiles, and only the main process reads them. Settings, with paths and the git identity, stay with the owning process. Liveness and the pid add to the name, colour and count that 0017 lists.
+- An `srt` session reads no file below the directory of another profile and no database of any profile (0040 section 6 item 6), so another profile's credentials, settings, Claude directory and tool files are out of reach of its agent; the directory of its own profile stays readable apart from the database files, unless a path or a pattern of the isolation option `extraDenyRead` covers it (the path lies at or above it, or the pattern matches it or a directory above it), which then holds. A `container` session sees its mounts only, and a `local` session reads what the user can.
 - No session receives a credential variable from the launching shell or another profile.
 - The MCP and hook tokens are not in process arguments.
 
