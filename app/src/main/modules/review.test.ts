@@ -841,20 +841,23 @@ describe('review module in the real module graph', () => {
     const reached = (seen: readonly string[], prefix: string): boolean => seen.some((entry) => entry.startsWith(prefix));
     /** The number of different jobs that have a state in `seen`. */
     const jobsWith = (seen: readonly string[], state: string): number => new Set(seen.filter((entry) => entry.startsWith(`base ${state} `)).map((entry) => entry.split(' ')[2])).size;
-    const untilJobs = async (seen: readonly string[], state: string, count: number): Promise<void> => {
+    /** Adds the entries of `seen` to the error of a wait that times out, so a job that never started differs from one that ended in another state. */
+    const withSeen = async (seen: readonly string[], wait: () => Promise<unknown>): Promise<void> => {
       try {
-        await until(() => (jobsWith(seen, state) >= count ? true : undefined), `${count} jobs of the state ${state}`);
+        await wait();
       } catch (error) {
         throw new Error(`${(error as Error).message}; seen: ${seen.join(' | ')}`);
       }
     };
+    const untilReached = (seen: readonly string[], prefix: string, what: string): Promise<void> => withSeen(seen, () => until(() => (reached(seen, prefix) ? true : undefined), what));
+    const untilJobs = (seen: readonly string[], state: string, count: number): Promise<void> => withSeen(seen, () => until(() => (jobsWith(seen, state) >= count ? true : undefined), `${count} jobs of the state ${state}`));
 
     it('queues the job of the base before the first agent launches, runs the check on the base commit, and shows the result through the commands', async () => {
       const { repo, head } = baseRepository(['true']);
       app = await startAppModules({ dataDir: dir });
       const seen = watched(app);
       const swarmId = await startSwarm(repo);
-      await until(() => reached(seen, 'base green'), 'the base job to end');
+      await untilReached(seen, 'base green', 'the base job to end');
       expect(seen.findIndex((entry) => entry.startsWith('base queued')), 'the job is queued before an agent runs').toBeLessThan(seen.indexOf('agent running'));
       expect(await invoke('review_base_verdict', { repository: repo, base: 'main' }), 'the stored verdict of the base commit, found through the repository path').toMatchObject({
         ok: true,
@@ -873,7 +876,7 @@ describe('review module in the real module graph', () => {
       app.services.profile.store.updateSettings(app.services.profile.id, { review: { maxConcurrentChecks: 1 } } as never);
       const seen = watched(app);
       const swarmId = await startSwarm(repo);
-      await until(() => reached(seen, 'base running'), 'the base job to run');
+      await untilReached(seen, 'base running', 'the base job to run');
       const cwd = await until(() => app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).agents[0]?.cwd, 'the worktree');
       writeFileSync(join(cwd, 'b.ts'), 'export const work = 1;\n');
       const { store } = app.services.review;
@@ -896,7 +899,7 @@ describe('review module in the real module graph', () => {
       app = await startAppModules({ dataDir: dir });
       const seen = watched(app);
       const swarmId = await startSwarm(repo);
-      await until(() => reached(seen, 'base red'), 'the base job to end red');
+      await untilReached(seen, 'base red', 'the base job to end red');
       const cwd = await until(() => app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).agents[0]?.cwd, 'the worktree');
       writeFileSync(join(cwd, 'b.ts'), 'export const work = 1;\n');
       const { store } = app.services.review;
@@ -935,7 +938,7 @@ describe('review module in the real module graph', () => {
       app = await startAppModules({ dataDir: dir });
       const seen = watched(app);
       const swarmId = await startSwarm(repo);
-      await until(() => reached(seen, 'base red'), 'the base job to end red');
+      await untilReached(seen, 'base red', 'the base job to end red');
       const cwd = await until(() => app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).agents[0]?.cwd, 'the worktree');
       writeFileSync(join(cwd, 'b.ts'), 'export const work = 1;\n');
       const store = app.services.review.store as SqliteChangesetStore;
@@ -954,7 +957,7 @@ describe('review module in the real module graph', () => {
       app = await startAppModules({ dataDir: dir });
       const seen = watched(app);
       const swarmId = await startSwarm(repo);
-      await until(() => reached(seen, 'base green'), 'the base job to end');
+      await untilReached(seen, 'base green', 'the base job to end');
       const cwd = await until(() => app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).agents[0]?.cwd, 'the worktree');
       writeFileSync(join(cwd, 'b.ts'), 'export const work = 1;\n');
       const { store } = app.services.review;
@@ -971,7 +974,7 @@ describe('review module in the real module graph', () => {
       app = await startAppModules({ dataDir: dir });
       const seen = watched(app);
       const swarmId = await startSwarm(repo);
-      await until(() => reached(seen, 'base green'), 'the base job to end');
+      await untilReached(seen, 'base green', 'the base job to end');
       const cwd = await until(() => app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).agents[0]?.cwd, 'the worktree');
       writeFileSync(join(cwd, 'b.ts'), 'export const work = 1;\n');
       const { store } = app.services.review;
@@ -991,7 +994,7 @@ describe('review module in the real module graph', () => {
       app.services.profile.store.updateSettings(app.services.profile.id, { review: { maxConcurrentChecks: 1 } } as never);
       const seen = watched(app);
       const swarmId = await startSwarm(repo);
-      await until(() => reached(seen, 'base running'), 'the base job to run');
+      await untilReached(seen, 'base running', 'the base job to run');
       const cwd = await until(() => app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).agents[0]?.cwd, 'the worktree');
       writeFileSync(join(cwd, 'b.ts'), 'export const work = 1;\n');
       expect(await invoke('swarm_stop', { swarmId }), 'the user stops the swarm').toMatchObject({ ok: true });
@@ -1010,7 +1013,7 @@ describe('review module in the real module graph', () => {
       app.services.profile.store.updateSettings(app.services.profile.id, { review: { maxConcurrentChecks: 1 } } as never);
       const seen = watched(app);
       const swarmId = await startSwarm(repo);
-      await until(() => reached(seen, 'base running'), 'the base job to run');
+      await untilReached(seen, 'base running', 'the base job to run');
       const cwd = await until(() => app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).agents[0]?.cwd, 'the worktree');
       writeFileSync(join(cwd, 'b.ts'), 'export const work = 1;\n');
       expect(await invoke('swarm_interrupt', { swarmId }), 'the user interrupts the agent').toMatchObject({ ok: true });
@@ -1049,7 +1052,7 @@ describe('review module in the real module graph', () => {
       app = await startAppModules({ dataDir: dir });
       const seen = watched(app);
       const swarmId = await startSwarm(repo);
-      await until(() => reached(seen, 'base green'), 'the first job to end green');
+      await untilReached(seen, 'base green', 'the first job to end green');
       expect(await invoke('review_base_rerun', await pairOf(swarmId)), 'the user runs the base again').toMatchObject({ ok: true, value: { trigger: 'user' } });
       await until(() => reached(seen, 'base running') && jobsWith(seen, 'running') >= 2 ? true : undefined, 'the job of the user to run');
       expect(await invoke('swarm_stop', { swarmId }), 'the user stops the swarm').toMatchObject({ ok: true });
@@ -1064,7 +1067,7 @@ describe('review module in the real module graph', () => {
       app = await startAppModules({ dataDir: dir, dbPath });
       const seen = watched(app);
       const swarmId = await startSwarm(repo);
-      await until(() => reached(seen, 'base green'), 'the first job to end green');
+      await untilReached(seen, 'base green', 'the first job to end green');
       expect(await invoke('review_base_rerun', await pairOf(swarmId)), 'the user runs the base again').toMatchObject({ ok: true, value: { trigger: 'user' } });
       await until(() => (jobsWith(seen, 'running') >= 2 ? true : undefined), 'the job of the user to run');
       await app.close();
@@ -1083,7 +1086,7 @@ describe('review module in the real module graph', () => {
       app = await startAppModules({ dataDir: dir, dbPath });
       const seen = watched(app);
       const swarmId = await startSwarm(repo);
-      await until(() => reached(seen, 'base running'), 'the base job to run');
+      await untilReached(seen, 'base running', 'the base job to run');
       await app.close();
       app = undefined;
       const seed = openStore(dbPath);
@@ -1104,9 +1107,9 @@ describe('review module in the real module graph', () => {
       app = await startAppModules({ dataDir: dir });
       const seen = watched(app);
       const swarmId = await startSwarm(repo);
-      await until(() => reached(seen, 'base running'), 'the base job to run');
+      await untilReached(seen, 'base running', 'the base job to run');
       expect(await invoke('swarm_stop', { swarmId }), 'the user stops the swarm').toMatchObject({ ok: true });
-      await until(() => reached(seen, 'base cancelled'), 'the job of the stopped swarm to end');
+      await untilReached(seen, 'base cancelled', 'the job of the stopped swarm to end');
       expect(await invoke('review_base_status', { swarmId }), 'a cancelled job gives no verdict').toMatchObject({ ok: true, value: { pairs: [{ state: 'unknown', job: null }] } });
     });
   });

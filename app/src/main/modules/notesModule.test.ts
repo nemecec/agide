@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -167,9 +167,13 @@ describe('the notes commands', () => {
       await running.services.notes.saveToFile(note.id, path, false);
       const events: AppEvent[] = [];
       running.events.onAny((event) => events.push(event));
-      writeFileSync(path, 'two');
-      const end = Date.now() + 5000;
-      while (running.services.notes.get(note.id)?.revision !== 2 && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 50));
+      // A watch that has just started can miss a write on macOS; the same text again changes no revision, and the rename keeps a read from seeing a half-written file.
+      const end = Date.now() + 15_000;
+      while (running.services.notes.get(note.id)?.revision !== 2 && Date.now() < end) {
+        writeFileSync(`${path}.edit`, 'two');
+        renameSync(`${path}.edit`, path);
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
       expect(running.services.notes.read(note.id, {}, ui).text, 'the text of the file').toBe('two');
       expect(events, 'announced by the disk').toContainEqual({ type: 'note.changed', noteId: note.id, revision: 2, by: 'disk' });
     } finally {
