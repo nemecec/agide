@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report.xsd" version="3.0" name="sample.MathTest" time="0.051" tests="5" errors="1" skipped="1" failures="1">
+  <properties>
+    <property name="user.name" value="placeholder"/>
+    <property name="user.home" value="placeholder"/>
+    <property name="java.home" value="placeholder"/>
+    <property name="sun.java.command" value="placeholder"/>
+  </properties>
+  <testcase name="adds" classname="sample.MathTest" time="0.003"/>
+  <testcase name="subtractsWrongly" classname="sample.MathTest" time="0.004">
+    <failure message="expected: &lt;1&gt; but was: &lt;2&gt;" type="org.opentest4j.AssertionFailedError"><![CDATA[org.opentest4j.AssertionFailedError: expected: <1> but was: <2>
+	at sample.MathTest.subtractsWrongly(MathTest.java:12)
+]]></failure>
+  </testcase>
+  <testcase name="throws" classname="sample.MathTest" time="0.002">
+    <error message="boom" type="java.lang.IllegalStateException"><![CDATA[java.lang.IllegalStateException: boom
+	at sample.MathTest.throws(MathTest.java:16)
+]]></error>
+  </testcase>
+  <testcase name="isIgnored" classname="sample.MathTest" time="0.000">
+    <skipped/>
+  </testcase>
+  <testcase name="sometimesFails" classname="sample.MathTest" time="0.010">
+    <flakyFailure message="not this time" type="java.lang.AssertionError">
+      <stackTrace><![CDATA[java.lang.AssertionError: not this time
+	at sample.MathTest.sometimesFails(MathTest.java:20)
+]]></stackTrace>
+      <system-out><![CDATA[retrying]]></system-out>
+    </flakyFailure>
+  </testcase>
+  <system-out><![CDATA[output of the tests]]></system-out>
+</testsuite>

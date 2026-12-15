@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="5" skipped="0" failures="1" errors="0" uuid="00000000-0000-0000-0000-000000000000" timestamp="2026-11-26T15:45:33.051+02:00" time="0.018">
+    <testsuite name="sample" tests="4" skipped="0" errors="0" failures="1">
+        <testcase name="tests::adds" classname="sample" timestamp="2026-11-26T15:45:33.052+02:00" time="0.013"/>
+        <testcase name="tests::prints_markup" classname="sample" timestamp="2026-11-26T15:45:33.052+02:00" time="0.013"/>
+        <testcase name="tests::panics" classname="sample" timestamp="2026-11-26T15:45:33.052+02:00" time="0.014"/>
+        <testcase name="tests::subtracts_wrongly" classname="sample" timestamp="2026-11-26T15:45:33.052+02:00" time="0.013">
+            <failure message="thread &apos;tests::subtracts_wrongly&apos; (369046474) panicked at src/lib.rs:6:88" type="test failure with exit code 101">thread &apos;tests::subtracts_wrongly&apos; (369046474) panicked at src/lib.rs:6:88:
+assertion `left == right` failed: three minus one
+  left: 2
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test tests::subtracts_wrongly ... ok
+test tests::subtracts_wrongly ... FAILED
+
+failures:
+
+failures:
+    tests::subtracts_wrongly
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;tests::subtracts_wrongly&apos; (369046474) panicked at src/lib.rs:6:88:
+assertion `left == right` failed: three minus one
+  left: 2
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+    </testsuite>
+    <testsuite name="sample::integration" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="integration_ok" classname="sample::integration" timestamp="2026-11-26T15:45:33.052+02:00" time="0.014"/>
+    </testsuite>
+</testsuites>

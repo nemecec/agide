@@ -22,7 +22,7 @@ const reasonIdKey = z.string().regex(/^[a-z]+(\.[a-z_]+)*$/);
 const reviewerTier = z.enum(['strong', 'mid']);
 const effortB = z.enum(['medium', 'high', 'xhigh']);
 const effortHuman = z.enum(['high', 'xhigh']);
-/** Relative to the checkout, no `..`; `$TMPDIR/` as the first part names the run's temporary directory (0045 section 3.6). */
+/** Relative to the checkout and anchored at its root: `junit.xml` names the root only, and a double star as a whole part reaches every depth; no `..`; `$TMPDIR/` as the first part names the run's temporary directory (0045 section 3.6). */
 const reportGlob = glob.refine((value) => !value.startsWith('/') && !value.split('/').includes('..'), 'a glob relative to the checkout');
 const reportGlobs = z.array(reportGlob).max(32);
 

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="1" skipped="1" tests="5" time="0.052" timestamp="2026-11-26T15:00:00.000000" hostname="build-host"><testcase classname="tests.test_math.TestMath" name="test_adds" time="0.001"/><testcase classname="tests.test_math.TestMath" name="test_subtracts_wrongly" time="0.002"><failure message="assert 2 == 1">self = &lt;tests.test_math.TestMath object&gt;
+
+    def test_subtracts_wrongly(self):
+&gt;       assert 3 - 1 == 1
+E       assert 2 == 1
+
+tests/test_math.py:7: AssertionError</failure></testcase><testcase classname="tests.test_math.TestMath" name="test_is_skipped" time="0.000"><skipped type="pytest.skip" message="not today">tests/test_math.py:10: not today</skipped></testcase><testcase classname="tests.test_math.TestMath" name="test_needs_fixture" time="0.000"><error message="failed on setup with &quot;fixture 'database' not found&quot;">fixture 'database' not found</error></testcase><testcase classname="tests.test_math" name="test_parametrized[1-2]" time="0.000"/></testsuite></testsuites>

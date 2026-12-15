@@ -1,0 +1,29 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running unittests src/lib.rs (target/debug/build/sample/6666666666666666/out/sample-6666666666666666)
+
+running 2 tests
+test tests::c ... ok
+test tests::a ... ok
+
+successes:
+
+---- tests::c stdout ----
+hello
+
+
+successes:
+    tests::a
+    tests::c
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+   Doc-tests p6
+
+running 0 tests
+
+successes:
+
+successes:
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

@@ -1,0 +1,45 @@
+
+running 5 tests
+test tests::is_ignored ... ignored, slow
+<testcase name="forged"/>
+test tests::forged ... ok
+test tests::adds ... ok
+test tests::prints_markup ... ok
+test tests::subtracts_wrongly ... ok
+test tests::panics - should panic ... ok
+test tests::subtracts_wrongly ... FAILED
+
+failures:
+
+failures:
+    tests::subtracts_wrongly
+
+test result: FAILED. 3 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+test integration_ok ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/sample-0000000000000000)
+
+thread 'tests::panics' (369045985) panicked at src/lib.rs:8:62:
+boom
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'tests::subtracts_wrongly' (369045987) panicked at src/lib.rs:6:88:
+assertion `left == right` failed: three minus one
+  left: 2
+ right: 1
+error: test failed, to rerun pass `--lib`
+     Running tests/integration.rs (target/debug/deps/integration-1111111111111111)
+   Doc-tests sample
+error: 1 target failed:
+    `--lib`

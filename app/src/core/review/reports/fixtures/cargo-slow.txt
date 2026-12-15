@@ -1,0 +1,16 @@
+   Compiling a v0.1.0 (/work/a)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.40s
+     Running unittests src/lib.rs (target/debug/build/a/2222222222222222/out/a-2222222222222222)
+
+running 2 tests
+test tests::it_works ... ok
+test tests::slow_one has been running for over 60 seconds
+test tests::slow_one ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 62.01s
+
+   Doc-tests a
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
