@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -906,7 +906,7 @@ describe('review module in the real module graph', () => {
 
       const draft = (await invoke('review_base_fix_draft', pair)) as { ok: boolean; value: { definition: { goal: string; purpose: unknown; repository: unknown } } };
       expect(draft, 'the user gets a draft for the red base').toEqual({ ok: true, value: expect.anything() });
-      expect([draft.value.definition.purpose, draft.value.definition.repository, draft.value.definition.goal.includes('exit 1')], 'the draft of the fix swarm').toEqual([{ kind: 'base_fix', commitId: head, policyHash }, { path: repo, base: head }, true]);
+      expect([draft.value.definition.purpose, draft.value.definition.repository, draft.value.definition.goal.includes('exit 1')], 'the draft of the fix swarm').toEqual([{ kind: 'base_fix', commitId: head, policyHash }, { path: realpathSync(repo), base: head }, true]);
       app.services.profile.store.updateSettings(app.services.profile.id, { permissions: { defaultMode: 'plan', network: { bashSandbox: false, allow: [], deny: [] }, trustAppCreatedFolders: false } } as never);
       expect(await invoke('review_base_fix_draft', pair), 'the draft starts in the mode that the profile starts sessions in').toMatchObject({ ok: true, value: { definition: { permissionMode: 'plan' } } });
       expect(await invoke('review_base_fix_draft', { ...pair, swarmId: 'sw-gone' }), 'a swarm that does not exist').toMatchObject({ ok: false, error: { code: 'not_found' } });
