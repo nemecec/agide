@@ -1,5 +1,7 @@
 import { newNonce, untrustedDataBlock } from '../../coord/untrusted';
 import { cleanLine } from '../../inbox/text';
+import { failureLines } from '../failureLines';
+import { REPORT_LIMITS, type FailureSets, type TestRef } from '../reports/types';
 import type { ChangesetFile, Claim, Hunk, StoredReason } from '../schemas';
 import type { ReviewRunRequest } from '../types';
 
@@ -74,11 +76,31 @@ function claimText(claim: Claim | null): string {
   return lines.join('\n');
 }
 
+function failureList(label: string, refs: readonly TestRef[]): string[] {
+  const { text, shown } = failureLines(refs);
+  return [`${label}: ${refs.length}${shown < refs.length ? `, the first ${shown} follow` : ''}`, ...(text === '' ? [] : [text])];
+}
+
+/** The failing tests of the checkpoint run against the baseline of its base commit; their text is written by the code under test, and the check block that holds it is marked as data. */
+function failureSetsText(sets: FailureSets): string[] {
+  const lines =
+    sets.against === 'none'
+      ? failureList('Failing tests, with no baseline of the base commit to compare with', [...sets.new, ...sets.known, ...sets.flaky])
+      : [
+          `Failing tests compared with the baseline of the base commit (baseline ${sets.baselineState ?? 'unknown'}):`,
+          ...failureList('New failures, which the base commit does not have', sets.new),
+          ...failureList('Flaky on the base, failed here too', sets.flaky),
+          `Already failing on the base, not listed: ${sets.known.length}. Fixed by this change, not listed: ${sets.fixed.length}. Ran on the base and not here: ${sets.missing}.`,
+        ];
+  return sets.truncated ? [...lines, `The app keeps the first ${REPORT_LIMITS.storedFailures} failures of a list, so more tests failed than the counts show.`] : lines;
+}
+
 function checkText(request: ReviewRunRequest): string {
   const { check } = request;
   if (check === undefined) return 'The app ran no check for this changeset.';
   const outputTail = check.outputTail === null ? '' : check.outputTail.slice(-CHECK_OUTPUT_TAIL_CHARS);
-  return [`Outcome: ${check.outcome}${check.notRunReason === null ? '' : ` (${check.notRunReason})`}`, `Command: ${check.command.join(' ')}`, `Output, last part:\n${outputTail === '' ? '(empty)' : outputTail}`].join('\n');
+  const sets = request.failures === undefined ? [] : failureSetsText(request.failures);
+  return [`Outcome: ${check.outcome}${check.notRunReason === null ? '' : ` (${check.notRunReason})`}`, `Command: ${check.command.join(' ')}`, ...sets, `Output, last part:\n${outputTail === '' ? '(empty)' : outputTail}`].join('\n');
 }
 
 const INSTRUCTIONS = `You are the reviewer of one changeset that a working agent made. Your only job is to check the work and report once.

@@ -1,6 +1,8 @@
 import { reviewPolicySchema, type ReviewPolicyInput } from '../policy/schema';
 import { changesetRecord, captureFixture, policySnapshot, sha1Of, sha256Of } from '../fakes/fixtures';
+import type { Baseline, FailureSets, TestRef, TestRunSummary } from '../reports/types';
 import type { ChangesetFile, ChangesetRecord, CheckRecord, Claim, Hunk, Reason, Telemetry } from '../schemas';
+import type { SwarmPurpose } from '../../swarm/definition';
 import type { AssessInput } from '../types';
 import { DefaultRiskRules } from './DefaultRiskRules';
 
@@ -73,7 +75,17 @@ export interface InputOptions {
   readonly policy?: Partial<Omit<ReviewPolicyInput, 'version'>> | undefined;
   readonly policySource?: 'base' | 'default' | 'invalid';
   readonly policyErrors?: string[];
-  readonly check?: { checkpoint: CheckRecord['outcome']; base?: CheckRecord['outcome'] };
+  readonly check?: {
+    checkpoint: CheckRecord['outcome'];
+    base?: CheckRecord['outcome'];
+    /** The test counts of the checkpoint run (`null` for a run whose reports were not looked for). */
+    tests?: TestRunSummary | null | undefined;
+    /** The check this run repeats. */
+    rerunOf?: string;
+    failures?: FailureSets;
+    baseline?: Baseline;
+  };
+  readonly swarmPurpose?: SwarmPurpose;
   readonly telemetry?: Partial<Telemetry>;
   readonly claim?: Claim | null;
   readonly attempt?: number;
@@ -112,13 +124,36 @@ export function input(options: InputOptions = {}): AssessInput {
     files,
     hunks,
     policy: { ...policy, source: options.policySource ?? 'base', errors: options.policyErrors ?? null },
-    check: options.check === undefined ? undefined : { checkpoint: checkRecord('checkpoint', options.check.checkpoint), ...(options.check.base === undefined ? {} : { base: checkRecord('base', options.check.base) }) },
+    check: checkOutcome(options.check),
     runChangesets: options.runChangesets ?? [],
     swarmChangesets: options.swarmChangesets ?? [],
     owns: options.owns ?? [],
     otherAgentsPaths: options.otherAgentsPaths ?? {},
+    ...(options.swarmPurpose === undefined ? {} : { swarmPurpose: options.swarmPurpose }),
   };
 }
+
+function checkOutcome(options: InputOptions['check']): AssessInput['check'] {
+  if (options === undefined) return undefined;
+  const checkpoint = { ...checkRecord('checkpoint', options.checkpoint), ...(options.tests === undefined ? {} : { tests: options.tests }), ...(options.rerunOf === undefined ? {} : { rerunOf: options.rerunOf }) };
+  return { checkpoint, ...(options.base === undefined ? {} : { base: checkRecord('base', options.base) }), ...(options.failures === undefined ? {} : { failures: options.failures }), ...(options.baseline === undefined ? {} : { baseline: options.baseline }) };
+}
+
+/** A parsed JUnit run of `executed` tests, of which `failed` failed; the counts add up as the record's schema needs. */
+export const testSummary = (executed: number, failed = 0, patch: Partial<TestRunSummary> = {}): TestRunSummary => ({ source: 'junit', status: 'parsed', refusal: null, files: 1, bytes: 1_000, executed, passed: executed - failed, failed, skipped: 0, ...patch });
+
+/** A summary of a run whose reports gave no count. */
+export const unreadSummary = (status: 'missing' | 'refused' | 'partial'): TestRunSummary => ({ source: 'junit', status, refusal: status === 'refused' ? 'a report file is refused' : null, files: 0, bytes: 0, executed: 0, passed: 0, failed: 0, skipped: 0 });
+
+export const testRef = (name: string, message: string | null = null, suite = 'suite'): TestRef => ({ key: sha256Of(`${suite}:${name}`), suite, name, message });
+
+/** Failure sets against a baseline; the lists default to empty. */
+export const failureSets = (patch: Partial<FailureSets> = {}): FailureSets => ({ against: 'baseline', baselineState: 'clean', new: [], known: [], flaky: [], fixed: [], missing: 0, truncated: false, ...patch });
+
+export const baselineOf = (patch: Partial<Baseline> = {}): Baseline => ({ commitId: sha1Of('base'), policyHash: sha256Of('p'), jobId: 'bjob_1', state: 'clean', known: [], flaky: [], executed: 10, ...patch });
+
+/** A policy whose check reads JUnit reports; `check` overrides or adds check fields. */
+export const withReports = (check: Partial<NonNullable<ReviewPolicyInput['check']>> = {}): NonNullable<InputOptions['policy']> => ({ check: { command: ['pnpm', 'test'], reports: { junit: ['reports/*.xml'] }, ...check } });
 
 export const rules = new DefaultRiskRules();
 export const assess = (options: InputOptions = {}): Reason[] => rules.assess(input(options));

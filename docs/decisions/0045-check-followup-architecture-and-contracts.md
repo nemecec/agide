@@ -414,7 +414,7 @@ ALTER TABLE review_checks ADD COLUMN rerun_of TEXT REFERENCES review_checks(id) 
 | `check.flaky_pass` | check | B | no | no | the checkpoint passed only on the rerun of section 3.3 |
 | `check.base_fix` | policy | C | no | no | every changeset of a swarm with `purpose.kind = 'base_fix'` |
 
-Evidence holds counts, test keys and the fixed text of the rule (`check.failed` with failure sets holds the counts of `FailureCountsEvidence` in `reports/types.ts`: `newFailures`, `knownFailures`, `flakyFailures`); test names and messages stay in `review_test_failures` and reach a view only through the untrusted paths of section 4.6. The policy's `rungs` may change these ids within the hard-floor rule, as for any id (0040 section 7.2); `check.known_failures` cannot be set below B by the policy.
+Evidence holds counts, test keys and the fixed text of the rule (`check.failed` with failure sets holds the counts of `FailureCountsEvidence` in `reports/types.ts`: `newFailures`, `knownFailures`, `flakyFailures`); test names and messages stay in `review_test_failures` and reach a view only through the untrusted paths of section 4.6. The policy's `rungs` may change these ids within the hard-floor rule, as for any id (0040 section 7.2); `check.known_failures` and `check.flaky_pass` cannot be set below B by the policy.
 
 #### 4.6 Card and send-back text
 
@@ -605,6 +605,7 @@ The ownership audit walked every builder row of section 5 against the files it e
 | w-rules | the `check.report_missing` text needs the report globs | `CheckDecisionInput.policy` |
 | w-rules | the item message of w-base reads the new-failure count that w-rules writes | `FailureCountsEvidence` in `reports/types.ts` names `newFailures`, `knownFailures` and `flakyFailures` |
 | w-rules | `check.known_failures` cannot be set below B by the policy, and `rungOf` lets a policy lower a reason that is not hard | the rule is applied in `checkTestRules.ts`, which raises the made reason to B; `rules/reasons.ts` stays as it is |
+| w-rules | the policy's `rungs` could lower `check.flaky_pass` to A, and a change that passed only on a rerun would be accepted | `checkTestRules.ts` raises the made reason to B as it does for `check.known_failures`; a policy entry above B applies |
 | w-rules | the reviewer must not accept over a check condition | `CHECK_BLOCKS` in `InMemoryReviewManager.ts` holds `check.no_tests`, `check.report_missing` and `check.known_failures` beside the four of before; `check.flaky_pass` and `check.base_no_tests` do not block. A lowered `check.known_failures` therefore waits for a person at rung B; whether the reviewer may accept it is a question for the user when the opt-in is first used |
 | w-rules | the tests of the stubs and the rules it changes | `manager/checkDecision.test.ts`, `manager/sendBackText.test.ts`, `reviewer/prompt.test.ts`, `rules/rules.test.ts` and `rules/ruleFixtures.ts` belong to w-rules |
 | w-base | the executor needs the comparison and the text of the base's failing keys | the executor's dependencies `compare` and `tests` are w-base's (section 5); `BaseVerdict` keeps keys only |

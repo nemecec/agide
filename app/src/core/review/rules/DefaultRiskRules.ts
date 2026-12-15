@@ -1,6 +1,7 @@
 import { rungAbove, maxRung } from '../rungs';
 import type { Reason } from '../schemas';
 import type { AssessInput, RiskRules } from '../types';
+import { SENT_BACK_CHECK_REASONS, purposeReasons, rerunPassReasons, testCountReasons } from './checkTestRules';
 import { buildContext } from './context';
 import { fileReasons } from './fileRules';
 import { pathReasons } from './pathRules';
@@ -16,13 +17,14 @@ import { testReasons } from './testRules';
 export class DefaultRiskRules implements RiskRules {
   assess(input: AssessInput): Reason[] {
     const ctx = buildContext(input);
-    const checks = checkReasons(ctx);
+    const checks = [...checkReasons(ctx), ...testCountReasons(ctx), ...rerunPassReasons(ctx)];
     const reasons = [
       ...checks,
       ...retryReasons(
         ctx,
-        checks.some((reason) => reason.id === 'check.failed'),
+        checks.some((reason) => SENT_BACK_CHECK_REASONS.has(reason.id)),
       ),
+      ...purposeReasons(ctx),
       ...sizeReasons(ctx),
       ...fileReasons(ctx),
       ...pathReasons(ctx),
