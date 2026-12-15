@@ -17,6 +17,7 @@ import {
   ACCESS_PENDING_NOTE,
   ACCESS_REQUESTS_PER_WINDOW,
   ACCESS_WINDOW_MS,
+  ACCESS_WITHDRAWN_TEXT,
   AccessError,
   AccessRefusal,
   accessContextLine,
@@ -225,6 +226,12 @@ export class SqliteAccessBroker implements AccessBroker {
       this.end(record, 'withdrawn', 'superseded', { access: 'denied', requestId: record.requestId, reason: 'stale', message: 'The target was removed.' });
     }
     this.grantStore.endTarget(targetId);
+  }
+
+  withdrawAction(action: AccessAction): void {
+    for (const record of this.store.pending({ action })) {
+      this.end(record, 'withdrawn', 'superseded', { access: 'denied', requestId: record.requestId, reason: 'stale', message: ACCESS_WITHDRAWN_TEXT });
+    }
   }
 
   /** The session's process ended: its grants and quiet denies go, its pending reads and removals expire, its calls close. */
@@ -458,7 +465,7 @@ export class SqliteAccessBroker implements AccessBroker {
     else this.end(record, 'withdrawn', resolution, { access: 'denied', requestId: record.requestId, reason: 'failed', message: CLOSED_WITHOUT_DECISION });
   }
 
-  /** The request leaves `pending` without a decision of the user: expiry, a removed target, the end of its session. */
+  /** The request leaves `pending` without a decision of the user: expiry, a removed target, a withdrawn action, the end of its session. */
   private end(record: AccessRequestRecord, state: 'expired' | 'withdrawn', resolution: Resolution, answer: unknown): void {
     if (!this.finish(record, { state })) return;
     this.resolveItem(record.requestId, resolution);

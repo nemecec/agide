@@ -87,6 +87,8 @@ function start(
     readonly startedBy?: ReadonlyMap<string, string>;
     /** Swarms that the user or an agent started, for the facts of a message. */
     readonly swarms?: readonly TestSwarm[];
+    /** How long a call that raised an access request waits for the decision; default 0, which returns at once. */
+    readonly accessWaitSeconds?: number;
   } = {},
 ) {
   const db = options.db ?? openStore(':memory:');
@@ -136,7 +138,7 @@ function start(
   const access = new InMemoryAccessBroker({
     inbox,
     delivery,
-    settings: () => ({ waitSeconds: 0, requestHours: 24 }),
+    settings: () => ({ waitSeconds: options.accessWaitSeconds ?? 0, requestHours: 24 }),
     sessionTitle: (sessionId) => sessions.get(sessionId)?.title,
     isLive: (sessionId) => {
       const status = sessions.get(sessionId)?.status;
@@ -409,10 +411,10 @@ describe('the coordination module', () => {
 
 describe('the coordination module and the messages of swarm agents to the task sessions they start', () => {
   /** A swarm agent `agent` of a swarm that `caller` started, and `task`, which `agent` started with `task_start`, each with a leaf. */
-  async function world(extra: { readonly started?: boolean } = {}) {
+  async function world(extra: { readonly started?: boolean; readonly accessWaitSeconds?: number } = {}) {
     const started = new Map<string, string>();
     const swarms: TestSwarm[] = [];
-    const m = start({ startedBy: started, swarms });
+    const m = start({ startedBy: started, swarms, ...(extra.accessWaitSeconds === undefined ? {} : { accessWaitSeconds: extra.accessWaitSeconds }) });
     const caller = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
     const agent = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
     const task = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
@@ -526,6 +528,148 @@ describe('the coordination module and the messages of swarm agents to the task s
     await m.sessions.close(agent.id);
     expect(withdrawn, 'the exit of the task session, then the close of the agent').toEqual([task.id, agent.id]);
     expect(withdrawn.includes(caller.id), 'a session that stays is not withdrawn').toBe(false);
+  });
+});
+
+describe('the coordination module and the pending requests of swarm agents when the setting goes to never', () => {
+  const never = { swarmMayMessageStartedTasks: 'never' } as const;
+  const asUser = (m: ReturnType<typeof start>, input: Record<string, unknown>) => m.ui('coord_settings_set', input);
+  const withdrawals = (m: ReturnType<typeof start>): string[] => {
+    const calls: string[] = [];
+    const original = m.access.withdrawAction.bind(m.access);
+    m.access.withdrawAction = (action): void => {
+      calls.push(action);
+      original(action);
+    };
+    return calls;
+  };
+
+  /** The swarm's caller, its agent and the task session the agent started, each with a leaf. */
+  async function pendingWorld(extra: { readonly accessWaitSeconds?: number } = {}) {
+    const started = new Map<string, string>();
+    const swarms: TestSwarm[] = [];
+    const m = start({ startedBy: started, swarms, ...extra });
+    const caller = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
+    const agent = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
+    const task = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
+    for (const session of [caller, agent, task]) m.tree.createLeaf({ title: session.id, parentId: m.folder.id, surfaceType: SURFACE_CLAUDE_SESSION, surfaceId: session.id });
+    swarms.push({ id: 'sw', callerSessionId: caller.id, agents: [{ name: 'impl', sessionId: agent.id }] });
+    started.set(task.id, agent.id);
+    const leafOf = (sessionId: string): string => m.tree.list().find((node) => node.kind === 'leaf' && node.surfaceId === sessionId)?.id ?? '';
+    const message = (n: number) => ({ messageId: `msg_00000000-0000-4000-8000-00000000000${n}`, subject: 'status', body: 'all green' });
+    /** Files a request of `requester` to message `to` on the broker, as `message_send` does; the call returns the pending answer when the wait is 0. */
+    const raise = (requester: string, to: string, n = 1) => m.access.request(mcp(requester, m.folder.id), 'message.reach', { kind: 'session', id: to, nodeId: leafOf(to) }, message(n), new AbortController().signal);
+    const pendingId = async (requester: string, to: string): Promise<string> => ((await raise(requester, to)) as { requestId: string }).requestId;
+    const send = (sender: string, to: string) => m.commands.invoke('message_send', { to: { session: to }, subject: 'status', body: 'all green' }, mcp(sender, m.folder.id));
+    return { m, caller, agent, task, raise, pendingId, send };
+  }
+
+  it('ends the pending request when coord_settings_set writes never: the card goes, the waiting send is answered, and a late Allow delivers nothing', async () => {
+    const { m, agent, task, send } = await pendingWorld({ accessWaitSeconds: 115 });
+    const waiting = send(agent.id, task.id);
+    await vi.waitFor(() => expect(m.access.openRequestId(agent.id, 'message.reach', task.id), 'the send filed a request and waits for it').toBeDefined());
+    const id = m.access.openRequestId(agent.id, 'message.reach', task.id) ?? '';
+    expect(m.inbox.get(id)?.state, 'the card is open').toBe('new');
+
+    await asUser(m, never);
+    expect(await waiting, 'the waiting send is answered at once, with the id the agent reads the end with').toMatchObject({ ok: true, value: { recipients: 0, results: [{ sessionId: task.id, outcome: 'access_pending', requestId: id }] } });
+    expect(m.access.get(id), 'the request ended withdrawn').toMatchObject({ state: 'withdrawn', performed: false });
+    expect(m.inbox.get(id), 'the card is gone: its item is resolved').toMatchObject({ state: 'done', resolution: 'superseded' });
+    expect(m.access.openRequestId(agent.id, 'message.reach', task.id), 'nothing is open for the pair').toBeUndefined();
+    await expect(m.access.decide(id, { allow: 'once' }), 'a late Allow is refused as for any ended request').rejects.toMatchObject({ code: 'invalid_state' });
+    await expect(m.access.decide(id, { allow: 'always' }), 'a late Allow always is refused too').rejects.toMatchObject({ code: 'invalid_state' });
+    expect(m.coord.messages.list({ limit: 10 }), 'nothing is delivered').toEqual([]);
+    expect(await m.coord.messages.read(mcp(task.id, m.folder.id), { limit: 5, waitSeconds: 0 }), 'the task session reads nothing').toEqual([]);
+    expect(m.profile.settings().coord, 'the setting is never').toEqual(never);
+  });
+
+  it('answers the call that waits on the broker with the answer of a withdrawn request', async () => {
+    const { m, agent, task, raise } = await pendingWorld({ accessWaitSeconds: 115 });
+    const call = raise(agent.id, task.id);
+    await settle();
+    const id = m.access.openRequestId(agent.id, 'message.reach', task.id) ?? '';
+    await asUser(m, never);
+    expect(await call, 'denied as stale').toEqual({ access: 'denied', requestId: id, reason: 'stale', message: 'This request is withdrawn.' });
+  });
+
+  it('refuses a send after the write under the rule of never, and files no request', async () => {
+    const { m, agent, task, send } = await pendingWorld();
+    await asUser(m, never);
+    expect(await send(agent.id, task.id), 'out of scope').toMatchObject({ ok: false, error: { code: 'out_of_scope' } });
+    expect(m.inbox.list().filter((item) => item.origin === 'access:request'), 'no card').toEqual([]);
+  });
+
+  it('asks the broker to withdraw message.reach and nothing else, once, on the write that changes the value to never', async () => {
+    const { m } = await pendingWorld();
+    const calls = withdrawals(m);
+    await asUser(m, { swarmMayMessageStartedTasks: 'allow' });
+    await asUser(m, { swarmMayMessageStartedTasks: 'ask' });
+    await asUser(m, { waitSeconds: 60 });
+    expect(calls, 'no withdrawal for ask, allow and another setting').toEqual([]);
+    await asUser(m, never);
+    expect(calls, 'one withdrawal of the one action').toEqual(['message.reach']);
+  });
+
+  it('withdraws nothing when the write of never fails', async () => {
+    const { m, agent, task, pendingId } = await pendingWorld();
+    const id = await pendingId(agent.id, task.id);
+    const calls = withdrawals(m);
+    (m.profile.store as { updateSettings: unknown }).updateSettings = () => {
+      throw new Error('disk full');
+    };
+    await expect(asUser(m, never), 'the write failed, so the command fails').rejects.toThrow();
+    expect(calls, 'no withdrawal after a failed write').toEqual([]);
+    expect([m.access.get(id)?.state, m.inbox.get(id)?.state], 'the request and its card stay open after a failed write').toEqual(['pending', 'new']);
+  });
+
+  it('leaves the pending request open when the write goes to allow or back to ask', async () => {
+    const { m, agent, task, pendingId } = await pendingWorld();
+    const id = await pendingId(agent.id, task.id);
+    await asUser(m, { swarmMayMessageStartedTasks: 'allow' });
+    expect([m.access.get(id)?.state, m.inbox.get(id)?.state], 'a write to allow leaves the request and its card').toEqual(['pending', 'new']);
+    await asUser(m, { swarmMayMessageStartedTasks: 'ask' });
+    expect([m.access.get(id)?.state, m.inbox.get(id)?.state], 'a write to ask leaves them too').toEqual(['pending', 'new']);
+  });
+
+  it('leaves the other pending requests open when the always choice of one writes allow', async () => {
+    const { m, caller, agent, task, pendingId } = await pendingWorld();
+    const first = await pendingId(agent.id, task.id);
+    const second = await pendingId(caller.id, agent.id);
+    await m.access.decide(first, { allow: 'always' });
+    expect(m.profile.settings().coord, 'the always choice wrote allow').toEqual({ swarmMayMessageStartedTasks: 'allow' });
+    expect(m.access.get(second)?.state, 'the other request stays pending').toBe('pending');
+  });
+
+  it('does nothing when a write leaves the value at never, whatever else it changes', async () => {
+    const { m, agent, task, pendingId } = await pendingWorld();
+    await asUser(m, never);
+    const raised = await pendingId(agent.id, task.id);
+    const calls = withdrawals(m);
+    await asUser(m, never);
+    await asUser(m, { waitSeconds: 60 });
+    await asUser(m, { messages: { retentionDays: 3 } });
+    expect(calls, 'no withdrawal while the value stays never').toEqual([]);
+    expect(m.access.get(raised)?.state, 'a request raised after the write stays pending').toBe('pending');
+  });
+
+  it('does not touch the pending requests of other actions', async () => {
+    const { m, agent, task, pendingId } = await pendingWorld();
+    m.access.register({ action: 'note.read', offered: () => ['once'], detail: () => Promise.resolve({ targetTitle: 'Plan' }), perform: () => Promise.resolve('read') });
+    const note = (await m.access.request(mcp(agent.id, m.folder.id), 'note.read', { kind: 'note', id: 'n1', nodeId: m.folder.id }, {}, new AbortController().signal)) as { requestId: string };
+    const reach = await pendingId(agent.id, task.id);
+    await asUser(m, never);
+    expect(m.access.get(reach)?.state, 'the message request ended').toBe('withdrawn');
+    expect(m.access.get(note.requestId)?.state, 'the note request stays pending').toBe('pending');
+    expect(m.inbox.get(note.requestId)?.state, 'its card stays').toBe('new');
+    expect(await m.access.decide(note.requestId, { allow: 'once' }), 'and it can be decided').toMatchObject({ state: 'allowed' });
+  });
+
+  it('ends the pending requests of every sender in the same step', async () => {
+    const { m, caller, agent, task, pendingId } = await pendingWorld();
+    const ids = [await pendingId(agent.id, task.id), await pendingId(caller.id, agent.id)];
+    expect(ids.map((id) => m.access.get(id)?.state), 'two pending requests of two senders').toEqual(['pending', 'pending']);
+    await asUser(m, never);
+    expect(ids.map((id) => m.access.get(id)?.state), 'both end').toEqual(['withdrawn', 'withdrawn']);
   });
 });
 

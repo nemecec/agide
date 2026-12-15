@@ -128,9 +128,15 @@ function systemIo(agents: AgentsService): CoordIo {
 export function init(ctx: ModuleContext, deps: CoordDeps, io: CoordIo = systemIo(deps.agents)): ModuleHandle<CoordModuleService> {
   // Every service reads the settings through this call on each use, so a change applies without a restart.
   const settings = () => resolveCoordSettings(deps.profile.settings().coord);
+  // Every write of the `coord` settings passes through `write`. A change of `swarmMayMessageStartedTasks` to `never` ends the
+  // requests that wait for the user's yes to a message to a task session.
   const profileSettings: CoordSettingsPort = {
     stored: () => deps.profile.settings().coord,
-    write: (next) => void deps.profile.store.updateSettings(deps.profile.id, { coord: next }),
+    write: (next) => {
+      const before = settings().swarmMayMessageStartedTasks;
+      deps.profile.store.updateSettings(deps.profile.id, { coord: next });
+      if (before !== 'never' && resolveCoordSettings(next).swarmMayMessageStartedTasks === 'never') deps.access.withdrawAction('message.reach');
+    },
   };
   const leafExists = (leafId: string): boolean => deps.tree.get(leafId)?.kind === 'leaf';
   migrateCoord(ctx.db);

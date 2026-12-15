@@ -47,6 +47,17 @@ describe('the access test hook', () => {
     expect(broker.openRequestId('s1', 'note.read', 'n1'), 'the request of the call').toBe(inbox.list({ kinds: ['approval'] })[0]?.id);
   });
 
+  it('passes the withdrawal of an action to the broker it wraps', async () => {
+    const { broker, hook, folder, leaf, inner } = setup();
+    hook.fake('note.read');
+    hook.raise({ sessionId: 's1', folderId: folder.id, action: 'note.read', target: { kind: 'note', id: 'n1', nodeId: leaf.id } });
+    await tick();
+    const id = broker.openRequestId('s1', 'note.read', 'n1') ?? '';
+    broker.withdrawAction('note.read');
+    expect(inner.get(id)?.state, 'the wrapped broker ended the request').toBe('withdrawn');
+    expect(hook.log('note.read')?.ended, 'the fake owner heard of it').toEqual([id]);
+  });
+
   it('keeps an owner that registers while a fake holds the action until the fake is gone', () => {
     const { broker, hook, owner, inner } = setup();
     hook.fake('note.read');

@@ -545,6 +545,34 @@ describe('SqliteAccessBroker over a database file', () => {
     expect(w.broker.heldInMemory(), 'nothing is held after a denial, nor after a second decision').toBe(0);
   });
 
+  it('holds nothing in memory for the requests of a withdrawn action, and the withdrawal survives a restart', async () => {
+    const file = databaseFile();
+    const first = world(file.open());
+    const folder = first.tree.createFolder({ title: 'P' });
+    const leaf = first.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const target: AccessTarget = { kind: 'note', id: 'n1', nodeId: leaf.id };
+    first.broker.register(owner('note.read').handler);
+    first.broker.register(owner('note.change').handler);
+    const reads = [first.broker.request(mcp('s1', folder.id), 'note.read', target, {}, never()), first.broker.request(mcp('s2', folder.id), 'note.read', target, {}, never())];
+    const leave = new AbortController();
+    const change = first.broker.request(mcp('s1', folder.id), 'note.change', target, {}, leave.signal);
+    await flush();
+    const open = first.inbox.list({ kinds: ['approval'], states: ['new', 'seen', 'snoozed'] });
+    const ids = (action: string): string[] => open.filter((item) => (item.dedupeKey ?? '').includes(`:${action}:`)).map((item) => item.id);
+    expect(first.broker.heldInMemory(), 'three requests keep a call and a timer each').toBe(3);
+    first.broker.withdrawAction('note.read');
+    expect(await Promise.all(reads), 'both waiting calls of the action returned').toHaveLength(2);
+    expect(first.broker.heldInMemory(), 'only the request of the other action is held').toBe(1);
+    leave.abort();
+    await change;
+    first.broker.dispose();
+    first.db.close();
+
+    const second = world(file.open());
+    expect(ids('note.read').map((id) => second.broker.get(id)?.state), 'the withdrawal is stored').toEqual(['withdrawn', 'withdrawn']);
+    expect(ids('note.change').map((id) => second.broker.get(id)?.state), 'the request of the other action is open').toEqual(['pending']);
+  });
+
   it('tells subscribers of the request and stops after they leave', async () => {
     vi.useFakeTimers();
     try {

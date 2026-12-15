@@ -187,6 +187,34 @@ test('saves the coordination settings and shows them when the Dialog opens again
   await expect(id('coord-setting-cli'), 'the saved switch').toHaveAttribute('aria-checked', 'true');
 });
 
+test('shows what swarm agents may do about the task sessions they started, and sends the saved choice', async () => {
+  await launch({ definitions: [disk] }, false);
+  await openSettings();
+  await id('resources-settings').click();
+  const choice = id('coord-setting-swarm-task-reach');
+  await expect(choice, 'asks first by default').toHaveAttribute('data-value', 'ask');
+  await expect(choice, 'the label of the default').toHaveText('Ask me first');
+  await choice.click();
+  await page.getByRole('option', { name: 'Allow without asking', exact: true }).click();
+  await expect(choice, 'the trigger shows the choice').toHaveAttribute('data-value', 'allow');
+  await id('coord-settings-save').click();
+  await expect(id('coord-settings-dialog'), 'closed').toBeHidden();
+  expect(backend!.callsOf('coord_settings_set'), 'only the choice is sent').toEqual([{ swarmMayMessageStartedTasks: 'allow' }]);
+  await id('resources-settings').click();
+  await expect(choice, 'the saved allow shows when the Dialog opens again').toHaveAttribute('data-value', 'allow');
+  await expect(choice, 'with its label').toHaveText('Allow without asking');
+
+  await choice.click();
+  await page.getByRole('option', { name: 'Never allow', exact: true }).click();
+  await id('coord-settings-save').click();
+  await expect(id('coord-settings-dialog'), 'closed again').toBeHidden();
+  expect(backend!.callsOf('coord_settings_set').at(-1), 'the second choice').toEqual({ swarmMayMessageStartedTasks: 'never' });
+  expect(backend!.state.settings, 'the backend holds the saved choice').toMatchObject({ swarmMayMessageStartedTasks: 'never' });
+  await id('resources-settings').click();
+  await expect(choice, 'the saved never shows when the Dialog opens again').toHaveAttribute('data-value', 'never');
+  await expect(choice, 'with its label').toHaveText('Never allow');
+});
+
 test('marks a session leaf that holds a lease with the chip, and the chip goes when the lease ends', async () => {
   await launch({ definitions: [desktop] }, false);
   const folder = await invoke<{ id: string }>('ui_create_folder', { title: 'Project' });

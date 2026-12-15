@@ -117,10 +117,10 @@ export class AccessRequestStore {
   }
 
   /** Open requests in order of age; a target id matches the requests of every path of a mount. */
-  pending(filter: { readonly sessionId?: SessionId; readonly targetId?: string } = {}): AccessRequestRecord[] {
+  pending(filter: { readonly sessionId?: SessionId; readonly targetId?: string; readonly action?: AccessAction } = {}): AccessRequestRecord[] {
     const rows = this.db
-      .prepare("SELECT * FROM access_requests WHERE state = 'pending' AND (?1 IS NULL OR session_id = ?1) AND (?2 IS NULL OR target_id = ?2) ORDER BY created_at")
-      .all(filter.sessionId ?? null, filter.targetId ?? null) as unknown as Row[];
+      .prepare("SELECT * FROM access_requests WHERE state = 'pending' AND (?1 IS NULL OR session_id = ?1) AND (?2 IS NULL OR target_id = ?2) AND (?3 IS NULL OR action = ?3) ORDER BY created_at")
+      .all(filter.sessionId ?? null, filter.targetId ?? null, filter.action ?? null) as unknown as Row[];
     return rows.map(toRecord);
   }
 

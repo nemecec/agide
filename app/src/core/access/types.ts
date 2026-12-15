@@ -197,6 +197,8 @@ export interface AccessBroker {
   revoke(grant: { sessionId: SessionId; action: AccessAction; targetId: string; path?: string }): void;
   /** The owner calls it when a target is removed: its pending requests end `withdrawn` and its grants go, for every path of a mount. */
   withdrawTarget(targetId: string): void;
+  /** The owner calls it when it stops accepting an action: every pending request of the action ends `withdrawn`. Decided requests and grants stay. */
+  withdrawAction(action: AccessAction): void;
   get(requestId: string): AccessRequestRecord | undefined;
   /**
    * The id of the open request of the session for the action and a target that has no path (a note, a resource or a session), or
@@ -245,6 +247,9 @@ export const OPEN_AFTER_SESSION_EXIT: readonly AccessAction[] = ['note.change', 
 
 /** Actions whose allowed action runs when the decision is made; a read waits for the agent's `access_request_result`. */
 export const PERFORM_AT_DECISION: readonly AccessAction[] = ['note.change', 'note.remove', 'mount.write', 'session.label', 'message.reach'];
+
+/** What a call hears when its request is withdrawn together with the other pending requests of its action. */
+export const ACCESS_WITHDRAWN_TEXT = 'This request is withdrawn.';
 
 export const ACCESS_QUIET_DENY_TEXT = 'The user denied this request for the rest of the session; ask in the conversation if you need it';
 export const ACCESS_PENDING_NOTE = 'The user has not decided yet. You will be told; read the decision with access_request_result.';

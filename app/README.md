@@ -221,7 +221,7 @@ Settings in the `coord` key of the profile's `settings.json`, changed in the "Co
 | `messages.enabled` | true | off, agent sessions cannot message each other |
 | `messages.retentionDays` | 7 (1 to 365) | messages older than this are deleted |
 | `trustedSenders` | none | the leaves of the sessions whose messages carry the trusted line; a removed leaf leaves the list |
-| `swarmMayMessageStartedTasks` | `ask` (`ask`, `allow`, `never`) | what a swarm agent may do about a task session it started when it messages it: `ask` shows the user an access request first, `allow` delivers at once, `never` keeps the session out of scope; the always choice of the access request sets `allow` |
+| `swarmMayMessageStartedTasks` | `ask` (`ask`, `allow`, `never`) | what a swarm agent may do about a task session it started when it messages it: `ask` shows the user an access request first, `allow` delivers at once, `never` keeps the session out of scope and ends the access requests that wait; the always choice of the access request sets `allow` |
 | `cliCrossSession` | false | a change applies to the sessions started after it. Off, those sessions cannot list the user's other sessions, and the Claude CLI's own messages from other sessions are not delivered to them; they can still send to a session whose name they know. On, that channel works in them, outside the folder scope and the profile, and unchecked by Agide |
 
 ## Isolation providers

@@ -15,6 +15,7 @@ import {
   ACCESS_PENDING_NOTE,
   ACCESS_REQUESTS_PER_WINDOW,
   ACCESS_WINDOW_MS,
+  ACCESS_WITHDRAWN_TEXT,
   AccessError,
   AccessRefusal,
   accessContextLine,
@@ -199,6 +200,12 @@ export class InMemoryAccessBroker implements AccessBroker {
     this.grantStore.endTarget(targetId);
   }
 
+  withdrawAction(action: AccessAction): void {
+    for (const row of this.rows.values()) {
+      if (row.action === action && row.state === 'pending') this.end(row, 'withdrawn', 'superseded', { access: 'denied', requestId: row.requestId, reason: 'stale', message: ACCESS_WITHDRAWN_TEXT });
+    }
+  }
+
   /** The session's process ended: its grants and quiet denies go, its pending reads and removals expire, its calls close. */
   sessionEnded(sessionId: SessionId): void {
     this.grantStore.endSession(sessionId);
@@ -376,7 +383,7 @@ export class InMemoryAccessBroker implements AccessBroker {
     this.announce(row, () => this.deniedCall(row));
   }
 
-  /** The row leaves `pending` without a decision of the user: expiry, a removed target. */
+  /** The row leaves `pending` without a decision of the user: expiry, a removed target, a withdrawn action. */
   private end(row: Row, state: 'expired' | 'withdrawn', resolution: 'expired' | 'superseded', answer: unknown): void {
     if (row.state !== 'pending') return;
     this.finish(row, state, {});

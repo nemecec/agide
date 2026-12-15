@@ -1419,6 +1419,107 @@ export function describeAccessBrokerContract(name: string, create: (related: Acc
       });
     });
 
+    describe('withdrawing the pending requests of one action', () => {
+      const reachInput = { messageId: 'm-1', subject: 'status', body: 'text of the agent' };
+      const raiseReach = (task: string, session = 's1'): Call<unknown> => raise('message.reach', { session, target: sessionTarget(task), input: reachInput });
+      const reachId = (task: string, session = 's1'): string => pendingId({ session, action: 'message.reach', target: task });
+
+      it('ends every pending request of the action as withdrawn, tells the waiting calls and the owner, and supersedes the items', async () => {
+        const owner = register('message.reach');
+        const first = raiseReach('task-1');
+        const second = raiseReach('task-2');
+        const third = raiseReach('task-1', 's2');
+        await flush();
+        const ids = [reachId('task-1'), reachId('task-2'), reachId('task-1', 's2')];
+        h.broker.withdrawAction('message.reach');
+        await flush();
+        expect(ids.map((id) => record(id).state), 'every request ends withdrawn').toEqual(['withdrawn', 'withdrawn', 'withdrawn']);
+        expect([first.value, second.value, third.value], 'each waiting call gets the answer of a withdrawn request').toEqual(ids.map((requestId) => ({ access: 'denied', requestId, reason: 'stale', message: 'This request is withdrawn.' })));
+        expect(owner.ended.map((ended) => ended.requestId).sort(), 'the owner is told of each').toEqual([...ids].sort());
+        expect(ids.map((id) => h.inbox.get(id)?.resolution), 'the items are superseded').toEqual(['superseded', 'superseded', 'superseded']);
+        expect(h.inbox.list({ kinds: ['approval'], states: ['new', 'seen'] }), 'no card is left open').toEqual([]);
+        expect(owner.performed, 'the owner ran nothing').toEqual([]);
+        expect(h.broker.openRequestId('s1', 'message.reach', 'task-1'), 'no request is open for the pair').toBeUndefined();
+        expect(await h.broker.result(caller(), ids[0] ?? '', 0, new AbortController().signal), 'a later read of the result says withdrawn').toEqual({ requestId: ids[0], state: 'withdrawn' });
+      });
+
+      it('refuses a decision on a withdrawn request as on any ended request, and runs nothing', async () => {
+        const owner = register('message.reach');
+        raiseReach('task-1');
+        await flush();
+        const id = reachId('task-1');
+        h.broker.withdrawAction('message.reach');
+        expect(await codeOf(() => h.broker.decide(id, { allow: 'once' })), 'an allow comes too late').toBe('invalid_state');
+        expect(await codeOf(() => h.broker.decide(id, { allow: 'always' })), 'so does always').toBe('invalid_state');
+        expect(await codeOf(() => h.broker.decide(id, { deny: true })), 'so does a deny').toBe('invalid_state');
+        expect(owner.performed, 'nothing ran').toEqual([]);
+        expect(owner.always, 'no setting changed').toEqual([]);
+        expect(record(id).state, 'the request stays withdrawn').toBe('withdrawn');
+      });
+
+      it('leaves the pending requests of other actions open and their calls waiting', async () => {
+        register('message.reach');
+        const note = register('note.read');
+        const mount = register('mount.write');
+        const reach = raiseReach('task-1');
+        const read = raise('note.read');
+        const write = raise('mount.write', { target: mountTarget('a.md'), input: { path: 'a.md' } });
+        await flush();
+        const ids = { read: pendingId({ action: 'note.read' }), write: pendingId({ action: 'mount.write', target: 'm1', path: 'a.md' }) };
+        h.broker.withdrawAction('message.reach');
+        await flush();
+        expect(reach.done, 'the call of the action returned').toBe(true);
+        expect([read.done, write.done], 'the calls of the other actions wait').toEqual([false, false]);
+        expect([record(ids.read).state, record(ids.write).state], 'their requests stay pending').toEqual(['pending', 'pending']);
+        expect([h.inbox.get(ids.read)?.state, h.inbox.get(ids.write)?.state], 'their items stay open').toEqual(['new', 'new']);
+        expect([note.ended, mount.ended], 'their owners heard of nothing').toEqual([[], []]);
+        await h.broker.decide(ids.read, { allow: 'once' });
+        await flush();
+        expect(read.value, 'a request of another action can be decided').toEqual({ content: 'note.read of t1' });
+      });
+
+      it('leaves the decided requests, the grants and the quiet denies alone', async () => {
+        register('message.reach');
+        register('note.read');
+        startedBy.set('task-1', 's1');
+        raiseReach('task-1');
+        await flush();
+        const allowed = reachId('task-1');
+        await h.broker.decide(allowed, { allow: 'session' });
+        raiseReach('task-2');
+        await flush();
+        const denied = reachId('task-2');
+        await h.broker.decide(denied, { deny: true });
+        raise('note.read');
+        await flush();
+        await h.broker.decide(pendingId({ action: 'note.read' }), { deny: true });
+        h.broker.withdrawAction('message.reach');
+        expect([record(allowed).state, record(denied).state], 'decided requests keep their state').toEqual(['allowed', 'denied']);
+        expect(h.broker.check('s1', 'message.reach', sessionTarget('task-1')), 'the session grant stays').toBe('allow');
+        expect(h.broker.check('s1', 'note.read', target('t1')), 'a quiet deny of another action stays').toBe('quiet_deny');
+      });
+
+      it('does nothing when no request of the action is pending, and files new requests afterwards', async () => {
+        register('message.reach');
+        h.broker.withdrawAction('message.reach');
+        h.broker.withdrawAction('note.read');
+        expect(h.inbox.list({ kinds: ['approval'] }), 'nothing is posted').toEqual([]);
+        const call = raiseReach('task-1');
+        await flush();
+        const id = reachId('task-1');
+        expect(record(id).state, 'a request raised after the call is pending').toBe('pending');
+        expect(call.done, 'its call waits').toBe(false);
+        h.broker.withdrawAction('message.reach');
+        h.broker.withdrawAction('message.reach');
+        expect(record(id).state, 'the second call of the same withdrawal changes nothing').toBe('withdrawn');
+        raiseReach('task-1');
+        await flush();
+        const later = reachId('task-1');
+        expect(later, 'a new request of the pair is a request of its own').not.toBe(id);
+        expect(record(later).state, 'it is pending').toBe('pending');
+      });
+    });
+
     describe('the item and the end of a request', () => {
       it('denies without a message when the user dismisses the item', async () => {
         const note = register('note.change');
