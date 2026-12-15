@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { captureFixture, changesetRecord, policySnapshot, sha1Of, sha256Of } from '../fakes/fixtures';
-import type { Baseline, FailureSets, TestFailure, TestRunSummary } from '../reports/types';
+import { REPORT_LIMITS, type Baseline, type FailureSets, type TestFailure, type TestRunSummary } from '../reports/types';
 import { changesetFileSchema, changesetSchema, hunkSchema, type CheckRecord, type DecisionRecord, type ReviewReport, type ReviewRunRecord, type ThreadRecord } from '../schemas';
 import { agentReply, draftMessage, lineThread, snapshotFixture } from '../threads/threadFixtures';
 import type { ChangesetStore, TestRunStore } from '../types';
@@ -274,6 +274,8 @@ export function describeChangesetStoreContract(name: string, setup: () => Promis
 export interface TestRunStoreHarness {
   readonly store: ChangesetStore & TestRunStore;
   close(): Promise<void> | void;
+  /** True for a store that holds the base jobs a baseline belongs to (`bjob_1` to `bjob_3`): it refuses a baseline of another job. */
+  readonly holdsJobs?: boolean;
 }
 
 const summary = (patch: Partial<TestRunSummary> = {}): TestRunSummary => ({ source: 'junit', status: 'parsed', refusal: null, files: 1, bytes: 400, executed: 5, passed: 3, failed: 2, skipped: 1, ...patch });
@@ -365,6 +367,27 @@ export function describeTestRunStoreContract(name: string, setup: () => Promise<
       expect(h.store.checks(owner.id)[0]?.tests ?? null, 'a refused put stores nothing').toBeNull();
     });
 
+    it('answers not_found for an unknown check before it looks at the counts, the failures and the sets', () => {
+      const many = Array.from({ length: REPORT_LIMITS.storedFailures + 1 }, (_, index) => failure(`t${index}`));
+      const notFound = expect.objectContaining({ code: 'not_found' });
+      expect(() => h.store.putTestRun('chk_unknown', summary({ executed: 4 }), [], null), 'counts that do not add up').toThrow(notFound);
+      expect(() => h.store.putTestRun('chk_unknown', summary(), many, null), 'more failing tests than the limit').toThrow(notFound);
+      expect(() => h.store.putTestRun('chk_unknown', summary(), [failure('a', { key: 'short' })], null), 'a key that is not 64 characters').toThrow(notFound);
+      expect(() => h.store.putTestRun('chk_unknown', summary(), [], null, sets({ new: [{ ...ref('a'), key: 'short' }] })), 'failure sets outside the limits').toThrow(notFound);
+    });
+
+    it('keeps at most the limit of failing tests of a run and refuses one more', () => {
+      const owner = changeset();
+      h.store.putCheck(check('chk_cp', owner));
+      const failures = (count: number) => Array.from({ length: count }, (_, index) => failure(`t${index}`));
+      const counts = (count: number) => summary({ executed: count, passed: 0, failed: count });
+      h.store.putTestRun('chk_cp', counts(REPORT_LIMITS.storedFailures), failures(REPORT_LIMITS.storedFailures), null);
+      expect(h.store.testFailures('chk_cp'), 'the limit is stored whole').toHaveLength(REPORT_LIMITS.storedFailures);
+      expect(() => h.store.putTestRun('chk_cp', counts(REPORT_LIMITS.storedFailures + 1), failures(REPORT_LIMITS.storedFailures + 1), null), 'one failing test over the limit').toThrow(expect.objectContaining({ code: 'refused' }));
+      expect(h.store.testFailures('chk_cp'), 'a refused put leaves the earlier put whole').toHaveLength(REPORT_LIMITS.storedFailures);
+      expect(h.store.checks(owner.id)[0]?.tests?.failed, 'and its counts').toBe(REPORT_LIMITS.storedFailures);
+    });
+
     it('stores the failure sets with the test run, replaces them on a second put and clears them when the second put has none', () => {
       const owner = changeset();
       h.store.putCheck(check('chk_cp', owner));
@@ -413,6 +436,24 @@ export function describeTestRunStoreContract(name: string, setup: () => Promise<
       expect(h.store.baseline(sha1Of('base'), policy.hash), 'a replaced baseline is the newest of its pair again').toMatchObject({ jobId: 'bjob_1', state: 'clean', known: [] });
       expect(h.store.baseline(sha1Of('other'), policy.hash)?.jobId, 'another commit has its own baseline').toBe('bjob_3');
       expect(h.store.baseline(sha1Of('base'), sha256Of('other policy')), 'another policy has none').toBeUndefined();
+    });
+
+    it('keeps at most the limit of test keys in each set of a baseline, each of 64 characters, and stores nothing of a refused baseline', () => {
+      const keys = (count: number) => Array.from({ length: count }, (_, index) => sha256Of(`k${index}`));
+      const refused = expect.objectContaining({ code: 'refused' });
+      expect(() => h.store.putBaseline(baseline('bjob_1', { known: ['short'] })), 'a known key that is not 64 characters').toThrow(refused);
+      expect(() => h.store.putBaseline(baseline('bjob_1', { flaky: [sha256Of('x'), 'y'.repeat(65)] })), 'a flaky key that is not 64 characters').toThrow(refused);
+      expect(() => h.store.putBaseline(baseline('bjob_1', { known: keys(REPORT_LIMITS.storedFailures + 1) })), 'one known key over the limit').toThrow(refused);
+      expect(() => h.store.putBaseline(baseline('bjob_1', { flaky: keys(REPORT_LIMITS.storedFailures + 1) })), 'one flaky key over the limit').toThrow(refused);
+      expect(h.store.baseline(sha1Of('base'), policy.hash), 'nothing of a refused baseline is stored').toBeUndefined();
+      h.store.putBaseline(baseline('bjob_1', { known: keys(REPORT_LIMITS.storedFailures), flaky: keys(REPORT_LIMITS.storedFailures) }));
+      expect(h.store.baseline(sha1Of('base'), policy.hash)?.known, 'exactly the limit is stored whole').toHaveLength(REPORT_LIMITS.storedFailures);
+    });
+
+    it('refuses a baseline of a job that the store does not hold', (context) => {
+      if (h.holdsJobs !== true) return context.skip();
+      expect(() => h.store.putBaseline(baseline('bjob_unknown')), 'a job without a row').toThrow(expect.objectContaining({ code: 'refused' }));
+      expect(h.store.baseline(sha1Of('base'), policy.hash), 'nothing is stored').toBeUndefined();
     });
 
     it('returns copies of test runs and baselines', () => {

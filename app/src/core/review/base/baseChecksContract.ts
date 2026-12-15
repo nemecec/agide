@@ -24,6 +24,11 @@ export interface BaseChecksHarness {
    * when the hook is absent.
    */
   restart?(liveSwarms: readonly SwarmId[]): Promise<BaseChecksHarness>;
+  /**
+   * True for an implementation whose restarted instance also reads the jobs that ended before the restart: their
+   * verdicts, runs and baselines, and the pairs of those jobs. The cases of the ended state run only with it.
+   */
+  readonly keepsEndedJobs?: boolean;
 }
 
 const A = sha1Of('commit a');
@@ -420,6 +425,9 @@ export function describeBaseChecksContract(name: string, setup: () => Promise<Ba
         expect(['queued', 'running'], 'a restarted job is queued, or running once a slot took it').toContain(verdict().job?.state);
         const call = await h.runner.next();
         expect(call.request, 'the run is for the pair of the job').toMatchObject({ commitId: A, policyHash: P1 });
+        expect(call.request.commonDir, 'the run is in the repository of the job').toBe('/repo/.git');
+        expect(call.request.swarmId, 'for a swarm that requests the job').toBe('sw1');
+        expect(call.request.policy, 'with the policy of the pair').toEqual(PLAIN);
         call.finish('passed');
         expect((await ended()).state, 'the job ends as any job').toBe('green');
       });
@@ -441,9 +449,74 @@ export function describeBaseChecksContract(name: string, setup: () => Promise<Ba
         await h.checks.release('sw2');
         expect(call.signal.aborted, 'the removed swarm is not a requester: the last one left').toBe(true);
       });
+
+      const restartedWithHistory = async (live: readonly SwarmId[]): Promise<BaseChecksHarness | undefined> => (h.keepsEndedJobs === true ? restarted(live) : undefined);
+
+      it('keeps the verdict, the runs and the baseline of a job that ended, and does not open it again', async (context) => {
+        ask({ policy: WITH_REPORTS });
+        const first = await h.runner.next();
+        first.finish('passed', parsedRun({ passed: ['a', 'b'] }));
+        const second = await h.runner.next();
+        second.finish('passed', parsedRun({ passed: ['a', 'b'] }));
+        const before = await ended();
+        if ((await restartedWithHistory(['sw1'])) === undefined) return context.skip();
+        const after = verdict();
+        expect(after.state, 'the green verdict').toBe('green');
+        expect(after.job, 'the job as it ended').toEqual(before.job);
+        expect(after.check?.id, 'the deciding run').toBe(first.check.id);
+        expect(after.check?.tests, 'with its counts').toMatchObject({ executed: 2, passed: 2, failed: 0 });
+        expect(after.baseline, 'the baseline of the job').toMatchObject({ jobId: before.job?.id, commitId: A, policyHash: P1, state: 'clean' });
+        expect(h.store.baseCheck(A, P1)?.id, 'the newest row of the pair is where the executor reuses it from').toBe(second.check.id);
+        expect(await h.runner.idle(), 'a job that ended does not start again').toBe(false);
+      });
+
+      it('keeps the failing tests of the runs of a job that ended red', async (context) => {
+        ask({ policy: WITH_REPORTS });
+        const first = await h.runner.next();
+        first.finish('failed', parsedRun({ passed: ['a'], failed: ['b'] }));
+        const second = await h.runner.next();
+        second.finish('failed', parsedRun({ passed: ['a'], failed: ['b'] }));
+        expect((await ended()).state, 'red').toBe('red');
+        if ((await restartedWithHistory(['sw1'])) === undefined) return context.skip();
+        expect(verdict().state, 'the verdict after the restart').toBe('red');
+        expect(verdict().check?.id, 'the confirming run decided').toBe(second.check.id);
+        expect(h.store.testFailures(first.check.id).map((row) => row.name), 'the failures of the first run').toEqual(['b']);
+        expect(h.store.testFailures(second.check.id).map((row) => row.name), 'the failures of the confirm run').toEqual(['b']);
+        expect(h.store.baseline(A, P1)?.state, 'the baseline of the red job').toBe('red');
+      });
+
+      it('knows a pair that ended red after a restart: one red run ends the next job red', async (context) => {
+        ask();
+        (await h.runner.next()).finish('failed');
+        (await h.runner.next()).finish('failed');
+        expect((await ended()).state, 'the first job is red').toBe('red');
+        if ((await restartedWithHistory(['sw1'])) === undefined) return context.skip();
+        h.checks.rerun('sw1', A, P1);
+        const call = await h.runner.next();
+        call.finish('failed');
+        const result = await ended();
+        expect(result.state, 'one red run is enough for a pair that is known red').toBe('red');
+        expect(result.job?.checkIds, 'one run only').toEqual([call.check.id]);
+        expect(await h.runner.idle(), 'no confirm run starts').toBe(false);
+      });
+
+      it('queues a user rerun of a pair that ended before the restart, for the repository and the policy of the pair', async (context) => {
+        ask();
+        (await h.runner.next()).finish('passed');
+        const first = await ended();
+        if ((await restartedWithHistory(['sw1'])) === undefined) return context.skip();
+        const again = h.checks.rerun('sw1', A, P1);
+        expect(again, 'a new job of the pair').toMatchObject({ trigger: 'user', swarmId: 'sw1', commitId: A, policyHash: P1, state: 'queued' });
+        expect(again.id, 'not the old one').not.toBe(first.job?.id);
+        const call = await h.runner.next();
+        expect(call.request, 'the run is in the repository of the pair').toMatchObject({ swarmId: 'sw1', commonDir: '/repo/.git', commitId: A, policyHash: P1 });
+        expect(call.request.policy, 'with the policy of the pair').toEqual(PLAIN);
+        call.finish('passed');
+        expect((await ended()).job?.id, 'the new job decides the pair').toBe(again.id);
+      });
     });
 
-    it('cancels every open job at shutdown, resolves the waiting calls and refuses new requests', async () => {
+    it('stops every open job at shutdown, resolves the waiting calls and refuses new requests', async () => {
       ask();
       ask({ commitId: B });
       const call = await h.runner.next();

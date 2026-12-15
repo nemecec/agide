@@ -1,7 +1,9 @@
+import type { StatementSync } from 'node:sqlite';
 import type { SessionId } from '../../session/types';
 import { migrate, type Database } from '../../store/Store';
 import type { SwarmId } from '../../swarm/types';
 import { reviewPolicySchema } from '../policy/schema';
+import { failureSetsSchema, testRunSummarySchema, type Baseline, type FailureSets, type TestFailure, type TestRunSummary } from '../reports/types';
 import type {
   ChangesetFile,
   ChangesetId,
@@ -22,8 +24,9 @@ import type {
   ThreadAnchor,
 } from '../schemas';
 import { anchorSnapshotSchema, threadSchema } from '../schemas';
-import { ReviewError, type ChangesetFilter, type ChangesetStore, type ChangesetUpdate } from '../types';
+import { ReviewError, type ChangesetFilter, type ChangesetStore, type ChangesetUpdate, type TestRunStore } from '../types';
 import { REVIEW_MODULE, reviewMigrations } from './reviewMigrations';
+import { refuseBaselineOutsideLimits, refuseTooManyFailures } from './testRunLimits';
 
 type Row = Record<string, unknown>;
 type Param = string | number | null;
@@ -117,7 +120,28 @@ function reasonOf(row: Row): StoredReason {
   };
 }
 
+/** The check columns and, from a left join on `review_test_runs` as `t`, the counts of its test run. */
+const CHECK_SELECT = `SELECT c.*, t.status AS t_status, t.source AS t_source, t.refusal AS t_refusal, t.files AS t_files, t.bytes AS t_bytes,
+  t.executed AS t_executed, t.passed AS t_passed, t.failed AS t_failed, t.skipped AS t_skipped
+  FROM review_checks c LEFT JOIN review_test_runs t ON t.check_id = c.id`;
+
+function testsOf(row: Row): TestRunSummary | undefined {
+  if (row['t_status'] === null) return undefined;
+  return {
+    source: text(row['t_source']) as TestRunSummary['source'],
+    status: row['t_status'] as TestRunSummary['status'],
+    refusal: text(row['t_refusal']),
+    files: Number(row['t_files']),
+    bytes: Number(row['t_bytes']),
+    executed: Number(row['t_executed']),
+    passed: Number(row['t_passed']),
+    failed: Number(row['t_failed']),
+    skipped: Number(row['t_skipped']),
+  };
+}
+
 function checkOf(row: Row): CheckRecord {
+  const tests = testsOf(row);
   return {
     id: row['id'] as string,
     changesetId: text(row['changeset_id']),
@@ -133,8 +157,26 @@ function checkOf(row: Row): CheckRecord {
     outputPath: text(row['output_path']),
     outputTail: text(row['output_tail']),
     truncated: flag(row['truncated']),
+    ...(tests === undefined ? {} : { tests }),
+    ...(row['rerun_of'] === null ? {} : { rerunOf: row['rerun_of'] as string }),
     startedAt: row['started_at'] as string,
     endedAt: text(row['ended_at']),
+  };
+}
+
+function failureOf(row: Row): TestFailure {
+  return { key: row['test_key'] as string, suite: row['suite'] as string, name: row['name'] as string, status: row['status'] as TestFailure['status'], message: text(row['message']) };
+}
+
+function baselineOf(row: Row): Baseline {
+  return {
+    commitId: row['commit_id'] as string,
+    policyHash: row['policy_hash'] as string,
+    jobId: row['job_id'] as string,
+    state: row['state'] as Baseline['state'],
+    known: JSON.parse(row['known'] as string) as string[],
+    flaky: JSON.parse(row['flaky'] as string) as string[],
+    executed: Number(row['executed']),
   };
 }
 
@@ -259,8 +301,14 @@ function policyOf(row: Row): PolicySnapshot {
  * kept as rows (files and hunks with their text), so removing a worktree, a ref or the patch file loses nothing the
  * review views need.
  */
-export class SqliteChangesetStore implements ChangesetStore {
-  constructor(private readonly db: Database) {
+export class SqliteChangesetStore implements ChangesetStore, TestRunStore {
+  private readonly statements = new Map<string, StatementSync>();
+
+  /** `clock` stamps the baselines; it is the time the store puts them. */
+  constructor(
+    private readonly db: Database,
+    private readonly clock: () => string = () => new Date().toISOString(),
+  ) {
     migrate(db, REVIEW_MODULE, reviewMigrations);
   }
 
@@ -464,12 +512,13 @@ export class SqliteChangesetStore implements ChangesetStore {
   putCheck(check: CheckRecord): void {
     this.write(
       `INSERT INTO review_checks (id, changeset_id, target, commit_id, policy_hash, command, outcome, not_run_reason, exit_code, signal,
-         duration_ms, output_path, output_tail, truncated, started_at, ended_at)
-       VALUES (${placeholders(16)})
+         duration_ms, output_path, output_tail, truncated, started_at, ended_at, rerun_of)
+       VALUES (${placeholders(17)})
        ON CONFLICT(id) DO UPDATE SET changeset_id = excluded.changeset_id, target = excluded.target, commit_id = excluded.commit_id,
          policy_hash = excluded.policy_hash, command = excluded.command, outcome = excluded.outcome, not_run_reason = excluded.not_run_reason,
          exit_code = excluded.exit_code, signal = excluded.signal, duration_ms = excluded.duration_ms, output_path = excluded.output_path,
-         output_tail = excluded.output_tail, truncated = excluded.truncated, started_at = excluded.started_at, ended_at = excluded.ended_at`,
+         output_tail = excluded.output_tail, truncated = excluded.truncated, started_at = excluded.started_at, ended_at = excluded.ended_at,
+         rerun_of = excluded.rerun_of`,
       [
         check.id,
         check.changesetId,
@@ -487,17 +536,66 @@ export class SqliteChangesetStore implements ChangesetStore {
         bit(check.truncated),
         check.startedAt,
         check.endedAt,
+        check.rerunOf ?? null,
       ],
     );
   }
 
   checks(id: ChangesetId): CheckRecord[] {
-    return this.all('SELECT * FROM review_checks WHERE changeset_id = ? ORDER BY rowid', [id]).map(checkOf);
+    return this.all(`${CHECK_SELECT} WHERE c.changeset_id = ? ORDER BY c.rowid`, [id]).map(checkOf);
   }
 
   baseCheck(commitId: string, policyHash: string): CheckRecord | undefined {
-    const row = this.one("SELECT * FROM review_checks WHERE target = 'base' AND commit_id = ? AND policy_hash = ? ORDER BY rowid DESC LIMIT 1", [commitId, policyHash]);
+    const row = this.one(`${CHECK_SELECT} WHERE c.target = 'base' AND c.commit_id = ? AND c.policy_hash = ? ORDER BY c.rowid DESC LIMIT 1`, [commitId, policyHash]);
     return row === undefined ? undefined : checkOf(row);
+  }
+
+  /** One check row by id, with the counts of its test run; a base run of a job is read this way. */
+  check(id: string): CheckRecord | undefined {
+    const row = this.one(`${CHECK_SELECT} WHERE c.id = ?`, [id]);
+    return row === undefined ? undefined : checkOf(row);
+  }
+
+  putTestRun(checkId: string, summary: TestRunSummary, failures: readonly TestFailure[], listPath: string | null, sets: FailureSets | null = null): void {
+    if (this.one('SELECT 1 AS found FROM review_checks WHERE id = ?', [checkId]) === undefined) throw new ReviewError('not_found', `no check ${checkId}`);
+    if (!testRunSummarySchema.safeParse(summary).success) throw new ReviewError('refused', 'the test run counts are not valid');
+    refuseTooManyFailures(failures);
+    if (sets !== null && !failureSetsSchema.safeParse(sets).success) throw new ReviewError('refused', 'the failure sets are outside the limits of the table');
+    this.transaction(() => {
+      this.write(
+        `INSERT INTO review_test_runs (check_id, source, status, refusal, files, bytes, executed, passed, failed, skipped, list_path, sets)
+         VALUES (${placeholders(12)})
+         ON CONFLICT(check_id) DO UPDATE SET source = excluded.source, status = excluded.status, refusal = excluded.refusal, files = excluded.files,
+           bytes = excluded.bytes, executed = excluded.executed, passed = excluded.passed, failed = excluded.failed, skipped = excluded.skipped,
+           list_path = excluded.list_path, sets = excluded.sets`,
+        [checkId, summary.source, summary.status, summary.refusal, summary.files, summary.bytes, summary.executed, summary.passed, summary.failed, summary.skipped, listPath, sets === null ? null : json(sets)],
+      );
+      this.write('DELETE FROM review_test_failures WHERE check_id = ?', [checkId]);
+      for (const failure of failures)
+        this.write('INSERT INTO review_test_failures (check_id, test_key, suite, name, status, message) VALUES (?, ?, ?, ?, ?, ?)', [checkId, failure.key, failure.suite, failure.name, failure.status, failure.message]);
+    });
+  }
+
+  failureSets(checkId: string): FailureSets | undefined {
+    const stored = this.one('SELECT sets FROM review_test_runs WHERE check_id = ?', [checkId])?.['sets'];
+    return typeof stored === 'string' ? (JSON.parse(stored) as FailureSets) : undefined;
+  }
+
+  testFailures(checkId: string): TestFailure[] {
+    return this.all('SELECT test_key, suite, name, status, message FROM review_test_failures WHERE check_id = ? ORDER BY rowid', [checkId]).map(failureOf);
+  }
+
+  putBaseline(baseline: Baseline): void {
+    refuseBaselineOutsideLimits(baseline);
+    this.write(
+      `INSERT OR REPLACE INTO review_baselines (job_id, commit_id, policy_hash, state, known, flaky, executed, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [baseline.jobId, baseline.commitId, baseline.policyHash, baseline.state, json(baseline.known), json(baseline.flaky), baseline.executed, this.clock()],
+    );
+  }
+
+  baseline(commitId: string, policyHash: string): Baseline | undefined {
+    const row = this.one('SELECT * FROM review_baselines WHERE commit_id = ? AND policy_hash = ? ORDER BY created_at DESC, rowid DESC LIMIT 1', [commitId, policyHash]);
+    return row === undefined ? undefined : baselineOf(row);
   }
 
   putRun(run: ReviewRunRecord): void {
@@ -670,21 +768,31 @@ export class SqliteChangesetStore implements ChangesetStore {
     }));
   }
 
+  /** Each statement text is prepared once. */
+  private statement(sql: string): StatementSync {
+    let prepared = this.statements.get(sql);
+    if (prepared === undefined) {
+      prepared = this.db.prepare(sql);
+      this.statements.set(sql, prepared);
+    }
+    return prepared;
+  }
+
   /** Runs one statement and returns the number of rows it changed. */
   private write(sql: string, params: readonly Param[]): number {
     try {
-      return Number(this.db.prepare(sql).run(...params).changes);
+      return Number(this.statement(sql).run(...params).changes);
     } catch (error) {
       throw refusal(error);
     }
   }
 
   private one(sql: string, params: readonly Param[]): Row | undefined {
-    return this.db.prepare(sql).get(...params) as Row | undefined;
+    return this.statement(sql).get(...params) as Row | undefined;
   }
 
   private all(sql: string, params: readonly Param[]): Row[] {
-    return this.db.prepare(sql).all(...params) as Row[];
+    return this.statement(sql).all(...params) as Row[];
   }
 
   private transaction<T>(work: () => T): T {
@@ -700,8 +808,17 @@ export class SqliteChangesetStore implements ChangesetStore {
   }
 }
 
+/** The primary result code of SQLite for a violated constraint: CHECK, UNIQUE, NOT NULL, FOREIGN KEY, PRIMARY KEY and a trigger's abort. */
+const SQLITE_CONSTRAINT = 19;
+
+/** node:sqlite reports a violated constraint with the code `ERR_SQLITE_ERROR` and the primary result code in the low byte of `errcode`. */
+export function isConstraintError(error: unknown): error is Error {
+  if (!(error instanceof Error)) return false;
+  const { code, errcode } = error as { code?: unknown; errcode?: unknown };
+  return code === 'ERR_SQLITE_ERROR' && typeof errcode === 'number' && (errcode & 0xff) === SQLITE_CONSTRAINT;
+}
+
 /** A violated constraint is the caller's mistake, not a crash. */
-function refusal(error: unknown): unknown {
-  const message = error instanceof Error ? error.message : String(error);
-  return /constraint failed|FOREIGN KEY|UNIQUE|CHECK/i.test(message) ? new ReviewError('refused', message) : error;
+export function refusal(error: unknown): unknown {
+  return isConstraintError(error) ? new ReviewError('refused', error.message) : error;
 }

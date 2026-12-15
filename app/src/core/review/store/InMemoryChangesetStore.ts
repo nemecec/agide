@@ -18,6 +18,7 @@ import type {
 } from '../schemas';
 import { threadSchema } from '../schemas';
 import { ReviewError, type ChangesetFilter, type ChangesetStore, type ChangesetUpdate, type TestRunStore } from '../types';
+import { refuseBaselineOutsideLimits, refuseTooManyFailures } from './testRunLimits';
 
 const byNewest = (a: ChangesetRecord, b: ChangesetRecord): number => b.createdAt.localeCompare(a.createdAt) || b.seq - a.seq;
 const reasonKey = (reason: { readonly id: string; readonly subject: string }): string => `${reason.id}\0${reason.subject}`;
@@ -161,6 +162,7 @@ export class InMemoryChangesetStore implements ChangesetStore, TestRunStore {
   putTestRun(checkId: string, summary: TestRunSummary, failures: readonly TestFailure[], listPath: string | null, sets: FailureSets | null = null): void {
     if (!this.checkRows.has(checkId)) throw new ReviewError('not_found', `no check ${checkId}`);
     if (!testRunSummarySchema.safeParse(summary).success) throw new ReviewError('refused', 'the test run counts are not valid');
+    refuseTooManyFailures(failures);
     const seen = new Set<string>();
     for (const failure of failures) {
       if (failure.key.length !== 64 || failure.suite.length > FAILURE_LIMITS.suite || failure.name.length > FAILURE_LIMITS.name || (failure.message?.length ?? 0) > FAILURE_LIMITS.message)
@@ -182,6 +184,7 @@ export class InMemoryChangesetStore implements ChangesetStore, TestRunStore {
   }
 
   putBaseline(baseline: Baseline): void {
+    refuseBaselineOutsideLimits(baseline);
     this.baselines.delete(baseline.jobId);
     this.baselines.set(baseline.jobId, structuredClone(baseline));
   }

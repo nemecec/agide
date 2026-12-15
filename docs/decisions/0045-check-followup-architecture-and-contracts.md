@@ -72,7 +72,9 @@ A base job is the work for one pair of base commit and policy hash, requested by
 | `running` | a check slot is free | `green` (the run passed); `confirming` (the run failed or timed out); `red` (the run failed or timed out and the pair is known red); `not_run` (the run did not run) |
 | `confirming` | the first run was red and the newest earlier job of the pair is not `red` (a pair that is known red is not confirmed again, so a red base costs no confirm run at each capture); one automatic rerun starts at once | `green` (the rerun passed: the base is green and the tests that failed in the first run are flaky); `red` (the rerun failed or timed out too); `not_run` |
 | `green`, `red`, `not_run` | the runs ended | final; a later request makes a new job |
-| `cancelled` | every requesting swarm ended or was removed before the job ended, or the app quit (a restart makes the job `queued` again when a swarm still uses the pair) | final |
+| `cancelled` | every requesting swarm ended or was removed before the job ended; at a start, an open job of an earlier instance that no requesting swarm can run (no repository snapshot of a requester, or the policy is not stored) | final |
+
+A quit does not end a job. The runs stop and the job stays open in its table; at the next start the job runs again from the beginning as the same job (`queued`, with the runs of the new start listed on it) when a requesting swarm has its repository snapshot and the policy of the pair is stored, and ends `cancelled` otherwise. A job that has ended is never opened again.
 
 When `check.reports` names a source (a `junit` glob or `libtest`; an entry with no source counts as none), a job whose first run passed runs once more (the baseline run) and stays `running` until it ends: tests that fail in the second run only are flaky, a second run that fails leaves the base `green` (the first run decided it) with those tests in the flaky set. Without reports a passing first run ends the job: a second run without test names finds nothing to compare (question 6).
 
