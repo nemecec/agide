@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { sha1Of, sha256Of } from '../fakes/fixtures';
 import { computeRung, rungIndex } from '../rungs';
 import type { Reason } from '../schemas';
-import { lowersToKnownFailures, sendsBackOnRedBase } from './checkTestRules';
+import { isRedBase, lowersToKnownFailures, sendsBackOnRedBase } from './checkTestRules';
 import { assess, baselineOf, failureSets, ids, input as assessInput, reasonOf, testRef, testSummary, unreadSummary, withReports, type InputOptions } from './ruleFixtures';
 
 /** The reasons that come from the test reports and the baseline of a check run, and the reason of a fix swarm (0045 sections 3.3, 3.8, 3.9, 4.5). */
@@ -98,6 +98,18 @@ describe('the zero-test rule', () => {
     expect(reasonOf(assess({ ...passed(testSummary(0)), policy }), 'check.no_tests')!.minRung, 'raised').toBe('D');
     expect(reasonOf(assess({ ...passed(unreadSummary('missing')), policy }), 'check.report_missing')!.minRung, 'lowered').toBe('B');
     expect(reasonOf(assess({ ...passed(testSummary(3), 0), policy }), 'check.base_no_tests')!.minRung, 'raised').toBe('C');
+  });
+});
+
+describe('a red base', () => {
+  const outcomeWith = (base: string | undefined) => ({ checkpoint: { outcome: 'failed' }, ...(base === undefined ? {} : { base: { outcome: base } }) }) as unknown as Parameters<typeof isRedBase>[0];
+
+  it('is a base run that failed or timed out, and no other result of the base run', () => {
+    expect(
+      (['failed', 'timed_out', 'passed', 'not_run', 'running', undefined] as const).map((base) => [base ?? 'no base run', isRedBase(outcomeWith(base))]),
+      'a failed or timed out run is red',
+    ).toEqual([['failed', true], ['timed_out', true], ['passed', false], ['not_run', false], ['running', false], ['no base run', false]]);
+    expect(isRedBase(undefined), 'no outcome, no red base').toBe(false);
   });
 });
 

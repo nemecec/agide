@@ -359,6 +359,66 @@ describe('sqlite base checks: the tables', () => {
   });
 });
 
+describe('sqlite base checks: the deciding job of a pair', () => {
+  const decided = (h: Rig) => (h.checks as SqliteBaseChecks).decided(A, P1);
+
+  it('gives the deciding run of the newest job that ended green while a job of the pair is open', async () => {
+    const h = start();
+    h.checks.request(request({ policy: WITH_REPORTS }));
+    const first = await h.runner.next();
+    first.finish('passed', parsedRun({ passed: ['a', 'b'] }));
+    (await h.runner.next()).finish('failed', parsedRun({ passed: ['a'], failed: ['b'] }));
+    await h.checks.await(A, P1, never());
+    h.checks.rerun('sw1', A, P1);
+    expect([h.checks.verdict(A, P1).state, decided(h).state, decided(h).check?.id], 'the rerun is open; the green job is the deciding one, decided by its first run').toEqual(['pending', 'green', first.check.id]);
+    await stop(h);
+  });
+
+  it('skips a job that did not run and a job that ended cancelled', async () => {
+    const h = start();
+    h.checks.request(request());
+    const green = await h.runner.next();
+    green.finish('passed');
+    await h.checks.await(A, P1, never());
+    h.checks.rerun('sw1', A, P1);
+    (await h.runner.next()).finish('not_run');
+    await h.checks.await(A, P1, never());
+    h.checks.rerun('sw1', A, P1);
+    await h.runner.next();
+    await h.checks.release('sw1');
+    expect([h.checks.verdict(A, P1).state, decided(h).state, decided(h).check?.id], 'the newest job that ended with a result is the first').toEqual(['not_run', 'green', green.check.id]);
+    await stop(h);
+  });
+
+  it('gives the newer job when it ended red', async () => {
+    const h = start();
+    h.checks.request(request());
+    (await h.runner.next()).finish('passed');
+    await h.checks.await(A, P1, never());
+    h.checks.rerun('sw1', A, P1);
+    (await h.runner.next()).finish('failed');
+    (await h.runner.next()).finish('failed');
+    await h.checks.await(A, P1, never());
+    expect([decided(h).state, decided(h).check?.outcome], 'the newer job decides').toEqual(['red', 'failed']);
+    await stop(h);
+  });
+
+  it('knows nothing of a pair whose jobs are open, did not run or ended cancelled', async () => {
+    const h = start();
+    h.checks.request(request());
+    const call = await h.runner.next();
+    expect(decided(h), 'an open job').toEqual({ state: 'unknown', job: undefined, check: undefined, baseline: undefined });
+    call.finish('not_run');
+    await h.checks.await(A, P1, never());
+    expect(decided(h), 'a job that did not run').toEqual({ state: 'unknown', job: undefined, check: undefined, baseline: undefined });
+    h.checks.rerun('sw1', A, P1);
+    await h.runner.next();
+    await h.checks.release('sw1');
+    expect(decided(h), 'a job that ended cancelled').toEqual({ state: 'unknown', job: undefined, check: undefined, baseline: undefined });
+    await stop(h);
+  });
+});
+
 describe('sqlite base checks: running', () => {
   it('runs without a clock, a baseline computer or a slot count of its own, one job at a time', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'review-base-'));

@@ -4,6 +4,7 @@ import type { SwarmPurpose } from '../../swarm/definition';
 import type { NodeId } from '../../tree/types';
 import { REASON_CATALOGUE, type ReasonId } from '../reasonCatalogue';
 import type { Baseline, FailureSets, TestFailure, TestRunSummary } from '../reports/types';
+import { isRedBase } from '../rules/checkTestRules';
 import type { ChangesetId, CheckRecord, PolicySnapshot, Reason } from '../schemas';
 import type {
   AssessInput,
@@ -114,9 +115,9 @@ export class FakeRiskRules implements RiskRules {
     const rungs = input.policy.effective.rungs;
     const fromPolicy = (id: ReasonId): Reason => catalogueReason(id, rungs[id] === undefined ? {} : { minRung: rungs[id] });
     if (input.policy.effective.check === undefined) reasons.push(fromPolicy('check.none'));
-    else if (check?.checkpoint.outcome === 'failed') reasons.push(fromPolicy(check.base?.outcome === 'failed' ? 'check.base_red' : 'check.failed'));
+    else if (check?.checkpoint.outcome === 'failed') reasons.push(fromPolicy(isRedBase(check) ? 'check.base_red' : 'check.failed'));
     else if (check?.checkpoint.outcome === 'timed_out') reasons.push(fromPolicy('check.timed_out'));
-    else if (check?.checkpoint.outcome === 'not_run') reasons.push(fromPolicy(check.base?.outcome === 'failed' ? 'check.base_red' : 'check.not_run'));
+    else if (check?.checkpoint.outcome === 'not_run') reasons.push(fromPolicy(isRedBase(check) ? 'check.base_red' : 'check.not_run'));
     if (input.swarmPurpose?.kind === 'base_fix') reasons.push(fromPolicy('check.base_fix'));
     return reasons;
   }

@@ -24,7 +24,7 @@ export function checkReasons(ctx: RuleContext): Reason[] {
     case 'timed_out':
       return [make('check.timed_out', { evidence: { checkId: checkpoint.id, limitSeconds: policy.check.timeoutSeconds } })];
     case 'not_run':
-      return base?.outcome === 'failed' ? baseRed() : [make('check.not_run', { evidence: { checkId: checkpoint.id, why: checkpoint.notRunReason } })];
+      return isRedBase(check) ? baseRed() : [make('check.not_run', { evidence: { checkId: checkpoint.id, why: checkpoint.notRunReason } })];
     default:
       return [];
   }

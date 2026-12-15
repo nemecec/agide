@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { InMemoryBaseChecks } from '../base/InMemoryBaseChecks';
 import { DEFAULT_REVIEW_POLICY, type ReviewPolicy } from '../policy/schema';
 import type { CheckRecord } from '../schemas';
+import { InMemoryChangesetStore } from '../store/InMemoryChangesetStore';
 import type { CheckRequest } from '../types';
 import { ProcessCheckExecutor, type CheckEnvironment, type CheckExecutorDeps } from './ProcessCheckExecutor';
 import { checkEnvironment, isScrubbedName } from './checkEnv';
@@ -24,7 +26,9 @@ import type { AppLeases } from '../../coord/types';
 import { InMemoryNoticeDelivery } from '../../inbox/delivery/InMemoryNoticeDelivery';
 
 let repo: Repo | undefined;
-afterEach(() => {
+const bases: InMemoryBaseChecks[] = [];
+afterEach(async () => {
+  await Promise.all(bases.splice(0).map((job) => job.shutdown()));
   repo?.cleanup();
   repo = undefined;
   removeTempDirs();
@@ -109,7 +113,7 @@ const GREEN_ID = 'chk_green';
 
 const greenBase = (commitId: string): CheckRecord => ({ id: GREEN_ID, changesetId: null, target: 'base', commitId, policyHash: POLICY_HASH, command: ['x'], outcome: 'passed', notRunReason: null, exitCode: 0, signal: null, durationMs: 1, outputPath: null, outputTail: '', truncated: false, startedAt: '2026-11-21T10:00:00.000Z', endedAt: '2026-11-21T10:00:01.000Z' });
 
-function setup(options: { clones?: CloneService; files?: Record<string, string>; checkpointFiles?: Record<string, string>; environment?: CheckEnvironment; maxConcurrent?: number; baseCheck?: CheckRecord | null | (() => CheckRecord | undefined); clone?: CloneFunction; home?: string; processes?: CheckProcesses; checkoutRoot?: CheckExecutorDeps['checkoutRoot']; leases?: AppLeases; diskMiB?: number } = {}): Setup {
+function setup(options: { clones?: CloneService; files?: Record<string, string>; checkpointFiles?: Record<string, string>; environment?: CheckEnvironment; maxConcurrent?: number; baseCheck?: CheckRecord | null; clone?: CloneFunction; home?: string; processes?: CheckProcesses; checkoutRoot?: CheckExecutorDeps['checkoutRoot']; leases?: AppLeases; diskMiB?: number } = {}): Setup {
   repo = makeRepo({ '.gitignore': 'stub.txt\n', 'base.txt': 'base\n', ...options.files });
   for (const [path, content] of Object.entries(options.checkpointFiles ?? { 'agent.txt': 'agent\n' })) write(join(repo.main, path), content);
   sh(repo.main, ['add', '-A']);
@@ -130,8 +134,11 @@ function setup(options: { clones?: CloneService; files?: Record<string, string>;
   };
   const scratch = tempDir('check-scratch');
   const processes = options.processes ?? new FakeProcesses();
-  // Most tests are about the checkpoint run: the pair of base commit and policy has a stored green base result, so no base run starts. `null` means no stored result.
+  // Most tests are about the checkpoint run: the job of the pair answers with a green base result and no base process starts. `null` lets the job run the base through the executor.
   const storedBase = options.baseCheck === undefined ? greenBase(repo.base) : options.baseCheck;
+  const late: { executor?: ProcessCheckExecutor } = {};
+  const jobs = new InMemoryBaseChecks({ store: new InMemoryChangesetStore(), slots: 4, runner: { runBase: async (request, signal) => (storedBase === null ? late.executor!.runBase(request, signal) : { check: storedBase }) } });
+  bases.push(jobs);
   const clones = new CheckClones({ root: join(repo.root, 'clones'), clone: options.clone ?? copyClone, probe: async () => undefined });
   const deps: CheckExecutorDeps = {
     environment: async () => environment,
@@ -139,12 +146,13 @@ function setup(options: { clones?: CloneService; files?: Record<string, string>;
     dataDir: join(repo.root, 'data'),
     clones: options.clones ?? clones,
     processes,
-    store: { baseCheck: () => (typeof storedBase === 'function' ? storedBase() : (storedBase ?? undefined)) },
+    bases: jobs,
     maxConcurrent: () => options.maxConcurrent ?? 1,
     ...(options.leases === undefined ? {} : { leases: options.leases }),
     ...(options.diskMiB === undefined ? {} : { diskMiB: () => options.diskMiB! }),
   };
   const executor = new ProcessCheckExecutor(deps);
+  late.executor = executor;
   const r = repo;
   return {
     repo: r,
@@ -252,7 +260,7 @@ describe('running the check', () => {
 
   it('gives the checkpoint run and the base run clone directories of their own', async () => {
     const s = setup({ baseCheck: null });
-    await s.executor.run(s.request(['sh', '-c', 'exit 1']));
+    await s.executor.run(s.request(['sh', '-c', 'test ! -f agent.txt']));
     const directories = new Set(s.launches.map((launch) => launch.writeDirs[1]));
     expect(s.launches.length, 'a checkpoint and a base launch').toBe(2);
     expect(directories.size, 'two different clone directories').toBe(2);
@@ -559,30 +567,28 @@ describe('base comparison', () => {
     expect(result.checkpoint.outcome, 'nothing confined the check, so the output is a test result').toBe('failed');
   });
 
-  const storedRecord = (outcome: CheckRecord['outcome']): CheckRecord => ({ ...greenBase('a'.repeat(40)), id: 'chk_stored', outcome, notRunReason: outcome === 'not_run' ? 'offline' : null, exitCode: outcome === 'passed' ? 0 : outcome === 'failed' ? 1 : null });
-
-  it('reuses a stored green base run for the next capture, so the check runs once', async () => {
-    const stored = storedRecord('passed');
+  it('uses the green base result of the job of the pair, so the check runs once', async () => {
+    const stored: CheckRecord = { ...greenBase('a'.repeat(40)), id: 'chk_stored' };
     const s = setup({ baseCheck: stored });
     const result = await s.executor.run(s.request(['sh', '-c', 'exit 1']));
-    expect(result.base, 'the stored record is returned and no base process started').toBe(stored);
+    expect(result.base, 'the result of the job is returned and no base process started').toEqual(stored);
     expect(s.launches.length, 'one launch only, for the checkpoint').toBe(1);
   });
 
-  it.each(['failed', 'not_run', 'timed_out'] as const)('runs the base again when the stored base run was %s, so a base that turned green is found and a red base is never reused', async (outcome) => {
-    const s = setup({ baseCheck: storedRecord(outcome) });
-    const result = await s.executor.run(s.request(['sh', '-c', 'test ! -f agent.txt']));
-    expect([result.base?.id === 'chk_stored', result.base?.outcome, s.launches.length], 'a fresh base run that passes').toEqual([false, 'passed', 2]);
+  it('asks for a new job when the last job of the pair ended red, so a base that turned green is found', async () => {
+    const s = setup({ baseCheck: null });
+    const first = await s.executor.run(s.request(['sh', '-c', 'exit 1'], {}, 'cs_aaaaaaaaaaaaaaa1'));
+    expect([first.base?.outcome, s.launches.length], 'a red base is run twice and the checkpoint once').toEqual(['failed', 3]);
+    const second = await s.executor.run(s.request(['sh', '-c', 'test ! -f agent.txt'], {}, 'cs_aaaaaaaaaaaaaaa2'));
+    expect([second.base?.id === first.base?.id, second.base?.outcome, s.launches.length], 'a fresh base run that passes, and a checkpoint run that fails').toEqual([false, 'passed', 5]);
   });
 
-  it('reuses what the manager stored from the first capture, and runs the base again after a base run that left processes behind', async () => {
-    let stored: CheckRecord | undefined;
+  it('runs the base again after a base run that left processes behind, and reuses the green result after it', async () => {
     const processes = new FakeProcesses([LEFT('node')]);
-    const s = setup({ baseCheck: () => stored, processes });
+    const s = setup({ baseCheck: null, processes });
     const launched: number[] = [];
     for (const attempt of [1, 2, 3]) {
-      const result = await s.executor.run(s.request(['sh', '-c', 'true'], {}, `cs_aaaaaaaaaaaaaaa${attempt}`));
-      stored = result.base;
+      await s.executor.run(s.request(['sh', '-c', 'true'], {}, `cs_aaaaaaaaaaaaaaa${attempt}`));
       launched.push(s.launches.length);
     }
     expect(launched, 'the first base run is disturbed and its result is not reusable, so the second capture runs the base again; the third reuses the green result').toEqual([2, 4, 5]);
@@ -649,7 +655,7 @@ describe('processes a check leaves behind', () => {
     let release: () => void = () => undefined;
     const ready = new Promise<void>((resolve) => (release = resolve));
     const s = setup();
-    const executor = new ProcessCheckExecutor({ environment: async () => ({ kind: 'unavailable', why: 'x' }), checkoutRoot: () => join(s.scratch, 'x'), dataDir: s.scratch, clones: new CheckClones({ root: s.clonesRoot }), processes: s.processes, ready, store: { baseCheck: () => undefined } });
+    const executor = new ProcessCheckExecutor({ environment: async () => ({ kind: 'unavailable', why: 'x' }), checkoutRoot: () => join(s.scratch, 'x'), dataDir: s.scratch, clones: new CheckClones({ root: s.clonesRoot }), processes: s.processes, ready });
     let finished = false;
     const running = executor.run(s.request(['sh', '-c', 'true'])).then(() => (finished = true));
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -662,7 +668,7 @@ describe('processes a check leaves behind', () => {
   it('sweeps the runs of earlier checks when a run starts, leaving the runs in flight alone', async () => {
     const processes = new FakeProcesses();
     const s = setup({ processes, baseCheck: null });
-    await s.executor.run(s.request(['sh', '-c', 'exit 1']));
+    await s.executor.run(s.request(['sh', '-c', 'test ! -f agent.txt']));
     expect(processes.stale.length, 'one start sweep for the base run and one for the checkpoint run').toBe(2);
     expect(processes.ended.map((id) => processes.stale.flat().includes(id)), 'each run was in the live set during its own start sweep').toEqual([true, true]);
     expect(processes.stale[0]!.includes(processes.ended[1]!), 'the checkpoint run did not exist yet during the base start sweep').toBe(false);
@@ -932,7 +938,7 @@ describe('cancel and queue', () => {
     expect(alive(Number(readFileSync(pidFile, 'utf8').trim())), 'the child is gone').toBe(false);
   }, 20_000);
 
-  it('does not start the checkpoint run when the check is cancelled during the base run, and stores no base row', async () => {
+  it('does not start the checkpoint run when the check is cancelled while it waits for the base job, which goes on for the swarm', async () => {
     const s = setup({ baseCheck: null });
     const pidFile = join(s.scratch, 'pid');
     const running = s.executor.run(s.request(sleeping(pidFile)));
@@ -941,6 +947,10 @@ describe('cancel and queue', () => {
     const result = await running;
     expect([result.checkpoint.outcome, result.checkpoint.notRunReason, result.base], 'the checkpoint run did not run and no base record is returned').toEqual(['not_run', 'the check was cancelled', undefined]);
     expect(s.launches.length, 'only the base run was launched').toBe(1);
+    const pid = Number(readFileSync(pidFile, 'utf8').trim());
+    expect(alive(pid), 'the base job belongs to the swarm and is not stopped by the cancel of one check').toBe(true);
+    await Promise.all(bases.splice(0).map((job) => job.shutdown()));
+    expect(alive(pid), 'it ends with the base checks').toBe(false);
   }, 20_000);
 
   it('queues checks beyond the limit and lets a cancel drop one that never started', async () => {

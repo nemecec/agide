@@ -56,6 +56,7 @@ export class SwarmReviewFacts implements ReviewSwarmFacts {
       goal: status.goal,
       ...(defaultTarget === undefined ? {} : { defaultTarget }),
       ...(repository === undefined ? {} : { repository }),
+      ...(status.definition.purpose === undefined ? {} : { purpose: status.definition.purpose }),
       agents: status.definition.agents.map((spec) => {
         const agent = status.agents.find((candidate) => candidate.name === spec.name);
         return { name: spec.name, stage: spec.stage, workspace: spec.workspace, state: agent?.state ?? 'queued', task: spec.prompt, owns: spec.owns };

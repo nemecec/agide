@@ -10,19 +10,18 @@ const changesetRef = { changesetId: changesetIdSchema };
 const hashSchema = z.string().regex(/^[0-9a-f]{64}$/, 'a SHA-256 hash in hex');
 const commitSchema = z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/, 'a full git object id');
 const basePair = { swarmId, commitId: commitSchema, policyHash: hashSchema };
+/** A repository path or a base ref has no control character (C0, DEL and C1). */
+const isControl = (code: number): boolean => code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+const withoutControl = (text: string): boolean => [...text].every((character) => !isControl(character.codePointAt(0) ?? 0));
 /** A branch, tag, abbreviated id or full id for the app to resolve in a repository; a ref never starts with a dash, so it cannot read as an option of git. */
 const baseRefSchema = z
   .string()
   .min(1)
   .max(200)
-  .refine((ref) => !ref.startsWith('-'), 'a ref does not start with a dash');
-/** A repository path of at most 4,096 characters with no control character (C0, DEL and C1); the handler also requires it to be absolute. */
-const isControl = (code: number): boolean => code <= 0x1f || (code >= 0x7f && code <= 0x9f);
-const repositoryPathSchema = z
-  .string()
-  .min(1)
-  .max(4_096)
-  .refine((path) => [...path].every((character) => !isControl(character.codePointAt(0) ?? 0)), 'a path without control characters');
+  .refine((ref) => !ref.startsWith('-'), 'a ref does not start with a dash')
+  .refine(withoutControl, 'a ref without control characters');
+/** A repository path of at most 4,096 characters; the handler also requires it to be absolute. */
+const repositoryPathSchema = z.string().min(1).max(4_096).refine(withoutControl, 'a path without control characters');
 const threadId = z.string().regex(THREAD_ID_PATTERN, "'th_' and 12 lower-case hex characters");
 const messageId = z.string().regex(MESSAGE_ID_PATTERN, "'tm_' and 12 lower-case hex characters");
 const threadBody = z.string().min(1).max(EDITOR_LIMITS.userMessageMaxChars);

@@ -4,8 +4,11 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { CoordError, type AppLeases } from '../../coord/types';
 import { IsolationError, type AgentEnvironment, type PtyCommand } from '../../isolation/types';
+import type { BaseChecks, BaseRun, BaseRunner, BaseRunRequest, BaseVerdict } from '../base/types';
+import { removeCommittedReports } from '../reports/readReports';
+import { failuresOf, summaryOf, type Baseline, type CheckReports, type CompareToBaseline, type ParsedRun, type ReportReader, type TestRef } from '../reports/types';
 import type { ChangesetId, CheckRecord } from '../schemas';
-import type { ChangesetStore, CheckExecutor, CheckOutcomeSet, CheckRequest } from '../types';
+import { ReviewError, type CheckExecutor, type CheckOutcomeSet, type CheckRequest, type TestRunStore } from '../types';
 import { readProjectFacts } from './cacheTools';
 import { CloneError, type CloneService, type RunClones } from './CheckClones';
 import { checkEnvironment, droppedNames } from './checkEnv';
@@ -42,7 +45,6 @@ export interface CheckExecutorDeps {
   readonly checkoutRoot: (swarmId: string, runId: string) => string;
   /** The directory the review writes under (patches, check logs); log paths are stored relative to it. */
   readonly dataDir: string;
-  readonly store: Pick<ChangesetStore, 'baseCheck'>;
   readonly maxConcurrent?: () => number;
   /**
    * The cache clones of confined checks: each run gets its own clone of the cache subtrees of its tools, the only
@@ -58,6 +60,20 @@ export interface CheckExecutorDeps {
   readonly processes: CheckProcesses;
   /** Resolves when the work that has to precede every run is done, such as the sweep of what a killed app left. */
   readonly ready?: Promise<unknown>;
+  /**
+   * The base jobs. A check waits for the job of its pair of base commit and policy before it takes a slot, asks for one when the
+   * pair has no green result, and compares with the base that the verdict names; the job runs the base through `runBase`. Without
+   * it a check has no base to compare with.
+   */
+  readonly bases?: BaseChecks;
+  /** Reads the test reports of a run that ended by itself, after its processes are ended; a policy with report sources and no reader reads none. */
+  readonly reports?: ReportReader;
+  /** The failing sets of a checkpoint run against the baseline of its pair (`compareToBaseline`). */
+  readonly compare?: CompareToBaseline;
+  /** The failing tests of the base runs, for the text of the tests that the base fails. */
+  readonly tests?: Pick<TestRunStore, 'testFailures'>;
+  /** Removes the report files that a checkout holds before any process of the run exists; defaults to `removeCommittedReports`. */
+  readonly removeReports?: typeof removeCommittedReports;
   /** Directories a check may write besides its checkout, for example a temporary directory. */
   readonly writeDirs?: () => readonly string[];
   /**
@@ -75,15 +91,35 @@ const TAIL_CHARACTERS = 8_000;
 const DEFAULT_DISK_MIB = 2_048;
 const DISK_RESOURCE = 'disk-home';
 
+/** The fields of a request that a run reads: a checkpoint check and a base run of a job both have them. */
+type RunSpec = Pick<CheckRequest, 'swarmId' | 'commonDir' | 'policyHash' | 'policy' | 'rerunOf'>;
+
 /** One run with what the comparison needs to know about it. */
 interface Run {
   readonly record: CheckRecord;
   /** A failure whose output holds a word that tests print too; the base run has to fail the same way to make it an environment problem. */
   readonly unconfirmed: EnvironmentPattern | undefined;
-  readonly output: string;
+  /** The parsed reports of a run that ended by itself and wrote a result: the cases stay in memory. */
+  readonly tests?: ParsedRun;
+  /** The list file of the cases, relative to the data directory; null when none is written. */
+  readonly listPath?: string | null;
 }
 
-const plain = (record: CheckRecord, output = ''): Run => ({ record, unconfirmed: undefined, output });
+const plain = (record: CheckRecord): Run => ({ record, unconfirmed: undefined });
+
+/** What a check knows of the base after the job of its pair has ended. */
+interface BaseSide {
+  readonly record: CheckRecord;
+  readonly baseline: Baseline | undefined;
+  /** The base rows of the job, in run order. */
+  readonly checkIds: readonly string[];
+}
+
+const refusedRun = (sources: CheckReports, refusal: string): ParsedRun => ({ source: sources.junit.length > 0 ? 'junit' : 'libtest', status: 'refused', refusal: refusal.slice(0, 300), files: 0, bytes: 0, executed: 0, passed: 0, failed: 0, skipped: 0, cases: [] });
+
+const REMOVAL_FAILED = 'the report files of the commit could not be removed, so the reports of this run are not read';
+const READ_FAILED = 'the test reports of this run could not be read';
+const PROCESSES_REMAIN = 'a process of the check may be running, so the reports of this run are not read';
 
 const logName = (changesetId: ChangesetId | null, commitId: string): string => changesetId ?? `base-${commitId.slice(0, 12)}`;
 
@@ -102,19 +138,13 @@ const NO_BOOKING: Booking = { release: () => undefined };
 const QUEUED = Symbol('queued');
 
 /**
- * Only a green base result is reused. A red one is run again with every capture, so that a base that was red for a
- * reason that is gone (a port a survivor held, a service that was down) can turn green, and the alert for it ends.
- */
-const reusable = (stored: CheckRecord | undefined): stored is CheckRecord => stored?.outcome === 'passed';
-
-/**
  * Runs the check command of the base policy in a fresh checkout of the checkpoint, through the isolation provider's
  * `toolCommand`, with a scrubbed environment, a timeout and a capped log (0040 section 6). A failed or timed-out check
  * is a result, not an error; the rules turn it into a reason.
  */
-export class ProcessCheckExecutor implements CheckExecutor {
+export class ProcessCheckExecutor implements CheckExecutor, BaseRunner {
   private readonly active = new Map<ChangesetId, Active>();
-  private readonly waiting: { resolve: (granted: boolean) => void; changesetId: ChangesetId }[] = [];
+  private readonly waiting: { resolve: (granted: boolean) => void; changesetId: ChangesetId | null }[] = [];
   /** Run ids in flight: the start sweep leaves their processes alone. */
   private readonly live = new Set<string>();
   private running = 0;
@@ -124,41 +154,135 @@ export class ProcessCheckExecutor implements CheckExecutor {
   async run(request: CheckRequest): Promise<CheckOutcomeSet> {
     const state: Active = { cancelled: false, running: undefined, abort: new AbortController() };
     this.active.set(request.changesetId, state);
+    const cancelled = (why: string): CheckOutcomeSet => ({ checkpoint: this.notRun(request, 'checkpoint', request.checkpointCommit, request.changesetId, why) });
     try {
       await this.deps.ready?.catch(() => undefined);
-      if (!(await this.acquire(request.changesetId))) return { checkpoint: this.notRun(request, 'checkpoint', request.checkpointCommit, request.changesetId, 'the check was cancelled') };
-      try {
-        if (request.policy.check === undefined) return { checkpoint: this.notRun(request, 'checkpoint', request.checkpointCommit, request.changesetId, 'the policy has no check command') };
-        const booking = await this.book(state);
-        if (typeof booking === 'string') return { checkpoint: this.notRun(request, 'checkpoint', request.checkpointCommit, request.changesetId, booking) };
-        try {
-          // The base run comes first, once for a pair of base commit and policy: its verdict does not depend on this capture's checkpoint run, and a green stored result makes every later failure of a checkpoint a plain check.failed.
-          const base = await this.baseRun(request, state);
-          if (state.cancelled) return { checkpoint: this.notRun(request, 'checkpoint', request.checkpointCommit, request.changesetId, 'the check was cancelled') };
-          const checkpoint = await this.runTarget(request, 'checkpoint', request.checkpointCommit, request.changesetId, state);
-          return this.compared(checkpoint, base);
-        } finally {
-          booking.release();
-        }
-      } finally {
-        this.release();
-      }
+      if (request.policy.check === undefined) return cancelled('the policy has no check command');
+      if (state.cancelled) return cancelled('the check was cancelled');
+      // The wait for the base job comes before the slot: a check that held a slot while it waited would keep the job from running when there is one slot.
+      const base = await this.baseOf(request, state);
+      if (state.cancelled) return cancelled('the check was cancelled');
+      const checkpoint = await this.inSlot(request.changesetId, state, undefined, () => this.runTarget(request, 'checkpoint', request.checkpointCommit, request.changesetId, state));
+      return typeof checkpoint === 'string' ? cancelled(checkpoint) : this.compared(checkpoint, base);
     } finally {
       this.active.delete(request.changesetId);
     }
   }
 
-  private async baseRun(request: CheckRequest, state: Active): Promise<Run> {
-    const stored = this.deps.store.baseCheck(request.baseCommit, request.policyHash);
-    return reusable(stored) ? plain(stored) : this.runTarget(request, 'base', request.baseCommit, null, state);
+  /**
+   * The check on the base commit for a base job (`BaseChecks` runs it through this seam): the rules of a checkpoint run, a check slot
+   * ahead of the checkpoint runs that wait, and no changeset. The row is `not_run` when the signal ends the run.
+   */
+  async runBase(request: BaseRunRequest, signal: AbortSignal): Promise<BaseRun> {
+    const state: Active = { cancelled: false, running: undefined, abort: new AbortController() };
+    const stop = (): void => {
+      state.cancelled = true;
+      state.abort.abort();
+      state.running?.cancel();
+    };
+    if (signal.aborted) stop();
+    else signal.addEventListener('abort', stop, { once: true });
+    const notRun = (why: string): BaseRun => ({ check: this.notRun(request, 'base', request.commitId, null, why) });
+    try {
+      await this.deps.ready?.catch(() => undefined);
+      if (state.cancelled) return notRun('the check was cancelled');
+      const run = await this.inSlot(null, state, signal, () => this.runTarget(request, 'base', request.commitId, null, state));
+      if (typeof run === 'string') return notRun(run);
+      return run.tests === undefined ? { check: run.record } : { check: run.record, tests: run.tests };
+    } finally {
+      signal.removeEventListener('abort', stop);
+    }
   }
 
-  /** Both runs fail with a word that tests print as well, and the base fails with it too: the environment is broken, and neither run tested the code. */
-  private compared(checkpoint: Run, base: Run): CheckOutcomeSet {
+  /** Runs `work` with a check slot and the booking of its disk; the reason when the check is cancelled before it has both. */
+  private async inSlot<T>(owner: ChangesetId | null, state: Active, signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T | string> {
+    if (!(await this.acquire(owner, signal))) return 'the check was cancelled';
+    try {
+      const booking = await this.book(state);
+      if (typeof booking === 'string') return booking;
+      try {
+        return await work();
+      } finally {
+        booking.release();
+      }
+    } finally {
+      this.release();
+    }
+  }
+
+  /**
+   * The base of a checkpoint run, once the job of its pair has ended (0045 sections 3.2 and 4.3). The pair has a job when its
+   * verdict is green or a job is open; otherwise the check asks for one with the trigger `capture`, and a repeat of a checkpoint
+   * run reads the verdict of the first run and asks for none. A job that ends `cancelled` with no job after it that has a result
+   * (the swarm that asked for it let go) is asked for once more. A job that cannot be asked for, or that ended without a result, is
+   * a base that did not run.
+   */
+  private async baseOf(request: CheckRequest, state: Active): Promise<BaseSide | undefined> {
+    const { bases } = this.deps;
+    if (bases === undefined) return undefined;
+    const { baseCommit, policyHash } = request;
+    const ask = (): void => void bases.request({ swarmId: request.swarmId, commonDir: request.commonDir, commitId: baseCommit, policyHash, policy: request.policy, trigger: 'capture' });
+    let cancelled = false;
+    let resulted = false;
+    const stopWatching = bases.subscribe((job) => {
+      if (job.commitId !== baseCommit || job.policyHash !== policyHash) return;
+      if (job.state === 'cancelled') cancelled = true;
+      else if (job.state === 'green' || job.state === 'red' || job.state === 'not_run') resulted = true;
+    });
+    try {
+      const known = bases.verdict(baseCommit, policyHash);
+      if (request.rerunOf === undefined && known.state !== 'green' && known.state !== 'pending') ask();
+      let verdict = await bases.await(baseCommit, policyHash, state.abort.signal);
+      if (request.rerunOf === undefined && cancelled && !resulted && !state.abort.signal.aborted) {
+        ask();
+        verdict = await bases.await(baseCommit, policyHash, state.abort.signal);
+      }
+      return this.sideOf(request, verdict);
+    } catch (error) {
+      const why = error instanceof ReviewError ? `the base check could not be asked for: ${error.message}` : 'the base check could not be asked for';
+      return { record: this.notRun(request, 'base', baseCommit, null, why), baseline: undefined, checkIds: [] };
+    } finally {
+      stopWatching();
+    }
+  }
+
+  private sideOf(request: CheckRequest, verdict: BaseVerdict): BaseSide {
+    const record = verdict.check ?? this.notRun(request, 'base', request.baseCommit, null, 'the base check did not run');
+    return { record, baseline: verdict.baseline, checkIds: verdict.job?.checkIds ?? [] };
+  }
+
+  /**
+   * The outcome of a checkpoint run with the base of its job. Both runs fail with a word that tests print as well, and the base
+   * fails with it too (the end of its output is on its row): the environment is broken, and neither run tested the code.
+   */
+  private compared(checkpoint: Run, base: BaseSide | undefined): CheckOutcomeSet {
     const problem = checkpoint.unconfirmed;
-    if (problem === undefined || base.record.outcome !== 'failed' || !problem.pattern.test(base.output)) return { checkpoint: checkpoint.record, base: base.record };
-    const notRun = (run: Run): CheckRecord => ({ ...run.record, outcome: 'not_run', notRunReason: environmentNotRunReason(problem, { sameOnBase: true }).slice(0, 500) });
-    return { checkpoint: notRun(checkpoint), base: notRun(base) };
+    if (base !== undefined && problem !== undefined && (base.record.outcome === 'failed' || base.record.outcome === 'timed_out') && problem.pattern.test(base.record.outputTail ?? '')) {
+      const notRun = (record: CheckRecord): CheckRecord => {
+        const { tests: _tests, ...rest } = record;
+        return { ...rest, outcome: 'not_run', notRunReason: environmentNotRunReason(problem, { sameOnBase: true }).slice(0, 500) };
+      };
+      return { checkpoint: notRun(checkpoint.record), base: notRun(base.record) };
+    }
+    const outcome: CheckOutcomeSet = { checkpoint: checkpoint.record, ...(base === undefined ? {} : { base: base.record }) };
+    const { tests } = checkpoint;
+    if (tests === undefined) return outcome;
+    const sets = this.deps.compare !== undefined && (tests.status === 'parsed' || tests.status === 'partial') ? this.deps.compare(tests, base?.baseline, this.baseFailures(base)) : undefined;
+    return {
+      ...outcome,
+      ...(sets === undefined ? {} : { failures: sets }),
+      ...(base?.baseline === undefined ? {} : { baseline: base.baseline }),
+      testRun: { failures: failuresOf(tests), listPath: checkpoint.listPath ?? null },
+    };
+  }
+
+  /** The failing tests of every run of the job, by key, with the text the base reported. */
+  private baseFailures(base: BaseSide | undefined): ReadonlyMap<string, TestRef> {
+    const failures = new Map<string, TestRef>();
+    for (const id of base?.checkIds ?? []) {
+      for (const failure of this.deps.tests?.testFailures(id) ?? []) failures.set(failure.key, { key: failure.key, suite: failure.suite, name: failure.name, message: failure.message });
+    }
+    return failures;
   }
 
   async cancel(changesetId: ChangesetId): Promise<void> {
@@ -207,14 +331,33 @@ export class ProcessCheckExecutor implements CheckExecutor {
     }
   }
 
-  /** True when a slot was granted; false when the check was cancelled while it waited. */
-  private async acquire(changesetId: ChangesetId): Promise<boolean> {
+  /**
+   * True when a slot is granted; false when the check is cancelled while it waits. A base run (no changeset) goes behind the base
+   * runs that wait and in front of the checkpoint runs, and is dropped from the queue when its signal aborts.
+   */
+  private acquire(changesetId: ChangesetId | null, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted === true) return Promise.resolve(false);
     const limit = Math.max(1, this.deps.maxConcurrent?.() ?? 1);
     if (this.running < limit && this.waiting.length === 0) {
       this.running++;
-      return true;
+      return Promise.resolve(true);
     }
-    return new Promise<boolean>((resolve) => this.waiting.push({ resolve, changesetId }));
+    return new Promise<boolean>((resolve) => {
+      const entry = { resolve, changesetId };
+      const behind = changesetId === null ? this.waiting.findIndex((other) => other.changesetId !== null) : -1;
+      if (behind < 0) this.waiting.push(entry);
+      else this.waiting.splice(behind, 0, entry);
+      signal?.addEventListener(
+        'abort',
+        () => {
+          const queued = this.waiting.indexOf(entry);
+          if (queued < 0) return;
+          this.waiting.splice(queued, 1);
+          resolve(false);
+        },
+        { once: true },
+      );
+    });
   }
 
   private release(): void {
@@ -233,7 +376,7 @@ export class ProcessCheckExecutor implements CheckExecutor {
     return (this.deps.now?.() ?? new Date()).toISOString();
   }
 
-  private record(request: CheckRequest, target: 'checkpoint' | 'base', commitId: string, changesetId: ChangesetId | null, fields: Partial<CheckRecord> & Pick<CheckRecord, 'outcome'>, startedAt: string): CheckRecord {
+  private record(request: RunSpec, target: 'checkpoint' | 'base', commitId: string, changesetId: ChangesetId | null, fields: Partial<CheckRecord> & Pick<CheckRecord, 'outcome'>, startedAt: string): CheckRecord {
     return {
       id: this.id(),
       changesetId,
@@ -250,15 +393,16 @@ export class ProcessCheckExecutor implements CheckExecutor {
       truncated: false,
       startedAt,
       endedAt: this.stamp(),
+      ...(target === 'checkpoint' && request.rerunOf !== undefined ? { rerunOf: request.rerunOf } : {}),
       ...fields,
     };
   }
 
-  private notRun(request: CheckRequest, target: 'checkpoint' | 'base', commitId: string, changesetId: ChangesetId | null, why: string): CheckRecord {
+  private notRun(request: RunSpec, target: 'checkpoint' | 'base', commitId: string, changesetId: ChangesetId | null, why: string): CheckRecord {
     return this.record(request, target, commitId, changesetId, { outcome: 'not_run', notRunReason: why.slice(0, 500) }, this.stamp());
   }
 
-  private async runTarget(request: CheckRequest, target: 'checkpoint' | 'base', commitId: string, changesetId: ChangesetId | null, state: Active): Promise<Run> {
+  private async runTarget(request: RunSpec, target: 'checkpoint' | 'base', commitId: string, changesetId: ChangesetId | null, state: Active): Promise<Run> {
     const check = request.policy.check;
     if (check === undefined) return plain(this.notRun(request, target, commitId, changesetId, 'the policy has no check command'));
     const environment = await this.deps.environment(request.swarmId).catch((error: unknown) => ({ kind: 'unavailable' as const, why: (error as Error).message }));
@@ -273,12 +417,12 @@ export class ProcessCheckExecutor implements CheckExecutor {
   }
 
   private async execute(
-    request: CheckRequest,
+    request: RunSpec,
     target: 'checkpoint' | 'base',
     commitId: string,
     changesetId: ChangesetId | null,
     state: Active,
-    check: NonNullable<CheckRequest['policy']['check']>,
+    check: NonNullable<RunSpec['policy']['check']>,
     environment: Extract<CheckEnvironment, { kind: 'ready' }>,
     runId: string,
   ): Promise<Run> {
@@ -311,6 +455,9 @@ export class ProcessCheckExecutor implements CheckExecutor {
 
     // A private temporary directory next to the checkout: the only writable place besides the checkout and the run's cache clones, removed with them.
     const tempDirectory = `${checkout}-tmp`;
+    // A report that the commit holds must not read as a report of this run. The removal comes right after the checkout is made, before the temporary directory, the clones and the setup exist, so that no process of the run can swap a directory under it.
+    const sources = this.deps.reports === undefined || check.reports === undefined || (check.reports.junit.length === 0 && !check.reports.libtest) ? undefined : check.reports;
+    const removal = sources === undefined || sources.junit.length === 0 ? undefined : await this.removeReports({ checkout, tempDirectory, junit: sources.junit, signal: state.abort.signal });
     const ring = new OutputRing();
     const dropped = droppedNames(check.env);
     if (dropped.length > 0) notes.push(`note: check.env names that carry a credential never reach a check and were dropped: ${dropped.join(', ')}\n`);
@@ -325,6 +472,7 @@ export class ProcessCheckExecutor implements CheckExecutor {
     let clones: RunClones | undefined;
     let swept: SweepOutcome | undefined;
     let sweepFailed = false;
+    let parsed: ParsedRun | undefined;
     const keys: string[] = [];
     try {
       await mkdir(tempDirectory, { recursive: true, mode: 0o700 });
@@ -373,6 +521,13 @@ export class ProcessCheckExecutor implements CheckExecutor {
       } catch {
         sweepFailed = true;
       }
+      // The processes of the run are ended and the checkout exists: nothing writes while the reports are read. A base run that left processes behind is no base and its reports are of no use.
+      const disturbed = sweepFailed || (swept?.count ?? 0) > 0;
+      if (sources !== undefined && result?.kind === 'exited' && phase === 'command' && !(target === 'base' && disturbed)) {
+        if (removal !== undefined && !removal.complete) parsed = refusedRun(sources, removal.reason);
+        else if (sweepFailed || (swept?.remaining ?? 0) > 0) parsed = refusedRun(sources, PROCESSES_REMAIN);
+        else parsed = await this.readReports(sources, { checkout, tempDirectory, output: ring, signal: state.abort.signal });
+      }
       await this.removeCheckout(request, checkout);
       await rm(tempDirectory, { recursive: true, force: true });
       await clones?.remove();
@@ -389,11 +544,15 @@ export class ProcessCheckExecutor implements CheckExecutor {
     const outputPath = await this.writeLog(request.swarmId, logName(changesetId, commitId), runId, log);
     const common = { durationMs, outputPath, outputTail: (noteText + ring.tailText(Math.max(0, TAIL_CHARACTERS - noteText.length))).slice(0, TAIL_CHARACTERS), truncated: ring.truncated };
     const made = (fields: Partial<CheckRecord> & Pick<CheckRecord, 'outcome'>): CheckRecord => this.record(request, target, commitId, changesetId, { ...fields, ...common }, startedAt);
-    // A green base result is stored and reused for every later changeset on this commit: from a run that left processes behind, or whose processes could not be checked, it is no result.
-    const done = (record: CheckRecord, unconfirmed?: EnvironmentPattern): Run => {
+    // A green base result is reused for every later changeset on this commit: from a run that left processes behind, or whose processes could not be checked, it is no result.
+    const done = async (record: CheckRecord, unconfirmed?: EnvironmentPattern): Promise<Run> => {
       const reason = sweepFailed ? 'the processes the check may have left behind could not be looked for; the result is not used as the base' : 'the check left processes behind; they were ended and the result is not used as the base';
       const kept = leftovers && target === 'base' ? made({ outcome: 'not_run', notRunReason: reason.slice(0, 500) }) : record;
-      return { record: kept, unconfirmed, output: tail };
+      // The counts belong to a run that tested the code: a passed or failed one.
+      const tests = kept.outcome === 'passed' || kept.outcome === 'failed' ? parsed : undefined;
+      if (tests === undefined) return { record: kept, unconfirmed };
+      const listPath = target === 'checkpoint' && tests.cases.length > 0 ? await this.writeTestList(request.swarmId, logName(changesetId, commitId), runId, tests) : null;
+      return { record: { ...kept, tests: summaryOf(tests) }, unconfirmed, tests, listPath };
     };
     if (cloneFailure !== undefined) return done(made({ outcome: 'not_run', notRunReason: state.cancelled ? 'the check was cancelled' : cloneFailure.slice(0, 500) }));
     if (result === undefined || result.kind === 'cancelled') return done(made({ outcome: 'not_run', notRunReason: 'the check was cancelled' }));
@@ -414,7 +573,39 @@ export class ProcessCheckExecutor implements CheckExecutor {
     return environment.toolCommand({ key, cwd: checkout, argv, env, network, loopback, writeDirs: [...ownDirs, ...(this.deps.writeDirs?.() ?? [])] });
   }
 
-  private async removeCheckout(request: CheckRequest, checkout: string): Promise<void> {
+  /** Never throws: a removal that fails is an incomplete one, with a text that names no path. */
+  private async removeReports(input: Parameters<typeof removeCommittedReports>[0]): Promise<{ readonly complete: boolean; readonly reason: string }> {
+    try {
+      const removed = await (this.deps.removeReports ?? removeCommittedReports)(input);
+      return { complete: removed.complete, reason: removed.reason ?? REMOVAL_FAILED };
+    } catch {
+      return { complete: false, reason: REMOVAL_FAILED };
+    }
+  }
+
+  /** Never throws: a reader that fails is a refused read with a text that names no path. */
+  private async readReports(sources: CheckReports, input: { checkout: string; tempDirectory: string; output: OutputRing; signal: AbortSignal }): Promise<ParsedRun> {
+    try {
+      return await this.deps.reports!.read({ checkout: input.checkout, tempDirectory: input.tempDirectory, reports: sources, output: input.output.contents(), outputTruncated: input.output.truncated, signal: input.signal });
+    } catch {
+      return refusedRun(sources, READ_FAILED);
+    }
+  }
+
+  /** One JSON line for each case of a checkpoint run, readable by the owner only; relative to the data directory. */
+  private async writeTestList(swarmId: string, name: string, runId: string, run: ParsedRun): Promise<string | null> {
+    const relative = join('review', swarmId, `${name}.${runId}.tests.jsonl`);
+    const absolute = join(this.deps.dataDir, relative);
+    try {
+      await mkdir(dirname(absolute), { recursive: true, mode: 0o700 });
+      await writeFile(absolute, run.cases.map((test) => `${JSON.stringify(test)}\n`).join(''), { mode: 0o600 });
+      return relative;
+    } catch {
+      return null;
+    }
+  }
+
+  private async removeCheckout(request: RunSpec, checkout: string): Promise<void> {
     try {
       const git = await GuardedGit.open(request.commonDir, { ...(this.deps.exec === undefined ? {} : { exec: this.deps.exec }) });
       await git.text(['worktree', 'remove', '--force', '--', checkout]);

@@ -11,23 +11,33 @@ import { SqliteSessionStore } from '../../core/session/index';
 import { openStore } from '../../core/store/index';
 import { catalogueReason, FakeCheckExecutor, FakeRiskRules } from '../../core/review/fakes/fakes';
 import { captureFixture, policySnapshot } from '../../core/review/fakes/fixtures';
-import { REVIEW_COMMANDS, ReviewError, reviewPolicySchema, type CaptureResult, type CaptureService, type Reason } from '../../core/review/index';
+import type { BaseChecks } from '../../core/review/base/types';
+import { BASE_ALERT_ORIGIN, REVIEW_COMMANDS, ReviewError, reviewPolicySchema, type CaptureResult, type CaptureService, type Reason } from '../../core/review/index';
 import { repoDifferenceHash } from '../../core/review/capture/GitCaptureService';
+import type { SqliteChangesetStore } from '../../core/review/store/SqliteChangesetStore';
 import { DEFAULT_PROFILE_ID, FileProfileStore, profilePaths } from '../../core/profile/index';
 import { startAppModules, type AppModules } from '../appForTests';
 import type { SwarmModuleService } from './swarm';
 
-/** The first `lsof` of the process sweep waits `delayMs` when a test asks for it: the sweep runs `lsof` by its fixed path, so a test cannot put a slow one on the PATH. */
+/**
+ * The first `lsof` of the process sweep waits `delayMs` when a test asks for it: the sweep runs `lsof` by its fixed path, so a test cannot put a slow one on the PATH.
+ * A system without `lsof` (a minimal Linux image) answers an empty listing, so that the sweep reads as clean and a base check can end green; a system that has it answers as `lsof` does.
+ */
 const slowSweep = vi.hoisted(() => ({ delayMs: 0, used: false }));
 vi.mock('../../core/isolation/hostTools', async (importOriginal) => {
   const original = await importOriginal<typeof import('../../core/isolation/hostTools')>();
   const systemExecFile: typeof original.systemExecFile = (name, args, options, callback) => {
-    if (name === 'lsof' && slowSweep.delayMs > 0 && !slowSweep.used) {
-      slowSweep.used = true;
-      setTimeout(() => original.systemExecFile(name, args, options, callback), slowSweep.delayMs);
+    if (name !== 'lsof') {
+      original.systemExecFile(name, args, options, callback);
       return;
     }
-    original.systemExecFile(name, args, options, callback);
+    const answer = (): void => (existsSync(original.systemTool('lsof')) ? original.systemExecFile(name, args, options, callback) : callback(null, '', ''));
+    if (slowSweep.delayMs > 0 && !slowSweep.used) {
+      slowSweep.used = true;
+      setTimeout(answer, slowSweep.delayMs);
+      return;
+    }
+    answer();
   };
   return { ...original, systemExecFile };
 });
@@ -542,6 +552,8 @@ describe('review module in the real module graph', () => {
     const capturing = (
       results: {
         resumed?: readonly CaptureResult[];
+        /** The pending captures are found when this settles. */
+        resumeAfter?: Promise<void>;
         captured?: CaptureResult | ((subject: Extract<Parameters<CaptureService['capture']>[0], { kind: 'swarm-agent' }>, call: number) => CaptureResult);
         prepare?: () => Promise<never>;
         repoReasons?: readonly Reason[];
@@ -559,7 +571,10 @@ describe('review module in the real module graph', () => {
           if (typeof plan === 'function') return given.kind === 'swarm-agent' ? plan(given, calls.length) : { kind: 'no-change' };
           return plan ?? { kind: 'no-change' };
         },
-        resumePending: async () => results.resumed ?? [],
+        resumePending: async () => {
+          await results.resumeAfter;
+          return results.resumed ?? [];
+        },
         compareRepo: async () => results.repoReasons ?? [],
         acceptRepoChange: async (swarmId, expectedHash) => {
           if (results.refuseAccept === true) throw new ReviewError('refused', 'the repository changed again since the alert; look at the new change first');
@@ -604,6 +619,26 @@ describe('review module in the real module graph', () => {
         ['alert', 'review:repo:sw1'],
         ['failure', 'review:capture:sw1:helper'],
       ]);
+    });
+
+    it('lets go of the jobs of a swarm that had ended only after the captures that the last quit left pending are stored', async () => {
+      const { service } = capturing({ captured: { kind: 'no-change' } });
+      const running = await connected(service);
+      const released: string[] = [];
+      const bases = { release: async (id: string) => void released.push(id), subscribe: () => () => undefined, verdict: () => ({ state: 'unknown' }), shutdown: async () => undefined } as unknown as BaseChecks;
+      running.services.review.connect({ bases });
+      const started = (await invoke('swarm_start', { definition: definition(repository()) })) as { ok: boolean; value: { swarmId: string } };
+      const swarmId = started.value.swarmId;
+      await until(() => (released.length > 0 ? released : undefined), 'the end of the swarm to let go of its jobs');
+      released.length = 0;
+      let openPending!: () => void;
+      const pending = capturing({ resumeAfter: new Promise<void>((resolve) => (openPending = resolve)) });
+      running.services.review.connect({ bases, capture: pending.service });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(released, 'the pending captures are not stored yet, so the swarm may have a changeset that waits for its check').toEqual([]);
+      openPending();
+      await until(() => (released.length > 0 ? released : undefined), 'the swarm that ended to let go');
+      expect(released, 'the sweep looked at the ended swarm once the pending captures were stored').toEqual([swarmId]);
     });
 
     it('captures a worktree agent when its run ends, and posts the failure of that capture', async () => {
@@ -771,6 +806,305 @@ describe('review module in the real module graph', () => {
       expect(started.value.warnings.some((warning) => warning.includes('the policy file is not readable')), 'the start result carries the cause').toBe(true);
       const item = running.services.inbox.list({ kinds: ['failure'] })[0];
       expect(item?.message, 'the inbox names the review step and the cause').toContain('the policy file is not readable');
+    });
+  });
+
+  describe('base checks', () => {
+    const baseRepository = (check: readonly string[], reports?: { readonly junit: readonly string[] }) => {
+      const repo = join(taskBase, 'repo');
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, env: { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't.invalid', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't.invalid' }, encoding: 'utf8' }).trim();
+      mkdirSync(join(repo, '.agide'), { recursive: true });
+      git('init', '-q', '-b', 'main');
+      writeFileSync(join(repo, 'a.txt'), 'one\n');
+      writeFileSync(join(repo, '.agide', 'review-policy.json'), JSON.stringify({ version: 1, check: { command: check, ...(reports === undefined ? {} : { reports }) } }));
+      git('add', '-A');
+      git('commit', '-q', '-m', 'base');
+      return { repo, git, head: git('rev-parse', 'HEAD') };
+    };
+    const startSwarm = async (repo: string): Promise<string> => {
+      const started = (await invoke('swarm_start', { definition: { version: 1, goal: 'base checks', repository: { path: repo, base: 'main' }, budget: { usdTotal: 2 }, agents: [{ name: 'worker', workspace: 'worktree', prompt: '/sleep 600\n/text done' }] } })) as { ok: boolean; value: { swarmId: string } };
+      expect(started.ok, 'the swarm started').toBe(true);
+      return started.value.swarmId;
+    };
+    /** The order of the base job states and the agent states on the app event bus: `base <state> <job> <commit>` and `agent <state>`. */
+    const watched = (running: AppModules): string[] => {
+      const seen: string[] = [];
+      running.events.onAny((event) => {
+        if (event.type === 'review.base_changed') seen.push(`base ${event.state} ${event.jobId.slice(5, 9)} ${event.commitId.slice(0, 7)} ${event.policyHash.slice(0, 7)}`);
+        if (event.type === 'swarm.agent_changed') seen.push(`agent ${event.state}`);
+      });
+      return seen;
+    };
+    const reached = (seen: readonly string[], prefix: string): boolean => seen.some((entry) => entry.startsWith(prefix));
+    /** The number of different jobs that have a state in `seen`. */
+    const jobsWith = (seen: readonly string[], state: string): number => new Set(seen.filter((entry) => entry.startsWith(`base ${state} `)).map((entry) => entry.split(' ')[2])).size;
+    const untilJobs = async (seen: readonly string[], state: string, count: number): Promise<void> => {
+      try {
+        await until(() => (jobsWith(seen, state) >= count ? true : undefined), `${count} jobs of the state ${state}`);
+      } catch (error) {
+        throw new Error(`${(error as Error).message}; seen: ${seen.join(' | ')}`);
+      }
+    };
+
+    it('queues the job of the base before the first agent launches, runs the check on the base commit, and shows the result through the commands', async () => {
+      const { repo, head } = baseRepository(['true']);
+      app = await startAppModules({ dataDir: dir });
+      const seen = watched(app);
+      const swarmId = await startSwarm(repo);
+      await until(() => reached(seen, 'base green'), 'the base job to end');
+      expect(seen.findIndex((entry) => entry.startsWith('base queued')), 'the job is queued before an agent runs').toBeLessThan(seen.indexOf('agent running'));
+      expect(await invoke('review_base_verdict', { repository: repo, base: 'main' }), 'the stored verdict of the base commit, found through the repository path').toMatchObject({
+        ok: true,
+        value: [{ state: 'green', job: { commitId: head, trigger: 'swarm_start', state: 'green' } }],
+      });
+      expect(await invoke('review_base_status', { swarmId }), 'the swarm lists its base').toMatchObject({
+        ok: true,
+        value: { swarmId, pairs: [{ commitId: head, use: 'swarm', state: 'green', job: { trigger: 'swarm_start', state: 'green' }, tests: null, baseline: 'none' }] },
+      });
+    });
+
+    it('lets a capture wait for the job of its pair with the only check slot held by that job, runs no base of its own, and queues no job for the merge of an agent that ended', async () => {
+      const gate = join(taskBase, 'gate');
+      const { repo, head } = baseRepository(['sh', '-c', `until test -f ${gate}; do sleep 0.05; done`]);
+      app = await startAppModules({ dataDir: dir });
+      app.services.profile.store.updateSettings(app.services.profile.id, { review: { maxConcurrentChecks: 1 } } as never);
+      const seen = watched(app);
+      const swarmId = await startSwarm(repo);
+      await until(() => reached(seen, 'base running'), 'the base job to run');
+      const cwd = await until(() => app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).agents[0]?.cwd, 'the worktree');
+      writeFileSync(join(cwd, 'b.ts'), 'export const work = 1;\n');
+      const { store } = app.services.review;
+      const unit = await until(() => store.list({ swarmId })[0], 'the capture at the end of the agent');
+      expect(store.checks(unit.id).some((check) => check.outcome !== 'running'), 'the check of the capture waits for the job').toBe(false);
+      writeFileSync(gate, '');
+      const settled = await until(() => (['awaiting_human', 'accepted'].includes(store.get(unit.id)!.state) ? store.get(unit.id) : undefined), 'the pipeline');
+      expect(store.checks(unit.id)[0]?.outcome, 'the check ran against the green base').toBe('passed');
+      expect(seen.filter((entry) => entry.startsWith('base queued')), 'the capture asked for no job of its own').toHaveLength(1);
+      expect(reached(seen, 'base cancelled'), 'the end of the swarm left the job that the check waited for').toBe(false);
+      expect(await invoke('review_accept', { changesetId: unit.id, expectedHash: settled.contentHash, expectedRung: settled.rung, withoutReviewer: true }), 'the user accepts').toMatchObject({ ok: true });
+      expect(await invoke('swarm_merge', { swarmId, dryRun: false }), 'the merge runs').toMatchObject({ ok: true, value: { merged: [{ agent: 'worker' }] } });
+      expect(await invoke('review_base_verdict', { repository: repo, base: unit.checkpointCommit }), 'an agent that ended gets no job for its merged checkpoint').toMatchObject({ ok: true, value: [] });
+      expect(seen.filter((entry) => entry.startsWith('base queued')), 'the merge queued no job').toHaveLength(1);
+      expect(head, 'the job ran for the base of the swarm').toBe(unit.baseCommit);
+    });
+
+    it('posts the alert of a red base with the failing job and the fix, sends the same event to the renderer, and answers the commands of the alert', async () => {
+      const { repo, head } = baseRepository(['sh', '-c', 'exit 1']);
+      app = await startAppModules({ dataDir: dir });
+      const seen = watched(app);
+      const swarmId = await startSwarm(repo);
+      await until(() => reached(seen, 'base red'), 'the base job to end red');
+      const cwd = await until(() => app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).agents[0]?.cwd, 'the worktree');
+      writeFileSync(join(cwd, 'b.ts'), 'export const work = 1;\n');
+      const { store } = app.services.review;
+      const alert = await until(() => app!.services.inbox.list({ kinds: ['alert'] }).find((item) => item.origin === BASE_ALERT_ORIGIN), 'the alert of the red base');
+      expect(alert.message, 'the app text names the failing check').toContain('The check fails on the base commit, also on a second run');
+      expect(alert.payload, 'the payload names the pair and the job').toMatchObject({ swarmId, baseCommit: head, state: 'red', failing: null, canFix: true });
+      const policyHash = (alert.payload as { policyHash: string }).policyHash;
+      const pair = { swarmId, commitId: head, policyHash };
+      await untilJobs(seen, 'red', 2);
+
+      const draft = (await invoke('review_base_fix_draft', pair)) as { ok: boolean; value: { definition: { goal: string; purpose: unknown; repository: unknown } } };
+      expect(draft, 'the user gets a draft for the red base').toEqual({ ok: true, value: expect.anything() });
+      expect([draft.value.definition.purpose, draft.value.definition.repository, draft.value.definition.goal.includes('exit 1')], 'the draft of the fix swarm').toEqual([{ kind: 'base_fix', commitId: head, policyHash }, { path: repo, base: head }, true]);
+      app.services.profile.store.updateSettings(app.services.profile.id, { permissions: { defaultMode: 'plan', network: { bashSandbox: false, allow: [], deny: [] }, trustAppCreatedFolders: false } } as never);
+      expect(await invoke('review_base_fix_draft', pair), 'the draft starts in the mode that the profile starts sessions in').toMatchObject({ ok: true, value: { definition: { permissionMode: 'plan' } } });
+      expect(await invoke('review_base_fix_draft', { ...pair, swarmId: 'sw-gone' }), 'a swarm that does not exist').toMatchObject({ ok: false, error: { code: 'not_found' } });
+
+      const again = (await invoke('review_base_rerun', pair)) as { ok: boolean; value: { trigger: string } };
+      expect([again.ok, again.value.trigger], 'the user queued a new job').toEqual([true, 'user']);
+      await untilJobs(seen, 'red', 3);
+
+      expect(await invoke('review_base_verdict', { repository: 'relative/path' }), 'a path that is not absolute').toMatchObject({ ok: false, error: { code: 'refused' } });
+      expect(await invoke('review_base_verdict', { repository: join(taskBase, 'nowhere') }), 'a path that is no repository holds no job').toMatchObject({ ok: true, value: [] });
+      expect(await invoke('review_base_verdict', { repository: dir }), 'a directory that is no repository').toMatchObject({ ok: true, value: [] });
+      expect(await invoke('review_base_verdict', { repository: repo, base: 'no-such-branch' }), 'a base that names no commit').toMatchObject({ ok: false, error: { code: 'not_found' } });
+      const session: Caller = { kind: 'mcp', sessionId: 'session-any', folderId: 'folder' };
+      for (const [id, input] of [['review_base_verdict', { repository: repo }], ['review_base_rerun', pair], ['review_base_fix_draft', pair]] as const) {
+        expect(await invoke(id, input, session), `${id} is the user's command`).toMatchObject({ ok: false, error: { code: 'not_found' } });
+      }
+      await until(() => (['awaiting_human', 'accepted'].includes(store.list({ swarmId })[0]?.state ?? '') ? true : undefined), 'the pipeline of the changeset to end, so no reviewer checkout is left');
+    });
+
+    it('stores the failing tests of a check run from the report of the policy, with the failure sets against the baseline of the base job', async () => {
+      const report = '<testsuite name="s" tests="1" failures="1"><testcase classname="c" name="t"><failure message="boom"/></testcase></testsuite>';
+      const { repo, head } = baseRepository(['sh', '-c', `printf '%s' '${report}' > junit.xml; exit 1`], { junit: ['junit.xml'] });
+      app = await startAppModules({ dataDir: dir });
+      const seen = watched(app);
+      const swarmId = await startSwarm(repo);
+      await until(() => reached(seen, 'base red'), 'the base job to end red');
+      const cwd = await until(() => app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).agents[0]?.cwd, 'the worktree');
+      writeFileSync(join(cwd, 'b.ts'), 'export const work = 1;\n');
+      const store = app.services.review.store as SqliteChangesetStore;
+      const unit = await until(() => store.list({ swarmId })[0], 'the capture at the end of the agent');
+      const check = await until(() => store.checks(unit.id).find((candidate) => candidate.outcome !== 'running'), 'the check');
+      expect([check.outcome, check.tests?.status, check.tests?.failed], 'the run read its report').toEqual(['failed', 'parsed', 1]);
+      expect(store.testFailures(check.id)[0], 'the failing test is stored with the run').toMatchObject({ suite: 'c', name: 't' });
+      expect(store.failureSets(check.id), 'the failure is one that the base has too').toMatchObject({ against: 'baseline', baselineState: 'red', new: [], known: [{ name: 't' }] });
+      expect(store.baseline(head, unit.policyHash)?.state, 'the baseline of the base job is stored').toBe('red');
+      await until(() => (['awaiting_human', 'accepted'].includes(store.get(unit.id)!.state) ? true : undefined), 'the pipeline of the changeset to end, so no reviewer checkout is left');
+    });
+
+    it('shows the run that decided the base job on the card when a later run of the same job failed', async () => {
+      const counter = join(taskBase, 'counter');
+      const { repo } = baseRepository(['sh', '-c', `n=$(cat '${counter}' 2>/dev/null || echo 0); echo $((n + 1)) > '${counter}'; test $((n % 3)) -ne 1`], { junit: ['junit.xml'] });
+      app = await startAppModules({ dataDir: dir });
+      const seen = watched(app);
+      const swarmId = await startSwarm(repo);
+      await until(() => reached(seen, 'base green'), 'the base job to end');
+      const cwd = await until(() => app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).agents[0]?.cwd, 'the worktree');
+      writeFileSync(join(cwd, 'b.ts'), 'export const work = 1;\n');
+      const { store } = app.services.review;
+      const unit = await until(() => store.list({ swarmId })[0], 'the capture at the end of the agent');
+      await until(() => (['awaiting_human', 'accepted'].includes(store.get(unit.id)!.state) ? true : undefined), 'the pipeline of the changeset');
+      expect(store.baseCheck(unit.baseCommit, unit.policyHash)?.outcome, 'the newest base row of the pair is the run that failed after the first run passed').toBe('failed');
+      const card = (await invoke('review_get', { changesetId: unit.id })) as { ok: boolean; value: { checks: { target: string; outcome: string }[] } };
+      expect(card.value.checks.filter((check) => check.target === 'base').map((check) => check.outcome), 'the card shows the run that decided the job').toEqual(['passed']);
+    });
+
+    it('keeps the run that decided the base job on the card while the user runs the base again', async () => {
+      const counter = join(taskBase, 'counter');
+      const { repo } = baseRepository(['sh', '-c', `n=$(cat '${counter}' 2>/dev/null || echo 0); echo $((n + 1)) > '${counter}'; case $n in 1) exit 1;; 0|2) exit 0;; *) sleep 600;; esac`], { junit: ['junit.xml'] });
+      app = await startAppModules({ dataDir: dir });
+      const seen = watched(app);
+      const swarmId = await startSwarm(repo);
+      await until(() => reached(seen, 'base green'), 'the base job to end');
+      const cwd = await until(() => app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).agents[0]?.cwd, 'the worktree');
+      writeFileSync(join(cwd, 'b.ts'), 'export const work = 1;\n');
+      const { store } = app.services.review;
+      const unit = await until(() => store.list({ swarmId })[0], 'the capture at the end of the agent');
+      await until(() => (['awaiting_human', 'accepted'].includes(store.get(unit.id)!.state) ? true : undefined), 'the pipeline of the changeset');
+      expect(await invoke('review_base_rerun', await pairOf(swarmId)), 'the user runs the base again').toMatchObject({ ok: true, value: { trigger: 'user' } });
+      await until(() => (jobsWith(seen, 'running') >= 2 ? true : undefined), 'the job of the user to run');
+      expect(store.baseCheck(unit.baseCommit, unit.policyHash)?.outcome, 'the newest base row of the pair is still the run that failed after the first run passed').toBe('failed');
+      const card = (await invoke('review_get', { changesetId: unit.id })) as { ok: boolean; value: { checks: { target: string; outcome: string }[] } };
+      expect(card.value.checks.filter((check) => check.target === 'base').map((check) => check.outcome), 'the card shows the run that decided the earlier job while the new job runs').toEqual(['passed']);
+    });
+
+    it('keeps the job that the capture of an agent waits for when the stop of the swarm ends that agent, and asks for no second job', async () => {
+      const gate = join(taskBase, 'gate');
+      const { repo } = baseRepository(['sh', '-c', `until test -f ${gate}; do sleep 0.05; done`]);
+      app = await startAppModules({ dataDir: dir });
+      app.services.profile.store.updateSettings(app.services.profile.id, { review: { maxConcurrentChecks: 1 } } as never);
+      const seen = watched(app);
+      const swarmId = await startSwarm(repo);
+      await until(() => reached(seen, 'base running'), 'the base job to run');
+      const cwd = await until(() => app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).agents[0]?.cwd, 'the worktree');
+      writeFileSync(join(cwd, 'b.ts'), 'export const work = 1;\n');
+      expect(await invoke('swarm_stop', { swarmId }), 'the user stops the swarm').toMatchObject({ ok: true });
+      const { store } = app.services.review;
+      const unit = await until(() => store.list({ swarmId })[0], 'the capture of the agent that the stop ended');
+      expect(reached(seen, 'base cancelled'), 'the stop ended the swarm before its agent, and the job that the capture waits for stays').toBe(false);
+      writeFileSync(gate, '');
+      await until(() => (['awaiting_human', 'accepted'].includes(store.get(unit.id)!.state) ? true : undefined), 'the pipeline of the changeset');
+      expect([store.checks(unit.id)[0]?.outcome, seen.filter((entry) => entry.startsWith('base queued')).length], 'the check ran against the job of the start, and no second job was queued').toEqual(['passed', 1]);
+    });
+
+    it('keeps the job that the capture of an agent waits for when the stop of the swarm ends an interrupted agent', async () => {
+      const gate = join(taskBase, 'gate');
+      const { repo } = baseRepository(['sh', '-c', `until test -f ${gate}; do sleep 0.05; done`]);
+      app = await startAppModules({ dataDir: dir });
+      app.services.profile.store.updateSettings(app.services.profile.id, { review: { maxConcurrentChecks: 1 } } as never);
+      const seen = watched(app);
+      const swarmId = await startSwarm(repo);
+      await until(() => reached(seen, 'base running'), 'the base job to run');
+      const cwd = await until(() => app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).agents[0]?.cwd, 'the worktree');
+      writeFileSync(join(cwd, 'b.ts'), 'export const work = 1;\n');
+      expect(await invoke('swarm_interrupt', { swarmId }), 'the user interrupts the agent').toMatchObject({ ok: true });
+      await until(() => (app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).agents[0]?.state === 'interrupted' ? true : undefined), 'the agent to be interrupted');
+      expect(await invoke('swarm_stop', { swarmId }), 'the user stops the swarm').toMatchObject({ ok: true });
+      const { store } = app.services.review;
+      const unit = await until(() => store.list({ swarmId })[0], 'the capture of the agent that the stop ended');
+      expect(reached(seen, 'base cancelled'), 'the job that the capture waits for stays').toBe(false);
+      writeFileSync(gate, '');
+      await until(() => (['awaiting_human', 'accepted'].includes(store.get(unit.id)!.state) ? true : undefined), 'the pipeline of the changeset');
+      expect([store.checks(unit.id)[0]?.outcome, seen.filter((entry) => entry.startsWith('base queued')).length], 'the check ran against the job of the start, and no second job was queued').toEqual(['passed', 1]);
+    });
+
+    /** The check command passes at its first run and waits at every later run. */
+    const passesOnceThenWaits = (): readonly string[] => {
+      const counter = join(taskBase, 'runs');
+      return ['sh', '-c', `n=$(cat '${counter}' 2>/dev/null || echo 0); echo $((n + 1)) > '${counter}'; if test $n -ge 1; then sleep 600; fi`];
+    };
+    const pairOf = async (swarmId: string): Promise<{ swarmId: string; commitId: string; policyHash: string }> => {
+      const status = (await invoke('review_base_status', { swarmId })) as { value: { pairs: { commitId: string; policyHash: string }[] } };
+      return { swarmId, commitId: status.value.pairs[0]!.commitId, policyHash: status.value.pairs[0]!.policyHash };
+    };
+    const pairStates = async (swarmId: string): Promise<string | undefined> => ((await invoke('review_base_status', { swarmId })) as { value?: { pairs: { state: string }[] } }).value?.pairs[0]?.state;
+    /** Polls the pair for a while and says whether it was `pending` every time. */
+    const staysPending = async (swarmId: string): Promise<string[]> => {
+      const states: string[] = [];
+      for (let i = 0; i < 12; i++) {
+        states.push((await pairStates(swarmId)) ?? 'none');
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      return states;
+    };
+
+    it('keeps the job that the user asked for with run base again when the swarm stops', async () => {
+      const { repo } = baseRepository(passesOnceThenWaits());
+      app = await startAppModules({ dataDir: dir });
+      const seen = watched(app);
+      const swarmId = await startSwarm(repo);
+      await until(() => reached(seen, 'base green'), 'the first job to end green');
+      expect(await invoke('review_base_rerun', await pairOf(swarmId)), 'the user runs the base again').toMatchObject({ ok: true, value: { trigger: 'user' } });
+      await until(() => reached(seen, 'base running') && jobsWith(seen, 'running') >= 2 ? true : undefined, 'the job of the user to run');
+      expect(await invoke('swarm_stop', { swarmId }), 'the user stops the swarm').toMatchObject({ ok: true });
+      await until(() => (app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).state === 'stopped' ? true : undefined), 'the swarm to stop');
+      expect(new Set(await staysPending(swarmId)), 'the job of the user runs on, and the end of the swarm does not release it').toEqual(new Set(['pending']));
+      expect(reached(seen, 'base cancelled'), 'no job was cancelled').toBe(false);
+    });
+
+    it('keeps the job that the user asked for with run base again of a swarm that had ended when the app started', async () => {
+      const dbPath = join(dir, 'app.db');
+      const { repo } = baseRepository(passesOnceThenWaits());
+      app = await startAppModules({ dataDir: dir, dbPath });
+      const seen = watched(app);
+      const swarmId = await startSwarm(repo);
+      await until(() => reached(seen, 'base green'), 'the first job to end green');
+      expect(await invoke('review_base_rerun', await pairOf(swarmId)), 'the user runs the base again').toMatchObject({ ok: true, value: { trigger: 'user' } });
+      await until(() => (jobsWith(seen, 'running') >= 2 ? true : undefined), 'the job of the user to run');
+      await app.close();
+      app = undefined;
+      const seed = openStore(dbPath);
+      seed.prepare("UPDATE swarms SET state = 'stopped', ended_at = updated_at WHERE id = ?").run(swarmId);
+      seed.prepare("UPDATE swarm_agents SET state = 'stopped', interrupted_by = NULL, ended_at = ? WHERE swarm_id = ?").run('2026-12-15T09:00:00.000Z', swarmId);
+      seed.close();
+      app = await startAppModules({ dataDir: dir, dbPath });
+      expect(new Set(await staysPending(swarmId)), 'the job of the user starts again as the same job, and the sweep of the ended swarm does not release it').toEqual(new Set(['pending']));
+    });
+
+    it('lets go of the job of a swarm that had ended when the app started', async () => {
+      const dbPath = join(dir, 'app.db');
+      const { repo } = baseRepository(['sh', '-c', 'sleep 600']);
+      app = await startAppModules({ dataDir: dir, dbPath });
+      const seen = watched(app);
+      const swarmId = await startSwarm(repo);
+      await until(() => reached(seen, 'base running'), 'the base job to run');
+      await app.close();
+      app = undefined;
+      const seed = openStore(dbPath);
+      seed.prepare("UPDATE swarms SET state = 'stopped', ended_at = updated_at WHERE id = ?").run(swarmId);
+      seed.prepare("UPDATE swarm_agents SET state = 'stopped', interrupted_by = NULL, ended_at = ? WHERE swarm_id = ?").run('2026-12-15T09:00:00.000Z', swarmId);
+      seed.close();
+      app = await startAppModules({ dataDir: dir, dbPath });
+      const pairState = async (): Promise<string | undefined> => ((await invoke('review_base_status', { swarmId })) as { value?: { pairs: { state: string }[] } }).value?.pairs[0]?.state;
+      const deadline = Date.now() + 15_000;
+      while ((await pairState()) !== 'unknown') {
+        if (Date.now() > deadline) throw new Error(`the job of the stopped swarm stayed ${await pairState()}`);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    });
+
+    it('ends the jobs that no other swarm asked for when the swarm stops', async () => {
+      const { repo } = baseRepository(['sh', '-c', 'sleep 600']);
+      app = await startAppModules({ dataDir: dir });
+      const seen = watched(app);
+      const swarmId = await startSwarm(repo);
+      await until(() => reached(seen, 'base running'), 'the base job to run');
+      expect(await invoke('swarm_stop', { swarmId }), 'the user stops the swarm').toMatchObject({ ok: true });
+      await until(() => reached(seen, 'base cancelled'), 'the job of the stopped swarm to end');
+      expect(await invoke('review_base_status', { swarmId }), 'a cancelled job gives no verdict').toMatchObject({ ok: true, value: { pairs: [{ state: 'unknown', job: null }] } });
     });
   });
 });

@@ -2,6 +2,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { EventBus, type Unsubscribe } from '../../events/EventBus';
 import { ENDED_RUN_STATES, type SwarmId } from '../../swarm/types';
 import { anchorOf } from '../anchors';
+import type { DecidedBase } from '../base/decidedBase';
+import type { BaseChecks } from '../base/types';
 import { escapePath } from '../rules/classify';
 import type { ReviewCommandInput } from '../commands';
 import { REASON_CATALOGUE, type ReasonDefinition, type ReasonId } from '../reasonCatalogue';
@@ -92,6 +94,8 @@ export interface InMemoryReviewManagerDeps {
   readonly symbolOf?: SymbolFinder;
   /** The user's saves in an agent's worktree, which the send-back names (0047 section 5.12); the files module. */
   readonly userEdits?: UserEditSource;
+  /** The base check jobs: the card and a restart compare a checkpoint run with the run that decided the job of its base, which is not always the newest row of the pair. */
+  readonly bases?: Pick<BaseChecks, 'verdict'> & Partial<DecidedBase>;
 }
 
 /** The check reasons for which the reviewer never accepts: the check did not pass, or its result says nothing about the change. */
@@ -554,8 +558,20 @@ export class InMemoryReviewManager implements ReviewManager {
 
   /** The checkpoint runs of the changeset and the base run of its base commit and policy, which the card compares them with. */
   private checksOf(changeset: ChangesetRecord): CheckRecord[] {
-    const base = this.deps.store.baseCheck(changeset.baseCommit, changeset.policyHash);
+    const base = this.baseRowOf(changeset);
     return [...this.deps.store.checks(changeset.id), ...(base === undefined ? [] : [base])];
+  }
+
+  /**
+   * The run that decided the newest base job of the changeset's pair that ended `green` or `red`, also while a rerun of
+   * the pair is open or the newest job did not run: the newest base row can be the failed baseline run of that job.
+   * The newest stored row stands in when no job of the pair ended with a result.
+   */
+  protected baseRowOf(changeset: ChangesetRecord): CheckRecord | undefined {
+    const { bases } = this.deps;
+    const verdict = bases?.decided?.(changeset.baseCommit, changeset.policyHash) ?? bases?.verdict(changeset.baseCommit, changeset.policyHash);
+    const decided = verdict?.state === 'green' || verdict?.state === 'red' ? verdict.check : undefined;
+    return decided ?? this.deps.store.baseCheck(changeset.baseCommit, changeset.policyHash);
   }
 
   private visible(changeset: ChangesetRecord, caller: ReviewCaller): boolean {

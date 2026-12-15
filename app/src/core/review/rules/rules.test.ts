@@ -45,12 +45,15 @@ describe('check reasons', () => {
     ['the check failed and no base run exists', { check: { checkpoint: 'failed' } }, true],
     ['the check failed and the base did not run', { check: { checkpoint: 'failed', base: 'not_run' } }, true],
     ['the check failed on the base too', { check: { checkpoint: 'failed', base: 'failed' } }, false],
+    ['the check failed and the base timed out, which reads as red', { check: { checkpoint: 'failed', base: 'timed_out' } }, false],
     ['the check passed', { check: { checkpoint: 'passed' } }, false],
     ['the check was not run yet', {}, false],
   ]);
   table('check.base_red', [
     ['failed on both', { check: { checkpoint: 'failed', base: 'failed' } }, true],
     ['not run on the checkpoint, failed on the base', { check: { checkpoint: 'not_run', base: 'failed' } }, true],
+    ['failed on the checkpoint, timed out on the base', { check: { checkpoint: 'failed', base: 'timed_out' } }, true],
+    ['not run on the checkpoint, timed out on the base', { check: { checkpoint: 'not_run', base: 'timed_out' } }, true],
     ['failed only on the checkpoint', { check: { checkpoint: 'failed', base: 'passed' } }, false],
     ['passed on the checkpoint, failed on the base: the change made the base green', { check: { checkpoint: 'passed', base: 'failed' } }, false],
     ['timed out on the checkpoint, failed on the base', { check: { checkpoint: 'timed_out', base: 'failed' } }, false],

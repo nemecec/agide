@@ -30,8 +30,8 @@ export function baseExecuted(outcome: CheckOutcomeSet): number | undefined {
   return baseline === undefined || baseline.state === 'unparsed' ? undefined : baseline.executed;
 }
 
-/** The base run failed: the project check fails on the commit the change started from. */
-export const isRedBase = (outcome: CheckOutcomeSet | undefined): boolean => outcome?.base?.outcome === 'failed';
+/** The base run failed or timed out: the project check does not pass on the commit the change started from. */
+export const isRedBase = (outcome: CheckOutcomeSet | undefined): boolean => outcome?.base?.outcome === 'failed' || outcome?.base?.outcome === 'timed_out';
 
 /** The failing sets of the checkpoint against the baseline, when both reports were read (section 3.7). */
 export function comparedToBase(outcome: CheckOutcomeSet | undefined): FailureSets | undefined {

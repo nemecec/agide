@@ -5,7 +5,10 @@ import { InMemoryTreeService } from '../../tree/InMemoryTreeService';
 import { catalogueReason, FakeReviewBudget } from '../fakes/fakes';
 import { captureFixture, policySnapshot, sha1Of } from '../fakes/fixtures';
 import { reviewPolicySchema } from '../policy/schema';
-import { BASE_ALERT_ORIGIN, REVIEW_ITEM_ORIGIN, type ReviewCaller } from '../types';
+import type { BaseChecks, BaseVerdict } from '../base/types';
+import type { Baseline } from '../reports/types';
+import type { CheckRecord } from '../schemas';
+import { BASE_ALERT_ORIGIN, BASE_NO_TESTS_ALERT_ORIGIN, REVIEW_ITEM_ORIGIN, type ReviewCaller } from '../types';
 import { persistentRig, type PersistentRig } from './persistentRig';
 import { reportStep } from './reviewManagerContract';
 import { describeRepoChange, ReviewInbox } from './ReviewInbox';
@@ -23,7 +26,18 @@ afterEach(async () => {
   db = undefined;
 });
 
-function setup(budget?: FakeReviewBudget) {
+/** The verdicts of the base jobs, set by the test: the part of `BaseChecks` the inbox reads. */
+class ScriptedVerdicts implements Pick<BaseChecks, 'verdict'> {
+  private readonly verdicts = new Map<string, BaseVerdict>();
+  set(commitId: string, policyHash: string, verdict: BaseVerdict): void {
+    this.verdicts.set(`${commitId}:${policyHash}`, verdict);
+  }
+  verdict(commitId: string, policyHash: string): BaseVerdict {
+    return this.verdicts.get(`${commitId}:${policyHash}`) ?? { state: 'unknown', job: undefined, check: undefined, baseline: undefined };
+  }
+}
+
+function setup(budget?: FakeReviewBudget, verdicts?: ScriptedVerdicts) {
   db = openStore(':memory:');
   const tree = new InMemoryTreeService();
   const folder = tree.createFolder({ title: 'swarm' });
@@ -31,7 +45,7 @@ function setup(budget?: FakeReviewBudget) {
   rig = persistentRig(db, { folderId: folder.id, ...(budget === undefined ? {} : { budget }) });
   rig.store.putPolicy(NO_CHECK);
   rig.store.putPolicy(PASSING);
-  const reviewInbox = new ReviewInbox(inbox, rig.store, rig.facts);
+  const reviewInbox = new ReviewInbox(inbox, rig.store, rig.facts, verdicts);
   const unsubscribe = rig.manager.subscribe(reviewInbox.onEvent);
   const until = async (check: () => boolean, what: string): Promise<void> => {
     const deadline = Date.now() + 3_000;
@@ -217,10 +231,19 @@ describe('the alert for a check that fails on the base commit', () => {
     const [alert] = alerts(inbox);
     expect(alert, 'an alert of the app in the folder of the swarm').toMatchObject({ kind: 'alert', origin: BASE_ALERT_ORIGIN, urgency: 'high', textAuthor: 'app', source: 'app', occurrences: 1 });
     expect(alerts(inbox).length, 'one alert for the base, not one per changeset').toBe(1);
-    expect(alert!.message, 'the headline names the command').toBe('The check fails on the base commit: pnpm test');
-    expect(alert!.details, 'the text of the decision').toBe('The check fails on the base commit: pnpm test. Reviews stay at rung C until the base is green: fix the base, or change check.command in the policy.');
-    expect(alert!.payload, 'the payload names the swarm, the base commit and the policy').toEqual({ swarmId: 'sw1', baseCommit: rig.store.get(first.id)!.baseCommit, policyHash: PASSING.hash });
+    expect(alert!.message, 'the headline names the command').toBe('The check fails on the base commit, also on a second run: pnpm test');
+    expect(alert!.details, 'the text of the decision').toBe('The check fails on the base commit, also on a second run: pnpm test. Reviews stay at rung C until the base is green: fix the base, or change check.command in the policy.');
+    expect(alert!.payload, 'the payload names the swarm, the base commit and the policy, with no job and no count').toEqual({ swarmId: 'sw1', baseCommit: rig.store.get(first.id)!.baseCommit, policyHash: PASSING.hash, failing: null, canFix: true });
     expect(`${alert!.message} ${alert!.details}`, 'nothing of the output of the check is in the alert').not.toContain('FAIL one test');
+  });
+
+  it('posts the alert for a stored base run that timed out, as for one that failed, when no job decides', async () => {
+    const { inbox, until, rig } = setup();
+    const first = captureFixture({ seed: 'timed-out-base', policyHash: PASSING.hash });
+    rig.checks.set(first.id, 'failed', 'timed_out');
+    await rig.manager.submit(first);
+    await until(() => alerts(inbox).length === 1, 'the alert of the base that timed out');
+    expect(alerts(inbox)[0]?.message, 'the same alert').toBe('The check fails on the base commit, also on a second run: pnpm test');
   });
 
   it('does not post again for a base that stays red after the user dismissed the alert', async () => {
@@ -249,7 +272,7 @@ describe('the alert for a check that fails on the base commit', () => {
     rig.checks.set(second.id, 'failed', 'failed');
     await rig.manager.submit(second);
     await until(() => alerts(inbox).length === 2, 'the second alert');
-    expect(alerts(inbox).map((item) => item.message).sort(), 'one alert per policy, each with its command').toEqual(['The check fails on the base commit: pnpm lint', 'The check fails on the base commit: pnpm test']);
+    expect(alerts(inbox).map((item) => item.message).sort(), 'one alert per policy, each with its command').toEqual(['The check fails on the base commit, also on a second run: pnpm lint', 'The check fails on the base commit, also on a second run: pnpm test']);
   });
 
   it('resolves the alert when a later base run is green', async () => {
@@ -374,19 +397,272 @@ describe('the alert for a check that fails on the base commit', () => {
     expect(alerts(inbox, [...everything]).length, 'one dismissed alert and one open alert').toBe(2);
   });
 
-  it('posts no alert when the base run did not run or timed out, or the check passes on a green base', async () => {
+  it('posts no alert when the base run did not run, or the check passes on a green base', async () => {
     const { inbox, rig } = setup();
     const unsure = captureFixture({ seed: 'none-1', policyHash: PASSING.hash });
     rig.checks.set(unsure.id, 'failed', 'not_run');
     await rig.manager.submit(unsure);
-    const slow = captureFixture({ seed: 'none-3', policyHash: PASSING.hash });
-    rig.checks.set(slow.id, 'passed', 'timed_out');
-    await rig.manager.submit(slow);
     const fine = captureFixture({ seed: 'none-2', agent: 'helper', sessionId: 'session-helper', policyHash: PASSING.hash });
     rig.checks.set(fine.id, 'passed', 'passed');
     await rig.manager.submit(fine);
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(alerts(inbox, ['new', 'seen', 'snoozed', 'done']).length, 'a base that did not run or timed out is not red').toBe(0);
+    expect(alerts(inbox, ['new', 'seen', 'snoozed', 'done']).length, 'a base that did not run is not red').toBe(0);
+  });
+});
+
+describe('the alerts that follow the base jobs', () => {
+  const COMMIT = sha1Of('base');
+  const alerts = (inbox: InMemoryInboxService, origin = BASE_ALERT_ORIGIN, states: ('new' | 'seen' | 'snoozed' | 'done')[] = ['new', 'seen', 'snoozed']) => inbox.list({ kinds: ['alert'], states }).filter((item) => item.origin === origin);
+
+  const checkRow = (outcome: CheckRecord['outcome'], command = ['pnpm', 'test']): CheckRecord => ({
+    id: `chk_${outcome}`,
+    changesetId: null,
+    target: 'base',
+    commitId: COMMIT,
+    policyHash: PASSING.hash,
+    command,
+    outcome,
+    notRunReason: outcome === 'not_run' ? 'offline' : null,
+    exitCode: outcome === 'passed' ? 0 : outcome === 'failed' ? 1 : null,
+    signal: null,
+    durationMs: 1,
+    outputPath: null,
+    outputTail: 'FAIL one test',
+    truncated: false,
+    startedAt: '2026-12-01T10:00:00.000Z',
+    endedAt: '2026-12-01T10:00:01.000Z',
+  });
+  const baseline = (state: Baseline['state'], patch: Partial<Baseline> = {}): Baseline => ({ commitId: COMMIT, policyHash: PASSING.hash, jobId: 'bjob_1', state, known: [], flaky: [], executed: 4, ...patch });
+  const KEYS = ['a', 'b', 'c'].map((name) => sha1Of(name).padEnd(64, '0'));
+  const verdict = (state: BaseVerdict['state'], patch: Partial<BaseVerdict> = {}): BaseVerdict => ({
+    state,
+    job: state === 'unknown' ? undefined : { id: 'bjob_1', swarmId: 'sw1', commitId: COMMIT, policyHash: PASSING.hash, trigger: 'swarm_start', state: state === 'pending' ? 'running' : state, checkIds: ['chk_failed'], requestedAt: '2026-12-01T10:00:00.000Z', endedAt: null },
+    check: state === 'red' ? checkRow('failed') : state === 'green' ? checkRow('passed') : state === 'not_run' ? checkRow('not_run') : undefined,
+    baseline: undefined,
+    ...patch,
+  });
+  const changed = (state: 'green' | 'red' | 'not_run' | 'cancelled' = 'red') => ({ type: 'review.base_changed' as const, swarmId: 'sw1', commitId: COMMIT, policyHash: PASSING.hash, jobId: 'bjob_1', state });
+
+  /** A changeset of the swarm that stands on the base and waits for a person, so the pair is in use. */
+  async function waiting(verdicts: ScriptedVerdicts, budget = new FakeReviewBudget(0)) {
+    const made = setup(budget, verdicts);
+    const unit = captureFixture({ seed: `wait-${Math.random()}`, policyHash: PASSING.hash });
+    made.rig.rules.set('worker', [catalogueReason('size.large')]);
+    await made.rig.manager.submit(unit);
+    await made.until(() => made.rig.store.get(unit.id)?.state === 'queued_for_budget', 'the changeset to wait');
+    return { ...made, unit };
+  }
+
+  it('posts the alert when the job of the pair ends red, with the text of the record, the count of failing tests and the payload of the job', async () => {
+    const verdicts = new ScriptedVerdicts();
+    const { inbox, reviewInbox, folder } = await waiting(verdicts);
+    verdicts.set(COMMIT, PASSING.hash, verdict('red', { baseline: baseline('red', { known: KEYS }) }));
+    reviewInbox.onEvent(changed());
+    const [alert] = alerts(inbox);
+    expect(alert, 'an alert of the app in the folder of the swarm').toMatchObject({ kind: 'alert', urgency: 'high', textAuthor: 'app', source: 'app', folderId: folder.id, dedupeKey: `review:base:sw1:${COMMIT}:${PASSING.hash}` });
+    expect(alert!.message, 'the headline').toBe('The check fails on the base commit, also on a second run: pnpm test');
+    expect(alert!.details, 'the details end with the count of the tests that fail').toBe('The check fails on the base commit, also on a second run: pnpm test. Reviews stay at rung C until the base is green: fix the base, or change check.command in the policy. 3 tests fail on the base.');
+    expect(alert!.payload, 'the payload names the job, its state, the count and whether a fix swarm may be offered').toEqual({ swarmId: 'sw1', baseCommit: COMMIT, policyHash: PASSING.hash, jobId: 'bjob_1', state: 'red', failing: 3, canFix: true });
+    expect(`${alert!.message} ${alert!.details}`, 'nothing of the output of the check is in the alert').not.toContain('FAIL one test');
+  });
+
+  it.each([
+    ['one test', baseline('red', { known: [KEYS[0]!] }), 1, ' 1 test fails on the base.'],
+    ['none', baseline('flaky', { flaky: [KEYS[0]!] }), 0, ' 0 tests fail on the base.'],
+    ['no baseline', undefined, null, ''],
+    ['reports that are not parsed', baseline('unparsed'), null, ''],
+  ])('says the count of the failing tests for a baseline of %s', async (_name, base, failing, sentence) => {
+    const verdicts = new ScriptedVerdicts();
+    const { inbox, reviewInbox } = await waiting(verdicts);
+    verdicts.set(COMMIT, PASSING.hash, verdict('red', { baseline: base }));
+    reviewInbox.onEvent(changed());
+    const [alert] = alerts(inbox);
+    expect(alert!.details, 'the count ends the details, only when the reports are parsed').toBe(`The check fails on the base commit, also on a second run: pnpm test. Reviews stay at rung C until the base is green: fix the base, or change check.command in the policy.${sentence}`);
+    expect((alert!.payload as { failing: number | null }).failing, 'the payload says it too').toBe(failing);
+  });
+
+  it('posts no alert for a red pair that no undecided changeset of the swarm stands on', async () => {
+    const verdicts = new ScriptedVerdicts();
+    const { inbox, reviewInbox } = await waiting(verdicts);
+    const other = sha1Of('some-other-base');
+    verdicts.set(other, PASSING.hash, verdict('red'));
+    reviewInbox.onEvent({ ...changed(), commitId: other });
+    expect(alerts(inbox, BASE_ALERT_ORIGIN, ['new', 'seen', 'snoozed', 'done']).length, 'the pair is not the base of a changeset').toBe(0);
+  });
+
+  it('keeps the alert when a newer job of the pair did not run, is running or ended cancelled, and ends it when a newer job ends green', async () => {
+    const verdicts = new ScriptedVerdicts();
+    const { inbox, reviewInbox } = await waiting(verdicts);
+    verdicts.set(COMMIT, PASSING.hash, verdict('red'));
+    reviewInbox.onEvent(changed());
+    for (const state of ['not_run', 'pending', 'unknown'] as const) {
+      verdicts.set(COMMIT, PASSING.hash, verdict(state));
+      reviewInbox.onEvent(changed(state === 'not_run' ? 'not_run' : 'cancelled'));
+      expect(alerts(inbox).length, `the alert stays while the newest result is ${state}`).toBe(1);
+    }
+    verdicts.set(COMMIT, PASSING.hash, verdict('green'));
+    reviewInbox.onEvent(changed('green'));
+    expect([alerts(inbox).length, alerts(inbox, BASE_ALERT_ORIGIN, ['done'])[0]?.resolution], 'a green job resolves it as superseded').toEqual([0, 'superseded']);
+  });
+
+  it('ends the alert of every swarm that stands on the pair when a job that another swarm asked for ends green', async () => {
+    const verdicts = new ScriptedVerdicts();
+    const { inbox, reviewInbox, rig, folder, until } = setup(new FakeReviewBudget(0), verdicts);
+    verdicts.set(COMMIT, PASSING.hash, verdict('red'));
+    for (const swarm of ['sw1', 'sw2']) {
+      if (swarm === 'sw2') {
+        rig.facts.addSwarm('sw2', { folderId: folder.id });
+        rig.facts.addAgent('sw2', { name: 'worker', sessionId: 'session-w2' });
+      }
+      const unit = captureFixture({ seed: `pair-${swarm}`, swarmId: swarm, sessionId: swarm === 'sw2' ? 'session-w2' : 'session-worker', policyHash: PASSING.hash });
+      rig.rules.set('worker', [catalogueReason('size.large')]);
+      await rig.manager.submit(unit);
+      await until(() => rig.store.get(unit.id)?.state === 'queued_for_budget', `the changeset of ${swarm} to wait`);
+    }
+    expect(alerts(inbox).map((item) => item.dedupeKey).sort(), 'both swarms have the alert').toEqual(['sw1', 'sw2'].map((swarm) => `review:base:${swarm}:${COMMIT}:${PASSING.hash}`));
+    verdicts.set(COMMIT, PASSING.hash, verdict('green'));
+    reviewInbox.onEvent({ ...changed('green'), swarmId: 'sw2' });
+    expect([alerts(inbox).length, alerts(inbox, BASE_ALERT_ORIGIN, ['done']).map((item) => item.resolution)], 'the green job ends both, whichever swarm it names').toEqual([0, ['superseded', 'superseded']]);
+  });
+
+  it('posts once for a pair that stays red after a second red job, and again after a green job and a new red one', async () => {
+    const verdicts = new ScriptedVerdicts();
+    const { inbox, reviewInbox } = await waiting(verdicts);
+    verdicts.set(COMMIT, PASSING.hash, verdict('red'));
+    reviewInbox.onEvent(changed());
+    reviewInbox.onEvent(changed());
+    expect(alerts(inbox, BASE_ALERT_ORIGIN, ['new', 'seen', 'snoozed', 'done']).length, 'one alert for the pair, however many red jobs end').toBe(1);
+    verdicts.set(COMMIT, PASSING.hash, verdict('green'));
+    reviewInbox.onEvent(changed('green'));
+    verdicts.set(COMMIT, PASSING.hash, verdict('red'));
+    reviewInbox.onEvent(changed());
+    expect([alerts(inbox).length, alerts(inbox, BASE_ALERT_ORIGIN, ['done']).length], 'the alert the app resolved is posted again').toEqual([1, 1]);
+  });
+
+  it('reads a timed-out job that ended red as a red base, the record 3.1 rule', async () => {
+    const verdicts = new ScriptedVerdicts();
+    const { inbox, reviewInbox } = await waiting(verdicts);
+    verdicts.set(COMMIT, PASSING.hash, verdict('red', { check: { ...checkRow('timed_out'), exitCode: null } }));
+    reviewInbox.onEvent(changed());
+    expect(alerts(inbox).map((item) => item.message), 'the alert names the command of the deciding run').toEqual(['The check fails on the base commit, also on a second run: pnpm test']);
+  });
+
+  it('takes the command from the policy of the pair when the red verdict names no run', async () => {
+    const verdicts = new ScriptedVerdicts();
+    const { inbox, reviewInbox } = await waiting(verdicts);
+    verdicts.set(COMMIT, PASSING.hash, verdict('red', { check: undefined }));
+    reviewInbox.onEvent(changed());
+    expect(alerts(inbox).map((item) => item.message), 'the command of the stored policy').toEqual(['The check fails on the base commit, also on a second run: pnpm test']);
+  });
+
+  it('offers no fix for a swarm whose purpose is a fix of a base', async () => {
+    const verdicts = new ScriptedVerdicts();
+    const { inbox, reviewInbox, rig, folder, until } = setup(new FakeReviewBudget(0), verdicts);
+    rig.facts.addSwarm('sw2', { folderId: folder.id, purpose: { kind: 'base_fix', commitId: COMMIT, policyHash: PASSING.hash } });
+    rig.facts.addAgent('sw2', { name: 'worker', sessionId: 'session-w2' });
+    const unit = captureFixture({ seed: 'fix-swarm', swarmId: 'sw2', sessionId: 'session-w2', policyHash: PASSING.hash });
+    rig.rules.set('worker', [catalogueReason('size.large')]);
+    await rig.manager.submit(unit);
+    await until(() => rig.store.get(unit.id)?.state === 'queued_for_budget', 'the changeset to wait');
+    verdicts.set(COMMIT, PASSING.hash, verdict('red'));
+    reviewInbox.onEvent({ ...changed(), swarmId: 'sw2' });
+    expect((alerts(inbox)[0]?.payload as { canFix?: boolean } | undefined)?.canFix, 'a fix swarm does not offer a fix of itself').toBe(false);
+  });
+
+  it('posts the alert when a changeset comes to stand on a base whose job ended red earlier', async () => {
+    const verdicts = new ScriptedVerdicts();
+    verdicts.set(COMMIT, PASSING.hash, verdict('red'));
+    const { inbox, until, rig } = setup(new FakeReviewBudget(0), verdicts);
+    const unit = captureFixture({ seed: 'late', policyHash: PASSING.hash });
+    rig.rules.set('worker', [catalogueReason('size.large')]);
+    await rig.manager.submit(unit);
+    await until(() => alerts(inbox).length === 1, 'the alert from the change of the changeset');
+    expect(alerts(inbox)[0]?.payload, 'the job of the verdict is in the payload').toMatchObject({ jobId: 'bjob_1', state: 'red' });
+  });
+
+  describe('the base without tests', () => {
+    it('posts an info alert when the newest job ended with fewer tests than the policy asks for, and ends it when a job ends with enough', async () => {
+      const verdicts = new ScriptedVerdicts();
+      const { inbox, reviewInbox, folder } = await waiting(verdicts);
+      verdicts.set(COMMIT, PASSING.hash, verdict('green', { baseline: baseline('no_tests', { executed: 0 }) }));
+      reviewInbox.onEvent(changed('green'));
+      const [alert] = alerts(inbox, BASE_NO_TESTS_ALERT_ORIGIN);
+      expect(alert, 'an info alert of the app in the folder of the swarm, with a key of its own').toMatchObject({ kind: 'alert', urgency: 'normal', textAuthor: 'app', source: 'app', folderId: folder.id, dedupeKey: `review:base_no_tests:sw1:${COMMIT}:${PASSING.hash}` });
+      expect(alert!.message, 'the text of the record').toBe('The check runs no tests on the base commit: pnpm test. Changesets cannot be accepted at rung A.');
+      expect(alert!.payload, 'the payload of a base alert').toEqual({ swarmId: 'sw1', baseCommit: COMMIT, policyHash: PASSING.hash, jobId: 'bjob_1', state: 'green', failing: null, canFix: true });
+      expect(alerts(inbox).length, 'a base that passes is no red base').toBe(0);
+      verdicts.set(COMMIT, PASSING.hash, verdict('green', { baseline: baseline('clean', { executed: 4 }) }));
+      reviewInbox.onEvent(changed('green'));
+      expect([alerts(inbox, BASE_NO_TESTS_ALERT_ORIGIN).length, alerts(inbox, BASE_NO_TESTS_ALERT_ORIGIN, ['done'])[0]?.resolution], 'a job with enough tests resolves it').toEqual([0, 'superseded']);
+    });
+
+    it('also posts for a job that ended red with no tests, next to the alert of the red base', async () => {
+      const verdicts = new ScriptedVerdicts();
+      const { inbox, reviewInbox } = await waiting(verdicts);
+      verdicts.set(COMMIT, PASSING.hash, verdict('red', { baseline: baseline('no_tests', { executed: 0 }) }));
+      reviewInbox.onEvent(changed());
+      expect([alerts(inbox).length, alerts(inbox, BASE_NO_TESTS_ALERT_ORIGIN).length], 'both alerts, each with its own origin').toEqual([1, 1]);
+    });
+
+    it('ends the alert when the newest job ended red with tests that fail on the base', async () => {
+      const verdicts = new ScriptedVerdicts();
+      const { inbox, reviewInbox } = await waiting(verdicts);
+      verdicts.set(COMMIT, PASSING.hash, verdict('green', { baseline: baseline('no_tests', { executed: 0 }) }));
+      reviewInbox.onEvent(changed('green'));
+      expect(alerts(inbox, BASE_NO_TESTS_ALERT_ORIGIN).length, 'the alert of the first job').toBe(1);
+      verdicts.set(COMMIT, PASSING.hash, verdict('red', { baseline: baseline('red', { executed: 4, known: [KEYS[0]!] }) }));
+      reviewInbox.onEvent(changed());
+      expect([alerts(inbox, BASE_NO_TESTS_ALERT_ORIGIN).length, alerts(inbox, BASE_NO_TESTS_ALERT_ORIGIN, ['done'])[0]?.resolution], 'a job that ran tests resolves it').toEqual([0, 'superseded']);
+    });
+
+    it('keeps the alert while the newest result says nothing about the tests, and does not post for reports that are not parsed', async () => {
+      const verdicts = new ScriptedVerdicts();
+      const { inbox, reviewInbox } = await waiting(verdicts);
+      verdicts.set(COMMIT, PASSING.hash, verdict('green', { baseline: baseline('no_tests', { executed: 0 }) }));
+      reviewInbox.onEvent(changed('green'));
+      for (const next of [verdict('not_run'), verdict('green', { baseline: baseline('unparsed', { executed: 0 }) }), verdict('green')]) {
+        verdicts.set(COMMIT, PASSING.hash, next);
+        reviewInbox.onEvent(changed('green'));
+        expect(alerts(inbox, BASE_NO_TESTS_ALERT_ORIGIN).length, `the alert stays for ${next.state} with ${next.baseline?.state ?? 'no baseline'}`).toBe(1);
+      }
+    });
+
+    it('does not post for a pair that no undecided changeset stands on, and ends the alert of a pair when the last changeset on it is decided', async () => {
+      const verdicts = new ScriptedVerdicts();
+      const { inbox, reviewInbox, unit, rig, until } = await waiting(verdicts);
+      const other = sha1Of('other-base');
+      verdicts.set(other, PASSING.hash, verdict('green', { baseline: baseline('no_tests', { commitId: other, executed: 0 }) }));
+      reviewInbox.onEvent({ ...changed('green'), commitId: other });
+      expect(alerts(inbox, BASE_NO_TESTS_ALERT_ORIGIN, ['new', 'seen', 'snoozed', 'done']).length, 'nothing stands on that pair, so no alert is posted, not even one that is resolved at once').toBe(0);
+      verdicts.set(COMMIT, PASSING.hash, verdict('green', { baseline: baseline('no_tests', { executed: 0 }) }));
+      reviewInbox.onEvent(changed('green'));
+      expect(alerts(inbox, BASE_NO_TESTS_ALERT_ORIGIN).length, 'one alert for the base of the changeset').toBe(1);
+      await rig.manager.reject({ changesetId: unit.id, expectedHash: rig.store.get(unit.id)!.contentHash, reason: 'no' }, UI);
+      await until(() => alerts(inbox, BASE_NO_TESTS_ALERT_ORIGIN).length === 0, 'the alert to end');
+      expect(alerts(inbox, BASE_NO_TESTS_ALERT_ORIGIN, ['done'])[0], 'resolved when nothing stands on the base').toMatchObject({ state: 'done', resolution: 'superseded' });
+    });
+  });
+});
+
+describe('the message of a review item', () => {
+  it('names the number of new failures that the evidence of a reason holds, and no test name', async () => {
+    const { inbox, until, rig } = setup();
+    rig.rules.set('worker', [catalogueReason('check.known_failures', { evidence: { newFailures: 2, knownFailures: 1, flakyFailures: 0, testName: 'SECRET NAME' } })]);
+    const unit = captureFixture({ seed: 'new-failures', policyHash: NO_CHECK.hash });
+    await rig.manager.submit(unit);
+    await until(() => open(inbox).length === 1, 'the item');
+    expect(open(inbox)[0]!.message, 'the id with its count').toContain('check.known_failures (2 new failures)');
+    expect(open(inbox)[0]!.message, 'no name from the tests').not.toContain('SECRET NAME');
+  });
+
+  it('says one new failure in the singular, and leaves the count out when the evidence has none or zero', async () => {
+    const { inbox, until, rig } = setup();
+    rig.rules.set('worker', [catalogueReason('check.known_failures', { evidence: { newFailures: 1 } }), catalogueReason('size.large', { evidence: { newFailures: 0 } }), catalogueReason('file.binary', { subject: 'a.png' })]);
+    const unit = captureFixture({ seed: 'one-failure', policyHash: NO_CHECK.hash });
+    await rig.manager.submit(unit);
+    await until(() => open(inbox).length === 1, 'the item');
+    expect(open(inbox)[0]!.message, 'the singular for one').toContain('check.known_failures (1 new failure)');
+    expect(open(inbox)[0]!.message, 'no count for a zero or a missing count').toMatch(/size\.large(,|$)/);
   });
 });
 

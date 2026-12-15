@@ -10,10 +10,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createProfileHostTools, findExecutable, HostTools, srtToolEnvironment } from '../../isolation/index';
 import { systemSignals } from '../../isolation/signalTable';
 import { findTestSrt, srtTestsUnavailable } from '../../isolation/testRuntimes';
+import { InMemoryBaseChecks } from '../base/InMemoryBaseChecks';
+import type { BaseChecks } from '../base/types';
 import { DEFAULT_REVIEW_POLICY, type ReviewPolicy } from '../policy/schema';
 import { assess } from '../rules/ruleFixtures';
 import { maxRung } from '../rungs';
 import type { CheckRecord } from '../schemas';
+import { InMemoryChangesetStore } from '../store/InMemoryChangesetStore';
 import type { ToolLaunch } from '../../isolation/types';
 import type { CheckRequest } from '../types';
 import { CheckClones } from './CheckClones';
@@ -32,7 +35,9 @@ const suite = unavailable === undefined ? describe : describe.skip;
 const toolTest = (tool: string, extra: () => boolean = () => true) => (unavailable === undefined && findExecutable(tool) !== undefined && extra() ? it : it.skip);
 
 let repo: Repo | undefined;
-afterEach(() => {
+const stoppers: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  await Promise.all(stoppers.splice(0).map((stop) => stop()));
   repo?.cleanup();
   repo = undefined;
   removeTempDirs();
@@ -53,7 +58,7 @@ interface Rig {
   cancel(): Promise<void>;
 }
 
-/** The stored green result of the base: most tests are about the checkpoint run and skip the base run with it; `base: 'run'` runs the base. */
+/** The green result of the job of the pair: most tests are about the checkpoint run and skip the base run with it; `base: 'run'` runs the base, for each capture again. */
 const greenBase = (commitId: string): CheckRecord => ({ id: 'chk_stored_green', changesetId: null, target: 'base', commitId, policyHash: POLICY_HASH, command: ['x'], outcome: 'passed', notRunReason: null, exitCode: 0, signal: null, durationMs: 1, outputPath: null, outputTail: '', truncated: false, startedAt: '2026-11-21T10:00:00.000Z', endedAt: '2026-11-21T10:00:01.000Z' });
 
 /** An executor over the real srt. `home` is the home directory the check sees: a fixture directory unless a test needs the real toolchains. */
@@ -80,15 +85,36 @@ function rig(files: Record<string, string | Buffer>, options: { home?: string; e
   const r = repo;
   const table = systemProcessTable({ roots: [join(r.root, 'checks'), clonesRoot] });
   const processes = new CheckProcessSweep({ table });
+  const late: { executor?: ProcessCheckExecutor } = {};
+  const jobs: InMemoryBaseChecks[] = [];
+  /** Every capture starts with no job of the pair, so that `base: 'run'` runs the base for each of them. */
+  const renewBases = (): BaseChecks => {
+    const created = new InMemoryBaseChecks({ store: new InMemoryChangesetStore(), runner: { runBase: async (request, signal) => (options.base === 'run' ? late.executor!.runBase(request, signal) : { check: greenBase(r.base) }) } });
+    jobs.push(created);
+    return created;
+  };
+  let current = renewBases();
+  stoppers.push(async () => void (await Promise.all(jobs.map((job) => job.shutdown()))));
+  const bases: BaseChecks = {
+    request: (input) => current.request(input),
+    verdict: (commitId, policyHash) => current.verdict(commitId, policyHash),
+    verdictsOfCommit: (commitId) => current.verdictsOfCommit(commitId),
+    await: (commitId, policyHash, signal) => current.await(commitId, policyHash, signal),
+    rerun: (swarmId, commitId, policyHash) => current.rerun(swarmId, commitId, policyHash),
+    release: (swarmId) => current.release(swarmId),
+    subscribe: (listener) => current.subscribe(listener),
+    shutdown: () => current.shutdown(),
+  };
   const executor = new ProcessCheckExecutor({
     environment: async () => ({ kind: 'ready', environment, profileEnv: { PATH: process.env['PATH'] ?? '/usr/bin:/bin', HOME: home, ...(process.env['JAVA_HOME'] === undefined ? {} : { JAVA_HOME: process.env['JAVA_HOME'] }), ...options.env }, enforcesNetwork: true }),
     checkoutRoot: (swarmId, runId) => join(r.root, 'checks', swarmId, runId),
     dataDir,
     clones: new CheckClones({ root: clonesRoot }),
     processes,
-    store: { baseCheck: () => (options.base === 'run' ? undefined : greenBase(r.base)) },
+    bases,
     maxConcurrent: () => 1,
   });
+  late.executor = executor;
   return {
     repo: r,
     home,
@@ -98,8 +124,9 @@ function rig(files: Record<string, string | Buffer>, options: { home?: string; e
     // The table is system-wide: processes that other test files started with a marker of their own are not this rig's runs.
     survivors: async () => (await table.list()).filter((entry) => entry.owner === undefined || entry.owner === process.pid).map((entry) => ({ pid: entry.pid, name: entry.name })),
     cancel: () => executor.cancel('cs_aaaaaaaaaaaaaaaa'),
-    run: (command, patch = {}) =>
-      executor.run({
+    run: (command, patch = {}) => {
+      current = renewBases();
+      return executor.run({
         changesetId: 'cs_aaaaaaaaaaaaaaaa',
         swarmId: 'sw1',
         commonDir: r.commonDir,
@@ -107,7 +134,8 @@ function rig(files: Record<string, string | Buffer>, options: { home?: string; e
         baseCommit: r.base,
         policyHash: POLICY_HASH,
         policy: { ...DEFAULT_REVIEW_POLICY, check: { command, timeoutSeconds: 170, network: 'none', env: [], redBaseSendBack: 'new_failures', baselineLowers: false, ...patch } },
-      } satisfies CheckRequest),
+      } satisfies CheckRequest);
+    },
   };
 }
 

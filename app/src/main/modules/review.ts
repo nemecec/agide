@@ -7,11 +7,20 @@ import { DEFAULT_PROFILE_ID, profilePaths, type ProfileService } from '../../cor
 import { enclosingSymbol } from '../../core/editor/symbols';
 import { checkDenyRead, claudeConfigPaths, CheckClones, CheckProcessSweep, GitCaptureService, ProcessCheckExecutor, resolveCheckEnvironment, SqliteCaptureState, sweepCheckLeftovers, systemProcessTable, userConfigPaths, type CheckEnvironment } from '../../core/review/capture/index';
 import { GitBlobReader } from '../../core/review/capture/blobReader';
+import { baseCommandHandlers } from '../../core/review/base/baseCommands';
+import { BaseReleases, ENDED_SWARM_STATES, hasWorkingAgent, mergeRequests, swarmStartRequest, userJobOpen } from '../../core/review/base/baseTriggers';
+import type { DecidedBase } from '../../core/review/base/decidedBase';
+import { guardedCommitResolver } from '../../core/review/base/commitResolver';
+import { SqliteBaseChecks } from '../../core/review/base/SqliteBaseChecks';
+import type { BaseChangedEvent, BaseChecks, BaseJobRecord, BaseVerdict } from '../../core/review/base/types';
 import { repoDifferenceHash } from '../../core/review/capture/GitCaptureService';
 import { permissionSettingsOf } from '../../core/permissions/index';
 import { readIsolationOptions } from '../../core/isolation/providerOptions';
 import { atEveryLocalMidnight, dailyLimitUsd, localDay } from '../../core/review/budgetDay';
 import { reviewCallerOf } from '../../core/review/reviewCaller';
+import { computeBaseline } from '../../core/review/reports/baseline';
+import { compareToBaseline } from '../../core/review/reports/compare';
+import { createReportReader } from '../../core/review/reports/readReports';
 import { GitPolicyLoader } from '../../core/review/policy/index';
 import { DefaultRiskRules } from '../../core/review/rules/index';
 import { GitReviewerCheckouts, StreamReviewerRuntime } from '../../core/review/reviewer/index';
@@ -56,6 +65,8 @@ export interface ReviewServices {
   readonly rules?: RiskRules;
   readonly checks?: CheckExecutor;
   readonly reviewer?: ReviewerRuntime;
+  /** The base check jobs; a check waits for the job of its pair, and the launch hook, the merge trigger and the `review_base_*` commands use them. */
+  readonly bases?: BaseChecks & Partial<DecidedBase>;
 }
 
 export interface ReviewModuleService {
@@ -72,6 +83,9 @@ export interface ReviewModuleService {
 }
 
 const UI: SwarmCaller = { kind: 'ui' };
+/** The ended swarms that the start looks at: a job of an older swarm runs to its end. */
+const SWEPT_SWARMS = 1_000;
+const NO_VERDICT: BaseVerdict = { state: 'unknown', job: undefined, check: undefined, baseline: undefined };
 
 /**
  * Review module (0040, 0041). Initialized after `swarm` and `coord`: it reads the swarm manager for callers, captures and the
@@ -102,6 +116,14 @@ export function init(
   const rules = new SwitchableRules();
   const checks = new SwitchableChecks();
   const reviewer = new SwitchableReviewer();
+  // The base checks are built with the check executor, which the module connects after it: alerts and handlers read them through this slot.
+  let connectedBases: (BaseChecks & Partial<DecidedBase>) | undefined;
+  const bases: Pick<BaseChecks, 'verdict'> & DecidedBase = {
+    verdict: (commitId, policyHash) => connectedBases?.verdict(commitId, policyHash) ?? NO_VERDICT,
+    // A base check store without the lookup of the deciding job answers with its newest verdict.
+    decided: (commitId, policyHash) => connectedBases?.decided?.(commitId, policyHash) ?? connectedBases?.verdict(commitId, policyHash) ?? NO_VERDICT,
+  };
+  const captureState = new SqliteCaptureState(ctx.db);
 
   const budget = new SqliteReviewBudget({
     db: ctx.db,
@@ -147,22 +169,84 @@ export function init(
     userEdits,
     blobs: new GitBlobReader({ repoPathOf: (swarmId) => facts.swarm(swarmId)?.repository?.path }),
     symbolOf: enclosingSymbol,
+    tests: store,
+    bases,
   });
-  const inbox = new ReviewInbox(deps.inbox, store, facts);
+  const inbox = new ReviewInbox(deps.inbox, store, facts, bases);
   const cleanups: (() => void)[] = [manager.subscribe(inbox.onEvent), manager.subscribe((event) => ctx.events.emit(event))];
+  const baseChanged = (job: BaseJobRecord): void => {
+    const event: BaseChangedEvent = { type: 'review.base_changed', swarmId: job.swarmId, commitId: job.commitId, policyHash: job.policyHash, jobId: job.id, state: job.state };
+    inbox.onEvent(event);
+    ctx.events.emit(event);
+  };
 
   // A run that ends frees budget, so queued reviews get their turn at once; a new day does the same.
   const settled = new Set(['accepted', 'awaiting_human', 'sent_back']);
   cleanups.push(
     manager.subscribe((event) => {
+      if (event.type === 'review.changed') releases.onChangeset(event.swarmId);
       if (event.type === 'review.changed' && settled.has(event.state)) void manager.releaseQueued().catch((error: unknown) => console.warn('review: queued reviews', error));
     }),
   );
   let stopMidnight: (() => void) | undefined;
 
   const capturing = new Map<string, Promise<void>>();
+  /** The captures in flight by swarm: from the end of an agent until its changeset is stored or the capture failed. */
+  const inFlight = new Map<SwarmId, number>();
   const callerOf = (caller: Caller): ReviewCaller => reviewCallerOf(caller, (sessionId) => store.runBySession(sessionId)?.state === 'running');
+  const requestBase = (request: Parameters<BaseChecks['request']>[0]): void => {
+    try {
+      connectedBases?.request(request);
+    } catch (error) {
+      console.warn('review: base check', error);
+    }
+  };
+  const swarmPair = (swarmId: SwarmId): { readonly commitId: string; readonly policyHash: string } | undefined => {
+    const commitId = facts.swarm(swarmId)?.repository?.baseCommit;
+    const policyHash = captureState.snapshot(swarmId)?.policyHash;
+    return commitId === undefined || policyHash === undefined ? undefined : { commitId, policyHash };
+  };
+  const startCapture = (swarmId: SwarmId, agentName: string): void => {
+    if (connectedCapture === undefined) return;
+    const agent = facts.swarm(swarmId)?.agents.find((candidate) => candidate.name === agentName);
+    if (agent?.workspace !== 'worktree') return;
+    const capture = connectedCapture;
+    const key = `${swarmId}/${agentName}`;
+    const previous = capturing.get(key) ?? Promise.resolve();
+    const next = previous
+      .then(() => capture.capture({ kind: 'swarm-agent', swarmId, agent: agentName }, 'agent-ended'))
+      .then(async (result) => {
+        await service.ingest([result]);
+        if (result.kind === 'no-change') await manager.noNewCapture(swarmId, agentName, 'the agent ended without changing its work tree');
+      })
+      .catch((error: unknown) => console.warn('review: capture', error))
+      .finally(() => {
+        const left = (inFlight.get(swarmId) ?? 1) - 1;
+        if (left > 0) inFlight.set(swarmId, left);
+        else inFlight.delete(swarmId);
+      });
+    inFlight.set(swarmId, (inFlight.get(swarmId) ?? 0) + 1);
+    capturing.set(key, next);
+  };
+  // A swarm that ended lets go of its jobs once its agents have stopped and its captures are checked: the check of a capture waits for the job of its pair.
+  const releases = new BaseReleases({
+    captures: (swarmId) => Promise.allSettled([...capturing].filter(([key]) => key.startsWith(`${swarmId}/`)).map(([, work]) => work)),
+    working: (swarmId) => hasWorkingAgent(facts.swarm(swarmId)?.agents),
+    capturing: (swarmId) => inFlight.has(swarmId),
+    held: (swarmId) => userJobOpen(swarmId, swarmPair(swarmId), store.list({ swarmId }), bases.verdict),
+    checking: (swarmId) => store.list({ swarmId, states: ['captured', 'checking'], limit: 1 }).length > 0,
+    release: (swarmId) => void connectedBases?.release(swarmId).catch((error: unknown) => console.warn('review: base checks release', error)),
+  });
   const handlers: ReviewCommandHandlers = {
+    ...baseCommandHandlers({
+      bases: () => connectedBases,
+      facts,
+      store,
+      swarmPair,
+      resolver: guardedCommitResolver(),
+      callerOf,
+      defaultPermissionMode: () => permissionSettingsOf(profile.settings(), { isDefaultProfile: profile.id === DEFAULT_PROFILE_ID }).defaultMode,
+    }),
     report_review: (input, caller) => manager.reportReview(input, callerOf(caller)),
     report_outcome: (input, caller) => manager.reportOutcome(input, callerOf(caller)),
     review_list: (input, caller) => ({ changesets: manager.list(input, callerOf(caller)) }),
@@ -196,7 +280,9 @@ export function init(
   cleanups.push(
     swarm.setMergeHandler(async (input, caller) => {
       try {
-        return await manager.merge({ swarmId: input.swarmId, ...(input.target === undefined ? {} : { target: input.target }), exclude: input.exclude, dryRun: input.dryRun }, callerOf(caller));
+        const result = await manager.merge({ swarmId: input.swarmId, ...(input.target === undefined ? {} : { target: input.target }), exclude: input.exclude, dryRun: input.dryRun }, callerOf(caller));
+        if (input.dryRun !== true) for (const request of mergeRequests({ merged: result.merged, store, facts })) requestBase(request);
+        return result;
       } catch (error) {
         if (error instanceof ReviewError) throw new CommandError(error.code, error.message, error.details);
         throw error;
@@ -238,15 +324,22 @@ export function init(
     connect: (services) => {
       if (services.rules !== undefined) rules.connect(services.rules);
       if (services.checks !== undefined) checks.connect(services.checks);
+      if (services.bases !== undefined) {
+        connectedBases = services.bases;
+        cleanups.push(services.bases.subscribe(baseChanged));
+      }
       if (services.reviewer !== undefined) reviewer.connect(services.reviewer);
+      let resumed: Promise<void> = Promise.resolve();
       if (services.capture !== undefined) {
         const connected = services.capture;
         connectedCapture = connected;
-        void connected
+        resumed = connected
           .resumePending()
           .then((results) => service.ingest(results))
           .catch((error: unknown) => console.warn('review: pending captures', error));
       }
+      // The captures left pending at the last quit run first: until their changesets are stored, a swarm that ended has no checking changeset that holds its jobs.
+      if (services.bases !== undefined) void resumed.then(() => releases.sweep(swarm.manager.list({ states: ENDED_SWARM_STATES, limit: SWEPT_SWARMS }, UI).map((summary) => summary.id)));
       if (!recovered && rules.connected && checks.connected && reviewer.connected) {
         recovered = true;
         stopMidnight = atEveryLocalMidnight(() => void manager.releaseQueued().catch((error: unknown) => console.warn('review: queued reviews', error)));
@@ -271,29 +364,21 @@ export function init(
   cleanups.push(
     swarm.setBeforeFirstLaunch(async (swarmId) => {
       if (connectedCapture === undefined) return;
+      let setup;
       try {
-        return (await connectedCapture.prepare(swarmId)).policy.warnings;
+        setup = await connectedCapture.prepare(swarmId);
       } catch (error) {
         inbox.captureFailed(swarmId, 'review', error instanceof Error ? error.message : String(error));
         throw error;
       }
+      const request = swarmStartRequest({ swarmId, view: facts.swarm(swarmId), commonDir: captureState.snapshot(swarmId)?.commonDir, policy: setup.policy });
+      if (request !== undefined) requestBase(request);
+      return setup.policy.warnings;
     }),
     // Capture runs when a worktree agent's run ends: its turn is over and its worktree holds the work (0040 section 4.1).
     swarm.manager.subscribe((event) => {
-      if (event.type !== 'swarm.agent_changed' || !ENDED_RUN_STATES.includes(event.state) || connectedCapture === undefined) return;
-      const agent = facts.swarm(event.swarmId)?.agents.find((candidate) => candidate.name === event.agent);
-      if (agent?.workspace !== 'worktree') return;
-      const capture = connectedCapture;
-      const key = `${event.swarmId}/${event.agent}`;
-      const previous = capturing.get(key) ?? Promise.resolve();
-      const next = previous
-        .then(() => capture.capture({ kind: 'swarm-agent', swarmId: event.swarmId, agent: event.agent }, 'agent-ended'))
-        .then(async (result) => {
-          await service.ingest([result]);
-          if (result.kind === 'no-change') await manager.noNewCapture(event.swarmId, event.agent, 'the agent ended without changing its work tree');
-        })
-        .catch((error: unknown) => console.warn('review: capture', error));
-      capturing.set(key, next);
+      if (event.type === 'swarm.agent_changed' && ENDED_RUN_STATES.includes(event.state)) startCapture(event.swarmId, event.agent);
+      releases.onSwarm(event);
     }),
   );
   return {
@@ -302,6 +387,7 @@ export function init(
       stopMidnight?.();
       await Promise.allSettled([...capturing.values()]);
       await manager.shutdown();
+      await connectedBases?.shutdown();
       await reviewer.dispose();
       for (const off of cleanups) off();
     },
@@ -316,7 +402,7 @@ export function init(
 function pipelineServices(
   ctx: ModuleContext,
   deps: { readonly profile: ProfileService; readonly swarm: SwarmModuleService; readonly coord?: Pick<CoordModuleService, 'appLeases'> },
-  parts: { readonly store: ChangesetStore; readonly facts: ReviewSwarmFacts; readonly manager: PersistentReviewManager; readonly settings: () => ReturnType<typeof resolveReviewSettings> },
+  parts: { readonly store: SqliteChangesetStore; readonly facts: ReviewSwarmFacts; readonly manager: PersistentReviewManager; readonly settings: () => ReturnType<typeof resolveReviewSettings> },
 ): Required<ReviewServices> {
   const { profile, swarm } = deps;
   const appRoot = ctx.profile?.root ?? ctx.dataDir;
@@ -353,6 +439,16 @@ function pipelineServices(
   const processes = new CheckProcessSweep({ table: systemProcessTable({ roots: [checkoutRoot, clonesRoot] }) });
   // What a killed app left (processes, checkouts, settings files, clones) goes before the first run starts.
   const ready = sweepCheckLeftovers({ processes, checkoutRoot, settingsDir: join(ctx.dataDir, 'isolation', 'srt-checks'), clones }).catch((error: unknown) => console.warn('review: check leftovers', error));
+  // The jobs run through the executor, which is built after them: a run waits for it.
+  let executorReady: (executor: ProcessCheckExecutor) => void = () => undefined;
+  const executor = new Promise<ProcessCheckExecutor>((resolve) => (executorReady = resolve));
+  const bases = new SqliteBaseChecks({
+    db: ctx.db,
+    store: parts.store,
+    runner: { runBase: async (request, signal) => (await executor).runBase(request, signal) },
+    computeBaseline,
+    slots: parts.settings().maxConcurrentChecks,
+  });
   const checks = new ProcessCheckExecutor({
     environment,
     checkoutRoot: (swarmId, runId) => join(checkoutRoot, swarmId, runId),
@@ -360,11 +456,15 @@ function pipelineServices(
     clones,
     processes,
     ready,
-    store: parts.store,
+    bases,
+    reports: createReportReader(),
+    compare: compareToBaseline,
+    tests: parts.store,
     maxConcurrent: () => parts.settings().maxConcurrentChecks,
     ...(deps.coord === undefined ? {} : { leases: deps.coord.appLeases }),
     diskMiB: () => parts.settings().checkDiskMiB,
   });
+  executorReady(checks);
   const reviewer = new StreamReviewerRuntime({
     runtime: swarm.runtime,
     tiers: () => resolveSwarmSettings(profile.settings().swarm).tiers,
@@ -380,5 +480,5 @@ function pipelineServices(
         }
       : {}),
   });
-  return { capture, rules: new DefaultRiskRules(), checks, reviewer };
+  return { capture, rules: new DefaultRiskRules(), checks, reviewer, bases };
 }

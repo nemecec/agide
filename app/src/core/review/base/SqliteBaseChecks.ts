@@ -8,6 +8,7 @@ import { failuresOf, summaryOf, type ParsedRun } from '../reports/types';
 import type { CheckRecord } from '../schemas';
 import { isConstraintError } from '../store/SqliteChangesetStore';
 import { ReviewError, type ChangesetStore, type TestRunStore } from '../types';
+import type { DecidedBase } from './decidedBase';
 import type { InMemoryBaseChecksDeps } from './InMemoryBaseChecks';
 import type { BaseChecks, BaseJobRecord, BaseJobState, BaseRequest, BaseTrigger, BaseVerdict } from './types';
 
@@ -95,6 +96,7 @@ function prepare(db: Database) {
     hasRequester: db.prepare('SELECT 1 AS found FROM review_base_job_swarms WHERE job_id = ? LIMIT 1'),
     leave: db.prepare('DELETE FROM review_base_job_swarms WHERE swarm_id = ? AND job_id IN (SELECT id FROM review_base_jobs WHERE ended_at IS NULL)'),
     newestVerdictJob: db.prepare(`SELECT * FROM review_base_jobs WHERE commit_id = ? AND policy_hash = ? AND state IN ${VERDICT_STATES} ${NEWEST_FIRST} LIMIT 1`),
+    newestDecidedJob: db.prepare(`SELECT * FROM review_base_jobs WHERE commit_id = ? AND policy_hash = ? AND state IN ('green', 'red') ${NEWEST_FIRST} LIMIT 1`),
     verdictJobsOfCommit: db.prepare(
       `SELECT * FROM review_base_jobs j WHERE j.commit_id = ? AND j.state IN ${VERDICT_STATES}
          AND j.rowid = (SELECT k.rowid FROM review_base_jobs k WHERE k.commit_id = j.commit_id AND k.policy_hash = j.policy_hash AND k.state IN ${VERDICT_STATES}
@@ -120,7 +122,7 @@ function prepare(db: Database) {
  * crash does. A job whose end could not be written stays open in its table without a run of this instance: the next
  * request of its pair joins it and it runs again.
  */
-export class SqliteBaseChecks implements BaseChecks {
+export class SqliteBaseChecks implements BaseChecks, DecidedBase {
   private readonly sql: ReturnType<typeof prepare>;
   /** The open jobs by pair: this instance runs them. */
   private readonly open = new Map<string, Live>();
@@ -154,6 +156,11 @@ export class SqliteBaseChecks implements BaseChecks {
     const open = this.open.get(pairKey(commitId, policyHash));
     if (open !== undefined) return { state: 'pending', job: this.record(open.id), check: undefined, baseline: undefined };
     const row = this.one(this.sql.newestVerdictJob, commitId, policyHash);
+    return row === undefined ? { state: 'unknown', job: undefined, check: undefined, baseline: undefined } : this.verdictOf(row);
+  }
+
+  decided(commitId: string, policyHash: string): BaseVerdict {
+    const row = this.one(this.sql.newestDecidedJob, commitId, policyHash);
     return row === undefined ? { state: 'unknown', job: undefined, check: undefined, baseline: undefined } : this.verdictOf(row);
   }
 

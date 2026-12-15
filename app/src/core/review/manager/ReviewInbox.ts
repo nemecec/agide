@@ -1,17 +1,20 @@
 import { cleanLine, MESSAGE_MAX, type InboxService, type NewItem, type Resolution } from '../../inbox/index';
 import type { SwarmId } from '../../swarm/types';
+import type { BaseChangedEvent, BaseChecks } from '../base/types';
+import type { Baseline } from '../reports/types';
 import { rungIndex } from '../rungs';
-import { BLOCKING_SEVERITIES, CHANGESET_STATES, FINAL_STATES, type ChangesetRecord, type DecisionRecord, type Reason } from '../schemas';
-import { BASE_ALERT_ORIGIN, REPO_ALERT_ORIGIN, REVIEW_ITEM_ORIGIN, type ChangesetStore, type ReviewEvent, type ReviewItemPayload, type ReviewSwarmFacts } from '../types';
+import { BLOCKING_SEVERITIES, CHANGESET_STATES, FINAL_STATES, type ChangesetRecord, type CheckRecord, type DecisionRecord, type Reason } from '../schemas';
+import { BASE_ALERT_ORIGIN, BASE_NO_TESTS_ALERT_ORIGIN, REPO_ALERT_ORIGIN, REVIEW_ITEM_ORIGIN, type BaseAlertPayload, type ChangesetStore, type ReviewEvent, type ReviewItemPayload, type ReviewSwarmFacts } from '../types';
 
 const SOURCE = 'app';
 
 export const repositoryAlertKey = (swarmId: SwarmId): string => `review:repo:${swarmId}`;
 export const baseAlertKey = (swarmId: SwarmId, baseCommit: string, policyHash: string): string => `review:base:${swarmId}:${baseCommit}:${policyHash}`;
+export const baseNoTestsAlertKey = (swarmId: SwarmId, baseCommit: string, policyHash: string): string => `review:base_no_tests:${swarmId}:${baseCommit}:${policyHash}`;
 export const reviewItemKey = (swarmId: SwarmId, agent: string): string => `review:${swarmId}:${agent}`;
 const COMMAND_SHOWN = 70;
 /** A changeset in one of these states still has its base in use; a decided one (`accepted` included, which a merge follows with a new base) does not. */
-const UNDECIDED_STATES = CHANGESET_STATES.filter((state) => state !== 'accepted' && !FINAL_STATES.includes(state));
+export const UNDECIDED_STATES = CHANGESET_STATES.filter((state) => state !== 'accepted' && !FINAL_STATES.includes(state));
 const capped = (message: string): string => {
   const line = cleanLine(message);
   return line.length > MESSAGE_MAX ? `${line.slice(0, MESSAGE_MAX - 1)}…` : line;
@@ -26,10 +29,16 @@ export class ReviewInbox {
   /** The bases whose alert is open or was dismissed by the user, so a base that stays red does not post again, not even after a dismissal or a restart. An alert the app resolved leaves the set: the same base in use again posts again. */
   private readonly alerted = new Set<string>();
 
+  /**
+   * `bases` gives the verdict of each base job: the newest job of a pair that ended `green` or `red` decides, and one
+   * that did not run, is running or ended cancelled leaves the alert as it is. Without it the newest stored run of the
+   * base decides, a failed one as red and a passed one as green.
+   */
   constructor(
     private readonly inbox: InboxService,
     private readonly store: ChangesetStore,
     private readonly facts: ReviewSwarmFacts,
+    private readonly bases?: Pick<BaseChecks, 'verdict'>,
   ) {
     this.safely(() => this.rememberAlerts());
   }
@@ -37,12 +46,16 @@ export class ReviewInbox {
   /** The open alerts and the dismissed ones are the record of the bases that were posted; one that the app resolved as superseded is not. */
   private rememberAlerts(): void {
     for (const item of this.inbox.list({ kinds: ['alert'] })) {
-      if (item.origin === BASE_ALERT_ORIGIN && item.dedupeKey !== undefined && !(item.state === 'done' && item.resolution === 'superseded')) this.alerted.add(item.dedupeKey);
+      if ((item.origin === BASE_ALERT_ORIGIN || item.origin === BASE_NO_TESTS_ALERT_ORIGIN) && item.dedupeKey !== undefined && !(item.state === 'done' && item.resolution === 'superseded')) this.alerted.add(item.dedupeKey);
     }
   }
 
   /** Listener for `ReviewManager.subscribe`. */
   onEvent = (event: ReviewEvent): void => {
+    if (event.type === 'review.base_changed') {
+      this.safely(() => this.watchPair(event));
+      return;
+    }
     if (event.type !== 'review.changed') return;
     this.safely(() => this.watchBase(event.changesetId));
     this.safely(() => this.follow(event.changesetId));
@@ -50,46 +63,114 @@ export class ReviewInbox {
 
   /**
    * One alert for each swarm, base commit and policy whose check is red, and no alert for each changeset. Bases are per
-   * agent, since a merge gives an agent's next changesets its own checkpoint as the base: a green base run ends the
+   * agent, since a merge gives an agent's next changesets its own checkpoint as the base: a green base result ends the
    * alert of its own base and policy only, and the alert of a base that no undecided changeset of the swarm uses any
    * more ends too. The text is the app's own, with the command of the policy and nothing from the output of the check.
    */
   private watchBase(changesetId: string): void {
     const changeset = this.store.get(changesetId);
     if (changeset === undefined) return;
-    const used = this.basesInUse(changeset.swarmId);
-    const key = baseAlertKey(changeset.swarmId, changeset.baseCommit, changeset.policyHash);
-    const base = this.store.baseCheck(changeset.baseCommit, changeset.policyHash);
-    if (base?.outcome === 'passed') {
+    this.settle(changeset.swarmId, changeset.baseCommit, changeset.policyHash);
+  }
+
+  /** A job of a pair changed: the alerts of that pair follow the newest result in every swarm that an undecided changeset on the pair belongs to, and in the swarm that asked for the job. */
+  private watchPair(event: BaseChangedEvent): void {
+    const swarms = new Set<SwarmId>([event.swarmId]);
+    for (const changeset of this.store.list({ states: UNDECIDED_STATES })) {
+      if (changeset.baseCommit === event.commitId && changeset.policyHash === event.policyHash) swarms.add(changeset.swarmId);
+    }
+    for (const swarmId of swarms) this.settle(swarmId, event.commitId, event.policyHash);
+  }
+
+  private settle(swarmId: SwarmId, baseCommit: string, policyHash: string): void {
+    const used = this.basesInUse(swarmId);
+    const key = baseAlertKey(swarmId, baseCommit, policyHash);
+    const result = this.baseResult(baseCommit, policyHash);
+    if (result.state === 'green') {
       this.alerted.delete(key);
       this.inbox.resolveByDedupeKey(key, 'superseded');
-    } else if (base?.outcome === 'failed' && used.has(key) && !this.alerted.has(key)) {
+    } else if (result.state === 'red' && used.has(key) && !this.alerted.has(key)) {
       this.alerted.add(key);
-      const command = base.command.join(' ');
+      this.redBaseAlert(swarmId, baseCommit, policyHash, key, result);
+    }
+    this.settleNoTests(swarmId, baseCommit, policyHash, used, result);
+    this.resolveUnusedBaseAlerts(swarmId, used);
+  }
+
+  /** The newest result of the base: only a job that ended `green` or `red` has one. */
+  private baseResult(baseCommit: string, policyHash: string): BaseResult {
+    if (this.bases !== undefined) {
+      const verdict = this.bases.verdict(baseCommit, policyHash);
+      return { state: verdict.state === 'green' || verdict.state === 'red' ? verdict.state : 'none', check: verdict.check, baseline: verdict.baseline, ...(verdict.job === undefined ? {} : { job: { id: verdict.job.id, state: verdict.job.state } }) };
+    }
+    const row = this.store.baseCheck(baseCommit, policyHash);
+    return { state: row?.outcome === 'passed' ? 'green' : row?.outcome === 'failed' || row?.outcome === 'timed_out' ? 'red' : 'none', check: row, baseline: undefined };
+  }
+
+  private redBaseAlert(swarmId: SwarmId, baseCommit: string, policyHash: string, key: string, result: BaseResult): void {
+    const command = this.commandOf(result, policyHash);
+    const shown = command.length > COMMAND_SHOWN ? `${command.slice(0, COMMAND_SHOWN - 1)}…` : command;
+    const failing = failingTests(result.baseline);
+    this.item({
+      kind: 'alert',
+      urgency: 'high',
+      origin: BASE_ALERT_ORIGIN,
+      message: `The check fails on the base commit, also on a second run: ${shown}`,
+      details: `The check fails on the base commit, also on a second run: ${command}. Reviews stay at rung C until the base is green: fix the base, or change check.command in the policy.${failing === null ? '' : ` ${failing} ${failing === 1 ? 'test fails' : 'tests fail'} on the base.`}`,
+      payload: this.payload(swarmId, baseCommit, policyHash, result, failing),
+      dedupeKey: key,
+      swarmId,
+    });
+  }
+
+  /** The info alert of a base whose check ran fewer tests than the policy asks for; a result with enough tests ends it. */
+  private settleNoTests(swarmId: SwarmId, baseCommit: string, policyHash: string, used: ReadonlySet<string>, result: BaseResult): void {
+    const key = baseNoTestsAlertKey(swarmId, baseCommit, policyHash);
+    const state = result.baseline?.state;
+    if (state === 'no_tests') {
+      if (!used.has(key) || this.alerted.has(key)) return;
+      this.alerted.add(key);
+      const command = this.commandOf(result, policyHash);
       const shown = command.length > COMMAND_SHOWN ? `${command.slice(0, COMMAND_SHOWN - 1)}…` : command;
       this.item({
         kind: 'alert',
-        urgency: 'high',
-        origin: BASE_ALERT_ORIGIN,
-        message: `The check fails on the base commit: ${shown}`,
-        details: `The check fails on the base commit: ${command}. Reviews stay at rung C until the base is green: fix the base, or change check.command in the policy.`,
-        payload: { swarmId: changeset.swarmId, baseCommit: changeset.baseCommit, policyHash: changeset.policyHash },
+        urgency: 'normal',
+        origin: BASE_NO_TESTS_ALERT_ORIGIN,
+        message: `The check runs no tests on the base commit: ${shown}. Changesets cannot be accepted at rung A.`,
+        payload: this.payload(swarmId, baseCommit, policyHash, result, null),
         dedupeKey: key,
-        swarmId: changeset.swarmId,
+        swarmId,
       });
+    } else if (state === 'clean' || state === 'flaky' || state === 'red') {
+      this.alerted.delete(key);
+      this.inbox.resolveByDedupeKey(key, 'superseded');
     }
-    this.resolveUnusedBaseAlerts(changeset.swarmId, used);
   }
 
-  /** The alert keys of the bases that the undecided changesets of the swarm stand on. */
+  private payload(swarmId: SwarmId, baseCommit: string, policyHash: string, result: BaseResult, failing: number | null): BaseAlertPayload {
+    return { swarmId, baseCommit, policyHash, ...(result.job === undefined ? {} : { jobId: result.job.id, state: result.job.state }), failing, canFix: this.facts.swarm(swarmId)?.purpose?.kind !== 'base_fix' };
+  }
+
+  /** The command of the run that decided, else the one of the stored policy of the pair. */
+  private commandOf(result: BaseResult, policyHash: string): string {
+    return (result.check?.command ?? this.store.policy(policyHash)?.effective.check?.command ?? []).join(' ');
+  }
+
+  /** The alert keys of the bases that the undecided changesets of the swarm stand on, of both alerts. */
   private basesInUse(swarmId: SwarmId): Set<string> {
-    return new Set(this.store.list({ swarmId, states: UNDECIDED_STATES }).map((changeset) => baseAlertKey(swarmId, changeset.baseCommit, changeset.policyHash)));
+    const keys = new Set<string>();
+    for (const changeset of this.store.list({ swarmId, states: UNDECIDED_STATES })) {
+      keys.add(baseAlertKey(swarmId, changeset.baseCommit, changeset.policyHash));
+      keys.add(baseNoTestsAlertKey(swarmId, changeset.baseCommit, changeset.policyHash));
+    }
+    return keys;
   }
 
   /** The key leaves `alerted`: the app ended the alert, the user did not dismiss it, and the base in use again is a new alert. */
   private resolveUnusedBaseAlerts(swarmId: SwarmId, used: ReadonlySet<string>): void {
+    const prefixes = [`review:base:${swarmId}:`, `review:base_no_tests:${swarmId}:`];
     for (const open of this.inbox.list({ kinds: ['alert'], states: ['new', 'seen', 'snoozed'] })) {
-      if (open.origin !== BASE_ALERT_ORIGIN || open.dedupeKey === undefined || !open.dedupeKey.startsWith(`review:base:${swarmId}:`) || used.has(open.dedupeKey)) continue;
+      if ((open.origin !== BASE_ALERT_ORIGIN && open.origin !== BASE_NO_TESTS_ALERT_ORIGIN) || open.dedupeKey === undefined || !prefixes.some((prefix) => open.dedupeKey!.startsWith(prefix)) || used.has(open.dedupeKey)) continue;
       this.alerted.delete(open.dedupeKey);
       this.inbox.resolve(open.id, 'superseded');
     }
@@ -129,7 +210,11 @@ export class ReviewInbox {
 
   private message(changeset: ChangesetRecord): string {
     const goal = this.facts.swarm(changeset.swarmId)?.goal.split('\n')[0] ?? changeset.swarmId;
-    const ids = [...new Set(this.store.reasons(changeset.id).sort((a, b) => rungIndex(b.minRung) - rungIndex(a.minRung)).map((reason) => reason.id))].slice(0, 3);
+    const reasons = this.store.reasons(changeset.id).sort((a, b) => rungIndex(b.minRung) - rungIndex(a.minRung));
+    const ids = [...new Set(reasons.map((reason) => reason.id))].slice(0, 3).map((id) => {
+      const fresh = newFailuresOf(reasons.find((reason) => reason.id === id));
+      return fresh === undefined ? id : `${id} (${fresh} new ${fresh === 1 ? 'failure' : 'failures'})`;
+    });
     return `${changeset.agent} in ${goal}: rung ${changeset.rung}${ids.length === 0 ? '' : `, ${ids.join(', ')}`}`;
   }
 
@@ -204,6 +289,23 @@ export class ReviewInbox {
       console.warn('review: inbox item failed', error);
     }
   }
+}
+
+/** The newest result of a base, as the alerts read it. */
+interface BaseResult {
+  readonly state: 'green' | 'red' | 'none';
+  readonly check: CheckRecord | undefined;
+  readonly baseline: Baseline | undefined;
+  readonly job?: { readonly id: string; readonly state: NonNullable<BaseAlertPayload['state']> };
+}
+
+/** The tests that fail in every run of the job, when its reports are parsed; null when they are not. */
+const failingTests = (baseline: Baseline | undefined): number | null => (baseline === undefined || baseline.state === 'unparsed' ? null : baseline.known.length);
+
+/** The count that the evidence of `check.failed` and `check.known_failures` holds; names and messages are not in evidence. */
+function newFailuresOf(reason: Pick<Reason, 'evidence'> | undefined): number | undefined {
+  const count = (reason?.evidence as { newFailures?: unknown } | undefined)?.newFailures;
+  return typeof count === 'number' && count > 0 ? count : undefined;
 }
 
 const REF_LIMIT = 3;

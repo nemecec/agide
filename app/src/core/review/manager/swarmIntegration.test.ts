@@ -111,6 +111,17 @@ describe('review over a real swarm manager', () => {
     expect(facts.folderOf(swarmId), 'the swarm folder').toEqual(expect.any(String));
   });
 
+  it('carries the purpose of the swarm in its view, and none for a swarm without one', async () => {
+    store.putPolicy(POLICY);
+    const purpose = { kind: 'base_fix' as const, commitId: repo.commit, policyHash: POLICY.hash };
+    const fix = await rig.manager.start(
+      { definition: { version: 1, goal: 'fix the base', purpose, repository: { path: repo.dir, base: repo.commit }, budget: { usdTotal: 5, usdPerAgent: 1 }, agents: [{ name: 'one', prompt: '/text done' }] } },
+      UI_SWARM,
+    );
+    const plain = await startAndFinish();
+    expect([facts.swarm(fix.swarmId)?.purpose, facts.swarm(plain.swarmId)?.purpose, 'purpose' in (facts.swarm(plain.swarmId) ?? {})], 'the view of a fix swarm names why it exists; a plain swarm has no key').toEqual([purpose, undefined, false]);
+  });
+
   it('scopes session callers by folder, refuses report_outcome to a readonly agent and gives no default target for a commit base', async () => {
     store.putPolicy(POLICY);
     const started = await rig.manager.start(

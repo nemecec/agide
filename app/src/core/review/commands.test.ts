@@ -96,6 +96,12 @@ describe('review commands', () => {
     expect(await ask({ repository: '/repo', base: '--output=/tmp/x' }), 'a ref that reads as an option').toMatchObject({ ok: false, error: { code: 'invalid_input' } });
     expect(await ask({ repository: '/repo', base: '' }), 'an empty ref').toMatchObject({ ok: false, error: { code: 'invalid_input' } });
     expect(await ask({ repository: '/repo', base: 'x'.repeat(201) }), 'a ref over the length limit').toMatchObject({ ok: false, error: { code: 'invalid_input' } });
+    expect(await ask({ repository: '/repo', base: 'main\u0000x' }), 'a NUL in the ref').toMatchObject({ ok: false, error: { code: 'invalid_input' } });
+    expect(await ask({ repository: '/repo', base: 'main\nnext' }), 'a line feed in the ref').toMatchObject({ ok: false, error: { code: 'invalid_input' } });
+    expect(await ask({ repository: '/repo', base: 'main\u007f' }), 'a DEL in the ref').toMatchObject({ ok: false, error: { code: 'invalid_input' } });
+    expect(await ask({ repository: '/repo', base: 'main\u0085' }), 'a C1 control, NEL, in the ref').toMatchObject({ ok: false, error: { code: 'invalid_input' } });
+    expect(await ask({ repository: '/repo', base: 'main\u009f' }), 'the last C1 control in the ref').toMatchObject({ ok: false, error: { code: 'invalid_input' } });
+    expect(await ask({ repository: '/repo', base: 'main\u00a0x' }), 'a no-break space follows the C1 range').toMatchObject({ ok: true });
     expect(await ask({ commitId: 'a'.repeat(40) }), 'the old input').toMatchObject({ ok: false, error: { code: 'invalid_input' } });
   });
 

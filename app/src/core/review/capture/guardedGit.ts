@@ -99,9 +99,18 @@ export class GuardedGit {
   }
 
   /** The common git directory of a repository or one of its worktrees, as an absolute real path. */
-  static async commonDirOf(repoPath: string, exec: GitExec = execGit): Promise<string> {
+  static commonDirOf(repoPath: string, exec: GitExec = execGit): Promise<string> {
+    return GuardedGit.directoryOf(repoPath, '--git-common-dir', exec);
+  }
+
+  /** The git directory of the worktree that the path is in, as an absolute real path: the common directory for the main worktree, `<common>/worktrees/<name>` for a linked one. */
+  static gitDirOf(repoPath: string, exec: GitExec = execGit): Promise<string> {
+    return GuardedGit.directoryOf(repoPath, '--git-dir', exec);
+  }
+
+  private static async directoryOf(repoPath: string, which: '--git-dir' | '--git-common-dir', exec: GitExec): Promise<string> {
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')));
-    const { stdout } = await exec(['-C', repoPath, '-c', 'core.fsmonitor=false', 'rev-parse', '--path-format=absolute', '--git-common-dir'], { env: { ...env, GIT_TERMINAL_PROMPT: '0' }, timeoutMs: GIT_TIMEOUT_MS });
+    const { stdout } = await exec(['-C', repoPath, '-c', 'core.fsmonitor=false', 'rev-parse', '--path-format=absolute', which], { env: { ...env, GIT_TERMINAL_PROMPT: '0' }, timeoutMs: GIT_TIMEOUT_MS });
     return realpath(stdout.toString('utf8').trim());
   }
 

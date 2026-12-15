@@ -99,7 +99,7 @@ describe('the decision after a check with failing tests', () => {
   });
 
   describe('on a red base', () => {
-    const redOutcome = (failures: FailureSets | undefined, checkpoint: Partial<CheckRecord> = {}) => outcomeOf({ base: 'failed', ...(failures === undefined ? {} : { failures }), baseline: baselineOf({ state: 'red', known: [known.key] }), checkpoint });
+    const redOutcome = (failures: FailureSets | undefined, checkpoint: Partial<CheckRecord> = {}, base: CheckRecord['outcome'] = 'failed') => outcomeOf({ base, ...(failures === undefined ? {} : { failures }), baseline: baselineOf({ state: 'red', known: [known.key] }), checkpoint });
 
     it('sends back only the failures that the base does not have, and counts the known ones', () => {
       const decision = decide(['check.failed'], redOutcome(failureSets({ baselineState: 'red', new: [fresh], known: [known] })));
@@ -118,6 +118,8 @@ describe('the decision after a check with failing tests', () => {
       ['a checkpoint report that is partial', redOutcome(failureSets({ baselineState: 'red', new: [fresh] }), { tests: testSummary(10, 1, { status: 'partial' }) }), {}],
       ['a comparison with an unreadable baseline', redOutcome(failureSets({ baselineState: 'unparsed', new: [fresh] })), {}],
       ['a comparison with no baseline', redOutcome(failureSets({ against: 'none', baselineState: null, new: [fresh] })), {}],
+      ['a base run that timed out, which is red as well, with no new failure', redOutcome(failureSets({ baselineState: 'red', known: [known] }), {}, 'timed_out'), {}],
+      ['a base run that timed out and a policy that never sends back on a red base', redOutcome(failureSets({ baselineState: 'red', new: [fresh] }), {}, 'timed_out'), { redBaseSendBack: 'never' as const }],
     ])('holds the changeset for %s, even when a stored reason says the check failed', (_name, outcome, check) => {
       expect(decide(['check.failed'], outcome, check).kind, 'the hold on a red base').toBe('review');
     });

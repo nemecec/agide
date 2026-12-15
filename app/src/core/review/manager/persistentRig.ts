@@ -38,6 +38,8 @@ export function persistentRig(
     /** The text of blobs and the symbol rule that the manager takes for threads. */
     readonly blobs?: BlobReader;
     readonly symbolOf?: SymbolFinder;
+    /** The base check jobs, which the manager reads the deciding run of a base from. */
+    readonly bases?: InMemoryReviewManagerDeps['bases'];
   } = {},
 ): PersistentRig {
   const agents = new InMemoryAgentRuntime();
@@ -62,7 +64,7 @@ export function persistentRig(
   const rules = new FakeRiskRules();
   const sendBack = new FakeSendBackChannel();
   const merger = new FakeMerger();
-  manager = new PersistentReviewManager({ store, facts, rules, checks, reviewer, budget: options.budget ?? new FakeReviewBudget(10), sendBack, merger, ...(options.clock === undefined ? {} : { clock: options.clock }), ...(options.repo === undefined ? {} : { repo: options.repo }), ...(options.blobs === undefined ? {} : { blobs: options.blobs }), ...(options.symbolOf === undefined ? {} : { symbolOf: options.symbolOf }) });
+  manager = new PersistentReviewManager({ store, facts, rules, checks, reviewer, budget: options.budget ?? new FakeReviewBudget(10), sendBack, merger, ...(options.clock === undefined ? {} : { clock: options.clock }), ...(options.repo === undefined ? {} : { repo: options.repo }), ...(options.blobs === undefined ? {} : { blobs: options.blobs }), ...(options.symbolOf === undefined ? {} : { symbolOf: options.symbolOf }), ...(options.bases === undefined ? {} : { bases: options.bases }) });
   return {
     manager,
     store,
