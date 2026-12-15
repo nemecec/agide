@@ -103,6 +103,8 @@ const sameEntry = (a: MountEntry, b: MountEntry): boolean =>
  */
 export class MountWatcher {
   private readonly watched = new Map<string, Watched>();
+  /** The chains of the mounts that left the map; `stop` waits for them. */
+  private readonly leaving = new Set<Promise<void>>();
   private readonly watch: FsWatch;
   private off: Unsubscribe | undefined;
 
@@ -142,9 +144,8 @@ export class MountWatcher {
   async stop(): Promise<void> {
     this.off?.();
     this.off = undefined;
-    const running = [...this.watched.values()].map((watched) => watched.chain);
     for (const id of [...this.watched.keys()]) this.untrack(id);
-    await Promise.all(running);
+    await Promise.all([...this.leaving]);
   }
 
   // Following the service
@@ -160,6 +161,11 @@ export class MountWatcher {
     if (event.type === 'mount.state_changed' || event.type === 'mount.tier_changed' || event.type === 'mount.entries_changed' || event.type === 'mount.settings_changed') this.sync(watched);
   }
 
+  /** Whether the watcher follows this mount: work queued before a stop or a removal ends without opening a watch or setting a timer. */
+  private tracked(watched: Watched): boolean {
+    return this.watched.get(watched.id) === watched;
+  }
+
   private untrack(id: string): void {
     const watched = this.watched.get(id);
     if (watched === undefined) return;
@@ -168,10 +174,14 @@ export class MountWatcher {
     this.clearSchedule(watched);
     this.options.cache.clear(id);
     this.watched.delete(id);
+    const chain = watched.chain;
+    this.leaving.add(chain);
+    void chain.then(() => this.leaving.delete(chain));
   }
 
   /** Makes the watch and the intervals fit the mount as it is now: its state, its path and its tier. */
   private sync(watched: Watched): void {
+    if (!this.tracked(watched)) return;
     const mount = this.options.mounts.get(watched.id);
     if (mount === undefined) return;
     if (mount.state !== 'ok') {

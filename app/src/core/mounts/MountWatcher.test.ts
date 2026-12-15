@@ -544,6 +544,23 @@ describe('MountWatcher file mounts', () => {
   });
 });
 
+/** Holds the calls of `rescan` until `release` is called; `state.ended` is set when a held call has returned or failed. */
+function holdRescan() {
+  const rescan = rig.service.rescan.bind(rig.service);
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => void (release = resolve));
+  const state = { ended: false };
+  const spy = vi.spyOn(rig.service, 'rescan').mockImplementation(async (id) => {
+    await gate;
+    try {
+      return await rescan(id);
+    } finally {
+      state.ended = true;
+    }
+  });
+  return { spy, release: () => release(), state };
+}
+
 describe('MountWatcher start and stop', () => {
   it('starts watching every mount that exists and stops everything, timers included', async () => {
     const a = rig.fs.root('a');
@@ -558,6 +575,34 @@ describe('MountWatcher start and stop', () => {
     await rig.watcher.stop();
     expect(rig.watches.every((entry) => entry.closed), 'every watch is closed').toBe(true);
     expect(vi.getTimerCount(), 'no timer is left').toBe(0);
+  });
+
+  it('opens no watch and sets no timer for a walk that ends after the stop', async () => {
+    const root = rig.fs.root('vault');
+    await rig.open(root);
+    const held = holdRescan();
+    rig.watcher.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(held.spy, 'the walk is in its rescan when the watcher stops').toHaveBeenCalledTimes(1);
+    const stopping = rig.watcher.stop();
+    held.release();
+    await stopping;
+    expect(rig.watches.every((entry) => entry.closed), 'every watch is closed, also one that the walk of a stopped watcher would open').toBe(true);
+    expect(vi.getTimerCount(), 'no timer is left by the walk of a stopped watcher').toBe(0);
+  });
+
+  it('waits for the walk of a mount that left with its leaf before the stop', async () => {
+    const root = rig.fs.root('vault');
+    await rig.open(root);
+    const held = holdRescan();
+    rig.watcher.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(held.spy, 'the walk is in its rescan when the leaf goes').toHaveBeenCalledTimes(1);
+    rig.tree.remove(rig.folderId);
+    const stopping = rig.watcher.stop();
+    held.release();
+    await stopping;
+    expect(held.state.ended, 'the stop waited for the walk of the mount that left').toBe(true);
   });
 
   it('tracks a mount once, and ignores events of mounts it does not track', async () => {
