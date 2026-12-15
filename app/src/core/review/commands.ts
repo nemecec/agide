@@ -90,7 +90,7 @@ export const REVIEW_COMMAND_INPUTS = {
   review_base_fix_draft: z.object(basePair).strict(),
 } as const;
 
-/** The commands of the base check (0045 section 4.7); their handlers answer `not_built` until w-base fills them. */
+/** The commands of the base check (0045 section 4.7); the review module registers their handlers, and a registry without them answers `not_built`. */
 export const BASE_COMMAND_IDS = ['review_base_status', 'review_base_verdict', 'review_base_rerun', 'review_base_fix_draft'] as const satisfies readonly ReviewCommandId[];
 
 /** The commands of the editor record (0047 section 5.11) whose handler waits for its builder: w-threads adds `review_file_text` to the handlers of the review module. */
