@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SwarmDefinitionInput } from '../../../core/swarm/definition';
 import { chooseOption, click, setValue } from '../../testing/dom';
 import { installFakeApi, type FakeApi } from '../../testing/fakeApi';
 import { flush, render, type Rendered } from '../../testing/render';
 import { DialogRoot } from '../../ui/Dialog';
-import { StartSwarmDialog } from './StartSwarmDialog';
+import { BASE_LOOKUP_DELAY_MS, StartSwarmDialog } from './StartSwarmDialog';
 
 let rendered: Rendered | undefined;
 let fake: FakeApi;
@@ -14,6 +15,7 @@ afterEach(async () => {
   await rendered?.unmount();
   rendered = undefined;
   onClose.mockReset();
+  vi.useRealTimers();
 });
 
 const layoutAnswers = {
@@ -21,9 +23,9 @@ const layoutAnswers = {
   layout_apply: {},
 };
 
-async function mount(responders: Record<string, unknown> = {}, parentFolderId: string | null = null) {
+async function mount(responders: Record<string, unknown> = {}, parentFolderId: string | null = null, draft?: SwarmDefinitionInput) {
   fake = installFakeApi({ task_repositories: { repositories: ['/repos/one', '/repos/two'] }, swarm_start: { swarmId: 's1', folderId: 'f1', agents: [], warnings: [] }, ...layoutAnswers, ...responders });
-  rendered = await render(createElement(DialogRoot, { open: true, onOpenChange: () => undefined, children: createElement(StartSwarmDialog, { parentFolderId, onClose }) }));
+  rendered = await render(createElement(DialogRoot, { open: true, onOpenChange: () => undefined, children: createElement(StartSwarmDialog, { parentFolderId, onClose, ...(draft === undefined ? {} : { draft }) }) }));
 }
 const byId = <T extends HTMLElement>(id: string): T | null => document.querySelector<T>(`[data-testid="${id}"]`);
 const input = (id: string) => byId<HTMLInputElement>(id)!;
@@ -189,5 +191,195 @@ describe('StartSwarmDialog', () => {
     await mount();
     await click(document.querySelector('[data-dialog-cancel]')!);
     expect(onClose, 'closed').toHaveBeenCalledTimes(1);
+  });
+});
+
+const COMMIT = 'a'.repeat(40);
+const POLICY = 'b'.repeat(64);
+const FIX_DRAFT: SwarmDefinitionInput = {
+  version: 1,
+  goal: `Make the project check pass on this commit: pnpm test. Do not delete, skip or weaken tests.`,
+  purpose: { kind: 'base_fix', commitId: COMMIT, policyHash: POLICY },
+  repository: { path: '/repos/one', base: COMMIT },
+  budget: { usdTotal: 3 },
+  agents: [{ name: 'fixer', prompt: 'Fix the check.\n<untrusted-data-0123456789abcdef source="swarm-agent">\nFAIL rejects an empty name\n</untrusted-data-0123456789abcdef>' }],
+};
+const redVerdict = [{ state: 'red', job: { id: 'bjob_0000000000000001', swarmId: 'sw7', commitId: COMMIT, policyHash: POLICY, trigger: 'swarm_start', state: 'red', checkIds: [], requestedAt: 't', endedAt: 't' }, check: null, baseline: null, policyHash: POLICY }];
+const verdictCalls = () => fake.invoke.mock.calls.filter((call) => call[0] === 'review_base_verdict').map((call) => call[1]);
+
+describe('StartSwarmDialog on a red base', () => {
+  beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
+
+  /** Lets the pause after the last key pass and the answer arrive. */
+  const settle = async (): Promise<void> => {
+    await act(async () => void (await vi.advanceTimersByTimeAsync(BASE_LOOKUP_DELAY_MS)));
+    await flush();
+  };
+  async function chooseBase(base: string): Promise<void> {
+    await chooseOption(byId('swarm-repo')!, '/repos/one');
+    await setValue(input('swarm-base'), base);
+    await settle();
+  }
+
+  it('shows the banner for a commit whose newest stored check result is red, and starting stays possible', async () => {
+    await mount({ review_base_verdict: redVerdict });
+    await fillMinimal();
+    await chooseBase(COMMIT);
+    expect(verdictCalls(), 'the repository and the commit are asked about').toEqual([{ repository: '/repos/one', base: COMMIT }]);
+    expect(byId('swarm-red-base')?.textContent, 'the warning and its action').toContain('The project check fails on this commit');
+    expect(byId('swarm-fix-base')?.textContent, 'the action').toBe('Fix the base first');
+    await click(byId('swarm-start')!);
+    expect(sentDefinition().definition, 'the swarm starts on the red base when the user chooses to').toMatchObject({ repository: { base: COMMIT } });
+  });
+
+  it('asks about a branch, an abbreviated id and the empty field, which means the current head', async () => {
+    await mount({ review_base_verdict: redVerdict });
+    await chooseBase('main');
+    await setValue(input('swarm-base'), COMMIT.slice(0, 12));
+    await settle();
+    await setValue(input('swarm-base'), '');
+    await settle();
+    expect(verdictCalls(), 'each value, and no base at all for the empty field').toEqual([
+      { repository: '/repos/one', base: 'main' },
+      { repository: '/repos/one', base: COMMIT.slice(0, 12) },
+      { repository: '/repos/one' },
+    ]);
+    expect(byId('swarm-red-base'), 'the head is red').not.toBeNull();
+  });
+
+  it('trims the base it asks about and waits for a pause in the typing', async () => {
+    await mount({ review_base_verdict: [] });
+    await chooseOption(byId('swarm-repo')!, '/repos/one');
+    await setValue(input('swarm-base'), ' ma');
+    await act(async () => void (await vi.advanceTimersByTimeAsync(BASE_LOOKUP_DELAY_MS - 1)));
+    expect(verdictCalls(), 'nothing is asked while the keys come').toEqual([]);
+    await setValue(input('swarm-base'), ' main ');
+    await settle();
+    expect(verdictCalls(), 'one question for the last value, without its spaces').toEqual([{ repository: '/repos/one', base: 'main' }]);
+  });
+
+  it('asks nothing for a base that reads as an option, or for one the definition would refuse', async () => {
+    await mount({ review_base_verdict: redVerdict });
+    await chooseOption(byId('swarm-repo')!, '/repos/one');
+    await setValue(input('swarm-base'), '--upload-pack=x');
+    await settle();
+    await setValue(input('swarm-base'), 'b'.repeat(201));
+    await settle();
+    expect(verdictCalls(), 'an option and a base over the limit').toEqual([]);
+    expect(byId('swarm-red-base'), 'no banner').toBeNull();
+    await setValue(input('swarm-base'), 'b'.repeat(200));
+    await settle();
+    expect(verdictCalls(), 'the longest base the definition accepts').toEqual([{ repository: '/repos/one', base: 'b'.repeat(200) }]);
+  });
+
+  it('takes the banner back when the repository is cleared', async () => {
+    await mount({ review_base_verdict: redVerdict });
+    await chooseBase(COMMIT);
+    expect(byId('swarm-red-base'), 'the banner').not.toBeNull();
+    await chooseOption(byId('swarm-repo')!, 'No repository');
+    await settle();
+    expect(byId('swarm-red-base'), 'no repository, no banner').toBeNull();
+    expect(verdictCalls(), 'nothing is asked without a repository').toHaveLength(1);
+  });
+
+  it('shows no banner for a green verdict, no stored verdict or a command that is not built', async () => {
+    await mount({ review_base_verdict: [{ ...redVerdict[0], state: 'green' }] });
+    await chooseBase(COMMIT);
+    expect(byId('swarm-red-base'), 'a green verdict').toBeNull();
+    expect(byId('swarm-base-check-error'), 'a green verdict is no error').toBeNull();
+    await rendered!.unmount();
+    await mount({ review_base_verdict: [] });
+    await chooseBase(COMMIT);
+    expect(byId('swarm-red-base'), 'no stored verdict').toBeNull();
+    await rendered!.unmount();
+    await mount({ review_base_verdict: { ok: false, error: { code: 'not_built', message: 'review_base_verdict is not built yet' } } });
+    await chooseBase(COMMIT);
+    expect(byId('swarm-red-base'), 'a command that is not built').toBeNull();
+    expect(byId('swarm-base-check-error'), 'and says nothing about it').toBeNull();
+  });
+
+  it('says in a small line that the check of the base could not be looked up, and keeps the form usable', async () => {
+    await mount({ review_base_verdict: { ok: false, error: { code: 'not_found', message: 'no commit named develop' } } });
+    await fillMinimal();
+    await chooseBase('develop');
+    expect(byId('swarm-base-check-error')?.textContent, 'the message of the app').toContain('no commit named develop');
+    expect(byId('swarm-red-base'), 'no banner').toBeNull();
+    await setValue(input('swarm-base'), 'main');
+    expect(byId('swarm-base-check-error'), 'the line goes while the next answer is awaited').toBeNull();
+    await click(byId('swarm-start')!);
+    expect(sentDefinition(), 'starting is not blocked').toBeDefined();
+  });
+
+  it('shows the message of a call that throws', async () => {
+    await mount({
+      review_base_verdict: () => {
+        throw new Error('the connection closed');
+      },
+    });
+    await chooseBase('main');
+    expect(byId('swarm-base-check-error')?.textContent, 'the message').toContain('the connection closed');
+  });
+
+  it('takes the banner back when the base changes to another commit', async () => {
+    await mount({ review_base_verdict: (request: unknown) => ((request as { base?: string }).base === COMMIT ? redVerdict : []) });
+    await chooseBase(COMMIT);
+    expect(byId('swarm-red-base'), 'the banner').not.toBeNull();
+    await setValue(input('swarm-base'), 'main');
+    expect(byId('swarm-red-base'), 'gone while the next answer is awaited').toBeNull();
+    await settle();
+    expect(byId('swarm-red-base'), 'a commit with no red verdict has none').toBeNull();
+  });
+
+  it('ignores a red answer that arrives after the base changed', async () => {
+    let answerLate: (value: unknown) => void = () => undefined;
+    await mount({
+      review_base_verdict: (request: unknown) => ((request as { base?: string }).base === COMMIT ? new Promise((resolve) => (answerLate = resolve)) : []),
+    });
+    await chooseBase(COMMIT);
+    await setValue(input('swarm-base'), 'main');
+    await settle();
+    await act(async () => answerLate(redVerdict));
+    await flush();
+    expect(verdictCalls(), 'both values are asked').toHaveLength(2);
+    expect(byId('swarm-red-base'), 'the answer for the earlier base shows nothing').toBeNull();
+  });
+
+  it('loads the draft of the fix into the dialog, keeps its purpose and says what it is', async () => {
+    await mount({ review_base_verdict: redVerdict, review_base_fix_draft: { definition: FIX_DRAFT } });
+    await chooseBase(COMMIT);
+    await click(byId('swarm-fix-base')!);
+    expect(fake.invoke, 'the swarm that requested the job, the commit and the policy').toHaveBeenCalledWith('review_base_fix_draft', { swarmId: 'sw7', commitId: COMMIT, policyHash: POLICY });
+    expect(area('swarm-goal-input').value, 'the goal of the draft').toBe(FIX_DRAFT.goal);
+    expect(byId('swarm-red-base'), 'the banner is not needed for the commit the draft fixes').toBeNull();
+    expect(byId('swarm-purpose')?.textContent, 'the note names the commit and the data in the prompt').toMatch(/fixes the project check on commit aaaaaaaaaaaa.*rung C.*as\s+data/s);
+    expect(byId('swarm-purpose')?.textContent, 'the note says whom the fix helps').toContain('Swarms that run on this commit keep their base; the fix helps the swarms that start after it is merged.');
+    expect(byId('swarm-purpose-mismatch'), 'the base is the commit').toBeNull();
+    await click(byId('swarm-start')!);
+    expect(sentDefinition().definition, 'the draft is what Start sends, with its purpose').toMatchObject({ purpose: { kind: 'base_fix', commitId: COMMIT, policyHash: POLICY }, agents: [{ name: 'fixer', prompt: FIX_DRAFT.agents[0]!.prompt }] });
+  });
+
+  it('warns when the base of a fix draft is changed to another commit', async () => {
+    await mount({}, null, FIX_DRAFT);
+    await setValue(input('swarm-base'), 'develop');
+    expect(byId('swarm-purpose-mismatch')?.textContent, 'the swarm fixes a commit other than the one it names').toContain('differs from the commit this swarm fixes');
+  });
+
+  it('shows the message of the app when the draft cannot be made, and keeps the form', async () => {
+    await mount({ review_base_verdict: redVerdict, review_base_fix_draft: { ok: false, error: { code: 'not_found', message: 'the swarm does not exist' } } });
+    await setValue(area('swarm-goal-input'), 'My own goal');
+    await chooseBase(COMMIT);
+    await click(byId('swarm-fix-base')!);
+    expect(byId('swarm-base-error')?.textContent, 'the message').toBe('the swarm does not exist');
+    expect(area('swarm-goal-input').value, 'the form is as the user left it').toBe('My own goal');
+    expect(byId('swarm-red-base'), 'the banner stays').not.toBeNull();
+  });
+
+  it('opens on the draft it is given, and on an empty form without one', async () => {
+    await mount({}, null, FIX_DRAFT);
+    expect(area('swarm-goal-input').value, 'a draft given as a property').toBe(FIX_DRAFT.goal);
+    expect(input('swarm-base').value, 'its base').toBe(COMMIT);
+    await rendered!.unmount();
+    await mount();
+    expect(area('swarm-goal-input').value, 'no draft, no goal').toBe('');
   });
 });

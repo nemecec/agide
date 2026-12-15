@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { agentMessage, changesetRecord, detailFixture, fileRecord, hex, reasonRecord, reportRecord, summaryRecord, threadRecord } from './reviewFixtures';
-import { acceptBlock, actionState, cardButtons, changesetLevelThreads, evidenceItems, findingId, fileLabel, highestFileRung, hunklessNotice, isFlagged, openThreadCount, readReviewPayload, reasonIdsText, reasonsOfFile, sortReasons, splitDraftThreads, splitLatest, threadPlace, threadsOfFile, trimmedByPlace } from './reviewModel';
+import { agentMessage, baseEntry, changesetRecord, detailFixture, fileRecord, hex, reasonRecord, reportRecord, summaryRecord, threadRecord } from './reviewFixtures';
+import { acceptBlock, actionState, cardButtons, changesetLevelThreads, evidenceItems, findingId, fileLabel, highestFileRung, hunklessNotice, isFlagged, openThreadCount, readReviewPayload, reasonIdsText, reasonsOfFile, sortReasons, splitDraftThreads, splitLatest, threadPlace, threadsOfFile, trimmedByPlace, waitsForBase } from './reviewModel';
 
 describe('accepting at rung D and E', () => {
   const seenFiles = (seen: boolean[]) => seen.map((value, idx) => ({ idx, seen: value, unseenHunks: value ? 0 : 1 }));
@@ -190,5 +190,23 @@ describe('card payload', () => {
     expect(read({}), 'rung C with a report').toMatchObject({ accept: true, withoutReviewer: false });
     const { hasReport: _dropped, ...older } = payload;
     expect(cardButtons(readReviewPayload(older)!), 'a payload that cannot tell asks for the tick').toMatchObject({ withoutReviewer: true });
+  });
+});
+
+describe('a changeset that waits for the base check', () => {
+  const pending = [baseEntry({ state: 'green' }), baseEntry({ state: 'pending' })];
+
+  it('waits while it has no check result and a base job of its swarm is open', () => {
+    expect(waitsForBase({ state: 'checking' }, pending), 'checking').toBe(true);
+    expect(waitsForBase({ state: 'captured' }, pending), 'captured').toBe(true);
+  });
+
+  it('does not wait with a check result, past the check, or when no base job is open', () => {
+    expect(waitsForBase({ state: 'checking', checkOutcome: 'passed' }, pending), 'a check result').toBe(false);
+    expect(waitsForBase({ state: 'awaiting_human' }, pending), 'past the check').toBe(false);
+    expect(waitsForBase({ state: 'in_review' }, pending), 'the reviewer runs').toBe(false);
+    expect(waitsForBase({ state: 'checking' }, [baseEntry({ state: 'red' }), baseEntry({ state: 'unknown' })]), 'no open job').toBe(false);
+    expect(waitsForBase({ state: 'checking' }, []), 'no pair').toBe(false);
+    expect(waitsForBase({ state: 'checking' }, undefined), 'no status').toBe(false);
   });
 });

@@ -1,5 +1,6 @@
 import { DEFAULT_EDITOR_SETTINGS } from '../../../core/editor/settings';
 import type { UserEdit } from '../../../core/files/types';
+import type { BaseStatusEntry, BaseVerdictResult } from '../../../core/review/base/types';
 import type { ReviewCommandInput } from '../../../core/review/commands';
 import type { Hunk, ThreadMessage, ThreadRecord } from '../../../core/review/schemas';
 import { DEFAULT_REVIEW_SETTINGS } from '../../../core/review/settings';
@@ -16,6 +17,10 @@ export interface ReviewServer {
   /** The text of a side of a file by `<changeset id>:<file>:<side>`; a side without an entry has thirty numbered lines. */
   texts: Record<string, string>;
   edits: UserEdit[];
+  /** The pairs `review_base_status` lists for the swarm of the detail. */
+  baseStatus: BaseStatusEntry[];
+  /** What `review_base_verdict` answers. */
+  baseVerdicts: BaseVerdictResult;
   /** What the preview of the send-back says it cut. */
   trimmed: string[];
   /** Commands the views sent, by id, with their inputs. */
@@ -28,7 +33,7 @@ const numbered = (): string => Array.from({ length: 30 }, (_, index) => `line ${
 
 /**
  * `window.api` for the review views: the answers of `review_get`, `review_list`, `review_seen`, `review_thread`, `review_file_text`,
- * `file_user_edits` and `editor_settings` follow the server's state, and every other review command answers `{}` unless a responder is
+ * `file_user_edits`, `editor_settings`, `review_base_status` and `review_base_verdict` follow the server's state, and every other review command answers `{}` unless a responder is
  * given. A seen mark adds the hunk hash to the seen state, as the manager's mark does. The thread actions work on the threads of the
  * detail as the manager's rules do, without the checks that need the stores.
  */
@@ -41,6 +46,8 @@ export function installReviewApi(state: { detail: ChangesetDetail; hunks?: Hunk[
     others: {},
     texts: {},
     edits: [],
+    baseStatus: [],
+    baseVerdicts: [],
     trimmed: [],
     calls: (id) => server.fake.invoke.mock.calls.filter(([called]) => called === id).map(([, input]) => input),
   };
@@ -93,6 +100,8 @@ export function installReviewApi(state: { detail: ChangesetDetail; hunks?: Hunk[
       return { text, blobId: 'b'.repeat(40), bytes: text.length };
     },
     file_user_edits: () => server.edits,
+    review_base_status: () => ({ swarmId: server.detail.changeset.swarmId, pairs: server.baseStatus }),
+    review_base_verdict: () => server.baseVerdicts,
     editor_settings: () => ({ editor: DEFAULT_EDITOR_SETTINGS, review: { dwellMs: DEFAULT_REVIEW_SETTINGS.dwellMs, lineByLine: DEFAULT_REVIEW_SETTINGS.lineByLine } }),
     // The decisions answer with the changeset as main/modules/review.ts does.
     review_accept: () => ({ changeset: server.detail.changeset }),

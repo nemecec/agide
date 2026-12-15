@@ -1,3 +1,5 @@
+import type { BaseJobRecord, BaseStatusEntry, BaseVerdictResult } from '../../../core/review/base/types';
+import type { FailureSets, TestRef, TestRunSummary } from '../../../core/review/reports/types';
 import type { AnchorSnapshot, ChangesetFile, ChangesetRecord, CheckRecord, Hunk, ReviewReport, ReviewRunRecord, StoredReason, ThreadMessage, ThreadRecord } from '../../../core/review/schemas';
 import type { ChangesetDetail, ChangesetSummary } from '../../../core/review/types';
 
@@ -273,5 +275,64 @@ export const summaryRecord = (extra: Partial<ChangesetSummary> = {}): ChangesetS
   merged: false,
   createdAt: T,
   updatedAt: T,
+  ...extra,
+});
+
+/** The counts of a parsed JUnit report with two failures among ten tests. */
+export const testSummary = (extra: Partial<TestRunSummary> = {}): TestRunSummary => ({ source: 'junit', status: 'parsed', refusal: null, files: 1, bytes: 1_000, executed: 10, passed: 8, failed: 2, skipped: 1, ...extra });
+
+const fnv = (text: string): number => {
+  let hash = 0x811c9dc5;
+  for (const char of text) hash = Math.imul(hash ^ (char.codePointAt(0) ?? 0), 0x01000193) >>> 0;
+  return hash;
+};
+
+/** A test of a failure set; its key is derived from the suite and the name, as the real key is derived from the tool, suite and name. */
+export const testRef = (name: string, extra: Partial<TestRef> = {}): TestRef => ({
+  key: Array.from({ length: 8 }, (_, part) => fnv(`${String(part)}:${extra.suite ?? 'FormTest'}:${name}`).toString(16).padStart(8, '0')).join(''),
+  suite: 'FormTest',
+  name,
+  message: null,
+  ...extra,
+});
+
+export const failureSets = (extra: Partial<FailureSets> = {}): FailureSets => ({ against: 'baseline', baselineState: 'red', new: [], known: [], flaky: [], fixed: [], missing: 0, truncated: false, ...extra });
+
+export const baseJob = (extra: Partial<BaseJobRecord> = {}): BaseJobRecord => ({
+  id: 'bjob_0000000000000001',
+  swarmId: 'sw1',
+  commitId: hex(1, 40),
+  policyHash: hex(6),
+  trigger: 'swarm_start',
+  state: 'green',
+  checkIds: ['chk_base_1'],
+  requestedAt: T,
+  endedAt: T,
+  ...extra,
+});
+
+/** The pair of the fixture changeset's base commit and policy in the result of `review_base_status`, with the job of the same state. */
+export const baseEntry = (extra: Partial<BaseStatusEntry> = {}): BaseStatusEntry => {
+  const state = extra.state ?? 'green';
+  const jobState = state === 'pending' ? 'running' : state === 'unknown' ? undefined : state;
+  return {
+    commitId: hex(1, 40),
+    policyHash: hex(6),
+    use: 'changeset',
+    state,
+    job: jobState === undefined ? null : { id: 'bjob_0000000000000001', state: jobState, trigger: 'swarm_start', requestedAt: T, endedAt: state === 'pending' ? null : T },
+    tests: null,
+    baseline: 'none',
+    ...extra,
+  };
+};
+
+/** One entry of `review_base_verdict` for the fixture changeset's base commit and policy. */
+export const baseVerdict = (extra: Partial<BaseVerdictResult[number]> = {}): BaseVerdictResult[number] => ({
+  state: 'green',
+  job: baseJob(),
+  check: undefined,
+  baseline: undefined,
+  policyHash: hex(6),
   ...extra,
 });

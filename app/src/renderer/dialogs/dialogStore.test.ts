@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import type { SwarmDefinitionInput } from '../../core/swarm/definition';
 import { closeDialog, currentDialog, openDialog } from './dialogStore';
 
 afterEach(closeDialog);
@@ -16,6 +17,15 @@ describe('dialog store', () => {
     closeDialog();
     expect(currentDialog(), 'closed').toBeNull();
   });
+});
+
+it('keeps the draft of a New swarm request and gives a later request without one none', () => {
+  const draft: SwarmDefinitionInput = { version: 1, goal: 'Fix the check', budget: { usdTotal: 3 }, agents: [{ name: 'fixer', prompt: 'Fix it.' }] };
+  openDialog({ kind: 'new-swarm', parentFolderId: null, draft });
+  expect(currentDialog(), 'the request as given').toEqual({ kind: 'new-swarm', parentFolderId: null, draft });
+  closeDialog();
+  openDialog({ kind: 'new-swarm', parentFolderId: null });
+  expect(currentDialog(), 'a plain request has no draft').toEqual({ kind: 'new-swarm', parentFolderId: null });
 });
 
 it('keeps the session and title of a Labels request', () => {

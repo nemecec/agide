@@ -165,6 +165,20 @@
   padding-left: var(--agide-space-5);
   overflow-wrap: anywhere;
 }
+.review-test-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--agide-space-1);
+  min-width: 0;
+}
+.review-test-name {
+  font-family: var(--agide-font-mono);
+  font-size: var(--agide-type-mono-size);
+}
+.review-test-message {
+  max-height: 120px;
+  margin-top: var(--agide-space-1);
+}
 .review-file-title {
   margin: 0;
   font-family: var(--agide-font-mono);

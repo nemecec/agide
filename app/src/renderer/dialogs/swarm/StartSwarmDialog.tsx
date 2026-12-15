@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { BaseFixDraft, BaseVerdictResult } from '../../../core/review/base/types';
 import { modeLabel } from '../../../core/permissions/modes';
+import type { SwarmDefinitionInput } from '../../../core/swarm/definition';
 import type { SwarmStartResult } from '../../../core/swarm/types';
 import { api } from '../../api';
 import { openSwarmPane } from '../../panes/swarm/openSwarmPane';
+import { Banner } from '../../ui/Banner';
 import { Button } from '../../ui/Button';
 import { DialogContent } from '../../ui/Dialog';
 import { Disclosure } from '../../ui/Disclosure';
@@ -13,13 +16,18 @@ import { Select } from '../../ui/Select';
 import { Switch } from '../../ui/Switch';
 import { Tab, TabList, TabPanel, Tabs } from '../../ui/Tabs';
 import { AgentsEditor } from './AgentsEditor';
-import { definitionToForm, emptyForm, formToDefinition, issueFor, issueLine, MODE_CHOICES, previewAgents, previewCommands, validateDefinition, type FormIssue, type ModeChoice, type SwarmForm } from './swarmForm';
+import { definitionToForm, emptyForm, formToDefinition, issueFor, issueLine, MODE_CHOICES, previewAgents, previewCommands, purposeNote, redBaseOf, validateDefinition, type FormIssue, type ModeChoice, type RedBase, type SwarmForm } from './swarmForm';
 import { SWARM_TEMPLATES, templateForm } from './swarmTemplates';
 import '../../panes/swarm/swarm.css';
 import './swarmDialog.css';
 
 const OTHER = '\u0000other';
 const NONE = '';
+
+/** The pause after the last key in the repository or Base field before the app is asked about the commit. */
+export const BASE_LOOKUP_DELAY_MS = 250;
+/** The longest base the definition accepts; a longer one is not asked about. */
+const BASE_REF_MAX = 200;
 
 function parseJson(text: string): { readonly value?: unknown; readonly error?: string } {
   try {
@@ -45,9 +53,16 @@ function detailIssues(details: unknown): FormIssue[] {
  * The start-swarm dialog of 0037 section 10: a Form tab and a JSON tab that round-trip, a template to begin
  * from, the agents table, a preview of what the app will launch, and Start. The definition is checked with the
  * schema as it is edited; Start sends it to the manager, and the manager's answer shows above the footer.
+ * It opens on the draft of its request when there is one. With a repository chosen, it asks the app for the
+ * stored check result of the commit that the Base field names (empty means the current head); when the newest
+ * one is red, a banner offers the draft of a swarm that fixes it (0045 section 3.5). Starting on the red base
+ * stays possible.
  */
-export function StartSwarmDialog({ parentFolderId, onClose }: { readonly parentFolderId: string | null; readonly onClose: () => void }) {
-  const [form, setForm] = useState<SwarmForm>(emptyForm);
+export function StartSwarmDialog({ parentFolderId, onClose, draft }: { readonly parentFolderId: string | null; readonly onClose: () => void; readonly draft?: SwarmDefinitionInput | undefined }) {
+  const [form, setForm] = useState<SwarmForm>(() => (draft === undefined ? emptyForm() : definitionToForm(draft)));
+  const [baseCheck, setBaseCheck] = useState<{ readonly red?: RedBase; readonly error?: string }>({});
+  const [drafting, setDrafting] = useState(false);
+  const [draftError, setDraftError] = useState<string | undefined>();
   const [tab, setTab] = useState<'form' | 'json'>('form');
   const [jsonText, setJsonText] = useState('');
   const [jsonError, setJsonError] = useState<string | undefined>();
@@ -64,6 +79,34 @@ export function StartSwarmDialog({ parentFolderId, onClose }: { readonly parentF
       .invoke<{ repositories: string[] }>('task_repositories')
       .then((result) => result.ok && setRepositories(result.value.repositories));
   }, []);
+
+  const repository = form.repoPath.trim();
+  const baseRef = form.base.trim();
+  const askable = repository !== '' && !baseRef.startsWith('-') && baseRef.length <= BASE_REF_MAX;
+  useEffect(() => {
+    setBaseCheck({});
+    if (!askable) return undefined;
+    let live = true;
+    const timer = setTimeout(() => {
+      const show = (next: { readonly red?: RedBase; readonly error?: string }): void => {
+        if (live) setBaseCheck(next);
+      };
+      void api()
+        .invoke<BaseVerdictResult>('review_base_verdict', { repository, ...(baseRef === '' ? {} : { base: baseRef }) })
+        .then((result) => {
+          if (result.ok) {
+            const red = redBaseOf(result.value);
+            show(red === undefined ? {} : { red });
+          }
+          else if (result.error.code !== 'not_built') show({ error: result.error.message });
+        })
+        .catch((error: unknown) => show({ error: error instanceof Error ? error.message : String(error) }));
+    }, BASE_LOOKUP_DELAY_MS);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [askable, repository, baseRef]);
 
   const parsedJson = useMemo(() => (tab === 'json' ? parseJson(jsonText) : undefined), [tab, jsonText]);
   const input = tab === 'json' ? parsedJson?.value : formToDefinition(form);
@@ -89,6 +132,20 @@ export function StartSwarmDialog({ parentFolderId, onClose }: { readonly parentF
     setTab('form');
   };
 
+  const fixBaseFirst = async (red: RedBase): Promise<void> => {
+    setDrafting(true);
+    setDraftError(undefined);
+    const result = await api().invoke<BaseFixDraft>('review_base_fix_draft', { swarmId: red.swarmId, commitId: red.commitId, policyHash: red.policyHash });
+    setDrafting(false);
+    if (!result.ok) setDraftError(result.error.message);
+    else if (result.value?.definition === undefined) setDraftError('The app returned no draft for the fix.');
+    else {
+      setForm(definitionToForm(result.value.definition));
+      setOtherRepo(false);
+      setShowErrors(false);
+    }
+  };
+
   const start = async (): Promise<void> => {
     setShowErrors(true);
     setFailure(undefined);
@@ -103,6 +160,8 @@ export function StartSwarmDialog({ parentFolderId, onClose }: { readonly parentF
   };
 
   const preview = validation.definition;
+  const purpose = purposeNote(form);
+  const red = baseCheck.red;
   const shown: readonly FormIssue[] = showErrors ? issues : tab === 'json' && parsedJson?.error === undefined ? issues : [];
   return (
     <DialogContent
@@ -170,6 +229,39 @@ export function StartSwarmDialog({ parentFolderId, onClose }: { readonly parentF
           </Field>
           {repoValue === OTHER && <TextField label="Repository path" mono data-testid="swarm-repo-path" value={form.repoPath} error={field('repository.path')} onChange={(event) => set('repoPath', event.target.value)} />}
           {form.repoPath.trim() !== '' && <TextField label="Base" help="A branch or commit; empty uses the current head." mono data-testid="swarm-base" value={form.base} error={field('repository.base')} onChange={(event) => set('base', event.target.value)} />}
+          {red !== undefined && purpose?.commitId !== red.commitId && (
+            <Banner
+              tone="warning"
+              message="The project check fails on this commit"
+              data-testid="swarm-red-base"
+              actions={
+                <Button size="sm" loading={drafting} data-testid="swarm-fix-base" onClick={() => void fixBaseFirst(red)}>
+                  Fix the base first
+                </Button>
+              }
+            />
+          )}
+          {baseCheck.error !== undefined && (
+            <Notice tone="warning" data-testid="swarm-base-check-error">
+              The project check of the base could not be looked up: {baseCheck.error}
+            </Notice>
+          )}
+          {draftError !== undefined && (
+            <Notice tone="danger" data-testid="swarm-base-error">
+              {draftError}
+            </Notice>
+          )}
+          {purpose !== undefined && (
+            <Notice tone="info" role="status" data-testid="swarm-purpose">
+              This swarm fixes the project check on commit {purpose.commitId.slice(0, 12)}. Every changeset it makes goes to a person at rung C. The prompt of the agent holds the failing tests and the end of the check output as
+              data: the project's code wrote that text, not you. Swarms that run on this commit keep their base; the fix helps the swarms that start after it is merged.
+            </Notice>
+          )}
+          {purpose !== undefined && !purpose.matchesBase && (
+            <Notice tone="warning" role="status" data-testid="swarm-purpose-mismatch">
+              The base differs from the commit this swarm fixes.
+            </Notice>
+          )}
           <Field label="Permission mode" help="An agent never runs with a looser mode than this.">
             {(control) => (
               <Select {...control} data-testid="swarm-mode" value={form.permissionMode} onValueChange={(value) => set('permissionMode', value as ModeChoice)} options={MODE_CHOICES.map((mode) => ({ value: mode, label: modeLabel(mode) }))} />

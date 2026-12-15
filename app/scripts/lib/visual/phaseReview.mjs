@@ -1,6 +1,7 @@
 // Review screens on the in-memory review manager (0041): the list, a changeset at rungs C and E, the file and hunk
 // views with findings, comments and a long hunk, the decision dialogs, the merge dialog, the inbox card, the
-// states for empty, error and superseded, and the dark scheme. The manager runs in this script; the window's
+// states for empty, error and superseded, the failing sets and the base line of a check, the alert of a red base with
+// its start dialog, and the dark scheme. The manager runs in this script; the window's
 // `review_*` commands and `swarm_merge` go to it through the test seam of renderer/api.ts.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -28,8 +29,10 @@ const FORM_LONG = ` header\n${lines(900, 'const rule')}`;
 const RULES = ' export const rules = [\n-  required,\n+  required, notEmpty,\n ];';
 
 export async function phaseReview(context) {
-  const { modules, close } = await loadTs(['/e2e/reviewBackend.ts']);
+  const { modules, close } = await loadTs(['/e2e/reviewBackend.ts', '/src/core/review/fakes/fakeBase.ts', '/src/core/review/fakes/fixtures.ts']);
   const { createReviewBackend, attachReviewBackend } = modules[0];
+  const { parsedRun } = modules[1];
+  const { sha256Of } = modules[2];
   const backend = await createReviewBackend({ agents: ['impl', 'tests', 'docs', 'infra'] });
   const instance = await startApp(context, { name: 'review' });
   const { page } = instance;
@@ -205,9 +208,82 @@ export async function phaseReview(context) {
     await invoke(instance, 'layout_switch', { layoutId: 'review-missing' });
     await id('review-changeset-error').waitFor();
     await shoot(context, instance, '13-review-error');
+
+    await phaseBase({ context, instance, backend, parsedRun, sha256Of, id, scrollTo });
   } finally {
     await closeApp(instance);
     await backend.close();
     await close();
   }
+}
+
+const KNOWN_TEST = 'rejects an empty name';
+const FLAKY_TEST = 'reconnects after a drop';
+
+/** The base check on the screens: failing sets and the base line of a checkpoint run, the alert of a red base, and the start dialog. */
+async function phaseBase({ context, instance, backend, parsedRun, sha256Of, id, scrollTo }) {
+  const { page } = instance;
+  const ref = (name, message = null) => ({ key: sha256Of(`junit:FormTest:${name}`), suite: 'FormTest', name, message });
+  const sets = {
+    against: 'baseline',
+    baselineState: 'red',
+    new: [ref('<img src=x onerror="globalThis.injected = true">', 'expected "" to equal "name"\n  at src/form.test.ts:12'), ...Array.from({ length: 54 }, (_, index) => ref(`rejects input number ${String(index + 1).padStart(2, '0')}`))],
+    known: [ref(KNOWN_TEST)],
+    flaky: [ref(FLAKY_TEST)],
+    fixed: [ref('trims the name')],
+    missing: 3,
+    truncated: false,
+  };
+  const summary = { source: 'junit', status: 'parsed', refusal: null, files: 1, bytes: 4000, executed: 80, passed: 20, failed: 60, skipped: 0 };
+  const failures = [...sets.new, ...sets.known, ...sets.flaky].map((test) => ({ key: test.key, suite: test.suite, name: test.name, status: 'failed', message: test.message }));
+  backend.setReport({ verdict: 'revise', claimCheck: 'partly', summary: 'The new tests fail, and the base fails the same check.', findings: [] });
+  const captured = await backend.capture('tests-2', [{ path: 'tests/form.test.ts', hunks: [' it("rejects an empty name", () => {\n+  expect(save("")).toThrow();\n });'] }], {
+    agent: 'tests',
+    check: { outcome: 'failed', base: 'failed', tests: summary, failures, sets },
+  });
+  writeReviewLayout(instance, 'review-base', { swarmId: 'sw1' });
+  await sleep(500);
+  await invoke(instance, 'layout_switch', { layoutId: 'review-base' });
+  await id('review-list').waitFor();
+  await page.locator(`[data-testid="review-changeset-row"][data-changeset="${captured.id}"]`).getByTestId('review-open').click();
+  await id('review-changeset').waitFor();
+  await id('review-tests').waitFor();
+  await scrollTo('review-tests');
+  await shoot(context, instance, '13-review-test-results');
+
+  backend.requestBase();
+  await backend.baseRunner.next().then((run) => run.finish('failed', parsedRun({ passed: ['keeps the name'], failed: [KNOWN_TEST, FLAKY_TEST] })));
+  await backend.baseRunner.next().then((run) => run.finish('failed', parsedRun({ passed: ['keeps the name', FLAKY_TEST], failed: [KNOWN_TEST] })));
+  await id('review-base-line').filter({ hasText: 'confirmed by a second run' }).waitFor();
+  await id('review-test-list-more').first().getByRole('button').click();
+  await scrollTo('review-tests');
+  await shoot(context, instance, '13-review-test-results-all-and-base-line');
+
+  await page.getByRole('tab', { name: 'Inbox' }).click();
+  const alert = page.locator('[data-testid="inbox-row"][data-item-id="base-alert"]');
+  await alert.waitFor();
+  await alert.click();
+  await id('review-base-actions').waitFor();
+  await shoot(context, instance, '13-review-base-alert');
+  await id('review-base-log-toggle').click();
+  await id('review-base-log').waitFor();
+  await shoot(context, instance, '13-review-base-log');
+  await id('review-base-log-toggle').click();
+  await id('review-base-fix').click();
+  await id('swarm-purpose').waitFor();
+  await shoot(context, instance, '13-review-base-fix-draft');
+  await page.keyboard.press('Escape');
+  await id('start-swarm-dialog').waitFor({ state: 'hidden' });
+
+  await invoke(instance, 'ui_create_folder', { title: 'Project' });
+  await page.getByRole('treeitem', { name: 'Project', exact: true }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'New swarm…', exact: true }).click();
+  await id('swarm-repo').click();
+  await page.getByRole('option', { name: 'Another path…' }).click();
+  await id('swarm-repo-path').fill('/repos/e2e');
+  await id('swarm-base').fill(backend.baseCommit);
+  await id('swarm-red-base').waitFor();
+  await shoot(context, instance, '13-start-dialog-red-base');
+  await page.keyboard.press('Escape');
+  await id('start-swarm-dialog').waitFor({ state: 'hidden' });
 }

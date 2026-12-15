@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { click, setValue } from '../../testing/dom';
 import { flush, render, type Rendered } from '../../testing/render';
 import { ChangesetList } from './ChangesetList';
-import { detailFixture, hex, summaryRecord } from './reviewFixtures';
+import type { ChangesetSummary } from '../../../core/review/types';
+import { baseEntry, detailFixture, hex, summaryRecord } from './reviewFixtures';
 import { installReviewApi, type ReviewServer } from './reviewTestApi.setup';
 
 let rendered: Rendered | undefined;
@@ -77,6 +78,49 @@ describe('ChangesetList', () => {
   it('counts the accepted changesets that wait for a merge', async () => {
     await mount([summaryRecord({ id: 'c1', agent: 'a', state: 'accepted' }), summaryRecord({ id: 'c2', agent: 'b', state: 'accepted', merged: true }), summaryRecord({ id: 'c3', agent: 'c' })]);
     expect(byId('review-list-summary')?.textContent, 'one accepted changeset waits').toContain('1 accepted changeset waiting to be merged');
+  });
+});
+
+/** A changeset whose check has not produced a result. */
+function unchecked(extra: Parameters<typeof summaryRecord>[0]): ChangesetSummary {
+  const record: Record<string, unknown> = { ...summaryRecord(extra) };
+  Reflect.deleteProperty(record, 'checkOutcome');
+  return record as unknown as ChangesetSummary;
+}
+
+describe('the check cell while the base check is open', () => {
+  const pending = { review_base_status: { swarmId: 'sw1', pairs: [baseEntry({ state: 'pending' })] } };
+  const cell = (id: string): string => document.querySelector(`[data-changeset="${id}"]`)?.textContent ?? '';
+
+  it('says that a changeset without a check result waits for the base check while a base job is open', async () => {
+    await mount([unchecked({ id: 'c1', agent: 'a', state: 'checking' }), unchecked({ id: 'c2', agent: 'b', state: 'captured' }), summaryRecord({ id: 'c3', agent: 'c', checkOutcome: 'passed' }), unchecked({ id: 'c4', agent: 'd', state: 'awaiting_human' })], pending);
+    expect(all('review-waiting-base').map((waiting) => waiting.textContent), 'two changesets wait').toEqual(['Waiting for the base check', 'Waiting for the base check']);
+    expect(cell('c1'), 'a changeset that is checking').toContain('Waiting for the base check');
+    expect(cell('c2'), 'a captured changeset').toContain('Waiting for the base check');
+    expect(cell('c3'), 'a result is shown as a result').toContain('Check passed');
+    expect(cell('c3'), 'and does not wait').not.toContain('Waiting');
+    expect(cell('c4'), 'a changeset past the check does not wait').toContain('None');
+  });
+
+  it('shows None when no base job is open, when the base status cannot be read, or when it lists no pair', async () => {
+    await mount([unchecked({ id: 'c1', state: 'checking' })], { review_base_status: { swarmId: 'sw1', pairs: [baseEntry({ state: 'green' }), baseEntry({ state: 'red' }), baseEntry({ state: 'not_run' })] } });
+    expect(cell('c1'), 'every base job has ended').toContain('None');
+    await rendered!.unmount();
+    await mount([unchecked({ id: 'c1', state: 'checking' })], { review_base_status: { ok: false, error: { code: 'not_built', message: 'review_base_status is not built yet' } } });
+    expect(cell('c1'), 'a command that is not built').toContain('None');
+    await rendered!.unmount();
+    await mount([unchecked({ id: 'c1', state: 'checking' })], { review_base_status: { swarmId: 'sw1', pairs: [] } });
+    expect(cell('c1'), 'no pair').toContain('None');
+  });
+
+  it('follows the base job to its end', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await mount([unchecked({ id: 'c1', state: 'checking' })], pending);
+    expect(byId('review-waiting-base'), 'waiting').not.toBeNull();
+    server.fake.respond('review_base_status', { swarmId: 'sw1', pairs: [baseEntry({ state: 'green' })] });
+    server.fake.emit({ type: 'review.base_changed', swarmId: 'sw1', commitId: hex(1, 40), policyHash: hex(6), jobId: 'bjob_0000000000000001', state: 'green' });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(60)));
+    expect(byId('review-waiting-base'), 'the job ended').toBeNull();
   });
 });
 

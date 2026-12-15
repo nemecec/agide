@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { ItemRow } from '../../../core/inbox/viewTypes';
-import { REPO_ALERT_ORIGIN, REVIEW_ITEM_ORIGIN, type ReviewItemPayload } from '../../../core/review/types';
+import { BASE_ALERT_ORIGIN, BASE_NO_TESTS_ALERT_ORIGIN, REPO_ALERT_ORIGIN, REVIEW_ITEM_ORIGIN, type ReviewItemPayload } from '../../../core/review/types';
 import { Button } from '../../ui/Button';
 import { TextField } from '../../ui/Field';
 import { Notice } from '../../ui/Notice';
@@ -8,15 +8,18 @@ import { openReviewPane } from '../review/openReviewPane';
 import { accept, acceptRepoChange, failureOf, reject, sendBack } from '../review/reviewApi';
 import { cardButtons, readReviewPayload } from '../review/reviewModel';
 import { openSwarmPane } from '../swarm/openSwarmPane';
+import { BaseAlertActions } from './BaseAlertActions';
 
 /**
  * The actions of a review card (0040 section 12): Open (primary); Accept and Send back at rung C when no report
  * finding is `major` or above; Reject with a reason; Raise budget for work queued for budget. Accept sends the
  * payload's `contentHash` and `rung` as the expected values, so a card that shows old content is refused and says
- * so. Reads only the `ReviewItemPayload` of the item. Renders nothing for other items.
+ * so. Reads only the `ReviewItemPayload` of the item. The alerts of a changed repository and of a base check dispatch to their own actions. Renders nothing for other items.
  */
 export function ReviewCardActions({ item }: { readonly item: ItemRow }) {
   if (item.origin === REPO_ALERT_ORIGIN) return <RepositoryAlertActions payload={item.payload} />;
+  if (item.origin === BASE_ALERT_ORIGIN) return <BaseAlertActions payload={item.payload} redBase />;
+  if (item.origin === BASE_NO_TESTS_ALERT_ORIGIN) return <BaseAlertActions payload={item.payload} redBase={false} />;
   if (item.origin !== REVIEW_ITEM_ORIGIN) return null;
   const payload = readReviewPayload(item.payload);
   if (payload === undefined) {

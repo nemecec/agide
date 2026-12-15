@@ -1,13 +1,17 @@
+import type { FailureSets } from '../../../core/review/reports/types';
 import type { CheckRecord, Claim, ReviewReport, ReviewRunRecord, StoredReason, ThreadRecord } from '../../../core/review/schemas';
 import { Button } from '../../ui/Button';
 import { Chip } from '../../ui/Chip';
 import { IconButton } from '../../ui/IconButton';
 import { ACTION_ICONS } from '../../ui/icons';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../ui/Table';
+import { BaseLine } from './BaseLine';
 import { FindingView } from './FindingView';
 import { plainText } from './plainText';
 import { lastDraft } from './threadModel';
 import { CHECK_CHIPS, CLAIM_CHECK_WORDS, RUNG_TONES, SOURCE_WORDS, evidenceItems, sortReasons, threadPlace, VERDICT_WORDS } from './reviewModel';
+import { TestResults } from './TestResults';
+import { KNOWN_FAILURES_NOTE } from './testResultsModel';
 
 export function ReasonsTable({ reasons }: { readonly reasons: readonly StoredReason[] }) {
   if (reasons.length === 0) return <p className="review-muted" data-testid="review-no-reasons">No reason raised the rung, so it is A.</p>;
@@ -27,6 +31,11 @@ export function ReasonsTable({ reasons }: { readonly reasons: readonly StoredRea
             <TableCell>
               <code>{reason.id}</code>
               {reason.subject !== '' && <span className="review-cell-note">{plainText(reason.subject)}</span>}
+              {reason.id === 'check.known_failures' && (
+                <span className="review-cell-note" data-testid="review-known-failures-note">
+                  {KNOWN_FAILURES_NOTE}
+                </span>
+              )}
             </TableCell>
             <TableCell>{SOURCE_WORDS[reason.source]}</TableCell>
             <TableCell>
@@ -72,7 +81,15 @@ function baseSentence(checkpoint: CheckRecord, base: CheckRecord): string {
   return `On the base commit the same check ${CHECK_CHIPS[base.outcome].label.replace('Check ', '')}.`;
 }
 
-export function CheckBlock({ checks }: { readonly checks: readonly CheckRecord[] }) {
+/** The base commit and policy a changeset's check is compared with, for the base line. */
+export interface BaseScope {
+  readonly swarmId: string;
+  readonly repository: string;
+  readonly commitId: string;
+  readonly policyHash: string;
+}
+
+export function CheckBlock({ checks, failures, base: scope }: { readonly checks: readonly CheckRecord[]; readonly failures?: FailureSets | undefined; readonly base?: BaseScope | undefined }) {
   const checkpoint = checks.filter((check) => check.target === 'checkpoint').at(-1);
   const base = checks.filter((check) => check.target === 'base').at(-1);
   if (checkpoint === undefined) return <p className="review-muted" data-testid="review-no-check">No project check ran for this changeset.</p>;
@@ -87,6 +104,8 @@ export function CheckBlock({ checks }: { readonly checks: readonly CheckRecord[]
       </div>
       {checkpoint.notRunReason !== null && <p className="review-muted">{plainText(checkpoint.notRunReason)}</p>}
       {base !== undefined && <p className="review-muted" data-testid="review-check-base">{baseSentence(checkpoint, base)}</p>}
+      {scope !== undefined && <BaseLine swarmId={scope.swarmId} repository={scope.repository} commitId={scope.commitId} policyHash={scope.policyHash} />}
+      <TestResults checkpoint={checkpoint} failures={failures} />
       {checkpoint.outputTail !== null && checkpoint.outputTail !== '' && (
         <>
           <pre className="review-output" tabIndex={0} aria-label="End of the check output" data-testid="review-check-output">

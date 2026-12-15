@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import type { SwarmDefinitionInput } from '../../core/swarm/definition';
 
 /** Dialogs that float above the layout (0029). One shows at a time; opening another replaces it. */
 export type DialogRequest =
@@ -6,7 +7,8 @@ export type DialogRequest =
   | { readonly kind: 'import-sessions' }
   | { readonly kind: 'new-session'; readonly folderId: string }
   | { readonly kind: 'new-task'; readonly parentFolderId: string | null; readonly source?: string }
-  | { readonly kind: 'new-swarm'; readonly parentFolderId: string | null }
+  /** `draft` opens the dialog on a definition the app made, such as the fix of a red base. A request without one opens an empty dialog. */
+  | { readonly kind: 'new-swarm'; readonly parentFolderId: string | null; readonly draft?: SwarmDefinitionInput }
   | { readonly kind: 'settings' };
 
 let current: DialogRequest | null = null;

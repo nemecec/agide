@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { BaseStatusResult } from '../../../core/review/base/types';
 import type { ChangesetSummary } from '../../../core/review/types';
 import { Button } from '../../ui/Button';
 import { Chip } from '../../ui/Chip';
@@ -9,8 +10,8 @@ import { Notice } from '../../ui/Notice';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../ui/Table';
 import { MergeDialog } from './MergeDialog';
 import { plainText } from './plainText';
-import { listChangesets } from './reviewApi';
-import { CHECK_CHIPS, RUNG_TONES, STATE_CHIPS, VERDICT_WORDS, acceptedWaitingForMerge, countText, lineCountsText, splitLatest } from './reviewModel';
+import { listChangesets, run } from './reviewApi';
+import { CHECK_CHIPS, RUNG_TONES, STATE_CHIPS, VERDICT_WORDS, acceptedWaitingForMerge, countText, lineCountsText, splitLatest, waitsForBase } from './reviewModel';
 import { useReviewQuery } from './useReviewQuery';
 
 export interface ChangesetListProps {
@@ -25,6 +26,8 @@ export interface ChangesetListProps {
  */
 export function ChangesetList({ swarmId, onOpen }: ChangesetListProps) {
   const query = useReviewQuery(swarmId, () => listChangesets(swarmId));
+  const base = useReviewQuery(`base-status/${swarmId}`, () => run<BaseStatusResult>('review_base_status', { swarmId }));
+  const pairs = base.status === 'ready' ? base.value?.pairs : undefined;
   const [merging, setMerging] = useState(false);
   if (query.status === 'loading') return <EmptyState icon={PANE_ICONS.review.icon} title="Loading the changesets…" data-testid="review-list-loading" />;
   if (query.status === 'error') {
@@ -63,10 +66,10 @@ export function ChangesetList({ swarmId, onOpen }: ChangesetListProps) {
           Merge accepted work…
         </Button>
       </div>
-      <Rows items={latest} onOpen={onOpen} label="Latest changeset of each agent" />
+      <Rows items={latest} pairs={pairs} onOpen={onOpen} label="Latest changeset of each agent" />
       {earlier.length > 0 && (
         <Disclosure label={`Earlier changesets (${earlier.length})`} data-testid="review-earlier">
-          <Rows items={earlier} onOpen={onOpen} label="Earlier changesets" />
+          <Rows items={earlier} pairs={pairs} onOpen={onOpen} label="Earlier changesets" />
         </Disclosure>
       )}
       {merging && <MergeDialog swarmId={swarmId} agents={latest.map((item) => item.agent)} onClose={() => setMerging(false)} onMerged={query.reload} />}
@@ -74,7 +77,7 @@ export function ChangesetList({ swarmId, onOpen }: ChangesetListProps) {
   );
 }
 
-function Rows({ items, onOpen, label }: { readonly items: readonly ChangesetSummary[]; readonly onOpen: (id: string) => void; readonly label: string }) {
+function Rows({ items, pairs, onOpen, label }: { readonly items: readonly ChangesetSummary[]; readonly pairs: BaseStatusResult['pairs'] | undefined; readonly onOpen: (id: string) => void; readonly label: string }) {
   return (
     <Table aria-label={label} data-testid="review-changesets">
       <TableHead>
@@ -108,7 +111,17 @@ function Rows({ items, onOpen, label }: { readonly items: readonly ChangesetSumm
                 <Chip tone={RUNG_TONES[item.rung]} label={`Rung ${item.rung}`} />
               </TableCell>
               <TableCell numeric>{item.reasonCount}</TableCell>
-              <TableCell>{item.checkOutcome === undefined ? <span className="review-muted">None</span> : <Chip tone={CHECK_CHIPS[item.checkOutcome].tone} label={CHECK_CHIPS[item.checkOutcome].label} />}</TableCell>
+              <TableCell>
+                {item.checkOutcome !== undefined ? (
+                  <Chip tone={CHECK_CHIPS[item.checkOutcome].tone} label={CHECK_CHIPS[item.checkOutcome].label} />
+                ) : waitsForBase(item, pairs) ? (
+                  <span className="review-muted" data-testid="review-waiting-base">
+                    Waiting for the base check
+                  </span>
+                ) : (
+                  <span className="review-muted">None</span>
+                )}
+              </TableCell>
               <TableCell>{item.verdict === undefined ? <span className="review-muted">None</span> : VERDICT_WORDS[item.verdict].replace('Reviewer: ', '')}</TableCell>
               <TableCell numeric>
                 {countText(item.fileCount, 'file', 'files')}, {lineCountsText(item.added, item.removed)}

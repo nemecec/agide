@@ -1,3 +1,4 @@
+import type { BaseVerdictResult } from '../../../core/review/base/types';
 import { checkDefinitionGraph, swarmDefinitionSchema, type SwarmDefinition } from '../../../core/swarm/definition';
 import { DEFAULT_TIERS, resolveTier } from '../../../core/swarm/tiers';
 import { strictestMode } from '../../../core/swarm/policy';
@@ -216,4 +217,33 @@ export function previewCommands(definition: SwarmDefinition): string[] {
     if (agent.workspace === 'readonly') return [`git worktree add --detach -- <path> ${base}`];
     return [`mkdir <swarm data>/${agent.name}`];
   });
+}
+
+/** What `review_base_fix_draft` needs to draft the fix of a red base. */
+export interface RedBase {
+  readonly swarmId: string;
+  readonly commitId: string;
+  readonly policyHash: string;
+}
+
+/** The red base that the newest stored verdict of a commit names, with the commit of its job and the swarm that requested it; undefined when that verdict is not red. */
+export function redBaseOf(verdicts: BaseVerdictResult | undefined): RedBase | undefined {
+  const newest = Array.isArray(verdicts) ? verdicts[0] : undefined;
+  if (newest === undefined || newest.state !== 'red' || newest.job === undefined) return undefined;
+  return { swarmId: newest.job.swarmId, commitId: newest.job.commitId, policyHash: newest.policyHash };
+}
+
+export interface PurposeNote {
+  /** The commit the swarm is meant to fix. */
+  readonly commitId: string;
+  /** The base field holds that commit. */
+  readonly matchesBase: boolean;
+}
+
+/** The fix-of-a-base purpose of a draft, which the form keeps among its other keys; undefined for any other form. */
+export function purposeNote(form: SwarmForm): PurposeNote | undefined {
+  const purpose = record(form.extra['purpose']);
+  const commitId = purpose['commitId'];
+  if (purpose['kind'] !== 'base_fix' || typeof commitId !== 'string') return undefined;
+  return { commitId, matchesBase: form.base.trim() === commitId };
 }

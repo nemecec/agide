@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { definitionToForm, emptyAgent, emptyForm, formToDefinition, issueFor, issueLine, previewAgents, previewCommands, validateDefinition } from './swarmForm';
+import type { BaseVerdictResult } from '../../../core/review/base/types';
+import { definitionToForm, emptyAgent, emptyForm, formToDefinition, issueFor, issueLine, previewAgents, previewCommands, purposeNote, redBaseOf, validateDefinition } from './swarmForm';
 import { SWARM_TEMPLATES, templateForm } from './swarmTemplates';
 
 const filled = () => ({ ...emptyForm(), goal: 'Add validation', agents: [{ ...emptyAgent(0), name: 'impl', prompt: 'Do it', workspace: 'scratch' as const }] });
@@ -129,5 +130,53 @@ describe('templates', () => {
       const result = validateDefinition(formToDefinition(withRepo));
       expect(result.issues.map(issueLine), `template ${template.id} is valid with its repository`).toEqual([]);
     }
+  });
+});
+
+const COMMIT = 'a'.repeat(40);
+const POLICY = 'b'.repeat(64);
+const verdict = (patch: Partial<BaseVerdictResult[number]> = {}): BaseVerdictResult[number] => ({
+  state: 'red',
+  job: { id: 'bjob_0000000000000001', swarmId: 'sw7', commitId: COMMIT, policyHash: POLICY, trigger: 'swarm_start', state: 'red', checkIds: [], requestedAt: 't', endedAt: 't' },
+  check: undefined,
+  baseline: undefined,
+  policyHash: POLICY,
+  ...patch,
+});
+
+describe('the red base of a commit', () => {
+  it('takes the newest verdict, which has to be red, with the commit and the swarm of its job and its policy', () => {
+    expect(redBaseOf([verdict()]), 'red').toEqual({ swarmId: 'sw7', commitId: COMMIT, policyHash: POLICY });
+    expect(redBaseOf([verdict({ state: 'green' }), verdict()]), 'the newest is green').toBeUndefined();
+    expect(redBaseOf([verdict(), verdict({ state: 'green' })])?.policyHash, 'an older green does not hide the newest red').toBe(POLICY);
+    expect(redBaseOf([verdict({ state: 'not_run' })]), 'not run').toBeUndefined();
+    expect(redBaseOf([verdict({ job: undefined })]), 'no job to name a swarm').toBeUndefined();
+    expect(redBaseOf([]), 'no stored verdict').toBeUndefined();
+    expect(redBaseOf(undefined), 'no answer').toBeUndefined();
+  });
+
+  it('names the commit the app resolved, which is the commit of the job', () => {
+    const other = 'c'.repeat(40);
+    const job = { ...verdict().job!, commitId: other };
+    expect(redBaseOf([verdict({ job })])?.commitId, 'the commit of the job').toBe(other);
+  });
+});
+
+describe('the purpose of a draft', () => {
+  const draft = { version: 1, goal: 'Fix', purpose: { kind: 'base_fix', commitId: COMMIT, policyHash: POLICY }, repository: { path: '/repo', base: COMMIT }, budget: { usdTotal: 3 }, agents: [{ name: 'fixer', prompt: 'p' }] };
+
+  it('survives the round trip through the form with the other keys', () => {
+    const back = formToDefinition(definitionToForm(draft)) as { purpose?: unknown };
+    expect(back.purpose, 'the purpose stays in the definition').toEqual(draft.purpose);
+    expect(validateDefinition(formToDefinition(definitionToForm(draft))).issues, 'the definition is valid').toEqual([]);
+  });
+
+  it('names the commit the swarm fixes and says whether the base equals that commit', () => {
+    expect(purposeNote(definitionToForm(draft)), 'the base is the commit').toEqual({ commitId: COMMIT, matchesBase: true });
+    expect(purposeNote({ ...definitionToForm(draft), base: ` ${COMMIT} ` })?.matchesBase, 'spaces around the base do not matter').toBe(true);
+    expect(purposeNote({ ...definitionToForm(draft), base: 'main' }), 'the base changed').toEqual({ commitId: COMMIT, matchesBase: false });
+    expect(purposeNote(emptyForm()), 'a plain form has no purpose').toBeUndefined();
+    expect(purposeNote(definitionToForm({ ...draft, purpose: { kind: 'other', commitId: COMMIT } })), 'another kind of purpose that names a commit').toBeUndefined();
+    expect(purposeNote(definitionToForm({ ...draft, purpose: { kind: 'base_fix' } })), 'a fix that names no commit').toBeUndefined();
   });
 });

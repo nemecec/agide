@@ -1,3 +1,4 @@
+import type { BaseStatusEntry } from '../../../core/review/base/types';
 import { escapePath } from '../../../core/review/rules/classify';
 import { RUNGS, type ChangesetFile, type ChangesetState, type CheckOutcome, type ThreadRecord, type ReviewReport, type Rung, type StoredReason, type StoredFinding } from '../../../core/review/schemas';
 import type { ChangesetDetail, ChangesetSummary, ReviewItemPayload } from '../../../core/review/types';
@@ -114,6 +115,14 @@ export function splitLatest(items: readonly ChangesetSummary[]): { readonly late
   const latest = [...top.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const earlier = items.filter((item) => top.get(item.agent)?.id !== item.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   return { latest, earlier };
+}
+
+/**
+ * True for a changeset whose check has not started and whose swarm has a base job that is queued, running or confirming: the check waits for it
+ * (0045 section 4.8). `review_base_status` lists the pairs of the swarm, not of one changeset, so any open job of the swarm counts.
+ */
+export function waitsForBase(item: Pick<ChangesetSummary, 'state' | 'checkOutcome'>, pairs: readonly BaseStatusEntry[] | undefined): boolean {
+  return (item.state === 'captured' || item.state === 'checking') && item.checkOutcome === undefined && Array.isArray(pairs) && pairs.some((pair) => pair.state === 'pending');
 }
 
 export const acceptedWaitingForMerge = (items: readonly ChangesetSummary[]): number => splitLatest(items).latest.filter((item) => item.state === 'accepted' && !item.merged).length;

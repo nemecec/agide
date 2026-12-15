@@ -5,7 +5,7 @@ import { fakeMonacoRig, type FakeMonacoRig } from '../../editor/fakeMonaco.setup
 import type { EditorHostState } from '../../editor/editorHost';
 import { chooseOption, click, setValue } from '../../testing/dom';
 import { flush, render, type Rendered } from '../../testing/render';
-import { CHANGESET, changesetRecord, checkRecord, detailFixture, fileRecord, hex, hunkRecord, reasonRecord, reportRecord, runRecord, summaryRecord, threadRecord } from './reviewFixtures';
+import { baseEntry, CHANGESET, changesetRecord, checkRecord, detailFixture, failureSets, fileRecord, hex, hunkRecord, reasonRecord, reportRecord, runRecord, summaryRecord, testRef, testSummary, threadRecord } from './reviewFixtures';
 import { installReviewApi, type ReviewServer } from './reviewTestApi.setup';
 
 const hostState = vi.hoisted(() => ({ current: { host: undefined, error: undefined } as { host: unknown; error: string | undefined } }));
@@ -97,6 +97,21 @@ describe('ChangesetView content', () => {
     await rendered?.unmount();
     await mount({ checks: [checkRecord({ outcome: 'failed', exitCode: 1 }), checkRecord({ id: 'b', target: 'base', changesetId: null, outcome: 'passed' })] });
     expect(text('review-check-base'), 'the base passed, so the failure is the change').toBe('On the base commit the same check passed.');
+  });
+
+  it('shows the failing sets of the checkpoint run and the base line of the changeset next to the check', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await mount({
+      checks: [checkRecord({ outcome: 'failed', exitCode: 1, tests: testSummary() })],
+      failures: failureSets({ new: [testRef('rejects an empty name')], known: [testRef('keeps the cursor')] }),
+    });
+    server.baseStatus = [baseEntry({ state: 'red' })];
+    server.fake.emit({ type: 'review.base_changed', swarmId: 'sw1', commitId: hex(1, 40), policyHash: hex(6), jobId: 'bjob_0000000000000001', state: 'red' });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(60)));
+    expect(all('review-test-list-heading').map((heading) => heading.textContent), 'the sets of the detail').toEqual(['New failures (1)', 'Known on the base (1)']);
+    expect(text('review-base-line'), 'the base line of the changeset base commit and policy, after a base job changed').toContain('Base check: red, confirmed by a second run.');
+    expect(server.calls('review_base_status'), 'the swarm of the changeset is asked').toContainEqual({ swarmId: 'sw1' });
+    expect(server.calls('review_base_verdict'), 'the base commit of the changeset is asked').toContainEqual({ repository: 'repo', base: hex(1, 40) });
   });
 
   it('says that no check ran when there is none', async () => {

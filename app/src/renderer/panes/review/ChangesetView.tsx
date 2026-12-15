@@ -285,7 +285,7 @@ function Body({ detail, reload, onBack, onOpenChangeset, dwellMs }: BodyProps) {
         </Heading>
         <ReasonsTable reasons={detail.reasons} />
         <Heading title="Project check" />
-        <CheckBlock checks={detail.checks} />
+        <CheckBlock checks={detail.checks} failures={detail.failures} base={{ swarmId: changeset.swarmId, repository: changeset.repoPath, commitId: changeset.baseCommit, policyHash: changeset.policyHash }} />
         <Heading title="Reviewer" />
         <ReportBlock report={detail.report} runs={detail.runs} onOpenFile={openFile} />
         <Heading title="What the agent says it did" />

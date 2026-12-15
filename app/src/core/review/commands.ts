@@ -10,6 +10,19 @@ const changesetRef = { changesetId: changesetIdSchema };
 const hashSchema = z.string().regex(/^[0-9a-f]{64}$/, 'a SHA-256 hash in hex');
 const commitSchema = z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/, 'a full git object id');
 const basePair = { swarmId, commitId: commitSchema, policyHash: hashSchema };
+/** A branch, tag, abbreviated id or full id for the app to resolve in a repository; a ref never starts with a dash, so it cannot read as an option of git. */
+const baseRefSchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .refine((ref) => !ref.startsWith('-'), 'a ref does not start with a dash');
+/** A repository path of at most 4,096 characters with no control character (C0, DEL and C1); the handler also requires it to be absolute. */
+const isControl = (code: number): boolean => code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+const repositoryPathSchema = z
+  .string()
+  .min(1)
+  .max(4_096)
+  .refine((path) => [...path].every((character) => !isControl(character.codePointAt(0) ?? 0)), 'a path without control characters');
 const threadId = z.string().regex(THREAD_ID_PATTERN, "'th_' and 12 lower-case hex characters");
 const messageId = z.string().regex(MESSAGE_ID_PATTERN, "'tm_' and 12 lower-case hex characters");
 const threadBody = z.string().min(1).max(EDITOR_LIMITS.userMessageMaxChars);
@@ -73,7 +86,7 @@ export const REVIEW_COMMAND_INPUTS = {
     .refine((input) => input.level === 'summary' || input.file !== undefined, { message: 'file is required at level file and hunk', path: ['file'] })
     .refine((input) => input.level !== 'hunk' || input.hunk !== undefined, { message: 'hunk is required at level hunk', path: ['hunk'] }),
   review_base_status: z.object({ swarmId }).strict(),
-  review_base_verdict: z.object({ commitId: commitSchema }).strict(),
+  review_base_verdict: z.object({ repository: repositoryPathSchema, base: baseRefSchema.optional() }).strict(),
   review_base_rerun: z.object(basePair).strict(),
   review_base_fix_draft: z.object(basePair).strict(),
 } as const;
@@ -191,7 +204,8 @@ export const REVIEW_COMMANDS: Readonly<Record<ReviewCommandId, ReviewCommandMeta
   },
   review_base_verdict: {
     title: 'Show the stored base check of a commit',
-    description: 'Shows the newest stored result of the project check for each policy that ran it on a commit, for the start dialog of a swarm.',
+    description:
+      'Shows the newest stored result of the project check for each policy that ran it on a commit of a repository, for the start dialog of a swarm and the card of a changeset. The commit is a branch, a tag, a short or a full id that the app resolves in the repository; without one it is the current head.',
     ui: {},
     mcp: false,
     mcpExempt: "the start dialog's view for the user; agents see their swarm's base through review_base_status",
