@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -12,6 +12,7 @@ import { SqliteAskService } from '../../core/inbox/ask/SqliteAskService';
 import { SessionNoticePlanner } from '../../core/inbox/delivery/SessionNoticePlanner';
 import { startAppModules, type AppModules } from '../appForTests';
 import { linkCheck } from './ask';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -31,12 +32,14 @@ beforeEach(() => {
   process.env['FAKE_CLAUDE_RECORD'] = join(dir, 'launches.jsonl');
 });
 afterEach(async () => {
-  await Promise.allSettled(clients.splice(0).map((client) => client.close()));
-  await app?.close();
-  app = undefined;
-  process.env = { ...saved };
-  rmSync(dir, { recursive: true, force: true });
-  rmSync(work, { recursive: true, force: true });
+  try {
+    await Promise.allSettled(clients.splice(0).map((client) => client.close()));
+    await app?.close();
+    app = undefined;
+    process.env = { ...saved };
+  } finally {
+    removeTrees(dir, work);
+  }
 });
 
 const ui: Caller = { kind: 'ui' };

@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import type { RendererApi } from '../src/shared/ipc';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 // The session summary end to end (0043 sections 4.7 and 6): "Summarize" in the tree's menu runs the app's summarizer
 // against the fake CLI, whose print mode answers with a fixed summary when the prompt holds a user turn. The profile's Claude
@@ -30,9 +31,12 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async () => {
-  await app?.close();
-  app = undefined;
-  rmSync(root, { recursive: true, force: true });
+  try {
+    await app?.close();
+    app = undefined;
+  } finally {
+    removeTrees(root);
+  }
 });
 
 async function invoke<T = unknown>(id: string, input: unknown = {}): Promise<T> {

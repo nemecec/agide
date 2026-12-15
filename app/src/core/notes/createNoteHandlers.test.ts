@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -23,6 +23,7 @@ import { registerNoteAccess, type NoteAccess } from './noteAccess';
 import { SqliteNoteService } from './SqliteNoteService';
 import { DEFAULT_NOTES_SETTINGS, type NotesSettings } from './settings';
 import { NOTE_AGENT_WRITES_OFF_TEXT, NOTE_EDIT_NEEDS_READ_TEXT, type NoteCaller } from './types';
+import { removeTrees } from '../fixtures/tempTrees';
 
 interface LogLine {
   sessionId: string;
@@ -134,10 +135,13 @@ beforeEach(() => {
   rig = build();
 });
 afterEach(() => {
-  rig.notes.dispose();
-  rig.access.dispose();
-  rig.broker.dispose();
-  rmSync(rig.root, { recursive: true, force: true });
+  try {
+    rig.notes.dispose();
+    rig.access.dispose();
+    rig.broker.dispose();
+  } finally {
+    removeTrees(rig.root);
+  }
 });
 
 describe('note_create and the listing commands', () => {

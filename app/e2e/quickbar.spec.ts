@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -8,6 +8,7 @@ import type { CommandResult } from '../src/core/commands/types';
 import { summaryArgs } from '../src/core/summary/summaryPrompt';
 import type { TreeNode } from '../src/core/tree/types';
 import type { RendererApi } from '../src/shared/ipc';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 /*
  * The quick command bar end to end with hidden windows (0053 section 10). `AGIDE_CLAUDE_BIN` names the stand-in CLI of
@@ -46,10 +47,13 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async () => {
-  await app?.close();
-  app = undefined;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  rmSync(root, { recursive: true, force: true });
+  try {
+    await app?.close();
+    app = undefined;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  } finally {
+    removeTrees(root);
+  }
 });
 
 async function launch(): Promise<void> {

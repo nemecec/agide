@@ -1,9 +1,10 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import type { CommandResult } from '../src/core/commands/types';
 import type { RendererApi } from '../src/shared/ipc';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 const MAIN = join(import.meta.dirname, '..', 'out', 'main', 'index.js');
 const FAKE_CLAUDE = join(import.meta.dirname, '..', 'src', 'core', 'session', 'fixtures', 'fake-claude.mjs');
@@ -18,9 +19,12 @@ const launch = async (): Promise<Page> => {
 
 test.beforeEach(() => void (userData = mkdtempSync(join(tmpdir(), 'agide-theme-cmd-e2e-'))));
 test.afterEach(async () => {
-  await app?.close();
-  app = undefined;
-  rmSync(userData, { recursive: true, force: true });
+  try {
+    await app?.close();
+    app = undefined;
+  } finally {
+    removeTrees(userData);
+  }
 });
 
 const invoke = <T>(page: Page, id: string, input: unknown = {}) =>

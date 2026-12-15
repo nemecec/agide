@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -17,6 +17,7 @@ import type { BrowserViews, ViewStill } from '../browser/views';
 import { initModules, type InitializedModules } from '../modules';
 import type { CaptureScope } from '../windowCapture';
 import * as browserModule from './browser';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 const overlay = vi.hoisted(() => ({ provider: undefined as undefined | ((scope: CaptureScope) => Promise<{ apply: string }>) }));
 vi.mock('../windowCapture', async (importOriginal) => ({
@@ -150,10 +151,13 @@ beforeEach(() => {
   grants.clear();
 });
 afterEach(async () => {
-  await Promise.allSettled(clients.splice(0).map((client) => client.close()));
-  await modules?.dispose();
-  modules = undefined;
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    await Promise.allSettled(clients.splice(0).map((client) => client.close()));
+    await modules?.dispose();
+    modules = undefined;
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 const ui = { kind: 'ui' } as const;

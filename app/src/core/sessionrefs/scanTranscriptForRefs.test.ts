@@ -1,7 +1,8 @@
-import { appendFileSync, mkdtempSync, realpathSync, renameSync, utimesSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, realpathSync, renameSync, utimesSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { removeTrees } from '../fixtures/tempTrees';
 import { REFS_PER_SESSION } from '../import/types';
 import { openStore, type Database } from '../store/Store';
 import { SqliteSessionRefsStore } from './SqliteSessionRefsStore';
@@ -21,7 +22,13 @@ beforeEach(() => {
   db = openStore(join(dir, 'profile.db'));
   store = new SqliteSessionRefsStore(db);
 });
-afterEach(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => {
+  try {
+    db.close();
+  } finally {
+    removeTrees(dir);
+  }
+});
 
 it('resumes at the saved newline, rereads shortened and renamed paths, and retains suppression', async () => {
   const text = user(ticket);

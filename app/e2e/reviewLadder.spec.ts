@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import type { RendererApi } from '../src/shared/ipc';
 import { connectAsSession, flag, recordedLaunches } from './sessionMcp';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 // The review ladder in one app on the real module graph: a swarm with one worktree agent runs as stream-json
 // processes of the fake CLI, the capture runs at its end, the rules give the reasons, the rung B reviewer runs on
@@ -47,11 +48,14 @@ test.beforeEach(() => {
   git('commit', '-q', '-m', 'base');
 });
 test.afterEach(async () => {
-  await client?.close();
-  client = undefined;
-  await app?.close();
-  app = undefined;
-  rmSync(root, { recursive: true, force: true });
+  try {
+    await client?.close();
+    client = undefined;
+    await app?.close();
+    app = undefined;
+  } finally {
+    removeTrees(root);
+  }
 });
 
 async function invoke<T = unknown>(id: string, input: unknown = {}): Promise<T> {

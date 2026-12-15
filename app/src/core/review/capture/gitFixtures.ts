@@ -1,10 +1,12 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { removeTrees, tempDir } from '../../fixtures/tempTrees';
 
 /** Temporary repositories and the agent turn of probe P42 (`notes/probes-m5-review.md`) for the capture tests. */
+
+export { removeTempDirs, tempDir } from '../../fixtures/tempTrees';
 
 const AUTHOR = { GIT_AUTHOR_NAME: 'fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
 
@@ -37,19 +39,6 @@ export interface Repo {
   cleanup(): void;
 }
 
-const created: string[] = [];
-
-/** A temporary directory that `removeTempDirs` removes. */
-export function tempDir(label: string): string {
-  const dir = mkdtempSync(join(tmpdir(), `agide-${label}-`));
-  created.push(dir);
-  return dir;
-}
-
-export function removeTempDirs(): void {
-  for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true });
-}
-
 /** A repository with one commit made of `files`. */
 export function makeRepo(files: Record<string, string | Buffer>, label = 'cap'): Repo {
   const root = tempDir(label);
@@ -71,7 +60,7 @@ export function makeRepo(files: Record<string, string | Buffer>, label = 'cap'):
       sh(main, ['worktree', 'add', '-q', '-b', `agide/${name}`, path, base]);
       return path;
     },
-    cleanup: () => rmSync(root, { recursive: true, force: true }),
+    cleanup: () => removeTrees(root),
   };
 }
 

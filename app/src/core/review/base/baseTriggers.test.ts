@@ -1,5 +1,5 @@
-import { rmSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
+import { removeTrees } from '../../fixtures/tempTrees';
 import { createRig, makeRepo, type ManagerRig } from '../../swarm/manager/testRig';
 import { ENDED_RUN_STATES, type SwarmCaller } from '../../swarm/types';
 import { captureFixture, changesetRecord, policySnapshot, sha1Of } from '../fakes/fixtures';
@@ -330,10 +330,13 @@ describe('the release of a stopped swarm, in the order of the swarm manager', ()
   let rig: ManagerRig | undefined;
   let repoDir: string | undefined;
   afterEach(async () => {
-    await rig?.close();
-    if (repoDir !== undefined) rmSync(repoDir, { recursive: true, force: true });
-    rig = undefined;
-    repoDir = undefined;
+    try {
+      await rig?.close();
+    } finally {
+      removeTrees(repoDir);
+      rig = undefined;
+      repoDir = undefined;
+    }
   });
   const until = async (done: () => boolean, what: string): Promise<void> => {
     const deadline = Date.now() + 5_000;

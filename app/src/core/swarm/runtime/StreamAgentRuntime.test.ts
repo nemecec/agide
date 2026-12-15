@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { removeTrees } from '../../fixtures/tempTrees';
 import { FAKE_CLAUDE_SCRIPT, streamHarness, type StreamHarness, type StreamHarnessOptions } from '../fixtures/streamHarness';
 import type { NdjsonItem } from './ndjson';
 import { contractSpec } from './agentRuntimeContract';
@@ -15,10 +16,13 @@ let events: RuntimeEvent[] = [];
 const scratch: string[] = [];
 
 afterEach(async () => {
-  await harness?.runtime.dispose();
-  await harness?.close();
-  harness = undefined;
-  for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true });
+  try {
+    await harness?.runtime.dispose();
+    await harness?.close();
+  } finally {
+    harness = undefined;
+    removeTrees(...scratch.splice(0));
+  }
 });
 
 async function start(options: StreamHarnessOptions = {}): Promise<StreamHarness> {

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -10,6 +10,7 @@ import { sessionServiceContract } from './sessionServiceContract';
 import { HOOK_FILE_SUFFIX } from './hooks';
 import { PtySessionService } from './PtySessionService';
 import { MemorySessionStore, SqliteSessionStore } from './SessionStore';
+import { removeTrees } from '../fixtures/tempTrees';
 
 const pty = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock('node-pty', () => pty);
@@ -51,10 +52,13 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  for (const exit of processes) exit({ exitCode: 0 });
-  await service?.shutdown();
-  vi.useRealTimers();
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    for (const exit of processes) exit({ exitCode: 0 });
+    await service?.shutdown();
+    vi.useRealTimers();
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 function idle(): void {

@@ -1,15 +1,15 @@
 import { createHash } from 'node:crypto';
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, lstatSync, mkdirSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { tempDir as registeredTempDir } from '../../fixtures/tempTrees';
 import { CopyEngine, type CopyEngineDeps } from './CopyEngine';
 import { nodeCopyFs, type CopyFs } from './fsPort';
 
 /** A value for a fixture that looks like nothing in particular, derived at run time so no secret-shaped literal is in the source. */
 export const derived = (label: string): string => `v-${createHash('sha256').update(label).digest('hex').slice(0, 24)}`;
 
-/** A new folder under its real path, so a test that names a path in a setting sees the path the engine resolves it to. */
-export const tempDir = (prefix: string): string => realpathSync(mkdtempSync(join(tmpdir(), `agide-copy-${prefix}-`)));
+/** A new folder under its real path, so a test that names a path in a setting sees the path the engine resolves it to. `removeTempDirs` removes it. */
+export const tempDir = (prefix: string): string => realpathSync(registeredTempDir(`copy-${prefix}`));
 
 export const write = (path: string, content: string, mode?: number): void => {
   mkdirSync(join(path, '..'), { recursive: true });

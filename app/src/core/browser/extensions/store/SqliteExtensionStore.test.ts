@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { removeTrees } from '../../../fixtures/tempTrees';
 import { openStore, type Database } from '../../../store/Store';
 import { CATALOG_ID, OTHER_ID, describeExtensionStoreContract, pendingRow, refusedRow } from '../extensionStoreContract';
 import { EXTENSIONS_MODULE } from '../extensionsMigrations';
@@ -19,8 +20,11 @@ const hash = (seed: string): string => seed.repeat(64).slice(0, 64);
 const directories: string[] = [];
 const databases: Database[] = [];
 afterEach(() => {
-  for (const db of databases.splice(0)) db.close();
-  for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });
+  try {
+    for (const db of databases.splice(0)) db.close();
+  } finally {
+    removeTrees(...directories.splice(0));
+  }
 });
 
 function fileDatabase(): { readonly path: string; open(): Database } {

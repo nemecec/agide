@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -19,6 +19,7 @@ import { MESSAGE_PREAMBLE, NO_MESSAGES, trustedSenderLine, type MessageRecord, t
 import { createMessageHandlers } from './createMessageHandlers';
 import { createMessageService } from './createMessageService';
 import { brokerReachGrants, createReachAccessHandler } from './reachAccess';
+import { removeTrees } from '../../fixtures/tempTrees';
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
@@ -99,9 +100,12 @@ function leafOfTask(sessionId: string): string | undefined {
 }
 
 afterEach(() => {
-  dispose();
-  db.close();
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    dispose();
+    db.close();
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 const ui: Caller = { kind: 'ui' };

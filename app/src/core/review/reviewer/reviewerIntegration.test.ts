@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -21,6 +21,7 @@ import { reportHandlers, ReportDesk } from './reportDesk';
 import { ReviewRunDriver, type ReviewRunTemplate } from './ReviewRunDriver';
 import { StreamReviewerRuntime } from './StreamReviewerRuntime';
 import { runRequest } from './reviewerRuntimeContract';
+import { removeTrees } from '../../fixtures/tempTrees';
 
 const POLICY = policySnapshot();
 const FOLDER = 'folder-1';
@@ -88,9 +89,12 @@ beforeEach(() => {
   server = new HttpAppMcpServer(registry);
 });
 afterEach(async () => {
-  await Promise.allSettled(clients.splice(0).map((client) => client.close()));
-  await server.stop();
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    await Promise.allSettled(clients.splice(0).map((client) => client.close()));
+    await server.stop();
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 describe('report tools over the app MCP server', () => {

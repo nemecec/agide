@@ -1,10 +1,11 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import type { RendererApi } from '../src/shared/ipc';
 import { connectAsSession, recordedLaunches, toolJson } from './sessionMcp';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 // The whole swarm path in one app: a session starts a swarm over MCP, the agents run as stream-json processes of
 // the fake CLI through the local provider, their approval is answered on the inbox card, the cap queues an agent
@@ -33,11 +34,14 @@ test.beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), 'agide-swarm-int-')));
 });
 test.afterEach(async () => {
-  await client?.close();
-  client = undefined;
-  await app?.close();
-  app = undefined;
-  rmSync(root, { recursive: true, force: true });
+  try {
+    await client?.close();
+    client = undefined;
+    await app?.close();
+    app = undefined;
+  } finally {
+    removeTrees(root);
+  }
 });
 
 async function invoke<T = unknown>(id: string, input: unknown = {}): Promise<T> {

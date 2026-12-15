@@ -11,6 +11,7 @@ import { openStore } from '../../core/store/index';
 import { SqliteTreeService } from '../../core/tree/index';
 import { startAppModules, type AppModules } from '../appForTests';
 import type { SwarmModuleService } from './swarm';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 const FAKE_CLAUDE = join(import.meta.dirname, '..', '..', 'core', 'session', 'fixtures', 'fake-claude.mjs');
 /** The fake CLI of both launch paths: a swarm agent's launch runs the stream-json fake, a PTY launch the session fake. */
@@ -31,12 +32,14 @@ beforeEach(() => {
   process.env['FAKE_CLAUDE_RECORD'] = join(dir, 'launches.jsonl');
 });
 afterEach(async () => {
-  await Promise.allSettled(clients.splice(0).map((client) => client.close()));
-  await app?.close();
-  app = undefined;
-  process.env = { ...saved };
-  rmSync(dir, { recursive: true, force: true });
-  rmSync(work, { recursive: true, force: true });
+  try {
+    await Promise.allSettled(clients.splice(0).map((client) => client.close()));
+    await app?.close();
+    app = undefined;
+    process.env = { ...saved };
+  } finally {
+    removeTrees(dir, work);
+  }
 });
 
 const ui: Caller = { kind: 'ui' };

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -21,6 +21,7 @@ import { SqliteTreeService } from '../../core/tree/index';
 import * as permissionsModule from './permissions';
 import * as profileModule from './profile';
 import { init } from './session';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 let dir: string;
 let work: string;
@@ -83,12 +84,14 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  await close?.();
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-  vi.unstubAllEnvs();
-  rmSync(dir, { recursive: true, force: true });
-  rmSync(work, { recursive: true, force: true });
+  try {
+    await close?.();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  } finally {
+    removeTrees(dir, work);
+  }
 });
 
 it('reopens the adopted row with its leaf and closes a row without a leaf', async () => {

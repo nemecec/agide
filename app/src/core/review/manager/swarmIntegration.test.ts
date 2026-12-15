@@ -1,4 +1,4 @@
-import { rmSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createRig, gitTestEnv, makeRepo, type ManagerRig } from '../../swarm/manager/testRig';
@@ -14,6 +14,7 @@ import { PersistentReviewManager } from './PersistentReviewManager';
 import { SqliteReviewBudget } from './SqliteReviewBudget';
 import { SwarmReviewFacts, SwarmSendBack } from './SwarmReviewFacts';
 import { execFileSync } from 'node:child_process';
+import { removeTrees } from '../../fixtures/tempTrees';
 
 const UI_SWARM: SwarmCaller = { kind: 'ui' };
 const UI: ReviewCaller = { kind: 'ui' };
@@ -46,10 +47,13 @@ beforeEach(() => {
   });
 });
 afterEach(async () => {
-  await manager.shutdown();
-  await reviewer.dispose();
-  await rig.close();
-  rmSync(repo.dir, { recursive: true, force: true });
+  try {
+    await manager.shutdown();
+    await reviewer.dispose();
+    await rig.close();
+  } finally {
+    removeTrees(repo.dir);
+  }
 });
 
 async function startAndFinish(): Promise<{ swarmId: SwarmId; cwd: string; sessionId: string }> {

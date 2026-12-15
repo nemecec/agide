@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -6,6 +6,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Caller } from '../../core/commands/types';
 import { startAppModules, type AppModules } from '../appForTests';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 const FAKE_CLAUDE = join(import.meta.dirname, '..', '..', 'core', 'session', 'fixtures', 'fake-claude.mjs');
 const saved = { ...process.env };
@@ -23,11 +24,13 @@ beforeEach(() => {
   process.env['AGIDE_TASK_BASE'] = taskBase;
 });
 afterEach(async () => {
-  await app?.close();
-  app = undefined;
-  process.env = { ...saved };
-  rmSync(dir, { recursive: true, force: true });
-  rmSync(taskBase, { recursive: true, force: true });
+  try {
+    await app?.close();
+    app = undefined;
+    process.env = { ...saved };
+  } finally {
+    removeTrees(dir, taskBase);
+  }
 });
 
 describe('swarm module in the real module graph', () => {

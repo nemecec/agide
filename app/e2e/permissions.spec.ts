@@ -1,8 +1,9 @@
-import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { defaultPermissionSettings } from '../src/core/permissions/defaults';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 const MAIN = join(import.meta.dirname, '..', 'out', 'main', 'index.js');
 const FAKE_CLAUDE = join(import.meta.dirname, '..', 'src', 'core', 'permissions', 'fixtures', 'fake-claude-gate.mjs');
@@ -16,10 +17,12 @@ test.beforeEach(() => {
   workdir = mkdtempSync(join(tmpdir(), 'agide-perm-cwd-'));
 });
 test.afterEach(async () => {
-  await running?.close();
-  running = undefined;
-  rmSync(userData, { recursive: true, force: true });
-  rmSync(workdir, { recursive: true, force: true });
+  try {
+    await running?.close();
+    running = undefined;
+  } finally {
+    removeTrees(userData, workdir);
+  }
 });
 
 const launches = () => join(userData, 'launches.jsonl');

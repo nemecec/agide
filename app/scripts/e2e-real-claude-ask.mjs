@@ -50,6 +50,8 @@ const log = timeline();
 const result = { ok: false, cases: {}, launchArgs: LAUNCH_ARGS, timeline: log.entries };
 const cwd = sessionCwd();
 const taskBase = mkdtempSync(join(tmpdir(), 'agide-real-ask-base-'));
+// Removes it also when the script fails before the try block.
+process.once('exit', () => rmSync(taskBase, { recursive: true, force: true }));
 const run = await launchApp({ cwd, env: { AGIDE_TASK_BASE: taskBase } });
 const { invoke } = run;
 let sessionId;

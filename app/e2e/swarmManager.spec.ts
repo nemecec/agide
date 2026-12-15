@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { connectAsSession, recordedLaunches, toolJson } from './sessionMcp';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 const MAIN = join(import.meta.dirname, '..', 'out', 'main', 'index.js');
 const FAKE_CLAUDE = join(import.meta.dirname, '..', 'src', 'core', 'session', 'fixtures', 'fake-claude.mjs');
@@ -27,11 +28,14 @@ test.beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), 'agide-swarm-mgr-')));
 });
 test.afterEach(async () => {
-  await client?.close();
-  client = undefined;
-  await app?.close();
-  app = undefined;
-  rmSync(root, { recursive: true, force: true });
+  try {
+    await client?.close();
+    client = undefined;
+    await app?.close();
+    app = undefined;
+  } finally {
+    removeTrees(root);
+  }
 });
 
 /** The app with the in-memory swarm runtime, and an MCP client as a session in a folder (the session runs the fake `claude`). */

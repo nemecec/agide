@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,6 +11,7 @@ import * as askModule from './ask';
 import * as hooksModule from './hooks';
 import * as inboxModule from './inbox';
 import * as sessionModule from './session';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 vi.mock('./session', async (original) => {
   const actual = await original<typeof import('./session')>();
@@ -48,9 +49,12 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'm6-graph-'));
 });
 afterEach(async () => {
-  await app?.close();
-  app = undefined;
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    await app?.close();
+    app = undefined;
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 const depsOf = (init: unknown): Record<string, unknown> => {

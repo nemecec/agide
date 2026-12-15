@@ -1,9 +1,10 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeProvider } from '../isolation/FakeProvider';
 import { PtySessionService, type PtySessionServiceOptions } from './PtySessionService';
+import { removeTrees } from '../fixtures/tempTrees';
 
 const FAKE_CLAUDE = join(import.meta.dirname, 'fixtures', 'fake-claude.mjs');
 const TOKEN = 'bearer-token-that-must-stay-in-the-file';
@@ -50,9 +51,11 @@ beforeEach(() => {
   record = join(dir, 'launches.jsonl');
 });
 afterEach(async () => {
-  await service?.shutdown();
-  rmSync(dir, { recursive: true, force: true });
-  rmSync(workdir, { recursive: true, force: true });
+  try {
+    await service?.shutdown();
+  } finally {
+    removeTrees(dir, workdir);
+  }
 });
 
 describe('MCP config of a session', () => {

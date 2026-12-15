@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +9,7 @@ import { FileProfileStore, profilePaths, registryFile } from '../src/core/profil
 import type { RendererApi } from '../src/shared/ipc';
 import { fakeGhEnvironment } from './fakeTools';
 import { connectAsSession, recordedLaunches } from './sessionMcp';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 const electronPath = createRequire(import.meta.url)('electron') as string;
 const mainEntry = join(import.meta.dirname, '..', 'out', 'main', 'index.js');
@@ -44,11 +45,13 @@ test.beforeEach(() => {
 });
 
 test.afterEach(async () => {
-  await client?.close();
-  client = undefined;
-  for (const app of apps.splice(0)) await app.close().catch(() => undefined);
-  rmSync(root, { recursive: true, force: true });
-  rmSync(workdir, { recursive: true, force: true });
+  try {
+    await client?.close();
+    client = undefined;
+    for (const app of apps.splice(0)) await app.close().catch(() => undefined);
+  } finally {
+    removeTrees(root, workdir);
+  }
 });
 
 test('two profiles run side by side with separate data, trees and Claude directories', async () => {

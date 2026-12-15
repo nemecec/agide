@@ -11,6 +11,7 @@ import { ensureProfilesRoot, profilePaths } from '../../core/profile/index';
 import { commandInputOf, QUICKBAR_ALLOW_LIST, type QuickbarResolveResult } from '../../core/quickbar/index';
 import { ManualTimers } from '../../core/setup/setupRig';
 import { startAppModules, type AppModules } from '../appForTests';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 /**
  * The quick bar in the real module graph (0053): its commands and their exemptions, the allow-list against the real registry,
@@ -57,10 +58,13 @@ beforeEach(() => {
   delete process.env['CLAUDE_CONFIG_DIR'];
 });
 afterEach(async () => {
-  await app?.close();
-  app = undefined;
-  process.env = { ...saved };
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    await app?.close();
+    app = undefined;
+    process.env = { ...saved };
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 async function boot(events?: AppEvent[]): Promise<{ running: AppModules; root: string }> {

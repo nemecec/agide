@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
@@ -7,6 +7,7 @@ import type { Lease } from '../src/core/coord/types';
 import type { RendererApi } from '../src/shared/ipc';
 import { definition, fakeLeaseId, type FakeCoordInitial } from '../src/renderer/panes/coord/testing/fakeCoordBackend';
 import { attachCoordBackend, createCoordBackend, type CoordBackend } from './coordBackend';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 /**
  * The coordination interface in the app with hidden windows: the Resources pane (the empty state, holders and the queue, a release
@@ -29,12 +30,14 @@ test.beforeEach(() => {
 });
 
 test.afterEach(async () => {
-  backend?.close();
-  backend = undefined;
-  await app?.close();
-  app = undefined;
-  rmSync(userData, { recursive: true, force: true });
-  rmSync(workdir, { recursive: true, force: true });
+  try {
+    backend?.close();
+    backend = undefined;
+    await app?.close();
+    app = undefined;
+  } finally {
+    removeTrees(userData, workdir);
+  }
 });
 
 function writeLayout(): void {

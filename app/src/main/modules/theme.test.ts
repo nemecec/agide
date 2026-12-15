@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { checkParity } from '../../core/commands/index';
 import { buildZip } from '../../core/theme/vscode/zipFixture';
 import { startAppModules, type AppModules } from '../appForTests';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 const ui = { kind: 'ui' } as const;
 const THEME_COMMANDS = ['theme_apply', 'theme_get', 'theme_import', 'theme_list', 'theme_preview', 'theme_revert_preview', 'theme_undo', 'theme_validate'];
@@ -27,9 +28,12 @@ beforeEach(async () => {
   app = await startAppModules({ dataDir: join(dir, 'data') });
 });
 afterEach(async () => {
-  for (const client of clients.splice(0)) await client.close();
-  await app.close();
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    for (const client of clients.splice(0)) await client.close();
+    await app.close();
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 describe('theme commands', () => {

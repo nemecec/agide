@@ -1,5 +1,5 @@
 import { spawnSync, type ChildProcess } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -9,6 +9,7 @@ import { StreamSpawners, type StreamSpawnRequest } from '../../core/session/stre
 import type { SessionEvent } from '../../core/session/types';
 import { spawnStandIn } from '../../core/swarm/fixtures/standIn.mjs';
 import { createNoticeDelivery } from './ask';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -25,9 +26,11 @@ beforeEach(() => {
   events.length = 0;
 });
 afterEach(async () => {
-  await service?.shutdown();
-  rmSync(dir, { recursive: true, force: true });
-  rmSync(workdir, { recursive: true, force: true });
+  try {
+    await service?.shutdown();
+  } finally {
+    removeTrees(dir, workdir);
+  }
 });
 
 const output = (id: string): string => events.flatMap((event) => (event.type === 'session.output' && event.sessionId === id ? [event.data] : [])).join('');

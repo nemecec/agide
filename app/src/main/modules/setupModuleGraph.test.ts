@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +8,7 @@ import { ensureProfilesRoot, FileProfileStore, profilePaths } from '../../core/p
 import { flush, FakeGithubProcess, ManualTimers } from '../../core/setup/setupRig';
 import { hostRunners, type CheckResult, type SetupStatus } from '../../core/setup/index';
 import { startAppModules, type AppModules } from '../appForTests';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 /** The setup module in the real module graph, on a fresh app root, with fake tools and timers. */
 
@@ -39,11 +40,13 @@ beforeEach(() => {
   timers.pending.clear();
 });
 afterEach(async () => {
-  await app?.close();
-  app = undefined;
-  process.env = { ...saved };
-  rmSync(dir, { recursive: true, force: true });
-  rmSync(work, { recursive: true, force: true });
+  try {
+    await app?.close();
+    app = undefined;
+    process.env = { ...saved };
+  } finally {
+    removeTrees(dir, work);
+  }
 });
 
 const runners = {

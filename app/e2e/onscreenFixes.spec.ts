@@ -1,7 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 const MAIN = join(import.meta.dirname, '..', 'out', 'main', 'index.js');
 const FAKE_CLAUDE = join(import.meta.dirname, '..', 'src', 'core', 'session', 'fixtures', 'fake-claude.mjs');
@@ -15,9 +16,12 @@ test.beforeEach(() => {
 });
 
 test.afterEach(async () => {
-  await app?.close();
-  app = undefined;
-  rmSync(root, { recursive: true, force: true });
+  try {
+    await app?.close();
+    app = undefined;
+  } finally {
+    removeTrees(root);
+  }
 });
 
 async function launch(): Promise<Page> {

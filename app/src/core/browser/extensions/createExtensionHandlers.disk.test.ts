@@ -10,7 +10,7 @@ import { sharedDeveloperKey } from './developerKeyFixture';
 import { FIXTURE_FILES, fixtureManifest } from './extensionInstallerContract';
 import { NodeBrowserData } from './install/browserFolderFixture';
 import { NodeExtensionInstaller } from './install/NodeExtensionInstaller';
-import { removeTree } from './install/storeFiles';
+import { removeTrees } from '../../fixtures/tempTrees';
 import { sharedSigningKey } from './install/verifiedContentsFixture';
 import { resolveExtensionSettings, type BrowserExtensionSettingsInput } from './settings';
 import { SqliteExtensionStore } from './store/SqliteExtensionStore';
@@ -19,9 +19,12 @@ import { DAMAGED_RECORD, type BrowserExtensionEvent, type ExtensionVersion } fro
 const ctx: CommandContext = { caller: { kind: 'ui' } };
 const bases: string[] = [];
 const closers: (() => void)[] = [];
-afterEach(async () => {
-  for (const close of closers.splice(0)) close();
-  for (const base of bases.splice(0)) await removeTree(base);
+afterEach(() => {
+  try {
+    for (const close of closers.splice(0)) close();
+  } finally {
+    removeTrees(...bases.splice(0));
+  }
 });
 
 /** The handlers over the SQLite store, the installer over a temporary data folder and temporary Chrome and Ardia folders. */

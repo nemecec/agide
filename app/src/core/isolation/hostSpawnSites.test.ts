@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -9,6 +9,7 @@ import { execGit } from '../review/capture/guardedGit';
 import { GitMerger } from '../review/manager/GitMerger';
 import { systemProcessTable } from '../review/capture/ProcessSweep';
 import { execFileNoShell } from '../tasks/exec';
+import { removeTrees } from '../fixtures/tempTrees';
 import { HostTools, setHostTools } from './hostTools';
 
 /**
@@ -29,9 +30,12 @@ beforeEach(() => {
   restore = () => undefined;
 });
 afterEach(() => {
-  restore();
-  process.env['PATH'] = savedPath;
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    restore();
+    process.env['PATH'] = savedPath;
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 /** A program that writes a marker and then does what the real one would not: it exits 0 with no output. */

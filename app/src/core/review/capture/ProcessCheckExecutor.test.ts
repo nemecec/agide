@@ -28,10 +28,12 @@ import { InMemoryNoticeDelivery } from '../../inbox/delivery/InMemoryNoticeDeliv
 let repo: Repo | undefined;
 const bases: InMemoryBaseChecks[] = [];
 afterEach(async () => {
-  await Promise.all(bases.splice(0).map((job) => job.shutdown()));
-  repo?.cleanup();
-  repo = undefined;
-  removeTempDirs();
+  try {
+    await Promise.all(bases.splice(0).map((job) => job.shutdown()));
+  } finally {
+    repo = undefined;
+    removeTempDirs();
+  }
 });
 
 const POLICY_HASH = 'f'.repeat(64);

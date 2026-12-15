@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -30,6 +30,7 @@ import type { ModuleHandle } from '../context';
 import type { AppMcpServer } from '../../core/mcp/index';
 import { init, type CoordModuleService } from './coord';
 import type { SwarmModuleService } from './swarm';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 /**
  * The coordination module over the fakes of its deps and a fake clock: the order of its start (the migration before the stores
@@ -62,9 +63,12 @@ const handles: ModuleHandle<CoordModuleService>[] = [];
 const dbs: Database[] = [];
 const roots: string[] = [];
 afterEach(() => {
-  for (const handle of handles.splice(0)) void handle.dispose?.();
-  for (const db of dbs.splice(0)) db.close();
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  try {
+    for (const handle of handles.splice(0)) void handle.dispose?.();
+    for (const db of dbs.splice(0)) db.close();
+  } finally {
+    removeTrees(...roots.splice(0));
+  }
 });
 
 /** A fresh app root, which holds the lock directory of the machine; the cleanup removes it. */
@@ -844,9 +848,12 @@ describe('the coordination module in the real module graph', () => {
   let dir: string | undefined;
   let app: AppModules | undefined;
   afterEach(async () => {
-    await app?.close();
-    app = undefined;
-    if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
+    try {
+      await app?.close();
+      app = undefined;
+    } finally {
+      removeTrees(dir);
+    }
   });
 
   it('answers the lease commands with their handlers', async () => {

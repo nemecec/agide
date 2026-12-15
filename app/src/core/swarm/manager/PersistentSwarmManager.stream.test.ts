@@ -1,7 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { removeTrees } from '../../fixtures/tempTrees';
 import { FAKE_CLAUDE_SCRIPT, streamHarness, type StreamHarness } from '../fixtures/streamHarness';
 import type { SwarmCaller } from '../types';
 import { scratchSwarm } from './swarmManagerContract';
@@ -15,14 +16,17 @@ let steps: string | undefined;
 let off: (() => void) | undefined;
 
 afterEach(async () => {
-  off?.();
-  await rig?.close();
-  await harness?.runtime.dispose();
-  await harness?.close();
-  if (steps !== undefined) rmSync(steps, { recursive: true, force: true });
-  rig = undefined;
-  harness = undefined;
-  steps = undefined;
+  try {
+    off?.();
+    await rig?.close();
+    await harness?.runtime.dispose();
+    await harness?.close();
+  } finally {
+    removeTrees(steps);
+    rig = undefined;
+    harness = undefined;
+    steps = undefined;
+  }
 });
 
 /** The manager over the stream runtime and a real session service, wired as the swarm module wires them. */

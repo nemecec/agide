@@ -40,6 +40,8 @@ const log = timeline();
 const result = { ok: false, launchArgs: LAUNCH_ARGS, checks: {}, timeline: log.entries };
 const cwd = sessionCwd();
 const scratch = mkdtempSync(join(tmpdir(), 'agide-real-coord-'));
+// Removes it also when the script fails before the try block.
+process.once('exit', () => rmSync(scratch, { recursive: true, force: true }));
 const profileRoot = join(scratch, 'root');
 const dataDir = join(profileRoot, 'profiles', 'default', 'data');
 const settingsFile = join(profileRoot, 'profiles', 'default', 'settings.json');

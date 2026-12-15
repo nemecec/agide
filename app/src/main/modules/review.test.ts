@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -18,6 +18,7 @@ import type { SqliteChangesetStore } from '../../core/review/store/SqliteChanges
 import { DEFAULT_PROFILE_ID, FileProfileStore, profilePaths } from '../../core/profile/index';
 import { startAppModules, type AppModules } from '../appForTests';
 import type { SwarmModuleService } from './swarm';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 /**
  * The first `lsof` of the process sweep waits `delayMs` when a test asks for it: the sweep runs `lsof` by its fixed path, so a test cannot put a slow one on the PATH.
@@ -65,13 +66,15 @@ beforeEach(() => {
   process.env['AGIDE_TASK_BASE'] = taskBase;
 });
 afterEach(async () => {
-  await app?.close();
-  app = undefined;
-  process.env = { ...saved };
-  slowSweep.delayMs = 0;
-  slowSweep.used = false;
-  rmSync(dir, { recursive: true, force: true });
-  rmSync(taskBase, { recursive: true, force: true });
+  try {
+    await app?.close();
+    app = undefined;
+    process.env = { ...saved };
+    slowSweep.delayMs = 0;
+    slowSweep.used = false;
+  } finally {
+    removeTrees(dir, taskBase);
+  }
 });
 
 describe('review module in the real module graph', () => {

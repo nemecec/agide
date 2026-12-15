@@ -19,6 +19,7 @@ import type { RendererApi } from '../src/shared/ipc';
 import { FileProfileStore } from '../src/core/profile/index';
 import { defaultSettings } from '../src/core/profile/schemas';
 import { fakeGhEnvironment } from './fakeTools';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 // The modules of milestone 3 working together in one app: task start, permission policy, isolation provider,
 // browser tabs with observation, agent nodes, usage and the inbox.
@@ -58,11 +59,14 @@ test.beforeEach(() => {
 });
 
 test.afterEach(async () => {
-  await Promise.allSettled(clients.splice(0).map((client) => client.close()));
-  await running?.close();
-  running = undefined;
-  for (const cleanup of cleanups.splice(0)) await cleanup();
-  rmSync(root, { recursive: true, force: true });
+  try {
+    await Promise.allSettled(clients.splice(0).map((client) => client.close()));
+    await running?.close();
+    running = undefined;
+    for (const cleanup of cleanups.splice(0)) await cleanup();
+  } finally {
+    removeTrees(root);
+  }
 });
 
 const file = (name: string) => join(root, name);

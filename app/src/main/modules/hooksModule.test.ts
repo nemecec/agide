@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -9,6 +9,7 @@ import { InMemoryHookEndpoint, type HookRequest } from '../../core/hooks/index';
 import { HttpAppMcpServer } from '../../core/mcp/HttpAppMcpServer';
 import { startAppModules, type AppModules } from '../appForTests';
 import { createHookEndpoint, gateRecorderOf } from './hooks';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 let dir: string;
 let app: AppModules | undefined;
@@ -17,9 +18,12 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'hooks-module-'));
 });
 afterEach(async () => {
-  await app?.close();
-  app = undefined;
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    await app?.close();
+    app = undefined;
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 const ui: Caller = { kind: 'ui' };

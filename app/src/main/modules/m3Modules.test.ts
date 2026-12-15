@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppEvent } from '../../core/events/index';
 import { startAppModules, type AppModules } from '../appForTests';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 let home: string;
 let dir: string;
@@ -19,10 +20,13 @@ beforeEach(() => {
   delete process.env['AGIDE_PERMISSION_MODE'];
 });
 afterEach(async () => {
-  await app?.close();
-  app = undefined;
-  process.env = { ...saved };
-  rmSync(home, { recursive: true, force: true });
+  try {
+    await app?.close();
+    app = undefined;
+    process.env = { ...saved };
+  } finally {
+    removeTrees(home);
+  }
 });
 
 describe('milestone 3 modules in the real module graph', () => {

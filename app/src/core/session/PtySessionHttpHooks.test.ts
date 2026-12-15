@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,6 +15,7 @@ import { ACTION_CLASSES } from '../permissions/classTable';
 import type { LaunchContributor } from './launchContributions';
 import { PtySessionService, type PtySessionServiceOptions } from './PtySessionService';
 import type { SessionEvent } from './types';
+import { removeTrees } from '../fixtures/tempTrees';
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -59,11 +60,13 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await service?.shutdown();
-  service = undefined;
-  await mcp.stop();
-  rmSync(dir, { recursive: true, force: true });
-  rmSync(workdir, { recursive: true, force: true });
+  try {
+    await service?.shutdown();
+    service = undefined;
+    await mcp.stop();
+  } finally {
+    removeTrees(dir, workdir);
+  }
 });
 
 /**

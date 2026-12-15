@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -14,6 +14,7 @@ import type { TreeNode } from '../src/core/tree/types';
 import type { RendererApi } from '../src/shared/ipc';
 import { buildFixtureExtension } from './fixtures/extensions/fixtureExtension';
 import { recordedLaunches, sessionMcpConfig } from './sessionMcp';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 /*
  * The credential gate of the agent browser tools (0049 section 4.8), end to end with hidden windows. Run after
@@ -78,11 +79,14 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async () => {
-  await Promise.allSettled(clients.splice(0).map((client) => client.close()));
-  await running?.close();
-  running = undefined;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  for (const dir of [userData, workdir, extensionDir]) rmSync(dir, { recursive: true, force: true });
+  try {
+    await Promise.allSettled(clients.splice(0).map((client) => client.close()));
+    await running?.close();
+    running = undefined;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  } finally {
+    removeTrees(userData, workdir, extensionDir);
+  }
 });
 
 async function launch(): Promise<Page> {

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -13,6 +13,7 @@ import { LayoutError, LayoutManager } from './LayoutManager';
 import { maskedInstances } from './mask';
 import { migrateLayout, type LayoutMigration } from './migrations';
 import { validateLayoutDocument } from './validate';
+import { removeTrees } from '../fixtures/tempTrees';
 
 const clone = <T,>(value: T): T => structuredClone(value);
 
@@ -209,8 +210,11 @@ describe('LayoutManager', () => {
     build();
   });
   afterEach(() => {
-    manager.stop();
-    rmSync(dir, { recursive: true, force: true });
+    try {
+      manager.stop();
+    } finally {
+      removeTrees(dir);
+    }
   });
 
   const retitle = (title: string): LayoutInput => ({ patch: [{ op: 'replace', path: '/title', value: title }] });

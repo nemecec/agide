@@ -9,6 +9,7 @@ import { writeFakeSrt } from '../../core/isolation/fakeSrt';
 import { FileProfileStore } from '../../core/profile/index';
 import { openStore } from '../../core/store/index';
 import { startAppModules, type AppModules } from '../appForTests';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 /** The registry of agent-writable directories as the session module wires it: the directory of the inboxes, the sessions of the store, a damaged table. */
 
@@ -29,11 +30,13 @@ beforeEach(() => {
   process.env['FAKE_CLAUDE_RECORD'] = join(dir, 'launches.jsonl');
 });
 afterEach(async () => {
-  await app?.close();
-  app = undefined;
-  process.env = { ...saved };
-  rmSync(dir, { recursive: true, force: true });
-  rmSync(work, { recursive: true, force: true });
+  try {
+    await app?.close();
+    app = undefined;
+    process.env = { ...saved };
+  } finally {
+    removeTrees(dir, work);
+  }
 });
 
 const dbPath = (): string => join(dir, 'app.db');

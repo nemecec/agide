@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -15,6 +15,7 @@ import { isProcessId, signalProcess } from '../../core/isolation/safeSignal';
 import type { SessionInfo } from '../../core/session/index';
 import type { SessionSummaryView } from '../../core/summary/types';
 import { startAppModules, type AppModules } from '../appForTests';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 const FAKE_CLAUDE = join(import.meta.dirname, '..', '..', 'core', 'session', 'fixtures', 'fake-claude.mjs');
 /** The fake CLI of the hooks contract: `/hook <Event> <json>` posts the http hook and prints its reply; `-p` answers a summary run. */
@@ -34,12 +35,14 @@ beforeEach(() => {
   process.env['FAKE_CLAUDE_RECORD'] = join(dir, 'launches.jsonl');
 });
 afterEach(async () => {
-  await Promise.allSettled(clients.splice(0).map((client) => client.close()));
-  await app?.close();
-  app = undefined;
-  process.env = { ...saved };
-  rmSync(dir, { recursive: true, force: true });
-  rmSync(work, { recursive: true, force: true });
+  try {
+    await Promise.allSettled(clients.splice(0).map((client) => client.close()));
+    await app?.close();
+    app = undefined;
+    process.env = { ...saved };
+  } finally {
+    removeTrees(dir, work);
+  }
 });
 
 const ui: Caller = { kind: 'ui' };

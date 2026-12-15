@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -6,6 +6,7 @@ import { checkParity } from '../../core/commands/parity';
 import { toolsFrom } from '../../core/mcp/tools';
 import { startAppModules, type AppModules } from '../appForTests';
 import { codeOf, ui } from './notesTestKit';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 /**
  * What the editor record (0047) looks like in the real module graph and no builder's work changes: the files module after mounts,
@@ -21,9 +22,12 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'editor-graph-'));
 });
 afterEach(async () => {
-  await app?.close();
-  app = undefined;
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    await app?.close();
+    app = undefined;
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 const start = async (): Promise<AppModules> => {

@@ -27,6 +27,8 @@ const result = { ok: false, prompt: PROMPT, timeline: log.entries };
 const cwd = sessionCwd();
 // Scratch directories of the agents go below the task base; a temporary one keeps them out of the home directory.
 const taskBase = mkdtempSync(join(tmpdir(), 'agide-real-swarm-base-'));
+// Removes it also when the script fails before the try block.
+process.once('exit', () => rmSync(taskBase, { recursive: true, force: true }));
 const run = await launchApp({ cwd, env: { AGIDE_TASK_BASE: taskBase } });
 const { invoke } = run;
 let sessionId;

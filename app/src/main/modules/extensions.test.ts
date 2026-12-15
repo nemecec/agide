@@ -20,6 +20,7 @@ import { NO_EXTENSIONS, type ExtensionSessionHooks } from '../browser/extensions
 import { SHUTDOWN_HOOKS } from '../browser/extensions/requestDecision';
 import type { ModuleContext } from '../context';
 import { BLOCKED_RETENTION_MS, COMMAND_CHECK_WAIT_MS, DISPOSE_CHECK_WAIT_MS, init, type ExtensionsDeps, type ExtensionsTestSeam } from './extensions';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 const BITWARDEN = EXTENSION_CATALOG[0]!.id;
 const ui = { kind: 'ui' } as const;
@@ -35,10 +36,13 @@ beforeEach(() => {
   hiddenBefore = process.env['AGIDE_HIDDEN'];
 });
 afterEach(() => {
-  if (hiddenBefore === undefined) delete process.env['AGIDE_HIDDEN'];
-  else process.env['AGIDE_HIDDEN'] = hiddenBefore;
-  db.close();
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    if (hiddenBefore === undefined) delete process.env['AGIDE_HIDDEN'];
+    else process.env['AGIDE_HIDDEN'] = hiddenBefore;
+    db.close();
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 /** An item that an inbox already holds when the module starts, as an earlier run left it. */

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
@@ -6,6 +6,7 @@ import { SESSION_PRESET } from '../src/core/blocks/presets';
 import type { CommandResult } from '../src/core/commands/types';
 import type { UsageState } from '../src/core/usage/types';
 import type { RendererApi } from '../src/shared/ipc';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 const FAKE_CLAUDE = join(import.meta.dirname, '..', 'src', 'core', 'agents', 'fixtures', 'fake-claude-agents.mjs');
 const MAIN = join(import.meta.dirname, '..', 'out', 'main', 'index.js');
@@ -56,8 +57,11 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async () => {
-  await app.close();
-  for (const dir of [userData, configRoot, workdir]) rmSync(dir, { recursive: true, force: true });
+  try {
+    await app.close();
+  } finally {
+    removeTrees(userData, configRoot, workdir);
+  }
 });
 
 const invoke = <T>(page: Page, id: string, input?: unknown) =>

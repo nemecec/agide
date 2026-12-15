@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { removeTrees } from '../../fixtures/tempTrees';
 import { InMemoryInboxService } from '../../inbox/InMemoryInboxService';
 import { InMemoryTreeService } from '../../tree/InMemoryTreeService';
 import { openStore, type Database } from '../../store/Store';
@@ -111,10 +112,13 @@ export function createRig(options: RigOptions = {}): ManagerRig {
       return next;
     },
     close: async () => {
-      for (const next of managers) await next.shutdown();
-      await runtime.dispose();
-      db.close();
-      rmSync(root, { recursive: true, force: true });
+      try {
+        for (const next of managers) await next.shutdown();
+        await runtime.dispose();
+        db.close();
+      } finally {
+        removeTrees(root);
+      }
     },
   });
 }

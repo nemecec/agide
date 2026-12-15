@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -9,6 +9,7 @@ import type { TreeNode } from '../src/core/tree/types';
 import type { RendererApi } from '../src/shared/ipc';
 import { BITWARDEN, candidate, pendingRow, row, status, summary, TREE_PENDING } from '../src/renderer/testing/extensions/fakeBackend';
 import { attachExtensionsBackend, createExtensionsBackend, type ExtensionsBackend } from './extensionsBackend';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 /**
  * The interface of the browser extensions in the app with hidden windows: the settings section (find a copy in Chrome or Ardia,
@@ -42,12 +43,14 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async () => {
-  backend?.close();
-  await app?.close();
-  app = undefined;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  rmSync(userData, { recursive: true, force: true });
-  rmSync(workdir, { recursive: true, force: true });
+  try {
+    backend?.close();
+    await app?.close();
+    app = undefined;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  } finally {
+    removeTrees(userData, workdir);
+  }
 });
 
 async function launch(initial: Parameters<typeof createExtensionsBackend>[0] = {}): Promise<void> {

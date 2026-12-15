@@ -1,10 +1,11 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import type { RendererApi } from '../src/shared/ipc';
 import { connectAsSession, recordedLaunches, toolJson } from './sessionMcp';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 /**
  * Notes in the real app (0044 section 4.15): the real module graph with the real access broker, hidden windows and the fake
@@ -33,12 +34,14 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async () => {
-  await client?.close();
-  client = undefined;
-  await app?.close();
-  app = undefined;
-  rmSync(userData, { recursive: true, force: true });
-  rmSync(workdir, { recursive: true, force: true });
+  try {
+    await client?.close();
+    client = undefined;
+    await app?.close();
+    app = undefined;
+  } finally {
+    removeTrees(userData, workdir);
+  }
 });
 
 async function invoke<T = unknown>(id: string, input: unknown = {}): Promise<T> {

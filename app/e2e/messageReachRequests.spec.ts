@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -8,6 +8,7 @@ import type { MessageRecord } from '../src/core/coord/types';
 import type { TaskStartResult } from '../src/core/tasks/types';
 import type { RendererApi } from '../src/shared/ipc';
 import { connectAsSession, recordedLaunches, toolJson } from './sessionMcp';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 /**
  * A swarm agent's message to a task session it started (0051 section 9.2), in the real app with hidden windows. The agent session
@@ -58,8 +59,7 @@ test.afterEach(async () => {
   } finally {
     client = undefined;
     app = undefined;
-    rmSync(userData, { recursive: true, force: true });
-    rmSync(workdir, { recursive: true, force: true });
+    removeTrees(userData, workdir);
   }
 });
 

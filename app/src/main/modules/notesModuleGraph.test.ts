@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -7,6 +7,7 @@ import type { AccessCallResult } from '../../core/access/index';
 import type { Caller } from '../../core/commands/index';
 import { startAppModules, type AppModules } from '../appForTests';
 import { codeOf, connectAgent, folderOf, ui } from './notesTestKit';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 /**
  * What the notes and mounts commands and surface types look like to the user and to an agent in the real module graph:
@@ -27,10 +28,13 @@ beforeEach(() => {
   mkdirSync(dataDir);
 });
 afterEach(async () => {
-  await Promise.allSettled(clients.splice(0).map((client) => client.close()));
-  await app?.close();
-  app = undefined;
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    await Promise.allSettled(clients.splice(0).map((client) => client.close()));
+    await app?.close();
+    app = undefined;
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 async function start(): Promise<AppModules> {

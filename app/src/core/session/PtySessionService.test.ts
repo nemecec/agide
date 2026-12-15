@@ -7,6 +7,7 @@ import { PtySessionService, type PtySessionServiceOptions } from './PtySessionSe
 import { MemorySessionStore } from './SessionStore';
 import { PERMISSION_REQUEST_CLOSED } from './status';
 import type { SessionEvent, SessionInfo, SessionStatus } from './types';
+import { removeTrees } from '../fixtures/tempTrees';
 
 // These tests start real PTY processes; under a loaded full run a start takes longer than the 5 s default.
 vi.setConfig({ testTimeout: 20_000 });
@@ -77,9 +78,11 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  await service?.shutdown();
-  rmSync(dir, { recursive: true, force: true });
-  rmSync(workdir, { recursive: true, force: true });
+  try {
+    await service?.shutdown();
+  } finally {
+    removeTrees(dir, workdir);
+  }
 });
 
 describe('launch', () => {

@@ -1,10 +1,11 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AppEvent } from '../../core/events/index';
 import { PANE_TYPES } from '../../core/blocks/index';
 import { startAppModules, type AppModules } from '../appForTests';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 let dir: string;
 let app: AppModules | undefined;
@@ -15,10 +16,13 @@ beforeEach(() => {
   delete process.env['CLAUDE_CONFIG_DIR'];
 });
 afterEach(async () => {
-  await app?.close();
-  app = undefined;
-  process.env = { ...saved };
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    await app?.close();
+    app = undefined;
+    process.env = { ...saved };
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 describe('milestone 2 module stubs in the real module graph', () => {

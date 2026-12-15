@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication } from '@playwright/test';
 import type { RendererApi } from '../src/shared/ipc';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 let app: ElectronApplication;
 let userData: string;
@@ -16,8 +17,11 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async () => {
-  await app.close();
-  rmSync(userData, { recursive: true, force: true });
+  try {
+    await app.close();
+  } finally {
+    removeTrees(userData);
+  }
 });
 
 test('opens a hidden window with the app title, a tree pane and a surface pane', async () => {

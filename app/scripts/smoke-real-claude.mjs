@@ -19,6 +19,8 @@ const cwdPath = join(tmpdir(), 'agide-smoke-cwd');
 mkdirSync(cwdPath, { recursive: true });
 const cwd = realpathSync(cwdPath);
 const dataDir = mkdtempSync(join(tmpdir(), 'smoke-claude-data-'));
+// Removes it also when the script fails before the try block.
+process.once('exit', () => rmSync(dataDir, { recursive: true, force: true }));
 const service = new PtySessionService({
   eventsDir: join(dataDir, 'events'),
   extraArgs: () => ['--model', 'haiku', '--max-budget-usd', '0.25', '--strict-mcp-config'],

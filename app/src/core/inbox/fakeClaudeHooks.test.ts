@@ -1,11 +1,12 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { removeTrees } from '../fixtures/tempTrees';
 
 const SCRIPT = join(import.meta.dirname, 'fixtures', 'fake-claude-hooks.mjs');
 const token = createHash('sha256').update('fake-claude-hooks test').digest('hex');
@@ -53,12 +54,15 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  child?.kill('SIGKILL');
-  child = undefined;
-  for (const res of held) res.destroy();
-  server.closeAllConnections();
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    child?.kill('SIGKILL');
+    child = undefined;
+    for (const res of held) res.destroy();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 const base = (): string => `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

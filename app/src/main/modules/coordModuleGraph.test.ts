@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +10,7 @@ import { DEFAULT_PROFILE_ID, FileProfileStore, profilePaths } from '../../core/p
 import { openStore } from '../../core/store/index';
 import { TaskStartStore } from '../../core/tasks/index';
 import { startAppModules, type AppModules } from '../appForTests';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 /**
  * The coordination module in the real module graph: its place in the order of init, the built-in resources of a new profile,
@@ -47,12 +48,15 @@ beforeEach(() => {
   vi.stubEnv('CLAUDE_CONFIG_DIR', join(dir, 'config'));
 });
 afterEach(async () => {
-  await app?.close();
-  app = undefined;
-  probe?.dispose();
-  probe = undefined;
-  vi.unstubAllEnvs();
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    await app?.close();
+    app = undefined;
+    probe?.dispose();
+    probe = undefined;
+    vi.unstubAllEnvs();
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 const ui = { kind: 'ui' } as const;

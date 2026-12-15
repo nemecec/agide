@@ -9,6 +9,7 @@ import { createRepositoryWithRemote, git, type TestRepository } from '../../core
 import type { TaskStartResult } from '../../core/tasks/index';
 import { startAppModules, type AppModules } from '../appForTests';
 import type { AgentsRuntime } from './agents';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 const FAKE_CLAUDE = join(import.meta.dirname, '..', '..', 'core', 'session', 'fixtures', 'fake-claude.mjs');
 const FAKE_TRUST = join(import.meta.dirname, '..', '..', 'core', 'tasks', 'fixtures', 'fake-claude-trust.mjs');
@@ -33,10 +34,13 @@ beforeEach(() => {
   delete process.env['AGIDE_PERMISSION_MODE'];
 });
 afterEach(async () => {
-  await app?.close();
-  app = undefined;
-  process.env = { ...saved };
-  for (const path of [dir, repo.root, ...cleanup.splice(0)]) rmSync(path, { recursive: true, force: true });
+  try {
+    await app?.close();
+    app = undefined;
+    process.env = { ...saved };
+  } finally {
+    removeTrees(dir, repo.root, ...cleanup.splice(0));
+  }
 });
 
 const launches = (): { args: string[] }[] =>

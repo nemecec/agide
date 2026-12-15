@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,6 +11,7 @@ import type { Desktop, ModuleContext } from '../context';
 import { openStore } from '../../core/store/Store';
 import * as mountsModule from './mounts';
 import { codeOf, depsOf, folderOf, ui } from './notesTestKit';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 /**
  * The mounts module over the real module graph: the commands, the access actions on the broker of the access module, the
@@ -43,9 +44,12 @@ beforeEach(() => {
   injected.desktop = undefined;
 });
 afterEach(async () => {
-  await app?.close();
-  app = undefined;
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    await app?.close();
+    app = undefined;
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 /** The desktop of a test: the answers of the mount dialog, the paths Finder was asked to show, and the listeners of the window and the wake. */

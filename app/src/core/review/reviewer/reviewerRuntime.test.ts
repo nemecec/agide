@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { removeTrees } from '../../fixtures/tempTrees';
 import { InMemoryAgentRuntime } from '../../swarm/runtime/InMemoryAgentRuntime';
 import type { ReviewRunRequest, ReviewerRuntime } from '../types';
 import type { ReviewerCheckouts } from './checkout';
@@ -75,9 +76,12 @@ async function streamRunner(): Promise<ReviewerHarness> {
       agents.script = next;
     },
     close: async () => {
-      await reviewer.dispose();
-      await agents.dispose();
-      rmSync(root, { recursive: true, force: true });
+      try {
+        await reviewer.dispose();
+        await agents.dispose();
+      } finally {
+        removeTrees(root);
+      }
     },
   };
 }

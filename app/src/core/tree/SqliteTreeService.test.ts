@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { removeTrees } from '../fixtures/tempTrees';
 import { openStore, type Database } from '../store/index';
 import { SqliteTreeService } from './SqliteTreeService';
 import { treeMigrations } from './treeMigrations';
@@ -30,8 +31,11 @@ describe('SqliteTreeService persistence', () => {
     return db;
   };
   afterEach(() => {
-    for (const db of open.splice(0)) db.close();
-    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+    try {
+      for (const db of open.splice(0)) db.close();
+    } finally {
+      removeTrees(...dirs.splice(0));
+    }
   });
 
   it('shows the same tree after the database file is reopened', () => {

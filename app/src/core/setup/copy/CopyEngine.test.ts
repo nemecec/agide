@@ -2,21 +2,14 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { removeTempDirs } from '../../fixtures/tempTrees';
 import { COPY_MAX_FILES, CopyError, type CopyApplyInput, type CopyPreview } from './types';
 import { nodeCopyFs, type CopyFs } from './fsPort';
 import { derived, listTree, makeRig, secretValues, tempDir, write, type Rig } from './copyFixtures';
 import { walkItem } from './walk';
 import { CopyEngine } from './CopyEngine';
 
-const rigs: Rig[] = [];
-const rig = (options: Parameters<typeof makeRig>[0] = {}): Rig => {
-  const made = makeRig(options);
-  rigs.push(made);
-  return made;
-};
-afterEach(() => {
-  for (const made of rigs.splice(0)) rmSync(made.root, { recursive: true, force: true });
-});
+afterEach(() => removeTempDirs());
 
 const everything = (source: string): CopyApplyInput => ({ source, items: ['settings.json', 'CLAUDE.md', 'skills', 'commands', 'agents', 'hooks'], mcpServers: [], replace: false });
 const codeOf = (work: () => unknown): string | undefined => {
@@ -30,37 +23,34 @@ const codeOf = (work: () => unknown): string | undefined => {
 
 describe('listSources', () => {
   it('offers the default folder, the folder of the environment when it differs, and other profiles, without the target', () => {
-    const r = rig({ env: {}, others: () => [] });
+    const r = makeRig({ env: {}, others: () => [] });
     const env = tempDir('env');
     const other = tempDir('other');
-    const sources = rig({ env: { CLAUDE_CONFIG_DIR: env }, others: () => [{ name: 'Home', claudeDir: other }, { name: 'Gone', claudeDir: join(other, 'missing') }] });
+    const sources = makeRig({ env: { CLAUDE_CONFIG_DIR: env }, others: () => [{ name: 'Home', claudeDir: other }, { name: 'Gone', claudeDir: join(other, 'missing') }] });
     expect(sources.engine.listSources().sources.map((source) => [source.origin, source.path]), 'folders that exist').toEqual([
       ['home', sources.source],
       ['environment', env],
       ['profile', other],
     ]);
     expect(r.engine.listSources().sources.map((source) => source.path), 'default folder only').toEqual([r.source]);
-    rmSync(env, { recursive: true });
-    rmSync(other, { recursive: true });
   });
 
   it('lists a folder once and never the target', () => {
     let home = '';
-    const r = rig({ env: {}, others: () => [{ name: 'Self', claudeDir: join(home, '.claude') }] });
+    const r = makeRig({ env: {}, others: () => [{ name: 'Self', claudeDir: join(home, '.claude') }] });
     home = r.home;
     expect(r.engine.listSources().sources.map((source) => source.origin), 'the default folder appears once, not again as a profile').toEqual(['home']);
     mkdirSync(r.target, { recursive: true });
-    const asEnv = rig({ env: { CLAUDE_CONFIG_DIR: r.target } });
+    const asEnv = makeRig({ env: { CLAUDE_CONFIG_DIR: r.target } });
     expect(asEnv.engine.listSources().sources.map((source) => source.origin), 'a folder named by the environment is listed').toContain('environment');
-    const asOwn = rig();
+    const asOwn = makeRig();
     mkdirSync(asOwn.target, { recursive: true });
-    const self = makeRig({ env: { CLAUDE_CONFIG_DIR: asOwn.target } });
-    rigs.push(self);
+    makeRig({ env: { CLAUDE_CONFIG_DIR: asOwn.target } });
     expect(asOwn.engine.listSources().sources.map((source) => source.path), 'the target of this profile is never offered').not.toContain(asOwn.target);
   });
 
   it('offers nothing when the profile has no folder of its own', () => {
-    const r = rig();
+    const r = makeRig();
     const noTarget = new (r.engine.constructor as new (deps: unknown) => typeof r.engine)({
       fs: nodeCopyFs, home: r.home, env: {}, now: () => new Date(), target: () => undefined, others: () => [], hasRunningSession: () => false,
     });
@@ -73,7 +63,7 @@ describe('preview', () => {
   const preview = (r: Rig): CopyPreview => r.engine.preview({ source: r.source });
 
   it('lists the allow-listed items and nothing else, with counts', () => {
-    const p = preview(rig());
+    const p = preview(makeRig());
     expect(p.items.map((item) => [item.id, item.kind]), 'only the names of the allow-list').toEqual([
       ['settings.json', 'file'],
       ['CLAUDE.md', 'file'],
@@ -86,7 +76,7 @@ describe('preview', () => {
   });
 
   it('names the environment variables of settings.json, marks secret-like names, and counts the places that name the source', () => {
-    const settings = preview(rig()).settings;
+    const settings = preview(makeRig()).settings;
     expect(settings?.envNames, 'names only, secret-like ones marked').toEqual([
       { name: 'API_TOKEN', secretLike: true },
       { name: 'EDITOR', secretLike: false },
@@ -97,7 +87,7 @@ describe('preview', () => {
   });
 
   it('shows servers by name, transport and marks, with no value of an entry', () => {
-    const p = preview(rig());
+    const p = preview(makeRig());
     expect(p.mcpServers, 'names, transports and marks').toEqual([
       { name: 'leaky', transport: 'sse', marks: ['url-credentials'], existsInTarget: false },
       { name: 'plain', transport: 'stdio', marks: [], existsInTarget: false },
@@ -107,7 +97,7 @@ describe('preview', () => {
   });
 
   it('carries no value of a setting, variable, header, entry or file anywhere in its output', () => {
-    const text = JSON.stringify(preview(rig()));
+    const text = JSON.stringify(preview(makeRig()));
     for (const [name, value] of Object.entries(secretValues)) expect(text.includes(value), `${name} value is not in the preview`).toBe(false);
     for (const word of ['Bearer', 'mcp.example.test', 'server.js', 'never', 'statusline.sh', 'vim']) expect(text.includes(word), `${word} is not in the preview`).toBe(false);
   });
@@ -115,7 +105,7 @@ describe('preview', () => {
   it('reads nothing outside the allow-list of the source', () => {
     const reads: string[] = [];
     const spy: CopyFs = { ...nodeCopyFs, readFile: (path) => (reads.push(path), nodeCopyFs.readFile(path)), readdir: (path) => (reads.push(path), nodeCopyFs.readdir(path)) };
-    const r = rig({ fs: spy });
+    const r = makeRig({ fs: spy });
     r.engine.preview({ source: r.source });
     const allowed = ['settings.json', 'CLAUDE.md', 'skills', 'commands', 'agents', 'hooks', 'plugins/known_marketplaces.json', 'plugins/installed_plugins.json'].map((name) => join(r.source, name));
     const claudeJson = join(r.home, '.claude.json');
@@ -125,7 +115,7 @@ describe('preview', () => {
   });
 
   it('lists marketplaces and user plugins with commands that set the folder of the target, and leaves out what a command cannot take', () => {
-    const r = rig();
+    const r = makeRig();
     const p = preview(r);
     const prefix = `CLAUDE_CONFIG_DIR='${r.target}'`;
     expect(p.marketplaces.map((m) => [m.name, m.command]), 'commands per marketplace').toEqual([
@@ -144,7 +134,7 @@ describe('preview', () => {
   });
 
   it('builds commands that give the shell the exact folder, also for a path with a space and a quote', () => {
-    const r = rig();
+    const r = makeRig();
     const odd = join(r.root, `it's a "folder"`, 'claude');
     const engine = new (r.engine.constructor as new (deps: unknown) => typeof r.engine)({
       fs: nodeCopyFs, home: r.home, env: {}, now: () => new Date(), target: () => odd, others: () => [], hasRunningSession: () => false,
@@ -157,7 +147,7 @@ describe('preview', () => {
   });
 
   it('reports a source without .claude.json as having no servers', () => {
-    const r = rig();
+    const r = makeRig();
     const bare = join(r.root, 'bare');
     write(join(bare, 'CLAUDE.md'), 'x');
     const p = r.engine.preview({ source: bare });
@@ -166,7 +156,7 @@ describe('preview', () => {
   });
 
   it('reads the server list of the default folder from the file beside it, and of other folders from inside them', () => {
-    const r = rig();
+    const r = makeRig();
     const inside = join(r.root, 'other-folder');
     write(join(inside, '.claude.json'), JSON.stringify({ mcpServers: { inner: { command: 'x' } } }));
     expect(r.engine.preview({ source: inside }).mcpServers.map((server) => server.name), 'inside the folder').toEqual(['inner']);
@@ -174,7 +164,7 @@ describe('preview', () => {
   });
 
   it('marks an unreadable .claude.json and a settings.json that is not JSON', () => {
-    const r = rig();
+    const r = makeRig();
     writeFileSync(join(r.home, '.claude.json'), '{ not json');
     writeFileSync(join(r.source, 'settings.json'), `{ broken ${r.source}/hooks`);
     const p = preview(r);
@@ -183,7 +173,7 @@ describe('preview', () => {
   });
 
   it('refuses a relative source, a source that is not a folder, and the target itself', () => {
-    const r = rig();
+    const r = makeRig();
     mkdirSync(r.target, { recursive: true });
     expect(codeOf(() => r.engine.preview({ source: 'relative' })), 'relative').toBe('invalid');
     expect(codeOf(() => r.engine.preview({ source: join(r.root, 'missing') })), 'missing').toBe('not_found');
@@ -194,7 +184,7 @@ describe('preview', () => {
 
 describe('apply: what is copied', () => {
   it('copies the allow-listed items and nothing else, with owner-only modes and the exec bit kept', () => {
-    const r = rig();
+    const r = makeRig();
     const result = r.engine.apply(everything(r.source));
     expect(listTree(r.target), 'only the allow-listed names are in the target').toEqual([
       'CLAUDE.md',
@@ -223,7 +213,7 @@ describe('apply: what is copied', () => {
   });
 
   it('copies only the items that are ticked', () => {
-    const r = rig();
+    const r = makeRig();
     r.engine.apply({ source: r.source, items: ['commands'], mcpServers: [], replace: false });
     expect(listTree(r.target), 'one item').toEqual(['commands', 'commands/a.md']);
   });
@@ -237,14 +227,14 @@ describe('apply: what is copied', () => {
       writeNew: (path, data, mode) => (writes.push(path), nodeCopyFs.writeNew(path, data, mode)),
       writeReplace: (path, data, mode) => (writes.push(path), nodeCopyFs.writeReplace(path, data, mode)),
     };
-    const r = rig({ fs: spy });
+    const r = makeRig({ fs: spy });
     r.engine.apply({ ...everything(r.source), mcpServers: ['plain'] });
     for (const path of reads) expect(/projects|history|credentials|shell-snapshots|plugins\/cache|\/ide\//.test(path), `${path} is not a name that may be read`).toBe(false);
     for (const path of writes) expect(path.startsWith(`${r.target}/`), `${path} lies inside the target`).toBe(true);
   });
 
   it('refuses nothing ticked, an unknown name, a relative source and the target itself', () => {
-    const r = rig();
+    const r = makeRig();
     expect(codeOf(() => r.engine.apply({ source: r.source, items: [], mcpServers: [], replace: false })), 'nothing ticked').toBe('invalid');
     expect(codeOf(() => r.engine.apply({ source: r.source, items: ['projects' as never], mcpServers: [], replace: false })), 'a name outside the allow-list').toBe('invalid');
     expect(codeOf(() => r.engine.apply({ ...everything('rel') })), 'relative source').toBe('invalid');
@@ -256,7 +246,7 @@ describe('apply: what is copied', () => {
 
 describe('apply: existing files', () => {
   it('overwrites nothing without the replace flag and lists what it skipped', () => {
-    const r = rig();
+    const r = makeRig();
     write(join(r.target, 'CLAUDE.md'), 'mine');
     write(join(r.target, 'skills', 'review', 'SKILL.md'), 'my skill');
     const result = r.engine.apply(everything(r.source));
@@ -268,7 +258,7 @@ describe('apply: existing files', () => {
   });
 
   it('overwrites with the replace flag and lists the replaced files as copied and replaced', () => {
-    const r = rig();
+    const r = makeRig();
     write(join(r.target, 'CLAUDE.md'), 'mine');
     const result = r.engine.apply({ ...everything(r.source), replace: true });
     expect(readFileSync(join(r.target, 'CLAUDE.md'), 'utf8'), 'file replaced').toBe('# Notes\n');
@@ -278,7 +268,7 @@ describe('apply: existing files', () => {
   });
 
   it('does not write through a link of the target or into a place that is a file', () => {
-    const r = rig();
+    const r = makeRig();
     const outside = tempDir('outside');
     mkdirSync(r.target, { recursive: true });
     symlinkSync(outside, join(r.target, 'commands'));
@@ -286,13 +276,12 @@ describe('apply: existing files', () => {
     const result = r.engine.apply({ ...everything(r.source), replace: true });
     expect(existsSync(join(outside, 'a.md')), 'nothing written through the link').toBe(false);
     expect(result.skipped.map((entry) => [entry.path, entry.reason]).sort(), 'both are reported').toEqual([['agents/b.md', 'exists'], ['commands/a.md', 'target-is-a-link']]);
-    rmSync(outside, { recursive: true });
   });
 });
 
 describe('apply: symbolic links that stay inside the item', () => {
   it('follows a link to a file and to a directory of the item without a tick, and skips a dangling link, a device and a loop with their names', () => {
-    const r = rig();
+    const r = makeRig();
     symlinkSync('review/SKILL.md', join(r.source, 'skills', 'file-link.md'));
     symlinkSync('review/nested', join(r.source, 'skills', 'dir-link'));
     symlinkSync(join(r.source, 'skills', 'missing'), join(r.source, 'skills', 'dangling'));
@@ -314,7 +303,7 @@ describe('apply: symbolic links that stay inside the item', () => {
 
 
   it('reports a source file that is a link to a device', () => {
-    const r = rig();
+    const r = makeRig();
     rmSync(join(r.source, 'CLAUDE.md'));
     symlinkSync('/dev/null', join(r.source, 'CLAUDE.md'));
     const result = r.engine.apply({ source: r.source, items: ['CLAUDE.md'], mcpServers: [], replace: false });
@@ -332,7 +321,7 @@ describe('apply: symbolic links that leave the source', () => {
   const tick = (r: Rig, ids: string[], items: CopyApplyInput['items'] = ['skills']) => r.engine.apply({ source: r.source, items, mcpServers: [], outsideLinks: ids, replace: false });
 
   it('lists a relative link out of the source in the preview with its folder shown from ~, and does not copy it unless ticked', () => {
-    const r = rig();
+    const r = makeRig();
     ownLayout(r);
     expect(r.engine.preview({ source: r.source }).outsideLinks, 'the link, its item, name and target folder').toEqual([{ id: 'skills/x', item: 'skills', name: 'x', targetDir: '~/.agents/skills/x' }]);
     const result = tick(r, []);
@@ -342,7 +331,7 @@ describe('apply: symbolic links that leave the source', () => {
   });
 
   it('copies a ticked link as content, a regular directory, and reports its files among the copied', () => {
-    const r = rig();
+    const r = makeRig();
     ownLayout(r);
     const result = tick(r, ['skills/x']);
     expect(readFileSync(join(r.target, 'skills', 'x', 'SKILL.md'), 'utf8'), 'content of the linked folder').toBe('shared skill');
@@ -351,7 +340,7 @@ describe('apply: symbolic links that leave the source', () => {
   });
 
   it('copies a ticked link to a file as a regular file and shows the folder that holds the file', () => {
-    const r = rig();
+    const r = makeRig();
     write(join(r.home, 'shared', 'rules.md'), 'rules');
     symlinkSync(join(r.home, 'shared', 'rules.md'), join(r.source, 'agents', 'rules.md'));
     expect(r.engine.preview({ source: r.source }).outsideLinks, 'folder of the file').toEqual([{ id: 'agents/rules.md', item: 'agents', name: 'rules.md', targetDir: '~/shared' }]);
@@ -361,7 +350,7 @@ describe('apply: symbolic links that leave the source', () => {
   });
 
   it('treats an allow-listed name that is itself a link out of the source like any other link', () => {
-    const r = rig();
+    const r = makeRig();
     const real = tempDir('realcommands');
     write(join(real, 'only', 'SKILL.md'), 'x');
     rmSync(join(r.source, 'commands'), { recursive: true });
@@ -371,11 +360,10 @@ describe('apply: symbolic links that leave the source', () => {
     expect(existsSync(join(r.target, 'commands')), 'not followed by default').toBe(false);
     tick(r, ['commands'], ['commands']);
     expect(readFileSync(join(r.target, 'commands', 'only', 'SKILL.md'), 'utf8'), 'copied once ticked').toBe('x');
-    rmSync(real, { recursive: true });
   });
 
   it('reproduces the review finding: a link to ~/.ssh is listed as refused, is never copied and cannot be ticked', () => {
-    const r = rig();
+    const r = makeRig();
     write(join(r.home, '.ssh', 'id_test'), derived('ssh stand-in'));
     symlinkSync(join(r.home, '.ssh'), join(r.source, 'skills', 'keys'));
     expect(r.engine.preview({ source: r.source }).outsideLinks, 'refused as sensitive').toEqual([{ id: 'skills/keys', item: 'skills', name: 'keys', targetDir: '~/.ssh', refused: 'sensitive' }]);
@@ -387,7 +375,7 @@ describe('apply: symbolic links that leave the source', () => {
   });
 
   it.each([['.aws'], ['.gnupg'], [join('.config', 'gh')], [join('Library', 'Keychains')]])('refuses a link into ~/%s', (folder) => {
-    const r = rig();
+    const r = makeRig();
     write(join(r.home, folder, 'file'), 'x');
     symlinkSync(join(r.home, folder), join(r.source, 'agents', 'secret'));
     const [link] = r.engine.preview({ source: r.source }).outsideLinks;
@@ -397,7 +385,7 @@ describe('apply: symbolic links that leave the source', () => {
 
   it('refuses a link to a file inside a sensitive folder and a link into the app root', () => {
     const appRoot = tempDir('approot');
-    const r = rig({ appRoot });
+    const r = makeRig({ appRoot });
     write(join(r.home, '.ssh', 'id_test'), 'x');
     write(join(appRoot, 'profiles', 'other', 'claude', 'creds'), 'x');
     symlinkSync(join(r.home, '.ssh', 'id_test'), join(r.source, 'agents', 'key'));
@@ -405,18 +393,17 @@ describe('apply: symbolic links that leave the source', () => {
     const refused = r.engine.preview({ source: r.source }).outsideLinks.map((link) => [link.id, link.refused]);
     expect(refused, 'both are refused').toEqual([['agents/key', 'sensitive'], ['agents/other', 'sensitive']]);
     expect(codeOf(() => tick(r, ['agents/other'], ['agents'])), 'the app root cannot be ticked').toBe('invalid');
-    rmSync(appRoot, { recursive: true });
   });
 
   it('refuses an id that no link in the ticked items has, and copies nothing', () => {
-    const r = rig();
+    const r = makeRig();
     ownLayout(r);
     expect(codeOf(() => tick(r, ['skills/nothing'])), 'unknown id').toBe('invalid');
     expect(existsSync(r.target), 'nothing was written').toBe(false);
   });
 
   it('ignores the id of a link whose item is not ticked: no error, not copied, while a refused or unknown id still is an error', () => {
-    const r = rig();
+    const r = makeRig();
     ownLayout(r);
     write(join(r.home, '.ssh', 'id_test'), 'x');
     symlinkSync(join(r.home, '.ssh'), join(r.source, 'commands', 'keys'));
@@ -428,7 +415,7 @@ describe('apply: symbolic links that leave the source', () => {
   });
 
   it('applies the file and byte limits to the content of a ticked link', () => {
-    const r = rig();
+    const r = makeRig();
     const outside = join(r.home, '.agents', 'big');
     mkdirSync(outside, { recursive: true });
     const big = join(outside, 'big.bin');
@@ -441,7 +428,7 @@ describe('apply: symbolic links that leave the source', () => {
   }, 30_000);
 
   it('does not follow a link inside a ticked folder that leaves the source again', () => {
-    const r = rig();
+    const r = makeRig();
     ownLayout(r);
     write(join(r.home, 'elsewhere', 'f.md'), 'elsewhere');
     symlinkSync(join(r.home, 'elsewhere'), join(r.home, '.agents', 'skills', 'x', 'more'));
@@ -453,7 +440,7 @@ describe('apply: symbolic links that leave the source', () => {
   });
 
   it('reproduces the review finding: a link in a ticked outside folder that leaves it again is reported as skipped', () => {
-    const r = rig();
+    const r = makeRig();
     write(join(r.home, '.agents', 'skills', 'x', 'SKILL.md'), 'x');
     write(join(r.home, 'elsewhere', 'y', 'SKILL.md'), 'y');
     symlinkSync(join(r.home, 'elsewhere', 'y'), join(r.home, '.agents', 'skills', 'y'));
@@ -465,7 +452,7 @@ describe('apply: symbolic links that leave the source', () => {
   });
 
   it('follows a link inside a ticked outside folder that stays inside that folder', () => {
-    const r = rig();
+    const r = makeRig();
     write(join(r.home, '.agents', 'skills', 'x', 'SKILL.md'), 'x');
     symlinkSync('x', join(r.home, '.agents', 'skills', 'alias'));
     symlinkSync('../../.agents/skills', join(r.source, 'skills', 'shared'));
@@ -485,7 +472,7 @@ describe('apply: a link that points elsewhere inside the source', () => {
   };
 
   it('reproduces the review finding: links back to the source and to its login are listed as refused and copy nothing outside the allow-list', () => {
-    const r = rig();
+    const r = makeRig();
     backIntoSource(r);
     expect(r.engine.preview({ source: r.source }).outsideLinks, 'both are outside links that cannot be ticked').toEqual([
       { id: 'skills/all', item: 'skills', name: 'all', targetDir: '~/.claude', refused: 'sensitive' },
@@ -504,7 +491,7 @@ describe('apply: a link that points elsewhere inside the source', () => {
   });
 
   it('lists a link to another folder of the source, copies it only when ticked, and as content', () => {
-    const r = rig();
+    const r = makeRig();
     symlinkSync('../agents', join(r.source, 'skills', 'sibling'));
     expect(r.engine.preview({ source: r.source }).outsideLinks, 'listed with the folder it leads to').toEqual([{ id: 'skills/sibling', item: 'skills', name: 'sibling', targetDir: '~/.claude/agents' }]);
     const unticked = tick(r, []);
@@ -515,7 +502,7 @@ describe('apply: a link that points elsewhere inside the source', () => {
   });
 
   it('treats an item that is a link to a sibling of the item as an outside link', () => {
-    const r = rig();
+    const r = makeRig();
     rmSync(join(r.source, 'commands'), { recursive: true });
     symlinkSync('agents', join(r.source, 'commands'));
     rmSync(join(r.source, 'CLAUDE.md'));
@@ -534,7 +521,7 @@ describe('apply: a link that points elsewhere inside the source', () => {
   });
 
   it('reproduces the review finding: with the home folder as the source, a link to ~/.ssh is refused', () => {
-    const r = rig();
+    const r = makeRig();
     write(join(r.home, '.ssh', 'id_test'), derived('ssh stand-in'));
     write(join(r.home, 'skills', 'own', 'SKILL.md'), 'own');
     symlinkSync('../.ssh', join(r.home, 'skills', 'k'));
@@ -549,7 +536,7 @@ describe('apply: a link to a folder that holds a sensitive folder', () => {
   const tick = (r: Rig, ids: string[]) => r.engine.apply({ source: r.source, items: ['skills'], mcpServers: [], outsideLinks: ids, replace: false });
 
   it('reproduces the review finding: a link to ~/.config is refused and its gh login is never copied', () => {
-    const r = rig();
+    const r = makeRig();
     write(join(r.home, '.config', 'gh', 'hosts.yml'), derived('gh stand-in'));
     symlinkSync(join(r.home, '.config'), join(r.source, 'skills', 'cfg'));
     expect(r.engine.preview({ source: r.source }).outsideLinks, 'refused').toEqual([{ id: 'skills/cfg', item: 'skills', name: 'cfg', targetDir: '~/.config', refused: 'sensitive' }]);
@@ -565,24 +552,22 @@ describe('apply: a link to a folder that holds a sensitive folder', () => {
     const parent = tempDir('approot-parent');
     const appRoot = join(parent, 'agide');
     mkdirSync(appRoot);
-    const r = rig({ appRoot });
+    const r = makeRig({ appRoot });
     mkdirSync(join(r.home, 'Library', 'Keychains'), { recursive: true });
     symlinkSync(folder(r, appRoot), join(r.source, 'skills', 'up'));
     expect(r.engine.preview({ source: r.source }).outsideLinks.find((link) => link.id === 'skills/up'), 'refused').toMatchObject({ refused: 'sensitive' });
     expect(codeOf(() => tick(r, ['skills/up'])), 'a tick is an error').toBe('invalid');
     expect(existsSync(r.target), 'nothing was copied').toBe(false);
-    rmSync(parent, { recursive: true });
   });
 
   it('refuses a link into a sensitive folder of the account home when the environment names another home', () => {
-    const r = rig();
+    const r = makeRig();
     const account = tempDir('account');
     write(join(account, '.ssh', 'id_test'), derived('ssh stand-in'));
     symlinkSync(join(account, '.ssh'), join(r.source, 'skills', 'k'));
     const engine = new CopyEngine({ fs: nodeCopyFs, home: r.home, sensitiveHomes: [r.home, account], env: {}, now: () => new Date(), target: () => r.target, others: () => [], hasRunningSession: () => false });
     expect(engine.preview({ source: r.source }).outsideLinks, 'refused through the account home').toMatchObject([{ id: 'skills/k', refused: 'sensitive' }]);
     expect(r.engine.preview({ source: r.source }).outsideLinks, 'with only the home of the environment it is not known').toMatchObject([{ id: 'skills/k' }]);
-    rmSync(account, { recursive: true });
   });
 });
 
@@ -590,7 +575,7 @@ describe('the login of a Claude folder that is not the source', () => {
   const tick = (r: Rig, source: string, ids: string[]) => r.engine.apply({ source, items: ['skills'], mcpServers: [], outsideLinks: ids, replace: false });
 
   it('reproduces the review finding: links from another Claude folder to the login, the account file and the folder of ~/.claude are refused', () => {
-    const r = rig();
+    const r = makeRig();
     const work = join(r.home, '.claude-work');
     write(join(work, 'skills', 'a', 'SKILL.md'), 'own');
     symlinkSync(join(r.source, '.credentials.json'), join(work, 'skills', 'c.json'));
@@ -607,7 +592,7 @@ describe('the login of a Claude folder that is not the source', () => {
   });
 
   it('reproduces the review finding: with the home folder as the source, a link to ~/.claude/.credentials.json is refused', () => {
-    const r = rig();
+    const r = makeRig();
     write(join(r.home, 'skills', 'a.md'), 'own');
     symlinkSync(join(r.source, '.credentials.json'), join(r.home, 'skills', 'c.json'));
     expect(r.engine.preview({ source: r.home }).outsideLinks, 'refused').toEqual([{ id: 'skills/c.json', item: 'skills', name: 'c.json', targetDir: '~/.claude', refused: 'sensitive' }]);
@@ -621,18 +606,17 @@ describe('the login of a Claude folder that is not the source', () => {
     const other = join(outer, 'other');
     write(join(configured, '.credentials.json'), derived('configured login'));
     write(join(other, '.claude.json'), JSON.stringify({ oauthAccount: {} }));
-    const r = rig({ env: { CLAUDE_CONFIG_DIR: configured }, others: () => [{ name: 'o', claudeDir: other }] });
+    const r = makeRig({ env: { CLAUDE_CONFIG_DIR: configured }, others: () => [{ name: 'o', claudeDir: other }] });
     symlinkSync(join(configured, '.credentials.json'), join(r.source, 'skills', 'cfg.json'));
     symlinkSync(join(other, '.claude.json'), join(r.source, 'skills', 'other.json'));
     expect(r.engine.preview({ source: r.source }).outsideLinks.map((link) => [link.id, link.refused]), 'both refused').toEqual([
       ['skills/cfg.json', 'sensitive'],
       ['skills/other.json', 'sensitive'],
     ]);
-    rmSync(outer, { recursive: true });
   });
 
   it('lists the own layout and a link to ~/.claude/skills from another Claude folder as tickable, and copies them', () => {
-    const r = rig();
+    const r = makeRig();
     const work = join(r.home, '.claude-work');
     write(join(r.home, '.agents', 'skills', 'x', 'SKILL.md'), 'shared skill');
     write(join(work, 'skills', 'a.md'), 'own');
@@ -648,7 +632,7 @@ describe('the login of a Claude folder that is not the source', () => {
 
 describe('a file named like a login', () => {
   it('is never copied from inside an item', () => {
-    const r = rig();
+    const r = makeRig();
     write(join(r.source, 'skills', 'review', '.credentials.json'), derived('login in item'));
     write(join(r.source, 'agents', 'deep', '.claude.json'), derived('account in item'));
     const result = r.engine.apply({ source: r.source, items: ['skills', 'agents'], mcpServers: [], replace: false });
@@ -660,7 +644,7 @@ describe('a file named like a login', () => {
   });
 
   it('is never copied through a ticked outside link, while the other files of the link are', () => {
-    const r = rig();
+    const r = makeRig();
     const outside = join(r.home, 'shared');
     write(join(outside, 'a.md'), 'shared');
     write(join(outside, '.claude.json'), derived('account outside'));
@@ -675,7 +659,7 @@ describe('a file named like a login', () => {
   });
 
   it('is never copied when a link of another name leads to it', () => {
-    const r = rig();
+    const r = makeRig();
     const outside = join(r.home, 'elsewhere');
     write(join(outside, '.credentials.json'), derived('login elsewhere'));
     symlinkSync(join(outside, '.credentials.json'), join(r.source, 'skills', 'plain.json'));
@@ -685,7 +669,7 @@ describe('a file named like a login', () => {
   });
 
   it('is never written into the profile when a link of that name leads to another file', () => {
-    const r = rig();
+    const r = makeRig();
     symlinkSync('review/SKILL.md', join(r.source, 'skills', '.claude.json'));
     const walked = walkItem(nodeCopyFs, r.source, 'skills', { ticked: new Set(), refusesTarget: () => false, isSensitive: () => false });
     expect(walked.skipped, 'skipped as sensitive').toEqual([{ path: 'skills/.claude.json', reason: 'sensitive' }]);
@@ -720,7 +704,7 @@ describe('a file named like a login with other letter case', () => {
     new CopyEngine({ fs: nodeCopyFs, home: r.home, foldCase, env: {}, now: () => new Date(), target: () => r.target, others: () => [], hasRunningSession: () => false });
 
   it('reproduces the review finding: with the case folded, each spelling is skipped as a file, behind a link of another name and inside a ticked link', () => {
-    const r = rig();
+    const r = makeRig();
     const { paths, ticked } = layout(r);
     const result = engine(r, true).apply({ source: r.source, items: ['skills'], mcpServers: [], outsideLinks: ticked, replace: false });
     const all = [...paths.regular, ...paths.linked, ...paths.outside];
@@ -731,7 +715,7 @@ describe('a file named like a login with other letter case', () => {
   });
 
   it('copies them when the case is not folded, since a volume that keeps case holds other files under those names', () => {
-    const r = rig();
+    const r = makeRig();
     const { paths, ticked } = layout(r);
     const result = engine(r, false).apply({ source: r.source, items: ['skills'], mcpServers: [], outsideLinks: ticked, replace: false });
     const all = [...paths.regular, ...paths.linked, ...paths.outside];
@@ -741,7 +725,7 @@ describe('a file named like a login with other letter case', () => {
 
   it('skips the exact names whatever the flag says', () => {
     for (const foldCase of [true, false]) {
-      const r = rig();
+      const r = makeRig();
       write(join(r.source, 'skills', 'review', '.credentials.json'), derived('exact login'));
       write(join(r.source, 'skills', 'review', '.claude.json'), derived('exact account'));
       const result = engine(r, foldCase).apply({ source: r.source, items: ['skills'], mcpServers: [], replace: false });
@@ -752,7 +736,7 @@ describe('a file named like a login with other letter case', () => {
 
 describe('a link to a name of the source that is never copied', () => {
   it('reproduces the review finding: links to history.jsonl and projects are refused', () => {
-    const r = rig();
+    const r = makeRig();
     symlinkSync('../history.jsonl', join(r.source, 'skills', 'h'));
     symlinkSync('../projects', join(r.source, 'skills', 'p'));
     symlinkSync('../sessions', join(r.source, 'skills', 's'));
@@ -769,7 +753,7 @@ describe('a link to a name of the source that is never copied', () => {
   });
 
   it('keeps a link to plugins and ide tickable', () => {
-    const r = rig();
+    const r = makeRig();
     symlinkSync('../plugins', join(r.source, 'skills', 'pl'));
     symlinkSync('../ide', join(r.source, 'skills', 'ide'));
     expect(r.engine.preview({ source: r.source }).outsideLinks.map((link) => [link.id, link.refused]), 'neither refused').toEqual([
@@ -791,7 +775,7 @@ describe('the case of letters in a sensitive path', () => {
 
   it('reproduces the review finding: a link to ~/.SSH is refused on a volume that folds case', (context) => {
     if (!foldsCase()) context.skip();
-    const r = rig();
+    const r = makeRig();
     write(join(r.home, '.ssh', 'id_test'), derived('ssh stand-in'));
     symlinkSync(join(r.home, '.SSH'), join(r.source, 'skills', 'k'));
     expect(r.engine.preview({ source: r.source }).outsideLinks, 'refused, shown with the case on disk').toEqual([{ id: 'skills/k', item: 'skills', name: 'k', targetDir: '~/.ssh', refused: 'sensitive' }]);
@@ -799,7 +783,7 @@ describe('the case of letters in a sensitive path', () => {
   });
 
   it('refuses a case variant of ~/.ssh also when only the comparison folds case', () => {
-    const r = rig();
+    const r = makeRig();
     write(join(r.home, '.SSH', 'id_test'), 'x');
     // The sensitive path as written is not resolved, so only the comparison can match it to the link target.
     const keepsCase: CopyFs = { ...nodeCopyFs, realpath: (path) => (path === join(r.home, '.ssh') ? undefined : nodeCopyFs.realpath(path)) };
@@ -812,7 +796,7 @@ describe('the case of letters in a sensitive path', () => {
 
 describe('walkItem guard', () => {
   it('skips a directory and a file inside a sensitive path with the reason, also inside the item', () => {
-    const r = rig();
+    const r = makeRig();
     const guarded = (real: string) => real.startsWith(join(r.source, 'skills', 'review', 'nested')) || real === join(r.source, 'skills', 'review', 'SKILL.md');
     const walked = walkItem(nodeCopyFs, r.source, 'skills', { ticked: new Set(), refusesTarget: () => false, isSensitive: guarded });
     expect(walked.files, 'nothing of the sensitive paths is walked').toEqual([]);
@@ -823,7 +807,7 @@ describe('walkItem guard', () => {
   });
 
   it('skips a sensitive path reached through a link inside the item', () => {
-    const r = rig();
+    const r = makeRig();
     symlinkSync('review', join(r.source, 'skills', 'alias'));
     const guarded = (real: string) => real === join(r.source, 'skills', 'review');
     const walked = walkItem(nodeCopyFs, r.source, 'skills', { ticked: new Set(), refusesTarget: () => false, isSensitive: guarded });
@@ -836,7 +820,7 @@ describe('walkItem guard', () => {
 
 describe('walkItem and a ticked link that is refused', () => {
   it('does not follow it even when its id is ticked', () => {
-    const r = rig();
+    const r = makeRig();
     write(join(r.home, '.ssh', 'id_test'), 'x');
     symlinkSync(join(r.home, '.ssh'), join(r.source, 'agents', 'keys'));
     const ticked = new Set(['agents/keys']);
@@ -847,7 +831,7 @@ describe('walkItem and a ticked link that is refused', () => {
   });
 
   it('does not follow a ticked link to a folder that holds a sensitive folder, so its other files stay out too', () => {
-    const r = rig();
+    const r = makeRig();
     write(join(r.home, '.config', 'gh', 'hosts-test'), 'x');
     write(join(r.home, '.config', 'other.txt'), 'x');
     symlinkSync(join(r.home, '.config'), join(r.source, 'agents', 'cfg'));
@@ -862,7 +846,7 @@ describe('walkItem and a ticked link that is refused', () => {
 
 describe('the source path', () => {
   it('is resolved before anything is read: a link to the folder and a path with .. give the same real source', () => {
-    const r = rig();
+    const r = makeRig();
     const viaLink = join(r.root, 'link-to-claude');
     symlinkSync(r.source, viaLink);
     mkdirSync(join(r.home, 'x'));
@@ -873,7 +857,7 @@ describe('the source path', () => {
   });
 
   it('refuses the target reached through a link or a .. segment', () => {
-    const r = rig();
+    const r = makeRig();
     mkdirSync(r.target, { recursive: true });
     const viaLink = join(r.root, 'link-to-target');
     symlinkSync(r.target, viaLink);
@@ -882,7 +866,7 @@ describe('the source path', () => {
   });
 
   it('rewrites the hooks paths of a source that was typed with .. or as a link, in the real and in the typed spelling', () => {
-    const r = rig();
+    const r = makeRig();
     mkdirSync(join(r.home, 'x'));
     const viaLink = join(r.root, 'link-to-claude');
     symlinkSync(r.source, viaLink);
@@ -898,7 +882,7 @@ describe('the source path', () => {
   });
 
   it('reads the server list beside the home folder when the default folder is reached through a link', () => {
-    const r = rig();
+    const r = makeRig();
     const viaLink = join(r.root, 'link-to-claude');
     symlinkSync(r.source, viaLink);
     expect(r.engine.preview({ source: viaLink }).mcpServers.map((server) => server.name), 'the file ~/.claude.json is read').toEqual(['leaky', 'plain', 'remote', 'withEnv']);
@@ -907,7 +891,7 @@ describe('the source path', () => {
 
 describe('apply: limits', () => {
   it('stops with an error above the byte limit and writes nothing', () => {
-    const r = rig();
+    const r = makeRig();
     const big = join(r.source, 'skills', 'big.bin');
     writeFileSync(big, '');
     truncateSync(big, 50 * 1024 * 1024 + 1);
@@ -917,7 +901,7 @@ describe('apply: limits', () => {
   }, 30_000);
 
   it('stops with an error above the file limit', () => {
-    const r = rig();
+    const r = makeRig();
     const many = join(r.source, 'agents');
     for (let index = 0; index <= COPY_MAX_FILES; index++) writeFileSync(join(many, `f${index}.md`), '');
     expect(codeOf(() => r.engine.apply({ source: r.source, items: ['agents'], mcpServers: [], replace: false })), 'limit error').toBe('limit');
@@ -925,7 +909,7 @@ describe('apply: limits', () => {
   }, 30_000);
 
   it('counts the ticked items together', () => {
-    const r = rig();
+    const r = makeRig();
     for (const name of ['agents', 'commands']) for (let index = 0; index < COPY_MAX_FILES / 2 + 1; index++) writeFileSync(join(r.source, name, `f${index}.md`), '');
     expect(codeOf(() => r.engine.apply({ source: r.source, items: ['agents'], mcpServers: [], replace: false })), 'one item is within the limit').toBeUndefined();
     expect(codeOf(() => r.engine.apply({ source: r.source, items: ['agents', 'commands'], mcpServers: [], replace: true })), 'both together are over it').toBe('limit');
@@ -934,7 +918,7 @@ describe('apply: limits', () => {
 
 describe('apply: settings.json and the hooks paths', () => {
   it('rewrites the paths of the source hooks folder when hooks is copied with settings.json, and leaves other paths and reports them', () => {
-    const r = rig();
+    const r = makeRig();
     const result = r.engine.apply(everything(r.source));
     const copied = JSON.parse(readFileSync(join(r.target, 'settings.json'), 'utf8')) as { hooks: unknown; statusLine: { command: string }; other: string; env: Record<string, string> };
     expect(JSON.stringify(copied.hooks), 'hook command points into the target').toContain(`${r.target}/hooks/pre.sh --check`);
@@ -946,7 +930,7 @@ describe('apply: settings.json and the hooks paths', () => {
   });
 
   it('rewrites the forms ~/..., $HOME/... and ${HOME}/... of the hooks folder as well as the full path, and counts what is left', () => {
-    const r = rig();
+    const r = makeRig();
     const command = (text: string) => ({ type: 'command', command: text });
     const settings = {
       hooks: {
@@ -973,25 +957,24 @@ describe('apply: settings.json and the hooks paths', () => {
   });
 
   it('writes no home form for a source outside the home folder', () => {
-    const r = rig();
+    const r = makeRig();
     const elsewhere = tempDir('elsewhere');
     write(join(elsewhere, 'hooks', 'a.sh'), '#!/bin/sh\n');
     write(join(elsewhere, 'settings.json'), JSON.stringify({ a: '~/.claude/hooks/a.sh', b: `${elsewhere}/hooks/a.sh` }));
     const result = r.engine.apply({ source: elsewhere, items: ['settings.json', 'hooks'], mcpServers: [], replace: false });
     expect(JSON.parse(readFileSync(join(r.target, 'settings.json'), 'utf8')), 'the home form names another folder and stays').toEqual({ a: '~/.claude/hooks/a.sh', b: `${r.target}/hooks/a.sh` });
     expect([result.hookPathsRewritten, result.sourcePathReferencesLeft], 'one rewritten, none left').toEqual([1, 0]);
-    rmSync(elsewhere, { recursive: true });
   });
 
   it('copies settings.json byte for byte when hooks is not ticked, and reports the places that name the source', () => {
-    const r = rig();
+    const r = makeRig();
     const result = r.engine.apply({ source: r.source, items: ['settings.json'], mcpServers: [], replace: false });
     expect(readFileSync(join(r.target, 'settings.json')).equals(readFileSync(join(r.source, 'settings.json'))), 'identical bytes').toBe(true);
     expect([result.hookPathsRewritten, result.sourcePathReferencesLeft], 'none rewritten, two left').toEqual([0, 2]);
   });
 
   it('copies a settings.json that is not JSON as it is', () => {
-    const r = rig();
+    const r = makeRig();
     writeFileSync(join(r.source, 'settings.json'), `{ broken ${r.source}/hooks`);
     const result = r.engine.apply(everything(r.source));
     expect(readFileSync(join(r.target, 'settings.json'), 'utf8'), 'unchanged text').toBe(`{ broken ${r.source}/hooks`);
@@ -999,7 +982,7 @@ describe('apply: settings.json and the hooks paths', () => {
   });
 
   it('reports no leftover places when settings.json was skipped because it exists', () => {
-    const r = rig();
+    const r = makeRig();
     write(join(r.target, 'settings.json'), '{}');
     const result = r.engine.apply(everything(r.source));
     expect(readFileSync(join(r.target, 'settings.json'), 'utf8'), 'existing settings kept').toBe('{}');
@@ -1012,7 +995,7 @@ describe('apply: servers merged into .claude.json', () => {
   const readTarget = (r: Rig): { [key: string]: unknown; mcpServers: Record<string, unknown> } => JSON.parse(readFileSync(join(r.target, '.claude.json'), 'utf8')) as never;
 
   it('merges the ticked servers into a new file with mode 0600 and copies no other key of the source file', () => {
-    const r = rig();
+    const r = makeRig();
     const result = r.engine.apply(ticked(r, ['plain', 'withEnv']));
     const written = readTarget(r);
     expect(Object.keys(written), 'only the servers key').toEqual(['mcpServers']);
@@ -1023,7 +1006,7 @@ describe('apply: servers merged into .claude.json', () => {
   });
 
   it('keeps every other key and the other servers of an existing file', () => {
-    const r = rig();
+    const r = makeRig();
     write(join(r.target, '.claude.json'), JSON.stringify({ numStartups: 7, oauthAccount: { id: derived('mine') }, mcpServers: { mine: { command: 'x' } } }));
     r.engine.apply(ticked(r, ['plain']));
     const written = readTarget(r);
@@ -1033,7 +1016,7 @@ describe('apply: servers merged into .claude.json', () => {
   });
 
   it('keeps an existing server without the replace flag and replaces it with it', () => {
-    const r = rig();
+    const r = makeRig();
     write(join(r.target, '.claude.json'), JSON.stringify({ mcpServers: { plain: { command: 'mine' } } }));
     const kept = r.engine.apply(ticked(r, ['plain', 'remote']));
     expect(readTarget(r).mcpServers['plain'], 'existing entry kept').toEqual({ command: 'mine' });
@@ -1044,7 +1027,7 @@ describe('apply: servers merged into .claude.json', () => {
   });
 
   it('is refused while a session of the profile runs, before any file is written', () => {
-    const r = rig();
+    const r = makeRig();
     r.running = true;
     expect(codeOf(() => r.engine.apply({ ...everything(r.source), mcpServers: ['plain'] })), 'refused').toBe('session_running');
     expect(existsSync(r.target), 'no file was written').toBe(false);
@@ -1053,7 +1036,7 @@ describe('apply: servers merged into .claude.json', () => {
   });
 
   it('copies files while a session runs when no server is ticked', () => {
-    const r = rig();
+    const r = makeRig();
     r.running = true;
     expect(codeOf(() => r.engine.apply(everything(r.source))), 'files do not need the lock').toBeUndefined();
   });
@@ -1061,14 +1044,14 @@ describe('apply: servers merged into .claude.json', () => {
   it('is refused when a session starts between the files and the merge, and nothing is merged', () => {
     const holder: { rig?: Rig } = {};
     const starting: CopyFs = { ...nodeCopyFs, writeNew: (path, data, mode) => (holder.rig && (holder.rig.running = true), nodeCopyFs.writeNew(path, data, mode)) };
-    const r = rig({ fs: starting });
+    const r = makeRig({ fs: starting });
     holder.rig = r;
     expect(codeOf(() => r.engine.apply({ ...everything(r.source), mcpServers: ['plain'] })), 'refused at the merge').toBe('session_running');
     expect(existsSync(join(r.target, '.claude.json')), 'no server file was written').toBe(false);
   });
 
   it('refuses a name the source does not hold, and a source without a readable server file', () => {
-    const r = rig();
+    const r = makeRig();
     expect(codeOf(() => r.engine.apply(ticked(r, ['nope']))), 'unknown server').toBe('not_found');
     expect(codeOf(() => r.engine.apply(ticked(r, ['__proto__']))), 'unsafe name').toBe('not_found');
     const bare = join(r.root, 'bare');
@@ -1078,20 +1061,20 @@ describe('apply: servers merged into .claude.json', () => {
   });
 
   it('refuses to merge into a target file that is not valid JSON and leaves it alone', () => {
-    const r = rig();
+    const r = makeRig();
     write(join(r.target, '.claude.json'), '{ not json');
     expect(codeOf(() => r.engine.apply(ticked(r, ['plain']))), 'unreadable target').toBe('unreadable_target');
     expect(readFileSync(join(r.target, '.claude.json'), 'utf8'), 'file untouched').toBe('{ not json');
   });
 
   it('marks servers that exist in the target in the preview', () => {
-    const r = rig();
+    const r = makeRig();
     write(join(r.target, '.claude.json'), JSON.stringify({ mcpServers: { plain: {} } }));
     expect(r.engine.preview({ source: r.source }).mcpServers.find((server) => server.name === 'plain')?.existsInTarget, 'exists in target').toBe(true);
   });
 
   it('leaves no temporary file next to the written file', () => {
-    const r = rig();
+    const r = makeRig();
     write(join(r.target, '.claude.json'), '{}');
     r.engine.apply(ticked(r, ['plain']));
     expect(listTree(r.target).filter((name) => name.endsWith('.tmp')), 'no temporary file').toEqual([]);

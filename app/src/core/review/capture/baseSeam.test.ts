@@ -25,10 +25,12 @@ import type { PtyCommand, ToolLaunch } from '../../isolation/types';
 let repo: Repo | undefined;
 const stoppers: (() => Promise<void>)[] = [];
 afterEach(async () => {
-  await Promise.all(stoppers.splice(0).map((stop) => stop()));
-  repo?.cleanup();
-  repo = undefined;
-  removeTempDirs();
+  try {
+    await Promise.all(stoppers.splice(0).map((stop) => stop()));
+  } finally {
+    repo = undefined;
+    removeTempDirs();
+  }
 });
 
 const POLICY_HASH = 'f'.repeat(64);

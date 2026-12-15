@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +12,7 @@ import { registerAccessCommands } from './accessCommands';
 import { createAccessHandlers } from './createAccessHandlers';
 import { SqliteAccessBroker } from './SqliteAccessBroker';
 import type { AccessActionHandler, AccessDetail, AccessTarget } from './types';
+import { removeTrees } from '../fixtures/tempTrees';
 
 let dir: string;
 let db: Database;
@@ -46,10 +47,13 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.useRealTimers();
-  broker.dispose();
-  db.close();
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    vi.useRealTimers();
+    broker.dispose();
+    db.close();
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 const ui: Caller = { kind: 'ui' };

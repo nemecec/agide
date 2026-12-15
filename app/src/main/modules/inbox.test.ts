@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -10,6 +10,7 @@ import type { InboxItem } from '../../core/inbox/index';
 import { openStore, type Database } from '../../core/store/index';
 import type { Desktop, DesktopNotification } from '../context';
 import { initModules, type InitializedModules } from '../modules';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 const FAKE = join(import.meta.dirname, '..', '..', 'core', 'inbox', 'fixtures', 'fake-claude-hooks.mjs');
 
@@ -44,14 +45,16 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await client?.close();
-  client = undefined;
-  await modules?.dispose();
-  modules = undefined;
-  db.close();
-  process.env = { ...saved };
-  rmSync(dir, { recursive: true, force: true });
-  rmSync(work, { recursive: true, force: true });
+  try {
+    await client?.close();
+    client = undefined;
+    await modules?.dispose();
+    modules = undefined;
+    db.close();
+    process.env = { ...saved };
+  } finally {
+    removeTrees(dir, work);
+  }
 });
 
 const ui = { kind: 'ui' } as const;

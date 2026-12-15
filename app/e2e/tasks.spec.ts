@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -8,6 +8,7 @@ import { createRepositoryWithRemote, git, type TestRepository } from '../src/cor
 import type { TaskStartResult } from '../src/core/tasks/types';
 import type { TreeNode } from '../src/core/tree/types';
 import { connectAsSession, flag, recordedLaunches, toolJson } from './sessionMcp';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 const MAIN = join(import.meta.dirname, '..', 'out', 'main', 'index.js');
 const FIXTURES = join(import.meta.dirname, '..', 'src', 'core');
@@ -32,11 +33,14 @@ test.beforeEach(() => {
 });
 
 test.afterEach(async () => {
-  await client?.close();
-  client = undefined;
-  await app?.close();
-  app = undefined;
-  for (const path of [root, repo.root, ghDir]) rmSync(path, { recursive: true, force: true });
+  try {
+    await client?.close();
+    client = undefined;
+    await app?.close();
+    app = undefined;
+  } finally {
+    removeTrees(root, repo.root, ghDir);
+  }
 });
 
 async function launch(claude = FAKE_CLAUDE): Promise<Page> {

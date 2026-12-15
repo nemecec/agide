@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
 import { attachNotesBackend, createNotesBackend, type NotesBackend } from './notesBackend';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 /**
  * The mount rows, the file view and the settings of 0044 in the app with hidden windows: a directory mounted from the folder's menu, its
@@ -38,11 +39,13 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async () => {
-  backend.close();
-  await app?.close();
-  app = undefined;
-  rmSync(userData, { recursive: true, force: true });
-  rmSync(workdir, { recursive: true, force: true });
+  try {
+    backend.close();
+    await app?.close();
+    app = undefined;
+  } finally {
+    removeTrees(userData, workdir);
+  }
 });
 
 const id = (testId: string): Locator => page.getByTestId(testId);

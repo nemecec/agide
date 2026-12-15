@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -7,6 +7,7 @@ import type { ClaudeLaunch } from '../isolation/types';
 import type { LaunchContext, LaunchContributor } from './launchContributions';
 import { PtySessionService } from './PtySessionService';
 import { MemorySessionStore } from './SessionStore';
+import { removeTrees } from '../fixtures/tempTrees';
 
 const FAKE_CLAUDE = join(import.meta.dirname, 'fixtures', 'fake-claude.mjs');
 const FOLDER = 'folder-1';
@@ -59,10 +60,12 @@ beforeEach(() => {
   record = join(dir, 'launches.jsonl');
 });
 afterEach(async () => {
-  await service?.shutdown();
-  service = undefined;
-  rmSync(dir, { recursive: true, force: true });
-  rmSync(workdir, { recursive: true, force: true });
+  try {
+    await service?.shutdown();
+    service = undefined;
+  } finally {
+    removeTrees(dir, workdir);
+  }
 });
 
 describe('launch contributions', () => {

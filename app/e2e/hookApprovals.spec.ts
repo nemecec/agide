@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import type { RendererApi } from '../src/shared/ipc';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 // Held permission requests end to end (0043 sections 4.2 and 4.3): the fake CLI of the hooks contract posts its http
 // hooks (`/hook <Event> <json>`) and prints the reply of each (`hook-reply <Event> <status> <body>`); the user answers
@@ -29,10 +30,12 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async () => {
-  await app?.close();
-  app = undefined;
-  rmSync(userData, { recursive: true, force: true });
-  rmSync(workdir, { recursive: true, force: true });
+  try {
+    await app?.close();
+    app = undefined;
+  } finally {
+    removeTrees(userData, workdir);
+  }
 });
 
 async function invoke<T = unknown>(id: string, input: unknown = {}): Promise<T> {

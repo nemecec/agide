@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Git } from '../../swarm/workspace/git';
 import { GitReviewerCheckouts } from './checkout';
+import { removeTrees } from '../../fixtures/tempTrees';
 
 const IDENTITY = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' };
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', ['-C', cwd, ...args], { env: { ...process.env, ...IDENTITY }, encoding: 'utf8' }).trim();
@@ -30,11 +31,7 @@ beforeEach(() => {
   git(repo, 'config', 'filter.evil.required', 'false');
   writeFileSync(join(repo, '.git', 'hooks', 'post-checkout'), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 });
 });
-afterEach(() => {
-  // A test that failed before `dispose` leaves a read-only checkout behind.
-  execFileSync('chmod', ['-R', 'u+w', dir]);
-  rmSync(dir, { recursive: true, force: true });
-});
+afterEach(() => removeTrees(dir));
 
 describe('reviewer checkout', () => {
   it('checks out the checkpoint read-only without running a filter or a hook from the repository configuration', async () => {

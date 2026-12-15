@@ -1,10 +1,11 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import type { CommandResult } from '../src/core/commands/types';
 import type { AppearanceTestHook } from '../src/main/appearanceIpc';
 import type { RendererApi } from '../src/shared/ipc';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 const MAIN = join(import.meta.dirname, '..', 'out', 'main', 'index.js');
 const FAKE_CLAUDE = join(import.meta.dirname, '..', 'src', 'core', 'session', 'fixtures', 'fake-claude.mjs');
@@ -26,9 +27,11 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async () => {
-  await app.close();
-  rmSync(userData, { recursive: true, force: true });
-  rmSync(workdir, { recursive: true, force: true });
+  try {
+    await app.close();
+  } finally {
+    removeTrees(userData, workdir);
+  }
 });
 
 const setThemeSource = (source: 'light' | 'dark') => app.evaluate(({ nativeTheme }, value) => void (nativeTheme.themeSource = value), source);

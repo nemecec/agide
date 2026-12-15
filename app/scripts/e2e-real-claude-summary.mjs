@@ -17,6 +17,8 @@ import { loadTs } from './lib/loadTs.mjs';
 
 const START = Date.now();
 const root = mkdtempSync(join(tmpdir(), 'agide-real-summary-'));
+// Removes it also when the script fails before the try block.
+process.once('exit', () => rmSync(root, { recursive: true, force: true }));
 // The prompt of the run holds this token. A file of the configuration directory that holds it is a transcript or a log of the run.
 const TOKEN = `SUMMARYCHECK-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 const HOOK_EVENTS = ['SessionStart', 'UserPromptSubmit', 'Stop'];

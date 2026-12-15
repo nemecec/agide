@@ -1,19 +1,12 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { removeTempDirs } from '../../fixtures/tempTrees';
 import { tempDir } from './copyFixtures';
 import { nodeCopyFs, type CopyFs } from './fsPort';
 import { isInside, overlaps, sensitivePaths } from './links';
 
-const dirs: string[] = [];
-const fresh = (prefix: string): string => {
-  const made = tempDir(prefix);
-  dirs.push(made);
-  return made;
-};
-afterEach(() => {
-  for (const made of dirs.splice(0)) rmSync(made, { recursive: true, force: true });
-});
+afterEach(() => removeTempDirs());
 
 describe('isInside and overlaps', () => {
   it('compare the parts of a path exactly without folding', () => {
@@ -67,7 +60,7 @@ describe('sensitivePaths', () => {
   });
 
   it('resolves a sensitive path that exists to its real path and keeps one that does not as written', () => {
-    const real = fresh('realhome');
+    const real = tempDir('realhome');
     mkdirSync(join(real, '.ssh'));
     const fs: CopyFs = { ...nodeCopyFs, realpath: (path) => (path === '/linked-home/.ssh' ? join(real, '.ssh') : nodeCopyFs.realpath(path)) };
     const sensitive = sensitivePaths(fs, { ...base, homes: ['/linked-home'], sourceReal: '/s', accountFile: '/s/.claude.json' });
@@ -77,7 +70,7 @@ describe('sensitivePaths', () => {
 
 describe('nodeCopyFs.realpath', () => {
   it('answers the case of the names on disk for a case variant on a volume that folds case', (context) => {
-    const dir = fresh('case');
+    const dir = tempDir('case');
     mkdirSync(join(dir, 'Mixed'));
     writeFileSync(join(dir, 'Probe'), 'x');
     if (!existsSync(join(dir, 'probe'))) context.skip();

@@ -1,10 +1,11 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentWritableRegistry, MEMORY_RETRY_MS } from './agentWritable';
 import { AGENT_WRITABLE_MODULE, AgentWritableStore } from './agentWritableStore';
 import { openStore, type Database } from '../store/Store';
+import { removeTrees } from '../fixtures/tempTrees';
 
 /** The table of agent-writable directories and its second version, which stands for the one-time add of the stored sessions. */
 
@@ -15,8 +16,11 @@ beforeEach(() => {
   db = openStore(join(dir, 'app.db'));
 });
 afterEach(() => {
-  db.close();
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    db.close();
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 const versionOf = (): number | undefined => (db.prepare('SELECT version FROM schema_versions WHERE module = ?').get(AGENT_WRITABLE_MODULE) as { version: number } | undefined)?.version;

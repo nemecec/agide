@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -10,6 +10,7 @@ import { registerLayoutCommands } from './commands';
 import { InMemoryLayoutHistory } from './LayoutHistory';
 import { LayoutFiles } from './LayoutFiles';
 import { LayoutManager } from './LayoutManager';
+import { removeTrees } from '../fixtures/tempTrees';
 
 describe('layout_apply', () => {
   let dir: string;
@@ -42,8 +43,11 @@ describe('layout_apply', () => {
     });
   });
   afterEach(() => {
-    manager.stop();
-    rmSync(dir, { recursive: true, force: true });
+    try {
+      manager.stop();
+    } finally {
+      removeTrees(dir);
+    }
   });
 
   it('replies before it answers the read of the layout that its event makes the window send', async () => {

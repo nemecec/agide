@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -7,6 +7,7 @@ import type { Caller } from '../../core/commands/types';
 import { EDITOR_LIMITS } from '../../core/editor/limits';
 import { startAppModules, type AppModules } from '../appForTests';
 import { codeOf, ui } from './notesTestKit';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 /**
  * The thread commands of the review module in the real module graph: the handler of `review_file_text` over the guarded Git
@@ -26,11 +27,13 @@ beforeEach(() => {
   process.env['AGIDE_TASK_BASE'] = taskBase;
 });
 afterEach(async () => {
-  await app?.close();
-  app = undefined;
-  process.env = { ...saved };
-  rmSync(dir, { recursive: true, force: true });
-  rmSync(taskBase, { recursive: true, force: true });
+  try {
+    await app?.close();
+    app = undefined;
+    process.env = { ...saved };
+  } finally {
+    removeTrees(dir, taskBase);
+  }
 });
 
 async function until<T>(read: () => T | false | undefined, what: string): Promise<T> {

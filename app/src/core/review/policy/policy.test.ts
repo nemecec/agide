@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { makeRepo, sh, write, type Repo } from '../capture/gitFixtures';
+import { makeRepo, removeTempDirs, sh, write, type Repo } from '../capture/gitFixtures';
 import { mergeOverlay } from './mergePolicy';
 import { GitPolicyLoader } from './GitPolicyLoader';
 import { DEFAULT_REVIEW_POLICY, POLICY_MAX_BYTES, POLICY_PATH, reviewPolicySchema, type UserPolicy } from './schema';
 
 let repo: Repo | undefined;
 afterEach(() => {
-  repo?.cleanup();
+  removeTempDirs();
   repo = undefined;
 });
 

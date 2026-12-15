@@ -40,6 +40,8 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 
 const cwd = sessionCwd();
 const remoteRoot = mkdtempSync(join(tmpdir(), 'agide-real-m3-origin-'));
+// Removes it also when the script fails before the try block.
+process.once('exit', () => rmSync(remoteRoot, { recursive: true, force: true }));
 const bare = join(remoteRoot, 'origin.git');
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
 git('init', '--bare', '-q', bare);

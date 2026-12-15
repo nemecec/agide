@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -11,6 +11,7 @@ import type { TreeNode } from '../src/core/tree/types';
 import { BINDING_REFUSAL } from '../src/main/browser/extensions/senderBinding';
 import type { RendererApi } from '../src/shared/ipc';
 import { buildFixtureExtension } from './fixtures/extensions/fixtureExtension';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 /*
  * The sender binding of the extension library against the real library (record 0049 sections 4.2 and 4.9, probe P81), and the
@@ -57,10 +58,13 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async () => {
-  await running?.close();
-  running = undefined;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  for (const dir of [userData, scratch]) rmSync(dir, { recursive: true, force: true });
+  try {
+    await running?.close();
+    running = undefined;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  } finally {
+    removeTrees(userData, scratch);
+  }
 });
 
 async function launch(): Promise<Page> {

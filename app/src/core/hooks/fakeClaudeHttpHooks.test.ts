@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { removeTrees } from '../fixtures/tempTrees';
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -76,9 +77,12 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  for (const res of held) res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
-  await close();
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    for (const res of held) res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+    await close();
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 const token = createHash('sha256').update('fake-claude-http-hooks').digest('hex');

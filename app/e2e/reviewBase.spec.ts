@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
@@ -7,6 +7,7 @@ import { sha256Of } from '../src/core/review/fakes/fixtures';
 import type { FailureSets, TestFailure, TestRef, TestRunSummary } from '../src/core/review/reports/types';
 import type { RendererApi } from '../src/shared/ipc';
 import { attachReviewBackend, createReviewBackend, type ReviewBackend } from './reviewBackend';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 const MAIN = join(import.meta.dirname, '..', 'out', 'main', 'index.js');
 const FAKE = join(import.meta.dirname, '..', 'src', 'core', 'swarm', 'fixtures', 'fake-claude-stream.mjs');
@@ -70,8 +71,7 @@ test.afterEach(async () => {
         await app?.close();
       } finally {
         app = undefined;
-        rmSync(userData, { recursive: true, force: true });
-        rmSync(workdir, { recursive: true, force: true });
+        removeTrees(userData, workdir);
       }
     }
   }

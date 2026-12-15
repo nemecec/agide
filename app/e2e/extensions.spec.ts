@@ -1,9 +1,10 @@
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 import { addedPermissions, permissionKey, summarize } from '../src/core/browser/extensions/manifestRules';
 import type { ExtensionStatus, ExtensionVersion, ImportCandidate } from '../src/core/browser/extensions/types';
 import type { CommandResult } from '../src/core/commands/types';
@@ -52,16 +53,16 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async () => {
-  await running?.close();
-  running = undefined;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  for (const dir of [root, scratch]) {
-    makeWritable(dir);
-    rmSync(dir, { recursive: true, force: true });
+  try {
+    await running?.close();
+    running = undefined;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  } finally {
+    removeTrees(root, scratch);
   }
 });
 
-/** The installer locks approved folders; the test unlocks them to change a file and to clean up. */
+/** The installer locks approved folders; the test unlocks them to change a file. */
 function makeWritable(path: string): void {
   try {
     chmodSync(path, statSync(path).isDirectory() ? 0o755 : 0o644);

@@ -20,6 +20,8 @@ const { modules, close } = await loadTs(['/src/core/session/PtySessionService.ts
 const [{ PtySessionService }, { StreamSpawners }, { StreamAgentRuntime }] = modules;
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'agide-real-runtime-')));
+// Removes it also when the script fails before the try block.
+process.once('exit', () => rmSync(root, { recursive: true, force: true }));
 const cwd = join(root, 'work');
 mkdirSync(cwd);
 

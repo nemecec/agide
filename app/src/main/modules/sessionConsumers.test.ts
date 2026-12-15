@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { gzipSync } from 'node:zlib';
 import { join } from 'node:path';
@@ -11,6 +11,7 @@ import { openStore } from '../../core/store/Store';
 import * as tasksModule from './tasks';
 import { TrustAutomation } from '../../core/tasks/TrustAutomation';
 import { startAppModules, type AppModules } from '../appForTests';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 vi.mock('../../core/review/capture/ProcessSweep', async (original) => ({
   ...await original<typeof import('../../core/review/capture/ProcessSweep')>(),
@@ -40,10 +41,13 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await app?.close();
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    await app?.close();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 it('registers the folder-trust watch when the adopted session resumes', async () => {

@@ -1,11 +1,12 @@
 import { existsSync } from 'node:fs';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import type { TreeNode } from '../src/core/tree/types';
 import { connectAsSession, flag, recordedLaunches, sessionMcpConfig, toolJson } from './sessionMcp';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 const MAIN = join(import.meta.dirname, '..', 'out', 'main', 'index.js');
 const FAKE_CLAUDE = join(import.meta.dirname, '..', 'src', 'core', 'session', 'fixtures', 'fake-claude.mjs');
@@ -21,12 +22,14 @@ test.beforeEach(() => {
 });
 
 test.afterEach(async () => {
-  await client?.close();
-  client = undefined;
-  await running?.close();
-  running = undefined;
-  rmSync(userData, { recursive: true, force: true });
-  rmSync(workdir, { recursive: true, force: true });
+  try {
+    await client?.close();
+    client = undefined;
+    await running?.close();
+    running = undefined;
+  } finally {
+    removeTrees(userData, workdir);
+  }
 });
 
 /** Starts a Claude session in a folder from the menu. The new leaf opens its terminal. */

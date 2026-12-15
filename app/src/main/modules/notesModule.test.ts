@@ -8,6 +8,7 @@ import { startAppModules, type AppModules } from '../appForTests';
 import * as mcpModule from './mcp';
 import * as notesModule from './notes';
 import { codeOf, depsOf, folderOf, ui } from './notesTestKit';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 /**
  * The notes module in the real module graph: the handlers, the access actions on the real broker, the removal guard, the
@@ -32,9 +33,12 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'notes-module-'));
 });
 afterEach(async () => {
-  await app?.close();
-  app = undefined;
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    await app?.close();
+    app = undefined;
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 async function start(): Promise<AppModules> {

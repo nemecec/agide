@@ -5,6 +5,7 @@ import type { SwarmDefinitionInput } from '../definition';
 import type { SwarmCaller, SwarmStatus } from '../types';
 import type { PersistentSwarmManager } from './PersistentSwarmManager';
 import { createRig, makeRepo, type ManagerRig } from './testRig';
+import { removeTrees } from '../../fixtures/tempTrees';
 
 const UI: SwarmCaller = { kind: 'ui' };
 let rig: ManagerRig;
@@ -15,8 +16,11 @@ beforeEach(() => {
   rig = createRig();
 });
 afterEach(async () => {
-  await rig.close();
-  rmSync(repo.dir, { recursive: true, force: true });
+  try {
+    await rig.close();
+  } finally {
+    removeTrees(repo.dir);
+  }
 });
 
 const until = async (manager: PersistentSwarmManager, swarmId: string, check: (status: SwarmStatus) => boolean, what: string): Promise<SwarmStatus> => {

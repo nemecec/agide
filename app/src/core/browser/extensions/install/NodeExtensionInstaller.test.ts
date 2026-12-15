@@ -14,7 +14,7 @@ import { SqliteExtensionStore } from '../store/SqliteExtensionStore';
 import { DAMAGED_RECORD, ExtensionError, isDamaged, type ExtensionVersion } from '../types';
 import { NodeBrowserData } from './browserFolderFixture';
 import { NodeExtensionInstaller } from './NodeExtensionInstaller';
-import { removeTree } from './storeFiles';
+import { removeTrees } from '../../../fixtures/tempTrees';
 import { sharedSigningKey } from './verifiedContentsFixture';
 
 /** A test can make the look at a path fail with an error of the system. */
@@ -34,10 +34,13 @@ const makeFifo = (path: string): void => void execFileSync('/usr/bin/mkfifo', [p
 
 const bases: string[] = [];
 const closers: (() => void)[] = [];
-afterEach(async () => {
+afterEach(() => {
   faults.lstat = undefined;
-  for (const close of closers.splice(0)) close();
-  for (const base of bases.splice(0)) await removeTree(base);
+  try {
+    for (const close of closers.splice(0)) close();
+  } finally {
+    removeTrees(...bases.splice(0));
+  }
 });
 
 /** Makes a directory tree writable and removes it, for a folder that the store locked. */

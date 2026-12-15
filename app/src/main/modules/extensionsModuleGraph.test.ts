@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -13,6 +13,7 @@ import { NO_EXTENSIONS, type ExtensionSessionHooks } from '../browser/extensions
 import { SHUTDOWN_HOOKS } from '../browser/extensions/requestDecision';
 import type { ModuleContext } from '../context';
 import * as extensionsModule from './extensions';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 /**
  * The extensions module in the module graph of the app: its place in the module order, the store, installer and status list of a
@@ -28,9 +29,12 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'extensions-graph-'));
 });
 afterEach(async () => {
-  await app?.close();
-  app = undefined;
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    await app?.close();
+    app = undefined;
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 const ui = { kind: 'ui' } as const;

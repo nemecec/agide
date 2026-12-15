@@ -21,6 +21,15 @@ const log = timeline();
 const result = { ok: false, timeline: log.entries };
 const cwd = sessionCwd();
 const scratch = mkdtempSync(join(tmpdir(), 'agide-real-review-'));
+// Removes it also when the script fails before the try block; the reviewer checkouts in it are read-only.
+process.once('exit', () => {
+  try {
+    execFileSync('chmod', ['-R', 'u+w', scratch], { stdio: 'ignore' });
+  } catch {
+    // The folder is gone already, or the removal below reports what stays.
+  }
+  rmSync(scratch, { recursive: true, force: true });
+});
 const repo = join(scratch, 'repo');
 const taskBase = join(scratch, 'agide');
 mkdirSync(repo);

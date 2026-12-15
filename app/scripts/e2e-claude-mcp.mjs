@@ -49,6 +49,8 @@ const { modules, close } = await loadTs(['/src/core/mcp/testHarness.ts']);
 const [{ startHarness }] = modules;
 const harness = await startHarness();
 const cwd = mkdtempSync(join(tmpdir(), 'agide-e2e-'));
+// Removes it also when the script fails before the try block.
+process.once('exit', () => rmSync(cwd, { recursive: true, force: true }));
 let failed = false;
 const check = (condition, message) => {
   console.log(`${condition ? 'PASS' : 'FAIL'} ${message}`);

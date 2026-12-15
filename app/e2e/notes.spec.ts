@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
@@ -7,6 +7,7 @@ import type { AgentCaller } from '../src/core/notes/types';
 import type { TreeNode } from '../src/core/tree/types';
 import type { RendererApi } from '../src/shared/ipc';
 import { attachNotesBackend, createNotesBackend, type NotesBackend } from './notesBackend';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 /**
  * The note pane of 0044 in the app with hidden windows: a note made from the tree's menu, typed into Monaco with the keyboard, saved by
@@ -56,11 +57,13 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async () => {
-  backend.close();
-  await app?.close();
-  app = undefined;
-  rmSync(userData, { recursive: true, force: true });
-  rmSync(workdir, { recursive: true, force: true });
+  try {
+    backend.close();
+    await app?.close();
+    app = undefined;
+  } finally {
+    removeTrees(userData, workdir);
+  }
 });
 
 const id = (testId: string): Locator => page.getByTestId(testId);

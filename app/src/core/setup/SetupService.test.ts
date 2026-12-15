@@ -1,6 +1,6 @@
-import { rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { removeTempDirs } from '../fixtures/tempTrees';
 import { SURFACE_PROFILE_SETUP } from '../surfaces/types';
 import { CopyEngine } from './copy/CopyEngine';
 import { tempDir, write } from './copy/copyFixtures';
@@ -8,6 +8,8 @@ import { nodeCopyFs } from './copy/fsPort';
 import { SetupError, SetupService } from './SetupService';
 import { flush, SetupRig } from './setupRig';
 import type { StepId } from './types';
+
+afterEach(() => removeTempDirs());
 
 const stateOf = (service: SetupService, id: StepId): string | undefined => service.status().steps.find((step) => step.id === id)?.state;
 
@@ -516,7 +518,6 @@ describe('the setup state and the profile settings', () => {
     expect(rig.settings, 'the settings are untouched').toBe(before);
     expect(stateOf(service, 'copy'), 'the step is done').toBe('done');
     expect(Object.keys(result), 'the record time and path stay out of the result').not.toContain('appliedAt');
-    rmSync(root, { recursive: true, force: true });
   });
 });
 

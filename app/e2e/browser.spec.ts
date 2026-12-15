@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -11,6 +11,7 @@ import type { CommandResult } from '../src/core/commands/types';
 import type { TreeNode } from '../src/core/tree/types';
 import type { RendererApi } from '../src/shared/ipc';
 import { recordedLaunches, sessionMcpConfig } from './sessionMcp';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 const MAIN = join(import.meta.dirname, '..', 'out', 'main', 'index.js');
 const FAKE_CLAUDE = join(import.meta.dirname, '..', 'src', 'core', 'session', 'fixtures', 'fake-claude.mjs');
@@ -50,12 +51,14 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async () => {
-  await Promise.allSettled(clients.splice(0).map((client) => client.close()));
-  await running?.close();
-  running = undefined;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  rmSync(userData, { recursive: true, force: true });
-  rmSync(workdir, { recursive: true, force: true });
+  try {
+    await Promise.allSettled(clients.splice(0).map((client) => client.close()));
+    await running?.close();
+    running = undefined;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  } finally {
+    removeTrees(userData, workdir);
+  }
 });
 
 async function launch(): Promise<Page> {

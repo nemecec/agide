@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import type { RendererApi } from '../src/shared/ipc';
 import { attachFilesBackend, createFilesBackend, type FilesBackend } from './filesBackend';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 /**
  * The file pane of 0047 in the app with hidden windows: the browser of a worktree root, a file opened into the editor, a save
@@ -62,12 +63,14 @@ async function start(runState: 'done' | 'running' = 'done'): Promise<FilesBacken
 }
 
 test.afterEach(async () => {
-  backend?.close();
-  backend = undefined;
-  await app?.close();
-  app = undefined;
-  rmSync(userData, { recursive: true, force: true });
-  rmSync(workdir, { recursive: true, force: true });
+  try {
+    backend?.close();
+    backend = undefined;
+    await app?.close();
+    app = undefined;
+  } finally {
+    removeTrees(userData, workdir);
+  }
 });
 
 const id = (testId: string) => page.getByTestId(testId);

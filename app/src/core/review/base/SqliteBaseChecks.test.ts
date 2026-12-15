@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { removeTrees } from '../../fixtures/tempTrees';
 import type { SwarmId } from '../../swarm/types';
 import { openStore, type Database } from '../../store/Store';
 import { parsedRun, RecordingBaseline, ScriptedBaseRunner } from '../fakes/fakeBase';
@@ -25,8 +26,11 @@ const never = (): AbortSignal => new AbortController().signal;
 
 const dirs: string[] = [];
 afterEach(() => {
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-  vi.restoreAllMocks();
+  try {
+    removeTrees(...dirs.splice(0));
+  } finally {
+    vi.restoreAllMocks();
+  }
 });
 
 let tick = 0;

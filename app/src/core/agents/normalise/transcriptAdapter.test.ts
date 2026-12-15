@@ -1,7 +1,7 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { removeTempDirs, tempDir } from '../../fixtures/tempTrees';
 import { outcomeFromTail, readTailLines } from './outcomeCheck';
 import { isApiErrorLine, isInterruptLine, parseCostState, parseMeta, parseUsageLine } from './transcriptAdapter';
 
@@ -52,14 +52,9 @@ describe('transcript markers', () => {
 });
 
 describe('outcome check on the end of a transcript', () => {
-  let dir: string | undefined;
-  afterEach(() => {
-    if (dir) rmSync(dir, { recursive: true, force: true });
-    dir = undefined;
-  });
+  afterEach(() => removeTempDirs());
   const write = (lines: string[]): string => {
-    dir = mkdtempSync(join(tmpdir(), 'agents-tail-'));
-    const path = join(dir, 'agent.jsonl');
+    const path = join(tempDir('agents-tail'), 'agent.jsonl');
     writeFileSync(path, `${lines.join('\n')}\n`);
     return path;
   };

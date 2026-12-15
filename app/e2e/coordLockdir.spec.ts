@@ -8,6 +8,7 @@ import { LEDGER_FILE } from '../src/core/coord/lockdir/SqliteMachineLocks';
 import { profilePaths } from '../src/core/profile/index';
 import type { RendererApi } from '../src/shared/ipc';
 import { fakeGhEnvironment } from './fakeTools';
+import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 /**
  * The machine lock directory in the window, with the real app and the real lock directory in a temporary app root: a file in the
@@ -33,10 +34,12 @@ test.beforeEach(() => {
 });
 
 test.afterEach(async () => {
-  await app?.close().catch(() => undefined);
-  app = undefined;
-  rmSync(root, { recursive: true, force: true });
-  rmSync(workdir, { recursive: true, force: true });
+  try {
+    await app?.close().catch(() => undefined);
+    app = undefined;
+  } finally {
+    removeTrees(root, workdir);
+  }
 });
 
 const ledgerPath = (): string => join(machineLockDirectory(root), LEDGER_FILE);

@@ -1,10 +1,11 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AgentFact } from '../../core/agents/index';
 import { startAppModules, type AppModules } from '../appForTests';
 import type { AgentsRuntime } from './agents';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 let dir: string;
 let app: AppModules;
@@ -19,9 +20,12 @@ beforeEach(async () => {
   app = await startAppModules({ dataDir: dir });
 });
 afterEach(async () => {
-  await app.close();
-  process.env = { ...saved };
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    await app.close();
+    process.env = { ...saved };
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 const call = (id: string, input: unknown = {}) => app.commands.invoke(id, input, ui);

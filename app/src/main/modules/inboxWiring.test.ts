@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +7,7 @@ import { createAppEventBus, type AppEvent } from '../../core/events/index';
 import { openStore, type Database } from '../../core/store/index';
 import type { Desktop, DesktopNotification } from '../context';
 import { initModules, type InitializedModules } from '../modules';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 let dir: string;
 let db: Database;
@@ -43,12 +44,15 @@ beforeEach(() => {
   db = openStore(':memory:');
 });
 afterEach(async () => {
-  vi.useRealTimers();
-  await modules?.dispose();
-  modules = undefined;
-  db.close();
-  process.env = { ...saved };
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    vi.useRealTimers();
+    await modules?.dispose();
+    modules = undefined;
+    db.close();
+    process.env = { ...saved };
+  } finally {
+    removeTrees(dir);
+  }
 });
 
 describe('the inbox module', () => {

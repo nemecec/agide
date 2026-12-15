@@ -18,6 +18,7 @@ import { startAppModules, type AppModules } from '../appForTests';
 import { init, worktreeFs } from './files';
 import { ui } from './notesTestKit';
 import type { SwarmModuleService } from './swarm';
+import { removeTrees } from '../../core/fixtures/tempTrees';
 
 /**
  * The files module (0047, w-files): the real module graph answers the file commands from the Node service, and the module over a
@@ -32,9 +33,12 @@ describe('the file commands in the real module graph', () => {
     dir = mkdtempSync(join(tmpdir(), 'files-module-'));
   });
   afterEach(async () => {
-    await app?.close();
-    app = undefined;
-    rmSync(dir, { recursive: true, force: true });
+    try {
+      await app?.close();
+      app = undefined;
+    } finally {
+      removeTrees(dir);
+    }
   });
 
   const run = async (id: string, input: unknown): Promise<CommandResult> => {
