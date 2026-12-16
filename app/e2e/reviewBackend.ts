@@ -167,7 +167,7 @@ export async function createReviewBackend(options: { readonly goal?: string; rea
   const bases = new InMemoryBaseChecks({ runner: baseRunner, store, computeBaseline });
   const requestBase = (trigger: BaseTrigger = 'swarm_start', extra: { readonly reports?: boolean } = {}): BaseJobRecord =>
     bases.request({ swarmId, commonDir: '/repo/.git', commitId: BASE_COMMIT, policyHash: POLICY.hash, policy: extra.reports === true ? REPORTS_POLICY : POLICY.effective, trigger });
-  manager = new InMemoryReviewManager({ store, facts, rules, checks, reviewer, budget: new FakeReviewBudget(10), sendBack, merger: new FakeMerger(), blobs, userEdits, tests: store });
+  manager = new InMemoryReviewManager({ store, facts, rules, checks, reviewer, bases, budget: new FakeReviewBudget(10), sendBack, merger: new FakeMerger(), blobs, userEdits, tests: store });
   const live = manager;
 
   const waitSettled = async (id: string): Promise<ChangesetRecord> => {

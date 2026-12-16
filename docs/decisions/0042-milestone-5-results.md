@@ -354,7 +354,6 @@ The projection is an extrapolation and leaves out user hours.
 | The release state of swarms is in memory; the start sweep releases the jobs of swarms that ended, newest first up to a cap, after `resumePending()` has run, and the jobs of older ended swarms run to their end | review (base) |
 | Nothing settles a swarm again when a job that the user asked for ends: while that job is open the swarm lets go of none of its jobs, and when it ends the open jobs of the swarm run to their end; the next change of a changeset of the swarm or the next start of the app settles it | review (base) |
 | An agent left `interrupted` after a quit or a crash during a stop keeps its stopped swarm held, so its jobs run to their end; the cost is one finished run | review (base) |
-| The end-to-end backend of the review pane (`e2e/reviewBackend.ts`) builds its review manager without base checks, so its card reads the newest stored base row | tests |
 | `decided` (the deciding job of a pair; `base/decidedBase.ts`, `DecidedBase`) is on `SqliteBaseChecks` only and not in the contract suite: the card and the decision after a restart use it, and every other decision reads `verdict` | review (base) |
 | A rerun that the user asked for is kept across a restart; no command or action cancels a base job, and removing the swarm ends it | review (base) |
 | A request that arrives while a job of its pair is being cancelled joins that job and ends `cancelled`; a later capture requests a new job | review (base) |

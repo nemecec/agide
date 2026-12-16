@@ -142,6 +142,16 @@ test('offers to run a red base again or to fix it from the alert, and a green ru
   await expect(row('base-alert'), 'and it stays ended').toHaveCount(0);
 });
 
+test('the base sentence of the check on the card comes from the job that decided the base', async () => {
+  await makeBaseRed();
+  const captured = await backend.capture('stored-base', [{ path: 'src/form.ts', hunks: [FORM_FIRST] }], { check: { outcome: 'passed', base: 'passed' } });
+  await page.getByRole('tab', { name: 'Inbox' }).click();
+  await row('review-worker').click();
+  await id('review-card-open').click();
+  await expect(id('review-changeset'), 'the review pane shows the changeset').toHaveAttribute('data-changeset', captured.id);
+  await expect(id('review-check-base'), 'the sentence comes from the red job, not from the base run stored with the capture').toContainText('this change made it pass');
+});
+
 test('a base job that did not run leaves the alert of the red base and the rerun on', async () => {
   await captureOnBase();
   await makeBaseRed();
