@@ -183,8 +183,9 @@ test('a pull request task runs in a worktree with the profile policy, types the 
   const folder = nodes.find((node) => node.title === 'PR #1 Fix the retry in the uploader');
   const tab = nodes.find((node) => node.kind === 'leaf' && node.surfaceType === 'browser-tab' && node.parentId === folder?.id);
   expect(tab, 'a browser tab for the pull request in the task folder').toBeDefined();
-  const state = await value<{ url: string; service: string }>(page, 'browser_tab_state', { leafId: tab?.id });
-  expect(state, 'the tab shows the pull request').toMatchObject({ url: 'https://github.com/acme/app/pull/1', service: 'github' });
+  await expect
+    .poll(() => value<{ url: string; service: string }>(page, 'browser_tab_state', { leafId: tab?.id }), { message: 'the tab shows the pull request once the page has loaded', timeout: 30_000 })
+    .toMatchObject({ url: 'https://github.com/acme/app/pull/1', service: 'github' });
 });
 
 test('an agent reads and clicks a local page over MCP, asks through the inbox for another origin and is refused once observation is off', async () => {
