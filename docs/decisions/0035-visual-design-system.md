@@ -436,7 +436,7 @@ What stays plain: buttons, chips, badges, fields, cards, banners, notices, empty
 - The title bar is one 38 px row in `surface.window`, mixed with the profile colour (12% in light, 16% in dark). It replaces the profile strip and the Layout bar, which saves about 52 px of chrome. A 2 px bottom border in the profile mark colour (3.6) ends the bar.
 - Left to right after an 80 px inset for the lights: the profile identity (3.2); the layout switcher, a quiet Button with `layout-dashboard`, the preset name and `chevron-down`, which opens a Menu of presets and "Edit layout file"; free space; the usage meter (`gauge` icon, "5 h 12%" in `type.small` `text.secondary`, Tooltip with the plan window and the caveat); the inbox IconButton (`inbox`, with the unread Badge); the settings IconButton (`settings`).
 - Drag region: the bar sets `app-region: drag`; every control in it sets `app-region: no-drag`. Double-click on the free space zooms the window, the macOS default (to be checked in a probe; the Electron docs do not state it for custom drag regions).
-- The window title (profile name) is still set for the Window menu, Mission Control and accessibility, even though it is not drawn.
+- The window title (the focused node, its folder and the profile name, see 0022) is set for the Window menu, Mission Control and accessibility, even though it is not drawn.
 - No `text.tertiary` in the tinted bar: secondary text on the tint measures 5.34 at the lowest (table 1.8, profile section), while tertiary falls to 4.36 on the light tint of `#b0453a`. The focus ring on the tint measures 4.19 at the lowest (light), above 3 to 1.
 
 #### 3.2 Profile identity

@@ -99,11 +99,19 @@ describe('createMainWindow', () => {
     expect(state.permissionCheck?.(), 'check answer').toBe(false);
   });
 
-  it('keeps the profile name as the window title', () => {
+  it('opens with the title it is given and keeps it against the page title', () => {
     createMainWindow({ show: false, title: 'Work · Agide' });
     const event = { preventDefault: vi.fn() };
     state.windowListeners.get('page-title-updated')?.(event);
-    expect(state.options?.['title'], 'title').toBe('Work · Agide');
+    expect(state.options?.['title'], 'the window opens with the given title').toBe('Work · Agide');
+    expect(event.preventDefault, 'page title does not replace it').toHaveBeenCalled();
+  });
+
+  it('opens with the app name and keeps it against the page title when no title is given', () => {
+    createMainWindow({ show: false });
+    const event = { preventDefault: vi.fn() };
+    state.windowListeners.get('page-title-updated')?.(event);
+    expect(state.options?.['title'], 'the window opens with the app name when no title is given').toBe('Agide');
     expect(event.preventDefault, 'page title does not replace it').toHaveBeenCalled();
   });
 

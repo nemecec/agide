@@ -14,6 +14,7 @@ import { bootProfile, type BootResult } from './profileBoot';
 import { installProfileHost } from './profileHost';
 import { createProfileLauncher } from './profileLauncher';
 import { APP_TITLE, createMainWindow } from './window';
+import { wireWindowTitle } from './windowTitle';
 
 /**
  * Environment:
@@ -43,6 +44,7 @@ if (boot.kind === 'profile') {
 let modules: InitializedModules | undefined;
 let disposeIpc: (() => void) | undefined;
 let appearance: AppearanceWiring | undefined;
+let disposeWindowTitle: (() => void) | undefined;
 let closeDb: (() => void) | undefined;
 let mainWindow: BrowserWindow | undefined;
 let browserViews: ElectronViews | undefined;
@@ -94,8 +96,10 @@ async function start(): Promise<void> {
   const hooks = (globalThis as Record<string, unknown>)[HOOKS_KEY] as TestHooks | undefined;
   if (hooks) hooks.appearance = appearance.hook;
 
-  const title = boot.kind === 'profile' ? `${boot.definition.name} · ${APP_TITLE}` : undefined;
-  mainWindow = createMainWindow({ show: showWindow, ...(title ? { title } : {}) });
+  const baseTitle = boot.kind === 'profile' ? `${boot.definition.name} · ${APP_TITLE}` : APP_TITLE;
+  // The latest title, so that a window made on `activate` starts with it.
+  let windowTitle = baseTitle;
+  mainWindow = createMainWindow({ show: showWindow, title: windowTitle });
   // The hidden window that parks browser views must not keep the app alive after the app window closed.
   mainWindow.once('closed', () => browserViews?.dispose());
   if (profile) {
@@ -104,8 +108,18 @@ async function start(): Promise<void> {
     remember();
   }
 
+  disposeWindowTitle = wireWindowTitle({
+    events,
+    tree: modules.services.tree,
+    base: baseTitle,
+    setTitle: (title) => {
+      windowTitle = title;
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setTitle(title);
+    },
+  });
+
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) mainWindow = createMainWindow({ show: showWindow, ...(title ? { title } : {}) });
+    if (BrowserWindow.getAllWindows().length === 0) mainWindow = createMainWindow({ show: showWindow, title: windowTitle });
   });
 }
 
@@ -133,6 +147,7 @@ app.on('will-quit', (event) => {
   modules = undefined;
   disposeIpc?.();
   appearance?.dispose();
+  disposeWindowTitle?.();
   void disposing
     .dispose()
     .catch((error: unknown) => console.error(error))

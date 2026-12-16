@@ -2,6 +2,9 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import type { CommandResult } from '../src/core/commands/types';
+import type { TreeNode } from '../src/core/tree/types';
+import type { RendererApi } from '../src/shared/ipc';
 import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 const MAIN = join(import.meta.dirname, '..', 'out', 'main', 'index.js');
@@ -28,6 +31,14 @@ async function launch(): Promise<Page> {
   await expect(page.getByTestId('title-bar'), 'the title bar rendered').toBeVisible();
   return page;
 }
+
+async function call<T = unknown>(page: Page, id: string, input: unknown = {}): Promise<T> {
+  const result = (await page.evaluate(([commandId, args]) => (globalThis as unknown as { api: RendererApi }).api.invoke(commandId as string, args), [id, input] as const)) as CommandResult<T>;
+  if (!result.ok) throw new Error(`${id}: ${result.error.message}`);
+  return result.value;
+}
+
+const windowTitle = () => app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.getTitle());
 
 test('the title bar is a 38 px drag region whose controls do not drag', async () => {
   const page = await launch();
@@ -70,4 +81,52 @@ test('the profile name in the title bar is plain text with no setup popover', as
   await identity.click();
   await expect(page.getByRole('dialog'), 'a click on the name opens nothing').toHaveCount(0);
   await expect(page.getByTestId('setup-view'), 'and shows no setup step').toHaveCount(0);
+});
+
+test('the OS window title follows the focused leaf and its folder, then the app name once the leaf is gone', async () => {
+  const page = await launch();
+  await expect.poll(windowTitle, { message: 'with nothing focused the title is the app name' }).toBe('Agide');
+  const folder = await call<TreeNode>(page, 'ui_create_folder', { title: 'Billing' });
+  const tab = await call<{ leafId: string }>(page, 'browser_new_tab', { folderId: folder.id, url: 'about:blank' });
+  await call(page, 'ui_rename_node', { nodeId: tab.leafId, title: 'Fix login' });
+  await call(page, 'ui_focus_node', { nodeId: tab.leafId });
+  await expect.poll(windowTitle, { message: 'the focused leaf, its folder and the app name' }).toBe('Fix login · Billing · Agide');
+
+  await call(page, 'ui_rename_node', { nodeId: tab.leafId, title: 'Fix logout' });
+  await expect.poll(windowTitle, { message: 'a rename of the leaf shows' }).toBe('Fix logout · Billing · Agide');
+  await call(page, 'ui_rename_node', { nodeId: folder.id, title: 'Payments' });
+  await expect.poll(windowTitle, { message: 'a rename of the folder shows' }).toBe('Fix logout · Payments · Agide');
+
+  await call(page, 'ui_remove_node', { nodeId: tab.leafId });
+  await expect.poll(windowTitle, { message: 'removing the focused leaf returns the app name' }).toBe('Agide');
+});
+
+test('a focused folder is named with its own parent folder', async () => {
+  const page = await launch();
+  const outer = await call<TreeNode>(page, 'ui_create_folder', { title: 'Billing' });
+  const inner = await call<TreeNode>(page, 'ui_create_folder', { title: 'Invoices', parentId: outer.id });
+  await call(page, 'ui_focus_node', { nodeId: inner.id });
+  await expect.poll(windowTitle, { message: 'the folder, its parent and the app name' }).toBe('Invoices · Billing · Agide');
+  await call(page, 'ui_focus_node', { nodeId: outer.id });
+  await expect.poll(windowTitle, { message: 'a folder at the top level has no parent part' }).toBe('Billing · Agide');
+});
+
+test('control, direction and zero-width characters of a node title do not reach the OS window title', async () => {
+  const page = await launch();
+  const folder = await call<TreeNode>(page, 'ui_create_folder', { title: 'Plan\u202Etxt\u200B\u0007\n  today' });
+  await call(page, 'ui_focus_node', { nodeId: folder.id });
+  await expect.poll(windowTitle, { message: 'the title holds the cleaned text only' }).toBe('Plantxt today · Agide');
+});
+
+test('a page title does not replace the OS window title and the page cannot set it', async () => {
+  const page = await launch();
+  const folder = await call<TreeNode>(page, 'ui_create_folder', { title: 'Billing' });
+  await call(page, 'ui_focus_node', { nodeId: folder.id });
+  await expect.poll(windowTitle, { message: 'the folder is shown' }).toBe('Billing · Agide');
+  await page.evaluate(() => {
+    (globalThis as unknown as { document: { title: string } }).document.title = 'Set by the page';
+  });
+  const pageTitle = () => app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.getTitle());
+  await expect.poll(pageTitle, { message: 'the page title changed' }).toBe('Set by the page');
+  expect(await windowTitle(), 'the OS title is the one the app built').toBe('Billing · Agide');
 });

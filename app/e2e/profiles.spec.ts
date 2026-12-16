@@ -77,8 +77,22 @@ test('two profiles run side by side with separate data, trees and Claude directo
   expect(JSON.stringify(treeB.value), 'work tree does not hold it').not.toContain('only in default');
 
   const titles = await Promise.all([a, b].map(({ app }) => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.getTitle())));
-  expect(titles, 'window titles carry the profile name').toEqual(['Default · Agide', 'Work · Agide']);
+  expect(titles[0], 'the window title of the first profile ends with its name').toMatch(/(^| · )Default · Agide$/);
+  expect(titles[1], 'the window title of the second profile ends with its name').toMatch(/(^| · )Work · Agide$/);
   await expect(b.page.getByTestId('profile-identity'), 'title bar identity in the profile colour').toHaveAttribute('data-colour', '#336699');
+});
+
+test('the window title of a profile puts the focused node before the profile name', async () => {
+  const { app, page } = await launch('default');
+  const folder = await invoke<{ id: string }>(page, 'ui_create_folder', { title: 'Billing' });
+  expect(folder.ok, 'the folder is created').toBe(true);
+  const title = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.getTitle());
+  // The first-run setup focuses a leaf of its own when its checks finish, so the focus is repeated until the title shows the folder.
+  const focusedTitle = async (): Promise<string | undefined> => {
+    await invoke(page, 'ui_focus_node', { nodeId: folder.value?.id });
+    return title();
+  };
+  await expect.poll(focusedTitle, { message: 'the focused folder, the profile name and the app name' }).toBe('Billing · Default · Agide');
 });
 
 test('a second start of a profile hands over to the running process and exits', async () => {

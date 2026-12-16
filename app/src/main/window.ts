@@ -29,8 +29,8 @@ export function createMainWindow(options: { show: boolean; title?: string }): Br
     webPreferences: mainWindowWebPreferences(join(import.meta.dirname, '../preload/index.cjs'), { devTools: !app.isPackaged }),
   });
 
-  // The page title would replace the profile name in the window title.
-  if (options.title) window.on('page-title-updated', (event) => event.preventDefault());
+  // The window title is set by the main process; a page title would replace it.
+  window.on('page-title-updated', (event) => event.preventDefault());
 
   // The app window needs no web permission (camera, notifications and the like).
   window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
