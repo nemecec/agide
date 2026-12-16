@@ -1,7 +1,8 @@
 // Breaks each security decision once and runs the unit tests that guard it; a mutation that no test notices
 // fails this script. The source file is restored after every run, also on Ctrl-C. Pass a name fragment, or several separated by `|`, to run a subset.
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -6724,6 +6725,13 @@ const mutations = [
   { name: "decided: the oldest job is the deciding job", file: "src/core/review/base/SqliteBaseChecks.ts", from: "AND state IN ('green', 'red') ${NEWEST_FIRST} LIMIT 1`),", to: "AND state IN ('green', 'red') ORDER BY requested_at ASC, rowid ASC LIMIT 1`),", tests: ["src/core/review/base/SqliteBaseChecks.test.ts"] },
   { name: "decided: a job that ended cancelled is a deciding job", file: "src/core/review/base/SqliteBaseChecks.ts", from: "AND state IN ('green', 'red') ${NEWEST_FIRST} LIMIT 1`),", to: "AND state IN ('green', 'red', 'cancelled') ${NEWEST_FIRST} LIMIT 1`),", tests: ["src/core/review/base/SqliteBaseChecks.test.ts"] },
   { name: "decided: a pair without a deciding job has one", file: "src/core/review/base/SqliteBaseChecks.ts", from: "const row = this.one(this.sql.newestDecidedJob, commitId, policyHash);\n    return row === undefined ? {", to: "const row = this.one(this.sql.newestDecidedJob, commitId, policyHash);\n    return false ? {", tests: ["src/core/review/base/SqliteBaseChecks.test.ts"] },
+  { name: "w-workerdirs: a run that is alive is swept", file: "src/core/fixtures/workerDirs.ts", from: "if (!isProcessId(pid) || alive(pid)) continue;", to: "if (!isProcessId(pid)) continue;", tests: ["src/core/fixtures/workerDirs.test.ts"] },
+  { name: "w-workerdirs: a name without a usable pid is probed", file: "src/core/fixtures/workerDirs.ts", from: "if (!isProcessId(pid) || alive(pid)) continue;", to: "if (alive(pid)) continue;", tests: ["src/core/fixtures/workerDirs.test.ts"] },
+  { name: "w-workerdirs: a process of another user counts as dead", file: "src/core/fixtures/workerDirs.ts", from: "return (error as NodeJS.ErrnoException).code === 'EPERM';", to: "return false;", tests: ["src/core/fixtures/workerDirs.test.ts"] },
+  { name: "w-workerdirs: a probe that goes through counts as dead", file: "src/core/fixtures/workerDirs.ts", from: "kill(pid, 0);\n    return true;", to: "kill(pid, 0);\n    return false;", tests: ["src/core/fixtures/workerDirs.test.ts"] },
+  { name: "w-workerdirs: a directory that only ends like a worker directory is swept", file: "src/core/fixtures/workerDirs.ts", from: "const NAME = /^agide-test-worker-", to: "const NAME = /agide-test-worker-", tests: ["src/core/fixtures/workerDirs.test.ts"] },
+  { name: "w-workerdirs: the name of the directory has no pid", file: "src/core/fixtures/workerDirs.ts", from: "`agide-test-worker-${pid}-`", to: "'agide-test-worker-'", tests: ["src/core/fixtures/workerDirs.test.ts"] },
+  { name: "w-workerdirs: a directory that cannot be removed stops the sweep", file: "src/core/fixtures/workerDirs.ts", from: "} catch {\n      // A directory that cannot be removed stays for the next run and does not stop this one.\n    }", to: "} catch (error) {\n      throw error;\n    }", tests: ["src/core/fixtures/workerDirs.test.ts"] },
 ];
 
 const filter = process.argv[2];
@@ -6733,12 +6741,22 @@ const surviving = [];
 const broken = [];
 let current;
 
+// Each run of the tests gets a temporary directory of its own, so that a mutation of code that removes files reaches nothing but this one.
+const scratch = mkdtempSync(join(tmpdir(), 'agide-mutation-'));
+const removeScratch = () => {
+  try {
+    rmSync(scratch, { recursive: true, force: true });
+  } catch (error) {
+    console.warn(`could not remove ${scratch}: ${error.message}`);
+  }
+};
 const restore = () => {
   if (current) writeFileSync(current.path, current.original);
   current = undefined;
 };
 process.on('SIGINT', () => {
   restore();
+  removeScratch();
   process.exit(130);
 });
 
@@ -6754,7 +6772,7 @@ try {
     }
     current = { path, original };
     writeFileSync(path, original.replace(mutation.from, () => mutation.to));
-    const run = spawnSync('pnpm', ['exec', 'vitest', 'run', ...mutation.tests], { cwd: appDir, encoding: 'utf8' });
+    const run = spawnSync('pnpm', ['exec', 'vitest', 'run', ...mutation.tests], { cwd: appDir, encoding: 'utf8', env: { ...process.env, TMPDIR: scratch } });
     restore();
     const output = `${run.stdout}${run.stderr}`;
     // A suite that does not load (syntax error, missing import) is not a test noticing the change.
@@ -6765,6 +6783,7 @@ try {
   }
 } finally {
   restore();
+  removeScratch();
 }
 
 console.log(`\n${selected.length - surviving.length - broken.length} killed, ${surviving.length} survived, ${broken.length} skipped`);

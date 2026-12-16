@@ -1,15 +1,17 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { build } from 'vite';
 import { defineConfig } from 'vitest/config';
+import { makeWorkerDir, sweepDeadWorkerDirs } from './src/core/fixtures/workerDirs.ts';
 
 export default defineConfig({
   // Electron Vite bundles modulePath entries for Node workers in the application build.
   plugins: [{
     name: 'node-worker-module-path',
     async configureServer() {
-      const dir = mkdtempSync(join(tmpdir(), 'agide-test-worker-'));
+      // A killed run cannot remove its directory; the next run removes the directories of the runs that are gone.
+      sweepDeadWorkerDirs();
+      const dir = makeWorkerDir();
       process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
       await build({ configFile: false, logLevel: 'silent', build: {
         ssr: 'src/core/sessionrefs/quitScanWorker.ts', outDir: dir,
