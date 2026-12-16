@@ -9,7 +9,7 @@ import { removeTrees } from './tempTrees.ts';
 const NAME = /^agide-test-worker-(\d+)-[A-Za-z0-9]+$/;
 
 /** Signal 0 only probes. A process of another user counts as alive too. */
-export function isAlive(pid: number, kill: (pid: number, signal: 0) => unknown = process.kill.bind(process)): boolean {
+export function isAlive(pid: number, kill: (pid: number, signal: 0) => unknown = (target, signal) => process.kill(target, signal)): boolean {
   try {
     kill(pid, 0);
     return true;
