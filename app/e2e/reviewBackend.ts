@@ -37,7 +37,7 @@ export interface ReviewBackend {
   /** The base commit and the policy hash of every capture: the pair the base jobs and the base alert are about. */
   readonly baseCommit: string;
   readonly policyHash: string;
-  /** Queues a base job for the pair of the captures, as the swarm start, a merge, a capture or the user would. */
+  /** Queues a base job for the pair of the captures, as the swarm start, a capture or the user would. */
   requestBase(trigger?: BaseTrigger, options?: { readonly reports?: boolean }): BaseJobRecord;
   /** What `review_base_status` answers for the swarm: the pair of the captures with the verdict and the newest job. */
   baseStatus(): BaseStatusResult;

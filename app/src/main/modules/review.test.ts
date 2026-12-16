@@ -869,7 +869,7 @@ describe('review module in the real module graph', () => {
       });
     });
 
-    it('lets a capture wait for the job of its pair with the only check slot held by that job, runs no base of its own, and queues no job for the merge of an agent that ended', async () => {
+    it('lets a capture wait for the job of its pair with the only check slot held by that job, and runs no base of its own', async () => {
       const gate = join(taskBase, 'gate');
       const { repo, head } = baseRepository(['sh', '-c', `until test -f ${gate}; do sleep 0.05; done`]);
       app = await startAppModules({ dataDir: dir });
@@ -883,14 +883,10 @@ describe('review module in the real module graph', () => {
       const unit = await until(() => store.list({ swarmId })[0], 'the capture at the end of the agent');
       expect(store.checks(unit.id).some((check) => check.outcome !== 'running'), 'the check of the capture waits for the job').toBe(false);
       writeFileSync(gate, '');
-      const settled = await until(() => (['awaiting_human', 'accepted'].includes(store.get(unit.id)!.state) ? store.get(unit.id) : undefined), 'the pipeline');
+      await until(() => (['awaiting_human', 'accepted'].includes(store.get(unit.id)!.state) ? store.get(unit.id) : undefined), 'the pipeline');
       expect(store.checks(unit.id)[0]?.outcome, 'the check ran against the green base').toBe('passed');
       expect(seen.filter((entry) => entry.startsWith('base queued')), 'the capture asked for no job of its own').toHaveLength(1);
       expect(reached(seen, 'base cancelled'), 'the end of the swarm left the job that the check waited for').toBe(false);
-      expect(await invoke('review_accept', { changesetId: unit.id, expectedHash: settled.contentHash, expectedRung: settled.rung, withoutReviewer: true }), 'the user accepts').toMatchObject({ ok: true });
-      expect(await invoke('swarm_merge', { swarmId, dryRun: false }), 'the merge runs').toMatchObject({ ok: true, value: { merged: [{ agent: 'worker' }] } });
-      expect(await invoke('review_base_verdict', { repository: repo, base: unit.checkpointCommit }), 'an agent that ended gets no job for its merged checkpoint').toMatchObject({ ok: true, value: [] });
-      expect(seen.filter((entry) => entry.startsWith('base queued')), 'the merge queued no job').toHaveLength(1);
       expect(head, 'the job ran for the base of the swarm').toBe(unit.baseCommit);
     });
 

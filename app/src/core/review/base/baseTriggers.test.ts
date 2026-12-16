@@ -2,19 +2,18 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { removeTrees } from '../../fixtures/tempTrees';
 import { createRig, makeRepo, type ManagerRig } from '../../swarm/manager/testRig';
 import { ENDED_RUN_STATES, type SwarmCaller } from '../../swarm/types';
-import { captureFixture, changesetRecord, policySnapshot, sha1Of } from '../fakes/fixtures';
+import { policySnapshot, sha1Of } from '../fakes/fixtures';
 import { InMemorySwarmFacts } from '../fakes/fakes';
 import { reviewPolicySchema } from '../policy/schema';
-import { InMemoryChangesetStore } from '../store/InMemoryChangesetStore';
 import { InMemoryAgentRuntime } from '../../swarm/runtime/InMemoryAgentRuntime';
 import type { SessionId } from '../../session/types';
-import { BaseReleases, hasWorkingAgent, mergeRequests, swarmStartRequest, userJobOpen } from './baseTriggers';
+import { BaseReleases, hasWorkingAgent, swarmStartRequest, userJobOpen } from './baseTriggers';
 import type { BaseJobRecord, BaseVerdict } from './types';
 
 const WITH_CHECK = policySnapshot(reviewPolicySchema.parse({ version: 1, check: { command: ['pnpm', 'test'] } }), 'triggers');
 const NO_CHECK = policySnapshot(reviewPolicySchema.parse({ version: 1 }), 'triggers-none');
 
-function facts(agents: { name: string; workspace?: 'worktree' | 'readonly'; state?: 'running' | 'waiting' | 'done' | 'failed' | 'stopped' | 'interrupted' | 'queued' }[]): InMemorySwarmFacts {
+function facts(agents: { name: string; workspace?: 'worktree' | 'readonly' }[]): InMemorySwarmFacts {
   const swarm = new InMemorySwarmFacts();
   swarm.addFolder('folder');
   swarm.addSwarm('sw1', { folderId: 'folder' });
@@ -52,60 +51,6 @@ describe('the job of the start of a swarm', () => {
   it('asks for no job for a swarm without a repository', () => {
     const swarm = facts([{ name: 'worker' }]).swarm('sw1')!;
     expect(swarmStartRequest({ swarmId: 'sw1', view: { goal: swarm.goal, agents: swarm.agents }, commonDir: '/repo/.git', policy: WITH_CHECK }), 'no repository, no base').toBeUndefined();
-  });
-});
-
-describe('the jobs of a merge', () => {
-  function setup(state: Parameters<typeof facts>[0][number]['state']) {
-    const store = new InMemoryChangesetStore();
-    store.putPolicy(WITH_CHECK);
-    store.putPolicy(NO_CHECK);
-    const unit = changesetRecord({ ...captureFixture({ seed: 'merged', policyHash: WITH_CHECK.hash, agent: 'worker' }) });
-    store.insert(unit.changeset, unit.files, unit.hunks);
-    const swarm = facts([{ name: 'worker', ...(state === undefined ? {} : { state }) }]);
-    return { store, unit, swarm };
-  }
-  const merged = (id: string) => [{ agent: 'worker', changesetId: id, commit: sha1Of('squash') }];
-
-  it.each(['running', 'waiting'] as const)('asks for the merged checkpoint as the next base of an agent that is %s, with the policy of the changeset', (state) => {
-    const { store, unit, swarm } = setup(state);
-    expect(mergeRequests({ merged: merged(unit.changeset.id), store, facts: swarm }), 'one request for the checkpoint').toEqual([
-      { swarmId: 'sw1', commonDir: unit.changeset.commonDir, commitId: unit.changeset.checkpointCommit, policyHash: WITH_CHECK.hash, policy: WITH_CHECK.effective, trigger: 'merge' },
-    ]);
-  });
-
-  it.each(['done', 'failed', 'stopped', 'interrupted', 'queued'] as const)('asks for nothing for an agent that is %s', (state) => {
-    const { store, unit, swarm } = setup(state);
-    expect(mergeRequests({ merged: merged(unit.changeset.id), store, facts: swarm }), 'a capture asks when the agent works again').toEqual([]);
-  });
-
-  it('asks for nothing for a changeset that is gone, an agent that is gone, and a policy that is gone or has no check command', () => {
-    const { store, unit, swarm } = setup('running');
-    expect(mergeRequests({ merged: merged('cs_0000000000000000'), store, facts: swarm }), 'no changeset').toEqual([]);
-    expect(mergeRequests({ merged: merged(unit.changeset.id), store, facts: facts([{ name: 'someone-else', state: 'running' }]) }), 'no such agent in the swarm').toEqual([]);
-    expect(mergeRequests({ merged: merged(unit.changeset.id), store, facts: new InMemorySwarmFacts() }), 'no such swarm').toEqual([]);
-    const lonely = new InMemoryChangesetStore();
-    lonely.putPolicy(WITH_CHECK);
-    const other = changesetRecord({ ...captureFixture({ seed: 'no-policy', policyHash: WITH_CHECK.hash, agent: 'worker' }) });
-    lonely.insert(other.changeset, other.files, other.hunks);
-    expect(mergeRequests({ merged: merged(other.changeset.id), store: { get: (id) => lonely.get(id), policy: () => undefined }, facts: swarm }), 'no stored policy').toEqual([]);
-    const plain = new InMemoryChangesetStore();
-    plain.putPolicy(NO_CHECK);
-    const unchecked = changesetRecord({ ...captureFixture({ seed: 'no-check', policyHash: NO_CHECK.hash, agent: 'worker' }) });
-    plain.insert(unchecked.changeset, unchecked.files, unchecked.hunks);
-    expect(mergeRequests({ merged: merged(unchecked.changeset.id), store: plain, facts: swarm }), 'a policy without a check command').toEqual([]);
-  });
-
-  it('asks once for each merged changeset', () => {
-    const store = new InMemoryChangesetStore();
-    store.putPolicy(WITH_CHECK);
-    const ids = ['one', 'two'].map((name) => {
-      const unit = changesetRecord({ ...captureFixture({ seed: name, policyHash: WITH_CHECK.hash, agent: name }) });
-      store.insert(unit.changeset, unit.files, unit.hunks);
-      return unit.changeset.id;
-    });
-    const swarm = facts([{ name: 'one', state: 'running' }, { name: 'two', state: 'waiting' }]);
-    expect(mergeRequests({ merged: ids.map((id, index) => ({ agent: ['one', 'two'][index]!, changesetId: id, commit: sha1Of(id) })), store, facts: swarm }).map((request) => request.trigger), 'one request each').toEqual(['merge', 'merge']);
   });
 });
 

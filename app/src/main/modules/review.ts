@@ -8,7 +8,7 @@ import { enclosingSymbol } from '../../core/editor/symbols';
 import { checkDenyRead, claudeConfigPaths, CheckClones, CheckProcessSweep, GitCaptureService, ProcessCheckExecutor, resolveCheckEnvironment, SqliteCaptureState, sweepCheckLeftovers, systemProcessTable, userConfigPaths, type CheckEnvironment } from '../../core/review/capture/index';
 import { GitBlobReader } from '../../core/review/capture/blobReader';
 import { baseCommandHandlers } from '../../core/review/base/baseCommands';
-import { BaseReleases, ENDED_SWARM_STATES, hasWorkingAgent, mergeRequests, swarmStartRequest, userJobOpen } from '../../core/review/base/baseTriggers';
+import { BaseReleases, ENDED_SWARM_STATES, hasWorkingAgent, swarmStartRequest, userJobOpen } from '../../core/review/base/baseTriggers';
 import type { DecidedBase } from '../../core/review/base/decidedBase';
 import { guardedCommitResolver } from '../../core/review/base/commitResolver';
 import { SqliteBaseChecks } from '../../core/review/base/SqliteBaseChecks';
@@ -65,7 +65,7 @@ export interface ReviewServices {
   readonly rules?: RiskRules;
   readonly checks?: CheckExecutor;
   readonly reviewer?: ReviewerRuntime;
-  /** The base check jobs; a check waits for the job of its pair, and the launch hook, the merge trigger and the `review_base_*` commands use them. */
+  /** The base check jobs; a check waits for the job of its pair, and the launch hook and the `review_base_*` commands use them. */
   readonly bases?: BaseChecks & Partial<DecidedBase>;
 }
 
@@ -280,9 +280,7 @@ export function init(
   cleanups.push(
     swarm.setMergeHandler(async (input, caller) => {
       try {
-        const result = await manager.merge({ swarmId: input.swarmId, ...(input.target === undefined ? {} : { target: input.target }), exclude: input.exclude, dryRun: input.dryRun }, callerOf(caller));
-        if (input.dryRun !== true) for (const request of mergeRequests({ merged: result.merged, store, facts })) requestBase(request);
-        return result;
+        return await manager.merge({ swarmId: input.swarmId, ...(input.target === undefined ? {} : { target: input.target }), exclude: input.exclude, dryRun: input.dryRun }, callerOf(caller));
       } catch (error) {
         if (error instanceof ReviewError) throw new CommandError(error.code, error.message, error.details);
         throw error;

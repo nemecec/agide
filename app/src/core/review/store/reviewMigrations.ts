@@ -264,7 +264,7 @@ CREATE TABLE review_base_jobs (
   swarm_id TEXT NOT NULL,                      -- no foreign key: the job and its baseline outlive the swarm row
   commit_id TEXT NOT NULL,
   policy_hash TEXT NOT NULL,
-  trigger TEXT NOT NULL CHECK (trigger IN ('swarm_start', 'merge', 'capture', 'user')),
+  trigger TEXT NOT NULL CHECK (trigger IN ('swarm_start', 'capture', 'user')),
   state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'confirming', 'green', 'red', 'not_run', 'cancelled')),
   check_ids TEXT NOT NULL DEFAULT '[]',        -- JSON array of review_checks ids, in run order
   requested_at TEXT NOT NULL,

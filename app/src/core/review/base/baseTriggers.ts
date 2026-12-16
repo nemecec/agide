@@ -1,6 +1,6 @@
 import { ENDED_RUN_STATES, type AgentRunState, type SwarmEvent, type SwarmId, type SwarmState } from '../../swarm/types';
 import type { PolicySnapshot } from '../schemas';
-import type { ChangesetStore, ReviewSwarmFacts, ReviewSwarmView, SwarmMergeResult } from '../types';
+import type { ReviewSwarmFacts, ReviewSwarmView } from '../types';
 import type { BaseRequest, BaseVerdict } from './types';
 
 /**
@@ -12,24 +12,6 @@ export function swarmStartRequest(input: { readonly swarmId: SwarmId; readonly v
   if (view?.repository === undefined || commonDir === undefined || policy.effective.check === undefined) return undefined;
   if (!view.agents.some((agent) => agent.workspace === 'worktree')) return undefined;
   return { swarmId, commonDir, commitId: view.repository.baseCommit, policyHash: policy.hash, policy: policy.effective, trigger: 'swarm_start' };
-}
-
-/**
- * The jobs that a merge queues: the next base of each merged agent is its merged checkpoint. An agent that has ended
- * needs no job until a capture asks for one, so only an agent that is running or waiting gets one. The merge gate
- * requires every worktree agent to have ended, so through the merge of the module this function returns none.
- */
-export function mergeRequests(input: { readonly merged: SwarmMergeResult['merged']; readonly store: Pick<ChangesetStore, 'get' | 'policy'>; readonly facts: Pick<ReviewSwarmFacts, 'swarm'> }): BaseRequest[] {
-  const requests: BaseRequest[] = [];
-  for (const entry of input.merged) {
-    const changeset = input.store.get(entry.changesetId);
-    if (changeset === undefined) continue;
-    const agent = input.facts.swarm(changeset.swarmId)?.agents.find((candidate) => candidate.name === changeset.agent);
-    const policy = input.store.policy(changeset.policyHash)?.effective;
-    if ((agent?.state !== 'running' && agent?.state !== 'waiting') || policy?.check === undefined) continue;
-    requests.push({ swarmId: changeset.swarmId, commonDir: changeset.commonDir, commitId: changeset.checkpointCommit, policyHash: changeset.policyHash, policy, trigger: 'merge' });
-  }
-  return requests;
 }
 
 export const ENDED_SWARM_STATES: readonly SwarmState[] = ['done', 'failed', 'stopped'];

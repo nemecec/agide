@@ -150,7 +150,7 @@ describe('the base line', () => {
   });
 
   it('says queued, running and the confirming rerun for a job that is open', () => {
-    expect(line({ state: 'pending', job: { id: 'j', state: 'queued', trigger: 'merge', requestedAt: 't', endedAt: null } }), 'queued').toBe('Base check: queued. Started after a merge.');
+    expect(line({ state: 'pending', job: { id: 'j', state: 'queued', trigger: 'capture', requestedAt: 't', endedAt: null } }), 'queued').toBe('Base check: queued. Started by a capture.');
     expect(line({ state: 'pending' }), 'running').toContain('Base check: running.');
     expect(line({ state: 'pending', job: { id: 'j', state: 'confirming', trigger: 'user', requestedAt: 't', endedAt: null } }), 'confirming').toBe('Base check: red on its first run, running again to confirm. Started at your request.');
   });
@@ -166,7 +166,7 @@ describe('the base line', () => {
   });
 
   it('names what started the job', () => {
-    const trigger = (value: 'swarm_start' | 'merge' | 'capture' | 'user') => line({ state: 'green', job: { id: 'j', state: 'green', trigger: value, requestedAt: 't', endedAt: 't' } });
+    const trigger = (value: 'swarm_start' | 'capture' | 'user') => line({ state: 'green', job: { id: 'j', state: 'green', trigger: value, requestedAt: 't', endedAt: 't' } });
     expect(trigger('capture'), 'a capture').toContain('Started by a capture.');
     expect(trigger('user'), 'the user').toContain('Started at your request.');
   });

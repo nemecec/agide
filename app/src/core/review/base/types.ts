@@ -11,7 +11,7 @@ import type { CheckRecord } from '../schemas';
  * `describeBaseChecksContract` the suite every implementation passes.
  */
 
-export const BASE_TRIGGERS = ['swarm_start', 'merge', 'capture', 'user'] as const;
+export const BASE_TRIGGERS = ['swarm_start', 'capture', 'user'] as const;
 export type BaseTrigger = (typeof BASE_TRIGGERS)[number];
 
 export const BASE_JOB_STATES = ['queued', 'running', 'confirming', 'green', 'red', 'not_run', 'cancelled'] as const;

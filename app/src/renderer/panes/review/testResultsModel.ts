@@ -144,7 +144,6 @@ export const KNOWN_FAILURES_NOTE =
 
 const TRIGGER_WORDS: Readonly<Record<BaseTrigger, string>> = {
   swarm_start: 'Started when the swarm started.',
-  merge: 'Started after a merge.',
   capture: 'Started by a capture.',
   user: 'Started at your request.',
 };
