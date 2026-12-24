@@ -9,6 +9,8 @@ import type { NodeId } from '../tree/types';
  * - One URL per session: `http://127.0.0.1:<port>/mcp/<sessionId>`.
  * - One bearer token per session, random, at least 32 bytes, compared in constant time. The token must belong to
  *   the session in the URL path. A wrong or missing token gets 401 and no detail.
+ * - The token is checked on the headers, before the body is read, and again once the body is read; a request that
+ *   fails the second check gets 401, whatever its body holds, and none of its messages takes effect.
  * - A request that carries an `Origin` header gets 403 (the CLI sends none; browsers always do).
  * - A `Host` header other than `127.0.0.1:<port>`, `localhost:<port>` or a value the session's grant names gets 403
  *   (DNS rebinding).
@@ -16,14 +18,20 @@ import type { NodeId } from '../tree/types';
  *   command id, whose description is the command description and whose input schema is the zod schema as JSON
  *   Schema. A call runs `CommandRegistry.invoke` with `{ kind: 'mcp', sessionId, folderId }` from the grant.
  *   `ok: false` results come back as tool results with `isError: true`, never as protocol errors.
+ * - `tools/list` and every tool call check the token again when they are dispatched and take the folder and tool set
+ *   the grant has at that moment. A call whose token does not authenticate runs no command.
  * - The server name in the `--mcp-config` entry is `app`: names such as `claude-in-chrome` or `workspace` are
  *   reserved by the CLI and skipped.
  * - The folder scope protects against an agent's mistakes. It does not protect against an adversarial agent with
  *   shell access: the bearer token is in a 0600 file under the session directory, not in the process arguments, but a
  *   same-user process can still read that file, and a session can open the app database directly.
- * - Revoking a grant closes the session's open MCP transports; later requests with its token get 401.
+ * - Revoking or replacing a grant answers the session's open requests with 401 in place of their results, a request
+ *   whose body is uploading included, and later requests with its token get 401. A result that the SDK has handed to
+ *   the HTTP response by that moment stands as the reply.
  * - A tool call's `AbortSignal` (`CommandContext.signal`) ends on `notifications/cancelled` for its id from the same
- *   session, on the close of its HTTP response, on `revoke`, `abortCalls` and `stop`.
+ *   session on the same server (`app` or `agide-browser`), on `revoke`, a replaced grant, `abortCalls` and `stop`. The
+ *   close of a response aborts the calls of its request that have not returned. Calls that share a server and an id
+ *   are all aborted by one cancel. A call that its own body cancels never runs and gets no reply.
  */
 
 /** Access of one Claude session to the app MCP server. */
@@ -68,7 +76,7 @@ export interface AppMcpServer {
   /** Starts listening. Resolves with the port. Calling it twice returns the same port. */
   start(): Promise<{ port: number }>;
   stop(): Promise<void>;
-  /** Issues or replaces the grant of a session. Call before launching `claude` for that session. */
+  /** Issues or replaces the grant of a session; a replaced grant ends like a revoked one. Call before launching `claude` for that session. */
   grant(sessionId: SessionId, folderId: NodeId, options?: McpGrantOptions): McpGrant;
   /**
    * Sets the tool set of the session's grant, and of every grant issued for it later, until it is revoked. The

@@ -1,4 +1,4 @@
-import { request } from 'node:http';
+import { Agent, request, type ClientRequest } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { APP_MCP_TIMEOUT_MS } from '../inbox/askTypes';
 import { startHarness, textOf, type Harness } from './testHarness';
@@ -12,6 +12,50 @@ afterEach(() => h.close());
 const call = async (client: Awaited<ReturnType<Harness['connect']>>, name: string, args: Record<string, unknown> = {}) => {
   const result = await client.callTool({ name, arguments: args });
   return { isError: result.isError === true, text: textOf(result), json: () => JSON.parse(textOf(result)) as unknown };
+};
+
+const mcpHeaders = (token: string) => ({ Authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' });
+const rpcCall = (id: number | string, name: string, args: Record<string, unknown> = {}) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
+
+const replyTo = (req: ClientRequest): Promise<{ status: number; text: string }> =>
+  new Promise((resolve, reject) => {
+    req.on('error', reject);
+    req.on('response', (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8') }));
+    });
+  });
+
+/**
+ * Posts a request and holds its body back. Resolves on `100 Continue`, which Node sends in the turn in which the
+ * server runs its header checks. `answered` is the reply, which can come before the body. `send` uploads the body and
+ * resolves with the reply once the server has handled the body: a second request on the same socket has its answer.
+ */
+const holdUpload = async (grant: { url: string; token: string }, body: unknown) => {
+  const text = JSON.stringify(body);
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  const req = request(grant.url, { agent, method: 'POST', headers: { ...mcpHeaders(grant.token), 'content-length': Buffer.byteLength(text), expect: '100-continue' } });
+  const answered = replyTo(req);
+  await new Promise<void>((resolve, reject) => {
+    req.once('continue', resolve);
+    req.once('error', reject);
+  });
+  return {
+    answered,
+    send: async () => {
+      try {
+        req.end(text);
+        const next = request(grant.url, { agent });
+        next.end();
+        await replyTo(next);
+        expect(next.socket, 'the second request follows the upload on its socket').toBe(req.socket);
+        return await answered;
+      } finally {
+        agent.destroy();
+      }
+    },
+  };
 };
 
 describe('app MCP server', () => {
@@ -143,6 +187,12 @@ describe('app MCP server', () => {
     expect((await post(mine.url, `Bearer ${mine.token}`)).status, 'right token').toBe(200);
   });
 
+  it('refuses a wrong token on the headers, before the body arrives', async () => {
+    const upload = await holdUpload({ ...h.server.grant('s1', h.mine.id), token: 'wrong' }, rpcCall(1, 'ui_list_tree'));
+    expect((await upload.answered).status, 'the reply does not wait for the body').toBe(401);
+    await upload.send();
+  });
+
   it('rejects a request with an Origin header', async () => {
     const grant = h.server.grant('s1', h.mine.id);
     const response = await fetch(grant.url, {
@@ -224,25 +274,34 @@ describe('app MCP server', () => {
 describe('cancellation of tool calls', () => {
   let signals: Map<string, AbortSignal>;
   let release: (() => void)[];
+  let finish: Map<string, () => void>;
+  let registerWait: (id: string, mcpServer?: 'app' | 'agide-browser') => void;
 
   beforeEach(async () => {
     signals = new Map();
     release = [];
+    finish = new Map();
     const { z } = await import('zod');
-    h.registry.register({
-      id: 'wait_for_user',
-      title: 'Wait',
-      description: 'Holds the call until its signal aborts or the test releases it.',
-      input: z.strictObject({ tag: z.string() }),
-      ui: false,
-      mcp: true,
-      run: ({ tag }, { signal }) =>
-        new Promise<string>((resolve) => {
-          if (signal) signals.set(tag, signal);
-          signal?.addEventListener('abort', () => resolve(`aborted ${tag}`));
-          release.push(() => resolve(`released ${tag}`));
-        }),
-    });
+    registerWait = (id, mcpServer = 'app') => {
+      h.registry.register({
+        id,
+        title: 'Wait',
+        description: 'Holds the call until its signal aborts or the test releases it.',
+        input: z.strictObject({ tag: z.string() }),
+        ui: false,
+        mcp: true,
+        mcpServer,
+        run: ({ tag }, { signal }) =>
+          new Promise<string>((resolve) => {
+            if (signal) signals.set(tag, signal);
+            signal?.addEventListener('abort', () => resolve(`aborted ${tag}`));
+            const done = () => resolve(`released ${tag}`);
+            release.push(done);
+            finish.set(tag, done);
+          }),
+      });
+    };
+    registerWait('wait_for_user');
   });
 
   const post = (grant: { url: string; token: string }, body: unknown, init: RequestInit = {}): Promise<Response> =>
@@ -328,8 +387,9 @@ describe('cancellation of tool calls', () => {
     h.server.revoke('s1');
     expect(held('revoked').aborted, 'revoke aborts the session\'s calls').toBe(true);
     expect(held('stopped').aborted, 'the third call is still open').toBe(false);
-    await h.server.stop();
-    expect(held('stopped').aborted, 'stop aborts every call').toBe(true);
+    const stopping = h.server.stop();
+    expect(held('stopped').aborted, 'stop aborts every call before the connections close').toBe(true);
+    await stopping;
     await Promise.all(calls);
   });
 
@@ -337,10 +397,283 @@ describe('cancellation of tool calls', () => {
     const grant = h.server.grant('s1', h.mine.id);
     const response = await post(grant, [cancel(1), cancel(2)]);
     expect(response.status, 'a body of cancels needs no reply').toBe(202);
+    const earlier = post(grant, toolCall(99, 'earlier'));
+    await vi.waitFor(() => expect(signals.has('earlier'), 'the earlier call started').toBe(true));
     const pending = post(grant, [cancel(99), toolCall(5, 'mixed')]);
-    await vi.waitFor(() => expect(signals.has('mixed')).toBe(true));
+    await vi.waitFor(() => expect(signals.has('mixed'), 'the call of the mixed body started').toBe(true));
+    expect(held('earlier').aborted, 'the cancel of a mixed body reaches the call of another request').toBe(true);
     release.forEach((done) => done());
     expect((await pending).status, 'a mixed body is served').toBe(200);
+    await earlier;
+  });
+
+  it.each([
+    ['revoked', () => h.server.revoke('s1')],
+    ['replaced', () => void h.server.grant('s1', h.mine.id)],
+  ])('aborts the open calls of a session whose grant is %s and answers their requests with 401', async (_how, end) => {
+    registerWait('browser_wait', 'agide-browser');
+    const grant = h.server.grant('s1', h.mine.id);
+    const other = post(h.server.grant('s2', h.theirs.id), toolCall(1, 'other'));
+    const requests = [post(grant, toolCall(1, 'app')), post({ ...grant, url: `${grant.url}/browser` }, rpcCall(1, 'wait', { tag: 'browser' })), post(grant, [toolCall(2, 'two'), toolCall(3, 'three')])];
+    await vi.waitFor(() => expect(signals.size, 'the calls started').toBe(5));
+    end();
+    expect(['app', 'browser', 'two', 'three'].filter((tag) => !held(tag).aborted), 'no call of the session is left open').toEqual([]);
+    expect((await Promise.all(requests)).map((response) => response.status), 'the open requests are answered').toEqual([401, 401, 401]);
+    expect(held('other').aborted, 'the call of another session is open').toBe(false);
+    release.forEach((done) => done());
+    expect((await other).status, 'the other session gets its result').toBe(200);
+  });
+
+  it.each([
+    ['after', [toolCall(7, 'cancelled'), cancel(7)]],
+    ['before', [cancel(7), toolCall(7, 'cancelled')]],
+  ])('never runs a call that the same body cancels %s it', async (_where, body) => {
+    const grant = h.server.grant('s1', h.mine.id);
+    expect((await post(grant, body)).status, 'nothing is left to answer').toBe(202);
+    const pending = post(grant, [...body, toolCall('7', 'kept')]);
+    await vi.waitFor(() => expect(signals.has('kept'), 'the call with an id of another type started').toBe(true));
+    finish.get('kept')?.();
+    expect(await (await pending).json(), 'only the call that runs is answered').toMatchObject({ id: '7', result: { content: [{ text: 'released kept' }] } });
+    expect(signals.has('cancelled'), 'the cancelled call never started').toBe(false);
+  });
+
+  it('keeps the same id on the app and browser endpoints of a session apart', async () => {
+    registerWait('browser_wait', 'agide-browser');
+    const app = h.server.grant('s1', h.mine.id);
+    const browser = { url: `${app.url}/browser`, token: app.token };
+    const onApp = post(app, toolCall(0, 'app'));
+    await vi.waitFor(() => expect(signals.has('app'), 'the app call started').toBe(true));
+    const onBrowser = post(browser, rpcCall(0, 'wait', { tag: 'browser' }));
+    await vi.waitFor(() => expect(signals.has('browser'), 'the browser call started').toBe(true));
+    await post(browser, cancel(0));
+    expect(held('browser').aborted, 'the cancel reached the call of its endpoint').toBe(true);
+    expect(held('app').aborted, 'the call with the same id on the other endpoint is untouched').toBe(false);
+    await (await onBrowser).text();
+    await post(app, cancel(0));
+    expect(held('app').aborted, 'the other call is cancellable after the first one finished').toBe(true);
+    await onApp;
+  });
+
+  it.each([
+    ['a cancel of the id', async (grant: { url: string; token: string }) => void (await post(grant, cancel(3)))],
+    ['abortCalls', async () => h.server.abortCalls('s1')],
+    ['revoke', async () => h.server.revoke('s1')],
+    ['stop', () => h.server.stop()],
+  ])('keeps a live call reachable by %s after another call with its id finished', async (_how, end) => {
+    const grant = h.server.grant('s1', h.mine.id);
+    const first = post(grant, toolCall(3, 'first'));
+    await vi.waitFor(() => expect(signals.has('first'), 'the first call started').toBe(true));
+    const second = post(grant, toolCall(3, 'second')).catch(() => undefined);
+    await vi.waitFor(() => expect(signals.has('second'), 'the second call started').toBe(true));
+    finish.get('first')?.();
+    await (await first).text();
+    expect(held('second').aborted, 'the second call is open after the first one finished').toBe(false);
+    await end(grant);
+    expect(held('second').aborted, 'the second call is reached').toBe(true);
+    await h.server.stop();
+    await second;
+  });
+
+  it('aborts every live call that has the cancelled id', async () => {
+    const grant = h.server.grant('s1', h.mine.id);
+    const calls = [post(grant, toolCall(3, 'one')), post(grant, toolCall(3, 'two'))];
+    await vi.waitFor(() => expect(signals.size, 'both calls started').toBe(2));
+    await post(grant, cancel(3));
+    expect([held('one').aborted, held('two').aborted], 'a cancel aborts both').toEqual([true, true]);
+    await Promise.all(calls);
+  });
+
+  it('aborts a call that has not returned when its response ends with another call of the same id', async () => {
+    const grant = h.server.grant('s1', h.mine.id);
+    const batch = post(grant, [toolCall(3, 'first'), toolCall(3, 'second')]);
+    await vi.waitFor(() => expect(signals.size, 'both calls started').toBe(2));
+    finish.get('first')?.();
+    await (await batch).text();
+    await vi.waitFor(() => expect(held('second').aborted, 'the close of the response aborts the call that runs on').toBe(true));
+    expect(held('first').aborted, 'the call that returned is not aborted').toBe(false);
+  });
+
+  it.each([
+    ['abortCalls', async () => h.server.abortCalls('s1')],
+    ['a cancel of its id', async (grant: { url: string; token: string }) => void (await post(grant, cancel(4)))],
+  ])('does not abort a call that has returned on a later %s', async (_how, end) => {
+    const grant = h.server.grant('s1', h.mine.id);
+    const pending = post(grant, toolCall(4, 'returned'));
+    await vi.waitFor(() => expect(signals.has('returned'), 'the call started').toBe(true));
+    finish.get('returned')?.();
+    await (await pending).text();
+    await end(grant);
+    expect(held('returned').aborted, 'a call that returned is not reached').toBe(false);
+  });
+
+  it('cancels no call of the present grant for a cancel whose token was replaced while its body uploads', async () => {
+    const upload = await holdUpload(h.server.grant('s1', h.mine.id), cancel(7));
+    const pending = post(h.server.grant('s1', h.mine.id), toolCall(7, 'a'));
+    await vi.waitFor(() => expect(signals.has('a'), 'the call started').toBe(true));
+    expect((await upload.send()).status, 'the replaced token is refused after the body').toBe(401);
+    expect(held('a').aborted, 'the refused cancel aborted nothing').toBe(false);
+    release.forEach((done) => done());
+    await pending;
+  });
+});
+
+describe('a grant that changes before a request acts', () => {
+  let ran: string[];
+
+  beforeEach(async () => {
+    ran = [];
+    const { z } = await import('zod');
+    const register = (id: string, run: (folderId: string) => void) =>
+      h.registry.register({
+        id,
+        title: id,
+        description: 'Records the folder of its caller.',
+        input: z.strictObject({}),
+        ui: false,
+        mcp: true,
+        run: (_input, { caller }) => {
+          const folderId = caller.kind === 'mcp' ? caller.folderId : '';
+          ran.push(id);
+          run(folderId);
+          return folderId;
+        },
+      });
+    register('test_note_folder', () => undefined);
+    register('test_move_scope', () => h.server.rescope('s1', h.theirs.id));
+    register('test_replace_grant', () => void h.server.grant('s1', h.mine.id));
+    register('test_narrow_tools', () => h.server.declareToolSet('s1', 'reviewer'));
+    register('test_revoke_grant', () => h.server.revoke('s1'));
+  });
+
+  const resultOf = (reply: { text: string }) => (JSON.parse(reply.text) as { result: unknown }).result;
+
+  it.each([
+    ['revoked', () => h.server.revoke('s1')],
+    ['replaced', () => void h.server.grant('s1', h.mine.id)],
+  ])('answers 401 at once and runs nothing when the grant is %s while the body uploads', async (_how, change) => {
+    const upload = await holdUpload(h.server.grant('s1', h.mine.id), rpcCall(1, 'test_note_folder'));
+    change();
+    expect((await upload.answered).status, 'the request is refused while its body is open').toBe(401);
+    await upload.send();
+    expect(ran, 'no command ran once the body arrived').toEqual([]);
+  });
+
+  it.each([
+    ['is not JSON', 'end', '{'],
+    ['is too large', 'data', 'x'.repeat(1_000_001)],
+  ])('answers 401 when the grant is revoked in the turn in which a body arrives that %s', async (_what, event, body) => {
+    const grant = h.server.grant('s1', h.mine.id);
+    let left = body.length;
+    h.server.addRoute({
+      matches: (req) => {
+        req.on('data', (chunk: Buffer) => (left -= chunk.length));
+        req.on(event, () => {
+          if (left === 0) h.server.revoke('s1');
+        });
+        return false;
+      },
+      handle: () => Promise.resolve(),
+    });
+    const response = await fetch(grant.url, { method: 'POST', headers: mcpHeaders(grant.token), body });
+    expect(response.status, 'the void token decides the reply, not the body').toBe(401);
+  });
+
+  it('runs a call in the folder the grant has when the body is read', async () => {
+    const upload = await holdUpload(h.server.grant('s1', h.mine.id), rpcCall(1, 'test_note_folder'));
+    h.server.rescope('s1', h.theirs.id);
+    expect(textOf(resultOf(await upload.send())), 'the folder after the rescope').toBe(h.theirs.id);
+  });
+
+  it('refuses a tool outside the tool set declared while the body uploads', async () => {
+    const upload = await holdUpload(h.server.grant('s1', h.mine.id), rpcCall(1, 'test_note_folder'));
+    h.server.declareToolSet('s1', 'reviewer');
+    expect(textOf(resultOf(await upload.send())), 'the tool is not in the new set').toMatch(/^not_found/);
+    expect(ran, 'no command ran').toEqual([]);
+  });
+
+  it('lists the tools of the tool set declared while the body uploads', async () => {
+    const upload = await holdUpload(h.server.grant('s1', h.mine.id), { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    h.server.declareToolSet('s1', 'reviewer');
+    const { tools } = resultOf(await upload.send()) as { tools: { name: string }[] };
+    expect(tools.map((tool) => tool.name), 'a tool outside the new set is not listed').not.toContain('test_note_folder');
+  });
+
+  it('writes one reply when the grant ends at any moment after a call returned', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { z } = await import('zod');
+    h.registry.register({
+      id: 'test_revoke_later',
+      title: 'Revoke later',
+      description: 'Returns, then revokes the grant after the given number of microtasks.',
+      input: z.strictObject({ microtasks: z.number() }),
+      ui: false,
+      mcp: true,
+      run: ({ microtasks }) => {
+        void (async () => {
+          for (let i = 0; i < microtasks; i += 1) await undefined;
+          h.server.revoke('s1');
+        })();
+        return 'done';
+      },
+    });
+    const statuses = new Set<number>();
+    for (let microtasks = 0; microtasks < 40; microtasks += 1) {
+      const grant = h.server.grant('s1', h.mine.id);
+      const response = await fetch(grant.url, { method: 'POST', headers: mcpHeaders(grant.token), body: JSON.stringify(rpcCall(1, 'test_revoke_later', { microtasks })) });
+      await response.text();
+      statuses.add(response.status);
+    }
+    const logged = errors.mock.calls.map(([error]) => String(error));
+    errors.mockRestore();
+    expect([...statuses].sort(), 'an early end refuses the call, a late one leaves its result').toEqual([200, 401]);
+    expect(logged, 'no second reply is attempted').toEqual([]);
+  });
+
+  const listTools = { jsonrpc: '2.0', id: 2, method: 'tools/list' };
+  const postBatch = (grant: { url: string; token: string }, first: string, second: unknown = rpcCall(2, 'test_note_folder')) =>
+    fetch(grant.url, { method: 'POST', headers: mcpHeaders(grant.token), body: JSON.stringify([rpcCall(1, first), second]) });
+  const secondOf = async (response: Response) =>
+    ((await response.json()) as { id: number; result?: { isError?: boolean; tools?: { name: string }[] } }[]).find((reply) => reply.id === 2)?.result;
+
+  it('runs a later call of a batch in the folder an earlier call moved the grant to', async () => {
+    const second = await secondOf(await postBatch(h.server.grant('s1', h.mine.id), 'test_move_scope'));
+    expect(textOf(second), 'the folder after the rescope').toBe(h.theirs.id);
+  });
+
+  it.each([
+    ['replaced', 'test_replace_grant'],
+    ['revoked', 'test_revoke_grant'],
+  ])('answers 401 and runs nothing more of a batch whose grant an earlier call %s', async (_how, first) => {
+    expect((await postBatch(h.server.grant('s1', h.mine.id), first)).status, 'the request is refused').toBe(401);
+    expect(ran, 'only the first command ran').toEqual([first]);
+  });
+
+  it('lists the tool set an earlier call of a batch narrowed the grant to', async () => {
+    const second = await secondOf(await postBatch(h.server.grant('s1', h.mine.id), 'test_narrow_tools', listTools));
+    expect(ran, 'the first command ran').toEqual(['test_narrow_tools']);
+    expect(second?.tools?.map((tool) => tool.name), 'a tool outside the new set is not listed').not.toContain('test_note_folder');
+  });
+});
+
+describe('the tool set of a grant', () => {
+  beforeEach(async () => {
+    const { z } = await import('zod');
+    h.registry.register({ id: 'test_reviewer_only', title: 'Report', description: 'Reports.', input: z.strictObject({}), ui: false, mcp: true, toolSets: ['reviewer'], run: () => 'reported' });
+  });
+
+  it('keeps a tool of another set out of the list and refuses its call', async () => {
+    const client = await h.connect(h.server.grant('s1', h.mine.id));
+    const names = (await client.listTools()).tools.map((tool) => tool.name);
+    expect(names, 'the default set is listed').toContain('ui_create_folder');
+    expect(names, 'the tool of the reviewer set is not listed').not.toContain('test_reviewer_only');
+    expect((await call(client, 'test_reviewer_only')).text, 'its call finds no command').toMatch(/^not_found/);
+  });
+
+  it('lists and runs only the tools of the set the grant names', async () => {
+    const client = await h.connect(h.server.grant('s1', h.mine.id, { toolSet: 'reviewer' }));
+    expect((await client.listTools()).tools.map((tool) => tool.name), 'the reviewer set is listed alone').toEqual(['test_reviewer_only']);
+    expect((await call(client, 'test_reviewer_only')).text, 'its tool runs').toBe('reported');
+    expect((await call(client, 'ui_create_folder', { title: 'x' })).text, 'a tool of the default set finds no command').toMatch(/^not_found/);
   });
 });
 
