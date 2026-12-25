@@ -1,6 +1,6 @@
 # 0015 Composable, user-assembled UI
 
-Status: proposed (requirement stated by the user; weight and design await confirmation)
+Status: accepted as a requirement (stated by the user, weight 3 set in 0025). The design is 0020. Open: the user's confirmation of the design
 Date: 2026-11-17
 Decided by: Neeme (idea); the design direction is an agent proposal
 Amends: 0002, 0008 (adds R20)
@@ -13,7 +13,7 @@ The records already hold the substrate: the surface interface and the single com
 
 ## Decision
 
-- R20 Composable UI. Weight 3 is proposed.
+- R20 Composable UI. Weight 3 (0025).
   - The building block kinds are few and defined: surface types, panes, commands, data sources and policies.
   - Blocks communicate through three channels only: the command registry, the typed event bus, and a shared context (current node, selected object). Each block declares in a manifest the commands it provides, the events it emits and consumes, and the context it reads.
   - A declarative, versioned layout file assembles panes, block references, properties and bindings. Direct manipulation in the UI writes the same file.
@@ -27,4 +27,4 @@ The records already hold the substrate: the surface interface and the single com
 - Milestone 1 keeps its fixed two-pane layout. Milestone 2 starts with the block model and layout format in a design record before the browser surface and review views.
 - The greenfield estimate grows. A rough guess is 15 to 25 working days, partly replacing surface plumbing already estimated; low confidence until the design record exists.
 - The base decision is unchanged: the greenfield base was chosen for the same reason, a fork's core would have to carry this model.
-- Open questions for the design record: block API stability and layout migrations, sandbox and permission model for code blocks, whether blocks can ship as Claude plugins and reuse the marketplace (R7), and how the shared context relates to observation scoping (R13).
+- Questions that 0020 answers: block API stability and layout migrations, sandbox and permission model for code blocks, whether blocks can ship as Claude plugins and reuse the marketplace (R7), and how the shared context relates to observation scoping (R13).

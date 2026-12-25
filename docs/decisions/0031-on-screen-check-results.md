@@ -136,7 +136,7 @@ The fix step changed renderer components and styles, the agent tally in `src/cor
 
 | Id | Open part | Question |
 |---|---|---|
-| R-01 | No Allow or Deny on the approval card | Waits for the `http` hook transport (0030, milestone 4 item 1). Is "Answer in session" enough until then? |
+| R-01 | Closed by milestone 6 (0043 section 4.2): the card answers an approval that the app holds, and the others offer "Open session to answer" | None |
 | R-03, R-24 | A session whose last turn failed is not marked; tree rows show no busy, idle or failed chip | Should the tree show a status per session, and from which feed? |
 | R-12 | Tab does not reach every dock group, the inbox tab or the rail (dockview owns the order) | Roving focus across groups, or keyboard shortcuts per group? |
 | R-15 | The task dialog's parent folder comes from the right-clicked row | Should it come from the selected row? |
@@ -144,7 +144,7 @@ The fix step changed renderer components and styles, the agent tally in `src/cor
 | R-17 | Folder rollup above the profile total; shares sum to 103 % | Compute rollups and the total over one window, and force shares to sum to 100? |
 | R-19 | Start stays enabled after a failure; the error names `AGIDE_CLAUDE_BIN` | Check for the binary when the dialog opens, and write a profile setting from "Choose claude binary…"? |
 | R-20 | The Layout select reads "Custom" while the invalid-file notice is up | A layout manager change; wanted? |
-| R-21 | The setup card sits low on the right | Move setup into the main area as a first-run screen? |
+| R-21 | Closed by 0052: setup is a folder of step leaves in the tree, and the card is removed | None |
 | R-22 | Ring as the selection marker; the unexplained dot on rail buttons | Should the running dot become a text label or go? |
 | R-25 | Tree retention settings in the history pane; no session or parent column | Move retention to the settings panel? |
 | R-29 | No folder picker | Needs a main-process dialog command; wanted in milestone 4? |

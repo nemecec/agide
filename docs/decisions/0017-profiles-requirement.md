@@ -1,6 +1,6 @@
 # 0017 Top-level profiles
 
-Status: proposed (requirement stated by the user; weight and design await confirmation)
+Status: accepted as a requirement (stated by the user, weight 3 set in 0025); built as designed in 0022, with the profile setup of 0052, which the user accepted. Amended by 0051 section 10 (the import log and the list of places). Open: the user's confirmation of the rest of 0022
 Date: 2026-11-17
 Decided by: Neeme (idea); the design direction is an agent proposal
 Amends: 0008 (adds R22)
@@ -11,7 +11,7 @@ The user wants top-level profiles that separate Claude subscriptions, browser co
 
 ## Decision
 
-- R22 Profiles. Weight 3 is proposed. A profile is the top-level isolation boundary. It owns:
+- R22 Profiles. Weight 3 (0025). A profile is the top-level isolation boundary. It owns:
   - its own data directory (tree store, inbox, tasks, layouts, review records);
   - its own Claude configuration directory, so the login, subscription, connectors, skills, plugins and transcripts are separate;
   - its own browser session partitions, so cookies and logins for Jira, Slack, GitHub and Notion are separate;

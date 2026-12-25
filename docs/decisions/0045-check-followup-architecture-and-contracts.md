@@ -630,12 +630,12 @@ The ownership audit walked every builder row of section 5 against the files it e
 | w-reports | no edit outside `reports/**` | none needed |
 | i-checks | `reports`, `compare` and `computeBaseline` wiring in the module | i-checks, after w-base, as in section 5 |
 
-Decided without a question to the user: the reviewer never accepts over a lowered known-failures reason (above). Not built and not a seam gap: the baseline run of a swarm start shares check slots with checkpoint runs, which `InMemoryBaseChecks` does not model, so the slot sharing is tested in `capture/baseSeam.test.ts` by w-base.
+Decided by the user on 2026-12-02 (section 12, question 7 of section 11): the reviewer never accepts over a lowered known-failures reason (above). Not built and not a seam gap: the baseline run of a swarm start shares check slots with checkpoint runs, which `InMemoryBaseChecks` does not model, so the slot sharing is tested in `capture/baseSeam.test.ts` by w-base.
 
 ## Consequences
 
-- 0040 gains, when next revised: the base job (section 6, "Base comparison"), the report reading and its limits (section 6, a new bullet), the new reasons in section 7.2, the policy fields in section 8.2, the alert actions in section 12, the test sets on the card in section 13 and in the send-back in section 14, and the rows of section 7 above in section 17.
-- 0042's zero-test row is answered by sections 3.8 and 4.5 once built; the process sweep row stays open after merges.
+- 0040 is amended by this record: the base job and the test reports in section 6, the reasons in section 7.2, the policy fields in sections 8.2 and 8.4, the alerts in section 12, the test sets on the card in section 13 and in the send-back in section 14, and the rows of section 7 above in section 17.
+- 0042's zero-test row is closed by sections 3.8, 4.5 and 4.2; the process sweep row stays open after merges.
 - 0037 gains `purpose` on a swarm definition.
 - 0041's contract list grows by the files of c-checks; `docs/parity.md` lists the new commands.
 - The application gains one direct dependency, saxes 6.0.0 (question 3, answered yes).

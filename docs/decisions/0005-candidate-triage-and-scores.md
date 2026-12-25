@@ -1,6 +1,6 @@
 # 0005 Candidate triage and scores
 
-Status: proposed
+Status: proposed; input of 0007, whose base the user accepted on 2026-11-17 (0012). No record asks the user to confirm the scores
 Date: 2026-11-17
 Inputs: `notes/reports/*.json`, `notes/reviews/vscode.json`, the reviews of this run (superset, emdash, nimbalyst, greenfield libraries, surfaces research, surfaces candidates, probes), `notes/triage-*.md`, `notes/greenfield-and-libraries.md`, `notes/surfaces-candidates.md`, `notes/surfaces-and-browser.md`, `probes/RESULTS.md`; for R16 to R19 `notes/swarm-visibility.md`, `notes/collaboration-tooling.md`, `notes/swarm-orchestration.md`, `notes/review-features-candidates.md`, `notes/review-ladder-design.md` and their independent reviews
 Updated: 2026-11-17, R16 to R19 rows added after review
@@ -140,8 +140,8 @@ Confidence is low for every R17 to R19 effort and for superset R16. The R19 fork
 | Nimbalyst R13 and the triage note's "PTY CLI path exists" | 2 / 8 | 1 / 10 to 12; how a PTY session gets context is unchecked | review value used, low confidence |
 | Emdash and superset R5 | 3 | 3 only if in-app review submission is out of scope | 3 used under the stated reading |
 | Greenfield R5 extra day for safe PR launch | not listed | added to greenfield | moved to the shared row for every base |
-| Probe: `defaultMode auto` applies under `--setting-sources user` | stated as cause | cause not isolated | no control run; the headless docs say `-p` starts in Manual mode when nothing sets a mode, which supports the report (0004). Design unaffected (mode is always set) |
-| Probe: PTY approval through the hook | allow and deny in both paths | only allow for an MCP tool tested in the PTY | open, test in stage 2 |
+| Probe: `defaultMode auto` applies under `--setting-sources user` | stated as cause | cause not isolated | closed by P37 (0039): a `defaultMode` in the user settings applies to `-p` runs without `--permission-mode`, which supports the report. Design unaffected (mode is always set) |
+| Probe: PTY approval through the hook | allow and deny in both paths | only allow for an MCP tool tested in the PTY | closed by P6 (0014): allow and deny work in the PTY for Bash, Edit and an MCP tool |
 | VS Code R7 connector evidence | docs only | P2 PTY pass covers it | resolved in favour of the report's score |
 | Slack rate-limit date for existing installs | March 2026 per an FAQ | cited changelog says existing installs are not affected | FAQ not cited; statement dropped |
 | R16 weight in `notes/swarm-visibility.md` | 2 | 0008 sets 3 | 0008 applies; note corrected |
@@ -150,7 +150,7 @@ Confidence is low for every R17 to R19 effort and for superset R16. The R19 fork
 | Greenfield R17 and R19 efforts | 15 and 24 | 16 to 17 and 28 to 30 | 17 and 29 used (upper half, since the review found missing rows) |
 | R19 0008 cap on forks | caps every fork at 1 | applies only to vscode | review applied; fork R19 scores of 1 are effort judgements |
 | Emdash R17 effort | 16 | 18, and score 1 because the effort exceeds greenfield's 17 | 18 used. The work items in `notes/collaboration-tooling.md` sum to 17, equal to greenfield; at 17 the emdash total in 0007 is 164 and its ratio stays 0.98 |
-| `--strict-mcp-config` and claude.ai connectors | drops them (`probes/RESULTS.md`) | `p2_report_listing.json` proves nothing; the re-run that shows it is not stored | stored logs of other runs support it without a controlled comparison (0004) |
+| `--strict-mcp-config` and claude.ai connectors | drops them (`probes/RESULTS.md`) | `p2_report_listing.json` proves nothing; the re-run that shows it is not stored | closed by P9b (0014): the controlled comparison shows that the flag drops the connectors |
 | 0002 cap on R12 applied to greenfield | not raised | not raised | under the reading "does not host a browser tab as a tree leaf today" greenfield has nothing today and would also score 1; 2 / 8 is kept, and 0007 carries the other value as a sensitivity row |
 
 ## Consequences

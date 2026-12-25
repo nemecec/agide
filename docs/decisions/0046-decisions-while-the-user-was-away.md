@@ -52,9 +52,9 @@ The scope is limited to one note, one session and one process life; the `none` s
 
 Revisions, proposals and links cascade with the note, so a removed inline note is gone for good (a file note's file stays). The card shows titles only, and an agent can set titles through the tree rename tool, so an irreversible action would be approved on text the requester controls. Safe default decided: on an allowed `note.remove`, the app stores the last text, title, folder and session of each removed inline note for 30 days (a setting), restorable as a new note from the resolved request's card (UI only). The card lists per note the size, who created it and the last change time, and says that the copy is kept for 30 days. `access_decide` for a removal carries what the card showed (ids, titles, revisions) and answers `refused` with a refreshed card when any of it changed. Estimate: 0.25 to 0.5 day in the notes builder and the card. The user's own removals keep today's behaviour until the user decides on a trash.
 
-## Changes still to apply to the records
+## Changes that follow for the records
 
-These follow from the decisions and belong in the contract step of each record. The builder brief of c-m6 and c-notes must apply them first; the text of 0043 and 0044 is not changed yet beyond a pointer to this record.
+These follow from the decisions and belong in the contract step of each record. The contracts steps c-m6 and c-notes applied them (the paragraph after the lists).
 
 0043:
 1. Section 4.1, the later-hardening bullet and the `hookDelivery` bullet: the real-CLI test of the hooks builder runs the three checks of decision 1, the launch writes the port form or the host form from the result, and the result is recorded in section 10. Section 6 (real Claude) and the mutation for the `127.0.0.1` entry follow the form written.
@@ -70,7 +70,7 @@ These follow from the decisions and belong in the contract step of each record. 
 9. Section 4.2 (last bullet), section 4.4 (removal paragraph), section 7 (the row about rewriting or deleting a note) and section 13 question 3: replace "their history goes with them" with the recovery copy, the restore action, the card facts and the changed-since check of decision 6; add the table to notes migration 1 and the setting to section 4.12; add contract cases (restore, prune after 30 days, a rename between card and decision answers `refused`).
 10. Section 13: close questions 1 and 2 as accepted and question 3 as decided by decision 6.
 
-Applied by the contracts step c-m6 on 2026-11-28: items 1 to 5 (the changes to 0043). Applied by the contracts step c-notes on 2026-11-28: items 6 to 10 (the changes to 0044), and the rule of the third finding below (while a mount's agent access is off only the lexical refusals run before the request), which awaits the user's review.
+Applied by the contracts step c-m6 on 2026-11-28: items 1 to 5 (the changes to 0043). Applied by the contracts step c-notes on 2026-11-28: items 6 to 10 (the changes to 0044), and the rule of the third finding below (while a mount's agent access is off only the lexical refusals run before the request), which the user accepted on 2026-12-02.
 
 ## Findings outside the six questions
 
@@ -84,7 +84,7 @@ Applied by the contracts step c-m6 on 2026-11-28: items 1 to 5 (the changes to 0
 2. The wider scope of the accepted write race (decision 4 and the finding on C7).
 3. A confirm on the user's own removal of note leaves.
 4. The design pass for the existence oracle with mount access off.
-5. A separate matter in the sandbox hardening of the confined check: the ninth pass (together with the uncommitted eighth) fixed both majors of the eighth review, but its review found one major and six minors, so it is not committed. The registry of agent-writable directories grows without bound and each program start costs more with every row, and a session opened in the home directory excludes the sandbox tools for the life of the profile database. A tenth, narrow pass with a fresh review is recommended; the findings and the plan are in the status notes of the coordinator and in `docs/measurements/check-clone-fix.md`.
+5. A separate matter in the sandbox hardening of the confined check: the ninth pass (together with the uncommitted eighth) fixed both majors of the eighth review, but its review found one major and six minors, so it is not committed. The registry of agent-writable directories grows without bound and each program start costs more with every row, and a session opened in the home directory excludes the sandbox tools for the life of the profile database. A tenth, narrow pass with a fresh review is recommended; the findings and the plan are in the status notes of the coordinator and in `docs/measurements/check-clone-fix.md`. Done: the tenth and the eleventh pass are committed (2026-11-28) and reviewed, and the minors of the eleventh review are closed (2026-12-15).
 
 ## The user's review (2026-12-02)
 

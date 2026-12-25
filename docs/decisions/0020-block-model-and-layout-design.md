@@ -1,6 +1,6 @@
 # 0020 Block model and layout: design
 
-Status: proposed
+Status: proposed; the first slice, without its real-Claude layout script, and the first-party panes are built (0024, 0030, 0039, 0042, 0043). The parts that wait are listed under "Consequences". Open: the user's confirmation (0025)
 Date: 2026-11-17
 Decided by: spike agents, pending user confirmation
 Inputs: 0004, 0006, 0010, 0012, 0013, 0014, 0015 (R20), 0016 (R21), 0017 (R22), 0018 (R23), 0019 (R24), `notes/blocks-prior-art.md`, `app/src/core/commands/types.ts`, `app/src/core/events/EventBus.ts`, `app/src/core/surfaces/types.ts`
@@ -296,8 +296,8 @@ Waits:
 - Code blocks: the `agide-block:` protocol, both sandbox tiers, the bridge with grant enforcement, the pre-install listing, `block_scaffold` and `block_submit`.
 - Plugin discovery and install through `claude plugin` (the `list` output format and the cache location under a custom `CLAUDE_CONFIG_DIR` are not verified).
 - Compositions and templates, derived data sources, composite commands, policies as blocks, `when` expressions, floating groups and popout windows, third-party events, `context_get` and the context lines of the observation digest (with the observation slice).
-- The inbox, agent roster, usage and review panes and the "Supervisor" preset, built as blocks when their modules exist.
-- The ladder integration for blocks, which needs the review slice of 0010.
+- The "Supervisor" preset. The inbox, agent history, usage and review panes are built as first-party blocks (`renderer/panes/paneComponents.tsx`).
+- The ladder integration for blocks, which comes with the code blocks. The review slice of 0010 is built (0042).
 
 ### Other consequences
 
@@ -306,4 +306,4 @@ Waits:
 - The usage views of 0019 and the inbox views of 0016 are panes over data sources; their modules expose data sources from the start.
 - The parity check of 0013 covers the new tools without change. Context writes from the UI that have no command (a click in the tree) go through `ui_focus_node` or a new command, so the agent has the same action.
 - A rough guess for the first slice is 4 to 6 working days in 0005 units, inside the 15 to 25 days of 0015; low confidence.
-- Not verified: dockview in this app (React 19.3.1, the serialization round trip, drag over a native view); whether Electron puts an opaque-origin iframe from a custom protocol in a separate renderer process; how a CSP with `'self'` resolves in an opaque-origin frame served from a custom scheme, and which `protocol.registerSchemesAsPrivileged` options the scheme needs; `webContents.capturePage` with a rectangle on a window that holds `WebContentsView` children (the Electron docs describe a capture of one page, so child views may need their own captures); a Claude plugin install with the sidecar from each marketplace source type; how Agide lists installed plugins per profile.
+- Not verified: whether Electron puts an opaque-origin iframe from a custom protocol in a separate renderer process; how a CSP with `'self'` resolves in an opaque-origin frame served from a custom scheme, and which `protocol.registerSchemesAsPrivileged` options the scheme needs; a Claude plugin install with the sidecar from each marketplace source type; how Agide lists installed plugins per profile.

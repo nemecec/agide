@@ -1,6 +1,6 @@
 # 0027 Agent nodes and usage: design
 
-Status: proposed
+Status: proposed; built in milestone 3 (results and gaps in 0030), with app-started agents in milestone 4 (0038, 0039). Not built: the buttons for the actions of a usage alert (`usage_pause`, `usage_stop` and `usage_alert_action` have no caller in the renderer). Amended by 0037 and 0039. Open: the user's confirmation
 Date: 2026-11-17
 Proposed by: spike agents, pending user confirmation
 Inputs: 0004 (amended by 0014 and 0024), 0009, 0011, 0012, 0013, 0017, 0019, 0020, 0021, 0022, 0023, 0024, 0025; `notes/swarm-visibility.md`, `notes/probes-m2.md` (P11, P12, P13), `probes/RESULTS.md`, `probes/out/p5_*`, `probes/out/p13_report.json`, `probes/hooks/statusline_capture.py`; the session code in `app/src/core/session` (`hooks.ts`, `HookInbox.ts`, `status.ts`, `types.ts`, `launchArgs.ts`, `PtySessionService.ts`, `SessionStore.ts`) and the hook delivery contract in `app/src/core/isolation/types.ts`
@@ -375,8 +375,8 @@ Scripts in `probes/`, real Claude on Haiku with `--max-budget-usd 0.25` where `-
 | Workflow nodes in PTY sessions | a probe of workflows in the PTY |
 | Plan usage of other profiles in the rail | the user (0025) |
 | Passing the JSON on to the user's own status line | U6 |
-| "Switch to a cheaper tier" action | the tier table of 0011 at launch |
-| A PTY view for an app-started agent | the stream-json launch path and a design for attaching to it |
+| "Switch to a cheaper tier" action | a probe of `set_model` on a running turn (0037, "What waits"); the tier table is built (`core/swarm/tiers.ts`) |
+| A PTY view for an app-started agent | a design for attaching to it; the stream-json launch path is built (0038, 0039) |
 | Usage data source for agents through MCP (`usage_get`) | the review of what an agent may learn about other sessions in its folder |
 
 ### Other consequences
@@ -384,6 +384,6 @@ Scripts in `probes/`, real Claude on Haiku with `--max-budget-usd 0.25` where `-
 - 0009 is refined: the stopped state becomes outcome `stopped` of `done`, queued becomes a mark on `running`, unknown after a restart becomes `failed` with outcome `lost` or `done` from the repair; transcripts get an app copy with a size cap.
 - 0019 is refined: the status line file is `status.snapshot` in the session's events directory; only numeric fields are kept; agent costs come from a price table; rates use 10-second buckets in memory only.
 - 0021 is amended: usage alerts carry the dedupe keys and actions above; the `SubagentStop` row feeds the agent store and creates an inbox item only under the existing policy; the `rate_limit_event` row applies only to a `status` other than `allowed`, because the event arrives with every request.
-- 0024 recommendation 4 is amended: the stream-json adapter is tested on fixtures until the `-p` launch path exists, and its wiring follows that path.
+- 0024 recommendation 4 is amended: the stream-json adapter was tested on fixtures in milestone 3, and the `-p` launch path that feeds it is built in milestone 4 (0038, 0039).
 - Effort: the slice holds nearly all of R16 (7 days in 0009: normaliser, store, tree rows, timers, history and viewer) and most of R24 (5 to 8 days in 0019 after the normaliser: collector, rates, ranking, heat, plan usage, forecast, alerts), so it is roughly 11 to 15 working days in 0005 units, one engineer plus agents, low confidence. Items 1 to 3 and 4 to 6 are separable slices on a shared `core/agents` contract.
 - Not verified: everything listed under section 14; the price table values; the forecast on real plan data over hours; the polling load with several swarms; that node-pty children of the PTY path always end with the app, on which the repair rule relies.

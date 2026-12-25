@@ -205,6 +205,6 @@ Dependencies: none added.
 
 - The builders can work in disjoint files; the shared places (the swarm runtime, the tool list, the module graph, the inbox card) are seams with one owner per hook point.
 - `docs/parity.md` lists the review commands, the report tools and `swarm_merge`; `docs/blocks.md` lists `agide/review`.
-- The swarm tool list agents receive gains `swarm_merge`, which answers "not built yet" until w-manager's handler lands.
+- The swarm tool list agents receive gains `swarm_merge`; its handler is built (0042).
 - 0029's contract list grows by the files under Ownership; 0038's runtime contract gains the reviewer fields and the background-task event.
-- Not verified: the capture, the check, the reviewer runner, the persistent manager and the UI themselves; everything 0040 lists as not verified.
+- The capture, the check, the reviewer runner, the persistent manager and the UI are built and tested (0042). Not verified: what 0040 lists as not verified and 0042 does not settle.

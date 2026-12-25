@@ -1,6 +1,6 @@
 # 0009 Agent swarm visibility: design
 
-Status: proposed
+Status: proposed; built as refined by 0027, with app-started agents in milestone 4 (results in 0030 and 0039). Not built: nesting of app-started agents under the leaf of the session that started them, and a transcript view for stream agents. Open: the user's confirmation
 Date: 2026-11-17
 Proposed by: spike agents, pending user confirmation (0007)
 Inputs: 0002 (R16), 0004, 0008, `notes/swarm-visibility.md` and its review corrections, `probes/out/p5_*`
@@ -9,7 +9,7 @@ Inputs: 0002 (R16), 0004, 0008, `notes/swarm-visibility.md` and its review corre
 
 R16 (0002, weight 3 under 0008) asks that every running agent shows in the tree as a child of the session that started it, with a state, a running count on the parent, automatic removal after a short delay, and a history view that opens finished transcripts read-only. Agents start inside a session (Agent tool, Workflow tool) or from the app (0011).
 
-The P5 probe on Claude Code 2.1.326 measured what each launch path exposes. The stream-json path gives a typed lifecycle per subagent. The PTY path gives hooks only. An independent review corrected the probe note; this record uses the corrected facts. Nothing in the design below is built.
+The P5 probe on Claude Code 2.1.326 measured what each launch path exposes. The stream-json path gives a typed lifecycle per subagent. The PTY path gives hooks only. An independent review corrected the probe note; this record uses the corrected facts. The design below is built as 0027 refines it; 0030 and 0039 hold the results and the open parts.
 
 ## Decision
 

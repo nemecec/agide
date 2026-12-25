@@ -1,6 +1,6 @@
 # 0016 Tasks, reminders and inbox
 
-Status: proposed (requirement stated by the user; weight and design await confirmation)
+Status: accepted (requirement stated by the user, weight 3 set in 0025). The design is 0021, which the user confirmed with its amendments on 2026-11-26 (0043 section 12, B1)
 Date: 2026-11-17
 Decided by: Neeme (idea); the design direction is an agent proposal
 Amends: 0008 (adds R21)
@@ -13,7 +13,7 @@ Several earlier requirements already produce items that wait for the user: agent
 
 ## Decision
 
-- R21 Tasks, reminders and inbox. Weight 3 is proposed.
+- R21 Tasks, reminders and inbox. Weight 3 (0025).
   - One item model: type (status update, needs input, approval, review request, failure, reminder), source (session, agent, swarm, surface), folder scope, urgency, state (new, seen, snoozed, done) and a deep link that opens the exact place. An approval item shows the raw command or draft, not the agent's summary.
   - One store scoped by folder. A folder's inbox is its subtree and the root shows all. Several inboxes are saved filtered views, which are panes under R20.
   - A task is a small durable item with a state, an owner (user or agent), an optional due time or recurrence, and a link to a node. A reminder that fires creates an inbox item. External issues (Jira, GitHub) stay external objects that tasks link to (R17).
@@ -33,4 +33,4 @@ Several earlier requirements already produce items that wait for the user: agent
 - The base decision is unchanged.
 - Agent-written item text is untrusted: it renders as plain text and never triggers an action.
 - Folder nodes need a description field and session nodes a summary field with a generation time; both are a small migration of the tree store (0013). The short message also supplies the macOS notification text.
-- Open questions for the design record: whether the Notification hook distinguishes permission prompts from idle prompts in the PTY, how a blocking question is answered in the PTY and in stream-json sessions, noise limits, and how the agent's own task list (its to-do tool) is mirrored into the app as observed data.
+- Open: how the agent's own task list (its to-do tool) is mirrored into the app as observed data (0043 section 2 leaves it out). 0021 and 0043 answer the questions on the Notification hook, on blocking questions in both launch paths and on noise limits.

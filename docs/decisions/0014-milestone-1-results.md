@@ -139,25 +139,25 @@ The 192-day threshold of 0007 is in engineer days, and milestone 1 measured agen
 
 | Item | Where |
 |---|---|
-| Default permission mode for user-started sessions (manual today, 0012 says auto with ask rules); whether `mcp__app__*` is allowed by default (every app tool call asks today) | 0013 open decision; user |
-| Bearer token in the `claude` arguments | 0013 security limits |
-| Folder-trust prompt in unseen directories; trust entries for temporary paths left in the user's Claude config by the smoke runs and a probe | session module; user |
-| `-p` stream-json launch path for background agents | 0004 decision 1; milestone 2 agent work |
+| Closed by 0025 (the user chose auto with ask rules, selectable per profile and session) and 0028 (the app's own tools follow the mode, tools that start agents ask): the default permission mode for user-started sessions and for `mcp__app__*` | 0025, 0028 |
+| Closed in milestone 2 (0024): the bearer token in the `claude` arguments. A 0600 `mcp.json` is passed by path | 0024 |
+| The app answers the folder-trust prompt only for a folder it created, and only when the setting `trustAppCreatedFolders` is on (off by default, 0028); for other folders the user answers. Trust entries for temporary paths from the smoke runs and a probe are in the user's Claude config | session module; user |
+| Closed in milestone 4 (0038, 0039): the `-p` stream-json launch path for background agents | 0038, 0039 |
 | Interrupt as a turn end state (no hook fires) | session status |
-| A denied approval stays `waiting` until the next tool call or `Stop` | session status |
-| The TUI draws its approval dialog while a `PermissionRequest` hook runs (P6 raw output). A hook that waits for an answer from the app, and a keypress in the terminal during that wait, are not tested | probes; approval design |
-| `notes/probes-stage2.md` and `probes/RESULTS.md` still say that no dialog appears when the hook answers | notes |
+| In a session with the `inbox-dir` hook transport a denied approval stays `waiting` until the next tool call or `Stop`. Closed by 0043 section 4.2 for requests that the app holds over `http` | session status |
+| Closed by P14 (0024): a `PermissionRequest` hook that waits while the TUI draws its dialog, and a keypress during that wait. The first answer wins | 0024 |
+| Closed in milestone 2 (0024): `notes/probes-stage2.md` and `probes/RESULTS.md` are corrected on the dialog that appears while the hook runs | notes |
 | Hooks from a Finder launch with fish as the login shell; `--resume` of a session that never got a prompt; child processes of `claude` after SIGTERM | not run |
 | `pnpm dev` with a visible window and the CSP under the Vite dev server | not run |
 | Replay after an `OutputBuffer` trim can start inside an escape sequence | session |
-| Electron-side handlers (permission, frame URL, packaged dev URL) and the single-instance lock have no tests | main process |
-| No test for the revoke after a failed `session_create` launch, the withheld grant for a resumed session whose leaf is outside its folder, `busy_timeout` and the 500 answer of the MCP handler; the stored-cycle test hangs under `UNION ALL` where it should fail | 0013 "Rules without a test" |
+| Closed in milestone 2 (0024): tests for the Electron-side handlers (permission, frame URL, packaged dev URL) and the single-instance lock | 0024 |
+| No test for the withheld grant for a resumed session whose leaf is outside its folder, `busy_timeout` and the 500 answer of the MCP handler; the stored-cycle test hangs under `UNION ALL` where it should fail. The revoke after a failed `session_create` launch has tests (0024) | 0013 "Rules without a test" |
 | The e2e suite nests two folder levels; S1 names three (a review run at three levels passed and was not kept) | `e2e/tree.spec.ts` |
-| `browser-tab` and `slack-thread` leaves have no surface; the delete confirmation for a folder with children has no test | tree pane |
+| A `slack-thread` leaf opens a browser tab with Slack defaults; a Slack surface that shows the thread itself is not built (0026, 0030). Closed: the surface of `browser-tab` leaves (0026, 0030), and a test for the question before a folder with children is deleted (`removeConfirm.test.ts`) | tree pane; browser |
 | Expanded folders are not persisted; renaming a session leaf does not rename the session | tree, session |
 | Buttons inside panes (Resume) call commands that declare no UI binding, so the parity table does not list them as UI actions | parity check |
 | Order of hooks that fire at the same instant is not defined | `HookInbox` |
-| PTY approval in other permission modes and for subagents; `updatedInput`; the folder-trust dialog in an untrusted checkout and project hooks behind it; image paste; interrupt during an approval dialog; whether imperative injected context is followed; models other than Haiku; concurrency on one subscription. P6 to P8 and P10 ran once per case | probes |
+| PTY approval in the modes other than manual and auto, and for subagents; project hooks behind the folder-trust dialog; image paste; whether imperative injected context is followed; models other than Haiku. P6 to P8 and P10 ran once per case. Closed: ask rules in auto mode, `updatedInput` and the folder-trust dialog (P20, P21 and P24, 0030), an interrupt during an approval dialog (P14 in 0024, P45 in 0043) and parallel agents on one subscription (P34, 0039) | probes |
 | Real-Claude scripts ran a few times each; flake rate unknown | scripts |
 | Token spend per step is not recorded; user hours are not measured | 0012; measurements |
 | No linter until typescript-eslint supports TypeScript 7 | 0013 |

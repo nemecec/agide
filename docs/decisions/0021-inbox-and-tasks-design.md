@@ -1,8 +1,8 @@
 # 0021 Inbox, tasks and reminders: design
 
-Status: proposed
+Status: accepted (2026-11-26, confirmed by the user with the amendments of 0024, 0037, 0040 and 0043: 0043 section 12, B1); built except the parts that 0043 section 2 leaves out
 Date: 2026-11-17
-Proposed by: spike agents, pending user confirmation
+Proposed by: spike agents; confirmed by the user on 2026-11-26 (0043)
 Inputs: 0003, 0004, 0006, 0009, 0010, 0011, 0012, 0013, 0014, 0015 (R20), 0016 (R21), 0017 (R22), 0018 (R23), 0019 (R24); `probes/RESULTS.md`, `notes/probes-m2.md`, `probes/out/p11_*` to `p15_*`, the Claude Code hooks, MCP and environment variable references, `notes/probes.md`, `notes/probes-stage2.md`, `notes/swarm-visibility.md`; the milestone 1 code in `app/src/core/store`, `app/src/core/session` and `app/src/core/surfaces`
 
 ## Context
@@ -467,26 +467,26 @@ Waits:
 
 | Item | Waits for |
 |---|---|
-| `inbox_ask` and answer delivery | P16 |
-| Allow and deny from the card for PTY approvals | the `http` hook transport of 0022 (P14 passed: the first answer wins, a timeout returns the decision to the dialog) |
-| Elicitation answers from a form in the card | the `Elicitation` hook in the app's hook list and the `http` transport (P15 passed for form mode with an immediate answer); a hook that waits for the user: P17 |
-| URL-mode elicitation and the `elicitation_url_dialog` Notification subtype | P17 |
-| Session summaries by the small model, staleness and refresh | after the slice; check of transcripts and trust entries left by summary runs |
-| Peek mount mode, back stack, saved views beyond the default | the R20 block model (0015) and the transcript viewer (0009) |
-| Stream-json sources (`can_use_tool`, `task_notification`) | the stream-json launch path |
-| Review, outward-draft, swarm and usage items | 0010, 0011 and 0019 modules |
-| Agent-run schedules | the swarm cap and the stream-json path |
+| `inbox_ask` and answer delivery | built in milestone 6 (0043) |
+| Allow and deny from the card for PTY approvals | built in milestone 6 (0043 sections 4.1 and 4.2) |
+| Elicitation answers from a form in the card | the `Elicitation` hook in the app's hook list and a hook that waits for the user: P17. The `http` transport is built (0043) |
+| URL-mode elicitation | P17. The `elicitation_url_dialog` Notification subtype is mapped to an item (`HookItemMapper.ts`) |
+| Session summaries by the small model, staleness and refresh | built in milestone 6 on the session's row in the tree, on request only (0043) |
+| Peek mount mode and the back stack | the transcript viewer (0009) as a surface, with the editor surface (0043 section 2). Saved views are built (0043) |
+| Stream-json sources (`can_use_tool`, `task_notification`) | `can_use_tool` is built for swarm agents (0037, 0039); `task_notification` failures are not mapped to items (0043 section 1) |
+| Review, outward-draft, swarm and usage items | outward drafts wait for apps (0033, 0043 section 2). Review, swarm and usage items are built (0040, 0037, 0027) |
+| Agent-run schedules | one slot counter for the swarm manager and `task_start` (0043 section 2) |
 | Per-project policies, quiet hours | after the slice; the app default applies |
-| Profile registry publishing | the profile work of 0017 and 0022 |
+| Profile registry publishing | built in milestone 2 (0024) |
 | Mirror of the agent's own to-do list | 0009 agent nodes |
 
 ## Consequences
 
 - R21 becomes buildable in slices. The first slice is roughly 4 to 6 working days in 0005 units; the full R21 stays at the 10 to 15 days of 0016, low confidence.
 - The inbox depends on hook payloads and Notification types that the hooks reference documents and that change between CLI releases (the reference lists Notification types no probe has shown). The hook mapper keeps the raw payload in `payload` for unknown cases and its fixtures are re-recorded on each CLI upgrade, with the probe scripts.
-- `inbox_ask` waits for P16; until then agents in PTY sessions ask questions in the terminal, and the `Stop` item ending in a question mark carries them to the inbox.
+- `inbox_ask` is built (0043). A question that an agent asks in the terminal without it reaches the inbox through the `Stop` item ending in a question mark.
 - The surface interface of 0006 changes (`MountOptions`), a contract change under 0013 that the integration step applies.
 - 0016 is amended: kind `alert` is added; the source field holds the producer class (`hook`, `agent`, `app`, `scheduler`) and `origin` names the producer, in place of the session, agent, swarm and surface sources of 0016; items keep `done` with a resolution; the session summary columns live in the session module and the project summary in the tree module.
 - The app's hook list (`HOOK_EVENTS`) gains `StopFailure`, and `Elicitation` together with the `http` transport that can answer it (P15); the `UserPromptSubmit` hook command prints queued answers.
-- P11 showed the permission and idle subtypes, P15 the `elicitation_dialog` and `elicitation_response` subtypes and the `Elicitation` hook in form mode, P14 the waiting `PermissionRequest` hook, and P13 that background subagents report through `<task-notification>` prompts after `Stop`. A reviewer re-ran P11, P13, P14 (without the timeout case) and P15 with the same results. Probes to run: P16 long MCP tool calls, the documented 60-second, idle and background limits, and interrupts in both paths; P17 URL-mode elicitation and an `Elicitation` hook that waits for the user; a check that summary runs leave no transcripts or trust entries behind. P11 to P15 are the milestone 2 probes of `notes/probes-m2.md` (P12 status line, P13 transcript usage).
-- Not verified: `StopFailure`, and the Notification subtypes other than `permission_prompt`, `idle_prompt`, `elicitation_dialog` and `elicitation_response`; whether the idle delay of about 60 seconds is fixed and whether `idle_prompt` repeats; the MCP time limits and the move to a background task; a deny chosen in the TUI dialog without a waiting hook, and the transcript line an Esc on the dialog leaves; the `rrule` package's daylight-saving handling; Electron's dock badge and notification behaviour under Focus modes; `SessionEnd` reasons other than `other` and `prompt_input_exit`.
+- P11 showed the permission and idle subtypes, P15 the `elicitation_dialog` and `elicitation_response` subtypes and the `Elicitation` hook in form mode, P14 the waiting `PermissionRequest` hook, and P13 that background subagents report through `<task-notification>` prompts after `Stop`. A reviewer re-ran P11, P13, P14 (without the timeout case) and P15 with the same results. P16 ran (0043 sections 3 and 10), and `scripts/e2e-real-claude-summary.mjs` shows that a summary run leaves no transcript and no trust entry behind (0043 section 16). Probe to run: P17 URL-mode elicitation and an `Elicitation` hook that waits for the user. P11 to P15 are the milestone 2 probes of `notes/probes-m2.md` (P12 status line, P13 transcript usage).
+- Not verified: `StopFailure`, and the Notification subtypes other than `permission_prompt`, `idle_prompt`, `elicitation_dialog` and `elicitation_response`; whether the idle delay of about 60 seconds is fixed and whether `idle_prompt` repeats; a deny chosen in the TUI dialog without a waiting hook, and the transcript line an Esc on the dialog leaves; Electron's dock badge and notification behaviour under Focus modes; `SessionEnd` reasons other than `other` and `prompt_input_exit`.

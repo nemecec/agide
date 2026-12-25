@@ -1,6 +1,6 @@
 # 0049 Browser extensions: architecture and contracts
 
-Status: accepted (2026-12-04, with the user's answers of section 12; the download from the Chrome Web Store that answer E1 adds is written into sections 2 to 9 by run `ext-answers`, and the amendments of section 3 are applied). The user decided on 2026-12-05 (answer W1, section 12): no download from the Chrome Web Store; the import and the update offers come from the user's Chrome and Ardia profiles (amendment 10, section 4.5a).
+Status: accepted (2026-12-04, with the user's answers of section 12; the amendments of section 3 are applied; amendment 10, the user's answer W1 of 2026-12-05: no download from the Chrome Web Store, the import and the update offers come from the user's Chrome and Ardia profiles, section 4.5a); built (2026-12-05 and 2026-12-06) without the download that sections 2 to 9 describe. Open: the real-Claude script and the user's acceptance run (section 6).
 Date: 2026-12-03
 Proposed by: design run `ext-design` (an agent), reviewed by an agent that did not write it (0003); decided by the user on 2026-12-04; the answers applied by run `ext-answers`
 Inputs: 0003, 0005, 0006, 0013, 0015, 0021, 0022, 0026, 0029, 0035, 0036, 0041, 0043, 0044, 0047, 0048; `notes/spike-b1-electron-chrome-extensions.md`, `notes/probes-m7-chrome-extensions.md`, `notes/probes-m9-extensions.md` (P80 to P84, this run); the spike's scratch project (read, not run); the code in `app/src/main/browser` (`ElectronViews.ts`, `guards.ts`, `views.ts`, `capture.ts`), `app/src/main/modules/browser.ts`, `app/src/main/modules.ts`, `app/src/main/ipc.ts`, `app/src/main/ipcPolicy.ts`, `app/src/preload/index.ts`, `app/electron.vite.config.ts`, `app/src/core/browser` (`BrowserTools.ts`, `PageSession.ts`, `secretValues.ts`, `redaction.ts`, `runtime.ts`, `types.ts`), `app/src/core/profile` (`types.ts`, `schemas.ts`, `partition.ts`), `app/src/renderer/panes/BrowserPane.tsx`, `app/src/renderer/dialogs/SettingsPanel.tsx`, `app/src/renderer/ui`
@@ -47,7 +47,7 @@ Paths are relative to `app/src`.
 |---|---|---|
 | Bitwarden as the one known extension (a catalog with its id, its default hosts and its page hosts) | yes | another extension: a decision of the user (0048 question 9) |
 | Import from the user's Chrome profiles: the newest version across profiles, a checked copy, verification against `verified_contents.json`, the user's approval, the record of version, hashes and source, the update offer, the stale warning | yes | |
-| Download from the Chrome Web Store: the update check and the download of the packed extension (CRX3) on the user's click, the developer's and the Web Store's signatures checked against the catalog id, the extraction with path rules, the same approval, record, update offer and rollback as an import; a check at start only when the user turned the setting on | yes (the user's answer E1) | |
+| Download from the Chrome Web Store: the update check and the download of the packed extension (CRX3) on the user's click, the developer's and the Web Store's signatures checked against the catalog id, the extraction with path rules, the same approval, record, update offer and rollback as an import; a check at start only when the user turned the setting on | no (answer W1 of 2026-12-05, amendment 10) | |
 | Download of Bitwarden's release archive | no (rejected, section 4.5) | |
 | Enable per profile and per service, off by default | yes | |
 | The library on each session with an enabled extension, the sender binding, the native messaging refusal, the console rule | yes | |
@@ -62,6 +62,7 @@ Paths are relative to `app/src`.
 | Notifications (`chrome.notifications`) | as the library implements them: notifications of the app | |
 | Passkeys through the extension | not verified | the user's acceptance run |
 | Unlock with biometrics | no: needs native messaging, which stays refused | |
+| Ardia profiles as a source, with a monitor of both browsers | yes (answer W1, section 4.5a) | |
 | Profiles of other Chromium browsers as a source | no | a request |
 
 ### 3. Amendments
@@ -225,7 +226,7 @@ export interface BrowserExtensionSettingsInput {
   readonly staleAfterDays?: number;
   /** Look for newer versions in the Chrome profiles at each start once an extension was imported. Default true. */
   readonly scanChromeAtStart?: boolean;
-  /** Ask the Chrome Web Store for a newer version at start, at most once a day, once an extension was imported or
+  /** Not built (answer W1). Ask the Chrome Web Store for a newer version at start, at most once a day, once an extension was imported or
    *  downloaded. It checks and offers; it never downloads. Default false: only the user's click checks. */
   readonly checkWebStoreAtStart?: boolean;
 }
@@ -466,9 +467,9 @@ Every command is UI-only (`ui: false`, `mcp: false`) with the `mcpExempt` reason
 | `browser_extensions_state` | `{}` | `{ extensions: ExtensionStatus[] }` |
 | `browser_extensions_scan` | `{}` | `{ candidates: ImportCandidate[] }` |
 | `browser_extension_import` | `{ extensionId, profileFolder, version }` | `{ version: ExtensionVersion }` with state `pending` or `refused` |
-| `browser_extension_web_store_check` | `{ extensionId }` | `{ latest: string \| null, approved: string \| null, newer: boolean }`; the update check of section 4.5 step 1, nothing downloaded; `refused` with `downgrade` when the store offers an older version than the approved one |
-| `browser_extension_download` | `{ extensionId, version }` (the version that the check returned) | `{ version: ExtensionVersion }` with state `pending`, or `refused` when the manifest rules of step 6 refuse it; the error `refused` with the `DownloadRefusal` reason for a refusal in steps 2 to 5 (no row); `conflict` when the store's version changed since that check |
-| `browser_extension_download_cancel` | `{ extensionId }` | `{ cancelled: boolean }`; the directory under `.incoming` is removed |
+| `browser_extension_web_store_check` | `{ extensionId }` | not built (answer W1); as designed: `{ latest: string \| null, approved: string \| null, newer: boolean }`; the update check of section 4.5 step 1, nothing downloaded; `refused` with `downgrade` when the store offers an older version than the approved one |
+| `browser_extension_download` | `{ extensionId, version }` (the version that the check returned) | not built (answer W1); as designed: `{ version: ExtensionVersion }` with state `pending`, or `refused` when the manifest rules of step 6 refuse it; the error `refused` with the `DownloadRefusal` reason for a refusal in steps 2 to 5 (no row); `conflict` when the store's version changed since that check |
+| `browser_extension_download_cancel` | `{ extensionId }` | not built (answer W1); as designed: `{ cancelled: boolean }`; the directory under `.incoming` is removed |
 | `browser_extension_approve` | `{ extensionId, version, treeHash, acceptedPermissions: string[] }` | `{ version: ExtensionVersion }`; `conflict` when the tree hash differs from the pending row, `invalid_input` when an added permission is not in `acceptedPermissions` |
 | `browser_extension_discard` | `{ extensionId, version, treeHash }` | `{ discarded: true }` |
 | `browser_extension_rollback` | `{ extensionId }` | `{ version: ExtensionVersion }` (the previous version becomes approved) |
@@ -479,7 +480,7 @@ Every command is UI-only (`ui: false`, `mcp: false`) with the `mcpExempt` reason
 
 `browser_tab_state` gains `contentsId` (the tab's id for the library) and `extensions: { id, title }[]` for the tab's service.
 
-Events (on the app bus and across IPC): `browser.extensions_changed { extensionId }`, `browser.extension_host_blocked { extensionId, service, host }`, `browser.extension_popup_closed { service, extensionId }`, `browser.extension_download_progress { extensionId, bytes, total? }` (at most four a second). Inbox items: origin `browser:extension`, kinds `update` and `alert` (section 4.5).
+Events (on the app bus and across IPC): `browser.extensions_changed { extensionId }`, `browser.extension_host_blocked { extensionId, service, host }`, `browser.extension_popup_closed { service, extensionId }`, `browser.extension_download_progress { extensionId, bytes, total? }` (at most four a second; not built, answer W1). Inbox items: origin `browser:extension`, kinds `update` and `alert` (section 4.5).
 
 #### 4.16 Types of the main side
 
@@ -607,13 +608,13 @@ Seam table (who fills which seam; no file is edited by two builders of one step)
 
 The tests as the builders wrote them, where they differ from the plan above:
 
-- **Contract suites**: the downloader contract runs against the in-memory downloader only, and the installer contract's Web Store block only when its harness has a `webStore`; the installer over the disk has none while there is no download. A damaged stored record has cases in the SQLite store tests, since the in-memory store cannot hold one.
+- **Contract suites**: there is no downloader and no downloader contract (amendment 10), and the installer contract has no Web Store block. A damaged stored record has cases in the SQLite store tests, since the in-memory store cannot hold one.
 - **Library contract**: `libraryContract.test.ts` also checks the internals the host uses (section 4.14), and `library.test.ts` checks that the app and the library resolve one `debug` file at the pinned version.
-- **Module graph**: `extensionsModuleGraph.test.ts` runs the real module on an in-memory database: the state lists the catalog entry, the scan answers, the download commands answer `not_built`, the hooks go to the views and `SHUTDOWN_HOOKS` at dispose.
+- **Module graph**: `extensionsModuleGraph.test.ts` runs the real module on an in-memory database: the state lists the catalog entry, the scan answers, no download command is registered, the hooks go to the views and `SHUTDOWN_HOOKS` at dispose.
 - **Electron integration and e2e**: `e2e/extensionsBinding.spec.ts`, `e2e/extensions.spec.ts`, `e2e/credentialGate.spec.ts` and `e2e/extensionsUi.spec.ts` exist as described, without the download cases while there is no download. The frame-by-id cases of the binding spec pass also without the host's frame rule (section 12, known limits); the unit tests of `extensionFrame` and their mutation entries cover it.
 - **Masking**: `e2e/browser.spec.ts` no longer fills a password in its fixture, so it no longer asserts the masking of a filled value in `read_page`, in a script result or in the access log. The masking is covered by the unit tests (`PageSession.test.ts`, `PageSession.masking.test.ts`, `PageSession.sensitiveTree.test.ts`, `redaction.test.ts`, which check the `[sensitive field]` replacement and the blanked values), and in a running app by case 1 of `e2e/credentialGate.spec.ts`, which checks that the filled value is in no tool answer and not in the access log. No e2e in a running app checks the masking of a script result for a value that the gate lets through, such as a token in a hidden input.
-- **Mutation targets**: the entries of every step are in `scripts/mutation-checks.mjs`; the download targets wait for the download.
-- **Real Web Store**, **real Claude** and **the acceptance run**: not written yet.
+- **Mutation targets**: the entries of every step are in `scripts/mutation-checks.mjs`; there are no download targets (answer W1).
+- **Real Web Store**: not written, since there is no download (answer W1). **Real Claude** and **the acceptance run**: not written.
 
 ### 7. Security
 
@@ -746,7 +747,7 @@ Each table says what the record said, what was built and why. The measurement no
 
 | Item | Record | Built | Reason |
 |---|---|---|---|
-| The download | w-ext-download builds the downloader; the commands are live | the pure parts, the in-memory downloader and its contract suite exist; the download commands answer `not_built`; the installer contract's Web Store block runs only when the harness has a `webStore` | the store's user terms bar automated access; answer W1 removes the download |
+| The download | w-ext-download builds the downloader; the commands are live | the contracts step had the pure parts, the in-memory downloader with its contract suite and commands that answered `not_built`; amendment 10 takes all of it out | the store's user terms bar automated access; answer W1 removes the download |
 | Interface members for the views | required | `BrowserViews.setExtensionHooks?` and `adopt?`, `TabRuntime.extensionFrames?`, `TabInfo.contentsId?` are optional | fakes in test files of other steps would not compile otherwise |
 | `tabCreated` | at `ElectronViews.ensure`, before the first load | after `prepare` resolved and before the first load | the host needs the extensions loaded before it learns of the tab |
 | The first load of a view | held until `prepare` resolves | started once `prepare` resolved, when no host is set, or after `PREPARE_TIMEOUT_MS` (10 s); history actions and loads of a view that has not started wait for the start | a host that never answers must not leave a page blank |
@@ -774,7 +775,7 @@ Each table says what the record said, what was built and why. The measurement no
 
 | Item | Record | Built | Reason |
 |---|---|---|---|
-| The Web Store download, check and check at start | built | not built; the installer answers `unavailable` for them and keeps no last-check time; the download commands answer `not_built` | answer W1: no download |
+| The Web Store download, check and check at start | built | not built; the installer has no download and no Web Store check and keeps no last-check time; no download command is registered (amendment 10) | answer W1: no download |
 | Approve and rollback | change the row state | hash the folder on disk again and answer `conflict` when it differs or is missing | the copy can change between the import and the click |
 | Order of operations | not said | import, approve, discard, rollback, remove and the checks at start run one after the other | operations on one folder must not overlap |
 | The folder of a row | the row's `dir` | computed from the id, the version and the tree hash; `dir` is written and never read | a damaged or planted `dir` cannot point the installer elsewhere |
@@ -844,7 +845,7 @@ Each table says what the record said, what was built and why. The measurement no
 | Blocked hosts after `set_hosts` | not said | the status leaves out a blocked row whose host the list allows; `set_hosts` also clears such rows with the store's `clearBlocked`, before it writes the settings | a request under the old list can record a row again before the sessions are refreshed |
 | A command that fails | the sessions are refreshed after a change | the sessions are refreshed after each command that changes what they load, also when it fails | a handler that failed after a change on disk or in the settings leaves the sessions matching what it left |
 | The real Web Store script | i-ext | not written | answer W1: no download |
-| `app/README.md`, the real-Claude script and the acceptance checklist | i-ext | not written yet | not part of the integration run; they remain with the coordinator |
+| `app/README.md`, the real-Claude script and the acceptance checklist | i-ext | the extensions paragraph of `app/README.md` is written; the real-Claude script and the acceptance checklist are not | not part of the integration run |
 
 **ext-ardia**
 
@@ -878,7 +879,7 @@ Each table says what the record said, what was built and why. The measurement no
 - `browser_tab_state` calls `browser_extensions_state` on each poll, which reads the settings file and a few store rows.
 - The confirmation for a copy without a Web Store signature is a tick in the import Dialog.
 
-### 13. Open questions for the user
+### 13. Questions for the user, answered
 
 1. **The Web Store's user terms and the download (E1).** Answered on 2026-12-05 (W1): option (b), with Ardia profiles as a second source and a monitor of both (amendment 10, section 4.5a). The question stays as asked. The Chrome Web Store Terms of Service for users (updated 2025-01-27) make the user agree not to access the store by automated means and not through any interface but Google's (section 3.3), and tie downloads to Google Chrome (section 1.2); section 4.5 has the reading. The download of Agide (w-ext-download) is a program that asks Google's update service for a package. Options: (a) build it as answered in E1, on the user's risk; (b) leave it out and keep the import from Chrome; (c) ask Google for a separate agreement first, which the terms allow, and build it after. Recommendation: (b). The clause is explicit, the import covers the need, and nothing else of the slice depends on the download.
 

@@ -1,6 +1,6 @@
 # 0037 Swarm orchestration: design
 
-Status: proposed
+Status: proposed; built in milestone 4 (results and gaps in 0039). Amended by 0038, 0039, 0040, 0042, 0045, 0050 and 0051, of which the user accepted 0045, 0050 and 0051. Open: the user's confirmation of the rest
 Date: 2026-11-21
 Decided by: spike agents, pending user confirmation
 Inputs: 0003, 0004 (amended by 0014 and 0024), 0008 (R18), 0009, 0010, 0011, 0012, 0013, 0021, 0022, 0023, 0025, 0027, 0028, 0029, 0035, 0036; `notes/probes-m4-swarm.md` (P30 to P37, reviewed), `notes/swarm-orchestration.md`, `notes/swarm-visibility.md`, `probes/RESULTS.md`, `probes/out/p30_stream_agent.jsonl`; the code in `app/src/core/agents` (`AgentsController.ts`, `normalise/streamAdapter.ts`, `settings.ts`, `agentMigrations.ts`), `app/src/core/session` (`types.ts`, `launchArgs.ts`), `app/src/core/isolation` (`types.ts`, the providers), `app/src/core/tasks/GitWorkingDirectoryManager.ts`, `app/src/core/permissions/modes.ts`, `app/src/core/mcp/grants.ts`, `app/src/core/commands/parity.ts`, `app/src/core/inbox/inboxCommands.ts`, `app/src/main/modules/agents.ts`
@@ -521,8 +521,8 @@ About 9 to 12 working days in 0005 units, one engineer plus agents, low confiden
 |---|---|
 | "Always" on approval cards | the real-Claude check of `updatedPermissions` with a `session` suggestion |
 | "Edit and allow" for draft classes | the stream-json class cards of 0028 |
-| `swarm_merge` and merging into user branches | the review slice of 0010 (rung assessment before a change reaches the user's branch) |
-| `xhigh` reviewers tied to rungs | the 0010 policy parser |
+| `swarm_merge` and merging into user branches | nothing: built in milestone 5 behind the merge gate and the class `app.merge` (0040 section 15, 0042) |
+| `xhigh` reviewers tied to rungs | nothing: built in milestone 5 as the policy fields `effortB` and `effortHuman` (0040 section 8.2). By the code, the rung C reviewer of `scripts/e2e-real-review-threads.mjs` starts with `--effort xhigh` on Haiku (the note of its runs does not name the value); a run with `xhigh` on a larger model is not made |
 | Spawn depth 2 | a run of the depth-1 slice and a review of the queue-behind-caller case |
 | A PTY view attached to a swarm agent | 0027 "What waits" |
 | Resuming an interrupted turn with `CLAUDE_CODE_RESUME_INTERRUPTED_TURN` | a probe |
@@ -532,7 +532,7 @@ About 9 to 12 working days in 0005 units, one engineer plus agents, low confiden
 
 ### Other consequences
 
-- 0011 is refined: the YAML sketch becomes the JSON schema above; `role` `merger` waits with `swarm_merge`; `swarm_budget` folds into `swarm_status`; `swarm_result` becomes `swarm_results`, and `swarm_list` and `swarm_interrupt` are added; `shared-readonly` becomes `readonly` on a detached worktree.
+- 0011 is refined: the YAML sketch becomes the JSON schema above; the `role` `merger` is not needed (0040); `swarm_budget` folds into `swarm_status`; `swarm_result` becomes `swarm_results`, and `swarm_list` and `swarm_interrupt` are added; `shared-readonly` becomes `readonly` on a detached worktree.
 - 0027 is amended: app-started swarm agents queue at the cap and alert after a wait; `task_start` still refuses at the cap. A stream-json agent's stop follows section 2.3. The agent store keeps its states; run states live in `swarm_agents`.
 - 0021 is amended: stream-json `can_use_tool` requests become approval items answered from the card with the app timeout; origin `swarm` alerts are those of section 6.3.
 - 0022 is amended: `AgentEnvironment.processCommand`.

@@ -1,6 +1,6 @@
 # 0006 Surfaces, embedded browser and shared awareness: design
 
-Status: proposed
+Status: proposed; the browser surface with its observation and highlighting is built as refined by 0026 (results in 0030). Not built: observation of Claude sessions, a native Slack view and a Discord surface. Open: the user's confirmation
 Date: 2026-11-17
 Inputs: `notes/surfaces-and-browser.md`, `notes/surfaces-candidates.md`, their reviews in this run, `probes/RESULTS.md`, 0002, 0004, 0005
 Updated: 2026-11-17, section 8 and consequences from the reviewed R16 and R17 findings (`notes/collaboration-tooling.md`, `notes/swarm-visibility.md`)
@@ -54,7 +54,7 @@ interface SurfaceType<State extends object = object> {
 | C. App hosts equivalent tools over CDP | Feasible. Most tools map to CDP calls. | R15 2, about 9 days (low confidence) |
 | D. Browser leaf tracks a tab in the user's real Chrome | Feasible; Claude in Chrome works unmodified today. Not verified as a design. | R15 3 for those leaves; the tab is not embedded, so it does not meet R12 for browser leaves |
 
-Recommendation: C as the default, with D as a per-leaf option ("open in Chrome") for sites where the stock extension's behaviour matters. The app's browser server cannot be named `claude-in-chrome` (reserved; Claude Code skips it). Working name: `browser`, not yet checked against reserved built-in names.
+Recommendation: C as the default, with D as a per-leaf option ("open in Chrome") for sites where the stock extension's behaviour matters. The app's browser server cannot be named `claude-in-chrome` (reserved; Claude Code skips it). 0026 names the server `agide-browser` after probe PB1, in which the CLI accepted `browser` and `agide-browser`.
 
 Tool names that carry over in option C, with semantics to match:
 
@@ -127,4 +127,4 @@ The Jira and GitHub patterns come from primary sources; the Slack and Notion URL
 - Browser leaves opened in real Chrome (option D) are outside the app's observation and highlight tools; Claude in Chrome covers them.
 - Slack observation depends on the claude.ai Slack connector; if it is removed, the Slack surface shows the thread but the agent cannot read it. Under an organization claude.ai account, admins can mark connector tools `blocked` or `ask`, and Claude Code enforces that locally, so the same holds when an admin blocks the read tools.
 - A Claude Code MCP server configured at the same URL as a claude.ai connector hides the connector. The app never writes MCP entries for Atlassian, Slack, GitHub or Notion endpoints; it relies on the user's connectors.
-- Not verified: Electron partition option names and Overlay behaviour in a `WebContentsView`; several CDP clients on one webContents; attach of Playwright MCP or chrome-devtools-mcp to Electron targets; Slack AUP and Discord Developer Terms text; Slack web client frame headers; the reserved-name status of `browser`; the Claude in Chrome extension manifest (the `debugger` and `tabGroups` permission claim in option A has no source in `notes/`).
+- Not verified: Electron partition option names and Overlay behaviour in a `WebContentsView`; several CDP clients on one webContents; attach of Playwright MCP or chrome-devtools-mcp to Electron targets; Slack AUP and Discord Developer Terms text; Slack web client frame headers; the Claude in Chrome extension manifest (the `debugger` and `tabGroups` permission claim in option A has no source in `notes/`).

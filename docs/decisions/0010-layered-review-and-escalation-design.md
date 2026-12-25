@@ -1,6 +1,6 @@
 # 0010 Layered review and risk-based escalation: design
 
-Status: proposed
+Status: proposed; the first slice of section 9 is built without the draft dialogs and the outward modes of the project policy: the outward gate as designed in 0028 and the review ladder as refined by 0040 and 0042. The parts that wait are listed in 0042. Open: the user's confirmation
 Date: 2026-11-17
 Proposed by: spike agents, pending user confirmation (0007)
 Inputs: 0003, 0008 (R17, R19), 0009, 0011, `notes/review-prior-art.md`, `notes/review-ladder-design.md`, `notes/review-features-candidates.md`, `notes/collaboration-tooling.md` section 4, and the review corrections in each
@@ -128,7 +128,7 @@ One project, the stream-json path: the outward gate with the class table, ask ru
 ## Consequences
 
 - Greenfield R19 is 1 / 29 days in 0005 (low confidence); the figure includes the checkpoint and check executor, digest and queue, summary generation, the `report_outcome` loop, the merge gate and reviewer settings isolation.
-- The gate depends on behaviour documented and not probed: ask rules on connector tool names in auto mode, `updatedInput` through the hook (and, unconfirmed, through `can_use_tool`), `PreToolUse` precedence. The permissions and hooks docs state each of them (an ask rule prompts in auto mode, shown there with a Bash rule, and after a hook `allow`; `updatedInput` is re-evaluated against deny and ask rules; a timed-out `PreToolUse` hook does not block). Stage 2 probes them before the gate is relied on (0007).
+- The gate depends on these behaviours: ask rules on connector tool names in auto mode, `updatedInput` through the hook and through `can_use_tool`, `PreToolUse` precedence. The permissions and hooks docs state them (an ask rule prompts in auto mode, shown there with a Bash rule, and after a hook `allow`; `updatedInput` is re-evaluated against deny and ask rules; a timed-out `PreToolUse` hook does not block). P20 confirms the ask rules for a Bash pattern, an app MCP tool and an Atlassian connector tool, P21 the precedence, `updatedInput` and the timeout of the hook for Bash calls (0029), and P30 `updatedInput` through `can_use_tool` (0039). The rules on Slack and Notion connector tools and connector write calls are open (0029).
 - Ask rules and the action table match on tool names. A connector whose tools change, or that exposes one generic execute tool, needs the class decided from the call input in the `PreToolUse` hook; the Atlassian v2 connector may be such a case (0004).
 - The sandbox becomes part of every agent launch the app makes.
-- Not verified: `/code-review` with an explicit range reporting through an app tool; whether `--setting-sources user` suppresses the project `CLAUDE.md`; MCP `readOnlyHint` as the read/write signal for unknown tools; whether a subagent's isolation worktree exists at `SubagentStop`; the Codex CLI as second reviewer.
+- Not verified: `/code-review` with an explicit range reporting through an app tool; MCP `readOnlyHint` as the read/write signal for unknown tools; whether a subagent's isolation worktree exists at `SubagentStop`; the Codex CLI as second reviewer.

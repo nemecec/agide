@@ -1,6 +1,6 @@
 # 0022 Profiles and isolation design
 
-Status: proposed
+Status: proposed; built except the OpenShell and SSH providers and the parts listed under "Waits" in section 8. Amended by 0023, 0029, 0030, 0037, 0040, 0050, 0051 and 0052; the user accepted 0050 (2026-12-05), 0051 (2026-12-12) and 0052 (2026-12-07). Open: the user's confirmation of the rest (0025)
 Date: 2026-11-17
 Decided by: spike agents (design proposal; the user confirms)
 Inputs: 0004 (amended by 0014), 0006, 0010, 0012, 0013, 0014, 0017, 0018, 0019; `notes/profiles-and-isolation.md` (documentation survey, nothing run); `probes/RESULTS.md`; the session launch code in `app/src/core/session` and `app/src/main`
@@ -302,11 +302,11 @@ Further rules:
 
 | Order | Provider | Isolation | Login | Needs | Status |
 |---|---|---|---|---|---|
-| 1 | `local` | none; same user, host kernel | host Keychain per configuration directory | nothing new | first M2 slice |
-| 2 | `srt` (Claude Code sandbox runtime around the whole process) | Seatbelt filesystem and network allowlist on the host | host Keychain (Keychain access under the Seatbelt profile is unverified); the configuration directory is writable inside | the `@anthropic-ai/sandbox-runtime` package; beta research preview | candidate; lowest cost to enforce `NetworkPolicy` on macOS; third-party install needs the user's consent (0012) |
-| 3 | `container` (Docker or Podman) | Linux VM and container; workload network optional | `.credentials.json` 0600 in the per-profile container directory, readable by the agent | Docker Desktop or Podman on the host | after the user agrees; probes D1 to D3 |
-| 4 | `openshell` | Landlock, seccomp, supervisor proxy with default-deny egress and credential placeholders | API key held outside through a provider; a claude.ai login only by logging in inside, which gives up the placeholder property | Docker Desktop (the macOS platform of the support matrix; Podman and MicroVM drivers are documented too), the OpenShell CLI and gateway, pre-1.0 | experimental, after probes O1 to O7 |
-| 5 | `ssh` | separate machine | login on the remote host (paste-code flow) | an SSH host the user owns | after container; probes S1 to S3 |
+| 1 | `local` | none; same user, host kernel | host Keychain per configuration directory | nothing new | built (0024) |
+| 2 | `srt` (Claude Code sandbox runtime around the whole process) | Seatbelt filesystem and network allowlist on the host | host Keychain (the login works under the Seatbelt profile, I1 in 0029); the configuration directory is writable inside | the `@anthropic-ai/sandbox-runtime` package; beta research preview | built (0029, 0030); enforces `NetworkPolicy` on macOS; the user allowed the install for the probes (0025) |
+| 3 | `container` (Docker or Podman) | Linux VM and container; workload network optional | `.credentials.json` 0600 in the per-profile container directory, readable by the agent | Docker Desktop or Podman on the host | built (0029, 0030) and not offered for sessions, since no real claude has run in it; probe D3 is open |
+| 4 | `openshell` | Landlock, seccomp, supervisor proxy with default-deny egress and credential placeholders | API key held outside through a provider; a claude.ai login only by logging in inside, which gives up the placeholder property | Docker Desktop (the macOS platform of the support matrix; Podman and MicroVM drivers are documented too), the OpenShell CLI and gateway, pre-1.0 | not built; probed with a fake claude (I3, 0030) |
+| 5 | `ssh` | separate machine | login on the remote host (paste-code flow) | an SSH host the user owns | not built; after container; probes S1 to S3 |
 
 OpenShell fits the interface as a provider whose `prepare` creates a sandbox with `openshell sandbox create --provider <name>` and whose `ptyCommand` runs either `openshell sandbox connect <name>` to a `claude` main process or `openshell sandbox exec -n <name> --tty -- claude …`. The sandbox documentation describes `connect` as attaching to the main process over SSH, with `Ctrl-C` passed to the foreground process, reattach after a dropped link and one attachment owning stdin at a time; which of the two keeps a usable PTY for the TUI is probe O1. Its `NetworkPolicy` maps to `network_policies` (with `landlock.compatibility: hard_requirement`; the schema documents that `best_effort` runs without filesystem rules when Landlock fails to build them), and its `login` is `held-outside` for API-key profiles. The gateway sends anonymous telemetry by default; the provider sets `OPENSHELL_TELEMETRY_ENABLED=false`, as the README documents. It is not a default for any profile.
 
@@ -380,7 +380,7 @@ Limits the design states:
 | `docker exec` client killed, agent keeps running | `terminate` signals inside the environment |
 | Reverse tunnel port on a shared remote host | per-session token; `ExitOnForwardFailure yes`; a host the user owns |
 | OpenShell `best_effort` Landlock starts without file rules | the provider sets `hard_requirement` and fails otherwise |
-| The CLI's own cross-session channel crosses the profile boundary: it is on by default, and a session can list the user's other sessions and message them (M8 of 0050) | decided by 0050 section 14, amendment 4: the launch of every session that Agide starts is to add `crossSessionInbound: "refuse"` to the launch settings and `ListAgents` to its deny rules, and the profile setting `coord.cliCrossSession` (default off) is to leave both out; `SendMessage` stays allowed for the session's own subagents; i-coord of 0050 builds it and checks it with a real CLI (P85b) |
+| The CLI's own cross-session channel crosses the profile boundary: it is on by default, and a session can list the user's other sessions and message them (M8 of 0050) | decided by 0050 section 14, amendment 4: the launch of every session that Agide starts adds `crossSessionInbound: "refuse"` to the launch settings and `ListAgents` to its deny rules, and the profile setting `coord.cliCrossSession` (default off) leaves both out; `SendMessage` stays allowed for the session's own subagents; built, and measured with a real CLI (P85b): other sessions see the refusing session in their listing without a mark, and their messages do not reach it |
 
 ### 8. First M2 slice
 
@@ -395,17 +395,17 @@ Builds:
 7. Probes E1, C2 and C3 as scripts outside the default test command (C2 and C3 with Haiku, `--max-budget-usd 0.25`, an empty temporary directory, `--setting-sources user`, `--strict-mcp-config`). E2 by hand with the user. The real-Claude e2e script runs under the default profile and checks that the MCP tool call works with the file-based config.
 8. An e2e test that starts profiles A and B on a temporary root, checks separate data directories, focus through a second start of the same profile, and the badge of one profile in the other's rail.
 
-Waits: the `srt`, container, OpenShell and SSH providers and their probes; network policy enforcement, including the Bash sandbox settings of the `local` provider; the `http` hook transport (designed above, built with the first provider that needs it or with the waiting permission hook of 0010); whole-profile isolation (a profile whose every session runs in one environment); per-profile SSH agent management; a secret store for API keys and tokens; dock icon colour; profile deletion, rename of the id and export; plan usage in the rail; "Quit all profiles"; the C1, C4 and G1 checks that touch real logins, which the user runs.
+Waits: the OpenShell and SSH providers and their probes; a network policy for the `container` provider; whole-profile isolation (a profile whose every session runs in one environment); per-profile SSH agent management; a secret store for API keys and tokens; dock icon colour; profile deletion, rename of the id and export; plan usage in the rail; "Quit all profiles"; the C1, C4 and G1 checks that touch real logins, which the user runs.
 
 ## Consequences
 
 - Milestone 1 data moves once into `profiles/default/data`; the default profile keeps the current Claude login and tool credentials, so nothing changes for the user until a second profile is created, apart from Claude credential variables of the launching shell, which no session receives any more.
 - 0013 security limits change: the token leaves the process arguments. The folder scope still protects against mistakes only.
-- 0018's provider order gains `srt` as a candidate between `local` and `container`, subject to the user's consent for the package.
-- 0010's outward-action gate reads `capabilities.network`. With `local` the guarantee of 0010 and the network allowlist default of 0012 come from Claude Code's Bash sandbox (`bash-allowlist`), which covers Bash commands only; until those settings are built the value is `none` and the UI says so.
+- 0018's provider order gains `srt` between `local` and `container`; the provider is built (0029), and the user installs the package.
+- 0010's outward-action gate reads `capabilities.network`. With `local` the guarantee of 0010 and the network allowlist default of 0012 come from Claude Code's Bash sandbox (`bash-allowlist`), which covers Bash commands only; those settings are built (0028 section 5), and `LocalProvider` reports `none` with the sandbox on (open in 0030).
 - 0018's container and remote providers get their own Claude directory per profile, not the profile's host directory (section 5); skills, plugins and settings do not follow without further work.
 - 0017's list of data that crosses profiles grows by the pid and a running mark; the git identity and paths stay in the per-profile settings file.
 - Subscription logins are never held by a credential-injecting proxy (section 6); OpenShell protects credentials only for API-key profiles.
 - 0009's agent history index stores the provider and environment id with each transcript path.
 - 0017's estimate of 3 to 6 working days covers items 1 to 4 and 8; items 5 to 7 fall under 0018's estimate for the interface and the local provider. Low confidence.
-- Open questions for the user: whether new profiles may point at an existing Claude directory used from the terminal; whether plan usage of other profiles may appear in the rail; consent for the third-party probes (container runtime, OpenShell, sandbox runtime); whether the default profile should move to `isolated` tools later; whether the reading of Anthropic's credential terms in section 6 holds; whether container profiles should see the profile's skills and agents through read-only mounts.
+- Open questions for the user: whether new profiles may point at an existing Claude directory used from the terminal; whether plan usage of other profiles may appear in the rail; whether the reading of Anthropic's credential terms in section 6 holds; whether container profiles should see the profile's skills and agents through read-only mounts. 0052 settles the tools of the default profile for a fresh app root (`isolated`); whether the default profile of an app root with milestone 1 data moves from `inherit` to `isolated` is open.

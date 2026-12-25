@@ -1,6 +1,6 @@
 # 0019 Token and plan usage visibility
 
-Status: proposed (requirement stated by the user; weight and design await confirmation)
+Status: accepted as a requirement (stated by the user, weight 2 set in 0025); built as designed in 0027, except the pause and stop buttons of a usage alert (the commands exist and the inbox card does not offer them), plan usage of other profiles and the switch to a cheaper model tier from an alert. Open: the user's confirmation of the design
 Date: 2026-11-17
 Decided by: Neeme (swarms run on the subscription; usage must be easy to see); the design direction is an agent proposal
 Amends: 0008 (adds R24)
@@ -17,7 +17,7 @@ Data the CLI already exposes (probes and the status line docs, https://code.clau
 
 ## Decision
 
-- R24 Usage visibility. Weight 2 is proposed.
+- R24 Usage visibility. Weight 2 (0025).
   - The app collects usage from three sources and normalizes it per session and per agent: transcript usage records (all launch paths, including subagents), stream-json results and task notifications, and a status line command that the app supplies through `--settings` and that writes the received JSON to the session's events directory.
   - Rates: tokens and estimated cost per minute over a sliding window, kept as ring buffers per session, agent, swarm and profile. The window length and the weighting of output, input and cache tokens are settings.
   - Views, all as blocks (R20): a ranking of the sessions and agents consuming most actively right now; a heat marker on each tree node and a rollup on folders, swarms and profiles; per-profile plan usage (5-hour and 7-day percentages with reset times) shown in the profile switcher (0017) and a forecast of when a window runs out at the current rate.
@@ -27,5 +27,5 @@ Data the CLI already exposes (probes and the status line docs, https://code.clau
 ## Consequences
 
 - A rough guess is 5 to 8 working days after the event normalizer of 0009 exists; low confidence.
-- Probes to run: the status line command through `--settings` in the interactive session and whether the user's own status line setting is replaced under `--setting-sources user`; how often the status line fires and whether `rate_limits` appears in the interactive session; usage fields in subagent transcripts; whether usage from a session-started workflow rolls up to the parent session or only appears in the workflow's agent transcripts.
+- Probes to run: a user-level status line and whether the app's own replaces it; a check per request that the reported cost includes subagents; whether usage from a session-started workflow rolls up to the parent session or only appears in the workflow's agent transcripts.
 - The concurrent-agent cap of 0012 defaults to 4 and is shown next to the usage ranking.

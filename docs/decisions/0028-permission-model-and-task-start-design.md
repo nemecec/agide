@@ -1,6 +1,6 @@
 # 0028 Permission model and task start: design
 
-Status: proposed
+Status: proposed; both slices are built except the parts that 0030 lists as open. Amended by 0040 (the class `app.merge`) and 0043 (the mode source and the inspector record over `http`). The mode per profile and per session, with auto as the default for a new profile, is the user's decision (0025). Open: the user's confirmation of the rest
 Date: 2026-11-17
 Decided by: spike agents, pending user confirmation
 Inputs: 0004 (amended by 0014 and 0024), 0010, 0011, 0012, 0013, 0021, 0022, 0024, 0025, 0026, 0027; `notes/probes-m3-permissions.md` (P20 to P24, reviewed), `notes/probes-m2.md`, `probes/RESULTS.md`, `notes/collaboration-tooling.md`; the Claude Code docs pages on permissions, permission modes, hooks, sandboxing and sessions (read on 2026-11-17); the session launch code in `app/src/core/session` (`launchArgs.ts`, `hooks.ts`, `env.ts`, `types.ts`, `PtySessionService.ts`), `app/src/core/isolation/types.ts`, `app/src/core/profile/types.ts`, `app/src/core/inbox/HookItemMapper.ts`, `app/src/main/modules/session.ts` and the setup and tree panes

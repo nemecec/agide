@@ -158,22 +158,21 @@ These change or sharpen the contracts above. The code follows them. The tests co
 
 ### Security limits
 
-- The MCP folder scope protects against an agent's mistakes. It does not protect against an adversarial agent with shell access: the bearer token is in the `claude` process arguments (`ps` shows it to same-user processes) and a session can open the app database. Moving the config into a 0600 file would remove the token from `ps` output only.
+- The MCP folder scope protects against an agent's mistakes. It does not protect against an adversarial agent with shell access: the bearer token is in a 0600 file that same-user processes can read until the first `SessionStart` (0022, 0024), and a session can open the app database.
 - The main window denies all web permission requests, loads the dev server URL only when the app is not packaged, and `commands:invoke` and `commands:list` accept only the main frame of an app window whose frame URL is the built page or the dev server.
 
 ### Rules without a test
 
 A mutation run in the review removed each rule in turn and ran `pnpm test`. These removals pass every test:
 
-- the revoke after a failed `session_create` launch;
 - the withheld grant for a resumed session whose leaf is outside its folder;
 - `busy_timeout`;
 - the 500 answer of the MCP request handler.
 
-The single-instance lock, the web permission handlers, the dev URL rule and the frame URL check import Electron and have no test. A manual run in the review showed that a second instance on the same data directory exits at once and that an instance on another data directory runs next to the first.
+The revoke after a failed `session_create` launch has tests (0024). The web permission handler, the dev URL rule and the frame URL check have tests (`ipcPolicy.test.ts`, `windowPolicy.test.ts`, and `window.test.ts` against a mocked `electron`), and `e2e/profiles.spec.ts` covers the single-instance lock per profile. A manual run in the review showed that a second instance on the same data directory exits at once and that an instance on another data directory runs next to the first.
 
 The revoke on `session.closed` can be removed without a failing test because the process exit, which precedes it, already revokes the grant. With `UNION ALL` in `isWithin` the stored-cycle test does not fail; it never returns, because the query is synchronous.
 
-### Open decision
+### Default permission mode
 
-- App sessions launch with `permissionMode` `default` unless the caller passes another mode, and every `mcp__app__*` call asks for approval. 0012 sets the default for app-launched agents to the user's auto mode with ask rules. Which default applies to sessions the user starts is not decided. The launch always passes the mode explicitly (0004).
+- App sessions launch with the mode of the session, else with the mode of the profile. The default of a profile is auto, with ask rules for outward-facing tools (decided by the user, 0025; design 0028). The app's own MCP tools follow the mode, with these exceptions: the tools that start agents or merge a swarm ask, and in PTY sessions the message tools and `session_label_add` run without a prompt (0051 section 9.3). The launch always passes the mode explicitly (0004).

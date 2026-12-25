@@ -36,5 +36,5 @@ The spike ran with the user's throwaway account (EU region); its notes are in `n
 
 Whether to build the slice is the user's decision and is not taken here.
 
-Outcome: the user decided "Build the slice." on 2026-12-03; the design is record 0049, accepted with the user's answers on 2026-12-04 (the import from Chrome and the download from the Chrome Web Store, Bitwarden's US and EU clouds as the default servers, the credential rule).
+Outcome: the user decided "Build the slice." on 2026-12-03; the design is record 0049, accepted with the user's answers of 2026-12-04 (Bitwarden's US and EU clouds as the default servers, the credential rule) and of 2026-12-05 (imports and update offers from the user's Chrome and Ardia profiles, no download from the Chrome Web Store). The slice is built.
 

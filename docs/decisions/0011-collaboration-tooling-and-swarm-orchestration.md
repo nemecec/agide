@@ -1,6 +1,6 @@
 # 0011 Collaboration tooling and swarm orchestration: design
 
-Status: proposed
+Status: proposed; sections 2 to 4 are built as refined by 0037 (results and gaps in 0039), and section 1 as refined by 0026 and 0028. Not built of section 1: the Slack and Notion task starts, the review threads and failing checks in a pull request start, the draft dialog for outward actions and the view of the connector states. Open: the user's confirmation
 Date: 2026-11-17
 Proposed by: spike agents, pending user confirmation (0007)
 Inputs: 0001, 0003, 0004, 0006, 0008 (R17, R18), 0009, 0010, `notes/collaboration-tooling.md`, `notes/swarm-orchestration.md`, and the review corrections in each
@@ -91,4 +91,4 @@ One app table maps tiers to model names, so a model change touches one place. Bu
 - R17 for greenfield is 1 / 17 days and R18 is 1 / 14 days in 0005 (low confidence); the R17 figure includes the layered outward gate from 0010.
 - The tool depends on the user's claude.ai connectors and their authorization state; the app shows that state and cannot repair it.
 - Parallel agents share one subscription's limits and can slow the user's own sessions. Anthropic's legal page says advertised plan limits assume ordinary, individual usage of Claude Code; whether an app-run swarm fits that is not stated there (user decision in 0007).
-- Not verified: connector write calls; whether permission rules and `can_use_tool` match `mcp__claude_ai_*` names in a run; the Atlassian v2 connector's tool names; Slack and Notion URL formats; Google sign-in inside an Electron partition; Slack Acceptable Use Policy and the Atlassian, Notion and Discord terms on embedded browsing; `SendMessage`, stop-task and `isolation: worktree` in a run; subagent inheritance of the app server from `--mcp-config`; `claude agents` and `--bg` under the subscription; subscription rate-limit values.
+- Not verified: connector write calls; whether permission rules and `can_use_tool` match the tool names of the Slack and Notion connectors (P20 confirms it for Atlassian, 0029); the Atlassian v2 connector's tool names; Slack and Notion URL formats; Google sign-in inside an Electron partition; Slack Acceptable Use Policy and the Atlassian, Notion and Discord terms on embedded browsing; `SendMessage`, stop-task and `isolation: worktree` in a run; subagent inheritance of the app server from `--mcp-config`; `claude agents` and `--bg` under the subscription; subscription rate-limit values.

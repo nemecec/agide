@@ -1,6 +1,6 @@
 # 0018 Pluggable agent isolation
 
-Status: proposed (requirement stated by the user; providers and design await research)
+Status: accepted as a requirement (stated by the user, weight 2 set in 0025). The design is 0022; the local, srt and container providers are built, and the container provider is not offered for sessions. Not built: OpenShell and SSH. Open: the user's confirmation of the design
 Date: 2026-11-17
 Decided by: Neeme (idea); the design direction is an agent proposal
 Amends: 0008 (adds R23)
@@ -15,7 +15,7 @@ Other options researched: Claude Code's own sandbox runtime (Seatbelt on macOS, 
 
 ## Decision
 
-- R23 Pluggable isolation. Weight 2 is proposed. The application defines an isolation provider interface. A provider prepares an environment for a profile or for a single agent, starts a command inside it on a PTY, mounts or syncs the workspace, applies a network and filesystem policy, and tears the environment down. The default provider runs agents on the host with no isolation.
+- R23 Pluggable isolation. Weight 2 (0025). The application defines an isolation provider interface. A provider prepares an environment for a profile or for a single agent, starts a command inside it on a PTY, mounts or syncs the workspace, applies a network and filesystem policy, and tears the environment down. The default provider runs agents on the host with no isolation.
 - The interface must solve the couplings that milestone 1 found:
   - the PTY attaches by running the provider's wrapper command in the PTY (for example a container exec, an OpenShell connect command or `ssh -t`);
   - hook events reach the app through a mounted events directory or through an HTTP endpoint, instead of a host-only file path;

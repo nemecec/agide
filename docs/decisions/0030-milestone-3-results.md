@@ -282,18 +282,18 @@ The hours are the remaining days times the unrounded rates above, as 0014 and 00
 
 | Item | Where |
 |---|---|
-| Probes Q1 to Q7 (0028), U1 to U7 (0027), P16 (MCP call wait), P17; the effect of `--no-chrome` on the tool list. The probe results hold for 2.1.326 and the host now runs 2.1.327; none was repeated there | probes |
-| No `-p` stream-json launch path: app-started agents, the cap of 4 for them, `rate_limit_event` as their plan source | agents; 0014 |
-| The session header and the mode reported by payloads; refusing an ask-rule dialog with Escape leaves the session `waiting` and the approval item open | permissions; `http` hook transport |
-| Hook approvals answered only in the TUI; `inbox_ask`; elicitation forms | inbox; `http` hook transport |
+| Probes Q1 to Q7 (0028), U1 to U7 (0027) and P17; the effect of `--no-chrome` on the tool list. P16 (MCP call wait) is closed: run on 2026-11-26 (0043 section 10). The probe results of this milestone hold for 2.1.326; none was repeated on 2.1.327, the version of the host at the end of the milestone | probes |
+| Closed by milestone 4 (0038, 0039): the `-p` stream-json launch path, app-started agents under the cap with a queue, and `rate_limit_event` as their plan source | agents; 0014 |
+| Closed by milestone 6 (0043 sections 4.2 and 4.3) for sessions whose hooks use `http`: the mode chip in the session bar shows the mode that the payloads report, and an Escape on an ask-rule dialog ends the approval item and the `waiting` state. Open: sessions on the file transport have neither | permissions; `http` hook transport |
+| Closed by milestone 6 (0043): hook approvals answered from the inbox card (`hook_approval_answer`), and `inbox_ask`. Open: elicitation forms, which wait for P17 | inbox |
 | `--chrome` profile setting; the observation log pane; page shortcuts and zoom; a leaf in two panes; Slack and Notion URL formats; sign-in pop-ups, downloads, dialogs, crashes and eviction untested | browser |
 | `javascript_tool` on loopback pages runs without asking, and outside srt page script can reach any host | browser; user |
-| Worktree removal dialog; Cmd+Shift+N; directory picker; "Sign in to gh"; Slack and Notion sources; real `gh` and Jira starts; a real-Claude task start script | tasks |
+| Closed: a task dialog that leads from a refused `gh` to the GitHub step of the profile setup (0052). Open: Cmd+Shift+N for `task_start` (the command registry names the key and nothing binds it); the worktree removal dialog; a directory picker in the task dialog; Slack and Notion sources; real `gh` and Jira starts; a real-Claude task start script | tasks |
 | `LocalProvider` reports `network: 'none'` with the Bash sandbox on | permissions, isolation |
 | Real claude under srt through the app; real claude and login in a container (Linux build, image size above the pull limit); srt's own deny list; `.claude.json` writable under srt; Keychain readable from srt; loopback open under `allowLocalBinding`; container without a network policy | isolation |
 | `cost-state` at exit for sessions the app ends; price table values; a user-level `statusLine`; plan usage of other profiles | usage |
-| No on-screen check of any milestone 3 UI: settings panel, new-session and new-task dialogs, browser views and their stacking, agent rows, usage panes; no packaged-app run (the `inspect.js` path differs there) | visible-window run |
-| 0020, 0021, 0022, 0026, 0027 and 0028 have status `proposed`; the build followed them | user |
+| Narrowed by 0031, which captured the milestone 3 screens and looked at the images. Open: a run with visible windows, the gaps that 0031 lists, a packaged-app run (the `inspect.js` path differs there) | visible-window run |
+| 0021 is confirmed by the user with its amendments (2026-11-26, 0043 section 12, B1). Open: the user's confirmation of 0020, 0022, 0026, 0027 and 0028; the build followed them | user |
 | Continuous integration passed on the milestone 3 commits on the macOS runner, which has neither srt nor Docker. The unit coverage there passes by a margin of 0.2 on the `src/core` functions threshold, so a small drop in coverage can fail the job | user |
 | Token spend per step and user hours | measurements |
 | Host changes kept from the isolation probes: srt 0.0.83 under `/tmp/agide-srt.*` (about 19 MB, used by the srt tests through `/tmp/agide-srt-prefix.txt`, lost at reboot); the srt packages and a project link in the user's pnpm store (`~/Library/pnpm/store/v11`). The store's `projects` directory also holds links to verification copies under `/tmp` that are removed | user |
@@ -317,7 +317,7 @@ Keep the milestone 3 process: surveys and probes, designs with an independent re
 
 ### Questions for the user
 
-- 0026, 0027 and 0028 are `proposed`, as are 0020 to 0022. Do you confirm them, with the amendments listed above?
+- 0026, 0027 and 0028 are `proposed`, as are 0020 and 0022 (0021 is confirmed, 0043 section 12, B1). Do you confirm them, with the amendments listed above?
 - The default network allowlist (GitHub hosts and the npm, PyPI and Maven Central registries): approve, or change?
 - Should the default profile's Bash sandbox be on? Its git remotes may use SSH, which then fails for agents (GitHub remotes are rewritten to HTTPS).
 - May the app answer Claude's folder-trust question for folders it creates (the setting is off by default)? Each answer adds an entry to the login's `.claude.json`.

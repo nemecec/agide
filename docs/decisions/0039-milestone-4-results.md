@@ -284,7 +284,7 @@ The projection is an extrapolation and leaves out user hours.
 |---|---|
 | `swarm_remove` and the "Remove swarm…" dialog; worktrees and `~/Agide/swarms/<swarm id>` directories stay until then | swarm |
 | "Always" (needs a real check of `updatedPermissions`), "Edit and allow", `editedInputs` | swarm, 0028 |
-| Real runs with worktree and readonly agents, an interrupt and a resume through the app, auto-mode approvals, a resumed agent after an app restart, a real `rate_limit_event` other than `allowed`, `fable` and `sonnet` tiers | real-Claude scripts |
+| Closed by milestone 5 (0042): a real run with a worktree agent ("Real-Claude runs"), and a real `rate_limit_event` with the status `allowed_warning` ("Probe results that mattered"). A send-back resumed a finished worktree agent through the app (`docs/measurements/i-editor.md`). Open: real runs with readonly agents, an interrupt and the resume after it through the app, auto-mode approvals, a resumed agent after an app restart, a `rate_limit_event` that rejects, `fable` and `sonnet` tiers | real-Claude scripts |
 | One slot counter for the manager and `task_start`; the folder cap label counts swarm agents only | swarm, tasks |
 | Child swarms bounded by the caller's connectors, tools and budget | swarm |
 | First-turn estimates uncalibrated; calibration not kept across a restart; the Haiku row of `prices.json` about ten times the reported cost; usage totals of PTY sessions not restored after a restart | usage |
@@ -295,11 +295,11 @@ The projection is an extrapolation and leaves out user hours.
 | The inspector record (class, mode, audience) on swarm approval items: the payload has the field and nothing fills it | swarm, permissions |
 | srt and container `processCommand` executed with a real agent | isolation |
 | `pnpm coverage:e2e` and the real-Claude scripts of the earlier milestones after the fix steps (the cross-review ran `pnpm mutation` and the three swarm scripts) | tests |
-| The srt and container suites did not run in milestone 4: srt is not installed on the host now and the container test image is not local | tests, isolation |
+| Closed in milestone 5 (0042, "Tests and coverage"): the container contract tests ran, and the srt tests ran after srt 0.0.83 was installed on 2026-11-22. Neither suite ran in milestone 4 | tests, isolation |
 | 0037 has status `proposed` | user |
-| `docs/measurements/w-ui.md` of the restyle (0036 step 2) was overwritten by the swarm UI step; `git show HEAD:docs/measurements/w-ui.md` holds it | measurements |
+| `docs/measurements/w-ui.md` of the restyle (0036 step 2) was overwritten by the swarm UI step; `git show c6ec23b:docs/measurements/w-ui.md` holds it | measurements |
 | Token spend per step and user hours | measurements |
-| Leftovers the agents could not remove (removal was denied): `/tmp/rev-fix-m4` (about 613 MB, an app copy with `node_modules`), `/tmp/rev-app`, `/tmp/rev-scripts`, `/tmp/rev-swarm-ui` (logs and screenshots), `/tmp/rev-typecheck.log`, `/tmp/rev-coverage.log`, `/tmp/rv38` with its logs, `/tmp/agide-w-ui-*` screenshot directories; the probe step deleted `probes/__pycache__`, which it had not created (it regenerates) | user |
+| Closed: the leftovers of this milestone under `/tmp` are gone (checked on 2026-12-24). The probe step deleted `probes/__pycache__`, which it had not created (it regenerates) | user |
 | An Electron process of the app that Playwright started at 23:01 UTC on 2026-11-20, before milestone 4, still runs without a parent (found by the cross-review; not ended, since no milestone 4 step started it) | user |
 
 ## Consequences
@@ -324,6 +324,6 @@ Keep the milestone 4 process, with these changes: give every step a way to start
 - A child swarm is bounded only by your approval of its `swarm_start` call. Should it also be limited to the connectors, tools and budget of the agent that starts it?
 - May the real-Claude scripts use `sonnet` or `fable` for one short call each, so the tiers are checked beyond Haiku?
 - Plan limits: is a run with more parallel agents than P34 used, or with mid and strong tiers, acceptable on your subscription, to see a `rate_limit_event` other than `allowed`?
-- The leftovers above, including the 613 MB app copy in `/tmp/rev-fix-m4`, need your removal. Which should go?
+- Closed: the leftovers above are gone (checked on 2026-12-24).
 - Should the swarm UI step's overwrite of the restyle's `docs/measurements/w-ui.md` be undone from git, with the swarm record moved to a new file?
 - Order after R19: R21, notes, apps as decided. Should the milestone 4 carry-overs (item 5) come before R19?

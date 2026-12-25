@@ -1,6 +1,6 @@
 # 0034 Notes and mounts
 
-Status: proposed (requirement stated by the user; weight and design await confirmation)
+Status: accepted as a requirement (stated by the user). The design is 0044, which the user accepted on 2026-11-26; its first slice is built. Amended by 0044 and 0047. Open: the user's confirmation of the weight
 Date: 2026-11-18
 Decided by: Neeme (idea and the inline, file and mount refinements; inline by default with a suggestion to save large notes to a file); the design direction is an agent proposal
 Adds: R27 notes and mounts (weight 2 proposed)
@@ -29,7 +29,7 @@ The user wants Markdown or plain-text notes in Agide, next to tasks, reminders a
 
 ## Consequences
 
-- A rough guess is 8 to 12 working days for the note surface with both storages and the conversions, the editor with outline and diff, search, links through the reference index, the agent tools, and mounts with the watcher, the conflict handling and the safety rules; low confidence. The editor choice (CodeMirror or Lexical, from 0020 and the libraries notes) is a design step.
+- A rough guess is 8 to 12 working days for the note surface with both storages and the conversions, the editor with outline and diff, search, links through the reference index, the agent tools, and mounts with the watcher, the conflict handling and the safety rules; low confidence. The editor is Monaco, by the user's decision of 2026-11-28 (0044 section 14, 0047).
 - Mounts add a node kind to the tree contract (0013): the tree needs nodes whose children come from the file system and are not stored. The tree store keeps the mount definition; the contents are read live.
-- The tasks pane (R21) is still to be built; notes and tasks share the reference index and the editor, so they are best built in the same milestone.
-- Settled by the user: notes start inline and the app suggests a file when a note grows large; a mount starts read-only and switches to read-write easily. No open question remains in this record.
+- The tasks pane (R21) is built with milestone 6 (0043).
+- Settled by the user: notes start inline and the app suggests a file when a note grows large; a mount starts read-only and switches to read-write easily. The open question of this record is its weight.

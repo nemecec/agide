@@ -200,5 +200,5 @@ Contract changes made when the review findings were applied.
 - The builders can work in disjoint files. The shared places (session launch, module graph, tree pane, inbox card, dialog host) are seams with one owner per hook point.
 - 0037's `StreamSessionService` becomes the spawner seam of this record; the rest of 0037 is unchanged.
 - 0029's contract list grows by the files under Ownership. 0022's interface gains `processCommand`.
-- The `swarm_*` tools are listed to agents now and answer "not built yet" until w-manager's handlers land; `docs/parity.md` and `docs/blocks.md` list the new commands and the `agide/swarm` pane type.
-- Not verified: the stream-json runtime, the persistent manager and the UI themselves; everything 0037 lists as not verified.
+- The `swarm_*` tools are listed to agents, and their handlers are built (0039); `docs/parity.md` and `docs/blocks.md` list the commands and the `agide/swarm` pane type.
+- The stream-json runtime, the persistent manager and the UI are built and tested (0039). Not verified: what 0037 lists as not verified and 0039 does not settle.

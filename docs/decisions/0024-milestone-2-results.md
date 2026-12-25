@@ -233,18 +233,18 @@ The hours are the remaining days times the unrounded rates above (minutes divide
 
 | Item | Where |
 |---|---|
-| Default permission mode (manual today; 0012 says auto with ask rules); whether `mcp__app__*` is allowed without a prompt | user; 0012 |
-| Local agents run as the user: shell reads of the app root, other profiles and `mcp.json` before the first `SessionStart` are not prevented; the deny rules cover the CLI's file tools only and their effect is unverified | 0022, 0023 limits; isolation providers |
+| Closed by 0025 (auto with ask rules, selectable per profile and session) and 0028 (the app's own tools follow the mode): the default permission mode | 0025, 0028 |
+| Local agents run as the user: shell reads of the app root, other profiles and `mcp.json` before the first `SessionStart` are not prevented. The user accepted this until isolation providers exist (0025). The `srt` provider limits writes, the network and reads of other profiles' directories (0022 section 7, 0029, 0030); `local` is the default. The deny rules for the app root cover the CLI's file tools only, and their effect is unverified | 0022, 0023 limits; isolation providers |
 | A layout file written straight to `layouts/` is adopted without a scope check | 0023 limit |
 | Plain `ssh` and `scp` in an isolated profile use the default keys | 0023 limit; setup pane |
-| The app does not handle the folder-trust dialog; trust entries for temporary directories (`agide-smoke-cwd`, `probes/work/*`) are in the user's Claude config | session module; user |
-| No on-screen check: window focus with `steal`, the dock badge, notifications, the rail at its share width, resizing | visible-window run |
-| Real login in a new profile and a real-Claude run with `AGIDE_ROOT` | profiles |
-| dockview drag over a native view; drag in Playwright; real-Claude layout script; capture masking of surfaces with observation off and the access log | layout; observation |
-| `inbox_ask` (P16), approval and elicitation from the card (`http` hook transport, P17), tasks pane, session summaries, `powerMonitor` wake, interrupt line, `SessionEnd`, `SubagentStop` and `Elicitation` mapping, notification click to the item | inbox |
-| Providers beyond local; probes E2, C1, C3, C4, G1 and the D, O and S series of 0022 (E1 is covered by `e2e/profiles.spec.ts`; of C2, the `--mcp-config` path is shown and `--settings` as a path is not); the probe scripts C2 and C3 that 0023 gave to w-provider are not written; the Bash sandbox allowlist against 0012's network default | isolation |
-| 0020, 0021 and 0022 have status `proposed`; the build followed them before the user confirmed them | user |
-| `-p` stream-json path, interrupt as a turn state, `OutputBuffer` replay inside an escape sequence, expanded folders | from 0014 |
+| The app answers the folder-trust dialog only for a folder it created, and only when `trustAppCreatedFolders` is on (off by default, 0028). Trust entries for temporary directories (`agide-smoke-cwd`, `probes/work/*`) are in the user's Claude config | session module; user |
+| Narrowed by 0031, which looked at captures of the panes. Open: window focus with `steal`, the dock badge and system notifications, resizing the window (the captures of 0031 have fixed sizes), and the rail width after a splitter drag or in a layout where the rail shares a group (0036) | visible-window run |
+| Real login in a new profile: the user set up a new profile on 2026-12-07 (0052), and no record says that the login in it completed. Closed: a real-Claude run with `AGIDE_ROOT` (`scripts/e2e-real-coord.mjs`, `scripts/e2e-real-review-ladder.mjs`) | profiles |
+| A docking drag in Playwright; a real-Claude layout script; the observation log pane, which is a placeholder. Closed in milestone 3 (0026, 0030): a drag over a native view, capture masking of surfaces with observation off and the access log | layout; observation |
+| Elicitation answers from the card and the `Elicitation` hook (P17); the interrupt line read from the transcript. Closed by 0043: `inbox_ask`, approval from the card, the tasks pane, session summaries, the wake through `powerMonitor`, the `SessionEnd` and `SubagentStop` mapping and the notification click to the item | inbox |
+| The OpenShell and SSH providers; a real claude in the container and its login (D3); probes E2, C1, C4, G1 and the S series of 0022, and the O series with a real claude; the Bash sandbox against 0012's network default, which is built as 0028 section 5 designs it while the default allowlist and the sandbox of the default profile wait for the user (0025, 0030). Closed: the `srt` and container providers (0029, 0030), and the questions of C2 and C3 (P45, 0043 section 10) | isolation; user |
+| 0020 and 0022 have status `proposed`; the build followed them, and the user has not confirmed them in words (0025). The user confirmed 0021 on 2026-11-26 (0043 section 12, B1) | user |
+| Interrupt as a turn state, `OutputBuffer` replay inside an escape sequence, expanded folders. Closed in milestone 4 (0038, 0039): the `-p` stream-json path | from 0014 |
 | A user-level `statusLine` and its replacement, workflow usage roll-up, a per-request check of subagent cost | probes (0019) |
 | Unit tests for several renderer components; `index.ts` and `desktop.ts` only in e2e | tests |
 | `PtySessionService` tests are timing sensitive under parallel coverage load | tests |
@@ -268,7 +268,7 @@ Keep the milestone 2 process: survey and probes, designs with an independent rev
 
 ### Questions for the user
 
-- 0020, 0021 and 0022 are `proposed`. Do you confirm them, with the amendments listed above for 0021?
+- 0020 and 0022 are `proposed`. Do you confirm them? (0021 is confirmed, 0043 section 12, B1.)
 - Default permission mode for sessions you start: manual (every tool call asks, as now), or auto with ask rules (0012)? Should `mcp__app__*` tools be allowed without a prompt?
 - Local agents run as you and can read other profiles' files through the shell. Is that acceptable until a container or srt provider exists, and do you agree to install the third-party software those probes need (0022 D, O and S series)?
 - Confirm or correct the reading of the Anthropic terms in 0022 on setup tokens and credential-injecting proxies.
