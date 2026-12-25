@@ -2,6 +2,7 @@ export * from './types';
 export { LocalProvider, type LocalProviderOptions } from './LocalProvider';
 export { FakeProvider, type FakeCall, type FakeProviderOptions, type FakeStep } from './FakeProvider';
 export { trustedPath } from './hostLaunch';
+export { touchesDirectory, type AppStatePaths } from './appState';
 export { AgentWritableRegistry, agentWritableDirectories, sessionWriteAllowances, srtDefaultWritePaths, type AgentWritableMemory } from './agentWritable';
 export { AgentWritableStore } from './agentWritableStore';
 export { HostTools, hostDirectory, hostTools, INCOMPLETE_CAUSE, setHostTools, systemExecFile, systemExecFileSync, systemTool, type HostExecOptions, type SystemToolName } from './hostTools';

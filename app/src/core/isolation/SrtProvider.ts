@@ -1,10 +1,12 @@
 import { resolveClaudeBinary } from '../session/env';
 import type { SessionId } from '../session/types';
-import { AgentWritableRegistry } from './agentWritable';
+import { AgentWritableRegistry, directoryOf, MOVED, PATTERN_ENTRY, patternEntry, sessionDirectories } from './agentWritable';
+import { appStateRefusal, LEADS_TO_APP_STATE, type AppStatePaths } from './appState';
 import { HostEnvironment } from './HostEnvironment';
 import { signalProcess, signalProcessGroup } from './safeSignal';
 import { findExecutable, insideRoute, splitHostVariables } from './hostLaunch';
 import { HOST_PROGRAMS, HostTools, hostDirectory, hostTools, INCOMPLETE_CAUSE, RECORDED_CAUSE } from './hostTools';
+import { checkDirectories, followPath, formsOf, GUARDED, UNFOLLOWED, UNFOLLOWED_FIX } from './launchDirectories';
 import { launchEnv } from './launchEnv';
 import { SessionFiles } from './SessionFiles';
 import { insideArgv, launcherArgv } from './statusLauncher';
@@ -37,6 +39,8 @@ export interface SrtProviderOptions {
   readonly claudeBinary?: string;
   /** Directory of the generated srt settings file per session (0700, file 0600). */
   readonly settingsDir: string;
+  /** Where the state of the app lies: a launch that would make it writable is refused. */
+  readonly appState: AppStatePaths;
   /** Write allowances beyond the workspace, the hook inbox, the Claude configuration and the CLI temp directory. */
   readonly extraWritePaths?: readonly string[];
   /** Paths the agent may not read, for example the directories of other credentials. */
@@ -51,10 +55,17 @@ export interface SrtProviderOptions {
   readonly machineLockDirectory?: string;
   /** Programs the profile configures for the host beyond this provider's own, such as the docker client. */
   readonly hostPrograms?: () => readonly string[];
+  /** The home directory, the user id and the platform that the default Claude configuration and the temporary directory of the CLI follow from. Default: those of the app. */
+  readonly home?: string;
+  readonly uid?: number;
+  readonly platform?: NodeJS.Platform;
 }
 
 export const SRT_INSTALL_FIX = 'Install it with `pnpm add -g @anthropic-ai/sandbox-runtime` and enter its path in the field of this provider.';
 export const NODE_INSTALL_FIX = 'Install Node.js in a directory that no agent may write, for example with Homebrew.';
+
+/** Where a user finds `extraWritePaths`, which no screen of the app shows. */
+const EXTRA_WRITE_SETTING = '`isolation.options.extraWritePaths` in the `settings.json` of the profile';
 
 const sentence = (text: string): string => `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
 
@@ -87,12 +98,14 @@ export class SrtProvider implements IsolationProvider {
     this.claudeBinary = options.claudeBinary ?? resolveClaudeBinary(process.env);
     this.writable = options.writable ?? new AgentWritableRegistry(() => ({ claudeConfigDir: undefined, extraWritePaths: options.extraWritePaths }));
     // The provider keeps the entries it was built with for every session it starts, also after the profile no longer names them.
-    this.writable.add(options.extraWritePaths ?? []);
+    this.writable.add((options.extraWritePaths ?? []).map(directoryOf));
     this.tools = options.hostTools ?? new HostTools({ ...(options.appPath === undefined ? {} : { appPath: options.appPath }), excluded: () => this.writable.directories(), recorded: (paths) => this.writable.recordedHolding(paths), complete: () => this.writable.complete(), reset: () => this.writable.resetCommand() });
     new SessionFiles(options.settingsDir).removeAll();
   }
 
   check(): Promise<ProviderCheck> {
+    const refused = this.refusedExtraWritePath();
+    if (refused !== undefined) return Promise.resolve(refused);
     const file = this.tools.find(this.options.srtBinary);
     if (file === undefined) {
       const named = this.options.srtBinary.includes('/') ? 'The sandbox runtime (srt) is not executable at the configured path' : 'The sandbox runtime (srt) is not installed';
@@ -112,6 +125,24 @@ export class SrtProvider implements IsolationProvider {
       return Promise.resolve({ ok: false, reason: 'The Claude CLI is not executable at the configured path', fix: 'Install Claude Code or set AGIDE_CLAUDE_BIN.' });
     }
     return Promise.resolve({ ok: true });
+  }
+
+  /** What the status says about an entry of `extraWritePaths` for which every launch is refused; undefined when there is none. */
+  private refusedExtraWritePath(): ProviderCheck | undefined {
+    const { extraWritePaths = [], appState } = this.options;
+    const pattern = patternEntry(extraWritePaths);
+    if (pattern !== undefined) return { ok: false, reason: sentence(PATTERN_ENTRY), fix: `Name the directory itself instead of ${pattern} in ${EXTRA_WRITE_SETTING}.` };
+    const own = appState.claudeDirectory === undefined ? [] : [appState.claudeDirectory];
+    for (const path of extraWritePaths.map(directoryOf)) {
+      const resolved = followPath(path);
+      if (resolved === undefined) return { ok: false, reason: sentence(`${GUARDED.extra} ${UNFOLLOWED}`), fix: `${sentence(UNFOLLOWED_FIX)}. The entry is ${path} in ${EXTRA_WRITE_SETTING}.` };
+      const directory = { ...resolved, what: GUARDED.extra };
+      const leading = appStateRefusal({ appRoot: appState.root, directories: [directory], own, suspectLink: (entry) => this.writable.suspectLink(entry) });
+      if (leading !== undefined) return { ok: false, reason: sentence(`${GUARDED.extra} ${leading.cause}`), fix: leading.cause === LEADS_TO_APP_STATE ? `Remove ${path} from ${EXTRA_WRITE_SETTING}.` : `In ${EXTRA_WRITE_SETTING}, ${leading.detail}: ${leading.wayOut}` };
+      const moved = this.writable.moved(directory);
+      if (moved !== undefined) return { ok: false, reason: sentence(`${GUARDED.extra} ${MOVED}`), fix: `In ${EXTRA_WRITE_SETTING}, ${moved.detail}: ${moved.wayOut}` };
+    }
+    return undefined;
   }
 
   prepare(spec: EnvironmentSpec): Promise<AgentEnvironment> {
@@ -156,13 +187,15 @@ function hostStart(tools: HostTools, srtBinary: string, directories: readonly st
  * `srt -s <settings> -- <argv>` for a program that is not the CLI, with writes limited to its directory and `writeDirs`.
  * The runtime and its helpers run outside the sandbox: they are an absolute file, they get the trusted PATH of the app
  * and they start in a directory that no checkout holds (`hostDirectory` in `hostTools.ts`). The launcher inside the sandbox changes into
- * the checkout and the program there finds its own programs on the PATH of the profile.
+ * the checkout and the program there finds its own programs on the PATH of the profile. `writable` records the directories
+ * of the launch once nothing else can refuse it, before its settings file is written.
  */
-function srtToolCommand(options: Pick<SrtProviderOptions, 'srtBinary' | 'extraDenyRead'>, tools: HostTools, settings: SessionFiles, launch: ToolLaunch): PtyCommand {
+function srtToolCommand(options: Pick<SrtProviderOptions, 'srtBinary' | 'extraDenyRead' | 'appState'>, tools: HostTools, settings: SessionFiles, launch: ToolLaunch, writable?: AgentWritableRegistry): PtyCommand {
   if (launch.argv.length === 0) throw new IsolationError('invalid', 'a tool launch needs a command');
-  const writeDirs = [launch.cwd, ...launch.writeDirs];
-  const host = hostStart(tools, options.srtBinary, writeDirs, launch.env);
-  const content = buildToolSrtSettings({ writeDirs, network: launch.network, loopback: launch.loopback === true, ...(options.extraDenyRead === undefined ? {} : { extraDenyRead: options.extraDenyRead }) });
+  const directories = checkDirectories([launch.cwd, ...launch.writeDirs]);
+  const content = buildToolSrtSettings({ appState: options.appState, directories, suspectLink: (directory) => writable?.suspectLink(directory), network: launch.network, loopback: launch.loopback === true, ...(options.extraDenyRead === undefined ? {} : { extraDenyRead: options.extraDenyRead }) });
+  const host = hostStart(tools, options.srtBinary, directories.flatMap(formsOf), launch.env);
+  writable?.addForLaunch(directories);
   const settingsPath = settings.writePrivate(launch.key, SETTINGS_FILE, JSON.stringify(content));
   const inside = launcherArgv(launch.argv, { directory: launch.cwd, inside: host.names });
   return { file: host.file, args: ['-s', settingsPath, '--', ...inside], cwd: hostDirectory(), env: host.env, dropped: host.dropped };
@@ -173,7 +206,7 @@ function srtToolCommand(options: Pick<SrtProviderOptions, 'srtBinary' | 'extraDe
  * to `settingsDir`, which only this caller writes; `release` removes the files of one key. `hostTools` excludes the
  * directories the profile's agents may write; without it the shared instance of the app is used.
  */
-export function srtToolEnvironment(options: Pick<SrtProviderOptions, 'srtBinary' | 'extraDenyRead' | 'settingsDir' | 'hostTools'>): Pick<AgentEnvironment, 'toolCommand'> & { release(key: string): void } {
+export function srtToolEnvironment(options: Pick<SrtProviderOptions, 'srtBinary' | 'extraDenyRead' | 'settingsDir' | 'hostTools' | 'appState'>): Pick<AgentEnvironment, 'toolCommand'> & { release(key: string): void } {
   const settings = new SessionFiles(options.settingsDir);
   const tools = options.hostTools ?? hostTools();
   return { toolCommand: async (launch) => srtToolCommand(options, tools, settings, launch), release: (key) => settings.remove(key) };
@@ -203,24 +236,29 @@ class SrtEnvironment extends HostEnvironment {
   async processCommand(launch: ProcessLaunch): Promise<PtyCommand> {
     const { workspace, profile } = this.spec;
     if (workspace.mode !== 'bind') throw new IsolationError('unsupported', 'srt runs in a host directory only');
-    const inbox = this.inboxes.get(launch.sessionId);
-    const writeDirs = [workspace.hostPath, launch.cwd, ...(inbox === undefined ? [] : [inbox])];
-    // The programs are looked up as if the launch were recorded, and the launch is recorded only when it goes ahead: a session in a directory that holds srt, node or the CLI is refused and leaves no row, and so is a launch whose row cannot be written.
-    this.tools.refuseHolding(writeDirs, [this.options.srtBinary, this.claudeBinary, ...HOST_PROGRAMS, ...(this.options.hostPrograms?.() ?? [])]);
-    const env = launchEnv(profile, this.paths.toEnv, launch.env);
-    const host = hostStart(this.tools, this.options.srtBinary, writeDirs, env);
-    this.writable.addForLaunch([...writeDirs, profile.claudeConfigDir]);
+    const { home, uid, platform, extraWritePaths } = this.options;
+    const directories = sessionDirectories({ writeDirs: [workspace.hostPath, launch.cwd], inbox: this.inboxes.get(launch.sessionId), claudeConfigDir: profile.claudeConfigDir, extraWritePaths, home, uid, platform });
+    // Built first, so a launch that could write the state of the app is refused for that before anything else.
     const settings = buildSrtSettings({
-      writeDirs,
+      appState: this.options.appState,
+      directories,
+      cwd: launch.cwd,
+      suspectLink: (directory) => this.writable.suspectLink(directory),
       claudeConfigDir: profile.claudeConfigDir,
       network: this.spec.network,
-      ...(this.options.extraWritePaths === undefined ? {} : { extraWritePaths: this.options.extraWritePaths }),
+      ...(home === undefined ? {} : { home }),
       ...(this.options.extraDenyRead === undefined ? {} : { extraDenyRead: this.options.extraDenyRead }),
       ...(this.options.profileDatabase === undefined ? {} : { profileDatabase: this.options.profileDatabase }),
       ...(this.options.profilesDirectory === undefined ? {} : { profilesDirectory: this.options.profilesDirectory }),
       ...(this.options.profileDirectory === undefined ? {} : { profileDirectory: this.options.profileDirectory }),
       ...(this.options.machineLockDirectory === undefined ? {} : { machineLockDirectory: this.options.machineLockDirectory }),
     });
+    const writeDirs = directories.flatMap(formsOf);
+    // The programs are looked up as if the launch were recorded, and the launch is recorded only when it goes ahead: a session in a directory that holds srt, node or the CLI is refused and leaves no row, and so is a launch whose row cannot be written.
+    this.tools.refuseHolding(writeDirs, [this.options.srtBinary, this.claudeBinary, ...HOST_PROGRAMS, ...(this.options.hostPrograms?.() ?? [])]);
+    const env = launchEnv(profile, this.paths.toEnv, launch.env);
+    const host = hostStart(this.tools, this.options.srtBinary, writeDirs, env);
+    this.writable.addForLaunch(directories);
     const settingsPath = this.settings.writePrivate(launch.sessionId, SETTINGS_FILE, JSON.stringify(settings));
     this.sessions.add(launch.sessionId);
     return {
@@ -233,8 +271,7 @@ class SrtEnvironment extends HostEnvironment {
   }
 
   override async toolCommand(launch: ToolLaunch): Promise<PtyCommand> {
-    this.writable.addForLaunch([launch.cwd, ...launch.writeDirs, this.spec.profile.claudeConfigDir]);
-    const command = srtToolCommand(this.options, this.tools, this.settings, launch);
+    const command = srtToolCommand(this.options, this.tools, this.settings, launch, this.writable);
     this.sessions.add(launch.key);
     return command;
   }

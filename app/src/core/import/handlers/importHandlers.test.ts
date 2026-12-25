@@ -10,13 +10,14 @@ import { IMPORT_COMMANDS } from '../commands';
 import { IMPORT_BATCH_MAX } from '../types';
 import { importFixture } from '../worker/importFixture.testkit';
 import { createImportHandlers, profileTarget } from './index';
+import type { DirectoryRule, ImportTarget } from '../directoryRule';
 
 const context = { caller: { kind: 'ui' as const } };
 function rig() {
   const f = importFixture();
   const deps = {
     sources: f.sources, log: f.log, profileId: 'own', profiles: () => ['other', 'own', 'remote'].map(id => ({ id, name: id, colour: '#ffffff' })),
-    target: (id: string) => id === 'remote' ? { unavailable: 'ssh' } : { folder: f.target },
+    target: vi.fn((id: string): ImportTarget => ({ ...(id === 'remote' ? { unavailable: 'ssh' } : { folder: f.target }), refusesDirectory: () => undefined })),
     sessionMembership: () => () => false, loginEmail: vi.fn(() => undefined), folderExists: (id: string) => id === 'folder', changed: vi.fn(),
   };
   const handlers = createImportHandlers(deps);
@@ -36,6 +37,19 @@ describe('import handlers', () => {
     const location = vi.fn(() => ({ ok: true as const, provider, claudeConfig: { mode: 'cli-default' as const } }));
     expect(profileTarget('/root', 'profile', '/home-test', location, () => undefined).unavailable).toContain(provider);
     expect(location).toHaveBeenCalledWith('/root', 'profile');
+  });
+  it.each([['srt', 'holds'], ['container', 'holds'], ['local', undefined]] as const)('takes the directory rule of a %s target from its provider', (provider, above) => {
+    const location = () => ({ ok: true as const, provider, claudeConfig: { mode: 'cli-default' as const } });
+    const { refusesDirectory } = profileTarget('/home-test/app-data', 'profile', '/home-test', location, () => undefined);
+    expect(refusesDirectory('/home-test'), 'a directory above the app data').toBe(above);
+    expect(refusesDirectory('/home-test/app-data/work'), 'a directory inside the app data').toBe('inside');
+    expect(refusesDirectory('/home-test/beside'), 'a directory beside the app data').toBeUndefined();
+  });
+  it('refuses only directories inside the app data for a profile that cannot be read', () => {
+    const { unavailable, refusesDirectory } = profileTarget('/home-test/app-data', 'profile', '/home-test', () => ({ ok: false, reason: 'unreadable' }), () => undefined);
+    expect(unavailable, 'the target takes no import').toBe('unreadable');
+    expect(refusesDirectory('/home-test'), 'a directory above the app data').toBeUndefined();
+    expect(refusesDirectory('/home-test/app-data/work'), 'a directory inside the app data').toBe('inside');
   });
   it('queues scanned facts, chooses a new fork UUID per request and wakes the own worker', async () => {
     const f = rig();
@@ -228,5 +242,50 @@ describe.each(['memory', 'sqlite'])('%s job status lookup', backend => {
       expect(await f.lookup([...ids, 'extra'])).toMatchObject({ ok: false, error: { code: 'invalid_input' } });
       expect(await f.lookup(['x'.repeat(129)])).toMatchObject({ ok: false, error: { code: 'invalid_input' } });
     } finally { f.close(); }
+  });
+});
+
+describe('the directory of a queued session', () => {
+  const refusing = (f: ReturnType<typeof rig>, rule: DirectoryRule) => { f.deps.target.mockImplementation(id => ({ folder: f.target, refusesDirectory: id === 'own' ? rule : () => undefined })); };
+  const queuedNothing = (f: ReturnType<typeof rig>) => {
+    expect(f.log.list('own', undefined).rows, 'queued jobs').toEqual([]);
+    expect(f.deps.changed, 'announced jobs').not.toHaveBeenCalled();
+  };
+
+  it.each([
+    ['recorded', 'holds', 'folder_refused'], ['real', 'holds', 'folder_refused'],
+    ['recorded', 'inside', 'folder_in_app_data'], ['real', 'inside', 'folder_in_app_data'],
+  ] as const)('refuses the %s directory that the rule answers with %s before enqueue', async (spelling, answer, reason) => {
+    const f = rig();
+    const alias = join(f.root, 'alias');
+    f.fs.symlink(f.cwd, alias);
+    vi.mocked(f.sources.scanner.scan).mockImplementation(async function* () { yield { ...f.candidate, recordedCwd: alias }; });
+    refusing(f, cwd => cwd === (spelling === 'recorded' ? alias : f.cwd) ? answer : undefined);
+    await expect(f.run()).rejects.toMatchObject({ details: { reason } });
+    queuedNothing(f);
+  });
+
+  it.each([
+    ['is not recorded', { cwd: '', recordedCwd: '', cwdExists: false }],
+    ['does not exist', { cwd: '/missing', recordedCwd: '/missing', cwdExists: false }],
+  ])('is gone when it %s, and the rule is not asked', async (_name, patch) => {
+    const f = rig();
+    const rule = vi.fn<DirectoryRule>(() => 'inside');
+    refusing(f, rule);
+    vi.mocked(f.sources.scanner.scan).mockImplementation(async function* () { yield { ...f.candidate, ...patch }; });
+    await expect(f.run()).rejects.toMatchObject({ details: { reason: 'folder_gone' } });
+    expect(rule, 'questions to the rule').not.toHaveBeenCalled();
+    queuedNothing(f);
+  });
+
+  it('reads the target profile once for all sessions of a command', async () => {
+    const f = rig();
+    vi.mocked(f.sources.scanner.scan).mockImplementation(async function* () {
+      yield f.candidate;
+      yield { ...f.candidate, sessionId: 'second' };
+    });
+    await f.run({ items: [...f.input.items, { sourceId: 'found', sessionId: 'second' }] });
+    expect(f.log.claim('own'), 'queued jobs').toHaveLength(2);
+    expect(f.deps.target, 'reads of the target profile').toHaveBeenCalledExactlyOnceWith('own');
   });
 });

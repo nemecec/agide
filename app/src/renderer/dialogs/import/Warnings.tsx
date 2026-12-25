@@ -4,10 +4,10 @@ import { Button } from '../../ui/Button';
 import type { Warning } from './commands';
 import { displayText } from './model';
 
-export function Warnings({ warnings, selected }: { warnings: Warning[]; selected: ImportCandidate[] }) {
+export function Warnings({ warnings, rows }: { warnings: Warning[]; rows: ImportCandidate[] }) {
   const [page, setPage] = useState(0);
   if (!warnings.length) return null;
-  const titles = new Map(selected.map(row => [row.sessionId, row.title]));
+  const titles = new Map(rows.map(row => [row.sessionId, row.title]));
   const size = 10;
   const lastPage = Math.ceil(warnings.length / size) - 1;
   const index = Math.min(page, lastPage);

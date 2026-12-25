@@ -107,6 +107,36 @@ describe('TerminalPane', () => {
     expect(terminals[0]?.written.at(-1), 'new line before the resumed process prints').toBe('\r\n');
   });
 
+  it('shows why a resume failed until the session changes its status', async () => {
+    const reason = 'The session directory lies in the data of the app.';
+    const alert = () => rendered?.container.querySelector('[role="alert"]')?.textContent;
+    const change = (next: string, previous: string) => fake.emit({ type: 'session.status_changed', session: { id: 's1', status: next }, previous } as never);
+    await mount('s1', { session: session('exited'), data: '' });
+    expect(alert(), 'no reason before a resume').toBeUndefined();
+    // The session service announces both steps of a failed launch before it replies.
+    fake.respond('session_resume', () => {
+      change('starting', 'exited');
+      change('exited', 'starting');
+      return { ok: false, error: { code: 'failed', message: reason } };
+    });
+    await act(async () => rendered?.container.querySelector('button')?.click());
+    expect(alert(), 'the reason of the failed resume').toBe(reason);
+    expect(status()?.textContent, 'the session stays exited').toBe('exited');
+    await act(async () => change('starting', 'exited'));
+    expect(alert(), 'no reason beside a session that starts').toBeUndefined();
+  });
+
+  it('takes the reason of a failed resume away when Resume is clicked again', async () => {
+    await mount('s1', { session: session('exited'), data: '' });
+    const resume = () => act(async () => rendered?.container.querySelector('button')?.click());
+    fake.respond('session_resume', { ok: false, error: { code: 'failed', message: 'The provider is unavailable.' } });
+    await resume();
+    expect(rendered?.container.textContent, 'the reason of the failed resume').toContain('The provider is unavailable.');
+    fake.respond('session_resume', () => new Promise(() => {}));
+    await resume();
+    expect(rendered?.container.textContent, 'the reason during the next attempt').not.toContain('The provider is unavailable.');
+  });
+
   it('reports a session that does not exist', async () => {
     await mount('s1', { session: undefined, data: '' });
     expect(status()?.textContent, 'status label').toBe('session not found');

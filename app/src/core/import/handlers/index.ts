@@ -2,14 +2,17 @@ import { randomUUID } from 'node:crypto';
 import { CommandError, type CommandContext } from '../../commands/types';
 import { profilePaths } from '../../profile/paths';
 import type { ImportCommandHandlers } from '../commands';
-import { IMPORT_BATCH_MAX, type ClaudeConfigDirOf, type ImportCandidate, type ImportLog, type ImportSource, type NewImportRow, type ReadClaudeLocation } from '../types';
+import { candidateRefusal, directoryRule, type ImportTarget } from '../directoryRule';
+import { IMPORT_BATCH_MAX, type ClaudeConfigDirOf, type DirectoryRefusal, type ImportCandidate, type ImportLog, type ImportSource, type NewImportRow, type ReadClaudeLocation } from '../types';
 import { discover, discoveredFolder, validSessionId, type ImportSources } from '../worker/transcript';
 
-export function profileTarget(root: string, id: string, home: string, read: ReadClaudeLocation, directory: ClaudeConfigDirOf): { folder?: string; unavailable?: string } {
+export function profileTarget(root: string, id: string, home: string, read: ReadClaudeLocation, directory: ClaudeConfigDirOf): ImportTarget {
   const loc = read(root, id);
-  if (!loc.ok) return { unavailable: loc.reason };
+  const refusesDirectory = directoryRule(root, loc.ok && (loc.provider === 'srt' || loc.provider === 'container'));
+  if (!loc.ok) return { unavailable: loc.reason, refusesDirectory };
   const path = directory(loc, { home, profileData: profilePaths(root, id).data });
   return {
+    refusesDirectory,
     ...(path === undefined ? {} : { folder: path }),
     ...(loc.provider === 'local' || loc.provider === 'srt' ? {} : { unavailable: 'Import is unavailable for the ' + loc.provider + ' provider.' }),
   };
@@ -20,7 +23,7 @@ export interface ImportHandlerDeps {
   log: ImportLog;
   profileId: string;
   profiles(): readonly { id: string; name: string; colour: string }[];
-  target(id: string): { folder?: string; unavailable?: string };
+  target(id: string): ImportTarget;
   loginEmail(id: string): string | undefined;
   sessionMembership(profileId: string): (id: string) => boolean;
   folderExists(id: string): boolean;
@@ -31,7 +34,7 @@ export interface ImportHandlerDeps {
 type Commands = Pick<ImportCommandHandlers, 'import_targets' | 'import_run' | 'import_log' | 'import_log_remove' | 'import_stop'>;
 type Selection = Parameters<Commands['import_run']>[0];
 
-function refuse(code: 'invalid_id' | 'not_found' | 'folder_gone' | 'unavailable_target' | 'invalid_folder' | 'invalid_mode' | 'may_be_running'): never {
+function refuse(code: 'invalid_id' | 'not_found' | 'folder_gone' | DirectoryRefusal | 'unavailable_target' | 'invalid_folder' | 'invalid_mode' | 'may_be_running'): never {
   throw new CommandError(code === 'not_found' ? 'not_found' : 'invalid_input', code, { reason: code });
 }
 
@@ -82,6 +85,9 @@ async function selectedRows(input: Selection, deps: ImportHandlerDeps, signal: A
       if (transcriptSource?.kind !== 'claude') refuse('not_found');
       const path = discoveredFolder(deps.sources, transcriptSource);
       if (!path) refuse('not_found');
+      if (!candidate.sizeBytes) refuse('not_found');
+      const refusal = candidateRefusal(deps.sources.fs, candidate, target.refusesDirectory);
+      if (refusal) refuse(refusal);
       rows.set(sourceId + '/' + id, { ...makeRow(input, candidate, transcriptSource, path, occupied), ...folder });
     }
   }
@@ -90,8 +96,6 @@ async function selectedRows(input: Selection, deps: ImportHandlerDeps, signal: A
 }
 
 function makeRow(input: Selection, candidate: ImportCandidate, source: ImportSource, sourceFolder: string, occupied: (id: string) => boolean): NewImportRow {
-  if (!candidate.sizeBytes) refuse('not_found');
-  if (!candidate.cwdExists) refuse('folder_gone');
   if (candidate.maybeRunning && input.mode === 'in-place') refuse('may_be_running');
   const account = candidate.account ?? (candidate.accountFrom === 'folder' ? source.account : undefined);
   let newSessionId = candidate.sessionId;

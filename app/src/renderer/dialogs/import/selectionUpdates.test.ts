@@ -6,6 +6,7 @@ import { render } from '../../testing/render';
 import { forgetJob } from './trackedJobs';
 import { DialogHost } from '../DialogHost';
 import { closeDialog, openDialog } from '../dialogStore';
+import { DIRECTORY_REFUSALS } from '../../../core/import/types';
 
 const row = (title: string) => ({
   sourceId: 'one', sessionId: title, title, sizeBytes: 1, cwdExists: true, cwd: '/work', imports: [], lastActiveAt: '',
@@ -15,6 +16,11 @@ const click = (el: HTMLElement) => act(async () => el.click());
 const checkbox = (text: string) => [...document.querySelectorAll('label')].find(el => el.textContent?.startsWith(text))!.querySelector('button')!;
 const input = (title: string) => document.querySelector<HTMLInputElement>('input[aria-label="' + title + '"]');
 const preview = () => act(async () => vi.advanceTimersByTimeAsync(200));
+const REFUSED_NOTE = 'Sessions whose working directory the target profile refused were removed from the selection.';
+/** What the footer announces. */
+const announced = () => [...document.querySelectorAll('.import-footer [role=status]')].map(el => el.textContent);
+/** The words below the title of a session in the table. */
+const note = (title: string) => input(title)?.closest('td')?.querySelector('small')?.textContent;
 
 async function open(overrides: Record<string, unknown> = {}) {
   vi.useFakeTimers();
@@ -387,6 +393,12 @@ it('keeps the confirmation through an unrelated refresh and waits for its previe
   } finally { await view.close(); }
 });
 
+async function chooseTarget(name: string) {
+  const target = document.querySelector<HTMLElement>('[aria-labelledby="import-target-label"]')!;
+  await act(async () => target.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })));
+  await click([...document.querySelectorAll<HTMLElement>('[role=option]')].find(el => el.textContent?.trim() === name)!);
+}
+
 it.each(['history', 'target', 'mode', 'selection'] as const)('asks again after a change of %s', async change => {
   const view = await askAgain();
   try {
@@ -394,9 +406,7 @@ it.each(['history', 'target', 'mode', 'selection'] as const)('asks again after a
       view.fake.respond('import_candidates', { items: [{ ...view.earlier, imports: [{ ...view.earlier.imports[0], at: 'later' }] }] });
       await view.update();
     } else if (change === 'target') {
-      const target = document.querySelector<HTMLElement>('[aria-labelledby="import-target-label"]')!;
-      await act(async () => target.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })));
-      await click([...document.querySelectorAll<HTMLElement>('[role=option]')].find(el => el.textContent?.trim() === 'Other')!);
+      await chooseTarget('Other');
     } else if (change === 'mode') {
       await click(checkbox('Continue the same session'));
     } else {
@@ -443,19 +453,20 @@ it('keeps selection controls labelled and disabled during a page read', async ()
   } finally { await view.close(); }
 });
 
-it('rechecks a refused batch and previews only the surviving selection before retry', async () => {
-  const view = await open({ import_candidates: { items: [row('Lost'), row('Kept')] } });
+it.each([['folder_gone', 'Sessions with an unavailable working directory were removed from the selection.'], ['wide_cwd', 'Lost session · Directory refused']])('rechecks a batch refused for %s, says so and previews the surviving selection before retry', async (kind, words) => {
+  const view = await open({ import_candidates: { items: [{ ...row('Lost'), title: 'Lost session' }, row('Kept')] } });
   try {
     await click(button('Select shown'));
     await preview();
-    view.fake.respond('import_run', { ok: false, error: { code: 'invalid_input', message: 'folder_gone' } });
+    view.fake.respond('import_run', { ok: false, error: { code: 'invalid_input', message: kind === 'wide_cwd' ? 'folder_refused' : kind } });
     view.fake.respond('import_preview', ({ items }: { items: { sessionId: string }[] }) => ({
-      warnings: items.some(item => item.sessionId === 'Lost') ? [{ sessionId: 'Lost', kind: 'folder_gone', detail: 'Moved' }] : [],
+      warnings: items.some(item => item.sessionId === 'Lost') ? [{ sessionId: 'Lost', kind, detail: 'Directory refused' }] : [],
     }));
     await click(button('Import 2 sessions'));
     await preview();
-    expect(input('Lost')?.checked).toBe(false);
-    expect(document.querySelector('.import-footer')?.textContent).toContain('removed from the selection');
+    expect(input('Lost session')).toMatchObject({ checked: false, disabled: true });
+    expect(document.querySelector('.import-footer')?.textContent).toContain(words);
+    expect(document.querySelector('tbody')?.textContent?.includes('folder is gone'), 'the row counts as missing').toBe(kind === 'folder_gone');
     await preview();
     view.fake.respond('import_run', { importIds: ['job'] });
     await click(button('Import 1 session'));
@@ -463,6 +474,125 @@ it('rechecks a refused batch and previews only the surviving selection before re
       expect(view.fake.invoke.mock.calls.filter(([name]) => name === id).at(-1)?.[1].items)
         .toEqual([{ sessionId: 'Kept', sourceId: 'one' }]);
     }
+  } finally { await view.close(); }
+});
+
+it('refuses a session for one target with the reason, and imports it into another', async () => {
+  const warning = { sessionId: 'home', kind: 'wide_cwd', detail: DIRECTORY_REFUSALS.folder_refused };
+  const view = await open({
+    import_candidates: { items: [{ ...row('home'), title: 'Session at home' }, row('Beside')] },
+    import_targets: { profiles: [
+      { id: 'own', name: 'Sandboxed', own: true, colour: '' }, { id: 'other', name: 'Open', own: false, colour: '' },
+    ] },
+    import_preview: ({ items, targetProfileId }: { items: { sessionId: string }[]; targetProfileId: string }) => ({
+      warnings: targetProfileId === 'own' && items.some(item => item.sessionId === 'home') ? [warning] : [],
+    }),
+  });
+  const footer = () => document.querySelector('.import-footer')?.textContent;
+  try {
+    await click(button('Select shown'));
+    await preview();
+    const explanation = 'Session at home · ' + warning.detail;
+    expect(input('Session at home'), 'the refused session').toMatchObject({ checked: false, disabled: true });
+    expect(document.querySelector('tbody')?.textContent, 'the refused row').not.toContain('folder is gone');
+    expect(note('Session at home'), 'why the row is disabled').toBe('target profile refuses the folder');
+    expect(announced(), 'the announcement').toEqual([REFUSED_NOTE]);
+    expect(footer(), 'the reason beside the title').toContain(explanation);
+    expect(footer(), 'the refused session counts as missing').not.toContain('unavailable');
+    await preview();
+    expect(footer(), 'the reason after the preview of the other session').toContain(explanation);
+    expect(button('Import 1 session')?.disabled, 'the other session can be imported').toBe(false);
+
+    await chooseTarget('Open');
+    expect(input('Session at home'), 'the session for another target').toMatchObject({ checked: false, disabled: false });
+    expect(note('Session at home'), 'the row for another target').toBeUndefined();
+    expect(footer(), 'the reason of the earlier target').not.toContain('Session at home');
+    await click(input('Session at home')!);
+    await preview();
+    await click(button('Import 2 sessions'));
+    expect(view.fake.invoke).toHaveBeenCalledWith('import_run', expect.objectContaining({
+      targetProfileId: 'other', items: [{ sourceId: 'one', sessionId: 'Beside' }, { sourceId: 'one', sessionId: 'home' }],
+    }));
+    expect(button('Import 0 sessions'), 'the submitted sessions left the selection').toBeTruthy();
+  } finally { await view.close(); }
+});
+
+const refusing = (...ids: string[]) => ({ items }: { items: { sessionId: string }[] }) => ({
+  warnings: items.filter(item => ids.includes(item.sessionId)).map(({ sessionId }) => ({ sessionId, kind: 'wide_cwd', detail: 'Directory refused' })),
+});
+
+it.each(['/elsewhere', '/work'])('asks again for a refused session that a new read lists with the directory %s, and leaves the choice to the user', async cwd => {
+  const view = await open({ import_candidates: { items: [row('Home'), row('Beside')] }, import_preview: refusing('Home') });
+  try {
+    await click(button('Select shown'));
+    await preview();
+    expect(input('Home'), 'the refused session').toMatchObject({ checked: false, disabled: true });
+    view.fake.respond('import_preview', { warnings: [] });
+    view.fake.respond('import_candidates', { items: [{ ...row('Home'), cwd }, row('Beside')] });
+    await view.update();
+    await preview();
+    expect(input('Home'), 'the session after the read').toMatchObject({ checked: false, disabled: false });
+    expect(input('Beside')?.checked, 'the other session').toBe(true);
+    expect(document.querySelector('.import-footer')?.textContent, 'the reason of the earlier refusal').not.toContain('Directory refused');
+    await click(input('Home')!);
+    await preview();
+    await click(button('Import 2 sessions'));
+    expect(view.fake.invoke).toHaveBeenCalledWith('import_run', expect.objectContaining({ items: ['Beside', 'Home'].map(sessionId => ({ sourceId: 'one', sessionId })) }));
+  } finally { await view.close(); }
+});
+
+it('drops the reason of a refused session with its source', async () => {
+  const rows = [row('Home'), { ...row('Beside'), sourceId: 'two' }];
+  const view = await open({
+    import_candidates: ({ sourceIds }: { sourceIds: string[] }) => ({ items: rows.filter(({ sourceId }) => sourceIds.includes(sourceId)) }),
+    import_preview: refusing('Home'),
+  });
+  const footer = () => document.querySelector('.import-footer')?.textContent;
+  try {
+    await click(input('Home')!);
+    await preview();
+    expect(footer(), 'the reason of a listed session').toContain('Home · Directory refused');
+    await click(checkbox('one'));
+    await preview();
+    expect(input('Home'), 'the row of the excluded source').toBeNull();
+    expect(footer(), 'the reason without its row').not.toContain('Directory refused');
+  } finally { await view.close(); }
+});
+
+it('announces missing and refused sessions of one batch', async () => {
+  const view = await open({
+    import_candidates: { items: ['Home', 'Lost', 'Ready'].map(row) },
+    import_preview: (input: { items: { sessionId: string }[] }) => ({ warnings: [
+      ...refusing('Home')(input).warnings, ...refusing('Lost')(input).warnings.map(warning => ({ ...warning, kind: 'folder_gone' })),
+    ] }),
+  });
+  try {
+    await click(button('Select shown'));
+    await preview();
+    await preview();
+    expect(announced(), 'the announcement').toEqual(['Sessions with an unavailable working directory were removed from the selection. ' + REFUSED_NOTE]);
+    expect(['Home', 'Lost', 'Ready'].map(note), 'the notes of the rows').toEqual(['target profile refuses the folder', 'folder is gone', undefined]);
+    await click(button('Import 1 session'));
+    expect(view.fake.invoke).toHaveBeenCalledWith('import_run', expect.objectContaining({ items: [{ sourceId: 'one', sessionId: 'Ready' }] }));
+  } finally { await view.close(); }
+});
+
+it('lists the warnings about the selection before a page of refusals', async () => {
+  const refused = Array.from({ length: 10 }, (_, i) => 'Refused ' + i);
+  const view = await open({
+    import_candidates: { items: [...refused, 'Ready'].map(row) },
+    import_preview: (input: { items: { sessionId: string }[] }) => ({ warnings: [
+      ...refusing(...refused)(input).warnings, { sessionId: 'Ready', kind: 'account_differs', detail: 'Another account' },
+    ] }),
+  });
+  const shown = () => [...document.querySelectorAll('[aria-label="Preview warnings"] p')].map(el => el.textContent);
+  try {
+    await click(button('Select shown'));
+    await preview();
+    await preview();
+    expect(shown(), 'the first page').toEqual(['Ready · Another account', ...refused.slice(0, 9).map(title => title + ' · Directory refused')]);
+    await click(button('Next warnings'));
+    expect(shown(), 'the next page').toEqual(['Refused 9 · Directory refused']);
   } finally { await view.close(); }
 });
 

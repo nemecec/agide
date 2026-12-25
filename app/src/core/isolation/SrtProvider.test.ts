@@ -22,7 +22,7 @@ let spec: EnvironmentSpec;
 const srtBinary = findTestSrt() ?? 'srt';
 /** A provider whose `srt` is a stand-in file on the PATH of the app (`appPath`), for the tests of the command. */
 const provider = (claudeBinary: string, extra: Partial<ConstructorParameters<typeof SrtProvider>[0]> = {}) =>
-  new SrtProvider({ sessionFilesDir: join(dir, 'sessions'), srtBinary: 'srt', appPath: join(dir, 'bin'), settingsDir: join(dir, 'srt'), claudeBinary, ...extra });
+  new SrtProvider({ sessionFilesDir: join(dir, 'sessions'), srtBinary: 'srt', appPath: join(dir, 'bin'), settingsDir: join(dir, 'srt'), appState: { root: '/nonexistent/app' }, claudeBinary, ...extra });
 /** The provider over the real `srt` for the tests that run it. */
 const real = (claudeBinary: string, extra: Partial<ConstructorParameters<typeof SrtProvider>[0]> = {}) => provider(claudeBinary, { srtBinary, appPath: process.env['PATH'] ?? '', ...extra });
 
@@ -247,7 +247,7 @@ describe('SrtProvider host-side lookups against what the agent can write', () =>
     const environment = await provider('/bin/sh', options).prepare(spec);
     const session = await environment.processCommand?.({ sessionId: 's1', cwd: join(dir, 'work'), args: [] }).catch((error: unknown) => error);
     const check = await environment.toolCommand({ key: 'c1', cwd: join(dir, 'checkout'), argv: ['true'], env: {}, network: 'none', writeDirs: [] }).catch((error: unknown) => error);
-    const standalone = await srtToolEnvironment({ srtBinary: configured, settingsDir: join(dir, 'srt-checks'), hostTools: options.hostTools! }).toolCommand({ key: 'c2', cwd: join(dir, 'checkout'), argv: ['true'], env: {}, network: 'none', writeDirs: [] }).catch((error: unknown) => error);
+    const standalone = await srtToolEnvironment({ srtBinary: configured, settingsDir: join(dir, 'srt-checks'), appState: { root: '/nonexistent/app' }, hostTools: options.hostTools! }).toolCommand({ key: 'c2', cwd: join(dir, 'checkout'), argv: ['true'], env: {}, network: 'none', writeDirs: [] }).catch((error: unknown) => error);
     for (const failure of [session, check, standalone]) {
       expect([(failure as IsolationError).message, (failure as IsolationError).message.includes('/'), (failure as IsolationError).detail], 'role and base name, no slash, the path in the detail').toEqual(['the sandbox runtime (srt) exists only in a directory that an agent may write, or runs code that lies in one, so it was not started', false, configured]);
     }
@@ -584,7 +584,7 @@ sandboxed(`SrtProvider under the real sandbox runtime${srtTestsUnavailable() ===
     mkdirSync(workspace, { recursive: true });
     const values = derivedValues('check');
     const program = reporter(workspace, Object.keys(values));
-    const tools = srtToolEnvironment({ srtBinary, settingsDir: join(dir, 'tool-srt'), hostTools: new HostTools({ appPath: process.env['PATH'] ?? '', excluded: () => [] }) });
+    const tools = srtToolEnvironment({ srtBinary, settingsDir: join(dir, 'tool-srt'), appState: { root: '/nonexistent/app' }, hostTools: new HostTools({ appPath: process.env['PATH'] ?? '', excluded: () => [] }) });
     const command = await tools.toolCommand({ key: 'c1', cwd: workspace, argv: [program], env: { PATH: process.env['PATH'] ?? '', ...values }, network: 'none', writeDirs: [] });
     const { listing, seen } = await argumentsWhileRunning(command, join(workspace, 'ready'), join(workspace, 'seen.json'));
     expect(seen, 'the check sees each value exactly').toEqual(values);

@@ -25,7 +25,7 @@ it.each(['node', 'memory'])('discovers and scans a picked place using the %s fil
   link(join(project, id + '.jsonl'), join(project, randomUUID() + '.jsonl'));
   const commands = () => createSourceHandlers({ fs, importsDir, home, profileFolders: () => [], chooseDirectory: async () => parent,
     profileId: 'own', ownFolder: () => undefined,
-    importedIds: () => new Map(), sessionMembership: () => () => false, providerOf: () => 'local', targetLogin: () => undefined });
+    importedIds: () => new Map(), sessionMembership: () => () => false, target: () => ({ loginEmail: undefined, refusesDirectory: () => undefined }) });
   const first = commands();
   const ctx = { caller: { kind: 'ui' } } as const;
   const added = await first.import_place_add({}, ctx);

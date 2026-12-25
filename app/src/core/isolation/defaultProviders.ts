@@ -3,6 +3,7 @@ import { containerClaudeDir } from '../session/profileLaunch';
 import { z } from 'zod';
 import { CommandError, type CommandRegistry } from '../commands/index';
 import type { ProfileService } from '../profile/types';
+import type { AppStatePaths } from './appState';
 import { describeProvider } from './capabilityStatement';
 import { resolveClaudeBinary } from '../session/env';
 import { ContainerProvider, ownerIdOf } from './ContainerProvider';
@@ -20,6 +21,8 @@ export interface ProviderSetup {
   readonly dataDir: string;
   /** The profile's `isolation.options`, read before each provider is built. */
   readonly options: () => unknown;
+  /** Where the state of the app lies, which no launch of a provider that confines writes may make writable. */
+  readonly appState: AppStatePaths;
   /** The profile database, which an srt session may not read. */
   readonly profileDatabase?: string;
   /** The `profiles` directory of the app root: an srt session may not read the database of any profile. */
@@ -56,6 +59,7 @@ export function buildIsolatingProvider(id: ProviderId, setup: ProviderSetup, opt
       sessionFilesDir: setup.sessionFilesDir,
       srtBinary: options.srtBinary ?? process.env['AGIDE_SRT_BIN'] ?? 'srt',
       settingsDir: join(setup.dataDir, 'isolation', 'srt'),
+      appState: setup.appState,
       ...hostToolOptions(setup),
       hostPrograms: () => configuredPrograms(setup),
       ...(options.extraWritePaths === undefined ? {} : { extraWritePaths: options.extraWritePaths }),
@@ -72,6 +76,7 @@ export function buildIsolatingProvider(id: ProviderId, setup: ProviderSetup, opt
     dockerBinary: options.dockerBinary ?? 'docker',
     image: options.containerImage ?? 'agide-claude',
     claudeConfigDir: containerClaudeDir(setup.dataDir),
+    appState: setup.appState,
     user: `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`,
     ownerId: ownerIdOf(setup.dataDir),
     ...hostToolOptions(setup),

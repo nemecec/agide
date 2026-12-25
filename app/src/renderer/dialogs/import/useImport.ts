@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type { ImportCandidate } from '../../../core/import/types';
 import { command, messageOf, type Target, type Warning } from './commands';
-import { batches, canUseTarget, sameSessionAllowed, submission, type SubmissionState } from './model';
+import { batches, canUseTarget, refusals, sameSessionAllowed, submission, type SubmissionState } from './model';
 import { debouncePreview } from './requests';
 import { useMounted } from './useMounted';
 
@@ -10,7 +10,7 @@ interface Selection {
   setSelected: Dispatch<SetStateAction<ImportCandidate[]>>;
   sourceIds: string[];
   historyReady: boolean;
-  removeMissing: (ids: Set<string>) => void;
+  leaveOut: (missing: ReadonlySet<string>, refused: ReadonlySet<string>) => void;
   first: () => void;
   isCurrent: () => boolean;
 }
@@ -28,12 +28,16 @@ export function useImport(target: Target | undefined, queued: (ids: string[], ro
   const [armedQuestion, setArmedQuestion] = useState<string>();
   const [attempt, retry] = useState(0);
   const [preview, setPreview] = useState<{ selected: ImportCandidate[]; target: Target; warnings: Warning[] }>();
+  // The sessions that this target refuses, with their reasons. They leave the selection. Another target may take them, and a new read of the list may find another directory, so either one asks again.
+  const [refused, setRefused] = useState<{ row: ImportCandidate; warning: Warning }[]>([]);
+  useEffect(() => { setRefused([]); }, [target, historyReady]);
   const ready = preview !== undefined && preview.selected === selected && preview.target === target;
   const warnings = ready ? preview.warnings : [];
   const allowSame = sameSessionAllowed(selected) && !warnings.some(w => w.kind === 'may_be_running');
   const existingFolder = target?.own ? destination.folderId : '';
   const state: SubmissionState = {
     selected, sourceIds, historyReady, same: same && allowSame, warnings, previewReady: ready,
+    refused: new Set(refused.map(({ row }) => row.sessionId)),
     targetId: canUseTarget(target) ? target?.id : undefined, folderReady: destination.ready && !!(existingFolder || folderTitle.trim()),
     question, armedQuestion,
   };
@@ -74,8 +78,11 @@ export function useImport(target: Target | undefined, queued: (ids: string[], ro
     }, warnings => {
       if (!warnings || !mounted.current) return;
       const { missing } = submission({ ...latest.current(), warnings });
-      if (missing.size) selection.removeMissing(missing);
-      else setPreview({ selected, target, warnings });
+      const newlyRefused = refusals(selected, warnings);
+      if (newlyRefused.length) setRefused(current => [...current, ...newlyRefused]);
+      if (missing.size || newlyRefused.length) selection.leaveOut(missing, new Set(newlyRefused.map(({ row }) => row.sessionId)));
+      // A preview counts only for the selection that it was made for.
+      setPreview({ selected, target, warnings });
     }, error => fail(messageOf(error)));
     return () => { cancelPreview(); controller.abort(); };
   }, [selected, sourceIds, target, historyReady, attempt, fail]);
@@ -121,6 +128,7 @@ export function useImport(target: Target | undefined, queued: (ids: string[], ro
   }
 
   return { selected: decision.selected, setSelected, same: state.same, setSame, allowSame, submissionError,
-    folderTitle, setFolderTitle, busy, confirmed, earlier: decision.earlier, warnings, enabled, submit,
+    folderTitle, setFolderTitle, busy, confirmed, earlier: decision.earlier, enabled, submit,
+    refused: state.refused, warnings: [...warnings, ...refused.map(({ warning }) => warning)], warned: [...refused.map(({ row }) => row), ...decision.selected],
     canSelect: decision.canSelect, selectionLocked: decision.blockedBy === 'history' };
 }

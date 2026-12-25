@@ -8,13 +8,15 @@ import { IMPORT_RESULTS, importCandidatesInput } from '../schemas';
 import { CommandRegistry } from '../../commands/CommandRegistry';
 import { notBuiltHandlers } from '../../commands/commandTable';
 import { IMPORT_COMMANDS, registerImportCommands } from '../commands';
-import { PAGE, PARENT_ENTRIES, type ImportState } from '../types';
+import { DIRECTORY_REFUSALS, PAGE, PARENT_ENTRIES, type ImportState } from '../types';
 import { fixture } from './fixtures';
+import { directoryRule, type DirectoryRule } from '../directoryRule';
 import { createSourceHandlers } from './index';
 import { createScanSnapshots } from './scanSnapshots';
 
 const ctx = { caller: { kind: 'ui' } } as const;
 const filters = { hideArchived: true, hideImported: true };
+const targetWith = (refusesDirectory: DirectoryRule) => ({ loginEmail: 'different', refusesDirectory });
 
 it('opens the directory picker, revives a removed place and cancels without writing', async () => {
   const f = fixture();
@@ -76,16 +78,16 @@ it('reports warnings for the selected target and source, including agent folders
   const transcript = f.transcript(f.profile, [{ type: 'user', cwd: f.home }]);
   f.put(join(f.profile, '.claude.json'), JSON.stringify({ oauthAccount: f.account }));
   f.deps.sessionMembership = profile => () => profile === 'target';
-  f.deps.providerOf = id => id === 'other' ? 'srt' : 'local';
+  f.deps.target = id => targetWith(() => id === 'other' ? 'holds' : undefined);
   const h = createSourceHandlers(f.deps);
   const { sources } = IMPORT_RESULTS.import_sources.parse(await h.import_sources({}, ctx));
   const items = [{ sessionId: f.id, sourceId: sources[0]!.sourceId }];
   const warnings = async () => IMPORT_RESULTS.import_preview.parse(await h.import_preview({ items, targetProfileId: 'target' }, ctx)).warnings.map(w => w.kind).sort();
   expect(await warnings()).toEqual(['account_differs', 'already_in_target', 'from_agent_folder', 'may_be_running']);
-  f.deps.providerOf = () => 'srt';
+  f.deps.target = () => targetWith(() => 'holds');
   expect(await warnings()).toContain('wide_cwd');
   f.put(transcript, JSON.stringify({ type: 'user', cwd: '/missing' }));
-  expect(await warnings()).toContain('folder_gone');
+  expect(await warnings()).toEqual(['account_differs', 'already_in_target', 'folder_gone', 'from_agent_folder', 'may_be_running']);
 });
 
 it('never opens credentials, token stores or desktop config and reports failures without source paths or account values', async () => {
@@ -135,7 +137,7 @@ it('warns for a CLI-default source used by an isolated profile, without creating
   const f = fixture();
   f.transcript(f.cli, [{ type: 'user', cwd: f.home }]);
   f.deps.profileOfFolder = folder => folder === f.cli ? 'isolated' : undefined;
-  f.deps.providerOf = id => id === 'isolated' ? 'srt' : 'local';
+  f.deps.target = id => targetWith(() => id === 'isolated' ? 'holds' : undefined);
   const h = createSourceHandlers(f.deps);
   const { sources } = IMPORT_RESULTS.import_sources.parse(await h.import_sources({}, ctx));
   const result = await h.import_preview({ items: [{ sessionId: f.id, sourceId: sources[0]!.sourceId }], targetProfileId: 'target' }, ctx);
@@ -184,12 +186,12 @@ it('gives two windows the same preview for a remote profile', async () => {
   }
 });
 
-it('resolves a linked working directory for existence and the writable home warning', async () => {
+it('resolves a linked working directory for existence and the refused directory warning', async () => {
   const f = fixture();
   f.fs.symlink(f.home, '/alias');
   f.transcript(f.cli, [{ type: 'user', cwd: '/alias' }]);
   f.fs.symlink(f.home, '/home-alias');
-  const h = createSourceHandlers({ ...f.deps, home: '/home-alias', providerOf: () => 'srt' });
+  const h = createSourceHandlers({ ...f.deps, home: '/home-alias', target: () => targetWith(cwd => cwd === f.home ? 'holds' : undefined) });
   const { sources } = IMPORT_RESULTS.import_sources.parse(await h.import_sources({}, ctx));
   const { items } = IMPORT_RESULTS.import_candidates.parse(await h.import_candidates({ ...filters, sourceIds: [sources[0]!.sourceId] }, ctx));
   expect(items[0]).toMatchObject({ cwdExists: true, cwd: f.home });
@@ -210,12 +212,13 @@ it('returns validated account, duplicate source and prior session details', asyn
   const source = sources.find(s => s.profileId === 'other')!;
   expect(source).toMatchObject({ accountNote: 'link' });
   expect(IMPORT_RESULTS.import_sources.safeParse({ sources: [{ ...source, accountNote: 'other' }] }).success).toBe(false);
-  const { items } = IMPORT_RESULTS.import_candidates.parse(await h.import_candidates({ ...filters, sourceIds: [source.sourceId] }, ctx));
+  const page = IMPORT_RESULTS.import_candidates.parse(await h.import_candidates({ ...filters, sourceIds: [source.sourceId] }, ctx));
+  const { items } = page;
   const other = sources.find(s => s.folderName === '~/.claude')!;
   expect(items[0]).toMatchObject({ otherSourceIds: [other.sourceId], priorCliSessionIds: [prior] });
   for (const fields of [{ otherSourceIds: ['bad/path'] }, { priorCliSessionIds: ['bad'] },
     { otherSourceIds: Array(20001).fill(other.sourceId) }, { priorCliSessionIds: Array(20001).fill(prior) }]) {
-    expect(IMPORT_RESULTS.import_candidates.safeParse({ items: [{ ...items[0], ...fields }] }).success).toBe(false);
+    expect(IMPORT_RESULTS.import_candidates.safeParse({ ...page, items: [{ ...items[0], ...fields }] }).success).toBe(false);
   }
 });
 
@@ -600,4 +603,80 @@ it('stops between the directory check and transcript stat on a retained page', a
     expect(directory, 'directory checks before cancellation').toHaveBeenCalledTimes(1);
     expect(stat, 'transcript stats after the directory check aborted').not.toHaveBeenCalled();
   } finally { h.dispose(); }
+});
+
+async function previewed(f: ReturnType<typeof fixture>, h = createSourceHandlers(f.deps)) {
+  const { sources } = IMPORT_RESULTS.import_sources.parse(await h.import_sources({}, ctx));
+  const input = { items: [{ sessionId: f.id, sourceId: sources[0]!.sourceId }], targetProfileId: 'target' };
+  return IMPORT_RESULTS.import_preview.parse(await h.import_preview(input, ctx)).warnings.map(({ kind, detail }) => ({ kind, detail }));
+}
+
+it('previews the refusal of an app root parent only for a target with a sandbox', async () => {
+  const f = fixture();
+  const appRoot = join(f.home, 'app-data');
+  const beside = join(f.home, 'beside');
+  f.fs.ensureDir(appRoot);
+  f.fs.ensureDir(beside);
+  f.transcript(f.cli, [{ type: 'user', cwd: f.home }]);
+  const under = (confined: boolean) => { f.deps.target = () => targetWith(directoryRule(appRoot, confined)); };
+  under(true);
+  const refused = { kind: 'wide_cwd', detail: DIRECTORY_REFUSALS.folder_refused };
+  expect(await previewed(f), 'a sandbox and a directory above the app data').toContainEqual(refused);
+  expect(refused.detail, 'the remedy').toContain('Choose a target profile without a sandbox.');
+  under(false);
+  expect((await previewed(f)).map(w => w.kind), 'no sandbox').not.toContain('wide_cwd');
+  under(true);
+  f.transcript(f.cli, [{ type: 'user', cwd: beside }]);
+  expect((await previewed(f)).map(w => w.kind), 'a sandbox and a directory beside the app data').not.toContain('wide_cwd');
+});
+
+it.each([true, false])('previews that a session inside the app data cannot be imported, with a sandboxed target %s', async confined => {
+  const f = fixture();
+  const cwd = join(f.home, 'app-data', 'work');
+  f.fs.ensureDir(cwd);
+  f.transcript(f.cli, [{ type: 'user', cwd }]);
+  f.deps.target = () => targetWith(directoryRule(join(f.home, 'app-data'), confined));
+  expect(await previewed(f)).toContainEqual({ kind: 'wide_cwd', detail: DIRECTORY_REFUSALS.folder_in_app_data });
+  expect(DIRECTORY_REFUSALS.folder_in_app_data, 'the consequence').toContain('cannot be imported');
+});
+
+it('previews the recorded directory when its link resolves beside the app data', async () => {
+  const f = fixture();
+  const recorded = join(f.home, 'app-data', 'link');
+  const real = join(f.home, 'beside');
+  f.fs.ensureDir(real);
+  f.fs.ensureDir(join(f.home, 'app-data'));
+  f.fs.symlink(real, recorded);
+  expect(f.fs.realpath(recorded)).toBe(real);
+  f.transcript(f.cli, [{ type: 'user', cwd: recorded }]);
+  f.deps.target = () => targetWith(cwd => cwd === recorded ? 'inside' : undefined);
+  expect((await previewed(f)).map(w => w.kind)).toContain('wide_cwd');
+});
+
+it.each([['no directory', undefined], ['a directory that does not exist', '/missing'], ['a relative directory', 'work']])('previews a transcript with %s as gone and does not ask the directory rule', async (_name, cwd) => {
+  const f = fixture();
+  f.transcript(f.cli, [{ type: 'user', cwd }]);
+  const rule = vi.fn<DirectoryRule>(() => 'inside');
+  f.deps.target = () => targetWith(rule);
+  // The disk resolves a relative path against the working directory of the process.
+  const realpath = f.fs.realpath.bind(f.fs);
+  vi.spyOn(f.fs, 'realpath').mockImplementation(path => path === 'work' ? f.home : realpath(path));
+  const kinds = (await previewed(f)).map(w => w.kind);
+  expect(kinds, 'the directory is gone').toContain('folder_gone');
+  expect(kinds, 'no refusal').not.toContain('wide_cwd');
+  expect(rule, 'questions to the rule').not.toHaveBeenCalled();
+});
+
+it('reads the target profile once for all sessions of a preview', async () => {
+  const f = fixture();
+  const ids = [f.id, randomUUID(), randomUUID()];
+  for (const id of ids) f.transcript(f.cli, [{ type: 'user', cwd: f.home }], id);
+  const target = vi.fn(() => targetWith(() => 'holds'));
+  f.deps.target = target;
+  const h = createSourceHandlers(f.deps);
+  const { sources } = IMPORT_RESULTS.import_sources.parse(await h.import_sources({}, ctx));
+  const items = ids.map(sessionId => ({ sessionId, sourceId: sources[0]!.sourceId }));
+  const { warnings } = IMPORT_RESULTS.import_preview.parse(await h.import_preview({ items, targetProfileId: 'target' }, ctx));
+  expect(warnings.filter(w => w.kind === 'wide_cwd').map(w => w.sessionId), 'refused sessions').toEqual(ids);
+  expect(target, 'reads of the target profile').toHaveBeenCalledExactlyOnceWith('target');
 });

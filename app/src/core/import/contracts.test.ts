@@ -150,6 +150,7 @@ it('keeps command limits and union results at the boundary', () => {
   expect(IMPORT_RESULTS.session_labels_get.safeParse({ labels: Array(2 * REFS_PER_SESSION).fill(label) }).success, 'stored reference ceiling holds').toBe(true);
   expect(IMPORT_RESULTS.session_label_add.safeParse({ applied: true, labels: Array(21).fill(label) }).success, 'response can include labels added by the user').toBe(true);
   expect(IMPORT_RESULTS.import_candidates.safeParse({ firstCursor, cursor: firstCursor, items: [{ ...candidate, titleFrom: 'prompt', title: 'x'.repeat(121) }] }).success, 'first prompt title limit').toBe(false);
+  expect(IMPORT_RESULTS.import_candidates.safeParse({ firstCursor, cursor: firstCursor, items: [{ ...candidate, recordedCwd: candidate.cwd }] }).success, 'the recorded directory stays out of a page').toBe(false);
   expect(IMPORT_RESULTS.import_places_get.safeParse({ places: [{ ...place, removed: true }] }).success, 'removed places stay out of the list').toBe(false);
   checkShape(IMPORT_RESULTS.import_place_add, { cancelled: true }, 'cancelled picker');
   checkShape(IMPORT_RESULTS.session_label_add, { applied: false, access: 'pending', requestId: 'request' }, 'label proposal');
@@ -199,7 +200,7 @@ it('accepts each import mode, state and error', () => {
     const imports = [{ ...candidate.imports[0], state }];
     expect(importCandidateSchema.safeParse({ ...candidate, imports }).success, 'candidate history ' + state).toBe(true);
   }
-  for (const error of ['not_found', 'folder_gone', 'already_in_target', 'source_changed', 'too_large', 'link_refused', 'unavailable_target', 'invalid_id', 'copy_failed']) {
+  for (const error of ['not_found', 'folder_gone', 'folder_refused', 'folder_in_app_data', 'already_in_target', 'source_changed', 'too_large', 'link_refused', 'unavailable_target', 'invalid_id', 'copy_failed']) {
     expect(importRowSchema.safeParse({ ...row, error }).success, 'stored error ' + error).toBe(true);
   }
 });

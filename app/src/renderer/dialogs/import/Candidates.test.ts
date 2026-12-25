@@ -11,7 +11,7 @@ it('renders history on demand and limits each history page', async () => {
     entrypoint: 'cli', lastActiveAt: '', sizeBytes: 1, accountFrom: 'folder', maybeRunning: false,
     imports: Array.from({ length: PAGE + 1 }, (_, i) => ({ at: 'date ' + i, targetProfileId: 'target', state: 'imported' })),
   };
-  const view = await render(createElement(Candidates, { rows: [row], selected: [], selectionLocked: false, canSelect: () => true, toggle: vi.fn(), selectShown: vi.fn(), clear: vi.fn() }));
+  const view = await render(createElement(Candidates, { rows: [row], selected: [], selectionLocked: false, canSelect: () => true, refused: new Set<string>(), toggle: vi.fn(), selectShown: vi.fn(), clear: vi.fn() }));
   try {
     expect(view.container.textContent).not.toContain('date 0');
     await act(async () => view.container.querySelector('summary')!.click());

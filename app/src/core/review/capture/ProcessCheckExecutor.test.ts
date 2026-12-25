@@ -383,7 +383,7 @@ describe('running the check', () => {
     let allowWrite: string[] = [];
     let inside: string[] = [];
     const settingsDir = join(tempDir('srt-settings'), 'srt');
-    const srt = srtToolEnvironment({ srtBinary: writeFakeSrt(tempDir('srt-bin')), settingsDir });
+    const srt = srtToolEnvironment({ srtBinary: writeFakeSrt(tempDir('srt-bin')), settingsDir, appState: { root: '/nonexistent/app' } });
     const s = setup({
       environment: {
         kind: 'ready',
@@ -885,7 +885,7 @@ describe('not run', () => {
     writeFakeSrt(bin);
     const locked = tempDir('settings');
     const settingsDir = join(locked, 'srt');
-    const environment = srtToolEnvironment({ srtBinary: 'srt', settingsDir, hostTools: new HostTools({ appPath: bin, excluded: () => [], fixedDirectories: [] }) });
+    const environment = srtToolEnvironment({ srtBinary: 'srt', settingsDir, appState: { root: '/nonexistent/app' }, hostTools: new HostTools({ appPath: bin, excluded: () => [], fixedDirectories: [] }) });
     const s = setup({ environment: { kind: 'ready', environment, profileEnv: { PATH: process.env['PATH'] ?? '' }, enforcesNetwork: true } });
     chmodSync(locked, 0o500);
     try {
@@ -1220,7 +1220,7 @@ describe('environment of the check', () => {
  */
 describe('a check that ends by a signal under srt', () => {
   const underSrt = (): Setup => {
-    const srt = srtToolEnvironment({ srtBinary: writeFakeSrt(tempDir('fake-srt')), settingsDir: join(tempDir('srt-settings'), 'srt') });
+    const srt = srtToolEnvironment({ srtBinary: writeFakeSrt(tempDir('fake-srt')), settingsDir: join(tempDir('srt-settings'), 'srt'), appState: { root: '/nonexistent/app' } });
     return setup({ environment: { kind: 'ready', environment: srt, profileEnv: { PATH: process.env['PATH'] ?? '/usr/bin:/bin' }, enforcesNetwork: true } });
   };
   const FAILS = 'echo "tests: 3 failed";';
@@ -1317,7 +1317,7 @@ describe('a check that ends by a signal under srt', () => {
 /** A profile without the sandbox runs the check as a plain process, which Node reads as it reads srt: a death by SIGEMT is exit 0. */
 describe('a check that ends by a signal outside srt', () => {
   const plainRun = (command: string[], checkpointFiles?: Record<string, string>) => {
-    const environment = resolveCheckEnvironment({ provider: 'local', bashSandbox: false, profileEnv: { PATH: process.env['PATH'] ?? '/usr/bin:/bin' }, srt: { binary: '/nonexistent/srt', settingsDir: tempDir('srt-settings') } });
+    const environment = resolveCheckEnvironment({ provider: 'local', bashSandbox: false, profileEnv: { PATH: process.env['PATH'] ?? '/usr/bin:/bin' }, srt: { binary: '/nonexistent/srt', settingsDir: tempDir('srt-settings'), appState: { root: '/nonexistent/app' } } });
     const s = setup({ environment, ...(checkpointFiles === undefined ? {} : { checkpointFiles }) });
     return s.executor.run(s.request(command));
   };

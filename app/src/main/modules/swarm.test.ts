@@ -214,7 +214,7 @@ describe('swarm module in the real module graph', () => {
   it('runs a session caller at the mode of its session when it starts a swarm', async () => {
     app = await startAppModules({ dataDir: dir });
     const mine = await folder('mine');
-    const work = join(dir, 'work');
+    const work = join(taskBase, 'work');
     mkdirSync(work);
     const caller = await app.services.sessions.create({ id: 'plan-session', folderId: mine, cwd: work, permissionMode: 'plan' });
     const started = await invoke('swarm_start', { definition: definition([{ name: 'w', prompt: '/sleep 5000' }]) }, { kind: 'mcp', sessionId: caller.id, folderId: mine });
@@ -227,7 +227,7 @@ describe('swarm module in the real module graph', () => {
     const { tree, sessions } = app.services;
     const folder = tree.createFolder({ title: 'swarm' });
     const other = tree.createFolder({ title: 'elsewhere' });
-    const work = join(dir, 'work');
+    const work = join(taskBase, 'work');
     mkdirSync(work);
     const session = await sessions.create({ id: 'agent-1', folderId: folder.id, cwd: work });
     tree.createLeaf({ title: 'forged', parentId: other.id, surfaceType: 'claude-session', surfaceId: session.id });
@@ -248,7 +248,7 @@ describe('swarm module in the real module graph', () => {
     const { swarmId, folderId } = started.value;
     await until(() => swarm.status(swarmId, { kind: 'ui' }).agents[0]!.state === 'done', 'agent done');
     const sessionId = swarm.status(swarmId, { kind: 'ui' }).agents[0]!.sessionId!;
-    const work = join(dir, 'work');
+    const work = join(taskBase, 'work');
     mkdirSync(work);
     await sessions.create({ id: sessionId, folderId, cwd: work });
     tree.createLeaf({ title: 'a', parentId: folderId, surfaceType: 'claude-session', surfaceId: sessionId });

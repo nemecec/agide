@@ -1,8 +1,11 @@
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { claudeTempDir, sessionWriteAllowances } from './agentWritable';
+import { claudeTempDir, directoryOf, WILDCARD } from './agentWritable';
+import { refuseAppState, type AppStateInput, type AppStatePaths } from './appState';
 import { contains, realForms } from './hostLaunch';
+import { GUARDED, refuseReplaced, type LaunchDirectory } from './launchDirectories';
+import { SRT_PROTECTED } from './protectedPlaces';
 import type { NetworkPolicy } from './types';
 
 export { claudeTempDir };
@@ -26,6 +29,9 @@ export const DEVELOPMENT_HOSTS: readonly string[] = [
   'files.pythonhosted.org',
 ];
 
+/** An entry of `allowWrite` or `denyWrite`: a path or a pattern as text, or a path that names a single place although it holds a character that `srt` reads as a wildcard. */
+export type SrtWriteEntry = string | { readonly path: string; readonly literal: true };
+
 /** The configuration srt reads with `-s`. Only the keys the provider sets. */
 export interface SrtSettings {
   readonly allowPty: true;
@@ -37,17 +43,22 @@ export interface SrtSettings {
   readonly filesystem: {
     readonly denyRead: readonly string[];
     readonly allowRead: readonly string[];
-    readonly denyWrite: readonly string[];
-    readonly allowWrite: readonly string[];
+    readonly denyWrite: readonly SrtWriteEntry[];
+    readonly allowWrite: readonly SrtWriteEntry[];
   };
 }
 
 export interface SrtSettingsInput {
-  /** Directories the agent writes: the workspace and the session's hook inbox. */
-  readonly writeDirs: readonly string[];
+  /** Where the state of the app lies: an allowance that leads there is refused, apart from the hook inbox and the Claude directory that the app keeps for the profile. */
+  readonly appState: AppStatePaths;
+  /** What the session may write (`sessionDirectories`). */
+  readonly directories: readonly LaunchDirectory[];
+  /** The one of them in which `srt` starts: `srt` itself protects what lies in and below it (`SRT_PROTECTED`). */
+  readonly cwd?: string;
+  /** The link on the way of a directory that an agent could have made, for the refusal of one that leads into the state of the app. */
+  readonly suspectLink?: AppStateInput['suspectLink'];
   /** The profile's Claude configuration directory, or undefined for the CLI default (`~/.claude` and `~/.claude.json`). */
   readonly claudeConfigDir: string | undefined;
-  readonly extraWritePaths?: readonly string[];
   readonly extraDenyRead?: readonly string[];
   /** The profile database: the session may not read it or its journal files. */
   readonly profileDatabase?: string;
@@ -62,8 +73,6 @@ export interface SrtSettingsInput {
   readonly machineLockDirectory?: string;
   readonly network: NetworkPolicy;
   readonly home?: string;
-  readonly uid?: number;
-  readonly platform?: NodeJS.Platform;
 }
 
 /**
@@ -73,7 +82,7 @@ export interface SrtSettingsInput {
  */
 export const CLAUDE_CONFIG_PROTECTED: readonly string[] = ['settings.json', 'settings.local.json', 'CLAUDE.md', 'keybindings.json', 'commands', 'agents', 'skills', 'plugins', 'hooks'];
 
-/** A path and its resolved form: Seatbelt matches resolved paths, and a workspace under `/tmp` or `/var` is a link. */
+/** A path and its resolved form, for a denial: Seatbelt matches resolved paths, and a directory under `/tmp` or `/var` is behind a link. */
 function withResolved(path: string): string[] {
   try {
     const resolved = realpathSync(path);
@@ -98,12 +107,10 @@ function sharedDirectory(directory: string | undefined): string[] {
   return [...new Set([directory, ...withResolved(dirname(directory)).map((parent) => join(parent, basename(directory)))])];
 }
 
-/** Every spelling of an absolute path that a denial or an allowance may be matched by: as given, resolved, and the native form of the volume. */
+/** Every spelling of an absolute path that a denial or an allowance to read may be matched by: as given, resolved, and the native form of the volume. */
 function spellings(path: string): string[] {
   return [...new Set([resolve(path), ...withResolved(path), ...realForms(path)])];
 }
-
-const WILDCARD = /[*?[\]]/;
 
 /**
  * The most runs of `*` in a pattern that is matched. A regular expression with many of them takes time that grows
@@ -153,7 +160,7 @@ function escapeRegex(text: string): string {
 
 /** Whether a read denial of the user, a path or a pattern, covers one of the spellings of the directory: it is the directory, lies above it, or matches either. */
 function denies(entry: string, directory: readonly string[]): boolean {
-  const named = entry.replace(/\/\*\*$/, '') || '/';
+  const named = directoryOf(entry);
   if (!WILDCARD.test(named)) return directory.some((form) => contains(named, form));
   if ((named.match(/\*+/g) ?? []).length > MAX_STAR_RUNS) return true;
   const pattern = denialPattern(named);
@@ -188,13 +195,72 @@ export function srtAllowedDomains(network: NetworkPolicy): string[] {
   return [...new Set([...ANTHROPIC_HOSTS, ...LOOPBACK_HOSTS, ...entries])];
 }
 
-/** Settings of probe I1 (`notes/probes-m3-isolation.md`) with the paths and hosts of one session. */
+/** The entry for one path. The app passes a path and never means a pattern by it, so one with a wildcard character in its name (`~/src/[WIP] x`) is marked as literal. */
+const pathEntry = (path: string): SrtWriteEntry => (WILDCARD.test(path) ? { path, literal: true } : path);
+
+/** A path inside a pattern: `srt` has no escape, so each wildcard character becomes a set that holds it alone. */
+const asPattern = (path: string): string => path.replace(/[*?[]/g, '[$&]');
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The entries of `denyWrite` that protect in and below `directory` what `srt` protects in and below its working directory
+ * (`SRT_PROTECTED`). On macOS patterns deny direct writes at any depth in repositories and behind suspect links;
+ * a nested repository can be replaced as a whole. Existing paths protect the directory that holds them. On Linux `srt` leaves the patterns out, and an
+ * entry for a path that does not exist would make a file of that name there, so only existing paths are named; its search
+ * for the nested ones covers the working directory only. A directory that does not exist has nothing to protect, and a
+ * pattern below it would keep the agent from making it.
+ */
+function protectedEntries(directory: string, suspect: boolean): SrtWriteEntry[] {
+  if (!isDirectory(directory)) return [];
+  // An entry of extraWritePaths may name the git directory of a repository, for the commits of its worktrees.
+  const git = basename(directory) === '.git' ? directory : join(directory, '.git');
+  const existing = SRT_PROTECTED.map((place) => join(directory, place)).filter((path) => existsSync(path));
+  // The hooks count as soon as there is a repository. A `.git` that is a file names the git directory of a worktree.
+  const repository = isDirectory(git) ? [join(git, 'hooks'), join(git, 'config')] : existsSync(git) ? [git] : [];
+  return [...(suspect || repository.length > 0 ? SRT_PROTECTED.map((place) => join(asPattern(directory), '**', place)) : []), ...new Set([...existing, ...repository].map(pathEntry))];
+}
+
+/**
+ * The entries of `allowWrite` for the directories of a launch: where each one leads, and never the path of a link.
+ * Seatbelt compares resolved paths, so an allowance on the link itself opens nothing for the launch and lets its agent
+ * point the link elsewhere.
+ */
+function writeEntries(directories: readonly LaunchDirectory[], appRoot: string, own: readonly string[], suspectLink?: AppStateInput['suspectLink']): SrtWriteEntry[] {
+  // First, since its reason says what to do about a link in the place of the inbox, which leads into the app data at times.
+  refuseReplaced(directories);
+  refuseAppState({ appRoot, directories, own, suspectLink });
+  return [...new Set(directories.flatMap(({ real }) => real))].map(pathEntry);
+}
+
+/**
+ * The directories of a session that get `protectedEntries`: all in which the user may run git or an editor. That is none
+ * of the hook inbox and the temporary directory of the CLI, which the app and the CLI make and where an agent makes
+ * repositories of its own, and nothing in the working directory of `srt` or in the Claude directory, which have their own
+ * protection. The login file of the CLI is a file; when a link makes a directory of it, that directory counts.
+ */
+function unprotectedDirectories(directories: readonly LaunchDirectory[], cwd: string | undefined, configDir: string): string[] {
+  const covered = directories.filter(({ path }) => path === cwd || path === configDir).flatMap(({ real }) => real);
+  const others = directories.filter(({ what }) => what !== GUARDED.inbox && what !== GUARDED.temp).flatMap(({ real }) => real);
+  return [...new Set(others)].filter((path) => !covered.some((directory) => contains(directory, path)));
+}
+
+/** Settings of probe I1 (`notes/probes-m3-isolation.md`) with the paths and hosts of one session. Throws for a session that could write the state of the app, and for one whose hook inbox is a link. */
 export function buildSrtSettings(input: SrtSettingsInput): SrtSettings {
-  const home = input.home ?? homedir();
-  const configDir = input.claudeConfigDir ?? join(home, '.claude');
-  const protectedPaths = CLAUDE_CONFIG_PROTECTED.map((name) => join(configDir, name));
+  const { appState, directories } = input;
+  const configDir = input.claudeConfigDir ?? join(input.home ?? homedir(), '.claude');
+  // The session writes the directory that the configuration leads to, so its files are protected there too, also those that do not exist yet.
+  const configDirs = [...new Set([configDir, ...directories.filter(({ path }) => path === configDir).flatMap(({ real }) => real)])];
+  const protectedPaths = configDirs.flatMap((directory) => CLAUDE_CONFIG_PROTECTED.map((name) => join(directory, name)));
   const imports = sharedDirectory(input.profilesDirectory && join(dirname(input.profilesDirectory), 'imports'));
-  const writes = sessionWriteAllowances({ ...input, home });
+  const inbox = directories.filter(({ what }) => what === GUARDED.inbox).map(({ path }) => path);
+  const allowWrite = writeEntries(directories, appState.root, [...inbox, ...(appState.claudeDirectory === undefined ? [] : [appState.claudeDirectory])], input.suspectLink);
   const profiles = otherProfiles(input.profilesDirectory, input.profileDirectory, input.extraDenyRead ?? []);
   return {
     allowPty: true,
@@ -210,26 +276,32 @@ export function buildSrtSettings(input: SrtSettingsInput): SrtSettings {
       ],
       // Read after the denials above: the own profile's directory is readable again, while its database files stay denied; none while a denial of the user covers it.
       allowRead: profiles.allow,
-      denyWrite: [...new Set([...protectedPaths.flatMap(withResolved), ...imports])],
-      allowWrite: [...new Set(writes.flatMap(withResolved))],
+      denyWrite: [...new Set([...protectedPaths.flatMap(withResolved), ...imports]), ...unprotectedDirectories(directories, input.cwd, configDir).flatMap((path) => protectedEntries(path, directories.some((directory) => directory.real.includes(path) && input.suspectLink?.(directory) !== undefined))),
+        ...configDirs.flatMap((directory) => ['hooks', 'config'].map((name) => join(directory, '.git', name)).filter(existsSync).map(pathEntry))],
+      allowWrite,
     },
   };
 }
 
 export interface ToolSrtSettingsInput {
-  /** Directories the program may write: its checkout and a temporary directory. */
-  readonly writeDirs: readonly string[];
+  /** Where the state of the app lies: no directory of the program may lead there. */
+  readonly appState: AppStatePaths;
+  /** What the program may write: its checkout and a temporary directory (`checkDirectories`). */
+  readonly directories: readonly LaunchDirectory[];
+  /** As in `SrtSettingsInput`. */
+  readonly suspectLink?: AppStateInput['suspectLink'];
   readonly network: 'none' | 'development';
   /** Loopback binding and connections. srt cannot allow binding alone: it admits connections to every loopback port with it. */
   readonly loopback: boolean;
   readonly extraDenyRead?: readonly string[];
 }
 
-/** Settings for a program without an agent (0040 section 6): writes limited to `writeDirs`, no hosts or the development hosts, reads denied for `extraDenyRead` in both spellings of each path. */
+/** Settings for a program without an agent (0040 section 6): writes limited to `directories`, no hosts or the development hosts, reads denied for `extraDenyRead` in both spellings of each path. Throws for a program that could write the state of the app, and for a directory that is a link. */
 export function buildToolSrtSettings(input: ToolSrtSettingsInput): SrtSettings {
+  const allowWrite = writeEntries(input.directories, input.appState.root, [], input.suspectLink);
   return {
     allowPty: true,
     network: { allowedDomains: input.network === 'development' ? [...DEVELOPMENT_HOSTS] : [], deniedDomains: [], allowLocalBinding: input.loopback },
-    filesystem: { denyRead: [...new Set((input.extraDenyRead ?? []).flatMap(withResolved))], allowRead: [], denyWrite: [], allowWrite: [...new Set(input.writeDirs.flatMap(withResolved))] },
+    filesystem: { denyRead: [...new Set((input.extraDenyRead ?? []).flatMap(withResolved))], allowRead: [], denyWrite: [], allowWrite },
   };
 }

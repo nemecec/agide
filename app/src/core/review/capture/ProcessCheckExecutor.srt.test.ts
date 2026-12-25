@@ -80,7 +80,7 @@ function rig(files: Record<string, string | Buffer>, options: { home?: string; e
   write(siblingFiles.registry, 'the registry of the app\n');
   const srtBinary = options.srtBinary ?? findTestSrt()!;
   const settingsDir = join(tempDir('srt-settings'), 'srt');
-  const srt = srtToolEnvironment({ srtBinary, settingsDir, ...(options.appPath === undefined ? (options.hostTools === undefined ? {} : { hostTools: options.hostTools }) : { hostTools: new HostTools({ appPath: options.appPath, excluded: () => [] }) }), extraDenyRead: checkDenyRead({ agent: undefined, appRoot, appDirs: [], claude: claudeConfigPaths({ configured: undefined, home }), home }) });
+  const srt = srtToolEnvironment({ srtBinary, settingsDir, appState: { root: appRoot }, ...(options.appPath === undefined ? (options.hostTools === undefined ? {} : { hostTools: options.hostTools }) : { hostTools: new HostTools({ appPath: options.appPath, excluded: () => [] }) }), extraDenyRead: checkDenyRead({ agent: undefined, appRoot, appDirs: [], claude: claudeConfigPaths({ configured: undefined, home }), home }) });
   // The daemon tests bind loopback ports: they ask for the loopback that only a tool entry (Gradle) grants a check otherwise.
   const environment = options.loopback === true ? { ...srt, toolCommand: (launch: ToolLaunch) => srt.toolCommand({ ...launch, loopback: true }) } : srt;
   const clonesRoot = join(repo.root, 'clones');

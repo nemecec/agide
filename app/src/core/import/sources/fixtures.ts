@@ -29,7 +29,7 @@ export function fixture() {
     fs, home, importsDir: '/app/imports', profileFolders: () => [{ profileId: 'other', path: profile }],
     chooseDirectory: vi.fn(async () => undefined), importedIds: () => new Map(),
     profileId: 'target', ownFolder: () => cli,
-    targetLogin: () => 'different', sessionMembership: () => () => false, providerOf: () => 'local',
+    target: () => ({ loginEmail: 'different', refusesDirectory: () => undefined }), sessionMembership: () => () => false,
   };
   return { deps, fs, home, cli, swap, profile, desktop, account, accountUuid, email, id, put, transcript, metadata };
 }

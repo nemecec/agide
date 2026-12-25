@@ -132,7 +132,7 @@ export function createTranscriptScanner({ fs }: { fs: ClaudeFs }, finder: Locate
     signal?.throwIfAborted();
     const real = path && fs.realpath(path);
     signal?.throwIfAborted();
-    return { cwd: real || path, cwdExists: !!real && fs.directoryExists(real) };
+    return { cwd: real || path, recordedCwd: path, cwdExists: !!real && fs.directoryExists(real) };
   }
 
   function fileFacts(stat: ReturnType<typeof transcriptStat>) {

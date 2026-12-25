@@ -14,7 +14,6 @@ import { readUserSandbox } from '../../core/hooks/httpHookSettings';
 import { registerHookCommands, resolveHookSettings, type HookEndpoint } from '../../core/hooks/index';
 import { SessionModeSource } from '../../core/hooks/mode/SessionModeSource';
 import { AgentWritableStore, createIsolationProviders, createProfileHostTools, registerIsolationCommands, setHostTools, type McpEndpoint } from '../../core/isolation/index';
-import { contains, realForms } from '../../core/isolation/hostLaunch';
 import { readIsolationOptions } from '../../core/isolation/providerOptions';
 import type { AppMcpServer } from '../../core/mcp/index';
 import { PermissionError, type PermissionService } from '../../core/permissions/index';
@@ -42,6 +41,7 @@ import {
   type SessionService,
 } from '../../core/session/index';
 import { publicSession } from '../../core/session/adoption';
+import { SessionDirectoryError, sessionDirectoryRefusal } from '../../core/session/sessionDirectoryRule';
 import type { SessionId, SessionInfo, SessionStatus } from '../../core/session/index';
 import { sealedFolderOf, TreeSealedError, type NodeId, type TreeNode, type TreeService } from '../../core/tree/index';
 import type { ModuleContext, ModuleHandle } from '../context';
@@ -107,6 +107,7 @@ export async function init(
     sessionFilesDir: join(ctx.dataDir, 'sessions'),
     dataDir: ctx.dataDir,
     options: () => deps.profile.settings().isolation.options,
+    appState: { root: appRoot, claudeDirectory: paths.claude },
     ...(database === undefined ? {} : { profileDatabase: database }),
     profilesDirectory: join(appRoot, 'profiles'),
     profileDirectory: paths.dir,
@@ -157,6 +158,7 @@ export async function init(
     },
     appPort: () => port,
     denyPaths: [appRoot],
+    appRoot,
     onLaunchFailed: (session) => mcp.revoke(session.id),
     networkPolicy: (session) => permissions.networkPolicy(session.id),
     contributors: () => deps.launch.list(),
@@ -183,7 +185,7 @@ export async function init(
   // Every launch that a provider records writes its row when it goes ahead. The sessions stored by a build without the table, or by a build whose table had no such add, were never recorded: their directories are added once, at the start that applies the second version of the table, when the profile then records its launches: with `srt` or `container`, and with `local` while the Bash sandbox is on. A write that fails leaves the add due for the next start; once it is done a later start adds none, so a row that the user forgets stays forgotten.
   if (memory.storedAddDue) {
     const recordsLaunches = deps.profile.settings().isolation.provider !== 'local' || permissions.settings().network.bashSandbox;
-    writable.add(recordsLaunches ? sessions.list().map((session) => session.cwd) : []);
+    writable.addStored(recordsLaunches ? sessions.list().map((session) => session.cwd) : []);
     if (writable.written()) {
       try {
         memory.finishStoredAdd();
@@ -287,16 +289,12 @@ export async function init(
   // the mode chip and the bypass alert, and `session_get` carries the latest one for a window that did not see it.
   const modes = new SessionModeSource({ endpoint: deps.hooks, sessions, emit: (event) => ctx.events.emit(event) });
 
-  // A `..` after a link leads somewhere other than its lexical parent, so the real path is taken from the text as given.
-  const insideAppData = (cwd: string): boolean => {
-    const roots = realForms(appRoot);
-    return realForms(cwd).some((path) => roots.some((root) => contains(root, path)));
-  };
-
   async function createSessionWithLeaf(input: SessionWithLeafInput) {
     if (sealedFolderOf(tree, input.folderId) !== undefined) throw new TreeSealedError();
     const cwd = input.cwd ?? defaultSessionCwd(input.folderId);
-    if (insideAppData(cwd)) throw new CommandError('invalid_input', 'a session cannot run inside the data directory of the app');
+    // Every launch passes this rule again in the session service; here it comes before the default directory is made and before a row is adopted, which launches nothing.
+    const refusal = sessionDirectoryRefusal(cwd, appRoot, () => providerOf().capabilities);
+    if (refusal !== undefined) throw new SessionDirectoryError(refusal);
     if (input.kind === 'create' && input.cwd === undefined) fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
     const session = input.kind === 'adopt' ? sessions.adopt({ ...input, cwd }) : await sessions.create({ ...input, cwd });
     try {

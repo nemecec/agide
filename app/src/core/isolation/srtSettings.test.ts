@@ -1,52 +1,60 @@
-import { describe, expect, it } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { ANTHROPIC_HOSTS, buildSrtSettings, buildToolSrtSettings, claudeTempDir, DEVELOPMENT_HOSTS, srtAllowedDomains } from './srtSettings';
+import { sessionDirectories, type WriteAllowanceInput } from './agentWritable';
+import { checkDirectories } from './launchDirectories';
+import { SRT_PROTECTED } from './protectedPlaces';
+import { ANTHROPIC_HOSTS, buildSrtSettings, buildToolSrtSettings, CLAUDE_CONFIG_PROTECTED, claudeTempDir, DEVELOPMENT_HOSTS, srtAllowedDomains, type SrtSettings, type SrtSettingsInput, type SrtWriteEntry } from './srtSettings';
 
-const base = { writeDirs: ['/work/project'], claudeConfigDir: '/data/claude', network: { mode: 'unrestricted' } as const, home: '/home/u', uid: 501, platform: 'darwin' as const };
+/** An app root that no directory of these tests touches. */
+const appState = { root: '/nonexistent/app' };
+const base = { appState, writeDirs: ['/work/project'], claudeConfigDir: '/data/claude', network: { mode: 'unrestricted' } as const, home: '/home/u', uid: 501, platform: 'darwin' as const };
+
+/** The settings of a session over its own allowances. */
+const settingsFor = (input: Omit<SrtSettingsInput, 'directories'> & WriteAllowanceInput): SrtSettings => buildSrtSettings({ ...input, directories: sessionDirectories(input) });
 
 describe('buildSrtSettings', () => {
   it('sets the keys the TUI and the loopback MCP server need', () => {
-    const settings = buildSrtSettings(base);
+    const settings = settingsFor(base);
     expect(settings.allowPty, 'pseudo-terminal ioctls allowed').toBe(true);
     expect(settings.network.allowLocalBinding, 'loopback allowed for the app MCP server').toBe(true);
   });
 
   it('allows writes to the workspace, the Claude directory and the CLI temp directory of the platform', () => {
-    const { allowWrite } = buildSrtSettings(base).filesystem;
+    const { allowWrite } = settingsFor(base).filesystem;
     expect(allowWrite, 'write paths').toEqual(expect.arrayContaining(['/work/project', '/data/claude', '/private/tmp/claude-501']));
-    expect(buildSrtSettings({ ...base, platform: 'linux' }).filesystem.allowWrite, 'Linux temp directory').toContain('/tmp/claude-501');
+    expect(settingsFor({ ...base, platform: 'linux' }).filesystem.allowWrite, 'Linux temp directory').toContain(join(realpathSync('/tmp'), 'claude-501'));
     expect(claudeTempDir(7, 'darwin'), 'macOS temp directory').toBe('/private/tmp/claude-7');
   });
 
   it('writes the profile Claude directory only, and the default login files only when the profile has none', () => {
-    expect(buildSrtSettings(base).filesystem.allowWrite, 'profile directory excludes the user files').not.toContain('/home/u/.claude.json');
-    const cliDefault = buildSrtSettings({ ...base, claudeConfigDir: undefined }).filesystem.allowWrite;
+    expect(settingsFor(base).filesystem.allowWrite, 'profile directory excludes the user files').not.toContain('/home/u/.claude.json');
+    const cliDefault = settingsFor({ ...base, claudeConfigDir: undefined }).filesystem.allowWrite;
     expect(cliDefault, 'CLI default login files').toEqual(expect.arrayContaining(['/home/u/.claude', '/home/u/.claude.json']));
   });
 
   it('denies writes to the settings, instructions, commands, agents, skills and plugins of the Claude directory', () => {
-    const { denyWrite, allowWrite } = buildSrtSettings(base).filesystem;
+    const { denyWrite, allowWrite } = settingsFor(base).filesystem;
     expect(denyWrite, 'protected entries of the profile directory').toEqual(
       expect.arrayContaining(['/data/claude/settings.json', '/data/claude/settings.local.json', '/data/claude/CLAUDE.md', '/data/claude/commands', '/data/claude/agents', '/data/claude/skills', '/data/claude/plugins', '/data/claude/hooks']),
     );
     expect(allowWrite, 'the directory itself stays writable for transcripts').toContain('/data/claude');
     expect(denyWrite, 'transcripts are not denied').not.toContain('/data/claude/projects');
-    expect(buildSrtSettings({ ...base, claudeConfigDir: undefined }).filesystem.denyWrite, 'default directory of the user').toEqual(expect.arrayContaining(['/home/u/.claude/settings.json', '/home/u/.claude/CLAUDE.md']));
+    expect(settingsFor({ ...base, claudeConfigDir: undefined }).filesystem.denyWrite, 'default directory of the user').toEqual(expect.arrayContaining(['/home/u/.claude/settings.json', '/home/u/.claude/CLAUDE.md']));
   });
 
   it('adds extra write and deny-read paths and leaves reads open otherwise', () => {
-    const { filesystem } = buildSrtSettings({ ...base, extraWritePaths: ['/cache'], extraDenyRead: ['/secrets'] });
+    const { filesystem } = settingsFor({ ...base, extraWritePaths: ['/cache'], extraDenyRead: ['/secrets'] });
     expect(filesystem.allowWrite, 'extra write path').toContain('/cache');
     expect(filesystem.denyRead, 'extra deny-read path').toEqual(['/secrets']);
-    expect(buildSrtSettings(base).filesystem.denyRead, 'no deny-read by default').toEqual([]);
+    expect(settingsFor(base).filesystem.denyRead, 'no deny-read by default').toEqual([]);
   });
 
   it('denies reading the profile database and its journal files, in both spellings of their directory, and nothing else of the data directory', () => {
     const dir = mkdtempSync(join(tmpdir(), 'srt-database-'));
     try {
-      const { denyRead } = buildSrtSettings({ ...base, profileDatabase: join(dir, 'app.db') }).filesystem;
+      const { denyRead } = settingsFor({ ...base, profileDatabase: join(dir, 'app.db') }).filesystem;
       const names = ['app.db', 'app.db-wal', 'app.db-shm', 'app.db-journal'];
       expect(new Set(denyRead), 'the four files under the spelling given and under the real directory').toEqual(new Set([...names.map((name) => join(dir, name)), ...names.map((name) => join(realpathSync(dir), name))]));
     } finally {
@@ -58,10 +66,10 @@ describe('buildSrtSettings', () => {
     const dir = mkdtempSync(join(tmpdir(), 'srt-profiles-'));
     mkdirSync(join(dir, 'profiles'));
     try {
-      const { denyRead } = buildSrtSettings({ ...base, profileDatabase: join(dir, 'profiles', 'p1', 'data', 'app.db'), profilesDirectory: join(dir, 'profiles') }).filesystem;
+      const { denyRead } = settingsFor({ ...base, profileDatabase: join(dir, 'profiles', 'p1', 'data', 'app.db'), profilesDirectory: join(dir, 'profiles') }).filesystem;
       const patterns = (root: string): string[] => ['app.db', 'app.db-wal', 'app.db-shm', 'app.db-journal'].map((name) => join(root, 'profiles', '*', 'data', name));
       expect(denyRead, 'a pattern for each file of a database of any profile, under the spelling given and under the real directory').toEqual(expect.arrayContaining([...patterns(dir), ...patterns(realpathSync(dir))]));
-      expect(buildSrtSettings({ ...base, profilesDirectory: join(dir, 'profiles') }).filesystem.denyRead, 'imports are protected without a database name').toEqual(expect.arrayContaining([join(dir, 'imports')]));
+      expect(settingsFor({ ...base, profilesDirectory: join(dir, 'profiles') }).filesystem.denyRead, 'imports are protected without a database name').toEqual(expect.arrayContaining([join(dir, 'imports')]));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -75,7 +83,7 @@ describe('buildSrtSettings', () => {
     try {
       const profiles = join(alias, 'profiles');
       const own = join(profiles, 'work');
-      const { denyRead, allowRead } = buildSrtSettings({ ...base, profileDatabase: join(own, 'data', 'app.db'), profilesDirectory: profiles, profileDirectory: own }).filesystem;
+      const { denyRead, allowRead } = settingsFor({ ...base, profileDatabase: join(own, 'data', 'app.db'), profilesDirectory: profiles, profileDirectory: own }).filesystem;
       expect(denyRead, 'the profiles directory, which holds every other profile, as spelled and resolved').toEqual(expect.arrayContaining([profiles, join(realpathSync(dir), 'profiles')]));
       expect(allowRead, 'only the own profile directory, as spelled and resolved').toEqual([own, join(realpathSync(dir), 'profiles', 'work')]);
       expect(denyRead, 'no profile is denied by its own name: the others fall under the profiles directory').not.toContain(join(profiles, 'other'));
@@ -90,7 +98,7 @@ describe('buildSrtSettings', () => {
     const settingsWith = (extraDenyRead: readonly string[], dir: string) => {
       const profiles = join(dir, 'profiles');
       const own = join(profiles, 'work');
-      return { own, profiles, filesystem: buildSrtSettings({ ...base, extraDenyRead, profileDatabase: join(own, 'data', 'app.db'), profilesDirectory: profiles, profileDirectory: own }).filesystem };
+      return { own, profiles, filesystem: settingsFor({ ...base, extraDenyRead, profileDatabase: join(own, 'data', 'app.db'), profilesDirectory: profiles, profileDirectory: own }).filesystem };
     };
     const inDirectory = (check: (dir: string) => void): void => {
       const dir = realpathSync(mkdtempSync(join(tmpdir(), 'srt-extra-deny-')));
@@ -141,8 +149,8 @@ describe('buildSrtSettings', () => {
         try {
           const own = join(dir, 'profiles', 'work');
           const aliasedOwn = join(alias, 'profiles', 'work');
-          const direct = buildSrtSettings({ ...base, extraDenyRead: [alias], profilesDirectory: join(dir, 'profiles'), profileDirectory: own }).filesystem.allowRead;
-          const reversed = buildSrtSettings({ ...base, extraDenyRead: [dir], profilesDirectory: join(alias, 'profiles'), profileDirectory: aliasedOwn }).filesystem.allowRead;
+          const direct = settingsFor({ ...base, extraDenyRead: [alias], profilesDirectory: join(dir, 'profiles'), profileDirectory: own }).filesystem.allowRead;
+          const reversed = settingsFor({ ...base, extraDenyRead: [dir], profilesDirectory: join(alias, 'profiles'), profileDirectory: aliasedOwn }).filesystem.allowRead;
           expect([direct, reversed], 'a denial in one spelling covers the directory in the other').toEqual([[], []]);
         } finally {
           rmSync(alias, { force: true });
@@ -184,8 +192,8 @@ describe('buildSrtSettings', () => {
         const alias = `${dir}-alias`;
         symlinkSync(dir, alias);
         try {
-          const direct = buildSrtSettings({ ...base, extraDenyRead: [`${alias}/profiles/*`], profilesDirectory: join(dir, 'profiles'), profileDirectory: join(dir, 'profiles', 'work') }).filesystem.allowRead;
-          const reversed = buildSrtSettings({ ...base, extraDenyRead: [`${dir}/profiles/*`], profilesDirectory: join(alias, 'profiles'), profileDirectory: join(alias, 'profiles', 'work') }).filesystem.allowRead;
+          const direct = settingsFor({ ...base, extraDenyRead: [`${alias}/profiles/*`], profilesDirectory: join(dir, 'profiles'), profileDirectory: join(dir, 'profiles', 'work') }).filesystem.allowRead;
+          const reversed = settingsFor({ ...base, extraDenyRead: [`${dir}/profiles/*`], profilesDirectory: join(alias, 'profiles'), profileDirectory: join(alias, 'profiles', 'work') }).filesystem.allowRead;
           expect([direct, reversed], 'a glob in one spelling covers the directory in the other').toEqual([[], []]);
         } finally {
           rmSync(alias, { force: true });
@@ -199,17 +207,17 @@ describe('buildSrtSettings', () => {
       const above = dirname(dirname(dirname(deep)));
       for (const hostile of [`${above}/*a*a*a*q`, `${above}/*?*?*?*q`, `${above}/*a*a*a*a*a*a*a*a*a*q`]) {
         const started = Date.now();
-        const filesystem = buildSrtSettings({ ...input, extraDenyRead: [hostile] }).filesystem;
+        const filesystem = settingsFor({ ...input, extraDenyRead: [hostile] }).filesystem;
         expect(Date.now() - started, `${hostile} is not matched: it takes no time`).toBeLessThan(500);
         expect(filesystem.allowRead, `a doubt about what ${hostile} covers drops the allowance`).toEqual([]);
       }
-      const three = buildSrtSettings({ ...input, extraDenyRead: [`${above}/*a*a*q`] }).filesystem;
+      const three = settingsFor({ ...input, extraDenyRead: [`${above}/*a*a*q`] }).filesystem;
       expect(three.allowRead, 'a pattern with three runs is matched, and this one does not reach the own directory').toEqual([deep]);
     });
 
     describe('with an own directory whose names hold bracket spans that spell no set', () => {
       const own = '/data/Li[z-a]b/ag[b-a*]ide/profiles/w[z-a*]k';
-      const allowRead = (entry: string): readonly string[] => buildSrtSettings({ ...base, extraDenyRead: [entry], profilesDirectory: dirname(own), profileDirectory: own }).filesystem.allowRead;
+      const allowRead = (entry: string): readonly string[] => settingsFor({ ...base, extraDenyRead: [entry], profilesDirectory: dirname(own), profileDirectory: own }).filesystem.allowRead;
 
       it.each([
         ['a wildcard of each kind inside a reversed range, a ? for each letter of a name', '/data/Li[z-a]b/ag[b-a*?]ide/pr??iles/w[z-a*]k'],
@@ -242,8 +250,8 @@ describe('buildSrtSettings', () => {
 
   it('denies the profiles directory only together with the own profile directory, so a session of the unknown profile is not locked out of its own files', () => {
     const profiles = join(tmpdir(), 'srt-own-profile-missing', 'profiles');
-    expect([buildSrtSettings({ ...base, profilesDirectory: profiles }).filesystem.denyRead.includes(profiles), buildSrtSettings({ ...base, profilesDirectory: profiles }).filesystem.allowRead], 'without the own directory: nothing denied, nothing allowed').toEqual([false, []]);
-    expect([buildSrtSettings({ ...base, profileDirectory: join(profiles, 'a') }).filesystem.denyRead, buildSrtSettings({ ...base, profileDirectory: join(profiles, 'a') }).filesystem.allowRead], 'without the profiles directory: nothing').toEqual([[], []]);
+    expect([settingsFor({ ...base, profilesDirectory: profiles }).filesystem.denyRead.includes(profiles), settingsFor({ ...base, profilesDirectory: profiles }).filesystem.allowRead], 'without the own directory: nothing denied, nothing allowed').toEqual([false, []]);
+    expect([settingsFor({ ...base, profileDirectory: join(profiles, 'a') }).filesystem.denyRead, settingsFor({ ...base, profileDirectory: join(profiles, 'a') }).filesystem.allowRead], 'without the profiles directory: nothing').toEqual([[], []]);
   });
 
   it('denies reading the lock directory of the machine, in both spellings, for a session of any profile, and not the paths beside it', () => {
@@ -253,13 +261,13 @@ describe('buildSrtSettings', () => {
     try {
       const lockDirectory = join(root, 'coord');
       const sessionOf = (profileId: string): readonly string[] =>
-        buildSrtSettings({ ...base, profileDatabase: join(root, 'profiles', profileId, 'data', 'app.db'), profilesDirectory: join(root, 'profiles'), machineLockDirectory: lockDirectory }).filesystem.denyRead;
+        settingsFor({ ...base, profileDatabase: join(root, 'profiles', profileId, 'data', 'app.db'), profilesDirectory: join(root, 'profiles'), machineLockDirectory: lockDirectory }).filesystem.denyRead;
       for (const profileId of ['default', 'work']) {
         expect(sessionOf(profileId), `the lock directory for a session of profile ${profileId}`).toEqual(expect.arrayContaining([lockDirectory, join(realpathSync(root), 'coord')]));
       }
       const beside = [join(root, 'coord-notes'), join(root, 'registry'), root];
       expect(beside.filter((path) => sessionOf('default').includes(path)), 'no path beside the lock directory and not the app root').toEqual([]);
-      expect(buildSrtSettings(base).filesystem.denyRead, 'nothing without the directory').toEqual([]);
+      expect(settingsFor(base).filesystem.denyRead, 'nothing without the directory').toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -272,7 +280,7 @@ describe('buildSrtSettings', () => {
     const linked = join(dir, 'linked');
     symlinkSync(target, linked);
     try {
-      const { denyRead } = buildSrtSettings({ ...base, machineLockDirectory: join(linked, 'coord') }).filesystem;
+      const { denyRead } = settingsFor({ ...base, machineLockDirectory: join(linked, 'coord') }).filesystem;
       expect([existsSync(join(target, 'coord')), denyRead], 'the spelling through the link and the resolved one').toEqual([false, [join(linked, 'coord'), join(target, 'coord')]]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -284,16 +292,144 @@ describe('buildSrtSettings', () => {
     const alias = join(root, 'alias');
     symlinkSync(realpathSync(root), alias);
     try {
-      const fs = buildSrtSettings({ ...base, profilesDirectory: join(alias, 'profiles'), extraWritePaths: [root] }).filesystem;
+      const fs = settingsFor({ ...base, profilesDirectory: join(alias, 'profiles'), extraWritePaths: [root] }).filesystem;
       const paths = [join(alias, 'imports'), join(realpathSync(root), 'imports')];
       expect(fs.denyRead, 'import history is private').toEqual(expect.arrayContaining(paths));
       expect(fs.denyWrite, 'jobs and places are protected').toEqual(expect.arrayContaining(paths));
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  it('allows the resolved form of a workspace that is a link, because Seatbelt matches resolved paths', () => {
-    const { allowWrite } = buildSrtSettings({ ...base, writeDirs: ['/tmp'] }).filesystem;
-    expect(allowWrite, 'tmp and its target').toEqual(expect.arrayContaining(['/tmp', '/private/tmp']));
+  it('allows a workspace that is a link where the link leads, and not the link: Seatbelt matches resolved paths, and an agent that may write the link could point it elsewhere', () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'srt-linked-')));
+    mkdirSync(join(dir, 'project'));
+    symlinkSync(join(dir, 'project'), join(dir, 'link'));
+    try {
+      const { allowWrite } = settingsFor({ ...base, writeDirs: [join(dir, 'link')] }).filesystem;
+      expect([allowWrite.includes(join(dir, 'project')), allowWrite.includes(join(dir, 'link'))], 'the project and not the link').toEqual([true, false]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('protects the settings and hooks of a Claude directory that is a link where the link leads as well, also those that do not exist', () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'srt-linked-claude-')));
+    mkdirSync(join(dir, 'dotfiles', 'claude'), { recursive: true });
+    symlinkSync(join(dir, 'dotfiles', 'claude'), join(dir, '.claude'));
+    try {
+      const real = join(dir, 'dotfiles', 'claude');
+      for (const claudeConfigDir of [join(dir, '.claude'), undefined]) {
+        const { allowWrite, denyWrite } = settingsFor({ ...base, claudeConfigDir, home: dir }).filesystem;
+        expect(allowWrite, 'the directory that the link leads to is writable').toContain(real);
+        expect(denyWrite, 'its settings and hooks are not, by either name').toEqual(expect.arrayContaining(['settings.json', 'settings.local.json', 'hooks'].flatMap((name) => [join(dir, '.claude', name), join(real, name)])));
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('the protection of srt in the directories beside its working directory', () => {
+  let dir: string;
+  const at = (...names: string[]): string => join(dir, ...names);
+  const make = (...names: string[]): string => {
+    mkdirSync(at(...names), { recursive: true });
+    return at(...names);
+  };
+  beforeEach(() => {
+    dir = realpathSync(mkdtempSync(join(tmpdir(), 'srt-beside-')));
+    make('project');
+    make('claude');
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  /** What the settings of a session in `project` deny to write apart from the Claude directory. */
+  const denied = (input: Partial<Omit<SrtSettingsInput, 'directories'> & WriteAllowanceInput> = {}): readonly SrtWriteEntry[] => {
+    const session = { ...base, writeDirs: [at('project')], claudeConfigDir: at('claude'), cwd: at('project'), home: at('home'), ...input };
+    const plain = new Set(CLAUDE_CONFIG_PROTECTED.map((name) => join(session.claudeConfigDir ?? at('home', '.claude'), name)));
+    return settingsFor(session).filesystem.denyWrite.filter((entry) => typeof entry !== 'string' || !plain.has(entry));
+  };
+  const patterns = (directory: string): string[] => SRT_PROTECTED.map((place) => `${directory}/**/${place}`);
+
+  it('names every protected place below an entry of extraWritePaths, and by path those that exist and the hooks and the configuration of its repository', () => {
+    const cache = make('cache');
+    const plain = denied({ extraWritePaths: [cache] });
+    expect(plain, 'a directory without a repository').toEqual([]);
+    expect(denied({ extraWritePaths: [make('temporary')] }), 'an existing temporary directory').toEqual([]);
+    make('cache', '.idea');
+    expect(denied({ extraWritePaths: [cache] }), 'existing top-level protection').toEqual([at('cache', '.idea')]);
+    make('cache', '.vscode');
+    make('cache', '.git');
+    writeFileSync(at('cache', '.mcp.json'), '{}');
+    expect(denied({ extraWritePaths: [join(cache, '**')] }), 'a repository, also one without hooks').toEqual([...patterns(cache), at('cache', '.mcp.json'), at('cache', '.vscode'), at('cache', '.idea'), at('cache', '.git', 'hooks'), at('cache', '.git', 'config')]);
+  });
+
+  it('names an entry of extraWritePaths by its real path, as the allowance does', () => {
+    const cache = make('cache');
+    symlinkSync(cache, at('link'));
+    expect(denied({ extraWritePaths: [at('link')] }), 'the end of the link').toEqual([]);
+  });
+
+  it('protects a git directory that is itself the entry, and the file of a worktree that names one', () => {
+    make('repo', '.git');
+    expect(denied({ extraWritePaths: [at('repo', '.git')] }), 'the hooks and the configuration of the git directory').toEqual([...patterns(at('repo', '.git')), at('repo', '.git', 'hooks'), at('repo', '.git', 'config')]);
+    make('worktree');
+    writeFileSync(at('worktree', '.git'), `gitdir: ${at('repo', '.git', 'worktrees', 'worktree')}\n`);
+    expect(denied({ extraWritePaths: [at('worktree')] }), 'the file').toEqual([...patterns(at('worktree')), at('worktree', '.git')]);
+  });
+
+  it('names nothing below an entry that does not exist or is a file, since the patterns would keep the agent from making it', () => {
+    writeFileSync(at('state.json'), '{}');
+    expect(denied({ extraWritePaths: [at('later'), at('state.json')] }), 'the denials').toEqual([]);
+    expect(denied({ extraWritePaths: [at('later'), at('state.json')], suspectLink: () => at('link') }), 'the denials behind a link that an agent could have made').toEqual([]);
+  });
+
+  it('turns each wildcard character of a directory into a set that holds it alone, and marks its paths as literal', () => {
+    const odd = make('[WIP] x?*');
+    make('[WIP] x?*', '.git');
+    expect(denied({ extraWritePaths: [], writeDirs: [at('project'), odd] }), 'a second directory of the session').toEqual([
+      ...patterns(at('[[]WIP] x[?][*]')),
+      { path: join(odd, '.git', 'hooks'), literal: true },
+      { path: join(odd, '.git', 'config'), literal: true },
+    ]);
+  });
+
+  it('leaves out the working directory of srt, the Claude directory and what lies in them, which have a protection of their own, and the inbox and the temporary directory of the CLI', () => {
+    make('project', 'sub', '.git');
+    make('claude', 'projects', '.git');
+    make('inbox', '.git');
+    const inbox = at('inbox');
+    const uid = 1_000_000_000 + (process.pid % 1_000_000);
+    const temp = claudeTempDir(uid, process.platform);
+    mkdirSync(temp);
+    mkdirSync(join(temp, '.git'));
+    try {
+      expect(denied({ inbox, uid, platform: process.platform, extraWritePaths: [at('project', 'sub'), at('claude', 'projects')] }), 'the denials').toEqual([]);
+    } finally {
+      rmdirSync(join(temp, '.git'));
+      rmdirSync(temp);
+    }
+    expect(denied({ inbox, extraWritePaths: [dir] }), 'an entry above them').toEqual([]);
+  });
+
+  it('counts the login file of the CLI only when it leads to a directory', () => {
+    make('home', '.claude');
+    writeFileSync(at('home', '.claude.json'), '{}');
+    expect(denied({ claudeConfigDir: undefined }), 'a file').toEqual([]);
+    rmSync(at('home', '.claude.json'));
+    symlinkSync(make('repo'), at('home', '.claude.json'));
+    expect(denied({ claudeConfigDir: undefined, suspectLink: () => at('home', '.claude.json') }), 'a link to a directory').toEqual(patterns(at('repo')));
+  });
+
+  it('protects existing git hooks and configuration in a Claude repository without naming missing files', () => {
+    expect(denied(), 'a Claude directory without git').toEqual([]);
+    make('claude', '.git', 'hooks');
+    writeFileSync(at('claude', '.git', 'config'), '');
+    expect(denied(), 'the repository paths').toEqual([at('claude', '.git', 'hooks'), at('claude', '.git', 'config')]);
+  });
+
+  it('gives a check none of it: a check writes its checkout and its temporary directory only', () => {
+    make('project', '.git');
+    expect(buildToolSrtSettings({ appState, directories: checkDirectories([at('project'), at('claude')]), network: 'none', loopback: false }).filesystem.denyWrite, 'the denials').toEqual([]);
   });
 });
 
@@ -317,7 +453,7 @@ describe('buildToolSrtSettings', () => {
       mkdirSync(join(dir, 'data'));
       const link = join(dir, 'link');
       symlinkSync(dir, link);
-      const settings = buildToolSrtSettings({ writeDirs: ['/work'], network: 'none', loopback: false, extraDenyRead: [join(link, 'data'), '/does/not/exist'] });
+      const settings = buildToolSrtSettings({ appState, directories: checkDirectories(['/work']), network: 'none', loopback: false, extraDenyRead: [join(link, 'data'), '/does/not/exist'] });
       expect(new Set(settings.filesystem.denyRead), 'the link spelling, the resolved spelling and a path that does not exist').toEqual(new Set([join(link, 'data'), join(realpathSync(dir), 'data'), '/does/not/exist']));
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -325,13 +461,13 @@ describe('buildToolSrtSettings', () => {
   });
 
   it('denies nothing without entries and allows no host for network none', () => {
-    const settings = buildToolSrtSettings({ writeDirs: ['/work'], network: 'none', loopback: false });
+    const settings = buildToolSrtSettings({ appState, directories: checkDirectories(['/work']), network: 'none', loopback: false });
     expect([settings.filesystem.denyRead, settings.network.allowedDomains], 'no deny entries and no hosts').toEqual([[], []]);
   });
 
   it('allows loopback binding, which srt pairs with connections to every loopback port, only when the program needs it', () => {
-    expect(buildToolSrtSettings({ writeDirs: ['/work'], network: 'none', loopback: false }).network.allowLocalBinding, 'a program without loopback binding').toBe(false);
-    expect(buildToolSrtSettings({ writeDirs: ['/work'], network: 'development', loopback: false }).network.allowLocalBinding, 'the development hosts do not open loopback').toBe(false);
-    expect(buildToolSrtSettings({ writeDirs: ['/work'], network: 'none', loopback: true }).network.allowLocalBinding, 'a program that binds a loopback port').toBe(true);
+    expect(buildToolSrtSettings({ appState, directories: checkDirectories(['/work']), network: 'none', loopback: false }).network.allowLocalBinding, 'a program without loopback binding').toBe(false);
+    expect(buildToolSrtSettings({ appState, directories: checkDirectories(['/work']), network: 'development', loopback: false }).network.allowLocalBinding, 'the development hosts do not open loopback').toBe(false);
+    expect(buildToolSrtSettings({ appState, directories: checkDirectories(['/work']), network: 'none', loopback: true }).network.allowLocalBinding, 'a program that binds a loopback port').toBe(true);
   });
 });

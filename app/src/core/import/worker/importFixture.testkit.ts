@@ -48,7 +48,7 @@ export function importFixture() {
   });
   const deps = {
     ...sources, log, now: () => 1000, profileId: 'own', projectFolderOf,
-    target: vi.fn((): { folder?: string; unavailable?: string } => ({ folder: target })),
+    target: vi.fn<ImportWorkerDeps['target']>(() => ({ folder: target, refusesDirectory: () => undefined })),
     storedSessions: () => {
       const index = new Map(stored);
       return (id: string) => index.get(id);

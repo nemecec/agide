@@ -5,8 +5,8 @@ import { LocalProvider } from './LocalProvider';
 import { SrtProvider } from './SrtProvider';
 
 const local = new LocalProvider({ sessionFilesDir: '/nonexistent/s', claudeBinary: '/bin/sh' });
-const srt = new SrtProvider({ sessionFilesDir: '/nonexistent/s', srtBinary: 'srt', settingsDir: '/nonexistent/t' });
-const container = new ContainerProvider({ sessionFilesDir: '/nonexistent/s', dockerBinary: 'docker', image: 'i', claudeConfigDir: '/nonexistent/c', user: '1:1' });
+const srt = new SrtProvider({ sessionFilesDir: '/nonexistent/s', srtBinary: 'srt', settingsDir: '/nonexistent/t', appState: { root: '/nonexistent/app' } });
+const container = new ContainerProvider({ sessionFilesDir: '/nonexistent/s', dockerBinary: 'docker', image: 'i', claudeConfigDir: '/nonexistent/c', appState: { root: '/nonexistent/app' }, user: '1:1' });
 
 describe('describeProvider', () => {
   it('says that srt limits writes and the network, leaves reads, loopback and the login open, and allows bypass', () => {

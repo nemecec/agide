@@ -1,8 +1,9 @@
 import { accessSync, constants } from 'node:fs';
 import { resolveClaudeBinary } from '../session/env';
-import type { AgentWritableRegistry } from './agentWritable';
+import { workAndInbox, type AgentWritableRegistry } from './agentWritable';
 import { HostEnvironment } from './HostEnvironment';
 import { HOST_PROGRAMS, hostTools, INCOMPLETE_CAUSE, RECORDED_CAUSE, type HostTools } from './hostTools';
+import { formsOf, launchDirectories, refuseReplaced } from './launchDirectories';
 import { launchEnv } from './launchEnv';
 import { SessionFiles } from './SessionFiles';
 import {
@@ -38,8 +39,9 @@ export interface LocalProviderOptions {
  *
  * While the profile's Bash sandbox is on, a check of the profile runs under srt (0040 section 6) and the Bash sandbox
  * and the permission mode keep the agent to its workspace, so every launch adds its workspace, working directory and
- * inbox to the registry of agent-writable directories, and a launch whose directories hold the only copy of a program
- * that the app starts on the host is refused (`HostTools.refuseHolding`). Without the Bash sandbox the agent runs
+ * inbox to the registry of agent-writable directories, which refuses one that an agent replaced with a link
+ * (`addForLaunch`), and a launch whose directories hold the only copy of a program that the app starts on the host is
+ * refused (`HostTools.refuseHolding`). Without the Bash sandbox the agent runs
  * commands with the rights of the user and may write every directory the user can, so a record protects nothing and
  * none is made; no check of such a profile is confined either.
  */
@@ -113,12 +115,15 @@ class LocalEnvironment extends HostEnvironment {
   async processCommand(launch: ProcessLaunch): Promise<PtyCommand> {
     if (this.spec.workspace.mode !== 'bind') throw new IsolationError('unsupported', 'the local provider runs in a host directory only');
     const inbox = this.inboxes.get(launch.sessionId);
-    const directories = [this.spec.workspace.hostPath, launch.cwd, ...(inbox === undefined ? [] : [inbox])];
+    const named = workAndInbox({ writeDirs: [this.spec.workspace.hostPath, launch.cwd], inbox });
     const tools = this.options.hostTools ?? hostTools();
     const writable = this.options.bashSandbox?.() === true ? this.options.writable : undefined;
-    if (writable !== undefined) tools.refuseHolding(directories, [this.claudeBinary, ...HOST_PROGRAMS, ...(this.options.hostPrograms?.() ?? [])]);
+    const directories = writable === undefined ? [] : launchDirectories(named);
+    refuseReplaced(directories);
+    const places = writable === undefined ? named.map(({ path }) => path) : directories.flatMap(formsOf);
+    if (writable !== undefined) tools.refuseHolding(places, [this.claudeBinary, ...HOST_PROGRAMS, ...(this.options.hostPrograms?.() ?? [])]);
     // A name or a relative path would resolve through the PATH of the profile in the workspace, which the agent writes.
-    const file = tools.require(this.claudeBinary, directories, 'the Claude CLI');
+    const file = tools.require(this.claudeBinary, places, 'the Claude CLI');
     writable?.addForLaunch(directories);
     return { file, args: [...launch.args], cwd: launch.cwd, env: launchEnv(this.spec.profile, this.paths.toEnv, launch.env) };
   }

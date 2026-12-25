@@ -63,7 +63,7 @@ describe('srt', () => {
   const provider = (appPath?: string) => {
     mkdirSync(binDir(), { recursive: true });
     writeFakeSrt(binDir());
-    return new SrtProvider({ sessionFilesDir: join(dir, 'sessions'), srtBinary: 'srt', appPath: appPath ?? binDir(), settingsDir: join(dir, 'srt'), claudeBinary: '/bin/claude-stand-in' });
+    return new SrtProvider({ sessionFilesDir: join(dir, 'sessions'), srtBinary: 'srt', appPath: appPath ?? binDir(), settingsDir: join(dir, 'srt'), appState: { root: '/nonexistent/app' }, claudeBinary: '/bin/claude-stand-in' });
   };
 
   it('wraps the program in srt with writes limited to the checkout and the listed directories and no hosts', async () => {
@@ -151,7 +151,7 @@ describe('srt: the node that the shim of srt runs first', () => {
     writeFileSync(shim, `#!/bin/sh\nbasedir=$(dirname "$0")\nif [ -x "$basedir/node" ]; then\n  exec "$basedir/node" '${join(dir, 'pkg', 'dist', 'cli.js')}' "$@"\nfi\nexec node '${join(dir, 'pkg', 'dist', 'cli.js')}' "$@"\n# cmd-shim-target=${join(dir, 'pkg', 'dist', 'cli.js')}\n`, { mode: 0o755 });
     symlinkSync(join(excluded, 'node'), join(dir, 'shim', 'node'));
     const tools = new HostTools({ appPath: [dirname(process.execPath), '/usr/bin', '/bin'].join(':'), excluded: () => [excluded], fixedDirectories: [] });
-    const outcome = await srtToolEnvironment({ srtBinary: shim, settingsDir: join(dir, 'srt-checks'), hostTools: tools })
+    const outcome = await srtToolEnvironment({ srtBinary: shim, settingsDir: join(dir, 'srt-checks'), appState: { root: '/nonexistent/app' }, hostTools: tools })
       .toolCommand(launch({ argv: ['sh', '-c', 'exit 1'] }))
       .then((command) => spawnSync(command.file, [...command.args], { cwd: command.cwd, env: { ...command.env }, timeout: 20_000 }).status, (error: unknown) => error);
     expect(outcome, 'the launch is refused before anything starts').toBeInstanceOf(IsolationError);
@@ -172,7 +172,7 @@ describe('srt: the node that the shim of srt runs first', () => {
     symlinkSync(join(dir, 'S', 'srt'), join(dir, 'L', 'srt'));
     symlinkSync(join(excluded, 'node'), join(dir, 'L', 'node'));
     const tools = new HostTools({ appPath: [dirname(process.execPath), '/usr/bin', '/bin'].join(':'), excluded: () => [excluded], fixedDirectories: [] });
-    const outcome = await srtToolEnvironment({ srtBinary: join(dir, 'L', 'srt'), settingsDir: join(dir, 'srt-checks'), hostTools: tools })
+    const outcome = await srtToolEnvironment({ srtBinary: join(dir, 'L', 'srt'), settingsDir: join(dir, 'srt-checks'), appState: { root: '/nonexistent/app' }, hostTools: tools })
       .toolCommand(launch({ argv: ['sh', '-c', 'exit 1'] }))
       .then((command) => spawnSync(command.file, [...command.args], { cwd: command.cwd, env: { ...command.env }, timeout: 20_000 }).status, (error: unknown) => error);
     expect(outcome, 'the launch is refused before anything starts').toBeInstanceOf(IsolationError);
@@ -197,7 +197,7 @@ describe('srt: programs the agents of the profile can write', () => {
     return join(dir, 'trusted');
   };
   const profile = (appPath: string, extraWritePaths: string[] = []) => createProfileHostTools({ options: () => ({ extraWritePaths }), claudeConfigDir: () => join(dir, 'claude'), agentRoots: [join(dir, 'agents')], appPath }).tools;
-  const environment = (appPath: string, extraWritePaths: string[] = []) => srtToolEnvironment({ srtBinary: 'srt', settingsDir: join(dir, 'srt-checks'), hostTools: profile(appPath, extraWritePaths) });
+  const environment = (appPath: string, extraWritePaths: string[] = []) => srtToolEnvironment({ srtBinary: 'srt', settingsDir: join(dir, 'srt-checks'), appState: { root: '/nonexistent/app' }, hostTools: profile(appPath, extraWritePaths) });
   const spots: [string, () => string, () => string[]][] = [
     ['a directory of extraWritePaths', () => join(dir, 'cargo'), () => [join(dir, 'cargo')]],
     ['a directory below the Claude configuration directory', () => join(dir, 'claude', 'local'), () => []],
@@ -241,7 +241,7 @@ describe('srt: programs the agents of the profile can write', () => {
 
 describe('container', () => {
   /** A docker client that is a file of the test: nothing here talks to an engine. */
-  const provider = () => new ContainerProvider({ sessionFilesDir: join(dir, 'sessions'), dockerBinary: fakeDockerClient(join(dir, 'client')), image: 'agide-test-image', claudeConfigDir: join(dir, 'claude'), user: '1000:1000' });
+  const provider = () => new ContainerProvider({ sessionFilesDir: join(dir, 'sessions'), dockerBinary: fakeDockerClient(join(dir, 'client')), image: 'agide-test-image', claudeConfigDir: join(dir, 'claude'), appState: { root: '/nonexistent/app' }, user: '1000:1000' });
 
   it('runs the program in the image with the checkout mounted, no network and the environment names only', async () => {
     const environment = await provider().prepare(spec);

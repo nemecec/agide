@@ -17,7 +17,7 @@ describeIsolationProviderContract('LocalProvider', (dir) => new LocalProvider({ 
 describeIsolationProviderContract('FakeProvider', (dir) => new FakeProvider({ sessionFilesDir: join(dir, 'sessions') }));
 describeIsolationProviderContract(
   'SrtProvider',
-  (dir) => new SrtProvider({ sessionFilesDir: join(dir, 'sessions'), srtBinary: findTestSrt() ?? 'srt', settingsDir: join(dir, 'srt'), claudeBinary: FAKE_CLAUDE }),
+  (dir) => new SrtProvider({ sessionFilesDir: join(dir, 'sessions'), srtBinary: findTestSrt() ?? 'srt', settingsDir: join(dir, 'srt'), appState: { root: '/nonexistent/app' }, claudeBinary: FAKE_CLAUDE }),
   srtTestsUnavailable() === undefined ? {} : { unavailable: srtTestsUnavailable() as string },
 );
 describeIsolationProviderContract(
@@ -28,6 +28,7 @@ describeIsolationProviderContract(
       dockerBinary: 'docker',
       image: TEST_IMAGE,
       claudeConfigDir: join(dir, 'claude'),
+      appState: { root: '/nonexistent/app' },
       user: `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`,
     }),
   containerTestsUnavailable() === undefined ? {} : { unavailable: containerTestsUnavailable() as string },
@@ -40,7 +41,7 @@ describe('IsolationProviders', () => {
       created += 1;
       return new FakeProvider({ sessionFilesDir: '/nonexistent' });
     });
-    providers.register('srt', () => new SrtProvider({ sessionFilesDir: '/nonexistent/s', srtBinary: 'srt', settingsDir: join(tmpdir(), 'isolation-registry-test') }));
+    providers.register('srt', () => new SrtProvider({ sessionFilesDir: '/nonexistent/s', srtBinary: 'srt', settingsDir: join(tmpdir(), 'isolation-registry-test'), appState: { root: '/nonexistent/app' } }));
     expect(providers.get('local'), 'same instance on every call').toBe(providers.get('local'));
     expect(created, 'local factory ran once').toBe(1);
     expect(providers.ids(), 'local first, then registered ids').toEqual(['local', 'srt']);

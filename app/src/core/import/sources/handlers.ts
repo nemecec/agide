@@ -1,12 +1,12 @@
-import { isAbsolute, relative, sep } from 'node:path';
 import type { z } from 'zod';
 import { matchesText } from '../../text/matchesText';
 import type { IMPORT_RESULTS } from '../schemas';
 import { CommandError, type CommandContext } from '../../commands/types';
 import { normalizeCandidateCursor } from '../candidateCursor';
+import { candidateRefusal } from '../directoryRule';
 import { summaryTextOf } from '../../summary/summaryText';
 import type { SourceHandlers } from '../sourceHandlers';
-import { PAGE, type ImportCandidate, type ImportSource } from '../types';
+import { DIRECTORY_REFUSALS, PAGE, type ImportCandidate, type ImportSource } from '../types';
 import { createSourceFinder } from './discovery';
 import { createImportPlacesStore } from './places';
 import { createTranscriptScanner } from './scanner';
@@ -153,7 +153,8 @@ export function createSourceHandlers(deps: SourceHandlerDeps, now: () => number 
           const resolved = await resolveGroup(group, byId, signal);
           if (!resolved) continue;
           const current = retained ? scanner.refreshListed(resolved, signal) : resolved;
-          items.push({ ...current, imports });
+          const { recordedCwd: _recordedCwd, ...visible } = current;
+          items.push({ ...visible, imports });
           lastScanCursor = cursorOf(row);
         }
       }
@@ -215,14 +216,14 @@ export function createSourceHandlers(deps: SourceHandlerDeps, now: () => number 
           }
         }
       }
-      const login = candidates.size ? deps.targetLogin(input.targetProfileId) : undefined;
-      const target = candidates.size ? deps.providerOf(input.targetProfileId) : undefined;
+      const { loginEmail: login, refusesDirectory } = deps.target(input.targetProfileId);
       const inTarget = input.targetProfileId === deps.profileId && deps.sessionMembership(deps.profileId);
       const byId = new Map<string, ImportSource>(sources.map(s => [s.sourceId, s]));
       for (const { sourceId, sessionId } of input.items) {
         const row = candidates.get(sourceId + '/' + sessionId.toLowerCase());
         const warn = (kind: (typeof warnings)[number]['kind'], detail: string) => warnings.push({ sessionId, kind, detail });
-        if (!row?.cwdExists) warn('folder_gone', 'The working directory is unavailable.');
+        const refusal = row ? candidateRefusal(deps.fs, row, refusesDirectory) : 'folder_gone';
+        if (refusal === 'folder_gone') warn('folder_gone', 'The working directory is unavailable.');
         if (!row) continue;
         if (row.account?.email && login && row.account.email.toLowerCase() !== login.toLowerCase()) {
           const sourceAccount = summaryTextOf(row.account.email.toWellFormed(), 320);
@@ -234,10 +235,7 @@ export function createSourceHandlers(deps: SourceHandlerDeps, now: () => number 
         if (row.maybeRunning) warn('may_be_running', 'The transcript changed in the last two minutes.');
         if (inTarget && inTarget(sessionId)) warn('already_in_target', 'The target profile already has this session.');
         if (byId.get(row.sourceId)?.profileId) warn('from_agent_folder', 'Agents can write transcripts in the source profile folder.');
-        if (target === 'srt' && row.cwd && isAbsolute(row.cwd)) {
-          const path = relative(row.cwd, deps.fs.realpath(deps.home) ?? deps.home);
-          if (path !== '..' && !path.startsWith('..' + sep) && !isAbsolute(path)) warn('wide_cwd', 'Resuming makes the home directory or a parent writable.');
-        }
+        if (refusal && refusal !== 'folder_gone') warn('wide_cwd', DIRECTORY_REFUSALS[refusal]);
       }
       return { warnings };
     }, input.items[0]?.sourceId),

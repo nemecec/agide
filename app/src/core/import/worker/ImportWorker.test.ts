@@ -10,6 +10,7 @@ import { openImportLog } from '../log';
 import { ImportWorker } from './ImportWorker';
 import { importFixture } from './importFixture.testkit';
 import { MemorySessionRefsStore, scanTranscriptForRefs } from '../../sessionrefs';
+import { SessionDirectoryError } from '../../session/sessionDirectoryRule';
 
 function rig() {
   const f = importFixture();
@@ -37,14 +38,14 @@ describe('import worker', () => {
   });
   it('continues in place in the same folder without a copy', async () => {
     const f = rig();
-    f.deps.target.mockReturnValue({ folder: f.folder });
+    f.deps.target.mockReturnValue({ folder: f.folder, refusesDirectory: () => undefined });
     expect(await f.run({ mode: 'in-place', newSessionId: 'parent' })).toMatchObject({ state: 'imported' });
     expect(f.createSessionWithLeaf.mock.calls[0]![0], 'in-place id').not.toHaveProperty('forkFrom');
     expect(f.fs.copyExclusive, 'same directory').not.toHaveBeenCalled();
   });
   it('forks within the same folder without copying', async () => {
     const f = rig();
-    f.deps.target.mockReturnValue({ folder: f.folder });
+    f.deps.target.mockReturnValue({ folder: f.folder, refusesDirectory: () => undefined });
     expect(await f.run()).toMatchObject({ state: 'imported' });
     expect(f.fs.copyExclusive).not.toHaveBeenCalled();
   });
@@ -119,7 +120,7 @@ describe('import worker', () => {
         break;
       }
       case 'other session': f.stored.set('child', {}); error = 'already_in_target'; break;
-      case 'unavailable': f.deps.target.mockReturnValue({ unavailable: 'ssh' }); error = 'unavailable_target'; break;
+      case 'unavailable': f.deps.target.mockReturnValue({ unavailable: 'ssh', refusesDirectory: () => undefined }); error = 'unavailable_target'; break;
     }
     expect(await f.run(overrides)).toMatchObject({ state: 'failed', error });
     expect(f.createSessionWithLeaf, 'refused before adoption').not.toHaveBeenCalled();
@@ -328,7 +329,7 @@ it.each(['fork', 'in-place'] as const)('indexes the prepared transcript after th
   const store = new MemorySessionRefsStore();
   const id = mode === 'fork' ? 'child' : 'parent';
   const expected = mode === 'fork' ? f.destination : f.file;
-  if (mode === 'in-place') f.deps.target.mockReturnValue({ folder: f.folder });
+  if (mode === 'in-place') f.deps.target.mockReturnValue({ folder: f.folder, refusesDirectory: () => undefined });
   const bytes = Buffer.from(JSON.stringify({ type: 'user', message: { content: 'DEMO-2 OTHER-3' } }) + '\n');
   nodeClaudeFs.ensureDir(f.cwd);
   nodeClaudeFs.ensureDir(dirname(f.file));
@@ -388,4 +389,42 @@ it('requeues the job when the profile closes during its scan and reuses the adop
     expect(f.log.list('own', undefined).rows[0]?.state).toBe('imported');
     expect(f.createSessionWithLeaf).toHaveBeenCalledOnce();
   } finally { await next.dispose(); }
+});
+
+it.each([
+  ['recorded', 'holds', 'folder_refused'], ['real', 'holds', 'folder_refused'],
+  ['recorded', 'inside', 'folder_in_app_data'], ['real', 'inside', 'folder_in_app_data'],
+] as const)('refuses the %s working directory that the rule answers with %s before copying or making a tree folder', async (spelling, answer, error) => {
+  const f = rig();
+  const alias = join(f.root, 'alias');
+  f.fs.symlink(f.cwd, alias);
+  vi.mocked(f.sources.scanner.candidateOf).mockResolvedValue({ candidate: { ...f.candidate, recordedCwd: alias }, file: { path: f.file, size: 7 } });
+  f.deps.target.mockImplementation(profile => ({ folder: f.target,
+    refusesDirectory: cwd => profile === 'own' && cwd === (spelling === 'recorded' ? alias : f.cwd) ? answer : undefined }));
+  expect(await f.run()).toMatchObject({ state: 'failed', error });
+  expect(f.fs.copyExclusive).not.toHaveBeenCalled();
+  expect(f.fs.stat(f.destination)).toBeUndefined();
+  expect(f.deps.selectFolder).not.toHaveBeenCalled();
+  expect(f.createSessionWithLeaf).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['holds', new SessionDirectoryError({ kind: 'holds', reason: 'above' }), 'folder_refused'],
+  ['inside', new SessionDirectoryError({ kind: 'inside', reason: 'below' }), 'folder_in_app_data'],
+  ['another failure', new Error('no leaf'), 'copy_failed'],
+] as const)('ends a job that the adoption refuses with its code: %s', async (_name, refusal, error) => {
+  const f = rig();
+  f.createSessionWithLeaf.mockRejectedValue(refusal);
+  expect(await f.run()).toMatchObject({ state: 'failed', error });
+  expect(f.deps.scanRefs, 'reference scan').not.toHaveBeenCalled();
+});
+
+it('reads the target profile again for each job', async () => {
+  const f = rig();
+  f.deps.target.mockReturnValueOnce({ folder: f.target, refusesDirectory: () => undefined })
+    .mockReturnValue({ folder: f.target, refusesDirectory: () => 'holds' });
+  f.log.enqueue([f.row, { ...f.row, newSessionId: 'second' }]);
+  await f.worker.start();
+  const outcomes = f.log.list('own', undefined).rows.map(row => row.error ?? row.state).sort();
+  expect(outcomes, 'one job before the change of the profile and one after it').toEqual(['folder_refused', 'imported']);
 });

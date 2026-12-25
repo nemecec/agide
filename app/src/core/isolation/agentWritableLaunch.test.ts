@@ -73,7 +73,10 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const srtProvider = (tools: HostTools = toolsOver()) => new SrtProvider({ sessionFilesDir: join(dir, 'sessions'), srtBinary: 'srt', settingsDir: join(dir, 'srt'), claudeBinary: '/bin/sh', hostTools: tools, writable: registry });
+/** An app root that no directory of these tests touches. */
+const appState = { root: '/nonexistent/app' };
+
+const srtProvider = (tools: HostTools = toolsOver()) => new SrtProvider({ sessionFilesDir: join(dir, 'sessions'), srtBinary: 'srt', settingsDir: join(dir, 'srt'), appState, claudeBinary: '/bin/sh', hostTools: tools, writable: registry });
 
 /** A session of the srt provider launched in the workspace outside the task base: the launch records the workspace. */
 const launchSrt = async (tools: HostTools = toolsOver()): Promise<void> => {
@@ -123,7 +126,7 @@ describe('a session outside the task base', () => {
   });
 
   it('starts the docker client of a trusted directory for the check of the container provider', async () => {
-    const provider = new ContainerProvider({ sessionFilesDir: join(dir, 'sessions'), dockerBinary: 'docker', image: 'agide-fake-image:0', claudeConfigDir: join(dir, 'claude'), user: '1000:1000', hostTools: toolsOver(), writable: registry });
+    const provider = new ContainerProvider({ sessionFilesDir: join(dir, 'sessions'), dockerBinary: 'docker', image: 'agide-fake-image:0', claudeConfigDir: join(dir, 'claude'), appState, user: '1000:1000', hostTools: toolsOver(), writable: registry });
     await (await provider.prepare(spec)).processCommand?.({ sessionId: 's1', cwd: outside, args: [] });
     expect(await provider.check(), 'the engine answers and the image is local').toEqual({ ok: true });
     await provider.removeOrphans();
@@ -137,7 +140,7 @@ describe('a session outside the task base', () => {
     const tools = toolsOver();
     if (warm) for (const name of ['srt', 'node']) expect(tools.find(name), `the warm instance kept the ${name} of the workspace`).toBe(join(outside, 'bin', name));
     await launchSrt(tools);
-    const command = await srtToolEnvironment({ srtBinary: 'srt', settingsDir: join(dir, 'srt-checks'), hostTools: tools }).toolCommand(checkLaunch());
+    const command = await srtToolEnvironment({ srtBinary: 'srt', settingsDir: join(dir, 'srt-checks'), appState, hostTools: tools }).toolCommand(checkLaunch());
     expect(command.file, 'the trusted srt').toBe(join(dir, 'trusted', 'srt'));
     const finished = runCheck(command);
     expect([finished.status, finished.stdout.trim()], 'the check failed as its program did').toEqual([1, 'tests failed']);
@@ -148,7 +151,7 @@ describe('a session outside the task base', () => {
     await launchSrt();
     rmSync(join(dir, 'trusted', 'srt'));
     rmSync(join(dir, 'trusted', 'node'));
-    await expect(srtToolEnvironment({ srtBinary: 'srt', settingsDir: join(dir, 'srt-checks'), hostTools: toolsOver() }).toolCommand(checkLaunch()), 'no trusted srt').rejects.toThrow('exists only in a directory that an agent may write');
+    await expect(srtToolEnvironment({ srtBinary: 'srt', settingsDir: join(dir, 'srt-checks'), appState, hostTools: toolsOver() }).toolCommand(checkLaunch()), 'no trusted srt').rejects.toThrow('exists only in a directory that an agent may write');
     expect(markers(), 'no stand-in ran').toEqual([]);
   });
 
@@ -159,7 +162,7 @@ describe('a session outside the task base', () => {
     rmSync(join(outside, 'bin', 'srt'));
     for (const tools of [toolsOver(), (() => { const warmed = toolsOver(); warmed.find('node'); return warmed; })()]) {
       await launchSrt(tools);
-      const command = await srtToolEnvironment({ srtBinary: 'srt', settingsDir: join(dir, 'srt-checks'), hostTools: tools }).toolCommand(checkLaunch());
+      const command = await srtToolEnvironment({ srtBinary: 'srt', settingsDir: join(dir, 'srt-checks'), appState, hostTools: tools }).toolCommand(checkLaunch());
       expect(command.file, 'the real srt').toBe(realSrt);
       const finished = runCheck(command);
       expect([finished.status, finished.stdout.includes('tests failed')], `the failing check reads as failed: ${finished.stderr}`).toEqual([1, true]);
@@ -192,7 +195,7 @@ describe('a session outside the task base, after it was closed and the app start
     try {
       expect(PROGRAMS.map((name) => second.tools.find(name)), 'each program comes from the trusted directory').toEqual(PROGRAMS.map((name) => join(dir, 'trusted', name)));
       expect(second.tools.path().split(':'), 'the host-side PATH leaves the directory out').not.toContain(join(outside, 'bin'));
-      const finished = runCheck(await srtToolEnvironment({ srtBinary: 'srt', settingsDir: join(dir, 'srt-checks'), hostTools: second.tools }).toolCommand(checkLaunch()));
+      const finished = runCheck(await srtToolEnvironment({ srtBinary: 'srt', settingsDir: join(dir, 'srt-checks'), appState, hostTools: second.tools }).toolCommand(checkLaunch()));
       expect([finished.status, finished.stdout.trim()], 'the failing check reads as failed').toEqual([1, 'tests failed']);
       expect(markers(), 'no stand-in ran').toEqual([]);
     } finally {
@@ -208,7 +211,7 @@ describe('a session outside the task base, after it was closed and the app start
     await launchAndClose();
     const second = restart();
     try {
-      const command = await srtToolEnvironment({ srtBinary: 'srt', settingsDir: join(dir, 'srt-checks'), hostTools: second.tools }).toolCommand(checkLaunch());
+      const command = await srtToolEnvironment({ srtBinary: 'srt', settingsDir: join(dir, 'srt-checks'), appState, hostTools: second.tools }).toolCommand(checkLaunch());
       expect(command.file, 'the real srt').toBe(realSrt);
       const finished = runCheck(command);
       expect([finished.status, finished.stdout.includes('tests failed')], `the failing check reads as failed: ${finished.stderr}`).toEqual([1, true]);
@@ -241,9 +244,9 @@ describe('a local session outside the task base', () => {
   it('with the Bash sandbox on: a check and a capture start none of the srt, node and git that the agent planted in its workspace', async () => {
     const { tools, back } = await launchThenPlant(true);
     try {
-      const environment = resolveCheckEnvironment({ provider: 'local', bashSandbox: true, profileEnv: {}, srt: { binary: 'srt', settingsDir: join(dir, 'srt-checks'), hostTools: tools } });
+      const environment = resolveCheckEnvironment({ provider: 'local', bashSandbox: true, profileEnv: {}, srt: { binary: 'srt', settingsDir: join(dir, 'srt-checks'), appState, hostTools: tools } });
       expect(environment, 'the check ends not_run: no srt outside the workspace').toEqual({ kind: 'unavailable', why: 'the sandbox runtime exists only in a directory that an agent may write' });
-      await expect(srtToolEnvironment({ srtBinary: 'srt', settingsDir: join(dir, 'srt-checks'), hostTools: tools }).toolCommand(checkLaunch()), 'a check start').rejects.toThrow('exists only in a directory that an agent may write');
+      await expect(srtToolEnvironment({ srtBinary: 'srt', settingsDir: join(dir, 'srt-checks'), appState, hostTools: tools }).toolCommand(checkLaunch()), 'a check start').rejects.toThrow('exists only in a directory that an agent may write');
       await expect(execGit(['--version'], { env: {}, timeoutMs: 20_000 }), 'the git of the capture').rejects.toThrow('exists only in a directory that an agent may write');
       expect(markers(), 'no stand-in ran').toEqual([]);
     } finally {
@@ -257,7 +260,7 @@ describe('a local session outside the task base', () => {
     try {
       expect(registry.directories(), 'the set is what it was').toEqual(before);
       expect(tools.find('srt'), 'the workspace is not excluded').toBe(join(work(), 'bin', 'srt'));
-      const environment = resolveCheckEnvironment({ provider: 'local', bashSandbox: false, profileEnv: {}, srt: { binary: 'srt', settingsDir: join(dir, 'srt-checks'), hostTools: tools } });
+      const environment = resolveCheckEnvironment({ provider: 'local', bashSandbox: false, profileEnv: {}, srt: { binary: 'srt', settingsDir: join(dir, 'srt-checks'), appState, hostTools: tools } });
       expect(environment.kind === 'ready' && environment.enforcesNetwork, 'a plain check: no srt is looked up and no confinement is claimed').toBe(false);
     } finally {
       back();
@@ -280,8 +283,8 @@ describe('what each provider adds to the registry', () => {
   const sub = (name: string): string => join(dir, name);
 
   it('the srt provider adds the Claude directory at prepare, the workspace, the working directory and the inbox at the launch, and the directories of a check', async () => {
-    const environment = await srtProvider().prepare({ ...spec, workspace: { mode: 'bind', hostPath: sub('work') } });
-    expect([registry.directories().includes(sub('claude')), registry.directories().includes(sub('work'))], 'after prepare: the Claude directory, not yet the workspace').toEqual([true, false]);
+    const environment = await srtProvider().prepare({ ...spec, profile: { ...spec.profile, claudeConfigDir: sub('session-claude') }, workspace: { mode: 'bind', hostPath: sub('work') } });
+    expect([registry.directories().includes(sub('session-claude')), registry.directories().includes(sub('work'))], 'after prepare: the Claude directory, not yet the workspace').toEqual([true, false]);
     environment.hookDelivery('s1', { inboxHostDir: sub('inbox'), httpPath: '/h', token: 't' });
     await environment.processCommand?.({ sessionId: 's1', cwd: sub('elsewhere'), args: [] });
     expect(registry.directories(), 'the workspace, the inbox and the working directory after the launch').toEqual(expect.arrayContaining([sub('work'), sub('inbox'), sub('elsewhere')]));
@@ -290,12 +293,12 @@ describe('what each provider adds to the registry', () => {
   });
 
   it('the srt provider adds the extraWritePaths it was built with when it is built, which its sessions may write whatever the profile says later', () => {
-    new SrtProvider({ sessionFilesDir: sub('sessions'), srtBinary: 'srt', settingsDir: sub('srt'), claudeBinary: '/bin/sh', hostTools: toolsOver(), writable: registry, extraWritePaths: [sub('cargo')] });
+    new SrtProvider({ sessionFilesDir: sub('sessions'), srtBinary: 'srt', settingsDir: sub('srt'), appState, claudeBinary: '/bin/sh', hostTools: toolsOver(), writable: registry, extraWritePaths: [sub('cargo')] });
     expect(registry.directories(), 'the entry of the options the provider was built from').toContain(sub('cargo'));
   });
 
   it('the container provider adds its Claude directory when it is built and every writable mount of a launch, the workspace among them', async () => {
-    const provider = new ContainerProvider({ sessionFilesDir: sub('sessions'), dockerBinary: 'docker', image: 'agide-fake-image:0', claudeConfigDir: sub('container-claude'), user: '1000:1000', hostTools: toolsOver(), writable: registry });
+    const provider = new ContainerProvider({ sessionFilesDir: sub('sessions'), dockerBinary: 'docker', image: 'agide-fake-image:0', claudeConfigDir: sub('container-claude'), appState, user: '1000:1000', hostTools: toolsOver(), writable: registry });
     expect(registry.directories(), 'the Claude directory that the containers mount writable').toContain(sub('container-claude'));
     const environment = await provider.prepare({ ...spec, workspace: { mode: 'bind', hostPath: sub('work') } });
     expect(registry.directories(), 'not the workspace before a launch').not.toContain(sub('work'));
@@ -351,7 +354,7 @@ describe('a session whose working directory holds the tool directories, such as 
       expect([refused?.message, refused?.detail], 'the fixed reason names the program, the detail its file').toEqual(['the directory of this session holds the srt that the app starts outside any sandbox, where its agent could replace it, so the session was not started', join(dir, 'trusted', 'srt')]);
       expect(new AgentWritableStore(first.db).load(), 'no row for the refused launch').not.toContain(dir);
       expect(await first.srt.check(), 'the provider can still be used').toEqual({ ok: true });
-      const command = await srtToolEnvironment({ srtBinary: 'srt', settingsDir: join(dir, 'srt-checks'), hostTools: first.tools }).toolCommand(checkLaunch());
+      const command = await srtToolEnvironment({ srtBinary: 'srt', settingsDir: join(dir, 'srt-checks'), appState, hostTools: first.tools }).toolCommand(checkLaunch());
       expect(command.file, 'a check starts the srt of that directory').toBe(join(dir, 'trusted', 'srt'));
     } finally {
       first.db.close();
@@ -386,7 +389,7 @@ describe('a session whose working directory holds the tool directories, such as 
       expect(fix, 'the way out names both recorded directories, also the one that memory leaves out, and the command, each part one shell word').toContain(`recorded as writable by an agent: ${dir}, ${join(dir, 'trusted')}; after checking that it holds nothing an agent wrote, quit the app and run: sqlite3 '${join(dir, 'app.db')}' 'DELETE FROM agent_writable_directories WHERE path IN ('\\''${dir}'\\'', '\\''${join(dir, 'trusted')}'\\'')'`);
       const local = await new LocalProvider({ sessionFilesDir: sub('local-sessions'), claudeBinary: join(dir, 'trusted', 'claude'), hostTools: first.tools }).check();
       expect(local, 'the local provider names the cause for the Claude CLI').toMatchObject({ ok: false, reason: 'The Claude CLI lies in a directory that an earlier agent launch made writable (such as the home directory)', fix });
-      const refused = await srtToolEnvironment({ srtBinary: 'srt', settingsDir: join(dir, 'srt-checks'), hostTools: first.tools }).toolCommand(checkLaunch()).then(() => undefined, (error: unknown) => error as IsolationError);
+      const refused = await srtToolEnvironment({ srtBinary: 'srt', settingsDir: join(dir, 'srt-checks'), appState, hostTools: first.tools }).toolCommand(checkLaunch()).then(() => undefined, (error: unknown) => error as IsolationError);
       expect([refused?.message, refused?.message.includes('/')], 'the reason of a check: the cause, no path').toEqual(['the sandbox runtime (srt) lies in a directory that an earlier agent launch made writable (such as the home directory), so it was not started', false]);
       expect(refused?.detail, 'the detail of the check log: the file and the way out').toBe(`${join(dir, 'trusted', 'srt')}; ${fix}`);
     } finally {

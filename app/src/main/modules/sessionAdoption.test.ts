@@ -147,9 +147,23 @@ it('refuses the same app data directory before creating or adopting a row', asyn
   const events = vi.fn();
   handle.service.subscribe(events);
   expect(await ctx.commands.invoke('session_create', input, { kind: 'ui' }), 'create guard').toMatchObject({ ok: false, error: { code: 'invalid_input' } });
-  await expect(handle.createSessionWithLeaf({ kind: 'adopt', id: 'copy', ...input }), 'adoption guard').rejects.toMatchObject({ code: 'invalid_input' });
+  await expect(handle.createSessionWithLeaf({ kind: 'adopt', id: 'copy', ...input }), 'adoption guard').rejects.toMatchObject({ code: 'invalid_input', refusal: { kind: 'inside' } });
   expect(handle.service.list(), 'the session list is empty').toEqual([]);
   expect(events, 'subscribers receive no event').not.toHaveBeenCalled();
+});
+
+it('asks for a provider only when an adopted directory holds the app data', async () => {
+  const { handle, tree } = await start();
+  const { id: folderId } = tree.createFolder({ title: 'Imports' });
+  const provider = vi.mocked(IsolationProviders.prototype.get);
+  provider.mockClear();
+  await expect(handle.createSessionWithLeaf({ kind: 'adopt', id: 'inside', folderId, cwd: dir, title: 'Inside' })).rejects.toThrow('a session cannot run inside the data directory of the app');
+  expect(provider).not.toHaveBeenCalled();
+  await handle.createSessionWithLeaf({ kind: 'adopt', id: 'beside', folderId, cwd: work, title: 'Beside' });
+  expect(provider).not.toHaveBeenCalled();
+  provider.mockImplementationOnce(() => { throw new Error('provider requested'); });
+  await expect(handle.createSessionWithLeaf({ kind: 'adopt', id: 'above', folderId, cwd: dirname(dir), title: 'Above' })).rejects.toThrow('provider requested');
+  expect(provider).toHaveBeenCalledOnce();
 });
 
 it.each(['create', 'adopt'] as const)('checks both real paths for %s', async (kind) => {
@@ -174,7 +188,7 @@ it.each(['create', 'adopt'] as const)('checks both real paths for %s', async (ki
   expect(tree.list().filter((node) => node.kind === 'leaf'), 'the tree has no leaf').toEqual([]);
 });
 
-it.each(['absolute', 'relative'])('creates a session when a link and parent segment lead outside app data (%s)', async (form) => {
+it.each(['absolute', 'relative'])('refuses a session whose lexical directory lies inside app data (%s)', async (form) => {
   const { tree, ctx } = await start();
   const target = join(work, 'child');
   mkdirSync(target);
@@ -183,7 +197,7 @@ it.each(['absolute', 'relative'])('creates a session when a link and parent segm
   const cwd = (form === 'relative' ? relative(process.cwd(), link) : link) + '/..';
   expect(realpathSync.native(cwd)).toBe(realpathSync.native(work));
   const { id: folderId } = tree.createFolder({ title: 'Work' });
-  expect(await ctx.commands.invoke('session_create', { folderId, cwd }, { kind: 'ui' })).toMatchObject({ ok: true });
+  expect(await ctx.commands.invoke('session_create', { folderId, cwd }, { kind: 'ui' })).toMatchObject({ ok: false, error: { code: 'invalid_input' } });
 });
 
 it('refuses trailing slashes and filesystem aliases of the app data directory', async () => {
@@ -391,7 +405,7 @@ it('uses the profile mount directory for the container and transcript lookup', (
   const expected = join(dir, 'fixture-mount');
   vi.spyOn(profileLaunch, 'containerClaudeDir').mockImplementation((dataDir) => join(dataDir, 'fixture-mount'));
   const container = buildIsolatingProvider('container', {
-    dataDir: paths.profileData, sessionFilesDir: join(dir, 'sessions'), options: () => ({}),
+    dataDir: paths.profileData, sessionFilesDir: join(dir, 'sessions'), options: () => ({}), appState: { root: '/nonexistent/app' },
   }, {});
   if (!(container instanceof ContainerProvider)) throw new Error('expected the container provider');
   expect(container.options.claudeConfigDir).toBe(expected);
@@ -404,7 +418,7 @@ it.each(['container', 'ssh', 'openshell'] as const)('checks the unnamed profile 
   rig.profile.store.updateSettings(rig.profile.id, { isolation: { provider } });
   await adoptFork(rig);
   const container = buildIsolatingProvider('container', {
-    dataDir: rig.ctx.dataDir, sessionFilesDir: join(rig.ctx.dataDir, 'sessions'), options: () => ({}),
+    dataDir: rig.ctx.dataDir, sessionFilesDir: join(rig.ctx.dataDir, 'sessions'), options: () => ({}), appState: { root: '/nonexistent/app' },
   }, {});
   if (!(container instanceof ContainerProvider)) throw new Error('expected the container provider');
   writeFileSync(childPath(join(dir, 'config'), work), '');

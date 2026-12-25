@@ -1,4 +1,4 @@
-import { IMPORT_BATCH_MAX, type ImportCandidate, type ImportError, type ImportJobStatus, type ImportState } from '../../../core/import/types';
+import { DIRECTORY_REFUSALS, IMPORT_BATCH_MAX, type ImportCandidate, type ImportError, type ImportJobStatus, type ImportState } from '../../../core/import/types';
 import { summaryTextOf } from '../../../core/summary/summaryText';
 
 export const displayText = (value: string) => summaryTextOf(value, 4096);
@@ -35,12 +35,23 @@ export interface SubmissionState extends RowFacts {
   question: string | undefined;
   armedQuestion: string | undefined;
   warnings: readonly { sessionId: string; kind: string }[];
+  /** The sessions that the target refuses; another target may take them. */
+  refused: ReadonlySet<string>;
+}
+
+/** The rows that the target of a preview refuses for their directory, each with the warning that says why. */
+export function refusals<W extends { sessionId: string; kind: string }>(rows: readonly ImportCandidate[], warnings: readonly W[]) {
+  const reasons = new Map(warnings.filter(w => w.kind === 'wide_cwd').map(w => [w.sessionId, w]));
+  return rows.flatMap(row => {
+    const warning = reasons.get(row.sessionId);
+    return warning ? [{ row, warning }] : [];
+  });
 }
 
 export function submission(state: SubmissionState, confirmation?: string) {
   const missing = new Set(state.warnings.filter(w => w.kind === 'folder_gone').map(w => w.sessionId));
   const running = new Set(state.warnings.filter(w => w.kind === 'may_be_running').map(w => w.sessionId));
-  const available = (row: ImportCandidate) => eligible(row, state) && !missing.has(row.sessionId) && !(state.same && running.has(row.sessionId));
+  const available = (row: ImportCandidate) => eligible(row, state) && !missing.has(row.sessionId) && !state.refused.has(row.sessionId) && !(state.same && running.has(row.sessionId));
   const selected = state.selected.filter(available);
   const earlier = selected.filter(row => row.imports.some(({ state }) =>
     state === 'pending' || state === 'running' || state === 'imported')).length;
@@ -82,6 +93,7 @@ const errors: Record<ImportError, string> = {
   source_changed: 'This session continues in Agide from an earlier import. Import it as a copy, or forget the earlier import first.',
   not_found: 'The source transcript could not be found.',
   folder_gone: 'The working directory is unavailable.',
+  ...DIRECTORY_REFUSALS,
   already_in_target: 'This session is already in the target profile.',
   too_large: 'The transcript exceeds the copy limit.',
   link_refused: 'The path contains a symbolic link.',

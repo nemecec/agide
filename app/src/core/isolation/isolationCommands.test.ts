@@ -10,6 +10,9 @@ import type { ContainerProvider } from './ContainerProvider';
 import type { SrtProvider } from './SrtProvider';
 import type { IsolationStatus } from './statusTypes';
 
+/** An app root that no directory of these tests touches. */
+const appState = { root: '/nonexistent/app' };
+
 let dir: string;
 let settings: ProfileSettings;
 let registry: CommandRegistry;
@@ -38,7 +41,7 @@ beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'isolation-commands-')));
   settings = { schema: 1, claudeConfig: { mode: 'cli-default' }, tools: { mode: 'inherit' }, isolation: { provider: 'local' }, showBadge: true, shareUnread: true };
   registry = new CommandRegistry();
-  const providers = createIsolationProviders({ sessionFilesDir: join(dir, 'sessions'), dataDir: dir, options: () => settings.isolation.options });
+  const providers = createIsolationProviders({ sessionFilesDir: join(dir, 'sessions'), dataDir: dir, options: () => settings.isolation.options, appState });
   registerIsolationCommands(registry, { providers, profile: profile() });
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
@@ -54,6 +57,18 @@ describe('isolation_status', () => {
     expect(local?.selectable, 'local is always selectable').toBe(true);
     expect(srt, 'srt with a missing binary is not selectable and carries the install step').toMatchObject({ selectable: false, check: { ok: false, fix: expect.stringContaining('sandbox-runtime') } });
     expect(container, 'container with no docker is not selectable').toMatchObject({ selectable: false, check: { ok: false, reason: 'Docker is not installed' } });
+  });
+
+  it('says for srt which entry of extraWritePaths it refuses: a pattern, and a directory that leads into the app data', async () => {
+    const reasonFor = async (entry: string) => {
+      settings = { ...settings, isolation: { provider: 'srt', options: { extraWritePaths: [entry] } } };
+      const result = await invoke('isolation_status', { srtBinary: executable('srt'), dockerBinary: join(dir, 'no-docker') });
+      const row = (result as { value: IsolationStatus }).value.providers.find(({ id }) => id === 'srt');
+      return row?.check.ok === false ? row.check.reason : 'no refusal';
+    };
+    expect(await reasonFor(join(dir, 'cache', '*')), 'a pattern').toMatch(/^An entry of extraWritePaths is a pattern with a wildcard/);
+    expect(await reasonFor(appState.root), 'the app root').toMatch(/^An entry of extraWritePaths holds the data of the app/);
+    expect(await reasonFor(join(dir, 'cache')), 'another directory').not.toMatch(/extraWritePaths/);
   });
 
   it('tries options without saving them', async () => {
@@ -98,13 +113,20 @@ describe('buildIsolatingProvider', () => {
     const planted = join(dir, 'launched', 'bin');
     const host = createProfileHostTools({ options: () => ({}), claudeConfigDir: () => undefined, agentRoots: [], appPath: `${planted}:/usr/bin` });
     expect(host.tools.directories().includes(planted), 'the directory is on the lookup list before a launch makes it writable').toBe(true);
-    const setup = { sessionFilesDir: join(dir, 'sessions'), dataDir: dir, options: () => undefined, host };
+    const setup = { sessionFilesDir: join(dir, 'sessions'), dataDir: dir, options: () => undefined, appState, host };
     for (const id of ['srt', 'container'] as const) {
       const provider = buildIsolatingProvider(id, setup, {}) as SrtProvider | ContainerProvider;
       expect([provider.options.hostTools, provider.options.writable], `${id} gets the tools and the registry`).toEqual([host.tools, host.writable]);
     }
     (buildIsolatingProvider('srt', setup, {}) as SrtProvider).options.writable?.add([join(dir, 'launched')]);
     expect(host.tools.directories().includes(planted), 'a directory the provider adds is one that the tools exclude').toBe(false);
+  });
+
+  it('hands the place of the app data to the srt and the container provider', () => {
+    for (const id of ['srt', 'container'] as const) {
+      const provider = buildIsolatingProvider(id, { sessionFilesDir: join(dir, 'sessions'), dataDir: dir, options: () => undefined, appState }, {}) as SrtProvider | ContainerProvider;
+      expect(provider.options.appState, `${id} gets the app root and the Claude directory of the profile`).toEqual(appState);
+    }
   });
 
   it('gives the tools of the profile the cause of a refusal by a directory that a launch recorded', () => {
@@ -117,18 +139,18 @@ describe('buildIsolatingProvider', () => {
   });
 
   it('leaves them out when the setup has none, so each provider builds tools over a registry of its own', () => {
-    const provider = buildIsolatingProvider('srt', { sessionFilesDir: join(dir, 'sessions'), dataDir: dir, options: () => undefined }, {}) as SrtProvider;
+    const provider = buildIsolatingProvider('srt', { sessionFilesDir: join(dir, 'sessions'), dataDir: dir, options: () => undefined, appState }, {}) as SrtProvider;
     expect([provider.options.hostTools, provider.options.writable], 'no tools and no registry').toEqual([undefined, undefined]);
   });
 
   it('denies an srt session the read of the profile database when the setup names it', () => {
-    const provider = buildIsolatingProvider('srt', { sessionFilesDir: join(dir, 'sessions'), dataDir: dir, options: () => undefined, profileDatabase: join(dir, 'app.db') }, {}) as SrtProvider;
+    const provider = buildIsolatingProvider('srt', { sessionFilesDir: join(dir, 'sessions'), dataDir: dir, options: () => undefined, appState, profileDatabase: join(dir, 'app.db') }, {}) as SrtProvider;
     expect(provider.options.profileDatabase, 'the database of the setup').toBe(join(dir, 'app.db'));
   });
 
   it('puts the Claude directory that the container provider mounts writable into the registry when the provider is built', () => {
     const host = createProfileHostTools({ options: () => ({}), claudeConfigDir: () => undefined, agentRoots: [] });
-    buildIsolatingProvider('container', { sessionFilesDir: join(dir, 'sessions'), dataDir: dir, options: () => undefined, host }, {});
+    buildIsolatingProvider('container', { sessionFilesDir: join(dir, 'sessions'), dataDir: dir, options: () => undefined, appState, host }, {});
     expect(host.writable.directories(), 'the directory below the data directory that the containers write').toContain(join(dir, 'isolation', 'container', 'claude'));
   });
 });

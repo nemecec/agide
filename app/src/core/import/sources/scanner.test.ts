@@ -15,7 +15,10 @@ async function listing(f: ReturnType<typeof fixture>) {
   const sources = await finder.find(createImportPlacesStore(f.deps).list(), signal);
   const scan = async (kind: 'claude' | 'desktop' = 'claude') => {
     const rows = [];
-    for await (const row of scanner.scan(sources.find(s => s.kind === kind)!, signal)) rows.push(importCandidateSchema.parse(row));
+    for await (const row of scanner.scan(sources.find(s => s.kind === kind)!, signal)) {
+      const { recordedCwd, ...visible } = row;
+      rows.push({ ...importCandidateSchema.parse(visible), recordedCwd });
+    }
     return rows;
   };
   return scan;
@@ -189,4 +192,22 @@ it('limits duplicate sources and earlier desktop ids in a candidate', async () =
   await expect(scan()).resolves.toMatchObject([{
     otherSourceIds: [expect.any(String), expect.any(String)], priorCliSessionIds: prior.slice(0, 2),
   }]);
+});
+
+it('keeps the recorded directory beside its resolved path', async () => {
+  const f = fixture();
+  const alias = join(f.home, 'alias');
+  f.fs.symlink(f.home, alias);
+  f.transcript(f.cli, [{ type: 'user', cwd: alias }]);
+  const scan = await listing(f);
+  expect((await scan())[0]).toMatchObject({ cwd: f.home, recordedCwd: alias, cwdExists: true });
+});
+
+it.each([['no directory', undefined], ['an empty directory', ''], ['a relative directory', 'work']])('takes a transcript with %s as one without a directory', async (_name, cwd) => {
+  const f = fixture();
+  f.transcript(f.cli, [{ type: 'user', cwd }]);
+  const scan = await listing(f);
+  // The disk resolves an empty or relative path against the working directory of the process.
+  vi.spyOn(f.fs, 'realpath').mockReturnValue(f.home);
+  expect((await scan())[0]).toMatchObject({ cwd: '', recordedCwd: '', cwdExists: false });
 });

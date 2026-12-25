@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { AgentWritableRegistry } from './agentWritable';
+import { AgentWritableRegistry, workAndInbox } from './agentWritable';
+import { refuseAppState, type AppStatePaths } from './appState';
 import { buildDockerRunArgs, containerEnvNames, containerName, CONTAINER_RUN_FLAGS, type Mount } from './dockerArgs';
 import { HostEnvironment } from './HostEnvironment';
 import { signalProcess } from './safeSignal';
 import { HOST_PROGRAMS, hostDirectory, HostTools, INCOMPLETE_CAUSE } from './hostTools';
+import { checkDirectories, formsOf, GUARDED, launchDirectories, refuseReplaced, type LaunchDirectory } from './launchDirectories';
 import { launchEnv } from './launchEnv';
 import { SessionFiles } from './SessionFiles';
 import type { SessionId } from '../session/types';
@@ -34,6 +36,8 @@ export interface ContainerProviderOptions {
   readonly command?: readonly string[];
   /** Host directory of the provider's own Claude configuration (0022: the login is done inside the container). */
   readonly claudeConfigDir: string;
+  /** Where the state of the app lies: a launch that would mount it writable is refused. */
+  readonly appState: AppStatePaths;
   /** `<uid>:<gid>` of the host user; I2 showed the right ownership of bind-mounted files with it. */
   readonly user: string;
   /** Host name of the host inside the container; Docker Desktop's is `host.docker.internal` (I2). */
@@ -58,6 +62,9 @@ export function ownerIdOf(dataDir: string): string {
 }
 
 const DOCKER_TIMEOUT_MS = 8000;
+
+/** The writable mount of a directory: the place that it led to when it was checked, at the path that the launch names. */
+const writableMount = ({ path, real }: LaunchDirectory): Mount & { readonly source: string } => ({ hostPath: path, source: real.at(-1) ?? path, readOnly: false });
 
 /**
  * Claude in a Docker container per launch (0022 section 6 row 3, probe I2): `docker run -it --rm --init` on the
@@ -146,9 +153,9 @@ class ContainerEnvironment extends HostEnvironment {
     super(id, spec, files);
   }
 
-  /** The docker client as an absolute file, with the trusted PATH and a working directory that holds nothing: `docker run -w` sets the directory inside the container. The writable directories of the launch are in the registry. */
-  private dockerLaunch(env: Readonly<Record<string, string>>): { readonly file: string; readonly cwd: string; readonly env: Record<string, string> } {
-    const { file, path } = this.tools.launch(this.options.dockerBinary, [], 'the docker client');
+  /** The docker client as an absolute file that lies outside `directories`, those of the launch, with the trusted PATH and a working directory that holds nothing: `docker run -w` sets the directory inside the container. */
+  private dockerLaunch(directories: readonly LaunchDirectory[], env: Readonly<Record<string, string>>): { readonly file: string; readonly cwd: string; readonly env: Record<string, string> } {
+    const { file, path } = this.tools.launch(this.options.dockerBinary, directories.flatMap(formsOf), 'the docker client');
     return { file, cwd: hostDirectory(), env: { ...env, PATH: path } };
   }
 
@@ -170,21 +177,18 @@ class ContainerEnvironment extends HostEnvironment {
     if (workspace.mode !== 'bind') throw new IsolationError('unsupported', 'the container provider mounts a host directory');
     const claudeDir = this.options.claudeConfigDir;
     const inbox = this.inboxes.get(launch.sessionId);
+    const directories = launchDirectories([...workAndInbox({ writeDirs: [workspace.hostPath], inbox }), { path: claudeDir, what: GUARDED.claude }]);
+    // Before anything is looked up, made or recorded, so a launch that could write the state of the app is refused for that and leaves nothing behind.
+    refuseReplaced(directories);
+    refuseAppState({ appRoot: this.options.appState.root, directories, own: [claudeDir, ...(inbox === undefined ? [] : [inbox])], suspectLink: (directory) => this.writable.suspectLink(directory) });
+    const writable = directories.map(writableMount);
+    const sessionFiles = this.files.dirOf(launch.sessionId);
     const mounts: Mount[] = [
-      { hostPath: workspace.hostPath, readOnly: false },
-      { hostPath: this.files.dirOf(launch.sessionId), readOnly: true },
-      { hostPath: claudeDir, readOnly: false },
-      ...(inbox === undefined ? [] : [{ hostPath: inbox, readOnly: false }]),
+      ...writable,
+      { hostPath: sessionFiles, readOnly: true },
       ...(profile.ghConfigDir === undefined ? [] : [{ hostPath: profile.ghConfigDir, readOnly: true }]),
       ...profile.toolFiles.map((file) => ({ hostPath: file.hostPath, readOnly: true })),
     ];
-    const writableMounts = mounts.filter((mount) => !mount.readOnly).map((mount) => mount.hostPath);
-    // Recorded only when the launch goes ahead: a workspace that holds the only docker, git or node of the app is refused and leaves no row.
-    this.tools.refuseHolding(writableMounts, [this.options.dockerBinary, ...HOST_PROGRAMS, ...(this.options.hostPrograms?.() ?? [])]);
-    for (const mount of mounts) if (!mount.readOnly || mount.hostPath === this.files.dirOf(launch.sessionId)) mkdirSync(mount.hostPath, { recursive: true, mode: 0o700 });
-    this.writable.addForLaunch(writableMounts);
-    this.sessions.add(launch.sessionId);
-
     const env = launchEnv({ ...profile, claudeConfigDir: claudeDir }, this.paths.toEnv, launch.env);
     const args = buildDockerRunArgs({
       sessionId: launch.sessionId,
@@ -200,7 +204,13 @@ class ContainerEnvironment extends HostEnvironment {
       claudeArgs: launch.args,
       tty,
     });
-    const host = this.dockerLaunch(env);
+    this.tools.refuseHolding(directories.flatMap(formsOf), [this.options.dockerBinary, ...HOST_PROGRAMS, ...(this.options.hostPrograms?.() ?? [])]);
+    const host = this.dockerLaunch(directories, env);
+    // Recorded only when the launch goes ahead: one whose mount docker cannot take, or whose workspace holds the only docker, git or node of the app, is refused before and leaves no row and no directory.
+    this.writable.addForLaunch(directories);
+    // After the last refusal of a directory: a directory made for a link that an agent put there would lie at its end.
+    for (const directory of [...writable.map(({ source }) => source), sessionFiles]) mkdirSync(directory, { recursive: true, mode: 0o700 });
+    this.sessions.add(launch.sessionId);
     return { ...host, args };
   }
 
@@ -208,7 +218,10 @@ class ContainerEnvironment extends HostEnvironment {
   override async toolCommand(launch: ToolLaunch): Promise<PtyCommand> {
     const [command, ...rest] = launch.argv;
     if (command === undefined) throw new IsolationError('invalid', 'a tool launch needs a command');
-    const mounts: Mount[] = [launch.cwd, ...launch.writeDirs].map((hostPath) => ({ hostPath, readOnly: false }));
+    const directories = checkDirectories([launch.cwd, ...launch.writeDirs]);
+    refuseReplaced(directories);
+    refuseAppState({ appRoot: this.options.appState.root, directories, own: [], suspectLink: (directory) => this.writable.suspectLink(directory) });
+    const mounts: Mount[] = directories.map(writableMount);
     const envNames = Object.keys(launch.env).filter((name) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && name !== 'HOME');
     const args = buildDockerRunArgs({
       sessionId: launch.key,
@@ -225,8 +238,9 @@ class ContainerEnvironment extends HostEnvironment {
       tty: false,
     });
     if (launch.network === 'none') args.splice(1, 0, '--network', 'none');
-    this.writable.addForLaunch(mounts.map((mount) => mount.hostPath));
-    return { ...this.dockerLaunch(launch.env), args };
+    const host = this.dockerLaunch(directories, launch.env);
+    this.writable.addForLaunch(directories);
+    return { ...host, args };
   }
 
   /** SIGTERM to the docker client is forwarded and ends the session cleanly; SIGKILL of the client leaves the container, so `docker kill` goes first. */

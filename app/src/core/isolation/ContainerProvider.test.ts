@@ -24,6 +24,7 @@ const provider = (extra: Partial<ContainerProviderOptions> = {}) =>
     dockerBinary: 'docker',
     image: TEST_IMAGE,
     claudeConfigDir: join(dir, 'claude'),
+    appState: { root: '/nonexistent/app' },
     user,
     ...extra,
   });

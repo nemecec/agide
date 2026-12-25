@@ -78,7 +78,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
   };
   return <DialogContent title="Import sessions" data-testid="import-sessions-dialog" size={640} className="import-dialog"
     footer={<div className="import-footer">
-      <Warnings warnings={form.warnings} selected={form.selected} />
+      <Warnings warnings={form.warnings} rows={form.warned} />
       {form.confirmed && <p role="status">{form.earlier} of these {form.earlier === 1 ? 'has' : 'have'} an earlier import. Import again?</p>}
       {scan.note && <p role="status">{scan.note}</p>}
       {(scanProblem || logProblem) && <Notice tone="danger">{scanProblem || logProblem} <Button size="sm" onClick={() => {
@@ -108,7 +108,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
       {scan.cancelled && <div role="status">Scan cancelled. <Button onClick={scan.refresh}>Scan again</Button></div>}
       {!scan.busy && !scan.cancelled && !scan.rows.length && <span>No matching sessions.</span>}
       <Candidates rows={scan.rows} selected={form.selected} clear={() => form.setSelected([])}
-        selectionLocked={form.selectionLocked} canSelect={form.canSelect}
+        selectionLocked={form.selectionLocked} canSelect={form.canSelect} refused={form.refused}
         selectShown={() => { if (!form.selectionLocked) form.setSelected(old => addSelection(old, scan.rows, form.canSelect)); }}
         toggle={row => { if (form.canSelect(row)) form.setSelected(old => old.some(r => r.sessionId === row.sessionId)
           ? old.filter(r => r.sessionId !== row.sessionId) : addSelection(old, [row], form.canSelect)); }} />

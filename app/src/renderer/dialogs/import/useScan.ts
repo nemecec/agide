@@ -19,10 +19,11 @@ export function useScan(changes: number, fail: (message: string) => void) {
   const [selected, setSelected] = useState<ImportCandidate[]>([]);
   const [checkedRevision, setCheckedRevision] = useState<number>();
   const [note, setNote] = useState('');
-  function removeMissing(ids: Set<string>) {
-    setSelected(current => current.filter(row => !ids.has(row.sessionId)));
-    setRows(current => current.map(row => ids.has(row.sessionId) ? { ...row, cwdExists: false } : row));
-    setNote('Sessions with an unavailable working directory were removed from the selection.');
+  function leaveOut(missing: ReadonlySet<string>, refused: ReadonlySet<string>) {
+    setSelected(current => current.filter(row => !missing.has(row.sessionId) && !refused.has(row.sessionId)));
+    setRows(current => current.map(row => missing.has(row.sessionId) ? { ...row, cwdExists: false } : row));
+    setNote([missing.size && 'Sessions with an unavailable working directory were removed from the selection.',
+      refused.size && 'Sessions whose working directory the target profile refused were removed from the selection.'].filter(Boolean).join(' '));
   }
   const currentRevision = useEffectEvent(() => changes);
   const selection = useEffectEvent(() => selected);
@@ -151,7 +152,7 @@ export function useScan(changes: number, fail: (message: string) => void) {
   }, [changes, fail]);
 
   return {
-    selected, setSelected, note, removeMissing, historyReady: checkedRevision === changes && !busy && !cancelled,
+    selected, setSelected, note, leaveOut, historyReady: checkedRevision === changes && !busy && !cancelled,
     sources: sourceIds === undefined ? [] : sources, sourceIds: sourceIds ?? [], setSourceIds: chooseSources, filters, setFilters, rows, busy, hasNext, pastFirst, cancelled,
     next: () => { void pager.current?.more().catch(error => { fail(messageOf(error)); setBusy(false); }); },
     first: () => setRestart(value => value + 1),

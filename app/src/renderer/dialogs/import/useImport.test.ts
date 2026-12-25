@@ -8,7 +8,7 @@ import { useImport } from './useImport';
 
 afterEach(() => vi.useRealTimers());
 
-const scan = { isCurrent: () => true, sourceIds: ['source', 's'], first: vi.fn(), removeMissing: vi.fn() };
+const scan = { isCurrent: () => true, sourceIds: ['source', 's'], first: vi.fn(), leaveOut: vi.fn() };
 
 function useTestForm(target: Parameters<typeof useImport>[0], queued: Parameters<typeof useImport>[1], fail: Parameters<typeof useImport>[2]) {
   const [selected, setSelected] = useState<ImportCandidate[]>([]);

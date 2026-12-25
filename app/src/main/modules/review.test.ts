@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -424,6 +424,37 @@ describe('review module in the real module graph', () => {
     expect(denied, 'the app root itself, not only the data directory of this profile').toContain(root);
     expect([covered(join(root, 'profiles', 'sibling', 'data', 'review', 'swarm', 'patch')), covered(join(root, 'profiles', 'sibling', 'claude')), covered(join(root, 'registry', 'profiles.json'))], 'the data and Claude directories of a sibling profile and the registry').toEqual([true, true, true]);
     expect(covered(join(taskBase, 'review-checks')), 'the checkouts of the check live below the task base, which stays readable').toBe(false);
+  });
+
+  it('starts no check whose checkout lies in the data of another profile, because a link stands in the place of the directory of the checkouts', async () => {
+    const root = join(taskBase, 'app-root');
+    new FileProfileStore({ root, ownerId: DEFAULT_PROFILE_ID }).create({ id: DEFAULT_PROFILE_ID, name: 'Default', colour: '#5b7fa6' });
+    const sibling = join(root, 'profiles', 'sibling', 'data');
+    mkdirSync(sibling, { recursive: true });
+    symlinkSync(sibling, join(taskBase, 'review-checks'));
+    const copy = join(taskBase, 'srt-settings-copy.json');
+    const fakeSrt = join(dir, 'fake-srt');
+    writeFileSync(fakeSrt, `#!/bin/sh\ncp "$2" '${copy}'\nexit 0\n`, { mode: 0o755 });
+    process.env['AGIDE_SRT_BIN'] = fakeSrt;
+    const repo = join(taskBase, 'repo');
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, env: { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't.invalid', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't.invalid' }, encoding: 'utf8' }).trim();
+    mkdirSync(join(repo, '.agide'), { recursive: true });
+    git('init', '-q', '-b', 'main');
+    writeFileSync(join(repo, 'a.txt'), 'one\n');
+    writeFileSync(join(repo, '.agide', 'review-policy.json'), JSON.stringify({ version: 1, check: { command: ['true'] } }));
+    git('add', '-A');
+    git('commit', '-q', '-m', 'base');
+    app = await startAppModules({ dataDir: profilePaths(root, DEFAULT_PROFILE_ID).data, profile: { root, id: DEFAULT_PROFILE_ID } });
+    app.services.profile.store.updateSettings(app.services.profile.id, { permissions: { defaultMode: 'auto', network: { bashSandbox: true, allow: [], deny: [] }, trustAppCreatedFolders: false } } as never);
+    const started = (await invoke('swarm_start', { definition: { version: 1, goal: 'checkout behind a link', repository: { path: repo, base: 'main' }, budget: { usdTotal: 2 }, agents: [{ name: 'worker', workspace: 'worktree', prompt: '/sleep 600\n/text done' }] } })) as { ok: boolean; value: { swarmId: string } };
+    const swarmId = started.value.swarmId;
+    const cwd = await until(() => app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).agents[0]?.cwd, 'the worktree');
+    writeFileSync(join(cwd, 'b.ts'), 'export const work = 1;\n');
+    const { store } = app.services.review;
+    const unit = await until(() => store.list({ swarmId })[0], 'the capture');
+    await until(() => (store.checks(unit.id).length > 0 && store.checks(unit.id)[0]?.outcome !== 'running' ? true : undefined), 'the check record');
+    expect(store.checks(unit.id)[0], 'the check that did not run, with the reason').toMatchObject({ outcome: 'not_run', notRunReason: expect.stringContaining('a directory of the check holds the data of the app') });
+    expect(existsSync(copy), 'the settings that srt got at a start').toBe(false);
   });
 
   it('starts no check before the leftovers of a killed app are removed', async () => {

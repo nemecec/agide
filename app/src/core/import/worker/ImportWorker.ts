@@ -1,5 +1,7 @@
 import type { RefScanContext } from '../../sessionrefs/tailer';
+import { SessionDirectoryError } from '../../session/sessionDirectoryRule';
 import type { SessionAdoptInput } from '../../session/types';
+import { directoryRefusal, REFUSAL_CODES, type ImportTarget } from '../directoryRule';
 import { IMPORT_BATCH_MAX, IMPORT_POLL_MS, type ImportEvent, type ImportLog, type ImportRow } from '../types';
 import { JobError, prepareTranscript, readCandidate, realWorkingDirectory, validSessionId, type ImportSources, type PreparedTranscript } from './transcript';
 
@@ -7,7 +9,7 @@ export interface ImportWorkerDeps extends ImportSources {
   log: ImportLog & { dataVersion(): number };
   profileId: string;
   now(): number;
-  target(id: string): { folder?: string; unavailable?: string };
+  target(id: string): ImportTarget;
   projectFolderOf(realCwd: string): string;
   storedSessions(): (id: string) => { importId?: string; leafId?: string } | undefined;
   selectFolder(row: ImportRow): string;
@@ -130,6 +132,8 @@ export class ImportWorker {
     const cwd = realWorkingDirectory(d.fs, candidate);
     const target = d.target(row.targetProfile);
     if (!target.folder || target.unavailable) throw new JobError('unavailable_target');
+    const refusal = directoryRefusal(target.refusesDirectory, candidate.recordedCwd ?? candidate.cwd, cwd);
+    if (refusal) throw new JobError(refusal);
     signal.throwIfAborted();
     const prepared = await prepareTranscript(d.fs, row, file, target.folder, d.projectFolderOf(cwd), () => !!storedSession(row.sourceSessionId), !!existing);
     signal.throwIfAborted();
@@ -137,6 +141,9 @@ export class ImportWorker {
     const result = await d.createSessionWithLeaf({
       kind: 'adopt', id: row.newSessionId, importId: row.importId, folderId,
       cwd, title: candidate.title, ...(row.mode === 'fork' ? { forkFrom: row.sourceSessionId } : {}),
+    }).catch((error: unknown) => {
+      // The provider of the profile or the directory can change after the question above.
+      throw error instanceof SessionDirectoryError ? new JobError(REFUSAL_CODES[error.refusal.kind]) : error;
     });
     await this.scan(row, prepared);
     return result;

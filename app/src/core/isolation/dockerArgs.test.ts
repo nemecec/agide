@@ -44,6 +44,8 @@ describe('buildDockerRunArgs', () => {
     expect(() => mountSpec({ hostPath: '/a,b', readOnly: false }), 'comma').toThrow('comma or a line break');
     expect(() => mountSpec({ hostPath: '/a\nb', readOnly: true }), 'line break').toThrow('comma or a line break');
     expect(mountSpec({ hostPath: '/a:b', readOnly: false }), 'a colon is fine in a --mount value').toBe('type=bind,src=/a:b,dst=/a:b');
+    expect(mountSpec({ hostPath: '/link', source: '/real', readOnly: false }), 'the directory behind a link, at the path of the link').toBe('type=bind,src=/real,dst=/link');
+    expect(() => mountSpec({ hostPath: '/link', source: '/a,b', readOnly: false }), 'a comma where the link leads').toThrow('comma or a line break');
   });
 
   it('passes variables by name so no value is an argument', () => {

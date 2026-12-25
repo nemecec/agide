@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import * as pty from 'node-pty';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AgentWritableRegistry, agentWritableDirectories, defaultClaudePaths, claudeTempDir, MEMORY_RETRY_MS, sessionWriteAllowances, srtDefaultWritePaths, type AgentWritableMemory } from './agentWritable';
+import { AgentWritableRegistry, agentWritableDirectories, defaultClaudePaths, claudeTempDir, MEMORY_RETRY_MS, patternEntry, sessionDirectories, sessionWriteAllowances, srtDefaultWritePaths, type AgentWritableMemory, type WriteAllowanceInput } from './agentWritable';
 import { ContainerProvider } from './ContainerProvider';
 import { HostTools, INCOMPLETE_FIX } from './hostTools';
 import { LocalProvider } from './LocalProvider';
@@ -12,11 +12,12 @@ import { createProfileHostTools } from './profileHostTools';
 import { SrtProvider } from './SrtProvider';
 import { resolveCheckEnvironment } from '../review/capture/checkEnvironment';
 import { isWithinAny } from './hostLaunch';
+import { GUARDED, launchDirectories, type GuardedKind } from './launchDirectories';
 import { AGENT_WRITABLE_MODULE, AgentWritableStore } from './agentWritableStore';
-import { buildSrtSettings } from './srtSettings';
+import { buildSrtSettings, type SrtSettingsInput } from './srtSettings';
 import { migrate, openStore } from '../store/Store';
 
-const base = { writeDirs: ['/work/project', '/work/inbox'], claudeConfigDir: '/data/claude', home: '/home/u', uid: 501, platform: 'darwin' as const };
+const base = { writeDirs: ['/work/project', '/work/other'], claudeConfigDir: '/data/claude', home: '/home/u', uid: 501, platform: 'darwin' as const };
 
 let dir: string;
 beforeEach(() => {
@@ -24,14 +25,40 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
+/** The paths that the settings of a session let it write. */
+const allowedBy = (input: Omit<SrtSettingsInput, 'appState' | 'network' | 'directories'> & WriteAllowanceInput): string[] =>
+  buildSrtSettings({ ...input, directories: sessionDirectories(input), appState: { root: '/nonexistent/app' }, network: { mode: 'unrestricted' } }).filesystem.allowWrite.map((entry) => (typeof entry === 'string' ? entry : entry.path));
+
 describe('sessionWriteAllowances', () => {
-  it('holds the launch directories, the Claude configuration, the CLI temp directory and the extra write paths, in this order', () => {
-    expect(sessionWriteAllowances({ ...base, extraWritePaths: ['/cache'] }), 'the parts of the allowance').toEqual(['/work/project', '/work/inbox', '/data/claude', '/private/tmp/claude-501', '/cache']);
+  const pathsOf = (input: WriteAllowanceInput): string[] => sessionWriteAllowances(input).map(({ path }) => path);
+
+  it('holds the launch directories, the hook inbox, the Claude configuration, the CLI temp directory and the extra write paths, in this order and each with its own words', () => {
+    expect(sessionWriteAllowances({ ...base, inbox: '/work/inbox', extraWritePaths: ['/cache'] }), 'the parts of the allowance').toEqual([
+      { path: '/work/project', what: 'the working directory' },
+      { path: '/work/other', what: 'the working directory' },
+      { path: '/work/inbox', what: 'the hook inbox' },
+      { path: '/data/claude', what: 'the Claude directory of the profile' },
+      { path: '/private/tmp/claude-501', what: 'the temporary directory of the Claude CLI' },
+      { path: '/cache', what: 'an entry of extraWritePaths' },
+    ]);
   });
 
   it('names the default login files when the profile has no Claude configuration directory', () => {
-    expect(sessionWriteAllowances({ ...base, claudeConfigDir: undefined }), 'the CLI default').toEqual(expect.arrayContaining(['/home/u/.claude', '/home/u/.claude.json']));
+    expect(pathsOf({ ...base, claudeConfigDir: undefined }), 'the CLI default').toEqual(expect.arrayContaining(['/home/u/.claude', '/home/u/.claude.json']));
     expect(claudeTempDir(7, 'linux'), 'the Linux temp directory').toBe('/tmp/claude-7');
+  });
+
+  it('reads a trailing /** of an extra write path as the directory itself, and leaves every other text of an entry alone', () => {
+    const extra = (entry: string) => pathsOf({ ...base, extraWritePaths: [entry] }).at(-1);
+    expect(['/cache/**', '/**', '/cache', '/cache/*', '/cache/**/x', '/cache**'].map(extra), 'the directory of each entry').toEqual(['/cache', '/', '/cache', '/cache/*', '/cache/**/x', '/cache**']);
+  });
+});
+
+describe('patternEntry', () => {
+  it('finds an entry with a wildcard that is not a trailing /**', () => {
+    for (const entry of ['/cache/*', '/ca?he', '/[abc]', '/cache]', '/cache/**/bin', '/*/**']) expect(patternEntry(['/plain', entry]), `${entry} is a pattern`).toBe(entry);
+    expect(patternEntry(['/plain', '/cache/**', '/**']), 'entries that name a directory').toBeUndefined();
+    expect(patternEntry(), 'no entries').toBeUndefined();
   });
 });
 
@@ -51,21 +78,22 @@ describe('agentWritableDirectories', () => {
     expect(set, 'allowances, srt defaults, agent roots').toEqual(expect.arrayContaining(['/work/project', '/data/claude', '/private/tmp/claude-501', '/cache', '/tmp/claude', '/private/tmp/claude', '/home/u/.npm/_logs', '/home/u/.claude/debug', '/home/u/Agide']));
   });
 
-  it('holds every path that buildSrtSettings lets a session write, in both spellings, so the settings and the host-side lookup cannot drift', () => {
+  it('holds every path that buildSrtSettings lets a session write, also behind a link, so the settings and the host-side lookup cannot drift', () => {
     mkdirSync(join(dir, 'real', 'work'), { recursive: true });
     symlinkSync(join(dir, 'real'), join(dir, 'linked'));
-    const input = { writeDirs: [join(dir, 'linked', 'work')], claudeConfigDir: join(dir, 'claude'), extraWritePaths: [join(dir, 'cache')], home: dir, uid: 501, platform: 'darwin' as const };
+    const input = { writeDirs: [join(dir, 'linked', 'work')], inbox: join(dir, 'linked', 'inbox'), claudeConfigDir: join(dir, 'claude'), extraWritePaths: [join(dir, 'cache'), join(dir, 'cargo', '**')], home: dir, uid: 501, platform: 'darwin' as const };
     const set = agentWritableDirectories(input);
-    const { allowWrite } = buildSrtSettings({ ...input, network: { mode: 'unrestricted' } }).filesystem;
+    const allowWrite = allowedBy(input);
     expect(allowWrite.length, 'the settings allow something').toBeGreaterThan(0);
     for (const path of allowWrite) expect(isWithinAny(path, set), `${path} is allowed by the settings and excluded from the host-side lookup`).toBe(true);
-    expect(allowWrite, 'the link and its target are both allowed').toEqual(expect.arrayContaining([join(dir, 'linked', 'work'), join(dir, 'real', 'work')]));
+    expect([allowWrite.includes(join(dir, 'real', 'work')), allowWrite.includes(join(dir, 'linked', 'work'))], 'the settings allow where the workspace lies, and not its path through the link').toEqual([true, false]);
+    expect([allowWrite.includes(join(dir, 'cargo')), set.includes(join(dir, 'cargo'))], 'the settings and the lookup name the directory of an entry that ends in /**').toEqual([true, true]);
   });
 
   it('holds the default login directory when the profile names none', () => {
     const input = { writeDirs: [], claudeConfigDir: undefined, home: dir, uid: 501, platform: 'darwin' as const };
     const set = agentWritableDirectories(input);
-    for (const path of buildSrtSettings({ ...input, network: { mode: 'unrestricted' } }).filesystem.allowWrite) expect(isWithinAny(path, set), `${path} is excluded`).toBe(true);
+    for (const path of allowedBy(input)) expect(isWithinAny(path, set), `${path} is excluded`).toBe(true);
   });
 
   it('lists a directory once', () => {
@@ -215,8 +243,7 @@ describe('AgentWritableRegistry keeps the set small', () => {
       expect(store.load(), 'the rows of the child and the parent both stay in the table').toEqual(expect.arrayContaining([join(dir, 'a'), join(dir, 'a', 'b')]));
       symlinkSync(join(dir, 'elsewhere'), join(dir, 'a', 'out'));
       registry.add([join(dir, 'a', 'out')]);
-      expect(store.load(), 'a link below a row that leads out of the set is recorded by its real path').toContain(join(dir, 'elsewhere'));
-      expect(store.load(), 'and not by its spelling below the row').not.toContain(join(dir, 'a', 'out'));
+      expect(store.load().filter((path) => path === join(dir, 'elsewhere') || path === join(dir, 'a', 'out')), 'a link below a row that leads out of the set adds nothing: an agent could have made it').toEqual([]);
     });
   });
 
@@ -240,6 +267,30 @@ describe('AgentWritableRegistry keeps the set small', () => {
       const set = new AgentWritableRegistry(source(), store).directories();
       expect(set.filter((path) => path.startsWith(join(dir, 'x')) || path.startsWith(join(dir, 'w'))).sort(), 'the outermost rows in memory').toEqual([join(dir, 'w'), join(dir, 'x')]);
       expect(store.load(), 'every row stays in the table').toEqual(expect.arrayContaining([join(dir, 'x', 'y', 'z'), join(dir, 'x', 'y')]));
+    });
+  });
+
+  it('counts a stored row that ends in /** as its directory, so a program that an agent planted there is not found, and names the text of the row in the command that forgets it', () => {
+    const planted = join(dir, 'cache', 'bin');
+    mkdirSync(planted, { recursive: true });
+    writeFileSync(join(planted, 'agide-planted'), '#!/bin/sh\n', { mode: 0o755 });
+    withStore((store) => store.record([join(dir, 'cache', '**')]));
+    withStore((store) => {
+      const registry = new AgentWritableRegistry(source(), store);
+      expect(registry.directories(), 'the directory of the row').toContain(join(dir, 'cache'));
+      const tools = new HostTools({ appPath: planted, fixedDirectories: [], excluded: () => registry.directories(), recorded: (paths) => registry.recordedHolding(paths) });
+      expect(tools.find('agide-planted'), 'the planted program').toBeUndefined();
+      const cause = registry.recordedHolding([join(planted, 'agide-planted')]);
+      expect(cause, 'the reason names the directory').toContain(`recorded as writable by an agent: ${join(dir, 'cache')}; `);
+      expect(cause, 'the command names the text of the row').toContain(store.forgetCommand([join(dir, 'cache', '**')])!);
+    });
+  });
+
+  it('names the directory once and both rows in the command when the memory holds a directory with and without /**', () => {
+    withStore((store) => {
+      store.record([join(dir, 'cache'), join(dir, 'cache', '**')]);
+      const cause = new AgentWritableRegistry(source(), store).recordedHolding([join(dir, 'cache', 'git')]);
+      expect(cause, 'one directory, two rows').toBe(`recorded as writable by an agent: ${join(dir, 'cache')}; after checking that it holds nothing an agent wrote, quit the app and run: ${store.forgetCommand([join(dir, 'cache'), join(dir, 'cache', '**')])}`);
     });
   });
 
@@ -367,16 +418,16 @@ describe('AgentWritableRegistry when its memory fails', () => {
       const { tools, writable } = createProfileHostTools({ options: () => ({}), claudeConfigDir: () => undefined, agentRoots: [], memory });
       expect(tools.incomplete(), 'the tools of the profile read the state of the registry').toBe(true);
       const host = { hostTools: tools, writable };
-      const srt = await new SrtProvider({ sessionFilesDir: join(dir, 'sessions'), srtBinary: 'agide-no-such-srt', settingsDir: join(dir, 'srt'), claudeBinary: '/bin/sh', ...host }).check();
+      const srt = await new SrtProvider({ sessionFilesDir: join(dir, 'sessions'), srtBinary: 'agide-no-such-srt', settingsDir: join(dir, 'srt'), appState: { root: '/nonexistent/app' }, claudeBinary: '/bin/sh', ...host }).check();
       const local = await new LocalProvider({ sessionFilesDir: join(dir, 'local'), claudeBinary: 'agide-no-such-claude', hostTools: tools, writable, bashSandbox: () => true }).check();
-      const container = await new ContainerProvider({ sessionFilesDir: join(dir, 'container'), dockerBinary: 'agide-no-such-docker', image: 'i', claudeConfigDir: join(dir, 'claude'), user: '1:1', ...host }).check();
+      const container = await new ContainerProvider({ sessionFilesDir: join(dir, 'container'), dockerBinary: 'agide-no-such-docker', image: 'i', claudeConfigDir: join(dir, 'claude'), appState: { root: '/nonexistent/app' }, user: '1:1', ...host }).check();
       const cause = 'the directories that agents may write could not be read from the profile database, so only the system and install directories are searched';
       expect([srt, local, container], 'each status names the cause').toEqual([
         { ok: false, reason: `The sandbox runtime (srt) was not found: ${cause}`, fix: INCOMPLETE_FIX },
         { ok: false, reason: `The Claude CLI was not found: ${cause}`, fix: INCOMPLETE_FIX },
         { ok: false, reason: `Docker was not found: ${cause}`, fix: INCOMPLETE_FIX },
       ]);
-      expect(resolveCheckEnvironment({ provider: 'srt', bashSandbox: false, profileEnv: {}, srt: { binary: 'agide-no-such-srt', settingsDir: join(dir, 'checks'), hostTools: tools } }), 'a check ends not_run with the cause').toEqual({ kind: 'unavailable', why: `the sandbox runtime was not found: ${cause}` });
+      expect(resolveCheckEnvironment({ provider: 'srt', bashSandbox: false, profileEnv: {}, srt: { binary: 'agide-no-such-srt', settingsDir: join(dir, 'checks'), appState: { root: '/nonexistent/app' }, hostTools: tools } }), 'a check ends not_run with the cause').toEqual({ kind: 'unavailable', why: `the sandbox runtime was not found: ${cause}` });
     } finally {
       warn.mockRestore();
     }
@@ -404,6 +455,284 @@ describe('AgentWritableRegistry when its memory fails', () => {
       db.close();
       holder.close();
     }
+  });
+});
+
+describe('AgentWritableRegistry and a link that an agent put in the place of a directory', () => {
+  const REFUSAL = 'the working directory goes through a link that an agent could have made, and the link leads to a place that agents may not write, so the launch was refused; ';
+  let extra: string[];
+  let agentRoots: string[];
+  let claudeConfigDir: string;
+  let failing: boolean;
+  let stored: string[];
+  let now: number;
+  const memory: AgentWritableMemory = {
+    load: () => {
+      if (failing) throw new Error('database is locked');
+      return [...stored];
+    },
+    record: (paths) => void stored.push(...paths),
+  };
+  const registryOf = (kept?: AgentWritableMemory): AgentWritableRegistry => new AgentWritableRegistry(() => ({ claudeConfigDir, home: join(dir, 'home'), uid: 4_000_001, platform: 'darwin', extraWritePaths: extra, agentRoots }), kept, () => now);
+  const work = (path: string) => launchDirectories([{ path, what: GUARDED.work }]);
+  const elsewhere = (): string => join(dir, 'elsewhere');
+  beforeEach(() => {
+    extra = [];
+    agentRoots = [];
+    claudeConfigDir = join(dir, 'claude');
+    failing = false;
+    stored = [];
+    now = 1_000;
+    for (const name of ['elsewhere', 'project']) mkdirSync(join(dir, name));
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('refuses the launch and leaves the set and the memory as they were, with the launch directories before and after the link', () => {
+    stored = [join(dir, 'project')];
+    const registry = registryOf(memory);
+    const before = [registry.directories(), [...stored]];
+    symlinkSync(elsewhere(), join(dir, 'project', 'out'));
+    const launched = [...work(join(dir, 'first')), ...work(join(dir, 'project', 'out')), ...work(join(dir, 'last'))];
+    expect(() => registry.addForLaunch(launched), 'the launch').toThrow(`${REFUSAL}if you made the link, start the session in the directory that it leads to; if you did not, remove it`);
+    expect([registry.directories(), stored], 'the set and the memory').toEqual(before);
+    expect(registry.moved(work(join(dir, 'project'))[0]!), 'the project itself').toBeUndefined();
+  });
+
+  it('does not take the end of the link into the set when the profile names the link, so it stays refused', async () => {
+    extra = [join(dir, 'project')];
+    const registry = registryOf(memory);
+    expect(registry.directories(), 'the entry').toContain(join(dir, 'project'));
+    rmSync(join(dir, 'project'), { recursive: true });
+    symlinkSync(elsewhere(), join(dir, 'project'));
+    for (const start of [registry, registryOf(memory)]) {
+      await Promise.resolve();
+      start.add([join(dir, 'project')]);
+      expect(start.directories().filter((path) => path.startsWith(elsewhere())), 'the end of the link').toEqual([]);
+      expect(() => start.addForLaunch(work(join(dir, 'project'))), 'the launch').toThrow(REFUSAL);
+    }
+    expect(stored, 'the memory').not.toContain(elsewhere());
+  });
+
+  it('judges a link that was added while the memory could not be read once its rows are known, and keeps both places out of the lookup until then', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    stored = [join(dir, 'project')];
+    symlinkSync(elsewhere(), join(dir, 'project', 'out'));
+    mkdirSync(join(dir, 'own'));
+    symlinkSync(join(dir, 'own'), join(dir, 'link'));
+    failing = true;
+    const registry = registryOf(memory);
+    registry.add([join(dir, 'project', 'out'), join(dir, 'link')]);
+    expect(registry.directories(), 'every place that an agent might write').toEqual(expect.arrayContaining([join(dir, 'project', 'out'), elsewhere(), join(dir, 'own')]));
+    failing = false;
+    now += MEMORY_RETRY_MS;
+    const set = registry.directories();
+    expect([set.includes(elsewhere()), set.includes(join(dir, 'own')), set.includes(join(dir, 'link'))], 'the end of the planted link is not in the set, the link of the user and its end are').toEqual([false, true, true]);
+    expect([stored.includes(elsewhere()), stored.includes(join(dir, 'own'))], 'nor in the memory').toEqual([false, true]);
+    expect(() => registry.addForLaunch(work(join(dir, 'project', 'out'))), 'the launch').toThrow(REFUSAL);
+  });
+
+  it('refuses a link to a Claude configuration directory for every directory but the Claude directory of the launch', () => {
+    const registry = registryOf(memory);
+    registry.add([join(dir, 'project')]);
+    for (const [name, target] of [['default', join('home', '.claude')], ['below', join('home', '.claude', 'plugins')], ['own', 'claude'], ['file', join('home', '.claude.json')]] as const) {
+      symlinkSync(join(dir, target), join(dir, 'project', name));
+      const [directory] = work(join(dir, 'project', name));
+      expect(registry.moved(directory!)?.detail, `the ${name} link as a workspace`).toBe(`${join(dir, 'project', name)} is a link to ${join(dir, target)}`);
+      expect(registry.moved({ ...directory!, what: GUARDED.claude }), `the ${name} link as the Claude directory`).toBeUndefined();
+    }
+  });
+
+  /** Links `path` to `target`, which need not exist. */
+  const linked = (path: string, target: string): string => {
+    mkdirSync(dirname(path), { recursive: true });
+    symlinkSync(target, path);
+    return path;
+  };
+  const movedAt = (registry: AgentWritableRegistry, path: string, what: GuardedKind = GUARDED.work) => registry.moved(launchDirectories([{ path, what }])[0]!);
+
+  it('refuses a link to what srt protects below a working directory, for each name and in any letter case, and accepts one to any other place there', () => {
+    const registry = registryOf(memory);
+    registry.add([join(dir, 'project')]);
+    const targets = ['.git', '.GIT/hooks', '.git/hooks/pre-commit', 'sub/.git/config', '.vscode', '.Idea', '.claude', '.claude/commands', '.mcp.json', '.gitconfig', '.gitmodules', '.BASHRC', '.bash_profile', '.zshrc', '.zprofile', '.profile', '.ripgreprc'];
+    for (const [index, target] of targets.entries()) {
+      const link = linked(join(dir, 'project', `link-${index}`), join(dir, 'project', target));
+      for (const what of [GUARDED.work, GUARDED.claude, GUARDED.extra]) expect(movedAt(registry, link, what)?.detail, `a link to ${target} as ${what}`).toBe(`${link} is a link to ${join(dir, 'project', target)}`);
+      expect(movedAt(registry, join(link, 'below'))?.detail, `a directory behind the link to ${target}`).toBe(`${join(link, 'below')} goes through the link ${link} to ${join(dir, 'project', target, 'below')}`);
+    }
+    for (const target of ['.', 'src', '.github', '.claude.json']) expect(movedAt(registry, linked(join(dir, 'project', `open-${target.length}`), join(dir, 'project', target))), `a link to ${target}`).toBeUndefined();
+  });
+
+  it('names the link that leads to a protected place, not the one before it', () => {
+    const registry = registryOf(memory);
+    registry.add([join(dir, 'project')]);
+    linked(join(dir, 'project', 'src', 'inner'), join(dir, 'project', '.git'));
+    linked(join(dir, 'project', 'outer'), join(dir, 'project', 'src'));
+    expect(movedAt(registry, join(dir, 'project', 'outer', 'inner'))?.detail, 'the second link').toBe(`${join(dir, 'project', 'outer', 'inner')} goes through the link ${join(dir, 'project', 'src', 'inner')} to ${join(dir, 'project', '.git')}`);
+  });
+
+  it('refuses a protected directory behind a link strictly below a row', () => {
+    const registry = registryOf(memory);
+    registry.add([join(dir, 'project'), elsewhere()]);
+    const link = linked(join(dir, 'project', 'inside'), elsewhere());
+    for (const name of ['.claude', '.vscode', '.idea']) expect(movedAt(registry, join(link, name)), name).toBeDefined();
+  });
+
+  it('accepts a protected place that the launch names behind a link to a directory of the set, since no link chose it', () => {
+    const work = linked(join(dir, 'link'), join(dir, 'project'));
+    const registry = registryOf(memory);
+    registry.add([work]);
+    expect(movedAt(registry, join(work, '.vscode')), 'a session in the .vscode of a project behind the link of the user').toBeUndefined();
+  });
+
+  it('keeps accepting a link of the user to a protected place that was there before its row, also once a directory above it is a row and after a restart', () => {
+    const link = linked(join(dir, 'home', 'hooks'), join(dir, 'project', '.git', 'hooks'));
+    const registry = registryOf(memory);
+    registry.addForLaunch(work(join(dir, 'project')));
+    registry.addForLaunch(work(link));
+    expect(stored, 'the link and its end have rows beside the project').toEqual(expect.arrayContaining([join(dir, 'project'), link, join(dir, 'project', '.git', 'hooks')]));
+    const before = [...stored];
+    registry.addForLaunch(work(link));
+    expect(stored, 'a later launch records nothing more').toEqual(before);
+    registry.addForLaunch(work(dir));
+    for (const [time, set] of [['before', registry], ['after', registryOf(memory)]] as const) {
+      expect(movedAt(set, link), `the link ${time} a restart`).toBeUndefined();
+      expect(set.directories(), `the row in the protected place ${time} a restart`).toContain(join(dir, 'project', '.git', 'hooks'));
+      const planted = join(dir, 'project', `planted-${time}`);
+      expect(movedAt(set, linked(planted, join(dir, 'project', '.git'))), `a link to the directory above it ${time} a restart`).toBeDefined();
+    }
+  });
+
+  it('refuses a link to the directories of the review below the task base and to the task base itself, and accepts one to a workspace', () => {
+    agentRoots = [join(dir, 'tasks')];
+    const registry = registryOf(memory);
+    registry.directories();
+    const inA = (name: string, target: string): string => linked(join(dir, 'tasks', 'worktrees', 'a', name), join(dir, 'tasks', target));
+    for (const name of ['review-checks', 'review-check-caches', 'review-runs']) expect(movedAt(registry, inA(name, join(name, 'p', 'run'))), name).toBeDefined();
+    expect(movedAt(registry, inA('base', '.')), 'the task base, which holds them').toBeDefined();
+    expect(movedAt(registry, inA('other', join('worktrees', 'b'))), 'another workspace').toBeUndefined();
+  });
+
+  it('accepts the checkout of a reviewer and a workspace below a task base that the user linked, and adds no row for them', () => {
+    mkdirSync(join(dir, 'volume', 'tasks'), { recursive: true });
+    agentRoots = [linked(join(dir, 'tasks'), join(dir, 'volume', 'tasks'))];
+    const registry = registryOf(memory);
+    registry.directories();
+    const before = [...stored];
+    for (const name of [join('review-runs', 'r1'), join('worktrees', 'a')]) registry.addForLaunch(work(join(dir, 'tasks', name)));
+    expect(stored, 'the rows').toEqual(before);
+  });
+
+  it('accepts a directory below a Claude directory that the user linked, by its name and through another link of the user, and no link of an agent into that directory', () => {
+    for (const name of ['own', 'default']) mkdirSync(join(dir, 'dotfiles', name, 'projects'), { recursive: true });
+    claudeConfigDir = linked(join(dir, 'claude'), join(dir, 'dotfiles', 'own'));
+    linked(join(dir, 'home', '.claude'), join(dir, 'dotfiles', 'default'));
+    const registry = registryOf(memory);
+    registry.add([join(dir, 'project')]);
+    for (const claude of [claudeConfigDir, join(dir, 'home', '.claude')]) {
+      for (const path of [claude, join(claude, 'projects'), join(claude, 'new')]) for (const what of [GUARDED.work, GUARDED.extra]) expect(movedAt(registry, path, what), `${path} as ${what}`).toBeUndefined();
+      expect(movedAt(registry, linked(join(dir, `alias-${claude.length}`), join(claude, 'projects'))), 'a link of the user to it').toBeUndefined();
+      const planted = linked(join(claude, 'planted'), claude);
+      expect(movedAt(registry, planted), 'a link below the directory that leads back to it').toBeDefined();
+      expect(movedAt(registry, linked(join(dir, 'project', `to-${claude.length}`), claude)), 'a link in a project').toBeDefined();
+    }
+  });
+
+  it.each([
+    ['parent first', (names: string[]) => names],
+    ['parent last', (names: string[]) => [...names].reverse()],
+  ])('judges the directories of one call against each other, %s: a link below another of them is no choice of the user, and a link that is one of them is', (_order, order) => {
+    linked(join(dir, 'project', 'sub'), elsewhere());
+    mkdirSync(join(dir, 'own', 'sub'), { recursive: true });
+    const link = linked(join(dir, 'link'), join(dir, 'own'));
+    const planted = linked(join(dir, 'own', 'planted'), elsewhere());
+    const registry = registryOf(memory);
+    registry.add(order([join(dir, 'project'), join(dir, 'project', 'sub'), join(link, 'sub'), join(link, 'planted'), planted, link, link]));
+    const rows = stored.filter((row) => !row.startsWith('lookup:') && !row.startsWith(join(dir, 'home')) && !/^(\/private)?\/tmp\/claude/.test(row) && row !== claudeConfigDir);
+    expect(rows.sort(), 'the project, the link of the user and its end').toEqual([link, join(dir, 'own'), join(dir, 'project')].sort());
+    expect(movedAt(registry, join(dir, 'project', 'sub')), 'the link below the project').toBeDefined();
+    expect(movedAt(registry, join(link, 'sub')), 'a directory behind the link of the user').toBeUndefined();
+  });
+
+  it('does not count the end of such a link as a directory of the call: a link of the user that lies there keeps passing', () => {
+    const sub = linked(join(dir, 'project', 'sub'), elsewhere());
+    mkdirSync(join(dir, 'third'));
+    const own = linked(join(elsewhere(), 'own'), join(dir, 'third'));
+    const registry = registryOf(memory);
+    registry.add([join(dir, 'project'), sub, own]);
+    expect(stored, 'the rows').toEqual(expect.arrayContaining([own, join(dir, 'third')]));
+  });
+
+  it('accepts a link below one directory of a launch to another one, whose own link the user made', () => {
+    mkdirSync(join(dir, 'other', 'sub'), { recursive: true });
+    const other = linked(join(dir, 'link'), join(dir, 'other'));
+    const inside = linked(join(dir, 'project', 'inside'), join(dir, 'other', 'sub'));
+    const registry = registryOf(memory);
+    expect(() => registry.addForLaunch([join(dir, 'project'), other, inside].flatMap(work)), 'the launch').not.toThrow();
+    expect(movedAt(registry, linked(join(dir, 'project', 'out'), elsewhere())), 'a link to a directory of no launch').toBeDefined();
+  });
+
+  it('accepts a way through a link to a directory above the set that ends in the set', () => {
+    mkdirSync(join(dir, 'other', 'sub'), { recursive: true });
+    const registry = registryOf(memory);
+    registry.add([join(dir, 'project'), join(dir, 'other')]);
+    expect(movedAt(registry, join(linked(join(dir, 'project', 'up'), '..'), 'other', 'sub')), 'a directory of another row').toBeUndefined();
+  });
+
+  it('refuses a launch with a link below another directory of the launch, and says to use the directory that it leads to', () => {
+    const sub = linked(join(dir, 'project', 'sub'), elsewhere());
+    const registry = registryOf(memory);
+    registry.directories();
+    const before = [...stored];
+    const launch = (what: GuardedKind) => () => registry.addForLaunch(launchDirectories([{ path: sub, what }, { path: join(dir, 'project'), what: GUARDED.work }]));
+    expect(launch(GUARDED.work), 'the working directory').toThrow(/; if you made the link, start the session in the directory that it leads to; if you did not, remove it$/);
+    expect(launch(GUARDED.extra), 'an entry').toThrow(/; if you made the link, name the directory that it leads to in extraWritePaths; if you did not, remove it$/);
+    expect(launch(GUARDED.claude), 'the Claude directory').toThrow(/; remove the link$/);
+    expect(stored, 'the rows').toEqual(before);
+  });
+
+  it('adds no row for the text of a path with a `..` after a link, which names a place that no agent writes', () => {
+    mkdirSync(join(dir, 'volume', 'project'), { recursive: true });
+    const link = linked(join(dir, 'link'), join(dir, 'volume', 'project'));
+    const registry = registryOf(memory);
+    registry.add([`${link}/../cache`]);
+    expect(stored.filter((row) => row.endsWith('/cache')), 'the place that the path leads to').toEqual([join(dir, 'volume', 'cache')]);
+  });
+
+  it('keeps a path that cannot be followed as it is spelled', () => {
+    const loop = linked(join(dir, 'loop'), 'loop');
+    const registry = registryOf(memory);
+    registry.add([loop, `${loop}/below/../other`]);
+    expect([registry.directories().includes(loop), stored.includes(loop)], 'in the set and in the memory').toEqual([true, true]);
+  });
+
+  it('does not take the end of a link in the place of the temporary directory of the CLI into the set, also at first sight', () => {
+    const uid = 1_000_000_000 + (process.pid % 1_000_000);
+    const platform = process.platform;
+    const temp = claudeTempDir(uid, platform);
+    symlinkSync(elsewhere(), temp);
+    try {
+      const registry = new AgentWritableRegistry(() => ({ claudeConfigDir, home: join(dir, 'home'), uid, platform }), memory);
+      const set = registry.directories();
+      expect([set.includes(temp) || set.includes(realpathSync('/tmp') + temp.slice(temp.lastIndexOf('/'))), set.includes(elsewhere()), stored.includes(elsewhere())], 'the directory itself, and not the end of the link').toEqual([true, false, false]);
+    } finally {
+      unlinkSync(temp);
+    }
+  });
+
+  it('names the first link that an agent could have made for the guard of the app data, and records nothing for it', () => {
+    stored = [join(dir, 'project')];
+    const inside = launchDirectories([{ path: linked(join(dir, 'project', 'in'), join(dir, 'project', 'src')), what: GUARDED.work }])[0]!;
+    const own = launchDirectories([{ path: linked(join(dir, 'link'), join(dir, 'project')), what: GUARDED.work }])[0]!;
+    const registry = registryOf(memory);
+    expect([registry.suspectLink(inside), registry.suspectLink(own)], 'a link in the project, and one of the user').toEqual([inside.path, undefined]);
+    expect(stored, 'the rows').toEqual([join(dir, 'project')]);
+  });
+
+  it('says that a new database forgets the directory when the memory names no command', () => {
+    const registry = registryOf(memory);
+    registry.add([join(dir, 'gone')]);
+    symlinkSync(elsewhere(), join(dir, 'gone'));
+    expect(registry.moved(work(join(dir, 'gone'))[0]!)?.wayOut, 'the way out').toBe('remove the link, or, if you made it, the app forgets it when it starts with a new profile database');
   });
 });
 

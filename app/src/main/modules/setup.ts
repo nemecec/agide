@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { CommandError, type CommandErrorCode } from '../../core/commands/index';
 import type { InboxService } from '../../core/inbox/index';
 import type { Timers } from '../../core/inbox/ViewTracker';
+import { refusedSessionDirectory } from '../../core/isolation/appState';
 import { hostTools } from '../../core/isolation/hostTools';
 import { profileEnv, profilePaths, ProfileError, type ProfileService } from '../../core/profile/index';
 import { defaultSessionCwd, resolveClaudeBinary, type SessionService } from '../../core/session/index';
@@ -172,10 +173,10 @@ export function init(ctx: ModuleContext, deps: { tree: TreeService; inbox: Inbox
     runners: options.runners ?? hostRunners(() => resolveClaudeBinary()),
     toolEnv: () => (paths === undefined ? undefined : profileEnv(process.env, settings(), paths)),
     githubConfigDir: () => paths?.tools.gh,
-    // Outside the app root, because a session cannot run inside it.
+    // No session runs inside the app data, so no directory is made there: `session_create` then refuses it with the reason. The provider does not matter, because a directory that holds the app data exists already.
     loginCwd: () => {
       const directory = defaultSessionCwd(`login-${id}`);
-      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      if (refusedSessionDirectory(directory, root ?? ctx.dataDir, () => false) === undefined) mkdirSync(directory, { recursive: true, mode: 0o700 });
       return directory;
     },
     copy,

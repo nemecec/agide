@@ -233,6 +233,17 @@ describe('the login terminal in the real module graph', () => {
     expect([again.reused, again.sessionId], 'the running session is shown again').toEqual([true, result.sessionId]);
   });
 
+  it('makes the login directory beside the app data, and none inside it, where no session runs', async () => {
+    const { app: running, root } = await boot();
+    process.env['AGIDE_SESSION_CWD'] = join(root, 'logins', 'default');
+    expect(await running.commands.invoke('setup_login_start', {}, ui), 'the start inside the app data').toMatchObject({ ok: false, error: { code: 'failed', message: 'a session cannot run inside the data directory of the app' } });
+    expect(existsSync(join(root, 'logins')), 'a directory inside the app data').toBe(false);
+    const beside = join(work, 'logins', 'default');
+    process.env['AGIDE_SESSION_CWD'] = beside;
+    await call(running, 'setup_login_start');
+    expect(existsSync(beside), 'the directory beside the app data').toBe(true);
+  });
+
   it('polls while the terminal runs and ends the poll when the sign-in is seen', async () => {
     const { app: running } = await boot();
     await call(running, 'setup_login_start');

@@ -16,8 +16,8 @@ function CandidateHistory({ imports }: Pick<ImportCandidate, 'imports'>) {
   </details>;
 }
 
-export function Candidates({ rows, selected, toggle, selectShown, clear, selectionLocked, canSelect }: {
-  selectionLocked: boolean; canSelect: (row: ImportCandidate) => boolean;
+export function Candidates({ rows, selected, toggle, selectShown, clear, selectionLocked, canSelect, refused }: {
+  selectionLocked: boolean; canSelect: (row: ImportCandidate) => boolean; refused: ReadonlySet<string>;
   rows: ImportCandidate[]; selected: ImportCandidate[]; toggle: (row: ImportCandidate) => void; selectShown: () => void; clear: () => void;
 }) {
   const ids = new Set(selected.map(row => row.sessionId));
@@ -32,7 +32,7 @@ export function Candidates({ rows, selected, toggle, selectShown, clear, selecti
       {rows.map(row => {
         const title = displayText(row.title) || row.sessionId;
         const cwd = displayText(row.cwd);
-        const notes = [row.maybeRunning && 'may be running', !row.cwdExists && 'folder is gone', !row.sizeBytes && 'no transcript', row.archived && 'archived'].filter(Boolean);
+        const notes = [row.maybeRunning && 'may be running', !row.cwdExists && 'folder is gone', refused.has(row.sessionId) && 'target profile refuses the folder', !row.sizeBytes && 'no transcript', row.archived && 'archived'].filter(Boolean);
         const tooltip = [title, row.otherSourceIds?.length && 'Other sources: ' + row.otherSourceIds.join(', '),
           row.priorCliSessionIds?.length && 'Earlier session IDs: ' + row.priorCliSessionIds.join(', ')].filter(Boolean).join('\n');
         return <tr key={row.sessionId}><td title={tooltip}>

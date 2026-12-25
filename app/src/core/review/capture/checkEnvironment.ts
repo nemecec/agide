@@ -1,4 +1,4 @@
-import { hostTools, INCOMPLETE_CAUSE, launcherArgv, srtToolEnvironment, type HostTools } from '../../isolation/index';
+import { hostTools, INCOMPLETE_CAUSE, launcherArgv, srtToolEnvironment, type AppStatePaths, type HostTools } from '../../isolation/index';
 import type { PtyCommand } from '../../isolation/types';
 import type { CheckEnvironment } from './ProcessCheckExecutor';
 
@@ -11,6 +11,8 @@ export interface CheckEnvironmentInput {
   readonly srt: {
     readonly binary: string;
     readonly settingsDir: string;
+    /** Where the state of the app lies, which no check may write. */
+    readonly appState: AppStatePaths;
     readonly extraDenyRead?: readonly string[] | undefined;
     /** Finds `srt` and `node` outside the directories the profile's agents may write. Defaults to the shared instance of the app. */
     readonly hostTools?: HostTools | undefined;
@@ -31,7 +33,7 @@ export function resolveCheckEnvironment(input: CheckEnvironmentInput): CheckEnvi
     if (tools.find(srt.binary) === undefined) return { kind: 'unavailable', why: unavailable(tools, srt.binary) };
     return {
       kind: 'ready',
-      environment: srtToolEnvironment({ srtBinary: srt.binary, settingsDir: srt.settingsDir, hostTools: tools, ...(srt.extraDenyRead === undefined ? {} : { extraDenyRead: srt.extraDenyRead }) }),
+      environment: srtToolEnvironment({ srtBinary: srt.binary, settingsDir: srt.settingsDir, appState: srt.appState, hostTools: tools, ...(srt.extraDenyRead === undefined ? {} : { extraDenyRead: srt.extraDenyRead }) }),
       profileEnv,
       enforcesNetwork: true,
     };

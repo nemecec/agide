@@ -17,6 +17,7 @@ import { HookInbox } from './HookInbox';
 import { buildLaunchArgs, launchSettings } from './launchArgs';
 import { mergeContributions, type LaunchContext, type LaunchContributor } from './launchContributions';
 import { OutputBuffer } from './OutputBuffer';
+import { sessionDirectoryRefusal } from './sessionDirectoryRule';
 import { logDropped, requireAbsoluteFile } from '../isolation/hostTools';
 import { MemorySessionStore, type PersistedSession, type SessionStore } from './SessionStore';
 import { PERMISSION_REQUEST_CLOSED, statusAfterHook, subagentsAfterHook } from './status';
@@ -86,6 +87,8 @@ export interface PtySessionServiceOptions {
   readonly onLaunchFailed?: (session: SessionInfo) => void;
   /** Absolute paths the CLI may not read or edit, passed as permission rules in `--settings`. */
   readonly denyPaths?: readonly string[];
+  /** The root of the app data: a launch in a directory that `sessionDirectoryRefusal` refuses fails before the provider prepares anything, and a refused resume leaves the session as it is. Without it no directory is refused. */
+  readonly appRoot?: string;
   /**
    * The provider a launch uses, read before every launch so a changed profile setting applies to the next start.
    * Defaults to `provider`.
@@ -293,6 +296,12 @@ export class PtySessionService implements SessionService {
       entry.info = info;
       throw new SessionError('launch_failed', 'invalid or ambiguous stored session or fork parent id');
     }
+    try {
+      // A directory that is gone is not a question for the rule: the launch reports it.
+      if (isDirectory(info.cwd)) this.refuseDirectory(info, () => this.providerOf(info, this.profileLaunch().provider));
+    } catch (error) {
+      throw launchFailure(error);
+    }
     // Background tasks die with their process: a new process starts with an unknown count.
     const { backgroundTasks: _tasks, ...running } = info;
     this.setInfo(entry, () => ({ ...running, status: 'starting' }));
@@ -466,6 +475,17 @@ export class PtySessionService implements SessionService {
     }
   }
 
+  /** Throws when no session may run in the directory of the session (`sessionDirectoryRefusal`). */
+  private refuseDirectory(info: SessionRecord, provider: () => IsolationProvider): void {
+    const { appRoot } = this.options;
+    const refusal = appRoot === undefined ? undefined : sessionDirectoryRefusal(info.cwd, appRoot, () => provider().capabilities);
+    if (refusal !== undefined) throw new SessionError('launch_failed', refusal.reason);
+  }
+
+  private providerOf(info: SessionRecord, ofProfile: IsolationProvider | undefined): IsolationProvider {
+    return ofProfile ?? this.options.selectProvider?.(info) ?? this.provider;
+  }
+
   private async prepareAndSpawn(entry: Entry, resume: boolean, started: (() => void)[]): Promise<void> {
     let info = entry.info;
     mkdirSync(this.options.eventsDir, { recursive: true, mode: 0o700 });
@@ -474,7 +494,8 @@ export class PtySessionService implements SessionService {
     try {
       if (!statSync(info.cwd).isDirectory()) throw new Error(`${info.cwd} is not a directory`);
       const { provider: profileProvider, transcriptConfigDir, hookSettings: profileHooks, cliCrossSession, ...profile } = this.profileLaunch();
-      const provider = profileProvider ?? this.options.selectProvider?.(info) ?? this.provider;
+      const provider = this.providerOf(info, profileProvider);
+      this.refuseDirectory(info, () => provider);
       if (info.forkFrom !== undefined) {
         entry.transcriptExists = this.options.transcriptLookup?.(info, transcriptConfigDir);
         info = this.reconcileFork(info, entry);
@@ -591,9 +612,7 @@ export class PtySessionService implements SessionService {
       } catch (callbackError) {
         console.error(callbackError);
       }
-      throw error instanceof SessionError
-        ? error
-        : new SessionError('launch_failed', `cannot start claude: ${error instanceof Error ? error.message : String(error)}`);
+      throw launchFailure(error);
     }
   }
 
@@ -796,6 +815,17 @@ export class PtySessionService implements SessionService {
     this.events.emit(publicSessionEvent(event));
   }
 }
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+const launchFailure = (error: unknown): SessionError =>
+  error instanceof SessionError ? error : new SessionError('launch_failed', `cannot start claude: ${error instanceof Error ? error.message : String(error)}`);
 
 function signalName(signal: number | undefined): string | null {
   if (!signal) return null;

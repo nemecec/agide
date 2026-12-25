@@ -44,7 +44,7 @@ function nativePath(path: string): string {
 }
 
 /** Where macOS mounts the data volume; `/Users`, `/private`, `/opt`, `/usr/local` and the other firmlinks of `/usr/share/firmlinks` lead to it. */
-const DATA_VOLUME = '/System/Volumes/Data';
+export const DATA_VOLUME = '/System/Volumes/Data';
 
 /**
  * A path and its resolved form: a directory below `/tmp` or `/var` is a link on macOS, and the volume may ignore case.

@@ -14,6 +14,7 @@ import { SummarizeSessionButton } from './tree/SessionSummaryMark';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
 import { Chip } from '../ui/Chip';
+import { Notice } from '../ui/Notice';
 import { STATUS_ICONS, STATUS_TONES, SURFACE_ICONS } from '../ui/icons';
 import { Toolbar, ToolbarItem } from '../ui/Toolbar';
 
@@ -29,6 +30,7 @@ function SessionTerminal({ sessionId }: { sessionId: string }) {
   const host = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal | null>(null);
   const [view, setView] = useState<View>({ kind: 'loading' });
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     const element = host.current;
@@ -74,6 +76,7 @@ function SessionTerminal({ sessionId }: { sessionId: string }) {
         if (replayed) term.write(event.data);
       } else if (event.type === 'session.status_changed' && event.session.id === sessionId) {
         setView({ kind: 'ready', status: event.session.status });
+        setError(null);
         if (event.previous === 'exited') sendSize();
       } else if (event.type === 'session.closed' && event.sessionId === sessionId) {
         setView({ kind: 'missing' });
@@ -109,9 +112,12 @@ function SessionTerminal({ sessionId }: { sessionId: string }) {
     };
   }, [sessionId]);
 
-  const resume = () => {
+  const resume = async () => {
     terminal.current?.write('\r\n');
-    void api().invoke('session_resume', { sessionId });
+    setError(null);
+    const result = await api().invoke('session_resume', { sessionId });
+    // The status events of a failed launch come before this reply.
+    if (!result.ok) setError(result.error.message);
   };
 
   const kind = sessionStatusKind(view.kind === 'ready' ? view.status : view.kind === 'missing' ? 'closed' : 'loading');
@@ -132,13 +138,14 @@ function SessionTerminal({ sessionId }: { sessionId: string }) {
         <AccessGrantsChip sessionId={sessionId} />
         {view.kind === 'ready' && view.status === 'exited' && (
           <ToolbarItem asChild>
-            <Button variant="quiet" size="sm" onClick={resume}>
+            <Button variant="quiet" size="sm" onClick={() => void resume()}>
               Resume
             </Button>
           </ToolbarItem>
         )}
         {view.kind === 'ready' && <SummarizeSessionButton sessionId={sessionId} />}
       </Toolbar>
+      {error && <Notice tone="danger">{error}</Notice>}
       <div className="terminal-host" ref={host} data-testid="terminal-host" />
     </div>
   );

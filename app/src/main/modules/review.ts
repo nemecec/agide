@@ -426,6 +426,7 @@ function pipelineServices(
       srt: {
         binary: options.srtBinary ?? process.env['AGIDE_SRT_BIN'] ?? 'srt',
         settingsDir: join(ctx.dataDir, 'isolation', 'srt-checks'),
+        appState: { root: appRoot },
         extraDenyRead: checkDenyRead({ agent: options.extraDenyRead, appRoot, appDirs: ctx.protectedReadDirs ?? [], claude: claudeConfigPaths({ configured: launch().claudeConfigDir, home: homedir() }), home: homedir() }),
       },
     });

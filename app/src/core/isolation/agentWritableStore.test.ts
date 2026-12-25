@@ -85,7 +85,7 @@ describe('the registry and the add of the stored sessions', () => {
   it('holds every directory it was given once the rows are written, so the add may be finished', () => {
     const store = new AgentWritableStore(db);
     const registry = new AgentWritableRegistry(source, store);
-    registry.add(['/w/stored-a', '/w/stored-b']);
+    registry.addStored(['/w/stored-a', '/w/stored-b']);
     expect([registry.written(), store.load()], 'written, and the rows are in the table').toEqual([true, expect.arrayContaining(['/w/stored-a', '/w/stored-b'])]);
   });
 
@@ -96,7 +96,7 @@ describe('the registry and the add of the stored sessions', () => {
       let now = 1_000;
       const registry = new AgentWritableRegistry(source, store, () => now);
       db.exec('PRAGMA query_only = ON');
-      registry.add(['/w/stored-a']);
+      registry.addStored(['/w/stored-a']);
       expect(registry.written(), 'the row waits for the database').toBe(false);
       db.exec('PRAGMA query_only = OFF');
       now += MEMORY_RETRY_MS;
@@ -114,7 +114,7 @@ describe('the registry and the add of the stored sessions', () => {
     try {
       const registry = new AgentWritableRegistry(source, new AgentWritableStore(db));
       expect(registry.written(), 'the table is unread, before anything was added').toBe(false);
-      registry.add([]);
+      registry.addStored([]);
       expect(registry.written(), 'the table is unread, after an add').toBe(false);
     } finally {
       warn.mockRestore();
@@ -152,4 +152,17 @@ describe('the command that makes the table anew', () => {
       quoted.close();
     }
   });
+});
+
+
+it('loads lookup exclusions without rewriting them and names their stored form in the forget command', () => {
+  const store = new AgentWritableStore(db);
+  store.record(['lookup:/w/tools']);
+  store.finishStoredAdd();
+  const record = vi.spyOn(store, 'record');
+  const registry = new AgentWritableRegistry(() => ({ claudeConfigDir: join(dir, 'claude') }), store);
+  expect(registry.written(), 'the loaded exclusion needs no write').toBe(true);
+  expect(record, 'the stored exclusion is not inserted again').not.toHaveBeenCalled();
+  expect(store.forgetCommand(['lookup:/w/tools']), 'the command deletes the marked row').toContain('lookup:/w/tools');
+  expect(versionOf(), 'the existing database version').toBe(2);
 });

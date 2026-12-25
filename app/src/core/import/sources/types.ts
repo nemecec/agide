@@ -1,5 +1,5 @@
 import type { ClaudeFs } from '../../claudefs/types';
-import type { ProviderId } from '../../profile/types';
+import type { DirectoryRule } from '../directoryRule';
 import type { ImportLog } from '../types';
 
 export interface SourceHandlerDeps {
@@ -10,8 +10,8 @@ export interface SourceHandlerDeps {
   profileOfFolder?: (realFolder: string) => string | undefined;
   chooseDirectory: () => Promise<string | undefined>;
   importedIds: ImportLog['importedIds'];
-  targetLogin: (profileId: string) => string | undefined;
-  providerOf: (profileId: string) => ProviderId | undefined;
+  /** The facts of a target profile that a preview compares with, from one read of its settings. */
+  target: (profileId: string) => { loginEmail: string | undefined; refusesDirectory: DirectoryRule };
   profileId: string;
   ownFolder: () => string | undefined;
   sessionMembership: (profileId: string) => (sessionId: string) => boolean;

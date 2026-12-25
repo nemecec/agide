@@ -43,6 +43,8 @@ export interface ImportCandidate {
   readonly title: string;
   readonly titleFrom: 'desktop' | 'custom' | 'ai' | 'summary' | 'prompt';
   readonly cwd: string;
+  /** The directory as the transcript names it. The main process reads it; a page of candidates leaves it out. */
+  readonly recordedCwd?: string;
   readonly cwdExists: boolean;
   readonly gitBranch?: string;
   readonly entrypoint: 'cli' | 'desktop' | 'sdk' | 'unknown';
@@ -59,7 +61,14 @@ export interface ImportCandidate {
 
 export type ImportState = 'pending' | 'running' | 'imported' | 'failed' | 'cancelled';
 
-export type ImportError = 'not_found' | 'folder_gone' | 'already_in_target' | 'source_changed' | 'too_large' | 'link_refused' | 'unavailable_target' | 'invalid_id' | 'copy_failed';
+/** Why the directory rule of the app data keeps a session out of a target, with what the user can do about it. */
+export const DIRECTORY_REFUSALS = {
+  folder_in_app_data: 'The session directory lies in the data of the app, where no session may run. The session cannot be imported.',
+  folder_refused: 'The session directory holds the data of the app, and a target profile with a sandbox does not take it, because its agents could change that data. Choose a target profile without a sandbox.',
+} as const;
+export type DirectoryRefusal = keyof typeof DIRECTORY_REFUSALS;
+
+export type ImportError = 'not_found' | 'folder_gone' | DirectoryRefusal | 'already_in_target' | 'source_changed' | 'too_large' | 'link_refused' | 'unavailable_target' | 'invalid_id' | 'copy_failed';
 
 export class JobError extends Error {
   constructor(readonly code: ImportError) { super(code); }

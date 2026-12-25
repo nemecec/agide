@@ -1,11 +1,14 @@
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { isWithin, judgeDirectories, type LinkGround } from './agentLinks';
 import { contains, isWithinAny, realForms } from './hostLaunch';
+import { followPath, folded, formsOf, GUARDED, isLink, launchDirectories, wayOf, type GuardedDirectory, type LaunchDirectory, type ResolvedPath } from './launchDirectories';
+import { shieldOf, type Shield } from './protectedPlaces';
 import { IsolationError } from './types';
 
 /**
  * The directories a sandboxed agent of a profile may write. One source for two readers: `buildSrtSettings` writes
- * the allowances of `sessionWriteAllowances` into the settings of `srt`, and the host-side lookup of programs
+ * the real paths of `sessionDirectories` into the settings of `srt`, and the host-side lookup of programs
  * (`hostTools.ts`) never uses a directory of `agentWritableDirectories`, so a program the agent planted in a place it
  * can write does not run outside the sandbox. The second list is built from the first, so they cannot drift apart.
  */
@@ -30,9 +33,26 @@ export function defaultClaudePaths(home: string): string[] {
   return [join(home, '.claude'), join(home, '.claude.json')];
 }
 
+/** A character that `srt` reads as part of a pattern. */
+export const WILDCARD = /[*?[\]]/;
+
+/** The directory that an entry of the isolation options stands for: `srt` reads a trailing `/**` as the directory itself. */
+export const directoryOf = (entry: string): string => entry.replace(/\/\*\*$/, '') || '/';
+
+/** The first entry of `extraWritePaths` that is a pattern; undefined when each one names a directory. */
+export const patternEntry = (extraWritePaths: readonly string[] = []): string | undefined => extraWritePaths.find((entry) => WILDCARD.test(directoryOf(entry)));
+
+/**
+ * Why a pattern in `extraWritePaths` is refused: `srt` lets an agent write every place it matches, while the lookup of
+ * host-side programs compares directories, so a program that an agent planted in such a place would run on the host.
+ */
+export const PATTERN_ENTRY = `${GUARDED.extra} is a pattern with a wildcard, and the app starts no agent that may write wherever a pattern matches`;
+
 export interface WriteAllowanceInput {
-  /** Directories the program or the session writes: the workspace and the hook inbox, or the checkout, its temporary directory and its clones. */
+  /** The workspace and the working directory of the session. */
   readonly writeDirs: readonly string[];
+  /** The hook inbox of the launch. */
+  readonly inbox?: string | undefined;
   /** The profile's Claude configuration directory, or undefined for the CLI default (`~/.claude` and `~/.claude.json`). */
   readonly claudeConfigDir: string | undefined;
   readonly extraWritePaths?: readonly string[] | undefined;
@@ -41,11 +61,31 @@ export interface WriteAllowanceInput {
   readonly platform?: NodeJS.Platform | undefined;
 }
 
-/** The write allowances of an agent session in the settings of `srt`: `buildSrtSettings` puts exactly these into `allowWrite`. */
-export function sessionWriteAllowances(input: WriteAllowanceInput): string[] {
+/** What a session writes under every provider: its workspace, its working directory and its hook inbox. */
+export function workAndInbox({ writeDirs, inbox }: Pick<WriteAllowanceInput, 'writeDirs' | 'inbox'>): GuardedDirectory[] {
+  return [...writeDirs.map((path) => ({ path, what: GUARDED.work })), ...(inbox === undefined ? [] : [{ path: inbox, what: GUARDED.inbox }])];
+}
+
+/** The temporary directory that the CLI of a session writes. */
+const tempDirOf = ({ uid, platform }: Pick<WriteAllowanceInput, 'uid' | 'platform'>): string => claudeTempDir(uid ?? process.getuid?.() ?? 0, platform ?? process.platform);
+
+/** The write allowances of an agent session in the settings of `srt`, each with the words that name it in a refusal. */
+export function sessionWriteAllowances(input: WriteAllowanceInput): GuardedDirectory[] {
   const home = input.home ?? homedir();
   const claude = input.claudeConfigDir === undefined ? defaultClaudePaths(home) : [input.claudeConfigDir];
-  return [...input.writeDirs, ...claude, claudeTempDir(input.uid ?? process.getuid?.() ?? 0, input.platform ?? process.platform), ...(input.extraWritePaths ?? [])];
+  return [
+    ...workAndInbox(input),
+    ...claude.map((path) => ({ path, what: GUARDED.claude })),
+    { path: tempDirOf(input), what: GUARDED.temp },
+    ...(input.extraWritePaths ?? []).map((entry) => ({ path: directoryOf(entry), what: GUARDED.extra })),
+  ];
+}
+
+/** The write allowances of a session of `srt`, each followed to its end: `buildSrtSettings` puts exactly their real paths into `allowWrite`. Throws for a session that could write wherever a pattern matches. */
+export function sessionDirectories(input: WriteAllowanceInput): LaunchDirectory[] {
+  const pattern = patternEntry(input.extraWritePaths);
+  if (pattern !== undefined) throw new IsolationError('failed', `${PATTERN_ENTRY}, so the launch was refused`, pattern);
+  return launchDirectories(sessionWriteAllowances(input));
 }
 
 export interface AgentWritableInput extends WriteAllowanceInput {
@@ -65,16 +105,20 @@ export interface AgentWritableInput extends WriteAllowanceInput {
  */
 export function agentWritableDirectories(input: AgentWritableInput): string[] {
   const home = input.home ?? homedir();
-  return [...new Set([...sessionWriteAllowances(input), ...srtDefaultWritePaths(home), ...defaultClaudePaths(home), ...(input.agentRoots ?? [])])];
+  return [...new Set([...sessionWriteAllowances(input).map(({ path }) => path), ...srtDefaultWritePaths(home), ...defaultClaudePaths(home), ...(input.agentRoots ?? [])])];
 }
 
 /**
  * Where the set of a profile comes from: what the profile and its options say. The launch directories come from
  * `AgentWritableRegistry.add`.
  */
-export type AgentWritableSource = Omit<AgentWritableInput, 'writeDirs'>;
+export type AgentWritableSource = Omit<AgentWritableInput, 'writeDirs' | 'inbox'>;
 
-/** Where a registry keeps what it learned, so a restart does not forget it (`AgentWritableStore`). */
+/** A stored path excluded from program lookup that grants no permission to follow links. Absolute paths cannot start with this prefix. */
+export const LOOKUP_ONLY = 'lookup:';
+const storedDirectory = (path: string): string => path.startsWith(LOOKUP_ONLY) ? path.slice(LOOKUP_ONLY.length) : directoryOf(path);
+
+/** Where a registry keeps its paths and lookup exclusions across restarts (`AgentWritableStore`). */
 export interface AgentWritableMemory {
   load(): string[];
   record(paths: readonly string[]): void;
@@ -102,11 +146,24 @@ export const UNREADABLE_LAUNCH = `${UNREADABLE_CAUSE}, so this launch was not st
 /** The text of a failure for the detail of an error. */
 const errorText = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure));
 
-/** The rows of `paths` that no other row contains, in their order. */
-function outermost(paths: readonly string[]): string[] {
-  const unique = [...new Set(paths)];
-  return unique.filter((path) => !unique.some((other) => other !== path && contains(other, path)));
+/** The cause in the reason of a directory that a link took somewhere else, after the words that name the directory. */
+export const MOVED = 'goes through a link that an agent could have made, and the link leads to a place that agents may not write';
+
+/** What a refusal says of a directory that a link took somewhere else. */
+export interface MovedDirectory {
+  readonly wayOut: string;
+  /** The path, the link and where it leads. */
+  readonly detail: string;
 }
+
+/** The paths that no other one of them stands for, in their order. A directory stands for what it contains, apart from what is protected below it. */
+function outermost(paths: readonly string[], shield: Shield): string[] {
+  const unique = [...new Set(paths)];
+  return unique.filter((path) => !unique.some((other) => other !== path && contains(other, path) && !shield(other, path)));
+}
+
+/** A directory that stands for itself: no link on its way is followed. */
+const unfollowed = (path: string, place: string): ResolvedPath => ({ path, links: [], place, real: [place] });
 
 /**
  * The one set of directories that the sandboxed agents of a profile process may write. The host tools
@@ -121,18 +178,31 @@ function outermost(paths: readonly string[]): string[] {
  *
  * The set in memory stays small: a directory whose real path lies within a directory of the set (a workspace below
  * the task base, an inbox below the directory of the inboxes) adds nothing, and a new directory that contains rows of
- * the set takes their place in memory (their rows stay in the database). A directory is kept as it is spelled and,
- * when it differs, as its real path at that moment, so a link that is changed later does not take it out of the set.
+ * the set takes their place in memory (their rows stay in the database). A row in a protected place (`protectedPlaces.ts`)
+ * keeps its place beside the directory that contains it. A directory is kept as it is spelled and, when it differs, as its
+ * real path at that moment, so a link that is changed later does not take it out of the set. A row of the memory that ends
+ * in `/**`, as an entry of `extraWritePaths` may, counts as its directory.
  * A failed write of the memory keeps a directory that `add` gave in memory and writes it again at a later lookup; for
  * the directories of a launch, `addForLaunch` refuses the launch instead.
+ *
+ * The set also tells the links of the user from those of an agent (`agentLinks.ts`). An agent can replace what it may
+ * write with a link, so a link at or below a directory of the set must lead to what an agent writes anyway; one that
+ * leads elsewhere, or into a protected place, is *moved*: no launch goes through it and its end does not join the set. A
+ * link outside the set is the choice of the user, and its path and its end join the set, so a later launch goes through it
+ * as well.
  */
 export class AgentWritableRegistry {
-  /** The directories in memory: no one lies within another. */
+  /** The directories in memory: none lies within another, apart from one in a protected place. */
   private rows: string[] = [];
+  private readonly excluded = new Set<string>();
+  private readonly storedPending = new Map<string, ResolvedPath>();
   /** Directories of `rows` that the memory does not hold yet. */
   private readonly unwritten = new Set<string>();
+  /** What was added while the memory could not be read, by its path: its links are judged once the rows of the memory are known. */
+  private readonly unjudged = new Map<string, ResolvedPath>();
   private loaded = false;
-  private sourced = false;
+  /** What the profile says, for the turn of the event loop in which it was read. */
+  private profile: AgentWritableSource | undefined;
   private retryAt = 0;
   /** What the last failed read or write of the memory said. */
   private failure: unknown;
@@ -149,22 +219,95 @@ export class AgentWritableRegistry {
   /** Adds directories; a relative one is made absolute, an undefined one and an empty one are ignored. A new one is recorded in the memory. */
   add(directories: Iterable<string | undefined>): void {
     this.readSource();
-    this.insert(directories);
+    this.insertPaths(directories);
+    this.sync();
+  }
+
+  /** Adds the directories of sessions that ran before the registry recorded launches. An agent worked at the end of a suspect link too, so that place stays excluded from the lookup of programs, and it grants no permission to follow links. */
+  addStored(directories: Iterable<string>): void {
+    this.readSource();
+    const paths = [...directories];
+    const followed = paths.map((path) => followPath(path)).filter((entry): entry is ResolvedPath => entry !== undefined);
+    if (this.memory !== undefined && !this.loaded) for (const directory of followed) this.storedPending.set(directory.path, directory);
+    this.excludeSuspects(followed);
+    this.insertPaths(paths);
+    this.sync();
+  }
+
+  private excludeSuspects(directories: readonly ResolvedPath[]): void {
+    for (const { directory, suspect } of this.judge(directories)) {
+      if (suspect === undefined) continue;
+      for (const path of formsOf(directory)) {
+        this.excluded.add(path);
+        if (this.memory !== undefined) this.unwritten.add(LOOKUP_ONLY + path);
+      }
+    }
   }
 
   /**
-   * `add` for the directories of a launch, which goes ahead only when its row is written: the memory is written at once,
-   * whatever an earlier failure says, and a failure throws an `IsolationError` with the error of the memory as its
-   * detail: `UNREADABLE_LAUNCH` while the memory cannot be read, whose way out is the reset command of the provider
-   * status, and `UNRECORDED_LAUNCH` when a write fails. The set is then what it was before the call, so a refused launch
-   * leaves no directory in memory and no row, and a later write does not add one.
+   * Why no launch may write `directory`, and what the user does about it; undefined when a launch may. The end of a link
+   * that an agent could have made must be a place that the agents of the set write.
    */
-  addForLaunch(directories: Iterable<string | undefined>): void {
+  moved(directory: LaunchDirectory): MovedDirectory | undefined {
+    const link = this.judge([directory])[0]?.astray;
+    return link === undefined ? undefined : { wayOut: this.wayOutOf(directory, link.place), detail: wayOf(directory, link.place) };
+  }
+
+  /** The first link on the way of a directory that an agent could have made, by where it lies; undefined when the set knows none. Records nothing. */
+  suspectLink(directory: LaunchDirectory): string | undefined {
+    return this.judge([directory])[0]?.suspect?.place;
+  }
+
+  private judge<T extends ResolvedPath & { readonly what?: string }>(directories: readonly T[]) {
+    return judgeDirectories(directories, (): LinkGround => {
+      const { claudeConfigDir, home = homedir() } = this.named();
+      const claude = [...defaultClaudePaths(home), ...(claudeConfigDir === undefined ? [] : [claudeConfigDir])];
+      return { rows: this.rows, shield: this.shield(), agentRoots: this.agentRoots(), claude: claude.map((path) => followPath(path) ?? unfollowed(path, resolve(path))) };
+    });
+  }
+
+  /** The directories below which agents get their workspaces, as they lead at this moment. */
+  private agentRoots(): ResolvedPath[] {
+    return (this.named().agentRoots ?? []).map((path) => followPath(path) ?? unfollowed(path, resolve(path)));
+  }
+
+  private shield(): Shield {
+    return shieldOf(() => this.agentRoots());
+  }
+
+  /**
+   * What the user does about a link that is refused. Below a directory of the set or of the same launch, the place that the
+   * link leads to can be named itself, when the user chose the path. Otherwise the rows that hold the link are forgotten and
+   * the next start sees the link for the first time, unless the profile names a directory above it, which it adds again.
+   */
+  private wayOutOf({ what }: LaunchDirectory, link: string): string {
+    const place = folded(link);
+    const above = (path: string): boolean => folded(path) !== place && contains(folded(path), place);
+    const holding = this.rowsWhere((directory) => contains(folded(directory), place));
+    if (holding.length === 0 || this.rows.some(above)) {
+      if (what === GUARDED.work) return 'if you made the link, start the session in the directory that it leads to; if you did not, remove it';
+      if (what === GUARDED.extra) return 'if you made the link, name the directory that it leads to in extraWritePaths; if you did not, remove it';
+      if (holding.length === 0 || this.sourceDirectories().flatMap((path) => [resolve(path), ...realForms(resolve(path))]).some(above)) return 'remove the link';
+    }
+    return `remove the link, or, if you made it, ${this.forget(holding)}`;
+  }
+
+  /**
+   * `add` for the directories of a launch, which goes ahead only when none of them is moved and its row is written: the
+   * memory is written at once, whatever an earlier failure says, and a failure throws an `IsolationError` with the error
+   * of the memory as its detail: `UNREADABLE_LAUNCH` while the memory cannot be read, whose way out is the reset command
+   * of the provider status, and `UNRECORDED_LAUNCH` when a write fails. The set is then what it was before the call, so a
+   * refused launch leaves no directory in memory and no row, and a later write does not add one.
+   */
+  addForLaunch(directories: readonly LaunchDirectory[]): void {
     this.readSource();
     this.retryAt = 0;
     // The memory is read first, so that what is restored after a failed write holds its rows.
     this.sync();
     if (this.memory !== undefined && !this.loaded) throw new IsolationError('failed', UNREADABLE_LAUNCH, errorText(this.failure));
+    for (const { directory, astray } of this.judge(directories)) {
+      if (astray !== undefined) throw new IsolationError('failed', `${directory.what} ${MOVED}, so the launch was refused; ${this.wayOutOf(directory, astray.place)}`, wayOf(directory, astray.place));
+    }
     const rows = this.rows;
     const unwritten = [...this.unwritten];
     this.insert(directories);
@@ -179,7 +322,7 @@ export class AgentWritableRegistry {
   directories(): string[] {
     this.readSource();
     this.sync();
-    return [...this.rows];
+    return [...new Set([...this.rows, ...this.excluded])];
   }
 
   /** False while the memory has not been read: the set then lacks the directories of earlier runs (`HostTools` searches the fixed directories only). */
@@ -204,42 +347,81 @@ export class AgentWritableRegistry {
    * no recorded directory holds them, or when the profile names one that does now (`extraWritePaths`, the task base).
    */
   recordedHolding(paths: readonly string[]): string | undefined {
-    if (paths.some((path) => isWithinAny(path, agentWritableDirectories({ ...this.source(), writeDirs: [] })))) return undefined;
-    const holding = [...new Set([...this.safeLoad(), ...this.rows])].filter((row) => paths.some((path) => isWithinAny(path, [row]))).sort();
+    if (paths.some((path) => isWithinAny(path, this.sourceDirectories()))) return undefined;
+    const holding = this.rowsWhere((directory) => paths.some((path) => isWithinAny(path, [directory])));
     if (holding.length === 0) return undefined;
-    const command = this.memory?.forgetCommand?.(holding);
-    const forget = command === undefined ? 'the app forgets it when it starts with a new profile database' : `after checking that it holds nothing an agent wrote, quit the app and run: ${command}`;
-    return `recorded as writable by an agent: ${holding.join(', ')}; ${forget}`;
+    return `recorded as writable by an agent: ${[...new Set(holding.map(storedDirectory))].join(', ')}; ${this.forget(holding)}`;
+  }
+
+  /** The rows whose directory `holds`, by their text in the memory, which is the only way to delete them. */
+  private rowsWhere(holds: (directory: string) => boolean): string[] {
+    const stored = this.safeLoad();
+    const known = new Set(stored.map(storedDirectory));
+    return [...stored, ...[...this.rows, ...this.excluded].filter((row) => !known.has(row))].filter((row) => holds(storedDirectory(row))).sort();
+  }
+
+  /** How the user makes the app forget rows. */
+  private forget(rows: readonly string[]): string {
+    const command = this.memory?.forgetCommand?.(rows);
+    return command === undefined ? 'the app forgets it when it starts with a new profile database' : `after checking that it holds nothing an agent wrote, quit the app and run: ${command}`;
+  }
+
+  /** What the profile says at this moment. */
+  private named(): AgentWritableSource {
+    return this.profile ?? this.source();
+  }
+
+  private sourceDirectories(): string[] {
+    return agentWritableDirectories({ ...this.named(), writeDirs: [] });
   }
 
   private readSource(): void {
-    if (this.sourced) return;
-    this.sourced = true;
+    if (this.profile !== undefined) return;
+    this.profile = this.source();
     queueMicrotask(() => {
-      this.sourced = false;
+      this.profile = undefined;
     });
-    this.insert(agentWritableDirectories({ ...this.source(), writeDirs: [] }));
+    this.insertPaths(this.sourceDirectories());
   }
 
-  private insert(directories: Iterable<string | undefined>): void {
+  /** Follows each path once and inserts it. One that cannot be followed is kept as it is spelled, and so is a link in the place of the temporary directory of the CLI, which no user puts there. */
+  private insertPaths(paths: Iterable<string | undefined>): void {
+    const temp = tempDirOf(this.named());
+    this.insert(
+      [...paths].flatMap((path) => {
+        if (path === undefined || path === '') return [];
+        const followed = followPath(path);
+        if (followed === undefined) return [unfollowed(path, resolve(path))];
+        return [isLink(followed) && path === temp ? unfollowed(path, followed.place) : followed];
+      }),
+    );
+  }
+
+  private insert(directories: readonly ResolvedPath[]): void {
+    if (this.join(directories)) this.sync();
+  }
+
+  /** Puts directories into the set in memory; false when they add nothing. */
+  private join(directories: readonly ResolvedPath[]): boolean {
+    if (this.memory !== undefined && !this.loaded) for (const directory of directories) this.unjudged.set(directory.path, directory);
     const fresh: string[] = [];
-    for (const directory of directories) {
-      if (directory === undefined || directory === '') continue;
-      const absolute = resolve(directory);
-      const real = realForms(absolute);
-      // A directory is judged by where it lies: a link into a directory of the set adds nothing.
-      if (real.some((form) => this.covers(form))) continue;
-      fresh.push(...[absolute, ...real].filter((form) => !this.covers(form)));
+    const shield = this.shield();
+    const isOpen = (path: string): boolean => this.rows.some((row) => contains(row, path) && !shield(row, path));
+    // Suspect destinations grant no permission to follow links. Stored-session lookup exclusions are kept separately.
+    const taken = this.judge(directories).filter(({ suspect }) => suspect === undefined).map(({ directory }) => directory);
+    // The links come last, so that one into another directory of the same call adds nothing either.
+    for (const directory of [...taken.filter((entry) => !isLink(entry)), ...taken.filter(isLink)]) {
+      // A directory is judged by where it lies: one in the set adds nothing, and neither does a link into the set. A link of the user to a protected place of the set gets rows, so that a later launch knows it as the choice of the user.
+      const known = [...this.rows, ...fresh];
+      const toProtected = directory.links.some((link) => isWithin(this.rows, link) && !link.real.some(isOpen));
+      if (isWithin(known, directory) && !toProtected) continue;
+      fresh.push(...formsOf(directory));
     }
-    if (fresh.length === 0) return;
-    const added = outermost(fresh);
-    this.rows = [...this.rows.filter((row) => !added.some((path) => contains(path, row))), ...added];
+    if (fresh.length === 0) return false;
+    const added = outermost(fresh, shield);
+    this.rows = [...this.rows.filter((row) => !added.some((path) => contains(path, row) && !shield(path, row))), ...added];
     if (this.memory !== undefined) for (const path of added) this.unwritten.add(path);
-    this.sync();
-  }
-
-  private covers(path: string): boolean {
-    return this.rows.some((row) => contains(row, path));
+    return true;
   }
 
   /** Loads the memory when that failed before and writes what it does not hold yet; after a failure it waits `MEMORY_RETRY_MS`. */
@@ -247,9 +429,17 @@ export class AgentWritableRegistry {
     if (this.memory === undefined || this.now() < this.retryAt || (this.loaded && this.unwritten.size === 0)) return;
     try {
       if (!this.loaded) {
-        const stored = this.memory.load();
+        const entries = this.memory.load();
+        for (const entry of entries) if (entry.startsWith(LOOKUP_ONLY)) this.excluded.add(storedDirectory(entry));
+        const stored = entries.filter((entry) => !entry.startsWith(LOOKUP_ONLY)).map(directoryOf);
         this.loaded = true;
-        this.rows = outermost([...stored, ...this.rows]);
+        this.rows = outermost(stored, this.shield());
+        this.unwritten.clear();
+        for (const path of this.excluded) if (!entries.includes(LOOKUP_ONLY + path)) this.unwritten.add(LOOKUP_ONLY + path);
+        this.excludeSuspects([...this.storedPending.values()]);
+        this.storedPending.clear();
+        this.join([...this.unjudged.values()]);
+        this.unjudged.clear();
       }
       if (this.unwritten.size > 0) {
         const batch = [...this.unwritten];

@@ -81,10 +81,7 @@ export function init(ctx: ModuleContext, options: ImportsDeps): ModuleHandle<und
     return { ok: true, claudeConfig, provider: isolation.provider };
   };
   const target = (id: string) => profileTarget(root, id, home, read, claudeConfigDirOf);
-  const loginEmail = (id: string) => {
-    const folder = target(id).folder;
-    return folder ? readSourceAccount(fs, home, fs.realpath(folder) ?? folder)?.email : undefined;
-  };
+  const loginIn = (folder: string | undefined) => folder ? readSourceAccount(fs, home, fs.realpath(folder) ?? folder)?.email : undefined;
   const sessionIndex = () => new Map(sessions.list().map(session => [session.id.toLowerCase(), session]));
   const sessionMembership: SourceHandlerDeps['sessionMembership'] = profileId => {
     if (profileId !== profile.id) return () => false;
@@ -95,7 +92,7 @@ export function init(ctx: ModuleContext, options: ImportsDeps): ModuleHandle<und
   let unregister: (() => void) | undefined;
   try {
     deps = (options.createSources ?? importSources)({
-      fs, home, importsDir: join(root, 'imports'), importedIds: ids => log.importedIds(ids), targetLogin: loginEmail,
+      fs, home, importsDir: join(root, 'imports'), importedIds: ids => log.importedIds(ids),
       profileFolders: () => profile.store.list().flatMap(({ id }) => {
         const location = read(root, id);
         if (!location.ok || location.claudeConfig.mode !== 'directory') return [];
@@ -106,9 +103,9 @@ export function init(ctx: ModuleContext, options: ImportsDeps): ModuleHandle<und
         const path = target(id).folder;
         return path !== undefined && fs.realpath(path) === folder;
       })?.id,
-      providerOf: id => {
-        const location = read(root, id);
-        return location.ok ? location.provider : undefined;
+      target: id => {
+        const { folder, refusesDirectory } = target(id);
+        return { loginEmail: loginIn(folder), refusesDirectory };
       },
       profileId: profile.id, ownFolder: () => target(profile.id).folder,
       sessionMembership,
@@ -144,7 +141,7 @@ export function init(ctx: ModuleContext, options: ImportsDeps): ModuleHandle<und
       isAssistantSession: (id) => options.registry.isAssistantSession(id),
     });
     const ownHandlers = createImportHandlers({
-      sources: deps, log, profileId: profile.id, profiles: () => profile.store.list(), target, loginEmail, sessionMembership,
+      sources: deps, log, profileId: profile.id, profiles: () => profile.store.list(), target, loginEmail: id => loginIn(target(id).folder), sessionMembership,
       folderExists: id => tree.get(id)?.kind === 'folder',
       changed: (ids, wake) => {
         worker.changed(ids);

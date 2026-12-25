@@ -15,7 +15,8 @@ const TABLE_VERSION = 1;
 const STORED_VERSION = 2;
 
 /**
- * One row for each directory that an agent of the profile was able to write. The app adds rows and never deletes one.
+ * One row for each directory that an agent of the profile was able to write. A `lookup:` prefix marks a directory
+ * excluded from program lookup that grants no permission to follow links. The app adds rows and never deletes one.
  * The second version changes nothing in the database: `AgentWritableStore.finishStoredAdd` applies it once the rows of
  * the stored sessions are written, so a database that already has the table gets the add too, once.
  */

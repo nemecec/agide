@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -8,6 +8,7 @@ import { AssistantRegistry } from '../../core/assistant/index';
 import { notBuiltHandlers } from '../../core/commands/commandTable';
 import { CommandRegistry } from '../../core/commands/index';
 import { createAppEventBus } from '../../core/events/index';
+import { FileProfileStore, profilePaths } from '../../core/profile';
 import { projectFolderOf } from '../../core/session/projectFolder';
 import { caseInsensitiveVolume } from '../../core/isolation/caseProbe';
 import { PARENT_ENTRIES } from '../../core/import/types';
@@ -250,6 +251,7 @@ it('previews and queues the largest file across a capped source and a second bac
     const [row] = await commands.candidates(false);
     const selection = { items: [{ sessionId: id, sourceId: row!.sourceId }], targetProfileId: profile.id };
     const warnings = await commands.preview(selection);
+    profile.store.updateSettings(profile.id, { isolation: { provider: 'local' } });
     const job = await commands.run(selection, 'fork');
     const destination = join(target, 'projects', projectFolderOf(home), id + '.jsonl');
     expect.soft(row).toMatchObject({ sessionId: id, sourceId: sourceId(backup), otherSourceIds: [sourceId(second)], title: 'Largest', cwd: home, sizeBytes: 630 });
@@ -419,5 +421,74 @@ it('reads the session store again when the next queued job checks for a collisio
       expect.objectContaining({ state: 'imported' }), expect.objectContaining({ state: 'failed', error: 'already_in_target' }),
     ]));
     expect(list, 'one current list for each collision check').toHaveBeenCalledTimes(2);
+  } finally { off(); await handle.dispose?.(); log.close(); }
+});
+
+it.each(['srt', 'container', 'local'] as const)('wires directory refusal to the %s target and the app root', async provider => {
+  const f = await rig();
+  const nested = join(f.dir, 'nested');
+  const beside = join(f.deps.home, 'beside');
+  const link = join(beside, 'link');
+  mkdirSync(nested);
+  mkdirSync(beside);
+  symlinkSync(nested, link);
+  const store = new FileProfileStore({ root: f.dir, ownerId: 'target' });
+  const other = store.create({ id: 'target', name: 'Target', colour: '#ffffff', settings: { isolation: { provider } } });
+  let inputs: Parameters<typeof imports.importSources>[0] | undefined;
+  const ctx = { ...f.ctx, dataDir: profilePaths(f.dir, other.id).data, profile: { root: f.dir, id: other.id } };
+  const handle = imports.init(ctx, { ...f.deps, createSources: deps => {
+    inputs = deps;
+    return f.deps.createSources();
+  } });
+  try {
+    const refusal = (id: string, cwd: string) => inputs!.target(id).refusesDirectory(cwd);
+    expect(refusal(other.id, f.deps.home), 'above the app data').toBe(provider === 'local' ? undefined : 'holds');
+    for (const cwd of [f.dir, nested, link]) expect(refusal(other.id, cwd), cwd).toBe('inside');
+    expect(refusal(other.id, beside), 'beside the app data').toBeUndefined();
+    expect(refusal('missing', f.dir), 'inside the app data for a profile that cannot be read').toBe('inside');
+    expect(refusal('missing', f.deps.home), 'above the app data for a profile that cannot be read').toBeUndefined();
+    store.updateSettings(other.id, { isolation: { provider: 'local' } });
+    expect(refusal(other.id, f.dir), 'inside the app data after a change of the provider').toBe('inside');
+    expect(refusal(other.id, f.deps.home), 'above the app data after a change of the provider').toBeUndefined();
+  } finally { await handle.dispose?.(); }
+});
+
+it('refuses a queued directory when the target sandbox changes before the worker starts', async () => {
+  const f = await rig();
+  f.deps.fs.ensureDir(f.deps.home);
+  vi.mocked(f.sources.sources.scanner.candidateOf).mockResolvedValue({ candidate: { ...f.sources.candidate, cwd: f.deps.home }, file: { path: f.sources.file, size: 7 } });
+  const log = openImportLog(f.dir);
+  const [id] = log.enqueue([{ ...f.sources.row, targetProfile: f.deps.profile.id }]);
+  f.deps.profile.store.updateSettings(f.deps.profile.id, { isolation: { provider: 'srt' } });
+  const finished = Promise.withResolvers<void>();
+  const off = f.ctx.events.on('import.jobs_changed', () => {
+    if (log.byIds([id!])[0]?.state === 'failed') finished.resolve();
+  });
+  const handle = imports.init(f.ctx, f.deps);
+  try {
+    await finished.promise;
+    expect(log.byIds([id!])[0]).toMatchObject({ state: 'failed', error: 'folder_refused' });
+    expect(f.sources.fs.copyExclusive).not.toHaveBeenCalled();
+    expect(f.deps.createSessionWithLeaf).not.toHaveBeenCalled();
+  } finally { off(); await handle.dispose?.(); log.close(); }
+});
+
+it('refuses a queued directory inside the app data for a local target before copying', async () => {
+  const f = await rig();
+  f.deps.fs.ensureDir(f.dir);
+  vi.mocked(f.sources.sources.scanner.candidateOf).mockResolvedValue({ candidate: { ...f.sources.candidate, cwd: f.dir }, file: { path: f.sources.file, size: 7 } });
+  const log = openImportLog(f.dir);
+  const [id] = log.enqueue([{ ...f.sources.row, targetProfile: f.deps.profile.id }]);
+  f.deps.profile.store.updateSettings(f.deps.profile.id, { isolation: { provider: 'local' } });
+  const finished = Promise.withResolvers<void>();
+  const off = f.ctx.events.on('import.jobs_changed', () => {
+    if (log.byIds([id!])[0]?.state === 'failed') finished.resolve();
+  });
+  const handle = imports.init(f.ctx, f.deps);
+  try {
+    await finished.promise;
+    expect(log.byIds([id!])[0]).toMatchObject({ state: 'failed', error: 'folder_in_app_data' });
+    expect(f.sources.fs.copyExclusive).not.toHaveBeenCalled();
+    expect(f.deps.createSessionWithLeaf).not.toHaveBeenCalled();
   } finally { off(); await handle.dispose?.(); log.close(); }
 });

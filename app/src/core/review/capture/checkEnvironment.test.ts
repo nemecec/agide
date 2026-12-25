@@ -8,8 +8,11 @@ import { removeTempDirs, tempDir } from './gitFixtures';
 
 afterEach(() => removeTempDirs());
 
+/** An app root that no directory of these tests touches. */
+const appState = { root: '/nonexistent/app' };
+
 function input(patch: Partial<CheckEnvironmentInput> = {}): CheckEnvironmentInput {
-  return { provider: 'local', bashSandbox: false, profileEnv: { HOME: '/h' }, srt: { binary: '/nonexistent/srt', settingsDir: tempDir('srt-settings') }, ...patch };
+  return { provider: 'local', bashSandbox: false, profileEnv: { HOME: '/h' }, srt: { binary: '/nonexistent/srt', settingsDir: tempDir('srt-settings'), appState }, ...patch };
 }
 
 function fakeSrt(): string {
@@ -38,7 +41,7 @@ describe('resolveCheckEnvironment', () => {
   it('wraps the check in srt when the Bash sandbox is on and srt is installed', async () => {
     const binary = fakeSrt();
     const settingsDir = tempDir('srt-settings');
-    const resolved = resolveCheckEnvironment(input({ bashSandbox: true, srt: { binary, settingsDir } }));
+    const resolved = resolveCheckEnvironment(input({ bashSandbox: true, srt: { binary, settingsDir, appState } }));
     expect(resolved.kind, 'ready').toBe('ready');
     if (resolved.kind !== 'ready') return;
     expect(resolved.enforcesNetwork, 'srt enforces the network of the check').toBe(true);
@@ -49,19 +52,19 @@ describe('resolveCheckEnvironment', () => {
 
   it('limits the writes of the check to its checkout and its temporary directory, and its network to nothing', async () => {
     const settingsDir = tempDir('srt-settings');
-    const resolved = resolveCheckEnvironment(input({ bashSandbox: true, srt: { binary: fakeSrt(), settingsDir } }));
+    const resolved = resolveCheckEnvironment(input({ bashSandbox: true, srt: { binary: fakeSrt(), settingsDir, appState } }));
     if (resolved.kind !== 'ready') throw new Error('expected a ready environment');
     const checkout = tempDir('checkout');
     const scratch = tempDir('scratch');
     const command = await resolved.environment.toolCommand({ key: 'run-2', cwd: checkout, argv: ['pnpm', 'test'], env: {}, network: 'none', writeDirs: [scratch] });
     const settings = JSON.parse(readFileSync(command.args[1]!, 'utf8')) as { filesystem: { allowWrite: string[] }; network: { allowedDomains: string[] } };
-    expect(new Set(settings.filesystem.allowWrite), 'the checkout, the temporary directory and their resolved forms').toEqual(new Set([checkout, realpathSync(checkout), scratch, realpathSync(scratch)]));
+    expect(settings.filesystem.allowWrite, 'the real paths of the checkout and the temporary directory').toEqual([realpathSync(checkout), realpathSync(scratch)]);
     expect(settings.network.allowedDomains, 'no host is reachable').toEqual([]);
   });
 
   it('removes the settings file of a key when the run releases it', async () => {
     const settingsDir = tempDir('srt-settings');
-    const resolved = resolveCheckEnvironment(input({ bashSandbox: true, srt: { binary: fakeSrt(), settingsDir } }));
+    const resolved = resolveCheckEnvironment(input({ bashSandbox: true, srt: { binary: fakeSrt(), settingsDir, appState } }));
     if (resolved.kind !== 'ready') throw new Error('expected a ready environment');
     const command = await resolved.environment.toolCommand({ key: 'run-3', cwd: '/w/checkout', argv: ['true'], env: {}, network: 'none', writeDirs: [] });
     expect(existsSync(command.args[1]!), 'the settings file exists while the run lives').toBe(true);
@@ -72,7 +75,7 @@ describe('resolveCheckEnvironment', () => {
   it('does not run the check when the only srt lies in a directory the agents of the profile may write, and says so in a reason that names no path', () => {
     const bin = dirname(fakeSrt());
     const settingsDir = tempDir('srt-settings');
-    const resolve = (excluded: string[]) => resolveCheckEnvironment(input({ bashSandbox: true, srt: { binary: 'srt', settingsDir, hostTools: new HostTools({ appPath: bin, excluded: () => excluded, fixedDirectories: [] }) } }));
+    const resolve = (excluded: string[]) => resolveCheckEnvironment(input({ bashSandbox: true, srt: { binary: 'srt', settingsDir, appState, hostTools: new HostTools({ appPath: bin, excluded: () => excluded, fixedDirectories: [] }) } }));
     expect(resolve([bin]), 'an excluded directory').toEqual({ kind: 'unavailable', why: 'the sandbox runtime exists only in a directory that an agent may write' });
     expect(resolve([dirname(bin)]), 'a parent of it is excluded as well').toMatchObject({ kind: 'unavailable' });
     expect(resolve([join(bin, 'other')]).kind, 'a directory below it or beside it is not').toBe('ready');
@@ -81,7 +84,7 @@ describe('resolveCheckEnvironment', () => {
   it('looks a bare srt name up on the absolute entries of the PATH of the app, never on a relative or empty one', () => {
     const bin = dirname(fakeSrt());
     const settingsDir = tempDir('srt-settings');
-    const resolve = (appPath: string) => resolveCheckEnvironment(input({ bashSandbox: true, srt: { binary: 'srt', settingsDir, hostTools: new HostTools({ appPath, excluded: () => [], fixedDirectories: [] }) } })).kind;
+    const resolve = (appPath: string) => resolveCheckEnvironment(input({ bashSandbox: true, srt: { binary: 'srt', settingsDir, appState, hostTools: new HostTools({ appPath, excluded: () => [], fixedDirectories: [] }) } })).kind;
     expect(resolve(bin), 'an absolute entry').toBe('ready');
     expect(resolve(relative(process.cwd(), bin)), 'the same directory spelled relative to the working directory').toBe('unavailable');
     expect(resolve(`:${bin.slice(0, 0)}`), 'an empty entry only').toBe('unavailable');

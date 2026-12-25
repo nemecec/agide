@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { IMPORT_BATCH_MAX, type ImportCandidate, type ImportRow } from '../../../core/import/types';
-import { addSelection, batches, candidateQuery, eligible, canForget, canUseTarget, errorWords, jobsForPage, sameSessionAllowed, submission } from './model';
+import { addSelection, batches, candidateQuery, eligible, canForget, canUseTarget, errorWords, jobsForPage, refusals, sameSessionAllowed, submission } from './model';
 
 const candidate = (id: string, change: Partial<ImportCandidate> = {}): ImportCandidate => ({
   sourceId: 'source', sessionId: id, title: id, titleFrom: 'custom', cwd: '/work', cwdExists: true,
@@ -51,7 +51,7 @@ describe('import choices', () => {
 
   it('explains a changed source and gives a readable reason for each failure', () => {
     expect(errorWords('source_changed')).toContain('continues in Agide');
-    for (const code of ['not_found', 'folder_gone', 'already_in_target', 'too_large', 'link_refused', 'unavailable_target', 'invalid_id', 'copy_failed'] as const) {
+    for (const code of ['not_found', 'folder_gone', 'folder_refused', 'folder_in_app_data', 'already_in_target', 'too_large', 'link_refused', 'unavailable_target', 'invalid_id', 'copy_failed'] as const) {
       expect(errorWords(code)).toMatch(/^[A-Z][^_]+\.$/);
     }
   });
@@ -67,7 +67,7 @@ it('merges a newer job status with the history page and excludes unrequested job
 
 it('blocks a previously previewed batch until every selection has current history', () => {
   const state = {
-    selected: [candidate('selected')], sourceIds: ['source'], same: false, warnings: [], historyReady: false,
+    selected: [candidate('selected')], sourceIds: ['source'], same: false, warnings: [], refused: new Set<string>(), historyReady: false,
     previewReady: true, targetId: 'target', folderReady: true, question: undefined, armedQuestion: undefined,
   };
   expect(submission(state)).toMatchObject({ ids: [], blockedBy: 'history' });
@@ -77,10 +77,35 @@ it('blocks a previously previewed batch until every selection has current histor
 it.each(['pending', 'running', 'imported', 'failed', 'cancelled'] as const)('counts %s history for confirmation', state => {
   const decision = submission({
     selected: [candidate('selected', { imports: [{ at: 'today', targetProfileId: 'target', state }] })],
-    sourceIds: ['source'], same: false, warnings: [], historyReady: true, previewReady: true,
+    sourceIds: ['source'], same: false, warnings: [], refused: new Set<string>(), historyReady: true, previewReady: true,
     targetId: 'target', folderReady: true, question: undefined, armedQuestion: undefined,
   });
   const counted = state === 'pending' || state === 'running' || state === 'imported';
   expect(decision.earlier).toBe(counted ? 1 : 0);
   expect(decision.blockedBy).toBe(counted ? 'confirmation' : undefined);
+});
+
+it.each(['missing', 'refused'] as const)('leaves a session with a %s directory out of the submission', reason => {
+  const kept = candidate('kept');
+  const left = candidate('left');
+  const decision = submission({
+    selected: [left, kept], sourceIds: ['source'], same: false,
+    warnings: reason === 'missing' ? [{ sessionId: 'left', kind: 'folder_gone' }] : [],
+    refused: new Set(reason === 'refused' ? ['left'] : []), historyReady: true,
+    previewReady: true, targetId: 'target', folderReady: true, question: undefined, armedQuestion: undefined,
+  });
+  expect(decision.ids, 'submitted sessions').toEqual([{ sourceId: 'source', sessionId: 'kept' }]);
+  expect(decision.canSelect(left), 'the session can be selected').toBe(false);
+  expect(decision.missing.has('left'), 'the session counts as missing').toBe(reason === 'missing');
+});
+
+it('pairs each refused session with the warning that explains it', () => {
+  const [gone, wide] = ['folder_gone', 'wide_cwd'].map(kind => ({ sessionId: kind, kind, detail: 'why ' + kind }));
+  const rows = ['plain', 'folder_gone', 'wide_cwd'].map(id => candidate(id));
+  expect(refusals(rows, [gone!, wide!])).toEqual([{ row: rows[2], warning: wide }]);
+});
+
+it('names the remedy of a refused directory only when there is one', () => {
+  expect(errorWords('folder_refused'), 'a directory above the app data').toContain('Choose a target profile without a sandbox.');
+  expect(errorWords('folder_in_app_data'), 'a directory inside the app data').toMatch(/cannot be imported\.$/);
 });

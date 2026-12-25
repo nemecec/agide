@@ -1104,7 +1104,7 @@ async function checkBatchRetry(signal: AbortSignal) {
   const hook = await renderHook(() => {
     const [selected, setSelected] = useState<ImportCandidate[]>(initial);
     return useImport(target, queued, fail, { selected, setSelected,
-      sourceIds: sourceNames, historyReady: true, isCurrent: () => true, first, removeMissing: vi.fn() });
+      sourceIds: sourceNames, historyReady: true, isCurrent: () => true, first, leaveOut: vi.fn() });
   });
   async function press() {
     signal.throwIfAborted();

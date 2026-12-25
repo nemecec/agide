@@ -7,6 +7,7 @@ import { AgentWritableStore } from './agentWritableStore';
 import { ContainerProvider } from './ContainerProvider';
 import { buildIsolatingProvider, createIsolationProviders, type ProviderSetup } from './defaultProviders';
 import { HostTools, INCOMPLETE_CAUSE, INCOMPLETE_FIX, INCOMPLETE_LAUNCH } from './hostTools';
+import { checkDirectories } from './launchDirectories';
 import { LocalProvider } from './LocalProvider';
 import { createProfileHostTools } from './profileHostTools';
 import { readIsolationOptions } from './providerOptions';
@@ -85,9 +86,9 @@ const toolsOver = (registry: AgentWritableRegistry, fixedDirectories: readonly s
   new HostTools({ appPath, fixedDirectories, excluded: () => registry.directories(), recorded: (paths) => registry.recordedHolding(paths), complete: () => registry.complete(), reset: () => registry.resetCommand() });
 
 const srtOver = (registry: AgentWritableRegistry, extra: Partial<ConstructorParameters<typeof SrtProvider>[0]> = {}): SrtProvider =>
-  new SrtProvider({ sessionFilesDir: join(dir, 'sessions'), srtBinary: 'srt', settingsDir: join(dir, 'srt'), claudeBinary: 'claude', hostTools: toolsOver(registry), writable: registry, ...extra });
+  new SrtProvider({ sessionFilesDir: join(dir, 'sessions'), srtBinary: 'srt', settingsDir: join(dir, 'srt'), appState: { root: '/nonexistent/app' }, claudeBinary: 'claude', hostTools: toolsOver(registry), writable: registry, ...extra });
 const containerOver = (registry: AgentWritableRegistry, extra: Partial<ConstructorParameters<typeof ContainerProvider>[0]> = {}): ContainerProvider =>
-  new ContainerProvider({ sessionFilesDir: join(dir, 'sessions'), dockerBinary: 'docker', image: 'agide-fake-image:0', claudeConfigDir: join(dir, 'claude'), user: '1:1', hostTools: toolsOver(registry), writable: registry, ...extra });
+  new ContainerProvider({ sessionFilesDir: join(dir, 'sessions'), dockerBinary: 'docker', image: 'agide-fake-image:0', claudeConfigDir: join(dir, 'claude'), appState: { root: '/nonexistent/app' }, user: '1:1', hostTools: toolsOver(registry), writable: registry, ...extra });
 const localOver = (registry: AgentWritableRegistry, bashSandbox: () => boolean, extra: Partial<ConstructorParameters<typeof LocalProvider>[0]> = {}): LocalProvider =>
   new LocalProvider({ sessionFilesDir: join(dir, 'local-sessions'), claudeBinary: 'claude', hostTools: toolsOver(registry), writable: registry, bashSandbox, ...extra });
 
@@ -105,7 +106,7 @@ describe('a launch whose row cannot be written', () => {
       state.failing.record = true;
       registry.add(['/w/lazy']);
       state.failing.record = false;
-      registry.addForLaunch(['/w/launch']);
+      registry.addForLaunch(checkDirectories(['/w/launch']));
       expect(state.rows, 'the launch directory and the one that waited for the retry are both written').toEqual(expect.arrayContaining(['/w/launch', '/w/lazy']));
     } finally {
       warn.mockRestore();
@@ -122,7 +123,7 @@ describe('a launch whose row cannot be written', () => {
       state.failing.record = true;
       let failure: unknown;
       try {
-        registry.addForLaunch(['/w/launch']);
+        registry.addForLaunch(checkDirectories(['/w/launch']));
       } catch (error) {
         failure = error;
       }
@@ -134,7 +135,7 @@ describe('a launch whose row cannot be written', () => {
       now += MEMORY_RETRY_MS;
       registry.directories();
       expect(state.rows, 'no row for the refused launch, also after the database works again').not.toContain('/w/launch');
-      registry.addForLaunch(['/w/launch']);
+      registry.addForLaunch(checkDirectories(['/w/launch']));
       expect(state.rows, 'the same launch goes ahead once the database works').toContain('/w/launch');
     } finally {
       warn.mockRestore();
@@ -149,7 +150,7 @@ describe('a launch whose row cannot be written', () => {
       const registry = new AgentWritableRegistry(sourceOf, memory, () => 1_000);
       let failure: unknown;
       try {
-        registry.addForLaunch(['/w/launch']);
+        registry.addForLaunch(checkDirectories(['/w/launch']));
       } catch (error) {
         failure = error;
       }
@@ -171,7 +172,7 @@ describe('a launch whose row cannot be written', () => {
       const registry = new AgentWritableRegistry(sourceOf, memory, () => now);
       state.failing.record = true;
       registry.add(['/w/lazy']);
-      expect(() => registry.addForLaunch(['/w/launch']), 'the write fails').toThrow(UNRECORDED_LAUNCH);
+      expect(() => registry.addForLaunch(checkDirectories(['/w/launch'])), 'the write fails').toThrow(UNRECORDED_LAUNCH);
       state.failing.record = false;
       now += MEMORY_RETRY_MS;
       registry.directories();
@@ -190,7 +191,7 @@ describe('a launch whose row cannot be written', () => {
       const registry = new AgentWritableRegistry(sourceOf, memory, () => 1_000);
       state.failing.load = false;
       state.failing.record = true;
-      expect(() => registry.addForLaunch(['/w/launch']), 'the write fails').toThrow(UNRECORDED_LAUNCH);
+      expect(() => registry.addForLaunch(checkDirectories(['/w/launch'])), 'the write fails').toThrow(UNRECORDED_LAUNCH);
       expect([registry.complete(), registry.directories().includes('/w/stored'), registry.directories().includes('/w/launch')], 'read, the stored row is in the set and the refused directory is not').toEqual([true, true, false]);
     } finally {
       warn.mockRestore();
@@ -206,7 +207,7 @@ describe('a launch whose row cannot be written', () => {
       state.failing.record = false;
       registry.directories();
       state.failing.record = true;
-      expect(() => registry.addForLaunch(['/w/below/launch']), 'nothing to write').not.toThrow();
+      expect(() => registry.addForLaunch(checkDirectories(['/w/below/launch'])), 'nothing to write').not.toThrow();
     } finally {
       warn.mockRestore();
     }
@@ -336,6 +337,7 @@ describe('the programs a launch may not hold the only copy of, for each provider
         sessionFilesDir: join(dir, 'sessions'),
         dataDir: join(dir, 'data'),
         options: () => ({ srtBinary: 'srt', dockerBinary: 'docker' }),
+        appState: { root: '/nonexistent/app' },
         bashSandbox: () => true,
         host: { tools: toolsOver(registry), writable: registry },
       };
@@ -440,8 +442,8 @@ describe('a table that stays unreadable', () => {
       expect(writable.complete(), 'the table cannot be read').toBe(false);
       const command = `sqlite3 '${join(dir, 'app.db')}' 'DROP TABLE agent_writable_directories'`;
       const host = { hostTools: tools, writable };
-      const srt = await new SrtProvider({ sessionFilesDir: join(dir, 'sessions'), srtBinary: 'agide-no-such-srt', settingsDir: join(dir, 'srt'), claudeBinary: '/bin/sh', ...host }).check();
-      const container = await new ContainerProvider({ sessionFilesDir: join(dir, 'container'), dockerBinary: 'agide-no-such-docker', image: 'i', claudeConfigDir: join(dir, 'claude'), user: '1:1', ...host }).check();
+      const srt = await new SrtProvider({ sessionFilesDir: join(dir, 'sessions'), srtBinary: 'agide-no-such-srt', settingsDir: join(dir, 'srt'), appState: { root: '/nonexistent/app' }, claudeBinary: '/bin/sh', ...host }).check();
+      const container = await new ContainerProvider({ sessionFilesDir: join(dir, 'container'), dockerBinary: 'agide-no-such-docker', image: 'i', claudeConfigDir: join(dir, 'claude'), appState: { root: '/nonexistent/app' }, user: '1:1', ...host }).check();
       const local = await new LocalProvider({ sessionFilesDir: join(dir, 'local'), claudeBinary: 'agide-no-such-claude', hostTools: tools, writable, bashSandbox: () => true }).check();
       for (const [name, status] of [['srt', srt], ['container', container], ['local', local]] as const) {
         const fix = status.ok ? '' : (status.fix ?? '');

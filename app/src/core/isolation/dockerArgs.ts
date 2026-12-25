@@ -18,7 +18,10 @@ export function containerName(sessionId: string): string {
 }
 
 export interface Mount {
+  /** The absolute path in the container, which is the path that the host has for it. */
   readonly hostPath: string;
+  /** What is mounted there: the real path of `hostPath` when the app followed it. Defaults to `hostPath`. */
+  readonly source?: string;
   readonly readOnly: boolean;
 }
 
@@ -58,8 +61,9 @@ export function containerEnvNames(profile: ProfileLaunchSpec, launchEnv: Readonl
 
 /** `--mount` value of a bind mount at the same absolute path. A path with a comma or a line break would add or end an option. */
 export function mountSpec(mount: Mount): string {
-  if (/[,\n\r\0]/.test(mount.hostPath)) throw new Error(`a mount path cannot contain a comma or a line break: ${JSON.stringify(mount.hostPath)}`);
-  return `type=bind,src=${mount.hostPath},dst=${mount.hostPath}${mount.readOnly ? ',readonly' : ''}`;
+  const { hostPath, source = hostPath } = mount;
+  for (const path of [hostPath, source]) if (/[,\n\r\0]/.test(path)) throw new Error(`a mount path cannot contain a comma or a line break: ${JSON.stringify(path)}`);
+  return `type=bind,src=${source},dst=${hostPath}${mount.readOnly ? ',readonly' : ''}`;
 }
 
 /** Arguments of `docker run` for one launch (0029, container table). */

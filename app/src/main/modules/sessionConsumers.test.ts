@@ -28,10 +28,12 @@ vi.mock('node-pty', () => ({
 }));
 
 let dir: string;
+let work: string;
 let app: AppModules;
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'session-consumers-'));
+  work = mkdtempSync(join(tmpdir(), 'session-consumers-work-'));
   vi.stubEnv('HOME', dir);
   vi.stubEnv('AGIDE_CLAUDE_BIN', process.execPath);
   vi.stubEnv('CLAUDE_CONFIG_DIR', join(dir, 'config'));
@@ -46,14 +48,14 @@ afterEach(async () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
   } finally {
-    removeTrees(dir);
+    removeTrees(dir, work);
   }
 });
 
 it('registers the folder-trust watch when the adopted session resumes', async () => {
   const watch = vi.spyOn(TrustAutomation.prototype, 'watch');
   const folder = app.services.tree.createFolder({ title: 'Workspace' });
-  const session = app.services.sessions.adopt({ id: 'copy', title: 'Imported', folderId: folder.id, cwd: dir });
+  const session = app.services.sessions.adopt({ id: 'copy', title: 'Imported', folderId: folder.id, cwd: work });
   expect(watch).not.toHaveBeenCalled();
   await app.services.sessions.resume(session.id);
   expect(watch.mock.calls.map(([id]) => id)).toEqual([session.id]);
