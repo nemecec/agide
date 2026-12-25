@@ -247,8 +247,14 @@ export async function init(
           // A session is scoped to a folder; a leaf at the top level has none.
           mcp.revoke(node.surfaceId);
         } else {
-          sessions.setFolder(node.surfaceId, node.parentId);
-          rescope(mcp, node.surfaceId, node.parentId);
+          try {
+            sessions.setFolder(node.surfaceId, node.parentId);
+            mcp.rescope(node.surfaceId, node.parentId);
+          } catch (error) {
+            // A session never keeps the grant of a folder that its leaf left.
+            mcp.revoke(node.surfaceId);
+            logError(error);
+          }
         }
       }
     }),
@@ -522,15 +528,6 @@ function mcpConfig(mcp: AppMcpServer, session: SessionInfo, leaf: TreeNode | und
   } catch (error) {
     console.warn(`session ${session.id} starts without the app MCP server:`, error);
     return undefined;
-  }
-}
-
-function rescope(mcp: AppMcpServer, sessionId: string, folderId: string): void {
-  try {
-    mcp.rescope(sessionId, folderId);
-  } catch (error) {
-    mcp.revoke(sessionId);
-    logError(error);
   }
 }
 

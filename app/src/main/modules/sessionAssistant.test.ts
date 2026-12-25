@@ -11,6 +11,7 @@ import { InMemoryHookEndpoint } from '../../core/hooks/index';
 import { FakeProvider } from '../../core/isolation/FakeProvider';
 import { IsolationProviders } from '../../core/isolation/providerRegistry';
 import { HttpAppMcpServer } from '../../core/mcp/HttpAppMcpServer';
+import { SqliteSessionStore } from '../../core/session/index';
 import { LaunchContributors } from '../../core/session/launchContributions';
 import { openStore } from '../../core/store/index';
 import { SqliteTreeService, TreeSealedError } from '../../core/tree/index';
@@ -34,7 +35,8 @@ vi.mock('node-pty', () => pty);
 /** The exits of the processes that run. */
 const running = new Set<() => void>();
 
-async function start() {
+/** With `listen` the app MCP server listens, so a launch gives its session a grant. */
+async function start({ listen = false } = {}) {
   const db = openStore(join(dir, 'test.db'));
   const ctx = { db, commands: new CommandRegistry(), events: createAppEventBus(), dataDir: dir };
   const profile = await profileModule.init(ctx);
@@ -45,12 +47,13 @@ async function start() {
   const hooks = new InMemoryHookEndpoint();
   const approvals = new HeldApprovalBroker({ endpoint: hooks, waitMinutes: () => 1 });
   const mcp = new HttpAppMcpServer(ctx.commands, { folderRefused: (_sessionId, folderId) => tree.get(folderId)?.sealedBy === 'assistant' });
-  vi.spyOn(mcp, 'start').mockResolvedValue({ port: 4321 });
+  if (!listen) vi.spyOn(mcp, 'start').mockResolvedValue({ port: 4321 });
   profile.service.store.updateSettings(profile.service.id, { hooks: { transport: 'inbox-dir' } } as never);
   const handle = await init(ctx, { tree, mcp, hooks, approvals, profile: profile.service, permissions: permissions.service, launch, registry });
   close = async () => {
     for (const exit of [...running]) exit();
     await handle.dispose?.();
+    await mcp.stop();
     approvals.dispose();
     await permissions.dispose?.();
     await profile.dispose?.();
@@ -118,17 +121,48 @@ async function rigWith(kind: SessionCase) {
   return { ...rig, folderId };
 }
 
-it('revokes the grant when a moved session leaf cannot be rescoped', async () => {
-  const { handle, tree, db, mcp } = await start();
-  const source = tree.createFolder({ title: 'Source' }).id;
-  const target = tree.createFolder({ title: 'Assistant' }).id;
-  await handle.service.create({ id: 'ordinary', folderId: source, cwd: work });
-  const leaf = tree.createLeaf({ title: 'Session', parentId: source, surfaceType: 'claude-session', surfaceId: 'ordinary' });
-  mcp.grant('ordinary', source);
-  db.prepare("UPDATE tree_nodes SET sealed_by = 'assistant' WHERE id = ?").run(target);
-  tree.move(leaf.id, { parentId: target });
-  expect(handle.service.get('ordinary')?.folderId, 'the session follows its leaf').toBe(target);
-  expect(() => mcp.configFor('ordinary'), 'the grant of the folder it left is revoked').toThrow();
+describe('the grant of a session whose leaf moves', () => {
+  async function movableRig() {
+    const rig = await start({ listen: true });
+    const source = rig.tree.createFolder({ title: 'Source' }).id;
+    const target = rig.tree.createFolder({ title: 'Target' }).id;
+    await rig.handle.service.create({ id: 'ordinary', folderId: source, cwd: work });
+    const leaf = rig.tree.createLeaf({ title: 'Session', parentId: source, surfaceType: 'claude-session', surfaceId: 'ordinary' });
+    expect(() => rig.mcp.configFor('ordinary'), 'the launch gave the session a grant').not.toThrow();
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    return { ...rig, leafId: leaf.id, target, logged };
+  }
+
+  it('goes with the leaf into another folder', async () => {
+    const { handle, tree, mcp, leafId, target, logged } = await movableRig();
+    const rescope = vi.spyOn(mcp, 'rescope');
+    tree.move(leafId, { parentId: target });
+    expect(handle.service.get('ordinary')?.folderId, 'the session follows its leaf').toBe(target);
+    expect(rescope.mock.calls, 'the grant gets the folder of the leaf').toEqual([['ordinary', target]]);
+    expect(() => mcp.configFor('ordinary'), 'the session keeps its grant').not.toThrow();
+    expect(logged, 'nothing fails').not.toHaveBeenCalled();
+  });
+
+  it('is revoked when the new folder is sealed', async () => {
+    const { handle, tree, db, mcp, leafId, target, logged } = await movableRig();
+    db.prepare("UPDATE tree_nodes SET sealed_by = 'assistant' WHERE id = ?").run(target);
+    tree.move(leafId, { parentId: target });
+    expect(handle.service.get('ordinary')?.folderId, 'the session follows its leaf').toBe(target);
+    expect(() => mcp.configFor('ordinary'), 'the grant of the folder it left is gone').toThrow('has no grant');
+    expect(logged, 'the refusal is logged').toHaveBeenCalledTimes(1);
+  });
+
+  it('is revoked when the new folder of the session cannot be stored', async () => {
+    const { tree, mcp, leafId, target, logged } = await movableRig();
+    const failure = new Error('the disk is full');
+    vi.spyOn(SqliteSessionStore.prototype, 'save').mockImplementationOnce(() => {
+      throw failure;
+    });
+    tree.move(leafId, { parentId: target });
+    expect(tree.get(leafId)?.parentId, 'the leaf is in the new folder').toBe(target);
+    expect(() => mcp.configFor('ordinary'), 'the grant of the folder it left is gone').toThrow('has no grant');
+    expect(logged.mock.calls, 'the failure is logged').toEqual([[failure]]);
+  });
 });
 
 describe('commands on a session of the assistant', () => {
