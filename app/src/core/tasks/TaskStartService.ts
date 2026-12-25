@@ -37,6 +37,7 @@ const TITLE_CAP = 80;
 export interface TaskStartDeps {
   readonly tree: TreeService;
   readonly sessions: Pick<SessionService, 'get' | 'list'>;
+  readonly folderOf?: (sessionId: string) => string | undefined;
   readonly commands: CommandRegistry;
   readonly inbox: InboxService;
   readonly browser: BrowserTabOpener;
@@ -91,19 +92,26 @@ export class TaskStartService implements TaskStarter {
     this.spawnContext = context;
   }
 
-  async start(input: TaskStartInput, caller: Caller): Promise<TaskStartResult> {
+  async start(input: TaskStartInput, caller: Caller, signal?: AbortSignal): Promise<TaskStartResult> {
+    signal?.throwIfAborted();
     const source = parseTaskSource(input.source);
     const agent = caller.kind === 'mcp' ? this.agentContext(caller, input) : undefined;
-    if (agent === undefined) return this.run(input, caller, source, undefined);
+    if (agent === undefined) return this.run(input, caller, source, undefined, signal);
     this.pendingAgentStarts++;
-    try {
-      return await this.run(input, caller, source, agent);
-    } finally {
+    let reserved = true;
+    const release = () => {
+      if (!reserved) return;
+      reserved = false;
       this.pendingAgentStarts--;
+    };
+    try {
+      return await this.run(input, caller, source, agent, signal, release);
+    } finally {
+      release();
     }
   }
 
-  private async run(input: TaskStartInput, caller: Caller, source: TaskSource, agent: AgentStart | undefined): Promise<TaskStartResult> {
+  private async run(input: TaskStartInput, caller: Caller, source: TaskSource, agent: AgentStart | undefined, signal?: AbortSignal, release?: () => void): Promise<TaskStartResult> {
     const { tree, directories, store, commands } = this.deps;
     const parentId = input.parentFolderId ?? (caller.kind === 'mcp' ? caller.folderId : null);
     if (parentId !== null) {
@@ -113,6 +121,8 @@ export class TaskStartService implements TaskStarter {
     requireInScope(tree, caller, parentId);
 
     const plan = await this.plan(source, input);
+    signal?.throwIfAborted();
+    if (caller.kind === 'mcp') agent = this.agentContext(caller, { ...input, parentFolderId: parentId! }, 1);
     const titleSource = startTitleSource(source, caller);
     const folder: FolderNode = tree.createFolder({ title: plan.title, titleSource, parentId });
     let worktree: Awaited<ReturnType<GitWorkingDirectoryManager['createWorktree']>> | undefined;
@@ -157,6 +167,11 @@ export class TaskStartService implements TaskStarter {
         ...(agent === undefined ? {} : { starterSessionId: agent.sessionId }),
       });
 
+      signal?.throwIfAborted();
+      if (caller.kind === 'mcp') {
+        agent = this.agentContext(caller, { ...input, parentFolderId: parentId! }, 1);
+        requireInScope(tree, { ...caller, folderId: this.callerFolder(caller) }, folder.id);
+      }
       const created = await commands.invoke(
         'session_create',
         {
@@ -169,7 +184,9 @@ export class TaskStartService implements TaskStarter {
           ...(input.confirmBypassPermissions === undefined ? {} : { confirmBypassPermissions: input.confirmBypassPermissions }),
         },
         { kind: 'ui' },
+        signal,
       );
+      signal?.throwIfAborted();
       if (!created.ok) throw new TaskStartError('not_allowed', created.error.message);
       const { sessionId, leafId } = created.value as { sessionId: string; leafId: string };
       const session = this.deps.sessions.get(sessionId);
@@ -185,6 +202,7 @@ export class TaskStartService implements TaskStarter {
         createdAt: (this.deps.now ?? (() => new Date()))().toISOString(),
       };
       store.insert(record, agent === undefined ? { kind: 'user' } : { kind: 'agent', sessionId: agent.sessionId, spawnDepth: agent.spawnDepth });
+      release?.();
       if (source.kind !== 'prompt' && this.deps.labels) {
         const instruction = input.instruction?.trim() || DEFAULT_INSTRUCTION[source.kind];
         const review = source.kind === 'pull-request' && instruction === DEFAULT_INSTRUCTION['pull-request'];
@@ -199,7 +217,7 @@ export class TaskStartService implements TaskStarter {
       this.deps.emit({ type: 'tasks.started', record });
       return { folderId: folder.id, sessionId, leafId, ...(worktree === undefined ? {} : { worktreePath: worktree.path, branch: worktree.branch }) };
     } catch (error) {
-      tree.remove(folder.id);
+      if (tree.get(folder.id)) tree.remove(folder.id);
       rmSync(this.deps.sourceDir(folder.id), { recursive: true, force: true });
       if (worktree !== undefined && plan.repoRoot !== undefined) {
         // The worktree and its branch were made by this start, so nothing of the user's is lost.
@@ -210,10 +228,14 @@ export class TaskStartService implements TaskStarter {
   }
 
   /** What an agent may start (0028 section 13). */
-  private agentContext(caller: Extract<Caller, { kind: 'mcp' }>, input: TaskStartInput): AgentStart {
+  private agentContext(caller: Extract<Caller, { kind: 'mcp' }>, input: TaskStartInput, ownReservation = 0): AgentStart {
     const { sessions, store, inbox, tree } = this.deps;
     const callerSession = sessions.get(caller.sessionId);
-    const callerMode = callerSession?.permissionMode ?? 'default';
+    if (callerSession === undefined || callerSession.status === 'exited') throw new TaskStartError('not_allowed', 'the caller session must be live');
+    const parentId = input.parentFolderId ?? caller.folderId;
+    if (tree.get(parentId)?.kind !== 'folder') throw new TaskStartError('invalid_source', `${parentId} is not a folder`);
+    requireInScope(tree, { ...caller, folderId: this.callerFolder(caller) }, parentId);
+    const callerMode = callerSession.permissionMode;
     if (input.confirmBypassPermissions === true || input.permissionMode === 'bypassPermissions') {
       throw new TaskStartError('not_allowed', 'an agent cannot start a session in bypassPermissions mode');
     }
@@ -227,7 +249,7 @@ export class TaskStartService implements TaskStarter {
     const live = store.agentSessionIds().filter((id) => sessions.get(id)?.status !== undefined && sessions.get(id)?.status !== 'exited').length;
     const cap = this.deps.appStarted?.cap() ?? this.deps.agentCap ?? AGENT_START_CAP;
     const others = this.deps.appStarted?.otherLive() ?? 0;
-    if (live + others + this.pendingAgentStarts >= cap) {
+    if (live + others + this.pendingAgentStarts - ownReservation >= cap) {
       if (tree.get(caller.folderId)) {
         inbox.post({
           folderId: caller.folderId,
@@ -245,6 +267,14 @@ export class TaskStartService implements TaskStarter {
     // A session below a swarm agent keeps counting up, so a hop through task_start does not reset the depth.
     const callerDepth = this.spawnContext(caller.sessionId)?.depth ?? store.depthOf(caller.sessionId);
     return { sessionId: caller.sessionId, sessionTitle: callerSession?.title ?? 'unknown', mode, spawnDepth: callerDepth > 0 ? callerDepth + 1 : 0 };
+  }
+
+  /** The present folder of the calling session; the assistant's launch names the folder that the user approved (0054 section 3.4). */
+  private callerFolder({ sessionId, folderId: named, toolSet }: Extract<Caller, { kind: 'mcp' }>): string {
+    if (toolSet === 'assistant') return named;
+    const folderId = this.deps.folderOf ? this.deps.folderOf(sessionId) : this.deps.sessions.get(sessionId)?.folderId;
+    if (folderId === undefined) throw new TaskStartError('not_allowed', 'the caller session must have a folder');
+    return folderId;
   }
 
   private async plan(source: TaskSource, input: TaskStartInput): Promise<Plan> {

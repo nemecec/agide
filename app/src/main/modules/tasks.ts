@@ -42,6 +42,7 @@ export function init(
   deps: {
     tree: TreeService;
     sessions: SessionService;
+    folderOf: (sessionId: string) => string | undefined;
     profile: ProfileService;
     permissions: PermissionService;
     inbox: InboxService;
@@ -62,6 +63,7 @@ export function init(
   const starter = new TaskStartService({
     tree,
     sessions,
+    folderOf: deps.folderOf,
     commands: ctx.commands,
     inbox,
     browser: deps.browser,
@@ -85,9 +87,9 @@ export function init(
     ctx.events.emit({ type: 'tasks.trust_changed', sessionId, state });
     const session = sessions.get(sessionId);
     if (state === 'user_input' || state === 'needs_user') {
-      if (session !== undefined && tree.get(session.folderId)) {
+      if (session !== undefined) {
         inbox.post({
-          folderId: session.folderId,
+          folderId: deps.folderOf(sessionId) ?? null,
           kind: 'input',
           urgency: 'high',
           source: 'app',
@@ -160,9 +162,9 @@ export function init(
       input: taskStartInputSchema,
       ui: { menu: 'tree-node', accelerator: 'CmdOrCtrl+Shift+N' },
       mcp: true,
-      run: async (input, { caller }) => {
+      run: async (input, { caller, signal }) => {
         try {
-          return await starter.start(input, caller);
+          return await starter.start(input, caller, signal);
         } catch (error) {
           return fail(error);
         }

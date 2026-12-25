@@ -125,22 +125,24 @@ export function createNoteHandlers(deps: NoteHandlerDeps): NoteCommandHandlers {
     const note = scoped(caller, noteId);
     const agent = noteCaller(caller) as AgentCaller;
     const target = targetOf(note);
-    const apply = note.agentWrites === 'apply' || broker.check(caller.sessionId, 'note.change', target) === 'allow';
-    const readGranted = change.kind === 'edit' && note.observe === 'off' && broker.check(caller.sessionId, 'note.read', target) === 'allow';
-    const result = await notes.change(note.id, change, agent, apply ? 'apply' : 'propose', { readGranted });
+    const how = (): 'apply' | 'propose' => notes.get(note.id)?.agentWrites === 'apply' || broker.check(caller.sessionId, 'note.change', target) === 'allow' ? 'apply' : 'propose';
+    const readGranted = (): boolean => broker.check(caller.sessionId, 'note.read', target) === 'allow';
+    const result = await notes.change(note.id, change, agent, how, { readGranted });
     if (result.status === 'applied') {
       return { status: 'applied', revision: result.revision, proposalId: result.proposalId, ...(change.kind === 'edit' ? { rebased: result.rebased } : {}) };
     }
-    const open = access.openChangeRequest(caller.sessionId, note.id);
-    if (open !== undefined) notes.attachRequest([result.proposalId], open);
     let outcome: AppliedResult | AccessCallResult;
     try {
-      outcome = await broker.request<AppliedResult>(caller, 'note.change', target, { noteId: note.id }, ctx.signal ?? new AbortController().signal);
+      outcome = await broker.request<AppliedResult>(caller, 'note.change', target, { noteId: note.id, proposalId: result.proposalId }, ctx.signal ?? new AbortController().signal);
     } catch (error) {
       // No request carries the proposal, so nobody could decide on it: it must not stay pending.
       await notes.decide([result.proposalId], 'reject', notes.get(note.id)?.revision ?? note.revision).catch(() => undefined);
       throw error;
     }
+    const proposal = notes.proposal(result.proposalId);
+    if (isAccessResult(outcome) && proposal?.state === 'accepted') return { status: 'applied', revision: proposal.appliedRevision, proposalId: proposal.id, proposalIds: [proposal.id] };
+    if (isAccessResult(outcome) && outcome.access === 'denied') return outcome;
+    if (proposal?.state === 'rejected' || proposal?.state === 'stale') return { access: 'denied', requestId: proposal.requestId, reason: proposal.state === 'rejected' ? 'user' : 'stale' };
     if (isAccessResult(outcome)) return outcome;
     const { status, revision, rebased } = outcome;
     return { status, revision, proposalId: result.proposalId, proposalIds: outcome.proposalIds, ...(change.kind === 'edit' ? { rebased } : {}), ...(outcome.staleProposalIds === undefined ? {} : { staleProposalIds: outcome.staleProposalIds }) };
@@ -205,12 +207,16 @@ export function createNoteHandlers(deps: NoteHandlerDeps): NoteCommandHandlers {
 
     note_decide_proposal: (input) =>
       guarded(async () => {
-        const decided = await notes.decide(input.proposalIds, input.decision, input.expectedRevision);
-        const requestIds = notes
-          .proposals(decided.id)
-          .filter((proposal) => input.proposalIds.includes(proposal.id))
-          .flatMap((proposal) => (proposal.requestId === undefined ? [] : [proposal.requestId]));
-        await access.settleRequests(decided.id, requestIds);
+        const settle = (): Promise<void> => access.settleRequests(input.proposalIds.flatMap((id) => notes.proposal(id)?.requestId ?? []));
+        let decided: Note;
+        try {
+          decided = await notes.decide(input.proposalIds, input.decision, input.expectedRevision);
+        } catch (error) {
+          // The changes before the one that failed are decided, and so is that one.
+          await settle().catch(() => undefined);
+          throw error;
+        }
+        await settle();
         return decided;
       }),
 

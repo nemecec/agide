@@ -81,6 +81,7 @@ export async function taintRig() {
   };
   const folder = tree.createFolder({ title: 'Agent work', titleSource: 'user' });
   const agent = { kind: 'mcp', sessionId: 'agent-session', folderId: folder.id } as const;
+  await sessions.create({ id: agent.sessionId, folderId: folder.id, cwd: dir });
   const channels = new Map<string, () => unknown>();
   const nodeChannel = (name: string, id: string) => channels.set(name, () => tree.get(id));
   await call('ui_rename_node', { nodeId: folder.id, title: TAINT }, agent);

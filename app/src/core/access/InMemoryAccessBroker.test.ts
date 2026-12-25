@@ -14,8 +14,11 @@ describeAccessBrokerContract('InMemoryAccessBroker', (related) => {
   const leaf = tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
   const settings = { waitSeconds: 115, requestHours: 24 };
   const ended = new Set<string>();
+  const options = { folderOf: undefined as ((sessionId: string) => string | undefined) | undefined };
   const broker = new InMemoryAccessBroker({
+    get folderOf() { return options.folderOf; },
     inbox,
+    inScope: (target, folderId) => tree.isWithin(target.nodeId, folderId),
     delivery,
     settings: () => settings,
     sessionTitle: (sessionId) => `Build ${sessionId}`,
@@ -24,6 +27,7 @@ describeAccessBrokerContract('InMemoryAccessBroker', (related) => {
   });
   return {
     broker,
+    setFolderResolver: (resolve) => { options.folderOf = resolve; },
     inbox,
     delivery,
     sessions,

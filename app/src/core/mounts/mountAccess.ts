@@ -118,11 +118,13 @@ export function createMountAccessHandlers(deps: MountToolDeps): { readonly read:
 
   const read: AccessActionHandler = {
     action: 'mount.read',
+    readAvailable: (target) => deps.mounts.get(target.id)?.agentAccess === 'read',
     offered: () => ['once', 'session', 'always'],
     itemText: (input) => (input['tool'] === 'mount_list_dir' ? ACCESS_LIST_ITEM_TEXT : undefined),
     detail: (request) => Promise.resolve({ targetTitle: deps.mounts.get(request.target.id)?.title ?? '', path: accessPathOf(request.target) }),
-    perform: async (request) => {
-      const input = readInput(request);
+    perform: async (request, _expected, folderId) => {
+      const stored = readInput(request);
+      const input = { ...stored, folderId: folderId ?? stored.folderId };
       requireMount(deps, request);
       const caller = { kind: 'agent' as const, sessionId: request.sessionId, folderId: input.folderId };
       try {

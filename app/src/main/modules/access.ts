@@ -17,6 +17,7 @@ export interface AccessDeps {
   readonly delivery: NoticeDelivery;
   /** The tree for the broker's own folder check before each action runs; the owners check the folder as well. */
   readonly tree?: TreeService;
+  readonly folderOf?: (sessionId: SessionId) => string | undefined;
   /**
    * Whether the requester started the task session. The relation of a message to a task session reads it; the coordination
    * module, which knows who started a session, supplies it. Without it no message to a task session is related.
@@ -41,6 +42,7 @@ export function createAccessBroker(db: Database, deps: AccessDeps): SqliteAccess
   const { inbox, sessions, profile, delivery, tree, startedTask = () => false } = deps;
   return new SqliteAccessBroker({
     db,
+    ...(deps.folderOf === undefined ? {} : { folderOf: deps.folderOf }),
     inbox,
     delivery,
     settings: () => resolveAccessSettings(profile.settings().access),

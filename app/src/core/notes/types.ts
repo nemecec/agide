@@ -261,9 +261,9 @@ export interface NoteService {
    * An agent's append or edit. `how` comes from the command: `apply` under `agentWrites: apply` or a session grant
    * (0043 section 4.10), `propose` under `review`. Validates an edit against its base revision; never asks the user itself.
    * An edit of an `off` note needs read access: a read the user allowed (`read` with `viaRequest`) gives it until the
-   * session ends, and `readGranted` says that the session holds a `note.read` session grant, so the handler makes no read first.
+   * session ends. A `readGranted` function checks the read grant inside the note queue, so the handler makes no read first.
    */
-  change(id: string, change: NoteChange, caller: AgentCaller, how: 'apply' | 'propose', options?: { readonly readGranted?: boolean }): Promise<ChangeResult>;
+  change(id: string, change: NoteChange, caller: AgentCaller, how: 'apply' | 'propose' | (() => 'apply' | 'propose'), options?: { readonly readGranted?: boolean | (() => boolean) }): Promise<ChangeResult>;
   /**
    * The current text and the text with the pending proposals applied in order, as `decide` would apply them; the diff of
    * the card and of the merge view. A proposal that no longer applies is left out of `after` and says why in its result.
@@ -272,13 +272,17 @@ export interface NoteService {
   proposals(noteId: string): NoteProposal[];
   /** The handler that raised the access request names it on the proposals it carries. */
   attachRequest(proposalIds: readonly string[], requestId: string): void;
+  /** The proposal, whatever its state; `undefined` when it is unknown or its note is gone. */
+  proposal(proposalId: string): NoteProposal | undefined;
   /**
    * Accepts or rejects pending proposals of one note (the user in the merge view, or the access broker after the user's
-   * decision). `expectedRevision` is the revision the diff was shown against; a note that moved on answers `conflict`.
+   * decision). `expectedRevision` checks acceptance against the diff revision; rejection is independent of the text revision.
    * Accepting applies the proposals in order, each rebased onto the text before it; one that does not apply ends `stale`
    * alone. The text the first accepted proposal replaces is kept as a revision first.
    */
   decide(proposalIds: readonly string[], decision: 'accept' | 'reject', expectedRevision: number): Promise<Note>;
+  /** Rejects the request's pending proposals inside the note queue, skipping decided proposals; a note that is gone has none. */
+  rejectRequest(noteId: string, requestId: string): Promise<void>;
   /**
    * The access broker's `note.remove` after an allow. `nodeIds` are the ids of the subtrees to remove, as the removal guard
    * got them from `ui_remove_node`: the nodes of the whole subtree, or only its root; a node below another one that is
@@ -328,6 +332,7 @@ export interface NoteService {
 
 export type NoteEvent =
   | { readonly type: 'note.changed'; readonly noteId: string; readonly revision: number; readonly by: 'user' | 'agent' | 'disk' }
+  | { readonly type: 'note.observe_changed'; readonly noteId: string; readonly mode: NoteObserve }
   | { readonly type: 'note.meta_changed'; readonly noteId: string }
   | { readonly type: 'note.proposal_changed'; readonly noteId: string; readonly proposalId: string; readonly state: ProposalState }
   | { readonly type: 'note.file_state'; readonly noteId: string; readonly state: FileState }

@@ -461,6 +461,42 @@ describe('MountWatcher root and state', () => {
     expect(vi.getTimerCount(), 'no timers are left for it').toBe(0);
   });
 
+  it.each(['another directory', 'the directory that replaced it'] as const)('drops a listing that a re-link to %s overtook', async (kind) => {
+    const old = rig.fs.root('old');
+    rig.fs.file(`${old}/a.md`, 'a');
+    const mount = await rig.open(old);
+    await listRoot(mount);
+    rig.fs.file(`${old}/b.md`, 'b');
+    const list = rig.fs.list.bind(rig.fs);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const spy = vi.spyOn(rig.fs, 'list').mockImplementationOnce(async (...args) => {
+      const listed = await list(...args);
+      await held;
+      return listed;
+    });
+    rig.watches[0]?.emit('b.md');
+    await vi.advanceTimersByTimeAsync(live.debounceMs);
+    expect(spy, 'the batch lists the old root').toHaveBeenCalledTimes(1);
+    if (kind === 'the directory that replaced it') {
+      rig.fs.remove(old);
+      rig.fs.dir(old);
+    }
+    const next = kind === 'another directory' ? rig.fs.root('new') : old;
+    rig.fs.file(`${next}/c.md`, 'c');
+    await rig.service.relink(mount.id, next);
+    expect(await listRoot(mount), 'the view lists the new root').toEqual(['c.md']);
+    const before = rig.of('mount.entries_changed').length;
+    release();
+    await settle(0);
+    expect(rig.of('mount.entries_changed'), 'the old listing announces nothing').toHaveLength(before);
+    rig.fs.file(`${next}/d.md`, 'd');
+    rig.watches.at(-1)?.emit('d.md');
+    await settle(relaxed.debounceMs);
+    expect(rig.of('mount.file_changed'), 'a comparison with the new root finds one new entry and no file that went').toEqual([]);
+    expect(rig.of('mount.entries_changed'), 'the new entry is announced').toHaveLength(before + 1);
+  });
+
   it('checks the root again when the platform reports an error on the watch', async () => {
     const root = rig.fs.root('vault');
     const mount = await rig.open(root);

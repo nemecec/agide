@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { MountSettings } from '../notes/settings';
 import { NoteError, type AgentCaller, type NoteCaller } from '../notes/types';
 import type { NodeId, TreeService } from '../tree/types';
+import type { InMemoryMountFs } from './InMemoryMountFs';
 import type { RefusedRootsLayout } from './refusedRoots';
 import { MountError, type Mount, type MountEvent, type MountService, type Refusal } from './types';
 
@@ -682,6 +683,89 @@ export function describeMountServiceContract(name: string, create: () => MountHa
         expect(walked, 'a missing root is marked and not walked').toMatchObject({ state: 'missing' });
         expect(walked.entryCount, 'no count').toBeUndefined();
       });
+    });
+  });
+}
+
+
+/** A held filesystem operation must not publish facts for a superseded root. */
+export function describeMountRootRaces(name: string, create: () => { service: MountService; fs: InMemoryMountFs; folderId: string; close(): void }): void {
+  describe(`${name} root changes`, () => {
+    it.each([['check', '/replacement'], ['scan', '/replacement'], ['list', '/replacement'], ['relink', '/replacement'], ['check', '/vault'], ['scan', '/vault'], ['list', '/vault'], ['relink', '/vault']] as const)('discards a late %s after re-link to %s', async (operation, replacement) => {
+      const h = create();
+      try {
+        h.fs.dir('/vault'); h.fs.file('/vault/old.md', 'old'); h.fs.dir('/replacement');
+        const mount = await h.service.create({ parentId: h.folderId, path: '/vault' });
+        h.fs.dir('/home');
+        await expect(h.service.relink(mount.id, '/home')).rejects.toMatchObject({ code: 'refused' });
+        let release!: () => void;
+        let entered!: () => void;
+        const started = new Promise<void>((resolve) => { entered = resolve; });
+        const held = new Promise<void>((resolve) => { release = resolve; });
+        const identity = h.fs.identity.bind(h.fs);
+        const list = h.fs.list.bind(h.fs);
+        let captured = false;
+        if (operation === 'check' || operation === 'relink') h.fs.identity = async (path) => {
+          const result = await identity(path);
+          if (!captured) { captured = true; entered(); await held; return operation === 'check' ? undefined : result; }
+          return result;
+        };
+        else h.fs.list = async (...args) => { const result = await list(...args); entered(); await held; return result; };
+        const pending = operation === 'check' ? h.service.checkRoot(mount.id) : operation === 'scan' ? h.service.rescan(mount.id) : operation === 'relink' ? h.service.relink(mount.id, '/vault') : h.service.listDir(mount.id, '', { kind: 'ui' });
+        const checked = operation === 'list' ? expect(pending).rejects.toMatchObject({ code: 'refused' }) : pending;
+        await started;
+        await h.service.relink(mount.id, replacement);
+        const linked = h.service.get(mount.id);
+        release(); await checked;
+        expect(h.service.get(mount.id)).toEqual(linked);
+      } finally { h.close(); }
+    });
+    it.each(['check', 'list', 'scan'] as const)('discards a %s started during re-link identity resolution', async (operation) => {
+      const h = create();
+      try {
+        h.fs.dir('/vault'); h.fs.file('/vault/old.md', 'old'); h.fs.dir('/replacement');
+        const mount = await h.service.create({ parentId: h.folderId, path: '/vault' });
+        let releaseLink!: () => void;
+        let enteredLink!: () => void;
+        let releaseRead!: () => void;
+        let enteredRead!: () => void;
+        const linkStarted = new Promise<void>((resolve) => { enteredLink = resolve; });
+        const readStarted = new Promise<void>((resolve) => { enteredRead = resolve; });
+        const linkHeld = new Promise<void>((resolve) => { releaseLink = resolve; });
+        const readHeld = new Promise<void>((resolve) => { releaseRead = resolve; });
+        const identity = h.fs.identity.bind(h.fs);
+        const list = h.fs.list.bind(h.fs);
+        h.fs.identity = async (path) => {
+          const result = await identity(path);
+          if (path === '/replacement') { enteredLink(); await linkHeld; }
+          else if (operation === 'check') { enteredRead(); await readHeld; return undefined; }
+          return result;
+        };
+        h.fs.list = async (...args) => { const result = await list(...args); enteredRead(); await readHeld; return result; };
+        const linking = h.service.relink(mount.id, '/replacement');
+        await linkStarted;
+        const pending = operation === 'check' ? h.service.checkRoot(mount.id) : operation === 'scan' ? h.service.rescan(mount.id) : h.service.listDir(mount.id, '', { kind: 'ui' });
+        const checked = operation === 'list' ? expect(pending).rejects.toMatchObject({ code: 'refused' }) : pending;
+        await readStarted;
+        releaseLink(); await linking;
+        const linked = h.service.get(mount.id);
+        releaseRead(); await checked;
+        expect(h.service.get(mount.id)).toEqual(linked);
+        expect((await h.service.listDir(mount.id, '', { kind: 'ui' })).entries).toEqual([]);
+      } finally { h.close(); }
+    });
+    it('emits an access switch only when its value changes', async () => {
+      const h = create();
+      try {
+        h.fs.dir('/vault');
+        const mount = await h.service.create({ parentId: h.folderId, path: '/vault' });
+        const events: MountEvent[] = [];
+        h.service.subscribe((event) => events.push(event));
+        h.service.setAgentAccess(mount.id, 'off');
+        expect(events.filter((event) => event.type === 'mount.access_changed')).toHaveLength(0);
+        h.service.setAgentAccess(mount.id, 'read');
+        expect(events.filter((event) => event.type === 'mount.access_changed')).toHaveLength(1);
+      } finally { h.close(); }
     });
   });
 }

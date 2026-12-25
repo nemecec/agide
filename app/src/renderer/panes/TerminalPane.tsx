@@ -1,3 +1,4 @@
+import type { PermissionOptions } from '../../core/permissions/options';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import { useEffect, useRef, useState } from 'react';
@@ -20,7 +21,6 @@ import { Notice } from '../ui/Notice';
 import { STATUS_ICONS, STATUS_TONES, SURFACE_ICONS } from '../ui/icons';
 import { Toolbar, ToolbarItem } from '../ui/Toolbar';
 import { AssistantLeafHeader } from './assistant/AssistantLeafHeader';
-import { callCommand } from './notes/commandCall';
 
 interface TerminalPaneProps {
   readonly sessionId?: string | undefined;
@@ -39,8 +39,10 @@ type View = { kind: 'loading' } | { kind: 'missing' } | { kind: 'ready'; status:
 function SessionTerminal({ sessionId, nodeId }: { sessionId: string; nodeId: NodeId | undefined }) {
   const host = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal | null>(null);
+  const [resumeError, setResumeError] = useState<string>();
+  const [unsentPrompt, setUnsentPrompt] = useState<{ text: string; reason: string }>();
+  const [resuming, setResuming] = useState(false);
   const [view, setView] = useState<View>({ kind: 'loading' });
-  const [error, setError] = useState<string | null>(null);
   const [keyboard] = useState(() => keyboardAtOpening(nodeId));
 
   useEffect(() => {
@@ -87,8 +89,12 @@ function SessionTerminal({ sessionId, nodeId }: { sessionId: string; nodeId: Nod
         if (replayed) term.write(event.data);
       } else if (event.type === 'session.status_changed' && event.session.id === sessionId) {
         setView({ kind: 'ready', status: event.session.status });
-        setError(null);
+        setResumeError(undefined);
         if (event.previous === 'exited') sendSize();
+      } else if (event.type === 'session.text_failed' && event.sessionId === sessionId) {
+        setUnsentPrompt({ text: event.text, reason: event.reason });
+      } else if (event.type === 'session.text_submitted' && event.sessionId === sessionId) {
+        setUnsentPrompt((unsent) => (unsent?.text === event.text ? undefined : unsent));
       } else if (event.type === 'session.closed' && event.sessionId === sessionId) {
         setView({ kind: 'missing' });
       }
@@ -123,14 +129,28 @@ function SessionTerminal({ sessionId, nodeId }: { sessionId: string; nodeId: Nod
     };
   }, [sessionId, keyboard]);
 
-  const resume = async () => {
-    terminal.current?.write('\r\n');
-    setError(null);
-    const result = await callCommand<{ leafId?: string }>('session_resume', { sessionId });
-    // The status events of a failed launch come before this reply.
-    if (!result.ok) return setError(result.message);
-    const leafId = result.value?.leafId;
-    if (leafId !== undefined) void api().invoke('ui_focus_node', { nodeId: leafId });
+  const resume = async (useDefault = false) => {
+    setResuming(true);
+    setResumeError(undefined);
+    setUnsentPrompt(undefined);
+    try {
+      if (useDefault) {
+        const options = await api().invoke<PermissionOptions>('permissions_options', {});
+        if (!options.ok) throw new Error(options.error.message);
+        const changed = await api().invoke('session_set_mode', { sessionId, mode: options.value.settings.defaultMode });
+        if (!changed.ok) throw new Error(changed.error.message);
+      }
+      terminal.current?.write('\r\n');
+      const result = await api().invoke<{ leafId?: string }>('session_resume', { sessionId });
+      // The status events of a failed launch come before this reply.
+      if (!result.ok) throw new Error(result.error.message);
+      const leafId = result.value?.leafId;
+      if (leafId !== undefined) void api().invoke('ui_focus_node', { nodeId: leafId });
+    } catch (error) {
+      setResumeError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setResuming(false);
+    }
   };
 
   const kind = sessionStatusKind(view.kind === 'ready' ? view.status : view.kind === 'missing' ? 'closed' : 'loading');
@@ -152,14 +172,20 @@ function SessionTerminal({ sessionId, nodeId }: { sessionId: string; nodeId: Nod
         <AccessGrantsChip sessionId={sessionId} />
         {view.kind === 'ready' && view.status === 'exited' && (
           <ToolbarItem asChild>
-            <Button variant="quiet" size="sm" onClick={() => void resume()}>
+            <Button variant="quiet" size="sm" disabled={resuming} onClick={() => void resume()}>
               Resume
             </Button>
           </ToolbarItem>
         )}
         {view.kind === 'ready' && <SummarizeSessionButton sessionId={sessionId} />}
       </Toolbar>
-      {error && <Notice tone="danger" data-testid="terminal-resume-problem">{error}</Notice>}
+      {resumeError && (
+        <Notice tone="danger" data-testid="terminal-resume-problem">
+          {resumeError}
+          {resumeError.includes('Use profile default and resume') && <Button disabled={resuming} onClick={() => void resume(true)}>Use profile default and resume</Button>}
+        </Notice>
+      )}
+      {unsentPrompt && <Notice tone="danger">{unsentPrompt.reason}</Notice>}
       <div className="terminal-host" ref={host} data-testid="terminal-host" />
     </div>
   );

@@ -56,6 +56,7 @@ export function init(
     tree: TreeService;
     registry: AssistantRegistry;
     sessions: SessionService;
+    folderOf: (sessionId: string) => string | undefined;
     profile: ProfileService;
     permissions: PermissionService;
     inbox: InboxService;
@@ -158,12 +159,20 @@ export function init(
     },
   } as const;
   const as = (caller: Caller) => swarmCallerOf(caller, facts);
+  const callerNow = (caller: Caller) => {
+    if (caller.kind === 'ui') return as(caller);
+    const session = sessions.get(caller.sessionId);
+    if (session === undefined || session.status === 'exited') throw new SwarmError('refused', 'the caller session must be live');
+    const folderId = caller.toolSet === 'assistant' ? caller.folderId : deps.folderOf(caller.sessionId);
+    if (folderId === undefined) throw new SwarmError('refused', 'the caller session must have a folder');
+    return as({ ...caller, folderId });
+  };
   const done = { ok: true } as const;
   let mergeHandler: SwarmCommandHandlers['swarm_merge'];
 
   const handlers: SwarmCommandHandlers = {
-    swarm_start: ({ definition, parentFolderId, bypass }, caller) =>
-      manager.start({ definition, ...(parentFolderId === undefined ? {} : { parentFolderId }), ...(bypass === undefined ? {} : { bypass }) }, as(caller)),
+    swarm_start: ({ definition, parentFolderId, bypass }, caller, signal) =>
+      manager.start({ definition, ...(parentFolderId === undefined ? {} : { parentFolderId }), ...(bypass === undefined ? {} : { bypass }) }, callerNow(caller), { callerNow: () => callerNow(caller), ...(signal === undefined ? {} : { signal }) }),
     swarm_list: ({ states, limit }, caller) => ({ swarms: manager.list({ ...(states === undefined ? {} : { states }), limit }, as(caller)) }),
     swarm_status: ({ swarmId }, caller) => statusForCaller(manager.status(swarmId, as(caller)), caller),
     swarm_send: async ({ swarmId, agent, message, now }, caller) => {

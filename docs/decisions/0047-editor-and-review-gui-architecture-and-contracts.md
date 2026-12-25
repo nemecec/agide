@@ -406,6 +406,8 @@ States: a thread is `draft` (never sent), `open` (sent at least once) or `resolv
 
 Drafts survive a restart: a thread and its first message are stored when the composer first holds text for 1 s (and on Cmd+Enter); later edits of a draft message are saved 1 s after the last keystroke. A composer without stored text is lost with the window.
 
+Recovery repeats carrying from earlier changesets into the latest of the agent, including superseded intermediates and predecessors without a supersession link; resolved threads keep their earlier anchors and sent messages keep their decision ids. A carry that fails leaves its threads where they are until the next start. A comment made on an earlier changeset that is not superseded (a rejected or merged one) stays there until the next start, which carries it into the latest changeset, where the next send-back includes it. Carrying reads nothing of the changesets when no thread is unresolved, reads only the texts named by unresolved line threads, reads the threads again after each text, and writes without another wait once no text is missing. A create that finishes after supersession and a carry whose target is superseded use the same carrying code to reach the latest changeset.
+
 Re-anchoring (`reanchor`, pure), run by the manager when a changeset supersedes another of the same agent (threads carry across that agent's changesets, scope `<swarm id>/<agent>` like seen marks), for every thread that is not `resolved`:
 
 1. The path is followed through a rename of the new changeset (`R` status with the old path).

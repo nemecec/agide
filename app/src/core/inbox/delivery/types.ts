@@ -1,4 +1,4 @@
-import type { LaunchPath, SessionId, SessionStatus } from '../../session/types';
+import type { LaunchPath, SessionId, SessionStatus, TextDelivery } from '../../session/types';
 
 /**
  * The delivery of a decision or an answer to the session that waits for it after its call returned (0043 sections
@@ -43,14 +43,31 @@ export interface NoticeDelivery {
   takeContext(sessionId: SessionId): readonly { readonly recordId: string; readonly contextLine: string }[];
   /** The session became idle or resumed: delivers its queued notices. */
   flush(sessionId: SessionId): void;
+  /**
+   * What held the notices of an idle session back may be gone (its dialog closed, a subagent stopped): tries again, with no line
+   * more per idle. With a delay no attempt types a line before it has passed; a prompt can take the notices as context meanwhile.
+   */
+  retry(sessionId: SessionId, delayMs?: number): void;
+  /** A line that lay in the prompt of the session was submitted there: reports `notice` for the queued notice with this line. */
+  submitted?(sessionId: SessionId, text: string): void;
+}
+
+export interface DeliveryState {
+  readonly status: SessionStatus;
+  readonly launchPath: LaunchPath;
+  /** A permission dialog of the terminal can show whatever the status says, and an Enter would answer it. Never set for a stream-json session. */
+  readonly dialogPossible?: boolean;
 }
 
 /** What the planner needs of the session service. */
 export interface DeliverySessions {
   /** `undefined` for a session the service does not know. */
-  state(sessionId: SessionId): { readonly status: SessionStatus; readonly launchPath: LaunchPath } | undefined;
-  /** Types the line as a prompt and submits it. */
-  typeLine(sessionId: SessionId, line: string): void;
+  state(sessionId: SessionId): DeliveryState | undefined;
+  /**
+   * Types the line as a prompt and submits it, unless a permission dialog can show just before the text or just before the Enter.
+   * Reports how it ended to `ended`, at once or later; a line that cannot start throws.
+   */
+  typeLine(sessionId: SessionId, line: string, ended: (delivery: TextDelivery) => void): void;
   /** Writes the line as a user message on the stdin of a stream-json session. */
   writeUserMessage(sessionId: SessionId, line: string): void;
 }

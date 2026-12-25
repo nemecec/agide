@@ -29,8 +29,8 @@ export interface TabRuntime {
   page(leafId: string): Promise<PageSession>;
   /** Detaches the debugger, such as when observation goes off. */
   detach(leafId: string): void;
-  /** Loads a URL that already passed the address policy. */
-  load(leafId: string, url: string): Promise<void>;
+  /** Loads a URL that passed the address policy; checks the call immediately before starting the load. */
+  load(leafId: string, url: string, beforeLoad?: () => void): Promise<void>;
   history(leafId: string, action: HistoryAction): void;
   destroy(leafId: string): void;
   /**

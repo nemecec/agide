@@ -112,6 +112,24 @@ export function describeNoteServiceContract(name: string, create: () => NoteHarn
       return result.note;
     };
 
+    it('rejects a proposal independently of the current text revision', async () => {
+      const note = make('base');
+      const proposal = await h.service.change(note.id, append('one'), agent(), 'propose');
+      await h.service.save(note.id, 'saved', 1);
+      await h.service.decide([proposal.proposalId], 'reject', 1);
+      expect(h.service.proposals(note.id)[0]?.state).toBe('rejected');
+    });
+
+    it('emits observation changes only for a different value', () => {
+      const note = make('base');
+      const events: NoteEvent[] = [];
+      h.service.subscribe((event) => events.push(event));
+      h.service.setObserve(note.id, note.observe);
+      expect(events.filter((event) => event.type === 'note.observe_changed')).toHaveLength(0);
+      h.service.setObserve(note.id, note.observe === 'off' ? 'on-demand' : 'off');
+      expect(events.filter((event) => event.type === 'note.observe_changed')).toHaveLength(1);
+    });
+
     describe('creating a note', () => {
       it('creates an inline note and its leaf in the folder, titled by the title, the first heading or "Untitled note"', () => {
         const titled = make('# Plan\n\nbody', { title: 'Given' });

@@ -202,6 +202,7 @@ export type MountEvent =
   | { readonly type: 'mount.entries_changed'; readonly mountId: string; readonly directories: readonly MountPath[] }
   | { readonly type: 'mount.file_changed'; readonly mountId: string; readonly path: MountPath }
   | { readonly type: 'mount.state_changed'; readonly mountId: string; readonly state: MountState }
+  | { readonly type: 'mount.access_changed'; readonly mountId: string; readonly access: AgentAccess }
   | { readonly type: 'mount.settings_changed'; readonly mountId: string }
   | { readonly type: 'mount.tier_changed'; readonly mountId: string; readonly tier: WatchTier; readonly entryCount: number }
   /** The mount went with its leaf; the module ends the access requests and grants that name it. */

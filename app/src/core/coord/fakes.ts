@@ -1,5 +1,5 @@
 import type { DeliverySessions, Notice, NoticeDelivery } from '../inbox/delivery/types';
-import type { LaunchPath, SessionId, SessionStatus } from '../session/types';
+import type { LaunchPath, SessionId, SessionStatus, TextDelivery } from '../session/types';
 import type { NodeId } from '../tree/types';
 import type {
   CoordClock,
@@ -244,9 +244,10 @@ export class FakeCoordWorld implements DeliverySessions, CoordSessions, MessageF
     return session === undefined ? undefined : { status: session.status, launchPath: session.launchPath };
   }
 
-  typeLine(sessionId: SessionId, line: string): void {
+  typeLine(sessionId: SessionId, line: string, ended: (delivery: TextDelivery) => void): void {
     if (this.failWith) throw this.failWith;
     this.typed.push({ sessionId, line });
+    ended({ sent: true });
   }
 
   writeUserMessage(sessionId: SessionId, line: string): void {
@@ -329,5 +330,6 @@ export function recordingDelivery(inner: NoticeDelivery, notices: Notice[]): Not
     cancel: (recordId) => inner.cancel(recordId),
     takeContext: (sessionId) => inner.takeContext(sessionId),
     flush: (sessionId) => inner.flush(sessionId),
+    retry: (sessionId) => inner.retry(sessionId),
   };
 }

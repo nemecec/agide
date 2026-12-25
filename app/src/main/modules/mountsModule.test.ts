@@ -6,7 +6,7 @@ import type { AccessCallResult } from '../../core/access/index';
 import type { Caller } from '../../core/commands/index';
 import type { AppEvent } from '../../core/events/index';
 import type { Mount } from '../../core/mounts/index';
-import { startAppModules, type AppModules } from '../appForTests';
+import { knowSession, startAppModules, type AppModules } from '../appForTests';
 import type { Desktop, ModuleContext } from '../context';
 import { openStore } from '../../core/store/Store';
 import * as mountsModule from './mounts';
@@ -233,6 +233,7 @@ describe('an agent and the mounts of the module', () => {
     const desktop = fakeDesktop();
     const running = await start();
     const folder = await folderOf(running);
+    knowSession(running, 's1', folder);
     desktop.answers.push(vault);
     const created = await invoke<Mount>(running, 'mount_create', { parentId: folder }, ui);
     const requested = await invoke<AccessCallResult & { access: 'pending' }>(running, 'mount_read', { mountId: created.id, path: 'a.md' }, agentOf(folder));

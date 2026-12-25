@@ -27,14 +27,15 @@ function rig() {
   vi.spyOn(directories, 'readFileAtRevision').mockResolvedValue(undefined);
   vi.spyOn(directories, 'removeWorktree').mockResolvedValue(undefined);
   const addTaskStartLabel = vi.fn();
+  const sessions = new FakeSessionService();
   const service = new TaskStartService({
-    tree, commands, directories, inbox, store: new TaskStartStore(db), sessions: new FakeSessionService(),
+    tree, commands, directories, inbox, store: new TaskStartStore(db), sessions,
     browser: { openTab: async () => ({ leafId: 'browser' }) },
     reader: { read: async source => ({ ...source, url: '', title: 'Sample', author: 'author', state: 'open',
       headRefName: 'topic', baseRefName: 'main', isCrossRepository: false, body: '', files: [] }) },
     labels: { addTaskStartLabel }, sourceDir: () => dir, emit: () => {},
   });
-  return { service, addTaskStartLabel, tree, commands };
+  return { service, addTaskStartLabel, tree, commands, sessions };
 }
 
 it.each([
@@ -61,12 +62,13 @@ it('keeps the task session when its label cannot be written', async () => {
 
 it.each(['ui', 'agent', 'assistant'] as const)('records each task title source for %s', async kind => {
   for (const source of ['sample/repo#2', 'DEMO-2', 'Describe the project']) {
-    const { service, tree, commands } = rig();
+    const { service, tree, commands, sessions } = rig();
     const folderId = tree.createFolder({ title: 'Scope', titleSource: 'user' }).id;
+    await sessions.create({ id: 'caller', folderId, title: 'Caller', cwd: '/tmp' });
     const caller = kind === 'ui' ? { kind: 'ui' } as const : { kind: 'mcp', sessionId: 'caller', folderId, ...(kind === 'assistant' ? { toolSet: 'assistant' as const } : {}) } as const;
     const result = await service.start({ source }, caller);
     const expected = source.includes('#') || (source === 'DEMO-2' && kind === 'assistant') ? 'external' : kind === 'ui' ? 'user' : kind;
     expect(tree.get(result.folderId)?.titleSource, source).toBe(expected);
-    expect(commands.invoke).toHaveBeenCalledWith('session_create', expect.objectContaining({ titleSource: expected }), { kind: 'ui' });
+    expect(commands.invoke).toHaveBeenCalledWith('session_create', expect.objectContaining({ titleSource: expected }), { kind: 'ui' }, undefined);
   }
 });

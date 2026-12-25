@@ -4,7 +4,7 @@ import { defaultReviewShare, swarmDefinitionSchema, type AgentSpec, type SwarmDe
 import { resolveTier, type TierTable } from '../tiers';
 import type { AgentRunState, EndReason, InterruptedBy, SwarmState } from '../types';
 import { BudgetLedger } from './BudgetLedger';
-import { emptyMeta, type AgentEntry, type ResultMeta, type SwarmEntry } from './entries';
+import { emptyMeta, followedBy, type AgentEntry, type ResultMeta, type SwarmEntry } from './entries';
 import type { AgentRow, SwarmRow } from './SwarmStore';
 
 export const RESULT_TEXT_MAX = 8_000;
@@ -44,14 +44,16 @@ export function swarmRow(swarm: SwarmEntry): SwarmRow {
 
 export function agentRow(swarm: SwarmEntry, agent: AgentEntry): AgentRow {
   const spend = swarm.ledger.spendOf(agent.spec.name);
+  // An agent paused before its first process has no session: after a restart it starts afresh, as a queued one does.
+  const unstarted = agent.state === 'interrupted' && agent.sessionId === undefined;
   return {
     swarm_id: swarm.id,
     name: agent.spec.name,
     position: agent.position,
     session_id: agent.sessionId ?? null,
-    state: agent.state,
+    state: unstarted ? 'queued' : agent.state,
     reason: agent.reason ?? null,
-    interrupted_by: agent.interruptedBy ?? null,
+    interrupted_by: unstarted ? null : (agent.interruptedBy ?? null),
     model: agent.tier.model,
     effort: agent.tier.effort,
     permission_mode: agent.permissionMode,
@@ -70,7 +72,7 @@ export function agentRow(swarm: SwarmEntry, agent: AgentEntry): AgentRow {
     queued_at: agent.queuedAt,
     started_at: agent.startedAt ?? null,
     ended_at: agent.endedAt ?? null,
-    resume_message: agent.resumeWith ?? null,
+    resume_message: followedBy(agent.start?.message, agent.resumeWith) ?? null,
   };
 }
 

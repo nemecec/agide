@@ -184,6 +184,20 @@ export function describeAskServiceContract(name: string, create: () => AskHarnes
       expect(h.sessions.typed.length, 'a delivered notice is not typed again').toBe(1);
     });
 
+    it('delivers an answer that waited for the idle once when its line ends after the idle was handled', async () => {
+      const { askId } = await h.service.ask(caller(), input({ wait: false }), new AbortController().signal);
+      h.service.answer(askId, { choice: 'yes' });
+      h.sessions.typing = () => undefined;
+      h.sessions.set('s1', 'idle');
+      h.service.deliverPending('s1');
+      expect(h.service.get(askId)?.delivery, 'the line is on its way').toBe('queued');
+      h.sessions.end({ sent: true });
+      expect(h.service.get(askId)?.delivery, 'the line that ended is the delivery').toBe('notice');
+      expect(h.delivery.takeContext('s1'), 'the turn of the line gets no second copy').toEqual([]);
+      h.service.deliverPending('s1');
+      expect(h.sessions.typed.length, 'the next idle types nothing').toBe(1);
+    });
+
     it('reports a failed delivery when the terminal takes no input', async () => {
       const { askId } = await h.service.ask(caller(), input({ wait: false }), new AbortController().signal);
       h.sessions.set('s1', 'idle');

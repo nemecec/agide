@@ -5,7 +5,7 @@ import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AccessCallResult } from '../../core/access/index';
 import type { Caller } from '../../core/commands/index';
-import { startAppModules, type AppModules } from '../appForTests';
+import { knowSession, startAppModules, type AppModules } from '../appForTests';
 import { codeOf, connectAgent, folderOf, ui } from './notesTestKit';
 import { removeTrees } from '../../core/fixtures/tempTrees';
 
@@ -136,6 +136,7 @@ describe('notes and mounts wired together', () => {
     writeFileSync(join(vault, 'a.md'), 'alpha');
     writeFileSync(join(vault, 'b.md'), 'beta');
     const folder = await folderOf(running);
+    knowSession(running, 's1', folder);
     const mount = await running.services.mounts.create({ parentId: folder, path: vault });
     return { running, folder, mountId: mount.id, vault, agent: { kind: 'mcp', sessionId: 's1', folderId: folder } };
   }

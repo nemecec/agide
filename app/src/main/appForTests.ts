@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { CommandRegistry } from '../core/commands/index';
 import { createAppEventBus } from '../core/events/index';
 import type { ResolvedProfile } from '../core/profile/index';
+import type { SessionInfo } from '../core/session/index';
 import { openStore } from '../core/store/index';
 import { initModules } from './modules';
 import type { SetupModuleOptions } from './modules/setup';
@@ -33,3 +34,10 @@ export async function startAppModules(options: { dbPath?: string; dataDir?: stri
 }
 
 export type AppModules = Awaited<ReturnType<typeof startAppModules>>;
+
+/** Makes the app know a running session that has no process: the calls of an agent read the folder and the state of their session. */
+export function knowSession({ services: { sessions }, dataDir }: AppModules, id: string, folderId: string): void {
+  const get = sessions.get.bind(sessions);
+  const info: SessionInfo = { id, folderId, title: id, cwd: dataDir, launchPath: 'stream-json', permissionMode: 'default', status: 'busy', createdAt: '2026-01-01T00:00:00.000Z' };
+  sessions.get = (wanted) => (wanted === id ? info : get(wanted));
+}

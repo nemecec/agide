@@ -22,7 +22,7 @@ export const accessDecideInput = z
     message: z.string().min(1).max(ACCESS_MESSAGE_MAX_CHARS).optional().describe('The text the agent gets with a deny'),
     expectedRevision: z.number().int().nonnegative().optional(),
     expectedSha256: z.string().regex(/^[0-9a-f]{64}$/).nullable().optional(),
-    expectedDigest: z.string().min(1).max(128).optional().describe('The digest of the removal list the card showed'),
+    expectedDigest: z.string().min(1).max(128).optional().describe('The digest of the proposal or removal list the card showed'),
   })
   .strict()
   .refine((value) => value.decision === 'deny' || value.message === undefined, 'only a deny carries a message');
@@ -83,7 +83,7 @@ export function registerAccessCommands(registry: CommandRegistry, handlers: Acce
     registry.register({
       id: 'access_decide',
       title: 'Decide on an access request',
-      description: 'Allows once, for the session or always, or denies an access request, with the revision or hash the card showed.',
+      description: 'Allows once, for the session or always, or denies an access request, with the revision, hash or list digest the card showed.',
       input: accessDecideInput,
       ui: {},
       mcp: false,

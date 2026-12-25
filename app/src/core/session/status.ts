@@ -39,7 +39,7 @@ export function statusAfterHook(current: SessionStatus, hookEvent: string): Sess
 /**
  * The subagents of a session that run after a hook event, by agent id (0043 section 16). A subagent runs from its
  * `SubagentStart` to its `SubagentStop`, and its permission dialog can show while the main loop reads idle. A
- * main-loop `Stop` whose `background_tasks` hold only subagent entries keeps only the subagents they list: a
+ * main-loop `Stop` whose `background_tasks` hold only shell and subagent entries keeps only the subagents they list: a
  * foreground subagent ends within the turn, so a `SubagentStop` that never came does not outlast the next `Stop`. Any
  * other entry (a workflow, whose agents are not listed by id, an MCP task, an entry without a type) keeps every
  * subagent. The `SubagentStop` of an agent that never started (an internal agent of the CLI) changes nothing.
@@ -63,11 +63,12 @@ export function subagentsAfterHook(running: ReadonlySet<string>, status: Session
   }
 }
 
-/** The agent ids of a `background_tasks` list, or `undefined` when an entry is not a subagent entry with an id. */
+/** The agent ids of a `background_tasks` list, or `undefined` when an entry is neither a shell nor a subagent with an id. */
 function listedSubagents(tasks: readonly unknown[]): ReadonlySet<string> | undefined {
   const ids = new Set<string>();
   for (const task of tasks) {
     const { type, id } = (task !== null && typeof task === 'object' ? task : {}) as { type?: unknown; id?: unknown };
+    if (type === 'shell') continue;
     if (type !== 'subagent' || typeof id !== 'string') return undefined;
     ids.add(id);
   }

@@ -106,7 +106,7 @@ function start(
   bus.onAny((event) => events.push(event));
   const notices: Notice[] = [];
   const planner = new InMemoryNoticeDelivery(new ScriptedDeliverySessions());
-  const delivery: NoticeDelivery = { enqueue: (notice) => (notices.push(notice), planner.enqueue(notice)), cancel: (id) => planner.cancel(id), takeContext: (id) => planner.takeContext(id), flush: (id) => planner.flush(id) };
+  const delivery: NoticeDelivery = { enqueue: (notice) => (notices.push(notice), planner.enqueue(notice)), cancel: (id) => planner.cancel(id), takeContext: (id) => planner.takeContext(id), flush: (id) => planner.flush(id), retry: (id) => planner.retry(id) };
   let settings: ProfileSettings = { coord: {} } as unknown as ProfileSettings;
   const updates: unknown[] = [];
   const profile = {
@@ -134,6 +134,8 @@ function start(
     },
   } as unknown as SwarmModuleService;
   const agents = { store: { list: () => [] } } as unknown as AgentsService;
+  /** The sessions whose leaf lies at the top level. */
+  const atTop = new Set<string>();
   const statfsCalls: string[] = [];
   let free = options.free ?? 40_000;
   const commands = new CommandRegistry();
@@ -152,7 +154,7 @@ function start(
   });
   const handle = init(
     { events: bus, commands, db, dataDir: options.dataDir ?? '/nonexistent', ...(options.profile === undefined ? {} : { profile: options.profile }) },
-    { tree, profile, sessions, inbox, mcp: {} as AppMcpServer, delivery, agents, swarm, tasks: { startedBy: (id: string) => options.startedBy?.get(id) } as unknown as TasksService, launch, access, registry: { isAssistantSession: () => false } as never },
+    { tree, profile, sessions, folderOf: (id) => (atTop.has(id) ? undefined : sessions.get(id)?.folderId), inbox, mcp: {} as AppMcpServer, delivery, agents, swarm, tasks: { startedBy: (id: string) => options.startedBy?.get(id) } as unknown as TasksService, launch, access, registry: { isAssistantSession: () => false } as never },
     {
       clock,
       homeDir: '/home/u',
@@ -177,7 +179,7 @@ function start(
     if (!result.ok) throw new Error(`${id}: ${result.error.code} ${result.error.message}`);
     return result.value;
   };
-  return { db, tree, inbox, sessions, clock, events, notices, profile, updates, coord, handle, access, commands, runtime, folder, statfsCalls, setFree: (mib: number) => (free = mib), runtimeListeners, ui, launch };
+  return { db, tree, inbox, sessions, atTop, clock, events, notices, profile, updates, coord, handle, access, commands, runtime, folder, statfsCalls, setFree: (mib: number) => (free = mib), runtimeListeners, ui, launch };
 }
 
 const mcp = (sessionId: string, folderId: string): Caller & { kind: 'mcp' } => ({ kind: 'mcp', sessionId, folderId });
@@ -261,6 +263,19 @@ describe('the coordination module', () => {
     const waiting = leaseOf(await acquire(m, second.id));
     m.coord.leases.release(mcp(first.id, m.folder.id), held.leaseId);
     expect(m.notices.at(-1), 'the offer line').toMatchObject({ recordId: waiting.leaseId, source: 'coord', sessionId: second.id, noticeLine: `Lease ${waiting.leaseId} is ready. Take it with resource_lease_status.` });
+  });
+
+  it('counts a session at the top level as within no folder: its waiting request for a resource of a folder ends', async () => {
+    const m = start();
+    m.coord.resources.define({ id: 'desktop', title: 'Desktop', kind: 'exclusive', folderId: m.folder.id });
+    const first = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
+    const second = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
+    const held = leaseOf(await acquire(m, first.id));
+    const waiting = leaseOf(await acquire(m, second.id));
+    m.atTop.add(second.id);
+    m.coord.leases.release(mcp(first.id, m.folder.id), held.leaseId);
+    expect(m.coord.leases.status({ kind: 'ui' }, waiting.leaseId).state, 'the request').toBe('ended');
+    expect(m.coord.leases.resources(mcp(second.id, m.folder.id)).map((view) => view.definition.id), 'the resources it sees').not.toContain('desktop');
   });
 
   it('ends the leases of the resources a removed folder takes with it, and drops a removed leaf from the trusted senders', async () => {

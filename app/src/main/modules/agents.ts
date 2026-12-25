@@ -51,7 +51,7 @@ const agentRef = z.object({ sessionId: z.string().min(1), agentKey: z.string().m
  */
 export function init(
   ctx: ModuleContext,
-  deps: { tree: TreeService; sessions: SessionService; inbox: InboxService; profile: ProfileService; launch: LaunchContributors },
+  deps: { tree: TreeService; sessions: SessionService; inbox: InboxService; profile: ProfileService; launch: LaunchContributors; folderOf(sessionId: string): string | undefined },
 ): ModuleHandle<AgentsRuntime> {
   const { tree, sessions, inbox, profile } = deps;
   const settings = () => resolveAgentSettings(profile.settings().agents);
@@ -166,11 +166,21 @@ export function init(
     }),
   });
 
-  const folderOfSession = (sessionId: string): string | undefined => sessions.get(sessionId)?.folderId ?? store.sessionContext(sessionId)?.folderId ?? undefined;
+  const folderOfSession = (sessionId: string): string | undefined => (sessions.get(sessionId) ? deps.folderOf(sessionId) : store.sessionContext(sessionId)?.folderId) ?? undefined;
 
-  const viewOf = (record: AgentRecord): AgentNodeView => {
+  const viewOf = (record: AgentRecord, folderOf = folderOfSession): AgentNodeView => {
     const price = costOfRecord(usage, record);
-    return toView(record, { hidden: scheduler.isHidden(record.ref), folderId: folderOfSession(record.ref.sessionId), costUsd: price });
+    return toView(record, { hidden: scheduler.isHidden(record.ref), folderId: folderOf(record.ref.sessionId), costUsd: price });
+  };
+  /** Every stored record, with one folder lookup per session. */
+  const allViews = (): AgentNodeView[] => {
+    const folders = new Map<string, string | undefined>();
+    return store.list().map((record) =>
+      viewOf(record, (sessionId) => {
+        if (!folders.has(sessionId)) folders.set(sessionId, folderOfSession(sessionId));
+        return folders.get(sessionId);
+      }),
+    );
   };
 
   const labelOfSubject = (subject: { kind: 'session'; sessionId: string } | { kind: 'agent'; ref: AgentRef }): string | undefined => {
@@ -272,7 +282,7 @@ export function init(
     const session = sessions.get(sessionId);
     if (!session || session.status === 'exited') throw new CommandError('not_found', `session ${sessionId} is not running`);
     // Esc interrupts the turn and keeps the session (P10); background subagents may keep running.
-    sessions.write(sessionId, '\x1b');
+    sessions.write(sessionId, '\x1b', 'app');
   };
 
   const unregister = [
@@ -284,7 +294,7 @@ export function init(
       ui: false,
       mcp: false,
       run: () => ({
-        agents: store.list().map(viewOf),
+        agents: allViews(),
         now: iso(),
         settings: { removeDoneAfterSeconds: settings().removeDoneAfterSeconds, removeFailedAfterSeconds: settings().removeFailedAfterSeconds, maxConcurrentAppStarted: settings().maxConcurrentAppStarted },
         waitingSessions: store.waitingSessions(),
@@ -303,7 +313,7 @@ export function init(
       }),
       ui: false,
       mcp: false,
-      run: (input) => ({ agents: historyOf(store.list().map(viewOf), input as HistoryFilter) }),
+      run: (input) => ({ agents: historyOf(allViews(), input as HistoryFilter) }),
     }),
     ctx.commands.register({
       id: 'agents_dismiss',

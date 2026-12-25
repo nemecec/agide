@@ -40,11 +40,11 @@ export function worldSessions(world: FakeCoordWorld): CoordSessions {
         title: info.title,
         status: info.status,
         launchPath: state.launchPath,
-        folderId: sessionId,
         ...(info.idleSince === undefined ? {} : { statusSince: info.idleSince }),
         ...(streamed ? {} : { backgroundTasks: info.backgroundTasks }),
       };
     },
+    folderOf: (sessionId) => sessionId,
     folderWithin: (sessionId, folderId) => world.isWithin(sessionId, folderId),
     streamTasks: (sessionId) => counts.get(sessionId),
   });

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Caller } from '../commands/types';
 import type { Unsubscribe } from '../events/EventBus';
 import { cleanLine } from '../inbox/text';
@@ -5,7 +6,7 @@ import type { NoticeDelivery, NoticeDeliveryKind } from '../inbox/delivery/types
 import { InboxError, MESSAGE_MAX, type InboxService } from '../inbox/types';
 import type { SessionId } from '../session/types';
 import { AccessGrants } from './AccessGrants';
-import { accessDedupeKey, anotherInputText, sameStoredInput } from './accessKey';
+import { accessDedupeKey, anotherInputText, joinsRunningDecision, sameStoredInput } from './accessKey';
 import type { AccessSettings } from './settings';
 import {
   ACCESS_ITEM_ORIGIN,
@@ -57,6 +58,10 @@ export interface InMemoryAccessBrokerOptions {
   readonly isLive: (sessionId: SessionId) => boolean;
   /** Whether a request about a session may be performed; see `SqliteAccessBrokerOptions`. Without it no such request is performed. */
   readonly related?: AccessRelation;
+  /** Whether the target is inside the current folder of the session. */
+  readonly inScope?: (target: AccessTarget, folderId: string) => boolean;
+  /** The current folder of a session, including moves during a wait. */
+  readonly folderOf?: ((sessionId: SessionId) => string | undefined) | undefined;
   readonly now?: () => Date;
 }
 
@@ -137,11 +142,13 @@ export class InMemoryAccessBroker implements AccessBroker {
     const handler = this.handlers.get(action);
     if (!handler) throw new AccessError('invalid', `no owner handles ${action}`);
     const keyed = keyedTarget(target);
-    const held = this.findOpen(caller.sessionId, action, keyed.id, accessPathOf(keyed));
+    const held = this.findOpen(caller.sessionId, action, keyed.id, accessPathOf(keyed), (row) => !row.deciding || joinsRunningDecision(row, input));
     if (held !== undefined && (keyed.kind === 'mount' || keyed.kind === 'session') && !sameStoredInput(held.input, input)) {
       throw new AccessError('refused', anotherInputText(keyed.kind, held.requestId));
     }
-    return this.wait<R>(held ?? this.open(caller, handler, keyed, input), signal);
+    const row = held ?? this.open(caller, handler, keyed, input);
+    handler.asked?.(this.record(row), input);
+    return this.wait<R>(row, signal);
   }
 
   async decide(requestId: string, decision: AccessDecision, expected?: AccessExpected): Promise<AccessRequestRecord> {
@@ -176,7 +183,7 @@ export class InMemoryAccessBroker implements AccessBroker {
     const row = this.rows.get(requestId);
     if (!row || row.sessionId !== caller.sessionId) throw new AccessError('not_found', `no access request ${requestId}`);
     if (row.state === 'pending' && waitSeconds > 0) await this.untilDecided(row, waitSeconds * 1000, signal);
-    if (row.state === 'allowed' && !row.performed) await this.performOnce(row);
+    if (row.state === 'allowed' && !row.performed) await this.performOnce(row, caller.folderId);
     return this.valueOf(row);
   }
 
@@ -190,7 +197,23 @@ export class InMemoryAccessBroker implements AccessBroker {
   }
 
   revoke(grant: { sessionId: SessionId; action: AccessAction; targetId: string; path?: string }): void {
+    const removed = this.grantStore.all(grant.sessionId).filter((entry) => entry.effect === 'allow' && entry.action === grant.action && entry.target.id === grant.targetId && (grant.path === undefined || accessPathOf(entry.target) === grant.path));
     this.grantStore.revoke(grant.sessionId, grant.action, grant.targetId, grant.path);
+    this.endUnread((row) => row.scope === 'session' && !this.handlerOf(row).readAvailable?.(row.target) && removed.some((entry) => entry.sessionId === row.sessionId && entry.action === row.action && entry.target.id === row.target.id && accessPathOf(entry.target) === accessPathOf(row.target)));
+  }
+
+  invalidateReads(targetId: string): void {
+    this.endUnread((row) => row.target.id === targetId);
+  }
+
+  private endUnread(match: (row: Row) => boolean): void {
+    for (const row of this.rows.values()) {
+      if (row.state === 'allowed' && !row.performed && (row.action === 'note.read' || row.action === 'mount.read') && !row.performing && match(row)) this.deny(row, 'stale', 'The user took the access back.');
+    }
+  }
+
+  refresh(requestId: string): void {
+    this.emit(this.require(requestId));
   }
 
   withdrawTarget(targetId: string): void {
@@ -234,8 +257,8 @@ export class InMemoryAccessBroker implements AccessBroker {
     return this.grantStore.subscribe(listener);
   }
 
-  private findOpen(sessionId: SessionId, action: AccessAction, targetId: string, path: string): Row | undefined {
-    return [...this.rows.values()].find((row) => row.state === 'pending' && row.sessionId === sessionId && row.action === action && row.target.id === targetId && accessPathOf(row.target) === path);
+  private findOpen(sessionId: SessionId, action: AccessAction, targetId: string, path: string, canJoin: (row: Row) => boolean = () => true): Row | undefined {
+    return [...this.rows.values()].find((row) => row.state === 'pending' && row.sessionId === sessionId && row.action === action && row.target.id === targetId && accessPathOf(row.target) === path && canJoin(row));
   }
 
   private open(caller: Caller & { kind: 'mcp' }, handler: AccessActionHandler, target: AccessTarget, input: Record<string, unknown>): Row {
@@ -248,6 +271,9 @@ export class InMemoryAccessBroker implements AccessBroker {
     recent.push(this.now().getTime());
     this.recent.set(sessionId, recent);
 
+    // A request whose decision runs holds the dedupe key of its target, so one opened meanwhile gets a key of its own.
+    const key = accessDedupeKey(sessionId, handler.action, target);
+    const held = [...this.rows.values()].some((row) => row.state === 'pending' && row.sessionId === sessionId && row.action === handler.action && row.target.id === target.id && accessPathOf(row.target) === accessPathOf(target));
     const text = handler.itemText?.(input) ?? ACCESS_ITEM_TEXT[handler.action];
     const title = cleanLine(this.options.sessionTitle(sessionId) ?? 'A session');
     const { item } = this.options.inbox.post({
@@ -261,7 +287,7 @@ export class InMemoryAccessBroker implements AccessBroker {
       message: `${title.slice(0, Math.max(1, MESSAGE_MAX - text.length - 1))} ${text}`,
       textAuthor: 'app',
       payload: { action: handler.action, targetKind: target.kind, targetId: target.id },
-      dedupeKey: accessDedupeKey(sessionId, handler.action, target),
+      dedupeKey: held ? `${key}:${randomUUID()}` : key,
     });
     const created = this.now();
     const hours = this.options.settings().requestHours;
@@ -292,7 +318,6 @@ export class InMemoryAccessBroker implements AccessBroker {
     row.timer = setTimeout(() => this.end(row, 'expired', 'expired', this.pending(row)), hours * 3_600_000);
     unref(row.timer);
     this.rows.set(row.requestId, row);
-    this.emit(row);
     return row;
   }
 
@@ -311,6 +336,7 @@ export class InMemoryAccessBroker implements AccessBroker {
       const onAbort = (): void => leave(this.pending(row), 'closed');
       row.calls.add(settle);
       row.callState = 'waiting';
+      this.emit(row);
       const waitMs = this.options.settings().waitSeconds * 1000;
       if (signal.aborted) onAbort();
       else if (waitMs <= 0) leave(this.pending(row), 'returned');
@@ -346,8 +372,13 @@ export class InMemoryAccessBroker implements AccessBroker {
   }
 
   /** Runs an allowed read once; a second `result` while it runs waits for the same run. */
-  private performOnce(row: Row): Promise<void> {
-    row.performing ??= this.perform(row, this.handlerOf(row), {})
+  private performOnce(row: Row, folderId: string): Promise<void> {
+    if (this.options.folderOf) {
+      const current = this.options.folderOf(row.sessionId);
+      if (current === undefined) { this.deny(row, 'scope', 'the session has no folder'); return Promise.resolve(); }
+      folderId = current;
+    }
+    row.performing ??= this.perform(row, this.handlerOf(row), {}, folderId)
       .then(() => undefined)
       .finally(() => {
         row.performing = undefined;
@@ -356,12 +387,15 @@ export class InMemoryAccessBroker implements AccessBroker {
   }
 
   /** Runs the action. Returns false when it refused: the request then ended `denied`. */
-  private async perform(row: Row, handler: AccessActionHandler, expected: AccessExpected): Promise<boolean> {
+  private async perform(row: Row, handler: AccessActionHandler, expected: AccessExpected, folderId?: string): Promise<boolean> {
     try {
       const request = this.record(row);
       if (request.target.kind === 'session') requireRelatedSession(this.options.related, request);
-      row.result = await handler.perform(request, expected);
+      const currentFolder = folderId ?? this.options.inbox.get(row.requestId)?.folderId;
+      if (request.target.kind !== 'session' && this.options.inScope && (currentFolder == null || !this.options.inScope(request.target, currentFolder))) throw new AccessRefusal('scope', 'the target is outside the folder of the session');
+      row.result = await handler.perform(request, expected, folderId);
     } catch (error) {
+      if (error instanceof AccessError && error.code === 'refused') throw error;
       const reason = error instanceof AccessRefusal ? error.reason : 'failed';
       const message = error instanceof AccessRefusal ? error.message : undefined;
       this.deny(row, reason, message);

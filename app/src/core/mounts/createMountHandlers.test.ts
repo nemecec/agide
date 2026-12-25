@@ -745,3 +745,22 @@ describe('a session with several files of a mount', () => {
     }
   });
 });
+
+
+it.each(['off', 'folder'] as const)('checks %s before an allowed mount read starts', async (change) => {
+  const mount = await openMount();
+  const request = pending(await call('mount_read', { mountId: mount.id, path: 'a.md' }, agent()));
+  await decide(request.requestId, 'always');
+  if (change === 'off') rig.mounts.setAgentAccess(mount.id, 'off');
+  const result = await rig.broker.result({ kind: 'mcp', sessionId: 's1', folderId: change === 'folder' ? rig.otherFolderId : rig.folderId }, request.requestId, 0, new AbortController().signal);
+  expect(result).toMatchObject({ state: 'denied', reason: change === 'off' ? 'stale' : 'scope' });
+});
+
+it.each(['same', 'open'] as const)('preserves a read when the mount switch is %s', async (mode) => {
+  const mount = await openMount();
+  const request = pending(await call('mount_read', { mountId: mount.id, path: 'a.md' }, agent()));
+  await decide(request.requestId, 'session');
+  rig.mounts.setAgentAccess(mount.id, mode === 'same' ? 'off' : 'read');
+  if (mode === 'open') rig.broker.revoke({ sessionId: 's1', action: 'mount.read', targetId: mount.id, path: 'a.md' });
+  expect(rig.broker.get(request.requestId)?.state).toBe('allowed');
+});

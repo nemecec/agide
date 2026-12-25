@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { accessPathOf, type AccessAction, type AccessTarget, type AccessTargetKind } from './types';
+import { accessPathOf, type AccessAction, type AccessRequestRecord, type AccessTarget, type AccessTargetKind } from './types';
 
 /**
  * The dedupe key of the inbox item of a request: session, action and target id, which for a session target is the id of the
@@ -16,6 +16,11 @@ export function accessDedupeKey(sessionId: string, action: AccessAction, target:
 export function sameStoredInput(a: Readonly<Record<string, unknown>>, b: Readonly<Record<string, unknown>>): boolean {
   const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
   return [...keys].every((key) => a[key] === b[key]);
+}
+
+/** Whether a call may join a request whose decision runs: only the same read, which gets the content that is being read. */
+export function joinsRunningDecision(request: Pick<AccessRequestRecord, 'action' | 'input'>, input: Readonly<Record<string, unknown>>): boolean {
+  return (request.action === 'note.read' || request.action === 'mount.read') && sameStoredInput(request.input, input);
 }
 
 /**

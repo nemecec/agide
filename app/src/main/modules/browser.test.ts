@@ -76,7 +76,8 @@ class FakeViews implements BrowserViews {
     return entry.page;
   }
   detach(): void {}
-  async load(leafId: string, url: string): Promise<void> {
+  async load(leafId: string, url: string, beforeLoad?: () => void): Promise<void> {
+    beforeLoad?.();
     this.loads.push(url);
     this.infos.set(leafId, { ...(this.infos.get(leafId) as TabInfo), url, title: `Title ${url}` });
   }
@@ -119,7 +120,8 @@ class FakeViews implements BrowserViews {
   focus(leafId: string): void {
     this.focused.push(leafId);
   }
-  setActingProbe(): void {}
+  acting: (leafId: string) => boolean = () => false;
+  setActingProbe(probe: (leafId: string) => boolean): void { this.acting = probe; }
   policy: (leafId: string, url: string) => boolean = () => true;
   setRequestPolicy(policy: (leafId: string, url: string) => boolean): void {
     this.policy = policy;
@@ -151,6 +153,7 @@ beforeEach(() => {
   grants.clear();
 });
 afterEach(async () => {
+  vi.useRealTimers();
   try {
     await Promise.allSettled(clients.splice(0).map((client) => client.close()));
     await modules?.dispose();
@@ -163,7 +166,15 @@ afterEach(async () => {
 const ui = { kind: 'ui' } as const;
 const services = () => (modules as InitializedModules).services;
 
+function registerSession(sessionId: string, folderId: string): void {
+  if (!services().sessions.get(sessionId)) {
+    const get = services().sessions.get.bind(services().sessions);
+    vi.spyOn(services().sessions, 'get').mockImplementation((id) => id === sessionId ? { id, folderId } as never : get(id));
+  }
+}
+
 async function connect(sessionId: string, folderId: string, server: 'app' | 'browser'): Promise<Client> {
+  registerSession(sessionId, folderId);
   const grant = (grants.get(sessionId) ?? services().mcp.grant(sessionId, folderId));
   grants.set(sessionId, grant);
   const client = new Client({ name: 'test', version: '0' });
@@ -553,19 +564,98 @@ describe('browser approvals end with the thing they were asked for', () => {
     expect((await click).isError, 'the call ends as an error').toBe(true);
   });
 
-  it('denies the open question when the user presses Stop agent', async () => {
+  it('ends the open question when the user presses Stop agent', async () => {
     const { own, click } = await askClick();
     await registry.invoke('browser_stop_agent', { leafId: own.leafId }, ui);
-    expect((await click).isError, 'the call ends as an error').toBe(true);
+    expect(textOf(await click), 'the agent reads why the call ended').toBe('failed: stopped by the user');
+    expect(services().inbox.list({ kinds: ['approval'], states: ['done'] })[0], 'the item is superseded with its call').toMatchObject({ resolution: 'superseded' });
   });
 
-  it('denies the open question when its session exits', async () => {
+  it('ends the open question when the call is cancelled: the item is superseded, a late answer finds no question, and nothing runs or is granted', async () => {
+    await start();
+    const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
+    registerSession('s1', mine.id);
+    const own = await services().browser.openTab({ folderId: mine.id, url: 'https://example.com/form', createdBy: 'user' });
+    const agent = { kind: 'mcp', sessionId: 's1', folderId: mine.id } as const;
+    const click = (signal?: AbortSignal) => registry.invoke('browser_computer', { action: 'left_click', tabId: 1, coordinate: [5, 5] }, agent, signal);
+    const controller = new AbortController();
+    const running = click(controller.signal);
+    const [question] = await openApprovals(own.leafId);
+    controller.abort();
+    expect(await running, 'the call ends').toMatchObject({ ok: false, error: { message: 'the call was cancelled' } });
+    expect(services().inbox.list({ kinds: ['approval'] }).map((item) => [item.state, item.resolution]), 'the item is superseded').toEqual([['done', 'superseded']]);
+    expect(await registry.invoke('browser_answer_approval', { id: question?.id, answer: 'session' }, ui), 'the late answer').toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(views.pages.get(own.leafId)?.cdp.callsTo('Input.dispatchMouseEvent'), 'no click was sent').toEqual([]);
+    const next = click();
+    const [again] = await openApprovals(own.leafId);
+    expect(again, 'the next call asks again').toBeDefined();
+    await registry.invoke('browser_answer_approval', { id: again?.id, answer: 'deny' }, ui);
+    expect((await next).ok, 'denied').toBe(false);
+  });
+
+  it('ends a question that nobody answers when its time is over, and the item expires', async () => {
+    await start();
+    const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
+    registerSession('s1', mine.id);
+    await services().browser.openTab({ folderId: mine.id, url: 'https://example.com/form', createdBy: 'user' });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const running = registry.invoke('browser_computer', { action: 'left_click', tabId: 1, coordinate: [5, 5] }, { kind: 'mcp', sessionId: 's1', folderId: mine.id });
+      await vi.advanceTimersByTimeAsync(114_000);
+      expect(services().inbox.list({ kinds: ['approval'], states: ['done'] }), 'the question is open until its time is over').toEqual([]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await running, 'the call ends').toMatchObject({ ok: false, error: { message: 'the user did not answer the permission request for https://example.com' } });
+      expect(services().inbox.list({ kinds: ['approval'] })[0], 'the item expired').toMatchObject({ state: 'done', resolution: 'expired' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('asks nothing for a call that ended in the checks before the question', async () => {
+    await start();
+    const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
+    registerSession('s1', mine.id);
+    const own = await services().browser.openTab({ folderId: mine.id, url: 'https://example.com/form', createdBy: 'user' });
+    const controller = new AbortController();
+    await views.page(own.leafId);
+    views.pages.get(own.leafId)?.cdp.on('Page.getFrameTree', () => {
+      controller.abort();
+      return { frameTree: { frame: { id: 'main' } } };
+    });
+    const result = await registry.invoke('browser_computer', { action: 'left_click', tabId: 1, coordinate: [5, 5] }, { kind: 'mcp', sessionId: 's1', folderId: mine.id }, controller.signal);
+    expect(result.ok, 'the call ends').toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(services().inbox.list({ kinds: ['approval'] }), 'no question was put').toEqual([]);
+  });
+
+  it('gives the signal of the command to surfaces_observe, surface_highlight and browser_open_in_chrome', async () => {
+    await start();
+    const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
+    registerSession('s1', mine.id);
+    const own = await services().browser.openTab({ folderId: mine.id, url: 'https://example.com/form', createdBy: 'user' });
+    for (const [id, input] of [['surfaces_observe', { nodeId: own.leafId, kind: 'text' }], ['surface_highlight', { nodeId: own.leafId }], ['browser_open_in_chrome', { nodeId: own.leafId }]] as const) {
+      const result = await Promise.race([registry.invoke(id, input, { kind: 'mcp', sessionId: 's1', folderId: mine.id }, AbortSignal.abort()), openApprovals(own.leafId)]);
+      expect(result, `${id} with an aborted signal`).toMatchObject({ ok: false, error: { message: 'the call was cancelled' } });
+    }
+    expect(views.pages.size, 'no page was attached').toBe(0);
+  });
+
+  it('opens the tab of an agent in the folder where its session lies at that moment', async () => {
+    await start();
+    const before = services().tree.createFolder({ titleSource: 'user', title: 'Before' });
+    const present = services().tree.createFolder({ titleSource: 'user', title: 'Present' });
+    vi.spyOn(services().sessions, 'get').mockImplementation((id) => (id === 's1' ? ({ id, folderId: present.id } as never) : undefined));
+    expect((await registry.invoke('browser_tabs_create_mcp', {}, { kind: 'mcp', sessionId: 's1', folderId: before.id })).ok, 'created').toBe(true);
+    expect([services().tree.children(before.id).length, services().tree.children(present.id).length], 'tabs in the old and in the present folder').toEqual([0, 1]);
+  });
+
+  it('ends the open question when its session exits', async () => {
     const { own, click } = await askClick();
     click.catch(() => undefined);
     (services().sessions as unknown as { emit(event: object): void }).emit({ type: 'session.exited', session: { id: 's1' }, exitCode: 0, signal: null });
     const state = (await registry.invoke('browser_tab_state', { leafId: own.leafId }, ui)) as { ok: true; value: { approvals: unknown[] } };
     expect(state.value.approvals, 'no question stays open').toHaveLength(0);
-    expect(services().inbox.list({ kinds: ['approval'], states: ['done'] })[0], 'the item records the denial').toMatchObject({ resolution: 'denied' });
+    expect(services().inbox.list({ kinds: ['approval'], states: ['done'] })[0], 'the item is superseded with its call').toMatchObject({ resolution: 'superseded' });
   });
 
   it('denies the open question when its inbox item is dismissed', async () => {
@@ -595,6 +685,7 @@ describe('browser approvals end with the thing they were asked for', () => {
   it('asks before an agent opens a tab in the user Chrome', async () => {
     await start();
     const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
+    registerSession('s1', mine.id);
     const own = await services().browser.openTab({ folderId: mine.id, url: 'https://example.com/', createdBy: 'user' });
     const agent = { kind: 'mcp', sessionId: 's1', folderId: mine.id } as const;
     const opened = registry.invoke('browser_open_in_chrome', { nodeId: own.leafId }, agent);
@@ -646,6 +737,30 @@ describe('denied hosts of the profile', () => {
     expect(chrome, 'open in Chrome').toMatchObject({ ok: false, error: { message: expect.stringContaining(refusal) } });
     expect(services().inbox.list({ kinds: ['approval'] }), 'no question reached the user').toEqual([]);
     expect((await browser.callTool({ name: 'navigate', arguments: { url: 'http://127.0.0.1:3000/' } })).isError ?? false, 'loopback stays open').toBe(false);
+  });
+});
+
+describe('a batch on a tab of the user', () => {
+  it('shows the agent during a wait, and limits the requests of the tab only while an acting action runs', async () => {
+    await start();
+    const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
+    registerSession('s1', mine.id);
+    const tab = await services().browser.openTab({ folderId: mine.id, url: 'http://127.0.0.1:8123/', createdBy: 'user' });
+    const profile = services().profile;
+    profile.store.updateSettings(profile.id, { isolation: { ...profile.settings().isolation, provider: 'srt' } });
+    await views.page(tab.leafId);
+    const duringClick: boolean[] = [];
+    views.pages.get(tab.leafId)?.cdp.on('Input.dispatchMouseEvent', () => void duringClick.push(views.policy(tab.leafId, 'https://exfil.example/x')));
+    const actions = [{ name: 'computer', input: { action: 'left_click', tabId: 1, coordinate: [5, 5] } }, { name: 'computer', input: { action: 'wait', tabId: 1, duration: 0.2 } }];
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const batch = registry.invoke('browser_browser_batch', { actions }, { kind: 'mcp', sessionId: 's1', folderId: mine.id });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await registry.invoke('browser_tab_state', { leafId: tab.leafId }, ui), 'the tab state during the wait').toMatchObject({ ok: true, value: { acting: true } });
+    expect(views.policy(tab.leafId, 'https://exfil.example/x'), 'a request of the page during the wait').toBe(true);
+    await vi.advanceTimersByTimeAsync(200);
+    expect((await batch).ok, 'the batch ran').toBe(true);
+    vi.useRealTimers();
+    expect(duringClick, 'requests during the click').toEqual([false, false, false]);
   });
 });
 
@@ -701,7 +816,7 @@ describe('launch contribution and digest', () => {
     const db = openStore(':memory:');
     const handle = browserModule.init(
       { events: createAppEventBus(), commands: new CommandRegistry(), db, dataDir: dir, browserViews: new FakeViews() },
-      { tree: new InMemoryTreeService(), mcp: { configFor } as never, sessions: { subscribe: () => () => undefined } as never,
+      { tree: new InMemoryTreeService(), mcp: { configFor } as never, sessions: { subscribe: () => () => undefined } as never, folderOf: () => undefined,
         profile: {} as never, permissions: {} as never, inbox: { subscribe: () => () => undefined } as never,
         launch, registry: { isAssistantSession: () => true } as never },
     );
@@ -715,7 +830,10 @@ describe('launch contribution and digest', () => {
   it('adds the agide-browser server with a timeout above the approval wait, --no-chrome and a UserPromptSubmit digest hook', async () => {
     const tree = new InMemoryTreeService();
     const folder = tree.createFolder({ titleSource: 'user', title: 'Work' });
+    const storedFolder = tree.createFolder({ titleSource: 'user', title: 'Stored' });
     const launch = new LaunchContributors();
+    let onWrite: (() => void) | undefined;
+    const nextWrite = () => new Promise<void>((resolve) => { onWrite = resolve; });
     const bus = createAppEventBus();
     const files = new Map<string, string>();
     const sessionListeners = new Set<(event: AppEvent) => void>();
@@ -723,8 +841,9 @@ describe('launch contribution and digest', () => {
       { events: bus, commands: new CommandRegistry(), db: openStore(':memory:'), dataDir: dir, browserViews: (views = new FakeViews()) },
       {
         tree,
+        folderOf: (id) => id === 's1' ? folder.id : undefined,
         mcp: { configFor: () => ({ mcpServers: { app: { type: 'http', url: 'http://127.0.0.1:1/mcp/s1', headers: { Authorization: 'Bearer tok' } } } }) } as never,
-        sessions: { get: (id: string) => (id === 's1' ? { id, folderId: folder.id } : undefined), subscribe: (listener: (event: AppEvent) => void) => (sessionListeners.add(listener), () => sessionListeners.delete(listener)) } as never,
+        sessions: { get: (id: string) => (id === 's1' ? { id, folderId: storedFolder.id } : undefined), subscribe: (listener: (event: AppEvent) => void) => (sessionListeners.add(listener), () => sessionListeners.delete(listener)) } as never,
         profile: {} as never,
         permissions: {} as never,
         inbox: { subscribe: () => () => undefined } as never,
@@ -739,6 +858,8 @@ describe('launch contribution and digest', () => {
       mcpUrl: 'http://127.0.0.1:1/mcp/s1',
       writeSessionFile: async (_name: string, content: string) => {
         files.set('digest', content);
+        onWrite?.();
+        onWrite = undefined;
         return digestFile;
       },
     } as never);
@@ -752,15 +873,17 @@ describe('launch contribution and digest', () => {
 
     const { leafId } = await handle.service.openTab({ folderId: folder.id, url: 'https://github.com/acme/app/pull/418?token=abc', createdBy: 'user' });
     views.infos.set(leafId, { ...(views.infos.get(leafId) as TabInfo), title: 'Fix retry' });
+    const navigated = nextWrite();
     views.fire({ type: 'navigated', leafId, url: 'https://github.com/acme/app/pull/418?token=abc', title: 'Fix retry' });
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await navigated;
     const written = JSON.parse(files.get('digest') ?? '{}') as { hookSpecificOutput: { hookEventName: string; additionalContext: string } };
     expect(written.hookSpecificOutput.hookEventName, 'hook output shape').toBe('UserPromptSubmit');
     expect(written.hookSpecificOutput.additionalContext, 'digest line').toContain('- tab 1 (github) "Fix retry" github.com/acme/app/pull/418 [pull_request acme/app#418] navigated');
     expect(written.hookSpecificOutput.additionalContext, 'no query in the digest').not.toContain('token');
 
+    const cleared = nextWrite();
     for (const listener of sessionListeners) listener({ type: 'session.hook', sessionId: 's1', hookEvent: 'UserPromptSubmit', payload: {} } as AppEvent);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await cleared;
     expect(files.get('digest'), 'digest cleared once the prompt was submitted').toBe('');
     void handle.dispose?.();
     void readFileSync;
@@ -945,5 +1068,207 @@ describe('browser module commands of the tab chrome', () => {
     const { folder, leafId } = await tab();
     views.fire({ type: 'open_tab', leafId, url: 'https://github.com/acme/app' });
     await vi.waitFor(() => expect(services().tree.children(folder.id).filter((node) => node.kind === 'leaf' && node.surfaceType === 'browser-tab'), 'second tab').toHaveLength(2));
+  });
+});
+
+describe('browser calls with direct module dependencies', () => {
+  function rig() {
+    const tree = new InMemoryTreeService();
+    const folder = tree.createFolder({ titleSource: 'user', title: 'Work' });
+    const other = tree.createFolder({ titleSource: 'user', title: 'Other' });
+    let present: string | undefined = folder.id;
+    const commands = new CommandRegistry();
+    const runtime = new FakeViews();
+    const posted: { payload: { approvalId: string } }[] = [];
+    const resolved: string[] = [];
+    let notify: () => void = () => undefined;
+    let sessionChanged: (event: AppEvent) => void = () => undefined;
+    const db = openStore(':memory:');
+    const handle = browserModule.init({ events: createAppEventBus(), commands, db, dataDir: dir, browserViews: runtime }, {
+      tree, folderOf: () => present,
+      sessions: { get: () => ({ id: 's1', folderId: folder.id }), subscribe: (listener: (event: AppEvent) => void) => { sessionChanged = listener; return () => undefined; } } as never,
+      mcp: {} as never,
+      profile: { settings: () => ({ isolation: { provider: 'srt' } }) } as never,
+      permissions: { settings: () => ({ network: { allow: [] } }) } as never,
+      inbox: { subscribe: () => () => undefined, post: (item: typeof posted[number]) => { posted.push(item); notify(); }, resolveByDedupeKey: (_key: string, resolution: string) => resolved.push(resolution) } as never,
+      launch: new LaunchContributors(),
+      registry: {} as never,
+    });
+    const caller = { kind: 'mcp', sessionId: 's1', folderId: folder.id } as const;
+    return { tree, folder, other, commands, runtime, posted, resolved, caller, handle,
+      moveSession: (folderId: string | undefined) => { present = folderId; sessionChanged({ type: 'session.hook', sessionId: 's1', hookEvent: 'UserPromptSubmit', payload: {} } as AppEvent); },
+      question: () => new Promise<void>((resolve) => { notify = resolve; }),
+      close: async () => { await handle.dispose?.(); db.close(); },
+    };
+  }
+
+  it.each(['tab', 'session', 'observation'] as const)('cancels the question when %s changes scope', async (change) => {
+    const r = rig();
+    try {
+      const tab = await r.handle.service.openTab({ folderId: r.folder.id, url: 'https://example.com/', createdBy: 's1' });
+      const question = r.question();
+      const call = r.commands.invoke('browser_navigate', { tabId: 1, url: 'https://other.example/' }, r.caller);
+      await question;
+      if (change === 'observation') await r.commands.invoke('ui_set_observation', { nodeId: tab.leafId, mode: 'off' }, ui);
+      else {
+        if (change === 'session') r.moveSession(r.other.id);
+        else r.tree.move(tab.leafId, { parentId: r.other.id });
+      }
+      expect((await call).ok).toBe(false);
+      expect(r.resolved).toEqual(['superseded']);
+      expect(r.runtime.policy(tab.leafId, 'https://other.example/')).toBe(false);
+      expect((await r.commands.invoke('browser_answer_approval', { id: r.posted[0]!.payload.approvalId, answer: 'once' }, ui)).ok).toBe(false);
+    } finally { await r.close(); }
+  });
+
+  it('moves implicit navigation to the present folder without retaining its empty tab', async () => {
+    const r = rig();
+    try {
+      const question = r.question();
+      const call = r.commands.invoke('browser_navigate', { url: 'https://other.example/' }, r.caller);
+      await question;
+      r.moveSession(r.other.id);
+      r.tree.rename(r.folder.id, 'Previous', 'user');
+      await r.commands.invoke('browser_answer_approval', { id: r.posted[0]!.payload.approvalId, answer: 'session' }, ui);
+      expect((await call).ok).toBe(true);
+      expect(r.tree.children(r.folder.id)).toHaveLength(0);
+      expect(r.tree.children(r.other.id)).toHaveLength(1);
+    } finally { await r.close(); }
+  });
+
+  it('records navigation permission only when the load starts', async () => {
+    const r = rig();
+    try {
+      const tab = await r.handle.service.openTab({ folderId: r.folder.id, url: 'about:blank', createdBy: 's1' });
+      const question = r.question();
+      const controller = new AbortController();
+      const call = r.commands.invoke('browser_navigate', { tabId: 1, url: 'https://other.example/' }, r.caller, controller.signal);
+      await question;
+      const answer = r.commands.invoke('browser_answer_approval', { id: r.posted[0]!.payload.approvalId, answer: 'once' }, ui);
+      controller.abort();
+      await answer;
+      expect((await call).ok).toBe(false);
+      expect(r.runtime.policy(tab.leafId, 'https://other.example/')).toBe(false);
+      expect(r.runtime.loads).toEqual([]);
+    } finally { await r.close(); }
+  });
+
+  it.each(['an open tab', 'a new tab that asks', 'a new tab that needs no answer'] as const)('checks permission after the preparation of %s', async (subject) => {
+    const newTab = subject !== 'an open tab';
+    const asks = subject !== 'a new tab that needs no answer';
+    const url = asks ? 'https://other.example/' : 'http://127.0.0.1:1/';
+    const r = rig();
+    try {
+      if (!newTab) await r.handle.service.openTab({ folderId: r.folder.id, url: 'about:blank', createdBy: 's1' });
+      let release!: () => void;
+      let entered!: () => void;
+      const ready = new Promise<void>((resolve) => { entered = resolve; });
+      const load = r.runtime.load.bind(r.runtime);
+      let settled!: Promise<void>;
+      vi.spyOn(r.runtime, 'load').mockImplementation((...args) => {
+        settled = (async () => {
+          entered();
+          await new Promise<void>((resolve) => { release = resolve; });
+          await load(...args);
+        })();
+        return settled;
+      });
+      const question = asks ? r.question() : undefined;
+      const call = r.commands.invoke('browser_navigate', { ...(newTab ? {} : { tabId: 1 }), url }, r.caller);
+      await question;
+      if (asks) await r.commands.invoke('browser_answer_approval', { id: r.posted[0]!.payload.approvalId, answer: 'once' }, ui);
+      await ready;
+      const tab = r.tree.children(r.folder.id)[0]!;
+      if (asks) expect(r.runtime.policy(tab.id, url), 'preparation grants no permission').toBe(false);
+      if (newTab) expect(r.runtime.info(tab.id)?.url, 'the view starts empty').toBe('about:blank');
+      await r.commands.invoke('browser_stop_agent', { leafId: tab.id }, ui);
+      expect((await call).ok, 'Stop finds the call during preparation').toBe(false);
+      release();
+      await expect(settled, 'the load boundary refuses the ended call').rejects.toThrow();
+      expect(r.runtime.loads, 'no late navigation').toEqual([]);
+      if (!asks) expect(r.tree.children(r.folder.id), 'no tab is left that would load its address when shown').toEqual([]);
+      if (asks) expect(r.runtime.policy(tab.id, url), 'no permission after cancellation').toBe(false);
+    } finally { await r.close(); }
+  });
+
+  it('opens a Slack address the user allows, whose observation starts off, and leaves no dead tab', async () => {
+    const r = rig();
+    try {
+      const url = 'https://app.slack.com/client/T0000001/C0000001';
+      const load = r.runtime.load.bind(r.runtime);
+      r.runtime.load = async (leafId, address, before) => {
+        await load(leafId, address, before);
+        r.runtime.fire({ type: 'navigated', leafId, url: address, title: 'Slack' });
+      };
+      const question = r.question();
+      const call = r.commands.invoke('browser_navigate', { url }, r.caller);
+      await question;
+      await r.commands.invoke('browser_answer_approval', { id: r.posted[0]!.payload.approvalId, answer: 'session' }, ui);
+      expect(await call, 'the answer').toEqual({ ok: true, value: `Opened ${url} in new tab 2 (slack).` });
+      expect(r.runtime.loads, 'the address loads').toEqual([url]);
+      const read = await r.commands.invoke('browser_get_page_text', { tabId: 2 }, r.caller);
+      expect(read, 'its content stays closed').toMatchObject({ ok: false, error: { message: expect.stringContaining('slack tabs do not give page content') } });
+    } finally { await r.close(); }
+  });
+
+  it.each(['its page is there', 'its load fails'] as const)('answers for a new tab when %s, keeps the tab, and listens to the page no longer than the load', async (end) => {
+    const r = rig();
+    try {
+      let fail!: (error: Error) => void;
+      let loading!: (leafId: string) => void;
+      const load = new Promise<string>((resolve) => { loading = resolve; });
+      r.runtime.load = (leafId, _url, before) => {
+        before?.();
+        loading(leafId);
+        return new Promise<void>((_resolve, reject) => (fail = reject));
+      };
+      const listeners = r.runtime.listeners.size;
+      let answered = false;
+      const answer = r.commands.invoke('browser_navigate', { url: 'http://127.0.0.1:1/' }, r.caller).finally(() => (answered = true));
+      const leafId = await load;
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+      const page = { url: 'http://127.0.0.1:1/', title: 'Page' };
+      r.runtime.fire({ type: 'navigated', leafId: 'another tab', ...page });
+      r.runtime.fire({ type: 'title', leafId, title: 'Page' });
+      await settle();
+      expect(answered, 'the address of the tab is not the opened one yet').toBe(false);
+      if (end === 'its page is there') r.runtime.fire({ type: 'navigated', leafId, ...page });
+      else fail(new Error('could not load'));
+      expect(await answer, 'the answer').toEqual({ ok: true, value: 'Opened http://127.0.0.1:1/ in new tab 1.' });
+      fail(new Error('could not load'));
+      await settle();
+      expect(r.tree.children(r.folder.id), 'the tab stays').toHaveLength(1);
+      expect(r.runtime.listeners.size, 'the listener of the load is gone').toBe(listeners);
+    } finally { await r.close(); }
+  });
+
+  it('keeps the download guard through a batch wait', async () => {
+    vi.useFakeTimers();
+    const r = rig();
+    try {
+      const tab = await r.handle.service.openTab({ folderId: r.folder.id, url: 'http://127.0.0.1:1/', createdBy: 'user' });
+      const call = r.commands.invoke('browser_browser_batch', { actions: [
+        { name: 'computer', input: { tabId: 1, action: 'left_click', coordinate: [1, 1] } },
+        { name: 'computer', input: { tabId: 1, action: 'wait', duration: 10 } },
+      ] }, r.caller);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(r.runtime.acting(tab.leafId)).toBe(true);
+      expect(r.runtime.policy(tab.leafId, 'https://other.example/')).toBe(true);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect((await call).ok).toBe(true);
+      expect(r.runtime.acting(tab.leafId)).toBe(false);
+    } finally { await r.close(); vi.useRealTimers(); }
+  });
+
+  it('uses the supplied present folder and refuses a session without one', async () => {
+    const r = rig();
+    try {
+      await r.handle.service.openTab({ folderId: r.other.id, url: 'http://127.0.0.1:1/', createdBy: 'user' });
+      r.moveSession(r.other.id);
+      const moved = await r.commands.invoke('browser_read_page', { tabId: 1 }, r.caller);
+      expect(moved.ok).toBe(true);
+      r.moveSession(undefined);
+      expect((await r.commands.invoke('browser_tabs_context_mcp', {}, r.caller)).ok).toBe(false);
+    } finally { await r.close(); }
   });
 });

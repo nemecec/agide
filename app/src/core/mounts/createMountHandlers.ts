@@ -70,6 +70,9 @@ export function createMountHandlers(deps: MountHandlerDeps): MountCommandHandler
   const writes = new Map<string, number[]>();
   const openRequests = new Map<string, AccessRequestRecord>();
   const openKey = (sessionId: string, action: AccessAction, target: AccessTarget): string => [sessionId, action, target.id, accessPathOf(target)].join('\u0000');
+  const stopSettings = mounts.subscribe((event) => {
+    if (event.type === 'mount.access_changed' && event.access === 'off') access.invalidateReads(event.mountId);
+  });
   const stopFollowing = access.subscribe((record) => {
     if (record.target.kind !== 'mount') return;
     const key = openKey(record.sessionId, record.action, record.target);
@@ -152,7 +155,7 @@ export function createMountHandlers(deps: MountHandlerDeps): MountCommandHandler
   }
 
   return {
-    dispose: stopFollowing,
+    dispose: () => { stopFollowing(); stopSettings(); },
     mount_create: (input) =>
       guarded(async () => {
         if (deps.choosePath === undefined) throw new CommandError('failed', 'no dialog');

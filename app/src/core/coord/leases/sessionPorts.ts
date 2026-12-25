@@ -27,7 +27,9 @@ export class BackgroundTaskCounts {
 
 export interface SessionPortDeps {
   /** The session as the session service knows it. */
-  readonly session: (sessionId: SessionId) => Pick<SessionInfo, 'title' | 'status' | 'statusSince' | 'backgroundTasks' | 'launchPath' | 'folderId'> | undefined;
+  readonly session: (sessionId: SessionId) => Pick<SessionInfo, 'title' | 'status' | 'statusSince' | 'backgroundTasks' | 'launchPath'> | undefined;
+  /** The folder whose agents reach the session; `undefined` for an unknown session and for one whose leaf lies at the top level. */
+  readonly folderOf: (sessionId: SessionId) => NodeId | undefined;
   /** Whether a folder lies within another one, or is that folder. */
   readonly folderWithin: (folderId: NodeId, ancestorId: NodeId) => boolean;
   /** The count of a stream-json session. */
@@ -50,7 +52,7 @@ export function coordSessionsOf(deps: SessionPortDeps): CoordSessions {
       return { title: session.title, status: session.status, backgroundTasks: tasks ?? 0, ...(idleSince === undefined ? {} : { idleSince }) };
     },
     isWithin: (sessionId, folderId) => {
-      const folder = deps.session(sessionId)?.folderId;
+      const folder = deps.folderOf(sessionId);
       return folder !== undefined && deps.folderWithin(folder, folderId);
     },
   };

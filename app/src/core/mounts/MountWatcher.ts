@@ -330,6 +330,8 @@ export class MountWatcher {
       const before = cache.get(watched.id, directory);
       if (root === undefined || before === undefined) continue;
       const listed = await fs.list(root, directory);
+      const current = mounts.root(watched.id);
+      if (current?.realPath !== root.realPath || current.device !== root.device || current.inode !== root.inode) return;
       if (!listed.ok) {
         if (directory === '') {
           mount = await mounts.checkRoot(watched.id);

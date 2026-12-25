@@ -218,6 +218,80 @@ export function describeLeaseServiceContract(name: string, create: (options?: Le
       });
     });
 
+    describe('a request of a session that left the folder of a resource', () => {
+      /** `inside` waits for `lab` of the folder `team`, which `keeper` holds; `next` waits behind it. */
+      async function waitingInTeam() {
+        const h = setup();
+        h.resources.exclusive('lab', { folderId: 'team' });
+        for (const id of ['keeper', 'inside', 'next']) h.world.add(id, { status: 'busy', folders: ['team', 'root'] });
+        const held = await granted(h, 'keeper', one('lab'));
+        return { h, held, leave: (sessionId: string) => h.world.add(sessionId, { status: 'busy', folders: ['other', 'root'] }) };
+      }
+
+      it('ends in place of a grant when the resource gets free, and the next request is served', async () => {
+        const { h, held, leave } = await waitingInTeam();
+        const waiting = await queued(h, 'inside', one('lab'));
+        const behind = await queued(h, 'next', one('lab'));
+        leave('inside');
+        h.service.release(mcp('keeper'), held.leaseId);
+        expect(state(h, 'inside', waiting.leaseId), 'the request of the session that left').toMatchObject({ state: 'ended', endReason: 'user' });
+        expect(state(h, 'next', behind.leaseId).state, 'the next request').toBe('offered');
+        expect(h.notices.filter((notice) => notice.sessionId === 'inside').map((notice) => notice.noticeLine), 'no offer for the session that left').not.toContain(offerLines(waiting.leaseId).noticeLine);
+      });
+
+      it('ends while the resource is still held, at the next look at the books', async () => {
+        const { h, leave } = await waitingInTeam();
+        const waiting = await queued(h, 'inside', one('lab'));
+        leave('inside');
+        await h.clock.advance(6_000);
+        expect(state(h, 'inside', waiting.leaseId), 'the request').toMatchObject({ state: 'ended', endReason: 'user' });
+      });
+
+      it('is answered in the call that waits, with the reason', async () => {
+        const { h, held, leave } = await waitingInTeam();
+        const call = acquire(h, 'inside', one('lab'), { waitSeconds: 60 });
+        leave('inside');
+        h.service.release(mcp('keeper'), held.leaseId);
+        expect(await call, 'the answer').toMatchObject({ status: 'refused', reason: 'ended', lease: { state: 'ended' }, message: expect.stringContaining('a resource it asks for is not shared with sessions of your folder') });
+      });
+
+      it('is not claimed by reading an offer that was made before the session left', async () => {
+        const { h, held, leave } = await waitingInTeam();
+        const waiting = await queued(h, 'inside', one('lab'));
+        h.service.release(mcp('keeper'), held.leaseId);
+        expect(state(h, 'inside', waiting.leaseId).state, 'the offer').toBe('offered');
+        leave('inside');
+        expect(h.service.status(mcp('inside'), waiting.leaseId), 'the read').toMatchObject({ state: 'ended', endReason: 'user' });
+      });
+
+      it('gives an offer that was made before the session left to the next request, at the next look at the books', async () => {
+        const { h, held, leave } = await waitingInTeam();
+        const waiting = await queued(h, 'inside', one('lab'));
+        const behind = await queued(h, 'next', one('lab'));
+        h.service.release(mcp('keeper'), held.leaseId);
+        leave('inside');
+        await h.clock.advance(6_000);
+        expect(state(h, 'inside', waiting.leaseId), 'the offer').toMatchObject({ state: 'ended', endReason: 'user' });
+        expect(state(h, 'next', behind.leaseId).state, 'the next request').toBe('offered');
+      });
+
+      it('ends when the resource moves to a folder that does not hold the session', async () => {
+        const { h, held } = await waitingInTeam();
+        const waiting = await queued(h, 'inside', one('lab'));
+        h.resources.exclusive('lab', { folderId: 'elsewhere' });
+        h.service.release(mcp('keeper'), held.leaseId);
+        expect(state(h, 'inside', waiting.leaseId), 'the request').toMatchObject({ state: 'ended', endReason: 'user' });
+      });
+
+      it('leaves the lease of a session that already holds the resource', async () => {
+        const { h, held, leave } = await waitingInTeam();
+        leave('keeper');
+        await h.clock.advance(6_000);
+        expect(h.service.status(mcp('keeper'), held.leaseId).state, 'the held lease').toBe('held');
+        expect(h.service.release(mcp('keeper'), held.leaseId).state, 'its holder can release it').toBe('ended');
+      });
+    });
+
     describe('waiting in the call', () => {
       it('returns queued at waitSeconds and keeps the place after the call or an abort', async () => {
         const h = setup();

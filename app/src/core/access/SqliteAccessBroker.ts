@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Caller } from '../commands/types';
 import type { Unsubscribe } from '../events/EventBus';
 import type { NoticeDelivery, NoticeDeliveryKind } from '../inbox/delivery/types';
@@ -7,7 +8,7 @@ import type { SessionId } from '../session/types';
 import type { Database } from '../store/index';
 import { AccessGrants } from './AccessGrants';
 import { AccessRequestStore } from './AccessRequestStore';
-import { accessDedupeKey, anotherInputText, sameStoredInput } from './accessKey';
+import { accessDedupeKey, anotherInputText, joinsRunningDecision, sameStoredInput } from './accessKey';
 import type { AccessSettings } from './settings';
 import {
   ACCESS_ITEM_ORIGIN,
@@ -56,7 +57,7 @@ export interface SqliteAccessBrokerOptions {
   /** Whether the session's process runs. A session without one takes no session grant and no quiet deny. */
   readonly isLive: (sessionId: SessionId) => boolean;
   /**
-   * Whether the target's leaf still lies in the folder the request was posted in. Checked again before every `perform`,
+   * Whether the target's leaf lies in the current folder of the session. Checked again before every `perform`,
    * besides the owner's own checks; a target outside ends the request `denied` with reason `scope`.
    */
   readonly inScope?: (target: AccessTarget, folderId: string) => boolean;
@@ -66,6 +67,8 @@ export interface SqliteAccessBrokerOptions {
    * leaf of a session that a swarm agent started can lie outside the folder of the request. Without it no such request is performed.
    */
   readonly related?: AccessRelation;
+  /** The current folder of a session, including moves during a wait. */
+  readonly folderOf?: ((sessionId: SessionId) => string | undefined) | undefined;
   readonly now?: () => Date;
 }
 
@@ -150,11 +153,13 @@ export class SqliteAccessBroker implements AccessBroker {
   async request<R>(caller: Caller & { kind: 'mcp' }, action: AccessAction, target: AccessTarget, input: Record<string, unknown>, signal: AbortSignal): Promise<R | AccessCallResult> {
     const handler = this.handlers.get(action);
     if (!handler) throw new AccessError('invalid', `no owner handles ${action}`);
-    const open = this.fresh(this.store.findOpen(caller.sessionId, action, target.id, accessPathOf(target)));
+    const open = this.fresh(this.store.findOpen(caller.sessionId, action, target.id, accessPathOf(target), (record) => !this.lives.get(record.requestId)?.deciding || joinsRunningDecision(record, input)));
     if (open !== undefined && (target.kind === 'mount' || target.kind === 'session') && !sameStoredInput(open.input, input)) {
       throw new AccessError('refused', anotherInputText(target.kind, open.requestId));
     }
-    return this.wait<R>(open ?? this.open(caller, handler, target, input), signal);
+    const record = open ?? this.open(caller, handler, target, input);
+    handler.asked?.(record, input);
+    return this.wait<R>(record, signal);
   }
 
   async decide(requestId: string, decision: AccessDecision, expected?: AccessExpected): Promise<AccessRequestRecord> {
@@ -200,7 +205,7 @@ export class SqliteAccessBroker implements AccessBroker {
       const record = this.fresh(found) ?? this.require(requestId);
       if (record.state === 'pending' && waitSeconds > 0) await this.untilDecided(requestId, waitSeconds * 1000, signal);
       const decided = this.require(requestId);
-      if (decided.state === 'allowed' && !decided.performed) await this.performOnce(decided);
+      if (decided.state === 'allowed' && !decided.performed) await this.performOnce(decided, caller.folderId);
       return this.valueOf(requestId);
     } finally {
       live.readers -= 1;
@@ -218,7 +223,23 @@ export class SqliteAccessBroker implements AccessBroker {
   }
 
   revoke(grant: { sessionId: SessionId; action: AccessAction; targetId: string; path?: string }): void {
+    const removed = this.grantStore.all(grant.sessionId).filter((entry) => entry.effect === 'allow' && entry.action === grant.action && entry.target.id === grant.targetId && (grant.path === undefined || accessPathOf(entry.target) === grant.path));
     this.grantStore.revoke(grant.sessionId, grant.action, grant.targetId, grant.path);
+    this.endUnread((row) => row.scope === 'session' && !this.handlerOf(row).readAvailable?.(row.target) && removed.some((entry) => entry.sessionId === row.sessionId && entry.action === row.action && entry.target.id === row.target.id && accessPathOf(entry.target) === accessPathOf(row.target)));
+  }
+
+  invalidateReads(targetId: string): void {
+    this.endUnread((row) => row.target.id === targetId);
+  }
+
+  private endUnread(match: (row: AccessRequestRecord) => boolean): void {
+    for (const row of this.store.unread()) {
+      if (row.state === 'allowed' && !row.performed && (row.action === 'note.read' || row.action === 'mount.read') && !this.lives.get(row.requestId)?.performing && match(row)) this.deny(row, 'stale', 'The user took the access back.');
+    }
+  }
+
+  refresh(requestId: string): void {
+    this.emit(requestId);
   }
 
   withdrawTarget(targetId: string): void {
@@ -250,7 +271,7 @@ export class SqliteAccessBroker implements AccessBroker {
    */
   sessionClosed(sessionId: SessionId): void {
     this.sessionEnded(sessionId);
-    for (const record of [...this.store.pending({ sessionId }), ...this.store.undelivered(sessionId)]) {
+    for (const record of [...this.store.pending({ sessionId }), ...this.store.undelivered(sessionId), ...this.store.unread().filter((record) => record.sessionId === sessionId)]) {
       this.options.delivery.cancel(record.requestId);
       this.store.setDelivery(record.requestId, 'failed');
       this.emit(record.requestId);
@@ -322,29 +343,32 @@ export class SqliteAccessBroker implements AccessBroker {
     };
     this.store.insert(record);
     this.armExpiry(record);
-    this.emit(itemId);
     return record;
   }
 
-  /** Posts the approval item of app text. An open item with the key that belongs to no pending request is replaced. */
+  /**
+   * Posts the approval item. A request whose decision runs holds the dedupe key of its target, so one opened meanwhile gets a key
+   * of its own. An open item with the key that belongs to an ended request is superseded.
+   */
   private postItem(caller: Caller & { kind: 'mcp' }, handler: AccessActionHandler, target: AccessTarget, input: Record<string, unknown>): string {
     const { action } = handler;
     const text = handler.itemText?.(input) ?? ACCESS_ITEM_TEXT[action];
     const title = cleanLine(this.options.sessionTitle(caller.sessionId) ?? 'A session');
-    const post = (): { item: { id: string }; coalesced: boolean } =>
-      this.options.inbox.post({
-        folderId: caller.folderId,
-        kind: 'approval',
-        urgency: 'high',
-        source: 'app',
-        origin: ACCESS_ITEM_ORIGIN,
-        sessionId: caller.sessionId,
-        linkNodeId: target.nodeId,
-        message: `${title.slice(0, Math.max(1, MESSAGE_MAX - text.length - 1))} ${text}`,
-        textAuthor: 'app',
-        payload: { action, targetKind: target.kind, targetId: target.id },
-        dedupeKey: accessDedupeKey(caller.sessionId, action, target),
-      });
+    const key = accessDedupeKey(caller.sessionId, action, target);
+    const dedupeKey = this.store.findOpen(caller.sessionId, action, target.id, accessPathOf(target)) === undefined ? key : `${key}:${randomUUID()}`;
+    const post = () => this.options.inbox.post({
+      folderId: caller.folderId,
+      kind: 'approval',
+      urgency: 'high',
+      source: 'app',
+      origin: ACCESS_ITEM_ORIGIN,
+      sessionId: caller.sessionId,
+      linkNodeId: target.nodeId,
+      message: `${title.slice(0, Math.max(1, MESSAGE_MAX - text.length - 1))} ${text}`,
+      textAuthor: 'app',
+      payload: { action, targetKind: target.kind, targetId: target.id },
+      dedupeKey,
+    });
     const first = post();
     if (!first.coalesced || this.store.get(first.item.id) === undefined) return first.item.id;
     this.resolveItem(first.item.id, 'superseded');
@@ -368,10 +392,8 @@ export class SqliteAccessBroker implements AccessBroker {
       const settle: CallSettle = (value, state = 'returned') => leave(value, state);
       const onAbort = (): void => leave(this.pendingAnswer(requestId), 'closed');
       live.calls.add(settle);
-      if (this.store.get(requestId)?.callState !== 'waiting') {
-        this.store.setCallState(requestId, 'waiting');
-        this.emit(requestId);
-      }
+      this.store.setCallState(requestId, 'waiting');
+      this.emit(requestId);
       const waitMs = this.options.settings().waitSeconds * 1000;
       if (signal.aborted) onAbort();
       else if (waitMs <= 0) leave(this.pendingAnswer(requestId), 'returned');
@@ -409,9 +431,14 @@ export class SqliteAccessBroker implements AccessBroker {
   }
 
   /** Runs an allowed read once; a second `result` while it runs waits for the same run. */
-  private performOnce(record: AccessRequestRecord): Promise<void> {
+  private performOnce(record: AccessRequestRecord, folderId: string): Promise<void> {
+    if (this.options.folderOf) {
+      const current = this.options.folderOf(record.sessionId);
+      if (current === undefined) { this.deny(record, 'scope', 'the session has no folder'); return Promise.resolve(); }
+      folderId = current;
+    }
     const live = this.live(record.requestId);
-    live.performing ??= this.perform(record, this.handlerOf(record), {})
+    live.performing ??= this.perform(record, this.handlerOf(record), {}, folderId)
       .then(() => undefined)
       .finally(() => {
         live.performing = undefined;
@@ -420,12 +447,13 @@ export class SqliteAccessBroker implements AccessBroker {
   }
 
   /** Runs the action after the scope check of the broker. Returns false when it refused: the request then ended `denied`. */
-  private async perform(record: AccessRequestRecord, handler: AccessActionHandler, expected: AccessExpected): Promise<boolean> {
+  private async perform(record: AccessRequestRecord, handler: AccessActionHandler, expected: AccessExpected, folderId?: string): Promise<boolean> {
     const live = this.live(record.requestId);
     try {
-      this.checkScope(record);
-      live.result = await handler.perform(record, expected);
+      this.checkScope(record, folderId);
+      live.result = await handler.perform(record, expected, folderId);
     } catch (error) {
+      if (error instanceof AccessError && error.code === 'refused') throw error;
       const reason = error instanceof AccessRefusal ? error.reason : 'failed';
       this.deny(record, reason, error instanceof AccessRefusal ? error.message : undefined);
       return false;
@@ -434,15 +462,15 @@ export class SqliteAccessBroker implements AccessBroker {
     return true;
   }
 
-  private checkScope(record: AccessRequestRecord): void {
+  private checkScope(record: AccessRequestRecord, currentFolderId?: string): void {
     if (record.target.kind === 'session') {
       requireRelatedSession(this.options.related, record);
       return;
     }
     const { inScope } = this.options;
     if (inScope === undefined) return;
-    const folderId = this.options.inbox.get(record.requestId)?.folderId;
-    if (folderId === undefined || folderId === null || !inScope(record.target, folderId)) throw new AccessRefusal('scope', 'the target is no longer in the folder of the session');
+    const folderId = currentFolderId ?? this.options.inbox.get(record.requestId)?.folderId;
+    if (folderId === undefined || folderId === null || !inScope(record.target, folderId)) throw new AccessRefusal('scope', 'the target is outside the folder of the session');
   }
 
   /** Ends the request denied: a decision of the user, or a refusal of the action (also of a read allowed before). */

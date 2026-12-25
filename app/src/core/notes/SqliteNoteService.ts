@@ -293,16 +293,17 @@ export class SqliteNoteService implements NoteService {
 
   // Agent changes
 
-  change(id: string, change: NoteChange, caller: AgentCaller, how: 'apply' | 'propose', options: { readGranted?: boolean } = {}): Promise<ChangeResult> {
+  change(id: string, change: NoteChange, caller: AgentCaller, how: 'apply' | 'propose' | (() => 'apply' | 'propose'), options: { readGranted?: boolean | (() => boolean) } = {}): Promise<ChangeResult> {
     return this.locked(id, async () => {
       const row = this.require(id);
       this.requireInFolder(row.node_id, caller);
       if (row.agent_writes === 'none') throw new NoteError('refused', NOTE_AGENT_WRITES_OFF_TEXT);
-      if (change.kind === 'edit' && row.observe === 'off' && options.readGranted !== true && !this.readAccess.has(accessKey(caller.sessionId, id))) throw new NoteError('refused', NOTE_EDIT_NEEDS_READ_TEXT);
+      if (change.kind === 'edit' && row.observe === 'off' && (typeof options.readGranted === 'function' ? options.readGranted() : options.readGranted) !== true && !this.readAccess.has(accessKey(caller.sessionId, id))) throw new NoteError('refused', NOTE_EDIT_NEEDS_READ_TEXT);
       this.requireReadableFile(row);
-      this.checkLimits(row, caller, how);
+      const decision = typeof how === 'function' ? how() : how;
+      this.checkLimits(row, caller, decision);
       const baseRevision = this.validate(row, change);
-      if (how === 'propose') {
+      if (decision === 'propose') {
         this.recordRate(this.changes, caller.sessionId);
         const proposal = this.addProposal(row, change, baseRevision, caller.sessionId);
         this.emit({ type: 'note.proposal_changed', noteId: id, proposalId: proposal.id, state: 'pending' });
@@ -340,6 +341,11 @@ export class SqliteNoteService implements NoteService {
     return this.all<ProposalRow>('SELECT * FROM note_proposals WHERE note_id = ? ORDER BY rowid', noteId).map(proposalView);
   }
 
+  proposal(proposalId: string): NoteProposal | undefined {
+    const row = this.get1<ProposalRow>('SELECT * FROM note_proposals WHERE id = ?', proposalId);
+    return row && proposalView(row);
+  }
+
   attachRequest(proposalIds: readonly string[], requestId: string): void {
     const proposals = this.pendingOfOneNote(proposalIds);
     this.transaction(() => {
@@ -352,7 +358,7 @@ export class SqliteNoteService implements NoteService {
     return this.locked(noteId, async () => {
       const proposals = this.pendingOfOneNote(proposalIds);
       const row = this.require(noteId);
-      if (row.revision !== expectedRevision) throw new NoteError('conflict', `the note is at revision ${String(row.revision)}, not ${String(expectedRevision)}; look at the diff again`);
+      if (decision === 'accept' && row.revision !== expectedRevision) throw new NoteError('conflict', `the note is at revision ${String(row.revision)}, not ${String(expectedRevision)}; look at the diff again`);
       for (const proposal of proposals) {
         if (decision === 'reject') {
           this.finish(proposal.id, noteId, 'rejected');
@@ -365,6 +371,15 @@ export class SqliteNoteService implements NoteService {
       }
       this.emit({ type: 'note.meta_changed', noteId });
       return this.view(this.require(noteId));
+    });
+  }
+
+  async rejectRequest(noteId: string, requestId: string): Promise<void> {
+    return this.locked(noteId, async () => {
+      if (this.find(noteId) === undefined) return;
+      for (const proposal of this.proposals(noteId)) {
+        if (proposal.requestId === requestId && proposal.state === 'pending') this.finish(proposal.id, noteId, 'rejected');
+      }
     });
   }
 
@@ -514,7 +529,10 @@ export class SqliteNoteService implements NoteService {
   // Settings of the user
 
   setObserve(id: string, mode: NoteObserve): Note {
-    return this.setMeta(id, 'observe', mode);
+    const changed = this.require(id).observe !== mode;
+    const note = this.setMeta(id, 'observe', mode);
+    if (changed) this.emit({ type: 'note.observe_changed', noteId: id, mode });
+    return note;
   }
 
   setAgentWrites(id: string, mode: AgentWrites): Note {

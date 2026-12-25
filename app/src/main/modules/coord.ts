@@ -46,6 +46,8 @@ export interface CoordDeps {
   readonly profile: ProfileService;
   /** Status, titles and ends of sessions. */
   readonly sessions: SessionService;
+  /** The folder whose agents reach a session, from the session module: none while its leaf lies at the top level. */
+  readonly folderOf: (sessionId: SessionId) => string | undefined;
   /** The wait and floor alerts. */
   readonly inbox: InboxService;
   readonly mcp: AppMcpServer;
@@ -155,7 +157,7 @@ export function init(ctx: ModuleContext, deps: CoordDeps, io: CoordIo = systemIo
   });
   const machine = lockdir.machine;
   const folderWithin = (folderId: string, ancestorId: string): boolean => folderId === ancestorId || deps.tree.isWithin(folderId, ancestorId);
-  const sessions = coordSessionsOf({ session: (id) => deps.sessions.get(id), folderWithin, streamTasks: (id) => backgroundTasks.get(id) });
+  const sessions = coordSessionsOf({ session: (id) => deps.sessions.get(id), folderOf: deps.folderOf, folderWithin, streamTasks: (id) => backgroundTasks.get(id) });
   const leases = new SessionLeaseService({ clock: io.clock, settings, resources, sessions, delivery: deps.delivery, measurer, machine, log });
   const facts = messageFactsOf({ sessions: deps.sessions, tree: deps.tree, isWithin: sessions.isWithin, swarm: deps.swarm, tasks: deps.tasks, isAssistantSession: (id) => deps.registry.isAssistantSession(id) });
   const messages = createMessageService({ db: ctx.db, clock: io.clock, settings, delivery: deps.delivery, facts, reach: brokerReachGrants(deps.access) });

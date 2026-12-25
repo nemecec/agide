@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { getEventListeners } from 'node:events';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Caller } from '../commands/types';
 import { InMemoryTreeService, type FolderNode } from '../tree/index';
 import { BrowserTools, type ApprovalAnswer, type ApprovalRequest } from './BrowserTools';
@@ -59,7 +60,8 @@ class FakeRuntime implements TabRuntime {
   detach(leafId: string): void {
     this.detached.push(leafId);
   }
-  async load(leafId: string, url: string): Promise<void> {
+  async load(leafId: string, url: string, beforeLoad?: () => void): Promise<void> {
+    beforeLoad?.();
     this.loads.push({ leafId, url });
     this.infos.set(leafId, { ...(this.infos.get(leafId) as TabInfo), url, title: `Title of ${url}` });
   }
@@ -81,10 +83,13 @@ interface World {
   asked: ApprovalRequest[];
   answer: { value: ApprovalAnswer };
   /** Runs while a question is open, before the answer arrives. */
-  duringQuestion: { run?: () => void };
+  duringQuestion: { run?: () => unknown };
+  /** The present folder of a session; a session without an entry is refused. */
+  folders: Map<string, string>;
   blocked: { origin: string; pathPrefix?: string }[];
   /** Origins that the denied hosts of the profile cover. */
   denied: Set<string>;
+  allowlisted: Set<string>;
   addTab(folder: FolderNode, service: ServiceId, url: string, createdBy?: string): { leafId: string; tab: number };
 }
 
@@ -99,9 +104,11 @@ function world(): World {
   const grants = new SiteGrants();
   const asked: ApprovalRequest[] = [];
   const answer = { value: 'once' as ApprovalAnswer };
-  const duringQuestion: { run?: () => void } = {};
+  const duringQuestion: { run?: () => unknown } = {};
+  const folders = new Map<string, string>([['s1', mine.id], ['s2', mine.id]]);
   const blocked: { origin: string; pathPrefix?: string }[] = [];
   const denied = new Set<string>();
+  const allowlisted = new Set<string>();
   let tools!: BrowserTools;
   const addTab = (folder: FolderNode, service: ServiceId, url: string, createdBy = 'user') => {
     const surfaceId = `surf-${++next}`;
@@ -119,19 +126,25 @@ function world(): World {
     grants,
     approve: async (request) => {
       asked.push(request);
-      duringQuestion.run?.();
+      await duringQuestion.run?.();
       return answer.value;
     },
-    allowlisted: () => false,
+    folderOf: (sessionId) => folders.get(sessionId),
+    allowlisted: (_sessionId, origin) => allowlisted.has(origin),
     denied: (origin) => denied.has(origin),
     blocked: () => blocked,
-    open: async ({ folderId, url, createdBy }) => {
+    open: async ({ folderId, url, createdBy, onCreated, beforeLoad }) => {
       const folder = tree.get(folderId) as FolderNode;
       const service: ServiceId = url.includes('github.com') ? 'github' : 'web';
-      return { leafId: addTab(folder, service, url, createdBy).leafId };
+      const leafId = addTab(folder, service, url, createdBy).leafId;
+      onCreated?.(leafId);
+      beforeLoad?.(leafId);
+      // The page event of the load.
+      tools.recheckCalls();
+      return { leafId };
     },
   });
-  return { tree, mine, theirs, catalog, observation, runtime, grants, tools, asked, answer, duringQuestion, blocked, denied, addTab };
+  return { tree, mine, theirs, catalog, observation, runtime, grants, tools, asked, answer, duringQuestion, folders, blocked, denied, allowlisted, addTab };
 }
 
 let w: World;
@@ -327,14 +340,18 @@ describe('acting calls and the site check', () => {
     await w.tools.call('computer', { action: 'left_click', tabId: tab.tab, coordinate: [1, 1] }, agent(w.mine));
     const entry = await w.runtime.page(tab.leafId);
     void entry;
-    w.runtime.pages.get(tab.leafId)?.cdp.on('Input.dispatchMouseEvent', () => new Promise(() => undefined));
+    let release!: () => void;
+    let entered!: () => void;
+    const ready = new Promise<void>((resolve) => { entered = resolve; });
+    w.runtime.pages.get(tab.leafId)?.cdp.on('Input.dispatchMouseEvent', () => { entered(); return new Promise<void>((resolve) => { release = resolve; }); });
     const running = w.tools.call('computer', { action: 'left_click', tabId: tab.tab, coordinate: [1, 1] }, agent(w.mine));
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await ready;
     expect(w.tools.isActing(tab.leafId), 'acting while the call runs').toBe(true);
     w.tools.stop(tab.leafId);
     await expect(running, 'cancelled call').rejects.toThrow('stopped by the user');
     expect(w.tools.isActing(tab.leafId), 'not acting afterwards').toBe(false);
     w.runtime.pages.get(tab.leafId)?.cdp.on('Input.dispatchMouseEvent', {});
+    release();
     w.answer.value = 'once';
     await w.tools.call('computer', { action: 'left_click', tabId: tab.tab, coordinate: [1, 1] }, agent(w.mine));
     expect(w.asked.length, 'the grant was revoked, so it asks again').toBe(2);
@@ -427,7 +444,7 @@ describe('acting calls after the approval wait', () => {
     const tab = w.addTab(w.mine, 'web', 'https://example.com/');
     w.answer.value = 'once';
     w.duringQuestion.run = () => w.runtime.infos.set(tab.leafId, { ...(w.runtime.infos.get(tab.leafId) as TabInfo), url: 'https://elsewhere.example/' });
-    await expect(w.tools.call('computer', { action: 'left_click', tabId: tab.tab, coordinate: [1, 1] }, agent(w.mine)), 'moved tab').rejects.toThrow('the tab moved from https://example.com to https://elsewhere.example');
+    await expect(w.tools.call('computer', { action: 'left_click', tabId: tab.tab, coordinate: [1, 1] }, agent(w.mine)), 'moved tab').rejects.toThrow('the tab moved from https://example.com to https://elsewhere.example while the call waited; nothing was done');
     expect(w.runtime.pages.get(tab.leafId)?.cdp.callsTo('Input.dispatchMouseEvent').length ?? 0, 'no click was sent').toBe(0);
     expect(w.observation.log().at(-1), 'refusal logged').toMatchObject({ outcome: 'refused_site' });
   });
@@ -803,4 +820,622 @@ describe('the credential gate', () => {
     expect(await w.tools.captureMasked(loading.leafId, 50), 'a late read masks the loading view').toBe(true);
   });
 
+});
+
+describe('a call ends when its caller or the user ends it', () => {
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const click = (tab: number, extra: Record<string, unknown> = {}) => ({ action: 'left_click', tabId: tab, coordinate: [1, 1], ...extra });
+  const outcome = (promise: Promise<unknown>): Promise<string> => promise.then((value) => `ok: ${String(value)}`, (error: Error) => error.message);
+  const mouse = (leafId: string) => (w.runtime.pages.get(leafId)?.cdp.callsTo('Input.dispatchMouseEvent') ?? []).map((params) => params['type']);
+  const surface = (leafId: string) => w.catalog.get(leafId)?.surfaceId ?? '';
+
+  it('runs nothing for a signal that is aborted at the start', async () => {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    const signal = AbortSignal.abort();
+    const open = vi.fn(async () => 'opened');
+    const results = await Promise.all([
+      outcome(w.tools.call('computer', click(tab.tab), agent(w.mine), signal)),
+      outcome(w.tools.call('browser_batch', { actions: [{ name: 'computer', input: click(tab.tab) }] }, agent(w.mine), signal)),
+      outcome(w.tools.observe({ nodeId: tab.leafId, kind: 'text' }, agent(w.mine), signal)),
+      outcome(w.tools.highlight({ nodeId: tab.leafId }, agent(w.mine), signal)),
+      outcome(w.tools.openInChrome(tab.leafId, open, agent(w.mine), signal)),
+    ]);
+    expect(results.every((message) => message.includes('the call was cancelled')), `every entry point refuses: ${results.join(' | ')}`).toBe(true);
+    expect(w.runtime.pages.size, 'no page was attached').toBe(0);
+    expect(open, 'nothing opened outside').not.toHaveBeenCalled();
+    const tabs = w.catalog.list().length;
+    expect(await outcome(w.tools.call('tabs_create_mcp', {}, agent(w.mine), signal)), 'a new tab').toBe('the call was cancelled');
+    expect(w.catalog.list().length, 'no tab was created').toBe(tabs);
+  });
+
+  it('leaves no listener on the signal of the caller', async () => {
+    const tab = w.addTab(w.mine, 'web', 'https://example.com/');
+    const { signal } = new AbortController();
+    await w.tools.call('browser_batch', { actions: [{ name: 'computer', input: click(tab.tab) }, { name: 'read_page', input: { tabId: tab.tab } }] }, agent(w.mine), signal);
+    expect(getEventListeners(signal, 'abort'), 'listeners after the call').toEqual([]);
+  });
+
+  it('does not act and keeps no grant when the call ends while its question is open, and logs no denial', async () => {
+    const tab = w.addTab(w.mine, 'web', 'https://example.com/');
+    for (const answer of ['session', 'cancelled'] as const) {
+      const controller = new AbortController();
+      w.answer.value = answer;
+      w.duringQuestion.run = () => controller.abort();
+      expect(await outcome(w.tools.call('computer', click(tab.tab), agent(w.mine), controller.signal)), `the call after the answer ${answer}`).toBe('the call was cancelled');
+      await pause(5);
+    }
+    expect(mouse(tab.leafId), 'no click was sent').toEqual([]);
+    expect(w.grants.decide({ service: 'web', sessionId: 's1', origin: 'https://example.com', tool: 'computer' }), 'the site asks again').toBe('ask');
+    expect(w.observation.log(), 'the user denied nothing').toEqual([]);
+  });
+
+  it('ends a batch in its wait, names the actions that ran and starts no other', async () => {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    const actions = [{ name: 'computer', input: click(tab.tab) }, { name: 'computer', input: { action: 'wait', tabId: tab.tab, duration: 0.05 } }, { name: 'computer', input: click(tab.tab) }];
+    const controller = new AbortController();
+    const cancelled = outcome(w.tools.call('browser_batch', { actions }, agent(w.mine), controller.signal));
+    await pause(15);
+    expect(w.tools.isActing(tab.leafId), 'the tab shows the agent during the wait').toBe(true);
+    expect(w.tools.isActingNow(tab.leafId), 'no acting action runs during the wait').toBe(false);
+    controller.abort();
+    expect(await cancelled, 'the answer of the cancelled batch').toMatch(/^1\. computer: Clicked at \(1, 1\)\n2\. computer failed: the call was cancelled/);
+    const stopped = outcome(w.tools.call('browser_batch', { actions }, agent(w.mine)));
+    await pause(15);
+    w.tools.stop(tab.leafId);
+    expect(await stopped, 'the answer of the stopped batch').toContain('2. computer failed: stopped by the user\nStopped at the first error.');
+    expect(w.tools.isActing(tab.leafId), 'the tab shows no agent after the end').toBe(false);
+    await pause(70);
+    expect(mouse(tab.leafId).filter((type) => type === 'mousePressed'), 'one click of each batch').toHaveLength(2);
+  });
+
+  it('stops the key repeats of the running call and leaves no key down', async () => {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    await w.runtime.page(tab.leafId);
+    const cdp = w.runtime.pages.get(tab.leafId)?.cdp as FakeCdp;
+    cdp.on('Input.dispatchKeyEvent', () => pause(2));
+    const running = outcome(w.tools.call('computer', { action: 'key', tabId: tab.tab, text: 'Delete', repeat: 50 }, agent(w.mine)));
+    await pause(15);
+    w.tools.stop(tab.leafId);
+    expect(await running, 'the answer').toBe('stopped by the user; a part of the action may have run');
+    await pause(15);
+    const types = cdp.callsTo('Input.dispatchKeyEvent').map((params) => params['type']);
+    expect(types.length, 'the repeats ended').toBeLessThan(40);
+    expect(types.at(-1), 'the last event is a release').toBe('keyUp');
+  });
+
+  it('gives the signal to every input action', async () => {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    const page = await w.runtime.page(tab.leafId);
+    await w.tools.call('read_page', { tabId: tab.tab }, agent(w.mine));
+    const signals: string[] = [];
+    for (const method of ['click', 'hover', 'drag', 'scroll', 'type', 'key', 'formInput', 'highlight'] as const) {
+      vi.spyOn(page, method).mockImplementation(async (...args: unknown[]) => {
+        if (args.some((arg) => arg instanceof AbortSignal)) signals.push(method);
+        return '' as never;
+      });
+    }
+    for (const input of [click(tab.tab), { action: 'hover', coordinate: [1, 1] }, { action: 'left_click_drag', start_coordinate: [1, 1], coordinate: [2, 2] }, { action: 'scroll' }, { action: 'type', text: 'a' }, { action: 'key', text: 'a' }]) {
+      await w.tools.call('computer', { tabId: tab.tab, ...input }, agent(w.mine));
+    }
+    await w.tools.call('form_input', { tabId: tab.tab, ref: 'ref_1', value: 'x' }, agent(w.mine));
+    await w.tools.highlight({ nodeId: tab.leafId }, agent(w.mine));
+    expect(signals, 'methods that got the signal of their call').toEqual(['click', 'hover', 'drag', 'scroll', 'type', 'key', 'formInput', 'highlight']);
+  });
+
+  it('answers at once when the action hangs on a dialog it opened, and sends only the release once the dialog is gone', async () => {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    await w.runtime.page(tab.leafId);
+    let closeDialog = (): void => undefined;
+    w.runtime.pages.get(tab.leafId)?.cdp.on('Input.dispatchMouseEvent', (params: Record<string, unknown>) => (params['type'] === 'mousePressed' ? new Promise<void>((resolve) => (closeDialog = resolve)) : {}));
+    const running = outcome(w.tools.call('computer', { ...click(tab.tab), action: 'double_click' }, agent(w.mine)));
+    await pause(5);
+    w.tools.stop(tab.leafId);
+    expect(await running, 'the answer does not wait for the dialog').toBe('stopped by the user; a part of the action may have run');
+    closeDialog();
+    await pause(5);
+    expect(mouse(tab.leafId), 'the press is released and no second click follows').toEqual(['mouseMoved', 'mousePressed', 'mouseReleased']);
+  });
+
+  it('ends a batch at once while an action hangs on the page', async () => {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    const page = await w.runtime.page(tab.leafId);
+    vi.spyOn(page, 'evaluate').mockReturnValue(new Promise(() => undefined));
+    const running = outcome(w.tools.call('browser_batch', { actions: [{ name: 'javascript_tool', input: { action: 'javascript_exec', tabId: tab.tab, text: '1' } }] }, agent(w.mine)));
+    await pause(5);
+    w.tools.stop(tab.leafId);
+    expect(await running, 'the answer').toContain('1. javascript_tool failed: stopped by the user; a part of the action may have run');
+  });
+
+  it('"Stop agent" ends a call that waits for the page in its checks, and revokes the grant it would have used', async () => {
+    const tab = w.addTab(w.mine, 'web', 'https://example.com/');
+    w.grants.allowForSession('s1', 'https://example.com');
+    const pages = w.runtime.page.bind(w.runtime);
+    w.runtime.page = async (leafId: string) => {
+      await pause(20);
+      return pages(leafId);
+    };
+    const waiting = [
+      outcome(w.tools.call('computer', click(tab.tab), agent(w.mine))),
+      outcome(w.tools.call('javascript_tool', { action: 'javascript_exec', tabId: tab.tab, text: 'document.title' }, agent(w.mine))),
+    ];
+    await pause(5);
+    w.tools.stop(tab.leafId);
+    expect(await Promise.all(waiting), 'the answers').toEqual(['stopped by the user', 'stopped by the user']);
+    await pause(60);
+    expect(mouse(tab.leafId), 'no click was sent').toEqual([]);
+    expect(w.runtime.pages.get(tab.leafId)?.cdp.callsTo('Runtime.evaluate').some((params) => params['expression'] === 'document.title'), 'the script ran').toBe(false);
+    expect(w.grants.decide({ service: 'web', sessionId: 's1', origin: 'https://example.com', tool: 'computer' }), 'the site asks again').toBe('ask');
+  });
+
+  it('"Stop agent" ends a navigation by the tab that carries its question and by the tab that loads', async () => {
+    w.duringQuestion.run = () => w.tools.stop(w.asked.at(-1)?.leafId ?? '');
+    expect(await outcome(w.tools.call('navigate', { url: 'https://unlisted.example/' }, agent(w.mine))), 'stopped at the question on a tab the call opened').toBe('stopped by the user');
+    expect(w.runtime.loads, 'nothing loaded').toEqual([]);
+    delete w.duringQuestion.run;
+    const source = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    const sibling = w.addTab(w.mine, 'github', 'https://github.com/');
+    w.runtime.load = () => new Promise(() => undefined);
+    const loading = outcome(w.tools.call('navigate', { tabId: source.tab, url: 'https://github.com/acme/app' }, agent(w.mine)));
+    await pause(5);
+    w.tools.stop(sibling.leafId);
+    expect(await loading, 'stopped at the load in the sibling tab').toBe('stopped by the user');
+  });
+
+  it('"Stop agent" ends every call on the tab and revokes its grants, also of a session without a folder', async () => {
+    const tab = w.addTab(w.mine, 'web', 'https://example.com/');
+    for (const session of ['s1', 's2']) w.grants.allowForSession(session, 'https://example.com');
+    const waiting = ['s1', 's2'].map((session) => outcome(w.tools.call('computer', { action: 'wait', tabId: tab.tab, duration: 0.05 }, agent(w.mine, session))));
+    await pause(5);
+    w.folders.delete('s1');
+    w.tools.stop(tab.leafId);
+    expect(await Promise.all(waiting), 'the answers').toEqual(['stopped by the user', 'stopped by the user']);
+    for (const sessionId of ['s1', 's2']) expect(w.grants.decide({ service: 'web', sessionId, origin: 'https://example.com', tool: 'computer' }), `the site asks ${sessionId} again`).toBe('ask');
+  });
+
+  it('leaves no timer of a wait behind', async () => {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    vi.useFakeTimers();
+    try {
+      const running = outcome(w.tools.call('computer', { action: 'wait', tabId: tab.tab, duration: 10 }, agent(w.mine)));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(vi.getTimerCount(), 'the wait runs').toBe(1);
+      w.tools.stop(tab.leafId);
+      expect(await running, 'the answer').toBe('stopped by the user');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount(), 'timers after the end').toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('"Stop agent" leaves the calls on other tabs alone', async () => {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    const other = w.addTab(w.mine, 'web', 'http://127.0.0.1:2/');
+    const running = outcome(w.tools.call('computer', { action: 'wait', tabId: tab.tab, duration: 0.03 }, agent(w.mine)));
+    w.tools.stop(other.leafId);
+    expect(await running, 'the call on the first tab').toBe('ok: Waited 0.03 s');
+  });
+
+  describe('the checks after a wait', () => {
+    const moveTab = (leafId: string) => () => w.tree.move(leafId, { parentId: w.theirs.id });
+    const switchOff = (leafId: string) => () => w.observation.setMode(surface(leafId), 'off', ui);
+    const OFF = 'observation is off for this tab; the user can switch it on';
+
+    it('refuses the click and the navigation when the tab moved or observation went off while the question was open', async () => {
+      for (const [change, expected] of [[moveTab, (tab: number) => `No tab with id ${tab} in your folder`], [switchOff, () => OFF]] as const) {
+        for (const run of [(tab: number) => w.tools.call('computer', click(tab), agent(w.mine)), (tab: number) => w.tools.call('navigate', { tabId: tab, url: 'https://other.example/x' }, agent(w.mine))]) {
+          const tab = w.addTab(w.mine, 'web', 'https://example.com/');
+          await w.runtime.page(tab.leafId);
+          const attached = vi.spyOn(w.runtime, 'page');
+          w.duringQuestion.run = () => {
+            attached.mockClear();
+            change(tab.leafId)();
+          };
+          expect(await outcome(run(tab.tab)), 'the refusal').toBe(expected(tab.tab));
+          expect(mouse(tab.leafId), 'no click was sent').toEqual([]);
+          expect(attached, 'the debugger is not attached again').not.toHaveBeenCalled();
+        }
+      }
+      expect(w.runtime.loads, 'nothing loaded').toEqual([]);
+    });
+
+    it('refuses an answer for a tab that is gone', async () => {
+      const tab = w.addTab(w.mine, 'web', 'https://example.com/');
+      w.duringQuestion.run = () => w.catalog.remove(tab.leafId);
+      expect(await outcome(w.tools.call('navigate', { tabId: tab.tab, url: 'https://other.example/x' }, agent(w.mine))), 'the refusal').toBe(`No tab with id ${tab.tab} in your folder`);
+      expect(w.runtime.loads, 'nothing loaded').toEqual([]);
+    });
+
+    it('gives no address or title of a tab that went off during the load', async () => {
+      const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+      const load = w.runtime.load.bind(w.runtime);
+      w.runtime.load = async (leafId: string, url: string) => {
+        await load(leafId, url);
+        switchOff(leafId)();
+      };
+      expect(await outcome(w.tools.call('navigate', { tabId: tab.tab, url: 'http://127.0.0.1:1/next' }, agent(w.mine))), 'the refusal after the load').toBe(OFF);
+    });
+
+    it('follows a move of the session: the old folder is out of reach and a new tab opens in the present one', async () => {
+      const old = w.addTab(w.mine, 'web', 'https://example.com/');
+      const present = w.addTab(w.theirs, 'web', 'http://127.0.0.1:2/');
+      w.duringQuestion.run = () => w.folders.set('s1', w.theirs.id);
+      const batch = await outcome(w.tools.call('browser_batch', { actions: [{ name: 'read_page', input: { tabId: old.tab } }, { name: 'computer', input: click(old.tab) }] }, agent(w.mine)));
+      expect(batch, 'the click after the move').toContain(`2. computer failed: No tab with id ${old.tab} in your folder`);
+      expect(mouse(old.leafId), 'no click was sent').toEqual([]);
+      const before = w.tree.children(w.theirs.id).length;
+      expect(await outcome(w.tools.call('tabs_create_mcp', {}, agent(w.mine))), 'a tab is created').toContain('Created tab');
+      expect(w.tree.children(w.theirs.id).length - before, 'the tab lies in the present folder').toBe(1);
+      expect(await outcome(w.tools.observe({ nodeId: present.leafId, kind: 'text' }, agent(w.mine))), 'a tab of the present folder is observed').toContain('Untrusted page content');
+      expect(w.observation.log()[0]?.folderId, 'the log names the present folder').toBe(w.theirs.id);
+    });
+
+    it('sends no input to a tab that moved while its debugger attached', async () => {
+      const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+      const pages = w.runtime.page.bind(w.runtime);
+      w.runtime.page = async (leafId: string) => {
+        const page = await pages(leafId);
+        moveTab(leafId)();
+        return page;
+      };
+      expect(await outcome(w.tools.call('computer', { action: 'hover', tabId: tab.tab, coordinate: [1, 1] }, agent(w.mine))), 'the refusal').toBe(`No tab with id ${tab.tab} in your folder`);
+      expect(mouse(tab.leafId), 'no event was sent').toEqual([]);
+    });
+
+    it('does not attach the debugger again when observation goes off while the facts are read', async () => {
+      const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+      await w.runtime.page(tab.leafId);
+      w.runtime.pages.get(tab.leafId)?.cdp.on('Page.getFrameTree', () => {
+        switchOff(tab.leafId)();
+        return { frameTree: { frame: { id: 'main' } } };
+      });
+      const attached = vi.spyOn(w.runtime, 'page');
+      expect(await outcome(w.tools.call('get_page_text', { tabId: tab.tab }, agent(w.mine))), 'the refusal').toBe(OFF);
+      expect(attached, 'the page was asked for once, for the facts').toHaveBeenCalledTimes(1);
+    });
+
+    it('gives no content of a tab that moved while it was read', async () => {
+      const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+      await w.runtime.page(tab.leafId);
+      const cdp = w.runtime.pages.get(tab.leafId)?.cdp as FakeCdp;
+      cdp.on('Accessibility.getFullAXTree', () => {
+        moveTab(tab.leafId)();
+        return samplePageTree();
+      });
+      expect(await outcome(w.tools.call('read_page', { tabId: tab.tab }, agent(w.mine))), 'the refusal').toBe(`No tab with id ${tab.tab} in your folder`);
+    });
+  });
+
+  describe('open in Chrome', () => {
+    const open = vi.fn(async (url: string) => `opened ${url}`);
+    beforeEach(() => open.mockClear());
+
+    it('opens the approved address after the answer, logs its origin, and asks the user nothing for their own call', async () => {
+      const tab = w.addTab(w.mine, 'web', 'https://example.com/a?b=c');
+      w.duringQuestion.run = () => w.runtime.infos.set(tab.leafId, { ...(w.runtime.infos.get(tab.leafId) as TabInfo), url: 'https://elsewhere.example/' });
+      expect(await w.tools.openInChrome(tab.leafId, open, agent(w.mine)), 'the result of the open').toBe('opened https://example.com/a?b=c');
+      expect(w.observation.log()[0], 'the log entry').toMatchObject({ kind: 'open_in_chrome', origin: 'https://example.com', outcome: 'ok' });
+      await w.tools.openInChrome(tab.leafId, open, ui);
+      expect(w.asked, 'one question, for the agent').toHaveLength(1);
+    });
+
+    it('refuses an agent a denied host before the question and after an answer that came later than the denial, and opens it for the user', async () => {
+      const tab = w.addTab(w.mine, 'web', 'https://example.com/');
+      const refusal = expect.stringContaining('agents cannot open https://example.com: the list "Denied hosts"');
+      w.duringQuestion.run = () => w.denied.add('https://example.com');
+      expect(await outcome(w.tools.openInChrome(tab.leafId, open, agent(w.mine))), 'denied while the question is open').toEqual(refusal);
+      expect(await outcome(w.tools.openInChrome(tab.leafId, open, agent(w.mine))), 'denied before the call').toEqual(refusal);
+      expect(w.asked, 'the question of the first call only').toHaveLength(1);
+      expect(open, 'nothing is opened for the agent').not.toHaveBeenCalled();
+      await w.tools.openInChrome(tab.leafId, open, ui);
+      expect(open, 'the user opens it').toHaveBeenCalledTimes(1);
+    });
+
+    it('opens nothing after a denial, a move of the tab, a switch to off or the end of the call, and asks nothing for a tab that is off', async () => {
+      const tab = w.addTab(w.mine, 'web', 'https://example.com/');
+      w.answer.value = 'deny';
+      expect(await outcome(w.tools.openInChrome(tab.leafId, open, agent(w.mine))), 'denied').toBe('the user did not allow opening https://example.com in Chrome');
+      w.answer.value = 'once';
+      const controller = new AbortController();
+      w.duringQuestion.run = () => controller.abort();
+      expect(await outcome(w.tools.openInChrome(tab.leafId, open, agent(w.mine), controller.signal)), 'cancelled').toBe('the call was cancelled');
+      w.duringQuestion.run = () => w.tools.stop(tab.leafId);
+      expect(await outcome(w.tools.openInChrome(tab.leafId, open, agent(w.mine))), 'stopped').toBe('stopped by the user');
+      w.duringQuestion.run = () => w.observation.setMode(surface(tab.leafId), 'off', ui);
+      expect(await outcome(w.tools.openInChrome(tab.leafId, open, agent(w.mine))), 'off after the question').toContain('observation is off');
+      const asked = w.asked.length;
+      expect(await outcome(w.tools.openInChrome(tab.leafId, open, agent(w.mine))), 'off at the start').toContain('observation is off');
+      expect(w.asked.length, 'no question for a tab that is off').toBe(asked);
+      await pause(5);
+      expect(open, 'nothing was opened').not.toHaveBeenCalled();
+    });
+  });
+
+  describe('the clear of a highlight', () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it('goes to the page that was highlighted and never asks for the page again', async () => {
+      const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+      await w.tools.highlight({ nodeId: tab.leafId, rect: { x: 0, y: 0, width: 1, height: 1 } }, agent(w.mine));
+      const attached = vi.spyOn(w.runtime, 'page');
+      const cdp = w.runtime.pages.get(tab.leafId)?.cdp as FakeCdp;
+      await vi.advanceTimersByTimeAsync(3_900);
+      expect(cdp.callsTo('Overlay.hideHighlight'), 'the highlight stays for a while').toHaveLength(0);
+      cdp.on('Overlay.hideHighlight', () => Promise.reject(new Error('not attached')));
+      await vi.advanceTimersByTimeAsync(200);
+      expect(cdp.callsTo('Overlay.hideHighlight'), 'the highlight is cleared').toHaveLength(1);
+      expect(attached, 'no page is asked for, so no debugger attaches').not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('changes during running calls', () => {
+  it.each(['folder', 'origin'] as const)('ends a geometry wait when the tab changes %s', async (change) => {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    const page = await w.runtime.page(tab.leafId);
+    const ref = /button "Save" \[(ref_\d+)\]/.exec(await page.readPage({}))![1]!;
+    const cdp = w.runtime.pages.get(tab.leafId)!.cdp;
+    let release!: (value: unknown) => void;
+    let entered!: () => void;
+    const ready = new Promise<void>((resolve) => { entered = resolve; });
+    cdp.on('DOM.getContentQuads', () => { entered(); return new Promise((resolve) => { release = resolve; }); });
+    const result = w.tools.call('computer', { action: 'left_click', tabId: tab.tab, ref }, agent(w.mine)).catch((error: Error) => error.message);
+    await ready;
+    if (change === 'folder') w.tree.move(tab.leafId, { parentId: w.theirs.id });
+    else w.runtime.infos.set(tab.leafId, { ...w.runtime.info(tab.leafId)!, url: 'https://other.example/' });
+    w.tools.recheckCalls();
+    const reason = change === 'folder' ? `No tab with id ${tab.tab} in your folder` : 'the tab moved from http://127.0.0.1:1 to https://other.example while the call ran';
+    expect(await result, 'the reason, and that the action had begun').toBe(`${reason}; a part of the action may have run`);
+    release({ quads: [[0, 0, 10, 0, 10, 10, 0, 10]] });
+    await page.hover({ coordinate: [0, 0] });
+    expect(cdp.callsTo('Input.dispatchMouseEvent').filter((event) => event['type'] === 'mousePressed')).toEqual([]);
+  });
+
+  it('keeps the request limit until a cancelled script settles', async () => {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    const page = await w.runtime.page(tab.leafId);
+    const finish: ((value: string) => void)[] = [];
+    let entered!: () => void;
+    const ready = new Promise<void>((resolve) => { entered = resolve; });
+    vi.spyOn(page, 'evaluate').mockImplementation(() => new Promise((resolve) => { finish.push(resolve); if (finish.length === 2) entered(); }));
+    const controller = new AbortController();
+    const run = () => w.tools.call('javascript_tool', { action: 'javascript_exec', tabId: tab.tab, text: '1' }, agent(w.mine), controller.signal).catch(() => undefined);
+    const result = Promise.all([run(), run()]);
+    await ready;
+    controller.abort();
+    await result;
+    expect(w.tools.isActingNow(tab.leafId)).toBe(true);
+    finish[0]!('first');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(w.tools.isActingNow(tab.leafId)).toBe(true);
+    finish[1]!('second');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(w.tools.isActingNow(tab.leafId)).toBe(false);
+  });
+
+  it('replaces the highlight timer', async () => {
+    vi.useFakeTimers();
+    try {
+      const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+      const input = { nodeId: tab.leafId, rect: { x: 0, y: 0, width: 1, height: 1 } };
+      await w.tools.highlight(input, agent(w.mine));
+      await vi.advanceTimersByTimeAsync(3000);
+      await w.tools.highlight(input, agent(w.mine));
+      expect(vi.getTimerCount(), 'one timer for the tab').toBe(1);
+      const cdp = w.runtime.pages.get(tab.leafId)!.cdp;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(cdp.callsTo('Overlay.hideHighlight')).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(cdp.callsTo('Overlay.hideHighlight')).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('follows the present folder for navigation without a tab and keeps consent', async () => {
+    w.answer.value = 'session';
+    w.duringQuestion.run = () => { w.folders.set('s1', w.theirs.id); w.tools.recheckCalls(); };
+    await w.tools.call('navigate', { url: 'https://example.com/' }, agent(w.mine));
+    expect(w.tree.children(w.mine.id)).toHaveLength(0);
+    expect(w.tree.children(w.theirs.id)).toHaveLength(1);
+    expect(w.grants.navigationDecision({ sessionId: 's1', origin: 'https://example.com', allowlisted: false })).toBe('allow');
+  });
+
+  it('refuses a session without a present folder', async () => {
+    w.folders.delete('s1');
+    await expect(w.tools.call('tabs_context_mcp', {}, agent(w.mine))).rejects.toThrow('session has no folder');
+  });
+
+  it('aborts an attach with the observation refusal before the transport rejects', async () => {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    let entered!: () => void;
+    let fail!: (error: Error) => void;
+    const ready = new Promise<void>((resolve) => { entered = resolve; });
+    vi.spyOn(w.runtime, 'page').mockImplementation(() => { entered(); return new Promise((_resolve, reject) => { fail = reject; }); });
+    const result = w.tools.call('read_page', { tabId: tab.tab }, agent(w.mine)).catch((error: Error) => error.message);
+    await ready;
+    w.observation.setMode(w.catalog.get(tab.leafId)!.surfaceId, 'off', ui);
+    w.tools.recheckCalls();
+    expect(await result).toContain('observation is off');
+    fail(new Error('transport detached'));
+  });
+});
+
+describe('an action on an empty tab whose load is on its way', () => {
+  const commit = (leafId: string) => {
+    w.runtime.infos.set(leafId, { ...w.runtime.info(leafId)!, url: 'https://example.com/' });
+    w.tools.recheckCalls();
+  };
+  it('ends when the site takes the tab', async () => {
+    const tab = w.addTab(w.mine, 'web', 'about:blank');
+    await w.runtime.page(tab.leafId);
+    let keys = 0;
+    w.runtime.pages.get(tab.leafId)!.cdp.on('Input.dispatchKeyEvent', () => {
+      if (++keys === 4) commit(tab.leafId);
+      return {};
+    });
+    await expect(w.tools.call('computer', { action: 'key', tabId: tab.tab, text: 'Tab', repeat: 10 }, agent(w.mine))).rejects.toThrow('the tab moved from about:blank to https://example.com while the call ran');
+    expect(keys, 'the keys after the site came').toBe(4);
+    expect(w.asked, 'no question allowed the site').toHaveLength(0);
+  });
+  it('does not begin when the site takes the tab during the check of the call', async () => {
+    const tab = w.addTab(w.mine, 'web', 'about:blank');
+    vi.spyOn(w.tools as unknown as { gate(): Promise<string> }, 'gate').mockImplementationOnce(async () => {
+      commit(tab.leafId);
+      return 'pass';
+    });
+    await expect(w.tools.call('computer', { action: 'left_click', tabId: tab.tab, coordinate: [1, 1] }, agent(w.mine))).rejects.toThrow('the tab moved from about:blank to https://example.com while the call waited; nothing was done');
+  });
+});
+
+it('stops implicit navigation on its reused tab while the question is open', async () => {
+  const tab = w.addTab(w.mine, 'web', 'about:blank', 's1');
+  w.duringQuestion.run = () => w.tools.stop(tab.leafId);
+  await expect(w.tools.call('navigate', { url: 'https://example.com/' }, agent(w.mine))).rejects.toThrow('stopped by the user');
+});
+
+it('refuses implicit navigation when observation goes off during its question', async () => {
+  w.duringQuestion.run = () => {
+    const request = w.asked.at(-1)!;
+    w.observation.setMode(w.catalog.get(request.leafId)!.surfaceId, 'off', ui);
+    w.tools.recheckCalls();
+  };
+  await expect(w.tools.call('navigate', { url: 'https://example.com/' }, agent(w.mine))).rejects.toThrow('observation is off');
+});
+
+it('checks the present folder before a new tab starts loading', async () => {
+  const unsubscribe = w.tree.subscribe(() => { w.folders.set('s1', w.theirs.id); });
+  try {
+    await expect(w.tools.call('navigate', { url: 'http://127.0.0.1:1/' }, agent(w.mine))).rejects.toThrow('No tab with id');
+  } finally { unsubscribe(); }
+});
+
+it('finishes a click then navigates across origins and reads in one batch', async () => {
+  const tab = w.addTab(w.mine, 'web', 'https://example.com/');
+  const load = w.runtime.load.bind(w.runtime);
+  vi.spyOn(w.runtime, 'load').mockImplementation(async (...args) => {
+    await load(...args);
+    w.tools.recheckCalls();
+  });
+  const result = await text(w.tools.call('browser_batch', { actions: [
+    { name: 'computer', input: { action: 'left_click', tabId: tab.tab, coordinate: [1, 1] } },
+    { name: 'navigate', input: { tabId: tab.tab, url: 'https://other.example/' } },
+    { name: 'get_page_text', input: { tabId: tab.tab } },
+  ] }, agent(w.mine)));
+  expect(result, 'all actions completed').toContain('3. get_page_text:');
+  expect(result, 'no action refused').not.toContain('failed:');
+});
+
+it('checks cancellation after runtime preparation before starting navigation', async () => {
+  const tab = w.addTab(w.mine, 'web', 'https://example.com/');
+  const controller = new AbortController();
+  let release!: () => void;
+  let entered!: () => void;
+  const ready = new Promise<void>((resolve) => { entered = resolve; });
+  const load = w.runtime.load.bind(w.runtime);
+  vi.spyOn(w.runtime, 'load').mockImplementation(async (...args) => {
+    entered();
+    await new Promise<void>((resolve) => { release = resolve; });
+    await load(...args);
+  });
+  const result = w.tools.call('navigate', { tabId: tab.tab, url: 'https://other.example/' }, agent(w.mine), controller.signal).catch((error: Error) => error.message);
+  await ready;
+  controller.abort();
+  expect(await result).toContain('cancelled');
+  release();
+  for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+  expect(w.runtime.loads, 'no load after cancellation').toEqual([]);
+});
+
+describe('a tab that the call opens itself', () => {
+  const OFF = 'observation is off for this tab; the user can switch it on';
+  const batch = (...actions: { name: string; input: Record<string, unknown> }[]) => text(w.tools.call('browser_batch', { actions }, agent(w.mine)).catch((error: Error) => error.message));
+
+  it('opens on an address whose observation is off, and the next action of the same call on it is refused', async () => {
+    w.blocked.push({ origin: 'http://127.0.0.1:7' });
+    const answer = await batch({ name: 'navigate', input: { url: 'http://127.0.0.1:7/' } }, { name: 'get_page_text', input: { tabId: 1 } });
+    expect(answer, 'the tab opens, its text stays closed').toBe(`1. navigate: Opened http://127.0.0.1:7/ in new tab 1.\n2. get_page_text failed: ${OFF}\nStopped at the first error.`);
+  });
+
+  it('loads such an address in the empty tab of the question, and gives no title', async () => {
+    w.blocked.push({ origin: 'private.example' });
+    const load = w.runtime.load.bind(w.runtime);
+    w.runtime.load = async (...args) => {
+      await load(...args);
+      w.tools.recheckCalls();
+    };
+    expect(await text(w.tools.call('navigate', { url: 'https://private.example/' }, agent(w.mine))), 'the answer').toBe('Opened https://private.example/ in new tab 1.');
+    expect(w.runtime.loads.map((entry) => entry.url), 'the address loaded').toEqual(['https://private.example/']);
+    const own = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/', 's1');
+    await expect(w.tools.call('navigate', { url: 'https://private.example/' }, agent(w.mine)), `tab ${own.tab}, which the call did not open`).rejects.toThrow(OFF);
+  });
+});
+
+describe('a batch checks the tabs of the running action', () => {
+  const batch = (...actions: { name: string; input: Record<string, unknown> }[]) => text(w.tools.call('browser_batch', { actions }, agent(w.mine)).catch((error: Error) => error.message));
+  beforeEach(() => void w.tree.subscribe(() => w.tools.recheckCalls()));
+
+  it('goes on after it closed a tab that it used', async () => {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/', 's1');
+    const answer = await batch({ name: 'get_page_text', input: { tabId: tab.tab } }, { name: 'tabs_close_mcp', input: { tabId: tab.tab } }, { name: 'tabs_context_mcp', input: {} });
+    expect(answer, 'all actions ran').toMatch(new RegExp(`2\\. tabs_close_mcp: Closed tab ${tab.tab}\\n3\\. tabs_context_mcp: No tabs in your folder`));
+  });
+
+  it('goes on when the tab of an earlier action closes, and ends when the tab of the running one does', async () => {
+    const [read, waits] = [1, 2].map((port) => w.addTab(w.mine, 'web', `http://127.0.0.1:${port}/`)) as [{ leafId: string; tab: number }, { leafId: string; tab: number }];
+    const run = async (closes: string) => {
+      const running = batch({ name: 'get_page_text', input: { tabId: read.tab } }, { name: 'computer', input: { action: 'wait', tabId: waits.tab, duration: 0.02 } });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      w.tree.remove(closes);
+      return running;
+    };
+    expect(await run(read.leafId), 'the tab of the first action closes').toContain('2. computer: Waited 0.02 s');
+    const other = w.addTab(w.mine, 'web', 'http://127.0.0.1:3/');
+    read.tab = other.tab;
+    expect(await run(waits.leafId), 'the tab of the wait closes').toContain(`2. computer failed: No tab with id ${waits.tab} in your folder`);
+  });
+});
+
+it('keeps a denied address private when observation is off in open in Chrome', async () => {
+  const tab = w.addTab(w.mine, 'web', 'https://bank.example/');
+  w.denied.add('https://bank.example');
+  w.observation.setMode(w.catalog.get(tab.leafId)!.surfaceId, 'off', ui);
+  const open = vi.fn(async () => undefined);
+  await expect(w.tools.openInChrome(tab.leafId, open, agent(w.mine)), 'only the observation refusal is disclosed').rejects.toThrow('observation is off for this tab');
+  expect(w.asked, 'no permission question').toHaveLength(0);
+  expect(open, 'no external open').not.toHaveBeenCalled();
+});
+
+it.each(['navigate', 'chrome'] as const)('logs a host denial after the answer for %s without saving a grant', async action => {
+  const tab = w.addTab(w.mine, 'web', 'https://example.com/');
+  w.answer.value = 'always';
+  w.duringQuestion.run = () => w.denied.add('https://example.com');
+  const open = vi.fn(async () => undefined);
+  const result = action === 'navigate' ? w.tools.call('navigate', { tabId: tab.tab, url: 'https://example.com/' }, agent(w.mine)) : w.tools.openInChrome(tab.leafId, open, agent(w.mine));
+  await expect(result, 'denial after approval blocks the operation').rejects.toThrow('Denied hosts');
+  expect(w.observation.log(), 'the refusal is recorded').toContainEqual(expect.objectContaining({ kind: action === 'navigate' ? 'navigate' : 'open_in_chrome', outcome: 'refused_site' }));
+  expect(w.grants.navigationDecision({ sessionId: 's1', origin: 'https://example.com', allowlisted: false }), 'approval did not persist').not.toBe('allow');
+  expect(w.runtime.loads, 'no navigation').toHaveLength(0);
+  expect(open, 'no external open').not.toHaveBeenCalled();
+});
+
+it.each(['question', 'grant', 'allowlist'] as const)('rechecks denied hosts after runtime preparation with %s', async consent => {
+  const tab = w.addTab(w.mine, 'web', 'https://example.com/');
+  if (consent === 'grant') w.grants.allowNavigationForSession('s1', 'https://other.example');
+  if (consent === 'allowlist') w.allowlisted.add('https://other.example');
+  const load = w.runtime.load.bind(w.runtime);
+  vi.spyOn(w.runtime, 'load').mockImplementation(async (...args) => {
+    await Promise.resolve();
+    w.denied.add('https://other.example');
+    await load(...args);
+  });
+  await expect(w.tools.call('navigate', { tabId: tab.tab, url: 'https://other.example/' }, agent(w.mine)), 'denial at the load boundary wins').rejects.toThrow('Denied hosts');
+  expect(w.runtime.loads, 'the denied address never loads').toHaveLength(0);
+});
+
+it('checks denied hosts when a new tab finishes preparation', async () => {
+  w.grants.allowNavigationForSession('s1', 'https://other.example');
+  w.tree.subscribe(() => w.denied.add('https://other.example'));
+  await expect(w.tools.call('navigate', { url: 'https://other.example/' }, agent(w.mine)), 'the new view checks immediately before loading').rejects.toThrow('Denied hosts');
 });

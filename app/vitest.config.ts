@@ -40,6 +40,7 @@ export default defineConfig({
         '**/*.d.ts',
         '**/fixtures/**',
         'src/core/session/FakeSessionService.ts',
+        'src/core/session/launchTestKit.ts',
         'src/core/mcp/testHarness.ts',
         'src/core/tree/treeServiceContract.ts',
         'src/core/profile/profileContracts.ts',

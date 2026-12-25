@@ -44,6 +44,7 @@ interface World {
   readonly settings: { waitSeconds: number; requestHours: number };
   readonly ended: Set<string>;
   readonly broker: SqliteAccessBroker;
+  setFolderResolver(resolve: (sessionId: string) => string | undefined): void;
 }
 
 function world(db: Database, options: { readonly ended?: Set<string>; readonly settings?: { waitSeconds: number; requestHours: number }; readonly related?: AccessRelation } = {}): World {
@@ -53,7 +54,9 @@ function world(db: Database, options: { readonly ended?: Set<string>; readonly s
   const delivery = new InMemoryNoticeDelivery(sessions);
   const settings = options.settings ?? { waitSeconds: 115, requestHours: 24 };
   const ended = options.ended ?? new Set<string>();
+  const folderOptions = { folderOf: undefined as ((sessionId: string) => string | undefined) | undefined };
   const broker = new SqliteAccessBroker({
+    get folderOf() { return folderOptions.folderOf; },
     db,
     inbox,
     delivery,
@@ -64,7 +67,7 @@ function world(db: Database, options: { readonly ended?: Set<string>; readonly s
     ...(options.related === undefined ? {} : { related: options.related }),
   });
   cleanups.push(() => broker.dispose());
-  return { db, tree, inbox, sessions, delivery, settings, ended, broker };
+  return { db, tree, inbox, sessions, delivery, settings, ended, broker, setFolderResolver: (resolve) => { folderOptions.folderOf = resolve; } };
 }
 
 describeAccessBrokerContract('SqliteAccessBroker', (related) => {
@@ -73,6 +76,7 @@ describeAccessBrokerContract('SqliteAccessBroker', (related) => {
   const leaf = w.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
   return {
     broker: w.broker,
+    setFolderResolver: w.setFolderResolver,
     inbox: w.inbox,
     delivery: w.delivery,
     sessions: w.sessions,
@@ -183,7 +187,9 @@ describe('SqliteAccessBroker over a database file', () => {
     const db = file.open();
     const tree = new SqliteTreeService(db);
     const inbox = new SqliteInboxService(db, tree);
-    const broker = new SqliteAccessBroker({ db, inbox, delivery: new InMemoryNoticeDelivery(new ScriptedDeliverySessions()), settings: () => ({ waitSeconds: 0, requestHours: 1 }), sessionTitle: () => 'S', isLive: () => true, now: () => clock });
+    const folderOptions = { folderOf: undefined as ((sessionId: string) => string | undefined) | undefined };
+  const broker = new SqliteAccessBroker({
+    get folderOf() { return folderOptions.folderOf; }, db, inbox, delivery: new InMemoryNoticeDelivery(new ScriptedDeliverySessions()), settings: () => ({ waitSeconds: 0, requestHours: 1 }), sessionTitle: () => 'S', isLive: () => true, now: () => clock });
     cleanups.push(() => broker.dispose());
     const folder = tree.createFolder({ titleSource: 'user', title: 'P' });
     const leaf = tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
@@ -749,4 +755,18 @@ describe('SqliteAccessBroker and a request about a session', () => {
     expect(decided.state, 'the request can be decided').toBe('allowed');
     expect(change.performed.length, 'the change ran').toBe(1);
   });
+});
+
+
+it('keeps an unread allowed result silent after the session closes', async () => {
+  const w = world(databaseFile().open(), { settings: { waitSeconds: 0, requestHours: 24 } });
+  const folder = w.tree.createFolder({ titleSource: 'user', title: 'Home' });
+  const leaf = w.tree.createLeaf({ titleSource: 'user', parentId: folder.id, title: 'Note', surfaceType: 'note', surfaceId: 'n1' });
+  w.broker.register(owner('note.read').handler);
+  const answer = await w.broker.request(mcp('s1', folder.id), 'note.read', { kind: 'note', id: 'n1', nodeId: leaf.id }, {}, never()) as { requestId: string };
+  await w.broker.decide(answer.requestId, { allow: 'once' });
+  w.broker.sessionClosed('s1');
+  const enqueue = vi.spyOn(w.delivery, 'enqueue');
+  w.broker.invalidateReads('n1');
+  expect(enqueue).not.toHaveBeenCalled();
 });

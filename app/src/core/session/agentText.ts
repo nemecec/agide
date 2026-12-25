@@ -50,22 +50,29 @@ const NOT_IDLE: Readonly<Record<Exclude<SessionStatus, 'idle'>, string>> = {
   exited: 'the session is not running',
 };
 
-/** What the app knows of the target beyond its status: a permission dialog that may show, a subagent that runs. */
+/** What the app knows of a session beyond its status: a permission dialog that may show, a subagent that runs. */
 export interface AgentTargetState {
   /** A permission request of the session waits for the user (`HeldApprovalBroker.holdsDialog`). */
   readonly dialogOpen: boolean;
-  /** A subagent of a terminal session runs (`PtySessionService.subagentRunning`); the command passes false for a stream-json session. */
+  /** A subagent of a terminal session runs (`PtySessionService.subagentRunning`); false for a stream-json session. */
   readonly subagentRunning: boolean;
 }
 
 /**
- * Why an agent may not type into `target` now, or `undefined` when it may (0043 section 16): only into another session
- * that waits at its prompt (`idle`), has no permission request open for the user and no subagent that runs (terminal sessions), since
- * the dialog of a subagent can show while the session reads idle. The command checks it before the typing and again
- * just before the text and just before the Enter.
+ * Why an agent may not type into `target` now, or `undefined` when it may (0043 section 16): only into another session, under
+ * `typingRefusal`. The command checks it before the typing and again just before the text and just before the Enter.
  */
-export function agentTargetRefusal(callerSessionId: string, target: Pick<SessionInfo, 'id' | 'status'>, { dialogOpen, subagentRunning }: AgentTargetState): string | undefined {
+export function agentTargetRefusal(callerSessionId: string, target: Pick<SessionInfo, 'id' | 'status'>, state: AgentTargetState): string | undefined {
   if (target.id === callerSessionId) return 'an agent cannot type into its own session';
+  return typingRefusal(target, state);
+}
+
+/**
+ * Why no text may be typed into `target` now but the user's own, or `undefined` when it may: the session waits at its prompt
+ * (`idle`), has no permission request open for the user and no subagent that runs (terminal sessions), since the dialog of a
+ * subagent can show while the session reads idle. The text of agents and the notice lines of the app share it.
+ */
+export function typingRefusal(target: Pick<SessionInfo, 'status'>, { dialogOpen, subagentRunning }: AgentTargetState): string | undefined {
   if (target.status !== 'idle') return NOT_IDLE[target.status];
   if (dialogOpen) return 'a permission request of the session waits for the user, who alone answers it';
   if (subagentRunning) return 'a subagent of the session still runs, and its permission dialog can show while the session reads idle; send the text once the subagent has stopped';

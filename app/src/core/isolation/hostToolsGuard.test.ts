@@ -40,7 +40,7 @@ const HOST_TOOLS_BUILDERS = ['core/isolation/hostTools.ts', 'core/isolation/prof
 
 const ALLOWED: readonly Allowed[] = [
   { file: 'core/isolation/hostTools.ts', calls: [/^file$/, /^systemTool\(name\)$/], reason: 'the module itself: `file` is an absolute path (checked in `spawnFile`) that `HostTools.require` found outside the agent-writable directories, or a fixed system path' },
-  { file: 'core/session/PtySessionService.ts', calls: [COMMAND_FILE], declared: { command: /^const command = await prepared\.ptyCommand\(/ }, reason: 'spawns the command of an isolation provider after `requireAbsoluteFile`; the providers found srt, docker and claude through `hostTools`' },
+  { file: 'core/session/PtySessionService.ts', calls: [COMMAND_FILE], declared: { command: /^const command = await (?:prepared\.ptyCommand\(|ptyCommand\(\))/ }, reason: 'spawns the command of an isolation provider after `requireAbsoluteFile`, which the local function `ptyCommand` takes from the provider; the providers found srt, docker and claude through `hostTools`' },
   { file: 'core/swarm/runtime/StreamAgentRuntime.ts', calls: [COMMAND_FILE], declared: { command: /^const command = await request\.environment\.processCommand\(/ }, reason: 'spawns the command of an isolation provider after `requireAbsoluteFile`' },
   { file: 'core/review/capture/runProcess.ts', calls: [COMMAND_FILE], declared: { command: /^command: ProcessCommand$/ }, reason: 'spawns the command of the check that `toolCommand` built, after `requireAbsoluteFile`' },
   { file: 'core/isolation/signalTable.ts', calls: [/^'\/bin\/sh'$/], reason: 'a fixed absolute path to the system shell, to read the signal table of the system' },

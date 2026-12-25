@@ -47,10 +47,10 @@ function launches(): Launch[] {
   return readFileSync(record, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as Launch);
 }
 
-async function until<T>(what: string, probe: () => T | undefined | false, timeoutMs = 8000): Promise<T> {
+async function until<T>(what: string, probe: () => T | undefined | false | Promise<T | undefined | false>, timeoutMs = 8000): Promise<T> {
   const end = Date.now() + timeoutMs;
   for (;;) {
-    const value = probe();
+    const value = await probe();
     if (value) return value;
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -304,6 +304,7 @@ describe('guarded text', () => {
     await until('the typed text submitted by hand', () => output(session.id).includes('echo: typed only'));
     expect(output(session.id), 'the text refused at once was never typed').not.toContain('never typed');
 
+    await until('the turn of the text submitted by hand', () => hooks(session.id).includes('Stop'));
     await idle(session.id);
     expect(await service.sendText(session.id, 'allowed', () => undefined), 'a guard that allows').toEqual({ sent: true });
     await until('the allowed text echoed', () => output(session.id).includes('echo: allowed'));
@@ -360,8 +361,10 @@ describe('guarded text that fails or outlives its process', () => {
       return undefined;
     };
     expect(await service.sendText(session.id, 'typed', brokenLate), 'a guard that throws before the Enter').toEqual({ sent: false, typed: true, reason: 'the typing failed: the second check broke' });
-    expect(await service.sendText(session.id, ' and later', allow), 'the next text of the session').toEqual({ sent: true });
-    await until('the next text submitted', () => output(session.id).includes('echo: typed and later'));
+    expect(await service.sendText(session.id, 'and later', allow), 'the next text submits the typed one alone').toMatchObject({ sent: false, typed: false });
+    await until('the typed text submitted', () => output(session.id).includes('echo: typed'));
+    await until('the next text taken', async () => (await service.sendText(session.id, 'and later', allow)).sent);
+    await until('the next text submitted', () => output(session.id).includes('echo: and later'));
     expect(output(session.id), 'the text of the guard that broke at once was never typed').not.toContain('never typed');
   });
 
@@ -381,8 +384,9 @@ describe('guarded text that fails or outlives its process', () => {
     });
     expect(await service.sendText(session.id, 'typed', allow), 'the write of the Enter throws').toEqual({ sent: false, typed: true, reason: 'the typing failed: EIO on the Enter' });
     write.mockRestore();
-    expect(await service.sendText(session.id, ' and later', allow), 'the next text of the session').toEqual({ sent: true });
-    await until('the next text submitted', () => output(session.id).includes('echo: typed and later'));
+    expect(await service.sendText(session.id, 'typed', allow), 'the same text again').toEqual({ sent: true });
+    await until('the text submitted once', () => output(session.id).includes('echo: typed'));
+    expect(output(session.id), 'the text was not typed twice').not.toContain('typedtyped');
   });
 
   it('logs a write that throws for a text without a guard, whose caller does not wait for the answer, and types the next text', async () => {

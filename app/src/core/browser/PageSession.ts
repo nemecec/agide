@@ -67,7 +67,8 @@ export class DialogOpenError extends Error {
 /**
  * CDP behaviour of one tab: the accessibility tree with refs, text, find, input, screenshots, scripts and the
  * console and network buffers (0026 section 3). Everything it returns is raw page data; the caller redacts,
- * labels and logs. Built on a `CdpTransport`, so tests run it against a fake.
+ * labels and logs. Built on a `CdpTransport`, so tests run it against a fake. Calls share the session, so a method that
+ * sends several steps takes the signal of its call and sends no further one after the call has ended.
  */
 export class PageSession {
   readonly refs = new RefTable();
@@ -415,48 +416,108 @@ export class PageSession {
     return { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 };
   }
 
+  /** Sends one step of a call to the page, unless the call has ended. */
+  private async send(signal: AbortSignal | undefined, method: string, params: Record<string, unknown>): Promise<unknown> {
+    signal?.throwIfAborted();
+    return this.options.transport.send(method, params);
+  }
+
+  private inputTail: Promise<unknown> = Promise.resolve();
+
+  private async inputUnit<T>(signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
+    this.assertNoDialog();
+    signal?.throwIfAborted();
+    let started = false;
+    const run = this.inputTail.then(() => {
+      started = true;
+      signal?.throwIfAborted();
+      this.assertNoDialog();
+      return work();
+    });
+    this.inputTail = run.catch(() => undefined);
+    let abort = (): void => undefined;
+    const ended = new Promise<never>((_resolve, reject) => {
+      abort = () => { if (!started) reject(signal?.reason); };
+      signal?.addEventListener('abort', abort, { once: true });
+    });
+    try { return await Promise.race([run, ended]); }
+    finally { signal?.removeEventListener('abort', abort); }
+  }
+
+  /** Sends a press and its release, after the pointer `move` when given. The release follows the press also when the call ends in between, so no key or button stays down. */
+  private async press(signal: AbortSignal | undefined, method: 'Input.dispatchMouseEvent' | 'Input.dispatchKeyEvent', down: Record<string, unknown>, up: Record<string, unknown>, move?: Record<string, unknown>): Promise<void> {
+    return this.inputUnit(signal, async () => {
+      if (move !== undefined) await this.send(signal, method, move);
+      signal?.throwIfAborted();
+      let failed = false;
+      try {
+        await this.options.transport.send(method, down);
+      } catch (error) {
+        failed = true;
+        throw error;
+      } finally {
+        try { await this.options.transport.send(method, up); }
+        catch (error) { if (!failed) throw error; }
+      }
+    });
+  }
+
   private modifierBits(modifiers: string | undefined): number {
     const names = (modifiers ?? '').toLowerCase().split('+');
     return (names.includes('alt') ? 1 : 0) | (names.includes('ctrl') || names.includes('control') ? 2 : 0) | (names.includes('meta') || names.includes('cmd') ? 4 : 0) | (names.includes('shift') ? 8 : 0);
   }
 
-  async click(input: { readonly coordinate?: readonly [number, number] | undefined; readonly ref?: string | undefined; readonly button?: 'left' | 'right'; readonly count?: number; readonly modifiers?: string | undefined }): Promise<string> {
+  async click(input: { readonly coordinate?: readonly [number, number] | undefined; readonly ref?: string | undefined; readonly button?: 'left' | 'right'; readonly count?: number; readonly modifiers?: string | undefined }, signal?: AbortSignal): Promise<string> {
     this.assertNoDialog();
     const point = input.ref !== undefined ? await this.centerOf(input.ref) : input.coordinate ? { x: input.coordinate[0], y: input.coordinate[1] } : undefined;
     if (!point) throw new Error('click needs a coordinate or a ref');
     const button = input.button ?? 'left';
     const modifiers = this.modifierBits(input.modifiers);
-    const t = this.options.transport;
-    await t.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y, modifiers });
+    // The move names no button: with one, the page sees a pointer that moves with the button held down.
+    const move = { type: 'mouseMoved', x: point.x, y: point.y, modifiers };
     for (let click = 1; click <= (input.count ?? 1); click++) {
-      await t.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button, clickCount: click, modifiers });
-      await t.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button, clickCount: click, modifiers });
+      const event = { x: point.x, y: point.y, button, clickCount: click, modifiers };
+      await this.press(signal, 'Input.dispatchMouseEvent', { type: 'mousePressed', ...event }, { type: 'mouseReleased', ...event }, click === 1 ? move : undefined);
     }
     return `Clicked at (${Math.round(point.x)}, ${Math.round(point.y)})`;
   }
 
-  async hover(input: { readonly coordinate?: readonly [number, number] | undefined; readonly ref?: string | undefined }): Promise<string> {
+  async hover(input: { readonly coordinate?: readonly [number, number] | undefined; readonly ref?: string | undefined }, signal?: AbortSignal): Promise<string> {
     const point = input.ref !== undefined ? await this.centerOf(input.ref) : input.coordinate ? { x: input.coordinate[0], y: input.coordinate[1] } : undefined;
     if (!point) throw new Error('hover needs a coordinate or a ref');
-    await this.options.transport.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
+    await this.inputUnit(signal, () => this.send(signal, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y }));
     return `Hovered at (${Math.round(point.x)}, ${Math.round(point.y)})`;
   }
 
-  async drag(from: readonly [number, number], to: readonly [number, number]): Promise<string> {
-    const t = this.options.transport;
-    await t.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: from[0], y: from[1], button: 'left', clickCount: 1 });
-    await t.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: to[0], y: to[1], button: 'left' });
-    await t.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: to[0], y: to[1], button: 'left', clickCount: 1 });
-    return `Dragged from (${from[0]}, ${from[1]}) to (${to[0]}, ${to[1]})`;
+  /** Drags with the left button. A call that ends after the press releases outside the viewport. */
+  async drag(from: readonly [number, number], to: readonly [number, number], signal?: AbortSignal): Promise<string> {
+    return this.inputUnit(signal, async () => {
+      const t = this.options.transport;
+      let end: readonly [number, number] = [-1, -1];
+      let failed = false;
+      try {
+        await this.send(signal, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: from[0], y: from[1], button: 'left', clickCount: 1 });
+        await this.send(signal, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: to[0], y: to[1], button: 'left' });
+        signal?.throwIfAborted();
+        end = to;
+      } catch (error) {
+        failed = true;
+        throw error;
+      } finally {
+        try { await t.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: end[0], y: end[1], button: 'left', clickCount: 1 }); }
+        catch (error) { if (!failed) throw error; }
+      }
+      return `Dragged from (${from[0]}, ${from[1]}) to (${to[0]}, ${to[1]})`;
+    });
   }
 
-  async scroll(input: { readonly coordinate?: readonly [number, number] | undefined; readonly direction: 'up' | 'down' | 'left' | 'right'; readonly amount?: number | undefined }): Promise<string> {
+  async scroll(input: { readonly coordinate?: readonly [number, number] | undefined; readonly direction: 'up' | 'down' | 'left' | 'right'; readonly amount?: number | undefined }, signal?: AbortSignal): Promise<string> {
     const frame = await this.viewport();
     const [x, y] = input.coordinate ?? [frame.width / 2, frame.height / 2];
     const step = (input.amount ?? 3) * 100;
     const deltaX = input.direction === 'left' ? -step : input.direction === 'right' ? step : 0;
     const deltaY = input.direction === 'up' ? -step : input.direction === 'down' ? step : 0;
-    await this.options.transport.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY });
+    await this.inputUnit(signal, () => this.send(signal, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY }));
     return `Scrolled ${input.direction} by ${input.amount ?? 3}`;
   }
 
@@ -473,20 +534,19 @@ export class PageSession {
     return JSON.parse(raw) as FieldTraits & { value: string; editable: boolean };
   }
 
-  async type(text: string): Promise<string> {
+  async type(text: string, signal?: AbortSignal): Promise<string> {
     this.assertNoDialog();
     const before = await this.focusedTraits();
     if (isSensitiveField(before, this.sensitiveNames)) throw new UserMustType();
-    const t = this.options.transport;
-    await t.send('Input.insertText', { text });
+    await this.send(signal, 'Input.insertText', { text });
     const after = await this.focusedTraits();
     if (before.editable && after.value === before.value && text !== '') {
-      for (const char of text) await t.send('Input.dispatchKeyEvent', { type: 'char', text: char });
+      for (const char of text) await this.send(signal, 'Input.dispatchKeyEvent', { type: 'char', text: char });
     }
     return `Typed ${text.length} characters`;
   }
 
-  async key(spec: string, repeat = 1): Promise<string> {
+  async key(spec: string, repeat = 1, signal?: AbortSignal): Promise<string> {
     this.assertNoDialog();
     const parts = spec.split('+');
     const name = parts.pop() ?? '';
@@ -506,19 +566,19 @@ export class PageSession {
     };
     const known = keys[name.toLowerCase()];
     const def = known ?? { key: name, code: name.length === 1 ? `Key${name.toUpperCase()}` : name, vk: name.length === 1 ? name.toUpperCase().charCodeAt(0) : 0, ...(name.length === 1 ? { text: name } : {}) };
-    for (let i = 0; i < repeat; i++) {
-      await this.options.transport.send('Input.dispatchKeyEvent', { type: def.text !== undefined && modifiers === 0 ? 'keyDown' : 'rawKeyDown', key: def.key, code: def.code, windowsVirtualKeyCode: def.vk, modifiers, ...(def.text !== undefined && modifiers === 0 ? { text: def.text } : {}) });
-      await this.options.transport.send('Input.dispatchKeyEvent', { type: 'keyUp', key: def.key, code: def.code, windowsVirtualKeyCode: def.vk, modifiers });
-    }
+    const event = { key: def.key, code: def.code, windowsVirtualKeyCode: def.vk, modifiers };
+    const down = def.text !== undefined && modifiers === 0 ? { type: 'keyDown', ...event, text: def.text } : { type: 'rawKeyDown', ...event };
+    for (let i = 0; i < repeat; i++) await this.press(signal, 'Input.dispatchKeyEvent', down, { type: 'keyUp', ...event });
     return `Pressed ${spec}`;
   }
 
   /** Sets a field through the native value setter and fires `input` and `change`; refuses sensitive fields. */
-  async formInput(ref: string, value: string | boolean | number): Promise<string> {
+  async formInput(ref: string, value: string | boolean | number, signal?: AbortSignal): Promise<string> {
     this.assertNoDialog();
     const backendNodeId = this.refs.resolve(ref);
     if (isSensitiveField(await this.fieldTraits(backendNodeId), this.sensitiveNames)) throw new UserMustType();
     const { object } = await cdp<{ object: { objectId: string } }>(this.options.transport, 'DOM.resolveNode', { backendNodeId });
+    signal?.throwIfAborted();
     const answer = await cdp<{ result?: { value?: unknown }; exceptionDetails?: { text?: string } }>(this.options.transport, 'Runtime.callFunctionOn', {
       objectId: object.objectId,
       returnByValue: true,
@@ -545,17 +605,38 @@ export class PageSession {
     return `Set ${ref}`;
   }
 
-  /** Highlights a node by ref or a rectangle, or clears the overlay. The page cannot see a CDP overlay. */
-  async highlight(target: { readonly ref?: string; readonly rect?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } } | undefined): Promise<void> {
+  /** The number of the highlight on the page. */
+  private highlightOwner = 0;
+
+  /** Highlights a node by ref or a rectangle, or clears the overlay; returns its owner for cleanup. The page cannot see a CDP overlay. */
+  async highlight(target: { readonly ref?: string; readonly rect?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } } | undefined, signal?: AbortSignal, previousOwner = this.highlightOwner): Promise<number> {
     const t = this.options.transport;
     await t.send('Overlay.enable');
     if (target === undefined) {
-      await t.send('Overlay.hideHighlight');
-      return;
+      if (previousOwner === this.highlightOwner) await t.send('Overlay.hideHighlight');
+      return previousOwner;
     }
     const color = { r: 255, g: 107, b: 0, a: 0.35 };
-    if (target.ref !== undefined) await t.send('Overlay.highlightNode', { backendNodeId: this.refs.resolve(target.ref), highlightConfig: { contentColor: color, borderColor: { ...color, a: 1 } } });
-    else if (target.rect) await t.send('Overlay.highlightRect', { ...target.rect, color, outlineColor: { ...color, a: 1 } });
+    const border = { ...color, a: 1 };
+    if (target.ref !== undefined) {
+      const backendNodeId = this.refs.resolve(target.ref);
+      return this.draw(signal, 'Overlay.highlightNode', { backendNodeId, highlightConfig: { contentColor: color, borderColor: border } });
+    }
+    return target.rect === undefined ? previousOwner : this.draw(signal, 'Overlay.highlightRect', { ...target.rect, color, outlineColor: border });
+  }
+
+  /** Draws a highlight in place of the one on the page, which stays, with its owner, when the page refuses the draw. */
+  private async draw(signal: AbortSignal | undefined, method: 'Overlay.highlightNode' | 'Overlay.highlightRect', params: Record<string, unknown>): Promise<number> {
+    signal?.throwIfAborted();
+    const replaced = this.highlightOwner;
+    const owner = ++this.highlightOwner;
+    try {
+      await this.options.transport.send(method, params);
+    } catch (error) {
+      if (this.highlightOwner === owner) this.highlightOwner = replaced;
+      throw error;
+    }
+    return owner;
   }
 
   readConsole(input: { readonly pattern?: string | undefined; readonly onlyErrors?: boolean | undefined; readonly limit?: number | undefined; readonly clear?: boolean | undefined }): string {

@@ -220,6 +220,23 @@ describe('a quit that cancels the start of an agent', () => {
     expect(status.agents[1]!.state, 'the finished agent stays finished').toBe('done');
   });
 
+  it('keeps waiting text exactly once when quit cancels a resumed start', async () => {
+    const runtime = new CancelledStartRuntime();
+    runtime.hold = false;
+    rig = createRig({ overrides: { runtime } });
+    const swarm = await rig.manager.start({ definition: scratchSwarm([PAIR[0]!]) }, UI);
+    await vi.waitFor(() => expect(rig.manager.status(swarm.swarmId, UI).state).toBe('done'));
+    runtime.hold = true;
+    const starting = rig.manager.send(swarm.swarmId, { agent: 'a', message: 'waiting text' }, UI);
+    const { next, swarmId } = await quit(runtime, starting);
+    runtime.hold = false;
+    await next.send(swarmId, {}, UI);
+    await vi.waitFor(() => expect(next.status(swarmId, UI).state).toBe('done'));
+    expect(runtime.launches.at(-1)?.firstMessage, 'the resumed process receives the waiting text once').toContain('waiting text');
+    expect(runtime.launches.at(-1)?.firstMessage.split('waiting text'), 'no duplicate in the message').toHaveLength(2);
+    expect(next.status(swarmId, UI).agents[0]!.spend.reservedUsd, 'the ledger is released').toBe(0);
+  });
+
   it('leaves a new agent queued without a session when its process had written nothing', async () => {
     const runtime = new CancelledStartRuntime();
     runtime.silentProcess = true;

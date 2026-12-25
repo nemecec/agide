@@ -89,6 +89,7 @@ export class InMemoryMountService implements MountService {
       for (const row of [...this.rows.values()]) {
         if (!gone.has(row.nodeId)) continue;
         this.rows.delete(row.id);
+        this.rootVersions.delete(row.id);
         this.emit({ type: 'mount.removed', mountId: row.id, nodeId: row.nodeId });
       }
     });
@@ -153,7 +154,9 @@ export class InMemoryMountService implements MountService {
 
   async listDir(id: string, path: MountPath, caller: NoteCaller, options: { viaRequest?: boolean } = {}): Promise<MountListing> {
     const row = this.readable(id, path, caller, options);
+    const version = this.rootVersions.get(id);
     const listed = await this.options.fs.list(this.rootOf(row), path);
+    if (!this.rows.has(id) || version !== this.rootVersions.get(id)) throw new MountError('refused', 'the mount root changed during the listing');
     if (!listed.ok) throw refusal(listed.reason);
     const settings = this.options.settings();
     const shown = listed.entries.filter((entry) => row.showHidden || !entry.hidden).sort(compareEntries);
@@ -193,22 +196,32 @@ export class InMemoryMountService implements MountService {
   }
 
   setAgentAccess(id: string, access: AgentAccess): Mount {
-    return this.setting(id, (row) => (row.agentAccess = access));
+    const changed = this.require(id).agentAccess !== access;
+    const mount = this.setting(id, (row) => (row.agentAccess = access));
+    if (changed) this.emit({ type: 'mount.access_changed', mountId: id, access });
+    return mount;
   }
 
   setShowHidden(id: string, show: boolean): Mount {
     return this.setting(id, (row) => (row.showHidden = show));
   }
 
+  private readonly rootVersions = new Map<string, number>();
+  private readonly relinkOrders = new Map<string, number>();
+
   async relink(id: string, path: string): Promise<Mount> {
     const row = this.require(id);
     if (!path.startsWith('/')) throw new MountError('invalid_input', 'the path of a mount is absolute');
+    const order = (this.relinkOrders.get(id) ?? 0) + 1;
+    this.relinkOrders.set(id, order);
     const identity = await this.options.fs.identity(path);
+    if (!this.rows.has(id) || order !== this.relinkOrders.get(id)) return this.view(row);
     if (!identity) throw new MountError('not_found', 'nothing is at that path');
     const refused = refusedMountRoot(identity.realPath, this.options.layout());
     if (refused) throw new MountError('refused', refused.message, 'refused_root');
     const previous = row.state;
     Object.assign(row, { givenPath: path, realPath: identity.realPath, kind: identity.kind, device: identity.device, inode: identity.inode, state: 'ok', entryCount: undefined, tier: 'relaxed' });
+    this.rootVersions.set(id, (this.rootVersions.get(id) ?? 0) + 1);
     if (previous !== 'ok') this.emit({ type: 'mount.state_changed', mountId: id, state: 'ok' });
     this.emit({ type: 'mount.entries_changed', mountId: id, directories: [''] });
     return this.view(row);
@@ -216,7 +229,9 @@ export class InMemoryMountService implements MountService {
 
   async checkRoot(id: string): Promise<Mount> {
     const row = this.require(id);
+    const version = this.rootVersions.get(id);
     const identity = await this.options.fs.identity(row.realPath);
+    if (!this.rows.has(id) || version !== this.rootVersions.get(id)) return this.view(row);
     const state: MountState = !identity ? 'missing' : identity.device !== row.device || identity.inode !== row.inode || identity.realPath !== row.realPath ? 'moved' : 'ok';
     if (state !== row.state) {
       row.state = state;
@@ -228,8 +243,10 @@ export class InMemoryMountService implements MountService {
   async rescan(id: string): Promise<Mount> {
     const row = this.require(id);
     if ((await this.checkRoot(id)).state !== 'ok') return this.view(row);
+    const version = this.rootVersions.get(id);
     const settings = this.options.settings();
     const count = row.kind === 'file' ? 1 : await this.walk(row, settings);
+    if (!this.rows.has(id) || version !== this.rootVersions.get(id)) return this.view(row);
     const first = row.entryCount === undefined;
     const tier = tierFor(count, first ? undefined : row.tier, settings.watch.liveMaxEntries);
     row.entryCount = count;

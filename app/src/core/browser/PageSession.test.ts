@@ -76,6 +76,19 @@ describe('input', () => {
     expect(pressed, 'pressed at the center').toMatchObject({ x: 20, y: 15, button: 'left', clickCount: 1 });
   });
 
+  it('moves the pointer without a button before the first press, and presses as often as asked', async () => {
+    const { cdp, page } = session();
+    await page.click({ coordinate: [3, 4], count: 2, modifiers: 'shift' });
+    const at = { x: 3, y: 4, modifiers: 8 };
+    expect(cdp.callsTo('Input.dispatchMouseEvent'), 'the events of a double click').toEqual([
+      { type: 'mouseMoved', ...at },
+      { type: 'mousePressed', ...at, button: 'left', clickCount: 1 },
+      { type: 'mouseReleased', ...at, button: 'left', clickCount: 1 },
+      { type: 'mousePressed', ...at, button: 'left', clickCount: 2 },
+      { type: 'mouseReleased', ...at, button: 'left', clickCount: 2 },
+    ]);
+  });
+
   it('refuses typing into a sensitive field and form input on one', async () => {
     const { cdp, page } = session();
     cdp.on('Runtime.evaluate', (params: Record<string, unknown>) => {
@@ -245,4 +258,233 @@ describe('navigation', () => {
     cdp.on('Page.navigate', { errorText: 'net::ERR_NAME_NOT_RESOLVED' });
     expect((await page.navigate('https://nope.invalid/')).error, 'error text').toBe('net::ERR_NAME_NOT_RESOLVED');
   });
+});
+
+describe('a call that ended sends nothing more to the page', () => {
+  /** Runs `work` with a signal that aborts while the `nth` command `method` is on its way, and returns the input events after it. */
+  const until = async (method: string, nth: number, work: (page: PageSession, signal: AbortSignal) => Promise<unknown>, answer: unknown = {}) => {
+    const { cdp, page } = session();
+    await page.attach();
+    await page.readPage({});
+    cdp.on('DOM.getContentQuads', { quads: [[0, 0, 10, 0, 10, 10, 0, 10]] }).on('DOM.resolveNode', { object: { objectId: 'o' } }).on('Runtime.callFunctionOn', { result: { value: 'ok' } });
+    const controller = new AbortController();
+    let seen = 0;
+    cdp.on(method, () => {
+      seen += 1;
+      if (seen === nth) controller.abort(new Error('ended'));
+      return answer;
+    });
+    cdp.calls.length = 0;
+    const result = await work(page, controller.signal).then(() => 'done', (error: Error) => error.message);
+    const input = cdp.calls.filter((call) => call.method.startsWith('Input.')).map((call) => call.params);
+    return { cdp, result, types: input.map((params) => params['type'] ?? 'insertText'), input };
+  };
+  const quads = { quads: [[0, 0, 10, 0, 10, 10, 0, 10]] };
+  const focused = { result: { value: JSON.stringify({ type: 'text', value: '', editable: true }) } };
+
+  it('sends no input at all for a call that has ended before', async () => {
+    const { cdp, page } = session();
+    const ended = AbortSignal.abort(new Error('ended'));
+    const runs = [page.click({ coordinate: [1, 1] }, ended), page.hover({ coordinate: [1, 1] }, ended), page.drag([1, 1], [2, 2], ended), page.key('Enter', 1, ended)];
+    expect((await Promise.allSettled(runs)).map((run) => run.status), 'each is refused').toEqual(['rejected', 'rejected', 'rejected', 'rejected']);
+    expect(cdp.methods().filter((method) => method.startsWith('Input.')), 'no press and no release').toEqual([]);
+  });
+
+  it('releases a pressed button and starts no further click', async () => {
+    const { result, types } = await until('Input.dispatchMouseEvent', 2, (page, signal) => page.click({ coordinate: [1, 1], count: 3 }, signal));
+    expect(types, 'the press that was sent has its release, and no second press follows').toEqual(['mouseMoved', 'mousePressed', 'mouseReleased']);
+    expect(result, 'the click ends with the reason of the signal').toBe('ended');
+  });
+
+  it('releases a pressed key and stops the repeats', async () => {
+    const { result, types } = await until('Input.dispatchKeyEvent', 3, (page, signal) => page.key('Delete', 50, signal));
+    expect(types, 'the second press has its release, and no third press follows').toEqual(['rawKeyDown', 'keyUp', 'rawKeyDown', 'keyUp']);
+    expect(result, 'the repeats end with the reason of the signal').toBe('ended');
+  });
+
+  it('releases a button or a key whose press the page did not answer', async () => {
+    const { cdp, page } = session();
+    cdp.on('Input.dispatchMouseEvent', (params: Record<string, unknown>) => (params['type'] === 'mousePressed' ? Promise.reject(new Error('no answer')) : {}));
+    await expect(page.click({ coordinate: [1, 1] }), 'the failure of the press').rejects.toThrow('no answer');
+    expect(cdp.callsTo('Input.dispatchMouseEvent').at(-1), 'the release follows').toMatchObject({ type: 'mouseReleased' });
+  });
+
+  it('releases an ended drag outside the viewport, before and after the move', async () => {
+    const drag = (page: PageSession, signal: AbortSignal) => page.drag([1, 2], [30, 40], signal);
+    const pressed = await until('Input.dispatchMouseEvent', 1, drag);
+    expect(pressed.types, 'no move after the end').toEqual(['mousePressed', 'mouseReleased']);
+    expect(pressed.input.at(-1), 'released outside the viewport').toMatchObject({ x: -1, y: -1 });
+    const moved = await until('Input.dispatchMouseEvent', 2, drag);
+    expect(moved.types, 'the move was on its way').toEqual(['mousePressed', 'mouseMoved', 'mouseReleased']);
+    expect(moved.input.at(-1), 'nothing is dropped on the target').toMatchObject({ x: -1, y: -1 });
+    expect(moved.result, 'the drag ends with the reason of the signal').toBe('ended');
+    const whole = await until('Input.dispatchMouseEvent', 9, drag);
+    expect(whole.input.at(-1), 'a drag that runs to its end drops on the target').toMatchObject({ type: 'mouseReleased', x: 30, y: 40 });
+  });
+
+  it('sends no event when the call ends while the page is read for it', async () => {
+    const click = await until('DOM.getContentQuads', 1, (page, signal) => page.click({ ref: 'ref_3' }, signal), quads);
+    const hover = await until('DOM.getContentQuads', 1, (page, signal) => page.hover({ ref: 'ref_3' }, signal), quads);
+    const scroll = await until('Page.getLayoutMetrics', 1, (page, signal) => page.scroll({ direction: 'down' }, signal));
+    const type = await until('Runtime.evaluate', 1, (page, signal) => page.type('abc', signal), focused);
+    expect([click.types, hover.types, scroll.types, type.types], 'click, hover, scroll and type').toEqual([[], [], [], []]);
+    expect([click.result, hover.result, scroll.result, type.result], 'each ends with the reason of the signal').toEqual(['ended', 'ended', 'ended', 'ended']);
+  });
+
+  it('stops the typed characters, sets no field and draws no highlight after the end', async () => {
+    const { cdp, page } = session();
+    // The value of the focused field never changes, so the text goes character by character.
+    cdp.on('Runtime.evaluate', focused);
+    const controller = new AbortController();
+    cdp.on('Input.dispatchKeyEvent', () => {
+      if (cdp.callsTo('Input.dispatchKeyEvent').length === 2) controller.abort(new Error('ended'));
+      return {};
+    });
+    await expect(page.type('abcdef', controller.signal), 'typing').rejects.toThrow('ended');
+    expect(cdp.callsTo('Input.dispatchKeyEvent').map((params) => params['text']), 'the characters sent').toEqual(['a', 'b']);
+    const field = await until('DOM.resolveNode', 1, (other, signal) => other.formInput('ref_4', 'x', signal), { object: { objectId: 'o' } });
+    expect(field.cdp.callsTo('Runtime.callFunctionOn'), 'the field is not set').toEqual([]);
+    const drawn = await until('Overlay.enable', 1, (other, signal) => other.highlight({ ref: 'ref_3' }, signal));
+    const rect = await until('Overlay.enable', 1, (other, signal) => other.highlight({ rect: { x: 0, y: 0, width: 1, height: 1 } }, signal));
+    expect([...drawn.cdp.callsTo('Overlay.highlightNode'), ...rect.cdp.callsTo('Overlay.highlightRect')], 'no highlight is drawn').toEqual([]);
+  });
+});
+
+it('keeps the first error when the release also fails', async () => {
+  const { page, cdp } = session();
+  cdp.on('Input.dispatchKeyEvent', (event: Record<string, unknown>) => { throw new Error(event['type'] === 'keyUp' ? 'release failed' : 'press failed'); });
+  await expect(page.key('Enter', 1)).rejects.toThrow('press failed');
+});
+
+it('waits for release cleanup before another drag and cancels a queued input', async () => {
+  const { page, cdp } = session();
+  let release!: () => void;
+  let entered!: () => void;
+  const ready = new Promise<void>((resolve) => { entered = resolve; });
+  let first = true;
+  cdp.on('Input.dispatchMouseEvent', (event: Record<string, unknown>) => {
+    if (event['type'] === 'mousePressed' && first) {
+      first = false; entered(); return new Promise<void>((resolve) => { release = resolve; });
+    }
+    return {};
+  });
+  const controller = new AbortController();
+  const a = page.drag([1, 1], [2, 2], controller.signal).catch(() => undefined);
+  await ready;
+  controller.abort();
+  const waiting = new AbortController();
+  const cancelled = page.drag([3, 3], [4, 4], waiting.signal).catch(() => 'cancelled');
+  const b = page.drag([5, 5], [6, 6]);
+  waiting.abort();
+  expect(await cancelled).toBe('cancelled');
+  expect(cdp.callsTo('Input.dispatchMouseEvent')).toHaveLength(1);
+  release();
+  await Promise.all([a, b]);
+  expect(cdp.callsTo('Input.dispatchMouseEvent').map((event) => [event['type'], event['x']])).toEqual([
+    ['mousePressed', 1], ['mouseReleased', -1], ['mousePressed', 5], ['mouseMoved', 6], ['mouseReleased', 6],
+  ]);
+});
+
+it('names a dialog without waiting for the press that opened it', async () => {
+  const { page, cdp } = session();
+  await page.attach();
+  let release!: () => void;
+  let entered!: () => void;
+  const ready = new Promise<void>((resolve) => { entered = resolve; });
+  cdp.on('Input.dispatchMouseEvent', (event: Record<string, unknown>) => {
+    if (event['type'] !== 'mousePressed') return {};
+    cdp.emit('Page.javascriptDialogOpening', { type: 'alert', message: 'A message' });
+    entered();
+    return new Promise<void>((resolve) => { release = resolve; });
+  });
+  const first = page.drag([1, 1], [2, 2]);
+  await ready;
+  await expect(page.drag([3, 3], [4, 4])).rejects.toThrow(/dialog/);
+  cdp.emit('Page.javascriptDialogClosed', {});
+  release();
+  await first;
+});
+
+it('sends no release when cancellation prevented the press', async () => {
+  const { page, cdp } = session();
+  const controller = new AbortController();
+  cdp.on('Input.dispatchMouseEvent', () => { controller.abort(new Error('ended')); return {}; });
+  await expect(page.click({ coordinate: [1, 1] }, controller.signal)).rejects.toThrow('ended');
+  expect(cdp.callsTo('Input.dispatchMouseEvent').map((event) => event['type'])).toEqual(['mouseMoved']);
+});
+
+it.each(['hover', 'scroll'] as const)('queues %s until a drag releases its button', async (action) => {
+  const { page, cdp } = session();
+  await page.attach();
+  let release!: () => void;
+  let entered!: () => void;
+  const ready = new Promise<void>((resolve) => { entered = resolve; });
+  cdp.on('Input.dispatchMouseEvent', (event: Record<string, unknown>) => {
+    if (event['type'] !== 'mousePressed') return {};
+    entered();
+    return new Promise<void>((resolve) => { release = resolve; });
+  });
+  cdp.on('Page.getLayoutMetrics', { cssVisualViewport: { clientWidth: 800, clientHeight: 600 } });
+  const drag = page.drag([1, 1], [2, 2]);
+  await ready;
+  const other = action === 'hover' ? page.hover({ coordinate: [9, 9] }) : page.scroll({ coordinate: [9, 9], direction: 'down' });
+  for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+  expect(cdp.callsTo('Input.dispatchMouseEvent'), 'only the drag press was sent').toHaveLength(1);
+  release();
+  await Promise.all([drag, other]);
+  expect(cdp.callsTo('Input.dispatchMouseEvent').map((event) => event['type'])).toEqual(['mousePressed', 'mouseMoved', 'mouseReleased', action === 'hover' ? 'mouseMoved' : 'mouseWheel']);
+});
+
+it('a highlight cleanup that waits for enable cannot hide its replacement', async () => {
+  const { page, cdp } = session();
+  const rect = { x: 0, y: 0, width: 10, height: 10 };
+  const owner = await page.highlight({ rect });
+  let release!: () => void;
+  let entered!: () => void;
+  const ready = new Promise<void>((resolve) => { entered = resolve; });
+  cdp.on('Overlay.enable', () => {
+    cdp.on('Overlay.enable', {});
+    entered();
+    return new Promise<void>((resolve) => { release = resolve; });
+  });
+  const clear = page.highlight(undefined, undefined, owner);
+  await ready;
+  const replacement = await page.highlight({ rect });
+  release();
+  await clear;
+  await page.highlight(undefined, undefined, owner);
+  expect(cdp.callsTo('Overlay.hideHighlight'), 'the replacement is visible').toEqual([]);
+  await page.highlight(undefined, undefined, replacement);
+  expect(cdp.callsTo('Overlay.hideHighlight'), 'the replacement clears itself').toHaveLength(1);
+});
+
+it.each(['names an unknown ref', 'belongs to an ended call', 'is refused by the page'] as const)('a highlight that %s leaves the clear to the one on the page', async (failure) => {
+  const { page, cdp } = session();
+  const rect = { x: 0, y: 0, width: 10, height: 10 };
+  const owner = await page.highlight({ rect });
+  if (failure === 'is refused by the page') cdp.on('Overlay.highlightRect', () => Promise.reject(new Error('refused')));
+  const second = failure === 'names an unknown ref' ? page.highlight({ ref: 'ref_99' }) : page.highlight({ rect }, failure === 'belongs to an ended call' ? AbortSignal.abort(new Error('ended')) : undefined);
+  await expect(second, 'the second highlight').rejects.toThrow();
+  await page.highlight(undefined, undefined, owner);
+  expect(cdp.callsTo('Overlay.hideHighlight'), 'the first highlight is cleared').toHaveLength(1);
+});
+
+it('a refused highlight leaves the clear to a later one', async () => {
+  const { page, cdp } = session();
+  const rect = { x: 0, y: 0, width: 10, height: 10 };
+  let refuse!: (error: Error) => void;
+  let entered!: () => void;
+  const drawing = new Promise<void>((resolve) => { entered = resolve; });
+  cdp.on('Overlay.highlightRect', () => {
+    cdp.on('Overlay.highlightRect', {});
+    entered();
+    return new Promise<void>((_resolve, reject) => { refuse = reject; });
+  });
+  const refused = page.highlight({ rect }).catch((error: Error) => error.message);
+  await drawing;
+  const owner = await page.highlight({ rect });
+  refuse(new Error('refused'));
+  expect(await refused, 'the first draw').toBe('refused');
+  await page.highlight(undefined, undefined, owner);
+  expect(cdp.callsTo('Overlay.hideHighlight'), 'the later highlight is cleared').toHaveLength(1);
 });

@@ -467,7 +467,7 @@ export class HookItemMapper {
     const info = this.deps.sessions.get(sessionId);
     const leaf = info && this.deps.tree.list().find((node) => node.kind === 'leaf' && node.surfaceType === SURFACE_TYPE && node.surfaceId === sessionId);
     return this.deps.inbox.post({
-      folderId: info?.folderId ?? null,
+      folderId: leaf ? leaf.parentId : info?.folderId ?? null,
       source: 'hook',
       sessionId,
       ...(leaf ? { linkNodeId: leaf.id } : {}),

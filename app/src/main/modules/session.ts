@@ -14,7 +14,7 @@ import { createHookCommandHandlers } from '../../core/hooks/approvals/hookComman
 import { readUserSandbox } from '../../core/hooks/httpHookSettings';
 import { registerHookCommands, resolveHookSettings, type HookEndpoint } from '../../core/hooks/index';
 import { SessionModeSource } from '../../core/hooks/mode/SessionModeSource';
-import { AgentWritableStore, createIsolationProviders, createProfileHostTools, registerIsolationCommands, setHostTools, type McpEndpoint } from '../../core/isolation/index';
+import { AgentWritableStore, createIsolationProviders, createProfileHostTools, registerIsolationCommands, setHostTools, type McpEndpoint, type ProviderCapabilities } from '../../core/isolation/index';
 import { readIsolationOptions } from '../../core/isolation/providerOptions';
 import type { AppMcpServer } from '../../core/mcp/index';
 import { PermissionError, type PermissionService } from '../../core/permissions/index';
@@ -35,7 +35,10 @@ import {
   PtySessionService,
   SessionError,
   SqliteSessionStore,
+  type AgentTargetState,
   type LaunchContributors,
+  type PermissionMode,
+  typingRefusal as refusalOfTarget,
   type StreamSpawner,
   type SessionAdoptInput,
   type SessionCreateInput,
@@ -59,6 +62,10 @@ export interface SessionModuleHandle extends ModuleHandle<SessionService> {
   readonly writable: Pick<ReturnType<typeof createProfileHostTools>['writable'], 'directories' | 'complete'>;
   writableByOthers(path: string): import('../../core/isolation/index').WritableByOthers;
   insideAppData(path: string): boolean;
+  /** Why no text but the user's own may be typed into the session now, or `undefined` when it may (`typingRefusal` of `core/session/agentText.ts`). */
+  typingRefusal(sessionId: string): string | undefined;
+  /** The folder whose agents reach the session: the folder of its leaf, and none while the leaf lies at the top level (0054 section 1) or in a folder that the row of the session does not name. */
+  folderOf(sessionId: string): NodeId | undefined;
   createSessionWithLeaf(input: SessionWithLeafInput): Promise<{ sessionId: string; leafId: NodeId; status: SessionInfo['status'] }>;
   /** What `session_resume` calls for every session of the assistant. Without it such a resume is refused. */
   setAssistantResume(resume: AssistantResume): void;
@@ -165,6 +172,7 @@ export async function init(
     denyPaths: [appRoot],
     appRoot,
     onLaunchFailed: (session) => mcp.revoke(session.id),
+    checkMode: (mode, capabilities) => checkLaunchMode(permissions, mode, capabilities),
     networkPolicy: (session) => permissions.networkPolicy(session.id),
     contributors: () => deps.launch.list(),
     ...(deps.streams === undefined ? {} : { streamSpawner: deps.streams }),
@@ -206,6 +214,12 @@ export async function init(
   const leafOf = (sessionId: string): TreeNode | undefined => {
     const leafId = leafIds.get(sessionId);
     return leafId === undefined ? undefined : tree.get(leafId);
+  };
+  /** None at the top level, and none after a restart for a leaf whose new folder could not be stored: an agent of the folder it left never reaches the session. */
+  const folderOf = (sessionId: string): NodeId | undefined => {
+    const leaf = leafOf(sessionId);
+    const folderId = sessions.get(sessionId)?.folderId;
+    return leaf !== undefined && leaf.parentId !== folderId ? undefined : folderId;
   };
   const isSessionLeaf = (node: TreeNode): node is TreeNode & { kind: 'leaf' } =>
     node.kind === 'leaf' && node.surfaceType === SURFACE_TYPE && leafIds.get(node.surfaceId) === node.id;
@@ -251,7 +265,7 @@ export async function init(
         const node = event.node;
         if (!isSessionLeaf(node) || !sessions.get(node.surfaceId)) return;
         if (node.parentId === null) {
-          // A session is scoped to a folder; a leaf at the top level has none.
+          // A session is scoped to a folder; a leaf at the top level has none. Back in a folder it gets a grant at its next start.
           mcp.revoke(node.surfaceId);
         } else {
           try {
@@ -278,10 +292,20 @@ export async function init(
   const scoped = (caller: Caller, sessionId: string): SessionInfo => {
     const session = sessions.get(sessionId);
     if (!session) throw new CommandError('not_found', `no session ${sessionId}`);
-    requireInScope(tree, caller, session.folderId);
+    const folder = folderOf(sessionId);
+    if (folder === undefined && caller.kind === 'mcp') throw new CommandError('out_of_scope', `session ${sessionId} is in no agent's folder`);
+    requireInScope(tree, caller, folder ?? null);
     refuseAssistantSession(deps.registry, caller, sessionId);
     return session;
   };
+  /** The rule for typed text on the state of the session at this moment. */
+  const refusalNow = (sessionId: string, rule: (target: SessionInfo, state: AgentTargetState) => string | undefined): string | undefined => {
+    const target = sessions.get(sessionId);
+    if (target === undefined) return 'the session is gone';
+    // A subagent counts for a terminal session only: the dialogs of a stream-json session go through the app, where no Enter reaches them.
+    return rule(target, { dialogOpen: deps.approvals.holdsDialog(sessionId), subagentRunning: target.launchPath === 'pty' && sessions.subagentRunning(sessionId) });
+  };
+  const typingRefusal = (sessionId: string): string | undefined => refusalNow(sessionId, refusalOfTarget);
   const guarded = async <T>(work: () => Promise<T> | T): Promise<T> => {
     try {
       return await work();
@@ -368,7 +392,12 @@ export async function init(
             const fresh = await assistantResume(sessionId);
             return { status: fresh.status, sessionId: fresh.sessionId, leafId: fresh.leafId };
           }
-          return { status: (await sessions.resume(sessionId)).status };
+          try {
+            return { status: (await sessions.resume(sessionId)).status };
+          } catch (error) {
+            if (error instanceof SessionError && error.message.includes('Use a provider that qualifies')) throw new SessionError(error.code, `${error.message} Choose “Use profile default and resume” in the terminal pane.`);
+            throw error;
+          }
         }),
     }),
     ctx.commands.register({
@@ -403,16 +432,7 @@ export async function init(
             return { sent: true };
           }
           // No agent answers a permission request or presses a key in a terminal (0043 sections 7 and 16); the user types freely.
-          // A subagent counts for a terminal session only: the dialogs of a stream-json session go through the app, where no Enter reaches them.
-          const targetRefusal = (): string | undefined => {
-            const target = sessions.get(sessionId);
-            return target === undefined
-              ? 'the session is gone'
-              : agentTargetRefusal(caller.sessionId, target, {
-                  dialogOpen: deps.approvals.holdsDialog(sessionId),
-                  subagentRunning: target.launchPath === 'pty' && sessions.subagentRunning(sessionId),
-                });
-          };
+          const targetRefusal = (): string | undefined => refusalNow(sessionId, (target, state) => agentTargetRefusal(caller.sessionId, target, state));
           const refusal = agentTextRefusal(text, session.launchPath) ?? targetRefusal();
           if (refusal !== undefined) throw new CommandError('refused', refusal);
           const delivery = await sessions.sendText(sessionId, agentLine(text), targetRefusal);
@@ -474,7 +494,10 @@ export async function init(
       run: (_input, { caller }) =>
         sessions
           .list()
-          .filter((session) => caller.kind === 'ui' || tree.isWithin(session.folderId, caller.folderId))
+          .filter((session) => {
+            const folder = folderOf(session.id);
+            return caller.kind === 'ui' || (folder !== undefined && tree.isWithin(folder, caller.folderId));
+          })
           .map(publicSession),
     }),
   ];
@@ -502,6 +525,8 @@ export async function init(
     setAssistantResume: (resume) => {
       assistantResume = resume;
     },
+    typingRefusal,
+    folderOf,
     dispose: async () => {
       for (const off of [...unregister, ...unsubscribers]) off();
       try { await sessions.shutdown(); }
@@ -517,6 +542,19 @@ function resolveMode(permissions: PermissionService, request: Parameters<Permiss
   } catch (error) {
     if (error instanceof PermissionError) throw new CommandError('invalid_input', error.message);
     throw error;
+  }
+}
+
+/**
+ * The rule of `session_create` for the mode of every launch, with the provider and the inspector of that launch. The mode was
+ * confirmed when it was chosen, so only the provider and the inspector can refuse it.
+ */
+function checkLaunchMode(permissions: PermissionService, mode: PermissionMode, capabilities: ProviderCapabilities): void {
+  try {
+    permissions.resolveMode({ requested: mode, confirmBypassPermissions: true, capabilities });
+  } catch (error) {
+    if (!(error instanceof PermissionError)) throw error;
+    throw new SessionError('launch_failed', `the session is set to the mode ${mode} and does not start: ${error.message}. Use a provider that qualifies for this mode.`);
   }
 }
 

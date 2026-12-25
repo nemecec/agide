@@ -8,6 +8,10 @@ import { SURFACE_CLAUDE_SESSION } from '../../core/surfaces/types';
 import { SqliteTreeService } from '../../core/tree/index';
 import { createNoticeDelivery, linkCheck } from './ask';
 
+const noDialog = (): undefined => undefined;
+/** The end of a typed line reaches the planner through a promise. */
+const lineEnded = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
 function start() {
   const db = openStore(':memory:');
   onTestFinished(() => db.close());
@@ -23,13 +27,14 @@ describe('the notices of a session of the assistant', () => {
     registry.begin('helper', folderId);
     for (const id of ['helper', 'other']) await sessions.create({ id, folderId, cwd: '/tmp' });
     const typed = vi.spyOn(sessions, 'sendText');
-    const delivery = createNoticeDelivery(sessions, registry);
+    const delivery = createNoticeDelivery(sessions, registry, noDialog);
     /** Queues one notice for an idle session and answers how it was reported and what was typed. */
-    const send = (sessionId: string, source?: NoticeSource): { reported: NoticeDeliveryKind[]; typed: unknown[][] } => {
+    const send = async (sessionId: string, source?: NoticeSource): Promise<{ reported: NoticeDeliveryKind[]; typed: unknown[][] }> => {
       const reported: NoticeDeliveryKind[] = [];
       typed.mockClear();
       delivery.enqueue({ recordId: `${sessionId}-${source ?? 'none'}`, sessionId, noticeLine: 'line', contextLine: 'context', ...(source === undefined ? {} : { source }), onDelivered: (how) => reported.push(how) });
       delivery.flush(sessionId);
+      await lineEnded();
       return { reported, typed: typed.mock.calls.map((call) => [...call]) };
     };
     return { registry, delivery, send };
@@ -37,7 +42,7 @@ describe('the notices of a session of the assistant', () => {
 
   it.each(['ask', 'access', 'coord', undefined] as const)('drops a notice of the source %s and reports failed', async (source) => {
     const { delivery, send } = await rig();
-    expect(send('helper', source), 'nothing is typed into the assistant').toEqual({ reported: ['failed'], typed: [] });
+    expect(await send('helper', source), 'nothing is typed into the assistant').toEqual({ reported: ['failed'], typed: [] });
     expect(delivery.takeContext('helper'), 'its next prompt carries no line of the notice').toEqual([]);
   });
 
@@ -50,31 +55,32 @@ describe('the notices of a session of the assistant', () => {
     await sessions.create({ id: 'other', folderId: 'f1', cwd: '/tmp' });
     const typed = vi.spyOn(sessions, 'sendText');
     const reported: NoticeDeliveryKind[] = [];
-    const delivery = createNoticeDelivery(sessions, registry);
+    const delivery = createNoticeDelivery(sessions, registry, noDialog);
     db.close();
     delivery.enqueue({ recordId: 'closed', sessionId: 'other', source: 'ask', noticeLine: 'line', contextLine: 'context', onDelivered: (how) => reported.push(how) });
     delivery.flush('other');
+    await lineEnded();
     expect(reported, 'the ordinary notice is delivered').toEqual(['notice']);
-    expect(typed.mock.calls, 'the line reaches the ordinary session').toEqual([['other', 'line']]);
+    expect(typed.mock.calls, 'the line reaches the ordinary session, under the guard of typed text').toEqual([['other', 'line', expect.any(Function)]]);
     expect(registry.isAssistantSession('HELPER'), 'the assistant id remains known').toBe(true);
     expect(registry.isAssistantSession('other'), 'the ordinary session remains ordinary').toBe(false);
   });
 
   it('types a notice of the assistant module', async () => {
     const { send } = await rig();
-    expect(send('helper', 'assistant'), 'the line reaches the assistant').toEqual({ reported: ['notice'], typed: [['helper', 'line']] });
+    expect(await send('helper', 'assistant'), 'the line reaches the assistant, under the guard of typed text').toEqual({ reported: ['notice'], typed: [['helper', 'line', expect.any(Function)]] });
   });
 
   it('drops the notices of a former session of the assistant too', async () => {
     const { registry, send } = await rig();
     registry.clear('helper');
     registry.retire('helper');
-    expect(send('helper', 'ask'), 'the row decides, not the present session').toEqual({ reported: ['failed'], typed: [] });
+    expect(await send('helper', 'ask'), 'the row decides, not the present session').toEqual({ reported: ['failed'], typed: [] });
   });
 
   it.each(['ask', 'access', 'coord', 'assistant', undefined] as const)('types a notice of the source %s into another session', async (source) => {
     const { send } = await rig();
-    expect(send('other', source), 'every source reaches an ordinary session').toEqual({ reported: ['notice'], typed: [['other', 'line']] });
+    expect(await send('other', source), 'every source reaches an ordinary session, under the guard of typed text').toEqual({ reported: ['notice'], typed: [['other', 'line', expect.any(Function)]] });
   });
 });
 

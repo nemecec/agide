@@ -46,7 +46,7 @@ function rig(provider: ProviderId, linked = false) {
     },
   } as unknown as SessionService;
   const profile = { id: 'default', settings: () => ({ claudeConfig: { mode: 'directory', path: settings.claudeDir }, isolation: { provider: settings.provider } }) } as unknown as ProfileService;
-  const start = () => init({ events: createAppEventBus(), commands, db, dataDir }, { tree: new InMemoryTreeService(), sessions, inbox: {} as InboxService, profile, launch });
+  const start = () => init({ events: createAppEventBus(), commands, db, dataDir }, { tree: new InMemoryTreeService(), sessions, folderOf: () => undefined, inbox: {} as InboxService, profile, launch });
   let handle = start();
   stops.push(() => {
     handle.dispose?.();

@@ -16,7 +16,6 @@ import {
   buildDigestText,
   checkUrl,
   decideTopLevel,
-  deniedOriginText,
   isLoopbackOrigin,
   digestHookOutput,
   matchesBlocked,
@@ -35,7 +34,7 @@ import {
   type TabEvent,
   type TabRuntime,
 } from '../../core/browser/index';
-import { CommandError, requireInScope, type Caller } from '../../core/commands/index';
+import { CommandError, type Caller } from '../../core/commands/index';
 import type { InboxService } from '../../core/inbox/index';
 import { systemExecFile } from '../../core/isolation/hostTools';
 import type { AppMcpServer } from '../../core/mcp/index';
@@ -59,7 +58,6 @@ const CAPTURE_PATIENCE_MS = 1500;
 const OBSERVATION_RETENTION_DAYS = 30;
 const APPROVAL_TIMEOUT_MS = Number(process.env['AGIDE_BROWSER_APPROVAL_TIMEOUT_MS'] ?? 115_000);
 const MCP_TIMEOUT_MS = 150_000;
-const HIGHLIGHT_MS = 4000;
 
 export interface BrowserModuleService extends BrowserService {
   readonly surfaces: SurfaceTypeRegistry;
@@ -101,6 +99,7 @@ export function init(
     tree: TreeService;
     mcp: AppMcpServer;
     sessions: SessionService;
+    folderOf: (sessionId: string) => string | undefined;
     profile: ProfileService;
     permissions: PermissionService;
     inbox: InboxService;
@@ -129,29 +128,24 @@ export function init(
   const pending = new Map<string, Pending>();
   const approvalKey = (id: string): string => `browser:approval:${id}`;
   const closeApprovalItem = (id: string, answer: ApprovalAnswer): void => {
-    deps.inbox.resolveByDedupeKey(approvalKey(id), answer === 'deny' ? 'denied' : answer === 'timeout' ? 'expired' : 'approved');
+    deps.inbox.resolveByDedupeKey(approvalKey(id), answer === 'deny' ? 'denied' : answer === 'timeout' ? 'expired' : answer === 'cancelled' ? 'superseded' : 'approved');
   };
   /** Origins the user let an agent open in a tab, so the page can load; the egress policy reads this. */
   const openedByAnswer = new Map<string, Set<string>>();
-  const approve = async (request: ApprovalRequest): Promise<ApprovalAnswer> => {
-    const answer = await ask(request);
-    if (request.kind === 'navigate' && request.tool === 'navigate' && (answer === 'once' || answer === 'session' || answer === 'always')) {
-      const origins = openedByAnswer.get(request.leafId) ?? new Set<string>();
-      origins.add(request.origin);
-      openedByAnswer.set(request.leafId, origins);
-    }
-    return answer;
-  };
-  const ask = (request: ApprovalRequest): Promise<ApprovalAnswer> =>
+  /** Puts the question to the user. It ends with the call: an answer that comes later finds no question. */
+  const ask = (request: ApprovalRequest, signal: AbortSignal): Promise<ApprovalAnswer> =>
     new Promise((resolve) => {
       const id = randomUUID();
-      const timer = setTimeout(() => {
-        pending.delete(id);
-        closeApprovalItem(id, 'timeout');
-        resolve('timeout');
-      }, APPROVAL_TIMEOUT_MS);
+      const end = (answer: ApprovalAnswer): void => settle((entry) => entry.id === id, answer);
+      const onAbort = (): void => end('cancelled');
+      const timer = setTimeout(() => end('timeout'), APPROVAL_TIMEOUT_MS);
       timer.unref?.();
-      pending.set(id, { id, request, resolve, timer });
+      signal.addEventListener('abort', onAbort, { once: true });
+      const settled = (answer: ApprovalAnswer): void => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(answer);
+      };
+      pending.set(id, { id, request, resolve: settled, timer });
       postApprovalItem(id, request);
     });
   const settle = (match: (entry: Pending) => boolean, answer: ApprovalAnswer): void => {
@@ -196,11 +190,17 @@ export function init(
     observation,
     runtime,
     grants,
-    approve,
+    approve: ask,
+    navigationStarted: (leafId, origin) => {
+      const origins = openedByAnswer.get(leafId) ?? new Set<string>();
+      origins.add(origin);
+      openedByAnswer.set(leafId, origins);
+    },
+    folderOf: deps.folderOf,
     allowlisted: (_sessionId, origin) => isWebOrigin(origin) && originAllowed(origin, deps.permissions.settings().network.allow, deps.permissions.settings().network.deny),
     denied,
     blocked: () => blocked,
-    open: (input) => openTab({ folderId: input.folderId, url: input.url, createdBy: input.createdBy }),
+    open: (input) => openTab({ folderId: input.folderId, url: input.url, createdBy: input.createdBy, onCreated: input.onCreated, beforeLoad: input.beforeLoad }),
   });
   views?.setActingProbe((leafId) => tools.isActing(leafId));
   views?.setStateSource((leafId) => catalog.get(leafId)?.state);
@@ -210,7 +210,7 @@ export function init(
     if (deps.profile.settings().isolation.provider !== 'srt') return true;
     const record = catalog.get(leafId);
     if (record === undefined) return true;
-    if (record.state.createdBy === 'user' && !tools.isActing(leafId)) return true;
+    if (record.state.createdBy === 'user' && !tools.isActingNow(leafId)) return true;
     const origin = originOf(url);
     if (origin === undefined || isLoopbackOrigin(origin)) return true;
     const network = deps.permissions.settings().network;
@@ -218,7 +218,7 @@ export function init(
   });
 
   // ---- opening and recording tabs ---------------------------------------------------------------------
-  async function openTab(input: { readonly folderId: string; readonly url: string; readonly createdBy: string }): Promise<{ readonly leafId: string }> {
+  async function openTab(input: { readonly folderId: string; readonly url: string; readonly createdBy: string; readonly onCreated?: ((leafId: string) => void) | undefined; readonly beforeLoad?: ((leafId: string) => void) | undefined }): Promise<{ readonly leafId: string }> {
     const folder = tree.get(input.folderId);
     if (!folder || folder.kind !== 'folder') throw new CommandError('not_found', `no folder ${input.folderId}`);
     const normalized = normalizeAddress(input.url);
@@ -233,7 +233,28 @@ export function init(
     appTitles.set(leaf.id, host ?? 'New tab');
     const record = catalog.add({ leafId: leaf.id, surfaceId, service, url, title: host ?? 'New tab', observe: 'on-demand', createdBy: input.createdBy, ...{} });
     observation.register(surfaceId, service);
-    views?.ensure(leaf.id, record.state);
+    input.onCreated?.(leaf.id);
+    views?.ensure(leaf.id, input.beforeLoad ? { ...record.state, url: 'about:blank' } : record.state);
+    if (input.beforeLoad && views && url !== 'about:blank') {
+      try {
+        // The answer comes when the site has taken the tab, so the next call sees its address; how the load ends shows in the page.
+        await new Promise<void>((resolve, reject) => {
+          let started = false;
+          const off = views.onEvent((event) => {
+            if (event.type === 'navigated' && event.leafId === leaf.id) resolve();
+          });
+          const start = (): void => {
+            input.beforeLoad?.(leaf.id);
+            started = true;
+          };
+          void views.load(leaf.id, url, start).then(resolve, (error: unknown) => (started ? resolve() : reject(error))).finally(off);
+        });
+      } catch (error) {
+        // The leaf keeps the address and would load it as soon as the tab is shown.
+        tree.remove(leaf.id);
+        throw error;
+      }
+    }
     return { leafId: leaf.id };
   }
 
@@ -269,12 +290,12 @@ export function init(
   const writeChains = new Map<string, Promise<unknown>>();
 
   const inFolderOf = (sessionId: string, leafId: string): boolean => {
-    const folder = deps.sessions.get(sessionId)?.folderId;
+    const folder = deps.folderOf(sessionId);
     return folder !== undefined && tree.isWithin(leafId, folder);
   };
 
   const digestFor = (sessionId: string): string => {
-    const folder = deps.sessions.get(sessionId)?.folderId;
+    const folder = deps.folderOf(sessionId);
     if (folder === undefined) return '';
     const mine = changes.get(sessionId) ?? new Map<string, string[]>();
     const tabs: DigestTab[] = catalog
@@ -349,6 +370,7 @@ export function init(
         catalog.update(event.leafId, { url: originOf(event.url) === undefined && event.url !== 'about:blank' ? record.state.url : event.url, title: event.title || record.state.title, ...(event.history ? { history: event.history } : {}) });
         followPageTitle(event.leafId, event.title);
         enforceBlocked(event.leafId, event.url);
+        tools.recheckCalls();
         noteChange(event.leafId, 'navigated');
         break;
       }
@@ -390,6 +412,7 @@ export function init(
       const record = catalog.bySurface(event.surfaceId);
       if (!record) return;
       catalog.update(record.leafId, { observe: event.mode });
+      tools.recheckCalls();
       if (event.mode === 'off') runtime.detach(record.leafId);
       views?.setLive(record.leafId, event.mode === 'live');
       noteChange(record.leafId, `observation ${event.mode}`);
@@ -400,6 +423,7 @@ export function init(
       if (typeof approvalId === 'string') settle((entry) => entry.id === approvalId, 'deny');
     }),
     tree.subscribe((event) => {
+      tools.recheckCalls();
       if (event.type !== 'tree.subtree_removed') return;
       for (const node of event.removed) {
         const record = catalog.get(node.id);
@@ -411,17 +435,14 @@ export function init(
       }
     }),
     deps.sessions.subscribe((event) => {
+      tools.recheckCalls();
       if (event.type === 'session.hook' && event.hookEvent === 'UserPromptSubmit') {
         changes.delete(event.sessionId);
         writeDigest(event.sessionId);
-      } else if (event.type === 'session.closed' || event.type === 'session.exited') {
-        const endedId = event.type === 'session.exited' ? event.session.id : event.sessionId;
-        settle((entry) => entry.request.sessionId === endedId, 'deny');
-        if (event.type === 'session.closed') {
-          sessionWriters.delete(event.sessionId);
-          changes.delete(event.sessionId);
-          writeChains.delete(event.sessionId);
-        }
+      } else if (event.type === 'session.closed') {
+        sessionWriters.delete(event.sessionId);
+        changes.delete(event.sessionId);
+        writeChains.delete(event.sessionId);
       }
     }),
   ];
@@ -462,7 +483,7 @@ export function init(
       ui: false,
       mcp: true,
       mcpServer: 'agide-browser',
-      run: (input, { caller }) => tools.call(name, input, caller),
+      run: (input, { caller, signal }) => tools.call(name, input, caller, signal),
     });
   }
   for (const name of ['list_connected_browsers', 'select_browser', 'switch_browser']) {
@@ -486,7 +507,7 @@ export function init(
     input: surfacesObserveInput,
     ui: false,
     mcp: true,
-    run: (input, { caller }) => tools.observe(input, caller),
+    run: (input, { caller, signal }) => tools.observe(input, caller, signal),
   });
 
   registry.register({
@@ -496,11 +517,9 @@ export function init(
     input: z.strictObject({ nodeId: z.string().min(1), ref: z.string().max(64).optional(), rect: bounds.optional(), label: z.string().max(120).optional() }),
     ui: false,
     mcp: true,
-    run: async (input, { caller }) => {
-      const result = await tools.highlight(input, caller);
+    run: async (input, { caller, signal }) => {
+      const result = await tools.highlight(input, caller, signal);
       ctx.events.emit({ type: 'ui.focus_node', nodeId: input.nodeId });
-      const timer = setTimeout(() => void runtime.page(input.nodeId).then((page) => page.highlight(undefined)).catch(() => undefined), HIGHLIGHT_MS);
-      timer.unref?.();
       return result;
     },
   });
@@ -512,38 +531,17 @@ export function init(
     input: z.strictObject({ nodeId: z.string().min(1) }),
     ui: false,
     mcp: true,
-    run: async (input, { caller }) => {
-      requireInScope(tree, caller, input.nodeId);
-      const record = catalog.get(input.nodeId);
-      if (!record) throw new CommandError('failed', 'only browser tabs of this app can be opened in Chrome');
-      const url = runtime.info(input.nodeId)?.url ?? record.state.url;
-      const origin = originOf(url);
-      if (origin === undefined) throw new CommandError('failed', 'this tab has no page to open');
-      if (caller.kind === 'mcp') {
-        if (denied(origin)) throw new CommandError('failed', deniedOriginText(origin));
-        const answer = await approve({
-          sessionId: caller.sessionId,
-          leafId: record.leafId,
-          tabNumber: record.state.tabNumber,
-          service: record.state.service,
-          origin,
-          object: undefined,
-          tool: 'browser_open_in_chrome',
-          summary: `Open ${origin} in Chrome`,
-          grantable: true,
-          kind: 'navigate',
-        });
-        if (answer !== 'once' && answer !== 'session' && answer !== 'always') throw new CommandError('failed', `the user did not allow opening ${origin} in Chrome`);
-      }
-      const result = await openInChrome(url, {
-        execFile: (file, args) => new Promise((resolve, reject) => systemExecFile(file, args, {}, (error) => (error ? reject(error) : resolve()))),
-        openExternal: (target) => (views ? views.openExternal(target) : Promise.reject(new Error('no default browser in this run'))),
-      }).catch((error: unknown) => {
-        throw new CommandError('failed', error instanceof Error ? error.message : String(error));
-      });
-      if (caller.kind === 'mcp') observation.record({ sessionId: caller.sessionId, folderId: caller.folderId, nodeId: input.nodeId, kind: 'open_in_chrome', origin: originOf(url) ?? 'http://blank.invalid', bytes: 0, outcome: 'ok' });
-      return result;
-    },
+    run: (input, { caller, signal }) =>
+      tools.openInChrome(
+        input.nodeId,
+        (url) =>
+          openInChrome(url, {
+            execFile: (file, args) => new Promise((resolve, reject) => systemExecFile(file, args, {}, (error) => (error ? reject(error) : resolve()))),
+            openExternal: (target) => (views ? views.openExternal(target) : Promise.reject(new Error('no default browser in this run'))),
+          }),
+        caller,
+        signal,
+      ),
   });
 
   const uiOnly = { ui: false as const, mcp: false };
@@ -734,7 +732,6 @@ export function init(
     input: leafInput,
     ...uiOnly,
     run: ({ leafId }) => {
-      settle((entry) => entry.request.leafId === leafId, 'deny');
       tools.stop(leafId);
       return { stopped: true };
     },

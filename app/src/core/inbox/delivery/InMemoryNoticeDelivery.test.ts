@@ -65,6 +65,30 @@ describe('NoticeDelivery in memory', () => {
     expect(reported, 'only r1 was reported').toEqual([['r1', 'notice']]);
   });
 
+  it('types a line once while it is on its way, and again after a refusal', () => {
+    const { sessions, delivery, reported, notice } = rig();
+    sessions.set('s1', 'idle');
+    sessions.typing = () => undefined;
+    delivery.enqueue(notice('r1'));
+    delivery.flush('s1');
+    expect(sessions.typed.length, 'the flush meets the line on its way').toBe(1);
+    sessions.end({ sent: false, typed: false, reason: 'a dialog shows' });
+    delivery.flush('s1');
+    expect(sessions.typed.length, 'the refused line comes again').toBe(2);
+    sessions.end({ sent: true });
+    expect(reported, 'reported once').toEqual([['r1', 'notice']]);
+  });
+
+  it('reports nothing for a notice that was cancelled while its line was typed', () => {
+    const { sessions, delivery, reported, notice } = rig();
+    sessions.set('s1', 'idle');
+    sessions.typing = () => undefined;
+    delivery.enqueue(notice('r1'));
+    delivery.cancel('r1');
+    sessions.end({ sent: true });
+    expect(reported, 'the cancelled notice').toEqual([]);
+  });
+
   it('hands the queued notices of a session to its next prompt as context', () => {
     const { sessions, delivery, reported, notice } = rig();
     sessions.set('s1', 'busy');

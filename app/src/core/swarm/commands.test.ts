@@ -55,3 +55,11 @@ describe('swarm commands', () => {
     expect(Object.keys(schema.properties), 'tool schema').toEqual(expect.arrayContaining(['definition', 'parentFolderId']));
   });
 });
+
+it('passes the command signal to the start handler', async () => {
+  const registry = new CommandRegistry(), controller = new AbortController();
+  let received: AbortSignal | undefined;
+  registerSwarmCommands(registry, { swarm_start: (_input, _caller, signal) => { received = signal; } });
+  await registry.invoke('swarm_start', { definition: { version: 1, goal: 'task', budget: { usdTotal: 1 }, agents: [{ name: 'a', prompt: 'task', workspace: 'scratch' }] } }, ui, controller.signal);
+  expect(received).toBe(controller.signal);
+});

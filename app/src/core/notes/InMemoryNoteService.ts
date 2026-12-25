@@ -228,12 +228,13 @@ export class InMemoryNoteService implements NoteService {
 
   // Agent changes
 
-  async change(id: string, change: NoteChange, caller: AgentCaller, how: 'apply' | 'propose', options: { readGranted?: boolean } = {}): Promise<ChangeResult> {
+  async change(id: string, change: NoteChange, caller: AgentCaller, how: 'apply' | 'propose' | (() => 'apply' | 'propose'), options: { readGranted?: boolean | (() => boolean) } = {}): Promise<ChangeResult> {
     const row = this.require(id);
     this.requireInFolder(row.nodeId, caller);
     if (row.agentWrites === 'none') throw new NoteError('refused', NOTE_AGENT_WRITES_OFF_TEXT);
     this.requireReadableFile(row);
-    if (change.kind === 'edit' && row.observe === 'off' && options.readGranted !== true && !this.readAccess.has(this.accessKey(caller.sessionId, id))) throw new NoteError('refused', NOTE_EDIT_NEEDS_READ_TEXT);
+    if (change.kind === 'edit' && row.observe === 'off' && (typeof options.readGranted === 'function' ? options.readGranted() : options.readGranted) !== true && !this.readAccess.has(this.accessKey(caller.sessionId, id))) throw new NoteError('refused', NOTE_EDIT_NEEDS_READ_TEXT);
+    how = typeof how === 'function' ? how() : how;
     this.checkLimits(row, caller, how);
     const baseRevision = this.validate(row, change);
     if (how === 'propose') {
@@ -272,25 +273,53 @@ export class InMemoryNoteService implements NoteService {
     return this.proposalList.filter((proposal) => proposal.noteId === noteId).map(proposalView);
   }
 
+  proposal(proposalId: string): NoteProposal | undefined {
+    const proposal = this.proposalList.find((entry) => entry.id === proposalId);
+    return proposal && proposalView(proposal);
+  }
+
   attachRequest(proposalIds: readonly string[], requestId: string): void {
     for (const proposal of this.pendingOfOneNote(proposalIds)) proposal.requestId = requestId;
   }
 
   async decide(proposalIds: readonly string[], decision: 'accept' | 'reject', expectedRevision: number): Promise<Note> {
-    const proposals = this.pendingOfOneNote(proposalIds);
-    const row = this.require(proposals[0]?.noteId ?? '');
-    if (row.revision !== expectedRevision) throw new NoteError('conflict', `the note is at revision ${String(row.revision)}, not ${String(expectedRevision)}; look at the diff again`);
-    for (const proposal of proposals) {
-      if (decision === 'reject') {
-        this.finish(proposal, 'rejected');
-        continue;
+    const noteId = this.pendingOfOneNote(proposalIds)[0]?.noteId ?? '';
+    return this.locked(noteId, async () => {
+      const proposals = this.pendingOfOneNote(proposalIds);
+      const row = this.require(proposals[0]?.noteId ?? '');
+      if (decision === 'accept' && row.revision !== expectedRevision) throw new NoteError('conflict', `the note is at revision ${String(row.revision)}, not ${String(expectedRevision)}; look at the diff again`);
+      for (const proposal of proposals) {
+        if (decision === 'reject') {
+          this.finish(proposal, 'rejected');
+          continue;
+        }
+        const applied = applyNoteChange(row.text, proposal.change, row.revision);
+        if (applied.ok) await this.applyProposal(row, proposal, applied);
+        else this.finish(proposal, 'stale');
       }
-      const applied = applyNoteChange(row.text, proposal.change, row.revision);
-      if (applied.ok) await this.applyProposal(row, proposal, applied);
-      else this.finish(proposal, 'stale');
-    }
-    this.emit({ type: 'note.meta_changed', noteId: row.id });
-    return this.view(row);
+      this.emit({ type: 'note.meta_changed', noteId: row.id });
+      return this.view(row);
+    });
+  }
+
+  async rejectRequest(noteId: string, requestId: string): Promise<void> {
+    return this.locked(noteId, async () => {
+      for (const proposal of this.proposalList) {
+        if (proposal.noteId === noteId && proposal.requestId === requestId && proposal.state === 'pending') this.finish(proposal, 'rejected');
+      }
+    });
+  }
+
+  private readonly locks = new Map<string, Promise<unknown>>();
+
+  private locked<T>(noteId: string, work: () => Promise<T>): Promise<T> {
+    const next = (this.locks.get(noteId) ?? Promise.resolve()).then(work, work);
+    const tail = next.catch(() => undefined);
+    this.locks.set(noteId, tail);
+    void tail.then(() => {
+      if (this.locks.get(noteId) === tail) this.locks.delete(noteId);
+    });
+    return next;
   }
 
   // Removal and recovery
@@ -441,7 +470,10 @@ export class InMemoryNoteService implements NoteService {
   // Settings of the user
 
   setObserve(id: string, mode: NoteObserve): Note {
-    return this.setMeta(id, (row) => (row.observe = mode));
+    const changed = this.require(id).observe !== mode;
+    const note = this.setMeta(id, (row) => (row.observe = mode));
+    if (changed) this.emit({ type: 'note.observe_changed', noteId: id, mode });
+    return note;
   }
 
   setAgentWrites(id: string, mode: AgentWrites): Note {

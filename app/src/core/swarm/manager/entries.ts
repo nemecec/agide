@@ -28,6 +28,23 @@ export interface ApprovalEntry {
   readonly open: OpenApproval;
 }
 
+/** The message of a retry after an error. It is the text of the app, so a message of the user or of a caller takes its place. */
+export const RETRY_MESSAGE = 'Your last turn ended on an error. Continue the task.';
+
+/** The start in progress of an agent's process. An agent that ends or queues again has given its start up. */
+export interface AgentStart {
+  /** The message the process starts with, none when that is the prompt. It waits again when the runtime does not take it; a stop drops it. */
+  message: string | undefined;
+  /** The text that arrived during the start ends the first turn. */
+  now: boolean;
+}
+
+/** One pause of an agent. Its interrupt changes nothing once the agent went on, also when another pause came since. */
+export interface AgentPause {
+  /** The agent had a process, or got it while it was paused, so the pause ended a turn. */
+  live: boolean;
+}
+
 export interface AgentEntry {
   readonly spec: AgentSpec;
   readonly position: number;
@@ -36,10 +53,13 @@ export interface AgentEntry {
   state: AgentRunState;
   reason?: EndReason | undefined;
   interruptedBy?: InterruptedBy | undefined;
+  /** Set while a pause of this run of the app lasts. */
+  pause?: AgentPause | undefined;
   sessionId?: SessionId | undefined;
   /** How the agent ends when its process exits. */
   ending?: { state: AgentRunState; reason?: EndReason | undefined } | undefined;
-  /** A message to resume the agent with, waiting for a slot. */
+  start?: AgentStart | undefined;
+  /** The text no process has taken: the next start carries it, and text that arrives during a start goes to the process of that start. */
   resumeWith?: string | undefined;
   /** The process has reported `started`; a failure before that retries as a fresh launch. */
   started: boolean;
@@ -64,6 +84,8 @@ export interface AgentEntry {
   branch?: string | undefined;
   meta: ResultMeta;
   collecting?: Promise<void> | undefined;
+  /** The removal of the workspace after the end of the swarm; a start waits for it. */
+  clearing?: Promise<void> | undefined;
   readonly approvals: Map<string, ApprovalEntry>;
   readonly queuedAt: string;
   startedAt?: string | undefined;
@@ -91,4 +113,14 @@ export interface SwarmEntry {
   lastTickMs: number;
   alertedShare: boolean;
   finalized: boolean;
+  /** The clean-up after the last end, which waits for the clean-ups before it. */
+  finalizing?: Promise<void>;
+  /** Aborted by a resume of the ended swarm. */
+  cleanup?: AbortController;
+}
+
+/** Two texts as one message, in order. */
+export function followedBy(first: string | undefined, second: string | undefined): string | undefined {
+  if (first === undefined || (first === RETRY_MESSAGE && second !== undefined)) return second;
+  return second === undefined ? first : `${first}\n\n${second}`;
 }

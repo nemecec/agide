@@ -128,6 +128,8 @@ interface Entry {
   waitMarks: MachineWaiting[];
   /** A write of the lease's rows answered `busy`: the sweep and the next renewal write them again. */
   ledgerStale?: boolean;
+  /** Ended because its session is outside the folder of one of its resources, for the answer of the call that waits. */
+  leftScope?: boolean;
   /** Set while the call that asked waits: a grant goes to it at once, with no offer. */
   waiter?: () => void;
 }
@@ -195,7 +197,7 @@ export class InMemoryLeaseService implements LeaseService {
     const waitSeconds = Math.min(input.waitSeconds ?? settings.waitSeconds, settings.waitSeconds);
     if (waitSeconds > 0 && signal?.aborted !== true) await this.waitInCall(entry, waitSeconds * 1000, signal);
     const lease = this.snapshot(entry);
-    if (lease.state === 'ended') return { status: 'refused', reason: 'ended', message: endedWhileWaiting(lease), lease };
+    if (lease.state === 'ended') return { status: 'refused', reason: 'ended', message: endedWhileWaiting(lease, entry.leftScope === true), lease };
     if (lease.state === 'held') return { status: 'granted', lease };
     const unread = this.unread(entry);
     return { status: 'queued', lease, note: unread === undefined ? QUEUED_NOTE : noReadingNote(unread) };
@@ -205,7 +207,7 @@ export class InMemoryLeaseService implements LeaseService {
     const archived = this.ownArchived(caller, leaseId, true);
     if (archived !== undefined) return archived;
     const entry = this.own(caller, leaseId, true);
-    this.endIfOrphaned(entry);
+    if (!this.endIfOrphaned(entry)) this.endIfOutOfScope(entry);
     if (caller.kind === 'mcp' && entry.lease.state === 'offered') this.claim(entry);
     return this.snapshot(entry);
   }
@@ -549,7 +551,13 @@ export class InMemoryLeaseService implements LeaseService {
       for (const leaseId of [...this.queue]) {
         const entry = this.entries.get(leaseId);
         // A held-back request keeps its place but blocks nobody behind it; it is served by its order when the reason ends.
-        if (entry === undefined || this.heldBack(entry)) continue;
+        if (entry === undefined) continue;
+        if (this.endIfOutOfScope(entry)) {
+          // The end changed the queue, so the pass starts again.
+          moved = true;
+          break;
+        }
+        if (this.heldBack(entry)) continue;
         const ids = entry.lease.parts.map((part) => part.resourceId);
         const free = ids.every((id) => !blocked.has(id)) && !this.waitsElsewhere(entry) && this.fits(entry);
         for (const id of ids) blocked.add(id);
@@ -598,6 +606,21 @@ export class InMemoryLeaseService implements LeaseService {
     if (entry.lease.state !== 'held' && entry.lease.state !== 'offered') return false;
     if (entry.lease.parts.every((part) => this.definition(part.resourceId) !== undefined)) return false;
     this.end(entry, 'resource_removed');
+    return true;
+  }
+
+  /**
+   * A request that waits for a grant or for its claim ends when its session is outside the folder of one of its resources: the
+   * session or the resource moved, or its leaf went to the top level. The user made the move, so the end reads `user`. A held lease
+   * stays until its own end. True when it ended.
+   */
+  private endIfOutOfScope(entry: Entry): boolean {
+    const { state, holder, parts } = entry.lease;
+    if ((state !== 'queued' && state !== 'offered') || holder.kind !== 'session') return false;
+    const { sessionId } = holder;
+    if (this.definitionsOf(parts).every((definition) => this.sharedWith(sessionId, definition))) return false;
+    entry.leftScope = true;
+    this.end(entry, 'user');
     return true;
   }
 
@@ -680,6 +703,7 @@ export class InMemoryLeaseService implements LeaseService {
     const settings = this.deps.settings();
     for (const entry of [...this.entries.values()]) {
       const lease = entry.lease;
+      if (this.endIfOutOfScope(entry)) continue;
       if (lease.state === 'queued') {
         this.refreshMarks(entry);
         continue;
@@ -837,7 +861,11 @@ export class InMemoryLeaseService implements LeaseService {
   }
 
   private inResourceScope(caller: Caller, definition: ResourceDefinition): boolean {
-    return caller.kind === 'ui' || definition.folderId === null || this.deps.sessions.isWithin(caller.sessionId, definition.folderId);
+    return caller.kind === 'ui' || this.sharedWith(caller.sessionId, definition);
+  }
+
+  private sharedWith(sessionId: SessionId, definition: ResourceDefinition): boolean {
+    return definition.folderId === null || this.deps.sessions.isWithin(sessionId, definition.folderId);
   }
 
   private liveOf(holder: HolderRef): Entry[] {
@@ -966,8 +994,8 @@ function sameHolder(a: HolderRef, b: HolderRef): boolean {
   return a.kind === 'user' && b.kind === 'user';
 }
 
-/** The refusal of a request that ended while its call waited: the user revoked it or removed a resource. */
-function endedWhileWaiting(lease: Lease): string {
-  const why = lease.endReason === 'resource_removed' ? 'the user removed a resource it asks for' : lease.endReason === 'user' ? 'the user ended it' : `it ended (${lease.endReason ?? 'ended'})`;
+/** The refusal of a request that ended while its call waited: the user revoked it, removed a resource or moved the session or a resource. */
+function endedWhileWaiting(lease: Lease, leftScope: boolean): string {
+  const why = leftScope ? 'a resource it asks for is not shared with sessions of your folder' : lease.endReason === 'resource_removed' ? 'the user removed a resource it asks for' : lease.endReason === 'user' ? 'the user ended it' : `it ended (${lease.endReason ?? 'ended'})`;
   return `Your request ${lease.leaseId} ended before it was granted: ${why}. It no longer waits.`;
 }

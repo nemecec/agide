@@ -153,3 +153,8 @@ describe('resolving the reminder', () => {
     expect(notified, 'the reminder is exempt from the throttle of the session').toHaveLength(2);
   });
 });
+
+it('posts a top-level reminder with no folder', () => {
+  tree.move(leafId, { parentId: null });
+  expect(reminders.post(expired(approvalItem().id), 15)?.folderId).toBeNull();
+});

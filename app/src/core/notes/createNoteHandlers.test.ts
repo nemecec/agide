@@ -1,10 +1,10 @@
 import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { InMemoryAccessBroker } from '../access/InMemoryAccessBroker';
-import { ACCESS_QUIET_DENY_TEXT } from '../access/types';
+import { ACCESS_QUIET_DENY_TEXT, AccessError } from '../access/types';
 import type { ObservationOutcome } from '../browser/types';
 import { CommandRegistry } from '../commands/CommandRegistry';
 import { RemovalGuards } from '../commands/removalGuard';
@@ -129,6 +129,27 @@ const textOf = (noteId: string): string => rig.notes.read(noteId, { maxChars: 1_
 function asking(id: string, input: unknown, caller: Caller = agent()): Promise<CommandResult> {
   return call(id, input, caller);
 }
+
+/** Decides as the card does: with the revision and the digest it shows. */
+const press = async (requestId: string, decision: 'once' | 'deny') => {
+  if (decision === 'deny') return rig.broker.decide(requestId, { deny: true });
+  const { diff, digest } = await rig.broker.detail(requestId);
+  return rig.broker.decide(requestId, { allow: 'once' }, { revision: diff!.revision!, digest: digest! });
+};
+/** A note in a file, whose next write waits for `release`; `started` resolves when that write began. */
+const heldFile = async (body: string) => {
+  const note = make(body);
+  await rig.notes.saveToFile(note.id, '/notes/plan.md', false);
+  const write = rig.files.write.bind(rig.files);
+  let release!: () => void;
+  let entered!: () => void;
+  const started = new Promise<void>((resolve) => { entered = resolve; });
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  rig.files.write = async (...args) => { entered(); await held; return write(...args); };
+  return { note, started, release };
+};
+const statesOf = (noteId: string): string[] => rig.notes.proposals(noteId).map((proposal) => `${proposal.change.kind === 'append' ? proposal.change.text : 'edit'}: ${proposal.state}`);
+const cardOf = async (requestId: string) => (await rig.broker.detail(requestId)).diff;
 
 beforeEach(() => {
   tasksMade.length = 0;
@@ -338,7 +359,7 @@ describe('note_append and note_edit by an agent', () => {
     const requestId = approvals()[0]?.id ?? '';
     expect((await rig.broker.detail(requestId)).diff, 'the diff holds both in order').toMatchObject({ before: 'base', after: 'base\none\ntwo' });
     expect(rig.notes.proposals(note.id).map((proposal) => proposal.requestId), 'both name the request').toEqual([requestId, requestId]);
-    await rig.broker.decide(requestId, { allow: 'once' }, { revision: 1 });
+    await rig.broker.decide(requestId, { allow: 'once' }, { revision: 1, digest: (await rig.broker.detail(requestId)).digest! });
     const [a, b] = await Promise.all([first, second]);
     expect([a, b].map((result) => result.ok && (result.value as { proposalIds: string[] }).proposalIds.length), 'both calls learn that two changes applied').toEqual([2, 2]);
     expect(textOf(note.id), 'in order').toBe('base\none\ntwo');
@@ -370,6 +391,27 @@ describe('note_append and note_edit by an agent', () => {
     expect(record, 'the text it replaced is gone').toMatchObject({ state: 'denied', reason: 'stale' });
     expect(textOf(note.id), 'nothing was applied').toBe('one TWO');
     expect(rig.notes.proposals(note.id)[0]?.state, 'the proposal is stale').toBe('stale');
+  });
+
+  it('leaves the request open when the user saves between the look at the card and the change', async () => {
+    rig.wait.waitSeconds = 0;
+    const note = make('one');
+    await call('note_edit', { noteId: note.id, baseRevision: 1, changes: [{ oldText: 'one', newText: 'by the agent' }] }, agent());
+    const requestId = approvals()[0]?.id ?? '';
+    await rig.notes.save(note.id, 'two', 1);
+    const { diff, digest } = await rig.broker.detail(requestId);
+    expect(diff, 'the card shows a change that does not apply').toMatchObject({ before: 'two', after: 'two', revision: 2 });
+    const preview = rig.notes.preview.bind(rig.notes);
+    let saved: Promise<unknown> | undefined;
+    vi.spyOn(rig.notes, 'preview').mockImplementationOnce((ids) => {
+      const shown = preview(ids);
+      saved = rig.notes.save(note.id, 'one', 2);
+      return shown;
+    });
+    await expect(rig.broker.decide(requestId, { allow: 'once' }, { revision: 2, digest: digest! }), 'the allow of the text the card showed').rejects.toMatchObject({ code: 'refused' });
+    await saved;
+    expect(textOf(note.id), 'the text of the user').toBe('one');
+    expect(rig.broker.get(requestId)?.state, 'the card stays').toBe('pending');
   });
 
   it('applies later changes of the session at once after "for this session", keeping the text the user typed in between', async () => {
@@ -759,4 +801,407 @@ it('refuses a task line in a sealed folder without changing the note or tasks', 
   expect(rig.notes.get(note.id)).toEqual(before);
   expect(textOf(note.id)).toBe('- [ ] Work');
   expect(tasksMade).toEqual([]);
+});
+
+describe('decisions use the current note permissions and proposals', () => {
+  it('refuses a card when a proposal joined and announces the joined request', async () => {
+    const note = make('base');
+    const first = asking('note_append', { noteId: note.id, text: 'one' });
+    await tick();
+    const id = approvals()[0]!.id;
+    const detail = await rig.broker.detail(id);
+    const changed = vi.fn();
+    const off = rig.broker.subscribe(changed);
+    const second = asking('note_append', { noteId: note.id, text: 'two' });
+    await tick();
+    expect(changed).toHaveBeenCalledWith(expect.objectContaining({ requestId: id, state: 'pending' }));
+    await expect(rig.broker.decide(id, { allow: 'once' }, { digest: detail.digest! })).rejects.toMatchObject({ code: 'refused' });
+    expect(textOf(note.id)).toBe('base');
+    await rig.broker.decide(id, { deny: true });
+    await Promise.all([first, second]);
+    off();
+  });
+
+  it('checks the proposal list inside perform after the broker checked the detail', async () => {
+    rig.wait.waitSeconds = 0;
+    const note = make('base');
+    const { requestId } = await value<{ requestId: string }>('note_append', { noteId: note.id, text: 'one' }, agent());
+    await call('note_append', { noteId: note.id, text: 'two' }, agent());
+    const detail = await rig.broker.detail(requestId);
+    const deciding = rig.broker.decide(requestId, { allow: 'once' }, { digest: detail.digest! });
+    // The detail promise is resolved, but the broker has not resumed perform.
+    const rejecting = rig.notes.decide([rig.notes.proposals(note.id)[0]!.id], 'reject', 1);
+    await expect(deciding).rejects.toMatchObject({ code: 'refused' });
+    await rejecting;
+    expect(textOf(note.id)).toBe('base');
+    expect(rig.broker.get(requestId)?.state).toBe('pending');
+  });
+
+  it.each(['review', 'revoke'] as const)('checks %s after the previous file write', async (mode) => {
+    rig.wait.waitSeconds = 0;
+    const note = make('base');
+    if (mode === 'review') rig.notes.setAgentWrites(note.id, 'apply');
+    else {
+      const request = await value<{ requestId: string }>('note_append', { noteId: note.id, text: 'grant' }, agent());
+      await rig.broker.decide(request.requestId, { allow: 'session' });
+    }
+    await rig.notes.saveToFile(note.id, '/notes/plan.md', false);
+    const write = rig.files.write.bind(rig.files);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    rig.files.write = async (...args) => { await held; return write(...args); };
+    const first = asking('note_append', { noteId: note.id, text: 'one' });
+    await tick();
+    const second = asking('note_append', { noteId: note.id, text: 'two' });
+    await tick();
+    if (mode === 'review') rig.notes.setAgentWrites(note.id, 'review');
+    else rig.broker.revoke({ sessionId: 's1', action: 'note.change', targetId: note.id });
+    release();
+    await first;
+    expect(await second).toMatchObject({ ok: true, value: { access: 'pending' } });
+    expect(textOf(note.id)).not.toContain('two');
+  });
+
+  it('ends a deferred read when observation is switched off', async () => {
+    rig.wait.waitSeconds = 0;
+    const note = make('base', { observe: 'off' });
+    const request = await value<{ requestId: string }>('note_read', { noteId: note.id }, agent());
+    await rig.broker.decide(request.requestId, { allow: 'always' });
+    rig.notes.setObserve(note.id, 'off');
+    expect(rig.broker.get(request.requestId)).toMatchObject({ state: 'denied', reason: 'stale' });
+  });
+});
+
+
+it('uses the current caller folder for a deferred note read', async () => {
+  rig.wait.waitSeconds = 0;
+  const note = make('base', { observe: 'off' });
+  const request = await value<{ requestId: string }>('note_read', { noteId: note.id }, agent());
+  await rig.broker.decide(request.requestId, { allow: 'once' });
+  const result = await rig.broker.result({ kind: 'mcp', sessionId: 's1', folderId: rig.other }, request.requestId, 0, new AbortController().signal);
+  expect(result).toMatchObject({ state: 'denied', reason: 'scope' });
+});
+
+
+it('evaluates the read grant of an edit inside the note queue', async () => {
+  rig.wait.waitSeconds = 0;
+  const note = make('base', { observe: 'off' });
+  const request = await value<{ requestId: string }>('note_read', { noteId: note.id }, agent());
+  await rig.broker.decide(request.requestId, { allow: 'session' });
+  rig.notes.setAgentWrites(note.id, 'apply');
+  await rig.notes.saveToFile(note.id, '/notes/plan.md', false);
+  const write = rig.files.write.bind(rig.files);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  rig.files.write = async (...args) => { await held; return write(...args); };
+  const first = asking('note_append', { noteId: note.id, text: 'one' });
+  await tick();
+  const second = asking('note_edit', { noteId: note.id, baseRevision: 1, changes: [{ oldText: 'base', newText: 'changed' }] });
+  await tick();
+  rig.broker.revoke({ sessionId: 's1', action: 'note.read', targetId: note.id });
+  release();
+  await first;
+  expect(await second).toMatchObject({ ok: false, error: { code: 'refused' } });
+  expect(textOf(note.id)).toBe('base\none');
+});
+
+it.each(['same', 'open'] as const)('preserves a read when the observation setting is %s', async (mode) => {
+  rig.wait.waitSeconds = 0;
+  const note = make('base', { observe: 'off' });
+  const request = await value<{ requestId: string }>('note_read', { noteId: note.id }, agent());
+  await rig.broker.decide(request.requestId, { allow: 'session' });
+  rig.notes.setObserve(note.id, mode === 'same' ? 'off' : 'on-demand');
+  if (mode === 'open') rig.broker.revoke({ sessionId: 's1', action: 'note.read', targetId: note.id });
+  expect(rig.broker.get(request.requestId)?.state).toBe('allowed');
+});
+
+it('announces a partial merge decision and answers a rejected proposal denied', async () => {
+  const note = make('base');
+  const first = asking('note_append', { noteId: note.id, text: 'one' });
+  const second = asking('note_append', { noteId: note.id, text: 'two' });
+  await tick();
+  const proposals = rig.notes.proposals(note.id);
+  const id = proposals[0]!.requestId!;
+  const changed = vi.fn();
+  const off = rig.broker.subscribe(changed);
+  await value('note_decide_proposal', { proposalIds: [proposals[0]!.id], decision: 'reject', expectedRevision: 1 });
+  expect(changed).toHaveBeenCalledWith(expect.objectContaining({ requestId: id, state: 'pending' }));
+  await rig.broker.decide(id, { allow: 'once' });
+  expect(await first).toMatchObject({ ok: true, value: { access: 'denied' } });
+  expect(await second).toMatchObject({ ok: true, value: { status: 'applied' } });
+  off();
+});
+
+it.each(['merge', 'deny', 'conflict', 'overlap'] as const)('settles proposals across a held file write: %s', async (mode) => {
+  rig.wait.waitSeconds = mode === 'overlap' ? 115 : 0;
+  const note = make('base');
+  await rig.notes.saveToFile(note.id, '/notes/plan.md', false);
+  const first = asking('note_append', { noteId: note.id, text: 'one' });
+  await tick();
+  const proposal = rig.notes.proposals(note.id)[0]!;
+  const id = proposal.requestId!;
+  const write = rig.files.write.bind(rig.files);
+  let release!: () => void;
+  let entered!: () => void;
+  const started = new Promise<void>((resolve) => { entered = resolve; });
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  rig.files.write = async (...args) => { entered(); await held; return write(...args); };
+  const saving = mode === 'merge' || mode === 'overlap'
+    ? value('note_decide_proposal', { proposalIds: [proposal.id], decision: 'accept', expectedRevision: 1 })
+    : rig.notes.save(note.id, 'saved', 1);
+  await started;
+  if (mode === 'deny') {
+    await rig.broker.decide(id, { deny: true });
+    release(); await saving; await tick();
+    expect(rig.notes.proposals(note.id)[0]?.state).toBe('rejected');
+    const next = await value<{ requestId: string }>('note_append', { noteId: note.id, text: 'two' }, agent());
+    await rig.broker.decide(next.requestId, { allow: 'once' }, { digest: (await rig.broker.detail(next.requestId)).digest! });
+    expect(textOf(note.id)).toBe('saved\ntwo');
+  } else if (mode === 'merge') {
+    const second = asking('note_append', { noteId: note.id, text: 'two' });
+    release(); await saving; await second;
+    expect(textOf(note.id)).toBe('base\none');
+    expect(rig.broker.get(id), 'the accepted change ends its request').toMatchObject({ state: 'allowed' });
+    const open = rig.inbox.list({ kinds: ['approval'], states: ['new', 'seen'] });
+    expect(open, 'the change that waited has a card').toHaveLength(1);
+    expect(await cardOf(open[0]!.id)).toMatchObject({ before: 'base\none', after: 'base\none\ntwo' });
+  } else {
+    const deciding = rig.broker.decide(id, { allow: 'once' });
+    const checked = mode === 'conflict' ? expect(deciding).rejects.toMatchObject({ code: 'refused' }) : expect(deciding).resolves.toMatchObject({ state: 'allowed' });
+    release(); await saving; await checked;
+    if (mode === 'conflict') expect(rig.broker.get(id)?.state).toBe('pending');
+    else expect(await first).toMatchObject({ ok: true, value: { status: 'applied' } });
+  }
+  await first;
+});
+
+
+it('lists and applies the changes of its own request only', async () => {
+  rig.wait.waitSeconds = 0;
+  const note = make('base');
+  const other = await rig.notes.change(note.id, { kind: 'append', text: 'one' }, { kind: 'agent', sessionId: 's1', folderId: rig.folder }, 'propose');
+  const ended = rig.inbox.post({ folderId: rig.folder, kind: 'approval', urgency: 'high', source: 'app', origin: 'access:request', message: 'Ended request', textAuthor: 'app' }).item;
+  rig.inbox.resolve(ended.id, 'denied');
+  rig.notes.attachRequest([other.proposalId], ended.id);
+  const next = await value<{ requestId: string }>('note_append', { noteId: note.id, text: 'two' }, agent());
+  expect(await cardOf(next.requestId)).toMatchObject({ before: 'base', after: 'base\ntwo' });
+  await expect(press(next.requestId, 'once')).resolves.toMatchObject({ state: 'allowed' });
+  expect(textOf(note.id)).toBe('base\ntwo');
+});
+
+it('guards merge settlement against a proposal arriving after the empty list check', async () => {
+  rig.wait.waitSeconds = 0;
+  const note = make('base');
+  const first = await value<{ requestId: string }>('note_append', { noteId: note.id, text: 'one' }, agent());
+  const proposal = rig.notes.proposals(note.id)[0]!;
+  const decide = rig.broker.decide.bind(rig.broker);
+  rig.broker.decide = async (...args) => {
+    await call('note_append', { noteId: note.id, text: 'two' }, agent());
+    return decide(...args);
+  };
+  await value('note_decide_proposal', { proposalIds: [proposal.id], decision: 'accept', expectedRevision: 1 });
+  expect(textOf(note.id)).toBe('base\none');
+  expect(rig.broker.get(first.requestId)?.state).toBe('pending');
+});
+
+
+it('rejects remaining request proposals after an overlapping merge acceptance', async () => {
+  rig.wait.waitSeconds = 0;
+  const note = make('base');
+  await rig.notes.saveToFile(note.id, '/notes/plan.md', false);
+  await asking('note_append', { noteId: note.id, text: 'one' });
+  await asking('note_append', { noteId: note.id, text: 'two' });
+  const [first, second] = rig.notes.proposals(note.id);
+  const write = rig.files.write.bind(rig.files);
+  let release!: () => void;
+  let entered!: () => void;
+  const started = new Promise<void>((resolve) => { entered = resolve; });
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  rig.files.write = async (...args) => { entered(); await held; return write(...args); };
+  const accepting = rig.notes.decide([first!.id], 'accept', 1);
+  await started;
+  await rig.broker.decide(first!.requestId!, { deny: true });
+  const rejected = new Promise<void>((resolve) => {
+    const off = rig.notes.subscribe((event) => {
+      if (event.type === 'note.proposal_changed' && event.proposalId === second!.id && event.state === 'rejected') { off(); resolve(); }
+    });
+  });
+  release(); await accepting; await rejected;
+  expect(rig.notes.proposals(note.id).map((p) => p.state)).toEqual(['accepted', 'rejected']);
+  const next = await value<{ requestId: string }>('note_append', { noteId: note.id, text: 'three' }, agent());
+  await rig.broker.decide(next.requestId, { allow: 'once' });
+  expect(textOf(note.id)).toBe('base\none\nthree');
+});
+
+it('logs a failed rejection of an ended request', async () => {
+  rig.wait.waitSeconds = 0;
+  const note = make('base');
+  const answer = await value<{ requestId: string }>('note_append', { noteId: note.id, text: 'one' }, agent());
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  vi.spyOn(rig.notes, 'rejectRequest').mockRejectedValue(new Error('rejection failed'));
+  try {
+    await rig.broker.decide(answer.requestId, { deny: true });
+    expect(logged).toHaveBeenCalledWith('Failed to reject proposals for an ended access request', answer.requestId);
+  } finally { logged.mockRestore(); }
+});
+
+
+describe('a change that arrives while a decision runs', () => {
+  it.each(['once', 'deny'] as const)('has a card of its own, and %s on that card decides that change only', async (decision) => {
+    const { note, started, release } = await heldFile('base');
+    const first = asking('note_append', { noteId: note.id, text: 'one' });
+    await tick();
+    const firstId = rig.notes.proposals(note.id)[0]!.requestId!;
+    const merging = value('note_decide_proposal', { proposalIds: [rig.notes.proposals(note.id)[0]!.id], decision: 'accept', expectedRevision: 1 });
+    await started;
+    const second = asking('note_append', { noteId: note.id, text: 'two' });
+    await tick();
+    const allowing = press(firstId, 'once');
+    await tick();
+    release();
+    await merging;
+    expect(await allowing, 'the allow of the change that the merge view accepted').toMatchObject({ state: 'allowed' });
+    expect(await first).toMatchObject({ ok: true, value: { status: 'applied' } });
+    await tick();
+    const secondId = rig.notes.proposals(note.id)[1]!.requestId!;
+    expect(secondId, 'the later change has its own request').not.toBe(firstId);
+    expect(await cardOf(secondId)).toMatchObject({ before: 'base\none', after: 'base\none\ntwo' });
+    await press(secondId, decision);
+    expect(await second).toMatchObject({ ok: true, value: decision === 'once' ? { status: 'applied' } : { access: 'denied', reason: 'user' } });
+    const third = asking('note_append', { noteId: note.id, text: 'three' });
+    await tick();
+    await press(rig.notes.proposals(note.id)[2]!.requestId!, 'once');
+    await third;
+    expect(textOf(note.id), 'a denied change stays out of the text').toBe(decision === 'once' ? 'base\none\ntwo\nthree' : 'base\none\nthree');
+  });
+
+  it('leaves two cards with their own changes when the first allow is refused', async () => {
+    const { note, started, release } = await heldFile('base');
+    const first = asking('note_append', { noteId: note.id, text: 'one' });
+    await tick();
+    const firstId = rig.notes.proposals(note.id)[0]!.requestId!;
+    const saving = rig.notes.save(note.id, 'typed', 1);
+    await started;
+    const second = asking('note_append', { noteId: note.id, text: 'two' });
+    await tick();
+    const refused = expect(press(firstId, 'once')).rejects.toMatchObject({ code: 'refused' });
+    await tick();
+    release();
+    await saving;
+    await refused;
+    await tick();
+    const secondId = rig.notes.proposals(note.id)[1]!.requestId!;
+    expect(await cardOf(firstId)).toMatchObject({ before: 'typed', after: 'typed\none' });
+    expect(await cardOf(secondId)).toMatchObject({ before: 'typed', after: 'typed\ntwo' });
+    await press(firstId, 'once');
+    expect(await first).toMatchObject({ ok: true, value: { status: 'applied' } });
+    expect(rig.broker.get(secondId)?.state, 'the second change waits for its own decision').toBe('pending');
+    await press(secondId, 'deny');
+    expect(await second).toMatchObject({ ok: true, value: { access: 'denied', reason: 'user' } });
+    expect(textOf(note.id)).toBe('typed\none');
+  });
+});
+
+describe('an allow that cannot apply every change of its card', () => {
+  it('keeps the rest on the card when the merge view decided one of the changes meanwhile', async () => {
+    const { note, started, release } = await heldFile('base');
+    const first = asking('note_append', { noteId: note.id, text: 'one' });
+    const second = asking('note_append', { noteId: note.id, text: 'two' });
+    await tick();
+    const proposal = rig.notes.proposals(note.id)[0]!;
+    const merging = value('note_decide_proposal', { proposalIds: [proposal.id], decision: 'accept', expectedRevision: 1 });
+    await started;
+    const refused = expect(press(proposal.requestId!, 'once')).rejects.toMatchObject({ code: 'refused' });
+    await tick();
+    release();
+    await merging;
+    await refused;
+    expect(statesOf(note.id)).toEqual(['one: accepted', 'two: pending']);
+    expect(await cardOf(proposal.requestId!)).toMatchObject({ before: 'base\none', after: 'base\none\ntwo' });
+    await press(proposal.requestId!, 'once');
+    expect(await first).toMatchObject({ ok: true, value: { status: 'applied' } });
+    expect(await second).toMatchObject({ ok: true, value: { status: 'applied' } });
+    expect(textOf(note.id)).toBe('base\none\ntwo');
+  });
+
+  it('keeps the rest on the card when a change of it ended stale in the merge view meanwhile', async () => {
+    rig.wait.waitSeconds = 0;
+    const { note, started, release } = await heldFile('base');
+    const { requestId } = await value<{ requestId: string }>('note_edit', { noteId: note.id, baseRevision: 1, changes: [{ oldText: 'base', newText: 'changed' }] }, agent());
+    await call('note_append', { noteId: note.id, text: 'two' }, agent());
+    const saving = rig.notes.save(note.id, 'typed', 1);
+    await started;
+    const merging = value('note_decide_proposal', { proposalIds: [rig.notes.proposals(note.id)[0]!.id], decision: 'accept', expectedRevision: 2 });
+    const refused = expect(press(requestId, 'once')).rejects.toMatchObject({ code: 'refused' });
+    await tick();
+    release();
+    await Promise.all([saving, merging, refused]);
+    expect(statesOf(note.id)).toEqual(['edit: stale', 'two: pending']);
+    expect(await cardOf(requestId)).toMatchObject({ before: 'typed', after: 'typed\ntwo' });
+  });
+
+  it('ends the request denied with the text of the error when the file changed, and rejects its other changes', async () => {
+    rig.wait.waitSeconds = 0;
+    const note = make('base');
+    await rig.notes.saveToFile(note.id, '/notes/plan.md', false);
+    const { requestId } = await value<{ requestId: string }>('note_append', { noteId: note.id, text: 'one' }, agent());
+    await call('note_append', { noteId: note.id, text: 'two' }, agent());
+    rig.files.external('/notes/plan.md', 'other');
+    expect(await press(requestId, 'once')).toMatchObject({ state: 'denied', reason: 'conflict', message: 'the file of the note changed or is gone (conflict); the change was not applied' });
+    await tick();
+    expect(statesOf(note.id)).toEqual(['one: stale', 'two: rejected']);
+  });
+
+  it.each([2, 3] as const)('says what was applied when the file changed after the first of %i changes', async (count) => {
+    rig.wait.waitSeconds = 0;
+    const note = make('base');
+    await rig.notes.saveToFile(note.id, '/notes/plan.md', false);
+    const { requestId } = await value<{ requestId: string }>('note_append', { noteId: note.id, text: 'one' }, agent());
+    for (const text of ['two', 'three'].slice(0, count - 1)) await call('note_append', { noteId: note.id, text }, agent());
+    const write = rig.files.write.bind(rig.files);
+    let writes = 0;
+    rig.files.write = async (...args) => { writes += 1; if (writes === 2) rig.files.external('/notes/plan.md', 'other'); return write(...args); };
+    if (count === 3) {
+      await expect(press(requestId, 'once'), 'a change that was not tried stays on the card').rejects.toMatchObject({ code: 'refused' });
+      expect(statesOf(note.id)).toEqual(['one: accepted', 'two: stale', 'three: pending']);
+    }
+    expect(await press(requestId, 'once')).toMatchObject({ state: 'allowed' });
+    const [one, ...rest] = rig.notes.proposals(note.id).map((proposal) => proposal.id);
+    const answer = await rig.broker.result({ kind: 'mcp', sessionId: 's1', folderId: rig.folder }, requestId, 0, new AbortController().signal);
+    expect(answer).toMatchObject({ state: 'allowed', result: { status: 'applied', proposalIds: [one], staleProposalIds: rest } });
+    expect(textOf(note.id)).toBe('base\none');
+  });
+
+  it.each(['file', 'text'] as const)('ends the request of a change that the merge view accepts but the %s refuses, with the reason', async (cause) => {
+    rig.wait.waitSeconds = 0;
+    const note = make('base');
+    await rig.notes.saveToFile(note.id, '/notes/plan.md', false);
+    const { requestId } = await value<{ requestId: string }>('note_edit', { noteId: note.id, baseRevision: 1, changes: [{ oldText: 'base', newText: 'changed' }] }, agent());
+    if (cause === 'file') rig.files.external('/notes/plan.md', 'other');
+    else await rig.notes.save(note.id, 'typed', 1);
+    const input = { proposalIds: [rig.notes.proposals(note.id)[0]!.id], decision: 'accept', expectedRevision: cause === 'file' ? 1 : 2 };
+    if (cause === 'file') expect(await errorOf('note_decide_proposal', input), 'the user reads why the accept failed').toContain('the file of the note changed or is gone');
+    else await value('note_decide_proposal', input);
+    expect(rig.broker.get(requestId)).toMatchObject({ state: 'denied', reason: cause === 'file' ? 'conflict' : 'stale' });
+  });
+});
+
+it('answers the limit of open requests when the clean-up of the proposal fails', async () => {
+  const note = make('base');
+  vi.spyOn(rig.broker, 'request').mockRejectedValue(new AccessError('limit_reached', 'too many'));
+  vi.spyOn(rig.notes, 'decide').mockRejectedValue(new Error('clean-up failed'));
+  expect(await errorOf('note_append', { noteId: note.id, text: 'one' }, agent())).toBe('limit_reached: too many');
+});
+
+it('answers a waiting change of a removed note, and logs no failure', async () => {
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    const note = make('base');
+    const waiting = asking('note_append', { noteId: note.id, text: 'one' });
+    await tick();
+    rig.tree.remove(note.nodeId);
+    expect(await waiting).toMatchObject({ ok: true, value: { access: 'denied', reason: 'stale', message: 'The target was removed.' } });
+    await tick();
+    expect(logged).not.toHaveBeenCalled();
+  } finally { logged.mockRestore(); }
 });

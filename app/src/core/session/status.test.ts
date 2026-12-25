@@ -71,3 +71,9 @@ describe('running subagents from hook events', () => {
     expect(after(new Set(['a1']), 'PostToolUse', { agent_id: 'a1' }), 'a tool call of the agent').toEqual(['a1']);
   });
 });
+
+it('a shell keeps no stale subagent and unknown task types keep the state', () => {
+  const running = new Set(['a']);
+  expect(subagentsAfterHook(running, 'idle', 'Stop', { background_tasks: [{ type: 'shell', id: 'sh' }] })).toEqual(new Set());
+  expect(subagentsAfterHook(running, 'idle', 'Stop', { background_tasks: [{ type: 'unknown', id: 'x' }] })).toEqual(running);
+});

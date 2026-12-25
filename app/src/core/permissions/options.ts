@@ -13,7 +13,7 @@ export const MODE_SENTENCES: Readonly<Record<PermissionMode, string>> = {
   bypassPermissions: 'Nothing asks, except outward actions that need a person. Only inside an isolating provider.',
 };
 
-/** Providers whose isolation lets bypass mode be offered. The session launch checks the real capabilities again. */
+/** Providers whose isolation lets bypass mode be offered. Every launch, a resume too, checks the capabilities of its provider and refuses the mode when they do not qualify. */
 const BYPASS_PROVIDERS: readonly ProviderId[] = ['srt'];
 
 export interface PermissionOptions {

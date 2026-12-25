@@ -29,6 +29,7 @@ import {
 
 export interface AccessHarness {
   readonly broker: AccessBroker;
+  setFolderResolver(resolve: (sessionId: string) => string | undefined): void;
   readonly inbox: InboxService;
   readonly delivery: NoticeDelivery;
   readonly sessions: ScriptedDeliverySessions;
@@ -47,6 +48,7 @@ export interface AccessHarness {
 interface Fake {
   readonly handler: AccessActionHandler;
   readonly performed: AccessRequestRecord[];
+  readonly folders: (string | undefined)[];
   readonly ended: AccessRequestRecord[];
   readonly always: AccessTarget[];
   failWith: Error | undefined;
@@ -63,6 +65,7 @@ const ALL: readonly AccessScope[] = ['once', 'session', 'always'];
 function fake(action: AccessAction): Fake {
   const state: Fake = {
     performed: [],
+    folders: [],
     ended: [],
     always: [],
     failWith: undefined,
@@ -77,8 +80,9 @@ function fake(action: AccessAction): Fake {
     offered: () => state.scopes,
     itemText: (input) => state.itemText?.(input),
     detail: () => Promise.resolve(state.detail),
-    perform: async (request) => {
+    perform: async (request, _expected, folderId) => {
       state.performed.push(request);
+      state.folders.push(folderId);
       await state.hold;
       if (state.failWith) throw state.failWith;
       return { content: `${action} of ${request.target.id}` };
@@ -163,6 +167,178 @@ export function describeAccessBrokerContract(name: string, create: (related: Acc
       if (of === undefined) return open[0]?.id ?? '';
       return open.find((item) => item.dedupeKey === keyOf(of.session ?? 's1', of.action ?? 'note.read', of.target ?? 't1', of.path))?.id ?? '';
     };
+    it.each(['other', undefined, 'same'] as const)('reads the session folder after a result wait: %s', async (place) => {
+      const owner = register('note.read');
+      h.settings.waitSeconds = 0;
+      let folder: string | undefined = h.folderId;
+      h.setFolderResolver(() => folder);
+      const answer = await h.broker.request(caller(), 'note.read', target(), {}, new AbortController().signal) as AccessCallResult;
+      const waiting = h.broker.result(caller(), answer.requestId, 115, new AbortController().signal);
+      folder = place === 'same' ? h.folderId : place;
+      await h.broker.decide(answer.requestId, { allow: 'once' });
+      expect(await waiting).toMatchObject(place === 'same' ? { state: 'allowed' } : { state: 'denied', reason: 'scope' });
+      expect(owner.folders).toEqual(place === 'same' ? [h.folderId] : []);
+    });
+
+    it('gives a call arriving during a decision its own request', async () => {
+      const owner = register('note.change');
+      let release!: () => void;
+      owner.hold = new Promise<void>((resolve) => { release = resolve; });
+      h.settings.waitSeconds = 0;
+      const first = await h.broker.request(caller(), 'note.change', target(), {}, new AbortController().signal) as AccessCallResult;
+      const deciding = h.broker.decide(first.requestId, { allow: 'once' });
+      const second = await h.broker.request(caller(), 'note.change', target(), {}, new AbortController().signal) as AccessCallResult;
+      expect(second.requestId).not.toBe(first.requestId);
+      const third = await h.broker.request(caller(), 'note.change', target(), {}, new AbortController().signal) as AccessCallResult;
+      expect(third.requestId).toBe(second.requestId);
+      release();
+      await deciding;
+      expect(h.broker.get(second.requestId)?.state).toBe('pending');
+    });
+
+    it.each(['note.read', 'mount.read'] as const)('answers a second identical %s from the decision that runs, and gives another range its own request', async (action) => {
+      const owner = register(action);
+      let release!: () => void;
+      owner.hold = new Promise<void>((resolve) => { release = resolve; });
+      const subject = action === 'mount.read' ? mountTarget('a.md') : target();
+      const first = raise(action, { target: subject, input: { path: 'a.md' } });
+      await flush();
+      const id = pendingId();
+      const deciding = h.broker.decide(id, { allow: 'once' });
+      await flush();
+      const second = raise(action, { target: subject, input: { path: 'a.md' } });
+      const other = raise(action, { target: subject, input: { path: 'a.md', offset: 10 } });
+      await flush();
+      expect(h.inbox.list({ kinds: ['approval'], states: ['new', 'seen'] }), 'the identical read has no card, the other range has one').toHaveLength(2);
+      release();
+      await deciding;
+      await flush();
+      expect([first.value, second.value], 'both reads get the content').toEqual(Array.from({ length: 2 }, () => ({ content: `${action} of ${subject.id}` })));
+      expect(owner.performed.map((request) => request.requestId), 'the action ran once').toEqual([id]);
+      expect(other.done, 'the other range waits for its own decision').toBe(false);
+    });
+
+    it('names the request to its owner with the input of each call that opens or joins it, before it is announced', async () => {
+      const owner = register('note.change');
+      const log: string[] = [];
+      owner.handler.asked = (request, input) => void log.push(`${request.requestId} asked ${String(input['n'])}`);
+      const off = h.broker.subscribe((record) => void log.push(`${record.requestId} ${record.state}`));
+      raise('note.change', { input: { n: 1 } });
+      raise('note.change', { input: { n: 2 } });
+      await flush();
+      const id = pendingId();
+      expect(log).toEqual([`${id} asked 1`, `${id} pending`, `${id} asked 2`, `${id} pending`]);
+      off();
+    });
+
+    it('names a request whose decision runs as open', async () => {
+      const owner = register('message.reach');
+      startedBy.set('task-1', 's1');
+      let release!: () => void;
+      owner.hold = new Promise<void>((resolve) => { release = resolve; });
+      raise('message.reach', { target: sessionTarget('task-1'), input: {} });
+      await flush();
+      const id = pendingId();
+      const deciding = h.broker.decide(id, { allow: 'once' });
+      await flush();
+      expect(h.broker.openRequestId('s1', 'message.reach', 'task-1')).toBe(id);
+      release();
+      await deciding;
+    });
+
+    it('keeps separate cards while two decisions are running', async () => {
+      const owner = register('note.change');
+      let release!: () => void;
+      owner.hold = new Promise<void>((resolve) => { release = resolve; });
+      h.settings.waitSeconds = 0;
+      const request = async () => await h.broker.request(caller(), 'note.change', target(), {}, new AbortController().signal) as AccessCallResult;
+      const first = await request();
+      const decidingFirst = h.broker.decide(first.requestId, { allow: 'once' });
+      const second = await request();
+      const decidingSecond = h.broker.decide(second.requestId, { allow: 'once' });
+      const third = await request();
+      expect(h.inbox.list({ kinds: ['approval'], states: ['new', 'seen'] }).map((item) => item.id).sort(), 'every request has its open card').toEqual([first.requestId, second.requestId, third.requestId].sort());
+      release();
+      await Promise.all([decidingFirst, decidingSecond]);
+      expect(new Set([first.requestId, second.requestId, third.requestId]).size).toBe(3);
+      expect(h.broker.get(second.requestId)?.state).toBe('allowed');
+      expect(h.broker.get(third.requestId)?.state).toBe('pending');
+      await h.broker.decide(third.requestId, { allow: 'once' });
+      expect(h.broker.get(third.requestId)?.state).toBe('allowed');
+    });
+
+    it.each(['session', 'action', 'target', 'path', 'once', 'deny', 'running', 'off-running', 'off-other'] as const)('preserves an unrelated read on %s', async (difference) => {
+      const owner = register('mount.read');
+      register('note.read');
+      h.settings.waitSeconds = 0;
+      const request = async (session: string, action: AccessAction, subject: AccessTarget, scope: AccessScope) => {
+        const answer = await h.broker.request(caller(session), action, subject, {}, new AbortController().signal) as AccessCallResult;
+        await h.broker.decide(answer.requestId, { allow: scope });
+        return answer.requestId;
+      };
+      const first = await request('s1', 'mount.read', mountTarget('a'), 'session');
+      const keep = await request(difference === 'session' ? 's2' : 's1', difference === 'action' ? 'note.read' : 'mount.read', mountTarget(difference === 'path' ? 'b' : 'a', difference === 'target' || difference === 'off-other' ? 'm2' : 'm1'), difference === 'once' ? 'once' : 'session');
+      let release!: () => void;
+      let reading: Promise<unknown> | undefined;
+      if (difference === 'running' || difference === 'off-running') {
+        owner.hold = new Promise<void>((resolve) => { release = resolve; });
+        reading = h.broker.result(caller(), keep, 0, new AbortController().signal);
+      }
+      if (difference === 'deny') {
+        const denied = await h.broker.request(caller(), 'mount.read', mountTarget('a'), {}, new AbortController().signal) as AccessCallResult;
+        await h.broker.decide(denied.requestId, { deny: true });
+      }
+      if (difference === 'off-other' || difference === 'off-running') h.broker.invalidateReads('m1');
+      else h.broker.revoke({ sessionId: 's1', action: 'mount.read', targetId: 'm1', path: 'a' });
+      expect(h.broker.get(keep)?.state).toBe('allowed');
+      if (difference !== 'deny') expect(h.broker.get(first)?.state).toBe('denied');
+      if (reading) { release(); await reading; }
+    });
+
+    it('keeps a session read when the target switch permits it', async () => {
+      const owner = register('note.read');
+      owner.handler.readAvailable = () => true;
+      h.settings.waitSeconds = 0;
+      const answer = await h.broker.request(caller(), 'note.read', target(), {}, new AbortController().signal) as AccessCallResult;
+      await h.broker.decide(answer.requestId, { allow: 'session' });
+      h.broker.revoke({ sessionId: 's1', action: 'note.read', targetId: 't1' });
+      expect(h.broker.get(answer.requestId)?.state).toBe('allowed');
+    });
+
+    it('keeps a request pending when the action refuses a changed card' , async () => {
+      const owner = register('note.change');
+      owner.failWith = new AccessError('refused', 'the proposal list changed');
+      h.settings.waitSeconds = 0;
+      const answer = await h.broker.request(caller(), 'note.change', target(), {}, new AbortController().signal) as AccessCallResult;
+      await expect(h.broker.decide(answer.requestId, { allow: 'once' })).rejects.toMatchObject({ code: 'refused' });
+      expect(h.broker.get(answer.requestId)?.state).toBe('pending');
+    });
+
+    it.each(['note.read', 'mount.read'] as const)('checks the current folder before a deferred %s', async (action) => {
+      const owner = register(action);
+      h.settings.waitSeconds = 0;
+      const answer = await h.broker.request(caller(), action, target('t1', action === 'mount.read' ? 'mount' : 'note'), {}, new AbortController().signal) as AccessCallResult;
+      await h.broker.decide(answer.requestId, { allow: 'once' });
+      const result = await h.broker.result({ ...caller(), folderId: 'other-folder' }, answer.requestId, 0, new AbortController().signal);
+      expect(result).toMatchObject({ state: 'denied', reason: 'scope' });
+      expect(owner.performed).toHaveLength(0);
+    });
+
+    it.each(['revoke', 'off', 'exit'] as const)('handles %s before an allowed read starts', async (end) => {
+      const owner = register('note.read');
+      h.settings.waitSeconds = 0;
+      const answer = await h.broker.request(caller(), 'note.read', target(), {}, new AbortController().signal) as AccessCallResult;
+      await h.broker.decide(answer.requestId, { allow: 'session' });
+      if (end === 'revoke') h.broker.revoke({ sessionId: 's1', action: 'note.read', targetId: 't1' });
+      if (end === 'off') h.broker.invalidateReads('t1');
+      if (end === 'exit') h.endSession('s1');
+      const result = await h.broker.result(caller(), answer.requestId, 0, new AbortController().signal);
+      expect(result).toMatchObject(end === 'exit' ? { state: 'allowed' } : { state: 'denied', reason: 'stale' });
+      expect(owner.performed).toHaveLength(end === 'exit' ? 1 : 0);
+      if (end === 'exit') expect(owner.folders).toEqual([h.folderId]);
+      else expect(result).toMatchObject({ message: 'The user took the access back.' });
+    });
+
     const codeOf = async (work: () => unknown): Promise<string | undefined> => {
       try {
         await work();

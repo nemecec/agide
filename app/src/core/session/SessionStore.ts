@@ -120,7 +120,7 @@ export class SqliteSessionStore implements SessionStore {
 
   save(session: PersistedSession): void {
     this.db.prepare(`${INSERT_SESSION} VALUES (${SESSION_PARAMS}) ON CONFLICT(id) DO UPDATE SET
-      folder_id = excluded.folder_id, title = excluded.title, fork_from = excluded.fork_from`).run(...values(session));
+      folder_id = excluded.folder_id, title = excluded.title, permission_mode = excluded.permission_mode, fork_from = excluded.fork_from`).run(...values(session));
   }
 
   remove(id: SessionId): void {

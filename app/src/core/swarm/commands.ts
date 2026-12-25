@@ -33,7 +33,7 @@ export type SwarmCommandId = keyof typeof SWARM_COMMAND_INPUTS;
 export type SwarmCommandInput<K extends SwarmCommandId> = z.output<(typeof SWARM_COMMAND_INPUTS)[K]>;
 
 /** The function behind each command. The swarm module supplies them; a missing one answers as not built. */
-export type SwarmCommandHandlers = { readonly [K in SwarmCommandId]?: (input: SwarmCommandInput<K>, caller: Caller) => unknown };
+export type SwarmCommandHandlers = { readonly [K in SwarmCommandId]?: (input: SwarmCommandInput<K>, caller: Caller, signal?: AbortSignal) => unknown };
 
 interface SwarmCommandMeta {
   readonly title: string;
@@ -117,7 +117,7 @@ const ERROR_CODES = {
 export function registerSwarmCommands(registry: CommandRegistry, handlers: SwarmCommandHandlers): Unsubscribe[] {
   return (Object.keys(SWARM_COMMANDS) as SwarmCommandId[]).map((id) => {
     const meta = SWARM_COMMANDS[id];
-    const handler = handlers[id] as ((input: unknown, caller: Caller) => unknown) | undefined;
+    const handler = handlers[id] as ((input: unknown, caller: Caller, signal?: AbortSignal) => unknown) | undefined;
     return registry.register({
       id,
       title: meta.title,
@@ -126,10 +126,10 @@ export function registerSwarmCommands(registry: CommandRegistry, handlers: Swarm
       ui: meta.ui,
       mcp: meta.mcp,
       ...(meta.mcpExempt === undefined ? {} : { mcpExempt: meta.mcpExempt }),
-      run: async (input: unknown, { caller }: { caller: Caller }) => {
+      run: async (input: unknown, { caller, signal }: { caller: Caller; signal?: AbortSignal }) => {
         if (handler === undefined) throw new CommandError('failed', `${id} is not built yet`);
         try {
-          return await handler(input, caller);
+          return await handler(input, caller, signal);
         } catch (error) {
           if (error instanceof SwarmError) throw new CommandError(ERROR_CODES[error.code], error.message, error.details);
           throw error;

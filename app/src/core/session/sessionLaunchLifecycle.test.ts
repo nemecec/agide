@@ -427,7 +427,7 @@ for (const step of ['inbox', 'files', 'gate', 'grant', 'callback'] as const) {
     });
     await expect(r.create('alpha'), 'the cause of the launch reaches the caller').rejects.toThrow('launch failed');
     expect(logged.mock.calls.flat().map(String).join(' '), 'the cleanup error is logged').toContain('cleanup failed');
-    expect(r.service.list(), 'the entry is freed').toEqual([]);
+    expect(r.service.list(), 'the entry is freed after cleanup').toEqual([]);
     expect(r.store.load(), 'the row is removed').toEqual([]);
     await r.create('alpha');
     await r.service.shutdown();
@@ -533,4 +533,27 @@ it('close removes the session files that the exit could not remove', async () =>
   await r.service.close('alpha');
   expect(existsSync(join(dir, 'sessions', 'alpha')), 'the close removes them').toBe(false);
   expect(r.environments.size, 'the environment leaves the disposal set').toBe(0);
+});
+
+it('rebuilds the stream command when its mode changes during preparation', async () => {
+  const r = rig();
+  const entered = gate(); const held = gate();
+  const commands: string[][] = [];
+  const prepare = r.provider.prepare.bind(r.provider);
+  vi.spyOn(r.provider, 'prepare').mockImplementation(async (spec) => {
+    const environment = await prepare(spec);
+    vi.spyOn(environment, 'processCommand').mockImplementation(async (input) => {
+      commands.push([...input.args]);
+      if (commands.length === 1) { entered.open(); await held.promise; }
+      return { file: '/bin/sh', args: input.args, cwd: dir, env: {} };
+    });
+    return environment;
+  });
+  const created = r.create('alpha');
+  await entered.promise;
+  r.service.setPermissionMode('alpha', 'plan');
+  held.open(); await created;
+  expect(commands, 'the stale command is rebuilt').toHaveLength(2);
+  expect(commands.at(-1), 'the command has the current mode').toContain('plan');
+  await r.service.shutdown();
 });

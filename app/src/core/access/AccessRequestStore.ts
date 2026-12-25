@@ -100,11 +100,11 @@ export class AccessRequestStore {
   }
 
   /** The open request of the session for the action, the target and the path, which a new call joins. */
-  findOpen(sessionId: SessionId, action: AccessAction, targetId: string, path: string): AccessRequestRecord | undefined {
-    const row = this.db
-      .prepare("SELECT * FROM access_requests WHERE session_id = ? AND action = ? AND target_id = ? AND target_path = ? AND state = 'pending' ORDER BY created_at LIMIT 1")
-      .get(sessionId, action, targetId, path) as Row | undefined;
-    return row === undefined ? undefined : toRecord(row);
+  findOpen(sessionId: SessionId, action: AccessAction, targetId: string, path: string, canJoin?: (record: AccessRequestRecord) => boolean): AccessRequestRecord | undefined {
+    const rows = this.db
+      .prepare("SELECT * FROM access_requests WHERE session_id = ? AND action = ? AND target_id = ? AND target_path = ? AND state = 'pending' ORDER BY created_at")
+      .all(sessionId, action, targetId, path) as unknown as Row[];
+    return rows.map(toRecord).find((record) => canJoin?.(record) ?? true);
   }
 
   countOpen(sessionId: SessionId): number {
@@ -122,6 +122,11 @@ export class AccessRequestStore {
       .prepare("SELECT * FROM access_requests WHERE state = 'pending' AND (?1 IS NULL OR session_id = ?1) AND (?2 IS NULL OR target_id = ?2) AND (?3 IS NULL OR action = ?3) ORDER BY created_at")
       .all(filter.sessionId ?? null, filter.targetId ?? null, filter.action ?? null) as unknown as Row[];
     return rows.map(toRecord);
+  }
+
+  /** Allowed reads whose content has not been fetched. */
+  unread(): AccessRequestRecord[] {
+    return (this.db.prepare("SELECT * FROM access_requests WHERE state = 'allowed' AND performed = 0 AND action IN ('note.read', 'mount.read')").all() as unknown as Row[]).map(toRecord);
   }
 
   /** Decided requests of the session whose decision has not reached it: their notices wait in the planner. */

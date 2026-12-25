@@ -1,3 +1,4 @@
+import { isUserInput } from './terminalInput';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, statSync } from 'node:fs';
 import { constants as osConstants } from 'node:os';
@@ -8,7 +9,8 @@ import { DEFAULT_HOOK_SETTINGS, type HookSettings } from '../hooks/hookSettings'
 import { hookRouting, httpHookEntries, loopbackEntry, type HookRouting } from '../hooks/httpHookSettings';
 import { HTTP_HOOK_EVENTS, type GateRecorder, type HookEndpoint, type HookRequest } from '../hooks/types';
 import { LocalProvider } from '../isolation/LocalProvider';
-import type { AgentEnvironment, HookDelivery, HookTarget, IsolationProvider, McpEndpoint, NetworkPolicy, ProfileLaunchSpec, ProviderCapabilities } from '../isolation/types';
+import type { AgentEnvironment, HookDelivery, HookTarget, IsolationProvider, McpEndpoint, NetworkPolicy, ProfileLaunchSpec, ProviderCapabilities, PtyCommand } from '../isolation/types';
+import { startsWithTaskNotification } from '../agents/normalise/taskNotification';
 import { resolveClaudeBinary } from './env';
 import { DEFAULT_PROFILE_ID, type ProfileId } from '../profile/types';
 
@@ -123,6 +125,11 @@ export interface PtySessionServiceOptions {
   readonly hookEndpoint?: HookEndpoint;
   /** The profile's hook settings, read before every launch. Defaults to `DEFAULT_HOOK_SETTINGS`. */
   readonly hookSettings?: () => HookSettings;
+  /**
+   * The rule for the mode of every launch, `create` and `resume`, with the capabilities of the provider that the launch uses
+   * (0028 section 1): it throws to refuse the launch, before a grant is issued and anything starts. Defaults to no check.
+   */
+  readonly checkMode?: (mode: PermissionMode, capabilities: ProviderCapabilities) => void;
   /** Whether the launch runs under the CLI's own Bash sandbox from the profile's permission settings. Defaults to false. */
   readonly bashSandbox?: (session: SessionInfo, capabilities: ProviderCapabilities) => boolean;
   /** The `sandbox` of the user's own settings when it turns the Bash sandbox on (`readUserSandbox`). Defaults to none. */
@@ -144,6 +151,20 @@ export interface HookLaunchContext extends LaunchContext {
 /** The events a session under `http` still reads from its hook directory: the command hooks the CLI keeps (P45). */
 const FILE_EVENTS_UNDER_HTTP: ReadonlySet<string> = new Set(['SessionStart', 'SessionEnd']);
 
+/**
+ * A text of `sendText` that was typed and has no Enter yet. After a refusal before the Enter it lies in the prompt of the CLI,
+ * where a second text would be appended to it.
+ */
+interface UnsubmittedText {
+  readonly text: string;
+  /** Raw terminal input of the user came after it. */
+  touched: boolean;
+  /** That input held an Enter: the next prompt that the CLI takes is what the user made of the text. */
+  entered: boolean;
+  /** The user submitted a prompt that holds it. */
+  submitted: boolean;
+}
+
 const DEFAULT_COLS = 120;
 const DEFAULT_ROWS = 32;
 
@@ -151,8 +172,11 @@ const DEFAULT_ROWS = 32;
 interface PendingLaunch {
   readonly kind: 'create' | 'resume';
   readonly abort: AbortController;
+  stopped?: boolean;
+  checkMode?: () => void;
   /** Settles when a process runs or the preparation has failed. */
   completion: Promise<void>;
+  completed?: boolean;
 }
 
 interface Entry {
@@ -174,8 +198,10 @@ interface Entry {
    */
   started: Promise<void>;
   markStarted?: (() => void) | undefined;
-  /** First prompt, typed once after the first `SessionStart`. */
+  /** First prompt, typed once after the first `SessionStart`; it goes with the process it was given for. */
   pendingPrompt?: string | undefined;
+  /** Runs between the first `SessionStart` and the typing of the first prompt. */
+  promptTimer?: ReturnType<typeof setTimeout> | undefined;
   /** True while `mcp.json` exists; the first `SessionStart` removes it, since the CLI has read it by then. */
   mcpFileWritten?: boolean;
   /** True while the settings file with the hook token exists; the first `SessionStart` removes it (the CLI keeps its hooks, w-hooks real-CLI check). */
@@ -185,6 +211,7 @@ interface Entry {
   typing: Promise<void>;
   /** Texts of `sendText` that are queued, being typed, or submitted with no status change since their Enter. */
   textsOnTheirWay: number;
+  unsubmitted?: UnsubmittedText | undefined;
   /** Called at the next status change: the waits of submitted texts. */
   readonly statusWaiters: Set<() => void>;
   /** The agent ids of the subagents of the current process that run (`subagentsAfterHook`). */
@@ -193,6 +220,7 @@ interface Entry {
   pendingLaunch?: PendingLaunch | undefined;
   shutdownCompletion?: Promise<void> | undefined;
   releasing?: Promise<void> | undefined;
+  removeInboxOnExit?: boolean;
 }
 
 function persistedOf(info: SessionRecord): PersistedSession {
@@ -223,6 +251,9 @@ const newLaunch = (kind: PendingLaunch['kind']): PendingLaunch => ({ kind, abort
 
 const SENT: TextDelivery = { sent: true };
 const EARLIER_TEXT = 'earlier text of the session is still on its way; send again once the session took it';
+const UNSUBMITTED_TEXT = 'an earlier text lies in the prompt of the session without its Enter; submit that line in the terminal, or clear it and submit another prompt, before sending another text';
+const EDITED_TEXT = 'the terminal got other input before the Enter, so the text lies in the prompt without it; submit that line in the terminal, or clear it and submit another prompt';
+const LAUNCH_STOPPED = 'the session was stopped before its process started';
 const typingFailed = (typed: boolean, error: unknown): TextDelivery => ({ sent: false, typed, reason: `the typing failed: ${error instanceof Error ? error.message : String(error)}` });
 
 /** Runs the interactive `claude` CLI in a PTY per session (0004). */
@@ -231,6 +262,7 @@ export class PtySessionService implements SessionService {
   private readonly closingSessionIds = new Set<SessionId>();
   private readonly entries = new Map<SessionId, Entry>();
   private readonly events = new EventBus<SessionEvent>();
+  private readonly launchingIds = new Set<SessionId>();
   private readonly store: SessionStore;
   private readonly provider: IsolationProvider;
   /** The environments that hold session files, for the quit. */
@@ -303,13 +335,13 @@ export class PtySessionService implements SessionService {
       this.assertLaunchOpen(entry);
       return entry.info;
     } catch (error) {
-      return await this.failLaunch(entry, launch, error, () => this.discard(entry));
+      return await this.failLaunch(entry, error, () => this.discard(entry));
     } finally { this.endLaunch(entry, launch); }
   }
 
   async resume(id: SessionId): Promise<SessionRecord> {
     const entry = this.require(id);
-    this.assertLaunchOpen(entry);
+    this.assertLaunchOpen(entry, false);
     if (entry.pendingLaunch !== undefined || entry.info.status !== 'exited') throw new SessionError('already_running', `session ${id} runs`);
     const { exitCode: _exit, ...info } = entry.info;
     if (!validAdoptionIds(info.id, info.forkFrom) || this.hasCaseAlias(id)) {
@@ -324,20 +356,20 @@ export class PtySessionService implements SessionService {
     }
     // Background tasks die with their process: a new process starts with an unknown count.
     const { backgroundTasks: _tasks, ...running } = info;
-    this.setInfo(entry, () => ({ ...running, status: 'starting' }));
     const launch = (entry.pendingLaunch = newLaunch('resume'));
+    this.setInfo(entry, () => ({ ...running, status: 'starting' }));
     try {
       await this.launch(entry, launch);
       this.assertLaunchOpen(entry);
       return entry.info;
     } catch (error) {
-      return await this.failLaunch(entry, launch, error, () => this.markExited(entry));
+      return await this.failLaunch(entry, error, () => this.markExited(entry));
     } finally { this.endLaunch(entry, launch); }
   }
 
   async close(id: SessionId): Promise<void> {
     const entry = this.require(id);
-    entry.pendingLaunch?.abort.abort();
+    entry.pendingLaunch?.abort.abort(closedError());
     entry.closing ??= Promise.resolve().then(async () => {
       await this.shutdownEntry(entry);
       const { environment } = entry;
@@ -354,7 +386,7 @@ export class PtySessionService implements SessionService {
       finally { this.closingSessionIds.delete(id); }
     }).catch((error: unknown) => {
       entry.closing = undefined;
-      entry.pendingLaunch = undefined;
+      if (entry.pendingLaunch?.completed) entry.pendingLaunch = undefined;
       if (!entry.process && !entry.stream) this.markExited(entry);
       throw error;
     });
@@ -362,7 +394,13 @@ export class PtySessionService implements SessionService {
   }
 
   async stop(id: SessionId): Promise<void> {
-    await this.shutdownEntry(this.require(id));
+    const entry = this.require(id);
+    if (entry.pendingLaunch) {
+      entry.pendingLaunch.stopped = true;
+      entry.pendingLaunch.abort.abort();
+    }
+    entry.removeInboxOnExit = true;
+    await this.shutdownEntry(entry);
   }
 
   setPermissionMode(id: SessionId, permissionMode: PermissionMode): void {
@@ -370,12 +408,14 @@ export class PtySessionService implements SessionService {
     if (entry.info.permissionMode === permissionMode) return;
     this.setInfo(entry, (info) => ({ ...info, permissionMode }));
     this.store.save(persistedOf(entry.info));
+    try { entry.pendingLaunch?.checkMode?.(); }
+    catch (error) { entry.pendingLaunch?.abort.abort(error); }
   }
 
   /** Ends every process and keeps the sessions, so the next start lists them as exited. For app quit. */
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
-    for (const entry of this.entries.values()) entry.pendingLaunch?.abort.abort();
+    for (const entry of this.entries.values()) entry.pendingLaunch?.abort.abort(closedError());
     const stopped = await Promise.allSettled([...this.entries.values()].map((entry) => entry.closing !== undefined || entry.pendingLaunch?.kind === 'create' ? this.close(entry.info.id) : (entry.shutdownCompletion = this.shutdownEntry(entry))));
     const disposed = await Promise.allSettled([...this.environments].map((environment) => environment.dispose()));
     this.offHooks?.();
@@ -394,6 +434,8 @@ export class PtySessionService implements SessionService {
       }
       return Promise.resolve(this.streamText(entry.stream, text, guard));
     }
+    // A text without a guard belongs to the user: its sender gets the error, as for a session that is not running.
+    if (guard === undefined && entry.textsOnTheirWay === 0 && entry.unsubmitted !== undefined) throw new SessionError('prompt_taken', UNSUBMITTED_TEXT);
     const proc = entry.process;
     const started = entry.started;
     entry.textsOnTheirWay += 1;
@@ -404,7 +446,7 @@ export class PtySessionService implements SessionService {
     const delivery = entry.typing
       .then(() => this.typeText(entry, proc, started, text, guard))
       .then((result) => {
-        if (result.sent) void this.nextStatusChange(entry).then(arrived);
+        if (result.sent && entry.process === proc && entry.info.status !== 'exited') void this.nextStatusChange(entry).then(arrived);
         else arrived();
         return result;
       });
@@ -417,8 +459,13 @@ export class PtySessionService implements SessionService {
     return (this.entries.get(id)?.subagents.size ?? 0) > 0;
   }
 
-  write(id: SessionId, data: string): void {
-    this.requirePty(id).process?.write(data);
+  write(id: SessionId, data: string, source: 'user' | 'app' = 'user'): void {
+    const entry = this.requirePty(id);
+    if (entry.unsubmitted !== undefined && source === 'user' && isUserInput(data)) {
+      entry.unsubmitted.touched = true;
+      if (data.includes('\r')) entry.unsubmitted.entered = true;
+    }
+    entry.process?.write(data);
   }
 
   /** A guarded text of a stream-json session goes to the process at once; a guard or a write that throws stops it with the error. */
@@ -433,7 +480,14 @@ export class PtySessionService implements SessionService {
     }
   }
 
-  /** Types the text and its Enter; a guard or a write that throws stops the text with the error, never with a rejection. */
+  /**
+   * Types the text and its Enter; a guard or a write that throws stops the text with the error, never with a rejection.
+   *
+   * A text that was typed and not submitted never goes in together with another one. It lies in the prompt until its own Enter:
+   * the next guarded text whose guard passes presses only that Enter. The same text is then sent; any other text is answered as
+   * not typed and comes again later. Once raw terminal input came after it, the app does not know what the prompt holds, so it
+   * presses nothing and types nothing until the CLI took a prompt (`promptTaken`) or the process ended.
+   */
   private async typeText(entry: Entry, proc: nodePty.IPty | undefined, started: Promise<void>, text: string, guard: TypingGuard | undefined): Promise<TextDelivery> {
     let typed = false;
     try {
@@ -441,19 +495,59 @@ export class PtySessionService implements SessionService {
       if (entry.process !== proc) return { sent: false, typed: false, reason: 'the session ended before the text was typed' };
       const beforeText = guard?.();
       if (beforeText !== undefined) return { sent: false, typed: false, reason: beforeText };
+      const lies = entry.unsubmitted;
+      if (lies !== undefined) {
+        if (guard === undefined || lies.touched) throw new Error(UNSUBMITTED_TEXT);
+        typed = lies.text === text;
+        proc?.write('\r');
+        entry.unsubmitted = undefined;
+        this.emit({ type: 'session.text_submitted', sessionId: entry.info.id, text: lies.text });
+        if (typed) return SENT;
+        this.onItsWay(entry);
+        return { sent: false, typed: false, reason: UNSUBMITTED_TEXT };
+      }
       proc?.write(text.includes('\n') ? `\x1b[200~${text}\x1b[201~` : text);
+      const pending: UnsubmittedText = { text, touched: false, entered: false, submitted: false };
+      entry.unsubmitted = pending;
       typed = true;
-      await sleep(this.submitDelayMs);
+      await sleep(this.submitDelayMs, entry.ended);
+      if (pending.submitted) return SENT;
       if (entry.process !== proc || entry.info.status === 'exited') return { sent: false, typed: true, reason: 'the session ended before the Enter' };
+      if (entry.unsubmitted !== pending || pending.touched) return { sent: false, typed: true, reason: EDITED_TEXT };
       const beforeEnter = guard?.();
       if (beforeEnter !== undefined) return { sent: false, typed: true, reason: beforeEnter };
       proc?.write('\r');
+      entry.unsubmitted = undefined;
       return SENT;
     } catch (error) {
-      // A caller without a guard (the user, the swarm, a notice) does not wait for the answer.
+      // A typing failure of a UI text is logged.
       if (guard === undefined) console.error(`typing into session ${entry.info.id} failed`, error);
       return typingFailed(typed, error);
     }
+  }
+
+  /**
+   * Clears the mark of a text without its Enter once a hook event shows that the CLI took what lay in its prompt: at a `/clear`, at a
+   * prompt that holds the text, and at the first prompt after an Enter of the user, who had removed or changed the text. Any other
+   * prompt was submitted before the text was typed, and the turn that returns the result of a background task starts with no prompt
+   * typed, so both leave the mark.
+   */
+  private promptTaken(entry: Entry, hookEvent: string, payload: Readonly<Record<string, unknown>>): void {
+    const lies = entry.unsubmitted;
+    if (lies === undefined) return;
+    if (hookEvent === 'SessionStart' && payload['source'] === 'clear') entry.unsubmitted = undefined;
+    const prompt = payload['prompt'];
+    if (hookEvent !== 'UserPromptSubmit' || typeof prompt !== 'string' || startsWithTaskNotification(prompt)) return;
+    lies.submitted = prompt.includes(lies.text);
+    if (!lies.submitted && !lies.entered) return;
+    entry.unsubmitted = undefined;
+    if (lies.submitted) this.emit({ type: 'session.text_submitted', sessionId: entry.info.id, text: lies.text });
+  }
+
+  /** The Enter of an earlier text went in: agent text waits for it as for any submitted text. */
+  private onItsWay(entry: Entry): void {
+    entry.textsOnTheirWay += 1;
+    void this.nextStatusChange(entry).then(() => (entry.textsOnTheirWay -= 1));
   }
 
   /** Resolves at the session's next status change, or after `textSettleMs` when none comes. */
@@ -505,10 +599,17 @@ export class PtySessionService implements SessionService {
   }
 
   private async launch(entry: Entry, launch: PendingLaunch): Promise<void> {
+    this.launchingIds.add(entry.info.id);
     this.assertLaunchOpen(entry);
     const started: (() => void)[] = [];
-    launch.completion = Promise.resolve().then(() => this.prepareAndSpawn(entry, launch.kind === 'resume', started));
+    launch.completion = Promise.resolve().then(() => this.prepareAndSpawn(entry, launch.kind === 'resume', started)).finally(() => { launch.completed = true; });
     await launch.completion;
+    if (launch.abort.signal.aborted || this.shuttingDown || entry.closing) {
+      await this.endProcess(entry);
+      this.cleanUp(() => this.options.onLaunchFailed?.(entry.info));
+      if (entry.environment !== undefined && this.environments.has(entry.environment)) await this.release(entry.info.id, entry.environment).catch(logCleanup);
+      this.assertLaunchOpen(entry);
+    }
     for (const notify of started) {
       this.assertLaunchOpen(entry);
       try { notify(); } catch { console.warn('Could not notify a session launch contributor.'); }
@@ -519,9 +620,16 @@ export class PtySessionService implements SessionService {
    * Answers the caller of a launch that threw. When a close or a quit cancelled the launch, that one ends the process and
    * reports its own failures, and this caller gets "session was closed" afterwards. `failed` runs for every other failure.
    */
-  private async failLaunch(entry: Entry, launch: PendingLaunch, error: unknown, failed: () => void): Promise<never> {
-    if (!launch.abort.signal.aborted) {
-      failed();
+  private async failLaunch(entry: Entry, error: unknown, failed: () => void): Promise<never> {
+    const owns = (): boolean => !this.shuttingDown && entry.closing === undefined && this.entries.get(entry.info.id) === entry;
+    if (owns() && (entry.process || entry.stream)) {
+      // A check that fails after the start ends the process before the session reads as exited.
+      await this.endProcess(entry).catch(logCleanup);
+      this.cleanUp(() => this.options.onLaunchFailed?.(entry.info));
+    }
+    if (owns()) {
+      // A process that could not be ended keeps its session as it is, so that a stop or a close can try again.
+      if (!entry.process && !entry.stream) failed();
       throw error;
     }
     await entry.closing?.catch(() => undefined);
@@ -531,11 +639,16 @@ export class PtySessionService implements SessionService {
 
   /** A failed close has let go of the launch already, and another launch can own the entry since. */
   private endLaunch(entry: Entry, launch: PendingLaunch): void {
+    if (entry.pendingLaunch === undefined || entry.pendingLaunch === launch) this.launchingIds.delete(entry.info.id);
     if (entry.pendingLaunch === launch) entry.pendingLaunch = undefined;
   }
 
-  private assertLaunchOpen(entry: Entry): void {
-    if (this.shuttingDown || entry.closing !== undefined || entry.pendingLaunch?.abort.signal.aborted || this.entries.get(entry.info.id) !== entry) throw closedError();
+  private assertLaunchOpen(entry: Entry, checkMode = true): void {
+    if (this.shuttingDown || entry.closing !== undefined || this.entries.get(entry.info.id) !== entry) throw closedError();
+    const launch = entry.pendingLaunch;
+    if (launch?.stopped) throw new SessionError('launch_failed', LAUNCH_STOPPED);
+    if (launch?.abort.signal.aborted) throw launchFailure(launch.abort.signal.reason);
+    if (checkMode) launch?.checkMode?.();
   }
 
   private async contribution<T>(entry: Entry, value: T | Promise<T>): Promise<T> {
@@ -543,10 +656,10 @@ export class PtySessionService implements SessionService {
     const { signal } = entry.pendingLaunch!.abort;
     let abort = (): void => undefined;
     const cancelled = new Promise<never>((_, reject) => {
-      abort = () => reject(closedError());
+      abort = () => { try { this.assertLaunchOpen(entry); } catch (error) { reject(error); } };
       signal.addEventListener('abort', abort, { once: true });
     });
-    try { return await Promise.race([value, cancelled]); }
+    try { const result = await Promise.race([value, cancelled]); this.assertLaunchOpen(entry); return result; }
     finally { signal.removeEventListener('abort', abort); }
   }
 
@@ -562,7 +675,17 @@ export class PtySessionService implements SessionService {
   }
 
   private async prepareAndSpawn(entry: Entry, resume: boolean, started: (() => void)[]): Promise<void> {
+    entry.removeInboxOnExit = false;
     let info = entry.info;
+    const goesOn = (): void => {
+      this.assertLaunchOpen(entry);
+    };
+    /** Every wait of the preparation ends here, so a session that was closed or stopped meanwhile gets no grant and no process. */
+    const step = async <T>(work: T | Promise<T>): Promise<T> => {
+      const value = await work;
+      goesOn();
+      return value;
+    };
     mkdirSync(this.options.eventsDir, { recursive: true, mode: 0o700 });
     const inboxDir = this.inboxDir(info.id);
     let environment: AgentEnvironment | undefined;
@@ -571,12 +694,14 @@ export class PtySessionService implements SessionService {
       const { provider: profileProvider, transcriptConfigDir, hookSettings: profileHooks, cliCrossSession, ...profile } = this.profileLaunch();
       const provider = this.providerOf(info, profileProvider);
       this.refuseDirectory(info, () => provider);
+      entry.pendingLaunch!.checkMode = () => this.options.checkMode?.(entry.info.permissionMode, provider.capabilities);
+      this.assertLaunchOpen(entry);
       if (info.forkFrom !== undefined) {
         entry.transcriptExists = this.options.transcriptLookup?.(info, transcriptConfigDir);
         info = this.reconcileFork(info, entry);
         entry.info = info;
       }
-      const check = await provider.check();
+      const check = await step(provider.check());
       if (!check.ok) throw new Error(check.fix === undefined ? check.reason : `${check.reason}. ${check.fix}`);
       const prepared = await provider.prepare({
         key: { profileId: this.profileId },
@@ -589,6 +714,7 @@ export class PtySessionService implements SessionService {
       entry.environment = prepared;
       this.environments.add(prepared);
       this.assertLaunchOpen(entry);
+      info = entry.info;
       const endpoint = prepared.mcpEndpoint(info.id);
       const userSandbox = this.options.userSandbox?.(profile);
       const hookSettings = profileHooks ?? this.options.hookSettings?.() ?? DEFAULT_HOOK_SETTINGS;
@@ -620,9 +746,9 @@ export class PtySessionService implements SessionService {
       }
       const merged = mergeContributions(contributions);
       const fullConfig = config === undefined ? undefined : { ...config, mcpServers: { ...config.mcpServers, ...merged.mcpServers } };
-      const mcpConfigPath = fullConfig === undefined ? undefined : await prepared.writeSessionFile(info.id, 'mcp.json', JSON.stringify(fullConfig));
+      const mcpConfigPath = fullConfig === undefined ? undefined : await step(prepared.writeSessionFile(info.id, 'mcp.json', JSON.stringify(fullConfig)));
       entry.mcpFileWritten = mcpConfigPath !== undefined;
-      const launch = {
+      const input = {
         sessionId: info.id,
         ...(info.forkFrom === undefined ? {} : { forkFrom: info.forkFrom }),
         resume,
@@ -643,14 +769,24 @@ export class PtySessionService implements SessionService {
           : {}),
       };
       // Under `http` the hook entries carry the session's token, so the settings go into a 0600 file and the arguments hold its path only.
-      const settingsPath = delivery.kind === 'http' ? await prepared.writeSessionFile(info.id, 'settings.json', JSON.stringify(launchSettings(launch))) : undefined;
+      const settingsPath = delivery.kind === 'http' ? await step(prepared.writeSessionFile(info.id, 'settings.json', JSON.stringify(launchSettings(input)))) : undefined;
       entry.settingsFileWritten = settingsPath !== undefined;
-      const args = buildLaunchArgs({ ...launch, ...(settingsPath === undefined ? {} : { settingsPath }) });
+      const launchArgs = () => {
+        info = entry.info;
+        this.options.checkMode?.(info.permissionMode, provider.capabilities);
+        return buildLaunchArgs({ ...input, permissionMode: info.permissionMode, ...(settingsPath === undefined ? {} : { settingsPath }) });
+      };
       if (info.launchPath === 'stream-json') {
-        await this.launchStream(entry, prepared, inboxDir, resume, args, merged.env);
+        await this.launchStream(entry, prepared, inboxDir, resume, launchArgs, merged.env);
         return;
       }
-      const command = await prepared.ptyCommand({ sessionId: info.id, cwd: info.cwd, args, cols: entry.cols, rows: entry.rows, env: merged.env });
+      /** A mode that the user chooses while the provider builds the command gives another command. */
+      const ptyCommand = async (): Promise<PtyCommand> => {
+        const command = await prepared.ptyCommand({ sessionId: info.id, cwd: info.cwd, args: launchArgs(), cols: entry.cols, rows: entry.rows, env: merged.env });
+        goesOn();
+        return info.permissionMode === entry.info.permissionMode ? command : ptyCommand();
+      };
+      const command = await ptyCommand();
       logDropped(info.id, command);
       const inbox = new HookInbox(inboxDir, (record) => this.onFileHook(entry, record));
       let proc: nodePty.IPty;
@@ -684,21 +820,31 @@ export class PtySessionService implements SessionService {
         this.emit({ type: 'session.output', sessionId: info.id, data });
       });
     } catch (error) {
-      if (environment !== undefined && this.entries.get(info.id) === entry) await this.release(info.id, environment).catch(logCleanup);
+      entry.pendingPrompt = undefined;
+      if (environment !== undefined) await this.release(info.id, environment).catch(logCleanup);
       this.cleanUp(() => this.own(entry, () => this.options.hookEndpoint?.revoke(info.id)));
       this.cleanUp(() => this.own(entry, () => this.options.gates?.forget(info.id)));
       this.cleanUp(() => this.options.onLaunchFailed?.(info));
+      if (!this.shuttingDown && entry.closing === undefined) this.cleanUp(() => this.removeInbox(info.id));
       throw launchFailure(error);
     }
   }
 
-  private async launchStream(entry: Entry, environment: AgentEnvironment, inboxDir: string, resume: boolean, args: readonly string[], env: Readonly<Record<string, string>>): Promise<void> {
+  private async launchStream(entry: Entry, environment: AgentEnvironment, inboxDir: string, resume: boolean, launchArgs: () => readonly string[], env: Readonly<Record<string, string>>): Promise<void> {
     if (this.options.streamSpawner === undefined) throw new Error('no stream-json runtime is configured');
     const inbox = new HookInbox(inboxDir, (record) => this.onFileHook(entry, record));
     let stream: StreamProcess;
     try {
       this.assertLaunchOpen(entry);
-      stream = await this.options.streamSpawner.spawn({ session: entry.info, resume, environment, args, env, beforeSpawn: () => this.assertLaunchOpen(entry) });
+      const commandOf = environment.processCommand.bind(environment);
+      const processCommand: AgentEnvironment['processCommand'] = async (input) => {
+        const mode = entry.info.permissionMode;
+        const streamCommand = await commandOf({ ...input, args: launchArgs() });
+        this.assertLaunchOpen(entry);
+        return mode === entry.info.permissionMode ? streamCommand : processCommand(input);
+      };
+      environment.processCommand = processCommand;
+      stream = await this.options.streamSpawner.spawn({ session: entry.info, resume, environment, args: launchArgs(), env, beforeSpawn: () => this.assertLaunchOpen(entry) });
     } catch (error) {
       inbox.dispose();
       throw error;
@@ -769,6 +915,10 @@ export class PtySessionService implements SessionService {
     if (typeof record !== 'object' || record === null) return;
     const hookEvent = (record as { hook_event_name?: unknown }).hook_event_name;
     if (typeof hookEvent !== 'string') return;
+    const payload = record as Readonly<Record<string, unknown>>;
+    // Before the event: a listener that asks for the running subagents at a `SubagentStop` gets the state after it.
+    entry.subagents = subagentsAfterHook(entry.subagents, entry.info.status, hookEvent, payload);
+    this.promptTaken(entry, hookEvent, payload);
     this.emit({ type: 'session.hook', sessionId: entry.info.id, hookEvent, payload: record });
     if (hookEvent === 'SessionStart' && entry.mcpFileWritten) {
       entry.mcpFileWritten = false;
@@ -778,7 +928,6 @@ export class PtySessionService implements SessionService {
       entry.settingsFileWritten = false;
       void entry.environment?.removeSessionFile(entry.info.id, 'settings.json').catch(() => undefined);
     }
-    entry.subagents = subagentsAfterHook(entry.subagents, entry.info.status, hookEvent, record as Readonly<Record<string, unknown>>);
     if (hookEvent === 'Stop') {
       const tasks = (record as { background_tasks?: unknown }).background_tasks;
       this.setInfo(entry, ({ backgroundTasks: _previous, ...info }) => (Array.isArray(tasks) ? { ...info, backgroundTasks: tasks.length } : info));
@@ -790,18 +939,35 @@ export class PtySessionService implements SessionService {
     if (wasStarting && next === 'idle' && entry.pendingPrompt !== undefined) {
       const prompt = entry.pendingPrompt;
       entry.pendingPrompt = undefined;
-      const timer = setTimeout(() => {
-        if (entry.info.status !== 'exited') void this.sendText(entry.info.id, prompt);
-      }, this.firstPromptDelayMs);
-      timer.unref();
+      entry.promptTimer = setTimeout(() => void this.typeFirstPrompt(entry.info.id, prompt), this.firstPromptDelayMs);
+      entry.promptTimer.unref();
     }
   }
 
+  /** Runs only while the process lives that the prompt was given for: its exit stops the timer. */
+  private async typeFirstPrompt(id: SessionId, prompt: string): Promise<void> {
+    let reason: string;
+    try {
+      const delivery = await this.sendText(id, prompt);
+      if (delivery.sent) return;
+      ({ reason } = delivery);
+    } catch (error) {
+      reason = error instanceof Error ? error.message : String(error);
+    }
+    this.emit({ type: 'session.text_failed', sessionId: id, text: prompt, reason: `The first prompt was not sent: ${reason}` });
+    console.error(`the first prompt of session ${id} was not sent: ${reason}`);
+  }
+
   private onExit(entry: Entry, exitCode: number, signal: string | null): void {
-    if (this.entries.get(entry.info.id) !== entry) return;
+    const removesInbox = entry.removeInboxOnExit;
     this.options.hookEndpoint?.revoke(entry.info.id);
+    entry.pendingPrompt = undefined;
+    clearTimeout(entry.promptTimer);
+    // The last read of the inbox can hold the prompt that took the unsubmitted text.
     entry.inbox?.stop();
     entry.inbox = undefined;
+    entry.unsubmitted = undefined;
+    for (const waiter of [...entry.statusWaiters]) waiter();
     entry.process = undefined;
     entry.stream = undefined;
     entry.subagents = new Set();
@@ -809,21 +975,35 @@ export class PtySessionService implements SessionService {
     // A text that waits for the start gets its answer, also when the exit is not announced.
     entry.markStarted?.();
     entry.markStarted = undefined;
-    if (entry.pendingLaunch?.abort.signal.aborted) return;
-    const session = this.setInfo(entry, ({ backgroundTasks: _tasks, ...info }) => ({ ...info, status: 'exited', exitCode }));
-    this.emit({ type: 'session.exited', session, exitCode, signal });
+    this.options.gates?.forget(entry.info.id);
+    const cancelled = entry.pendingLaunch?.abort.signal.aborted && (!entry.pendingLaunch.stopped || entry.closing !== undefined || this.shuttingDown);
+    if (this.entries.get(entry.info.id) === entry && !cancelled) {
+      const session = this.setInfo(entry, ({ backgroundTasks: _tasks, ...info }) => ({ ...info, status: 'exited', exitCode }));
+      this.emit({ type: 'session.exited', session, exitCode, signal });
+    }
+    // After the event: its listeners read the last status snapshot there, and a resume by one of them has no inbox yet.
+    if (removesInbox) this.cleanUp(() => this.own(entry, () => this.removeInbox(entry.info.id)));
   }
 
+  /** Ends the session's process. A launch in preparation fails first, and a process that it had already spawned is ended like any other. */
   private async shutdownEntry(entry: Entry): Promise<void> {
-    await entry.pendingLaunch?.completion.catch(() => undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([entry.pendingLaunch?.completion.catch(() => undefined), new Promise<void>((resolve) => { timer = setTimeout(resolve, LAUNCH_END_WAIT_MS); })]);
+    } finally { clearTimeout(timer); }
     if (this.entries.get(entry.info.id) !== entry) return;
+    await this.endProcess(entry);
+  }
+
+  private async endProcess(entry: Entry): Promise<void> {
     const { environment } = entry;
     if ((!entry.process && !entry.stream) || !environment) { await entry.releasing; return; }
     const sessionId = entry.info.id;
+    const ended = entry.ended;
     await environment.terminate(sessionId, 'SIGTERM');
     const killer = setTimeout(() => void environment.terminate(sessionId, 'SIGKILL').catch(() => undefined), this.killTimeoutMs);
     try {
-      await entry.ended;
+      await ended;
       await entry.releasing;
     } finally {
       clearTimeout(killer);
@@ -877,7 +1057,7 @@ export class PtySessionService implements SessionService {
   }
 
   private reserve(info: SessionRecord, code: 'invalid_input' | 'launch_failed' = 'invalid_input'): void {
-    if (this.entries.has(info.id) || this.closingSessionIds.has(info.id) || hasCaseAlias(info.id, [...this.entries.keys(), ...this.closingSessionIds]) || !this.store.insert(persistedOf(info))) {
+    if (this.entries.has(info.id) || this.closingSessionIds.has(info.id) || this.launchingIds.has(info.id) || hasCaseAlias(info.id, [...this.entries.keys(), ...this.closingSessionIds, ...this.launchingIds]) || !this.store.insert(persistedOf(info))) {
       throw new SessionError(code, `session id ${info.id} is in use`);
     }
   }
@@ -910,7 +1090,7 @@ export class PtySessionService implements SessionService {
   }
 
   private hasCaseAlias(id: SessionId): boolean {
-    return hasCaseAlias(id, this.entries.keys()) || this.store.hasCaseAlias(id);
+    return hasCaseAlias(id, this.entries.keys()) || hasCaseAlias(id, this.launchingIds) || this.store.hasCaseAlias(id);
   }
 
   private inboxDir(id: SessionId): string {
@@ -961,7 +1141,15 @@ function signalName(signal: number | undefined): string | null {
   return Object.entries(osConstants.signals).find(([, value]) => value === signal)?.[0] ?? String(signal);
 }
 
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+export const LAUNCH_END_WAIT_MS = 3_000;
+
+async function sleep(ms: number, ended: Promise<void> | undefined): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const elapsed = new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); });
+    await (ended === undefined ? elapsed : Promise.race([elapsed, ended]));
+  } finally { clearTimeout(timer); }
+}
 
 function parseJson(content: string): unknown {
   try {

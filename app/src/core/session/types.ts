@@ -69,7 +69,7 @@ export interface SessionCreateInput {
   /** Working directory of the `claude` process. */
   readonly cwd: string;
   readonly title?: string;
-  /** Typed and submitted once the session is idle for the first time. */
+  /** Typed and submitted once the session is idle for the first time; it goes with the process of the create. */
   readonly prompt?: string;
   /** Always passed to `claude` (0004: the app sets the mode on every launch). Defaults to `default`. */
   readonly permissionMode?: PermissionMode;
@@ -78,7 +78,8 @@ export interface SessionCreateInput {
   readonly rows?: number;
 }
 
-export type SessionErrorCode = 'invalid_input' | 'not_found' | 'not_running' | 'already_running' | 'launch_failed' | 'limit_reached';
+/** `prompt_taken`: an earlier text of the app lies in the terminal's prompt without its Enter. */
+export type SessionErrorCode = 'invalid_input' | 'not_found' | 'not_running' | 'already_running' | 'launch_failed' | 'limit_reached' | 'prompt_taken';
 
 export class SessionError extends Error {
   constructor(
@@ -91,6 +92,10 @@ export class SessionError extends Error {
 }
 
 export type SessionEvent =
+  /** The first prompt of a session was not sent. A `session.text_submitted` with the same text says that it went in after all. */
+  | { readonly type: 'session.text_failed'; readonly sessionId: SessionId; readonly text: string; readonly reason: string }
+  /** A text that lay in the prompt without its Enter was submitted, by the app or by the user. */
+  | { readonly type: 'session.text_submitted'; readonly sessionId: SessionId; readonly text: string }
   | { readonly type: 'session.created'; readonly session: SessionInfo }
   | { readonly type: 'session.status_changed'; readonly session: SessionInfo; readonly previous: SessionStatus }
   /** Raw terminal output of a PTY session, in order. High frequency; consumers must not do heavy work per event. */
@@ -122,11 +127,17 @@ export type TextDelivery = { readonly sent: true } | { readonly sent: false; rea
 export interface SessionService {
   adopt(input: SessionAdoptInput): SessionRecord;
   create(input: SessionCreateInput): Promise<SessionRecord>;
-  /** Starts a new process with `--resume <id>` for an exited session. Throws `already_running` otherwise. */
+  /**
+   * Starts a new process with `--resume <id>` for an exited session. Throws `already_running` otherwise, and `launch_failed` when
+   * the provider of the launch does not qualify for the stored mode (0028 section 1).
+   */
   resume(id: SessionId): Promise<SessionRecord>;
-  /** Ends the process if it runs and forgets the session. Emits `session.closed`. */
+  /** Ends the process if it runs and forgets the session. Emits `session.closed`. A launch in preparation fails first. */
   close(id: SessionId): Promise<void>;
-  /** Ends the process (SIGTERM, then SIGKILL after the kill timeout) and keeps the session as `exited`, so it can be resumed. */
+  /**
+   * Ends the process (SIGTERM, then SIGKILL after the kill timeout) and keeps the session as `exited`, so it can be resumed. A launch
+   * in preparation fails in place of starting a process; a session that is being created is removed.
+   */
   stop(id: SessionId): Promise<void>;
   /** Stores the mode the next launch passes, for example the mode the CLI reported after a Shift+Tab switch. */
   setPermissionMode(id: SessionId, mode: PermissionMode): void;
@@ -137,11 +148,12 @@ export interface SessionService {
    * before the Enter. A stream-json session takes the text at once, after one check of the guard. A guard or a write that
    * throws stops the text with the error as the reason; the promise does not reject for it. Without a guard, a write to a
    * stream-json process that throws throws to the caller, before any promise, and a PTY write that throws is logged and
-   * answered as not sent.
+   * answered as not sent. A text stopped before its Enter lies in the terminal's prompt and goes in only alone: the next guarded
+   * text submits it, and is sent itself only when it is the same text; a text without a guard throws `prompt_taken`.
    */
   sendText(id: SessionId, text: string, guard?: TypingGuard): Promise<TextDelivery>;
   /** Passes raw terminal input (keystrokes, paste) to the PTY unchanged. */
-  write(id: SessionId, data: string): void;
+  write(id: SessionId, data: string, source?: 'user' | 'app'): void;
   resize(id: SessionId, cols: number, rows: number): void;
   get(id: SessionId): SessionRecord | undefined;
   list(): SessionRecord[];

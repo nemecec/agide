@@ -20,14 +20,22 @@ export class PersistentReviewManager extends InMemoryReviewManager {
   async recover(processes: ProcessControl = systemProcesses): Promise<void> {
     const { store } = this.deps;
     const work: Promise<unknown>[] = [];
-    const open = store.list({ states: ['captured', 'checking', 'assessed', 'in_review'] }).reverse();
-    for (const changeset of open) {
+    const savedChangesets = store.list().sort((a, b) => a.seq - b.seq);
+    for (const changeset of savedChangesets) work.push(this.guarded(this.settleInterruptedRuns(changeset, processes)));
+    for (const previous of savedChangesets) {
+      const latest = store.latest(previous.swarmId, previous.agent)!;
+      if (previous.id !== latest.id) await this.guarded(this.finishCapture(previous, latest));
+      if (this.closed) return;
+    }
+    for (const saved of savedChangesets) {
+      const changeset = this.require(saved.id);
+      if (!['captured', 'checking', 'assessed', 'in_review'].includes(changeset.state)) continue;
       if (changeset.state === 'captured') work.push(this.guarded(this.pipeline(changeset.id)));
       else if (changeset.state === 'checking') {
         this.endRunningChecks(changeset);
         work.push(this.guarded(this.pipeline(changeset.id)));
       } else if (changeset.state === 'assessed') work.push(this.guarded(this.decide(changeset, this.storedChecks(changeset))));
-      else work.push(this.guarded(this.recoverReview(changeset, processes)));
+      else work.push(this.guarded(this.recoverReview(changeset)));
     }
     await Promise.all(work);
     await this.releaseQueued();
@@ -43,6 +51,7 @@ export class PersistentReviewManager extends InMemoryReviewManager {
       () => undefined,
       () => undefined,
     );
+    this.track(run);
     return run;
   }
 
@@ -52,21 +61,27 @@ export class PersistentReviewManager extends InMemoryReviewManager {
       if (this.closed) break;
       const changeset = this.require(queued.id);
       if (changeset.state !== 'queued_for_budget') continue;
+      const runs = this.deps.store.runs(changeset.id).length;
       await this.startReview(changeset);
-      if (this.require(changeset.id).state !== 'queued_for_budget') started += 1;
+      if (this.deps.store.runs(changeset.id).length > runs) started += 1;
     }
     return started;
   }
 
-  /** A quit leaves its runs `cancelled` with `app-exit`, a crash leaves them `queued` or `running`; both count as a failed attempt. */
-  private async recoverReview(changeset: ChangesetRecord, processes: ProcessControl): Promise<void> {
+  /** Runs without a wait, so every interrupted run is settled before the first carry reads a file. */
+  private async settleInterruptedRuns(changeset: ChangesetRecord, processes: ProcessControl): Promise<void> {
     const { store } = this.deps;
     for (const run of store.runs(changeset.id).filter((candidate) => candidate.state === 'queued' || candidate.state === 'running')) {
       if (run.pid !== null && run.sessionId !== null && processes.alive(run.pid) && processes.commandLine(run.pid)?.includes(run.sessionId) === true) processes.terminate(run.pid);
-      store.putRun({ ...run, state: 'failed', failure: 'app-exit', endedAt: this.clock() });
-      // The process reported nothing, so its reservation is what it may have spent.
+      // The process reported nothing, so its reservation is what it may have spent. The run is stored first: a crash before the settle leaves the reservation in the day's total once.
+      store.putRun({ ...run, state: 'failed', failure: 'app-exit', reportedUsd: run.reservedUsd, endedAt: this.clock() });
       this.deps.budget.settle(run.id, run.reservedUsd);
     }
+  }
+
+  /** A quit leaves its runs `cancelled` with `app-exit`; an interrupted run counts as a failed attempt. */
+  private async recoverReview(changeset: ChangesetRecord): Promise<void> {
+    const { store } = this.deps;
     const last: ReviewRunRecord | undefined = store.runs(changeset.id).at(-1);
     const report = last?.state === 'reported' ? store.reports(changeset.id).find((candidate) => candidate.runId === last.id) : undefined;
     if (report !== undefined) this.applyReport(report);

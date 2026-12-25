@@ -149,6 +149,7 @@ export class SqliteMountService implements MountService {
       for (const row of [...this.rows.values()]) {
         if (!gone.has(row.nodeId)) continue;
         this.rows.delete(row.id);
+        this.rootVersions.delete(row.id);
         this.cache.clear(row.id);
         this.emit({ type: 'mount.removed', mountId: row.id, nodeId: row.nodeId });
       }
@@ -224,7 +225,9 @@ export class SqliteMountService implements MountService {
 
   async listDir(id: string, path: MountPath, caller: NoteCaller, options: { viaRequest?: boolean } = {}): Promise<MountListing> {
     const row = this.readable(id, path, caller, options);
+    const version = this.rootVersions.get(id);
     const listed = await this.options.fs.list(this.rootOf(row), path);
+    if (!this.rows.has(id) || version !== this.rootVersions.get(id)) throw new MountError('refused', 'the mount root changed during the listing');
     if (!listed.ok) throw refusal(listed.reason);
     this.cache.set(row.id, normalized(path), listed.entries);
     const settings = this.options.settings();
@@ -265,22 +268,32 @@ export class SqliteMountService implements MountService {
   }
 
   setAgentAccess(id: string, access: AgentAccess): Mount {
-    return this.setting(id, 'agent_access', (row) => (row.agentAccess = access));
+    const changed = this.require(id).agentAccess !== access;
+    const mount = this.setting(id, 'agent_access', (row) => (row.agentAccess = access));
+    if (changed) this.emit({ type: 'mount.access_changed', mountId: id, access });
+    return mount;
   }
 
   setShowHidden(id: string, show: boolean): Mount {
     return this.setting(id, 'show_hidden', (row) => ((row.showHidden = show) ? 1 : 0));
   }
 
+  private readonly rootVersions = new Map<string, number>();
+  private readonly relinkOrders = new Map<string, number>();
+
   async relink(id: string, path: string): Promise<Mount> {
     const row = this.require(id);
     if (!path.startsWith('/')) throw new MountError('invalid_input', 'the path of a mount is absolute');
+    const order = (this.relinkOrders.get(id) ?? 0) + 1;
+    this.relinkOrders.set(id, order);
     const identity = await this.options.fs.identity(path);
+    if (!this.rows.has(id) || order !== this.relinkOrders.get(id)) return this.view(row);
     if (!identity) throw new MountError('not_found', 'nothing is at that path');
     const refused = refusedMountRoot(identity.realPath, this.options.layout());
     if (refused) throw new MountError('refused', refused.message, 'refused_root');
     const previous = row.state;
     Object.assign(row, { givenPath: path, realPath: identity.realPath, kind: identity.kind, device: identity.device, inode: identity.inode, state: 'ok', entryCount: undefined, tier: 'relaxed' });
+    this.rootVersions.set(id, (this.rootVersions.get(id) ?? 0) + 1);
     this.cache.clear(id);
     this.persistRoot(row);
     if (previous !== 'ok') this.emit({ type: 'mount.state_changed', mountId: id, state: 'ok' });
@@ -290,7 +303,9 @@ export class SqliteMountService implements MountService {
 
   async checkRoot(id: string): Promise<Mount> {
     const row = this.require(id);
+    const version = this.rootVersions.get(id);
     const identity = await this.options.fs.identity(row.realPath);
+    if (version !== this.rootVersions.get(id)) return this.view(row);
     let state: MountState;
     if (!identity) state = 'missing';
     else if (identity.realPath !== row.realPath || identity.kind !== row.kind) state = 'moved';
@@ -314,10 +329,11 @@ export class SqliteMountService implements MountService {
   async rescan(id: string): Promise<Mount> {
     const row = this.require(id);
     if ((await this.checkRoot(id)).state !== 'ok') return this.view(row);
+    const version = this.rootVersions.get(id);
     const settings = this.options.settings();
     const started = this.now().getTime();
     const count = row.kind === 'file' ? 1 : await this.walk(row, settings);
-    if (!this.rows.has(id)) return this.view(row);
+    if (!this.rows.has(id) || version !== this.rootVersions.get(id)) return this.view(row);
     const held = row.slowWalk;
     // A walk slower than a tenth of the `live` walk interval keeps the mount `relaxed` until the next walk (0044 section 9).
     row.slowWalk = this.now().getTime() - started > settings.watch.live.walkSeconds * 100;

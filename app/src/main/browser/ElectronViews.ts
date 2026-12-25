@@ -451,31 +451,38 @@ export class ElectronViews implements BrowserViews {
     else this.armIdle(entry);
   }
 
-  async load(leafId: string, url: string): Promise<void> {
+  async load(leafId: string, url: string, beforeLoad?: () => void): Promise<void> {
     const entry = this.require(leafId);
     if (!entry.started) {
       await entry.ready;
       if (!this.isCurrent(entry)) throw new Error(`no browser tab ${leafId}`);
     }
+    beforeLoad?.();
     entry.crashed = false;
     const contents = entry.view.webContents;
-    const loaded = new Promise<void>((resolve) => {
-      const timer = setTimeout(() => done(), LOAD_TIMEOUT_MS);
+    let stop = (): void => undefined;
+    const stopped = new Promise<void>((resolve) => (stop = resolve));
+    contents.on('did-stop-loading', stop);
+    let timer: NodeJS.Timeout | undefined;
+    const outOfTime = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, LOAD_TIMEOUT_MS);
       timer.unref?.();
-      const done = (): void => {
-        clearTimeout(timer);
-        contents.removeListener('did-stop-loading', done);
-        resolve();
-      };
-      contents.on('did-stop-loading', done);
     });
+    const loaded = async (): Promise<void> => {
+      try {
+        await contents.loadURL(url);
+      } catch (error) {
+        // A load that fails (certificate, DNS) leaves the error page; the caller reads the state afterwards.
+        if (!isAbortedLoad(error)) throw new Error(`could not load ${url}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      await stopped;
+    };
     try {
-      await contents.loadURL(url);
-    } catch (error) {
-      // A load that fails (certificate, DNS) leaves the error page; the caller reads the state afterwards.
-      if (!isAbortedLoad(error)) throw new Error(`could not load ${url}: ${error instanceof Error ? error.message : String(error)}`);
+      await Promise.race([loaded(), outOfTime]);
+    } finally {
+      clearTimeout(timer);
+      contents.removeListener('did-stop-loading', stop);
     }
-    await loaded;
   }
 
   /** A view whose first load has not started yet has no history to step in, and a stop would come before the load: the action waits for the start. */

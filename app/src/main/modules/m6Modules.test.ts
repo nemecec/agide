@@ -231,7 +231,7 @@ describe('the hooks, ask and access modules', () => {
     await vi.waitFor(() => expect(running.services.sessions.get(sessionId)?.status, 'the fake CLI reports ready').toBe('idle'));
     const delivered: string[] = [];
     running.services.delivery.enqueue({ recordId: 'r1', sessionId, noticeLine: 'Access request r1 was decided. Read it with access_request_result.', contextLine: 'c', onDelivered: (how) => delivered.push(how) });
-    expect(delivered, 'an idle PTY session gets the notice typed').toEqual(['notice']);
+    await vi.waitFor(() => expect(delivered, 'an idle PTY session gets the notice typed').toEqual(['notice']), 8000);
     await running.services.sessions.stop(sessionId);
     expect(abort, 'the MCP server is told that the session ended').toHaveBeenCalledWith(sessionId);
   });

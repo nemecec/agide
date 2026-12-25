@@ -16,7 +16,7 @@ import { BASE_ALERT_ORIGIN, REVIEW_COMMANDS, ReviewError, reviewPolicySchema, ty
 import { repoDifferenceHash } from '../../core/review/capture/GitCaptureService';
 import type { SqliteChangesetStore } from '../../core/review/store/SqliteChangesetStore';
 import { DEFAULT_PROFILE_ID, FileProfileStore, profilePaths } from '../../core/profile/index';
-import { startAppModules, type AppModules } from '../appForTests';
+import { knowSession, startAppModules, type AppModules } from '../appForTests';
 import type { SwarmModuleService } from './swarm';
 import { removeTrees } from '../../core/fixtures/tempTrees';
 
@@ -550,6 +550,7 @@ describe('review module in the real module graph', () => {
       const seeded = (await invoke('swarm_start', { definition: { version: 1, goal: 'seed', repository: { path: repo, base: 'main' }, budget: { usdTotal: 2 }, agents: [{ name: 'seed', workspace: 'worktree', prompt: '/text done' }] } })) as { value: { swarmId: string } };
       await until(() => (app!.services.swarm.manager.status(seeded.value.swarmId, { kind: 'ui' }).state === 'done' ? true : undefined), 'the seed swarm to end');
       const starter: Caller = { kind: 'mcp', sessionId: 'session-starter', folderId: parent };
+      knowSession(app, 'session-starter', parent);
       const started = (await invoke('swarm_start', { definition: { version: 1, goal: 'sessions', repository: { path: repo, base: 'main' }, budget: { usdTotal: 2 }, agents: [{ name: 'worker', owns: ['w/**'], ...sleeping }, { name: 'helper', owns: ['h/**'], ...sleeping }] } }, starter)) as { ok: boolean; value: { swarmId: string; folderId: string; agents: { name: string; sessionId?: string }[] } };
       expect(JSON.stringify(started), 'the swarm started').toContain('"ok":true');
       const { swarmId, folderId } = started.value;

@@ -77,7 +77,7 @@ export class TaskStartError extends Error {
 
 /** Runs a start: reads the source, creates the folder, worktree, leaves and task row, launches the session. */
 export interface TaskStarter {
-  start(input: TaskStartInput, caller: Caller): Promise<TaskStartResult>;
+  start(input: TaskStartInput, caller: Caller, signal?: AbortSignal): Promise<TaskStartResult>;
 }
 
 /** What `gh pr view` gives the start (0028 section 9). Text fields are untrusted. */

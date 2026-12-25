@@ -461,3 +461,10 @@ describe('the reported mode', () => {
     expect(open(), 'no alert').toEqual([]);
   });
 });
+
+it('posts top-level session items with no folder', () => {
+  const leaf = tree.list().find((node) => node.kind === 'leaf')!;
+  tree.move(leaf.id, { parentId: null });
+  mapper.handle(SID, 'PermissionRequest', permission('pwd'));
+  expect(open()[0]?.folderId).toBeNull();
+});

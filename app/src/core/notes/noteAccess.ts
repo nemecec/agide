@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   ACCESS_QUIET_DENY_TEXT,
   AccessError,
@@ -17,7 +18,7 @@ import type { InboxService } from '../inbox/types';
 import type { NodeId, TreeService } from '../tree/types';
 import { noteReadInput } from './schemas';
 import { removalDigest, removalItem } from './removal';
-import { NoteError, type AgentCaller, type Note, type NoteService, type NoteText } from './types';
+import { NoteError, type AgentCaller, type Note, type NoteProposal, type NoteService, type NoteText } from './types';
 
 /**
  * The access actions of notes (0044 section 4.6, 0043 section 4.10) and the removal guard: `note.read`, `note.change` and
@@ -76,15 +77,11 @@ export interface RemovedResult {
 
 export const targetOf = (note: Pick<Note, 'id' | 'nodeId'>): AccessTarget => ({ kind: 'note', id: note.id, nodeId: note.nodeId });
 
-const sessionKey = (sessionId: string, noteId: string): string => `${sessionId}\u0000${noteId}`;
+const proposalDigest = (ids: readonly string[]): string => createHash('sha256').update(JSON.stringify(ids)).digest('hex');
 
 export interface NoteAccess {
-  /** The open `note.change` request of the session for the note, which a new proposal of the session joins. */
-  openChangeRequest(sessionId: string, noteId: string): string | undefined;
-  /** The pending proposals of one session on a note: the changes the card of the session's request lists. */
-  pendingProposalIds(sessionId: string, noteId: string): string[];
   /** After the user decided on proposals in the merge view: a request whose proposals are all decided ends with the outcome. */
-  settleRequests(noteId: string, requestIds: readonly string[]): Promise<void>;
+  settleRequests(requestIds: readonly string[]): Promise<void>;
   /** The agent caller of a request: its session and the folder the item was posted in. */
   agentOf(request: AccessRequestRecord): AgentCaller;
   readonly removalGuard: RemovalGuard;
@@ -95,7 +92,6 @@ export interface NoteAccess {
 /** Registers the three actions on the broker and follows the tree and the notes so requests for removed targets end. */
 export function registerNoteAccess(deps: NoteAccessDeps): NoteAccess {
   const { broker, notes, tree, inbox, log } = deps;
-  const openChange = new Map<string, string>();
   const removing = new Set<NodeId>();
 
   const agentOf = (request: AccessRequestRecord): AgentCaller => {
@@ -112,33 +108,22 @@ export function registerNoteAccess(deps: NoteAccessDeps): NoteAccess {
     return new AccessRefusal('failed', 'the action failed');
   };
 
-  const pendingProposalIds = (sessionId: string, noteId: string): string[] =>
-    notes
-      .proposals(noteId)
-      .filter((proposal) => proposal.state === 'pending' && proposal.sessionId === sessionId)
-      .map((proposal) => proposal.id);
-
-  const pendingOfRequest = (record: AccessRequestRecord): string[] => (notes.get(record.target.id) === undefined ? [] : pendingProposalIds(record.sessionId, record.target.id));
-
-  const attachOpen = (record: AccessRequestRecord): void => {
-    const unnamed = notes
-      .proposals(record.target.id)
-      .filter((proposal) => proposal.state === 'pending' && proposal.sessionId === record.sessionId && proposal.requestId === undefined)
-      .map((proposal) => proposal.id);
-    if (unnamed.length > 0) notes.attachRequest(unnamed, record.requestId);
-  };
+  /** The changes of a request, decided ones included: the proposals of the calls that opened or joined it. */
+  const proposalsOf = (request: AccessRequestRecord): NoteProposal[] => (notes.get(request.target.id) === undefined ? [] : notes.proposals(request.target.id).filter((proposal) => proposal.requestId === request.requestId));
+  const pendingOf = (request: AccessRequestRecord): string[] => proposalsOf(request).flatMap((proposal) => (proposal.state === 'pending' ? [proposal.id] : []));
 
   const read: AccessActionHandler<ReadResult> = {
     action: 'note.read',
+    readAvailable: (target) => notes.get(target.id)?.observe !== 'off',
     offered: () => ['once', 'session', 'always'],
     detail: (request): Promise<AccessDetail> => Promise.resolve({ targetTitle: notes.get(request.target.id)?.title ?? '' }),
-    perform: (request) => {
+    perform: (request, _expected, folderId) => {
       const note = notes.get(request.target.id);
       if (!note) return Promise.reject(new AccessRefusal('scope', 'the note is gone'));
       const parsed = noteReadInput.safeParse(request.input);
       if (!parsed.success) return Promise.reject(new AccessRefusal('failed', 'the request holds no valid read'));
       try {
-        const agent = agentOf(request);
+        const agent = folderId === undefined ? agentOf(request) : { kind: 'agent' as const, sessionId: request.sessionId, folderId };
         const text = notes.read(note.id, { ...(parsed.data.offset === undefined ? {} : { offset: parsed.data.offset }), ...(parsed.data.maxChars === undefined ? {} : { maxChars: parsed.data.maxChars }) }, agent, { viaRequest: true });
         log({ sessionId: agent.sessionId, folderId: agent.folderId, nodeId: note.nodeId, kind: 'note_read', bytes: text.text.length, outcome: 'allowed' });
         return Promise.resolve(readResult(text));
@@ -152,42 +137,60 @@ export function registerNoteAccess(deps: NoteAccessDeps): NoteAccess {
   const change: AccessActionHandler<AppliedResult> = {
     action: 'note.change',
     offered: () => ['once', 'session', 'always'],
+    asked: (request, input) => {
+      const proposal = notes.proposal(String(input['proposalId']));
+      if (proposal?.state === 'pending') notes.attachRequest([proposal.id], request.requestId);
+    },
     detail: (request): Promise<AccessDetail> => {
       const note = notes.get(request.target.id);
       if (!note) return Promise.resolve({ targetTitle: '' });
-      const ids = pendingOfRequest(request);
+      const ids = pendingOf(request);
+      const digest = proposalDigest(ids);
       try {
         if (ids.length === 0) {
           const text = notes.read(note.id, { maxChars: note.chars }, { kind: 'ui' }).text;
-          return Promise.resolve({ targetTitle: note.title, diff: { before: text, after: text, revision: note.revision } });
+          return Promise.resolve({ targetTitle: note.title, digest, diff: { before: text, after: text, revision: note.revision } });
         }
         const preview = notes.preview(ids);
-        return Promise.resolve({ targetTitle: note.title, diff: { before: preview.before, after: preview.after, revision: preview.revision } });
+        return Promise.resolve({ targetTitle: note.title, digest, diff: { before: preview.before, after: preview.after, revision: preview.revision } });
       } catch {
-        return Promise.resolve({ targetTitle: note.title });
+        return Promise.resolve({ targetTitle: note.title, digest });
       }
     },
-    perform: async (request) => {
+    perform: async (request, expected) => {
       const note = notes.get(request.target.id);
       if (!note) throw new AccessRefusal('scope', 'the note is gone');
       const agent = agentOf(request);
       if (!inScope(note.nodeId, agent)) throw new AccessRefusal('scope', 'the note is no longer in the folder of the session');
-      const named = notes.proposals(note.id).filter((proposal) => proposal.requestId === request.requestId || (proposal.requestId === undefined && proposal.sessionId === request.sessionId));
-      const pending = named.filter((proposal) => proposal.state === 'pending').map((proposal) => proposal.id);
+      const pending = pendingOf(request);
+      if (expected.digest !== undefined && proposalDigest(pending) !== expected.digest) throw new AccessError('refused', 'the proposal list changed after the card showed it');
       let rebased = false;
+      let failure: NoteError | undefined;
       if (pending.length > 0) {
         try {
           rebased = notes.preview(pending).proposals.some((entry) => entry.result.ok && entry.result.rebased);
-          await notes.decide(pending, 'accept', notes.get(note.id)?.revision ?? note.revision);
+          await notes.decide(pending, 'accept', expected.revision ?? note.revision);
         } catch (error) {
-          throw refusal(error);
+          if (!(error instanceof NoteError) || notes.get(note.id) === undefined) throw refusal(error);
+          // The merge view decided one of the changes, or the revision moved, while the allow waited: the card shows what is left.
+          // A file that refused the first write ends the request with all of its changes.
+          const after = proposalsOf(request);
+          const fileRefused = error.code === 'conflict' && after.some((proposal) => proposal.state === 'stale' && pending.includes(proposal.id));
+          const applied = after.some((proposal) => proposal.state === 'accepted');
+          if (pendingOf(request).length > 0 && (applied || !fileRefused)) throw new AccessError('refused', error.message);
+          failure = error;
         }
       }
-      const states = notes.proposals(note.id).filter((proposal) => named.some((entry) => entry.id === proposal.id));
+      const states = proposalsOf(request);
       const accepted = states.filter((proposal) => proposal.state === 'accepted');
       const stale = states.filter((proposal) => proposal.state === 'stale').map((proposal) => proposal.id);
       const last = accepted.at(-1);
-      if (last === undefined) throw new AccessRefusal('stale', `the note changed and the change no longer applies; the current revision is ${String(notes.get(note.id)?.revision ?? note.revision)}; read the note again`);
+      if (last === undefined) {
+        if (failure !== undefined) throw refusal(failure);
+        const current = notes.get(note.id) ?? note;
+        if (current.file !== undefined && current.file.state !== 'ok') throw new AccessRefusal('conflict', `the file of the note is ${current.file.state}; the change was not applied`);
+        throw new AccessRefusal('stale', `the note changed and the change no longer applies; the current revision is ${String(current.revision)}; read the note again`);
+      }
       return {
         status: 'applied',
         revision: last.appliedRevision ?? note.revision,
@@ -199,9 +202,9 @@ export function registerNoteAccess(deps: NoteAccessDeps): NoteAccess {
     },
     applyAlways: (target) => void notes.setAgentWrites(target.id, 'apply'),
     ended: (request) => {
-      const ids = pendingOfRequest(request);
-      const note = notes.get(request.target.id);
-      if (ids.length > 0 && note) void notes.decide(ids, 'reject', note.revision).catch(() => undefined);
+      void notes.rejectRequest(request.target.id, request.requestId).catch(() => {
+        console.error('Failed to reject proposals for an ended access request', request.requestId);
+      });
     },
   };
 
@@ -241,15 +244,8 @@ export function registerNoteAccess(deps: NoteAccessDeps): NoteAccess {
     broker.register(read as AccessActionHandler),
     broker.register(change as AccessActionHandler),
     broker.register(remove as AccessActionHandler),
-    broker.subscribe((record) => {
-      if (record.action !== 'note.change') return;
-      const key = sessionKey(record.sessionId, record.target.id);
-      if (record.state === 'pending') {
-        openChange.set(key, record.requestId);
-        if (notes.get(record.target.id)) attachOpen(record);
-      } else if (openChange.get(key) === record.requestId) openChange.delete(key);
-    }),
     notes.subscribe((event) => {
+      if (event.type === 'note.observe_changed' && event.mode === 'off') broker.invalidateReads(event.noteId);
       if (event.type === 'note.removed') broker.withdrawTarget(event.noteId);
     }),
     tree.subscribe((event) => {
@@ -280,17 +276,17 @@ export function registerNoteAccess(deps: NoteAccessDeps): NoteAccess {
   };
 
   return {
-    openChangeRequest: (sessionId, noteId) => openChange.get(sessionKey(sessionId, noteId)),
-    pendingProposalIds,
     agentOf,
     removalGuard,
-    settleRequests: async (noteId, requestIds) => {
+    settleRequests: async (requestIds) => {
       for (const requestId of new Set(requestIds)) {
-        if (broker.get(requestId)?.state !== 'pending') continue;
-        const ofRequest = notes.proposals(noteId).filter((proposal) => proposal.requestId === requestId);
-        if (ofRequest.some((proposal) => proposal.state === 'pending')) continue;
-        const taken = ofRequest.some((proposal) => proposal.state === 'accepted');
-        await broker.decide(requestId, taken ? { allow: 'once' } : { deny: true }).catch(() => undefined);
+        const request = broker.get(requestId);
+        if (request?.state !== 'pending') continue;
+        broker.refresh(requestId);
+        if (pendingOf(request).length > 0) continue;
+        // An allow answers with what was applied, or with the reason why nothing was.
+        const rejected = proposalsOf(request).every((proposal) => proposal.state === 'rejected');
+        await broker.decide(requestId, rejected ? { deny: true } : { allow: 'once' }, { digest: proposalDigest([]) }).catch((error: unknown) => { if (!(error instanceof AccessError) || error.code !== 'refused' && error.code !== 'invalid_state') throw error; });
       }
     },
     dispose: () => {

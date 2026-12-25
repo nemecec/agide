@@ -95,6 +95,7 @@ export class StreamReviewerRuntime implements ReviewerRuntime {
       this.emitEnded(request, { costUsd: 0, failure: 'spawn', denied: 0 });
       throw error;
     }
+    if (run.failure !== undefined) await this.cancel(request.runId, run.failure);
   }
 
   async cancel(runId: string, why: RunFailure): Promise<void> {

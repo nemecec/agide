@@ -53,7 +53,7 @@ export class TerminalDialogReminders {
       source: 'app',
       origin: TERMINAL_DIALOG_ORIGIN,
       sessionId: approval.sessionId,
-      folderId: leaf?.parentId ?? info?.folderId ?? null,
+      folderId: leaf ? leaf.parentId : info?.folderId ?? null,
       ...(leaf === undefined ? {} : { linkNodeId: leaf.id }),
       textAuthor: 'app',
       message: `${messageFrom(title, MESSAGE_MAX - SUFFIX.length)}${SUFFIX}`,

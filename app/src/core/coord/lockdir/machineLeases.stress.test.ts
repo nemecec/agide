@@ -13,7 +13,7 @@ import type { SqliteMachineLocks } from './SqliteMachineLocks';
 
 /** A planner that tells the suite of each notice before it passes it on. */
 function observedDelivery(inner: NoticeDelivery, onNotice: (notice: Notice) => void): NoticeDelivery {
-  return { enqueue: (notice) => (onNotice(notice), inner.enqueue(notice)), cancel: (recordId) => inner.cancel(recordId), takeContext: (sessionId) => inner.takeContext(sessionId), flush: (sessionId) => inner.flush(sessionId) };
+  return { enqueue: (notice) => (onNotice(notice), inner.enqueue(notice)), cancel: (recordId) => inner.cancel(recordId), takeContext: (sessionId) => inner.takeContext(sessionId), flush: (sessionId) => inner.flush(sessionId), retry: (sessionId) => inner.retry(sessionId) };
 }
 
 let previous: LockdirKit | undefined;

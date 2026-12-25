@@ -205,8 +205,12 @@ export class InMemoryReviewManager implements ReviewManager {
     store.addReasons(capture.id, reasons, now);
     this.emitChanged(record);
     if (previous !== undefined) await this.threadDesk.carry(previous, record).catch((error: unknown) => console.warn('review: threads of the earlier changeset', error));
-    if (previous !== undefined && this.supersedable(previous)) await this.supersede(previous);
-    this.track(this.pipeline(capture.id));
+    try {
+      const current = previous === undefined ? undefined : store.get(previous.id);
+      if (current !== undefined && this.supersedable(current)) await this.supersede(current);
+    } finally {
+      this.track(this.pipeline(capture.id));
+    }
     return record;
   }
 
@@ -219,6 +223,12 @@ export class InMemoryReviewManager implements ReviewManager {
     await this.stopWork(changeset.id, 'superseded');
   }
 
+  protected async finishCapture(previous: ChangesetRecord, record: ChangesetRecord): Promise<void> {
+    await this.threadDesk.carry(previous, record);
+    const current = this.require(previous.id);
+    if (this.supersedable(current)) await this.supersede(current);
+  }
+
   protected async stopWork(changesetId: ChangesetId, why: RunFailure): Promise<void> {
     for (const run of this.deps.store.runs(changesetId)) {
       if (run.state !== 'queued' && run.state !== 'running') continue;
@@ -228,7 +238,9 @@ export class InMemoryReviewManager implements ReviewManager {
     await this.deps.checks.cancel(changesetId);
   }
 
+  /** A changeset that is stored after the quit began stays `captured` for the next start. */
   protected async pipeline(changesetId: ChangesetId): Promise<void> {
+    if (this.closed) return;
     const { store, rules } = this.deps;
     let changeset = this.require(changesetId);
     const policy = store.policy(changeset.policyHash)!;
@@ -322,6 +334,9 @@ export class InMemoryReviewManager implements ReviewManager {
     const { store, budget, facts } = this.deps;
     const policy = store.policy(changeset.policyHash)!.effective;
     if (this.deps.repo !== undefined && (await this.repositoryStopsReviewer(changeset))) return;
+    if (this.closed) return;
+    changeset = this.require(changeset.id);
+    if (changeset.state !== 'assessed' && changeset.state !== 'queued_for_budget' && changeset.state !== 'in_review') return;
     const runs = store.runs(changeset.id);
     const attempt = (runs.length + 1) as 1 | 2;
     const runId = id('run');
@@ -330,6 +345,14 @@ export class InMemoryReviewManager implements ReviewManager {
       store.addReasons(changeset.id, [this.reason('reviewer.skipped_budget', { why: quote.why }, {}, changeset.policyHash)], this.clock());
       if (changeset.state !== 'queued_for_budget') this.move(changeset, 'queue_budget', 'app', 'queued_for_budget', this.rungNow(changeset.id));
       return;
+    }
+    if (changeset.state !== 'in_review') {
+      try {
+        changeset = this.move(changeset, 'start_review', 'app', 'in_review');
+      } catch (error) {
+        budget.settle(runId, 0);
+        throw error;
+      }
     }
     // The CLI takes only a UUID as --session-id.
     const sessionId = randomUUID();
@@ -354,7 +377,6 @@ export class InMemoryReviewManager implements ReviewManager {
       endedAt: null,
     };
     store.putRun(run);
-    if (changeset.state !== 'in_review') changeset = this.move(changeset, 'start_review', 'app', 'in_review');
     const swarm = facts.swarm(changeset.swarmId);
     const check = store.checks(changeset.id).at(-1);
     const failures = this.failuresOf(changeset.id);

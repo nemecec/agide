@@ -65,7 +65,7 @@ export interface AccessDetail {
   /** The notes of a removal. */
   readonly items?: readonly AccessDetailItem[];
   readonly diff?: { readonly before: string; readonly after: string; readonly revision?: number; readonly sha256?: string | null };
-  /** For `note.remove`: a digest of the listed notes (ids, titles, revisions) that a decision must carry back. */
+  /** A digest of the listed proposals or removal targets that a decision carries back. */
   readonly digest?: string;
   /** For `session.label`: the reference and the relation of the proposed label. `targetTitle` is the title of the session. */
   readonly label?: { readonly ref: string; readonly relation: string };
@@ -73,7 +73,7 @@ export interface AccessDetail {
   readonly message?: { readonly fromTitle: string; readonly subject: string; readonly body: string };
 }
 
-/** The revision, the file hash or the digest of the removal list that the card's detail was shown against. */
+/** The revision, the file hash or the digest of the proposal or removal list that the card's detail was shown against. */
 export interface AccessExpected {
   readonly revision?: number;
   readonly sha256?: string | null;
@@ -128,13 +128,18 @@ export interface AccessActionHandler<R = unknown> {
   detail(request: AccessRequestRecord): Promise<AccessDetail>;
   /**
    * Runs the action for the requesting session after an allow. Checks the folder scope and every refusal again and
-   * throws `AccessRefusal` for `scope`, `stale` and `conflict`.
+   * throws `AccessRefusal` for `scope`, `stale` and `conflict`. A deferred read receives the caller's current folder.
+   * A changed card throws `AccessError('refused')` and keeps the request pending.
    */
-  perform(request: AccessRequestRecord, expected: AccessExpected): Promise<R>;
+  perform(request: AccessRequestRecord, expected: AccessExpected, folderId?: NodeId): Promise<R>;
   /** `always`: changes the target's own setting through the owner's UI command, as the user would. */
   applyAlways?(target: AccessTarget): void;
   /** The app text of the item for this input when it differs from the sentence of the action. It never holds agent text. */
   itemText?(input: Readonly<Record<string, unknown>>): string | undefined;
+  /** Whether the target's own setting lets the session read without a grant; a revoked grant then leaves an allowed read as it is. */
+  readAvailable?(target: AccessTarget): boolean;
+  /** A call opened or joined the request with this input; runs before the request is announced. */
+  asked?(request: AccessRequestRecord, input: Readonly<Record<string, unknown>>): void;
   /** A deny, an expiry or a withdrawal; for example rejects the pending proposals. */
   ended?(request: AccessRequestRecord): void;
 }
@@ -197,6 +202,10 @@ export interface AccessBroker {
   revoke(grant: { sessionId: SessionId; action: AccessAction; targetId: string; path?: string }): void;
   /** The owner calls it when a target is removed: its pending requests end `withdrawn` and its grants go, for every path of a mount. */
   withdrawTarget(targetId: string): void;
+  /** Ends allowed reads that have not started when the user turns access off. */
+  invalidateReads(targetId: string): void;
+  /** Refreshes the detail of a request after its proposals change. */
+  refresh(requestId: string): void;
   /** The owner calls it when it stops accepting an action: every pending request of the action ends `withdrawn`. Decided requests and grants stay. */
   withdrawAction(action: AccessAction): void;
   get(requestId: string): AccessRequestRecord | undefined;

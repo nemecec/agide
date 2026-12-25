@@ -61,11 +61,11 @@ describe('SqliteSessionStore', () => {
     db.close();
   });
 
-  it('updates folder and title on a second save and deletes on remove', () => {
+  it('updates folder, title and permission mode on a second save and deletes on remove', () => {
     const store = new SqliteSessionStore(openStore(':memory:'));
     store.save(row);
-    store.save({ ...row, folderId: 'f2', title: 'Moved' });
-    expect(store.load()[0], 'saved again').toMatchObject({ folderId: 'f2', title: 'Moved', cwd: '/tmp' });
+    store.save({ ...row, folderId: 'f2', title: 'Moved', permissionMode: 'plan' });
+    expect(store.load()[0], 'saved again').toMatchObject({ folderId: 'f2', title: 'Moved', permissionMode: 'plan', cwd: '/tmp' });
     store.remove('s1');
     expect(store.load(), 'sessions after remove').toEqual([]);
   });

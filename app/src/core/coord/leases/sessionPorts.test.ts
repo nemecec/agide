@@ -3,10 +3,12 @@ import type { SessionInfo } from '../../session/types';
 import { BackgroundTaskCounts, coordSessionsOf } from './sessionPorts';
 
 type Facts = Pick<SessionInfo, 'title' | 'status' | 'statusSince' | 'backgroundTasks' | 'launchPath' | 'folderId'>;
+/** A session whose leaf lies at the top level: its folder is the one it came from. */
+const AT_TOP = 'top';
 
 function setup(sessions: Record<string, Facts>) {
   const counts = new BackgroundTaskCounts();
-  const port = coordSessionsOf({ session: (id) => sessions[id], folderWithin: (folder, ancestor) => folder === ancestor || (folder === 'child' && ancestor === 'parent'), streamTasks: (id) => counts.get(id) });
+  const port = coordSessionsOf({ session: (id) => sessions[id], folderOf: (id) => (id === AT_TOP ? undefined : sessions[id]?.folderId), folderWithin: (folder, ancestor) => folder === ancestor || (folder === 'child' && ancestor === 'parent'), streamTasks: (id) => counts.get(id) });
   return { counts, port };
 }
 
@@ -39,7 +41,8 @@ describe('the session port of the lease service (coordinates: SessionInfo and th
   });
 
   it("tests the session's folder against a resource's folder", () => {
-    const { port } = setup({ s: { title: 'S', status: 'idle', launchPath: 'pty', folderId: 'child' } });
+    const { port } = setup({ s: { title: 'S', status: 'idle', launchPath: 'pty', folderId: 'child' }, [AT_TOP]: { title: 'T', status: 'idle', launchPath: 'pty', folderId: 'child' } });
     expect([port.isWithin('s', 'parent'), port.isWithin('s', 'child'), port.isWithin('s', 'other'), port.isWithin('none', 'parent')], 'within, the folder itself, outside, unknown').toEqual([true, true, false, false]);
+    expect(port.isWithin(AT_TOP, 'child'), 'a session at the top level is not within the folder it came from').toBe(false);
   });
 });

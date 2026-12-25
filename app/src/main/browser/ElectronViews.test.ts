@@ -501,6 +501,40 @@ describe('ElectronViews: navigation and events', () => {
     await expect(electronViews.load('a', 'https://b.test/'), 'dns failure').rejects.toThrow('could not load https://b.test/: ERR_NAME_NOT_RESOLVED');
   });
 
+  it('ends a load that never finishes after the time allowed, and takes a failure after that quietly', async () => {
+    electronViews.ensure('a', state({ url: 'about:blank' }));
+    vi.useFakeTimers();
+    try {
+      let fail!: (error: Error) => void;
+      views[0]!.webContents.loadURL.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => (fail = reject)));
+      let ended = false;
+      const loading = electronViews.load('a', 'https://slow.test/').then(() => (ended = true));
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(ended, 'the load has its time').toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ended, 'the caller goes on').toBe(true);
+      await loading;
+      fail(new Error('ERR_CONNECTION_RESET (-101)'));
+    } finally {
+      vi.useRealTimers();
+    }
+    await settled();
+  });
+
+  it('leaves no timer and no listener behind a load that ended or failed', async () => {
+    electronViews.ensure('a', state({ url: 'about:blank' }));
+    const contents = views[0]!.webContents;
+    vi.useFakeTimers();
+    try {
+      await electronViews.load('a', 'https://b.test/');
+      contents.loadError = new Error('ERR_NAME_NOT_RESOLVED (-105)');
+      await expect(electronViews.load('a', 'https://b.test/'), 'the failed load').rejects.toThrow('ERR_NAME_NOT_RESOLVED');
+      expect([vi.getTimerCount(), contents.listenerCount('did-stop-loading')], 'timers and listeners').toEqual([0, 0]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('runs the history actions on the view', () => {
     electronViews.ensure('a', state());
     const contents = views[0]!.webContents;
@@ -1063,6 +1097,23 @@ describe('ElectronViews: extension hooks', () => {
     recorded.releasePrepare();
     await loading;
     expect(views[0]!.webContents.loads, 'loaded after').toEqual(['https://b.test/']);
+  });
+
+  it('checks a waiting call at the load boundary before sending its URL', async () => {
+    const recorded = recordingHooks(true);
+    electronViews.setExtensionHooks(recorded.hooks);
+    electronViews.ensure('a', state({ url: 'about:blank' }));
+    let allowed = true;
+    const check = vi.fn(() => { if (!allowed) throw new Error('call ended'); });
+    const loading = electronViews.load('a', 'https://b.test/', check).catch((error: Error) => error.message);
+    await settled();
+    expect(check, 'permission is not written during preparation').not.toHaveBeenCalled();
+    allowed = false;
+    recorded.releasePrepare();
+    expect(await loading).toBe('call ended');
+    expect(views[0]!.webContents.loads, 'the cancelled address never loads').toEqual([]);
+    await electronViews.load('a', 'https://user.test/');
+    expect(views[0]!.webContents.loads, 'a user load needs no call check').toEqual(['https://user.test/']);
   });
 
   it('still loads when prepare fails, and when announcing the tab fails', async () => {

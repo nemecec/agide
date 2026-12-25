@@ -92,6 +92,7 @@ describe('swarm module in the real module graph', () => {
       await launch(spec);
     });
     if (source === 'assistant') app.services.assistant.registry.begin('starter', parentId);
+    if (source !== 'user') await app.services.sessions.create({ id: 'starter', folderId: parentId, cwd: taskBase });
     const caller: Caller = source === 'user' ? { kind: 'ui' } : { kind: 'mcp', sessionId: 'starter', folderId: parentId, ...(source === 'assistant' ? { toolSet: 'assistant' as const } : {}) };
     const started = await invoke('swarm_start', { definition: definition([{ name: 'a', prompt: '/text done' }]), parentFolderId: parentId }, caller);
     expect(started.ok, 'swarm starts').toBe(true);
@@ -140,6 +141,7 @@ describe('swarm module in the real module graph', () => {
     app = await startAppModules({ dataDir: dir });
     const mine = await folder('mine');
     const other = await folder('other');
+    await app.services.sessions.create({ id: 'caller-1', folderId: mine, cwd: taskBase });
     const caller: Caller = { kind: 'mcp', sessionId: 'caller-1', folderId: mine };
     const started = await invoke('swarm_start', { definition: definition([{ name: 'a', prompt: '/sleep 5000' }]) }, caller);
     expect(started.ok, 'start in its own folder').toBe(true);
@@ -163,6 +165,7 @@ describe('swarm module in the real module graph', () => {
   it('hides working directories from agents, wraps agent text as untrusted data, and gives the worktree path only to the starter', async () => {
     app = await startAppModules({ dataDir: dir });
     const mine = await folder('mine');
+    await app.services.sessions.create({ id: 'caller-1', folderId: mine, cwd: taskBase });
     const caller: Caller = { kind: 'mcp', sessionId: 'caller-1', folderId: mine };
     const started = await invoke('swarm_start', { definition: definition([{ name: 'a', prompt: '/text all done' }]) }, caller);
     await until(() => app!.services.swarm.manager.status(started.value.swarmId, { kind: 'ui' }).state === 'done', 'done');
@@ -177,6 +180,7 @@ describe('swarm module in the real module graph', () => {
   it('refuses an approval answer from an agent and offers it to no MCP client', async () => {
     app = await startAppModules({ dataDir: dir });
     const mine = await folder('mine');
+    await app.services.sessions.create({ id: 'caller-1', folderId: mine, cwd: taskBase });
     const caller: Caller = { kind: 'mcp', sessionId: 'caller-1', folderId: mine };
     const started = await invoke('swarm_start', { definition: definition([{ name: 'w', prompt: '/tool Bash {"command":"ls"}\n/text after' }]) }, caller);
     await until(() => app!.services.swarm.manager.status(started.value.swarmId, { kind: 'ui' }).agents[0]!.state === 'waiting', 'waiting');
@@ -203,6 +207,7 @@ describe('swarm module in the real module graph', () => {
   it('refuses a start beyond the spawn depth for an agent of a swarm, and one that may not start swarms', async () => {
     app = await startAppModules({ dataDir: dir });
     const mine = await folder('mine');
+    await app.services.sessions.create({ id: 'caller-1', folderId: mine, cwd: taskBase });
     const started = await invoke('swarm_start', { definition: definition([{ name: 'w', prompt: '/sleep 5000' }]) }, { kind: 'mcp', sessionId: 'caller-1', folderId: mine });
     const agentSession = app.services.swarm.manager.status(started.value.swarmId, { kind: 'ui' }).agents[0]!.sessionId!;
     const agent: Caller = { kind: 'mcp', sessionId: agentSession, folderId: started.value.folderId };
@@ -217,6 +222,7 @@ describe('swarm module in the real module graph', () => {
     app = await startAppModules({ dataDir: dir });
     const started = await invoke('swarm_start', { definition: definition([{ name: 'w', prompt: '/sleep 5000', mayStartSwarms: true }]) });
     const agentSession = app.services.swarm.manager.status(started.value.swarmId, { kind: 'ui' }).agents[0]!.sessionId!;
+    await app.services.sessions.create({ id: agentSession, folderId: started.value.folderId, cwd: taskBase });
     const agent: Caller = { kind: 'mcp', sessionId: agentSession, folderId: started.value.folderId };
     expect(await invoke('swarm_start', { definition: definition([{ name: 'x', prompt: 'x' }]) }, agent), 'an agent of a user swarm that may start swarms').toMatchObject({
       ok: false,
@@ -235,6 +241,7 @@ describe('swarm module in the real module graph', () => {
   it('lets a session below a plain user session start a swarm after it started a task', async () => {
     app = await startAppModules({ dataDir: dir });
     const mine = await folder('mine');
+    await app.services.sessions.create({ id: 'user-session', folderId: mine, cwd: taskBase });
     const user: Caller = { kind: 'mcp', sessionId: 'user-session', folderId: mine };
     const task = await invoke('task_start', { source: 'look around' }, user);
     expect(task.ok, 'the session starts a task session').toBe(true);

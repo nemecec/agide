@@ -142,7 +142,7 @@ export class ThreadDesk {
       }
     }
     const now = this.deps.clock();
-    return this.save({
+    const saved = this.save({
       id: newId('th'),
       scope: seenScope(changeset.swarmId, changeset.agent),
       changesetId: changeset.id,
@@ -156,6 +156,10 @@ export class ThreadDesk {
       updatedAt: now,
       resolvedAt: null,
     });
+    if (store.get(changeset.id)?.state === 'superseded') {
+      await this.carry(changeset, store.latest(changeset.swarmId, changeset.agent)!);
+    }
+    return this.require(saved.id);
   }
 
   private edit(threadId: string, messageId: string, body: string): ThreadRecord {
@@ -249,14 +253,18 @@ export class ThreadDesk {
   /** Moves the agent's threads that are not resolved from the changeset they were anchored in to the one that follows (0047 section 5.8). */
   async carry(previous: ChangesetRecord, next: ChangesetRecord): Promise<void> {
     const { store } = this.deps;
-    const carried = this.threadsOf(previous).filter((thread) => thread.state !== 'resolved');
-    if (carried.length === 0) return;
+    const unresolved = (): ThreadRecord[] => this.threadsOf(previous).filter((thread) => thread.state !== 'resolved');
+    if (unresolved().length === 0) return;
     const files = store.files(next.id);
-    const texts = new Map<number, string>();
-    for (const file of files) {
-      if (!carried.some((thread) => thread.anchor.level === 'line' && (file.newPath === thread.anchor.filePath || file.oldPath === thread.anchor.filePath))) continue;
-      const text = await this.newText(next, file);
-      if (text !== undefined) texts.set(file.idx, text);
+    const texts = new Map<number, string | undefined>();
+    for (;;) {
+      const paths = new Set(unresolved().flatMap((thread) => (thread.anchor.level === 'line' ? [thread.anchor.filePath] : [])));
+      const file = files.find((candidate) => !texts.has(candidate.idx) && (paths.has(candidate.newPath ?? '') || paths.has(candidate.oldPath ?? '')));
+      if (file === undefined) break;
+      texts.set(file.idx, await this.newText(next, file));
+    }
+    if (store.get(next.id)?.state === 'superseded') {
+      return this.carry(previous, store.latest(next.swarmId, next.agent)!);
     }
     const from = { files: store.files(previous.id), hunks: store.hunks(previous.id) };
     const to = {
@@ -266,7 +274,7 @@ export class ThreadDesk {
       textOf: (fileIdx: number, side: 'new' | 'old') => (side === 'new' ? texts.get(fileIdx) : undefined),
       ...(this.deps.symbolOf === undefined ? {} : { symbolOf: this.deps.symbolOf }),
     };
-    for (const thread of carried) {
+    for (const thread of unresolved()) {
       const result = thread.anchorState === 'outdated' ? { kind: 'outdated' as const } : reanchor(thread, from, to);
       if (result.kind === 'outdated') {
         this.save({ ...thread, anchoredIn: next.id, anchorState: 'outdated' });

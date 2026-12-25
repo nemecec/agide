@@ -271,3 +271,38 @@ it('shows the paste instruction only for the assistant session', async () => {
   await rendered.rerender(createElement(TerminalPane, { sessionId: 'other' }));
   expect(rendered.container.textContent, 'ordinary session has no paste instruction').not.toContain('Paste nothing you did not write');
 });
+
+it('shows a resume refusal and sets the profile default before retrying', async () => {
+  await mount('s1', { session: session('exited'), data: '' });
+  fake.respond('session_resume', { ok: false, error: { code: 'failed', message: 'Mode refused. Use profile default and resume' } });
+  await act(async () => rendered?.container.querySelector('button')?.click());
+  expect(rendered?.container.querySelector('[role="alert"]')?.textContent).toContain('Mode refused');
+  fake.respond('permissions_options', { settings: { defaultMode: 'plan' } });
+  fake.respond('session_set_mode', {});
+  fake.respond('session_resume', {});
+  await act(async () => Array.from(rendered!.container.querySelectorAll('button')).find((button) => button.textContent === 'Use profile default and resume')?.click());
+  expect(calls('session_set_mode')).toEqual([{ sessionId: 's1', mode: 'plan' }]);
+  expect(calls('session_resume')).toHaveLength(2);
+  expect(rendered?.container.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('shows a first prompt delivery failure', async () => {
+  await mount('s1', { session: session('idle'), data: '' });
+  await act(async () => fake.emit({ type: 'session.text_failed', sessionId: 's1', text: 'do it', reason: 'The first prompt was not sent: input closed' }));
+  expect(rendered?.container.querySelector('[role="alert"]')?.textContent).toContain('input closed');
+});
+
+it('takes the failure of the first prompt away once that prompt was submitted, and at a resume', async () => {
+  await mount('s1', { session: session('exited'), data: '' });
+  const alert = () => rendered?.container.querySelector('[role="alert"]')?.textContent;
+  const fail = () => act(async () => fake.emit({ type: 'session.text_failed', sessionId: 's1', text: 'do it', reason: 'The first prompt was not sent: other input' }));
+  await fail();
+  await act(async () => fake.emit({ type: 'session.text_submitted', sessionId: 's1', text: 'another line' }));
+  await act(async () => fake.emit({ type: 'session.text_submitted', sessionId: 'other', text: 'do it' }));
+  expect(alert(), 'another text, and another session').toContain('other input');
+  await act(async () => fake.emit({ type: 'session.text_submitted', sessionId: 's1', text: 'do it' }));
+  expect(alert(), 'the prompt was submitted').toBeUndefined();
+  await fail();
+  await act(async () => rendered?.container.querySelector('button')?.click());
+  expect(alert(), 'a resume').toBeUndefined();
+});

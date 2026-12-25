@@ -121,20 +121,20 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   const theme = keep(themeModule.init(ctx));
   const postRate = new PostRate();
   const inbox = keep(await inboxModule.init(ctx, { tree, sessions, hooks, approvals, gates, profile, postRate }));
-  const delivery = askModule.createNoticeDelivery(sessions, registry);
+  const delivery = askModule.createNoticeDelivery(sessions, registry, sessionHandle.typingRefusal);
   const ask = keep(askModule.init(ctx, { inbox, sessions, hooks, delivery, tree, postRate, registry }));
   // The relation of a message to a task session reads the coordination facts, which exist when coord has started; a request is raised only after init.
-  const access = keep(accessModule.init(ctx, { inbox, sessions, profile, delivery, tree, startedTask: (task, requester): boolean => coord.startedTask(task, requester) }));
-  const browser = keep(browserModule.init(ctx, { tree, mcp, sessions, profile, permissions, inbox, launch, registry }));
+  const access = keep(accessModule.init(ctx, { inbox, sessions, folderOf: sessionHandle.folderOf, profile, delivery, tree, startedTask: (task, requester): boolean => coord.startedTask(task, requester) }));
+  const browser = keep(browserModule.init(ctx, { tree, mcp, sessions, folderOf: sessionHandle.folderOf, profile, permissions, inbox, launch, registry }));
   const extensions = keep(extensionsModule.init(ctx, { tree, profile, inbox, browser }));
-  const agents = keep(agentsModule.init(ctx, { tree, sessions, inbox, profile, launch }));
+  const agents = keep(agentsModule.init(ctx, { tree, sessions, folderOf: sessionHandle.folderOf, inbox, profile, launch }));
   const refs = sessionRefsModule.init(ctx, {
     sessions, profile, launch, tree, access,
     startedByTask: (id): boolean => tasks.startedBy(id) !== undefined,
   });
-  const tasks = keep(tasksModule.init(ctx, { tree, sessions, profile, permissions, inbox, browser, launch, agents, labels: refs.service }));
-  const swarm = keep(swarmModule.init(ctx, { tree, sessions, profile, permissions, inbox, agents, tasks, launch, streams, mcp, registry }));
-  const coord = keep(coordModule.init(ctx, { tree, profile, sessions, inbox, mcp, delivery, agents, swarm, tasks, launch, access, registry }));
+  const tasks = keep(tasksModule.init(ctx, { tree, sessions, folderOf: sessionHandle.folderOf, profile, permissions, inbox, browser, launch, agents, labels: refs.service }));
+  const swarm = keep(swarmModule.init(ctx, { tree, sessions, folderOf: sessionHandle.folderOf, profile, permissions, inbox, agents, tasks, launch, streams, mcp, registry }));
+  const coord = keep(coordModule.init(ctx, { tree, profile, sessions, folderOf: sessionHandle.folderOf, inbox, mcp, delivery, agents, swarm, tasks, launch, access, registry }));
   const review = keep(reviewModule.init(ctx, { tree, sessions, profile, inbox, mcp, swarm, coord, writable: sessionHandle.writable }));
   const notes = keep(notesModule.init(ctx, { tree, profile, inbox, access, mcp, browser, sessions, removal }));
   const mounts = keep(mountsModule.init(ctx, { tree, profile, access, mcp, browser, sessions }));
