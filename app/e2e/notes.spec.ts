@@ -231,10 +231,14 @@ test('shows the agent proposals in the tree and the merge view, accepts one, and
   await expect(rows.first().getByTestId('note-proposal-stale'), 'the first edit is out of date').toHaveText('out of date');
   await expect(rows.first().getByTestId('note-accept'), 'and cannot be accepted').toBeDisabled();
   await expect(rows.nth(1).getByTestId('note-proposal-rebased'), 'the second applies to the newer text and says so').toHaveText('rebased');
+  const diff = id('note-proposals').locator('.monaco-diff-editor');
+  await expect(diff, 'the diff has the word the second edit replaces').toContainText('alpha');
 
   await rows.nth(1).getByTestId('note-accept').click();
   await expect(page.getByTestId('note-proposal'), 'the accepted one leaves the list').toHaveCount(1);
   expect(textOf(noteId), 'the note holds the accepted edit and the user\'s text').toBe('ALPHA\ndelta');
+  // A decision carries the revision of the diff on screen, so it is refused until the diff shows the text after the accept.
+  await expect(diff, 'the diff shows the text with the accepted edit').not.toContainText('alpha');
   await rows.first().getByTestId('note-reject').click();
   await expect(item('Plan').getByTestId('note-proposal-badge'), 'no proposal waits any more').toHaveCount(0);
 });

@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
-import type { RendererApi } from '../src/shared/ipc';
+import { showTestLayout, writeTestLayout } from './testLayout';
 import { attachReviewBackend, createReviewBackend, type ReviewBackend } from './reviewBackend';
 import { removeTrees } from '../src/core/fixtures/tempTrees';
 
@@ -21,22 +21,9 @@ const FORM_FIRST = ' keep\n-old name check\n+new name check\n+and a message';
 const FORM_SECOND = ' tail\n+second change';
 const RULES = ' rule\n-old rule\n+new rule';
 
-function writeLayout(): void {
-  const pane = (type: string, config: object = {}) => ({ type, version: '^1', configVersion: 1, config });
-  const document = {
-    schemaVersion: 1,
-    revision: 1,
-    id: 'review-e2e',
-    title: 'review-e2e',
-    instances: { tree: pane('agide/tree'), main: { ...pane('agide/surface-host', { emptyText: 'Open a session or tab from the tree' }), bindings: { node: { context: 'node.current' } } }, inbox: pane('agide/inbox') },
-    arrangement: { split: 'row', children: [{ size: 1, tabs: { panes: ['tree'], active: 'tree' } }, { size: 3, tabs: { panes: ['main', 'inbox'], active: 'main' } }] },
-  };
-  mkdirSync(join(userData, 'layouts'), { recursive: true });
-  writeFileSync(join(userData, 'layouts', 'review-e2e.json'), JSON.stringify(document));
-}
-
 /** Starts the app on the user data folder and shows the review inbox layout; a second call is a restart. */
 async function launch(): Promise<void> {
+  writeTestLayout(userData, 'review-e2e');
   app = await electron.launch({ args: [MAIN], env: { ...process.env, AGIDE_HIDDEN: '1', AGIDE_USER_DATA: userData, AGIDE_SESSION_CWD: workdir, AGIDE_CLAUDE_BIN: FAKE } });
   page = await app.firstWindow();
   violations = [];
@@ -46,10 +33,7 @@ async function launch(): Promise<void> {
   });
   await expect(page.getByRole('tree', { name: 'Task tree' }), 'the window rendered').toBeVisible();
   await attachReviewBackend(page, backend!);
-  writeLayout();
-  await page.waitForTimeout(500);
-  await page.evaluate(() => (globalThis as unknown as { api: RendererApi }).api.invoke('layout_switch', { layoutId: 'review-e2e' }));
-  await expect(page.getByRole('tab', { name: 'Inbox' }), 'the inbox tab is shown').toBeVisible();
+  await showTestLayout(page, 'review-e2e');
   // The diff goes inline by itself in a pane narrower than 900 px; the window is made wide enough for side by side.
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(1800, 1100));
 }

@@ -11,13 +11,10 @@ import { isQuickbarChord, modalDialogShowing, shouldOpen, type OpenState } from 
 
 const newSession = (): string => crypto.randomUUID().slice(0, 8);
 
-/**
- * Gives the keyboard back to the view of a browser tab, after the views are shown again and unless the bar opened again meanwhile.
- * False when the tab is gone.
- */
-async function focusView(leafId: string, closed: () => boolean): Promise<boolean> {
+/** Gives the keyboard back to the view of a browser tab, after the views are shown again and if it is `wanted` then. False when the tab is gone. */
+async function focusView(leafId: string, wanted: () => boolean): Promise<boolean> {
   await resumeViews();
-  if (!closed()) return true;
+  if (!wanted()) return true;
   const result = await api().invoke('browser_view_focus', { leafId });
   return result.ok;
 }
@@ -33,6 +30,7 @@ export function QuickBarHost() {
   const leaf = useRef<string | undefined>(undefined);
   const opener = useRef<Element | null>(null);
   const viewAfterDialog = useRef<string | undefined>(undefined);
+  const presses = useRef(0);
 
   /**
    * Opens a dialog for the bar. The bar closes first, so its focus trap lets go of the keyboard, and the element the bar came from
@@ -57,12 +55,18 @@ export function QuickBarHost() {
   const [modelHelp, setModelHelp] = useState(true);
   useViewSuspension(state.open);
 
+  /** The answer turns false when the bar opens again or the user presses the mouse in the window, such as on a terminal, which has the keyboard then. */
+  const untouched = useCallback((): (() => boolean) => {
+    const before = presses.current;
+    return () => !controller.getState().open && presses.current === before;
+  }, [controller]);
+
   useEffect(() => {
     const leafId = viewAfterDialog.current;
     if (dialog !== null || leafId === undefined) return;
     viewAfterDialog.current = undefined;
-    void focusView(leafId, () => !controller.getState().open);
-  }, [dialog, controller]);
+    void focusView(leafId, untouched());
+  }, [dialog, untouched]);
 
   const begin = useCallback(
     (leafId: string | undefined): void => {
@@ -91,9 +95,11 @@ export function QuickBarHost() {
       if (event.key === 'Enter') swallow.release();
     };
     const onBlur = (): void => swallow.lose();
+    const onPointerDown = (): void => void presses.current++;
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp, true);
     window.addEventListener('blur', onBlur);
+    window.addEventListener('pointerdown', onPointerDown, true);
     const loadSettings = (): void =>
       void api()
         .invoke<QuickbarSettings>('quickbar_settings_get')
@@ -110,6 +116,7 @@ export function QuickBarHost() {
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp, true);
       window.removeEventListener('blur', onBlur);
+      window.removeEventListener('pointerdown', onPointerDown, true);
       swallow.dispose();
       unsubscribe();
       controller.dispose();
@@ -130,10 +137,11 @@ export function QuickBarHost() {
       restore();
       return;
     }
+    const wanted = untouched();
     // The view takes the keyboard from the window, so a key that is still down must be released first.
     swallow.afterRelease(() => {
-      void focusView(leafId, () => !controller.getState().open).then((focused) => {
-        if (!focused && !controller.getState().open) restore();
+      void focusView(leafId, wanted).then((focused) => {
+        if (!focused && wanted()) restore();
       });
     });
   };

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import type { RendererApi } from '../src/shared/ipc';
+import { holdMainTimers } from './mainTimers';
 import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 // Held permission requests end to end (0043 sections 4.2 and 4.3): the fake CLI of the hooks contract posts its http
@@ -108,12 +109,16 @@ test('a terminal answer first leaves the card without buttons', async () => {
 });
 
 test('a held request left to expire posts the reminder, which opens the terminal and closes when the session goes on', async () => {
-  test.setTimeout(150_000);
   await invoke('hooks_settings_set', { approvalWaitMinutes: 1 });
   const sessionId = await startSession('Expiry');
   await openInboxPane();
+  const limit = await holdMainTimers(app!, 50_000, 60_000);
   await hook(sessionId, 'PermissionRequest', CALL);
-  await expect.poll(() => permissionReply(sessionId), { message: 'at the limit the decision goes back to the terminal dialog', timeout: 90_000 }).toBe('{}');
+  await expect.poll(limit.delays, { message: 'the request is held for the minute of the setting, less the time since it came' }).toHaveLength(1);
+  await expect(rows(), 'the held request is an inbox item').toHaveCount(1);
+  expect(await permissionReply(sessionId), 'the request is open until the limit').toBeUndefined();
+  await limit.run();
+  await expect.poll(() => permissionReply(sessionId), { message: 'at the limit the decision goes back to the terminal dialog' }).toBe('{}');
   const reminder = rows().filter({ hasText: 'a permission dialog waits in its terminal' });
   await expect(reminder, 'one reminder').toHaveCount(1);
   await reminder.first().click();
@@ -131,13 +136,14 @@ test('a held request left to expire posts the reminder, which opens the terminal
   await expect.poll(() => page.evaluate(() => (globalThis as unknown as { focused: string[] }).focused), { message: "Open terminal focuses the session's leaf" }).toEqual([leafId]);
   await hook(sessionId, 'PostToolUse', { ...CALL, tool_response: { stdout: 'ok' } });
   await openInboxPane();
-  await expect(rows().filter({ hasText: 'a permission dialog waits in its terminal' }), 'the PostToolUse resolved the reminder').toHaveCount(0);
+  await expect(page.getByTestId('inbox-empty'), 'the PostToolUse resolved the reminder: the list has loaded and is empty').toBeVisible();
 });
 
 test('the mode chip shows a looser reported mode and keeps it for the next launch on request', async () => {
   const sessionId = await startSession('Mode');
   await hook(sessionId, 'PreToolUse', { tool_name: 'Read', tool_input: { file_path: 'a' }, permission_mode: 'acceptEdits' });
-  await expect.poll(async () => (await invoke<{ permissionMode: string }>('session_get', { sessionId })).permissionMode, { message: 'a looser mode is never stored' }).toBe('default');
+  await expect.poll(() => output(sessionId), { message: 'the app took in the hook with the looser mode' }).toContain('hook-reply PreToolUse 200');
+  expect((await invoke<{ permissionMode: string }>('session_get', { sessionId })).permissionMode, 'a looser mode is never stored').toBe('default');
   await invoke('ui_focus_node', { nodeId: await sessionLeaf(sessionId) });
   await hook(sessionId, 'PostToolUse', { tool_name: 'Read', tool_input: { file_path: 'a' }, permission_mode: 'auto' });
   const chip = page.getByTestId('mode-chip');

@@ -99,7 +99,12 @@ class FakeView {
 class FakeWindow {
   readonly children = new Set<FakeView>();
   destroyed = false;
-  readonly webContents = { getZoomFactor: () => 1, focus: vi.fn(() => void trace.push('window focus')) };
+  readonly webContents = Object.assign(new EventEmitter(), { getZoomFactor: () => 1, focus: vi.fn(() => void trace.push('window focus')) });
+  /** The state of a window that is shown and that the user is in. */
+  visible = true;
+  focused = true;
+  isVisible = () => this.visible;
+  isFocused = () => this.focused;
   readonly contentView = {
     addChildView: (view: FakeView) => {
       for (const window of allWindows) if (window !== this) window.children.delete(view);
@@ -150,7 +155,7 @@ vi.mock('electron', () => ({
   },
 }));
 
-const { ElectronViews } = await import('./ElectronViews');
+const { ElectronViews, KEYBOARD_KEPT_MS } = await import('./ElectronViews');
 
 const state = (over: Partial<BrowserTabState> = {}): BrowserTabState => ({ tabNumber: 1, service: 'web', url: 'https://a.test/', title: 'A', zoom: 1, createdBy: 'user', ...over }) as BrowserTabState;
 
@@ -692,6 +697,188 @@ describe('ElectronViews: keys that belong to the app', () => {
   });
 });
 
+describe('ElectronViews: the keyboard of a view that moves between the windows', () => {
+  const SLOT = { x: 1, y: 2, width: 30, height: 40 };
+
+  /** A view in a slot of the app window. Its contents tell of the focus they get, and `focus` records where the view is at that time. */
+  function shownView(leafId = 'a') {
+    electronViews.ensure(leafId, state());
+    const view = views[views.length - 1]!;
+    view.webContents.focus.mockImplementation(() => {
+      trace.push(`${leafId} focus in ${main.children.has(view) ? 'the app window' : 'the parking window'}${view.visible === false ? ', hidden' : ''}`);
+      view.webContents.emit('focus');
+    });
+    electronViews.place(leafId, SLOT, true);
+    return view;
+  }
+  /** The pane of the tab goes away and comes back, as it does when the layout changes. */
+  const takeSlot = (leafId = 'a') => electronViews.place(leafId, { x: 0, y: 0, width: 0, height: 0 }, false);
+  const giveSlot = (leafId = 'a') => electronViews.place(leafId, SLOT, true);
+  const focusCalls = () => trace.filter((entry) => entry.includes(' focus in '));
+
+  it('gives a tab the keyboard again when its slot is rebuilt after it got the keyboard', () => {
+    shownView();
+    electronViews.focus('a');
+    takeSlot();
+    expect(focusCalls(), 'the tab got the keyboard once, and nothing gives it to the parked view').toEqual(['a focus in the app window']);
+    giveSlot();
+    expect(focusCalls(), 'the view is back in the app window and visible when it gets the keyboard again').toEqual(['a focus in the app window', 'a focus in the app window']);
+  });
+
+  it('gives a tab the keyboard at each rebuild when its slot is rebuilt twice in a row', () => {
+    shownView();
+    electronViews.focus('a');
+    for (let rebuild = 0; rebuild < 2; rebuild++) {
+      takeSlot();
+      giveSlot();
+    }
+    expect(focusCalls(), 'once from `focus` and once from each rebuild').toHaveLength(3);
+  });
+
+  it('keeps the keyboard for a tab that no slot shows until a slot shows it', () => {
+    shownView();
+    takeSlot();
+    electronViews.focus('a');
+    expect(focusCalls(), 'a parked view does not get the keyboard').toEqual([]);
+    giveSlot();
+    expect(focusCalls(), 'the placed view gets it').toEqual(['a focus in the app window']);
+  });
+
+  it('gives the keyboard once for each move of the view, and not when only its bounds change', () => {
+    shownView();
+    electronViews.focus('a');
+    electronViews.place('a', { x: 5, y: 6, width: 70, height: 80 }, true);
+    expect(focusCalls(), 'the view did not move to another window').toHaveLength(1);
+  });
+
+  it.each([
+    ['one millisecond before the limit', KEYBOARD_KEPT_MS - 1, 2],
+    ['at the limit', KEYBOARD_KEPT_MS, 1],
+  ])('looks at the time since the tab got the keyboard: %s', (_label, wait, expected) => {
+    vi.useFakeTimers();
+    try {
+      shownView();
+      electronViews.focus('a');
+      takeSlot();
+      vi.advanceTimersByTime(wait);
+      giveSlot();
+      expect(focusCalls(), 'times the tab got the keyboard').toHaveLength(expected);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves the keyboard in another tab that got it meanwhile', () => {
+    shownView('a');
+    shownView('b');
+    electronViews.focus('a');
+    takeSlot('a');
+    views[1]!.webContents.emit('focus');
+    giveSlot('a');
+    expect(focusCalls(), 'only the first call gave the keyboard to a').toEqual(['a focus in the app window']);
+  });
+
+  const press = (type: string, ...modifiers: string[]) => () => void main.webContents.emit('input-event', {}, { type, modifiers });
+  const inWindow: [string, () => void, number][] = [
+    ['the contents of the window get the focus, such as from a click on the terminal while a tab has it', () => void main.webContents.emit('focus'), 0],
+    ['a click in the window, whose contents have the focus already', press('mouseDown', 'left', 'leftbuttondown'), 0],
+    ['a key in the window, such as the chord that opens the quick command bar again', press('rawKeyDown', 'meta'), 0],
+    ['a key that carries its text', press('keyDown'), 0],
+    ['an overlay that hides the views, such as a dialog that the application menu opens', () => void electronViews.suspend().then(() => undefined), 0],
+    ['a click in the developer tools that are docked in the window', () => void main.webContents.emit('devtools-focused'), 0],
+    ['another window of the app or another app is the active one', () => void (main.focused = false), 0],
+    ['the pointer moves over the window', press('mouseMove'), 1],
+    ['a key goes up, such as the one that closed the bar', press('keyUp'), 1],
+    ['a key that is held repeats', press('rawKeyDown', 'isautorepeat'), 1],
+  ];
+  it.each(inWindow)('after `focus`, before a slot shows the tab: %s', async (_label, happens, expected) => {
+    shownView();
+    takeSlot();
+    electronViews.focus('a');
+    happens();
+    await settled();
+    electronViews.resume();
+    giveSlot();
+    expect(focusCalls(), 'times the tab got the keyboard').toHaveLength(expected);
+  });
+
+  it('gives the keyboard to a tab of a window that is never shown, which never has the focus', () => {
+    main.visible = false;
+    main.focused = false;
+    shownView();
+    takeSlot();
+    electronViews.focus('a');
+    giveSlot();
+    expect(focusCalls(), 'the placed view gets it').toEqual(['a focus in the app window']);
+  });
+
+  it('gives no keyboard to a tab that did not have it', () => {
+    shownView('a');
+    shownView('b');
+    electronViews.focus('a');
+    takeSlot('b');
+    giveSlot('b');
+    expect(focusCalls(), 'the tab b never had the keyboard').toEqual(['a focus in the app window']);
+  });
+
+  it('leaves the keyboard in another window that the user is in when `focus` names a tab that a slot shows', () => {
+    shownView();
+    main.focused = false;
+    electronViews.focus('a');
+    expect(focusCalls(), 'the focus of the view would bring its window to the front').toEqual([]);
+  });
+
+  it.each([
+    ['a tab that a slot shows', false],
+    ['a tab that gets its slot while the overlay shows', true],
+  ])('leaves the keyboard in an overlay and gives it to the tab when the overlay closes by itself, such as a tooltip: %s', async (_label, moves) => {
+    shownView('b');
+    const view = shownView('a');
+    if (moves) takeSlot('a');
+    await electronViews.suspend();
+    electronViews.focus('a');
+    if (moves) giveSlot('a');
+    expect([view.visible, focusCalls()], 'the view is hidden and has no keyboard').toEqual([false, []]);
+    electronViews.resume();
+    expect(focusCalls(), 'only the tab that `focus` named gets it, once its view is visible').toEqual(['a focus in the app window']);
+  });
+
+  it('gives a tab no keyboard when the user pressed a key or a mouse button in the overlay that hid it', async () => {
+    shownView();
+    await electronViews.suspend();
+    electronViews.focus('a');
+    press('rawKeyDown')();
+    electronViews.resume();
+    expect(focusCalls(), 'the element that the overlay came from has the keyboard').toEqual([]);
+  });
+
+  it.each([
+    ['focus', () => void main.webContents.emit('focus')],
+    ['press', press('mouseDown')],
+  ])('sees each %s of the window, not only the first', (_label, happens) => {
+    shownView();
+    for (let round = 0; round < 2; round++) {
+      takeSlot();
+      electronViews.focus('a');
+      happens();
+      giveSlot();
+      expect(focusCalls(), `the keyboard stays in the window, round ${round + 1}`).toEqual([]);
+    }
+  });
+
+  it('watches the contents of each app window once', () => {
+    shownView();
+    const listeners = () => ['focus', 'devtools-focused', 'input-event'].map((event) => main.webContents.listenerCount(event));
+    electronViews.focus('a');
+    electronViews.focus('a');
+    expect(listeners(), 'listeners on the contents of the window').toEqual([1, 1, 1]);
+    main = new FakeWindow();
+    electronViews.focus('a');
+    electronViews.focus('a');
+    expect(listeners(), 'listeners on the contents of a new window').toEqual([1, 1, 1]);
+  });
+});
+
 describe('ElectronViews: page session and misc', () => {
   it('attaches the debugger once per page session and detaches it on detach', async () => {
     electronViews.ensure('a', state());
@@ -750,6 +937,7 @@ describe('ElectronViews: page session and misc', () => {
   it('forwards zoom, focus, developer tools, site data and external opening', async () => {
     electronViews.ensure('a', state());
     electronViews.zoom('a', 1.25);
+    electronViews.place('a', { x: 1, y: 2, width: 30, height: 40 }, true);
     electronViews.focus('a');
     electronViews.openDevTools('a');
     await electronViews.clearSiteData('web');

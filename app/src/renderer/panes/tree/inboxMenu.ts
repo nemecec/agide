@@ -1,4 +1,4 @@
-import { api } from '../../api';
+import { changeLayout } from '../../layout/changeLayout';
 import type { LayoutViewState } from '../../layout/useLayoutState';
 import { planOpenPane, type Operation } from '../swarm/openSwarmPane';
 
@@ -28,13 +28,8 @@ export function planOpenFolderInbox(view: Pick<LayoutViewState, 'layout'>, folde
 }
 
 /** Shows the inbox pane of a folder in the window's layout; resolves with a failure message, or undefined. */
-export async function openFolderInbox(folderId: string, folderTitle: string): Promise<string | undefined> {
-  const view = await api().invoke<LayoutViewState>('layout_get');
-  if (!view.ok) return view.error.message;
-  const patch = planOpenFolderInbox(view.value, folderId, folderTitle);
-  if (patch === undefined) return 'The layout has no place for the inbox pane.';
-  const applied = await api().invoke('layout_apply', { layoutId: view.value.layoutId, expectedRevision: view.value.revision, patch });
-  return applied.ok ? undefined : applied.error.message;
+export function openFolderInbox(folderId: string, folderTitle: string): Promise<string | undefined> {
+  return changeLayout((view) => planOpenFolderInbox(view, folderId, folderTitle), 'The layout has no place for the inbox pane.');
 }
 
 /**
@@ -51,12 +46,13 @@ export function planOpenAllInbox(view: Pick<LayoutViewState, 'layout'>): { patch
 
 /** Shows an inbox pane without a folder scope in the window's layout; resolves with its instance id or a failure message. */
 export async function openAllInbox(): Promise<{ instanceId: string } | { message: string }> {
-  const view = await api().invoke<LayoutViewState>('layout_get');
-  if (!view.ok) return { message: view.error.message };
-  const plan = planOpenAllInbox(view.value);
-  if (plan === undefined) return { message: 'The layout has no place for the inbox pane.' };
-  const applied = await api().invoke('layout_apply', { layoutId: view.value.layoutId, expectedRevision: view.value.revision, patch: plan.patch });
-  return applied.ok ? { instanceId: plan.instanceId } : { message: applied.error.message };
+  let instanceId = '';
+  const message = await changeLayout((view) => {
+    const plan = planOpenAllInbox(view);
+    instanceId = plan?.instanceId ?? '';
+    return plan?.patch;
+  }, 'The layout has no place for the inbox pane.');
+  return message === undefined ? { instanceId } : { message };
 }
 
 /**

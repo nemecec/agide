@@ -1,4 +1,4 @@
-import { BaseWindow, BrowserWindow, session as electronSession, shell, WebContentsView, type Input, type OnBeforeRequestListenerDetails, type Session } from 'electron';
+import { BaseWindow, BrowserWindow, session as electronSession, shell, WebContentsView, type Input, type InputEvent, type OnBeforeRequestListenerDetails, type Session } from 'electron';
 import { PageSession } from '../../core/browser/PageSession';
 import type { HistoryAction, TabEvent, TabInfo } from '../../core/browser/runtime';
 import type { BrowserTabState, ServiceId } from '../../core/browser/types';
@@ -15,6 +15,8 @@ const IDLE_DETACH_MS = 5 * 60_000;
 const LOAD_TIMEOUT_MS = 30_000;
 /** How long a service's views wait for the extension host to prepare the session before they go on without extensions. */
 export const PREPARE_TIMEOUT_MS = 10_000;
+/** How long the tab that `focus` named gets the keyboard when a slot shows its view: a change of the layout makes a new slot. */
+export const KEYBOARD_KEPT_MS = 2000;
 const CAPTURE_RETRY_MS = 100;
 const CAPTURE_CALL_CAP_MS = 2000;
 const CAPTURE_CALL_FLOOR_MS = 500;
@@ -32,6 +34,17 @@ async function capturePageWithin(contents: WebContentsView['webContents'], ms: n
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** A press of a mouse button or of a key; the repeats of a key that is held are none. */
+function isPress(input: InputEvent): boolean {
+  if (input.type === 'mouseDown') return true;
+  return (input.type === 'rawKeyDown' || input.type === 'keyDown') && input.modifiers?.includes('isautorepeat') !== true;
+}
+
+/** False when another window of the app or another app is the active one. A window that is not shown never has the focus and takes it from no one. */
+function isUserIn(window: BrowserWindow): boolean {
+  return window.isFocused() || !window.isVisible();
 }
 
 /** The origin of the requesting frame, or undefined when the frame is gone. */
@@ -116,6 +129,9 @@ export class ElectronViews implements BrowserViews {
   private readonly prepared = new Map<ServiceId, Preparation>();
   /** True between `suspend` and `resume`: a view placed meanwhile stays hidden until `resume`. */
   private allSuspended = false;
+  /** The tab that `focus` named, and until when it gets the keyboard. A view loses the keyboard when it moves to another window. */
+  private keyboardFor: { readonly leafId: string; readonly until: number } | undefined;
+  private watchedWindow: BrowserWindow | undefined;
 
   constructor(private readonly options: ElectronViewsOptions) {}
 
@@ -263,6 +279,7 @@ export class ElectronViews implements BrowserViews {
       this.emit({ type: 'crashed', leafId });
     });
     contents.on('focus', () => {
+      this.keyboardMoved(leafId);
       if (entry.announced) this.inHost(() => this.hooks.tabFocused(contents));
       this.emit({ type: 'focus', leafId, focused: true });
     });
@@ -487,7 +504,8 @@ export class ElectronViews implements BrowserViews {
     }
     const entry = this.require(leafId);
     const factor = window.webContents.getZoomFactor();
-    if (!entry.placed) {
+    const arrives = !entry.placed;
+    if (arrives) {
       window.contentView.addChildView(entry.view);
       entry.placed = true;
     }
@@ -497,6 +515,36 @@ export class ElectronViews implements BrowserViews {
       entry.suspended = true;
       entry.view.setVisible(false);
     } else if (!entry.suspended) entry.view.setVisible(true);
+    if (arrives) this.giveKeyboard(entry);
+  }
+
+  /**
+   * Focuses the view that `focus` named a short time ago. A view in the parking window cannot have the keyboard of the app window,
+   * and a hidden one must not take it from the overlay: they get it in `place` and in `resume`. The focus of a view brings its
+   * window to the front, so the view gets none while the user is in another window.
+   */
+  private giveKeyboard(entry: Entry): void {
+    const window = this.options.mainWindow();
+    const given = this.keyboardFor;
+    if (!window || given?.leafId !== entry.leafId || Date.now() >= given.until) return;
+    if (entry.placed && !this.allSuspended && isUserIn(window)) entry.view.webContents.focus();
+  }
+
+  /** The contents of the window tell of no focus when they have it already, so a press of a key or a mouse button there counts as well. */
+  private watchKeyboard(): void {
+    const window = this.options.mainWindow();
+    if (!window || this.watchedWindow === window) return;
+    this.watchedWindow = window;
+    window.webContents.on('focus', () => this.keyboardMoved(undefined));
+    window.webContents.on('devtools-focused', () => this.keyboardMoved(undefined));
+    window.webContents.on('input-event', (_event, input) => {
+      if (isPress(input)) this.keyboardMoved(undefined);
+    });
+  }
+
+  /** The user is in a tab, or in the window's own contents: no other tab takes the keyboard from there. */
+  private keyboardMoved(leafId: string | undefined): void {
+    if (this.keyboardFor?.leafId !== leafId) this.keyboardFor = undefined;
   }
 
   private park(entry: Entry): void {
@@ -545,6 +593,8 @@ export class ElectronViews implements BrowserViews {
 
   async suspend(): Promise<ViewStill[]> {
     this.allSuspended = true;
+    // A dialog or a menu that hides the views has the keyboard.
+    this.keyboardFor = undefined;
     const stills = await this.visibleViews(true);
     for (const still of stills) {
       const entry = this.entries.get(still.leafId);
@@ -561,6 +611,7 @@ export class ElectronViews implements BrowserViews {
       if (!entry.suspended) continue;
       entry.suspended = false;
       if (entry.placed) entry.view.setVisible(true);
+      this.giveKeyboard(entry);
     }
   }
 
@@ -579,7 +630,10 @@ export class ElectronViews implements BrowserViews {
   }
 
   focus(leafId: string): void {
-    this.require(leafId).view.webContents.focus();
+    const entry = this.require(leafId);
+    this.watchKeyboard();
+    this.keyboardFor = { leafId, until: Date.now() + KEYBOARD_KEPT_MS };
+    this.giveKeyboard(entry);
   }
 
   destroy(leafId: string): void {

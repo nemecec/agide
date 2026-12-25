@@ -12,6 +12,7 @@ import type { ExtensionVersion } from '../src/core/browser/extensions/types';
 import type { CommandResult } from '../src/core/commands/types';
 import type { TreeNode } from '../src/core/tree/types';
 import type { RendererApi } from '../src/shared/ipc';
+import { extensionFrames, openExtensionPopup } from './extensionPopup';
 import { buildFixtureExtension } from './fixtures/extensions/fixtureExtension';
 import { recordedLaunches, sessionMcpConfig } from './sessionMcp';
 import { removeTrees } from '../src/core/fixtures/tempTrees';
@@ -117,8 +118,14 @@ async function createTab(page: Page, folderId: string, url: string): Promise<str
   return (await value<{ leafId: string }>(page, 'browser_new_tab', { folderId, url })).leafId;
 }
 
-async function tabState(page: Page, leafId: string): Promise<{ title: string; contentsId?: number; extensions: { id: string }[]; approvals: { id: string }[] }> {
+async function tabState(page: Page, leafId: string): Promise<{ title: string; loading: boolean; contentsId?: number; extensions: { id: string }[]; approvals: { id: string }[] }> {
   return value(page, 'browser_tab_state', { leafId });
+}
+
+/** The title of a tab whose page has loaded; empty while it loads, since the title arrives before the rest of the page. */
+async function loadedTitle(page: Page, leafId: string): Promise<string> {
+  const { title, loading } = await tabState(page, leafId);
+  return loading ? '' : title;
 }
 
 async function connect(url: string, headers: Record<string, string> | undefined): Promise<Client> {
@@ -170,7 +177,7 @@ test('refuses text, scripts, the console and screenshots of a tab whose password
   const page = await launch();
   const folderId = await createFolder(page, 'Work');
   const leafId = await createTab(page, folderId, `${origin}/login?fill=1`);
-  await expect.poll(async () => (await tabState(page, leafId)).title, { message: 'the page filled its password' }).toBe('Login filled');
+  await expect.poll(() => loadedTitle(page, leafId), { message: 'the page filled its password' }).toBe('Login filled');
   const { browser, app } = await startSession(page, folderId);
   const seen: string[] = [];
   const call = agentCalls(seen);
@@ -198,7 +205,7 @@ test('refuses text, scripts, the console and screenshots of a tab whose password
   expect((await tabState(page, leafId)).title, 'the form was not sent').toBe('Login filled');
   const clicked = await answered(page, leafId, call(browser, 'computer', { action: 'left_click', tabId: 1, ref: submitRef }), 'once');
   expect(clicked.isError, 'the click the user allowed runs, though the page is on loopback').toBe(false);
-  await expect.poll(async () => (await tabState(page, leafId)).title, { message: 'the form was sent' }).toBe('Signed in');
+  await expect.poll(() => loadedTitle(page, leafId), { message: 'the form was sent' }).toBe('Signed in');
 
   const after = await call(browser, 'get_page_text', { tabId: 1 });
   expect(after, 'the state ended with the submit').toMatchObject({ isError: false });
@@ -228,19 +235,7 @@ async function enableFixtureExtension(page: Page): Promise<string> {
 
 /** Opens the fixture's popup for the tab from the app window, as its toolbar button does, and clicks one of its buttons. */
 async function popupClick(page: Page, extensionId: string, contentsId: number, button: '#fill' | '#show-frame' | '#hide-frame', status: string): Promise<void> {
-  const app = running as ElectronApplication;
-  const opened = app.waitForEvent('window', { predicate: (candidate) => candidate.url().startsWith(`chrome-extension://${extensionId}/`) });
-  await page.evaluate(
-    ([id, tabId]) =>
-      (globalThis as unknown as { browserAction: { activate(partition: string, details: unknown): Promise<void> } }).browserAction.activate('persist:web', {
-        eventType: 'click',
-        extensionId: id,
-        tabId,
-        anchorRect: { x: 0, y: 0, width: 16, height: 16 },
-      }),
-    [extensionId, contentsId] as const,
-  );
-  const popup = await opened;
+  const popup = await openExtensionPopup(running as ElectronApplication, page, extensionId, contentsId);
   // A hidden run never shows the popup, so the library never sizes it: the click is dispatched without a hit test.
   await popup.locator(button).dispatchEvent('click');
   await expect(popup.locator('#status'), `the popup reports: ${status}`).toHaveText(status);
@@ -252,7 +247,7 @@ test("refuses the agent's reads while the extension's fill is in the field and e
   const extensionId = await enableFixtureExtension(page);
   const folderId = await createFolder(page, 'Work');
   const leafId = await createTab(page, folderId, `${origin}/login`);
-  await expect.poll(async () => (await tabState(page, leafId)).title, { message: 'the login page loaded' }).toBe('Login fixture');
+  await expect.poll(() => loadedTitle(page, leafId), { message: 'the login page loaded' }).toBe('Login fixture');
   const state = await tabState(page, leafId);
   expect(state.extensions.map((entry) => entry.id), 'the tab state lists the extension for the web service').toContain(extensionId);
   const contentsId = state.contentsId;
@@ -266,6 +261,7 @@ test("refuses the agent's reads while the extension's fill is in the field and e
   expect(await call(browser, 'get_page_text', { tabId: 1 }), 'the extension filled the password').toEqual(refusal(CREDENTIAL_MESSAGES.credential));
 
   await popupClick(page, extensionId, contentsId, '#show-frame', 'Frame shown');
+  await expect.poll(async () => (await extensionFrames(running as ElectronApplication, contentsId, extensionId)).length, { message: "the extension's frame loads in the page" }).toBe(1);
   const tree = await call(browser, 'read_page', { tabId: 1, filter: 'interactive' });
   expect(tree.isError, 'read_page passes while the frame is shown').toBe(false);
   const submitRef = /button "Sign in"[^\n]*\[(ref_\d+)\]/.exec(tree.text)?.[1];
@@ -275,7 +271,7 @@ test("refuses the agent's reads while the extension's fill is in the field and e
 
   await popupClick(page, extensionId, contentsId, '#hide-frame', 'Frame hidden');
   await (running as ElectronApplication).evaluate(({ webContents }, id) => webContents.fromId(id)?.executeJavaScript("document.getElementById('login').requestSubmit()"), contentsId);
-  await expect.poll(async () => (await tabState(page, leafId)).title, { message: 'the user sent the form' }).toBe('Signed in');
+  await expect.poll(() => loadedTitle(page, leafId), { message: 'the user sent the form' }).toBe('Signed in');
   expect(await call(browser, 'get_page_text', { tabId: 1 }), 'the calls pass after the submit').toMatchObject({ isError: false });
   expect(seen.join('\n'), 'the filled value is in no answer the agent received').not.toContain(derived(EXTENSION_PHRASE));
 });

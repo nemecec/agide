@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import type { RendererApi } from '../src/shared/ipc';
+import { showTestLayout, writeTestLayout } from './testLayout';
 import { connectAsSession, recordedLaunches, toolJson } from './sessionMcp';
 import { removeTrees } from '../src/core/fixtures/tempTrees';
 
@@ -50,21 +51,6 @@ async function invoke<T = unknown>(id: string, input: unknown = {}): Promise<T> 
   return result.value as T;
 }
 
-/** The tree beside the main surface and the inbox, so tree rows and the inbox card are both reachable. */
-function writeLayout(dataDir: string): void {
-  const pane = (type: string, config: object = {}) => ({ type, version: '^1', configVersion: 1, config });
-  const document = {
-    schemaVersion: 1,
-    revision: 1,
-    id: 'swarm-int',
-    title: 'swarm-int',
-    instances: { tree: pane('agide/tree'), main: { ...pane('agide/surface-host', { emptyText: 'Open a session' }), bindings: { node: { context: 'node.current' } } }, inbox: pane('agide/inbox') },
-    arrangement: { split: 'row', children: [{ size: 1, tabs: { panes: ['tree'], active: 'tree' } }, { size: 3, tabs: { panes: ['main', 'inbox'], active: 'main' } }] },
-  };
-  mkdirSync(join(dataDir, 'layouts'), { recursive: true });
-  writeFileSync(join(dataDir, 'layouts', 'swarm-int.json'), JSON.stringify(document));
-}
-
 const status = async (swarmId: string): Promise<Status> => toolJson<Status>(await client!.callTool({ name: 'swarm_status', arguments: { swarmId } }));
 const agentChips = (state: string) => page.locator(`[data-testid="swarm-agent-chip"][data-agent-state="${state}"]`);
 
@@ -78,6 +64,7 @@ test('a swarm started over MCP runs on the stream-json runtime, waits for an inb
   const dataDir = join(root, 'data');
   const record = join(root, 'launches.jsonl');
   mkdirSync(join(root, 'cwd'));
+  writeTestLayout(dataDir, 'swarm-int');
   app = await electron.launch({
     args: [MAIN],
     env: {
@@ -94,9 +81,7 @@ test('a swarm started over MCP runs on the stream-json runtime, waits for an inb
   });
   page = await app.firstWindow();
   await expect(page.getByRole('tree', { name: 'Task tree' }), 'the window rendered').toBeVisible();
-  writeLayout(dataDir);
-  await page.waitForTimeout(500);
-  await invoke('layout_switch', { layoutId: 'swarm-int' });
+  await showTestLayout(page, 'swarm-int');
   await invoke('agents_settings_set', { maxConcurrentAppStarted: 2 });
 
   const project = await invoke<{ id: string }>('ui_create_folder', { title: 'Project' });
@@ -121,9 +106,9 @@ test('a swarm started over MCP runs on the stream-json runtime, waits for an inb
     }),
   );
   await expect.poll(async () => (await status(started.swarmId)).agents.map((agent) => agent.state), { message: 'the worker waits and the helper runs' }).toEqual(['waiting', 'running']);
-  const launches = recordedLaunches(record).filter((launch) => launch.args.includes('--input-format'));
-  expect(launches, 'each agent is a stream-json claude process').toHaveLength(2);
-  expect(launches[0]!.args, 'launched with the permission prompt over stdio').toEqual(expect.arrayContaining(['-p', '--permission-prompt-tool', 'stdio']));
+  const streamLaunches = () => recordedLaunches(record).filter((launch) => launch.args.includes('--input-format'));
+  await expect.poll(() => streamLaunches().length, 'each agent is a stream-json claude process').toBe(2);
+  expect(streamLaunches()[0]!.args, 'launched with the permission prompt over stdio').toEqual(expect.arrayContaining(['-p', '--permission-prompt-tool', 'stdio']));
 
   await ensureExpanded('Project');
   await expect(page.getByTestId('swarm-cap'), 'the project folder shows the agents against the cap').toHaveText('2 of 2 agents running');
@@ -131,18 +116,18 @@ test('a swarm started over MCP runs on the stream-json runtime, waits for an inb
   await expect(page.getByTestId('swarm-agent-chip'), 'one agent node per agent').toHaveCount(2);
   await expect(agentChips('waiting'), 'the worker node waits').toHaveCount(1);
 
-  const agentNodes = await invoke<{ agents: { sessionId: string; origin: string; state: string }[] }>('agents_list', {});
   const sessionIds = (await status(started.swarmId)).agents.map((agent) => agent.sessionId);
-  expect(
-    agentNodes.agents.filter((node) => node.origin === 'app-started' && sessionIds.includes(node.sessionId)).map((node) => node.state).sort(),
-    'the agents module has an app-started node per agent',
-  ).toEqual(['running', 'waiting']);
-  const usage = await invoke<{ appStarted: { running: number; cap: number }; ranking: { subject: { kind: string; sessionId?: string } }[] }>('usage_state', {});
-  expect(usage.appStarted, 'the usage view counts the app-started agents against the cap').toEqual({ running: 2, cap: 2 });
-  expect(
-    usage.ranking.some((entry) => entry.subject.kind === 'session' && entry.subject.sessionId === sessionIds[0]),
-    'the usage ranking lists the worker from its token usage',
-  ).toBe(true);
+  await expect
+    .poll(async () => {
+      const { agents } = await invoke<{ agents: { sessionId: string; origin: string; state: string }[] }>('agents_list', {});
+      return agents.filter((node) => node.origin === 'app-started' && sessionIds.includes(node.sessionId)).map((node) => node.state).sort();
+    }, 'the agents module has an app-started node per agent')
+    .toEqual(['running', 'waiting']);
+  const usage = () => invoke<{ appStarted: { running: number; cap: number }; ranking: { subject: { kind: string; sessionId?: string } }[] }>('usage_state', {});
+  await expect.poll(async () => (await usage()).appStarted, 'the usage view counts the app-started agents against the cap').toEqual({ running: 2, cap: 2 });
+  await expect
+    .poll(async () => (await usage()).ranking.some((entry) => entry.subject.kind === 'session' && entry.subject.sessionId === sessionIds[0]), 'the usage ranking lists the worker from its token usage')
+    .toBe(true);
 
   const second = await invoke<{ swarmId: string }>('swarm_start', {
     parentFolderId: project.id,
@@ -157,13 +142,14 @@ test('a swarm started over MCP runs on the stream-json runtime, waits for an inb
   await expect.poll(async () => (await status(started.swarmId)).agents[0]?.state, { message: 'the worker continued and finished' }).toBe('done');
   await expect.poll(async () => (await status(second.swarmId)).agents[0]?.state, { message: 'the freed slot runs the queued agent' }).toBe('done');
   const worker = (await status(started.swarmId)).agents[0]!;
-  const workerNode = (await invoke<{ agents: { sessionId: string; costUsd?: number }[] }>('agents_list', {})).agents.find((node) => node.sessionId === worker.sessionId);
   expect(worker.spend.reportedUsd, 'the swarm ledger has the cost the agent reported').toBeGreaterThan(0);
-  expect(workerNode?.costUsd, 'the agent node shows the cost the CLI reported, as the swarm ledger does').toBeCloseTo(worker.spend.reportedUsd, 6);
+  const nodeCost = async () => (await invoke<{ agents: { sessionId: string; costUsd?: number }[] }>('agents_list', {})).agents.find((node) => node.sessionId === worker.sessionId)?.costUsd;
+  await expect.poll(nodeCost, 'the agent node shows the cost the CLI reported, as the swarm ledger does').toBeCloseTo(worker.spend.reportedUsd, 6);
 
   const stopped = await client.callTool({ name: 'swarm_stop', arguments: { swarmId: started.swarmId } });
   expect(stopped.isError, 'swarm_stop is accepted').toBeFalsy();
-  await expect.poll(async () => (await status(started.swarmId)).state, { message: 'the group is stopped' }).toBe('stopped');
-  expect((await status(started.swarmId)).agents.map((agent) => agent.state), 'the running helper is stopped, the finished worker stays done').toEqual(['done', 'stopped']);
+  const stoppedStatus = await status(started.swarmId);
+  expect(stoppedStatus.state, 'the group is stopped').toBe('stopped');
+  expect(stoppedStatus.agents.map((agent) => agent.state), 'the running helper is stopped, the finished worker stays done').toEqual(['done', 'stopped']);
   await expect(page.getByTestId('swarm-cap'), 'no agent holds a slot any more').toHaveText('0 of 2 agents running');
 });

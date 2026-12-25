@@ -63,8 +63,8 @@ async function launch(initial: FakeCoordInitial = {}, withPane = true): Promise<
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(1600, 1000));
   if (!withPane) return;
   writeLayout();
-  await page.waitForTimeout(300);
-  await page.evaluate(() => (globalThis as unknown as { api: RendererApi }).api.invoke('layout_switch', { layoutId: 'coord-e2e' }));
+  const switched = await page.evaluate(() => (globalThis as unknown as { api: RendererApi }).api.invoke('layout_switch', { layoutId: 'coord-e2e' }));
+  expect(switched, 'the app reads the layout file').toMatchObject({ ok: true });
   await expect(id('coord-pane'), 'the Resources pane is shown').toBeVisible();
 }
 

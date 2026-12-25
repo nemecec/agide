@@ -93,10 +93,10 @@ async function createFolder(title: string): Promise<string> {
   return folder.id;
 }
 
-/** Types the text and presses Enter until the bar has run what it shows: an Enter within the guard time of a preview is ignored. */
+/** Presses Enter until the bar has run what it shows: an Enter within the guard time of a preview is ignored. The bar closes when it runs, and an Enter after that would act elsewhere. */
 async function runPreview(done: () => Promise<void>): Promise<void> {
   await expect(async () => {
-    await page.keyboard.press('Enter');
+    if (await bar().isVisible()) await page.keyboard.press('Enter');
     await done();
   }, 'Enter runs the preview once the guard time has passed').toPass({ timeout: 10_000 });
 }
@@ -317,7 +317,14 @@ test('closes on Escape while the model run goes on, and a later answer opens not
 test.describe('in a browser tab', () => {
   type PageKey = { key: string; meta: boolean; ctrl: boolean; shift: boolean };
 
-  async function openTab(): Promise<void> {
+  /** The width of each native view that is visible in the app window; a view that no pane shows sits in another window. */
+  const placedWidths = (): Promise<number[]> =>
+    (app as ElectronApplication).evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.getURL().startsWith('file:'));
+      return (window?.contentView.children ?? []).filter((view) => view.getVisible()).map((view) => view.getBounds().width);
+    });
+
+  async function openTab(): Promise<string> {
     await launch();
     const folderId = await createFolder('Tabs');
     const { leafId } = await invoke<{ leafId: string }>('browser_new_tab', { folderId, url: `${origin}/keys` });
@@ -325,6 +332,8 @@ test.describe('in a browser tab', () => {
     await expect
       .poll(() => (app as ElectronApplication).evaluate(({ webContents }, prefix) => webContents.getAllWebContents().some((contents) => contents.getURL().startsWith(prefix) && !contents.isLoading()), origin), { message: 'the tab loaded the fixture page' })
       .toBe(true);
+    // The keyboard of a view that is not in the app window is no keyboard of that window: neither takes it from the other.
+    await expect.poll(async () => (await placedWidths()).length, { message: 'the view of the tab is visible in the app window' }).toBe(1);
     // Records the focus and blur of the window's contents and the tab's contents: isFocused() is false for both in a window that is never shown, and in a shown window the harness does not make the app the active one.
     await (app as ElectronApplication).evaluate(({ BrowserWindow, webContents }, prefix) => {
       const log: string[] = [];
@@ -336,6 +345,7 @@ test.describe('in a browser tab', () => {
         window?.webContents.on(event as 'focus', () => log.push(`window ${event}`));
       }
     }, origin);
+    return leafId;
   }
 
   const focusLog = (): Promise<string[]> => (app as ElectronApplication).evaluate(() => (globalThis as unknown as { __focusLog: string[] }).__focusLog.slice());
@@ -363,14 +373,46 @@ test.describe('in a browser tab', () => {
     await sendToTab(['meta']);
     await expect(bar(), 'the bar shows').toBeVisible();
     await expect(field(), 'the field has the keyboard').toBeFocused();
-    await expect
-      .poll(async () => (await focusLog()).filter((entry) => entry.endsWith(' focus')), { message: 'the tab had the keyboard, then the window\'s contents took it' })
-      .toEqual(['tab focus', 'window focus']);
+    await expect.poll(focusLog, { message: 'the tab had the keyboard, then the window\'s contents took it' }).toEqual(['tab focus', 'tab blur', 'window focus']);
     expect(await pageKeys(), 'the page recorded no key').toEqual([]);
     await page.keyboard.press('Escape');
     await expect(bar(), 'closed').toBeHidden();
-    await expect.poll(async () => (await focusLog()).at(-1), { message: 'the host gave the keyboard back to the tab (browser_view_focus)' }).toBe('tab focus');
+    await expect
+      .poll(focusLog, { message: 'the host gave the keyboard back to the tab (browser_view_focus)' })
+      .toEqual(['tab focus', 'tab blur', 'window focus', 'window blur', 'tab focus']);
   });
+
+  test('the tab has the keyboard after the bar switched the layout, which rebuilds the pane of the tab', async () => {
+    await openTab();
+    const before = await placedWidths();
+    await sendToTab(['meta']);
+    await expect(field(), 'the field has the keyboard').toBeFocused();
+    await field().fill('switch to the pair layout');
+    await page.keyboard.press('Enter');
+    await expect(status(), 'the preview of the model answer').toContainText('Switch to the Pair layout');
+    await runPreview(async () => expect(layoutSwitcher(), 'the layout switched').toContainText('Pair', { timeout: 400 }));
+    await expect
+      .poll(async () => (await placedWidths()).filter((width) => !before.includes(width)).length, { message: 'the view of the tab is in the pane of the new layout, which is narrower' })
+      .toBe(1);
+    await expect.poll(async () => (await focusLog()).at(-1), { message: 'the tab has the keyboard in the new layout' }).toBe('tab focus');
+  });
+
+  for (const { title, clicks, end } of [
+    { title: 'a tab that no slot shows has the keyboard once a slot shows it', clicks: false, end: ['window blur', 'tab focus'] },
+    { title: 'a click in the window keeps the keyboard there when a slot shows the tab afterwards', clicks: true, end: [] },
+  ])
+    test(title, async () => {
+      const leafId = await openTab();
+      await (app as ElectronApplication).evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.getURL().startsWith('file:'))?.webContents.focus());
+      await expect.poll(focusLog, { message: 'the contents of the window have the keyboard' }).toEqual(['window focus']);
+      await invoke('browser_view_place', { leafId, bounds: { x: 0, y: 0, width: 0, height: 0 }, visible: false });
+      await invoke('browser_view_focus', { leafId });
+      if (clicks) await page.getByRole('textbox', { name: 'Filter', exact: true }).click();
+      expect(await focusLog(), 'the window tells of no focus, because it has the keyboard already').toEqual(['window focus']);
+      await invoke('browser_view_place', { leafId, bounds: { x: 300, y: 100, width: 400, height: 300 }, visible: true });
+      expect(await placedWidths(), 'the view of the tab is in the slot').toEqual([400]);
+      await expect.poll(focusLog, { message: 'who got the keyboard after the slot showed the tab' }).toEqual(['window focus', ...end]);
+    });
 
   test('passes Cmd+Shift+T and Ctrl+T through to the page and opens no bar', async () => {
     await openTab();

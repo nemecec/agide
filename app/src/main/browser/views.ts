@@ -41,7 +41,11 @@ export interface BrowserViews extends TabRuntime {
   clearSiteData(service: ServiceId): Promise<void>;
   openDevTools(leafId: string): void;
   zoom(leafId: string, factor: number): void;
-  /** The tab is the one the user last clicked or focused; tools reveal tabs without taking keyboard focus. */
+  /**
+   * Gives the keyboard to the tab, which is the one the user last clicked or focused; tools reveal tabs without taking keyboard
+   * focus. A tab that no slot shows, or that an overlay hides, gets it when it shows a short time later and the user went nowhere
+   * else. Another window that the user is in keeps the keyboard.
+   */
   focus(leafId: string): void;
   /** True while an acting call runs or ended less than 2 s ago, so a download that starts is cancelled. */
   setActingProbe(probe: (leafId: string) => boolean): void;

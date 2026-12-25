@@ -51,6 +51,8 @@ interface SurfaceTypeInfo {
 }
 
 const ROOT_ENTRY: TreeNode = { kind: 'folder', id: ROOT_ID, parentId: null, title: '', order: 0 };
+/** How long after its focus event a move of a node counts as one that the event announced. */
+export const MOVE_WAIT_MS = 2000;
 const INDENT = 14;
 const ROW_INSET = 4;
 /** Disclosure slot, icon slot and the two gaps between them and the title. */
@@ -67,7 +69,7 @@ interface TreePaneProps {
   /** The nodes from `useTreeNodes`. */
   readonly nodes: readonly TreeNode[];
   readonly loaded: boolean;
-  /** Called with the node whose surface the window should show: on click, on `ui.focus_node` and for a new session. */
+  /** Called with the node whose surface the window should show: on click and for a new session. */
   readonly onOpen: (nodeId: NodeId) => void;
 }
 
@@ -91,6 +93,8 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const pendingRename = useRef<RenameRequest | null>(null);
+  /** The node of the latest `ui.focus_node` event and the tree at that time, until the next tree that holds the node. */
+  const pendingFocus = useRef<{ readonly id: NodeId; readonly index: TreeIndex; readonly at: number } | null>(null);
   const { showFinished } = useAgentsView();
 
   useEffect(() => {
@@ -183,17 +187,6 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
     [startRenaming],
   );
 
-  useLayoutEffect(() => {
-    tree.rebuildTree();
-    const items = tree.getItems();
-    if (!items.some(item => item.isFocused())) items[0]?.setFocused();
-    const request = pendingRename.current;
-    if (request && index.byId.has(request.id)) {
-      pendingRename.current = null;
-      startRenaming(request);
-    }
-  }, [tree, index, children, expansion.state.expandedItems, startRenaming]);
-
   const expandPath = useCallback((folderId: NodeId | null) => {
     for (let id = folderId; id !== null; id = indexRef.current.byId.get(id)?.parentId ?? null) {
       const folder = tree.getItemInstance(id);
@@ -201,19 +194,41 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
     }
   }, [tree]);
 
+  /** A node that is asked for shows: the folders above it open. */
+  const revealNode = useCallback((id: NodeId) => {
+    expandPath(indexRef.current.byId.get(id)?.parentId ?? null);
+    tree.getItemInstance(id).setFocused();
+  }, [tree, expandPath]);
+
+  useLayoutEffect(() => {
+    tree.rebuildTree();
+    const items = tree.getItems();
+    if (!items.some(item => item.isFocused())) items[0]?.setFocused();
+    const asked = pendingFocus.current;
+    if (asked !== null && asked.index !== index && index.byId.has(asked.id)) {
+      pendingFocus.current = null;
+      const before = asked.index.byId.get(asked.id);
+      const moved = before !== undefined && index.byId.get(asked.id)?.parentId !== before.parentId;
+      if (before === undefined || (moved && Date.now() - asked.at < MOVE_WAIT_MS)) revealNode(asked.id);
+    }
+    const request = pendingRename.current;
+    if (request && index.byId.has(request.id)) {
+      pendingRename.current = null;
+      startRenaming(request);
+    }
+  }, [tree, index, children, expansion.state.expandedItems, startRenaming, revealNode]);
+
   useEffect(
     () =>
       api().subscribe((event) => {
         if (event.type !== 'ui.focus_node') return;
         if (filter.snapshot().active && !tree.getItems().some(item => item.getId() === event.nodeId)) clearForAction();
-        // A node that is asked for shows: the folders above it open.
-        expandPath(indexRef.current.byId.get(event.nodeId)?.parentId ?? null);
-        const item = tree.getItemInstance(event.nodeId);
-        item.setFocused();
+        // The event of a new or moved node can come before the answer that brings the node to its place in the tree.
+        pendingFocus.current = { id: event.nodeId, index: indexRef.current, at: Date.now() };
+        revealNode(event.nodeId);
         tree.setSelectedItems([event.nodeId]);
-        onOpen(event.nodeId);
       }),
-    [tree, onOpen, filter, clearForAction, expandPath],
+    [tree, filter, clearForAction, revealNode],
   );
 
   const parentFor = (target: ItemInstance<TreeNode> | null): NodeId | null => {

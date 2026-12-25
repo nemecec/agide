@@ -30,6 +30,8 @@ test.beforeEach(async () => {
   });
   page = await app.firstWindow();
   await expect(page.getByRole('tree', { name: 'Task tree' }), 'the window rendered').toBeVisible();
+  // The setup focuses its login step when its checks have run; a click on another step before that would lose the focus to it.
+  await expect(leaf('Sign in to Claude'), 'the login leaf is focused first').toHaveAttribute('aria-selected', 'true');
 });
 
 test.afterEach(async () => {
@@ -148,6 +150,7 @@ test('a dismissed reminder keeps its leaf, and the leaf shows the step as skippe
 
 test('Skip this step dismisses the reminder and the app menu command recreates what was removed', async () => {
   await leaf('Choose an ssh key').click();
+  await expect(page.getByRole('heading', { name: 'Choose an ssh key' }), 'the view of the step shows: every step has a skip button').toBeVisible();
   await page.getByTestId('setup-skip').click();
   await expect(page.getByTestId('setup-state'), 'the step is skipped').toHaveText('Skipped');
   expect(await openReminders(), 'the reminder is gone').not.toContain('Choose an ssh key');

@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { VIEW_DELAY_MS } from '../src/core/inbox/ViewTracker';
 import type { RendererApi } from '../src/shared/ipc';
+import { holdMainTimers } from './mainTimers';
 import { connectAsSession as connectWithLaunch, recordedLaunches } from './sessionMcp';
 import { removeTrees } from '../src/core/fixtures/tempTrees';
 
@@ -163,6 +165,8 @@ test('peeks at the linked session read only, and viewing it resolves its status 
   await hook(sessionId, 'Stop', { last_assistant_message: 'Should I continue with the migration?' });
   await expect(rows(), 'a stop item that asks a question').toHaveCount(1);
   await rows().first().click();
+  // The card goes with its item once the session counts as viewed, so that moment waits until the card has been seen.
+  const viewing = await holdMainTimers(app!, VIEW_DELAY_MS, VIEW_DELAY_MS);
   await page.getByTestId('inbox-peek-open').click();
   const peek = page.getByTestId('inbox-peek');
   await expect(peek, 'the peek opens beside the card').toBeVisible();
@@ -170,7 +174,10 @@ test('peeks at the linked session read only, and viewing it resolves its status 
   await expect(peek.locator('.xterm-rows'), 'the peek shows the session output').toContainText('fake-claude-hooks ready');
   await expect(page.getByTestId('inbox-peek-status'), 'the session status shows').toHaveAttribute('data-status', 'idle');
   await expect(page.getByTestId('inbox-peek-host').locator('textarea.xterm-helper-textarea'), 'the peek takes no keyboard input').toHaveAttribute('tabindex', '-1');
-  await expect(rows(), 'two seconds in view resolve the status item').toHaveCount(0, { timeout: 8000 });
+  await expect.poll(viewing.delays, { message: 'the session counts as viewed after two seconds in view' }).toEqual([2000]);
+  await expect(rows(), 'the status item is open until then').toHaveCount(1);
+  await viewing.run();
+  await expect(rows(), 'two seconds in view resolve the status item').toHaveCount(0);
   await page.getByTestId('inbox-peek-back').click();
   await expect(peek, 'Back to message closes the peek').toHaveCount(0);
 });
@@ -252,12 +259,15 @@ test('opens the inbox of one folder from the folder menu and shows that folder o
   await expect(scoped.getByTestId('inbox-row'), 'the folder has one item').toHaveCount(1);
   await expect(scoped.getByTestId('inbox-row').first(), 'the item of the folder').toContainText('npm test');
 
-  await openFromMenu();
-  await expect(page.locator('[data-pane-tab]', { hasText: 'Inbox: Billing' }), 'a second request reuses the pane').toHaveCount(1);
-
   await page.locator('[data-pane-tab="inbox"]').click();
   const whole = shownInbox().filter({ hasNot: page.getByTestId('inbox-scope') });
   await expect(whole.getByTestId('inbox-row'), 'the unscoped inbox lists both folders').toHaveCount(2);
+  const frontInbox = async () => JSON.stringify((await invoke<{ layout: { arrangement: unknown } }>('layout_get')).layout.arrangement).includes('"active":"inbox"');
+  await expect.poll(frontInbox, { message: 'the layout holds the tab that the user brought to the front' }).toBe(true);
+
+  await openFromMenu();
+  await expect(scoped, 'a second request brings the pane to the front').toHaveCount(1);
+  await expect(page.locator('[data-pane-tab]', { hasText: 'Inbox: Billing' }), 'the second request reuses the pane of the folder').toHaveCount(1);
 });
 
 test('opens the item of a notification when the notification is clicked', async () => {

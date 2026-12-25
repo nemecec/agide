@@ -105,6 +105,26 @@ describe('openAllInbox', () => {
     expect(fake.invoke, 'patch with the read revision').toHaveBeenCalledWith('layout_apply', expect.objectContaining({ layoutId: 'default', expectedRevision: 3 }));
   });
 
+  it('returns the pane that another change added between the read and the apply', async () => {
+    const views = [noInbox(), { ...layout({ 'inbox-x': pane('agide/inbox') }, ['main', 'inbox-x']), layoutId: 'default', revision: 4 }];
+    delete (views[1]!.layout.instances as Record<string, unknown>)['inbox'];
+    let revision = 3;
+    const fake = installFakeApi({
+      layout_get: () => views[revision - 3],
+      layout_apply: (input: unknown) => {
+        if ((input as { expectedRevision: number }).expectedRevision === 4) return {};
+        revision = 4;
+        return { ok: false, error: { code: 'invalid_input', message: 'the layout is at revision 4', details: { currentRevision: 4 } } };
+      },
+    });
+    expect(await openAllInbox(), 'the instance id of the pane in the layout').toEqual({ instanceId: 'inbox-x' });
+    expect(fake.invoke, 'the pane comes to the front and none is added').toHaveBeenLastCalledWith('layout_apply', {
+      layoutId: 'default',
+      expectedRevision: 4,
+      patch: [{ op: 'replace', path: '/arrangement/children/1/tabs/active', value: 'inbox-x' }],
+    });
+  });
+
   it('returns the message of a failure', async () => {
     installFakeApi({ layout_get: { ok: false, error: { code: 'failed', message: 'No layout' } } });
     expect(await openAllInbox(), 'read failure').toEqual({ message: 'No layout' });

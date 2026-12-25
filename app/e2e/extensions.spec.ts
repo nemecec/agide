@@ -12,6 +12,7 @@ import type { InboxItem } from '../src/core/inbox/types';
 import type { TreeNode } from '../src/core/tree/types';
 import { profilePaths } from '../src/core/profile/paths';
 import type { RendererApi } from '../src/shared/ipc';
+import { openExtensionPopup } from './extensionPopup';
 import { fakeGhEnvironment } from './fakeTools';
 import { buildFixtureExtension } from './fixtures/extensions/fixtureExtension';
 
@@ -132,21 +133,7 @@ async function state(page: Page, extensionId: string): Promise<ExtensionStatus |
 async function openPopup(page: Page, extensionId: string): Promise<Page> {
   const app = running as ElectronApplication;
   const contentsId = await app.evaluate(({ webContents }, prefix) => webContents.getAllWebContents().find((contents) => contents.getURL().startsWith(prefix))?.id ?? -1, origin);
-  await page.evaluate(
-    ([id, tabId]) =>
-      (globalThis as unknown as { browserAction: { activate(partition: string, details: unknown): Promise<void> } }).browserAction.activate('persist:web', {
-        eventType: 'click',
-        extensionId: id,
-        tabId,
-        anchorRect: { x: 0, y: 0, width: 16, height: 16 },
-      }),
-    [extensionId, contentsId] as const,
-  );
-  // The window exists before it shows the extension's address, so the address is read until it does.
-  const prefix = `chrome-extension://${extensionId}/`;
-  let found: Page | undefined;
-  await expect.poll(() => (found = app.windows().find((candidate) => candidate.url().startsWith(prefix))) !== undefined, { message: 'the popup opened' }).toBe(true);
-  return found as Page;
+  return openExtensionPopup(app, page, extensionId, contentsId);
 }
 
 test('runs the fixture in web: the content script, the toolbar action, the popup as a child of the app window, Escape', async () => {

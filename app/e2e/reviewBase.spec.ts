@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
@@ -6,6 +6,7 @@ import { parsedRun } from '../src/core/review/fakes/fakeBase';
 import { sha256Of } from '../src/core/review/fakes/fixtures';
 import type { FailureSets, TestFailure, TestRef, TestRunSummary } from '../src/core/review/reports/types';
 import type { RendererApi } from '../src/shared/ipc';
+import { showTestLayout, writeTestLayout } from './testLayout';
 import { attachReviewBackend, createReviewBackend, type ReviewBackend } from './reviewBackend';
 import { removeTrees } from '../src/core/fixtures/tempTrees';
 
@@ -24,20 +25,6 @@ const KNOWN = 'rejects an empty name';
 const FLAKY = 'reconnects after a drop';
 const MARKUP = '<img src=x onerror="globalThis.agideInjected = true">';
 
-function writeLayout(): void {
-  const pane = (type: string, config: object = {}) => ({ type, version: '^1', configVersion: 1, config });
-  const document = {
-    schemaVersion: 1,
-    revision: 1,
-    id: 'review-base-e2e',
-    title: 'review-base-e2e',
-    instances: { tree: pane('agide/tree'), main: { ...pane('agide/surface-host', { emptyText: 'Open a session or tab from the tree' }), bindings: { node: { context: 'node.current' } } }, inbox: pane('agide/inbox') },
-    arrangement: { split: 'row', children: [{ size: 1, tabs: { panes: ['tree'], active: 'tree' } }, { size: 3, tabs: { panes: ['main', 'inbox'], active: 'main' } }] },
-  };
-  mkdirSync(join(userData, 'layouts'), { recursive: true });
-  writeFileSync(join(userData, 'layouts', 'review-base-e2e.json'), JSON.stringify(document));
-}
-
 const invoke = <T = unknown>(command: string, input: unknown = {}): Promise<{ ok: boolean; value: T }> =>
   page.evaluate(([name, payload]) => (globalThis as unknown as { api: RendererApi }).api.invoke(name as string, payload) as Promise<{ ok: boolean; value: never }>, [command, input] as const);
 
@@ -45,7 +32,7 @@ test.beforeEach(async () => {
   userData = mkdtempSync(join(tmpdir(), 'agide-review-base-'));
   workdir = mkdtempSync(join(tmpdir(), 'agide-review-base-cwd-'));
   backend = await createReviewBackend({ repoPath: workdir });
-  writeLayout();
+  writeTestLayout(userData, 'review-base-e2e');
   app = await electron.launch({ args: [MAIN], env: { ...process.env, AGIDE_HIDDEN: '1', AGIDE_USER_DATA: userData, AGIDE_SESSION_CWD: workdir, AGIDE_CLAUDE_BIN: FAKE } });
   page = await app.firstWindow();
   violations = [];
@@ -55,8 +42,7 @@ test.beforeEach(async () => {
   });
   await expect(page.getByRole('tree', { name: 'Task tree' }), 'the window rendered').toBeVisible();
   await attachReviewBackend(page, backend);
-  await expect.poll(async () => (await invoke('layout_switch', { layoutId: 'review-base-e2e' })).ok, 'the layout of the test is found').toBe(true);
-  await expect(page.getByRole('tab', { name: 'Inbox' }), 'the inbox tab is shown').toBeVisible();
+  await showTestLayout(page, 'review-base-e2e');
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(1800, 1100));
 });
 

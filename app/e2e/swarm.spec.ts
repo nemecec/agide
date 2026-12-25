@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import type { RendererApi } from '../src/shared/ipc';
+import { showTestLayout, writeTestLayout } from './testLayout';
 import { removeTrees } from '../src/core/fixtures/tempTrees';
 
 const MAIN = join(import.meta.dirname, '..', 'out', 'main', 'index.js');
@@ -13,24 +14,10 @@ let workdir: string;
 let app: ElectronApplication | undefined;
 let page: Page;
 
-/** A layout with the tree, the main surface and the inbox, so the tree stays visible beside the inbox tab. */
-function writeLayout(): void {
-  const pane = (type: string, config: object = {}) => ({ type, version: '^1', configVersion: 1, config });
-  const document = {
-    schemaVersion: 1,
-    revision: 1,
-    id: 'swarm-e2e',
-    title: 'swarm-e2e',
-    instances: { tree: pane('agide/tree'), main: { ...pane('agide/surface-host', { emptyText: 'Open a session or tab from the tree' }), bindings: { node: { context: 'node.current' } } }, inbox: pane('agide/inbox') },
-    arrangement: { split: 'row', children: [{ size: 1, tabs: { panes: ['tree'], active: 'tree' } }, { size: 3, tabs: { panes: ['main', 'inbox'], active: 'main' } }] },
-  };
-  mkdirSync(join(userData, 'layouts'), { recursive: true });
-  writeFileSync(join(userData, 'layouts', 'swarm-e2e.json'), JSON.stringify(document));
-}
-
 test.beforeEach(async () => {
   userData = mkdtempSync(join(tmpdir(), 'agide-swarm-'));
   workdir = mkdtempSync(join(tmpdir(), 'agide-swarm-cwd-'));
+  writeTestLayout(userData, 'swarm-e2e');
   app = await electron.launch({ args: [MAIN], env: { ...process.env, AGIDE_HIDDEN: '1', AGIDE_USER_DATA: userData, AGIDE_SESSION_CWD: workdir, AGIDE_TASK_BASE: join(workdir, 'agide'), AGIDE_CLAUDE_BIN: FAKE, FAKE_CLAUDE_STATE: join(userData, 'fake-state'), FAKE_CLAUDE_RECORD: join(userData, 'launches.jsonl') } });
   page = await app.firstWindow();
   await expect(page.getByRole('tree', { name: 'Task tree' }), 'the window rendered').toBeVisible();
@@ -71,12 +58,23 @@ async function ensureExpanded(title: string): Promise<void> {
   await expect(row, `${title} is expanded`).toHaveAttribute('aria-expanded', 'true');
 }
 
+/**
+ * Waits until the window shows the pane of the started swarm. The app adds the pane after the dialog has closed, which builds the
+ * dock again: the pane takes the front of its tab group and the tree starts with closed folders.
+ */
+async function swarmPaneOpened(goal: string | RegExp = /./): Promise<void> {
+  await expect(page.getByTestId('swarm-goal'), 'the window opens the pane of the started swarm').toHaveText(goal);
+}
+
+/** The active tab of the group that holds the main surface, as the saved layout has it. */
+async function activeMainTab(): Promise<string | undefined> {
+  const { layout } = await invoke<{ layout: { arrangement: { children: { tabs: { panes: string[]; active?: string } }[] } } }>('layout_get');
+  return layout.arrangement.children.find((child) => child.tabs.panes.includes('main'))?.tabs.active;
+}
+
 test('starts a swarm from the dialog, answers an approval from the inbox card and stops the group', async () => {
   const project = await invoke<{ id: string }>('ui_create_folder', { title: 'Project' });
-  writeLayout();
-  await page.waitForTimeout(500);
-  await invoke('layout_switch', { layoutId: 'swarm-e2e' });
-  await expect(page.getByRole('tab', { name: 'Inbox' }), 'the inbox tab is shown').toBeVisible();
+  await showTestLayout(page, 'swarm-e2e');
 
   await page.getByRole('treeitem', { name: 'Project', exact: true }).click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'New swarm…', exact: true }).click();
@@ -94,6 +92,7 @@ test('starts a swarm from the dialog, answers an approval from the inbox card an
   await expect(page.getByTestId('swarm-agent-name-2'), 'the JSON reached the form').toHaveValue('review');
   await page.getByTestId('swarm-start').click();
   await expect(dialog, 'the dialog closes after the start').toBeHidden();
+  await swarmPaneOpened(GOAL);
 
   await ensureExpanded('Project');
   await expect(page.getByTestId('swarm-chip'), 'the swarm folder shows its state word').toHaveText('running');
@@ -104,9 +103,16 @@ test('starts a swarm from the dialog, answers an approval from the inbox card an
   await expect(page.getByTestId('swarm-cap'), 'two agents hold a slot of the cap').toHaveText('2 of 4 agents running');
   await expect(page.getByTestId('swarm-waiting'), 'the swarm row marks the waiting agent').toBeVisible();
 
+  await page.getByRole('tab', { name: 'Inbox' }).click();
+  await expect(page.getByTestId('swarm-goal'), 'the inbox is in front of the swarm pane').toHaveCount(0);
+  // The dock saves a change of its tabs after a moment, and Results plans its change on the saved layout.
+  await expect.poll(activeMainTab, 'the saved layout has the inbox in front').toBe('inbox');
   await page.getByRole('treeitem', { name: new RegExp(`^${GOAL}`) }).first().click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Results', exact: true }).click();
-  await expect(page.getByTestId('swarm-goal'), 'the swarm pane opens').toHaveText(GOAL);
+  await expect(page.getByTestId('swarm-goal'), 'Results brings the swarm pane to the front').toHaveText(GOAL);
+  // The change of the layout builds the dock again, and the tree starts with closed folders.
+  await ensureExpanded('Project');
+  await ensureExpanded(GOAL);
   await expect(page.getByTestId('swarm-agent-row'), 'the pane lists the agents').toHaveCount(3);
   await expect(page.locator('[data-testid="swarm-agent-row"][data-agent="review"]'), 'the reviewer waits for the earlier stage').toHaveAttribute('data-state', 'queued');
   await expect(page.getByTestId('budget-meter-label'), 'the budget says it is list-price equivalent').toContainText('list-price equivalent, not billed');
@@ -137,15 +143,14 @@ test('starts a swarm from the dialog, answers an approval from the inbox card an
 
 test('answers a deny from the inbox card for a swarm started from a template', async () => {
   await invoke('ui_create_folder', { title: 'Project' });
-  writeLayout();
-  await page.waitForTimeout(500);
-  await invoke('layout_switch', { layoutId: 'swarm-e2e' });
+  await showTestLayout(page, 'swarm-e2e');
   await page.getByRole('treeitem', { name: 'Project', exact: true }).click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'New swarm…', exact: true }).click();
   await page.getByTestId('swarm-template').click();
   await page.getByRole('option', { name: 'Research, no repository' }).click();
   await page.getByTestId('swarm-start').click();
   await expect(page.getByTestId('start-swarm-dialog'), 'the template starts as it is').toBeHidden();
+  await swarmPaneOpened();
 
   const started = await invoke<{ swarms: { id: string }[] }>('swarm_list', {});
   expect(started.swarms, 'one swarm runs').toHaveLength(1);

@@ -56,8 +56,8 @@ async function start(runState: 'done' | 'running' = 'done'): Promise<FilesBacken
   backend = createFilesBackend({ files: FILES, runState });
   await attachFilesBackend(page, backend);
   writeLayout(backend.root);
-  await page.waitForTimeout(500);
-  await page.evaluate(() => (globalThis as unknown as { api: RendererApi }).api.invoke('layout_switch', { layoutId: 'files-e2e' }));
+  const switched = await page.evaluate(() => (globalThis as unknown as { api: RendererApi }).api.invoke('layout_switch', { layoutId: 'files-e2e' }));
+  expect(switched, 'the app reads the layout file').toMatchObject({ ok: true });
   await expect(page.getByTestId('file-pane'), 'the file pane is shown').toBeVisible();
   return backend;
 }

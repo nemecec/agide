@@ -1,5 +1,5 @@
 import type { ArrangementNode } from '../../../core/blocks/layout';
-import { api } from '../../api';
+import { changeLayout } from '../../layout/changeLayout';
 import type { LayoutViewState } from '../../layout/useLayoutState';
 
 const SWARM_PANE = 'agide/swarm';
@@ -57,11 +57,6 @@ export const planOpenSwarmPane = (view: Pick<LayoutViewState, 'layout'>, swarmId
   planOpenPane(view, { type: SWARM_PANE, config: { swarmId }, idPrefix: 'swarm', matches: (instance) => instance.config?.['swarmId'] === swarmId });
 
 /** Shows the swarm pane in the window's layout; resolves with a failure message, or undefined. */
-export async function openSwarmPane(swarmId: string): Promise<string | undefined> {
-  const view = await api().invoke<LayoutViewState>('layout_get');
-  if (!view.ok) return view.error.message;
-  const patch = planOpenSwarmPane(view.value, swarmId);
-  if (patch === undefined) return 'The layout has no place for the swarm pane.';
-  const applied = await api().invoke('layout_apply', { layoutId: view.value.layoutId, expectedRevision: view.value.revision, patch });
-  return applied.ok ? undefined : applied.error.message;
+export function openSwarmPane(swarmId: string): Promise<string | undefined> {
+  return changeLayout((view) => planOpenSwarmPane(view, swarmId), 'The layout has no place for the swarm pane.');
 }

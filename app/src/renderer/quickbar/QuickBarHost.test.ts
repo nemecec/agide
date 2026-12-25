@@ -103,6 +103,17 @@ const pressEscape = async (): Promise<void> => {
   press({ key: 'Escape' }, field());
   await settle();
 };
+/** A press of the mouse on a terminal of the window, which takes the keyboard. */
+function pressTerminal(): HTMLElement {
+  const terminal = document.createElement('textarea');
+  document.body.append(terminal);
+  extras.push(terminal);
+  act(() => {
+    terminal.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }));
+    terminal.focus();
+  });
+  return terminal;
+}
 const callsOf = (id: string): unknown[] => fake.invoke.mock.calls.filter(([commandId]) => commandId === id).map(([, input]) => input);
 
 /** Types the text and lets the local check run, as a user who stops typing. */
@@ -526,6 +537,36 @@ describe('closing and the keyboard', () => {
     await advance(10);
     expect(callsOf('browser_view_focus'), 'the view does not take the keyboard from the new opening').toEqual([]);
   });
+
+  it('does not give the view the keyboard when the user pressed on a terminal before the views were back', async () => {
+    let hold = true;
+    const resumes: ((value: unknown) => void)[] = [];
+    await mount({ browser_views_resume: () => (hold ? new Promise((resolve) => resumes.push(resolve)) : {}) });
+    await act(async () => fake.emit({ type: 'quickbar.open', leafId: 'tab-a' }));
+    await pressEscape();
+    await advance(10);
+    pressTerminal();
+    hold = false;
+    await act(async () => resumes.splice(0).forEach((resume) => resume({})));
+    await advance(10);
+    expect(callsOf('browser_view_focus'), 'the view does not take the keyboard from the terminal').toEqual([]);
+  });
+
+  it('leaves the keyboard on a terminal that the user pressed on before the answer that the tab is gone', async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    await mount({ browser_view_focus: () => new Promise((resolve) => (answer = resolve)) });
+    const button = document.createElement('button');
+    document.body.append(button);
+    extras.push(button);
+    button.focus();
+    await act(async () => fake.emit({ type: 'quickbar.open', leafId: 'tab-gone' }));
+    await pressEscape();
+    await advance(10);
+    const terminal = pressTerminal();
+    await act(async () => answer({ ok: false, error: { code: 'not_found', message: 'gone' } }));
+    await advance(10);
+    expect(document.activeElement, 'the element that the bar came from does not take the keyboard from the terminal').toBe(terminal);
+  });
 });
 
 describe('the Enter that ran an action', () => {
@@ -733,6 +774,14 @@ describe('the Enter that ran an action', () => {
       expect(callsOf('browser_view_focus'), 'nothing was held').toEqual([{ leafId: 'tab-a' }]);
     });
 
+    it('does not give the view the keyboard when the user pressed on a terminal while the key was down', async () => {
+      await runFromTab();
+      pressTerminal();
+      release();
+      await advance(SETTLED_MS);
+      expect(callsOf('browser_view_focus'), 'the view does not take the keyboard from the terminal').toEqual([]);
+    });
+
     it('does not give the view the keyboard when the host unmounts while the key is down', async () => {
       await runFromTab();
       await rendered?.unmount();
@@ -792,6 +841,28 @@ describe('the keyboard after a dialog that the bar opened', () => {
     const order = fake.invoke.mock.calls.map(([id]) => id).filter((id) => id === 'browser_views_resume' || id === 'browser_view_focus');
     expect(order, 'the views resume, then the view takes the keyboard').toEqual(['browser_views_resume', 'browser_view_focus']);
     expect(callsOf('browser_view_focus'), 'the tab of the opening').toEqual([{ leafId: 'tab-a' }]);
+  });
+
+  it('does not give the view the keyboard when the user pressed on a terminal after the dialog closed, before the views were back', async () => {
+    let hold = false;
+    const resumes: ((value: unknown) => void)[] = [];
+    await mountWithDialogs({ quickbar_resolve: local, browser_views_resume: () => (hold ? new Promise((resolve) => resumes.push(resolve)) : {}) });
+    await act(async () => fake.emit({ type: 'quickbar.open', leafId: 'tab-a' }));
+    await typeText('new session');
+    await advance(250);
+    pressEnter();
+    release();
+    await settle();
+    await advance(10);
+    hold = true;
+    await act(async () => closeDialog());
+    await advance(10);
+    expect(resumes, 'the views are on their way back').toHaveLength(1);
+    pressTerminal();
+    hold = false;
+    await act(async () => resumes.splice(0).forEach((resume) => resume({})));
+    await advance(10);
+    expect(callsOf('browser_view_focus'), 'the view does not take the keyboard from the terminal').toEqual([]);
   });
 
   it('leaves the keyboard of a dialog alone when it was opened from the tree and not from a bar of a tab', async () => {

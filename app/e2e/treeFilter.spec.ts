@@ -15,6 +15,7 @@ const referenceField = 'Ticket or pull request';
 let fixture: ReturnType<typeof importFixture>;
 let app: ElectronApplication | undefined;
 let page: Page;
+const leafIds = new Map<string, string>();
 
 const tree = () => page.getByRole('tree', { name: 'Task tree' });
 const item = (name: string) => tree().getByRole('treeitem', { name, exact: true });
@@ -34,6 +35,7 @@ async function expectWholeTree() {
 }
 
 test.beforeEach(async () => {
+  leafIds.clear();
   fixture = importFixture();
   app = await electron.launch({
     args: [join(import.meta.dirname, '..', 'out', 'main', 'index.js'), '--profile=default'],
@@ -49,12 +51,15 @@ test.beforeEach(async () => {
   });
   page = await app.firstWindow();
   await expect(tree()).toBeVisible();
+  // The setup folder of a new profile comes when the checks of the tools end. The focus event for its first step waits until the window has asked for the setup status too.
+  await expect(item('Set up Default')).toBeVisible();
   const sessionIds: string[] = [];
   for (const [folder, titles] of [['Alpha', ['Fix login', 'Plain chat']], ['Beta', ['Review upload']]] as const) {
     const { id } = await invoke<{ id: string }>('ui_create_folder', { title: folder });
     for (const title of titles) {
       const { sessionId, leafId } = await invoke<{ sessionId: string; leafId: string }>('session_create', { folderId: id, cwd: fixture.cwd });
       sessionIds.push(sessionId);
+      leafIds.set(title, leafId);
       await invoke('ui_rename_node', { nodeId: leafId, title });
     }
     if (await item(folder).getAttribute('aria-expanded') === 'false') await item(folder).dblclick();
@@ -95,9 +100,8 @@ async function addLabel(title: string, ref: string, relation: 'mentioned' | 'rev
 }
 
 async function expectOnly(folder: string, title: string) {
-  await expect(item(folder)).toBeVisible();
-  await expect(item(title)).toBeVisible();
-  await expect(tree().getByRole('treeitem')).toHaveCount(2);
+  await expect.poll(() => tree().getByRole('treeitem').evaluateAll(rows => rows.map(row => row.getAttribute('aria-label'))),
+    { message: 'The tree shows only the folder and its matching session' }).toEqual([folder, title]);
 }
 
 test('adds a Jira mention and a pull request review from the session menus', async () => {
@@ -116,6 +120,29 @@ test('Escape restores the open folders and the selected session after a title se
   await expectWholeTree();
   await expect(tree().getByRole('treeitem')).toHaveCount(before);
   await expect(item('Fix login')).toHaveAttribute('aria-selected', 'true');
+});
+
+test('two quick clicks in the tree select the last row and leave a title search in place', async () => {
+  await page.evaluate(() => {
+    const scope = globalThis as unknown as { api: RendererApi; focused: string[] };
+    scope.focused = [];
+    scope.api.subscribe((event) => {
+      if (event.type === 'ui.focus_node') scope.focused.push(event.nodeId);
+    });
+  });
+  // Both clicks happen in one task, so the second request is sent before the focus event of the first one comes back.
+  await tree().getByRole('treeitem').evaluateAll((rows, titles) => {
+    for (const title of titles) rows.find(row => row.getAttribute('aria-label') === title)!.click();
+  }, ['Plain chat', 'Fix login']);
+  await textFilter().fill('upload');
+  await expectOnly('Beta', 'Review upload');
+  await expect(textFilter()).toHaveValue('upload');
+  await textFilter().press('Escape');
+  await expectWholeTree();
+  await expect(item('Fix login')).toHaveAttribute('aria-selected', 'true');
+  await expect(item('Plain chat')).toHaveAttribute('aria-selected', 'false');
+  expect(await page.evaluate(() => (globalThis as unknown as { focused: string[] }).focused),
+    'the two focus events follow the click order').toEqual([leafIds.get('Plain chat'), leafIds.get('Fix login')]);
 });
 
 test('filters by reference and relation and explains an invalid reference', async () => {

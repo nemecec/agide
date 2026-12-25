@@ -10,6 +10,7 @@ import type { CommandResult } from '../src/core/commands/types';
 import type { TreeNode } from '../src/core/tree/types';
 import { BINDING_REFUSAL } from '../src/main/browser/extensions/senderBinding';
 import type { RendererApi } from '../src/shared/ipc';
+import { openExtensionPopup } from './extensionPopup';
 import { buildFixtureExtension } from './fixtures/extensions/fixtureExtension';
 import { removeTrees } from '../src/core/fixtures/tempTrees';
 
@@ -120,15 +121,6 @@ async function pageScript<T>(code: string): Promise<T | { error: string }> {
   ) as Promise<T | { error: string }>;
 }
 
-/** The extension's page once its window is open and shows the extension's address. */
-async function extensionPage(extensionId: string): Promise<Page> {
-  const app = running as ElectronApplication;
-  const prefix = `chrome-extension://${extensionId}/`;
-  let found: Page | undefined;
-  await expect.poll(() => (found = app.windows().find((candidate) => candidate.url().startsWith(prefix))) !== undefined, { message: 'the extension page opened' }).toBe(true);
-  return found as Page;
-}
-
 async function refusals(): Promise<number> {
   return (running as ElectronApplication).evaluate(() => (globalThis as { __agideExtensions?: { refusals(): number } }).__agideExtensions?.refusals() ?? -1);
 }
@@ -164,17 +156,7 @@ test('refuses a page that names the extension in the library\'s channels or asks
 
   const app = running as ElectronApplication;
   const contentsId = await app.evaluate(({ webContents }, prefix) => webContents.getAllWebContents().find((contents) => contents.getURL().startsWith(prefix))?.id ?? -1, origin);
-  await page.evaluate(
-    ([id, tabId]) =>
-      (globalThis as unknown as { browserAction: { activate(partition: string, details: unknown): Promise<void> } }).browserAction.activate('persist:web', {
-        eventType: 'click',
-        extensionId: id,
-        tabId,
-        anchorRect: { x: 0, y: 0, width: 16, height: 16 },
-      }),
-    [extensionId, contentsId] as const,
-  );
-  const popup = await extensionPage(extensionId);
+  const popup = await openExtensionPopup(app, page, extensionId, contentsId);
   const tabs = await popup.evaluate(async () => (await (globalThis as unknown as { chrome: { tabs: { query(q: object): Promise<{ id?: number }[]> } } }).chrome.tabs.query({})).length);
   expect(tabs, 'the extension\'s own page lists the tabs').toBeGreaterThan(0);
   expect(await refusals(), 'the extension\'s calls pass').toBe(before + claims.length);
@@ -203,17 +185,7 @@ test('loads the extension\'s frame by its dynamic address and refuses a page\'s 
 
   const app = running as ElectronApplication;
   const contentsId = await app.evaluate(({ webContents }, prefix) => webContents.getAllWebContents().find((contents) => contents.getURL().startsWith(prefix))?.id ?? -1, origin);
-  await page.evaluate(
-    ([id, tabId]) =>
-      (globalThis as unknown as { browserAction: { activate(partition: string, details: unknown): Promise<void> } }).browserAction.activate('persist:web', {
-        eventType: 'click',
-        extensionId: id,
-        tabId,
-        anchorRect: { x: 0, y: 0, width: 16, height: 16 },
-      }),
-    [extensionId, contentsId] as const,
-  );
-  const popup = await extensionPage(extensionId);
+  const popup = await openExtensionPopup(app, page, extensionId, contentsId);
   // A hidden run never shows the popup, so the library never sizes it: the click is dispatched without a hit test.
   await popup.locator('#show-frame').dispatchEvent('click');
   await expect.poll(async () => (await frameUrls()).filter((url) => url.startsWith(`chrome-extension://${extensionId}/`)).length, { message: 'the content script\'s frame loads' }).toBe(1);
@@ -238,17 +210,7 @@ test('does not reach a page of another session through chrome.scripting with its
     return other.webContents.id;
   }, origin);
   const contentsId = await app.evaluate(({ webContents }, prefix) => webContents.getAllWebContents().find((contents) => contents.getURL().startsWith(`${prefix}/page`))?.id ?? -1, origin);
-  await page.evaluate(
-    ([id, tabId]) =>
-      (globalThis as unknown as { browserAction: { activate(partition: string, details: unknown): Promise<void> } }).browserAction.activate('persist:web', {
-        eventType: 'click',
-        extensionId: id,
-        tabId,
-        anchorRect: { x: 0, y: 0, width: 16, height: 16 },
-      }),
-    [extensionId, contentsId] as const,
-  );
-  const popup = await extensionPage(extensionId);
+  const popup = await openExtensionPopup(app, page, extensionId, contentsId);
   const titleIn = (tabId: number) =>
     popup.evaluate(
       (target) =>

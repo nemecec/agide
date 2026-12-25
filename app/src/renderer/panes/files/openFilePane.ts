@@ -1,5 +1,5 @@
 import type { FileRootRef } from '../../../core/files/types';
-import { api } from '../../api';
+import { changeLayout } from '../../layout/changeLayout';
 import type { LayoutViewState } from '../../layout/useLayoutState';
 import { planOpenPane, type Operation } from '../swarm/openSwarmPane';
 
@@ -29,11 +29,6 @@ export function planOpenFilePane(view: Pick<LayoutViewState, 'layout'>, root: Fi
 }
 
 /** Shows a file in the window's layout; resolves with a failure message, or undefined. */
-export async function openFilePane(root: FileRootRef, path?: string): Promise<string | undefined> {
-  const view = await api().invoke<LayoutViewState>('layout_get');
-  if (!view.ok) return view.error.message;
-  const patch = planOpenFilePane(view.value, root, path);
-  if (patch === undefined) return 'The layout has no place for the file pane.';
-  const applied = await api().invoke('layout_apply', { layoutId: view.value.layoutId, expectedRevision: view.value.revision, patch });
-  return applied.ok ? undefined : applied.error.message;
+export function openFilePane(root: FileRootRef, path?: string): Promise<string | undefined> {
+  return changeLayout((view) => planOpenFilePane(view, root, path), 'The layout has no place for the file pane.');
 }

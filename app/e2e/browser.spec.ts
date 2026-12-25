@@ -194,6 +194,13 @@ async function openLeaf(page: Page, title: string | RegExp): Promise<void> {
   await expect(page.getByTestId('browser-pane'), 'the tab opens in the surface host').toBeVisible();
 }
 
+/** Whether each native view in the window is visible. */
+const shownViews = (): Promise<boolean[]> =>
+  running!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.contentView.children.map((child) => (child as unknown as { getVisible(): boolean }).getVisible()));
+
+/** Waits until the native view of the open tab is in the window. The pane reports its slot after it is drawn, and a window capture before that knows of no view. */
+const viewPlaced = (): Promise<void> => expect.poll(shownViews, { message: 'the native view of the open tab is placed and visible' }).toEqual([true]);
+
 test('creates a tab leaf from the tree menu, loads an address typed in the chrome and blocks a disallowed scheme there', async () => {
   const page = await launch();
   const folderId = await createFolder(page, 'Work');
@@ -302,9 +309,10 @@ test('lets an agent read, click, type and take a screenshot over MCP, labels pag
   expect(JSON.stringify(log.ok ? log.value.entries : []), 'no page content in the log').not.toMatch(/Fixture heading|Ada Lovelace/);
 });
 
+/** The title of a tab whose page has loaded; empty while it loads, since the title arrives before the rest of the page. */
 async function tabTitleOf(page: Page, leaf: string): Promise<string> {
-  const state = await invoke<{ title: string }>(page, 'browser_tab_state', { leafId: leaf });
-  return state.ok ? state.value.title : '';
+  const state = await invoke<{ title: string; loading: boolean }>(page, 'browser_tab_state', { leafId: leaf });
+  return state.ok && !state.value.loading ? state.value.title : '';
 }
 
 test('blocks navigation to a disallowed scheme from an agent call and from a page, and keeps the tab on its page', async () => {
@@ -460,11 +468,46 @@ async function expectChromeMasked(page: Page, shot: { png: Buffer; scale: number
   expect([...(await coloursOfElement(page, '[data-pane-tab="main"]', shot))], `${why}: the dock tab of the pane shows only the mask colour`).toEqual([mask]);
 }
 
+/** Counts how often a window capture asks a tab for a frame from here on. A capture that waits for a view has asked it at least once. */
+async function countFrameRequests(page: Page, leafId: string): Promise<() => Promise<number>> {
+  const state = await invoke<{ contentsId?: number }>(page, 'browser_tab_state', { leafId });
+  const contentsId = state.ok ? state.value.contentsId : undefined;
+  if (contentsId === undefined) throw new Error('the tab has no web contents');
+  await running!.evaluate(({ webContents }, id) => {
+    const contents = webContents.fromId(id)!;
+    const take = contents.capturePage.bind(contents);
+    const scope = globalThis as unknown as { frameRequests: number };
+    scope.frameRequests = 0;
+    contents.capturePage = (...args) => {
+      scope.frameRequests += 1;
+      return take(...args);
+    };
+  }, contentsId);
+  return () => running!.evaluate(() => (globalThis as unknown as { frameRequests: number }).frameRequests);
+}
+
+/** Keeps a window capture from taking the pixels of the window until the returned function is called. */
+async function holdWindowPixels(): Promise<() => Promise<void>> {
+  await running!.evaluate(({ BrowserWindow }) => {
+    const { webContents } = BrowserWindow.getAllWindows()[0]!;
+    const take = webContents.capturePage.bind(webContents);
+    const released = new Promise<void>((resolve) => {
+      (globalThis as unknown as { releasePixels: () => void }).releasePixels = resolve;
+    });
+    webContents.capturePage = async (...args) => {
+      await released;
+      return take(...args);
+    };
+  });
+  return () => running!.evaluate(() => (globalThis as unknown as { releasePixels: () => void }).releasePixels());
+}
+
 test('names a shared tab that never loaded in the window capture result', async () => {
   const page = await launch();
   const folderId = await createFolder(page, 'Work');
   const tab = await createTab(page, folderId);
   await openLeaf(page, 'New tab');
+  await viewPlaced();
   await startSession(page, folderId);
   const app = await appClient();
 
@@ -483,41 +526,40 @@ test('does not name or wait for a blank tab of another folder that sits in a mas
   const focused = await invoke(page, 'ui_focus_node', { nodeId: foreign });
   expect(focused.ok, 'the user focuses the tab of the other folder').toBe(true);
   await expect(page.getByTestId('browser-pane'), 'the other tab is open in the surface host').toBeVisible();
-  await expect
-    .poll(
-      async () => {
-        const user = await invoke<{ unavailable?: string[] }>(page, 'ui_capture_window', {});
-        return user.ok ? (user.value.unavailable ?? []) : [];
-      },
-      { message: 'a capture of the user lists the blank view of the other folder, so the native view is placed before the agent captures', timeout: 10_000 },
-    )
-    .toContain(foreign);
+  await viewPlaced();
+  const frameRequests = await countFrameRequests(page, foreign);
+  const user = await invoke<{ unavailable?: string[] }>(page, 'ui_capture_window', {});
+  expect(user.ok && user.value.unavailable, 'a capture of the user lists the blank view of the other folder').toEqual([foreign]);
+  const forTheUser = await frameRequests();
+  expect(forTheUser, 'the capture of the user waited for a frame of the blank view').toBeGreaterThan(0);
 
-  const started = Date.now();
   const { unavailable, masked } = await captureDetails(app);
-  const elapsed = Date.now() - started;
   expect(masked, 'the pane that shows the other folder is masked').toContain('main');
   expect(unavailable, 'the node id of a tab outside the folder is not in the result').not.toContain(foreign);
   expect(unavailable, 'nothing in scope is unavailable').toEqual([]);
-  expect(elapsed, 'the capture did not wait for the blank view of the other folder').toBeLessThan(1400);
+  expect(await frameRequests(), 'the capture of the agent asked the blank view of the other folder for no frame, so it did not wait for it').toBe(forTheUser);
 });
 
 test('masks the pane of the other folder when the user opens it while the capture waits for a blank tab of the agent', async () => {
   const page = await launch();
   const work = await createFolder(page, 'Work');
   const otherFolder = await createFolder(page, 'Other');
-  await createTab(page, work);
+  const own = await createTab(page, work);
   const foreign = await createTab(page, otherFolder, `${origin}/`);
   await openLeaf(page, 'New tab');
+  await viewPlaced();
   await expect.poll(() => tabTitleOf(page, foreign), { message: 'the tab of the other folder has loaded' }).toBe('Fixture page');
   await startSession(page, work);
   const app = await appClient();
 
+  const frameRequests = await countFrameRequests(page, own);
+  const releasePixels = await holdWindowPixels();
   const pending = captureWindow(app, page);
-  await new Promise((resolve) => setTimeout(resolve, 400));
+  await expect.poll(frameRequests, { message: 'the capture waits for a frame of the blank tab of the agent' }).toBeGreaterThan(0);
   const focused = await invoke(page, 'ui_focus_node', { nodeId: foreign });
   expect(focused.ok, 'the user focuses the tab of the other folder during the wait').toBe(true);
   await expect(page.locator('[data-pane-tab="main"]'), 'the window shows the title of the other tab').toContainText('Fixture page');
+  await releasePixels();
   const shot = await pending;
 
   expect(shot.elapsedMs, 'the capture waited for the blank tab of the agent').toBeGreaterThan(1000);
@@ -551,7 +593,8 @@ test('masks a surface host that is bound by value to a tab of another folder, an
 
   const applied = await invoke(page, 'layout_apply', { expectedRevision: 1, patch: bind });
   expect(applied.ok, 'the user binds the pane by value').toBe(true);
-  await expect(page.locator('[data-pane-tab="main"]'), 'the pane shows the other tab').toContainText('Fixture page');
+  await expect(page.locator(`[data-instance-id="main"] [data-browser-slot="${foreign}"]`), 'the pane shows the other tab').toBeVisible();
+  await expect(page.locator('[data-pane-tab="main"]'), 'the tab of the pane shows the title of the other tab').toContainText('Fixture page');
   const shot = await captureWindow(app, page);
   expect(shot.masked, 'the pane bound by value to the other folder is masked').toContain('main');
   await expectChromeMasked(page, shot, 'bound by value');
@@ -603,6 +646,7 @@ test('asks the user before an agent loads an origin outside loopback and carries
   expect(text(deniedResult), 'denial wording').toContain('did not allow opening http://acting.invalid');
   const stillThere = await invoke<{ url: string }>(page, 'browser_tab_state', { leafId: tab });
   expect(stillThere.ok && stillThere.value.url, 'the tab stayed on its page').toBe(`${origin}/`);
+  await expect(bar, 'the answered question is gone, so the next bar is the next question').toHaveCount(0);
 
   const allowed = call(browser, 'navigate', { tabId: 1, url: 'http://acting.invalid/' });
   await expect(bar, 'asks again after a denial').toBeVisible();
@@ -640,34 +684,35 @@ test('hides the native view while a dialog is open over its slot and shows it ag
   const folderId = await createFolder(page, 'Work');
   const leafId = await createTab(page, folderId, `${origin}/`);
   await openLeaf(page, fixtureTab());
-  const shown = (): Promise<boolean[]> =>
-    running!.evaluate(({ BrowserWindow }) =>
-      BrowserWindow.getAllWindows()[0]!.contentView.children.map((child) => (child as unknown as { getVisible(): boolean }).getVisible()),
-    );
-  await expect.poll(shown, { message: 'the view is placed and visible' }).toEqual([true]);
-  const slot = await page.getByTestId('browser-slot').boundingBox();
-  const bounds = await running!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.contentView.children.map((child) => (child as unknown as { getBounds(): { x: number; y: number; width: number; height: number } }).getBounds()));
+  await viewPlaced();
   const zoom = await running!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.getZoomFactor());
-  expect(slot, 'the slot has a rectangle').not.toBeNull();
-  for (const key of ['x', 'y', 'width', 'height'] as const) expect(Math.abs((bounds[0]?.[key] ?? -999) - (slot?.[key] ?? 0) * zoom), `view ${key} follows the slot rectangle times the zoom factor`).toBeLessThanOrEqual(1.5);
+  // The pane reports a slot that moved or changed its size a little later, so both rectangles are read until they agree.
+  const offBy = async (): Promise<number[]> => {
+    const slot = await page.getByTestId('browser-slot').boundingBox();
+    const bounds = await running!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.contentView.children.map((child) => (child as unknown as { getBounds(): { x: number; y: number; width: number; height: number } }).getBounds()));
+    const view = bounds[0];
+    if (slot === null || view === undefined) return [Infinity];
+    return (['x', 'y', 'width', 'height'] as const).map((key) => Math.abs(view[key] - slot[key] * zoom));
+  };
+  await expect.poll(async () => Math.max(...(await offBy())), { message: 'x, y, width and height of the view follow the slot rectangle times the zoom factor' }).toBeLessThanOrEqual(1.5);
 
   await item(page, 'Work').click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'New task…', exact: true }).click();
   await expect(page.getByTestId('new-task-dialog'), 'the dialog opens').toBeVisible();
-  await expect.poll(shown, { message: 'the native view is hidden while the dialog is open' }).toEqual([false]);
+  await expect.poll(shownViews, { message: 'the native view is hidden while the dialog is open' }).toEqual([false]);
   await expect(page.locator('.browser-still'), 'a still or a placeholder takes the place of the view').toBeVisible();
 
   await page.getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByTestId('new-task-dialog'), 'the dialog closes').toBeHidden();
-  await expect.poll(shown, { message: 'the native view is shown again' }).toEqual([true]);
+  await expect.poll(shownViews, { message: 'the native view is shown again' }).toEqual([true]);
 
   await page.getByRole('button', { name: 'Tab menu' }).click();
-  await expect.poll(shown, { message: 'the tab menu hides the view while it is open' }).toEqual([false]);
+  await expect.poll(shownViews, { message: 'the tab menu hides the view while it is open' }).toEqual([false]);
   await page.getByRole('button', { name: 'Tab menu' }).click();
-  await expect.poll(shown, { message: 'closing the tab menu shows the view' }).toEqual([true]);
+  await expect.poll(shownViews, { message: 'closing the tab menu shows the view' }).toEqual([true]);
 
   const contentsOf = (): Promise<number> => running!.evaluate(({ webContents }) => webContents.getAllWebContents().filter((contents) => contents.getURL().startsWith('http://127.0.0.1')).length);
-  expect(await contentsOf(), 'one page view exists').toBe(1);
+  await expect.poll(contentsOf, { message: 'one page view exists' }).toBe(1);
   await invoke(page, 'ui_remove_node', { nodeId: leafId });
   await expect.poll(contentsOf, { message: 'removing the tab leaf closes its page view' }).toBe(0);
 });

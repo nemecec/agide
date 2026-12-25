@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import type { RendererApi } from '../src/shared/ipc';
+import { showTestLayout, writeTestLayout } from './testLayout';
 import { connectAsSession, flag, recordedLaunches } from './sessionMcp';
 import { removeTrees } from '../src/core/fixtures/tempTrees';
 
@@ -67,20 +68,6 @@ async function attempt(id: string, input: unknown): Promise<{ ok: boolean; error
   return page.evaluate(([commandId, args]) => (globalThis as unknown as { api: RendererApi }).api.invoke(commandId as string, args), [id, input] as const) as Promise<{ ok: boolean; error?: { code: string; message: string } }>;
 }
 
-function writeLayout(dataDir: string): void {
-  const pane = (type: string, config: object = {}) => ({ type, version: '^1', configVersion: 1, config });
-  const document = {
-    schemaVersion: 1,
-    revision: 1,
-    id: 'ladder',
-    title: 'ladder',
-    instances: { tree: pane('agide/tree'), main: { ...pane('agide/surface-host', { emptyText: 'Open a session' }), bindings: { node: { context: 'node.current' } } }, inbox: pane('agide/inbox') },
-    arrangement: { split: 'row', children: [{ size: 1, tabs: { panes: ['tree'], active: 'tree' } }, { size: 3, tabs: { panes: ['main', 'inbox'], active: 'main' } }] },
-  };
-  mkdirSync(join(dataDir, 'layouts'), { recursive: true });
-  writeFileSync(join(dataDir, 'layouts', 'ladder.json'), JSON.stringify(document));
-}
-
 const report = (input: object): string => `/report ${JSON.stringify({ changesetId: '{{changesetId}}', ...input })}\n/text reported`;
 const id = (testId: string) => page.getByTestId(testId);
 
@@ -95,6 +82,7 @@ test('a worktree agent is captured, reviewed at rung B, sent back, accepted from
     reviewerSteps,
     report({ verdict: 'accept', claimCheck: 'contradicted', summary: 'The discount doubles the price.', findings: [{ path: 'discount.ts', line: 1, side: 'new', severity: 'major', title: 'The discount doubles the price', body: 'p * 2 is not a discount.' }] }),
   );
+  writeTestLayout(dataDir, 'ladder');
   app = await electron.launch({
     args: [MAIN],
     env: {
@@ -112,9 +100,7 @@ test('a worktree agent is captured, reviewed at rung B, sent back, accepted from
   });
   page = await app.firstWindow();
   await expect(page.getByRole('tree', { name: 'Task tree' }), 'the window rendered').toBeVisible();
-  writeLayout(dataDir);
-  await page.waitForTimeout(500);
-  await invoke('layout_switch', { layoutId: 'ladder' });
+  await showTestLayout(page, 'ladder');
 
   const started = await invoke<{ swarmId: string }>('swarm_start', {
     definition: {

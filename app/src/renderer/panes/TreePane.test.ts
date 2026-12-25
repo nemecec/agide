@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TreeNode } from '../../core/tree/types';
 import { installFakeApi, type FakeApi } from '../testing/fakeApi';
 import { flush, render, type Rendered } from '../testing/render';
-import { TreePane } from './TreePane';
+import { MOVE_WAIT_MS, TreePane } from './TreePane';
 import { deferredFocusFeature } from './tree/deferredFocus';
 
 const folder = (id: string, title: string, parentId: string | null = null): TreeNode => ({ kind: 'folder', id, parentId, title, order: 0 });
@@ -65,6 +65,84 @@ describe('TreePane: removing a node', () => {
     await pressDelete('Shell');
     expect(confirm, 'no question for a leaf that is no note').not.toHaveBeenCalled();
     expect(removed(), 'removed at once').toEqual([{ nodeId: 't' }]);
+  });
+});
+
+describe('TreePane: a node that the app focuses', () => {
+  const focusNode = (nodeId: string): Promise<void> => act(async () => fake.emit({ type: 'ui.focus_node', nodeId }));
+  const showNodes = (nodes: TreeNode[]): Promise<void> => rendered!.rerender(createElement(TreePane, { nodes, loaded: true, onOpen: () => undefined }));
+  const shown = (): (string | null)[] => [...rendered!.container.querySelectorAll('[role=treeitem]')].map((item) => item.getAttribute('aria-label'));
+
+  it('opens the folders above a node whose focus event comes before the node', async () => {
+    const before = [folder('o', 'Other')];
+    const between = [...before, folder('f', 'Setup')];
+    const after = [...between, folder('g', 'Steps', 'f'), leaf('n', 'Sign in', 'g')];
+    await show(before);
+    await focusNode('n');
+    await showNodes(between);
+    expect(shown(), 'the tree shows a change that does not bring the node').toEqual(['Other', 'Setup']);
+    await showNodes(after);
+    expect(shown(), 'both folders above the node are open').toEqual(['Other', 'Setup', 'Steps', 'Sign in']);
+    expect(row('Sign in').dataset['selected'], 'the node is selected').toBe('true');
+    expect(row('Sign in').dataset['focused'], 'the node has the focus of the tree').toBe('true');
+    await act(async () => row('Setup').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
+    await showNodes([...after, folder('p', 'Later')]);
+    expect(shown(), 'a folder that the user closes afterwards stays closed').toEqual(['Other', 'Setup', 'Later']);
+  });
+
+  it('opens the new folder of a node whose focus event comes before its move', async () => {
+    const folders = [folder('o', 'Other'), folder('g', 'Steps')];
+    await show([...folders, leaf('m', 'Plan', 'o')]);
+    await focusNode('m');
+    expect(shown(), 'the folder that holds the node at the event is open').toEqual(['Other', 'Plan', 'Steps']);
+    await showNodes([...folders, leaf('m', 'Plan', 'g')]);
+    expect(shown(), 'the folder that the node moved to is open').toEqual(['Other', 'Steps', 'Plan']);
+    expect(row('Plan').dataset['focused'], 'the node has the focus of the tree').toBe('true');
+  });
+
+  it('leaves a folder closed that the user closes after the focus event of a node in it', async () => {
+    const before = [folder('o', 'Other'), leaf('m', 'Plan', 'o')];
+    await show(before);
+    await focusNode('m');
+    await act(async () => row('Other').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
+    await showNodes([...before, folder('p', 'Later')]);
+    expect(shown(), 'a change elsewhere in the tree does not open the folder').toEqual(['Other', 'Later']);
+  });
+
+  it('leaves the new folder of a node closed when the node moves after another change of the tree', async () => {
+    const folders = [folder('o', 'Other'), folder('g', 'Steps')];
+    await show([...folders, leaf('m', 'Plan', 'o')]);
+    await focusNode('m');
+    await showNodes([...folders, leaf('m', 'Plan', 'o'), folder('p', 'Later')]);
+    await showNodes([...folders, leaf('m', 'Plan', 'g'), folder('p', 'Later')]);
+    expect(shown(), 'the first change ended the wait').toEqual(['Other', 'Steps', 'Later']);
+  });
+
+  it.each([
+    ['one millisecond before the limit', MOVE_WAIT_MS - 1, ['Other', 'Steps', 'Plan']],
+    ['at the limit', MOVE_WAIT_MS, ['Other', 'Steps']],
+  ])('looks at the time between the focus event of a node and its move: %s', async (_label, wait, rows) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const folders = [folder('o', 'Other'), folder('g', 'Steps')];
+      await show([...folders, leaf('m', 'Plan', 'o')]);
+      await focusNode('m');
+      vi.setSystemTime(Date.now() + wait);
+      await showNodes([...folders, leaf('m', 'Plan', 'g')]);
+      expect(shown(), 'the rows after the move').toEqual(rows);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('follows the later event when the node of an earlier one comes last', async () => {
+    const before = [folder('o', 'Other'), leaf('m', 'Plan', 'o')];
+    await show(before);
+    await focusNode('n');
+    await focusNode('m');
+    await showNodes([...before, folder('f', 'Setup'), leaf('n', 'Sign in', 'f')]);
+    expect(shown(), 'the folder of the earlier node stays closed').toEqual(['Other', 'Plan', 'Setup']);
+    expect(row('Plan').dataset['focused'], 'the node of the later event keeps the focus of the tree').toBe('true');
   });
 });
 
