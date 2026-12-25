@@ -1,15 +1,19 @@
 import { randomUUID } from 'node:crypto';
+import { notBuilt } from '../commands/notBuilt';
 import type { Unsubscribe } from '../events/EventBus';
 import { migrate, type Database } from '../store/index';
 import { TREE_MODULE, treeMigrations } from './treeMigrations';
 import {
   TreeError,
+  titleSourceOf,
   type CreateFolderInput,
   type CreateLeafInput,
   type FolderNode,
   type LeafNode,
   type MoveInput,
   type NodeId,
+  type SealedTree,
+  type TitleSource,
   type TreeEvent,
   type TreeNode,
   type TreeService,
@@ -23,9 +27,11 @@ interface NodeRow {
   position: number;
   surface_type: string | null;
   surface_id: string | null;
+  title_source: TitleSource;
+  sealed_by: 'assistant' | null;
 }
 
-const COLUMNS = 'id, parent_id, kind, title, position, surface_type, surface_id';
+const COLUMNS = 'id, parent_id, kind, title, position, surface_type, surface_id, title_source, sealed_by';
 
 /** `TreeService` over the app database. Every operation runs in one transaction and emits its event after the commit. A listener that throws does not undo the change or stop later listeners; the error goes to `onListenerError`. */
 export class SqliteTreeService implements TreeService {
@@ -77,8 +83,8 @@ export class SqliteTreeService implements TreeService {
       this.requireFolderParent(parentId);
       const id = this.newId();
       this.db
-        .prepare('INSERT INTO tree_nodes (id, parent_id, kind, title, position) VALUES (?, ?, ?, ?, 0)')
-        .run(id, parentId, 'folder', title);
+        .prepare('INSERT INTO tree_nodes (id, parent_id, kind, title, position, title_source) VALUES (?, ?, ?, ?, 0, ?)')
+        .run(id, parentId, 'folder', title, titleSourceOf(input.titleSource));
       this.place(id, parentId, input.index);
       const node = this.require(id) as FolderNode;
       return { result: node, events: [{ type: 'tree.node_created', node }] };
@@ -92,9 +98,9 @@ export class SqliteTreeService implements TreeService {
       const id = this.newId();
       this.db
         .prepare(
-          'INSERT INTO tree_nodes (id, parent_id, kind, title, position, surface_type, surface_id) VALUES (?, ?, ?, ?, 0, ?, ?)',
+          'INSERT INTO tree_nodes (id, parent_id, kind, title, position, surface_type, surface_id, title_source) VALUES (?, ?, ?, ?, 0, ?, ?, ?)',
         )
-        .run(id, input.parentId, 'leaf', title, input.surfaceType, input.surfaceId);
+        .run(id, input.parentId, 'leaf', title, input.surfaceType, input.surfaceId, titleSourceOf(input.titleSource));
       this.place(id, input.parentId, input.index);
       const node = this.require(id) as LeafNode;
       return { result: node, events: [{ type: 'tree.node_created', node }] };
@@ -117,11 +123,11 @@ export class SqliteTreeService implements TreeService {
     });
   }
 
-  rename(id: NodeId, title: string): TreeNode {
+  rename(id: NodeId, title: string, titleSource?: TitleSource): TreeNode {
     const next = validTitle(title);
     return this.mutate(() => {
       const previous = this.require(id);
-      this.db.prepare('UPDATE tree_nodes SET title = ? WHERE id = ?').run(next, id);
+      this.db.prepare('UPDATE tree_nodes SET title = ?, title_source = ? WHERE id = ?').run(next, titleSourceOf(titleSource), id);
       const node = this.require(id);
       return { result: node, events: [{ type: 'tree.node_renamed', node, previousTitle: previous.title }] };
     });
@@ -152,6 +158,10 @@ export class SqliteTreeService implements TreeService {
       )
       .get(id, ancestorId);
     return row !== undefined;
+  }
+
+  seal(_folderId: NodeId, _owner: 'assistant'): SealedTree {
+    return notBuilt('TreeService.seal');
   }
 
   subscribe(listener: (event: TreeEvent) => void): Unsubscribe {
@@ -220,7 +230,14 @@ export class SqliteTreeService implements TreeService {
 }
 
 function toNode(row: NodeRow): TreeNode {
-  const base = { id: row.id, parentId: row.parent_id, title: row.title, order: row.position };
+  const base = {
+    id: row.id,
+    parentId: row.parent_id,
+    title: row.title,
+    titleSource: row.title_source,
+    order: row.position,
+    ...(row.sealed_by === null ? {} : { sealedBy: row.sealed_by }),
+  };
   if (row.kind === 'folder') return { kind: 'folder', ...base };
   return { kind: 'leaf', ...base, surfaceType: row.surface_type ?? '', surfaceId: row.surface_id ?? '' };
 }

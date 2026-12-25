@@ -2,6 +2,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { AssistantRegistry } from '../../core/assistant/index';
 import { CommandRegistry } from '../../core/commands/index';
 import { createAppEventBus } from '../../core/events/index';
 import { HeldApprovalBroker } from '../../core/hooks/approvals/HeldApprovalBroker';
@@ -47,7 +48,7 @@ async function start(currentUid?: () => number, dataDir = dir) {
   const mcp = new HttpAppMcpServer(ctx.commands);
   vi.spyOn(mcp, 'start').mockResolvedValue({ port: 4321 });
   profile.service.store.updateSettings(profile.service.id, { hooks: { transport: 'inbox-dir' } } as never);
-  const handle = await init(ctx, { tree, mcp, hooks, approvals, profile: profile.service, permissions: permissions.service, launch, ...(currentUid && { currentUid }) });
+  const handle = await init(ctx, { tree, mcp, hooks, approvals, profile: profile.service, permissions: permissions.service, launch, ...(currentUid && { currentUid }), registry: new AssistantRegistry({ db, tree }) });
   close = async () => {
     exitProcess?.();
     await handle.dispose?.();

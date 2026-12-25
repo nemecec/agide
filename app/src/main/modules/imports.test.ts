@@ -4,6 +4,7 @@ import { basename, dirname, join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { onTestFinished, expect, it, vi } from 'vitest';
+import { AssistantRegistry } from '../../core/assistant/index';
 import { notBuiltHandlers } from '../../core/commands/commandTable';
 import { CommandRegistry } from '../../core/commands/index';
 import { createAppEventBus } from '../../core/events/index';
@@ -42,6 +43,7 @@ async function rig() {
     },
     createSessionWithLeaf: vi.fn(async () => ({ sessionId: 'session', leafId: 'leaf', status: 'exited' as const })),
     createSources: () => ({ ...sources.sources, sourceHandlers }),
+    registry: new AssistantRegistry({ db: ctx.db, tree }),
   };
   onTestFinished(async () => { await profile.dispose?.(); ctx.db.close(); rmSync(home, { recursive: true, force: true }); });
   return { ctx, deps, dir, commands, sourceHandlers, sources };
@@ -104,7 +106,7 @@ it('discovers and imports a desktop conversation into a resumable leaf with the 
   const offSessions = deps.sessions.subscribe(event => ctx.events.emit(event));
   const offTree = deps.tree.subscribe(event => ctx.events.emit(event));
   const handle = imports.init(ctx, {
-    home, refs: deps.refs, profile: deps.profile, tree: deps.tree, sessions: deps.sessions,
+    home, refs: deps.refs, profile: deps.profile, tree: deps.tree, sessions: deps.sessions, registry: deps.registry,
     createSessionWithLeaf: async input => {
       if (input.kind !== 'adopt') throw new Error('Expected adoption');
       const session = deps.sessions.adopt(input);
@@ -298,7 +300,7 @@ it.skipIf(!caseInsensitiveVolume())('hides, previews and rejects an in-place col
   utimesSync(file, 1, 1);
   await deps.sessions.create({ id, folderId: 'root', cwd: home });
   const handle = imports.init(ctx, { home, refs: deps.refs, profile: deps.profile, sessions: deps.sessions, tree: deps.tree,
-    createSessionWithLeaf: deps.createSessionWithLeaf });
+    createSessionWithLeaf: deps.createSessionWithLeaf, registry: deps.registry });
   try {
     const commands = importCommands(ctx);
     const [row] = await commands.candidates(false);
@@ -342,7 +344,7 @@ it('lists one backup across UUID spellings and hides it for the owning profile',
   }
   await deps.sessions.create({ id, folderId: 'root', cwd: home });
   const handle = imports.init(ctx, { home, refs: deps.refs, profile: deps.profile, sessions: deps.sessions, tree: deps.tree,
-    createSessionWithLeaf: deps.createSessionWithLeaf });
+    createSessionWithLeaf: deps.createSessionWithLeaf, registry: deps.registry });
   try {
     const commands = importCommands(ctx);
     const visible = await commands.candidates(false);

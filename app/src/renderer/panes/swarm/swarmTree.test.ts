@@ -32,8 +32,8 @@ function mount(element: ReturnType<typeof createElement>, answers: Record<string
   return render(element).then((value) => (rendered = value));
 }
 const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
-const folder = (id: string): TreeNode => ({ kind: 'folder', id, parentId: null, title: id, order: 0 });
-const leaf = (sessionId: string): TreeNode => ({ kind: 'leaf', id: `leaf-${sessionId}`, parentId: 'folder-s1', title: sessionId, order: 0, surfaceType: 'claude-session', surfaceId: sessionId });
+const folder = (id: string): TreeNode => ({ kind: 'folder', id, parentId: null, title: id, titleSource: 'unknown', order: 0 });
+const leaf = (sessionId: string): TreeNode => ({ kind: 'leaf', id: `leaf-${sessionId}`, parentId: 'folder-s1', title: sessionId, titleSource: 'unknown', order: 0, surfaceType: 'claude-session', surfaceId: sessionId });
 
 describe('BudgetMeter', () => {
   it('draws the bar with the words as its accessible name, and the words beside it unless compact', async () => {
@@ -170,6 +170,6 @@ describe('swarm menu entries', () => {
     await prime();
     expect(swarmMenuEntries(folder('other')), 'plain folder').toEqual([]);
     expect(swarmMenuEntries(leaf('unknown-session')), 'a session that is no swarm agent').toEqual([]);
-    expect(swarmMenuEntries({ kind: 'leaf', id: 'b', parentId: null, title: 'tab', order: 0, surfaceType: 'browser-tab', surfaceId: 'session-impl' }), 'a browser tab').toEqual([]);
+    expect(swarmMenuEntries({ kind: 'leaf', id: 'b', parentId: null, title: 'tab', titleSource: 'unknown', order: 0, surfaceType: 'browser-tab', surfaceId: 'session-impl' }), 'a browser tab').toEqual([]);
   });
 });

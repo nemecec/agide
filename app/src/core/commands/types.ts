@@ -4,14 +4,15 @@ import type { NodeId } from '../tree/types';
 /**
  * Who invokes a command. A UI caller acts for the user and sees the whole tree. An MCP caller is one Claude
  * session: `sessionId` comes from the bearer token of its request, and `folderId` is the folder it is scoped to.
- * Commands that touch tree nodes or surfaces reject nodes outside `folderId` for MCP callers.
+ * Commands that touch tree nodes or surfaces reject nodes outside `folderId` for MCP callers. `toolSet` comes from the
+ * same grant; a caller without it has `default`.
  */
 export type Caller =
   | { readonly kind: 'ui' }
-  | { readonly kind: 'mcp'; readonly sessionId: string; readonly folderId: NodeId };
+  | { readonly kind: 'mcp'; readonly sessionId: string; readonly folderId: NodeId; readonly toolSet?: ToolSet };
 
-/** Tool sets of the app MCP server: every session today, swarm agents with a worktree, and reviewers. */
-export type ToolSet = 'default' | 'worker' | 'reviewer';
+/** Tool sets of the app MCP server: every session today, swarm agents with a worktree, reviewers, and the personal assistant (0054). */
+export type ToolSet = 'default' | 'worker' | 'reviewer' | 'assistant';
 
 /** Whether a command's tool is listed for a session with the given tool set. */
 export const inToolSet = (command: { readonly toolSets?: readonly ToolSet[] }, set: ToolSet): boolean =>

@@ -1,12 +1,14 @@
+import type { AssistantRegistry } from '../../core/assistant/index';
 import { requireInScope } from '../../core/commands/scope';
-import type { Caller } from '../../core/commands/types';
+import { CommandError, type Caller } from '../../core/commands/types';
 import type { HookEndpoint, HookReplyContributor } from '../../core/hooks/index';
 import { createAskHandlers, registerAskCommands } from '../../core/inbox/askCommands';
 import type { PostRate } from '../../core/inbox/postRate';
 import { SqliteAskService } from '../../core/inbox/ask/SqliteAskService';
 import { SessionNoticePlanner } from '../../core/inbox/delivery/SessionNoticePlanner';
+import type { NoticeSource } from '../../core/inbox/delivery/types';
 import type { AskService, InboxService, NoticeDelivery } from '../../core/inbox/index';
-import type { SessionService } from '../../core/session/index';
+import type { SessionId, SessionService } from '../../core/session/index';
 import type { Database } from '../../core/store/index';
 import type { TreeService } from '../../core/tree/types';
 import type { ModuleContext, ModuleHandle } from '../context';
@@ -14,9 +16,11 @@ import type { ModuleContext, ModuleHandle } from '../context';
 /**
  * The planner that announces answers and decisions to sessions (0043 section 4.4). Asks and access requests share it.
  * A PTY session gets the line typed and submitted; a stream-json session gets it as a user message, which `sendText`
- * of the session service writes to its stdin.
+ * of the session service writes to its stdin. A session of the assistant takes only the assistant module's own notices
+ * (0054 section 3.11).
  */
-export function createNoticeDelivery(sessions: SessionService): SessionNoticePlanner {
+export function createNoticeDelivery(sessions: SessionService, registry: Pick<AssistantRegistry, 'isAssistantSession'>): SessionNoticePlanner {
+  const accepts = (sessionId: SessionId, source: NoticeSource | undefined): boolean => source === 'assistant' || !registry.isAssistantSession(sessionId);
   return new SessionNoticePlanner({
     state: (sessionId) => {
       const info = sessions.get(sessionId);
@@ -24,7 +28,7 @@ export function createNoticeDelivery(sessions: SessionService): SessionNoticePla
     },
     typeLine: (sessionId, line) => sessions.sendText(sessionId, line),
     writeUserMessage: (sessionId, line) => sessions.sendText(sessionId, line),
-  });
+  }, accepts);
 }
 
 /** The ask service on the inbox database. */
@@ -47,9 +51,15 @@ export function createNoticeContributor(delivery: NoticeDelivery): HookReplyCont
 
 type LinkCheck = (caller: Caller & { kind: 'mcp' }, nodeId: string) => void;
 
-/** The folder check of `inbox_ask`'s link: `requireInScope` on the tree service. */
-export function linkCheck(tree: TreeService): LinkCheck {
-  return (caller, nodeId) => requireInScope(tree, caller, nodeId);
+/**
+ * The folder check of `inbox_ask`'s link: `requireInScope` on the tree service. The leaf of an assistant session is out of scope
+ * for every session but the assistant, also when it lies in the caller's folder.
+ */
+export function linkCheck(tree: TreeService, registry: Pick<AssistantRegistry, 'isAssistantLeaf'>): LinkCheck {
+  return (caller, nodeId) => {
+    requireInScope(tree, caller, nodeId);
+    if (caller.toolSet !== 'assistant' && registry.isAssistantLeaf(nodeId)) throw new CommandError('out_of_scope', `node ${nodeId} is not in your folder`);
+  };
 }
 
 /**
@@ -70,6 +80,8 @@ export function init(
     tree: TreeService;
     /** The post rate of `inbox_post`, which each question counts towards (0043 section 7). */
     postRate?: PostRate;
+    /** Tells the sessions of the assistant apart. */
+    registry: AssistantRegistry;
   },
 ): ModuleHandle<AskService> {
   const ask = createAskService({ db: ctx.db, inbox: deps.inbox, delivery: deps.delivery });
@@ -85,7 +97,7 @@ export function init(
     }),
     deps.hooks.addContributor(createNoticeContributor(deps.delivery)),
     ask.subscribe((event) => ctx.events.emit(event)),
-    registerAskCommands(ctx.commands, createAskHandlers({ ask, linkInScope: linkCheck(deps.tree), ...(deps.postRate === undefined ? {} : { rate: deps.postRate }) })),
+    registerAskCommands(ctx.commands, createAskHandlers({ ask, linkInScope: linkCheck(deps.tree, deps.registry), ...(deps.postRate === undefined ? {} : { rate: deps.postRate }) })),
   ];
   return {
     service: ask,

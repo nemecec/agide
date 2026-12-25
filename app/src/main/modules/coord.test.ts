@@ -152,7 +152,7 @@ function start(
   });
   const handle = init(
     { events: bus, commands, db, dataDir: options.dataDir ?? '/nonexistent', ...(options.profile === undefined ? {} : { profile: options.profile }) },
-    { tree, profile, sessions, inbox, mcp: {} as AppMcpServer, delivery, agents, swarm, tasks: { startedBy: (id: string) => options.startedBy?.get(id) } as unknown as TasksService, launch, access },
+    { tree, profile, sessions, inbox, mcp: {} as AppMcpServer, delivery, agents, swarm, tasks: { startedBy: (id: string) => options.startedBy?.get(id) } as unknown as TasksService, launch, access, registry: {} as never },
     {
       clock,
       homeDir: '/home/u',

@@ -27,4 +27,12 @@ export const treeMigrations: readonly Migration[] = [
       ALTER TABLE tree_nodes ADD COLUMN is_project INTEGER NOT NULL DEFAULT 0 CHECK (is_project IN (0, 1));
     `,
   },
+  {
+    version: 3,
+    sql: `
+      ALTER TABLE tree_nodes ADD COLUMN title_source TEXT NOT NULL DEFAULT 'unknown'
+        CHECK (title_source IN ('user', 'app', 'assistant', 'agent', 'external', 'unknown'));
+      ALTER TABLE tree_nodes ADD COLUMN sealed_by TEXT CHECK (sealed_by IS NULL OR sealed_by = 'assistant');
+    `,
+  },
 ];

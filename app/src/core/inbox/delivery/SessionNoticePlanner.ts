@@ -1,5 +1,5 @@
 import type { SessionId } from '../../session/types';
-import type { DeliverySessions, Notice, NoticeDelivery } from './types';
+import type { DeliverySessions, Notice, NoticeDelivery, NoticeSource } from './types';
 
 /** How long a typed line has to start a turn before the session counts as free for the next line. */
 export const LINE_TURN_LIMIT_MS = 15_000;
@@ -21,9 +21,14 @@ export class SessionNoticePlanner implements NoticeDelivery {
   /** Sessions that got a line since their last idle, with the timer that frees them when the line started no turn. */
   private readonly sent = new Map<SessionId, ReturnType<typeof setTimeout>>();
 
-  constructor(private readonly sessions: DeliverySessions) {}
+  constructor(
+    private readonly sessions: DeliverySessions,
+    /** False for a notice this session does not take; the planner then reports `failed` and queues nothing. */
+    private readonly accepts: (sessionId: SessionId, source: NoticeSource | undefined) => boolean = () => true,
+  ) {}
 
   enqueue(notice: Notice): void {
+    if (!this.accepts(notice.sessionId, notice.source)) return notice.onDelivered('failed');
     this.queued.set(notice.recordId, notice);
     this.deliverNext(notice.sessionId);
   }

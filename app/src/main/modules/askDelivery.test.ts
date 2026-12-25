@@ -65,7 +65,7 @@ describe('the notice delivery of the ask module over the session service', () =>
     const session = await service.create({ folderId: 'f1', cwd: workdir });
     await until('idle status', () => service.get(session.id)?.status === 'idle');
     const delivered: NoticeDeliveryKind[] = [];
-    createNoticeDelivery(service).enqueue(notice(session.id, (how) => delivered.push(how)));
+    createNoticeDelivery(service, { isAssistantSession: () => false }).enqueue(notice(session.id, (how) => delivered.push(how)));
     await until('the echo of the submitted line', () => output(session.id).includes('echo: Inbox answer ready for question r1. Read it with inbox_ask_result.'));
     expect(delivered, 'a PTY session is told through the typed notice').toEqual(['notice']);
   });
@@ -86,7 +86,7 @@ describe('the notice delivery of the ask module over the session service', () =>
     });
     service = new PtySessionService({ eventsDir: join(dir, 'events'), claudeBinary: FAKE_CLAUDE, streamSpawner: slot, killTimeoutMs: 300 });
     const session = await service.create({ id: 'agent-1', folderId: 'f1', cwd: workdir, launchPath: 'stream-json', permissionMode: 'default' });
-    const delivery = createNoticeDelivery(service);
+    const delivery = createNoticeDelivery(service, { isAssistantSession: () => false });
     const delivered: NoticeDeliveryKind[] = [];
     await until('the stream session to be idle', () => service.get(session.id)?.status === 'idle');
     delivery.enqueue(notice(session.id, (how) => delivered.push(how)));
@@ -114,7 +114,7 @@ describe('the notice delivery of the ask module over the session service', () =>
     });
     service = new PtySessionService({ eventsDir: join(dir, 'events'), claudeBinary: FAKE_CLAUDE, streamSpawner: slot, killTimeoutMs: 300 });
     const session = await service.create({ id: 'agent-1', folderId: 'f1', cwd: workdir, launchPath: 'stream-json', permissionMode: 'default' });
-    const delivery = createNoticeDelivery(service);
+    const delivery = createNoticeDelivery(service, { isAssistantSession: () => false });
     await until('the stream session to be idle', () => service.get(session.id)?.status === 'idle');
     const first: NoticeDeliveryKind[] = [];
     delivery.enqueue(notice(session.id, (how) => first.push(how)));

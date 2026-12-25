@@ -16,5 +16,5 @@ export function installCoord(initial: FakeCoordInitial = {}, nodes: readonly Tre
 }
 
 /** A session leaf of the tree. */
-export const sessionLeaf = (id: string, sessionId: string, title: string, parentId: string | null = null): TreeNode => ({ id, parentId, title, order: 0, kind: 'leaf', surfaceType: 'claude-session', surfaceId: sessionId });
-export const folderNode = (id: string, title: string): TreeNode => ({ id, parentId: null, title, order: 0, kind: 'folder' });
+export const sessionLeaf = (id: string, sessionId: string, title: string, parentId: string | null = null): TreeNode => ({ id, parentId, title, titleSource: 'unknown', order: 0, kind: 'leaf', surfaceType: 'claude-session', surfaceId: sessionId });
+export const folderNode = (id: string, title: string): TreeNode => ({ id, parentId: null, title, titleSource: 'unknown', order: 0, kind: 'folder' });

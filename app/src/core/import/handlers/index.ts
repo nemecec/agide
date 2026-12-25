@@ -25,6 +25,8 @@ export interface ImportHandlerDeps {
   sessionMembership(profileId: string): (id: string) => boolean;
   folderExists(id: string): boolean;
   changed(ids: readonly string[], wake: boolean): void;
+  /** True for a session of the assistant, which is not imported as a fork. */
+  isAssistantSession?(id: string): boolean;
 }
 type Commands = Pick<ImportCommandHandlers, 'import_targets' | 'import_run' | 'import_log' | 'import_log_remove' | 'import_stop'>;
 type Selection = Parameters<Commands['import_run']>[0];

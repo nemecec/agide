@@ -13,6 +13,8 @@ export interface ProfilePaths {
   readonly setup: string;
   /** The quick bar's setting (`modelHelp`), apart from `settings.json` so that older builds still read the settings. */
   readonly quickbar: string;
+  /** The personal assistant: its switch, its ids and its settings. */
+  readonly assistant: string;
   /** Electron `userData` of the profile: `app.db`, session inboxes, session files, Chromium state. */
   readonly data: string;
   /** `CLAUDE_CONFIG_DIR` of a new profile. */
@@ -45,6 +47,7 @@ export function profilePaths(root: string, id: ProfileId): ProfilePaths {
     settings: join(dir, 'settings.json'),
     setup: join(dir, 'setup.json'),
     quickbar: join(dir, 'quickbar.json'),
+    assistant: join(dir, 'assistant.json'),
     data,
     claude: join(dir, 'claude'),
     sessionFiles: join(data, 'sessions'),

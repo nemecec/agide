@@ -3,9 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { removeTrees } from '../fixtures/tempTrees';
-import { openStore, type Database } from '../store/index';
+import { migrate, openStore, type Database } from '../store/index';
 import { SqliteTreeService } from './SqliteTreeService';
-import { treeMigrations } from './treeMigrations';
+import { TREE_MODULE, treeMigrations } from './treeMigrations';
 import { describeTreeServiceContract } from './treeServiceContract';
 
 describeTreeServiceContract('SqliteTreeService', () => new SqliteTreeService(openStore(':memory:')));
@@ -53,6 +53,38 @@ describe('SqliteTreeService persistence', () => {
 
     const reopened = new SqliteTreeService(database(dir));
     expect(reopened.list(), 'nodes, parents and orders survive a restart').toEqual(before);
+  });
+
+  it('keeps the source of a title and the seal of a folder after a reopen', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tree-db-'));
+    dirs.push(dir);
+    const first = database(dir);
+    const tree = new SqliteTreeService(first);
+    const sealed = tree.createFolder({ title: 'Assistant', titleSource: 'app' });
+    const inside = tree.createLeaf({ title: 'Session', titleSource: 'agent', parentId: sealed.id, surfaceType: 'claude-session', surfaceId: 's1' });
+    first.prepare("UPDATE tree_nodes SET sealed_by = 'assistant' WHERE id = ?").run(sealed.id);
+    first.close();
+    open.splice(open.indexOf(first), 1);
+
+    const reopened = new SqliteTreeService(database(dir));
+    expect(reopened.get(sealed.id), 'the sealed folder').toMatchObject({ titleSource: 'app', sealedBy: 'assistant' });
+    expect(reopened.get(inside.id)?.titleSource, 'the source of the leaf').toBe('agent');
+    expect(reopened.get(inside.id), 'the seal stands on the folder alone').not.toHaveProperty('sealedBy');
+  });
+
+  it('reads a node of the schema before the title source as unknown and open', () => {
+    const db = openStore(':memory:');
+    migrate(db, TREE_MODULE, treeMigrations.slice(0, 2));
+    db.prepare("INSERT INTO tree_nodes (id, parent_id, kind, title, position) VALUES ('old', NULL, 'folder', 'Old', 0)").run();
+    const node = new SqliteTreeService(db).get('old');
+    expect(node, 'the node of the earlier schema').toEqual({ kind: 'folder', id: 'old', parentId: null, title: 'Old', titleSource: 'unknown', order: 0 });
+  });
+
+  it('refuses a stored source and a stored seal that the tree does not know', () => {
+    const db = openStore(':memory:');
+    const { id } = new SqliteTreeService(db).createFolder({ title: 'F' });
+    expect(() => db.prepare("UPDATE tree_nodes SET title_source = 'page' WHERE id = ?").run(id), 'an unknown source').toThrow(/CHECK/);
+    expect(() => db.prepare("UPDATE tree_nodes SET sealed_by = 'agent' WHERE id = ?").run(id), 'an unknown owner of a seal').toThrow(/CHECK/);
   });
 
   it('applies the schema once and records the tree version', () => {

@@ -11,9 +11,9 @@ vi.mock('../SwarmDecorations', () => ({ SwarmFolderDecorations: () => null }));
 vi.mock('../leafDecorations', () => ({ LeafDecorations: () => null }));
 
 const folder = (id: string, title: string, parentId: string | null = null): TreeNode =>
-  ({ id, title, parentId, kind: 'folder', order: 0 });
+  ({ id, title, parentId, kind: 'folder', titleSource: 'unknown', order: 0 });
 const leaf = (id: string, title: string, parentId: string | null = null, surfaceType = 'claude-session'): TreeNode =>
-  ({ id, title, parentId, kind: 'leaf', order: 0, surfaceType, surfaceId: 's-' + id });
+  ({ id, title, parentId, kind: 'leaf', titleSource: 'unknown', order: 0, surfaceType, surfaceId: 's-' + id });
 const key = (element: HTMLElement, key: string) => act(async () => {
   element.focus();
   element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));

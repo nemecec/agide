@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ScriptedDeliverySessions } from './ScriptedDeliverySessions';
 import { LINE_TURN_LIMIT_MS, SessionNoticePlanner } from './SessionNoticePlanner';
-import type { Notice, NoticeDeliveryKind } from './types';
+import type { Notice, NoticeDeliveryKind, NoticeSource } from './types';
 
-function rig() {
+function rig(accepts?: (sessionId: string, source: NoticeSource | undefined) => boolean) {
   const sessions = new ScriptedDeliverySessions();
-  const planner = new SessionNoticePlanner(sessions);
+  const planner = new SessionNoticePlanner(sessions, accepts);
   const reported: [string, NoticeDeliveryKind][] = [];
   const notice = (recordId: string, sessionId = 's1'): Notice => ({
     recordId,
@@ -208,5 +208,65 @@ describe('SessionNoticePlanner', () => {
       ['r1', 'failed'],
       ['r2', 'notice'],
     ]);
+  });
+});
+
+describe('SessionNoticePlanner: notices a session does not take', () => {
+  it('neither types nor keeps a refused notice and reports failed once', () => {
+    const { sessions, planner, reported, notice } = rig(() => false);
+    sessions.set('s1', 'idle');
+    planner.enqueue(notice('r1'));
+    sessions.set('s1', 'busy');
+    planner.enqueue(notice('r2'));
+    expect(reported, 'each refused notice is reported at once').toEqual([
+      ['r1', 'failed'],
+      ['r2', 'failed'],
+    ]);
+    expect(planner.takeContext('s1'), 'the next prompt gets no line of them').toEqual([]);
+    sessions.set('s1', 'idle');
+    planner.flush('s1');
+    expect(sessions.typed, 'nothing reaches the terminal, also not at the next idle').toEqual([]);
+    expect(reported.length, 'no second report').toBe(2);
+  });
+
+  it('asks with the session and the source, a missing source included, and delivers what is accepted', () => {
+    const asked: [string, NoticeSource | undefined][] = [];
+    const { sessions, planner, reported, notice } = rig((sessionId, source) => {
+      asked.push([sessionId, source]);
+      return source === 'assistant';
+    });
+    sessions.set('s1', 'idle');
+    sessions.set('s2', 'idle');
+    planner.enqueue({ ...notice('r1'), source: 'ask' });
+    planner.enqueue(notice('r2', 's2'));
+    planner.enqueue({ ...notice('r3'), source: 'assistant' });
+    expect(asked, 'the session and the source of each notice').toEqual([
+      ['s1', 'ask'],
+      ['s2', undefined],
+      ['s1', 'assistant'],
+    ]);
+    expect(sessions.typed, 'the accepted notice is typed').toEqual([{ sessionId: 's1', line: 'notice r3' }]);
+    expect(reported, 'the reports in order').toEqual([
+      ['r1', 'failed'],
+      ['r2', 'failed'],
+      ['r3', 'notice'],
+    ]);
+  });
+
+  it('leaves a queued notice of the same record alone when a later one is refused', () => {
+    const { sessions, planner, notice } = rig((_sessionId, source) => source === 'assistant');
+    sessions.set('s1', 'busy');
+    planner.enqueue({ ...notice('r1'), source: 'assistant' });
+    planner.enqueue({ ...notice('r1'), source: 'ask', noticeLine: 'other' });
+    expect(planner.queuedFor('s1').map((queued) => queued.noticeLine), 'the queued line').toEqual(['notice r1']);
+  });
+
+  it('takes a notice of every source without a rule', () => {
+    const { sessions, planner, reported, notice } = rig();
+    sessions.set('s1', 'busy');
+    for (const source of ['ask', 'access', 'coord', 'assistant'] as const) planner.enqueue({ ...notice(source), source });
+    planner.enqueue(notice('none'));
+    expect(planner.queuedFor('s1').map((queued) => queued.recordId), 'each notice waits for the session').toEqual(['ask', 'access', 'coord', 'assistant', 'none']);
+    expect(reported, 'none is refused').toEqual([]);
   });
 });

@@ -73,11 +73,12 @@ export type NetworkPolicy =
 
 /**
  * Files the CLI or the app's hook commands read inside the environment: the MCP config, the settings file of
- * the `http` hook transport, the permission inspector's gate file (0028) and the per-turn digest (0026).
+ * the `http` hook transport, the permission inspector's gate file (0028), the per-turn digest (0026), and the app's
+ * instructions and handover of the personal assistant, read at the start through `--append-system-prompt-file` (0054).
  */
-export type SessionFileName = 'mcp.json' | 'settings.json' | 'gate.json' | 'digest.json';
+export type SessionFileName = 'mcp.json' | 'settings.json' | 'gate.json' | 'digest.json' | 'assistant.md';
 
-export const SESSION_FILE_NAMES: readonly SessionFileName[] = ['mcp.json', 'settings.json', 'gate.json', 'digest.json'];
+export const SESSION_FILE_NAMES: readonly SessionFileName[] = ['mcp.json', 'settings.json', 'gate.json', 'digest.json', 'assistant.md'];
 
 export interface AgentEnvironment {
   readonly id: string;

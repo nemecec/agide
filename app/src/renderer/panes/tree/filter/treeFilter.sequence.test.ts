@@ -23,13 +23,13 @@ type Call = { id: string; finish: (fail: boolean) => void; done: boolean };
 const jira = 'DEMO-' + 7;
 const pr = 'sample/project#4';
 const leaf = (id: string, title: string, parentId: string | null): TreeNode =>
-  ({ id, title, parentId, kind: 'leaf', order: 0, surfaceType: 'claude-session', surfaceId: 's-' + id });
+  ({ id, title, parentId, kind: 'leaf', titleSource: 'unknown', order: 0, surfaceType: 'claude-session', surfaceId: 's-' + id });
 afterEach(() => vi.useRealTimers());
 
 async function sequence(seed: number) {
   const pick = randomFor(seed);
   const folder = (id: string, title: string, parentId: string | null): TreeNode =>
-    ({ id, title, parentId, kind: 'folder', order: 0 });
+    ({ id, title, parentId, kind: 'folder', titleSource: 'unknown', order: 0 });
   let nodes: TreeNode[] = [folder('f', 'Folder', null), leaf('a', 'Amber', 'f'), leaf('b', 'Blue', null),
     folder('project', 'Project', pick(2) ? 'f' : null), folder('nested', 'Project nested', 'project'),
     folder('empty', 'Empty', pick(2) ? 'nested' : 'project'), folder('other', 'Other', null)];

@@ -14,7 +14,7 @@ import type { NotePaneMode } from './types';
 
 vi.mock('../../editor', async () => (await import('./editorMock.setup')).editorMock());
 
-const NODE: LeafNode = { kind: 'leaf', id: 'leaf-1', parentId: 'folder-1', title: 'Plan', order: 0, surfaceType: 'note', surfaceId: 'n1' };
+const NODE: LeafNode = { kind: 'leaf', id: 'leaf-1', parentId: 'folder-1', title: 'Plan', titleSource: 'unknown', order: 0, surfaceType: 'note', surfaceId: 'n1' };
 let rendered: Rendered | undefined;
 let server: NoteServer;
 

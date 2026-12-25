@@ -8,8 +8,8 @@ import { flush, render, type Rendered } from '../testing/render';
 import { MOVE_WAIT_MS, TreePane } from './TreePane';
 import { deferredFocusFeature } from './tree/deferredFocus';
 
-const folder = (id: string, title: string, parentId: string | null = null): TreeNode => ({ kind: 'folder', id, parentId, title, order: 0 });
-const leaf = (id: string, title: string, parentId: string | null, surfaceType = 'note'): TreeNode => ({ kind: 'leaf', id, parentId, title, order: 0, surfaceType, surfaceId: `s-${id}` });
+const folder = (id: string, title: string, parentId: string | null = null): TreeNode => ({ kind: 'folder', id, parentId, title, titleSource: 'unknown', order: 0 });
+const leaf = (id: string, title: string, parentId: string | null, surfaceType = 'note'): TreeNode => ({ kind: 'leaf', id, parentId, title, titleSource: 'unknown', order: 0, surfaceType, surfaceId: `s-${id}` });
 
 let rendered: Rendered | undefined;
 let fake: FakeApi;

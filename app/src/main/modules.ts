@@ -1,3 +1,4 @@
+import { AssistantRegistry } from '../core/assistant/index';
 import { RemovalGuards } from '../core/commands/index';
 import { registerEditorCommands } from '../core/editor/commands';
 import { PostRate } from '../core/inbox/postRate';
@@ -6,6 +7,7 @@ import type { ModuleContext, ModuleHandle, Services } from './context';
 import * as accessModule from './modules/access';
 import * as agentsModule from './modules/agents';
 import * as askModule from './modules/ask';
+import * as assistantModule from './modules/assistant';
 import * as browserModule from './modules/browser';
 import * as coordModule from './modules/coord';
 import * as extensionsModule from './modules/extensions';
@@ -43,6 +45,9 @@ export interface InitializedModules {
  *   contributor on it in the ask module. Sessions post their hooks to it over `http` (0043 section 4.1). The hooks
  *   module also returns the approval broker and the `GateRecorder`: the session module answers approvals and reads
  *   the close signal through the broker, the inbox module connects the broker to the items and gives both to the mapper.
+ * - The assistant's registry comes right after the tree (0054 section 6.2): it needs only the database and the tree. The grant rules of the
+ *   mcp module, the refusals of the session and ask modules and the notice filter of `delivery` hold from its rows, before the assistant
+ *   module starts.
  * - permissions comes before session: the session module asks it for the mode, the network policy and the
  *   launch rules of every launch.
  * - The session module starts the MCP listener during its own init, because it needs the port to grant sessions.
@@ -84,6 +89,8 @@ export interface InitializedModules {
  * - setup comes after files and before the final `mcp.start()` (0052 section 5): it needs the profile, the tree, the inbox, the sessions and
  *   the command registry, and starts the checks of `claude` and `gh` at once. Dispose runs in reverse, so its timers, listeners and a
  *   running GitHub sign-in end first.
+ * - assistant comes after setup and before the quick bar (0054 section 6.2): its dependencies are the registry and services above it, and the
+ *   login step that its start depends on is the one of setup.
  * - quickbar comes after setup (0053): it reads the tree, the layouts and the profile, and calls `ui_get_context` and
  *   `browser_tab_state` through the registry. It is a handle without a `Services` entry, as the editor commands are; dispose
  *   aborts a running model run.
@@ -100,12 +107,13 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
 
   const profile = keep(await profileModule.init(ctx));
   const tree = keep(treeModule.init(ctx));
-  const mcp = keep(await mcpModule.init(ctx, { tree, removal }));
+  const registry = new AssistantRegistry({ db: ctx.db, tree });
+  const mcp = keep(await mcpModule.init(ctx, { tree, removal, registry }));
   const hooksHandle = hooksModule.init(ctx, { mcp, profile });
   const hooks = keep(hooksHandle);
   const { approvals, gates } = hooksHandle;
   const permissions = keep(permissionsModule.init(ctx, { profile, launch }));
-  const sessionHandle = await sessionModule.init(ctx, { tree, mcp, hooks, approvals, profile, permissions, launch, streams });
+  const sessionHandle = await sessionModule.init(ctx, { tree, mcp, hooks, approvals, profile, permissions, launch, streams, registry });
   // The final reference pass reads after session shutdown and before the profile database closes.
   handles.push({ service: undefined, dispose: () => refs.dispose() });
   const sessions = keep(sessionHandle);
@@ -113,11 +121,11 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   const theme = keep(themeModule.init(ctx));
   const postRate = new PostRate();
   const inbox = keep(await inboxModule.init(ctx, { tree, sessions, hooks, approvals, gates, profile, postRate }));
-  const delivery = askModule.createNoticeDelivery(sessions);
-  const ask = keep(askModule.init(ctx, { inbox, sessions, hooks, delivery, tree, postRate }));
+  const delivery = askModule.createNoticeDelivery(sessions, registry);
+  const ask = keep(askModule.init(ctx, { inbox, sessions, hooks, delivery, tree, postRate, registry }));
   // The relation of a message to a task session reads the coordination facts, which exist when coord has started; a request is raised only after init.
   const access = keep(accessModule.init(ctx, { inbox, sessions, profile, delivery, tree, startedTask: (task, requester): boolean => coord.startedTask(task, requester) }));
-  const browser = keep(browserModule.init(ctx, { tree, mcp, sessions, profile, permissions, inbox, launch }));
+  const browser = keep(browserModule.init(ctx, { tree, mcp, sessions, profile, permissions, inbox, launch, registry }));
   const extensions = keep(extensionsModule.init(ctx, { tree, profile, inbox, browser }));
   const agents = keep(agentsModule.init(ctx, { tree, sessions, inbox, profile, launch }));
   const refs = sessionRefsModule.init(ctx, {
@@ -126,15 +134,16 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   });
   const tasks = keep(tasksModule.init(ctx, { tree, sessions, profile, permissions, inbox, browser, launch, agents, labels: refs.service }));
   const swarm = keep(swarmModule.init(ctx, { tree, sessions, profile, permissions, inbox, agents, tasks, launch, streams, mcp }));
-  const coord = keep(coordModule.init(ctx, { tree, profile, sessions, inbox, mcp, delivery, agents, swarm, tasks, launch, access }));
+  const coord = keep(coordModule.init(ctx, { tree, profile, sessions, inbox, mcp, delivery, agents, swarm, tasks, launch, access, registry }));
   const review = keep(reviewModule.init(ctx, { tree, sessions, profile, inbox, mcp, swarm, coord }));
   const notes = keep(notesModule.init(ctx, { tree, profile, inbox, access, mcp, browser, sessions, removal }));
   const mounts = keep(mountsModule.init(ctx, { tree, profile, access, mcp, browser, sessions }));
   const files = keep(filesModule.init(ctx, { profile, swarm, mounts, fs: filesModule.worktreeFs() }));
   review.connectUserEdits(files);
   const setup = keep(setupModule.init(ctx, { tree, inbox, sessions, profile }, ctx.setup));
+  const assistant = keep(await assistantModule.init(ctx, { registry, tree, profile, sessions, session: sessionHandle, mcp, launch, inbox, delivery, notes, tasks, labels: refs.service.store }));
   handles.push(quickbarModule.init(ctx, { tree, profile, layout }));
-  const imports = importsModule.init(ctx, { profile, tree, sessions, refs: refs.service, createSessionWithLeaf: sessionHandle.createSessionWithLeaf });
+  const imports = importsModule.init(ctx, { profile, tree, sessions, refs: refs.service, createSessionWithLeaf: sessionHandle.createSessionWithLeaf, registry });
   handles.push({ service: undefined, dispose: async () => {
     // The worker can be waiting for a scan when the profile closes.
     await Promise.all([imports.dispose?.(), refs.stopPolling()]);
@@ -143,7 +152,7 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   await mcp.start();
 
   return {
-    services: { profile, tree, mcp, hooks, permissions, sessions, layout, theme, inbox, delivery, ask, access, browser, extensions, agents, tasks, swarm, coord, review, notes, mounts, files, setup },
+    services: { profile, tree, mcp, hooks, permissions, sessions, layout, theme, inbox, delivery, ask, access, browser, extensions, agents, tasks, swarm, coord, review, notes, mounts, files, setup, assistant },
     dispose: async () => {
       for (const handle of handles.reverse()) await handle.dispose?.();
     },

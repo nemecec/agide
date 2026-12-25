@@ -73,6 +73,18 @@ async function connect(running: AppModules, sessionId: string, folderId: string)
 const toolValue = <T>(result: unknown): T => JSON.parse((result as { content: { text: string }[] }).content[0]?.text ?? 'null') as T;
 
 describe('the ask module in the app', () => {
+  it('refuses an MCP question linked to an assistant leaf in the caller folder', async () => {
+    const running = await start();
+    const folder = await ok<{ id: string }>(running, 'ui_create_folder', { title: 'Shared' });
+    running.services.assistant.registry.begin('helper', folder.id);
+    const leaf = running.services.tree.createLeaf({ title: 'Assistant', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 'helper' });
+    const client = await connect(running, 'ordinary', folder.id);
+    const result = await client.callTool({ name: 'inbox_ask', arguments: { question: 'Continue?', link: { nodeId: leaf.id }, wait: false } }) as { isError?: boolean; content: { text: string }[] };
+    expect(result.isError, 'the module refuses the question').toBe(true);
+    expect(result.content[0]?.text, 'the link refusal code').toMatch(/^out_of_scope/);
+    expect(running.services.inbox.list({ kinds: ['input'] }), 'no question is stored').toEqual([]);
+  });
+
   it('builds the SQLite ask service and the shared session planner', async () => {
     const running = await start();
     expect(running.services.ask, 'the ask service is the SQLite one').toBeInstanceOf(SqliteAskService);
@@ -149,7 +161,7 @@ describe('the ask module in the app', () => {
     const theirs = await ok<{ id: string }>(running, 'ui_create_folder', { title: 'Theirs' });
     const inner = await ok<{ id: string }>(running, 'ui_create_folder', { title: 'Inner', parentId: mine.id });
     const agent = { kind: 'mcp', sessionId: 's1', folderId: mine.id } as const;
-    const check = linkCheck(running.services.tree);
+    const check = linkCheck(running.services.tree, running.services.assistant.registry);
     const code = async (nodeId: string): Promise<string> => {
       try {
         await check(agent, nodeId);

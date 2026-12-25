@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
+import type { AssistantRegistry } from '../../core/assistant/index';
 import {
   BROWSER_TOOL_INPUTS,
   BROWSER_TOOL_STATUS,
@@ -103,6 +104,8 @@ export function init(
     permissions: PermissionService;
     inbox: InboxService;
     launch: LaunchContributors;
+    /** Tells the sessions of the assistant apart. */
+    registry: AssistantRegistry;
   },
 ): ModuleHandle<BrowserModuleService> {
   const { tree } = deps;

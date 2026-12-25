@@ -58,3 +58,87 @@ describe('CommandRegistry', () => {
     expect(() => registry.register({ ...command, id: 'test_echo' }), 'duplicate id is rejected').toThrow();
   });
 });
+
+describe('the wrapper of the assistant\'s calls', () => {
+  const assistant: Caller = { ...agent, toolSet: 'assistant' };
+  const base = { title: 't', description: 'd', input: z.strictObject({ limit: z.number().default(5) }), ui: false as const, mcp: true };
+
+  function setup() {
+    const registry = new CommandRegistry();
+    const ran: unknown[] = [];
+    const run = (input: { limit: number }, { caller }: { caller: Caller }) => {
+      ran.push([input, caller]);
+      return `read ${input.limit}`;
+    };
+    registry.register({ ...base, id: 'test_read', toolSets: ['assistant'], run });
+    registry.register({ ...base, id: 'test_shared', toolSets: ['default', 'worker', 'reviewer', 'assistant'], run });
+    registry.register({ ...base, id: 'test_plain', run });
+    return { registry, ran };
+  }
+
+  it('runs a command of the tool set through the wrapper and answers what the wrapper returns', async () => {
+    const { registry, ran } = setup();
+    const calls: unknown[] = [];
+    registry.setAssistantCalls(async (commandId, input, caller, run) => {
+      calls.push([commandId, input, caller, ran.length]);
+      return { wrapped: await run() };
+    });
+    expect(await registry.invoke('test_read', {}, assistant), 'the answer of the wrapper').toEqual({ ok: true, value: { wrapped: 'read 5' } });
+    expect(calls, 'the wrapper got the id, the input after the schema and the caller, before the command ran').toEqual([['test_read', { limit: 5 }, assistant, 0]]);
+    expect(ran, 'the command ran once').toEqual([[{ limit: 5 }, assistant]]);
+  });
+
+  it('hands the wrapper a run that nothing starts but the wrapper', async () => {
+    const { registry, ran } = setup();
+    registry.setAssistantCalls(() => Promise.resolve('held back'));
+    expect(await registry.invoke('test_read', {}, assistant), 'the answer without a run').toEqual({ ok: true, value: 'held back' });
+    expect(ran, 'the command did not run').toEqual([]);
+  });
+
+  it('leaves every other call alone', async () => {
+    const { registry, ran } = setup();
+    let wrapped = 0;
+    registry.setAssistantCalls((_id, _input, _caller, run) => {
+      wrapped += 1;
+      return run();
+    });
+    const callers: readonly (readonly [string, Caller])[] = [
+      ['the user', ui],
+      ['a caller without a tool set', agent],
+      ['a caller with the default set', { ...agent, toolSet: 'default' }],
+      ['a worker', { ...agent, toolSet: 'worker' }],
+      ['a reviewer', { ...agent, toolSet: 'reviewer' }],
+    ];
+    for (const [who, caller] of callers) expect(await registry.invoke('test_shared', {}, caller), who).toEqual({ ok: true, value: 'read 5' });
+    expect(await registry.invoke('test_plain', {}, assistant), 'a command that does not name the set').toEqual({ ok: true, value: 'read 5' });
+    expect(ran.length, 'each command ran').toBe(callers.length + 1);
+    expect(await registry.invoke('test_read', { limit: 'many' }, assistant), 'an input that fails its schema').toMatchObject({ error: { code: 'invalid_input' } });
+    expect(wrapped, 'the calls that reached the wrapper').toBe(0);
+  });
+
+  it('keeps the code of a CommandError and turns another error into failed', async () => {
+    const { registry } = setup();
+    registry.setAssistantCalls(() => Promise.reject(new CommandError('refused', 'not here')));
+    expect(await registry.invoke('test_read', {}, assistant), 'a CommandError of the wrapper').toEqual({ ok: false, error: { code: 'refused', message: 'not here' } });
+    registry.setAssistantCalls(() => Promise.reject(new Error('boom')));
+    expect(await registry.invoke('test_read', {}, assistant), 'another error, from the wrapper set last').toEqual({ ok: false, error: { code: 'failed', message: 'boom' } });
+  });
+
+  it('gives the wrapper the error of the command to answer', async () => {
+    const { registry } = setup();
+    registry.register({ ...base, id: 'test_crash', toolSets: ['assistant'], run: () => { throw new Error('a path of the user'); } });
+    registry.setAssistantCalls(async (_id, _input, _caller, run) => {
+      try {
+        return await run();
+      } catch {
+        throw new CommandError('failed', 'the app could not do this');
+      }
+    });
+    expect(await registry.invoke('test_crash', {}, assistant), 'the text of the wrapper').toEqual({ ok: false, error: { code: 'failed', message: 'the app could not do this' } });
+  });
+
+  it('runs the command for the assistant as for the others while no wrapper is set', async () => {
+    const { registry } = setup();
+    expect(await registry.invoke('test_read', { limit: 2 }, assistant), 'the command itself').toEqual({ ok: true, value: 'read 2' });
+  });
+});

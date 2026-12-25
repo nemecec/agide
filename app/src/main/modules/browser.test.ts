@@ -679,6 +679,7 @@ describe('launch contribution and digest', () => {
         permissions: {} as never,
         inbox: { subscribe: () => () => undefined } as never,
         launch,
+        registry: {} as never,
       },
     );
     const [contributor] = launch.list();

@@ -16,6 +16,17 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `agents_list` | none | no | ok |
 | `agents_settings_set` | none | no | ok |
 | `agents_transcript` | none | no | ok |
+| `assistant_context` | none | assistant set only | ok |
+| `assistant_disable` | bound | no | exempt: The assistant's switch and state are the user's. |
+| `assistant_enable` | bound | no | exempt: The assistant's switch and state are the user's. |
+| `assistant_inbox` | none | assistant set only | ok |
+| `assistant_preferences` | none | assistant set only | ok |
+| `assistant_preferences_confirm` | bound | no | exempt: Only the user says which preferences the assistant reads. |
+| `assistant_restart_fresh` | menu tree-node | no | exempt: Only the user starts the assistant afresh. |
+| `assistant_settings_get` | bound | no | exempt: Only the user sets the assistant's model and budgets. |
+| `assistant_settings_set` | bound | no | exempt: Only the user sets the assistant's model and budgets. |
+| `assistant_state` | bound | no | exempt: The assistant's switch and state are the user's. |
+| `assistant_tree` | none | assistant set only | ok |
 | `blocks_list` | none | yes | ok |
 | `browser_access_log` | none | no | ok |
 | `browser_answer_approval` | none | no | ok |
@@ -259,6 +270,7 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `theme_undo` | none | yes | ok |
 | `theme_validate` | none | yes | ok |
 | `ui_capture_window` | menu app | yes | ok |
+| `ui_confirm_titles` | bound | no | exempt: Only the user says which titles the assistant may read. |
 | `ui_create_folder` | menu tree-background | yes | ok |
 | `ui_create_leaf` | none | yes | ok |
 | `ui_focus_node` | menu tree-node | yes | ok |

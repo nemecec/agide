@@ -110,9 +110,9 @@ describe('moveRequest', () => {
 
 describe('scopeOf', () => {
   const nodes: TreeNode[] = [
-    { id: 'f1', kind: 'folder', parentId: null, title: 'Project', order: 0 },
-    { id: 'l1', kind: 'leaf', parentId: 'f1', title: 'Session', order: 0, surfaceType: 'claude-session', surfaceId: 's1' },
-    { id: 'l2', kind: 'leaf', parentId: null, title: 'Loose', order: 1, surfaceType: 'claude-session', surfaceId: 's2' },
+    { id: 'f1', kind: 'folder', parentId: null, title: 'Project', titleSource: 'unknown', order: 0 },
+    { id: 'l1', kind: 'leaf', parentId: 'f1', title: 'Session', titleSource: 'unknown', order: 0, surfaceType: 'claude-session', surfaceId: 's1' },
+    { id: 'l2', kind: 'leaf', parentId: null, title: 'Loose', titleSource: 'unknown', order: 1, surfaceType: 'claude-session', surfaceId: 's2' },
   ];
 
   it('prefers the folder of the config over the followed node', () => {
@@ -139,7 +139,7 @@ describe('scopeOf', () => {
 
 describe('folderTitle', () => {
   it('names a folder and has no name for the top level or an unknown folder', () => {
-    const nodes: TreeNode[] = [{ id: 'f1', kind: 'folder', parentId: null, title: 'Project', order: 0 }];
+    const nodes: TreeNode[] = [{ id: 'f1', kind: 'folder', parentId: null, title: 'Project', titleSource: 'unknown', order: 0 }];
     expect(folderTitle(nodes, 'f1'), 'known').toBe('Project');
     expect(folderTitle(nodes, null), 'top level').toBeUndefined();
     expect(folderTitle(nodes, 'gone'), 'unknown').toBeUndefined();

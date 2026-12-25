@@ -38,7 +38,7 @@ const start = async (): Promise<AppModules> => {
 describe('the editor record in the real module graph', () => {
   it('provides the files service after mounts', async () => {
     const running = await start();
-    expect(Object.keys(running.services).slice(-3), 'mounts, then files, then setup').toEqual(['mounts', 'files', 'setup']);
+    expect(Object.keys(running.services).slice(-4), 'mounts, then files, then setup, then assistant').toEqual(['mounts', 'files', 'setup', 'assistant']);
     expect(running.services.files.userEdits('sw1', 'worker'), 'no user edits yet').toEqual([]);
   });
 

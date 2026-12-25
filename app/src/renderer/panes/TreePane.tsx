@@ -50,7 +50,7 @@ interface SurfaceTypeInfo {
   readonly label: string;
 }
 
-const ROOT_ENTRY: TreeNode = { kind: 'folder', id: ROOT_ID, parentId: null, title: '', order: 0 };
+const ROOT_ENTRY: TreeNode = { kind: 'folder', id: ROOT_ID, parentId: null, title: '', titleSource: 'unknown', order: 0 };
 /** How long after its focus event a move of a node counts as one that the event announced. */
 export const MOVE_WAIT_MS = 2000;
 const INDENT = 14;

@@ -191,6 +191,44 @@ export function describeTreeServiceContract(name: string, create: () => TreeServ
       }
     });
 
+    it('stores the source of a title with a new node, and unknown for a node without one', () => {
+      const tree = create();
+      const folder = tree.createFolder({ title: 'F', titleSource: 'user' });
+      const leaf = tree.createLeaf({ title: 'L', titleSource: 'external', parentId: folder.id, surfaceType: 'browser-tab', surfaceId: 't1' });
+      const plainFolder = tree.createFolder({ title: 'G' });
+      const plainLeaf = tree.createLeaf({ title: 'M', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+      expect([folder, leaf, plainFolder, plainLeaf].map((node) => node.titleSource), 'the sources of the created nodes').toEqual(['user', 'external', 'unknown', 'unknown']);
+      expect(tree.get(leaf.id)?.titleSource, 'the source of a node read again').toBe('external');
+      expect(folder.sealedBy, 'a new folder is open').toBeUndefined();
+    });
+
+    it('gives a renamed node the source of its new title and never keeps the old one', () => {
+      const tree = create();
+      const folder = tree.createFolder({ title: 'F', titleSource: 'user' });
+      const events: TreeEvent[] = [];
+      tree.subscribe((e) => events.push(e));
+      expect(tree.rename(folder.id, 'by an agent', 'agent').titleSource, 'the given source').toBe('agent');
+      expect(tree.rename(folder.id, 'by the user', 'user').titleSource, 'the next given source').toBe('user');
+      expect(tree.rename(folder.id, 'by anyone').titleSource, 'a rename without a source').toBe('unknown');
+      expect(tree.get(folder.id)?.titleSource, 'the stored source').toBe('unknown');
+      expect(events.map((e) => (e.type === 'tree.node_renamed' ? e.node.titleSource : e.type)), 'the source in the events').toEqual(['agent', 'user', 'unknown']);
+    });
+
+    it('keeps the title sources of a moved node and its destination folder', () => {
+      const tree = create();
+      const target = tree.createFolder({ title: 'target', titleSource: 'app' });
+      const folder = tree.createFolder({ title: 'F', titleSource: 'user' });
+      expect(tree.move(folder.id, { parentId: target.id }).titleSource, 'the moved node').toBe('user');
+      expect(tree.get(target.id)?.titleSource, 'the folder it moved into').toBe('app');
+    });
+
+    it('answers not_built for a seal', () => {
+      const tree = create();
+      const folder = tree.createFolder({ title: 'F' });
+      expect(() => tree.seal(folder.id, 'assistant'), 'seal has no body yet').toThrow(expect.objectContaining({ code: 'not_built' }));
+      expect(tree.get(folder.id)?.sealedBy, 'the folder stays open').toBeUndefined();
+    });
+
     it('answers isWithin for the node itself, descendants and strangers', () => {
       const tree = create();
       const outer = tree.createFolder({ title: 'outer' });

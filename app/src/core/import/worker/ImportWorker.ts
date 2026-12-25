@@ -16,6 +16,8 @@ export interface ImportWorkerDeps extends ImportSources {
   projectKeys(): readonly string[];
   publish(event: ImportEvent): void;
   every(ms: number, work: () => void): () => void;
+  /** True for a session of the assistant, which is not imported as a fork. */
+  isAssistantSession?(id: string): boolean;
 }
 
 export class ImportWorker {

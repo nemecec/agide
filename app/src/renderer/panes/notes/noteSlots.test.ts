@@ -219,11 +219,11 @@ describe('SessionNoteLinks', () => {
     let notes: { noteId: string; title: string }[] = [];
     await show(createElement(SessionNoteLinks, { leafId: 'leaf-1' }), { note_backlinks: () => ({ notes }) });
     const asked = calls('note_backlinks').length;
-    await act(async () => fake.emit({ type: 'tree.node_created', node: { id: 'tab-2', kind: 'leaf', parentId: null, title: 'Tab', order: 0, surfaceType: 'browser-tab', surfaceId: 'b2' } }));
+    await act(async () => fake.emit({ type: 'tree.node_created', node: { id: 'tab-2', kind: 'leaf', parentId: null, title: 'Tab', titleSource: 'unknown', order: 0, surfaceType: 'browser-tab', surfaceId: 'b2' } }));
     await settle();
     expect(calls('note_backlinks'), 'a browser tab links nothing').toHaveLength(asked);
     notes = [{ noteId: 'n1', title: 'Plan' }];
-    await act(async () => fake.emit({ type: 'tree.node_created', node: { id: 'note-leaf', kind: 'leaf', parentId: null, title: 'Plan', order: 1, surfaceType: 'note', surfaceId: 'n1' } }));
+    await act(async () => fake.emit({ type: 'tree.node_created', node: { id: 'note-leaf', kind: 'leaf', parentId: null, title: 'Plan', titleSource: 'unknown', order: 1, surfaceType: 'note', surfaceId: 'n1' } }));
     await settle();
     expect(byId('session-note-count')?.textContent, 'the new note, which announces itself by its leaf, is counted').toBe('1');
   });

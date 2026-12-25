@@ -1,6 +1,6 @@
 import { migrate, type Database, type Migration } from '../store/index';
 import type { PermissionMode } from '../session/types';
-import type { TaskSourceKind, TaskStartRecord } from './types';
+import type { TaskSourceKind, TaskStartFacts, TaskStartRecord, UserReference } from './types';
 
 const MIGRATIONS: readonly Migration[] = [
   {
@@ -89,6 +89,23 @@ export class TaskStartStore {
   get(folderId: string): TaskStartRecord | undefined {
     const row = this.db.prepare('SELECT * FROM task_starts WHERE folder_id = ?').get(folderId) as Row | undefined;
     return row && toRecord(row);
+  }
+
+  /** The start of the folder with who made it; undefined for a folder no task start created. */
+  startOf(folderId: string): TaskStartFacts | undefined {
+    const row = this.db.prepare('SELECT * FROM task_starts WHERE folder_id = ?').get(folderId) as Row | undefined;
+    return row && { record: toRecord(row), startedBy: row.started_by === 'user' ? 'user' : 'agent' };
+  }
+
+  /** The references of the user's starts from a pull request or a Jira issue, each once. */
+  userReferences(): UserReference[] {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT source_kind, source_ref FROM task_starts
+         WHERE started_by = 'user' AND source_kind IN ('pull-request', 'jira') ORDER BY source_kind, source_ref`,
+      )
+      .all() as { source_kind: UserReference['sourceKind']; source_ref: string }[];
+    return rows.map((row) => ({ sourceKind: row.source_kind, sourceRef: row.source_ref }));
   }
 
   /** Repositories used by earlier starts, newest first. */

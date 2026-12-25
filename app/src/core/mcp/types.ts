@@ -16,7 +16,7 @@ import type { NodeId } from '../tree/types';
  *   (DNS rebinding).
  * - Tools are generated from the command registry: every command with `mcp: true` is one tool whose name is the
  *   command id, whose description is the command description and whose input schema is the zod schema as JSON
- *   Schema. A call runs `CommandRegistry.invoke` with `{ kind: 'mcp', sessionId, folderId }` from the grant.
+ *   Schema. A call runs `CommandRegistry.invoke` with `{ kind: 'mcp', sessionId, folderId, toolSet }` from the grant.
  *   `ok: false` results come back as tool results with `isError: true`, never as protocol errors.
  * - `tools/list` and every tool call check the token again when they are dispatched and take the folder and tool set
  *   the grant has at that moment. A call whose token does not authenticate runs no command.
@@ -68,7 +68,7 @@ export const BROWSER_MCP_SERVER_NAME = 'agide-browser';
 export interface McpGrantOptions {
   /** `Host` header values the session's environment sends besides the loopback names (`McpEndpoint.hostHeader`). */
   readonly hostHeaders?: readonly string[];
-  /** The tools the session's grant lists and runs (0040 section 10.2); the declared set, else `default`. */
+  /** The tools the session's grant lists and runs (0040 section 10.2); the declared set, else `default`. `grant` throws for another set than the one the app requires for the session. */
   readonly toolSet?: ToolSet;
 }
 
@@ -76,14 +76,17 @@ export interface AppMcpServer {
   /** Starts listening. Resolves with the port. Calling it twice returns the same port. */
   start(): Promise<{ port: number }>;
   stop(): Promise<void>;
-  /** Issues or replaces the grant of a session; a replaced grant ends like a revoked one. Call before launching `claude` for that session. */
+  /**
+   * Issues or replaces the grant of a session; a replaced grant ends like a revoked one. Call before launching `claude` for that session.
+   * Throws for a tool set or a folder that the grant rules refuse (`GrantStoreOptions`), and an earlier grant then stays with its open requests.
+   */
   grant(sessionId: SessionId, folderId: NodeId, options?: McpGrantOptions): McpGrant;
   /**
    * Sets the tool set of the session's grant, and of every grant issued for it later, until it is revoked. The
-   * runtime calls it before a launch whose spec names a tool set.
+   * runtime calls it before a launch whose spec names a tool set. Throws, and changes nothing, when the app requires another set for the session.
    */
   declareToolSet(sessionId: SessionId, toolSet: ToolSet): void;
-  /** Changes the folder of an existing grant, for example after the session leaf moved. */
+  /** Changes the folder of an existing grant, for example after the session leaf moved. Throws, and changes nothing, for a folder the grant rules refuse. */
   rescope(sessionId: SessionId, folderId: NodeId): void;
   revoke(sessionId: SessionId): void;
   /** Aborts the signal of every tool call of the session that has not returned, for example when its process exited. */

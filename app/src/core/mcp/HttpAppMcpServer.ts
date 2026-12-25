@@ -7,7 +7,7 @@ import type { CommandRegistry } from '../commands/CommandRegistry';
 import type { Caller, ToolSet } from '../commands/types';
 import type { SessionId } from '../session/types';
 import type { NodeId } from '../tree/types';
-import { GrantStore } from './grants';
+import { GrantStore, type GrantStoreOptions } from './grants';
 import { mcpConfigFor, sessionUrl } from './mcpConfig';
 import { guardRequest } from './requestGuard';
 import { callTool, toolsFrom } from './tools';
@@ -72,7 +72,7 @@ const isCancel = (message: unknown): message is { params: Record<string, unknown
  * closes leaves its response open.
  */
 export class HttpAppMcpServer implements AppMcpServer {
-  private readonly grants = new GrantStore();
+  private readonly grants: GrantStore;
   private readonly open = new Map<SessionId, Set<OpenRequest>>();
   private readonly pending = new Map<SessionId, Map<AbortController, string>>();
   private readonly routes = new Set<ListenerRoute>();
@@ -80,7 +80,12 @@ export class HttpAppMcpServer implements AppMcpServer {
   private starting: Promise<{ port: number }> | undefined;
   private port = 0;
 
-  constructor(private readonly registry: CommandRegistry) {}
+  constructor(
+    private readonly registry: CommandRegistry,
+    grantOptions: GrantStoreOptions = {},
+  ) {
+    this.grants = new GrantStore(grantOptions);
+  }
 
   start(): Promise<{ port: number }> {
     this.starting ??= new Promise((resolve, reject) => {
@@ -229,7 +234,7 @@ export class HttpAppMcpServer implements AppMcpServer {
       // would be missed.
       if (key !== undefined) this.pending.set(sessionId, (this.pending.get(sessionId) ?? new Map<AbortController, string>()).set(controller, key));
       running.add(controller);
-      const caller: Caller = { kind: 'mcp', sessionId, folderId: grant.folderId };
+      const caller: Caller = { kind: 'mcp', sessionId, folderId: grant.folderId, toolSet: grant.toolSet };
       try {
         return await callTool(this.registry, request.params.name, request.params.arguments, caller, which, grant.toolSet, controller.signal, toolUseIdOf(request.params._meta));
       } finally {

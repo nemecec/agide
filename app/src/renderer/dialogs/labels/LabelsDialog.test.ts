@@ -38,7 +38,7 @@ it('validates, adds, removes, reports command errors and closes on removal', asy
     expect(fake.invoke).toHaveBeenCalledWith('session_label_remove', { sessionId: 's', ref: key, relation: 'mentioned' }, expect.any(String));
     expect(dialog.querySelector('li')).toBeNull();
     await act(async () => fake.emit({ type: 'tree.subtree_removed', rootId: 'f', parentId: null,
-      removed: [{ kind: 'leaf', surfaceId: 's', surfaceType: 'claude-session', id: 'leaf', parentId: 'f', title: '', order: 0 }] }));
+      removed: [{ kind: 'leaf', surfaceId: 's', surfaceType: 'claude-session', id: 'leaf', parentId: 'f', title: '', titleSource: 'unknown', order: 0 }] }));
     expect(document.querySelector('[role=dialog]')).toBeNull();
   } finally { await act(async () => closeDialog()); await view.unmount(); }
 });

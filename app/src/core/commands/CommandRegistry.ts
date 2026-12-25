@@ -1,11 +1,15 @@
 import type { z } from 'zod';
 import { validationMessage } from './validationMessage';
-import { CommandError, type Caller, type Command, type CommandDescriptor, type CommandResult } from './types';
+import { CommandError, inToolSet, type Caller, type Command, type CommandDescriptor, type CommandResult } from './types';
 
 const COMMAND_ID = /^[a-z]+(_[a-z0-9]+)+$/;
 
+/** Runs a command of the tool set `assistant` for the assistant. `input` is the input after the schema; `run` runs the command. */
+type AssistantCalls = (commandId: string, input: unknown, caller: Extract<Caller, { kind: 'mcp' }>, run: () => Promise<unknown>) => Promise<unknown>;
+
 export class CommandRegistry {
   private readonly commands = new Map<string, Command>();
+  private assistantCalls: AssistantCalls | undefined;
 
   /** Throws when the id is taken or does not follow `<area>_<verb>`. Returns a function that unregisters. */
   register<I extends z.ZodType, O>(command: Command<I, O>): () => void {
@@ -28,8 +32,17 @@ export class CommandRegistry {
   }
 
   /**
+   * The assistant module sets the wrapper in its start: it decides what the assistant reads of an error (0054 section 3.12).
+   * Without a wrapper every command runs as for the other callers; a second call replaces the wrapper.
+   */
+  setAssistantCalls(wrap: AssistantCalls): void {
+    this.assistantCalls = wrap;
+  }
+
+  /**
    * Validates the input and runs the command. An MCP caller can invoke only commands with `mcp: true`.
    * `signal` and `toolUseId` reach the command in its `CommandContext`. Never throws: errors come back as `{ ok: false }`.
+   * A call by the assistant of a command that names its tool set goes through the wrapper of `setAssistantCalls`.
    */
   async invoke(id: string, rawInput: unknown, caller: Caller, signal?: AbortSignal, toolUseId?: string): Promise<CommandResult> {
     const command = this.commands.get(id);
@@ -41,7 +54,11 @@ export class CommandRegistry {
       return failure(new CommandError('invalid_input', validationMessage(command, parsed.error.issues), parsed.error.issues));
     }
     try {
-      return { ok: true, value: await command.run(parsed.data, { caller, ...(signal === undefined ? {} : { signal }), ...(toolUseId === undefined ? {} : { toolUseId }) }) };
+      const run = async (): Promise<unknown> => command.run(parsed.data, { caller, ...(signal === undefined ? {} : { signal }), ...(toolUseId === undefined ? {} : { toolUseId }) });
+      if (this.assistantCalls !== undefined && caller.kind === 'mcp' && caller.toolSet === 'assistant' && inToolSet(command, 'assistant')) {
+        return { ok: true, value: await this.assistantCalls(id, parsed.data, caller, run) };
+      }
+      return { ok: true, value: await run() };
     } catch (error) {
       return failure(error instanceof CommandError ? error : new CommandError('failed', messageOf(error)));
     }

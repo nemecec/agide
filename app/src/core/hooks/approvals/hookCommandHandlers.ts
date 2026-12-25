@@ -9,6 +9,8 @@ export interface HookCommandDeps {
   readonly sessions: { get(id: SessionId): SessionInfo | undefined; setPermissionMode(id: SessionId, mode: PermissionMode): void };
   /** The permission module's rule for a mode the user asks for: bypass needs the confirmation and a provider that qualifies (0028). Throws to refuse. */
   readonly resolveMode: (request: { readonly requested: PermissionMode; readonly confirmBypassPermissions?: boolean }) => PermissionMode;
+  /** True for a session of the personal assistant, whose mode stays `default` (0054 section 3.2). */
+  readonly isAssistantSession: (id: SessionId) => boolean;
 }
 
 const CODES = { not_found: 'not_found', not_waiting: 'refused', invalid: 'invalid_input' } as const;
@@ -27,6 +29,7 @@ export function createHookCommandHandlers(deps: HookCommandDeps): HookCommandHan
     },
     setMode: ({ sessionId, mode, confirmBypassPermissions }) => {
       if (deps.sessions.get(sessionId) === undefined) throw new CommandError('not_found', `no session ${sessionId}`);
+      if (deps.isAssistantSession(sessionId)) throw new CommandError('refused', 'The assistant runs in the mode "default"; its mode does not change');
       const permissionMode = deps.resolveMode({ requested: mode, ...(confirmBypassPermissions === undefined ? {} : { confirmBypassPermissions }) });
       deps.sessions.setPermissionMode(sessionId, permissionMode);
       return { sessionId, permissionMode };

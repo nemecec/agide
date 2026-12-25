@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { TreeNode } from '../../core/tree/types';
 import { indexTree, isWithin, ROOT_ID } from './treeModel';
 
-const folder = (id: string, parentId: string | null, order: number): TreeNode => ({ kind: 'folder', id, parentId, title: id, order });
+const folder = (id: string, parentId: string | null, order: number): TreeNode => ({ kind: 'folder', id, parentId, title: id, titleSource: 'unknown', order });
 
 const NODES: TreeNode[] = [folder('b', null, 1), folder('a', null, 0), folder('a2', 'a', 1), folder('a1', 'a', 0), folder('a1x', 'a1', 0)];
 

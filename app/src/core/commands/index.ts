@@ -1,6 +1,6 @@
 export * from './types';
 export { CommandRegistry } from './CommandRegistry';
-export { requireInScope } from './scope';
+export { requireInScope, addScopeGuard, type ScopeGuard } from './scope';
 export { inputJsonSchema, describeFields } from './jsonSchema';
 export { validationMessage } from './validationMessage';
 export type { UiEvent } from './uiEvents';

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { AppEventBus } from '../events/index';
 import { TreeError, type NodeId, type TreeNode, type TreeService } from '../tree/types';
 import type { CommandRegistry } from './CommandRegistry';
+import { notBuilt } from './notBuilt';
 import { AGENT_CREATABLE_SURFACE_TYPES } from '../tree/surfaceCatalog';
 import type { RemovalGuard } from './removalGuard';
 import { requireInScope } from './scope';
@@ -152,7 +153,7 @@ export function registerTreeCommands(registry: CommandRegistry, { tree, events, 
     id: 'ui_list_tree',
     title: 'List tree',
     description:
-      'List the nodes of the task tree, parents before children. You see your own folder and everything below it. Each node has id, parentId, kind (folder or leaf), title and order; leaves add surfaceType and surfaceId.',
+      'List the nodes of the task tree, parents before children. You see your own folder and everything below it. Each node has id, parentId, kind (folder or leaf), title and order; titleSource says who chose the title, and sealedBy marks a folder that only the app changes. Leaves add surfaceType and surfaceId.',
     input: z.strictObject({}),
     ui: false,
     mcp: true,
@@ -172,6 +173,20 @@ export function registerTreeCommands(registry: CommandRegistry, { tree, events, 
       events.emit({ type: 'ui.focus_node', nodeId: input.nodeId });
       return { focused: input.nodeId };
     },
+  });
+
+  registry.register({
+    id: 'ui_confirm_titles',
+    title: 'Let the assistant read titles',
+    description:
+      'Marks the titles of the named nodes as the user\'s, so the personal assistant reads them. Each pair carries the title the user saw; a node whose title differs is skipped. Returns the number of confirmed nodes and the ids of the skipped ones.',
+    input: z.strictObject({
+      titles: z.array(z.strictObject({ nodeId, title: z.string().min(1).describe('The title the user saw, compared with the stored one') })).min(1).max(200),
+    }),
+    ui: {},
+    mcp: false,
+    mcpExempt: 'Only the user says which titles the assistant may read.',
+    run: () => notBuilt('ui_confirm_titles'),
   });
 }
 

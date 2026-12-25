@@ -3,8 +3,8 @@ import type { TreeNode } from '../../../core/tree/types';
 import { indexTree } from '../treeModel';
 import { NAMED_NOTES, notesBelow, removalPrompt } from './removeConfirm';
 
-const folder = (id: string, title: string, parentId: string | null = null): TreeNode => ({ kind: 'folder', id, parentId, title, order: 0 });
-const leaf = (id: string, title: string, parentId: string | null, surfaceType = 'note'): TreeNode => ({ kind: 'leaf', id, parentId, title, order: 0, surfaceType, surfaceId: `s-${id}` });
+const folder = (id: string, title: string, parentId: string | null = null): TreeNode => ({ kind: 'folder', id, parentId, title, titleSource: 'unknown', order: 0 });
+const leaf = (id: string, title: string, parentId: string | null, surfaceType = 'note'): TreeNode => ({ kind: 'leaf', id, parentId, title, titleSource: 'unknown', order: 0, surfaceType, surfaceId: `s-${id}` });
 
 describe('removalPrompt', () => {
   it('asks nothing for an empty folder and a leaf that is not a note', () => {

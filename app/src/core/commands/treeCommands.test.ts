@@ -42,10 +42,26 @@ describe('tree commands for the UI caller', () => {
     expect(await registry.invoke('ui_move_node', { nodeId: id, parentId: id }, ui), 'cycle').toMatchObject({ error: { code: 'invalid_input' } });
   });
 
-  it('gives every UI-bound command an MCP tool', () => {
+  it('gives every UI-bound command an MCP tool or a stated exemption', () => {
     const { registry } = setup();
-    const missing = registry.list().filter((c) => c.ui !== false && !c.mcp).map((c) => c.id);
-    expect(missing, 'UI-bound commands without mcp').toEqual([]);
+    const missing = registry.list().filter((c) => c.ui !== false && !c.mcp && !c.mcpExempt).map((c) => c.id);
+    expect(missing, 'UI-bound commands without a tool and without a reason').toEqual([]);
+  });
+
+  it('takes 1 to 200 pairs of a node and its title for ui_confirm_titles, from the user alone', async () => {
+    const { registry } = setup();
+    const pair = { nodeId: 'n1', title: ' A ' };
+    const codeOf = async (input: unknown, caller: Caller = ui) => {
+      const result = await registry.invoke('ui_confirm_titles', input, caller);
+      return result.ok ? 'ok' : result.error.code;
+    };
+    expect(await codeOf({ titles: [] }), 'an empty list').toBe('invalid_input');
+    expect(await codeOf({ titles: Array.from({ length: 201 }, () => pair) }), '201 pairs').toBe('invalid_input');
+    expect(await codeOf({ titles: [{ ...pair, extra: 1 }] }), 'an extra key in a pair').toBe('invalid_input');
+    expect(await codeOf({ titles: [pair], extra: 1 }), 'an extra key beside the list').toBe('invalid_input');
+    expect(await codeOf({ titles: [{ nodeId: 'n1', title: '' }] }), 'an empty title').toBe('invalid_input');
+    expect(await codeOf({ titles: Array.from({ length: 200 }, () => pair) }), '200 valid pairs').toBe('not_built');
+    expect(await codeOf({ titles: [pair] }, { kind: 'mcp', sessionId: 's1', folderId: 'f1' }), 'an agent').toBe('not_found');
   });
 });
 

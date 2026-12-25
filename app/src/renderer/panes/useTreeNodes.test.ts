@@ -5,7 +5,7 @@ import { flush, renderHook } from '../testing/render';
 import { installFakeApi } from '../testing/fakeApi';
 import { useTreeNodes } from './useTreeNodes';
 
-const node = (id: string, title = id): TreeNode => ({ kind: 'folder', id, parentId: null, title, order: 0 });
+const node = (id: string, title = id): TreeNode => ({ kind: 'folder', id, parentId: null, title, titleSource: 'unknown', order: 0 });
 let unmount: (() => Promise<void>) | undefined;
 
 afterEach(async () => {

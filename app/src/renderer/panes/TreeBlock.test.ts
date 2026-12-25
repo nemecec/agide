@@ -8,7 +8,7 @@ import { TreeBlock } from './TreeBlock';
 
 vi.mock('./tree/leafDecorations', () => ({ LeafDecorations: () => null }));
 
-const leaf = (id: string, title: string, order: number): TreeNode => ({ kind: 'leaf', id, parentId: null, title, order, surfaceType: 'note', surfaceId: `s-${id}` });
+const leaf = (id: string, title: string, order: number): TreeNode => ({ kind: 'leaf', id, parentId: null, title, titleSource: 'unknown', order, surfaceType: 'note', surfaceId: `s-${id}` });
 
 let view: Rendered;
 let fake: FakeApi;

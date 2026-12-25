@@ -38,8 +38,8 @@ const reminder = (patch: Partial<Schedule> & { title: string }): Schedule => ({
   ...patch,
 });
 const NODES: TreeNode[] = [
-  { id: 'f1', kind: 'folder', parentId: null, title: 'Billing', order: 0 },
-  { id: 'f2', kind: 'folder', parentId: null, title: 'Portal', order: 1 },
+  { id: 'f1', kind: 'folder', parentId: null, title: 'Billing', titleSource: 'unknown', order: 0 },
+  { id: 'f2', kind: 'folder', parentId: null, title: 'Portal', titleSource: 'unknown', order: 1 },
 ];
 
 let rendered: Rendered | undefined;

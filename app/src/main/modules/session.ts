@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { refuseAssistantSession, type AssistantRegistry } from '../../core/assistant/index';
 import { CommandError, requireInScope, type Caller } from '../../core/commands/index';
 import { machineLockDirectory } from '../../core/coord/lockdir/createMachineLocks';
 import { resolveCoordSettings } from '../../core/coord/settings';
@@ -41,8 +42,8 @@ import {
   type SessionService,
 } from '../../core/session/index';
 import { publicSession } from '../../core/session/adoption';
-import type { SessionInfo } from '../../core/session/index';
-import type { NodeId, TreeNode, TreeService } from '../../core/tree/index';
+import type { SessionId, SessionInfo, SessionStatus } from '../../core/session/index';
+import { sealedFolderOf, TreeSealedError, type NodeId, type TreeNode, type TreeService } from '../../core/tree/index';
 import type { ModuleContext, ModuleHandle } from '../context';
 import { gateRecorderOf, provideHookLaunchFacts } from './hooks';
 
@@ -50,8 +51,13 @@ export type SessionWithLeafInput =
   | ({ kind: 'create'; cwd?: string } & Omit<SessionCreateInput, 'cwd'>)
   | ({ kind: 'adopt' } & SessionAdoptInput);
 
+/** Starts the assistant fresh in place of a resume of one of its sessions and answers the new session; throws `refused` while it is off. */
+export type AssistantResume = (sessionId: SessionId) => Promise<{ sessionId: SessionId; leafId: NodeId; status: SessionStatus }>;
+
 export interface SessionModuleHandle extends ModuleHandle<SessionService> {
   createSessionWithLeaf(input: SessionWithLeafInput): Promise<{ sessionId: string; leafId: NodeId; status: SessionInfo['status'] }>;
+  /** What `session_resume` calls for every session of the assistant. Without it such a resume is refused. */
+  setAssistantResume(resume: AssistantResume): void;
 }
 
 const SURFACE_TYPE = 'claude-session';
@@ -76,6 +82,8 @@ export async function init(
     launch: LaunchContributors;
     streams?: StreamSpawner;
     currentUid?: () => number;
+    /** Tells the sessions of the assistant apart. */
+    registry: AssistantRegistry;
   },
 ): Promise<SessionModuleHandle> {
   const { tree, mcp, permissions } = deps;
@@ -251,12 +259,14 @@ export async function init(
 
   const toCommandError = (error: unknown): never => {
     if (error instanceof SessionError) throw new CommandError(error.code === 'not_found' ? 'not_found' : 'failed', error.message);
+    if (error instanceof TreeSealedError) throw new CommandError('refused', error.message);
     throw error;
   };
   const scoped = (caller: Caller, sessionId: string): SessionInfo => {
     const session = sessions.get(sessionId);
     if (!session) throw new CommandError('not_found', `no session ${sessionId}`);
     requireInScope(tree, caller, session.folderId);
+    refuseAssistantSession(deps.registry, caller, sessionId);
     return session;
   };
   const guarded = async <T>(work: () => Promise<T> | T): Promise<T> => {
@@ -278,6 +288,7 @@ export async function init(
   };
 
   async function createSessionWithLeaf(input: SessionWithLeafInput) {
+    if (sealedFolderOf(tree, input.folderId) !== undefined) throw new TreeSealedError();
     const cwd = input.cwd ?? defaultSessionCwd(input.folderId);
     if (insideAppData(cwd)) throw new CommandError('invalid_input', 'a session cannot run inside the data directory of the app');
     if (input.kind === 'create' && input.cwd === undefined) fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
@@ -291,6 +302,8 @@ export async function init(
       throw error;
     }
   }
+
+  let assistantResume: AssistantResume | undefined;
 
   const unregister = [
     ctx.commands.register({
@@ -332,11 +345,20 @@ export async function init(
     ctx.commands.register({
       id: 'session_resume',
       title: 'Resume Claude session',
-      description: 'Starts a new process with --resume for a session whose process has exited.',
+      description:
+        'Starts a new process with --resume for a session whose process has exited. For a session of the personal assistant the assistant starts fresh, and the answer names the new session and its leaf.',
       input: sessionRef,
       ui: false,
       mcp: false,
-      run: ({ sessionId }) => guarded(async () => ({ status: (await sessions.resume(sessionId)).status })),
+      run: ({ sessionId }) =>
+        guarded(async () => {
+          if (deps.registry.isAssistantSession(sessionId)) {
+            if (assistantResume === undefined) throw new CommandError('refused', 'This is a former assistant session; turn the assistant on to start it fresh');
+            const fresh = await assistantResume(sessionId);
+            return { status: fresh.status, sessionId: fresh.sessionId, leafId: fresh.leafId };
+          }
+          return { status: (await sessions.resume(sessionId)).status };
+        }),
     }),
     ctx.commands.register({
       id: 'session_close',
@@ -455,6 +477,7 @@ export async function init(
         approvals: deps.approvals,
         sessions,
         resolveMode: (request) => resolveMode(permissions, { ...request, capabilities: providerOf().capabilities }),
+        isAssistantSession: (id) => deps.registry.isAssistantSession(id),
       }),
     ),
   );
@@ -462,6 +485,9 @@ export async function init(
   return {
     service: sessions,
     createSessionWithLeaf,
+    setAssistantResume: (resume) => {
+      assistantResume = resume;
+    },
     dispose: async () => {
       for (const off of [...unregister, ...unsubscribers]) off();
       await sessions.shutdown();
@@ -503,6 +529,7 @@ function rescope(mcp: AppMcpServer, sessionId: string, folderId: string): void {
   try {
     mcp.rescope(sessionId, folderId);
   } catch (error) {
+    mcp.revoke(sessionId);
     logError(error);
   }
 }

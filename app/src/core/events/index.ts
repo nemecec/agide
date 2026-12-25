@@ -6,6 +6,7 @@ import type { UiEvent } from '../commands/uiEvents';
 import type { LockdirEvent } from '../coord/lockdir/lockdirState';
 import type { CoordEvent } from '../coord/types';
 import type { AccessEvent } from '../access/types';
+import type { AssistantEvent } from '../assistant/types';
 import type { AskEvent } from '../inbox/askTypes';
 import type { InboxEvent } from '../inbox/types';
 import type { TaskListEvent } from '../inbox/taskService';
@@ -62,7 +63,9 @@ export type AppEvent =
   /** `setup.changed` and `setup.github_login`: the status of the profile setup and the state of the in-app GitHub sign-in (0052). */
   | SetupEvent
   /** `quickbar.open` and `quickbar.settings_changed`: the quick command bar opens, or its setting changed (0053). */
-  | QuickbarEvent;
+  | QuickbarEvent
+  /** `assistant.changed` and `assistant.audit_added`: the assistant's switch and state changed, or its audit has a new row, with no agent text (0054). */
+  | AssistantEvent;
 
 export type AppEventBus = EventBus<AppEvent>;
 

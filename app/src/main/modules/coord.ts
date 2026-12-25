@@ -2,6 +2,7 @@ import { statfs } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import type { AccessBroker } from '../../core/access/index';
 import type { AgentsService } from '../../core/agents/index';
+import type { AssistantRegistry } from '../../core/assistant/index';
 import {
   pruneTrustedSenders,
   registerCoordCommands,
@@ -60,6 +61,8 @@ export interface CoordDeps {
   readonly launch: LaunchContributors;
   /** The broker that holds the requests of a swarm agent to message a task session it started (`message.reach`) and the user's grants. */
   readonly access: AccessBroker;
+  /** Tells the sessions of the assistant apart. */
+  readonly registry: AssistantRegistry;
 }
 
 export interface CoordModuleService {

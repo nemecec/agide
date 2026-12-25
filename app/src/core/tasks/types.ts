@@ -51,6 +51,18 @@ export interface TaskStartRecord {
   readonly createdAt: string;
 }
 
+/** A task start with who made it. */
+export interface TaskStartFacts {
+  readonly record: TaskStartRecord;
+  readonly startedBy: 'user' | 'agent';
+}
+
+/** The reference of a task the user started from a pull request or a Jira issue. */
+export interface UserReference {
+  readonly sourceKind: 'pull-request' | 'jira';
+  readonly sourceRef: string;
+}
+
 export type TaskStartErrorCode = 'invalid_source' | 'gh_failed' | 'gh_not_signed_in' | 'no_repository' | 'git_failed' | 'at_cap' | 'not_allowed';
 
 export class TaskStartError extends Error {
@@ -145,4 +157,8 @@ export interface TasksService {
   setSpawnContext(context: SpawnContext): void;
   /** The agent session whose `task_start` created the session; undefined for a session the user started and any other session. */
   startedBy(sessionId: SessionId): SessionId | undefined;
+  /** The task start that made the folder; undefined for any other folder. */
+  startOf(folderId: NodeId): TaskStartFacts | undefined;
+  /** The references of the user's own starts, each once: none of a prompt or of an agent's start (0054 section 3.3). */
+  userReferences(): readonly UserReference[];
 }

@@ -215,7 +215,14 @@ export function init(
   ];
 
   return {
-    service: { starter, directories, setSpawnContext: (context) => starter.setSpawnContext(context), startedBy: (sessionId) => store.startedBy(sessionId) },
+    service: {
+      starter,
+      directories,
+      setSpawnContext: (context) => starter.setSpawnContext(context),
+      startedBy: (sessionId) => store.startedBy(sessionId),
+      startOf: (folderId) => store.startOf(folderId),
+      userReferences: () => store.userReferences(),
+    },
     dispose: () => {
       for (const off of [...unregister, unsubscribe, unregisterLaunch]) off();
       trust.dispose();

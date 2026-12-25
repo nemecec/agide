@@ -10,7 +10,7 @@ import type { LaunchPath, SessionId, SessionStatus } from '../../session/types';
 export type NoticeDeliveryKind = 'notice' | 'stdin' | 'context' | 'failed';
 
 /** The service that made a notice. */
-export type NoticeSource = 'ask' | 'access' | 'coord';
+export type NoticeSource = 'ask' | 'access' | 'coord' | 'assistant';
 
 export interface Notice {
   /**
@@ -19,13 +19,18 @@ export interface Notice {
    * item ids, and a service without an inbox item gives its ids a prefix of its own.
    */
   readonly recordId: string;
-  /** Which service made the notice. The planner does not branch on it. */
+  /**
+   * Which service made the notice. The planner of `createNoticeDelivery` queues no notice for a session of the assistant unless
+   * its source is `assistant` (0054 section 3.11).
+   */
   readonly source?: NoticeSource;
   readonly sessionId: SessionId;
   /** Typed into an idle PTY, or a stdin user message. */
   readonly noticeLine: string;
   /** `UserPromptSubmit` `additionalContext`. */
   readonly contextLine: string;
+  /** The planner never types the line; `takeContext` gives its context line with the next prompt. */
+  readonly contextOnly?: true;
   onDelivered(delivery: NoticeDeliveryKind): void;
 }
 

@@ -9,7 +9,7 @@ import { createHookCommandHandlers } from './hookCommandHandlers';
 const ctx = { caller: { kind: 'ui' } } as unknown as CommandContext;
 const answered: HookApproval = { itemId: 'i1', sessionId: 's1', toolName: 'Bash', requestHash: 'h', state: 'answered', openedAt: 'a', expiresAt: 'b' };
 
-function handlers(answer: (itemId: string, decision: unknown) => HookApproval = () => answered) {
+function handlers(answer: (itemId: string, decision: unknown) => HookApproval = () => answered, isAssistantSession: (id: string) => boolean = () => false) {
   const setPermissionMode = vi.fn();
   const resolveMode = vi.fn((request: { requested: string; confirmBypassPermissions?: boolean }) => {
     if (request.requested === 'bypassPermissions' && request.confirmBypassPermissions !== true) throw new CommandError('refused', 'confirm');
@@ -20,6 +20,7 @@ function handlers(answer: (itemId: string, decision: unknown) => HookApproval = 
     approvals: { answer: answerSpy },
     sessions: { get: (id) => (id === 's1' ? ({ id } as SessionInfo) : undefined), setPermissionMode },
     resolveMode,
+    isAssistantSession,
   });
   return { created, setPermissionMode, resolveMode, answerSpy };
 }
@@ -43,6 +44,12 @@ describe('hook_approval_answer', () => {
     });
     expect(() => created.approvalAnswer({ itemId: 'i1', behavior: 'allow' }, ctx), 'the mapped code').toThrow(expect.objectContaining({ code: expected }));
   });
+
+  it('takes the answer of the user for a request of the assistant', () => {
+    const { created, answerSpy } = handlers(undefined, () => true);
+    expect(created.approvalAnswer({ itemId: 'i1', behavior: 'allow' }, ctx), 'the approval the broker answered').toEqual(answered);
+    expect(answerSpy, 'the broker got the answer').toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('session_set_mode', () => {
@@ -63,5 +70,24 @@ describe('session_set_mode', () => {
   it('answers not_found for an unknown session', () => {
     const { created } = handlers();
     expect(() => created.setMode({ sessionId: 'nope', mode: 'plan' }, ctx), 'unknown session').toThrow(expect.objectContaining({ code: 'not_found' }));
+  });
+
+  it.each(['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'] as const)('refuses the mode %s for a session of the assistant and stores nothing', (mode) => {
+    const asked: string[] = [];
+    const { created, setPermissionMode, resolveMode } = handlers(undefined, (id) => {
+      asked.push(id);
+      return true;
+    });
+    expect(() => created.setMode({ sessionId: 's1', mode, confirmBypassPermissions: true }, ctx), 'the refusal and its text').toThrow(
+      expect.objectContaining({ code: 'refused', message: 'The assistant runs in the mode "default"; its mode does not change' }),
+    );
+    expect(asked, 'the session that was asked about').toEqual(['s1']);
+    expect(resolveMode, 'the permission rule is not asked').not.toHaveBeenCalled();
+    expect(setPermissionMode, 'no mode is stored').not.toHaveBeenCalled();
+  });
+
+  it('answers not_found for an unknown session whose id names the assistant', () => {
+    const { created } = handlers(undefined, () => true);
+    expect(() => created.setMode({ sessionId: 'nope', mode: 'plan' }, ctx), 'an unknown session comes first').toThrow(expect.objectContaining({ code: 'not_found' }));
   });
 });

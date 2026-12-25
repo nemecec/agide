@@ -1,5 +1,5 @@
 import type { Unsubscribe } from '../events/EventBus';
-import type { NodeId } from '../tree/types';
+import type { NodeId, TitleSource } from '../tree/types';
 
 /**
  * Notes (0044 section 4.3). A note is a leaf of surface type `note`; its text lives in the profile store (`inline`) or
@@ -65,6 +65,8 @@ export interface CreateNoteInput {
   readonly format?: NoteFormat;
   readonly body?: string;
   readonly index?: number;
+  /** Who chose the title; the note service decides when it is absent. */
+  readonly titleSource?: TitleSource;
 }
 
 export type SaveResult =

@@ -2,11 +2,23 @@ import type { Unsubscribe } from '../events/EventBus';
 
 export type NodeId = string;
 
+/** Who wrote the title of a node; `external` is text of a page, a file or another service (0054 section 6.2). */
+export type TitleSource = 'user' | 'app' | 'assistant' | 'agent' | 'external' | 'unknown';
+
+/** The sources whose titles the personal assistant may read. */
+export const TRUSTED_TITLE_SOURCES: readonly TitleSource[] = ['user', 'app', 'assistant'];
+
+/** The source to store for a title that comes without one. */
+export const titleSourceOf = (source: TitleSource | undefined): TitleSource => source ?? 'unknown';
+
 interface NodeBase {
   readonly id: NodeId;
   /** `null` places the node at the top level of the tree. */
   readonly parentId: NodeId | null;
   readonly title: string;
+  readonly titleSource: TitleSource;
+  /** Set on a folder that only its owner changes (0054 section 3.1); the nodes in it do not carry it. */
+  readonly sealedBy?: 'assistant';
   /** 0-based position among the siblings. Services keep sibling orders dense: 0, 1, 2, ... */
   readonly order: number;
 }
@@ -27,6 +39,8 @@ export type TreeNode = FolderNode | LeafNode;
 
 export interface CreateFolderInput {
   title: string;
+  /** Stored as `unknown` when absent. */
+  titleSource?: TitleSource;
   parentId?: NodeId | null;
   /** Position among the new siblings; appends when absent or past the end. */
   index?: number;
@@ -34,6 +48,8 @@ export interface CreateFolderInput {
 
 export interface CreateLeafInput {
   title: string;
+  /** Stored as `unknown` when absent. */
+  titleSource?: TitleSource;
   parentId: NodeId | null;
   surfaceType: string;
   surfaceId: string;
@@ -46,7 +62,7 @@ export interface MoveInput {
   index?: number;
 }
 
-export type TreeErrorCode = 'not_found' | 'cycle' | 'parent_not_folder' | 'invalid_title';
+export type TreeErrorCode = 'not_found' | 'cycle' | 'parent_not_folder' | 'invalid_title' | 'sealed';
 
 export class TreeError extends Error {
   constructor(
@@ -55,6 +71,14 @@ export class TreeError extends Error {
   ) {
     super(message);
     this.name = 'TreeError';
+  }
+}
+
+/** The refusal of a change in a sealed folder, for every caller that does not hold its `SealedTree`. */
+export class TreeSealedError extends TreeError {
+  constructor() {
+    super('sealed', "The Assistant folder belongs to the assistant; turn it off or remove it in the assistant's settings");
+    this.name = 'TreeSealedError';
   }
 }
 
@@ -74,6 +98,16 @@ export type TreeEvent =
       readonly removed: readonly TreeNode[];
     };
 
+/** The way into a sealed folder: every method acts inside it, and the plain tree refuses the same calls with `TreeSealedError`. */
+export interface SealedTree {
+  createFolder(input: CreateFolderInput): FolderNode;
+  createLeaf(input: CreateLeafInput): LeafNode;
+  move(id: NodeId, to: MoveInput): TreeNode;
+  remove(id: NodeId): TreeNode[];
+  /** Opens the folder again. */
+  unseal(): void;
+}
+
 /**
  * The task tree. Operations are synchronous: the SQLite driver is synchronous and the tree is small.
  * Every operation throws `TreeError` on invalid input and leaves the tree unchanged in that case.
@@ -87,10 +121,13 @@ export interface TreeService {
   createLeaf(input: CreateLeafInput): LeafNode;
   /** Throws `cycle` when the target parent is the node itself or one of its descendants. */
   move(id: NodeId, to: MoveInput): TreeNode;
-  rename(id: NodeId, title: string): TreeNode;
+  /** The new title takes the given source, `unknown` without one, never the source of the old title. */
+  rename(id: NodeId, title: string, titleSource?: TitleSource): TreeNode;
   /** Removes the node and all its descendants. */
   remove(id: NodeId): TreeNode[];
   /** True when `id` equals `ancestorId` or lies below it. Used to scope MCP callers to their folder. */
   isWithin(id: NodeId, ancestorId: NodeId): boolean;
+  /** Closes a folder at the top level and returns the way into it. A folder that is sealed already gives a new handle. */
+  seal(folderId: NodeId, owner: 'assistant'): SealedTree;
   subscribe(listener: (event: TreeEvent) => void): Unsubscribe;
 }

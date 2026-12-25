@@ -1,5 +1,6 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import type { AssistantRegistry } from '../../core/assistant/index';
 import { nodeClaudeFs, type ClaudeFs } from '../../core/claudefs/index';
 import { notBuiltHandlers } from '../../core/commands/commandTable';
 import { CommandError } from '../../core/commands/types';
@@ -37,6 +38,8 @@ export interface ImportsDeps {
   now?: () => number;
   every?: ImportWorkerDeps['every'];
   createSources?(inputs: SourceHandlerDeps): ImportSourceBindings;
+  /** Tells the sessions of the assistant apart. */
+  registry: AssistantRegistry;
 }
 
 export function importSources(inputs: SourceHandlerDeps): ImportSourceBindings {
@@ -138,6 +141,7 @@ export function init(ctx: ModuleContext, options: ImportsDeps): ModuleHandle<und
         timer.unref();
         return () => clearInterval(timer);
       }),
+      isAssistantSession: (id) => options.registry.isAssistantSession(id),
     });
     const ownHandlers = createImportHandlers({
       sources: deps, log, profileId: profile.id, profiles: () => profile.store.list(), target, loginEmail, sessionMembership,
@@ -146,6 +150,7 @@ export function init(ctx: ModuleContext, options: ImportsDeps): ModuleHandle<und
         worker.changed(ids);
         if (wake) void worker.requestWork();
       },
+      isAssistantSession: (id) => options.registry.isAssistantSession(id),
     });
     const sourceHandlers = deps.sourceHandlers;
     unregister = registerImportCommands(ctx.commands, {

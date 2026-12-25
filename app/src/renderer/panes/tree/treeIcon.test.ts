@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { TreeNode } from '../../../core/tree/types';
 import { rowTooltip, surfaceKindOf } from './treeIcon';
 
-const folder: TreeNode = { kind: 'folder', id: 'f', parentId: null, title: 'Project', order: 0 };
+const folder: TreeNode = { kind: 'folder', id: 'f', parentId: null, title: 'Project', titleSource: 'unknown', order: 0 };
 const leaf = (surfaceType: string): TreeNode => ({ kind: 'leaf', id: 'l', parentId: 'f', title: 'Leaf', order: 0, surfaceType, surfaceId: 's' }) as TreeNode;
 
 describe('tree row icons', () => {

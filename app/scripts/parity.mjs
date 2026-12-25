@@ -20,11 +20,12 @@ try {
   client = new Client({ name: 'parity', version: '0' });
   await client.connect(new StreamableHTTPClientTransport(new URL(grant.url), { requestInit: { headers: { Authorization: `Bearer ${grant.token}` } } }));
   const toolNames = (await client.listTools()).tools.map((tool) => tool.name);
-  // The worker and reviewer grants list the report tools (0041 tool sets).
+  // The worker and reviewer grants list the report tools (0041 tool sets), the assistant grant the commands of the personal assistant (0054).
   const setTools = {};
-  for (const set of ['worker', 'reviewer']) {
+  for (const set of ['worker', 'reviewer', 'assistant']) {
+    if (set === 'assistant') app.services.assistant.registry.begin(`parity-${set}`, folder.id);
     const setGrant = app.services.mcp.grant(`parity-${set}`, folder.id);
-    app.services.mcp.declareToolSet(`parity-${set}`, set);
+    if (set !== 'assistant') app.services.mcp.declareToolSet(`parity-${set}`, set);
     const setClient = new Client({ name: `parity-${set}`, version: '0' });
     await setClient.connect(new StreamableHTTPClientTransport(new URL(setGrant.url), { requestInit: { headers: { Authorization: `Bearer ${setGrant.token}` } } }));
     setTools[set] = (await setClient.listTools()).tools.map((tool) => tool.name);

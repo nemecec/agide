@@ -21,7 +21,7 @@ vi.mock('../files/openFilePane', () => ({
   },
 }));
 
-const NODE: LeafNode = { kind: 'leaf', id: 'leaf-m1', parentId: 'folder-1', title: 'vault', order: 0, surfaceType: 'mount', surfaceId: 'm1' };
+const NODE: LeafNode = { kind: 'leaf', id: 'leaf-m1', parentId: 'folder-1', title: 'vault', titleSource: 'unknown', order: 0, surfaceType: 'mount', surfaceId: 'm1' };
 let rendered: Rendered | undefined;
 let server: MountServer;
 

@@ -1,13 +1,17 @@
 import { randomUUID } from 'node:crypto';
+import { notBuilt } from '../commands/notBuilt';
 import type { Unsubscribe } from '../events/EventBus';
 import {
   TreeError,
+  titleSourceOf,
   type CreateFolderInput,
   type CreateLeafInput,
   type FolderNode,
   type LeafNode,
   type MoveInput,
   type NodeId,
+  type SealedTree,
+  type TitleSource,
   type TreeEvent,
   type TreeNode,
   type TreeService,
@@ -46,7 +50,7 @@ export class InMemoryTreeService implements TreeService {
   createFolder(input: CreateFolderInput): FolderNode {
     const parentId = input.parentId ?? null;
     this.requireFolderParent(parentId);
-    const node: FolderNode = { kind: 'folder', id: this.newId(), parentId, title: validTitle(input.title), order: 0 };
+    const node: FolderNode = { kind: 'folder', id: this.newId(), parentId, title: validTitle(input.title), titleSource: titleSourceOf(input.titleSource), order: 0 };
     return this.insert(node, input.index);
   }
 
@@ -57,6 +61,7 @@ export class InMemoryTreeService implements TreeService {
       id: this.newId(),
       parentId: input.parentId,
       title: validTitle(input.title),
+      titleSource: titleSourceOf(input.titleSource),
       order: 0,
       surfaceType: input.surfaceType,
       surfaceId: input.surfaceId,
@@ -78,9 +83,9 @@ export class InMemoryTreeService implements TreeService {
     return moved;
   }
 
-  rename(id: NodeId, title: string): TreeNode {
+  rename(id: NodeId, title: string, titleSource?: TitleSource): TreeNode {
     const node = this.require(id);
-    const renamed: TreeNode = { ...node, title: validTitle(title) };
+    const renamed: TreeNode = { ...node, title: validTitle(title), titleSource: titleSourceOf(titleSource) };
     this.nodes.set(id, renamed);
     this.emit({ type: 'tree.node_renamed', node: renamed, previousTitle: node.title });
     return renamed;
@@ -102,6 +107,10 @@ export class InMemoryTreeService implements TreeService {
       current = current.parentId === null ? undefined : this.nodes.get(current.parentId);
     }
     return false;
+  }
+
+  seal(_folderId: NodeId, _owner: 'assistant'): SealedTree {
+    return notBuilt('TreeService.seal');
   }
 
   subscribe(listener: (event: TreeEvent) => void): Unsubscribe {

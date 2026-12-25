@@ -490,9 +490,10 @@ describe('UI and MCP parity of the app registry', () => {
     await client.connect(new StreamableHTTPClientTransport(new URL(grant.url), { requestInit: { headers: { Authorization: `Bearer ${grant.token}` } } }));
     clients.push(client);
     const setTools: Record<string, string[]> = {};
-    for (const set of ['worker', 'reviewer'] as const) {
+    for (const set of ['worker', 'reviewer', 'assistant'] as const) {
+      if (set === 'assistant') running.services.assistant.registry.begin(`parity-${set}`, parent.id);
       const setGrant = running.services.mcp.grant(`parity-${set}`, parent.id);
-      running.services.mcp.declareToolSet(`parity-${set}`, set);
+      if (set !== 'assistant') running.services.mcp.declareToolSet(`parity-${set}`, set);
       const setClient = new Client({ name: `parity-${set}`, version: '0' });
       await setClient.connect(new StreamableHTTPClientTransport(new URL(setGrant.url), { requestInit: { headers: { Authorization: `Bearer ${setGrant.token}` } } }));
       clients.push(setClient);
@@ -501,6 +502,10 @@ describe('UI and MCP parity of the app registry', () => {
     const report = checkParity(running.commands.list(), (await client.listTools()).tools.map((tool) => tool.name), setTools);
     expect(report.rows.find((row) => row.id === 'report_review')?.sets, 'report_review is listed to reviewers only').toEqual(['reviewer']);
     expect(report.rows.find((row) => row.id === 'report_outcome')?.sets, 'report_outcome is listed to worktree agents only').toEqual(['worker']);
+    expect(report.rows.find((row) => row.id === 'assistant_tree')?.sets, 'assistant_tree is listed to the personal assistant only').toEqual(['assistant']);
+    const assistantState = report.rows.find((row) => row.id === 'assistant_state');
+    expect(assistantState?.sets, 'no tool set lists assistant_state').toBeUndefined();
+    expect(assistantState?.exempt, 'assistant_state states why it is no tool').toBeTruthy();
 
     expect(report.missing, 'UI-bound commands that agents cannot call').toEqual([]);
     expect(report.rows.map((row) => row.id), 'the registry includes the session and surface type commands').toEqual(
