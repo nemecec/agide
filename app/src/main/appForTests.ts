@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CommandRegistry } from '../core/commands/index';
-import { createAppEventBus } from '../core/events/index';
+import { createAppEventBus, type AppEventBus } from '../core/events/index';
 import type { ResolvedProfile } from '../core/profile/index';
 import type { SessionInfo } from '../core/session/index';
 import { openStore } from '../core/store/index';
@@ -11,13 +11,14 @@ import type { SetupModuleOptions } from './modules/setup';
 
 /**
  * The real module graph (tree, MCP server, sessions) on a database and data directory of the caller's choice,
- * without Electron. Tests and `pnpm parity` use it so they see the commands the app registers.
+ * without Electron. Tests and `pnpm parity` use it so they see the commands the app registers. A test that needs the events of the start
+ * gives a bus that it listens to.
  */
-export async function startAppModules(options: { dbPath?: string; dataDir?: string; profile?: ResolvedProfile; setup?: SetupModuleOptions } = {}) {
+export async function startAppModules(options: { dbPath?: string; dataDir?: string; profile?: ResolvedProfile; setup?: SetupModuleOptions; events?: AppEventBus } = {}) {
   const ownedDir = options.dataDir === undefined ? mkdtempSync(join(tmpdir(), 'agide-app-')) : undefined;
   const dataDir = options.dataDir ?? ownedDir ?? '';
   const db = openStore(options.dbPath ?? ':memory:');
-  const events = createAppEventBus();
+  const events = options.events ?? createAppEventBus();
   const commands = new CommandRegistry();
   const modules = await initModules({ events, commands, db, dataDir, ...(options.profile === undefined ? {} : { profile: options.profile }), ...(options.setup === undefined ? {} : { setup: options.setup }) });
   return {

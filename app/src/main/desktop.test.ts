@@ -15,15 +15,19 @@ class FakeNotification {
   show(): void {}
 }
 
-vi.mock('electron', () => ({
-  app: { focus: vi.fn(), setBadgeCount: vi.fn(), on: vi.fn(), off: vi.fn() },
-  BrowserWindow: { getAllWindows: () => [], getFocusedWindow: () => null },
-  dialog: {},
-  Notification: FakeNotification,
-  powerMonitor: { on: vi.fn(), off: vi.fn() },
-  shell: {},
-}));
+vi.mock('electron', async () => {
+  const { EventEmitter } = await import('node:events');
+  return {
+    app: Object.assign(new EventEmitter(), { focus: vi.fn(), setBadgeCount: vi.fn() }),
+    BrowserWindow: { getAllWindows: () => [], getFocusedWindow: () => null },
+    dialog: {},
+    Notification: FakeNotification,
+    powerMonitor: new EventEmitter(),
+    shell: {},
+  };
+});
 
+const { app, powerMonitor } = await import('electron');
 const { createDesktop, heldNotificationCount, HELD_NOTIFICATION_LIMIT } = await import('./desktop');
 
 afterEach(() => {
@@ -64,4 +68,20 @@ describe('the desktop notifications', () => {
     expect(shown, 'no electron notification').toHaveLength(0);
     expect(heldNotificationCount(), 'nothing held').toBe(0);
   });
+});
+
+it.each([
+  ['the end of sleep', 'onResume', () => powerMonitor.emit('resume')],
+  ['the focus of a window', 'onFocus', () => app.emit('browser-window-focus')],
+] as const)('stops telling a listener of %s after it unsubscribes, and goes on telling another one', (_what, subscribe, emit) => {
+  const desktop = createDesktop({ quiet: false });
+  const [first, second] = [vi.fn(), vi.fn()];
+  const offFirst = desktop[subscribe]!(first);
+  const offSecond = desktop[subscribe]!(second);
+  emit();
+  offFirst();
+  emit();
+  offSecond();
+  emit();
+  expect([first.mock.calls.length, second.mock.calls.length], 'calls up to the own unsubscribe').toEqual([1, 2]);
 });

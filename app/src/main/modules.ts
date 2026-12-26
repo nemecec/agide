@@ -4,6 +4,7 @@ import { registerEditorCommands } from '../core/editor/commands';
 import { PostRate } from '../core/inbox/postRate';
 import { LaunchContributors, StreamSpawners } from '../core/session/index';
 import type { ModuleContext, ModuleHandle, Services } from './context';
+import { startModules, type StartedModules } from './startedModules';
 import * as accessModule from './modules/access';
 import * as agentsModule from './modules/agents';
 import * as askModule from './modules/ask';
@@ -35,6 +36,9 @@ export interface InitializedModules {
   readonly services: Services;
   dispose(): Promise<void>;
 }
+
+/** Starts the modules. When one of them fails to start, those before it are disposed and the failure goes to the caller. */
+export const initModules = (ctx: ModuleContext): Promise<InitializedModules> => startModules((started) => initServices(ctx, started));
 
 /**
  * Initializes the modules in dependency order (0029). Each module file is owned by one builder.
@@ -95,12 +99,8 @@ export interface InitializedModules {
  *   `browser_tab_state` through the registry. It is a handle without a `Services` entry, as the editor commands are; dispose
  *   aborts a running model run.
  */
-export async function initModules(ctx: ModuleContext): Promise<InitializedModules> {
-  const handles: ModuleHandle<unknown>[] = [];
-  const keep = <S>(handle: ModuleHandle<S>): S => {
-    handles.push(handle);
-    return handle.service;
-  };
+async function initServices(ctx: ModuleContext, started: StartedModules): Promise<Services> {
+  const keep = <S>(handle: ModuleHandle<S>): S => started.keep(handle);
   const launch = new LaunchContributors();
   const streams = new StreamSpawners();
   const removal = new RemovalGuards();
@@ -115,7 +115,8 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   const permissions = keep(permissionsModule.init(ctx, { profile, launch }));
   const sessionHandle = await sessionModule.init(ctx, { tree, mcp, hooks, approvals, profile, permissions, launch, streams, registry });
   // The final reference pass reads after session shutdown and before the profile database closes.
-  handles.push({ service: undefined, dispose: () => refs.dispose() });
+  let disposeRefs: ModuleHandle<unknown>['dispose'];
+  keep({ service: undefined, dispose: () => disposeRefs?.() });
   const sessions = keep(sessionHandle);
   const layout = keep(await layoutModule.init(ctx, { tree }));
   const theme = keep(themeModule.init(ctx));
@@ -133,6 +134,7 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
     sessions, profile, launch, tree, access,
     startedByTask: (id): boolean => tasks.startedBy(id) !== undefined,
   });
+  disposeRefs = refs.dispose;
   const tasks = keep(tasksModule.init(ctx, { tree, sessions, folderOf: sessionHandle.folderOf, profile, permissions, inbox, browser, launch, agents, labels: refs.service }));
   const swarm = keep(swarmModule.init(ctx, { tree, sessions, folderOf: sessionHandle.folderOf, profile, permissions, inbox, agents, tasks, launch, streams, mcp, registry }));
   const coord = keep(coordModule.init(ctx, { tree, profile, sessions, folderOf: sessionHandle.folderOf, inbox, mcp, delivery, agents, swarm, tasks, launch, access, registry }));
@@ -143,19 +145,14 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   review.connectUserEdits(files);
   const setup = keep(setupModule.init(ctx, { tree, inbox, sessions, profile }, ctx.setup));
   const assistant = keep(await assistantModule.init(ctx, { registry, tree, profile, sessions, session: sessionHandle, mcp, launch, inbox, delivery, notes, tasks, labels: refs.service.store, approvals, setAppLine: inboxHandle.setAppLine, permissions, coord, setup }));
-  handles.push(quickbarModule.init(ctx, { tree, profile, layout }));
+  keep(quickbarModule.init(ctx, { tree, profile, layout }));
   const imports = importsModule.init(ctx, { profile, tree, sessions, refs: refs.service, createSessionWithLeaf: sessionHandle.createSessionWithLeaf, registry });
-  handles.push({ service: undefined, dispose: async () => {
+  keep({ service: undefined, dispose: async () => {
     // The worker can be waiting for a scan when the profile closes.
     await Promise.all([imports.dispose?.(), refs.stopPolling()]);
   } });
-  handles.push({ service: undefined, dispose: registerEditorCommands(ctx.commands, () => profile.settings()) });
+  keep({ service: undefined, dispose: registerEditorCommands(ctx.commands, () => profile.settings()) });
   await mcp.start();
 
-  return {
-    services: { profile, tree, mcp, hooks, permissions, sessions, layout, theme, inbox, delivery, ask, access, browser, extensions, agents, tasks, swarm, coord, review, notes, mounts, files, setup, assistant },
-    dispose: async () => {
-      for (const handle of handles.reverse()) await handle.dispose?.();
-    },
-  };
+  return { profile, tree, mcp, hooks, permissions, sessions, layout, theme, inbox, delivery, ask, access, browser, extensions, agents, tasks, swarm, coord, review, notes, mounts, files, setup, assistant };
 }

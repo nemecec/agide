@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Caller } from '../../core/commands/index';
-import type { AppEvent } from '../../core/events/index';
+import { createAppEventBus, type AppEvent } from '../../core/events/index';
 import { ensureProfilesRoot, FileProfileStore, profilePaths } from '../../core/profile/index';
 import { flush, FakeGithubProcess, ManualTimers } from '../../core/setup/setupRig';
 import { hostRunners, type CheckResult, type SetupStatus } from '../../core/setup/index';
@@ -70,7 +70,10 @@ async function boot(options: BootOptions = {}): Promise<{ app: AppModules; root:
   const root = options.root ?? join(dir, 'app-root');
   const profile = options.profile ?? 'default';
   ensureProfilesRoot({ root, env: {} });
+  const events = createAppEventBus();
+  events.onAny((event) => options.events?.push(event));
   const running = await startAppModules({
+    events,
     dbPath: join(dir, `${profile}.db`),
     dataDir: profilePaths(root, profile).data,
     profile: { root, id: profile },
@@ -94,7 +97,6 @@ async function boot(options: BootOptions = {}): Promise<{ app: AppModules; root:
     },
   });
   app = running;
-  if (options.events) running.events.onAny((event) => options.events?.push(event));
   await running.services.setup.started;
   return { app: running, root };
 }
@@ -119,7 +121,7 @@ describe('seeding in the real module graph', () => {
     const items = running.services.inbox.list({ kinds: ['reminder'] });
     expect(items.map((item) => item.urgency), 'every reminder is low').toEqual(['low', 'low', 'low', 'low', 'low']);
     expect(running.services.inbox.unreadCount(), 'low reminders do not count as unread').toBe(0);
-    expect(events.filter((event) => event.type === 'inbox.unread_changed'), 'the unread count never changed').toEqual([]);
+    expect(events.flatMap((event) => (event.type === 'inbox.unread_changed' ? [event.count] : [])), 'the inbox announces its count once, at the start').toEqual([0]);
     expect(events.filter((event) => event.type === 'setup.changed').length, 'the status was announced on the bus').toBeGreaterThan(0);
     expect(JSON.parse(readFileSync(profilePaths(join(dir, 'app-root'), 'default').setup, 'utf8')), 'marker in the state file').toMatchObject({ schema: 1, seededAt: expect.stringMatching(/^\d{4}-/) });
     expect(Object.keys(JSON.parse(readFileSync(profilePaths(join(dir, 'app-root'), 'default').settings, 'utf8'))), 'the settings file has no setup key').not.toContain('setup');

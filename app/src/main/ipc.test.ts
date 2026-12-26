@@ -255,3 +255,37 @@ describe('registerIpc', () => {
     expect(live.webContents.send, 'no broadcast').not.toHaveBeenCalled();
   });
 });
+
+describe('the listener for a window that goes away', () => {
+  it('is removed at the end of the app, which aborts the calls of every window', async () => {
+    const { commands, dispose } = setup();
+    const gate = Promise.withResolvers<void>();
+    const signals: AbortSignal[] = [];
+    commands.register({
+      id: 'test_hold', title: 'Hold', description: 'Waits for release.', ui: false, mcp: false, input: z.object({}),
+      run: (_input, { signal }) => {
+        signals.push(signal!);
+        return gate.promise;
+      },
+    });
+    const [first, second] = [senderEvent(), senderEvent()];
+    const invoke = handlers.get(IPC.invoke)!;
+    const calls = [invoke(first, 'test_hold', {}, 'a'), invoke(first, 'test_hold', {}, 'b'), invoke(second, 'test_hold', {}, 'a')];
+    dispose();
+    expect(signals.map((signal) => signal.aborted), 'the signal of each call').toEqual([true, true, true]);
+    expect([first, second].map(({ sender }) => sender.listenerCount('destroyed')), 'the listeners on each window').toEqual([0, 0]);
+    expect([...handlers.keys()], 'the handlers of the app').toEqual([]);
+    gate.resolve();
+    await Promise.all(calls);
+  });
+
+  it('is removed after each finished call', async () => {
+    const { dispose } = setup();
+    const event = senderEvent();
+    for (const id of ['first', 'second']) {
+      expect(await handlers.get(IPC.invoke)!(event, 'test_run', {}, id), id).toMatchObject({ ok: true });
+      expect(event.sender.listenerCount('destroyed'), `after the ${id} call`).toBe(0);
+    }
+    dispose();
+  });
+});

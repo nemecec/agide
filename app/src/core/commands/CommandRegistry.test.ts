@@ -143,7 +143,6 @@ describe('the wrapper of the assistant\'s calls', () => {
   });
 });
 
-
 it('preserves the caller input before trimming and defaults for every caller', async () => {
   const registry = new CommandRegistry();
   registry.setAssistantCalls(async (_id, _input, _caller, run) => run());
@@ -159,4 +158,30 @@ it('preserves the caller input before trimming and defaults for every caller', a
     expect(ctx.rawInput, 'undefined input stays undefined').toBeUndefined();
   } });
   expect(await registry.invoke('no_input', undefined, { kind: 'ui' }), 'empty input reaches handler').toMatchObject({ ok: true });
+});
+
+describe('the removal of a command', () => {
+  const answering = (run: () => unknown) => ({ id: 'test_value', title: 'Value', description: 'Returns a value.', input: z.object({}), ui: false as const, mcp: true, run });
+
+  it('leaves a later command of the same id when it is called again', async () => {
+    const registry = new CommandRegistry();
+    const removeFirst = registry.register(answering(() => 'first'));
+    removeFirst();
+    const removeSecond = registry.register(answering(() => 'second'));
+    removeFirst();
+    expect(await registry.invoke('test_value', {}, ui), 'the later command').toEqual({ ok: true, value: 'second' });
+    removeSecond();
+    expect(await registry.invoke('test_value', {}, ui), 'its own removal takes it away').toMatchObject({ ok: false, error: { code: 'not_found' } });
+  });
+
+  it('leaves a call that runs with the command that it started on', async () => {
+    const registry = new CommandRegistry();
+    const gate = Promise.withResolvers<string>();
+    const removeFirst = registry.register(answering(() => gate.promise));
+    const call = registry.invoke('test_value', {}, ui);
+    removeFirst();
+    registry.register(answering(() => 'second'));
+    gate.resolve('first');
+    expect(await call, 'the answer of the command that was removed').toEqual({ ok: true, value: 'first' });
+  });
 });

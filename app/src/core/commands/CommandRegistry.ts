@@ -16,7 +16,12 @@ export class CommandRegistry {
     if (!COMMAND_ID.test(command.id)) throw new Error(`command id ${command.id} does not follow <area>_<verb>`);
     if (this.commands.has(command.id)) throw new Error(`command ${command.id} is already registered`);
     this.commands.set(command.id, command as unknown as Command);
-    return () => this.commands.delete(command.id);
+    let registered = true;
+    return () => {
+      if (!registered) return;
+      registered = false;
+      this.commands.delete(command.id);
+    };
   }
 
   get(id: string): Command | undefined {
