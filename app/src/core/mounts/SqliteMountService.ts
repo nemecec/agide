@@ -1,4 +1,5 @@
 import type { TitleSource } from '../tree/types';
+import { folderOf, requestFolderOf } from '../commands/presentCaller';
 import { randomUUID } from 'node:crypto';
 import type { Unsubscribe } from '../events/EventBus';
 import type { MountSettings } from '../notes/settings';
@@ -78,6 +79,9 @@ interface Row {
   /** The last walk took longer than a tenth of the `live` walk interval: the mount stays `relaxed` until the next walk. */
   slowWalk: boolean;
 }
+
+/** The root of a mount as a call found it. */
+type VersionedRoot = MountRoot & { readonly version: number | undefined };
 
 const MESSAGES: Readonly<Record<Refusal, string>> = {
   absolute: 'the path must be relative to the mount',
@@ -226,7 +230,9 @@ export class SqliteMountService implements MountService {
   async listDir(id: string, path: MountPath, caller: NoteCaller, options: { viaRequest?: boolean } = {}): Promise<MountListing> {
     const row = this.readable(id, path, caller, options);
     const version = this.rootVersions.get(id);
-    const listed = await this.options.fs.list(this.rootOf(row), path);
+    const root = this.rootOf(row);
+    const listed = await this.options.fs.list(root, path);
+    this.recheckReadable(id, path, caller, options, root);
     if (!this.rows.has(id) || version !== this.rootVersions.get(id)) throw new MountError('refused', 'the mount root changed during the listing');
     if (!listed.ok) throw refusal(listed.reason);
     this.cache.set(row.id, normalized(path), listed.entries);
@@ -237,7 +243,9 @@ export class SqliteMountService implements MountService {
 
   async readFile(id: string, path: MountPath, range: { offset?: number; maxChars?: number }, caller: NoteCaller, options: { viaRequest?: boolean } = {}): Promise<MountFileText> {
     const row = this.readable(id, path, caller, options);
-    const read = await this.options.fs.readText(this.rootOf(row), path, this.options.settings().maxFileBytes, { agent: caller.kind === 'agent' });
+    const root = this.rootOf(row);
+    const read = await this.options.fs.readText(root, path, this.options.settings().maxFileBytes, { agent: caller.kind === 'agent' });
+    this.recheckReadable(id, path, caller, options, root);
     if (!read.ok) throw refusal(read.reason);
     const cap = caller.kind === 'agent' ? MOUNT_READ_MAX_CHARS : NOTE_BODY_MAX;
     const offset = Math.max(0, range.offset ?? 0);
@@ -251,11 +259,19 @@ export class SqliteMountService implements MountService {
     return this.write(row, path, text, expectedSha256);
   }
 
-  async writeForAgent(id: string, path: MountPath, text: string, expectedSha256: string | null, caller: NoteCaller & { kind: 'agent' }): Promise<{ sha256: string }> {
-    const row = this.require(id);
-    this.requireInFolder(row.nodeId, caller);
+  async writeForAgent(id: string, path: MountPath, text: string, expectedSha256: string | null, caller: NoteCaller & { kind: 'agent' }, options: { viaGrant?: boolean; viaRequest?: boolean; confirm?: () => void } = {}): Promise<{ sha256: string }> {
+    const row = this.agentWritable(id, caller, options);
+    const root = this.rootOf(row);
     await this.agentTarget(row, path);
-    return this.write(row, path, text, expectedSha256);
+    const confirm = (): void => {
+      options.confirm?.();
+      const folderId = options.viaRequest === true ? requestFolderOf(this.options.tree, caller.sessionId, caller.folderId) : folderOf(this.options.tree, caller.sessionId);
+      const current = this.agentWritable(id, { ...caller, folderId: folderId ?? '' }, options);
+      this.requireOk(current);
+      this.requireSameRoot(current, root);
+    };
+    confirm();
+    return this.write(row, path, text, expectedSha256, confirm);
   }
 
   async previewWrite(id: string, path: MountPath, text: string): Promise<{ before: string; sha256: string | null; after: string }> {
@@ -415,13 +431,14 @@ export class SqliteMountService implements MountService {
     if (row.state !== 'ok') throw new MountError('failed', `the mount is ${row.state}`, 'state');
   }
 
-  private rootOf(row: Row): MountRoot {
-    return { realPath: row.realPath, device: row.device, inode: row.inode, showHidden: row.showHidden };
+  private rootOf(row: Row): VersionedRoot {
+    return { version: this.rootVersions.get(row.id), realPath: row.realPath, device: row.device, inode: row.inode, showHidden: row.showHidden };
   }
 
-  private requireInFolder(nodeId: NodeId, caller: NoteCaller & { kind: 'agent' }): void {
-    if (!this.options.tree.get(nodeId)) throw new MountError('not_found', `no node ${nodeId}`);
-    if (!this.options.tree.isWithin(nodeId, caller.folderId)) throw new MountError('out_of_scope', `${nodeId} is not in your folder ${caller.folderId}`);
+  /** `object` is what the refusal names: the mount that the caller asked for, since the id of a leaf elsewhere is not the caller's to know. */
+  private requireInFolder(nodeId: NodeId, caller: NoteCaller & { kind: 'agent' }, object = `node ${nodeId}`): void {
+    if (!this.options.tree.get(nodeId)) throw new MountError('not_found', `no ${object}`);
+    if (!this.options.tree.isWithin(nodeId, caller.folderId)) throw new MountError('out_of_scope', `${object} is not in your folder ${caller.folderId}`);
   }
 
   private scopeFolder(folderId: NodeId | null, caller: NoteCaller): NodeId | null {
@@ -439,7 +456,7 @@ export class SqliteMountService implements MountService {
   private readable(id: string, path: MountPath, caller: NoteCaller, options: { viaRequest?: boolean }): Row {
     const row = this.require(id);
     if (caller.kind === 'agent') {
-      this.requireInFolder(row.nodeId, caller);
+      this.requireInFolder(row.nodeId, caller, `mount ${id}`);
       if (row.agentAccess === 'off' && options.viaRequest !== true) {
         const lexical = lexicalRefusal(path, row.showHidden);
         if (lexical) throw refusal(lexical);
@@ -447,6 +464,24 @@ export class SqliteMountService implements MountService {
       }
     }
     this.requireOk(row);
+    return row;
+  }
+
+  /** The user can move, remove or close the mount while the file system answers an agent: then the answer is a refusal, not the text or the names. */
+  private recheckReadable(id: string, path: MountPath, caller: NoteCaller, options: { viaRequest?: boolean }, root: VersionedRoot): void {
+    if (caller.kind === 'agent') this.requireSameRoot(this.readable(id, path, { ...caller, folderId: folderOf(this.options.tree, caller.sessionId) ?? '' }, options), root);
+  }
+
+  /** Every re-link gives the root a new version, also one to the same path; a file that the user saves keeps it. */
+  private requireSameRoot(row: Row, root: VersionedRoot): void {
+    if (this.rootVersions.get(row.id) !== root.version || (root.showHidden && !row.showHidden)) throw refusal('changed');
+  }
+
+  /** The mount an agent writes: in its folder, and read-write for a write under a session grant. */
+  private agentWritable(id: string, caller: NoteCaller & { kind: 'agent' }, options: { viaGrant?: boolean }): Row {
+    const row = this.require(id);
+    this.requireInFolder(row.nodeId, caller, `mount ${id}`);
+    if (options.viaGrant === true && row.mode !== 'read_write') throw refusal('read_only');
     return row;
   }
 
@@ -458,14 +493,14 @@ export class SqliteMountService implements MountService {
     return { before: target.before, sha256: target.sha256 };
   }
 
-  private async write(row: Row, path: MountPath, text: string, expectedSha256: string | null): Promise<{ sha256: string }> {
+  private async write(row: Row, path: MountPath, text: string, expectedSha256: string | null, confirm?: () => void): Promise<{ sha256: string }> {
     this.requireOk(row);
-    const written = await this.options.fs.writeText(this.rootOf(row), path, text, expectedSha256, this.options.settings().maxFileBytes);
+    const written = await this.options.fs.writeText(this.rootOf(row), path, text, expectedSha256, this.options.settings().maxFileBytes, confirm);
     if (!written.ok) {
       if (written.reason === 'conflict') throw new MountError('conflict', 'the file changed since it was read, or exists already');
       throw refusal(written.reason);
     }
-    if (row.kind === 'file') await this.checkRoot(row.id);
+    if (row.kind === 'file' && this.rows.has(row.id)) await this.checkRoot(row.id);
     this.emit({ type: 'mount.file_changed', mountId: row.id, path });
     return { sha256: written.sha256 };
   }

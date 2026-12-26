@@ -253,6 +253,7 @@ describe('an agent and the mounts of the module', () => {
     const desktop = fakeDesktop();
     const running = await start();
     const folder = await folderOf(running);
+    knowSession(running, 's1', folder);
     desktop.answers.push(vault);
     const created = await invoke<Mount>(running, 'mount_create', { parentId: folder }, ui);
     const { createHash } = await import('node:crypto');
@@ -272,6 +273,7 @@ describe('an agent and the mounts of the module', () => {
     const events: AppEvent[] = [];
     running.events.onAny((event) => void events.push(event));
     const folder = await folderOf(running);
+    knowSession(running, 's1', folder);
     desktop.answers.push(vault);
     const created = await invoke<Mount>(running, 'mount_create', { parentId: folder }, ui);
     const first = await invoke<AccessCallResult & { access: 'pending' }>(running, 'mount_read', { mountId: created.id, path: 'a.md' }, agentOf(folder));

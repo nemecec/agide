@@ -98,7 +98,7 @@ At the end of the fix step `pnpm typecheck`, `pnpm coverage`, `pnpm build`, `pnp
 | Section 10: the dock badge | The profile module alone sets the badge from `inbox.unread_changed`; the registry carries the count. | Badge owned by the profile module. |
 | Section 12, first slice: tasks pane, the interrupt line | Not built. Profile registry publishing, listed under "Waits", was built. | Move the tasks pane and the interrupt line to the next slice; remove registry publishing from "Waits". |
 | Not verified: `StopFailure`; the `rrule` package's daylight-saving handling | `StopFailure` is accepted in `--settings` by 2.1.326 (not seen firing). The own RRULE code is tested in the Europe/Tallinn gap and repeat. | Narrow both items. |
-| Section 4, agent rules | An agent resolves only items it posted, with `superseded` or `dismissed`; at most 20 reminders per folder; item URLs are http or https only. | Add these rules. |
+| Section 4, agent rules | An agent resolves only items it posted, with `superseded` or `dismissed`; at most 20 reminders in the folder of the agent and below it; item URLs are http or https only. | Add these rules. |
 
 ### Review findings and what was fixed
 

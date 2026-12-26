@@ -50,6 +50,8 @@ interface Row {
 
 const URGENCY_SQL = "CASE urgency WHEN 'high' THEN 2 WHEN 'normal' THEN 1 ELSE 0 END";
 const OPEN = "state <> 'done'";
+/** The items of the bound folder and of what lies below it. */
+const IN_FOLDER = 'folder_id IN (WITH RECURSIVE d(id) AS (SELECT ? UNION SELECT n.id FROM tree_nodes n JOIN d ON n.parent_id = d.id) SELECT id FROM d)';
 
 function toItem(row: Row): InboxItem {
   return {
@@ -193,7 +195,7 @@ export class SqliteInboxService implements InboxService {
     const args: (string | number)[] = [];
     if (query.folderId === null) where.push('folder_id IS NULL');
     else if (query.folderId !== undefined) {
-      where.push(`folder_id IN (WITH RECURSIVE d(id) AS (SELECT ? UNION SELECT n.id FROM tree_nodes n JOIN d ON n.parent_id = d.id) SELECT id FROM d)`);
+      where.push(IN_FOLDER);
       args.push(query.folderId);
     }
     const inList = (column: string, values: readonly string[] | undefined): void => {
@@ -307,8 +309,9 @@ export class SqliteInboxService implements InboxService {
     return Number(removed.changes);
   }
 
-  unreadCount(): number {
-    const row = this.db.prepare("SELECT COUNT(*) AS n FROM inbox_items WHERE state = 'new' AND urgency <> 'low'").get() as { n: number };
+  unreadCount(folderId?: NodeId): number {
+    const within = folderId === undefined ? '' : ` AND ${IN_FOLDER}`;
+    const row = this.db.prepare(`SELECT COUNT(*) AS n FROM inbox_items WHERE state = 'new' AND urgency <> 'low'${within}`).get(...(folderId === undefined ? [] : [folderId])) as { n: number };
     return row.n;
   }
 

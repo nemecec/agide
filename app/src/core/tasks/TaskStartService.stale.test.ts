@@ -16,6 +16,7 @@ function rig(stage: 'plan' | 'worktree') {
   let session: { folderId: string; permissionMode: PermissionMode; status: string; title: string } | undefined = { folderId: mine, permissionMode: 'acceptEdits', status: 'idle', title: 'Caller' };
   let cap = 1;
   const recorded: string[] = [];
+  const inbox = { post: vi.fn() };
   const labels = { addTaskStartLabel: vi.fn(async () => {}) };
   const close = vi.fn(async (_id: string) => {});
   const insert = vi.fn((record: { sessionId: string }) => { recorded.push(record.sessionId); });
@@ -32,11 +33,11 @@ function rig(stage: 'plan' | 'worktree') {
     folderOf: () => session?.folderId,
     sessions: { get: (id: string) => id === 'caller' || recorded.includes(id) ? session : undefined, list: () => [], close },
     store: { agentSessionIds: () => recorded, repositories: () => [], depthOf: () => 0, insert },
-    labels, inbox: { post: () => {} }, browser: { openTab: async () => ({ leafId: 'browser' }) },
+    labels, inbox, browser: { openTab: async () => ({ leafId: 'browser' }) },
     reader: { read: async () => { if (stage === 'plan') await pause(); return { number: 2, title: 'Task', baseRefName: 'main', files: [], body: '', author: 'author', url: '', state: 'open', headRefName: 'topic', isCrossRepository: false }; } },
     sourceDir: (id: string) => join(sourceRoot, id), emit: () => {}, appStarted: { cap: () => cap, otherLive: () => 0 },
   } as unknown as TaskStartDeps);
-  return { labels, closeSession: close, insert, setCap: (value: number) => { cap = value; }, service, tree, mine, other, parent, commands, directories, held, reached, session: () => session!, close: () => { session = undefined; }, lowerCap: () => { cap = 0; } };
+  return { inbox, labels, closeSession: close, insert, setCap: (value: number) => { cap = value; }, service, tree, mine, other, parent, commands, directories, held, reached, session: () => session!, close: () => { session = undefined; }, lowerCap: () => { cap = 0; } };
 }
 it.each(['plan', 'worktree'] as const)('checks current authority after %s', async stage => {
   for (const change of ['move-parent', 'move-created', 'move-caller', 'mode', 'close', 'exit', 'cap', 'abort'] as const) {
@@ -113,12 +114,12 @@ it('keeps cleaning up after the task folder is removed during preparation', asyn
   await r.reached.wait;
   r.tree.remove(r.parent);
   r.held.open();
-  await expect(start).rejects.toThrow('not a folder');
+  await expect(start).rejects.toMatchObject({ code: 'not_found' });
   expect(r.directories.removeWorktree).toHaveBeenCalledOnce();
 });
-it('answers an unknown parent as not a folder', async () => {
+it('answers an unknown parent as not_found', async () => {
   const r = rig('plan');
-  await expect(r.service.start({ source: 'task', parentFolderId: 'missing' }, { kind: 'mcp', sessionId: 'caller', folderId: r.mine })).rejects.toThrow('missing is not a folder');
+  await expect(r.service.start({ source: 'task', parentFolderId: 'missing' }, { kind: 'mcp', sessionId: 'caller', folderId: r.mine })).rejects.toMatchObject({ code: 'not_found' });
 });
 it('refuses a caller without a present folder', async () => {
   const r = rig('plan');
@@ -126,7 +127,7 @@ it('refuses a caller without a present folder', async () => {
   await r.reached.wait;
   Object.assign(r.session(), { folderId: undefined });
   r.held.open();
-  await expect(start).rejects.toThrow('must have a folder');
+  await expect(start).rejects.toMatchObject({ code: 'out_of_scope', message: 'the caller session must have a folder' });
 });
 
 it('releases the reservation when a row is inserted while linking waits', async () => {
@@ -147,4 +148,17 @@ it('finishes recording when cancellation arrives during the label step', async (
   r.labels.addTaskStartLabel.mockImplementationOnce(async () => { controller.abort(); });
   await expect(r.service.start({ source: 'sample/repo#2' }, { kind: 'mcp', sessionId: 'caller', folderId: r.mine }, controller.signal)).resolves.toHaveProperty('sessionId');
   expect(r.directories.removeWorktree).not.toHaveBeenCalled();
+});
+
+it('posts the cap alert in the present folder after the caller moves during planning', async () => {
+  const r = rig('plan');
+  const start = r.service.start({ source: 'sample/repo#2', parentFolderId: r.parent }, { kind: 'mcp', sessionId: 'caller', folderId: r.mine });
+  await r.reached.wait;
+  r.session().folderId = r.other;
+  r.tree.move(r.parent, { parentId: r.other });
+  r.lowerCap();
+  r.held.open();
+  await expect(start).rejects.toMatchObject({ code: 'at_cap' });
+  expect(r.inbox.post).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ folderId: r.other, origin: 'tasks:agent_cap' }));
+  expect(r.commands.invoke).not.toHaveBeenCalled();
 });

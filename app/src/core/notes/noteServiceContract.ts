@@ -66,7 +66,11 @@ export function describeNoteServiceContract(name: string, create: () => NoteHarn
   describe(`${name} (NoteService contract)`, () => {
     let h: NoteHarness;
     let events: NoteEvent[];
-    const agent = (sessionId = 's1', folderId?: NodeId): AgentCaller => ({ kind: 'agent', sessionId, folderId: folderId ?? h.folderId });
+    const agent = (sessionId = 's1', folderId?: NodeId): AgentCaller => {
+      if (!h.tree.list().some((node) => node.kind === 'leaf' && node.surfaceId === sessionId))
+        h.tree.createLeaf({ titleSource: 'user', title: 'Caller', parentId: folderId ?? h.folderId, surfaceType: 'claude-session', surfaceId: sessionId });
+      return { kind: 'agent', sessionId, folderId: folderId ?? h.folderId };
+    };
     const ui: NoteCaller = { kind: 'ui' };
 
     beforeEach(async () => {

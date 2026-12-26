@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RemovalGuards, type Caller } from '../../core/commands/index';
 import type { AppEvent } from '../../core/events/index';
-import { startAppModules, type AppModules } from '../appForTests';
+import { knowSession, startAppModules, type AppModules } from '../appForTests';
 import * as mcpModule from './mcp';
 import * as notesModule from './notes';
 import { codeOf, depsOf, folderOf, openCard, ui } from './notesTestKit';
@@ -103,6 +103,7 @@ describe('the notes commands', () => {
   it('lets an agent read an off note after the user allows it on the real broker, and writes the observation log with the origin of notes', async () => {
     const running = await start();
     const folder = await folderOf(running);
+    knowSession(running, 's1', folder);
     const note = running.services.notes.create({ folderId: folder, body: 'secret text' }, ui);
     running.services.notes.setObserve(note.id, 'off');
     const agent: Caller = { kind: 'mcp', sessionId: 's1', folderId: folder };
@@ -117,6 +118,7 @@ describe('the notes commands', () => {
   it('applies an agent change on the user\'s decision on the real broker, and asks for an agent\'s removal of notes', async () => {
     const running = await start();
     const folder = await folderOf(running);
+    knowSession(running, 's1', folder);
     const note = running.services.notes.create({ folderId: folder, body: 'base' }, ui);
     const agent: Caller = { kind: 'mcp', sessionId: 's1', folderId: folder };
     const change = running.commands.invoke('note_append', { noteId: note.id, text: 'more' }, agent);
@@ -137,6 +139,7 @@ describe('the notes commands', () => {
   it('forgets the read access of a session that exits, so an edit needs a read again', async () => {
     const running = await start();
     const folder = await folderOf(running);
+    knowSession(running, 's1', folder);
     const note = running.services.notes.create({ folderId: folder, body: 'secret text' }, ui);
     running.services.notes.setObserve(note.id, 'off');
     const agent: Caller = { kind: 'mcp', sessionId: 's1', folderId: folder };
@@ -199,6 +202,7 @@ describe('the seams of the notes module', () => {
     const folder = await folderOf(running);
     const sub = await running.commands.invoke('ui_create_folder', { title: 'Sub', parentId: folder }, ui);
     const subId = sub.ok ? (sub.value as { id: string }).id : '';
+    knowSession(running, 's1', folder);
     const agent: Caller = { kind: 'mcp', sessionId: 's1', folderId: folder };
     const off = removal.add((nodeIds) => Promise.resolve(nodeIds.includes(subId) ? { access: 'pending' as const, requestId: 'r1', note: 'wait' } : 'proceed'));
     const waiting = await running.commands.invoke('ui_remove_node', { nodeId: subId }, agent);

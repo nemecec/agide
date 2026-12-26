@@ -459,6 +459,7 @@ export class BrowserTools {
     const verdict = checkUrl(normalized.url, 'agent');
     if (!verdict.allow) throw new CommandError('failed', verdict.reason);
     const url = verdict.url;
+    if (call.caller.kind === 'mcp' && matchesBlocked(url, this.deps.blocked())) throw new CommandError('failed', 'navigation to this page is blocked');
     const target = url === 'about:blank' ? undefined : serviceForHost(new URL(url).hostname);
 
     const { caller } = call;
@@ -516,16 +517,32 @@ export class BrowserTools {
     const loading = record;
     const check = (): void => (loading === opened ? this.recheckPlace(call, loading) : this.recheck(call, loading, 'navigate'));
     check();
-    await this.deps.runtime.load(loading.leafId, url, caller.kind === 'mcp' ? () => {
+    try {
+      await this.deps.runtime.load(loading.leafId, url, caller.kind === 'mcp' ? () => {
+        check();
+        const origin = originOf(url);
+        this.assertPermitted(call, loading, origin, 'navigate');
+        if (origin) this.deps.navigationStarted?.(loading.leafId, origin);
+        this.recheckPlace(call, loading);
+      } : undefined);
+    } catch (error) {
+      this.recheckPlace(call, loading);
+      if (caller.kind === 'mcp' && this.effectiveMode(loading) === 'off') throw new CommandError('failed', 'the page could not be loaded');
       check();
-      const origin = originOf(url);
-      this.assertPermitted(call, loading, origin, 'navigate');
-      if (origin) this.deps.navigationStarted?.(loading.leafId, origin);
-    } : undefined);
+      if (error instanceof CommandError) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      throw new CommandError('failed', message.replace(/https?:\/\/[^\s"'<>]+/g, (address) => redactNetworkUrl(address)));
+    }
     // The load takes time and can end on another address; the agent reads address and title only of a tab it may observe.
+    this.recheckPlace(call, loading);
+    if (caller.kind === 'mcp' && this.effectiveMode(record) === 'off') {
+      this.log(call, record, 'navigate', 'ok');
+      return loading === opened
+        ? `Opened ${redactNetworkUrl(url)} in new tab ${record.state.tabNumber}.`
+        : `Navigated tab ${record.state.tabNumber}; observation is off for the page`;
+    }
     check();
     this.log(call, record, 'navigate', 'ok');
-    if (loading === opened && this.effectiveMode(record) === 'off') return `Opened ${redactNetworkUrl(url)} in new tab ${record.state.tabNumber}.`;
     const info = this.deps.runtime.info(record.leafId);
     return `Navigated tab ${record.state.tabNumber} to ${redactNetworkUrl(info?.url ?? url)}. Title: ${sanitizeTitle(info?.title ?? '')}`;
   }

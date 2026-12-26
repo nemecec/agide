@@ -1,8 +1,9 @@
+import { hostTools } from '../../isolation/hostTools';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GitMerger } from './GitMerger';
 
 const IDENTITY = { GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test.invalid', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test.invalid' };
@@ -47,6 +48,23 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 describe('git merger', () => {
+  it.each(['main', 'release'])('confirms authorization before updating %s', async (target) => {
+    if (target === 'release') git(repo, 'branch', target, base);
+    const steps = [stepOf('one', { 'c.txt': 'c\n' })];
+    let allowed = true;
+    const host = hostTools();
+    const execute = host.execFile.bind(host);
+    const spy = vi.spyOn(host, 'execFile').mockImplementation((binary, args, options, callback) => execute(binary, args, options, (...result) => {
+      if (target === 'main' ? args.includes('status') : args.includes('worktree') && args.includes('list')) allowed = false;
+      callback(...result);
+    }));
+    const merger = new GitMerger();
+    await expect(merger.merge({ repoPath: repo, commonDir: commonDir(), target, goal: 'g', steps, dryRun: false, confirm: () => { if (!allowed) throw new Error('scope lost'); } })).rejects.toThrow('scope lost');
+    spy.mockRestore();
+    expect(git(repo, 'rev-parse', target)).toBe(base);
+    expect(existsSync(join(repo, 'c.txt'))).toBe(false);
+  });
+
   it('refuses a target checked out in a linked worktree and runs no filter from its config.worktree', async () => {
     const marker = join(root, 'filter-ran');
     git(repo, 'checkout', '-q', '-b', 'other');

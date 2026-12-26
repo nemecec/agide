@@ -86,6 +86,7 @@ export async function phaseNotes(context) {
     await page.getByRole('menuitem', { name: 'Make inline', exact: true }).click();
     await page.locator('[data-testid="note-pane"][data-storage="inline"]').waitFor();
 
+    backend.tree.createLeaf({ title: 'Agent', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's-1' });
     const caller = agent(folder.id);
     backend.notes.read(note.id, {}, caller, { viaRequest: true });
     const revision = backend.notes.get(note.id).revision;

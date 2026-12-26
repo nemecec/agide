@@ -171,6 +171,7 @@ function Notices({ view }: { view: LayoutViewState }) {
           className="layout-notice"
           tone="danger"
           data-testid="layout-error"
+          data-capture-float=""
           message={
             <>
               <strong>The layout file is invalid. The previous layout stays and the file is untouched.</strong>
@@ -197,6 +198,7 @@ function Notices({ view }: { view: LayoutViewState }) {
           className="layout-notice"
           tone="info"
           data-testid="layout-change"
+          data-capture-float=""
           message={
             <>
               <strong>{change.source === 'mcp' ? 'An agent changed the layout' : 'The layout file changed'}</strong>

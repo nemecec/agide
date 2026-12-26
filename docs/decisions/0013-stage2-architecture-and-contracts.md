@@ -140,7 +140,7 @@ These change or sharpen the contracts above. The code follows them. The tests co
 
 - `Command.mcpExempt` (optional string) states why a UI-bound command is not an MCP tool. `checkParity` accepts a UI-bound command without a tool only with this reason and `docs/parity.md` shows it. `session_create` is exempt: agents do not start sessions.
 - The parity check runs over the registry that the real module graph builds (tree, mcp and session modules), in `pnpm parity` and in `src/main/modules/appModules.test.ts`. The unit test compares `docs/parity.md` with the generated table and fails when it is out of date; only `pnpm parity` writes the file.
-- `requireInScope` answers `not_found` for a node id that does not exist and `out_of_scope` for a node outside the folder. The `out_of_scope` message tells the agent to call `ui_list_tree`.
+- `requireInScope` answers `not_found` for a node id that does not exist and `out_of_scope` for a node outside the folder. For a node, the `out_of_scope` message tells the agent to call `ui_list_tree`. When the caller named a thing at a node, such as a task, a note, a mount or a session, the refusal names only that thing (`task <id> is not in your folder <own folder>`), and not the node it lies at. The folder is checked before the kind of the node, so a leaf elsewhere answers as a folder elsewhere.
 - Tree errors `cycle` and `parent_not_folder` map to `invalid_input`, with the tree's message. `failed` is for faults the caller cannot fix.
 - `session_create` takes `confirmBypassPermissions`. A request for `bypassPermissions` without it answers `invalid_input`.
 

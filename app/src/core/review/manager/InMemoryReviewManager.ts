@@ -613,6 +613,14 @@ export class InMemoryReviewManager implements ReviewManager {
     return decided ?? this.deps.store.baseCheck(changeset.baseCommit, changeset.policyHash);
   }
 
+  /** The session that started the swarm acts on it as in the steering of 0037 section 9: a swarm agent never, and no session whose folder does not hold the swarm. */
+  private actsForSwarm(swarmId: SwarmId, caller: ReviewCaller & { kind: 'session' }): boolean {
+    const { facts } = this.deps;
+    if (facts.agentOf(caller.sessionId) !== undefined || facts.callerSessionOf(swarmId) !== caller.sessionId) return false;
+    const folder = facts.folderOf(swarmId);
+    return folder !== undefined && facts.inScope(folder, caller.folderId);
+  }
+
   private visible(changeset: ChangesetRecord, caller: ReviewCaller): boolean {
     if (caller.kind === 'ui') return true;
     if (caller.kind === 'reviewer') return false;
@@ -789,7 +797,7 @@ export class InMemoryReviewManager implements ReviewManager {
     const changeset = this.require(input.changesetId);
     const agent = this.deps.facts.agentOf(caller.sessionId);
     const own = agent !== undefined && agent.swarmId === changeset.swarmId && agent.agent === changeset.agent;
-    const starter = agent === undefined && this.deps.facts.callerSessionOf(changeset.swarmId) === caller.sessionId;
+    const starter = this.actsForSwarm(changeset.swarmId, caller);
     if (!own && !starter) throw new ReviewError('out_of_scope', 'only the working agent or the session that started the swarm asks for escalation');
     if (!this.supersedable(changeset)) throw new ReviewError('refused', 'the changeset is final');
     if (rungIndex(input.toRung) <= rungIndex(changeset.rung)) throw new ReviewError('refused', `the changeset is already at rung ${changeset.rung}`);
@@ -898,7 +906,7 @@ export class InMemoryReviewManager implements ReviewManager {
   async merge(input: SwarmMergeInput, caller: ReviewCaller): Promise<SwarmMergeResult> {
     const { facts } = this.deps;
     if (caller.kind === 'reviewer') throw new ReviewError('out_of_scope', 'reviewers never merge');
-    if (caller.kind === 'session' && (facts.agentOf(caller.sessionId) !== undefined || facts.callerSessionOf(input.swarmId) !== caller.sessionId))
+    if (caller.kind === 'session' && !this.actsForSwarm(input.swarmId, caller))
       throw new ReviewError('out_of_scope', 'only the user or the session that started the swarm merges it');
     const swarm = facts.swarm(input.swarmId);
     if (swarm === undefined) throw new ReviewError('not_found', `no swarm ${input.swarmId}`);
@@ -916,6 +924,11 @@ export class InMemoryReviewManager implements ReviewManager {
     try {
       const gate = this.mergeGate(input.swarmId, input.exclude);
       const repoReasons = ((await this.deps.repo?.compareRepo(input.swarmId)) ?? []).filter((reason) => REPO_REASONS.has(reason.id));
+      if (caller.kind === 'session') {
+        const folderId = this.deps.facts.sessionFolderOf?.(caller.sessionId);
+        if (folderId === undefined || !this.actsForSwarm(input.swarmId, { ...caller, folderId }))
+          throw new ReviewError('out_of_scope', 'the starting session is outside the swarm folder');
+      }
       if (!gate.open || repoReasons.length > 0) {
         const refused = [
           ...gate.agents.filter((entry) => !entry.ok).map((entry) => ({ agent: entry.agent, why: entry.why ?? 'blocked' })),
@@ -943,7 +956,15 @@ export class InMemoryReviewManager implements ReviewManager {
       .map((latest) => ({ agent: latest.agent, changesetId: latest.id, baseCommit: latest.baseCommit, checkpointCommit: latest.checkpointCommit, checkpointTree: latest.checkpointTree, patchPath: latest.patchPath }));
     if (steps.length === 0) throw new ReviewError('refused', 'nothing accepted is waiting to be merged');
     const first = store.get(steps[0]!.changesetId)!;
-    const outcome = await merger.merge({ repoPath: first.repoPath, commonDir: first.commonDir, target, goal: swarm.goal, steps, dryRun: input.dryRun });
+    const confirm = (): void => {
+      if (caller.kind !== 'session') return;
+      const folderId = this.deps.facts.sessionFolderOf?.(caller.sessionId);
+      if (folderId === undefined || !this.actsForSwarm(input.swarmId, { ...caller, folderId }))
+        throw new ReviewError('out_of_scope', 'the starting session is outside the swarm folder');
+    };
+    confirm();
+    const outcome = await merger.merge({ confirm, repoPath: first.repoPath, commonDir: first.commonDir, target, goal: swarm.goal, steps, dryRun: input.dryRun });
+    if (!outcome.ok || input.dryRun) confirm();
     if (!outcome.ok) return { target, from: outcome.from, merged: [], refused: [{ why: outcome.why }], ...(outcome.conflicts === undefined ? {} : { conflicts: outcome.conflicts }) };
     const merged = outcome.commits.map((commit) => ({ agent: steps.find((step) => step.changesetId === commit.changesetId)!.agent, changesetId: commit.changesetId, commit: commit.commit }));
     if (input.dryRun) return { target, from: outcome.from, to: outcome.to, merged };

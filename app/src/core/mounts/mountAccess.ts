@@ -28,6 +28,8 @@ export interface MountToolDeps {
   readonly mounts: MountService;
   readonly tree: Pick<TreeService, 'get' | 'isWithin'>;
   readonly log: (entry: MountLogEntry) => void;
+  /** Takes a failed write of an agent that is no refusal of the service, with the text the agent does not get. */
+  readonly onError?: (error: unknown) => void;
 }
 
 /**
@@ -75,6 +77,13 @@ export function readResult(path: string, read: { readonly text: string; readonly
 
 export function writeResult(path: string, sha256: string): Record<string, unknown> {
   return { status: 'written', path, sha256 };
+}
+
+/** A write that fails in the file system can name real paths, also outside the mount: the app gets that text, and the agent only that the write failed. */
+export function writeFailure(deps: Pick<MountToolDeps, 'onError'>, error: unknown): MountError {
+  if (error instanceof MountError) return error;
+  deps.onError?.(error);
+  return new MountError('failed', 'the file could not be written');
 }
 
 /** A failure of the action itself ends the request `denied` with the reason that fits. */
@@ -162,16 +171,17 @@ export function createMountAccessHandlers(deps: MountToolDeps): { readonly read:
       return { targetTitle: mount.title, path, diff: { before: preview.before, after: preview.after, sha256: preview.sha256 } };
     },
     // The card's hash was compared with the file by the broker just before this runs; the write compares the agent's hash again.
-    perform: async (request) => {
-      const input = writeInput(request);
+    perform: async (request, _expected, folderId) => {
+      const stored = writeInput(request);
+      const input = { ...stored, folderId: folderId ?? stored.folderId };
       requireMount(deps, request);
       const caller = { kind: 'agent' as const, sessionId: request.sessionId, folderId: input.folderId };
       try {
-        const written = await deps.mounts.writeForAgent(input.mountId, input.path, input.text, input.expectedSha256, caller);
+        const written = await deps.mounts.writeForAgent(input.mountId, input.path, input.text, input.expectedSha256, caller, { viaRequest: true });
         deps.log({ sessionId: request.sessionId, folderId: input.folderId, nodeId: request.target.nodeId, kind: 'mount_write', bytes: bytesOf(input.text), outcome: 'allowed' });
         return writeResult(input.path, written.sha256);
       } catch (error) {
-        throw asRefusal(error);
+        throw asRefusal(writeFailure(deps, error));
       }
     },
     ended: ended('mount_write'),

@@ -46,3 +46,8 @@ describe('the session port of the lease service (coordinates: SessionInfo and th
     expect(port.isWithin(AT_TOP, 'child'), 'a session at the top level is not within the folder it came from').toBe(false);
   });
 });
+
+it('takes scope from the present folder even when the stored session names its former folder', () => {
+  const port = coordSessionsOf({ session: () => ({ title: 'S', status: 'idle', folderId: 'old', launchPath: 'pty' }), folderOf: () => undefined, folderWithin: (folder, ancestor) => folder === ancestor, streamTasks: () => undefined });
+  expect(port.isWithin('s', 'old')).toBe(false);
+});

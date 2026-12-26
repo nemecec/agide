@@ -171,7 +171,7 @@ export function init(
     const session = sessions.get(caller.sessionId);
     if (session === undefined || session.status === 'exited') throw new SwarmError('refused', 'the caller session must be live');
     const folderId = caller.toolSet === 'assistant' ? caller.folderId : deps.folderOf(caller.sessionId);
-    if (folderId === undefined) throw new SwarmError('refused', 'the caller session must have a folder');
+    if (folderId === undefined) throw new SwarmError('out_of_scope', 'the caller session must have a folder');
     return as({ ...caller, folderId });
   };
   const done = { ok: true } as const;
@@ -197,7 +197,9 @@ export function init(
     swarm_results: async ({ swarmId, agent, patch }, caller) => {
       const swarmCaller = as(caller);
       const results = await manager.results(swarmId, { ...(agent === undefined ? {} : { agent }), patch }, swarmCaller);
-      const own = swarmCaller.kind === 'session' && manager.status(swarmId, swarmCaller).callerSessionId === swarmCaller.sessionId;
+      const present = callerNow(caller);
+      const status = manager.status(swarmId, present);
+      const own = present.kind === 'session' && status.callerSessionId === present.sessionId;
       return { swarmId, agents: resultsForCaller(results.agents, caller, own) };
     },
     swarm_approval_answer: ({ swarmId, agent, requestId, decision }, caller) => {

@@ -1,3 +1,4 @@
+import { folderOf } from '../commands/presentCaller';
 import type { AppLine } from './types';
 import { HOOK_APPROVAL_ORIGIN, isHeld } from '../hooks/approvals/heldItem';
 import { decideMode } from '../hooks/mode/modeRule';
@@ -475,7 +476,7 @@ export class HookItemMapper {
     const info = this.deps.sessions.get(sessionId);
     const leaf = info && this.deps.tree.list().find((node) => node.kind === 'leaf' && node.surfaceType === SURFACE_TYPE && node.surfaceId === sessionId);
     return this.deps.inbox.post({
-      folderId: leaf ? leaf.parentId : info?.folderId ?? null,
+      folderId: folderOf(this.deps.tree, sessionId) ?? null,
       source: 'hook',
       sessionId,
       ...(leaf ? { linkNodeId: leaf.id } : {}),

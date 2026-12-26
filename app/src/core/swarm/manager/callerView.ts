@@ -30,15 +30,19 @@ export function swarmCallerOf(caller: Caller, facts: SessionFacts): SwarmCaller 
   };
 }
 
+/** The warnings that end in an error of the system or of git, which names worktrees, the repository and the data directory. */
+const WITH_REASON = /^(the changes of \S+ could not be collected|the review could not prepare): .*$/s;
+
 /**
- * Paths stay out of what agents read: a status shows no working directory. The inputs of open approval requests
- * are chosen by an agent and reach another one as untrusted data.
+ * Paths stay out of what agents read: a status shows no working directory, and the error in a warning goes only to the session
+ * that started the swarm. The inputs of open approval requests are chosen by an agent and reach another one as untrusted data.
  */
 export function statusForCaller(status: SwarmStatus, caller: Caller): SwarmStatus {
   if (caller.kind === 'ui') return status;
+  const ownSwarm = status.callerSessionId === caller.sessionId;
   return {
     ...status,
-    warnings: status.warnings.map((warning) => cleanLine(warning)),
+    warnings: status.warnings.map((warning) => cleanLine(ownSwarm ? warning : warning.replace(WITH_REASON, '$1'))),
     agents: status.agents.map(({ cwd: _cwd, openApprovals, ...rest }) => ({
       ...rest,
       openApprovals: (openApprovals ?? []).map((open) => ({
@@ -50,8 +54,8 @@ export function statusForCaller(status: SwarmStatus, caller: Caller): SwarmStatu
 }
 
 /**
- * Results for a caller. Agent text reaches another agent as untrusted data in a tagged block; the worktree path
- * goes only to the session that started the swarm.
+ * Results for a caller. Agent text reaches another agent as untrusted data in a tagged block; the worktree path and the
+ * reason of changes that could not be read go only to the session that started the swarm.
  */
 export function resultsForCaller(results: readonly AgentResult[], caller: Caller, ownSwarm: boolean): AgentResult[] {
   if (caller.kind === 'ui') return [...results];
@@ -61,7 +65,7 @@ export function resultsForCaller(results: readonly AgentResult[], caller: Caller
     numstat: numstat.map((row) => ({ ...row, path: quotedValue(row.path) })),
     outsideOwns: outsideOwns.map((path) => quotedValue(path)),
     ...(conflict === undefined ? {} : { conflict: cleanLine(conflict) }),
-    ...(collectError === undefined ? {} : { collectError: cleanLine(collectError) }),
+    ...(collectError === undefined ? {} : ownSwarm ? { collectError: cleanLine(collectError) } : { collectError: 'the app could not read the changes of this agent' }),
     ...(text === undefined ? {} : { text: untrustedBlock(rest.name, text) }),
     ...(ownSwarm && worktreePath !== undefined ? { worktreePath } : {}),
   }));

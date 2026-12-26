@@ -1,6 +1,7 @@
 import type { SealedTree } from '../tree/types';
 import { newNoteTitle } from './noteTitle';
 import type { TitleSource } from '../tree/types';
+import { folderOf } from '../commands/presentCaller';
 import { randomUUID } from 'node:crypto';
 import type { StatementSync } from 'node:sqlite';
 import type { Unsubscribe } from '../events/EventBus';
@@ -230,9 +231,9 @@ export class SqliteNoteService implements NoteService {
   create(input: CreateNoteInput, caller: NoteCaller, sealed?: SealedTree): Note {
     const folder = this.tree.get(input.folderId);
     if (!folder) throw new NoteError('not_found', `no folder ${input.folderId}`);
+    if (caller.kind === 'agent') this.requireInFolder(input.folderId, caller);
     if (folder.kind !== 'folder') throw new NoteError('invalid_input', `${input.folderId} is not a folder`);
     if (caller.kind === 'agent') {
-      this.requireInFolder(input.folderId, caller);
       if ((input.body ?? '').length > NOTE_AGENT_TEXT_MAX) throw new NoteError('invalid_input', `an agent's note body has at most ${String(NOTE_AGENT_TEXT_MAX)} characters`);
       this.checkRate(this.creates, caller.sessionId, NOTE_CREATES_PER_WINDOW, 'new notes');
     }
@@ -248,7 +249,7 @@ export class SqliteNoteService implements NoteService {
   read(id: string, range: { offset?: number; maxChars?: number }, caller: NoteCaller, options: { viaRequest?: boolean } = {}): NoteText {
     const row = this.require(id);
     if (caller.kind === 'agent') {
-      this.requireInFolder(row.node_id, caller);
+      this.requireInFolder(row.node_id, caller, `note ${row.id}`);
       if (row.observe === 'off' && options.viaRequest !== true) throw new NoteError('access_needed', 'the note is not open to agents; the user can allow a read');
       if (options.viaRequest === true) this.readAccess.add(accessKey(caller.sessionId, id));
       this.requireReadableFile(row);
@@ -296,7 +297,7 @@ export class SqliteNoteService implements NoteService {
   change(id: string, change: NoteChange, caller: AgentCaller, how: 'apply' | 'propose' | (() => 'apply' | 'propose'), options: { readGranted?: boolean | (() => boolean) } = {}): Promise<ChangeResult> {
     return this.locked(id, async () => {
       const row = this.require(id);
-      this.requireInFolder(row.node_id, caller);
+      this.requireInFolder(row.node_id, { ...caller, folderId: folderOf(this.tree, caller.sessionId) ?? '' }, `note ${row.id}`);
       if (row.agent_writes === 'none') throw new NoteError('refused', NOTE_AGENT_WRITES_OFF_TEXT);
       if (change.kind === 'edit' && row.observe === 'off' && (typeof options.readGranted === 'function' ? options.readGranted() : options.readGranted) !== true && !this.readAccess.has(accessKey(caller.sessionId, id))) throw new NoteError('refused', NOTE_EDIT_NEEDS_READ_TEXT);
       this.requireReadableFile(row);
@@ -569,7 +570,7 @@ export class SqliteNoteService implements NoteService {
     const limit = Math.min(Math.max(scope.limit ?? 20, 1), 50);
     const rows = this.all<{ id: string; node_id: string; title: string; snippet: string; score: number }>(
       `${within === null ? '' : SUBTREE}
-       SELECT n.id, n.node_id, n.title, snippet(notes_fts, 1, '${SNIPPET_START}', '${SNIPPET_END}', '…', 12) AS snippet, bm25(notes_fts) AS score
+       SELECT n.id, n.node_id, n.title, snippet(notes_fts, 1, '${SNIPPET_START}', '${SNIPPET_END}', '…', 12) AS snippet, ${caller.kind === 'agent' ? MATCH_RANK : 'bm25(notes_fts)'} AS score
        FROM notes_fts JOIN notes n ON n.rowid = notes_fts.rowid
        WHERE notes_fts MATCH ?${within === null ? '' : ' AND n.node_id IN (SELECT id FROM sub)'}${caller.kind === 'agent' ? " AND n.observe <> 'off'" : ''}
        ORDER BY score, n.id LIMIT ?`,
@@ -740,9 +741,10 @@ export class SqliteNoteService implements NoteService {
 
   // Scope, access and limits
 
-  private requireInFolder(nodeId: NodeId, caller: AgentCaller): void {
-    if (!this.tree.get(nodeId)) throw new NoteError('not_found', `no node ${nodeId}`);
-    if (!this.tree.isWithin(nodeId, caller.folderId)) throw new NoteError('out_of_scope', `${nodeId} is not in your folder ${caller.folderId}`);
+  /** `object` is what the refusal names: the note that the caller asked for, since the id of a leaf elsewhere is not the caller's to know. */
+  private requireInFolder(nodeId: NodeId, caller: AgentCaller, object = `node ${nodeId}`): void {
+    if (!this.tree.get(nodeId)) throw new NoteError('not_found', `no ${object}`);
+    if (!this.tree.isWithin(nodeId, caller.folderId)) throw new NoteError('out_of_scope', `${object} is not in your folder ${caller.folderId}`);
   }
 
   /** The folder a listing or search covers: the caller's folder for an agent, any folder or everything for the user. */
@@ -1051,6 +1053,13 @@ export class SqliteNoteService implements NoteService {
 }
 
 const accessKey = (sessionId: string, noteId: string): string => `${sessionId}\u0000${noteId}`;
+
+/**
+ * The rank of a hit for an agent: the number of matches in the title and the text, negated, as `InMemoryNoteService` ranks.
+ * `bm25` weighs a word by the number of notes in the whole index that have it, so its value and its order tell an agent about
+ * the notes of other folders and the notes that are off.
+ */
+const MATCH_RANK = "-(length(highlight(notes_fts, 0, '*', '')) - length(notes_fts.title) + length(highlight(notes_fts, 1, '*', '')) - length(notes_fts.body))";
 
 /** The subtrees of the ids in the first parameter (a JSON array), as the set `sub`. */
 const SUBTREE = `WITH RECURSIVE sub(id) AS (

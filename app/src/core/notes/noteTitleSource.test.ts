@@ -17,6 +17,7 @@ it.each(['memory', 'sqlite'])('%s keeps sources through create, restore and head
   const notes = kind === 'sqlite' ? new SqliteNoteService(options) : new InMemoryNoteService(options);
   onTestFinished(() => { notes.dispose(); inbox?.dispose(); db.close(); });
   const folderId = tree.createFolder({ title: 'Notes', titleSource: 'user' }).id;
+  tree.createLeaf({ titleSource: 'user', title: 'Caller', parentId: folderId, surfaceType: 'claude-session', surfaceId: 's1' });
   const agent = { kind: 'agent', sessionId: 's1', folderId } as const;
   const ui = { kind: 'ui' } as const;
   for (const caller of [ui, agent]) {

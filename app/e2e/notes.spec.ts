@@ -120,7 +120,12 @@ async function openedPlan(): Promise<{ readonly noteId: string; readonly folderI
 }
 
 const textOf = (noteId: string): string => backend.notes.read(noteId, { maxChars: 1_000_000 }, { kind: 'ui' }).text;
-const agent = (folderId: string): AgentCaller => ({ kind: 'agent', sessionId: 's-1', folderId });
+
+/** An agent whose session has its leaf in the folder: a change of a note reads the folder of that leaf. */
+function agent(folderId: string): AgentCaller {
+  backend.tree.createLeaf({ titleSource: 'user', title: 'Agent', parentId: folderId, surfaceType: 'claude-session', surfaceId: 's-1' });
+  return { kind: 'agent', sessionId: 's-1', folderId };
+}
 
 test('makes a note from the tree menu, saves what is typed and shows it again after a restart', async () => {
   const { noteId } = await openedPlan();

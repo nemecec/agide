@@ -171,7 +171,7 @@ export class InMemoryMountFs implements MountFs {
     return Promise.resolve({ ok: true, text: node.text, sha256: sha256(node.text), size, mtimeMs: node.mtimeMs });
   }
 
-  writeText(root: MountRoot, path: MountPath, text: string, expectedSha256: string | null, maxBytes: number): ReturnType<MountFs['writeText']> {
+  writeText(root: MountRoot, path: MountPath, text: string, expectedSha256: string | null, maxBytes: number, confirm?: () => void): ReturnType<MountFs['writeText']> {
     const refuse = (reason: Refusal | 'conflict') => Promise.resolve({ ok: false as const, reason });
     if (text.includes('\u0000')) return refuse('binary');
     if (Buffer.byteLength(text) > maxBytes) return refuse('too_large');
@@ -184,7 +184,6 @@ export class InMemoryMountFs implements MountFs {
       const node = this.nodes.get(existing.real);
       if (existing.kind !== 'file' || node?.type !== 'file') return refuse('not_regular');
       if (expectedSha256 === null || sha256(node.text) !== expectedSha256) return refuse('conflict');
-      node.links -= 1;
       target = existing.real;
     } else if (existing.reason === 'missing' && expectedSha256 === null && parsed.segments.length > 0) {
       const name = parsed.segments.at(-1) as string;
@@ -194,6 +193,9 @@ export class InMemoryMountFs implements MountFs {
       target = joinMountPath(parent.real, name);
       if (this.nodes.has(target)) return refuse('missing');
     } else return refuse(existing.reason);
+    confirm?.();
+    const previous = this.nodes.get(target);
+    if (previous?.type === 'file') previous.links -= 1;
     this.clock += 1;
     this.nodes.set(target, { type: 'file', text, mtimeMs: this.clock, links: 1, inode: this.nextInode++ });
     return Promise.resolve({ ok: true, sha256: sha256(text) });

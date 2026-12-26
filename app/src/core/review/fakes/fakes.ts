@@ -189,6 +189,7 @@ export class FakeMerger implements Merger {
     const from = sha1Of(`target:${input.target}`);
     const conflicts = input.steps.filter((step) => this.conflicting.has(step.agent));
     if (conflicts.length > 0) return { ok: false, from, conflicts: [{ agents: conflicts.map((step) => step.agent), files: ['src/a.ts'] }], why: 'conflict' };
+    input.confirm?.();
     const commits = input.steps.map((step) => ({ changesetId: step.changesetId, commit: sha1Of(`merged:${step.changesetId}`) }));
     return { ok: true, from, to: commits.at(-1)?.commit ?? from, commits };
   }
@@ -240,6 +241,10 @@ export class InMemorySwarmFacts implements ReviewSwarmFacts {
       if (agent !== undefined) return { swarmId, agent: agent.name, workspace: agent.workspace };
     }
     return undefined;
+  }
+
+  sessionFolderOf(sessionId: SessionId): NodeId | undefined {
+    return [...this.swarms.values()].find((swarm) => swarm.callerSessionId === sessionId)?.folderId;
   }
 
   callerSessionOf(swarmId: SwarmId): SessionId | undefined {

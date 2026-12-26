@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { callTool } from '../../core/mcp/tools';
-import { startAppModules, type AppModules } from '../appForTests';
+import { knowSession, startAppModules, type AppModules } from '../appForTests';
 
 const capturer = vi.hoisted(() => ({
   override: undefined as undefined | ((request: import('../../core/layout/index').CaptureRequest) => Promise<import('../../core/layout/index').WindowCapture>),
@@ -108,6 +108,7 @@ describe('layout commands in the module graph', () => {
   });
 
   it('gives the capture the folder scope of an agent and none for the user', async () => {
+    knowSession(app, 's1', folderId);
     const scopes: ((nodeId: string) => boolean)[] = [];
     capturer.override = async ({ inScope }) => {
       if (inScope) scopes.push(inScope);
@@ -121,6 +122,7 @@ describe('layout commands in the module graph', () => {
   });
 
   it('lets the capturer read the mask again and names the mask it applied, not the one at the start', async () => {
+    knowSession(app, 's1', folderId);
     await call('ui_focus_node', { nodeId: folderId }, ui);
     capturer.override = async ({ masked }) => {
       const atStart = [...masked()];
@@ -199,7 +201,9 @@ describe('layout commands in the module graph', () => {
     it.each(['acme/ghost', 'agide/placeholder'])('refuses an agent the change of %s, written by the user with a foreign binding, to a surface host', async (type) => {
       await call('ui_focus_node', { nodeId: folderId }, ui);
       expect((await call('layout_apply', { expectedRevision: 1, patch: addInstance(type) }, ui)).ok, `the user adds ${type} with a foreign binding`).toBe(true);
-      const changed = await call('layout_apply', { expectedRevision: 2, patch: retype }, mcp());
+      const kept = await call('layout_apply', { expectedRevision: 2, patch: retype }, mcp());
+      expect(kept.error?.code, 'the withheld binding does not go with the pane to another type').toBe('invalid_input');
+      const changed = await call('layout_apply', { expectedRevision: 2, patch: [...retype, { op: 'replace', path: '/instances/probe/bindings/node', value: { value: otherId } }] }, mcp());
       expect(changed.error?.code, 'the type change binds the surface host to a node of another folder').toBe('out_of_scope');
       expect((await call('layout_get', {}, mcp())).value, 'nothing applied').toMatchObject({ revision: 2 });
       const unrelated = await call('layout_apply', { expectedRevision: 2, patch: [{ op: 'replace', path: '/title', value: 'Agent' }] }, mcp());

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { refuseAssistantSession, type AssistantRegistry } from '../../core/assistant/index';
 import { CommandError, requireInScope, type Caller } from '../../core/commands/index';
+import { folderOf as sessionFolderOf, presentCaller, trackSessionLeaves } from '../../core/commands/presentCaller';
 import { machineLockDirectory } from '../../core/coord/lockdir/createMachineLocks';
 import { resolveCoordSettings } from '../../core/coord/settings';
 import { withCloseSignals } from '../../core/hooks/approvals/closeSignal';
@@ -64,7 +65,7 @@ export interface SessionModuleHandle extends ModuleHandle<SessionService> {
   insideAppData(path: string): boolean;
   /** Why no text but the user's own may be typed into the session now, or `undefined` when it may (`typingRefusal` of `core/session/agentText.ts`). */
   typingRefusal(sessionId: string): string | undefined;
-  /** The folder whose agents reach the session: the folder of its leaf, and none while the leaf lies at the top level (0054 section 1) or in a folder that the row of the session does not name. */
+  /** The folder whose agents reach the session: the folder of its leaf, and none while the leaf lies at the top level or is missing (0054 section 1). */
   folderOf(sessionId: string): NodeId | undefined;
   createSessionWithLeaf(input: SessionWithLeafInput): Promise<{ sessionId: string; leafId: NodeId; status: SessionInfo['status'] }>;
   /** What `session_resume` calls for every session of the assistant. Without it such a resume is refused. */
@@ -215,11 +216,13 @@ export async function init(
     const leafId = leafIds.get(sessionId);
     return leafId === undefined ? undefined : tree.get(leafId);
   };
-  /** None at the top level, and none after a restart for a leaf whose new folder could not be stored: an agent of the folder it left never reaches the session. */
-  const folderOf = (sessionId: string): NodeId | undefined => {
-    const leaf = leafOf(sessionId);
-    const folderId = sessions.get(sessionId)?.folderId;
-    return leaf !== undefined && leaf.parentId !== folderId ? undefined : folderId;
+  trackSessionLeaves(tree, leafOf);
+  /** The folder whose agents reach the session: the folder of its leaf, and none while the leaf lies at the top level or is missing. The stored folder never decides. */
+  const folderOf = (sessionId: string): NodeId | undefined => sessionFolderOf(tree, sessionId, leafOf(sessionId));
+  const inReach = (caller: Caller, sessionId: string): boolean => {
+    if (caller.kind === 'ui') return true;
+    const folder = folderOf(sessionId);
+    return folder !== undefined && tree.isWithin(folder, caller.folderId);
   };
   const isSessionLeaf = (node: TreeNode): node is TreeNode & { kind: 'leaf' } =>
     node.kind === 'leaf' && node.surfaceType === SURFACE_TYPE && leafIds.get(node.surfaceId) === node.id;
@@ -292,9 +295,7 @@ export async function init(
   const scoped = (caller: Caller, sessionId: string): SessionInfo => {
     const session = sessions.get(sessionId);
     if (!session) throw new CommandError('not_found', `no session ${sessionId}`);
-    const folder = folderOf(sessionId);
-    if (folder === undefined && caller.kind === 'mcp') throw new CommandError('out_of_scope', `session ${sessionId} is in no agent's folder`);
-    requireInScope(tree, caller, folder ?? null);
+    requireInScope(tree, caller, folderOf(sessionId) ?? null, `session ${sessionId}`);
     refuseAssistantSession(deps.registry, caller, sessionId);
     return session;
   };
@@ -432,7 +433,13 @@ export async function init(
             return { sent: true };
           }
           // No agent answers a permission request or presses a key in a terminal (0043 sections 7 and 16); the user types freely.
-          const targetRefusal = (): string | undefined => refusalNow(sessionId, (target, state) => agentTargetRefusal(caller.sessionId, target, state));
+          const targetRefusal = (): string | undefined => {
+            if (!sessions.get(sessionId)) return 'the session is gone';
+            let present: Caller;
+            try { present = presentCaller(tree, caller); } catch { return 'the calling session is outside a folder'; }
+            if (!inReach(present, sessionId)) return 'the session is not in your folder';
+            return refusalNow(sessionId, (target, state) => agentTargetRefusal(caller.sessionId, target, state));
+          };
           const refusal = agentTextRefusal(text, session.launchPath) ?? targetRefusal();
           if (refusal !== undefined) throw new CommandError('refused', refusal);
           const delivery = await sessions.sendText(sessionId, agentLine(text), targetRefusal);
@@ -494,10 +501,7 @@ export async function init(
       run: (_input, { caller }) =>
         sessions
           .list()
-          .filter((session) => {
-            const folder = folderOf(session.id);
-            return caller.kind === 'ui' || (folder !== undefined && tree.isWithin(folder, caller.folderId));
-          })
+          .filter((session) => inReach(caller, session.id))
           .map(publicSession),
     }),
   ];
@@ -522,11 +526,11 @@ export async function init(
     writableByOthers: (path) => writable.writableByOthers(path, (id) => deps.registry.isAssistantSession(id)),
     insideAppData: (path) => sessionDirectoryRefusal(path, appRoot, () => providerOf().capabilities) !== undefined,
     createSessionWithLeaf,
+    folderOf,
     setAssistantResume: (resume) => {
       assistantResume = resume;
     },
     typingRefusal,
-    folderOf,
     dispose: async () => {
       for (const off of [...unregister, ...unsubscribers]) off();
       try { await sessions.shutdown(); }

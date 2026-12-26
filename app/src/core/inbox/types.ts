@@ -149,7 +149,8 @@ export interface InboxService {
    * and access requests that belong to them. Returns the number removed; reports no event, since no open list changes.
    */
   purgeDone(olderThan: string): number;
-  unreadCount(): number;
+  /** The items in state `new` with urgency `normal` or `high`: of a folder and below, or of all folders without one. */
+  unreadCount(folderId?: NodeId): number;
   subscribe(listener: (event: InboxEvent) => void): Unsubscribe;
 }
 

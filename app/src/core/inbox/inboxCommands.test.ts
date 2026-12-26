@@ -34,13 +34,14 @@ beforeEach(() => {
   const db = openStore(':memory:');
   tree = new SqliteTreeService(db);
   inbox = new SqliteInboxService(db, tree, { now: () => new Date(time) });
-  const sessions = { get: (id: string) => (id === 'sa' ? ({ id, title: 'Session A', status: 'idle' } as never) : undefined) };
+  const sessions = { get: (id: string) => (id === 'sa' ? ({ id, title: 'Session A', status: 'idle', folderId: folderA } as never) : undefined) };
   const context = new ItemContext(db, tree, sessions, () => new Date(time));
   registry = new CommandRegistry();
   registerInboxCommands(registry, { inbox, tree, context, views: new ViewTracker(inbox), now: () => new Date(time) });
   registerTaskCommands(registry, { tasks: new SqliteTaskStore(db, tree, { now: () => new Date(time), defaultZone: 'Europe/Tallinn' }), tree });
   folderA = tree.createFolder({ titleSource: 'user', title: 'A' }).id;
   folderB = tree.createFolder({ titleSource: 'user', title: 'B' }).id;
+  tree.createLeaf({ titleSource: 'user', title: 'Session A', parentId: folderA, surfaceType: 'claude-session', surfaceId: 'sa' });
   agentA = { kind: 'mcp', sessionId: 'sa', folderId: folderA };
   agentA2 = { kind: 'mcp', sessionId: 'sa2', folderId: folderA };
 });
@@ -129,8 +130,10 @@ describe('inbox_list and inbox_resolve', () => {
     expect(mine.items.map((i) => i.message), 'agent scope').toEqual(['mine']);
     expect(mine.items[0]?.projectName, 'project name of the folder').toBe('A');
     expect(mine.items[0]?.sessionName, 'session name').toBe('Session A');
-    expect(mine.unread, 'unread count').toBe(2);
-    expect(ok<{ items: unknown[] }>(await call('inbox_list', {}, ui)).items, 'user sees both').toHaveLength(2);
+    expect(mine.unread, 'the unread items of its folder').toBe(1);
+    const all = ok<{ items: unknown[]; unread: number }>(await call('inbox_list', {}, ui));
+    expect(all.items, 'user sees both').toHaveLength(2);
+    expect(all.unread, 'the unread items of all folders').toBe(2);
   });
 
   it('narrows the list by folder, source, text and urgency for the user, and passes the folder of a view as the user chose it', async () => {

@@ -79,6 +79,8 @@ export default defineConfig({
         'src/core/setup/copy/copyFixtures.ts',
         'src/main/appForTests.ts',
         'src/main/modules/notesTestKit.ts',
+        // The world, the tables and the readers of schemas and rows of the folder scope sweep.
+        'src/main/modules/foreign{IdsWorld,IdsTable,IdsFakes,FieldSchema,FieldClasses,State}.ts',
         'src/core/quickbar/quickbarTestKit.ts',
         // Electron wiring of the appearance adapter; the end-to-end theme tests cover it.
         'src/main/appearanceIpc.ts',

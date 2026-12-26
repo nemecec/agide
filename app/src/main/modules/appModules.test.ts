@@ -9,7 +9,7 @@ import type { InMemoryHookEndpoint } from '../../core/hooks/index';
 import { AGENT_TEXT_PREFIX } from '../../core/session/index';
 import { openStore } from '../../core/store/index';
 import { SqliteTreeService } from '../../core/tree/index';
-import { startAppModules, type AppModules } from '../appForTests';
+import { knowSession, startAppModules, type AppModules } from '../appForTests';
 import type { SwarmModuleService } from './swarm';
 import { removeTrees } from '../../core/fixtures/tempTrees';
 
@@ -370,6 +370,7 @@ describe('session module scope', () => {
   it('lets an agent type into a stream-json session while a subagent of it runs: no Enter reaches a dialog there', async () => {
     const running = await startWithStreamAgents();
     const target = await streamAgent(running, '/sleep 60000');
+    knowSession(running, 'caller-session', target.folderId);
     const caller = agent('caller-session', target.folderId);
     fileHook(target.sessionId, 'SessionStart');
     await expect.poll(() => running.services.sessions.get(target.sessionId)?.status, { message: 'the stream-json session reads idle', timeout: 10_000 }).toBe('idle');

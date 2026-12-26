@@ -10,6 +10,7 @@ import type { MountRoot } from './types';
 function harness(): MountHarness {
   const tree = new InMemoryTreeService();
   const folder = tree.createFolder({ titleSource: 'user', title: 'Home' });
+  tree.createLeaf({ titleSource: 'user', title: 'Caller', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
   const sub = tree.createFolder({ titleSource: 'user', title: 'Sub', parentId: folder.id });
   const other = tree.createFolder({ titleSource: 'user', title: 'Other' });
   const fs = new InMemoryMountFs();

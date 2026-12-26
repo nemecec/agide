@@ -34,6 +34,7 @@ beforeEach(() => {
   db = openStore(':memory:');
   const tree = new SqliteTreeService(db);
   folderId = tree.createFolder({ titleSource: 'user', title: 'Home' }).id;
+  tree.createLeaf({ titleSource: 'user', title: 'Caller', parentId: folderId, surfaceType: 'claude-session', surfaceId: 's1' });
   inbox = new InMemoryInboxService(tree);
   const settings = { ...DEFAULT_NOTES_SETTINGS.mounts };
   service = new SqliteMountService({ db, tree, fs: new NodePathGuard(), settings: () => settings, layout: () => ({ home: `${fixture.base}/home`, protectedPaths: [], fileNoteDirs: [] }) });

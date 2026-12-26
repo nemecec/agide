@@ -506,3 +506,15 @@ it('keeps agent cards when the app has no line', () => {
   custom.handle(SID, 'PermissionRequest', permission('raw'));
   expect(open()[0], 'ordinary permission card stays agent text').toMatchObject({ textAuthor: 'agent', details: JSON.stringify({ command: 'raw' }, null, 2) });
 });
+
+it.each(['top', 'missing'])('posts new hook items without a folder for a %s leaf', (where) => {
+  const leaf = tree.list().find((node) => node.kind === 'leaf' && node.surfaceId === SID)!;
+  if (where === 'top') tree.move(leaf.id, { parentId: null });
+  else tree.remove(leaf.id);
+  mapper.handle(SID, 'UserPromptSubmit', { prompt: 'work' });
+  time += 25_000;
+  mapper.handle(SID, 'Stop', stopPayload('Finished the work.'));
+  expect(open()).toHaveLength(1);
+  expect(open()[0]?.folderId).toBeNull();
+  expect(inbox.list({ folderId })).toEqual([]);
+});

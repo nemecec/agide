@@ -10,7 +10,7 @@ type NoteServiceInUse = Pick<NoteService, 'create' | 'get' | 'read' | 'change'>;
 interface CoreModules {
   readonly InMemoryNoteFiles: new (files: readonly unknown[]) => unknown;
   readonly InMemoryNoteService: new (deps: Record<string, unknown>) => NoteServiceInUse;
-  readonly InMemoryTreeService: new () => { createFolder(input: { title: string; titleSource: 'user' }): { id: string } };
+  readonly InMemoryTreeService: new () => { createFolder(input: { title: string; titleSource: 'user' }): { id: string }; createLeaf(input: { titleSource: 'user'; title: string; parentId: string; surfaceType: string; surfaceId: string }): { id: string } };
   readonly createNoteHandlers: (deps: Record<string, unknown>) => Record<string, Handler | undefined>;
 }
 
@@ -48,6 +48,7 @@ export interface RealNoteApi {
 export function installRealNoteApi(initial: { readonly text?: string; readonly title?: string } = {}): RealNoteApi {
   const tree = new CORE.InMemoryTreeService();
   const folder = tree.createFolder({ titleSource: 'user', title: 'Home' });
+  tree.createLeaf({ titleSource: 'user', title: 'Agent', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
   const notes = new CORE.InMemoryNoteService({ tree, settings: () => ({ ...DEFAULT_NOTES_SETTINGS }), files: new CORE.InMemoryNoteFiles([]) });
   const note = notes.create({ folderId: folder.id, title: initial.title ?? 'Plan', body: initial.text ?? '' }, { kind: 'ui' });
   const stand = <T>(parts: Record<string, unknown>): T => parts as T;

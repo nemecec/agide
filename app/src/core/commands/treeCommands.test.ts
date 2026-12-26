@@ -1,3 +1,4 @@
+import { registerTreeCommands } from './treeCommands';
 import { describe, expect, it } from 'vitest';
 import { createAppEventBus, type AppEvent } from '../events/index';
 import { InMemoryTreeService } from '../tree/index';
@@ -75,6 +76,7 @@ describe('the removal guard of ui_remove_node', () => {
     const sub = tree.createFolder({ titleSource: 'user', title: 'Sub', parentId: home.id });
     const leaf = tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: sub.id, surfaceType: 'note', surfaceId: 'n1' });
     const other = tree.createFolder({ titleSource: 'user', title: 'Other' });
+    tree.createLeaf({ titleSource: 'user', title: 'Agent', parentId: home.id, surfaceType: 'claude-session', surfaceId: 's1' });
     const agent: Caller = { kind: 'mcp', sessionId: 's1', folderId: home.id };
     return { tree, registry, home, sub, leaf, other, agent };
   }
@@ -218,4 +220,18 @@ describe('title writers and the sealed folder', () => {
       expect(tree.list(), 'command leaves the tree unchanged').toEqual(before);
     }
   });
+});
+
+it('refuses removal of the callers folder after the removal guard waits', async () => {
+  const tree = new InMemoryTreeService();
+  const home = tree.createFolder({ titleSource: 'user', title: 'Home' });
+  const target = tree.createFolder({ titleSource: 'user', title: 'Child', parentId: home.id });
+  const leaf = tree.createLeaf({ titleSource: 'user', title: 'Caller', parentId: home.id, surfaceType: 'claude-session', surfaceId: 's1' });
+  const registry = new CommandRegistry();
+  registerTreeCommands(registry, { tree, events: createAppEventBus(), removalGuard: async () => {
+    tree.move(leaf.id, { parentId: target.id });
+    return 'proceed';
+  } });
+  expect(await registry.invoke('ui_remove_node', { nodeId: target.id }, { kind: 'mcp', sessionId: 's1', folderId: home.id })).toMatchObject({ ok: false, error: { code: 'out_of_scope' } });
+  expect(tree.get(leaf.id)).toBeDefined();
 });

@@ -43,6 +43,7 @@ function rig(existing?: { readonly fixture: NodeMountFixture; readonly db: Datab
   if (existing === undefined) open.push({ fixture, db });
   const tree = new SqliteTreeService(db);
   const folder = tree.list().find((node) => node.kind === 'folder' && node.title === 'Home') ?? tree.createFolder({ titleSource: 'user', title: 'Home' });
+  if (!tree.list().some((node) => node.kind === 'leaf' && node.surfaceId === 's1')) tree.createLeaf({ titleSource: 'user', title: 'Caller', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
   const home = `${fixture.base}/home`;
   const protectedDir = `${home}/.agide`;
   fixture.dir(protectedDir);

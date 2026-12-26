@@ -101,6 +101,7 @@ describe('SqliteNoteService storage', () => {
     const first = openStore(join(dir, 'app.db'));
     const a = build({ db: first, files: new InMemoryNoteFiles() });
     const folder = a.tree.createFolder({ titleSource: 'user', title: 'F' });
+    a.tree.createLeaf({ titleSource: 'user', title: 'Caller', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
     const note = a.service.create({ folderId: folder.id, body: '# Plan\n[t](agide:task/t1)' }, ui);
     const proposed = await a.service.change(note.id, { kind: 'append', text: 'more' }, { kind: 'agent', sessionId: 's1', folderId: folder.id }, 'propose');
     first.close();
@@ -117,6 +118,7 @@ describe('SqliteNoteService storage', () => {
   it('removes the index rows, revisions, proposals and links of a note with its leaf', async () => {
     const { db, tree, service } = fresh();
     const folder = tree.createFolder({ titleSource: 'user', title: 'F' });
+    tree.createLeaf({ titleSource: 'user', title: 'Caller', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
     const note = service.create({ folderId: folder.id, body: '[t](agide:task/t1) word' }, ui);
     await service.change(note.id, { kind: 'append', text: 'x' }, { kind: 'agent', sessionId: 's1', folderId: folder.id }, 'propose');
     const count = (table: string): number => (db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
@@ -209,6 +211,7 @@ describe('SqliteNoteService storage', () => {
     const { service, tree, db } = build({ files });
     open.push(db);
     const folder = tree.createFolder({ titleSource: 'user', title: 'F' });
+    tree.createLeaf({ titleSource: 'user', title: 'Caller', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
     const note = service.create({ folderId: folder.id, body: 'x' }, ui);
     await service.saveToFile(note.id, '/n/c.md', false);
     service.setAgentWrites(note.id, 'apply');
@@ -238,6 +241,7 @@ describe('SqliteNoteService with a file that becomes a link', () => {
     const { db, tree, service } = build({ files: new NodeNoteFiles({ layout: () => layout }) });
     try {
       const folder = tree.createFolder({ titleSource: 'user', title: 'F' });
+      tree.createLeaf({ titleSource: 'user', title: 'Caller', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
       const note = service.create({ folderId: folder.id, body: 'mine' }, { kind: 'ui' });
       const path = join(root, 'n.md');
       await service.saveToFile(note.id, path, false);
@@ -276,6 +280,7 @@ function diskRig(options: { extract?: ExtractMarkdownFacts; protectedPaths?: (pr
   const layout: RefusedRootsLayout = { home: join(root, 'home'), protectedPaths: options.protectedPaths?.(protectedDir, notesDir) ?? [protectedDir], fileNoteDirs: [] };
   const made = build({ files: new NodeNoteFiles({ layout: () => layout }), ...(options.extract === undefined ? {} : { extract: options.extract }) });
   const folder = made.tree.createFolder({ titleSource: 'user', title: 'Home' });
+  made.tree.createLeaf({ titleSource: 'user', title: 'Caller', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
   const agent = { kind: 'agent', sessionId: 's1', folderId: folder.id } as const;
   return { ...made, root, notesDir, protectedDir, outside, folder, agent, ui: { kind: 'ui' } as const, textOf: (id: string): string => made.service.read(id, { maxChars: 1_000_000 }, { kind: 'ui' }).text };
 }
@@ -459,7 +464,7 @@ describe('SqliteNoteService with crafted Markdown', () => {
     expect(readFileSync(file, 'utf8'), 'the file is as it was').toBe('before');
     expect([rig.textOf(note.id), service.get(note.id)?.revision, service.get(note.id)?.file?.state], 'the note is as it was').toEqual(['before', 1, 'ok']);
     expect(() => service.create({ folderId: folder.id, body: 'x' }, rig.ui), 'a create').toThrow('the extraction failed');
-    expect(rig.tree.list().filter((node) => node.kind === 'leaf').length, 'a failed create leaves no leaf').toBe(1);
+    expect(rig.tree.list().filter((node) => node.kind === 'leaf' && node.surfaceType === 'note').length, 'a failed create leaves no note leaf').toBe(1);
   });
 });
 

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InMemoryAccessBroker } from '../access/InMemoryAccessBroker';
 import type { AccessCallResult, AccessRequestRecord, AccessScope } from '../access/types';
 import { ACCESS_QUIET_DENY_TEXT } from '../access/types';
@@ -41,6 +41,8 @@ function build(options: { dialog?: boolean; reveal?: boolean } = {}): Rig {
   const tree = new InMemoryTreeService();
   const inbox = new InMemoryInboxService(tree);
   const folder = tree.createFolder({ titleSource: 'user', title: 'Home' });
+  tree.createLeaf({ titleSource: 'user', title: 'Caller', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
+  tree.createLeaf({ titleSource: 'user', title: 'Caller', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's2' });
   const other = tree.createFolder({ titleSource: 'user', title: 'Other' });
   const fs = new InMemoryMountFs();
   fs.dir('/home/ann/.agide');
@@ -448,6 +450,7 @@ describe('an agent writing a mounted file', () => {
 
   it('answers alike for a file that exists and one that does not, and for a right and a wrong hash, while the agent may not read the mount', async () => {
     const mount = await openMount({ files: { 'exists.md': 'there', 'secret.md': 'the secret' } });
+    for (const id of ['a1', 'a2', 'a3', 'a4', 'a5']) rig.tree.createLeaf({ titleSource: 'user', title: id, parentId: rig.folderId, surfaceType: 'claude-session', surfaceId: id });
     const answers = [
       await write(mount, 'exists.md', 'x', null, 'a1'),
       await write(mount, 'absent.md', 'x', null, 'a2'),
@@ -763,4 +766,170 @@ it.each(['same', 'open'] as const)('preserves a read when the mount switch is %s
   rig.mounts.setAgentAccess(mount.id, mode === 'same' ? 'off' : 'read');
   if (mode === 'open') rig.broker.revoke({ sessionId: 's1', action: 'mount.read', targetId: mount.id, path: 'a.md' });
   expect(rig.broker.get(request.requestId)?.state).toBe('allowed');
+});
+
+it('rechecks a write grant at the replacement', async () => {
+  const mount = await openMount({ write: true, files: { 'a.md': 'old' } });
+  const input = { mountId: mount.id, path: 'a.md', text: 'first', expectedSha256: sha('old') };
+  const request = pending(await call('mount_write', input, agent()));
+  await decide(request.requestId, 'session');
+  const original = rig.fs.writeText.bind(rig.fs);
+  const spy = vi.spyOn(rig.fs, 'writeText').mockImplementation(async (...args) => {
+    rig.broker.revoke({ sessionId: 's1', action: 'mount.write', targetId: mount.id });
+    return original(...args);
+  });
+  expect(await failure(call('mount_write', { ...input, text: 'second', expectedSha256: sha('first') }, agent()))).toMatchObject({ code: 'refused', reason: 'read_only' });
+  expect(rig.fs.read(`${rig.root}/a.md`)).toBe('first');
+  spy.mockRestore();
+});
+
+it('rechecks a read grant before returning the text', async () => {
+  const mount = await openMount();
+  const input = { mountId: mount.id, path: 'a.md' };
+  const request = pending(await call('mount_read', input, agent()));
+  await decide(request.requestId, 'session');
+  const original = rig.fs.readText.bind(rig.fs);
+  const spy = vi.spyOn(rig.fs, 'readText').mockImplementation(async (...args) => {
+    const result = await original(...args);
+    rig.broker.revoke({ sessionId: 's1', action: 'mount.read', targetId: mount.id });
+    return result;
+  });
+  expect(await failure(call('mount_read', input, agent()))).toMatchObject({ code: 'refused' });
+  spy.mockRestore();
+});
+
+it.each([null, 'stale'])('checks mount scope after a write preview with hash %s', async (hash) => {
+  const mount = await openMount({ access: true, write: true });
+  const preview = rig.mounts.previewWrite.bind(rig.mounts);
+  vi.spyOn(rig.mounts, 'previewWrite').mockImplementation(async (...args) => {
+    const result = await preview(...args);
+    rig.tree.move(mount.nodeId, { parentId: rig.otherFolderId });
+    return result;
+  });
+  expect(await failure(call('mount_write', { mountId: mount.id, path: hash === null ? 'new.md' : 'a.md', text: 'new', expectedSha256: hash }, agent()))).toMatchObject({ code: 'out_of_scope' });
+  expect(items()).toBe(0);
+});
+
+/** The user drags the session s1, or a mount, to another folder or to the top level. */
+const moveCaller = (parentId: string | null): void => void rig.tree.move(rig.tree.list().find((node) => node.kind === 'leaf' && node.surfaceId === 's1')!.id, { parentId });
+const moveMount = (mount: Mount, parentId: string): void => void rig.tree.move(mount.nodeId, { parentId });
+/** Lets the session s1 write `a.md` without a card; the file holds "granted" then. */
+async function grantWrite(mount: Mount): Promise<void> {
+  const request = pending(await call('mount_write', { mountId: mount.id, path: 'a.md', text: 'granted', expectedSha256: sha('alpha') }, agent()));
+  await decide(request.requestId, 'session');
+  rig.log.length = 0;
+}
+const fileText = (): string | undefined => rig.fs.read(`${rig.root}/a.md`);
+/** Runs `then` right after the file system replaced a file. */
+const afterWrite = (then: () => void): void => {
+  const write = rig.fs.writeText.bind(rig.fs);
+  vi.spyOn(rig.fs, 'writeText').mockImplementation(async (...args) => { const result = await write(...args); then(); return result; });
+};
+
+it('performs an approved write in the folder where caller and mount moved', async () => {
+  const mount = await openMount({ access: true, write: true });
+  const access = createMountAccessHandlers({ mounts: rig.mounts, tree: rig.tree, log: () => undefined });
+  const request = pending(await call('mount_write', { mountId: mount.id, path: 'a.md', text: 'new', expectedSha256: sha('alpha') }, agent()));
+  moveMount(mount, rig.otherFolderId);
+  moveCaller(rig.otherFolderId);
+  await access.write.perform(record(request.requestId), {}, rig.otherFolderId);
+  expect(fileText()).toBe('new');
+});
+
+it('writes what the user allows after the caller and the mount moved to another folder together', async () => {
+  const mount = await openMount({ access: true, write: true });
+  const request = pending(await call('mount_write', { mountId: mount.id, path: 'a.md', text: 'new', expectedSha256: sha('alpha') }, agent()));
+  moveMount(mount, rig.otherFolderId);
+  moveCaller(rig.otherFolderId);
+  rig.inbox.moveSessionItems('s1', rig.otherFolderId);
+  await decide(request.requestId, 'once');
+  expect(record(request.requestId), 'the decision applies').toMatchObject({ state: 'allowed', performed: true });
+  expect(fileText()).toBe('new');
+  expect(rig.log.at(-1), 'the log names the folder of the write').toMatchObject({ kind: 'mount_write', folderId: rig.otherFolderId, outcome: 'allowed' });
+});
+
+it('writes what the user allows on the card of a session that is closed', async () => {
+  const mount = await openMount({ access: true });
+  const request = pending(await call('mount_write', { mountId: mount.id, path: 'a.md', text: 'new', expectedSha256: sha('alpha') }, agent()));
+  rig.tree.remove(rig.tree.list().find((node) => node.kind === 'leaf' && node.surfaceId === 's1')!.id);
+  rig.broker.sessionEnded('s1');
+  await decide(request.requestId, 'once');
+  expect(record(request.requestId), 'the decision applies').toMatchObject({ state: 'allowed', performed: true });
+  expect(fileText()).toBe('new');
+});
+
+it('writes under a grant in the folder where caller and mount moved during the preview', async () => {
+  const mount = await openMount({ access: true, write: true });
+  await grantWrite(mount);
+  const preview = rig.mounts.previewWrite.bind(rig.mounts);
+  vi.spyOn(rig.mounts, 'previewWrite').mockImplementation(async (...args) => {
+    const result = await preview(...args);
+    moveCaller(rig.otherFolderId);
+    moveMount(mount, rig.otherFolderId);
+    return result;
+  });
+  expect(await call('mount_write', { mountId: mount.id, path: 'a.md', text: 'new', expectedSha256: sha('granted') }, agent())).toEqual({ status: 'written', path: 'a.md', sha256: sha('new') });
+  expect(fileText()).toBe('new');
+});
+
+it.each(['another folder', 'the top level'])('answers and logs a write under a grant as done when the caller moves to %s right after it', async (where) => {
+  const mount = await openMount({ access: true, write: true });
+  await grantWrite(mount);
+  afterWrite(() => moveCaller(where === 'another folder' ? rig.otherFolderId : null));
+  expect(await call('mount_write', { mountId: mount.id, path: 'a.md', text: 'new', expectedSha256: sha('granted') }, agent())).toEqual({ status: 'written', path: 'a.md', sha256: sha('new') });
+  expect(fileText()).toBe('new');
+  expect(outcomes(), 'the observation log').toEqual(['mount_write:ok']);
+});
+
+it('answers a write that the user allowed on the card as done when the caller moves right after it', async () => {
+  rig.waitSeconds.value = 5;
+  const mount = await openMount({ access: true, write: true });
+  afterWrite(() => moveCaller(rig.otherFolderId));
+  const answer = call('mount_write', { mountId: mount.id, path: 'a.md', text: 'new', expectedSha256: sha('alpha') }, agent());
+  await vi.waitFor(() => expect(items()).toBe(1));
+  await decide(rig.inbox.list({ kinds: ['approval'] })[0]!.id, 'once');
+  expect(await answer).toEqual({ status: 'written', path: 'a.md', sha256: sha('new') });
+  expect(fileText()).toBe('new');
+  expect(outcomes(), 'the observation log').toEqual(['mount_write:allowed']);
+});
+
+describe.each(['direct', 'grant', 'request'] as const)('the content of a %s read of a mount', (route) => {
+  /** Reads `a.md` on the route, and runs `move` between the read and the answer. */
+  async function readAnd(move: (mount: Mount) => void): Promise<{ code: string; value?: unknown }> {
+    const mount = await openMount({ access: route === 'direct' });
+    const read = () => call('mount_read', { mountId: mount.id, path: 'a.md' }, agent());
+    if (route === 'grant') await decide(pending(await read()).requestId, 'session');
+    if (route === 'request') {
+      rig.waitSeconds.value = 5;
+      const request = rig.broker.request.bind(rig.broker);
+      vi.spyOn(rig.broker, 'request').mockImplementation(async (...args) => { const result = await request(...args); move(mount); return result as never; });
+    } else {
+      const readFile = rig.mounts.readFile.bind(rig.mounts);
+      vi.spyOn(rig.mounts, 'readFile').mockImplementation(async (...args) => { const result = await readFile(...args); move(mount); return result; });
+    }
+    const answer = read().then((value) => ({ code: 'ok', value }), (error: CommandError) => ({ code: error.code }));
+    if (route === 'request') {
+      await vi.waitFor(() => expect(items()).toBe(1));
+      await decide(rig.inbox.list({ kinds: ['approval'] })[0]!.id, 'once');
+    }
+    return answer;
+  }
+
+  it('does not go to a caller that left the folder of the mount', async () => {
+    expect(await readAnd(() => moveCaller(rig.otherFolderId))).toEqual({ code: 'out_of_scope' });
+  });
+
+  it('goes to a caller that moved together with the mount', async () => {
+    expect(await readAnd((mount) => { moveCaller(rig.otherFolderId); moveMount(mount, rig.otherFolderId); })).toMatchObject({ code: 'ok', value: { text: 'alpha' } });
+  });
+});
+
+it('checks the caller before asking for read access after a wait', async () => {
+  const mount = await openMount();
+  const read = rig.mounts.readFile.bind(rig.mounts);
+  vi.spyOn(rig.mounts, 'readFile').mockImplementation(async (...args) => {
+    try { return await read(...args); } finally { moveCaller(rig.otherFolderId); }
+  });
+  expect(await failure(call('mount_read', { mountId: mount.id, path: 'a.md' }, agent()))).toMatchObject({ code: 'out_of_scope' });
+  expect(items()).toBe(0);
 });

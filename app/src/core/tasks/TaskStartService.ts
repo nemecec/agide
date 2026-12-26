@@ -1,5 +1,6 @@
 import { callerTitleSource } from '../commands/titleSource';
 import type { TitleSource } from '../tree/types';
+import { folderOf } from '../commands/presentCaller';
 import type { RefWriteResult } from '../import/types';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -102,8 +103,8 @@ export class TaskStartService implements TaskStarter {
 
   async start(input: TaskStartInput, caller: Caller, signal?: AbortSignal): Promise<TaskStartResult> {
     signal?.throwIfAborted();
-    const source = parseTaskSource(input.source);
     const agent = caller.kind === 'mcp' ? this.agentContext(caller, input) : undefined;
+    const source = parseTaskSource(input.source);
     if (agent === undefined) return this.run(input, caller, source, undefined, signal);
     this.pendingAgentStarts++;
     let reserved = true;
@@ -251,8 +252,10 @@ export class TaskStartService implements TaskStarter {
     const callerSession = sessions.get(caller.sessionId);
     if (callerSession === undefined || callerSession.status === 'exited') throw new TaskStartError('not_allowed', 'the caller session must be live');
     const parentId = input.parentFolderId ?? caller.folderId;
+    const folderId = this.callerFolder(caller);
+    // Before the kind of the node is read, so the answer about a node elsewhere does not tell a leaf from a folder.
+    requireInScope(tree, { ...caller, folderId }, parentId);
     if (tree.get(parentId)?.kind !== 'folder') throw new TaskStartError('invalid_source', `${parentId} is not a folder`);
-    requireInScope(tree, { ...caller, folderId: this.callerFolder(caller) }, parentId);
     const callerMode = callerSession.permissionMode;
     if (input.confirmBypassPermissions === true || input.permissionMode === 'bypassPermissions') {
       throw new TaskStartError('not_allowed', 'an agent cannot start a session in bypassPermissions mode');
@@ -268,9 +271,9 @@ export class TaskStartService implements TaskStarter {
     const cap = this.deps.appStarted?.cap() ?? this.deps.agentCap ?? AGENT_START_CAP;
     const others = this.deps.appStarted?.otherLive() ?? 0;
     if (live + others + this.pendingAgentStarts - ownReservation >= cap) {
-      if (tree.get(caller.folderId)) {
+      if (tree.get(folderId)) {
         inbox.post({
-          folderId: caller.folderId,
+          folderId,
           kind: 'alert',
           source: 'app',
           origin: 'tasks:agent_cap',
@@ -290,8 +293,8 @@ export class TaskStartService implements TaskStarter {
   /** The present folder of the calling session; the assistant's launch names the folder that the user approved (0054 section 3.4). */
   private callerFolder({ sessionId, folderId: named, toolSet }: Extract<Caller, { kind: 'mcp' }>): string {
     if (toolSet === 'assistant') return named;
-    const folderId = this.deps.folderOf ? this.deps.folderOf(sessionId) : this.deps.sessions.get(sessionId)?.folderId;
-    if (folderId === undefined) throw new TaskStartError('not_allowed', 'the caller session must have a folder');
+    const folderId = this.deps.folderOf ? this.deps.folderOf(sessionId) : folderOf(this.deps.tree, sessionId);
+    if (folderId === undefined) throw new CommandError('out_of_scope', 'the caller session must have a folder');
     return folderId;
   }
 

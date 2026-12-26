@@ -128,7 +128,8 @@ export interface AccessActionHandler<R = unknown> {
   detail(request: AccessRequestRecord): Promise<AccessDetail>;
   /**
    * Runs the action for the requesting session after an allow. Checks the folder scope and every refusal again and
-   * throws `AccessRefusal` for `scope`, `stale` and `conflict`. A deferred read receives the caller's current folder.
+   * throws `AccessRefusal` for `scope`, `stale` and `conflict`. `folderId` is the folder that the broker checked: the present
+   * folder of the session for a deferred read, and the folder of the item for an action that runs at the decision.
    * A changed card throws `AccessError('refused')` and keeps the request pending.
    */
   perform(request: AccessRequestRecord, expected: AccessExpected, folderId?: NodeId): Promise<R>;

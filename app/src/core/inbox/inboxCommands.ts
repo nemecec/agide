@@ -67,14 +67,14 @@ export function registerInboxCommands(registry: CommandRegistry, deps: InboxComm
   const now = deps.now ?? (() => new Date());
   const rate = deps.rate ?? new PostRate(now);
 
-  const row = (item: InboxItem): ItemRow => {
-    const info = context.forItem(item);
+  const row = (item: InboxItem, caller: Caller = { kind: 'ui' }, leaves?: readonly import('../tree/types').TreeNode[]): ItemRow => {
+    const info = context.forItem(item, caller.kind === 'mcp' ? caller.folderId : undefined, leaves);
     return { ...item, ...(info.project ? { projectName: info.project.name } : {}), ...(info.session ? { sessionName: info.session.name } : {}) };
   };
   const requireVisible = (caller: Caller, itemId: string): InboxItem => {
     const item = inbox.get(itemId);
     if (!item) throw new CommandError('not_found', `no inbox item ${itemId}`);
-    if (caller.kind === 'mcp') requireInScope(tree, caller, item.folderId);
+    requireInScope(tree, caller, item.folderId, `inbox item ${itemId}`);
     return item;
   };
   const off = [
@@ -129,7 +129,7 @@ export function registerInboxCommands(registry: CommandRegistry, deps: InboxComm
       id: 'inbox_list',
       title: 'List inbox items',
       description:
-        'Lists inbox items, newest first within urgency, with the project and session names. An agent sees the items of its own folder and below; the user sees all. Returns items and the unread count.',
+        'Lists inbox items, newest first within urgency, with the project and session names. An agent sees the items of its own folder and below; the user sees all. Returns items and the unread count, for an agent the count of that folder and below.',
       input: z
         .object({
           states: z.array(z.enum(ITEM_STATES)).optional().describe('Default: new, seen and snoozed'),
@@ -147,6 +147,7 @@ export function registerInboxCommands(registry: CommandRegistry, deps: InboxComm
       run: (input, { caller }) => {
         if (caller.kind === 'mcp' && input.folderId !== undefined) requireInScope(tree, caller, input.folderId);
         const folderId = input.folderId ?? (caller.kind === 'mcp' ? caller.folderId : undefined);
+        const leaves = caller.kind === 'mcp' ? tree.list() : undefined;
         return {
           items: inbox
             .list({
@@ -159,8 +160,8 @@ export function registerInboxCommands(registry: CommandRegistry, deps: InboxComm
               ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
               limit: input.limit,
             })
-            .map(row),
-          unread: inbox.unreadCount(),
+            .map((item) => row(item, caller, leaves)),
+          unread: inbox.unreadCount(caller.kind === 'mcp' ? folderId : undefined),
         };
       },
     }),
@@ -184,7 +185,7 @@ export function registerInboxCommands(registry: CommandRegistry, deps: InboxComm
             throw new CommandError('invalid_input', `an agent resolves with ${AGENT_RESOLUTIONS.join(' or ')}`);
           }
         }
-        return guarded(() => row(inbox.resolve(itemId, resolution as Resolution)));
+        return guarded(() => row(inbox.resolve(itemId, resolution as Resolution), caller));
       },
     }),
     registry.register({

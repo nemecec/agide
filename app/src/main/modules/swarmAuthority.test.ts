@@ -52,7 +52,8 @@ it.each(['folder', 'top', 'closed', 'mode', 'abort'] as const)('uses current ses
     const id = (result as { ok: true; value: { swarmId: string } }).value.swarmId;
     const status = await r.commands.invoke('swarm_status', { swarmId: id }, { kind: 'ui' });
     expect(status).toMatchObject({ ok: true, value: { agents: [{ permissionMode: 'plan' }] } });
-  } else expect(result.ok).toBe(false);
+  } else if (change === 'top') expect(result).toMatchObject({ ok: false, error: { code: 'out_of_scope' } });
+  else expect(result.ok).toBe(false);
 });
 it('posts the trust notice with no folder for a top-level session', async () => {
   const r = await rig();

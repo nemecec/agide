@@ -72,7 +72,8 @@ export function init(ctx: ModuleContext, deps: MountsDeps): ModuleHandle<SqliteM
     onError: (error) => console.error('mount watcher:', error),
   });
   const log = (entry: MountLogEntry): void => void deps.browser.observation.record({ ...entry, origin: 'app:mounts' });
-  const accessHandlers = createMountAccessHandlers({ mounts: service, tree: deps.tree, log });
+  const onError = (error: unknown): void => console.error('mount write of an agent:', error);
+  const accessHandlers = createMountAccessHandlers({ mounts: service, tree: deps.tree, log, onError });
   const desktop = ctx.desktop;
   const handlers = createMountHandlers({
     mounts: service,
@@ -80,6 +81,7 @@ export function init(ctx: ModuleContext, deps: MountsDeps): ModuleHandle<SqliteM
     access: deps.access,
     settings,
     log,
+    onError,
     ...(desktop?.chooseMountPath === undefined ? {} : { choosePath: () => desktop.chooseMountPath?.() ?? Promise.resolve(undefined) }),
     canReveal: desktop?.revealInFinder !== undefined,
     watch: (id) => watcher.track(id),

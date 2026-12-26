@@ -1,6 +1,7 @@
 import { cleanLine } from '../../inbox/text';
 import { quotedValue, untrustedBlock } from '../../swarm/manager/inputs';
 import type { FailureSets, TestRef } from '../reports/types';
+import type { ChangesetRecord } from '../schemas';
 import type { ChangesetDetail, ReviewCaller } from '../types';
 
 export const HUNK_TEXT_MAX = 100 * 1024;
@@ -28,6 +29,13 @@ function evidenceFor(reasonId: string, evidence: unknown): unknown {
   return evidence;
 }
 
+/** The record of a changeset without the paths of the repository and the profile, and with the agent's claim as data. The user reads the record as it is. */
+export function changesetForCaller(changeset: ChangesetRecord, caller: ReviewCaller): unknown {
+  if (caller.kind === 'ui') return changeset;
+  const { claim } = changeset;
+  return { ...changeset, repoPath: undefined, commonDir: undefined, patchPath: undefined, claim: claim === null ? null : wrap('working-agent', JSON.stringify(claim)) };
+}
+
 /**
  * What a session reads of a changeset (0040 section 11.3): the diff text, the agent's claim, the reviewer's words,
  * paths and reasons given by people are data, so they arrive in tagged blocks or as quoted values. Hunk text stops
@@ -45,16 +53,9 @@ export function detailForCaller(detail: ChangesetDetail, caller: ReviewCaller): 
     cut ||= truncated;
     return [{ ...hunk, section: hunk.section === null ? null : quotedValue(hunk.section), body: wrap('diff', body), ...(truncated ? { truncated: true, note: 'This hunk was cut at the size cap.' } : {}) }];
   });
-  const { claim } = detail.changeset;
   return {
     ...detail,
-    changeset: {
-      ...detail.changeset,
-      repoPath: undefined,
-      commonDir: undefined,
-      patchPath: undefined,
-      claim: claim === null ? null : wrap('working-agent', JSON.stringify(claim)),
-    },
+    changeset: changesetForCaller(detail.changeset, caller),
     files: detail.files.map((file) => ({ ...file, oldPath: file.oldPath === null ? null : quotedValue(file.oldPath), newPath: file.newPath === null ? null : quotedValue(file.newPath) })),
     ...(hunks === undefined ? {} : { hunks, hunksTruncated: cut || detail.hunks!.length > hunks.length }),
     checks: detail.checks.map((check) => ({ ...check, outputTail: check.outputTail === null ? null : wrap('check', check.outputTail), outputPath: undefined })),

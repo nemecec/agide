@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { LayoutDocument, LayoutIssue } from '../blocks/layout';
 import type { BlockRegistry, BlocksEvent } from '../blocks/types';
+import { writtenDiff, restoreWithheld, shownDiff, type LayoutLens } from './agentView';
 import { describeDiff, diffLayouts, isEmptyDiff, type LayoutDiff } from './diff';
 import { hashText, type LayoutFile, type LayoutFiles } from './LayoutFiles';
 import type { ChangeSource, LayoutHistory } from './LayoutHistory';
@@ -78,6 +79,9 @@ export interface LayoutManagerOptions {
 
 const issue = (path: string, message: string): LayoutIssue => ({ path, message });
 
+const seenDiff = (diff: LayoutDiff, before: LayoutDocument, after: LayoutDocument, lens: LayoutLens | undefined): LayoutDiff =>
+  lens === undefined ? diff : shownDiff(diff, lens(before), lens(after));
+
 /**
  * Layouts of one profile: shipped presets, files in the profile, the revision history and the window's layout.
  * The file is the source of truth. An invalid file never replaces the running layout and is never rewritten: while
@@ -140,34 +144,34 @@ export class LayoutManager {
     return this.get(layoutId);
   }
 
-  /** Validates a full document or a patch against the layout without applying it. */
-  validate(layoutId: string, input: LayoutInput): { report: LayoutReport; diff?: LayoutDiff; summary?: string[] } {
+  /** Validates a full document or a patch against the layout without applying it. `lens` is what the caller sees of a layout: its change is read against that, and the diff shows no more. */
+  validate(layoutId: string, input: LayoutInput, lens?: LayoutLens): { report: LayoutReport; diff?: LayoutDiff; summary?: string[] } {
     const state = this.stateOrUndefined(layoutId);
     if (!state) throw this.notFound(layoutId);
-    const candidate = this.candidate(layoutId, state, input);
+    const candidate = this.candidate(layoutId, state, input, lens);
     if (!candidate.ok) return { report: { ok: false, errors: candidate.issues, warnings: [], placeholders: [] } };
     const report = validateLayoutDocument(candidate.value, this.options.registry);
     if (!report.layout) return { report };
-    const diff = diffLayouts(state.doc, report.layout);
+    const diff = seenDiff(candidate.written ? writtenDiff(diffLayouts(state.doc, report.layout), lens!(state.doc), candidate.written) : diffLayouts(state.doc, report.layout), state.doc, report.layout, lens);
     return { report, diff, summary: describeDiff(diff) };
   }
 
-  apply(layoutId: string, expectedRevision: number, input: LayoutInput, source: ChangeSource = 'ui'): ApplyResult {
+  apply(layoutId: string, expectedRevision: number, input: LayoutInput, source: ChangeSource = 'ui', lens?: LayoutLens): ApplyResult {
     const state = this.stateOrUndefined(layoutId);
     if (!state) throw this.notFound(layoutId);
     if (state.readOnly) {
       throw new LayoutError('read_only', `layout ${layoutId} was written by a newer version of the app and is open read only`);
     }
     if (expectedRevision !== state.doc.revision) throw this.stale(layoutId, state, expectedRevision);
-    const candidate = this.candidate(layoutId, state, input);
+    const candidate = this.candidate(layoutId, state, input, lens);
     if (!candidate.ok) throw this.invalid(candidate.issues);
     const report = validateLayoutDocument(candidate.value, this.options.registry);
     if (!report.layout) throw this.invalid(report.errors);
-    return this.commit(layoutId, state, report.layout, source, report.warnings);
+    return this.commit(layoutId, state, report.layout, source, report.warnings, lens, candidate.written);
   }
 
   /** Applies an earlier revision as a new one, so an undo can itself be undone. Default: the revision before the current one. */
-  undo(layoutId: string, toRevision?: number): ApplyResult {
+  undo(layoutId: string, toRevision?: number, lens?: LayoutLens): ApplyResult {
     const state = this.stateOrUndefined(layoutId);
     if (!state) throw this.notFound(layoutId);
     const target = toRevision ?? state.doc.revision - 1;
@@ -178,7 +182,7 @@ export class LayoutManager {
       throw new LayoutError('undo_unavailable', `no revision ${target} of layout ${layoutId} in the history; available: ${known.join(', ') || 'none'}`);
     }
     if (state.readOnly) throw new LayoutError('read_only', `layout ${layoutId} is open read only`);
-    return this.commit(layoutId, state, entry.document, 'undo', []);
+    return this.commit(layoutId, state, entry.document, 'undo', [], lens);
   }
 
   /** The document `undo` would apply, or `undefined` when the history lacks the revision. */
@@ -223,22 +227,25 @@ export class LayoutManager {
     this.adopt(id, state, { ...loaded.layout, id, revision }, 'file', 'file');
   }
 
-  private commit(layoutId: string, state: State, next: LayoutDocument, source: ChangeSource, warnings: readonly LayoutIssue[]): ApplyResult {
+  private commit(layoutId: string, state: State, next: LayoutDocument, source: ChangeSource, warnings: readonly LayoutIssue[], lens?: LayoutLens, written?: unknown): ApplyResult {
     const previous = state.doc;
     const document: LayoutDocument = { ...next, id: layoutId, revision: previous.revision + 1 };
-    const diff = diffLayouts(previous, document);
+    const base = diffLayouts(previous, document);
+    const applied = lens && written ? writtenDiff(base, lens(previous), written) : base;
+    const diff = seenDiff(applied, previous, document, lens);
     const undo = { layoutId, toRevision: previous.revision };
-    if (isEmptyDiff(diff)) {
+    if (isEmptyDiff(applied)) {
       return { layoutId, changed: false, revision: previous.revision, previousRevision: previous.revision, diff, summary: ['no change'], warnings, undo };
     }
     // The file can hold an edit of the user that the watcher has not reported yet.
     this.reloadFromDisk(layoutId);
     if (state.doc !== previous) throw this.stale(layoutId, state, previous.revision);
     this.ensureBase(layoutId, state);
+    const change = describeDiff(applied);
     const summary = describeDiff(diff);
     if (state.fileIssues.length > 0) {
       const held = [...warnings, issue('/file', 'the file on disk is invalid and was not rewritten; the change lives in memory until the file is valid again')];
-      this.adopt(layoutId, state, document, source, state.origin, summary, state.fileIssues);
+      this.adopt(layoutId, state, document, source, state.origin, change, state.fileIssues);
       return { layoutId, changed: true, revision: document.revision, previousRevision: previous.revision, diff, summary, warnings: held, undo };
     }
     if (state.migratedFrom !== undefined) {
@@ -246,7 +253,7 @@ export class LayoutManager {
       delete state.migratedFrom;
     }
     state.fileHash = this.options.files.write(layoutId, document);
-    this.adopt(layoutId, state, document, source, 'file', summary);
+    this.adopt(layoutId, state, document, source, 'file', change);
     return { layoutId, changed: true, revision: document.revision, previousRevision: previous.revision, diff, summary, warnings, undo };
   }
 
@@ -283,16 +290,23 @@ export class LayoutManager {
     layoutId: string,
     state: State,
     input: LayoutInput,
-  ): { ok: true; value: unknown } | { ok: false; issues: LayoutIssue[] } {
+    lens?: LayoutLens,
+  ): { ok: true; value: unknown; written?: unknown } | { ok: false; issues: LayoutIssue[] } {
+    const seen = lens?.(state.doc) ?? state.doc;
+    let value: unknown;
     if ('patch' in input) {
-      const patched = applyPatch(state.doc, input.patch);
-      return patched.ok ? { ok: true, value: patched.value } : { ok: false, issues: [...patched.issues] };
+      const patched = applyPatch(seen, input.patch);
+      if (!patched.ok) return { ok: false, issues: [...patched.issues] };
+      value = patched.value;
+    } else {
+      value = input.document;
+      if (typeof value === 'object' && value !== null && (value as { id?: unknown }).id !== layoutId) {
+        return { ok: false, issues: [issue('/id', `the document id must be ${layoutId}, the layout you apply it to`)] };
+      }
     }
-    const document = input.document;
-    if (typeof document === 'object' && document !== null && (document as { id?: unknown }).id !== layoutId) {
-      return { ok: false, issues: [issue('/id', `the document id must be ${layoutId}, the layout you apply it to`)] };
-    }
-    return { ok: true, value: document };
+    if (lens === undefined) return { ok: true, value };
+    const restored = restoreWithheld(value, state.doc, seen);
+    return restored.issues.length === 0 ? { ok: true, value: restored.value, written: value } : { ok: false, issues: [...restored.issues] };
   }
 
   private invalid(issues: readonly LayoutIssue[]): LayoutError {

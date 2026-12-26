@@ -177,7 +177,7 @@ export class InMemoryAccessBroker implements AccessBroker {
       this.expireIfDue(row);
       if (row.state !== 'pending') return this.record(row);
       const performNow = row.calls.size > 0 || PERFORM_AT_DECISION.includes(row.action);
-      if (performNow && !(await this.perform(row, handler, expected ?? {}))) return this.record(row);
+      if (!(performNow ? await this.perform(row, handler, expected ?? {}) : this.passesScope(row))) return this.record(row);
       if (row.state !== 'pending') return this.record(row);
       if (!this.disposed) {
         if (scope === 'always') handler.applyAlways?.(row.target);
@@ -404,14 +404,28 @@ export class InMemoryAccessBroker implements AccessBroker {
     return row.performing;
   }
 
+  private passesScope(row: Row): boolean {
+    try {
+      const request = this.record(row);
+      if (request.target.kind === 'session') requireRelatedSession(this.options.related, request);
+      const folderId = this.options.inbox.get(row.requestId)?.folderId;
+      if (request.target.kind !== 'session' && this.options.inScope && (folderId == null || !this.options.inScope(request.target, folderId))) throw new AccessRefusal('scope', 'the target is outside the folder of the session');
+      return true;
+    } catch (error) {
+      if (!(error instanceof AccessRefusal)) throw error;
+      this.deny(row, error.reason, error.message);
+      return false;
+    }
+  }
+
   /** Runs the action. Returns false when it refused: the request then ended `denied`. */
   private async perform(row: Row, handler: AccessActionHandler, expected: AccessExpected, folderId?: string): Promise<boolean> {
     try {
       const request = this.record(row);
       if (request.target.kind === 'session') requireRelatedSession(this.options.related, request);
-      const currentFolder = folderId ?? this.options.inbox.get(row.requestId)?.folderId;
+      const currentFolder = folderId ?? this.options.inbox.get(row.requestId)?.folderId ?? undefined;
       if (request.target.kind !== 'session' && this.options.inScope && (currentFolder == null || !this.options.inScope(request.target, currentFolder))) throw new AccessRefusal('scope', 'the target is outside the folder of the session');
-      row.result = await handler.perform(request, expected, folderId);
+      row.result = await handler.perform(request, expected, currentFolder);
     } catch (error) {
       this.refuseAfterDispose();
       this.expireIfDue(row);

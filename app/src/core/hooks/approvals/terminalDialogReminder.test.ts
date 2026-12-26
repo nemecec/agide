@@ -101,10 +101,10 @@ describe('posting the terminal-dialog reminder', () => {
     expect((open()[0]?.payload as { approvalItemId?: string }).approvalItemId, 'and the latest approval').toBe(write.id);
   });
 
-  it('puts a session without a leaf into its folder without a link', () => {
+  it('puts a session without a leaf in no folder, without a link', () => {
     tree.remove(leafId);
     const item = reminders.post(expired(approvalItem().id), 15);
-    expect([item?.folderId, item?.linkNodeId], 'the session folder, no link').toEqual([folderId, undefined]);
+    expect([item?.folderId, item?.linkNodeId], 'no folder, no link').toEqual([null, undefined]);
   });
 });
 

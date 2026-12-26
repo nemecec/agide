@@ -197,8 +197,8 @@ export class InMemoryInboxService implements InboxService {
     return gone.length;
   }
 
-  unreadCount(): number {
-    return [...this.items.values()].filter(isUnread).length;
+  unreadCount(folderId?: NodeId): number {
+    return [...this.items.values()].filter((item) => isUnread(item) && this.inFolder(item, folderId)).length;
   }
 
   subscribe(listener: (event: InboxEvent) => void): Unsubscribe {

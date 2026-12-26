@@ -205,6 +205,7 @@ export class NodePathGuard implements MountFs {
     text: string,
     expectedSha256: string | null,
     maxBytes: number,
+    confirm?: () => void,
   ): ReturnType<MountFs['writeText']> {
     if (text.includes('\u0000') || LONE_SURROGATE.test(text)) return refuse('binary');
     const bytes = Buffer.from(text, 'utf8');
@@ -214,7 +215,7 @@ export class NodePathGuard implements MountFs {
     if (parsed.segments.length === 0 && expectedSha256 === null) return { ok: false, reason: 'conflict' };
     const target = await this.writeTarget(root, path, parsed.segments, expectedSha256, maxBytes);
     if ('reason' in target) return { ok: false, reason: target.reason };
-    return this.replace(target, bytes);
+    return this.replace(target, bytes, confirm);
   }
 
   async list(root: MountRoot, path: MountPath): ReturnType<MountFs['list']> {
@@ -332,7 +333,7 @@ export class NodePathGuard implements MountFs {
   }
 
   /** Temporary file, the checks of section 4.9, `rename`, and the check of where the file landed. */
-  private async replace(target: { readonly real: string; readonly original: BigIntStats | undefined }, bytes: Buffer): ReturnType<MountFs['writeText']> {
+  private async replace(target: { readonly real: string; readonly original: BigIntStats | undefined }, bytes: Buffer, confirm?: () => void): ReturnType<MountFs['writeText']> {
     const directory = dirname(target.real);
     const temporary = join(directory, this.hooks.temporaryName?.(target.real) ?? `.${basename(target.real).slice(0, 60)}.${randomBytes(6).toString('hex')}.tmp`);
     let handle;
@@ -369,6 +370,7 @@ export class NodePathGuard implements MountFs {
     }
     this.hooks.beforeRename?.(temporary, target.real);
     try {
+      confirm?.();
       await rename(temporary, target.real);
     } catch (error) {
       await unlink(temporary).catch(() => undefined);

@@ -248,7 +248,7 @@ describe('review module in the real module graph', () => {
     }
   });
 
-  it('captures a worktree agent at its end, assesses it with the rules, runs the reviewer and the check, and merges after the accept', async () => {
+  it.each(['user', 'session'])('captures and merges an accepted changeset for its %s starter', async (who) => {
     const repo = join(taskBase, 'repo');
     const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, env: { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't.invalid', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't.invalid' }, encoding: 'utf8' }).trim();
     mkdirSync(join(repo, '.agide'), { recursive: true });
@@ -258,7 +258,16 @@ describe('review module in the real module graph', () => {
     git('add', '-A');
     git('commit', '-q', '-m', 'base');
     app = await startAppModules({ dataDir: dir });
-    const started = (await invoke('swarm_start', { definition: { version: 1, goal: 'module capture', repository: { path: repo, base: 'main' }, budget: { usdTotal: 2 }, agents: [{ name: 'worker', workspace: 'worktree', prompt: worksUntilEnded() }] } })) as { ok: boolean; value: { swarmId: string } };
+    let starter: Caller = { kind: 'ui' };
+    if (who === 'session') {
+      const seeded = await invoke('swarm_start', { definition: { version: 1, goal: 'seed', repository: { path: repo, base: 'main' }, budget: { usdTotal: 2 }, agents: [{ name: 'seed', workspace: 'worktree', prompt: '/text done' }] } }) as { value: { swarmId: string } };
+      await until(() => app!.services.swarm.manager.status(seeded.value.swarmId, { kind: 'ui' }).state === 'done' ? true : undefined, 'the seed swarm');
+      const folder = app.services.tree.createFolder({ titleSource: 'user', title: 'Starter' });
+      knowSession(app, 'session-starter', folder.id);
+      starter = { kind: 'mcp', sessionId: 'session-starter', folderId: folder.id };
+    }
+
+    const started = (await invoke('swarm_start', { definition: { version: 1, goal: 'module capture', repository: { path: repo, base: 'main' }, budget: { usdTotal: 2 }, agents: [{ name: 'worker', workspace: 'worktree', prompt: worksUntilEnded() }] } }, starter)) as { ok: boolean; value: { swarmId: string } };
     expect(started.ok, 'the swarm started').toBe(true);
     const swarmId = started.value.swarmId;
     const swarm = app.services.swarm.manager;
@@ -274,7 +283,7 @@ describe('review module in the real module graph', () => {
     expect(store.runs(unit.id).map((run) => run.state), 'the reviewer on the in-memory runtime reported nothing twice').toEqual(['failed', 'failed']);
     expect(await invoke('swarm_merge', { swarmId, dryRun: true }), 'the gate is closed while the changeset waits').toMatchObject({ ok: false, error: { code: 'refused' } });
     expect(await invoke('review_accept', { changesetId: unit.id, expectedHash: settled.contentHash, expectedRung: settled.rung, withoutReviewer: true }), 'the user accepts').toMatchObject({ ok: true });
-    expect(await invoke('swarm_merge', { swarmId, dryRun: false }), 'the merge runs after the accept').toMatchObject({ ok: true, value: { merged: [{ agent: 'worker' }] } });
+    expect(await invoke('swarm_merge', { swarmId, dryRun: false }, starter), 'the merge runs after the accept').toMatchObject({ ok: true, value: { merged: [{ agent: 'worker' }] } });
     expect(git('show', 'main:b.ts'), 'main holds the work').toBe('export const work = 1;');
     expect(await app.services.review.manager.mergeGate(swarmId).open, 'nothing left to merge keeps the gate open').toBe(true);
   });

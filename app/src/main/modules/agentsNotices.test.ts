@@ -12,7 +12,8 @@ import { InMemoryTreeService } from '../../core/tree/InMemoryTreeService';
 import { SqliteTreeService } from '../../core/tree/SqliteTreeService';
 import { init } from './agents';
 
-it('keeps usage alerts at the top level and identifies the usage pause as app input', async () => {
+/** The module over a service without processes, with a rate limit that `spend` passes for the session it starts. */
+async function startUsage() {
   vi.useFakeTimers();
   onTestFinished(() => { vi.useRealTimers(); });
   const db = openStore(':memory:');
@@ -21,8 +22,6 @@ it('keeps usage alerts at the top level and identifies the usage pause as app in
   const folder = tree.createFolder({ titleSource: 'user', title: 'Folder' });
   const inbox = new InMemoryInboxService(tree);
   const sessions = new FakeSessionService();
-  const session = await sessions.create({ folderId: folder.id, cwd: dir });
-  tree.createLeaf({ titleSource: 'user', parentId: null, title: 'Session', surfaceType: 'claude-session', surfaceId: session.id });
   const commands = new CommandRegistry();
   const handle = init({ db, dataDir: dir, commands, events: createAppEventBus() } as never, {
     tree, inbox, sessions, folderOf: () => undefined,
@@ -30,19 +29,44 @@ it('keeps usage alerts at the top level and identifies the usage pause as app in
     launch: { register: () => () => undefined },
   } as never);
   onTestFinished(() => { handle.dispose?.(); db.close(); removeTrees(dir); });
-  for (let costUsd = 0; costUsd <= 100; costUsd += 10) {
-    handle.service.usage?.apply({ kind: 'session-cost', sessionId: session.id, at: new Date().toISOString(), costUsd, basis: 'status-line' });
-    await vi.advanceTimersByTimeAsync(10_000);
-  }
+  const spend = async (sessionId: string) => {
+    for (let costUsd = 0; costUsd <= 100; costUsd += 10) {
+      handle.service.usage?.apply({ kind: 'session-cost', sessionId, at: new Date().toISOString(), costUsd, basis: 'status-line' });
+      await vi.advanceTimersByTimeAsync(10_000);
+    }
+  };
+  return { tree, folder, inbox, sessions, commands, spend, start: (folderId: string) => sessions.create({ folderId, cwd: dir }) };
+}
+
+it.each([true, false])('attributes usage alerts with a top-level leaf: %s', async (hasLeaf) => {
+  const { tree, folder, inbox, sessions, commands, spend, start } = await startUsage();
+  const session = await start(folder.id);
+  if (hasLeaf) tree.createLeaf({ titleSource: 'user', parentId: null, title: 'Session', surfaceType: 'claude-session', surfaceId: session.id });
+  await spend(session.id);
   const alerts = inbox.list({}).filter((item) => item.sessionId === session.id);
   expect(alerts.length).toBeGreaterThan(0);
-  expect(alerts.every((item) => item.folderId === null)).toBe(true);
+  expect(alerts.every((item) => item.folderId === (hasLeaf ? null : folder.id))).toBe(true);
+  const usage = await commands.invoke('usage_state', {}, { kind: 'ui' });
+  expect(usage).toMatchObject({ ok: true });
+  if (usage.ok) {
+    const state = usage.value as { folders: Record<string, unknown>; ranking: { folderId?: string }[] };
+    expect(state.folders[folder.id] !== undefined).toBe(!hasLeaf);
+    expect(state.ranking[0]?.folderId).toBe(hasLeaf ? undefined : folder.id);
+  }
   const write = vi.spyOn(sessions, 'write');
   expect((await commands.invoke('usage_pause', { sessionId: session.id }, { kind: 'ui' })).ok).toBe(true);
   expect(write).toHaveBeenCalledWith(session.id, '\x1b', 'app');
 });
 
-it('lists the agents with the folder of their session, looked up once per session and without a read of the tree', async () => {
+it.each(['a removed folder', 'an id that is no folder'])('posts the usage alert of a session at the top level when the session has no leaf and its stored folder is %s', async (stored) => {
+  const { tree, folder, inbox, spend, start } = await startUsage();
+  const session = await start(stored === 'a removed folder' ? folder.id : 'review');
+  tree.remove(folder.id);
+  await spend(session.id);
+  expect(inbox.list({}).filter((item) => item.sessionId === session.id).map((item) => [item.kind, item.folderId])).toEqual([['alert', null]]);
+});
+
+it('lists the agents with the folder of their session, looked up once per session', async () => {
   const db = openStore(':memory:');
   const dir = mkdtempSync(join(tmpdir(), 'agents-folders-'));
   const tree = new SqliteTreeService(db);
@@ -50,6 +74,7 @@ it('lists the agents with the folder of their session, looked up once per sessio
   const sessions = new FakeSessionService();
   const inFolder = await sessions.create({ folderId: folder.id, cwd: dir });
   const atTop = await sessions.create({ folderId: folder.id, cwd: dir });
+  tree.createLeaf({ titleSource: 'user', title: 'Top', parentId: null, surfaceType: 'claude-session', surfaceId: atTop.id });
   const closed = await sessions.create({ folderId: folder.id, cwd: dir });
   const folderOf = vi.fn((sessionId: string) => (sessionId === atTop.id ? undefined : 'present'));
   const start = (commands = new CommandRegistry()) => ({
@@ -76,5 +101,5 @@ it('lists the agents with the folder of their session, looked up once per sessio
   expect([foldersOf(inFolder.id), foldersOf(atTop.id)], 'the present folder, and none at the top level').toEqual([['present', 'present'], [undefined, undefined]]);
   expect(foldersOf(closed.id), 'the stored folder of a session that is gone').toEqual([folder.id, folder.id]);
   expect(folderOf.mock.calls.map(([sessionId]) => sessionId).sort(), 'one lookup per session').toEqual([inFolder.id, atTop.id].sort());
-  expect(read, 'the tree is not listed').not.toHaveBeenCalled();
+  expect(read, 'the leaf is checked once for the top-level session').toHaveBeenCalledTimes(1);
 });

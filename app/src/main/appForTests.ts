@@ -36,9 +36,10 @@ export async function startAppModules(options: { dbPath?: string; dataDir?: stri
 
 export type AppModules = Awaited<ReturnType<typeof startAppModules>>;
 
-/** Makes the app know a running session that has no process: the calls of an agent read the folder and the state of their session. */
-export function knowSession({ services: { sessions }, dataDir }: AppModules, id: string, folderId: string): void {
+/** Makes the app know a running session that has no process, with its leaf in the folder: the calls of an agent read the leaf and the state of their session. */
+export function knowSession({ services: { sessions, tree }, dataDir }: AppModules, id: string, folderId: string): void {
   const get = sessions.get.bind(sessions);
   const info: SessionInfo = { id, folderId, title: id, cwd: dataDir, launchPath: 'stream-json', permissionMode: 'default', status: 'busy', createdAt: '2026-01-01T00:00:00.000Z' };
   sessions.get = (wanted) => (wanted === id ? info : get(wanted));
+  tree.createLeaf({ titleSource: 'user', title: id, parentId: folderId, surfaceType: 'claude-session', surfaceId: id });
 }

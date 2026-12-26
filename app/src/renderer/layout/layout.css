@@ -95,6 +95,11 @@
   visibility: hidden;
 }
 
+/* Opacity, because an element that turns hidden loses the keyboard focus. */
+[data-capture-scoped-mask] [data-capture-float] {
+  opacity: 0;
+}
+
 .pane-frame > .tree-pane,
 .pane-frame > .surface-pane,
 .pane-frame > .profile-rail {

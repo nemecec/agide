@@ -166,10 +166,12 @@ afterEach(async () => {
 const ui = { kind: 'ui' } as const;
 const services = () => (modules as InitializedModules).services;
 
+/** Makes the app know a session without a process, with its leaf in the folder. */
 function registerSession(sessionId: string, folderId: string): void {
   if (!services().sessions.get(sessionId)) {
     const get = services().sessions.get.bind(services().sessions);
     vi.spyOn(services().sessions, 'get').mockImplementation((id) => id === sessionId ? { id, folderId } as never : get(id));
+    services().tree.createLeaf({ titleSource: 'user', title: sessionId, parentId: folderId, surfaceType: 'claude-session', surfaceId: sessionId });
   }
 }
 
@@ -644,9 +646,11 @@ describe('browser approvals end with the thing they were asked for', () => {
     await start();
     const before = services().tree.createFolder({ titleSource: 'user', title: 'Before' });
     const present = services().tree.createFolder({ titleSource: 'user', title: 'Present' });
-    vi.spyOn(services().sessions, 'get').mockImplementation((id) => (id === 's1' ? ({ id, folderId: present.id } as never) : undefined));
+    registerSession('s1', before.id);
+    vi.spyOn(services().sessions as unknown as { setFolder(id: string, folderId: string): void }, 'setFolder').mockImplementation(() => undefined);
+    services().tree.move(services().tree.children(before.id)[0]!.id, { parentId: present.id });
     expect((await registry.invoke('browser_tabs_create_mcp', {}, { kind: 'mcp', sessionId: 's1', folderId: before.id })).ok, 'created').toBe(true);
-    expect([services().tree.children(before.id).length, services().tree.children(present.id).length], 'tabs in the old and in the present folder').toEqual([0, 1]);
+    expect([before.id, present.id].map((id) => services().tree.children(id).filter((node) => node.kind === 'leaf' && node.surfaceType === 'browser-tab').length), 'tabs in the old and in the present folder').toEqual([0, 1]);
   });
 
   it('ends the open question when its session exits', async () => {
@@ -661,10 +665,12 @@ describe('browser approvals end with the thing they were asked for', () => {
   it.each([
     ['exits', { type: 'session.exited', session: { id: 's1' }, exitCode: 0, signal: null }],
     ['is closed', { type: 'session.closed', sessionId: 's1' }],
-  ])('asks again for a site that the user allowed for the session after the session %s, and not for another session', async (_name, end) => {
+  ])('asks again for a site that the user allowed for the session after the session %s, and not for another session', async (how, end) => {
     await start();
     const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
     vi.spyOn(services().sessions, 'get').mockImplementation((id) => ({ id, folderId: mine.id }) as never);
+    const makeLeaf = (sessionId: string) => services().tree.createLeaf({ titleSource: 'user', title: sessionId, parentId: mine.id, surfaceType: 'claude-session', surfaceId: sessionId });
+    for (const sessionId of ['s1', 's2']) makeLeaf(sessionId);
     const own = await services().browser.openTab({ folderId: mine.id, url: 'https://example.com/form', createdBy: 'user' });
     const as = (sessionId: string) => ({ kind: 'mcp', sessionId, folderId: mine.id }) as const;
     const click = (sessionId: string) => registry.invoke('browser_computer', { action: 'left_click', tabId: 1, coordinate: [5, 5] }, as(sessionId));
@@ -680,6 +686,8 @@ describe('browser approvals end with the thing they were asked for', () => {
     for (const call of [click, open]) expect(await asks(call('s1'), 'deny'), `the next ${call.name} runs on the answer for the session`).toBe(false);
 
     (services().sessions as unknown as { emit(event: object): void }).emit(end);
+    // A closed session has no leaf; the one that is resumed gets a leaf in the folder.
+    if (how === 'is closed') makeLeaf('s1');
     for (const call of [click, open]) {
       expect(await asks(call('s1'), 'deny'), `${call.name} of the resumed session asks`).toBe(true);
       expect(await asks(call('s2'), 'deny'), `${call.name} of the other session runs`).toBe(false);

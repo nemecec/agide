@@ -138,8 +138,8 @@ Fields:
 | `id`, `title` | layout id and display name |
 | `instances` | map of instance id to `{ type, version, configVersion, config, bindings?, scope? }` |
 | `arrangement` | tree of `split` (`row` or `column`, children with `size` weights) and `tabs` (`panes` list of instance ids, `active`) |
-| `floating` | optional list of floating groups (waits for the engine spike) |
-| `engineState` | optional cache, never edited by hand or by the agent |
+| `floating` | optional list of floating groups (waits for the engine spike); withheld from agents and preserved from storage; an agent candidate containing this key is refused |
+| `engineState` | optional cache, never edited by hand or by the agent; withheld from agents and preserved from storage; an agent candidate containing this key is refused |
 
 A binding gives a pane input its value: `{ "context": "<key>" }` follows a context key, `{ "value": <json> }` is fixed, `{ "source": "<data source id>", "params": { ... } }` reads a data source. `scope` is a folder id or `all`; a code pane's bridge calls run with that folder (section 8).
 
@@ -257,15 +257,15 @@ All are registry commands with `mcp: true`, so the parity rule of 0013 covers th
 | Tool | Does |
 |---|---|
 | `blocks_list` | Lists block types with kind, version, tier, config JSON Schema, inputs, events, context keys, data sources, high-risk marks, and the presets, compositions and templates |
-| `layout_get` | Returns a layout by id (default: the layout of the window that shows the caller's folder) with its `revision` |
+| `layout_get` | Returns a layout by id (default: the layout of the window that shows the caller's folder) with its `revision`. An agent reads `(withheld)` for a text or an object in a pane config, for a binding to such a value or to a source with parameters, and for the scope of an instance, unless the text is the id of a node in its folder (the scope `all` is shown). It reads that the layout file is invalid without the details, and the last change without its summary. Left in its place in a patch or a document, `(withheld)` keeps the stored value; as the value of another instance or key, or in a pane whose type the change replaces, it is refused, since a surface host and the placeholder show their config in a capture. Writing a value over a withheld key reports a change and advances the revision even when it equals the stored value |
 | `layout_validate` | Validates a layout document or a JSON Patch against a layout without applying it; returns errors and warnings with JSON paths, and the placeholders it would create |
 | `layout_apply` | Takes `layoutId`, `expectedRevision` and a full document or a JSON Patch. Validates, refuses a stale revision with `invalid_input` and the current revision, computes a readable diff (instances added, removed, moved; config and binding changes), applies it, and returns the new revision, the diff and an undo reference. The user sees the diff in a notice with an Undo button |
 | `layout_undo` | Applies an earlier revision as a new one; UI-bound to Cmd+Z in layout edit mode |
 | `block_scaffold` | Writes the skeleton of a composition, template or code pane (plugin directory, sidecar, schema, entry file, a test page) into a path inside the session's working directory. Writes nothing into the profile |
 | `block_submit` | Takes a block directory in the working directory, snapshots it by content hash, validates it, builds the pre-install listing and opens a review unit. On accept the snapshot is copied into the profile's local marketplace and loaded |
-| `ui_capture_window` | Returns a PNG of the window or of one pane instance (`webContents.capturePage` with a rectangle). Panes whose bound node lies outside the caller's folder, and surfaces with observation `off`, are masked. Each capture is logged in the access log. A capture of the whole window without masks is a UI action only |
+| `ui_capture_window` | Returns a PNG of the window or of one pane instance (`webContents.capturePage` with a rectangle). Panes whose bound node lies outside the caller's folder, and surfaces with observation `off`, are masked. Dialogs, menus, the quick bar and the notices about the layout are left out of an agent's capture. Each capture is logged in the access log. A capture of the whole window without masks is a UI action only |
 
-The agent's layout changes are scoped: an MCP caller may apply a layout only to windows whose `node.current` lies in its folder, and may bind panes only to nodes in its folder.
+The agent's layout changes are scoped: an MCP caller may apply a layout only to windows whose `node.current` lies in its folder, and may bind panes only to nodes in its folder. The same holds for `folderId` in a pane config. A binding or a `folderId` that an instance keeps together with its pane type is not checked.
 
 Review ladder for agent work on blocks (0010):
 

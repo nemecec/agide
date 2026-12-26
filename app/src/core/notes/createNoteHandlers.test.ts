@@ -101,6 +101,7 @@ function build(): Rig {
   };
   registerNoteCommands(registry, createNoteHandlers({ notes, tree, inbox, commands: registry, access, broker, log, dialogs: () => dialogs, notesDir: join(root, 'notes') }));
   const folder = tree.createFolder({ titleSource: 'user', title: 'Home' }).id;
+  for (const surfaceId of ['s1', 's2']) tree.createLeaf({ titleSource: 'user', title: 'Caller', parentId: folder, surfaceType: 'claude-session', surfaceId });
   return { tree, inbox, notes, broker, registry, access, files, settings, wait, logs, dialogs, live, root, folder, sub: tree.createFolder({ titleSource: 'user', title: 'Sub', parentId: folder }).id, other: tree.createFolder({ titleSource: 'user', title: 'Other' }).id };
 }
 
@@ -1204,4 +1205,76 @@ it('answers a waiting change of a removed note, and logs no failure', async () =
     await tick();
     expect(logged).not.toHaveBeenCalled();
   } finally { logged.mockRestore(); }
+});
+
+/** The user drags the session s1 to another folder, or to the top level; its open items follow, as the inbox module has it. */
+const moveCaller = (parentId: string | null): void => {
+  rig.tree.move(rig.tree.list().find((node) => node.kind === 'leaf' && node.surfaceId === 's1')!.id, { parentId });
+  rig.inbox.moveSessionItems('s1', parentId);
+};
+
+it('refuses a proposal request after the caller moves while the change waits', async () => {
+  rig.wait.waitSeconds = 0;
+  const note = make('base');
+  const change = rig.notes.change.bind(rig.notes);
+  vi.spyOn(rig.notes, 'change').mockImplementation(async (...args) => {
+    const result = await change(...args);
+    moveCaller(rig.other);
+    return result;
+  });
+  expect(await errorOf('note_append', { noteId: note.id, text: 'one' }, agent())).toMatch(/^out_of_scope:/);
+  expect(statesOf(note.id), 'nobody could decide on the proposal').toEqual(['one: rejected']);
+  expect(approvals()).toHaveLength(0);
+});
+
+it('gives the text of an allowed read only to a caller that has the note in its folder', async () => {
+  const note = make('secret text', { observe: 'off' });
+  const request = rig.broker.request.bind(rig.broker);
+  vi.spyOn(rig.broker, 'request').mockImplementation(async (...args) => {
+    const result = await request(...args);
+    moveCaller(rig.other);
+    return result as never;
+  });
+  const read = asking('note_read', { noteId: note.id });
+  await tick();
+  await rig.broker.decide(approvals()[0]!.id, { allow: 'once' });
+  const answer = await read;
+  expect(answer).toMatchObject({ ok: false, error: { code: 'out_of_scope' } });
+  expect(JSON.stringify(answer), 'no text of the note').not.toContain('secret text');
+});
+
+it.each(['another folder', 'the top level'])('answers a change that was applied as applied when the caller moves to %s during the write of the file', async (where) => {
+  const { note, started, release } = await heldFile('first');
+  rig.notes.setAgentWrites(note.id, 'apply');
+  const change = call('note_append', { noteId: note.id, text: 'one' }, agent());
+  await started;
+  moveCaller(where === 'another folder' ? rig.other : null);
+  release();
+  expect(await change, 'the agent reads that its change is in the note').toEqual({ ok: true, value: { status: 'applied', revision: 2, proposalId: expect.any(String) } });
+  expect(await errorOf('note_append', { noteId: note.id, text: 'two' }, agent()), 'the next change').toMatch(/^out_of_scope:/);
+  expect(rig.files.text('/notes/plan.md')).toBe('first\none');
+});
+
+it('answers a change that the user allowed on the card as applied when the caller moves during the write of the file', async () => {
+  const { note, started, release } = await heldFile('first');
+  const change = asking('note_append', { noteId: note.id, text: 'one' });
+  await tick();
+  const allowed = press(approvals()[0]!.id, 'once');
+  await started;
+  moveCaller(rig.other);
+  release();
+  await allowed;
+  expect(await change).toMatchObject({ ok: true, value: { status: 'applied', revision: 2 } });
+  expect(rig.files.text('/notes/plan.md')).toBe('first\none');
+});
+
+it('answers a proposal that the user accepts in the note as applied after the caller moved', async () => {
+  const note = make('first');
+  const change = asking('note_append', { noteId: note.id, text: 'one' });
+  await tick();
+  moveCaller(rig.other);
+  const [proposal] = rig.notes.proposals(note.id);
+  await value('note_decide_proposal', { proposalIds: [proposal!.id], decision: 'accept', expectedRevision: 1 });
+  expect(await change).toEqual({ ok: true, value: { status: 'applied', revision: 2, proposalId: proposal!.id, proposalIds: [proposal!.id] } });
+  expect(textOf(note.id)).toBe('first\none');
 });

@@ -1,3 +1,4 @@
+import { presentCaller } from '../commands/presentCaller';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { CONTEXT_KEYS } from '../blocks/context';
@@ -10,7 +11,8 @@ import { requireInScope } from '../commands/scope';
 import { CommandError, type Caller } from '../commands/types';
 import type { ContextStore } from '../context/index';
 import type { TreeService } from '../tree/types';
-import { LayoutError, type LayoutInput, type LayoutManager } from './LayoutManager';
+import { layoutShownTo, WITHHELD, type LayoutLens } from './agentView';
+import { LayoutError, type LayoutInput, type LayoutManager, type LayoutView } from './LayoutManager';
 import { patchOperationSchema } from './jsonPatch';
 import { maskedInstances } from './mask';
 import { validateLayoutDocument } from './validate';
@@ -96,15 +98,39 @@ function inputNamesNode(deps: LayoutCommandDeps, instance: { type: string }, inp
   return paneType.pane.inputs[input]?.contextKey?.startsWith('node.') ?? false;
 }
 
-/** Node bindings that a change adds or changes, and the scope of every instance, must stay in the folder. A binding the layout already holds is not checked. */
+/** What an MCP caller sees of a layout; `undefined` for the user, who sees all of it. */
+function lensFor(deps: LayoutCommandDeps, caller: Caller): LayoutLens | undefined {
+  return caller.kind === 'ui' ? undefined : layoutShownTo((nodeId) => deps.tree.isWithin(nodeId, caller.folderId));
+}
+
+/** The view a caller gets. The summary of the last change quotes the values it replaced, so an agent gets the change without it. */
+function viewFor(deps: LayoutCommandDeps, caller: Caller, view: LayoutView): Omit<LayoutView, 'lastChange'> & { lastChange?: Partial<LayoutView['lastChange']> } {
+  const lens = lensFor(deps, caller);
+  if (lens === undefined) return view;
+  const { lastChange, ...rest } = view;
+  rest.fileIssues = view.fileIssues.length === 0 ? [] : [{ path: `${view.layoutId}.json`, message: 'layout file is invalid' }];
+  if (lastChange === undefined) return { ...rest, layout: lens(view.layout) };
+  const { summary: _summary, ...change } = lastChange;
+  return { ...rest, layout: lens(view.layout), lastChange: change };
+}
+
+/**
+ * The nodes that a change adds or changes in a binding or as the `folderId` of a config, and the scope of every instance, must
+ * stay in the folder. A binding or a config that the layout already holds is not checked.
+ */
 function requireScopesInFolder(deps: LayoutCommandDeps, caller: Caller, layout: LayoutDocument, current: LayoutDocument): void {
   if (caller.kind === 'ui') return;
+  const outside = (nodeId: string): boolean => !deps.tree.get(nodeId) || !deps.tree.isWithin(nodeId, caller.folderId);
   for (const [id, instance] of Object.entries(layout.instances)) {
+    const before = current.instances[id];
+    const { folderId } = instance.config;
+    if (typeof folderId === 'string' && outside(folderId) && !(before?.type === instance.type && before.config['folderId'] === folderId)) {
+      throw new CommandError('out_of_scope', `instance ${id}: config folderId names a folder that is not in your folder ${caller.folderId}; use a folder from ui_list_tree`);
+    }
     for (const [name, binding] of Object.entries(instance.bindings ?? {})) {
       if (!('value' in binding) || typeof binding.value !== 'string' || !inputNamesNode(deps, instance, name)) continue;
-      const before = current.instances[id];
       if (before?.type === instance.type && isDeepStrictEqual(binding, before.bindings?.[name])) continue;
-      if (!deps.tree.get(binding.value) || !deps.tree.isWithin(binding.value, caller.folderId)) {
+      if (outside(binding.value)) {
         throw new CommandError('out_of_scope', `instance ${id}: binding ${name} names a node that is not in your folder ${caller.folderId}; bind to a node from ui_list_tree or to a context key`);
       }
     }
@@ -112,7 +138,9 @@ function requireScopesInFolder(deps: LayoutCommandDeps, caller: Caller, layout: 
     if (instance.scope === 'all') {
       throw new CommandError('out_of_scope', `instance ${id}: scope "all" is wider than your folder; use your folder id ${caller.folderId} or leave scope out`);
     }
-    requireInScope(deps.tree, caller, instance.scope);
+    if (outside(instance.scope)) {
+      throw new CommandError('out_of_scope', `instance ${id}: its scope is not in your folder; use your folder id ${caller.folderId} or leave scope out`);
+    }
   }
 }
 
@@ -146,11 +174,13 @@ export function registerLayoutCommands(registry: CommandRegistry, deps: LayoutCo
     id: 'layout_get',
     title: 'Get layout',
     description:
-      'Return a layout with its revision: instances (pane type, config, bindings), the arrangement of splits and tab groups, how each instance resolves (ok or placeholder), problems of the file on disk, and the last change. Without layoutId it returns the layout the window shows.',
+      'Return a layout with its revision: instances (pane type, config, bindings), the arrangement of splits and tab groups, how each instance resolves (ok or placeholder), problems of the file on disk, and the last change. Without layoutId it returns the layout the window shows. For an agent, a config or binding value that is not a node of its folder reads "' +
+      WITHHELD +
+      '"; leave it in place in a patch or a document and the stored value stays.',
     input: z.strictObject({ layoutId }),
     ui: false,
     mcp: true,
-    run: (input) => {
+    run: (input, { caller }) => {
       const view = guarded(() => manager.get(input.layoutId));
       const resolutions = Object.fromEntries(
         Object.entries(view.layout.instances).map(([id, instance]) => {
@@ -158,7 +188,7 @@ export function registerLayoutCommands(registry: CommandRegistry, deps: LayoutCo
           return [id, resolved.status === 'ok' ? { status: 'ok' } : { status: 'placeholder', reason: resolved.reason, message: resolved.message }];
         }),
       );
-      return { ...view, resolutions, activeLayoutId: manager.activeId(), layouts: manager.list() };
+      return { ...viewFor(deps, caller, view), resolutions, activeLayoutId: manager.activeId(), layouts: manager.list() };
     },
   });
 
@@ -170,9 +200,9 @@ export function registerLayoutCommands(registry: CommandRegistry, deps: LayoutCo
     input: oneOf,
     ui: false,
     mcp: true,
-    run: (input) => {
+    run: (input, { caller }) => {
       const id = input.layoutId ?? manager.activeId();
-      const { report, diff, summary } = guarded(() => manager.validate(id, toInput(input)));
+      const { report, diff, summary } = guarded(() => manager.validate(id, toInput(input), lensFor(deps, caller)));
       return { ok: report.ok, errors: report.errors, warnings: report.warnings, placeholders: report.placeholders, ...(diff ? { diff, summary } : {}) };
     },
   });
@@ -194,11 +224,12 @@ export function registerLayoutCommands(registry: CommandRegistry, deps: LayoutCo
       requireWindowInScope(deps, caller);
       const id = input.layoutId ?? manager.activeId();
       const layoutInput = toInput(input);
+      const lens = lensFor(deps, caller);
       if (caller.kind === 'mcp') {
-        const checked = guarded(() => manager.validate(id, layoutInput)).report;
+        const checked = guarded(() => manager.validate(id, layoutInput, lens)).report;
         if (checked.layout) requireScopesInFolder(deps, caller, checked.layout, guarded(() => manager.get(id)).layout);
       }
-      return guarded(() => manager.apply(id, input.expectedRevision, layoutInput, caller.kind === 'ui' ? 'ui' : 'mcp'));
+      return guarded(() => manager.apply(id, input.expectedRevision, layoutInput, caller.kind === 'ui' ? 'ui' : 'mcp', lens));
     },
   });
 
@@ -217,7 +248,7 @@ export function registerLayoutCommands(registry: CommandRegistry, deps: LayoutCo
         const target = guarded(() => manager.undoTarget(id, input.toRevision));
         if (target) requireScopesInFolder(deps, caller, target, guarded(() => manager.get(id)).layout);
       }
-      return guarded(() => manager.undo(id, input.toRevision));
+      return guarded(() => manager.undo(id, input.toRevision, lensFor(deps, caller)));
     },
   });
 
@@ -230,7 +261,7 @@ export function registerLayoutCommands(registry: CommandRegistry, deps: LayoutCo
     mcp: true,
     run: (input, { caller }) => {
       requireWindowInScope(deps, caller);
-      return guarded(() => manager.switchTo(input.layoutId));
+      return viewFor(deps, caller, guarded(() => manager.switchTo(input.layoutId)));
     },
   });
 
@@ -268,7 +299,10 @@ export function registerLayoutCommands(registry: CommandRegistry, deps: LayoutCo
     ui: { menu: 'app' },
     mcp: true,
     run: async (_input, { caller }): Promise<ImageResult> => {
-      const inScope = caller.kind === 'ui' ? undefined : (nodeId: string) => tree.isWithin(nodeId, caller.folderId);
+      const inScope = caller.kind === 'ui' ? undefined : (nodeId: string) => {
+        const present = presentCaller(tree, caller);
+        return present.kind === 'ui' || tree.isWithin(nodeId, present.folderId);
+      };
       const masked = (): string[] =>
         inScope === undefined ? [] : maskedInstances(manager.get().layout, context.all(MAIN_WINDOW), inScope);
       const shot = await deps.capture({ masked, inScope });

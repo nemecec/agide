@@ -208,7 +208,7 @@ describe('task start by an agent', () => {
     };
     expect(await message({ source: 'x', permissionMode: 'auto' }), 'looser mode').toContain('cannot start a session in auto mode');
     expect(await message({ source: 'x', permissionMode: 'bypassPermissions', confirmBypassPermissions: true }), 'bypass').toContain('bypassPermissions');
-    expect(await message({ source: 'x', parentFolderId: 'elsewhere' }), 'unknown parent').toContain('not a folder');
+    expect(await message({ source: 'x', parentFolderId: 'elsewhere' }), 'unknown parent').toContain('no node elsewhere');
     expect(await message({ source: 'x', repoPath: repo.repo }), 'unused repository').toContain('already used');
   });
 

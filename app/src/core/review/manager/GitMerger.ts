@@ -76,12 +76,14 @@ export class GitMerger implements Merger {
     const checkout = await this.checkoutOf(commonDir, ref, env);
     if (checkout.kind === 'untrusted') return { ok: false, from, why: `${target} is checked out in ${checkout.path}, which is not the main checkout of the repository; merge there by hand` };
     if (checkout.kind === 'none') {
+      input.confirm?.();
       const moved = await git(['update-ref', ref, current, from]);
       return moved.code === 0 ? { ok: true, from, to: current, commits } : { ok: false, from, why: `${target} moved meanwhile; merge again` };
     }
     const where = [`--git-dir=${checkout.gitDir}`, `--work-tree=${checkout.path}`, `--attr-source=${EMPTY_TREE}`, ...GUARD_CONFIG.flatMap((setting) => ['-c', setting])];
     const status = await runGit([...where, 'status', '--porcelain', '--untracked-files=no'], env);
     if (status.code !== 0 || status.stdout.trim() !== '') return { ok: false, from, why: `commit or stash your changes in ${checkout.path} first` };
+    input.confirm?.();
     const forwarded = await runGit([...where, 'merge', '--ff-only', current], env);
     return forwarded.code === 0 ? { ok: true, from, to: current, commits } : { ok: false, from, why: `${target} moved meanwhile: ${cleanLine(firstLine(forwarded.stderr))}` };
   }

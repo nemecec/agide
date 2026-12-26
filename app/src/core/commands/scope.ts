@@ -25,9 +25,19 @@ const outOfFolder = (caller: McpCaller, nodeId: NodeId): CommandError =>
  * Throws when an MCP caller names a node outside its folder: `not_found` for an id that does not exist,
  * `out_of_scope` for a node elsewhere in the tree or one that a scope guard refuses. A UI caller passes.
  * `nodeId` `null` (the top level) is outside every MCP scope.
+ * `object` says what the caller named when that is something at the node, such as `task <id>`. The refusal then names only that,
+ * because the id of a node outside the folder is not the caller's to know.
  */
-export function requireInScope(tree: TreeService, caller: Caller, nodeId: NodeId | null): void {
+export function requireInScope(tree: TreeService, caller: Caller, nodeId: NodeId | null, object?: string): void {
   if (caller.kind === 'ui') return;
+  if (object !== undefined) {
+    if (nodeId !== null && !tree.get(nodeId)) throw new CommandError('not_found', `no ${object}`);
+    if (nodeId === null || !tree.isWithin(nodeId, caller.folderId)) throw new CommandError('out_of_scope', `${object} is not in your folder ${caller.folderId}`);
+    for (const guard of guards) {
+      if (guard.outOfScope(tree, caller, nodeId)) throw new CommandError('out_of_scope', `${object} is not in your folder ${caller.folderId}`);
+    }
+    return;
+  }
   if (nodeId === null) {
     throw new CommandError('out_of_scope', 'the top level is outside your folder; use a folder from ui_list_tree as parentId');
   }

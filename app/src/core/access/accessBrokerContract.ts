@@ -180,6 +180,14 @@ export function describeAccessBrokerContract(name: string, create: (related: Acc
       expect(owner.folders).toEqual(place === 'same' ? [h.folderId] : []);
     });
 
+    it.each(['note.change', 'mount.write'] as const)('runs %s at the decision in the folder of the open request', async (action) => {
+      const owner = register(action);
+      h.settings.waitSeconds = 0;
+      const answer = await h.broker.request(caller(), action, target(), {}, new AbortController().signal) as AccessCallResult;
+      await h.broker.decide(answer.requestId, { allow: 'once' });
+      expect(owner.folders, 'the folder of the item, which follows the leaf of the session').toEqual([h.folderId]);
+    });
+
     it('gives a call arriving during a decision its own request', async () => {
       const owner = register('note.change');
       let release!: () => void;

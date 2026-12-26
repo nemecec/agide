@@ -15,6 +15,7 @@ function branchName(base: string | undefined): string | undefined {
 }
 
 export interface SwarmReviewFactsOptions {
+  readonly sessionFolderOf?: (sessionId: SessionId) => NodeId | undefined;
   /** True when `folderId` is `scope` or below it in the tree. */
   readonly isWithin: (folderId: NodeId, scope: NodeId) => boolean;
 }
@@ -31,6 +32,10 @@ export class SwarmReviewFacts implements ReviewSwarmFacts {
     if (found === undefined) return undefined;
     const workspace = this.status(found.swarmId)?.agents.find((agent) => agent.name === found.agent)?.workspace;
     return workspace === undefined ? undefined : { swarmId: found.swarmId, agent: found.agent, workspace };
+  }
+
+  sessionFolderOf(sessionId: SessionId): NodeId | undefined {
+    return this.options.sessionFolderOf?.(sessionId);
   }
 
   callerSessionOf(swarmId: SwarmId): SessionId | undefined {

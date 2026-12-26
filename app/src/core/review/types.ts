@@ -64,6 +64,8 @@ export type ReviewCaller =
 
 /** What the review manager reads from the swarm manager. */
 export interface ReviewSwarmFacts {
+  /** Present tree membership; absent or undefined refuses a session merge. */
+  sessionFolderOf?(sessionId: SessionId): NodeId | undefined;
   /** The swarm agent a session is, if it is one. */
   agentOf(sessionId: SessionId): { readonly swarmId: SwarmId; readonly agent: string; readonly workspace: Workspace } | undefined;
   /** The session that started the swarm; absent when the user did. */
@@ -369,7 +371,7 @@ export type MergeOutcome =
 
 /** The git mechanism of 0040 section 15.3: one squash commit per changeset, a compare-and-swap of the target. */
 export interface Merger {
-  merge(input: { readonly repoPath: string; readonly commonDir: string; readonly target: string; readonly goal: string; readonly steps: readonly MergeStep[]; readonly dryRun: boolean }): Promise<MergeOutcome>;
+  merge(input: { readonly repoPath: string; readonly commonDir: string; readonly target: string; readonly goal: string; readonly steps: readonly MergeStep[]; readonly dryRun: boolean; readonly confirm?: () => void }): Promise<MergeOutcome>;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

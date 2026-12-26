@@ -30,7 +30,7 @@ export class BrowserCall {
   get caller(): Caller {
     if (this.from.kind !== 'mcp') return this.from;
     const folderId = this.folderOf(this.from.sessionId);
-    if (folderId === undefined) throw new CommandError('not_found', 'the session has no folder');
+    if (folderId === undefined) throw new CommandError('out_of_scope', 'the session has no folder');
     return { ...this.from, folderId };
   }
 

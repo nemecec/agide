@@ -23,9 +23,15 @@ export class ItemContext {
     private readonly now: () => Date = () => new Date(),
   ) {}
 
-  forItem(item: InboxItem): ItemContextInfo {
-    const project = this.projectOf(item.folderId ?? item.linkNodeId ?? null);
-    const info = item.sessionId === undefined ? undefined : this.sessions.get(item.sessionId);
+  /**
+   * With `within`, the folder of an agent, the layers stay inside it: the search for the project ends at that folder, and a session
+   * that sits elsewhere, such as one that moved away from its done items, is left out.
+   */
+  forItem(item: InboxItem, within?: NodeId, leaves?: readonly import('../tree/types').TreeNode[]): ItemContextInfo {
+    const project = this.projectOf(item.folderId ?? item.linkNodeId ?? null, within);
+    const session = item.sessionId === undefined ? undefined : this.sessions.get(item.sessionId);
+    const leaf = within === undefined || session === undefined ? undefined : (leaves ?? this.tree.list()).find((node) => node.kind === 'leaf' && node.surfaceType === 'claude-session' && node.surfaceId === session.id);
+    const info = within === undefined || (leaf !== undefined && leaf.parentId !== null && this.tree.isWithin(leaf.id, within)) ? session : undefined;
     return {
       ...(project ? { project } : {}),
       ...(info ? { session: { id: info.id, name: info.title, status: info.status } } : {}),
@@ -54,7 +60,7 @@ export class ItemContext {
       .run(sessionId, summary, this.now().toISOString(), model ?? null);
   }
 
-  private projectOf(nodeId: NodeId | null): ItemContextInfo['project'] {
+  private projectOf(nodeId: NodeId | null, within?: NodeId): ItemContextInfo['project'] {
     let top: NodeId | undefined;
     for (let id = nodeId; id !== null; ) {
       const node = this.tree.get(id);
@@ -63,6 +69,7 @@ export class ItemContext {
         top = node.id;
         if (this.describe(node.id).is_project === 1) return this.projectInfo(node.id);
       }
+      if (id === within) break;
       id = node.parentId;
     }
     return top === undefined ? undefined : this.projectInfo(top);

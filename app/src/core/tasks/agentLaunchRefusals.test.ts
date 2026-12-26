@@ -6,6 +6,7 @@ import { TaskStartService, type TaskStartDeps } from './TaskStartService';
 function rig(mode: PermissionMode, live: string[] = []) {
   const tree = new InMemoryTreeService();
   const folder = tree.createFolder({ titleSource: 'user', title: 'Caller' });
+  tree.createLeaf({ titleSource: 'user', title: 'Caller', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 'caller' });
   const createFolder = vi.spyOn(tree, 'createFolder');
   const invoke = vi.fn();
   const service = new TaskStartService({

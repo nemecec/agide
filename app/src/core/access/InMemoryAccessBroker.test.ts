@@ -74,3 +74,28 @@ describe('InMemoryAccessBroker without a running process', () => {
     }
   });
 });
+
+it.each(['session', 'always'] as const)('refuses a deferred read outside the folder before applying %s access', async (allow) => {
+  const tree = new InMemoryTreeService();
+  const folder = tree.createFolder({ titleSource: 'user', title: 'Home' });
+  const other = tree.createFolder({ titleSource: 'user', title: 'Other' });
+  const leaf = tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n' });
+  const broker = new InMemoryAccessBroker({
+    inbox: new InMemoryInboxService(tree),
+    delivery: new InMemoryNoticeDelivery(new ScriptedDeliverySessions()),
+    settings: () => ({ waitSeconds: 0, requestHours: 24 }),
+    sessionTitle: () => 'Caller', isLive: () => true,
+    inScope: (target, scope) => tree.isWithin(target.nodeId, scope),
+  });
+  const perform = vi.fn(async () => 'text');
+  const applyAlways = vi.fn();
+  broker.register({ action: 'note.read', offered: () => ['session', 'always'], detail: async () => ({ targetTitle: 'Note' }), perform, applyAlways });
+  try {
+    const request = await broker.request({ kind: 'mcp', sessionId: 's', folderId: folder.id }, 'note.read', { kind: 'note', id: 'n', nodeId: leaf.id }, {}, new AbortController().signal) as { requestId: string };
+    tree.move(leaf.id, { parentId: other.id });
+    expect(await broker.decide(request.requestId, { allow })).toMatchObject({ state: 'denied', reason: 'scope' });
+    expect(broker.grants()).toEqual([]);
+    expect(perform).not.toHaveBeenCalled();
+    expect(applyAlways).not.toHaveBeenCalled();
+  } finally { broker.dispose(); }
+});

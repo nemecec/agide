@@ -1,4 +1,5 @@
 import type { SessionModuleHandle } from './session';
+import { folderOf } from '../../core/commands/presentCaller';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { CommandError, type Caller } from '../../core/commands/index';
@@ -41,7 +42,7 @@ import {
   type RiskRules,
   type UserEditSource,
 } from '../../core/review/index';
-import { detailForCaller } from '../../core/review/manager/callerView';
+import { changesetForCaller, detailForCaller } from '../../core/review/manager/callerView';
 import { GitMerger } from '../../core/review/manager/GitMerger';
 import { PersistentReviewManager } from '../../core/review/manager/PersistentReviewManager';
 import { SwitchableChecks, SwitchableReviewer, SwitchableRules } from '../../core/review/manager/pipelineSlots';
@@ -114,7 +115,7 @@ export function init(
   const settings = () => resolveReviewSettings(profile.settings().review);
   const store = new SqliteChangesetStore(ctx.db);
   const folders = new TreeFolders(deps.tree);
-  const facts = new SwarmReviewFacts(swarm.manager, { isWithin: (folderId, scope) => folders.isWithin(folderId, scope) });
+  const facts = new SwarmReviewFacts(swarm.manager, { isWithin: (folderId, scope) => folders.isWithin(folderId, scope), sessionFolderOf: (sessionId) => folderOf(deps.tree, sessionId) });
   const rules = new SwitchableRules();
   const checks = new SwitchableChecks();
   const reviewer = new SwitchableReviewer();
@@ -259,7 +260,7 @@ export function init(
     review_thread: (input, caller) => manager.thread(input, callerOf(caller)),
     review_file_text: (input, caller) => manager.fileText(input, callerOf(caller)),
     review_escalate: async (input, caller) => ({ changeset: await manager.escalate(input, callerOf(caller)) }),
-    review_request_escalation: async (input, caller) => ({ changeset: await manager.requestEscalation(input, callerOf(caller)) }),
+    review_request_escalation: async (input, caller) => ({ changeset: changesetForCaller(await manager.requestEscalation(input, callerOf(caller)), callerOf(caller)) }),
     review_demote: (input, caller) => manager.demote(input, callerOf(caller)),
     review_seen: (input, caller) => manager.seen(input, callerOf(caller)),
     review_accept_repo_change: async (input, caller) => {

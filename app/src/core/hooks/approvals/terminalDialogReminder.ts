@@ -1,9 +1,10 @@
+import { folderOf } from '../../commands/presentCaller';
 import { TERMINAL_DIALOG_ORIGIN } from '../../inbox/InboxNotifier';
 import { messageFrom, requestHash } from '../../inbox/itemText';
 import type { InboxItem, InboxService } from '../../inbox/types';
 import { MESSAGE_MAX } from '../../inbox/types';
 import type { SessionId, SessionInfo } from '../../session/types';
-import type { TreeNode } from '../../tree/types';
+import type { TreeNode, TreeService } from '../../tree/types';
 import type { HookApproval } from '../types';
 import { heldClassId } from './heldItem';
 
@@ -26,7 +27,7 @@ export interface TerminalDialogPayload {
 
 export interface TerminalDialogDeps {
   readonly inbox: InboxService;
-  readonly tree: { list(): TreeNode[] };
+  readonly tree: TreeService;
   readonly sessions: { get(id: SessionId): SessionInfo | undefined };
 }
 
@@ -53,7 +54,7 @@ export class TerminalDialogReminders {
       source: 'app',
       origin: TERMINAL_DIALOG_ORIGIN,
       sessionId: approval.sessionId,
-      folderId: leaf ? leaf.parentId : info?.folderId ?? null,
+      folderId: folderOf(this.deps.tree, approval.sessionId) ?? null,
       ...(leaf === undefined ? {} : { linkNodeId: leaf.id }),
       textAuthor: 'app',
       message: `${messageFrom(title, MESSAGE_MAX - SUFFIX.length)}${SUFFIX}`,

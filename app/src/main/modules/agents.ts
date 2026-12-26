@@ -166,7 +166,14 @@ export function init(
     }),
   });
 
-  const folderOfSession = (sessionId: string): string | undefined => (sessions.get(sessionId) ? deps.folderOf(sessionId) : store.sessionContext(sessionId)?.folderId) ?? undefined;
+  const folderOfSession = (sessionId: string): string | undefined => {
+    const session = sessions.get(sessionId);
+    if (!session) return store.sessionContext(sessionId)?.folderId ?? undefined;
+    const folder = deps.folderOf(sessionId);
+    if (folder !== undefined) return folder;
+    const leaf = tree.list().find((node) => node.kind === 'leaf' && node.surfaceType === 'claude-session' && node.surfaceId === sessionId);
+    return leaf === undefined ? session.folderId : undefined;
+  };
 
   const viewOf = (record: AgentRecord, folderOf = folderOfSession): AgentNodeView => {
     const price = costOfRecord(usage, record);
@@ -233,8 +240,10 @@ export function init(
   const alerts = new AlertEvaluator(() => ({ alertUsdPerMinute: settings().usage.alertUsdPerMinute, planThresholds: settings().usage.planThresholds, windowMinutes: settings().usage.rateWindowMinutes }));
   const postAlert = (spec: AlertSpec): void => {
     const sessionId = spec.subject === undefined ? undefined : spec.subject.kind === 'session' ? spec.subject.sessionId : spec.subject.ref.sessionId;
+    const folder = sessionId === undefined ? undefined : folderOfSession(sessionId);
     inbox.post({
-      folderId: sessionId === undefined ? null : (folderOfSession(sessionId) ?? null),
+      // The stored folder of a session without a leaf can be gone, and the inbox takes no unknown folder: the alert goes to the top level then.
+      folderId: folder !== undefined && tree.get(folder) !== undefined ? folder : null,
       kind: 'alert',
       urgency: spec.urgency,
       source: 'app',

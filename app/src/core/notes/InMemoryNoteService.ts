@@ -1,6 +1,7 @@
 import type { SealedTree } from '../tree/types';
 import { newNoteTitle } from './noteTitle';
 import type { TitleSource } from '../tree/types';
+import { folderOf } from '../commands/presentCaller';
 import { randomUUID } from 'node:crypto';
 import type { Unsubscribe } from '../events/EventBus';
 import { TreeError, type NodeId, type TreeService } from '../tree/types';
@@ -170,9 +171,9 @@ export class InMemoryNoteService implements NoteService {
   create(input: CreateNoteInput, caller: NoteCaller, sealed?: SealedTree): Note {
     const folder = this.tree.get(input.folderId);
     if (!folder) throw new NoteError('not_found', `no folder ${input.folderId}`);
+    if (caller.kind === 'agent') this.requireInFolder(input.folderId, caller);
     if (folder.kind !== 'folder') throw new NoteError('invalid_input', `${input.folderId} is not a folder`);
     if (caller.kind === 'agent') {
-      this.requireInFolder(input.folderId, caller);
       if ((input.body ?? '').length > NOTE_AGENT_TEXT_MAX) throw new NoteError('invalid_input', `an agent's note body has at most ${String(NOTE_AGENT_TEXT_MAX)} characters`);
       this.checkRate(this.creates, caller.sessionId, NOTE_CREATES_PER_WINDOW, 'new notes');
     }
@@ -188,7 +189,7 @@ export class InMemoryNoteService implements NoteService {
   read(id: string, range: { offset?: number; maxChars?: number }, caller: NoteCaller, options: { viaRequest?: boolean } = {}): NoteText {
     const row = this.require(id);
     if (caller.kind === 'agent') {
-      this.requireInFolder(row.nodeId, caller);
+      this.requireInFolder(row.nodeId, caller, `note ${row.id}`);
       if (row.observe === 'off' && options.viaRequest !== true) throw new NoteError('access_needed', 'the note is not open to agents; the user can allow a read');
       if (options.viaRequest === true) this.readAccess.add(this.accessKey(caller.sessionId, id));
       this.requireReadableFile(row);
@@ -229,27 +230,29 @@ export class InMemoryNoteService implements NoteService {
   // Agent changes
 
   async change(id: string, change: NoteChange, caller: AgentCaller, how: 'apply' | 'propose' | (() => 'apply' | 'propose'), options: { readGranted?: boolean | (() => boolean) } = {}): Promise<ChangeResult> {
-    const row = this.require(id);
-    this.requireInFolder(row.nodeId, caller);
-    if (row.agentWrites === 'none') throw new NoteError('refused', NOTE_AGENT_WRITES_OFF_TEXT);
-    this.requireReadableFile(row);
-    if (change.kind === 'edit' && row.observe === 'off' && (typeof options.readGranted === 'function' ? options.readGranted() : options.readGranted) !== true && !this.readAccess.has(this.accessKey(caller.sessionId, id))) throw new NoteError('refused', NOTE_EDIT_NEEDS_READ_TEXT);
-    how = typeof how === 'function' ? how() : how;
-    this.checkLimits(row, caller, how);
-    const baseRevision = this.validate(row, change);
-    if (how === 'propose') {
+    return this.locked(id, async () => {
+      const row = this.require(id);
+      this.requireInFolder(row.nodeId, { ...caller, folderId: folderOf(this.tree, caller.sessionId) ?? '' }, `note ${row.id}`);
+      if (row.agentWrites === 'none') throw new NoteError('refused', NOTE_AGENT_WRITES_OFF_TEXT);
+      this.requireReadableFile(row);
+      if (change.kind === 'edit' && row.observe === 'off' && (typeof options.readGranted === 'function' ? options.readGranted() : options.readGranted) !== true && !this.readAccess.has(this.accessKey(caller.sessionId, id))) throw new NoteError('refused', NOTE_EDIT_NEEDS_READ_TEXT);
+      how = typeof how === 'function' ? how() : how;
+      this.checkLimits(row, caller, how);
+      const baseRevision = this.validate(row, change);
+      if (how === 'propose') {
+        this.recordRate(this.changes, caller.sessionId);
+        const proposal = this.addProposal(row, change, baseRevision, caller.sessionId);
+        this.emit({ type: 'note.proposal_changed', noteId: row.id, proposalId: proposal.id, state: 'pending' });
+        this.emit({ type: 'note.meta_changed', noteId: row.id });
+        return { status: 'proposed', proposalId: proposal.id };
+      }
+      const applied = applyNoteChange(row.text, change, row.revision);
+      if (!applied.ok) throw new NoteError('refused', `the note changed since revision ${String(baseRevision)} and the edit no longer applies (${describeEditFailure(applied)}); the current revision is ${String(row.revision)}; read the note again`);
       this.recordRate(this.changes, caller.sessionId);
       const proposal = this.addProposal(row, change, baseRevision, caller.sessionId);
-      this.emit({ type: 'note.proposal_changed', noteId: row.id, proposalId: proposal.id, state: 'pending' });
-      this.emit({ type: 'note.meta_changed', noteId: row.id });
-      return { status: 'proposed', proposalId: proposal.id };
-    }
-    const applied = applyNoteChange(row.text, change, row.revision);
-    if (!applied.ok) throw new NoteError('refused', `the note changed since revision ${String(baseRevision)} and the edit no longer applies (${describeEditFailure(applied)}); the current revision is ${String(row.revision)}; read the note again`);
-    this.recordRate(this.changes, caller.sessionId);
-    const proposal = this.addProposal(row, change, baseRevision, caller.sessionId);
-    await this.applyProposal(row, proposal, applied);
-    return { status: 'applied', revision: row.revision, proposalId: proposal.id, rebased: applied.rebased };
+      await this.applyProposal(row, proposal, applied);
+      return { status: 'applied', revision: row.revision, proposalId: proposal.id, rebased: applied.rebased };
+    });
   }
 
   preview(proposalIds: readonly string[]): NotePreview {
@@ -611,9 +614,10 @@ export class InMemoryNoteService implements NoteService {
     return [...this.rows.values()].find((row) => row.nodeId === nodeId);
   }
 
-  private requireInFolder(nodeId: NodeId, caller: AgentCaller): void {
-    if (!this.tree.get(nodeId)) throw new NoteError('not_found', `no node ${nodeId}`);
-    if (!this.tree.isWithin(nodeId, caller.folderId)) throw new NoteError('out_of_scope', `${nodeId} is not in your folder ${caller.folderId}`);
+  /** `object` is what the refusal names: the note that the caller asked for, since the id of a leaf elsewhere is not the caller's to know. */
+  private requireInFolder(nodeId: NodeId, caller: AgentCaller, object = `node ${nodeId}`): void {
+    if (!this.tree.get(nodeId)) throw new NoteError('not_found', `no ${object}`);
+    if (!this.tree.isWithin(nodeId, caller.folderId)) throw new NoteError('out_of_scope', `${object} is not in your folder ${caller.folderId}`);
   }
 
   /** The folder a listing or search covers: the caller's folder for an agent, any folder or everything for the user. */

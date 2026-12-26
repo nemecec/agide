@@ -104,6 +104,7 @@ export interface PathGuard {
    * Temporary file with `O_CREAT`, `O_EXCL` and `O_NOFOLLOW` in the target's real directory, mode copied, then `rename`.
    * `expectedSha256` is the hash of the file the caller read; `null` creates a file and refuses when one exists
    * (`conflict`). The text must be UTF-8 without a NUL byte and within `maxBytes`.
+   * `confirm` runs synchronously after the last await, immediately before replacement; a throw removes the temporary file.
    */
   writeText(
     root: MountRoot,
@@ -111,6 +112,7 @@ export interface PathGuard {
     text: string,
     expectedSha256: string | null,
     maxBytes: number,
+    confirm?: () => void,
   ): Promise<{ ok: true; sha256: string } | { ok: false; reason: Refusal | 'conflict' }>;
 }
 
@@ -179,8 +181,11 @@ export interface MountService {
   ): Promise<MountFileText>;
   /** UI only; refused unless the mount is `read_write`. A file that changed since `expectedSha256` is a `conflict`. */
   writeFile(id: string, path: MountPath, text: string, expectedSha256: string): Promise<{ sha256: string }>;
-  /** An agent's write after the user's allow (the `mount.write` handler); any mode; `null` creates a new file. */
-  writeForAgent(id: string, path: MountPath, text: string, expectedSha256: string | null, caller: NoteCaller & { kind: 'agent' }): Promise<{ sha256: string }>;
+  /**
+   * An agent's write after the user's allow (the `mount.write` handler); any mode; `null` creates a new file. `viaGrant` marks
+   * a write under a session grant, which a read-only mount refuses, and `viaRequest` one that the user allowed on a card.
+   */
+  writeForAgent(id: string, path: MountPath, text: string, expectedSha256: string | null, caller: NoteCaller & { kind: 'agent' }, options?: { readonly viaGrant?: boolean; readonly viaRequest?: boolean; readonly confirm?: () => void }): Promise<{ sha256: string }>;
   /** The card's diff of a requested write: the current text and its hash, read through the checked open. */
   previewWrite(id: string, path: MountPath, text: string): Promise<{ before: string; sha256: string | null; after: string }>;
   setMode(id: string, mode: MountMode): Mount;

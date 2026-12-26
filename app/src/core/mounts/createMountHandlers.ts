@@ -1,14 +1,18 @@
+import type { TreeService } from '../tree/types';
+import { presentCaller } from '../commands/presentCaller';
+import { requireInScope } from '../commands/scope';
 import { sameStoredInput } from '../access/accessKey';
 import { accessPathOf, ACCESS_QUIET_DENY_TEXT, AccessError, type AccessAction, type AccessBroker, type AccessCallResult, type AccessRequestRecord, type AccessTarget } from '../access/types';
 import { CommandError, type CommandContext } from '../commands/types';
 import type { MountSettings } from '../notes/settings';
 import type { NoteCaller } from '../notes/types';
 import type { MountCommandHandlers } from './commands';
-import { readResult, targetOf, writeResult, type MountToolDeps, type MountToolName, type StoredReadInput, type StoredWriteInput } from './mountAccess';
+import { readResult, targetOf, writeFailure, writeResult, type MountToolDeps, type MountToolName, type StoredReadInput, type StoredWriteInput } from './mountAccess';
 import { lexicalRefusal } from './pathRules';
 import { MOUNT_WRITES_PER_WINDOW, MOUNT_WRITE_WINDOW_MS, MountError, type Mount, type Refusal } from './types';
 
 export interface MountHandlerDeps extends MountToolDeps {
+  readonly tree: TreeService;
   readonly access: AccessBroker;
   readonly settings: () => MountSettings;
   /** The dialog of `mount_create` and `mount_relink`, which answers a path or `undefined` when the user cancels. Absent without a desktop. */
@@ -118,6 +122,7 @@ export function createMountHandlers(deps: MountHandlerDeps): MountCommandHandler
     const mount = mounts.get(stored.mountId);
     try {
       const result = await run(false);
+      requireInScope(tree, presentCaller(tree, caller), mounts.get(stored.mountId)?.nodeId ?? null, `mount ${stored.mountId}`);
       logged(caller, mount, tool, 'ok', bytes(result));
       return result;
     } catch (error) {
@@ -126,7 +131,9 @@ export function createMountHandlers(deps: MountHandlerDeps): MountCommandHandler
         throw asCommandError(error);
       }
     }
+    caller = presentCaller(tree, caller) as McpCaller;
     if (mount === undefined) throw new CommandError('not_found', `no mount ${stored.mountId}`);
+    requireInScope(tree, caller, mounts.get(stored.mountId)?.nodeId ?? null, `mount ${stored.mountId}`);
     const target = targetOf(mount, stored.path);
     const verdict = access.check(caller.sessionId, 'mount.read', target);
     if (verdict === 'quiet_deny') {
@@ -135,12 +142,15 @@ export function createMountHandlers(deps: MountHandlerDeps): MountCommandHandler
     }
     if (verdict === 'allow') {
       const result = await guarded(() => run(true));
+      requireInScope(tree, presentCaller(tree, caller), mounts.get(stored.mountId)?.nodeId ?? null, `mount ${stored.mountId}`);
+      if (access.check(caller.sessionId, 'mount.read', target) !== 'allow') throw new CommandError('refused', ACCESS_QUIET_DENY_TEXT);
       logged(caller, mount, tool, 'ok', bytes(result));
       return result;
     }
     const input = { tool, ...stored, folderId: caller.folderId };
     refuseOtherOpen(caller, 'mount.read', mount, target, input, tool);
     const result = await guarded(() => access.request<R>(caller, 'mount.read', target, input, ctx.signal ?? new AbortController().signal));
+    if (!(typeof result === 'object' && result !== null && 'access' in result)) requireInScope(tree, presentCaller(tree, caller), mounts.get(stored.mountId)?.nodeId ?? null, `mount ${stored.mountId}`);
     if (typeof result === 'object' && result !== null && 'access' in result && result.access === 'pending') logged(caller, mount, tool, 'requested');
     return result;
   }
@@ -244,11 +254,10 @@ export function createMountHandlers(deps: MountHandlerDeps): MountCommandHandler
       );
     },
     mount_write: async (input, ctx) => {
-      const caller = agentOnly(ctx);
-      const agent = asNoteCaller(caller) as NoteCaller & { kind: 'agent' };
+      let caller = agentOnly(ctx);
       const mount = mounts.get(input.mountId);
       if (mount === undefined) throw new CommandError('not_found', `no mount ${input.mountId}`);
-      if (!tree.isWithin(mount.nodeId, caller.folderId)) throw new CommandError('out_of_scope', `${mount.nodeId} is not in your folder ${caller.folderId}`);
+      if (!tree.isWithin(mount.nodeId, caller.folderId)) throw new CommandError('out_of_scope', `mount ${mount.id} is not in your folder ${caller.folderId}`);
       countWrite(caller.sessionId);
       const target = targetOf(mount, input.path);
       // An agent that may read the mount meets every refusal before a request: the path rules, the text itself, the file as it is
@@ -260,6 +269,8 @@ export function createMountHandlers(deps: MountHandlerDeps): MountCommandHandler
         if (Buffer.byteLength(input.text) > deps.settings().maxFileBytes) throw refusalError('too_large', 'the text is larger than the limit');
         if (mayRead) {
           const current = await guarded(() => mounts.previewWrite(input.mountId, input.path, input.text));
+          caller = presentCaller(tree, caller) as McpCaller;
+          requireInScope(tree, caller, mounts.get(input.mountId)?.nodeId ?? null, `mount ${input.mountId}`);
           if (current.sha256 !== input.expectedSha256) {
             throw new CommandError('failed', input.expectedSha256 === null ? 'a file exists at that path; read it and write with its sha256' : 'the file changed since you read it; read it again', { reason: 'conflict' });
           }
@@ -273,7 +284,14 @@ export function createMountHandlers(deps: MountHandlerDeps): MountCommandHandler
       }
       if (access.check(caller.sessionId, 'mount.write', target) === 'allow') {
         if (mount.mode === 'read_write') {
-          const written = await guarded(() => mounts.writeForAgent(input.mountId, input.path, input.text, input.expectedSha256, agent));
+          const written = await guarded(() =>
+            mounts.writeForAgent(input.mountId, input.path, input.text, input.expectedSha256, asNoteCaller(caller) as NoteCaller & { kind: 'agent' }, { viaGrant: true, confirm: () => {
+              if (access.check(caller.sessionId, 'mount.write', target) !== 'allow') throw new MountError('refused', 'the write grant is unavailable', 'read_only');
+            } }).catch((error: unknown) => {
+              throw writeFailure(deps, error);
+            }),
+          );
+          // A finished write is logged and answered as done, also when the caller moved meanwhile: a refusal would have the agent repeat it.
           deps.log({ sessionId: caller.sessionId, folderId: caller.folderId, nodeId: mount.nodeId, kind: 'mount_write', bytes: Buffer.byteLength(input.text), outcome: 'ok' });
           return writeResult(input.path, written.sha256);
         }

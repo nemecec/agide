@@ -65,6 +65,7 @@ it.each(['ui', 'agent', 'assistant'] as const)('records each task title source f
     const { service, tree, commands, sessions } = rig();
     const folderId = tree.createFolder({ title: 'Scope', titleSource: 'user' }).id;
     await sessions.create({ id: 'caller', folderId, title: 'Caller', cwd: '/tmp' });
+    tree.createLeaf({ title: 'Caller', titleSource: 'user', parentId: folderId, surfaceType: 'claude-session', surfaceId: 'caller' });
     const caller = kind === 'ui' ? { kind: 'ui' } as const : { kind: 'mcp', sessionId: 'caller', folderId, ...(kind === 'assistant' ? { toolSet: 'assistant' as const } : {}) } as const;
     const result = await service.start({ source }, caller);
     const expected = source.includes('#') || (source === 'DEMO-2' && kind === 'assistant') ? 'external' : kind === 'ui' ? 'user' : kind;
@@ -77,6 +78,7 @@ it.each(['ui', 'agent', 'assistant'] as const)('sends progress instructions only
   const { service, tree, commands, db, sessions } = rig();
   const folderId = tree.createFolder({ title: 'Target', titleSource: 'user' }).id;
   await sessions.create({ id: 'starter', folderId, title: 'Starter', cwd: '/tmp' });
+  tree.createLeaf({ title: 'Starter', titleSource: 'user', parentId: folderId, surfaceType: 'claude-session', surfaceId: 'starter' });
   const caller = kind === 'ui' ? { kind: 'ui' } as const : { kind: 'mcp', sessionId: 'starter', folderId, ...(kind === 'assistant' ? { toolSet: 'assistant' as const } : {}) } as const;
   await service.start({ source: 'Write tests' }, caller);
   const input = vi.mocked(commands.invoke).mock.calls.find(call => call[0] === 'session_create')?.[1];

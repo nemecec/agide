@@ -1,5 +1,6 @@
 import { sealedFolderOf } from '../tree/sealed';
 import { TreeSealedError } from '../tree/types';
+import { presentCaller } from '../commands/presentCaller';
 import { mkdirSync } from 'node:fs';
 import { ACCESS_QUIET_DENY_TEXT, AccessError, type AccessBroker, type AccessCallResult } from '../access/types';
 import type { ObservationOutcome } from '../browser/types';
@@ -76,10 +77,10 @@ export function createNoteHandlers(deps: NoteHandlerDeps): NoteCommandHandlers {
     return note;
   };
 
-  /** The note for a command of an agent: unknown ids and notes of other folders answer as `ui_*` commands do. */
-  const scoped = (caller: Caller, noteId: string): Note => {
+  /** The note for a command of an agent: the refusal names the note, not its leaf. */
+  const scoped = (caller: McpCaller, noteId: string): Note => {
     const note = requireNote(noteId);
-    requireInScope(tree, caller, note.nodeId);
+    requireInScope(tree, caller, note.nodeId, `note ${noteId}`);
     return note;
   };
 
@@ -113,6 +114,7 @@ export function createNoteHandlers(deps: NoteHandlerDeps): NoteCommandHandlers {
       throw new CommandError('refused', ACCESS_QUIET_DENY_TEXT);
     }
     const result = await broker.request<ReadResult>(caller, 'note.read', target, { noteId: note.id, ...range }, ctx.signal ?? new AbortController().signal);
+    if (!isAccessResult(result)) scoped(presentCaller(tree, caller) as McpCaller, note.id);
     if (isAccessResult(result)) record(caller, note, 'note_read', 0, result.access === 'pending' ? 'requested' : 'denied');
     return result;
   };
@@ -128,11 +130,14 @@ export function createNoteHandlers(deps: NoteHandlerDeps): NoteCommandHandlers {
     const how = (): 'apply' | 'propose' => notes.get(note.id)?.agentWrites === 'apply' || broker.check(caller.sessionId, 'note.change', target) === 'allow' ? 'apply' : 'propose';
     const readGranted = (): boolean => broker.check(caller.sessionId, 'note.read', target) === 'allow';
     const result = await notes.change(note.id, change, agent, how, { readGranted });
+    // An applied change is answered as applied, also when the caller moved meanwhile: a refusal would have the agent repeat it.
     if (result.status === 'applied') {
       return { status: 'applied', revision: result.revision, proposalId: result.proposalId, ...(change.kind === 'edit' ? { rebased: result.rebased } : {}) };
     }
     let outcome: AppliedResult | AccessCallResult;
     try {
+      caller = presentCaller(tree, caller) as McpCaller;
+      scoped(caller, note.id);
       outcome = await broker.request<AppliedResult>(caller, 'note.change', target, { noteId: note.id, proposalId: result.proposalId }, ctx.signal ?? new AbortController().signal);
     } catch (error) {
       // No request carries the proposal, so nobody could decide on it: it must not stay pending.

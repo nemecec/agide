@@ -97,6 +97,8 @@ function world(): World {
   let next = 0;
   const tree = new InMemoryTreeService(() => `n${++next}`);
   const mine = tree.createFolder({ titleSource: 'user', title: 'Mine' });
+  tree.createLeaf({ titleSource: 'user', title: 'Caller', parentId: mine.id, surfaceType: 'claude-session', surfaceId: 's1' });
+  tree.createLeaf({ titleSource: 'user', title: 'Caller', parentId: mine.id, surfaceType: 'claude-session', surfaceId: 's2' });
   const theirs = tree.createFolder({ titleSource: 'user', title: 'Theirs' });
   const catalog = new TabCatalog(new MemoryTabStore());
   const observation = new InMemoryObservationService();
@@ -1059,11 +1061,12 @@ describe('a call ends when its caller or the user ends it', () => {
     it('gives no address or title of a tab that went off during the load', async () => {
       const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
       const load = w.runtime.load.bind(w.runtime);
-      w.runtime.load = async (leafId: string, url: string) => {
-        await load(leafId, url);
+      w.runtime.load = async (leafId: string, url: string, beforeLoad?: () => void) => {
+        await load(leafId, url, beforeLoad);
         switchOff(leafId)();
+        w.tools.recheckCalls();
       };
-      expect(await outcome(w.tools.call('navigate', { tabId: tab.tab, url: 'http://127.0.0.1:1/next' }, agent(w.mine))), 'the refusal after the load').toBe(OFF);
+      expect(await outcome(w.tools.call('navigate', { tabId: tab.tab, url: 'http://127.0.0.1:1/next' }, agent(w.mine))), 'the result after the load').toBe(`ok: Navigated tab ${tab.tab}; observation is off for the page`);
     });
 
     it('follows a move of the session: the old folder is out of reach and a new tab opens in the present one', async () => {
@@ -1247,7 +1250,7 @@ describe('changes during running calls', () => {
     w.answer.value = 'session';
     w.duringQuestion.run = () => { w.folders.set('s1', w.theirs.id); w.tools.recheckCalls(); };
     await w.tools.call('navigate', { url: 'https://example.com/' }, agent(w.mine));
-    expect(w.tree.children(w.mine.id)).toHaveLength(0);
+    expect(w.tree.children(w.mine.id).filter((node) => node.kind === 'leaf' && node.surfaceType === 'browser-tab')).toHaveLength(0);
     expect(w.tree.children(w.theirs.id)).toHaveLength(1);
     expect(w.grants.navigationDecision({ sessionId: 's1', origin: 'https://example.com', allowlisted: false })).toBe('allow');
   });
@@ -1363,22 +1366,30 @@ describe('a tab that the call opens itself', () => {
   const batch = (...actions: { name: string; input: Record<string, unknown> }[]) => text(w.tools.call('browser_batch', { actions }, agent(w.mine)).catch((error: Error) => error.message));
 
   it('opens on an address whose observation is off, and the next action of the same call on it is refused', async () => {
-    w.blocked.push({ origin: 'http://127.0.0.1:7' });
+    const add = w.catalog.add.bind(w.catalog);
+    vi.spyOn(w.catalog, 'add').mockImplementation((input) => {
+      const record = add(input);
+      w.observation.register(record.surfaceId, record.state.service);
+      w.observation.setMode(record.surfaceId, 'off', ui);
+      return record;
+    });
     const answer = await batch({ name: 'navigate', input: { url: 'http://127.0.0.1:7/' } }, { name: 'get_page_text', input: { tabId: 1 } });
     expect(answer, 'the tab opens, its text stays closed').toBe(`1. navigate: Opened http://127.0.0.1:7/ in new tab 1.\n2. get_page_text failed: ${OFF}\nStopped at the first error.`);
   });
 
   it('loads such an address in the empty tab of the question, and gives no title', async () => {
-    w.blocked.push({ origin: 'private.example' });
+
     const load = w.runtime.load.bind(w.runtime);
     w.runtime.load = async (...args) => {
       await load(...args);
+      w.observation.setMode(w.catalog.get(args[0])!.surfaceId, 'off', ui);
       w.tools.recheckCalls();
     };
     expect(await text(w.tools.call('navigate', { url: 'https://private.example/' }, agent(w.mine))), 'the answer').toBe('Opened https://private.example/ in new tab 1.');
     expect(w.runtime.loads.map((entry) => entry.url), 'the address loaded').toEqual(['https://private.example/']);
     const own = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/', 's1');
-    await expect(w.tools.call('navigate', { url: 'https://private.example/' }, agent(w.mine)), `tab ${own.tab}, which the call did not open`).rejects.toThrow(OFF);
+    w.observation.setMode(w.catalog.get(own.leafId)!.surfaceId, 'off', ui);
+    await expect(w.tools.call('navigate', { tabId: own.tab, url: 'https://private.example/' }, agent(w.mine))).rejects.toThrow(OFF);
   });
 });
 
@@ -1448,4 +1459,16 @@ it('checks denied hosts when a new tab finishes preparation', async () => {
   w.grants.allowNavigationForSession('s1', 'https://other.example');
   w.tree.subscribe(() => w.denied.add('https://other.example'));
   await expect(w.tools.call('navigate', { url: 'https://other.example/' }, agent(w.mine)), 'the new view checks immediately before loading').rejects.toThrow('Denied hosts');
+  expect(w.runtime.loads).toEqual([]);
+});
+
+it('checks observation at the runtime boundary before an existing tab loads', async () => {
+  const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+  const load = w.runtime.load.bind(w.runtime);
+  vi.spyOn(w.runtime, 'load').mockImplementation(async (...args) => {
+    w.observation.setMode(w.catalog.get(tab.leafId)!.surfaceId, 'off', ui);
+    await load(...args);
+  });
+  await expect(w.tools.call('navigate', { tabId: tab.tab, url: 'http://127.0.0.1:2/' }, agent(w.mine))).rejects.toMatchObject({ code: 'failed' });
+  expect(w.runtime.loads).toEqual([]);
 });

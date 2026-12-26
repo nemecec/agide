@@ -235,8 +235,8 @@ Migration plan:
 - The new modules start at version 1 in the same database file. The module graph of 0013 initializes tree, mcp, session, then inbox, then tasks, because of the foreign keys into `tree_nodes` and `inbox_items`.
 - Tree migration 2 and session migration 2 only add columns with defaults or NULL, so existing rows stay valid and milestone 1 data opens unchanged. A build from before this change refuses the migrated database (`schema is at version 2, this build knows up to 1`), which is the existing rule.
 - Folder scoping reuses the recursive walk of `SqliteTreeService.isWithin` (`UNION`, so a stored cycle ends): a folder's inbox is the items whose `folder_id` is the folder or a descendant; the root view has no folder filter and also shows top-level items.
-- An item takes the folder of its session at creation. When a session leaf moves (`tree.node_moved`), its open items move with it; done items keep their folder.
-- The project of a node is its nearest ancestor folder with `is_project = 1`, or its top-level folder when none is marked.
+- An item takes the folder containing its session leaf at creation; a missing leaf or a leaf at the top level gives the item no folder. When a session leaf moves (`tree.node_moved`), its open items move with it; done items keep their folder.
+- The project of a node is its nearest ancestor folder with `is_project = 1`, or its top-level folder when none is marked. An agent reads no project above its own folder: for it the search ends at that folder, also when it lists a folder below, and that folder is the project when none on the way is marked. It reads the name of a session only while the leaf of the session lies in its folder, so a done item has no session name for it after the leaf has left.
 - `node:sqlite` stays the driver (0013). The schema was checked by running every block above against `node:sqlite` in Node 22 on top of the milestone 1 tables.
 
 ### 3. Sources and the mapping to items
@@ -438,7 +438,7 @@ All agent text (messages, details, option labels, last assistant messages, tool 
 
 - When an item notifies: hook-made approval items notify on the `permission_prompt` Notification (the dialog is still open after a few seconds), and hook-made `Stop` items on the `idle_prompt` Notification (the user has not come back after about a minute), both only while the session is not in view. Items from agents, the app and the scheduler notify at creation. The policy of section 8 applies on top.
 - macOS notifications use Electron's `Notification` in the main process, behind a `Notifier` interface with a fake in tests. Title: profile name and project name. Body: the short message on one line. Clicking focuses the profile's window and opens the item's card.
-- The dock badge shows the profile's unread count: items in state `new` with urgency `normal` or `high`, across all folders. Low-urgency items do not count. A setting limits the badge to `input` and `approval`.
+- The dock badge shows the profile's unread count: items in state `new` with urgency `normal` or `high`, across all folders. Low-urgency items do not count. `inbox_list` returns this count to the user; an agent gets the count of the folder that it lists and of what lies below it. A setting limits the badge to `input` and `approval`.
 - The inbox service emits `inbox.unread_changed` with the count. The profile registry writer of 0017 (format in the profile design, 0022) subscribes and publishes the count, debounced to 500 ms. The count joins the profile name and colour, which 0017 already lets cross the profile boundary; no item text, project name or session name crosses (0017). The per-profile switches of 0017 apply: the badge can be off, and a profile can hide its count from other profiles. An isolated agent (0018) has no path to the registry.
 
 ### 11. Tests

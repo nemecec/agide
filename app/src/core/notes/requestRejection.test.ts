@@ -14,6 +14,7 @@ for (const Service of [InMemoryNoteService, SqliteNoteService]) {
       const db = openStore(':memory:');
       const tree = new SqliteTreeService(db);
       const folder = tree.createFolder({ titleSource: 'user', title: 'Home' });
+      tree.createLeaf({ titleSource: 'user', title: 'Caller', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
       const inbox = new SqliteInboxService(db, tree);
       const item = (message: string) => inbox.post({ folderId: folder.id, kind: 'approval', source: 'app', origin: 'access:request', message, textAuthor: 'app' }).item.id;
       const files = new InMemoryNoteFiles([]);

@@ -189,7 +189,7 @@ export class SqliteAccessBroker implements AccessBroker {
       const checked = this.require(requestId);
       if (checked.state !== 'pending') return checked;
       const performNow = live.calls.size > 0 || PERFORM_AT_DECISION.includes(record.action);
-      if (performNow && !(await this.perform(record, handler, expected ?? {}))) return this.require(requestId);
+      if (!(performNow ? await this.perform(record, handler, expected ?? {}) : this.passesScope(record))) return this.require(requestId);
       if (!this.finish(record, { state: 'allowed', scope })) return this.require(requestId);
       if (!this.disposed) {
         if (scope === 'always') handler.applyAlways?.(record.target);
@@ -463,8 +463,8 @@ export class SqliteAccessBroker implements AccessBroker {
     return live.performing;
   }
 
-  /** Runs the action after the scope check of the broker. Returns false when it refused: the request then ended `denied`. */
-  private async perform(record: AccessRequestRecord, handler: AccessActionHandler, expected: AccessExpected, folderId?: string): Promise<boolean> {
+  /** Runs the action after the scope check of the broker, in the folder of the item when none is given. Returns false when it refused: the request then ended `denied`. */
+  private async perform(record: AccessRequestRecord, handler: AccessActionHandler, expected: AccessExpected, folderId = this.options.inbox.get(record.requestId)?.folderId ?? undefined): Promise<boolean> {
     const live = this.live(record.requestId);
     try {
       this.checkScope(record, folderId);
@@ -482,6 +482,25 @@ export class SqliteAccessBroker implements AccessBroker {
     return true;
   }
 
+  /**
+   * The scope check of an allow whose action runs at the agent's `result`: "always" and a session grant take effect at the
+   * decision. Returns false when the target lies outside: the request then ended `denied`.
+   */
+  private passesScope(record: AccessRequestRecord): boolean {
+    try {
+      this.checkScope(record);
+      return true;
+    } catch (error) {
+      if (!(error instanceof AccessRefusal)) throw error;
+      this.deny(record, error.reason, error.message);
+      return false;
+    }
+  }
+
+  /**
+   * `currentFolderId` is the folder of the session that asks for the result. Without it the folder of the item counts: an open
+   * item follows the leaf of its session, and the item of a decided request does not.
+   */
   private checkScope(record: AccessRequestRecord, currentFolderId?: string): void {
     if (record.target.kind === 'session') {
       requireRelatedSession(this.options.related, record);

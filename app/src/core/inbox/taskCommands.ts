@@ -17,7 +17,7 @@ export interface TaskCommandDeps {
   readonly events?: { emit(event: TaskListEvent): void };
 }
 
-/** Reminders an agent may keep in its folder at one time; more are refused. */
+/** Reminders that may exist in the folder of an agent and below it when the agent creates one; more are refused. */
 export const AGENT_SCHEDULE_LIMIT = 20;
 
 const folderId = z.string().min(1).nullable().optional().describe('Folder id; an agent defaults to its own folder, the user to the top level');
@@ -36,17 +36,17 @@ const folderFor = (caller: Caller, requested: NodeId | null | undefined): NodeId
 
 /** `task_*` and `reminder_*` commands. Agents act inside their own folder. */
 export function registerTaskCommands(registry: CommandRegistry, { tasks, tree, onScheduleChanged, events }: TaskCommandDeps): () => void {
-  const scoped = (caller: Caller, id: NodeId | null): void => requireInScope(tree, caller, id);
+  const scoped = (caller: Caller, id: NodeId | null, object?: string): void => requireInScope(tree, caller, id, object);
   const taskInScope = (caller: Caller, id: string) => {
     const task = tasks.getTask(id);
     if (!task) throw new CommandError('not_found', `no task ${id}`);
-    scoped(caller, task.folderId);
+    scoped(caller, task.folderId, `task ${id}`);
     return task;
   };
   const scheduleInScope = (caller: Caller, id: string) => {
     const schedule = tasks.getSchedule(id);
     if (!schedule) throw new CommandError('not_found', `no reminder ${id}`);
-    scoped(caller, schedule.folderId);
+    scoped(caller, schedule.folderId, `reminder ${id}`);
     return schedule;
   };
   const ownScheduleInScope = (caller: Caller, id: string) => {
@@ -160,7 +160,7 @@ export function registerTaskCommands(registry: CommandRegistry, { tasks, tree, o
         const where = folderFor(caller, input.folderId);
         scoped(caller, where);
         if (input.linkNodeId !== undefined) scoped(caller, input.linkNodeId);
-        if (caller.kind === 'mcp' && tasks.listSchedules({ folderId: where }).length >= AGENT_SCHEDULE_LIMIT) {
+        if (caller.kind === 'mcp' && tasks.listSchedules({ folderId: caller.folderId }).length >= AGENT_SCHEDULE_LIMIT) {
           throw new CommandError('failed', `your folder already has ${AGENT_SCHEDULE_LIMIT} reminders; delete one with reminder_delete first`);
         }
         const schedule = guarded(() =>

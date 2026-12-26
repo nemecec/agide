@@ -104,7 +104,7 @@ it('puts a session at the top level in the folder of no agent, and in the reach 
   expect(await m.seen(m.folder.id), 'an agent of the first folder').toEqual({ get: 'out_of_scope', listed: false });
 });
 
-it('puts a session whose new folder could not be stored in the folder of no agent after a restart, until its leaf moves again', async () => {
+it('reaches a session whose new folder could not be stored through the folder of its leaf, before and after a restart', async () => {
   const m = await start();
   const other = m.tree.createFolder({ titleSource: 'user', title: 'B' });
   const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -115,16 +115,22 @@ it('puts a session whose new folder could not be stored in the folder of no agen
   });
   m.tree.move(m.leafId, { parentId: other.id });
   save.mockRestore();
+  expect(m.handle.folderOf(SESSION), 'the folder of the session before the restart').toBe(other.id);
   expect(await m.seen(m.folder.id), 'an agent of the folder it left, before the restart').toEqual({ get: 'out_of_scope', listed: false });
+  expect(await m.seen(other.id), 'an agent of the folder of its leaf, before the restart').toEqual({ get: 'answered', listed: true });
 
   const next = await m.restart();
   expect(next.handle.service.get(SESSION)?.folderId, 'the stored folder').toBe(m.folder.id);
-  expect(next.handle.folderOf(SESSION), 'the folder of the session').toBeUndefined();
+  expect(next.handle.folderOf(SESSION), 'the folder of the session').toBe(other.id);
   expect(await next.seen(m.folder.id), 'an agent of the folder it left').toEqual({ get: 'out_of_scope', listed: false });
-  expect(await next.seen(other.id), 'an agent of the folder that is not stored').toEqual({ get: 'out_of_scope', listed: false });
+  expect(await next.call('session_send_text', { sessionId: SESSION, text: 'hello' }, m.folder.id), 'a text of an agent of the folder it left').toMatchObject({ ok: false, error: { code: 'out_of_scope' } });
+  expect(await next.seen(other.id), 'an agent of the folder of its leaf').toEqual({ get: 'answered', listed: true });
   expect(await next.seen(), 'the user').toEqual({ get: 'answered', listed: true });
 
-  m.tree.move(m.leafId, { parentId: m.tree.createFolder({ titleSource: 'user', title: 'C' }).id });
+  m.tree.move(m.leafId, { parentId: null });
+  expect(next.handle.folderOf(SESSION), 'the folder of the session at the top level').toBeUndefined();
+  expect(await next.seen(m.folder.id), 'an agent of the stored folder while the leaf lies at the top level').toEqual({ get: 'out_of_scope', listed: false });
+  expect(await next.seen(other.id), 'an agent of the folder that the leaf left for the top level').toEqual({ get: 'out_of_scope', listed: false });
   m.tree.move(m.leafId, { parentId: other.id });
   expect(await next.seen(other.id), 'an agent of the folder after a move that is stored').toEqual({ get: 'answered', listed: true });
 });
