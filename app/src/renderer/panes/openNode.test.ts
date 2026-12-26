@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { installFakeApi, type FakeApi } from '../testing/fakeApi';
-import { keyboardAtOpening, openNode, takeKeyboard, watchKeyboard } from './openNode';
+import { keyboardAtClick, keyboardAtOpening, openNode, takeKeyboard, watchKeyboard } from './openNode';
 
 let fake: FakeApi;
 let stop: () => void;
@@ -103,6 +103,17 @@ it('leaves the keyboard in a field that got it before the app answered the reque
   field.focus();
   focusEvent('b');
   answers[0]!();
+  focusEvent('b');
+  open('b').ready();
+  expect(document.activeElement, 'the field has the keyboard').toBe(field);
+});
+
+it('leaves the keyboard in a field that got it while a command found the node of the click', () => {
+  row();
+  const keyboard = keyboardAtClick();
+  const field = add('input');
+  field.focus();
+  void openNode('b', keyboard);
   focusEvent('b');
   open('b').ready();
   expect(document.activeElement, 'the field has the keyboard').toBe(field);

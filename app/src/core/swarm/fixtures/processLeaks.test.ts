@@ -91,6 +91,24 @@ describe('a stand-in that its parent leaves behind', () => {
   });
 });
 
+/** The case of a parent that ended before the fake CLI read its pid: the fake then watches the process that adopted it, which runs on, as this test does. */
+it('ends the wait of a fake CLI for a file at its lifetime cap while the parent runs', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'until-cap-'));
+  const capMs = 1_500;
+  const env = { ...process.env, FAKE_CLAUDE_STATE: join(dir, 'state'), FAKE_CLAUDE_MAX_LIFETIME_MS: String(capMs) };
+  const fake = spawn(process.execPath, [FAKE_CLAUDE_STREAM, '--session-id', randomUUID()], { env, stdio: ['pipe', 'pipe', 'ignore'] });
+  onTestFinished(() => {
+    fake.kill('SIGKILL');
+    rmSync(dir, { recursive: true, force: true });
+  });
+  let output = '';
+  fake.stdout.setEncoding('utf8').on('data', (chunk: string) => (output += chunk));
+  const asked = Date.now();
+  fake.stdin.write(`${JSON.stringify({ type: 'user', message: { content: `/until ${join(dir, 'never')}\n/text went on` } })}\n`);
+  await eventually(() => output.includes('went on'), 'the fake CLI goes on without the file', 20_000);
+  expect(Date.now() - asked, 'it waited for the cap').toBeGreaterThanOrEqual(capMs);
+});
+
 describe('a test of the stream harness that fails or times out', () => {
   const started: { readonly dir: string; standIn: number; ranInBody: boolean }[] = [];
 

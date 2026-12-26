@@ -1,8 +1,8 @@
-import { api } from '../../api';
 import { useState } from 'react';
 import type { AssistantStateView } from '../../../core/assistant/types';
 import { Banner } from '../../ui/Banner';
 import { Button } from '../../ui/Button';
+import { keyboardAtClick, openNode } from '../openNode';
 import { openSetupStep } from '../setup/openSetupStep';
 import { callAssistant } from './assistantStore';
 import { statusText } from './assistantText';
@@ -12,10 +12,11 @@ export function AssistantProblem({ view, onStepShown, focusLeaf = false }: { vie
   const [problem, setProblem] = useState<string>();
   if (view.status !== 'signed_out' && view.status !== 'over_budget' && view.status !== 'blocked') return null;
   async function retry() {
+    const keyboard = keyboardAtClick();
     setBusy(true);
     setProblem(undefined);
     const result = await callAssistant<AssistantStateView>(view.state.enabled ? 'assistant_enable' : 'assistant_disable');
-    if (result.ok && result.value?.status === 'ready' && focusLeaf && view.state.enabled && result.value?.state.leafId) await api().invoke('ui_focus_node', { nodeId: result.value.state.leafId });
+    if (result.ok && result.value?.status === 'ready' && focusLeaf && view.state.enabled && result.value?.state.leafId) await openNode(result.value.state.leafId, keyboard);
     if (!result.ok) setProblem(result.message);
     setBusy(false);
   }

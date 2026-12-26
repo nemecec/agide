@@ -21,10 +21,10 @@ import type { SwarmModuleService } from './swarm';
 import { removeTrees } from '../../core/fixtures/tempTrees';
 
 /**
- * The first `lsof` of the process sweep waits `delayMs` when a test asks for it: the sweep runs `lsof` by its fixed path, so a test cannot put a slow one on the PATH.
+ * The first `lsof` is the one of the sweep at module start, and it waits for `held` when a test sets it: the sweep runs `lsof` by its fixed path, so a test cannot put its own on the PATH.
  * A system without `lsof` (a minimal Linux image) answers an empty listing, so that the sweep reads as clean and a base check can end green; a system that has it answers as `lsof` does.
  */
-const slowSweep = vi.hoisted(() => ({ delayMs: 0, used: false }));
+const lsof = vi.hoisted(() => ({ calls: 0, held: undefined as Promise<void> | undefined, release: (): void => undefined }));
 vi.mock('../../core/isolation/hostTools', async (importOriginal) => {
   const original = await importOriginal<typeof import('../../core/isolation/hostTools')>();
   const systemExecFile: typeof original.systemExecFile = (name, args, options, callback) => {
@@ -33,12 +33,9 @@ vi.mock('../../core/isolation/hostTools', async (importOriginal) => {
       return;
     }
     const answer = (): void => (existsSync(original.systemTool('lsof')) ? original.systemExecFile(name, args, options, callback) : callback(null, '', ''));
-    if (slowSweep.delayMs > 0 && !slowSweep.used) {
-      slowSweep.used = true;
-      setTimeout(answer, slowSweep.delayMs);
-      return;
-    }
-    answer();
+    lsof.calls += 1;
+    if (lsof.calls === 1 && lsof.held !== undefined) void lsof.held.then(answer);
+    else answer();
   };
   return { ...original, systemExecFile };
 });
@@ -51,7 +48,7 @@ const NO_CHECK = policySnapshot(reviewPolicySchema.parse({ version: 1 }), 'modul
 
 /** How long a wait may take. A wait ends at once when its condition holds, so only a condition that never holds takes this long: a loaded machine gets the time it needs. */
 const WAIT_MS = 30_000;
-vi.setConfig({ testTimeout: 4 * WAIT_MS });
+vi.setConfig({ testTimeout: 4 * WAIT_MS, hookTimeout: 2 * WAIT_MS });
 
 async function until<T>(read: () => T | false | undefined, what: string): Promise<T> {
   const deadline = Date.now() + WAIT_MS;
@@ -76,14 +73,15 @@ beforeEach(() => {
   process.env['AGIDE_SWARM_RUNTIME'] = 'fake';
   taskBase = mkdtempSync(join(tmpdir(), 'review-module-base-'));
   process.env['AGIDE_TASK_BASE'] = taskBase;
+  lsof.calls = 0;
 });
 afterEach(async () => {
   try {
+    lsof.release();
+    lsof.held = undefined;
     await app?.close();
     app = undefined;
     process.env = { ...saved };
-    slowSweep.delayMs = 0;
-    slowSweep.used = false;
   } finally {
     removeTrees(dir, taskBase);
   }
@@ -478,8 +476,7 @@ describe('review module in the real module graph', () => {
   });
 
   it('starts no check before the leftovers of a killed app are removed', async () => {
-    // The first `lsof` is slow, which is the one of the sweep at module start: it stays busy for longer than the swarm needs to reach its first check, and the sweep of the first run (the second call) is fast.
-    slowSweep.delayMs = 4_000;
+    lsof.held = new Promise((resolve) => (lsof.release = resolve));
     const leftover = join(taskBase, 'review-checks', DEFAULT_PROFILE_ID, 'sw1', 'chk_0123456789abcdef');
     mkdirSync(leftover, { recursive: true });
     const seen = join(taskBase, 'leftover-seen-by-the-check');
@@ -496,10 +493,14 @@ describe('review module in the real module graph', () => {
     git('commit', '-q', '-m', 'base');
     app = await startAppModules({ dataDir: dir });
     app.services.profile.store.updateSettings(app.services.profile.id, { permissions: { defaultMode: 'auto', network: { bashSandbox: true, allow: [], deny: [] }, trustAppCreatedFolders: false } } as never);
-    const started = (await invoke('swarm_start', { definition: { version: 1, goal: 'leftovers', repository: { path: repo, base: 'main' }, budget: { usdTotal: 2 }, agents: [{ name: 'worker', workspace: 'worktree', prompt: worksUntilEnded() }] } })) as { ok: boolean; value: { swarmId: string } };
-    const cwd = await until(() => app!.services.swarm.manager.status(started.value.swarmId, { kind: 'ui' }).agents[0]?.cwd, 'the worktree');
-    writeFileSync(join(cwd, 'b.ts'), 'export const work = 1;\n');
-    endAgents();
+    const states: string[] = [];
+    app.events.onAny((event) => event.type === 'review.base_changed' && states.push(event.state));
+    await invoke('swarm_start', { definition: { version: 1, goal: 'leftovers', repository: { path: repo, base: 'main' }, budget: { usdTotal: 2 }, agents: [{ name: 'worker', workspace: 'worktree', prompt: worksUntilEnded() }] } });
+    await until(() => states.includes('running'), 'the base check, which is the first check, to have its turn');
+    // A check looks for the processes of earlier runs before anything else, so a check that does not wait for the sweep calls `lsof` at once.
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    expect(lsof.calls, 'the check has not begun while the sweep of the start runs').toBe(1);
+    lsof.release();
     const leftoverAtTheCheck = await until(() => (existsSync(seen) && readFileSync(seen, 'utf8').trim()) || undefined, 'the first check to look for the leftover checkout');
     expect(leftoverAtTheCheck, 'the leftover checkout was gone when the first check started').toBe('absent');
   });
@@ -640,8 +641,8 @@ describe('review module in the real module graph', () => {
       };
       return { service, calls, accepted };
     };
-    const connected = async (capture: CaptureService) => {
-      app = await startAppModules({ dataDir: dir });
+    const connected = async (capture: CaptureService, options: { readonly dbPath?: string } = {}) => {
+      app = await startAppModules({ dataDir: dir, ...options });
       app.services.review.store.putPolicy(NO_CHECK);
       app.services.review.connect({ rules: new FakeRiskRules(), checks: new FakeCheckExecutor(), capture });
       return app;
@@ -808,6 +809,35 @@ describe('review module in the real module graph', () => {
       expect(alert.dedupeKey, 'one alert per swarm').toBe(`review:repo:${started.value.swarmId}`);
       expect(alert.message, 'the alert names the change').toContain('hooks');
       expect((alert.payload as { repoDifferenceHash?: string }).repoDifferenceHash, 'the alert carries the hash the accept needs').toBe(repoDifferenceHash([armed]));
+    });
+
+    it('stores the repository alert of a reviewer that was kept from starting before the app closes', async () => {
+      const armed = { id: 'repo.armed', subject: '', source: 'rule', evidence: { changed: ['hooks'] }, minRung: 'E', hard: true } as unknown as Reason;
+      const { service } = capturing({ captured: (given) => ({ kind: 'captured', changeset: captureFixture({ seed: 'stopped-late', swarmId: given.swarmId, policyHash: NO_CHECK.hash }) }) });
+      let comparisons = 0;
+      let answer!: () => void;
+      const held = new Promise<void>((resolve) => (answer = resolve));
+      // The first comparison keeps the reviewer from starting, the second one is for the alert.
+      const compareRepo = async (): Promise<readonly Reason[]> => {
+        comparisons += 1;
+        if (comparisons === 2) await held;
+        return [armed];
+      };
+      const dbPath = join(dir, 'app.db');
+      const running = await connected({ ...service, compareRepo }, { dbPath });
+      await invoke('swarm_start', { definition: definition(repository()) });
+      await until(() => comparisons === 2, 'the comparison for the alert');
+      const shutdown = vi.spyOn(running.services.review.manager, 'shutdown');
+      let reviewsEnded = false;
+      const closing = running.close();
+      await until(() => shutdown.mock.results[0] !== undefined, 'the end of the reviews to begin');
+      void (shutdown.mock.results[0]!.value as Promise<void>).then(() => (reviewsEnded = true));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(reviewsEnded, 'the app waits for the alert').toBe(false);
+      answer();
+      await closing;
+      app = await startAppModules({ dataDir: dir, dbPath });
+      expect(app.services.inbox.list({ kinds: ['alert'] }).map((item) => item.message), 'the alert is there at the next start').toEqual([expect.stringContaining('hooks')]);
     });
 
     it('removes the clones, the checkouts with their temporary directories and the settings files a killed app left behind when the module starts', async () => {

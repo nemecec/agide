@@ -1,8 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { heldTurn } from '../fixtures/heldTurn';
 import type { AgentLaunchSpec, AgentRuntime, RuntimeEvent } from './types';
 
 /** What the contract suite gets per test: a runtime and a working directory for its agents. */
@@ -102,9 +100,11 @@ export function describeAgentRuntimeContract(name: string, setup: () => Promise<
     });
 
     it('holds a message sent during a turn until the turn ends, so each message has its own result', async () => {
-      const spec = contractSpec(harness, '/sleep 150\n/text first');
+      const held = heldTurn();
+      const spec = contractSpec(harness, `${held.step}\n/text first`);
       await harness.runtime.launch(spec);
       harness.runtime.send(spec.sessionId, '/text second');
+      held.release();
       const results = await waitFor(spec.sessionId, 'result', 2);
       expect(
         results.map((event) => event.result.text),
@@ -114,12 +114,14 @@ export function describeAgentRuntimeContract(name: string, setup: () => Promise<
 
     it('reports no remaining work at a result with nothing queued, and remaining work when a message waits', async () => {
       const busyAtResult: boolean[] = [];
-      const spec = contractSpec(harness, '/sleep 100\n/text one');
+      const held = heldTurn();
+      const spec = contractSpec(harness, `${held.step}\n/text one`);
       harness.runtime.subscribe((event) => {
         if (event.type === 'result' && event.sessionId === spec.sessionId) busyAtResult.push(harness.runtime.isBusy(spec.sessionId));
       });
       await harness.runtime.launch(spec);
       harness.runtime.send(spec.sessionId, '/text two');
+      held.release();
       await waitFor(spec.sessionId, 'result', 2);
       expect(busyAtResult, 'busy at the first result, idle at the last').toEqual([true, false]);
     });
@@ -183,27 +185,20 @@ export function describeAgentRuntimeContract(name: string, setup: () => Promise<
       ]);
     });
 
-    /** A file in a directory of its own that does not exist yet. */
-    const fileToCome = (): string => {
-      const dir = mkdtempSync(join(tmpdir(), 'runtime-contract-'));
-      onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-      return join(dir, 'go on');
-    };
-
     it('holds a turn at an until step for as long as the file is missing, and goes on once it exists', async () => {
-      const file = fileToCome();
-      const spec = contractSpec(harness, `/until ${file}\n/text went on`);
+      const held = heldTurn();
+      const spec = contractSpec(harness, `${held.step}\n/text went on`);
       await harness.runtime.launch(spec);
       await waitFor(spec.sessionId, 'init');
       await new Promise((resolve) => setTimeout(resolve, 100));
       expect([harness.runtime.isBusy(spec.sessionId), of(spec.sessionId, 'result')], 'the turn waits for the file').toEqual([true, []]);
-      writeFileSync(file, '');
+      held.release();
       const [result] = await waitFor(spec.sessionId, 'result');
       expect(result?.result, 'the steps after the wait ran').toMatchObject({ subtype: 'success', text: 'went on', interrupted: false });
     });
 
     it('ends the wait of an until step at an interrupt, and the next message runs', async () => {
-      const spec = contractSpec(harness, `/until ${fileToCome()}\n/text never`);
+      const spec = contractSpec(harness, `${heldTurn().step}\n/text never`);
       await harness.runtime.launch(spec);
       await waitFor(spec.sessionId, 'init');
       await harness.runtime.interrupt(spec.sessionId);
@@ -214,9 +209,12 @@ export function describeAgentRuntimeContract(name: string, setup: () => Promise<
     });
 
     it('ends the process after the running turn when asked to end', async () => {
-      const spec = contractSpec(harness, '/sleep 100\n/text last');
+      const held = heldTurn();
+      const spec = contractSpec(harness, `${held.step}\n/text last`);
       await harness.runtime.launch(spec);
-      await harness.runtime.end(spec.sessionId);
+      const ending = harness.runtime.end(spec.sessionId);
+      held.release();
+      await ending;
       expect(of(spec.sessionId, 'result')[0]?.result.text, 'the turn finished first').toBe('last');
       expect(of(spec.sessionId, 'exited')[0], 'exit by the app').toMatchObject({ code: 0, byApp: true });
       expect(harness.runtime.isLive(spec.sessionId), 'no live process').toBe(false);

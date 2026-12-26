@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AGENT_TEXT_PREFIX } from '../../session/agentText';
 import type { SwarmDefinitionInput } from '../definition';
+import { heldTurn } from '../fixtures/heldTurn';
 import type { InMemoryAgentRuntime } from '../runtime/InMemoryAgentRuntime';
 import { RuntimeError } from '../runtime/types';
 import type { AgentRunState, SwarmCaller, SwarmManager, SwarmStatus } from '../types';
@@ -81,10 +82,11 @@ export function describeSwarmManagerContract(name: string, setup: () => Promise<
     });
 
     it('starts a later stage only after the earlier stage is done', async () => {
+      const held = heldTurn();
       const started = await h.manager.start(
         {
           definition: scratchSwarm([
-            { name: 'impl', prompt: '/sleep 80\n/text impl' },
+            { name: 'impl', prompt: `${held.step}\n/text impl` },
             { name: 'review', role: 'reviewer', stage: 1, prompt: '/text ok' },
           ]),
         },
@@ -98,6 +100,7 @@ export function describeSwarmManagerContract(name: string, setup: () => Promise<
         ['impl', 'running', undefined],
         ['review', 'queued', 'dependencies'],
       ]);
+      held.release();
       await until(started.swarmId, (s) => s.state === 'done', 'swarm done');
       const launches = h.runtime.launches.map((spec) => spec.title);
       expect(launches, 'launch order').toEqual(['impl', 'review']);
@@ -105,10 +108,11 @@ export function describeSwarmManagerContract(name: string, setup: () => Promise<
 
     it('queues agents at the cap and gives freed slots to the oldest swarm first', async () => {
       h.setCap(1);
+      const held = heldTurn();
       const first = await h.manager.start(
         {
           definition: scratchSwarm([
-            { name: 'a1', prompt: '/sleep 60\n/text a1' },
+            { name: 'a1', prompt: `${held.step}\n/text a1` },
             { name: 'a2', prompt: '/text a2' },
           ]),
         },
@@ -120,6 +124,7 @@ export function describeSwarmManagerContract(name: string, setup: () => Promise<
       expect(stateOf(h.manager.status(first.swarmId, UI), 'a2'), 'a2 waits for a slot').toBe('queued');
       expect(h.manager.status(first.swarmId, UI).agents[1]?.queuedFor, 'queued for the slot').toBe('slot');
       expect(stateOf(h.manager.status(second.swarmId, UI), 'b1'), 'the newer swarm waits too').toBe('queued');
+      held.release();
       await until(second.swarmId, (s) => s.state === 'done', 'second swarm done');
       expect(
         h.runtime.launches.map((spec) => spec.title),

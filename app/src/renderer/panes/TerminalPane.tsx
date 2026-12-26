@@ -7,7 +7,7 @@ import type { NodeId } from '../../core/tree/types';
 import { api } from '../api';
 import { currentTerminalOptions, followTheme } from '../theme/terminalOptions';
 import './TerminalPane.css';
-import { KEEP_KEYBOARD, keyboardAtOpening, keyboardForEvent, takeKeyboard } from './openNode';
+import { KEEP_KEYBOARD, keyboardAtClick, keyboardAtOpening, keyboardForEvent, openNode, takeKeyboard } from './openNode';
 import { AccessGrantsChip } from './session/AccessGrantsChip';
 import { ModeChip } from './session/ModeChip';
 import { SessionHeader } from './session/SessionHeader';
@@ -136,6 +136,7 @@ function SessionTerminal({ sessionId, nodeId }: { sessionId: string; nodeId: Nod
   }, [sessionId, keyboard]);
 
   const resume = async (useDefault = false) => {
+    const keyboardAtResume = keyboardAtClick();
     setResuming(true);
     setResumeError(undefined);
     setUnsentPrompt(undefined);
@@ -151,7 +152,7 @@ function SessionTerminal({ sessionId, nodeId }: { sessionId: string; nodeId: Nod
       // The status events of a failed launch come before this reply.
       if (!result.ok) throw new Error(result.error.message);
       const leafId = result.value?.leafId;
-      if (leafId !== undefined) void api().invoke('ui_focus_node', { nodeId: leafId });
+      if (leafId !== undefined) void openNode(leafId, keyboardAtResume);
     } catch (error) {
       setResumeError(error instanceof Error ? error.message : String(error));
     } finally {

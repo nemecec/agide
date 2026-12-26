@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { SwarmDefinitionInput } from '../definition';
+import { heldTurn } from '../fixtures/heldTurn';
 import type { SwarmCaller, SwarmStatus } from '../types';
 import type { PersistentSwarmManager } from './PersistentSwarmManager';
 import { createRig, makeRepo, type ManagerRig } from './testRig';
@@ -50,8 +51,8 @@ describe('worktrees of editing agents', () => {
     const swarm = await rig.manager.start(
       {
         definition: swarmOf([
-          { name: 'one', prompt: '/sleep 5000', owns: ['src/a.ts'] },
-          { name: 'two', prompt: '/sleep 5000', owns: ['src/b.ts'] },
+          { name: 'one', prompt: '/sleep 600000', owns: ['src/a.ts'] },
+          { name: 'two', prompt: '/sleep 600000', owns: ['src/b.ts'] },
         ]),
       },
       UI,
@@ -71,8 +72,8 @@ describe('worktrees of editing agents', () => {
       {
         definition: swarmOf(
           [
-            { name: 'one', prompt: '/sleep 5000', owns: ['src/a.ts'] },
-            { name: 'two', prompt: '/sleep 5000', owns: ['src/b.ts'] },
+            { name: 'one', prompt: '/sleep 600000', owns: ['src/a.ts'] },
+            { name: 'two', prompt: '/sleep 600000', owns: ['src/b.ts'] },
           ],
           { failurePolicy: 'continue' },
         ),
@@ -99,7 +100,7 @@ describe('worktrees of editing agents', () => {
   });
 
   it('keeps the worktree and its changes when an agent is stopped', async () => {
-    const swarm = await rig.manager.start({ definition: swarmOf([{ name: 'one', prompt: '/sleep 5000' }]) }, UI);
+    const swarm = await rig.manager.start({ definition: swarmOf([{ name: 'one', prompt: '/sleep 600000' }]) }, UI);
     const cwd = cwdOf(rig.manager.status(swarm.swarmId, UI), 'one');
     writeFileSync(join(cwd, 'work.txt'), 'unsaved work\n');
     await rig.manager.stop(swarm.swarmId, {}, UI);
@@ -117,7 +118,7 @@ describe('worktrees of editing agents', () => {
       message: expect.stringContaining('repository.path'),
     });
     const known = rig.restart({ knownRepositories: () => [repo.dir] });
-    const started = await known.start({ definition: swarmOf([{ name: 'one', prompt: '/sleep 5000' }]) }, caller);
+    const started = await known.start({ definition: swarmOf([{ name: 'one', prompt: '/sleep 600000' }]) }, caller);
     expect(started.agents[0]?.branch, 'a known repository starts').toBeDefined();
   });
 
@@ -140,16 +141,18 @@ describe('worktrees of editing agents', () => {
 });
 
 describe('readonly reviewers and merge previews', () => {
-  const reviewSwarm = (reviewerPrompt: string, impl: string[] = ['src/a.ts']) =>
+  const reviewSwarm = (implPrompt: string, reviewerPrompt: string) =>
     swarmOf([
-      { name: 'impl', prompt: '/sleep 250', owns: impl },
+      { name: 'impl', prompt: implPrompt, owns: ['src/a.ts'] },
       { name: 'review', role: 'reviewer', stage: 1, workspace: 'readonly', prompt: reviewerPrompt },
     ]);
 
   it('starts the reviewer in a detached preview that holds the earlier changes and removes it when the swarm ends', async () => {
-    const swarm = await rig.manager.start({ definition: reviewSwarm('/sleep 5000') }, UI);
+    const held = heldTurn();
+    const swarm = await rig.manager.start({ definition: reviewSwarm(held.step, '/sleep 600000') }, UI);
     const impl = cwdOf(rig.manager.status(swarm.swarmId, UI), 'impl');
     writeFileSync(join(impl, 'src/a.ts'), 'export const a = 99;\n');
+    held.release();
     const running = await until(
       rig.manager,
       swarm.swarmId,
@@ -170,7 +173,8 @@ describe('readonly reviewers and merge previews', () => {
   });
 
   it('warns when a readonly agent changed files, and stores the change as a patch', async () => {
-    const swarm = await rig.manager.start({ definition: reviewSwarm('/sleep 250') }, UI);
+    const held = heldTurn();
+    const swarm = await rig.manager.start({ definition: reviewSwarm('/text done', held.step) }, UI);
     const running = await until(
       rig.manager,
       swarm.swarmId,
@@ -178,6 +182,7 @@ describe('readonly reviewers and merge previews', () => {
       'reviewer running',
     );
     writeFileSync(join(cwdOf(running, 'review'), 'sneaky.txt'), 'edit\n');
+    held.release();
     await until(rig.manager, swarm.swarmId, (s) => s.state === 'done', 'done');
     await rig.manager.results(swarm.swarmId, {}, UI);
     expect(rig.manager.status(swarm.swarmId, UI).warnings.join(' '), 'a warning names the agent').toContain('review changed files in a readonly workspace');
@@ -186,11 +191,12 @@ describe('readonly reviewers and merge previews', () => {
   });
 
   it('names the agent and files of a patch that does not apply and hands the patch to the reviewer', async () => {
+    const held = heldTurn();
     const swarm = await rig.manager.start(
       {
         definition: swarmOf([
-          { name: 'one', prompt: '/sleep 300', owns: ['src/a.ts'] },
-          { name: 'two', prompt: '/sleep 300', owns: ['src/b.ts'] },
+          { name: 'one', prompt: held.step, owns: ['src/a.ts'] },
+          { name: 'two', prompt: held.step, owns: ['src/b.ts'] },
           { name: 'review', role: 'reviewer', stage: 1, workspace: 'readonly', prompt: '/text reviewed' },
         ]),
       },
@@ -199,6 +205,7 @@ describe('readonly reviewers and merge previews', () => {
     const status = rig.manager.status(swarm.swarmId, UI);
     writeFileSync(join(cwdOf(status, 'one'), 'src/a.ts'), 'export const a = 10;\n');
     writeFileSync(join(cwdOf(status, 'two'), 'src/a.ts'), 'export const a = 20;\n');
+    held.release();
     await until(rig.manager, swarm.swarmId, (s) => s.state === 'done', 'done');
     const [, , review] = (await rig.manager.results(swarm.swarmId, {}, UI)).agents;
     expect(review!.conflict, 'the conflict names the second agent').toContain('two: src/a.ts');
@@ -215,7 +222,7 @@ describe('removing a swarm', () => {
   };
 
   it('lists each worktree with its state and branch', async () => {
-    const swarm = await rig.manager.start({ definition: swarmOf([{ name: 'one', prompt: '/sleep 5000' }]) }, UI);
+    const swarm = await rig.manager.start({ definition: swarmOf([{ name: 'one', prompt: '/sleep 600000' }]) }, UI);
     const cwd = cwdOf(rig.manager.status(swarm.swarmId, UI), 'one');
     await rig.manager.stop(swarm.swarmId, {}, UI);
     expect(await rig.manager.removalPlan(swarm.swarmId), 'a clean worktree').toEqual([
@@ -228,7 +235,7 @@ describe('removing a swarm', () => {
   });
 
   it('refuses to remove a swarm that still runs, or for anyone but the user', async () => {
-    const swarm = await rig.manager.start({ definition: swarmOf([{ name: 'one', prompt: '/sleep 5000' }]) }, UI);
+    const swarm = await rig.manager.start({ definition: swarmOf([{ name: 'one', prompt: '/sleep 600000' }]) }, UI);
     await expect(rig.manager.remove(swarm.swarmId, {}, UI), 'a running swarm').rejects.toMatchObject({ code: 'refused', message: expect.stringContaining('stop') });
     await expect(rig.manager.remove(swarm.swarmId, {}, { kind: 'session', sessionId: 's', folderId: 'f', depth: 0, permissionMode: 'auto' }), 'a session').rejects.toMatchObject({
       code: 'refused',
@@ -236,7 +243,7 @@ describe('removing a swarm', () => {
   });
 
   it('stores a patch of uncommitted work before it forces a worktree away, then deletes the swarm', async () => {
-    const swarm = await rig.manager.start({ definition: swarmOf([{ name: 'one', prompt: '/sleep 5000' }]) }, UI);
+    const swarm = await rig.manager.start({ definition: swarmOf([{ name: 'one', prompt: '/sleep 600000' }]) }, UI);
     const cwd = cwdOf(rig.manager.status(swarm.swarmId, UI), 'one');
     await rig.manager.stop(swarm.swarmId, {}, UI);
     writeFileSync(join(cwd, 'late.txt'), 'written after the end\n');
@@ -250,7 +257,7 @@ describe('removing a swarm', () => {
   });
 
   it('keeps the swarm and the worktree when the patch cannot be stored', async () => {
-    const swarm = await rig.manager.start({ definition: swarmOf([{ name: 'one', prompt: '/sleep 5000' }]) }, UI);
+    const swarm = await rig.manager.start({ definition: swarmOf([{ name: 'one', prompt: '/sleep 600000' }]) }, UI);
     const cwd = cwdOf(rig.manager.status(swarm.swarmId, UI), 'one');
     await rig.manager.stop(swarm.swarmId, {}, UI);
     writeFileSync(join(cwd, 'precious.txt'), 'keep me\n');
@@ -263,7 +270,7 @@ describe('removing a swarm', () => {
 
   it('deletes a merged branch, keeps an unmerged one, and deletes it when the user ticks it', async () => {
     const make = async (name: string, commit: boolean) => {
-      const swarm = await rig.manager.start({ definition: swarmOf([{ name, prompt: '/sleep 5000' }]) }, UI);
+      const swarm = await rig.manager.start({ definition: swarmOf([{ name, prompt: '/sleep 600000' }]) }, UI);
       const status = rig.manager.status(swarm.swarmId, UI);
       if (commit) {
         const cwd = cwdOf(status, name);
@@ -299,7 +306,7 @@ describe('removing a swarm', () => {
   });
 
   it('does not lose the collection when the worktree directory was removed before the agent ended', async () => {
-    const swarm = await rig.manager.start({ definition: swarmOf([{ name: 'one', prompt: '/sleep 5000' }]) }, UI);
+    const swarm = await rig.manager.start({ definition: swarmOf([{ name: 'one', prompt: '/sleep 600000' }]) }, UI);
     const cwd = cwdOf(rig.manager.status(swarm.swarmId, UI), 'one');
     rmSync(cwd, { recursive: true, force: true });
     await rig.manager.stop(swarm.swarmId, {}, UI);

@@ -226,7 +226,7 @@ export function describeReviewManagerContract(name: string, setup: () => Promise
       let request: ReviewRunRequest | undefined;
       h.setReviewer((given) => {
         request = given;
-        return '/sleep 2000';
+        return '/sleep 600000';
       });
       const unit = capture('scope', { policyHash: NO_CHECK.hash });
       await h.manager.submit(unit);
@@ -246,7 +246,7 @@ export function describeReviewManagerContract(name: string, setup: () => Promise
       const sessions: string[] = [];
       h.setReviewer((given) => {
         sessions.push(given.sessionId);
-        return sessions.length === 1 ? '/text no report' : '/sleep 2000';
+        return sessions.length === 1 ? '/text no report' : '/sleep 600000';
       });
       const unit = capture('ended-run', { policyHash: NO_CHECK.hash });
       await h.manager.submit(unit);
@@ -296,7 +296,7 @@ export function describeReviewManagerContract(name: string, setup: () => Promise
       let request: ReviewRunRequest | undefined;
       h.setReviewer((given) => {
         request = given;
-        return '/sleep 2000';
+        return '/sleep 600000';
       });
       const unit = capture('anchors', { policyHash: NO_CHECK.hash });
       await h.manager.submit(unit);

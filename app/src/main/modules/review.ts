@@ -167,7 +167,7 @@ export function init(
     sendBack: new SwarmSendBack(swarm.manager),
     merger: new GitMerger(() => process.env),
     repo,
-    repositoryStopped: (swarmId) => void repositoryAlert(swarmId),
+    repositoryStopped: (swarmId) => repositoryAlert(swarmId),
     userEdits,
     blobs: new GitBlobReader({ repoPathOf: (swarmId) => facts.swarm(swarmId)?.repository?.path }),
     symbolOf: enclosingSymbol,

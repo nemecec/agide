@@ -200,7 +200,7 @@ export function describeReviewDecisionContract(name: string, setup: () => Promis
 
     it('does not accept a rung A changeset on its own when no check passed', async () => {
       const unit = capture('no-check', { policyHash: RUNG_A_WITHOUT_CHECK.hash });
-      h.setReviewer(() => '/sleep 2000');
+      h.setReviewer(() => '/sleep 600000');
       await h.manager.submit(unit);
       const started = await reach(unit.id, 'in_review');
       expect(started.rung, 'nothing raised the rung').toBe('A');

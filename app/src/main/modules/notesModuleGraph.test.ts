@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AccessCallResult } from '../../core/access/index';
 import type { Caller } from '../../core/commands/index';
 import { knowSession, startAppModules, type AppModules } from '../appForTests';
-import { codeOf, connectAgent, folderOf, ui } from './notesTestKit';
+import { codeOf, connectAgent, folderOf, openCard, ui } from './notesTestKit';
 import { removeTrees } from '../../core/fixtures/tempTrees';
 
 /**
@@ -177,12 +177,11 @@ describe('notes and mounts wired together', () => {
     const doomedId = doomed.ok ? (doomed.value as { id: string }).id : '';
     running.services.notes.create({ folderId: doomedId, body: '# Plan' }, ui);
     const removal = running.commands.invoke('ui_remove_node', { nodeId: doomedId }, { kind: 'mcp', sessionId: 's1', folderId: folder });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const card = running.services.inbox.list({ kinds: ['approval'] }).find((item) => item.origin === 'access:request' && (item.payload as { action?: string } | undefined)?.action === 'note.remove');
-    expect(card, 'the removal of notes waits on a card').toBeDefined();
-    await running.services.access.decide(card?.id ?? '', { allow: 'once' });
+    const card = await openCard(running);
+    expect([card.origin, (card.payload as { action?: string } | undefined)?.action], 'the removal of notes waits on a card').toEqual(['access:request', 'note.remove']);
+    await running.services.access.decide(card.id, { allow: 'once' });
     expect((await removal).ok, 'the folder is removed on the allow').toBe(true);
-    const listed = await running.commands.invoke('note_recovery_list', { requestId: card?.id }, ui);
+    const listed = await running.commands.invoke('note_recovery_list', { requestId: card.id }, ui);
     const copies = listed.ok ? (listed.value as { copies?: { id: string; title: string }[] }).copies ?? (listed.value as { id: string; title: string }[]) : [];
     expect(copies.map((copy) => copy.title), 'the card finds the copy of the removed note').toEqual(['Plan']);
     const restored = await running.commands.invoke('note_restore', { recoveryId: copies[0]?.id }, ui);

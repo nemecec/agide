@@ -11,7 +11,8 @@
 //   /text <words>, /tool <name> <json>, /cost <usd>, /sleep <ms>, /until <file>, /fail <terminal reason>, /exit <code>,
 //   /write <file> <text>, /report <json> and /background <json list>. A message without steps gets the reply
 //   "echo: <message>".
-// - /until <file> also ends when the parent process is gone: nobody is left to create the file.
+// - /until <file> also ends when the parent process is gone, since nobody is left to create the file, and at the latest at
+//   the lifetime cap: a parent that ended before this process read its pid is not seen as gone.
 // - /report <json> calls the tool report_review of the app MCP server named by --mcp-config (a file path or JSON) or
 //   $FAKE_CLAUDE_MCP_CONFIG, shows the call and its result in the stream like the CLI does, and adds the tool
 //   name mcp__app__report_review to the tools of system/init. A server that is not listed answers the call with an error result.
@@ -28,7 +29,8 @@
 // - $FAKE_CLAUDE_NOISE=1 adds a line of an unknown event type and a line that is not JSON before each assistant message.
 // - $FAKE_CLAUDE_STUBBORN=1 ignores SIGTERM and does not end when stdin closes, so only SIGKILL stops it.
 // - $FAKE_CLAUDE_IGNORE_STDIN_CLOSE=1 stays alive when stdin closes, but ends on SIGTERM.
-//   Both modes end by themselves when the parent process is gone, and at the latest at the lifetime cap of standIn.mjs.
+//   Both modes end by themselves when the parent process is gone, and at the latest at the lifetime cap.
+// - $FAKE_CLAUDE_MAX_LIFETIME_MS=<ms> sets the lifetime cap; without it the cap of standIn.mjs holds.
 // - $FAKE_CLAUDE_CHILD_PID_FILE=<file> starts a stand-in (standIn.mjs) in the same process group and writes its pid
 //   there. The stand-in ends when the process of $FAKE_CLAUDE_CHILD_WATCH_PID (default: this process) is gone.
 import { randomUUID } from 'node:crypto';
@@ -36,7 +38,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { endWithParent, processRuns, spawnStandIn } from './standIn.mjs';
+import { endWithParent, processRuns, spawnStandIn, STAND_IN_MAX_LIFETIME_MS } from './standIn.mjs';
 
 const args = process.argv.slice(2);
 const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
@@ -54,6 +56,7 @@ const maxBudget = flag('--max-budget-usd') === undefined ? Infinity : Number(fla
 const COST_PER_MESSAGE = 0.001;
 const UNTIL_POLL_MS = 10;
 const parentPid = process.ppid;
+const maxLifetimeMs = Number(process.env.FAKE_CLAUDE_MAX_LIFETIME_MS ?? STAND_IN_MAX_LIFETIME_MS);
 
 if (process.env.FAKE_CLAUDE_RECORD) {
   appendFileSync(
@@ -95,7 +98,7 @@ if (resumed && !existsSync(marker)) {
 writeFileSync(marker, '');
 
 if (stubborn) process.on('SIGTERM', () => undefined);
-if (ignoreStdinClose) endWithParent(parentPid);
+if (ignoreStdinClose) endWithParent(parentPid, maxLifetimeMs);
 if (process.env.FAKE_CLAUDE_CHILD_PID_FILE) {
   const child = spawnStandIn({ parentPid: Number(process.env.FAKE_CLAUDE_CHILD_WATCH_PID ?? process.pid) });
   writeFileSync(process.env.FAKE_CLAUDE_CHILD_PID_FILE, String(child.pid));
@@ -416,7 +419,8 @@ async function turn(text) {
       await wait(step.ms);
     } else if (step.kind === 'until') {
       const file = resolve(process.cwd(), step.file);
-      while (!state.aborted && !existsSync(file) && processRuns(parentPid)) await wait(UNTIL_POLL_MS);
+      const end = Date.now() + maxLifetimeMs;
+      while (!state.aborted && !existsSync(file) && processRuns(parentPid) && Date.now() < end) await wait(UNTIL_POLL_MS);
     } else if (step.kind === 'fail') {
       if (costSet !== undefined) costUsd = costSet;
       result({

@@ -6,6 +6,7 @@ import { AGENT_TEXT_PREFIX } from '../../session/agentText';
 import type { PermissionMode } from '../../session/types';
 import { DEFAULT_SWARM_SETTINGS } from '../settings';
 import { SWARM_APPROVAL_ORIGIN, type SwarmApprovalPayload, type SwarmCaller, type SwarmStatus } from '../types';
+import { heldTurn } from '../fixtures/heldTurn';
 import type { PersistentSwarmManager } from './PersistentSwarmManager';
 import { scratchSwarm } from './swarmManagerContract';
 import { createRig, type ManagerRig } from './testRig';
@@ -40,10 +41,11 @@ describe('cap and queue', () => {
 
   it('never runs more agents than the cap, in any swarm, and starts the next one when a slot frees', async () => {
     rig.cap = 2;
+    const held = heldTurn();
     const swarm = await rig.manager.start(
       {
         definition: scratchSwarm(
-          [1, 2, 3, 4].map((n) => ({ name: `w${n}`, prompt: '/sleep 80\n/text ok' })),
+          [1, 2, 3, 4].map((n) => ({ name: `w${n}`, prompt: `${held.step}\n/text ok` })),
           { budget: { usdTotal: 10, usdPerAgent: 1 } },
         ),
       },
@@ -53,20 +55,22 @@ describe('cap and queue', () => {
     expect(early.agents.filter((agent) => agent.state === 'running').length, 'two run at once at a cap of two').toBe(2);
     expect(early.agents.filter((agent) => agent.queuedFor === 'slot').length, 'the others wait for a slot, they do not fail').toBe(2);
     let peak = 0;
-    const watch = setInterval(() => (peak = Math.max(peak, rig.manager.status(swarm.swarmId, UI).agents.filter((agent) => agent.state === 'running').length)), 2);
+    const stopWatching = rig.manager.subscribe(() => (peak = Math.max(peak, rig.manager.status(swarm.swarmId, UI).agents.filter((agent) => agent.state === 'running').length)));
+    held.release();
     await until(rig.manager, swarm.swarmId, (status) => status.state === 'done', 'swarm done');
-    clearInterval(watch);
-    expect(peak, 'the cap held for the whole run').toBeLessThanOrEqual(2);
+    stopWatching();
+    expect(peak, 'the cap held for the whole run').toBe(2);
   });
 
   it('counts app-started processes outside the swarms against the cap', async () => {
     rig.cap = 2;
     let others = 1;
+    const held = heldTurn();
     const withOthers = rig.restart({ otherLive: () => others });
     const swarm = await withOthers.start(
       {
         definition: scratchSwarm([
-          { name: 'a', prompt: '/sleep 80' },
+          { name: 'a', prompt: held.step },
           { name: 'b', prompt: '/text b' },
         ]),
       },
@@ -77,6 +81,7 @@ describe('cap and queue', () => {
       'one slot is held by a task an agent started',
     ).toEqual(['running', 'queued']);
     others = 0;
+    held.release();
     await until(withOthers, swarm.swarmId, (status) => status.state === 'done', 'swarm done once the slot frees');
   });
 
@@ -196,12 +201,13 @@ describe('budgets', () => {
   });
 
   it('reserves each agent its budget, passes the reservation to the launch and queues the agent the total cannot cover', async () => {
+    const held = heldTurn();
     const swarm = await rig.manager.start(
       {
         definition: scratchSwarm(
           [
-            { name: 'a', prompt: '/sleep 80' },
-            { name: 'b', prompt: '/sleep 80' },
+            { name: 'a', prompt: held.step },
+            { name: 'b', prompt: held.step },
             { name: 'c', prompt: '/text c' },
           ],
           { budget: { usdTotal: 0.82, usdPerAgent: 0.4 } },
@@ -220,6 +226,7 @@ describe('budgets', () => {
     expect(rig.runtime.launches[2]?.maxBudgetUsd, 'c is not launched yet').toBeUndefined();
     expect(spec(status, 'c'), 'c waits for budget, not for a slot').toMatchObject({ state: 'queued', queuedFor: 'budget' });
     expect(status.budget, 'the reservations show in the swarm budget').toMatchObject({ reservedUsd: 0.8, remainingUsd: expect.closeTo(0.02, 5) });
+    held.release();
     await until(rig.manager, swarm.swarmId, (s) => s.state === 'done', 'swarm done');
     expect(rig.runtime.launches[2]?.maxBudgetUsd, 'c gets its full 0.40 once the others released their reservations').toBeCloseTo(0.4, 2);
   });
@@ -259,11 +266,12 @@ describe('budgets', () => {
   });
 
   it('stops the swarm at its total: the agent over its own budget fails, the other is stopped, an alert says why', async () => {
+    const held = heldTurn();
     const swarm = await rig.manager.start(
       {
         definition: scratchSwarm(
           [
-            { name: 'spender', prompt: '/sleep 40\n/cost 1\n/text spent', budget: { usd: 0.6 } },
+            { name: 'spender', prompt: `${held.step}\n/cost 1\n/text spent`, budget: { usd: 0.6 } },
             { name: 'bystander', prompt: '/sleep 5000', budget: { usd: 0.4 } },
           ],
           { budget: { usdTotal: 1 } },
@@ -271,6 +279,7 @@ describe('budgets', () => {
       },
       UI,
     );
+    held.release();
     const status = await until(rig.manager, swarm.swarmId, (s) => s.state === 'stopped' && s.agents.every((agent) => agent.state !== 'running'), 'swarm stopped');
     expect(status.stopReason, 'stopped by the swarm budget').toBe('swarm-budget');
     expect(
@@ -309,11 +318,12 @@ describe('stages and failure policies', () => {
   });
 
   it('starts agents of one stage in parallel and the next stage after all of them are done', async () => {
+    const held = heldTurn();
     const swarm = await rig.manager.start(
       {
         definition: scratchSwarm([
-          { name: 'a', prompt: '/sleep 50' },
-          { name: 'b', prompt: '/sleep 30' },
+          { name: 'a', prompt: held.step },
+          { name: 'b', prompt: held.step },
           { name: 'c', stage: 1, prompt: '/text c' },
           { name: 'd', stage: 1, dependsOn: ['a'], prompt: '/text d' },
         ]),
@@ -324,6 +334,7 @@ describe('stages and failure policies', () => {
       rig.manager.status(swarm.swarmId, UI).agents.map((agent) => agent.state),
       'a and b run together',
     ).toEqual(['running', 'running', 'queued', 'queued']);
+    held.release();
     await until(rig.manager, swarm.swarmId, (s) => s.state === 'done', 'swarm done');
     expect(
       rig.runtime.launches
@@ -624,8 +635,10 @@ describe('steering', () => {
   });
 
   it('queues a message during a turn so it starts its own turn after the result', async () => {
-    const swarm = await rig.manager.start({ definition: scratchSwarm([{ name: 'w', prompt: '/sleep 60\n/text one' }]) }, UI);
+    const held = heldTurn();
+    const swarm = await rig.manager.start({ definition: scratchSwarm([{ name: 'w', prompt: `${held.step}\n/text one` }]) }, UI);
     await rig.manager.send(swarm.swarmId, { agent: 'w', message: '/text two' }, UI);
+    held.release();
     const status = await until(rig.manager, swarm.swarmId, (s) => s.state === 'done', 'done');
     expect(status.agents[0]!.turns, 'two turns ran').toBe(2);
     expect((await rig.manager.results(swarm.swarmId, {}, UI)).agents[0]?.text, 'the queued turn ended it').toBe('two');

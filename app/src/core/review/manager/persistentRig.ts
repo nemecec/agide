@@ -35,6 +35,7 @@ export function persistentRig(
     readonly clock?: () => string;
     readonly folderId?: string;
     readonly repo?: InMemoryReviewManagerDeps['repo'];
+    readonly repositoryStopped?: InMemoryReviewManagerDeps['repositoryStopped'];
     /** The text of blobs and the symbol rule that the manager takes for threads. */
     readonly blobs?: BlobReader;
     readonly symbolOf?: SymbolFinder;
@@ -64,7 +65,7 @@ export function persistentRig(
   const rules = new FakeRiskRules();
   const sendBack = new FakeSendBackChannel();
   const merger = new FakeMerger();
-  manager = new PersistentReviewManager({ store, facts, rules, checks, reviewer, budget: options.budget ?? new FakeReviewBudget(10), sendBack, merger, ...(options.clock === undefined ? {} : { clock: options.clock }), ...(options.repo === undefined ? {} : { repo: options.repo }), ...(options.blobs === undefined ? {} : { blobs: options.blobs }), ...(options.symbolOf === undefined ? {} : { symbolOf: options.symbolOf }), ...(options.bases === undefined ? {} : { bases: options.bases }) });
+  manager = new PersistentReviewManager({ store, facts, rules, checks, reviewer, budget: options.budget ?? new FakeReviewBudget(10), sendBack, merger, ...(options.clock === undefined ? {} : { clock: options.clock }), ...(options.repo === undefined ? {} : { repo: options.repo }), ...(options.repositoryStopped === undefined ? {} : { repositoryStopped: options.repositoryStopped }), ...(options.blobs === undefined ? {} : { blobs: options.blobs }), ...(options.symbolOf === undefined ? {} : { symbolOf: options.symbolOf }), ...(options.bases === undefined ? {} : { bases: options.bases }) });
   return {
     manager,
     store,

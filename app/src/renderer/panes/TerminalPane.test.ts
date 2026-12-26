@@ -263,6 +263,32 @@ it('focuses the leaf returned by Resume', async () => {
   await act(async () => rendered!.container.querySelector('button')!.click());
   expect(calls('ui_focus_node'), 'fresh leaf focused').toEqual([{ nodeId: 'fresh' }]);
 });
+it('leaves the keyboard in a field that got it before Resume was answered', async () => {
+  let answer: (value: unknown) => void = () => {};
+  fake = installFakeApi({
+    session_read_output: { session: session('exited'), data: '' },
+    session_resize: {},
+    session_resume: () => new Promise((resolve) => (answer = resolve)),
+    ui_focus_node: () => fake.emit({ type: 'ui.focus_node', nodeId: 'fresh' }),
+  });
+  const stop = watchKeyboard();
+  const field = document.createElement('input');
+  document.body.append(field);
+  try {
+    rendered = await render(createElement(TerminalPane, { sessionId: 's1', nodeId: 'old' }));
+    const button = rendered.container.querySelector('button')!;
+    button.focus();
+    await act(async () => button.click());
+    field.focus();
+    await act(async () => answer({ leafId: 'fresh' }));
+    await rendered.rerender(createElement(TerminalPane, { sessionId: 's2', nodeId: 'fresh' }));
+    await flush();
+    expect([terminals.length, terminals[1]?.focused], 'the terminal of the fresh leaf does not ask for the keyboard').toEqual([2, 0]);
+  } finally {
+    stop();
+    field.remove();
+  }
+});
 it('shows the paste instruction only for the assistant session', async () => {
   const { DEFAULT_ASSISTANT_SETTINGS } = await import('../../core/assistant/types');
   fake = installFakeApi({ session_read_output: { session: session('idle'), data: '' }, assistant_state: { offered: true, status: 'ready', unreadable: false, unretired: [], state: { enabled: true, settings: DEFAULT_ASSISTANT_SETTINGS, sessionId: 's1' } } });

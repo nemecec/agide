@@ -25,9 +25,12 @@ const requests = new Set<Opening>();
 /** The latest opening through `ui_focus_node`. */
 let opened: Opening | undefined;
 
+/** The element that has the keyboard at a click whose node is known only after a command: `openNode` takes it. */
+export const keyboardAtClick = (): Element | null => latest;
+
 /** Opens a node for the user. The answer takes a while, and the user can go on to type elsewhere before its pane shows. */
-export function openNode(nodeId: NodeId): Promise<CommandResult> {
-  const request: Opening = { nodeId, keyboard: latest };
+export function openNode(nodeId: NodeId, keyboard: Element | null = latest): Promise<CommandResult> {
+  const request: Opening = { nodeId, keyboard };
   requests.add(request);
   return api().invoke('ui_focus_node', { nodeId }).finally(() => requests.delete(request));
 }

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { removeTrees } from '../../fixtures/tempTrees';
+import { heldTurn } from '../fixtures/heldTurn';
 import { FAKE_CLAUDE_SCRIPT, streamHarness, type StreamHarness, type StreamHarnessOptions } from '../fixtures/streamHarness';
 import type { NdjsonItem } from './ndjson';
 import { contractSpec } from './agentRuntimeContract';
@@ -321,10 +322,12 @@ describe('the control channel', () => {
 
   it('refuses a message once the process was asked to end', async () => {
     const h = await start();
-    const spec = contractSpec(h, '/sleep 200\n/text last');
+    const held = heldTurn();
+    const spec = contractSpec(h, `${held.step}\n/text last`);
     await h.runtime.launch(spec);
     const ended = h.runtime.end(spec.sessionId);
     h.runtime.send(spec.sessionId, '/text queued before the end closes stdin');
+    held.release();
     await ended;
     expect(h.runtime.isLive(spec.sessionId), 'no process').toBe(false);
     expect(() => h.runtime.send(spec.sessionId, 'again'), 'refused').toThrow(expect.objectContaining({ code: 'not_running' }));

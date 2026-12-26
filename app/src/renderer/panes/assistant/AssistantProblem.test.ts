@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { DEFAULT_ASSISTANT_SETTINGS, type AssistantStateView } from '../../../core/assistant/types';
 import { installFakeApi } from '../../testing/fakeApi';
 import { render, type Rendered } from '../../testing/render';
+import { keyboardAtOpening, watchKeyboard } from '../openNode';
 import { AssistantProblem } from './AssistantProblem';
 const view: AssistantStateView = { offered: true, state: { enabled: true, settings: DEFAULT_ASSISTANT_SETTINGS }, status: 'signed_out', unreadable: false, unretired: [] };
 let rendered: Rendered;
@@ -49,6 +50,26 @@ it('retries a failed turn off without enabling', async () => {
   await act(async () => rendered.container.querySelector('button')!.click());
   expect(fake.invoke, 'retry sends disable').toHaveBeenCalledWith('assistant_disable', {});
   expect(fake.invoke.mock.calls.some(c => c[0] === 'assistant_enable'), 'retry cannot enable').toBe(false);
+});
+
+it('opens the leaf with the keyboard of the click on Try again, not with a field that got it before the answer', async () => {
+  let finish!: (value: unknown) => void;
+  const fake = installFakeApi({ assistant_enable: () => new Promise(resolve => { finish = resolve; }), ui_focus_node: () => fake.emit({ type: 'ui.focus_node', nodeId: 'new-leaf' }) });
+  const stop = watchKeyboard();
+  const field = document.createElement('input');
+  document.body.append(field);
+  try {
+    rendered = await render(createElement(AssistantProblem, { view, focusLeaf: true }));
+    const retry = [...rendered.container.querySelectorAll('button')].find(b => b.textContent === 'Try again')!;
+    retry.focus();
+    await act(async () => retry.click());
+    field.focus();
+    await act(async () => finish({ ...view, status: 'ready', state: { ...view.state, leafId: 'new-leaf' } }));
+    expect(keyboardAtOpening('new-leaf'), 'the pane compares with the button').toBe(retry);
+  } finally {
+    stop();
+    field.remove();
+  }
 });
 
 it.each(['blocked', 'signed_out'] as const)('does not focus after a retry answers %s', async status => {

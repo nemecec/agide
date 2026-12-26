@@ -38,7 +38,7 @@ afterEach(async () => {
 
 /** How long a wait may take: it ends at once when its condition holds, so a loaded machine gets the time it needs. */
 const WAIT_MS = 30_000;
-vi.setConfig({ testTimeout: 4 * WAIT_MS });
+vi.setConfig({ testTimeout: 4 * WAIT_MS, hookTimeout: 2 * WAIT_MS });
 
 async function until<T>(read: () => T | false | undefined, what: string): Promise<T> {
   const deadline = Date.now() + WAIT_MS;

@@ -41,8 +41,9 @@ const counterClock = (): (() => string) => {
   return () => new Date((at += 1_000)).toISOString();
 };
 
-const rigWithRepo = (repo: NonNullable<Parameters<typeof persistentRig>[1]>['repo']): PersistentRig => {
-  const rig = persistentRig(database(), { repo });
+type RigOptions = NonNullable<Parameters<typeof persistentRig>[1]>;
+const rigWithRepo = (repo: RigOptions['repo'], repositoryStopped?: RigOptions['repositoryStopped']): PersistentRig => {
+  const rig = persistentRig(database(), { repo, repositoryStopped });
   rig.store.putPolicy(NO_CHECK);
   rig.store.putPolicy(WITH_CHECK);
   rigs.push(rig);
@@ -273,6 +274,31 @@ describe('persistent review manager across a restart', () => {
     expect((await until(restarted, assessed.id, (changeset) => changeset.state === 'accepted', 'accept of the assessed changeset')).rung, 'a passed check at rung A accepts without a reviewer').toBe('A');
     const capturedNow = await until(restarted, captured.id, (changeset) => changeset.state === 'accepted' || changeset.state === 'awaiting_human', 'the captured changeset to move on');
     expect(restarted.store.decisions(capturedNow.id).map((decision: DecisionRecord) => decision.action), 'the pipeline ran from the captured state').toContain('assess');
+  });
+});
+
+describe('persistent review manager while the app quits', () => {
+  it('waits at the shutdown until the user is told of a repository that kept a reviewer from starting', async () => {
+    let told!: () => void;
+    const telling = new Promise<void>((resolve) => (told = resolve));
+    const stopped: string[] = [];
+    const rig = rigWithRepo(
+      { compareRepo: async () => [catalogueReason('repo.armed')], refreshRef: async () => true },
+      async (swarmId) => {
+        stopped.push(swarmId);
+        await telling;
+      },
+    );
+    const unit = captureFixture({ seed: 'told-late', policyHash: NO_CHECK.hash });
+    await rig.manager.submit(unit);
+    await reach(rig, unit.id, 'awaiting_human');
+    expect(stopped, 'the app is asked to tell the user').toEqual(['sw1']);
+    let ended = false;
+    const shutdown = rig.manager.shutdown().then(() => (ended = true));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(ended, 'the shutdown waits').toBe(false);
+    told();
+    await shutdown;
   });
 });
 
