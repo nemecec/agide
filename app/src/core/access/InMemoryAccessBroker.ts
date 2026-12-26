@@ -194,7 +194,9 @@ export class InMemoryAccessBroker implements AccessBroker {
       this.announce(row, () => row.result);
       return this.record(row);
     } finally {
-      row.deciding = false;
+      row.deciding = row.acting = false;
+      // The timer can have passed while the action ran, so a request that is still open gets a new one.
+      if (!this.disposed && row.state === 'pending') this.armExpiry(row);
     }
   }
 
@@ -341,12 +343,17 @@ export class InMemoryAccessBroker implements AccessBroker {
       watchers: new Set(),
       timer: undefined,
     };
-    row.timer = setTimeout(() => {
-      if (!row.acting) this.end(row, 'expired', 'expired');
-    }, hours * 3_600_000);
-    unref(row.timer);
+    this.armExpiry(row);
     this.rows.set(row.requestId, row);
     return row;
+  }
+
+  private armExpiry(row: Row): void {
+    if (row.timer) clearTimeout(row.timer);
+    row.timer = setTimeout(() => {
+      if (!row.acting) this.end(row, 'expired', 'expired');
+    }, Math.max(0, Date.parse(row.expiresAt) - this.now().getTime()));
+    unref(row.timer);
   }
 
   private wait<R>(row: Row, signal: AbortSignal): Promise<R | AccessCallResult> {

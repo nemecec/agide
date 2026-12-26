@@ -205,11 +205,14 @@ export class SqliteAccessBroker implements AccessBroker {
       this.announce(requestId, () => live.result);
       return this.require(requestId);
     } finally {
-      live.deciding = false;
+      live.deciding = live.acting = false;
       const closed = live.itemClosed;
       live.itemClosed = undefined;
       const current = closed === undefined ? undefined : this.store.get(requestId);
       if (closed !== undefined && current?.state === 'pending') this.itemClosed(current, closed);
+      // The timer can have passed while the action ran, so a request that is still open gets a new one.
+      const open = this.disposed ? undefined : this.store.get(requestId);
+      if (open?.state === 'pending') this.armExpiry(open);
       if (!this.disposed) this.prune(requestId);
     }
   }

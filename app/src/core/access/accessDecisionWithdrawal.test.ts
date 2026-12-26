@@ -6,6 +6,7 @@ import { ScriptedDeliverySessions } from '../inbox/delivery/ScriptedDeliverySess
 import { openStore } from '../store/Store';
 import { InMemoryTreeService } from '../tree/InMemoryTreeService';
 import { SqliteTreeService } from '../tree/SqliteTreeService';
+import { AccessRequestStore } from './AccessRequestStore';
 import { InMemoryAccessBroker } from './InMemoryAccessBroker';
 import { SqliteAccessBroker } from './SqliteAccessBroker';
 import { ACCESS_EXPIRED_TEXT, AccessError, accessExpiredContextLine, type AccessAction, type AccessDetail, type AccessScope } from './types';
@@ -178,6 +179,28 @@ describe.each(['memory', 'sqlite'] as const)('a request whose time passes while 
     expect((await w.deciding).state).toBe('expired');
     await vi.advanceTimersByTimeAsync(HOUR_MS);
     expect(w.notices, 'one notice of the end').toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ recordId: w.id, contextLine: accessExpiredContextLine(w.id) }));
+  });
+
+  it.each(['before', 'after'] as const)('expires when the outcome of its action could not be kept %s its time', async (when) => {
+    const failure = new Error('the store is full');
+    const stored = vi.spyOn(AccessRequestStore.prototype, 'setPerformed').mockImplementation(() => {
+      throw failure;
+    });
+    cleanups.push(() => stored.mockRestore());
+    const w = decided(storage, 'note.change', 'always');
+    w.applyAlways.mockImplementation(() => {
+      throw failure;
+    });
+    w.showCard();
+    await vi.waitFor(() => expect(w.perform).toHaveBeenCalledTimes(1));
+    if (when === 'after') vi.advanceTimersByTime(HOUR_MS);
+    w.work.resolve('applied');
+    await expect(w.deciding).rejects.toBe(failure);
+    await vi.advanceTimersByTimeAsync(when === 'after' ? 0 : HOUR_MS);
+    expect(w.broker.get(w.id)?.state).toBe('expired');
+    expect(w.inbox.get(w.id)?.resolution, 'its card ends').toBe('expired');
+    await expect(w.call).resolves.toMatchObject(TIME_OVER);
+    expect(w.ended, 'the owner hears of one end').toHaveBeenCalledTimes(1);
   });
 
   it('takes no decision, and a deny leaves no quiet deny', async () => {
