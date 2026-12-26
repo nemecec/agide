@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUILTIN_VIEWS, type InboxView } from '../../../core/inbox/viewTypes';
-import { click, setValue } from '../../testing/dom';
+import { click, openMenu as openMenuOf, setValue } from '../../testing/dom';
 import { installFakeApi, type FakeApi } from '../../testing/fakeApi';
 import { render, type Rendered } from '../../testing/render';
 import { InboxViewBar } from './InboxViewBar';
@@ -30,10 +30,7 @@ async function mount(options: { shown?: InboxView; views?: InboxView[]; paneFold
   return onSelect;
 }
 
-async function openMenu() {
-  byId('inbox-view-menu')?.focus();
-  await key('ArrowDown');
-}
+const openMenu = () => openMenuOf(byId('inbox-view-menu')!);
 const chooseEntry = async (label: string) => {
   const entry = menuItems().find((item) => item.textContent === label);
   if (entry === undefined) throw new Error(`no menu entry "${label}"`);

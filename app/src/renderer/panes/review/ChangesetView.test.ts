@@ -3,7 +3,7 @@ import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeMonacoRig, type FakeMonacoRig } from '../../editor/fakeMonaco.setup';
 import type { EditorHostState } from '../../editor/editorHost';
-import { chooseOption, click, setValue } from '../../testing/dom';
+import { chooseOption, click, openMenu as openMenuOf, setValue } from '../../testing/dom';
 import { flush, render, type Rendered } from '../../testing/render';
 import { baseEntry, CHANGESET, changesetRecord, checkRecord, detailFixture, failureSets, fileRecord, hex, hunkRecord, reasonRecord, reportRecord, runRecord, summaryRecord, testRef, testSummary, threadRecord } from './reviewFixtures';
 import { installReviewApi, type ReviewServer } from './reviewTestApi.setup';
@@ -582,11 +582,7 @@ describe('ChangesetView changes since the previous changeset', () => {
   });
 });
 
-async function openMenu(): Promise<HTMLElement[]> {
-  byId('review-diff-menu')!.focus();
-  await act(async () => void document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })));
-  return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
-}
+const openMenu = () => openMenuOf(byId('review-diff-menu')!);
 async function openDiffMenu(index: number): Promise<void> {
   const items = await openMenu();
   await click(items[index]!);

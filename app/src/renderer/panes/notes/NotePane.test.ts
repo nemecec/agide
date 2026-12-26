@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { describeFileRefusal } from '../../../core/notes/fileRefusal';
 import type { FileRefusal, Note } from '../../../core/notes/types';
 import type { LeafNode } from '../../../core/tree/types';
-import { click, setValue } from '../../testing/dom';
+import { click, openMenu as openMenuOf, setValue } from '../../testing/dom';
 import { flush, render, type Rendered } from '../../testing/render';
 import { editorProbe } from './editorMock.setup';
 import { installNoteServer, makeProposal, type NoteServer } from './noteFake.setup';
@@ -41,14 +41,7 @@ async function open(text: string, options: { note?: Partial<Note>; mode?: NotePa
 }
 
 const pause = (ms: number) => act(async () => void (await new Promise((resolve) => setTimeout(resolve, ms))));
-/** Opens the note menu with the keyboard, after an earlier menu has finished closing, and waits until its entries are in the page. */
-const openMenu = async (): Promise<HTMLElement[]> => {
-  for (let attempt = 0; attempt < 50 && document.querySelector('[role="menu"]') !== null; attempt += 1) await pause(10);
-  must('note-menu').focus();
-  await act(async () => void document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })));
-  for (let attempt = 0; attempt < 50 && document.querySelector('[role="menuitem"]') === null; attempt += 1) await pause(10);
-  return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
-};
+const openMenu = () => openMenuOf(must('note-menu'));
 const labels = (items: HTMLElement[]): string[] => items.map((item) => item.textContent ?? '');
 
 describe('NotePane: the text and its saving', () => {

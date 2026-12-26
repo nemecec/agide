@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react';
+import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installFakeApi } from '../../testing/fakeApi';
-import { click } from '../../testing/dom';
+import { click, openMenu as openMenuOf } from '../../testing/dom';
 import { render, type Rendered } from '../../testing/render';
 import { DiffToolbar, type DiffToolbarProps } from './DiffToolbar';
 
@@ -23,11 +23,7 @@ async function mount(extra: Partial<DiffToolbarProps> = {}) {
   rendered = await render(createElement(DiffToolbar, props));
   return fns;
 }
-const openMenu = async () => {
-  byId('review-diff-menu').focus();
-  await act(async () => void document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })));
-  return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
-};
+const openMenu = () => openMenuOf(byId('review-diff-menu'));
 
 describe('DiffToolbar', () => {
   it('names every control and sends the four steps', async () => {

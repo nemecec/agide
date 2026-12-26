@@ -24,3 +24,24 @@ export async function chooseOption(trigger: Element, label: string): Promise<voi
   if (!option) throw new Error(`no option "${label}" in the open list`);
   await click(option);
 }
+
+const pause = (ms: number): Promise<void> => act(async () => void (await new Promise((resolve) => setTimeout(resolve, ms))));
+const waitUntil = async (done: () => boolean): Promise<void> => {
+  for (let attempt = 0; attempt < 100 && !done(); attempt += 1) await pause(10);
+};
+
+/**
+ * Opens a menu from its trigger with the keyboard and returns its entries. An earlier menu gives the focus back in a timer
+ * after it has left the page, which would close a menu that opens before it, so the pause after the wait lets that timer run.
+ */
+export async function openMenu(trigger: Element): Promise<HTMLElement[]> {
+  const entries = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+  await waitUntil(() => document.querySelector('[role="menu"]') === null);
+  await pause(0);
+  await act(async () => {
+    (trigger as HTMLElement).focus();
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+  });
+  await waitUntil(() => entries().length > 0);
+  return entries();
+}
