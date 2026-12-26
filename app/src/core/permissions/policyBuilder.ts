@@ -1,11 +1,14 @@
 import type { ProviderCapabilities } from '../isolation/types';
-import { ACTION_CLASSES } from './classTable';
-import type { LaunchPolicy, PermissionSettings, PolicyBuilder, PolicyInput } from './types';
+import { ACTION_CLASSES, GIT_PUSH_FLOOR_RULES } from './classTable';
+import type { ActionClassId, LaunchPolicy, PermissionSettings, PolicyBuilder, PolicyInput } from './types';
 
 const GITHUB_REWRITES: readonly (readonly [string, string])[] = [
   ['url.https://github.com/.insteadOf', 'git@github.com:'],
   ['url.https://github.com/.insteadOf', 'ssh://git@github.com/'],
 ];
+
+/** Classes whose hard floor holds for every call, so their ask rules stay whatever milder mode the profile names. The floor of `git.push` holds only for a forced push or a deletion. */
+const FLOORED_CLASSES: readonly ActionClassId[] = ['app.merge'];
 
 /** Builds the rules, the sandbox settings, the environment and the gate file content of one launch (0028 sections 2 and 5). */
 export class DefaultPolicyBuilder implements PolicyBuilder {
@@ -15,8 +18,10 @@ export class DefaultPolicyBuilder implements PolicyBuilder {
     const deny = new Set<string>();
     for (const row of table) {
       const mode = settings.outward?.[row.id] ?? row.defaultMode;
-      if (mode === 'draft' || mode === 'approve') row.askRules.forEach((rule) => ask.add(rule));
-      else if (mode === 'deny') row.askRules.forEach((rule) => deny.add(rule));
+      if (row.id === 'web.fetch' && mode === 'deny') deny.add('WebFetch');
+      if (row.id === 'git.push' && (mode === 'allow' || mode === 'notify')) GIT_PUSH_FLOOR_RULES.forEach((rule) => ask.add(rule));
+      if (mode === 'deny') row.askRules.forEach((rule) => deny.add(rule));
+      else if (FLOORED_CLASSES.includes(row.id) || (mode !== 'allow' && mode !== 'notify')) row.askRules.forEach((rule) => ask.add(rule));
     }
     const sandboxed = isBashSandboxed(settings, capabilities);
     const env: Record<string, string> = {};

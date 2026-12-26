@@ -46,6 +46,38 @@ describe('session mode resolution', () => {
     expect(resolve({ requested: 'auto', inspectorAvailable: false }), 'other modes do not need it').toBe('auto');
   });
 
+  it('applies the bypass rules to a bypass that no request named', () => {
+    expect(code(() => resolve({}, 'bypassPermissions')), 'from the override on the local provider').toBe('bypass_refused');
+    expect(code(() => resolve({ capabilities: ISOLATED }, 'bypassPermissions')), 'from the override without a confirmation').toBe('confirmation_needed');
+    const stored = { ...settings, defaultMode: 'bypassPermissions' as never };
+    expect(code(() => resolveSessionMode({ capabilities: LOCAL }, stored, undefined)), 'from the stored settings').toBe('bypass_refused');
+  });
+
+  it('takes only a true confirmation for bypass', () => {
+    for (const confirmed of [undefined, false, 'yes', 1]) {
+      expect(code(() => resolve({ requested: 'bypassPermissions', capabilities: ISOLATED, confirmBypassPermissions: confirmed as never })), `the confirmation ${JSON.stringify(confirmed)}`).toBe('confirmation_needed');
+    }
+  });
+
+  it('refuses a looser mode from the override and the profile default too', () => {
+    expect(code(() => resolve({ callerMode: 'default' }, 'acceptEdits')), 'from the override').toBe('looser_than_caller');
+    expect(code(() => resolve({ callerMode: 'plan' })), 'from the profile default').toBe('looser_than_caller');
+    expect(code(() => resolve({ requested: 'bypassPermissions', capabilities: ISOLATED, confirmBypassPermissions: true, callerMode: 'auto' })), 'a confirmed bypass').toBe('looser_than_caller');
+    expect(resolve({ requested: 'auto', callerMode: 'auto' }), 'the same mode').toBe('auto');
+  });
+
+  it('refuses a mode it does not know under a caller, and every mode under a caller it does not know', () => {
+    expect(code(() => resolve({ requested: 'yolo' as never, callerMode: 'auto' })), 'an unknown request').toBe('looser_than_caller');
+    expect(code(() => resolve({ requested: 'plan', callerMode: 'yolo' as never })), 'an unknown caller mode').toBe('looser_than_caller');
+  });
+
+  it('says in the message which rule refused', () => {
+    expect(() => resolve({ requested: 'bypassPermissions' }), 'provider').toThrow('offered only inside a provider that limits files and the network');
+    expect(() => resolve({ requested: 'bypassPermissions', capabilities: ISOLATED, inspectorAvailable: false }), 'inspector').toThrow('needs the tool-call inspector');
+    expect(() => resolve({ requested: 'bypassPermissions', capabilities: ISOLATED }), 'confirmation').toThrow('needs confirmBypassPermissions: true');
+    expect(() => resolve({ requested: 'auto', callerMode: 'default' }), 'caller').toThrow('a session started by a default session cannot run in auto mode');
+  });
+
   it('refuses a mode looser than the starting session', () => {
     expect(code(() => resolve({ requested: 'auto', callerMode: 'default' })), 'looser').toBe('looser_than_caller');
     expect(resolve({ requested: 'plan', callerMode: 'auto' }), 'stricter').toBe('plan');

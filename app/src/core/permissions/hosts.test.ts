@@ -13,6 +13,32 @@ describe('host allowlist', () => {
     expect(hostAllowed('badexample.com', ['*.example.com']), 'lookalike suffix').toBe(false);
   });
 
+  it('allows nothing under an empty list', () => {
+    expect(hostAllowed('github.com', []), 'any host').toBe(false);
+    expect(hostAllowed('', []), 'an empty host').toBe(false);
+    expect(originAllowed('https://github.com', []), 'any origin').toBe(false);
+  });
+
+  it('reads a list entry without regard to case, in both forms', () => {
+    expect(hostAllowed('github.com', ['GitHub.com']), 'an exact entry').toBe(true);
+    expect(hostAllowed('a.example.com', ['*.Example.com']), 'a wildcard entry').toBe(true);
+  });
+
+  it('treats a star as a wildcard only in front of a domain', () => {
+    expect(hostAllowed('evil.test', ['*']), 'a bare star').toBe(false);
+    expect(hostAllowed('evil.test', ['*.']), 'a star without a domain').toBe(false);
+    expect(hostAllowed('evil.test', ['evil.*']), 'a star at the end').toBe(false);
+  });
+
+  it('does not take a listed host at the front of a longer name', () => {
+    expect(hostAllowed('github.com.evil.test', ['github.com']), 'an exact entry').toBe(false);
+    expect(hostAllowed('a.example.com.evil.test', ['*.example.com']), 'a wildcard entry').toBe(false);
+  });
+
+  it('judges an origin by its host and not by its user name', () => {
+    expect(originAllowed('https://github.com@evil.test', ['github.com']), 'a user name that looks like a host').toBe(false);
+  });
+
   it('covers https origins only', () => {
     expect(originAllowed('https://github.com', ['github.com']), 'https origin on the list').toBe(true);
     expect(originAllowed('http://github.com', ['github.com']), 'plain http').toBe(false);

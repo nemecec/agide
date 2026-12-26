@@ -1,6 +1,7 @@
 import type { LaunchContext, LaunchContribution, LaunchContributor } from '../session/launchContributions';
 import { shellQuote } from '../session/hooks';
-import type { ActionClassTable, PermissionSettings, PolicyBuilder } from './types';
+import { PermissionError, type ActionClassTable, type PermissionSettings, type PolicyBuilder } from './types';
+import { qualifiesForBypass } from './modes';
 
 export interface PermissionContributorDeps {
   readonly settings: () => PermissionSettings;
@@ -38,6 +39,9 @@ export class PermissionLaunchContributor implements LaunchContributor {
     const http = (context as LaunchContext & { readonly hookTransport?: string }).hookTransport === 'http';
     const gateFile = await context.writeSessionFile('gate.json', JSON.stringify(http ? policy.gate : { ...policy.gate, inboxDir: context.hookDir }));
     const command = context.provider.capabilities.inspectorHook === 'unavailable' ? undefined : this.deps.inspectorCommand(gateFile);
+    if (context.permissionMode === 'bypassPermissions' && (!qualifiesForBypass(context.provider.capabilities) || command === undefined)) {
+      throw new PermissionError('bypass_refused', `Provider ${context.provider.id} cannot run this bypass session: bypass requires file and process network limits and a working tool-call inspector. Start a new session in another permission mode.`);
+    }
     return {
       settings: {
         permissions: { ask: policy.ask, deny: policy.deny },

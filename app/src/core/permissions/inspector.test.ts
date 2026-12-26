@@ -121,7 +121,6 @@ describe('inspector: GitHub, publishing and network commands', () => {
     ['pnpm --filter x publish', 'package.publish'],
     ['cargo publish', 'package.publish'],
     ['docker push a/b', 'package.publish'],
-    ['./gradlew publishToMavenLocal', 'package.publish'],
     ['ssh host ls', 'remote.shell'],
     ['scp a host:b', 'remote.shell'],
     ['rsync -av a host:b', 'remote.shell'],
@@ -135,6 +134,10 @@ describe('inspector: GitHub, publishing and network commands', () => {
   ];
   it.each(cases)('classes %s as %s', (command, classId) => {
     expect(bash(command), command).toMatchObject({ decision: 'ask', classId });
+  });
+
+  it('leaves local Gradle publishing to the mode', () => {
+    expect(bash('./gradlew publishToMavenLocal')).toEqual({ decision: 'none' });
   });
 
   it('records reads without asking', () => {
@@ -229,4 +232,226 @@ it.each([
 ])('denies equivalent and app-enforced host entries: %s', (host, denied) => {
   expect(inspector.inspect(call('WebFetch', { url: `https://${host}` }), { ...gate({ 'web.fetch': 'allow' }), deniedHosts: [denied] })).toMatchObject({ decision: 'deny' });
   expect(inspector.inspect(call('WebFetch', { url: `https://${host}` }), { ...gate(), allowedHosts: [denied] })).toMatchObject({ decision: 'none' });
+});
+
+describe('inspector: carried commands and publishing options', () => {
+  it.each([
+    'git subtree push --prefix dist origin gh-pages',
+    'git lfs push origin main',
+    'git send-pack origin main',
+    "git submodule foreach 'git push origin HEAD'",
+    'git submodule --quiet foreach --recursive git push origin HEAD',
+    "git rebase -x 'git push' main",
+    "git rebase --exec 'git push' main",
+    "git rebase --exec='git push' main",
+    "git rebase -x'git push' main",
+    'git bisect run git push',
+    'git bisect run git push "$BRANCH"',
+    'git submodule foreach git push "$BRANCH"',
+    "git bisect run 'git push'",
+  ])('asks for a carried push: %s', (command) => {
+    expect(bash(command)).toMatchObject({ decision: 'ask', classId: 'git.push', reason: expect.stringContaining('git.push, approve') });
+  });
+
+  it.each([
+    'docker build --push .', 'docker buildx build --push=true .',
+    'docker build --output type=registry .', 'docker buildx build --output=type=image,push=true .',
+    'docker build -o=type=registry .', 'docker build -o type=registry .', 'docker buildx build -otype=image,push=true .',
+    'python -m twine upload dist/*', 'python3 -I -m twine upload dist/*',
+    'python3 -W ignore -X dev -m twine upload dist/*',
+  ])('asks for publishing: %s', (command) => {
+    expect(bash(command)).toMatchObject({ decision: 'ask', classId: 'package.publish', reason: expect.stringContaining('package.publish, approve') });
+  });
+
+  it.each([
+    'git subtree split --prefix dist', 'git lfs status', 'git submodule update',
+    "git submodule foreach 'git status'", 'git rebase main', "git rebase -x 'git status' main",
+    'git bisect start', 'git bisect run git status',
+    'docker build .', 'docker buildx build --load .', 'docker build --push=false .',
+    'docker build --output type=local,dest=out .', 'docker build -o type=image,push=false .',
+    'docker inspect --output type=registry', 'docker build --label type=registry .',
+    'python -m twine check dist/*', 'python3 script.py -m twine upload',
+    "python3 -c 'print(1)' -m twine upload",
+  ])('leaves a harmless command to the mode: %s', (command) => {
+    expect(bash(command)).toEqual({ decision: 'none' });
+  });
+
+  it.each([
+    'git subtree push --force --prefix dist origin main', 'git lfs push --force origin main',
+    'git send-pack --force origin main', 'git send-pack origin :old',
+    'git push $FLAGS origin main', 'git push ${FORCE:+--force} origin main', 'git push origin "$REFSPEC"',
+  ])('keeps the push approval floor: %s', (command) => {
+    expect(bash(command, { 'git.push': 'allow' })).toMatchObject({ decision: 'ask', classId: 'git.push' });
+  });
+
+  it.each(['git subtree push --prefix dist origin main', 'git lfs push origin main', 'git send-pack origin main'])('permits a configured ordinary push: %s', (command) => {
+    expect(bash(command, { 'git.push': 'allow' })).toMatchObject({ decision: 'none', classId: 'git.push' });
+  });
+
+  it.each(['curl', 'wget', 'gh api repos/a/b'])('asks for expanded options after %s', (program) => {
+    for (const options of ['"${ARGS[@]}"', '"$@"', '"${@}"', '$ARGS', '$CURL_OPTS', '${FLAGS}', '$OPTIONS']) {
+      expect(bash(`${program} ${options}`)).toMatchObject({ decision: 'ask', classId: 'shell.opaque', reason: 'Needs approval: command the gate cannot read (shell.opaque, approve)' });
+    }
+    for (const value of ['$URL', '"$URL"', '"$ARGS"', "'${ARGS[@]}'", "'literal'"]) {
+      expect(bash(`${program} ${value}`)).toMatchObject({ decision: 'none', classId: 'read' });
+    }
+  });
+
+  it.each(['rsync -av dist/ "$TARGET"', 'rsync -av dist/ "${TARGET}"', 'rsync -av dist/ "${HOST}:/var"', 'scp dist/a "$TARGET"'])('asks for a variable transfer target: %s', (command) => {
+    expect(bash(command)).toMatchObject({ decision: 'ask', classId: 'remote.shell', reason: expect.stringContaining('remote.shell, approve') });
+  });
+
+  it.each(['rsync -av dist/ local/', 'rsync -av dist/ "./$TARGET"', "rsync -av dist/ '$TARGET'"])('leaves a local transfer to the mode: %s', (command) => {
+    expect(bash(command)).toEqual({ decision: 'none' });
+  });
+
+  it.each(["git submodule foreach '$COMMAND'", 'git submodule foreach "$COMMAND"', 'git rebase -x "$COMMAND"', 'git bisect run "$COMMAND"'])('asks for an unreadable carried command: %s', (command) => {
+    expect(bash(command)).toMatchObject({ decision: 'ask', classId: 'shell.opaque' });
+  });
+});
+
+describe('inspector: publishing operations and option values', () => {
+  it.each([
+  "docker --context production build --push -t acme/app .",
+  "docker --context production buildx build --push -t acme/app .",
+  "docker --context=production build --push -t acme/app .",
+  "docker --context=production buildx build --push -t acme/app .",
+  "docker -c production build --push -t acme/app .",
+  "docker -c production buildx build --push -t acme/app .",
+  "docker --config cfg build --push -t acme/app .",
+  "docker --config cfg buildx build --push -t acme/app .",
+  "docker --config=cfg build --push -t acme/app .",
+  "docker --config=cfg buildx build --push -t acme/app .",
+  "docker -H host build --push -t acme/app .",
+  "docker -H host buildx build --push -t acme/app .",
+  "docker --host=host build --push -t acme/app .",
+  "docker --host=host buildx build --push -t acme/app .",
+  "docker -l debug build --push -t acme/app .",
+  "docker -l debug buildx build --push -t acme/app .",
+  "docker --log-level debug build --push -t acme/app .",
+  "docker --log-level debug buildx build --push -t acme/app .",
+  "docker --tls --tlsverify -D build --push -t acme/app .",
+  "docker --tls --tlsverify -D buildx build --push -t acme/app .",
+  "docker --tlscacert ca --tlscert cert --tlskey key build --push -t acme/app .",
+  "docker --tlscacert ca --tlscert cert --tlskey key buildx build --push -t acme/app .",
+  "docker --tlscacert=ca --tlscert=cert --tlskey=key build --push -t acme/app .",
+  "docker --tlscacert=ca --tlscert=cert --tlskey=key buildx build --push -t acme/app .",
+  "python -mtwine upload dist/*",
+  "python -um twine upload dist/*",
+  "python -umtwine upload dist/*",
+  "python3 -mtwine upload dist/*",
+  "python3 -um twine upload dist/*",
+  "python3 -umtwine upload dist/*",
+  "mvn -B -ntp -DskipTests -Prelease -s settings.xml clean deploy",
+  "./gradlew --no-daemon -x test clean build publish",
+  "npm --workspace packages/a --access public --tag next publish",
+  "pnpm --filter a --filter b --filter c publish",
+  "yarn workspaces foreach -A -t --no-private npm publish",
+  "pnpm -r exec npm publish",
+  "npm run build -- --x && npm publish",
+  "npm --unknown publish",
+  "npm exec --unknown publish",
+  "npm test --unknown publish",
+  "docker build --unknown --push .",
+  "docker --context x push acme/app",
+  "docker build dist --push",
+  "docker buildx build dist --push"
+])('asks for publishing: %s', (command) => {
+    expect(bash(command)).toMatchObject({ decision: 'ask', classId: 'package.publish', reason: expect.stringContaining('package.publish, approve') });
+  });
+  it.each([
+  "git subtree --prefix dist push origin gh-pages",
+  "git subtree --prefix=dist push origin gh-pages",
+  "git subtree -P dist push origin gh-pages",
+  "git subtree -q -d --prefix dist push origin gh-pages",
+  "git subtree --squash --annotate=note --prefix dist push origin gh-pages"
+])('asks for a subtree push: %s', (command) => {
+    expect(bash(command)).toMatchObject({ decision: 'ask', classId: 'git.push', reason: expect.stringContaining('git.push, approve') });
+  });
+  it.each([
+  "docker --context production build --load -t acme/app .",
+  "docker --context production buildx build --load -t acme/app .",
+  "docker --context=production build --load -t acme/app .",
+  "docker --context=production buildx build --load -t acme/app .",
+  "docker -c production build --load -t acme/app .",
+  "docker -c production buildx build --load -t acme/app .",
+  "docker --config cfg build --load -t acme/app .",
+  "docker --config cfg buildx build --load -t acme/app .",
+  "docker --config=cfg build --load -t acme/app .",
+  "docker --config=cfg buildx build --load -t acme/app .",
+  "docker -H host build --load -t acme/app .",
+  "docker -H host buildx build --load -t acme/app .",
+  "docker --host=host build --load -t acme/app .",
+  "docker --host=host buildx build --load -t acme/app .",
+  "docker -l debug build --load -t acme/app .",
+  "docker -l debug buildx build --load -t acme/app .",
+  "docker --log-level debug build --load -t acme/app .",
+  "docker --log-level debug buildx build --load -t acme/app .",
+  "docker --tls --tlsverify -D build --load -t acme/app .",
+  "docker --tls --tlsverify -D buildx build --load -t acme/app .",
+  "docker --tlscacert ca --tlscert cert --tlskey key build --load -t acme/app .",
+  "docker --tlscacert ca --tlscert cert --tlskey key buildx build --load -t acme/app .",
+  "docker --tlscacert=ca --tlscert=cert --tlskey=key build --load -t acme/app .",
+  "docker --tlscacert=ca --tlscert=cert --tlskey=key buildx build --load -t acme/app .",
+  "docker build --unknown --load .",
+  "python -mtwine check dist/*",
+  "python -um twine check dist/*",
+  "python -umtwine check dist/*",
+  "python3 -mtwine check dist/*",
+  "python3 -um twine check dist/*",
+  "python3 -umtwine check dist/*",
+  "npm test -- --runInBand --verbose --no-cache -t publish",
+  "docker build --no-cache --pull --progress plain -t push .",
+  "docker build --tag push .",
+  "docker build --tag=push .",
+  "docker build --label --push .",
+  "docker --context push images",
+  "git subtree --prefix push split",
+  "mvn -s deploy clean test",
+  "./gradlew -x publish build",
+  "npm --tag publish test",
+  "pnpm --filter publish test",
+  "yarn --cwd publish test",
+  "cargo --target publish build",
+  "twine --repository upload check dist/*",
+  "gem install push",
+  "docker image inspect push",
+  "npm run publish",
+  "npm test foo publish",
+  "pnpm run build publish",
+  "yarn test foo publish",
+  "python3 -mpytest upload",
+  "npm run build --tag publish",
+  "npm exec echo -- publish",
+  "pnpm exec echo -- publish",
+  "yarn exec echo -- publish",
+  "npm test -- publish",
+  "npm run build -- publish",
+  "npm exec echo -- publish",
+  "pnpm test -- publish",
+  "pnpm run build -- publish",
+  "pnpm exec echo -- publish",
+  "yarn test -- publish",
+  "yarn run build -- publish",
+  "yarn exec echo -- publish",
+  "npm test -t publish",
+  "npm test --testNamePattern publish",
+  "npm test --grep publish",
+  "pnpm test -t publish",
+  "pnpm test --testNamePattern publish",
+  "pnpm test --grep publish",
+  "yarn test -t publish",
+  "yarn test --testNamePattern publish",
+  "yarn test --grep publish",
+  "git subtree --prefix dist split",
+  "git subtree --prefix=dist split",
+  "git subtree -P dist split",
+  "git subtree -q -d --prefix dist split",
+  "git subtree --squash --annotate=note --prefix dist split"
+])('leaves a harmless operation to the mode: %s', (command) => {
+    expect(bash(command)).toMatchObject({ decision: 'none' });
+  });
+  it('keeps the subtree push floor after options', () => {
+    expect(bash('git subtree -q --prefix dist push --force origin main', { 'git.push': 'allow' })).toMatchObject({ decision: 'ask', classId: 'git.push' });
+  });
 });

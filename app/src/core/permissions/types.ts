@@ -161,12 +161,13 @@ export interface PreToolUsePayload {
 
 /**
  * The inspector's answer. There is no `allow`: in auto mode a hook allow runs the call without a prompt and
- * cannot lift an ask rule anyway (P21). `none` hands the call to the mode and the rules.
+ * cannot lift an ask rule anyway (P21). `none` hands the call to the mode and the rules. `mode` is the outward mode
+ * of the class that the decision follows.
  */
 export type InspectorDecision =
-  | { readonly decision: 'deny'; readonly classId: ActionClassId; readonly reason: string; readonly audience?: string }
+  | { readonly decision: 'deny'; readonly classId: ActionClassId; readonly mode: OutwardMode; readonly reason: string; readonly audience?: string }
   | { readonly decision: 'ask'; readonly classId: ActionClassId; readonly mode: OutwardMode; readonly reason: string; readonly audience?: string }
-  | { readonly decision: 'none'; readonly classId?: ActionClassId; readonly audience?: string };
+  | { readonly decision: 'none'; readonly classId?: ActionClassId; readonly mode?: OutwardMode; readonly audience?: string };
 
 /** Classifies one tool call. Pure; the entry script reads stdin and the gate file and prints the hook output. */
 export interface HookInspector {

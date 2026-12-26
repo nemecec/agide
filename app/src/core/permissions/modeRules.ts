@@ -8,8 +8,8 @@ import type { PermissionMode } from '../session/types';
  * confirmation, and no session starts looser than the session that started it (0028 sections 1 and 13).
  */
 export function resolveSessionMode(request: ModeRequest, settings: PermissionSettings, override: PermissionMode | undefined): PermissionMode {
-  const { requested } = request;
-  if (requested === 'bypassPermissions') {
+  const mode = request.requested ?? override ?? settings.defaultMode;
+  if (mode === 'bypassPermissions') {
     if (!qualifiesForBypass(request.capabilities)) {
       throw new PermissionError('bypass_refused', 'bypassPermissions is offered only inside a provider that limits files and the network of the whole process');
     }
@@ -18,7 +18,6 @@ export function resolveSessionMode(request: ModeRequest, settings: PermissionSet
     }
     if (request.confirmBypassPermissions !== true) throw new PermissionError('confirmation_needed', 'bypassPermissions needs confirmBypassPermissions: true');
   }
-  const mode = requested ?? override ?? settings.defaultMode;
   if (request.callerMode !== undefined && isLooser(mode, request.callerMode)) {
     throw new PermissionError('looser_than_caller', `a session started by a ${request.callerMode} session cannot run in ${mode} mode`);
   }

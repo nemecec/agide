@@ -114,6 +114,10 @@ const PUBLISHERS: readonly string[] = [
 
 const REMOTE_SHELL_PROGRAMS: readonly string[] = ['ssh', 'scp', 'sftp', 'rsync', 'git send-email'];
 
+export const GIT_PUSH_FLOOR_RULES: readonly string[] = ['Bash(git push --mirror*)', 'Bash(git push * --mirror*)', 'Bash(git push --prune*)', 'Bash(git push * --prune*)', 'Bash(git push --force*)', 'Bash(git push * --force*)', 'Bash(git push -f*)', 'Bash(git push * -f*)', 'Bash(git push --delete*)', 'Bash(git push * --delete*)', 'Bash(git push -d*)', 'Bash(git push * -d*)', 'Bash(git push +*)', 'Bash(git push * +*)', 'Bash(git push :*)', 'Bash(git push * :*)'];
+
+const GH_REVIEW_RULES = ['Bash(gh pr review --approve*)', 'Bash(gh pr review * --approve*)', 'Bash(gh pr review --request-changes*)', 'Bash(gh pr review * --request-changes*)', 'Bash(gh pr review -a*)', 'Bash(gh pr review * -a*)', 'Bash(gh pr review -r*)', 'Bash(gh pr review * -r*)'];
+
 const GH_COMMENT_RULES = ['gh pr comment', 'gh issue comment', 'gh pr review'];
 const GH_CREATE_RULES = ['gh pr create', 'gh issue create', 'gh pr edit', 'gh issue edit', 'gh gist', 'gh label'];
 const GH_APPROVE_RULES = [
@@ -161,14 +165,14 @@ export const ACTION_CLASSES: ActionClassTable = [
   row('atlassian.write', 'Other Atlassian writes', 'draft', connectorRules('atlassian.write'), 'not-applicable'),
   row('slack.send', 'Slack messages', 'draft', connectorRules('slack.send'), 'not-applicable'),
   row('slack.canvas', 'Slack canvases', 'draft', connectorRules('slack.canvas'), 'not-applicable'),
-  row('slack.react', 'Slack reactions', 'notify', [], 'not-applicable'),
+  row('slack.react', 'Slack reactions', 'notify', connectorRules('slack.react'), 'not-applicable'),
   row('notion.write', 'Notion writes', 'draft', connectorRules('notion.write'), 'not-applicable'),
   row('notion.delete', 'Notion deletions', 'approve', connectorRules('notion.delete'), 'not-applicable'),
   row('claude.write', 'Claude Docs and Data writes', 'draft', connectorRules('claude.write'), 'not-applicable'),
   row('connector.unknown', 'Unknown connector tools', 'draft', [], 'not-applicable'),
   row('github.comment', 'GitHub comments', 'draft', argumentRules(GH_COMMENT_RULES), 'bash-allowlist'),
   row('github.create', 'GitHub pull requests, issues and gists', 'draft', argumentRules(GH_CREATE_RULES), 'bash-allowlist'),
-  row('github.approve', 'GitHub merges, approvals and settings', 'approve', argumentRules(GH_APPROVE_RULES), 'bash-allowlist'),
+  row('github.approve', 'GitHub merges, approvals and settings', 'approve', [...argumentRules(GH_APPROVE_RULES), ...GH_REVIEW_RULES], 'bash-allowlist'),
   row('git.push', 'git push', 'approve', ['Bash(git push)', 'Bash(git push *)'], 'bash-allowlist', 'approve'),
   row('package.publish', 'Package and image publishing', 'approve', bashRules(PUBLISHERS), 'bash-allowlist'),
   row('remote.shell', 'ssh, scp, sftp and rsync', 'approve', bashRules(REMOTE_SHELL_PROGRAMS), 'bash-allowlist'),

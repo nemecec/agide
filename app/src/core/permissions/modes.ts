@@ -8,9 +8,10 @@ export const DEFAULT_MODE_CHOICES: readonly DefaultPermissionMode[] = ['auto', '
 /** From strictest to loosest (0028 section 13). Bypass is looser than every other mode. */
 export const MODE_ORDER: readonly PermissionMode[] = ['plan', 'default', 'acceptEdits', 'auto', 'bypassPermissions'];
 
-/** True when `mode` lets more through without asking than `than`. */
+/** True when `mode` lets more through without asking than `than`. A mode outside the order counts as the loosest. */
 export function isLooser(mode: PermissionMode, than: PermissionMode): boolean {
-  return MODE_ORDER.indexOf(mode) > MODE_ORDER.indexOf(than);
+  const rank = MODE_ORDER.indexOf(mode);
+  return rank < 0 || rank > MODE_ORDER.indexOf(than);
 }
 
 /** Bypass is offered only inside a provider that limits files and the whole process's network (0025, 0028 section 6). */

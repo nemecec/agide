@@ -48,6 +48,11 @@ describe('inspectCommand', () => {
     expect(readdirSync(inboxDir).filter((name) => !name.endsWith('.json')), 'only the record remains').toEqual([]);
   });
 
+  it('keeps one record per call', () => {
+    for (const command of ['git push', 'ls']) inspectCommand(gatePath, () => payload('Bash', { command }));
+    expect(records(), 'two records').toHaveLength(2);
+  });
+
   it('decides and writes no record when the gate file has no inbox directory (the http transport)', () => {
     const { inboxDir: _dir, ...gate } = JSON.parse(readFileSync(gatePath, 'utf8')) as GateFile;
     writeFileSync(gatePath, JSON.stringify(gate));
@@ -63,6 +68,19 @@ describe('inspectCommand', () => {
 
   it('ignores events other than PreToolUse', () => {
     expect(inspectCommand(gatePath, () => payload('Bash', { command: 'git push' }, 'PostToolUse')), 'no output').toBe('');
+    expect(readdirSync(inboxDir), 'nothing recorded').toEqual([]);
+  });
+
+  it('prints the decision when the record cannot be written', () => {
+    rmSync(inboxDir, { recursive: true });
+    const out = inspectCommand(gatePath, () => payload('Bash', { command: 'git push origin main' }));
+    expect(JSON.parse(out), 'the ask holds without a record').toMatchObject({ hookSpecificOutput: { permissionDecision: 'ask' } });
+  });
+
+  it('throws on a gate file that is missing or not JSON', () => {
+    expect(() => inspectCommand(join(dir, 'absent.json'), () => payload('Bash', { command: 'git push' })), 'missing gate file').toThrow('ENOENT');
+    writeFileSync(gatePath, '{"schema":1');
+    expect(() => inspectCommand(gatePath, () => payload('Bash', { command: 'git push' })), 'cut-off gate file').toThrow(SyntaxError);
     expect(readdirSync(inboxDir), 'nothing recorded').toEqual([]);
   });
 

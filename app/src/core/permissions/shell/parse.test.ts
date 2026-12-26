@@ -13,7 +13,7 @@ describe('shell parser', () => {
   });
 
   it('finds commands inside substitutions, backticks, subshells and process substitution', () => {
-    expect(texts('echo $(git push) `git push` "$(git push)" (git push) <(git push)').filter((words) => words[0] === 'git').length, 'nested git commands').toBe(5);
+    expect(texts('echo $(git push) `git push` "$(git push)"; (git push) <(git push)').filter((words) => words[0] === 'git').length, 'nested git commands').toBe(5);
   });
 
   it('marks words that depend on variables, globs and brace expansion as dynamic', () => {
@@ -109,8 +109,8 @@ describe('shell parser: redirections and heredocs', () => {
     expect(texts("cat <<A <<'B'\none\nA\nthree\nB\nls"), 'two bodies').toEqual([['cat'], ['ls']]);
   });
 
-  it('reads a heredoc without a closing delimiter as running to the end', () => {
-    expect(texts("cat <<'EOF'\nrest of the text"), 'unclosed body').toEqual([['cat']]);
+  it('refuses a heredoc without a closing delimiter', () => {
+    expect(() => parseShell("cat <<'EOF'\nrest of the text")).toThrow(ShellParseError);
   });
 
   it('takes an escaped delimiter as quoting the body, so no substitution in it runs', () => {
@@ -118,10 +118,144 @@ describe('shell parser: redirections and heredocs', () => {
   });
 
   it('keeps a redirection without a delimiter from swallowing the next line', () => {
-    expect(texts('cat <<\nls'), 'no delimiter').toEqual([['cat'], ['ls']]);
+    expect(() => parseShell('cat <<\nls')).toThrow(ShellParseError);
   });
 
   it('reads the pipe-and operator and subshell parentheses as separators', () => {
     expect(texts('a |& b; (c) ; d'), 'separators').toEqual([['a'], ['b'], ['c'], ['d']]);
+  });
+});
+
+describe('shell parser: words, separators and nesting', () => {
+  const flags = (source: string): boolean[] => parseShell(source)[0]!.words.map((word) => word.dynamic);
+
+  it('makes no word of a line continuation between words', () => {
+    expect(texts('a \\\n  b \\\n'), 'continuation between words').toEqual([['a', 'b']]);
+    expect(texts('a \\\n# b'), 'comment after a continuation').toEqual([['a']]);
+    expect(texts('a b#c d'), 'number sign inside a word').toEqual([['a', 'b#c', 'd']]);
+  });
+
+  it('ends the word before &> and refuses an ambiguous descriptor', () => {
+    expect(texts('a b&>c d'), 'word before &>').toEqual([['a', 'b', 'd']]);
+    expect(() => parseShell('a 2&>c'), 'ambiguous descriptor').toThrow();
+  });
+
+  it('drops a file descriptor number or name before a redirection and no other word', () => {
+    expect(texts('{fd}>x a {b >x {c}d>x'), 'named descriptor').toEqual([['a', '{b', '{c}d']]);
+    expect(texts('a "2">x'), 'quoted number').toEqual([['a', '2']]);
+    expect(texts('a 2"3">x'), 'number with a quoted part').toEqual([['a', '23']]);
+    expect(texts("a $'2'>x"), 'ANSI-C number').toEqual([['a', '2']]);
+    expect(parseShell('a $(b)2>x').at(-1)?.words.length, 'number that ends a dynamic word').toBe(2);
+  });
+
+  it('reads every redirection operator with its target', () => {
+    expect(texts('a >b >>c <d <>e >|f >&g <&h 2>&- &>i &>>j <<<k l'), 'operators').toEqual([['a', 'l']]);
+  });
+
+  it('counts a process substitution as a word that is not known', () => {
+    expect(flags('a <(b) c'), 'flags of the last command').toEqual([false]);
+    expect(parseShell('a <(b) c').at(-1)?.words.map((word) => word.dynamic), 'argument').toEqual([false, true, false]);
+    expect(texts('> >(a) b').at(-1), 'target of a redirection').toEqual(['b']);
+  });
+
+  it('refuses case syntax inside substitutions', () => {
+    expect(texts('echo $(echo case) e').at(-1)).toEqual(['echo', '$', 'e']);
+    expect(() => parseShell('echo $(case a in a) b;; esac)')).toThrow(ShellParseError);
+  });
+
+  it('tells arithmetic from nested subshells', () => {
+    expect(texts('((a = 1 << 2)); b'), 'arithmetic command').toEqual([['b']]);
+    expect(texts('((a); b)'), 'nested subshells').toEqual([['a'], ['b']]);
+    expect(texts('echo $((a << 2)) b'), 'arithmetic expansion').toEqual([['echo', '$', 'b']]);
+    expect(texts('echo $((a); b) c'), 'substitution that starts with a subshell').toEqual([['a'], ['b'], ['echo', '$', 'c']]);
+    expect(texts('echo $((1 + (2 * 3))) b'), 'parentheses in arithmetic').toEqual([['echo', '$', 'b']]);
+    expect(() => parseShell(raw`echo $(( ')' ))`)).toThrow(ShellParseError);
+  });
+
+  it('reads an escaped quote in backticks as a quote only inside double quotes', () => {
+    expect(texts('a "`b \\"c d\\"`"')[0], 'inside double quotes').toEqual(['b', 'c d']);
+    expect(texts('a "${x:-`b \\"c d\\"`}"')[0], 'inside a quoted parameter expansion').toEqual(['b', 'c d']);
+    expect(texts('a `b \\"c d\\"`')[0], 'outside double quotes').toEqual(['b', '"c', 'd"']);
+    expect(texts('a `b \\`c\\` \\$d`').slice(0, 2), 'nested backticks').toEqual([['c'], ['b', '$', '$d']]);
+  });
+
+  it('marks the place of an unknown value with a dollar sign', () => {
+    expect(texts('a x${b}y "x`c`y" x$(d)y x$((1))y x$[1]y').at(-1), 'marked words').toEqual(['a', 'x$y', 'x$y', 'x$y', 'x$y', 'x$y']);
+  });
+
+  it('marks each kind of expansion as dynamic and quoted text as known', () => {
+    expect(flags('a `b` $c').length, 'the substituted command comes first').toBe(1);
+    expect(parseShell('a "`b`" `b` $_ $- $! $# $$ $* x* x? [x] {1..3}').at(-1)?.words.slice(1).every((word) => word.dynamic), 'dynamic words').toBe(true);
+    expect(flags(raw`a '$b' \$b "\$b" '*' "?" \* {} { } {b} "{a,b}" $"b" $'*' b$`).some(Boolean), 'known words').toBe(false);
+  });
+
+  it('reads parameter expansion endings, including the zsh single quote reading', () => {
+    expect(texts('a ${b:-{}c}'), 'the first closing brace ends it').toEqual([['a', '$c}']]);
+    expect(texts('a ${b:-${c}} d'), 'nested expansion').toEqual([['a', '$', 'd']]);
+    expect(texts(raw`a ${'$'}{b:-\}} c`), 'escaped brace').toEqual([['a', '$', 'c']]);
+    expect(texts('a ${b:-"}"} c'), 'brace in double quotes').toEqual([['a', '$', 'c']]);
+    expect(texts(raw`a ${'$'}{b:-$'\'}'} c`), 'brace in an ANSI-C string').toEqual([['a', '$', 'c']]);
+    expect(texts(`a "\${b:-'}" c`), 'zsh single quote inside double quotes').toEqual([['a', '$', 'c']]);
+  });
+
+  it('joins continued lines of an unquoted heredoc before it looks for the delimiter', () => {
+    expect(texts('a <<E\nx\\\nE\nb\nE\nc'), 'delimiter after a continuation is text').toEqual([['a'], ['c']]);
+    expect(texts('a <<EE\nE\\\nE\nb'), 'delimiter over two lines').toEqual([['a'], ['b']]);
+    expect(texts('a <<E\nx\\\\\nE\nb'), 'escaped backslash joins nothing').toEqual([['a'], ['b']]);
+    expect(texts("a <<'E'\nx\\\nE\nb"), 'quoted heredoc joins nothing').toEqual([['a'], ['b']]);
+  });
+
+  it('strips tabs only for <<- and reads the text of escapes in a heredoc body', () => {
+    expect(texts('a <<E\n\tE\nb\nE\nc'), 'indented delimiter of <<').toEqual([['a'], ['c']]);
+    expect(texts(raw`a <<E${'\n'}\$(b) \`c\`${'\n'}E`), 'escaped substitutions').toEqual([['a']]);
+    expect(texts("a << 'E' b\n$(c)\nE"), 'quoted delimiter after a space').toEqual([['a', 'b']]);
+  });
+
+  it('refuses commands nested deeper than it reads, in every kind of nesting', () => {
+    const kinds: [string, string][] = [['$(', ')'], ['<(', ')'], ['${x:-$(', ')}'], ['${x:-"', '"}'], ['$(( $(', ') ))']];
+    for (const [open, close] of kinds) {
+      expect(() => parseShell(`a ${open.repeat(3)}b${close.repeat(3)}`), `three levels of ${open}`).not.toThrow();
+      expect(() => parseShell(`a ${open.repeat(20)}b${close.repeat(20)}`), `twenty levels of ${open}`).toThrow(/nested too deeply/);
+    }
+  });
+
+  it('refuses each form it cannot finish, with its own message', () => {
+    const forms: [string, RegExp][] = [
+      ["a 'b", /single quote/],
+      ['a "b', /double quote/],
+      ['a "b\\', /double quote/],
+      ['a $(b', /command substitution/],
+      ['a <(b', /command substitution/],
+      ['a `b', /backtick/],
+      ['a "`b"', /backtick/],
+      ["a $'b", /\$-quoted string/],
+      ['a ${b', /parameter expansion/],
+      ["a ${b:-'}", /unterminated quote/],
+      ['a $((1', /unbalanced/],
+      ['a $((1 + "2', /quote in arithmetic/],
+      ['a $[1', /unbalanced/],
+      ["a <<'E", /heredoc delimiter/],
+      ["a <<$'E'\nE", /heredoc delimiter/],
+      ['a <<"E\\"F"\nE', /heredoc delimiter/],
+      ['a <<E\n`b\nE', /backtick/],
+      ['a ${ b; }', /cannot read/],
+      ['a "${|b; }"', /cannot read/],
+      ['a ${c:-${\tb; }}', /cannot read/],
+      ['a <<E\n${\nb; }\nE', /cannot read/],
+    ];
+    for (const [source, message] of forms) expect(() => parseShell(source), source).toThrow(message);
+  });
+});
+
+
+describe('ambiguous parameter quotes and command boundaries', () => {
+  it.each([
+    `f() { echo "\${x//'"'/}"; mark here; echo "\${y//'"'/}"; }; echo "}"`,
+    `echo "\${x//'"'/}"`, `echo "\${x#'"'}"`, `echo "\${x%'"'}"`,
+  ])('asks when bash and zsh disagree on parameter quotes: %s', (source) => {
+    expect(() => parseShell(source)).toThrow(ShellParseError);
+  });
+  it('resets the redirection operand at a command boundary', () => {
+    expect(texts('ls foo<1-3>; mark here')).toContainEqual(['mark', 'here']);
   });
 });

@@ -1,4 +1,4 @@
-import { effectiveMode, ToolCallInspector } from './inspector';
+import { ToolCallInspector } from './inspector';
 import type { GateFile, InspectorDecision, OutwardMode, PreToolUsePayload } from './types';
 
 /** What the inspector adds to the payload record it writes for the app (`agide_gate`). */
@@ -25,12 +25,11 @@ export function runGate(payloadText: string, gate: GateFile): GateRun | undefine
   if (typeof raw !== 'object' || raw === null || (raw as { hook_event_name?: unknown }).hook_event_name !== 'PreToolUse') return undefined;
   const payload = raw as PreToolUsePayload & Record<string, unknown>;
   const decision = inspector.inspect(payload, gate);
-  const mode = decision.decision === 'ask' ? decision.mode : decision.classId === undefined ? undefined : effectiveMode({ classId: decision.classId }, gate);
   const record: GateRecord = {
     decision: decision.decision,
     ...(decision.decision === 'none' ? {} : { reason: decision.reason }),
     ...(decision.classId === undefined ? {} : { classId: decision.classId }),
-    ...(mode === undefined ? {} : { mode }),
+    ...(decision.mode === undefined ? {} : { mode: decision.mode }),
     ...(decision.audience === undefined ? {} : { audience: decision.audience }),
   };
   const stdout =

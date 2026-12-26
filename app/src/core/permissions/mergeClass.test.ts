@@ -12,7 +12,7 @@ describe('app.merge class', () => {
     expect(new ToolCallInspector().inspect(call, gate()), 'swarm_merge is held for approval by default').toMatchObject({ decision: 'ask', classId: 'app.merge' });
   });
 
-  it('is an approve class with a hard floor, so a profile cannot loosen it', () => {
+  it('lists approve as the default and hard floor with the merge tool rule', () => {
     const row = ACTION_CLASSES.find((candidate) => candidate.id === 'app.merge');
     expect(row, 'the class table lists app.merge').toMatchObject({ defaultMode: 'approve', hardFloor: 'approve', askRules: ['mcp__app__swarm_merge'] });
   });
