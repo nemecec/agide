@@ -17,7 +17,7 @@ describe('SqliteInboxService storage', () => {
     const db = openStore(':memory:');
     const tree = new SqliteTreeService(db);
     const inbox = new SqliteInboxService(db, tree);
-    const folder = tree.createFolder({ title: 'P' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'P' });
     const { item } = inbox.post({ folderId: folder.id, kind: 'approval', source: 'hook', origin: 'hook:PermissionRequest', message: 'm', textAuthor: 'agent', payload: { a: [1] }, linkAnchor: { url: 'https://example.org/x' } });
     tree.remove(folder.id);
     const again = new SqliteInboxService(db, tree);

@@ -9,9 +9,9 @@ import type { MountRoot } from './types';
 
 function harness(): MountHarness {
   const tree = new InMemoryTreeService();
-  const folder = tree.createFolder({ title: 'Home' });
-  const sub = tree.createFolder({ title: 'Sub', parentId: folder.id });
-  const other = tree.createFolder({ title: 'Other' });
+  const folder = tree.createFolder({ titleSource: 'user', title: 'Home' });
+  const sub = tree.createFolder({ titleSource: 'user', title: 'Sub', parentId: folder.id });
+  const other = tree.createFolder({ titleSource: 'user', title: 'Other' });
   const fs = new InMemoryMountFs();
   const settings: { -readonly [K in keyof MountSettings]: MountSettings[K] } = { ...DEFAULT_NOTES_SETTINGS.mounts };
   const homeDir = '/home/ann';

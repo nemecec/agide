@@ -289,3 +289,17 @@ describe('the directory of a queued session', () => {
     expect(f.deps.target, 'reads of the target profile').toHaveBeenCalledExactlyOnceWith('own');
   });
 });
+
+it.each(['parent', 'PARENT'])('refuses an assistant fork before scanning %s', async sessionId => {
+  const f = rig();
+  const handlers = createImportHandlers({ ...f.deps, isAssistantSession: (id: string) => id.toLowerCase() === 'parent' });
+  await expect(handlers.import_run({ ...f.input, items: [{ sourceId: 'found', sessionId }] }, context), 'assistant fork is refused').rejects.toMatchObject({ code: 'refused', message: "The assistant's transcript is not forked" });
+  expect(f.sources.scanner.scan, 'refusal precedes scanning').not.toHaveBeenCalled();
+  expect(f.log.claim('own'), 'no import is queued').toEqual([]);
+});
+it('queues an in-place import of an assistant transcript', async () => {
+  const f = rig();
+  const handlers = createImportHandlers({ ...f.deps, isAssistantSession: (id: string) => id.toLowerCase() === 'parent' });
+  await handlers.import_run({ ...f.input, mode: 'in-place' }, context);
+  expect(f.log.claim('own'), 'in-place import remains available').toHaveLength(1);
+});

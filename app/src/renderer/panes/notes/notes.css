@@ -374,3 +374,7 @@
   font-weight: var(--agide-font-weight-medium);
   overflow-wrap: anywhere;
 }
+
+.assistant-preferences {
+  flex-shrink: 0;
+}

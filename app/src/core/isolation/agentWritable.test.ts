@@ -777,7 +777,7 @@ describe('AgentWritableStore of a damaged database', () => {
     const memory = openStore(':memory:');
     try {
       expect(new AgentWritableStore(db).forgetCommand(['/x/a!b', "/x/it's"]), 'single quotes for the shell around the database and the statement; a quote inside is closed, escaped and opened again').toBe(
-        `sqlite3 '${join(dir, 'app.db')}' 'DELETE FROM agent_writable_directories WHERE path IN ('\\''/x/a!b'\\'', '\\''/x/it'\\'''\\''s'\\'')'`,
+        `sqlite3 '${join(dir, 'app.db')}' 'DELETE FROM agent_writable_directories WHERE path IN ('\\''/x/a!b'\\'', '\\''/x/it'\\'''\\''s'\\''); DELETE FROM agent_writable_adders WHERE path IN ('\\''/x/a!b'\\'', '\\''/x/it'\\'''\\''s'\\'')'`,
       );
       expect(new AgentWritableStore(memory).forgetCommand(['/x']), 'no file').toBeUndefined();
     } finally {

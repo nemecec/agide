@@ -354,6 +354,8 @@ Probes that need no third-party software and run in the first slice or before it
 
 ### 7. Security properties and threats
 
+Under `local`, agents can write the profile database and assistant state file: trusted preferences, title sources and the assistant switch are not an isolation boundary. The profile's Claude configuration directory is agent-writable under `srt` too. A preferences file on disk has the protection of its containing directory (0054 sections 3.6 and 4).
+
 Properties the design gives:
 
 - Profiles do not share Claude logins, transcripts, settings, browser cookies, gh tokens, git identity or app data, as long as each profile uses its own Claude directory and `isolated` tools.

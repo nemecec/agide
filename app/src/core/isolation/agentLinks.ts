@@ -12,6 +12,8 @@ import type { Shield } from './protectedPlaces';
 export interface LinkGround {
   /** The directories of the set. */
   readonly rows: readonly string[];
+  readonly trusted?: readonly string[];
+  readonly trusts?: (directory: ResolvedPath) => boolean;
   readonly shield: Shield;
   /** The directories below which agents get their workspaces, each followed. */
   readonly agentRoots: readonly ResolvedPath[];
@@ -37,7 +39,7 @@ export const isWithin = (rows: readonly string[], { real }: { readonly real: rea
  */
 export function judgeDirectories<T extends ResolvedPath & { readonly what?: string }>(directories: readonly T[], ground: () => LinkGround): JudgedDirectory<T>[] {
   if (directories.every(({ links }) => links.length === 0)) return directories.map((directory) => ({ directory, suspect: undefined, astray: undefined }));
-  const { rows, shield, agentRoots, claude } = ground();
+  const { rows, trusted = rows, trusts = () => true, shield, agentRoots, claude } = ground();
   const set = rows.map(folded);
   const call = directories.map((directory) => ({ directory, place: folded(directory.place), real: directory.real.map(folded) }));
   type Entry = (typeof call)[number];
@@ -52,7 +54,7 @@ export function judgeDirectories<T extends ResolvedPath & { readonly what?: stri
   const opened = call.filter((entry) => suspects(entry, initial).length === 0);
   const areas = areasOf(opened);
   const judged = call.map((entry) => ({ directory: entry.directory, links: suspects(entry, areas) }));
-  const known = [...rows, ...judged.filter(({ links }) => links.length === 0).flatMap(({ directory }) => formsOf(directory))].map(folded);
+  const known = [...trusted, ...judged.filter(({ directory, links }) => links.length === 0 && trusts(directory)).flatMap(({ directory }) => formsOf(directory))].map(folded);
 
   const bases = new Set(agentRoots.flatMap(({ real }) => real.map(folded)));
   /** True for a link that a directory of the profile itself goes through. */

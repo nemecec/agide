@@ -52,3 +52,109 @@ describe('the commands of the assistant', () => {
     expect(registry.list().map((command) => command.id), 'the commands that are left').toEqual(['test_default']);
   });
 });
+
+import { vi } from 'vitest';
+import { CommandError, type Caller } from '../commands/types';
+import { InMemoryTreeService } from '../tree/InMemoryTreeService';
+import { openStore } from '../store';
+import { AssistantRegistry } from './registry';
+import { assistantCalls, ASSISTANT_CALL_FAILED, createAssistantHandlers } from './commands';
+import type { AssistantLifecycle } from './lifecycle';
+import type { TrustedPreferences } from './preferences';
+import type { ProjectionFacts } from './projection';
+
+function readsRig() {
+  const tree = new InMemoryTreeService(); const db = openStore(':memory:');
+  const own = new AssistantRegistry({ db, tree }); own.begin('current', 'assistant-folder');
+  const commands = new CommandRegistry();
+  const facts = vi.fn(async (_ids: readonly string[]) => ({} as ProjectionFacts));
+  const context = vi.fn(async (): Promise<{ current?: string; secondary?: string }> => ({}));
+  const projection = { nodeView: vi.fn((node: { id: string }) => ({ id: node.id }) as import('./types').AssistantNode), inboxSummary: vi.fn(() => ({ open: [], appItems: [], otherItems: [] })) };
+  const lifecycle = { view: vi.fn(() => ({ state: {} })), enable: vi.fn(async () => 'enabled'), disable: vi.fn(async () => 'disabled'), restart: vi.fn(async () => ({ leafId: 'new' })), settings: vi.fn(() => ({ model: 'sonnet' })), setSettings: vi.fn((value) => value) };
+  const preferences = { answer: vi.fn(() => ({ text: 'trusted' })), confirm: vi.fn(() => true) };
+  registerAssistantCommands(commands, createAssistantHandlers({ tree, registry: own, lifecycle: lifecycle as unknown as AssistantLifecycle, preferences: preferences as unknown as TrustedPreferences, reads: { facts, context, inboxItems: () => [] }, projection }));
+  const log = vi.fn(); commands.setAssistantCalls(assistantCalls(log));
+  const caller: Caller = { kind: 'mcp', sessionId: 'current', folderId: 'assistant-folder', toolSet: 'assistant' };
+  return { tree, own, commands, facts, context, projection, lifecycle, preferences, log, caller, close: () => db.close() };
+}
+
+describe('assistant read handlers', () => {
+  it('walks parents before children, respects depth, and caps with a lookahead', async () => {
+    const r = readsRig();
+    try {
+      const a = r.tree.createFolder({ title: 'A', titleSource: 'app' });
+      const b = r.tree.createFolder({ title: 'B', parentId: a.id, titleSource: 'app' });
+      const c = r.tree.createFolder({ title: 'C', titleSource: 'app' });
+      expect(await r.commands.invoke('assistant_tree', {}, r.caller), 'depth first order').toEqual({ ok: true, value: { nodes: [a, b, c].map(({ id }) => ({ id })), truncated: false } });
+      r.tree.createFolder({ title: 'Grandchild', parentId: b.id, titleSource: 'app' });
+      expect(await r.commands.invoke('assistant_tree', { folderId: a.id, depth: 1 }, r.caller), 'one child level').toMatchObject({ value: { nodes: [{ id: b.id }] } });
+      for (let i = 0; i < 500; i++) r.tree.createFolder({ title: 'extra', titleSource: 'app' });
+      const answer = await r.commands.invoke('assistant_tree', {}, r.caller);
+      expect(answer, 'one extra node sets truncated').toMatchObject({ value: { truncated: true } });
+      expect(r.facts.mock.calls.at(-1)?.[0], 'only capped nodes need facts').toHaveLength(500);
+    } finally { r.close(); }
+  });
+  it('rereads nodes after gathering facts and leaves absent context out', async () => {
+    const r = readsRig();
+    try {
+      const a = r.tree.createFolder({ title: 'A', titleSource: 'app' });
+      r.context.mockResolvedValue({ current: a.id, secondary: 'missing' });
+      r.facts.mockImplementation(async () => { r.tree.remove(a.id); return {} as ProjectionFacts; });
+      expect(await r.commands.invoke('assistant_context', {}, r.caller), 'gone nodes omitted').toEqual({ ok: true, value: {} });
+      expect(r.projection.nodeView, 'removed node never projected').not.toHaveBeenCalled();
+    } finally { r.close(); }
+  });
+  it('refuses unknown folders, leaves and every noncurrent caller', async () => {
+    const r = readsRig();
+    try {
+      const leaf = r.tree.createLeaf({ parentId: null, title: 'private', titleSource: 'agent', surfaceId: 's', surfaceType: 'claude-session' });
+      expect(await r.commands.invoke('assistant_tree', { folderId: 'missing' }, r.caller), 'missing folder').toMatchObject({ error: { code: 'not_found' } });
+      expect(await r.commands.invoke('assistant_tree', { folderId: leaf.id }, r.caller), 'leaf is not folder').toMatchObject({ error: { code: 'invalid_input' } });
+      for (const caller of [{ kind: 'ui' } as const, { ...r.caller, sessionId: 'former' }, { ...r.caller, toolSet: 'default' as const }]) {
+        for (const id of ['assistant_tree', 'assistant_context', 'assistant_preferences', 'assistant_inbox']) expect(await r.commands.invoke(id, {}, caller), `${id} refuses caller`).toMatchObject({ error: { code: 'refused' } });
+      }
+    } finally { r.close(); }
+  });
+  it('logs private errors and returns only fixed text while preserving command errors', async () => {
+    const r = readsRig();
+    try {
+      const marker = 'PrivateReadErrorMarker'; const failure = new Error(marker);
+      r.facts.mockRejectedValue(failure);
+      expect(await r.commands.invoke('assistant_tree', {}, r.caller), 'private error is hidden').toEqual({ ok: false, error: { code: 'failed', message: ASSISTANT_CALL_FAILED } });
+      expect(r.log, 'full error stays in log').toHaveBeenCalledWith('assistant_tree', failure);
+      r.facts.mockRejectedValue(new CommandError('not_built', 'Fixed command text'));
+      expect(await r.commands.invoke('assistant_tree', {}, r.caller), 'command error preserved').toMatchObject({ error: { code: 'not_built', message: 'Fixed command text' } });
+    } finally { r.close(); }
+  });
+  it('passes user commands through and confirms nothing without a note', async () => {
+    const r = readsRig(); const ui = { kind: 'ui' } as const;
+    try {
+      expect(await r.commands.invoke('assistant_enable', {}, ui), 'enable answer').toEqual({ ok: true, value: 'enabled' });
+      expect(await r.commands.invoke('assistant_disable', { remove: true }, ui), 'disable answer').toEqual({ ok: true, value: 'disabled' });
+      expect(r.lifecycle.disable, 'remove option').toHaveBeenCalledWith(true);
+      expect(await r.commands.invoke('assistant_restart_fresh', {}, ui), 'restart answer').toMatchObject({ value: { leafId: 'new' } });
+      expect(await r.commands.invoke('assistant_preferences_confirm', { revision: 1 }, ui), 'missing note').toMatchObject({ value: { confirmed: false } });
+      expect(await r.commands.invoke('assistant_settings_get', {}, ui), 'settings answer').toMatchObject({ value: { model: 'sonnet' } });
+      const settings = { model: 'opus', dailyUsd: 3, readers: { model: 'haiku', dailyUsd: 1 }, wake: { facts: [], minutes: 15, perDay: 24 } };
+      expect(await r.commands.invoke('assistant_settings_set', settings, ui), 'settings setter returns saved value').toEqual({ ok: true, value: settings });
+      r.lifecycle.view.mockReturnValue({ state: { preferencesNoteId: 'preferences' } });
+      expect(await r.commands.invoke('assistant_preferences_confirm', { revision: 1 }, ui), 'current note confirmed').toMatchObject({ value: { confirmed: true } });
+      expect(r.preferences.confirm, 'confirmation names state note and revision').toHaveBeenCalledWith('preferences', 1);
+      expect(await r.commands.invoke('assistant_preferences', {}, r.caller), 'trusted preferences returned').toMatchObject({ value: { text: 'trusted' } });
+      expect(await r.commands.invoke('assistant_state', {}, ui), 'state view passed through').toMatchObject({ value: { state: { preferencesNoteId: 'preferences' } } });
+      expect(await r.commands.invoke('assistant_inbox', {}, r.caller), 'projected inbox returned').toMatchObject({ value: { open: [], appItems: [], otherItems: [] } });
+    } finally { r.close(); }
+  });
+  it('projects current nodes synchronously after facts, including changes made during the await', async () => {
+    const r = readsRig();
+    try {
+      const a = r.tree.createFolder({ title: 'A', titleSource: 'app' });
+      const b = r.tree.createFolder({ title: 'B', titleSource: 'app' });
+      r.context.mockResolvedValue({ current: a.id, secondary: b.id });
+      expect(await r.commands.invoke('assistant_context', {}, r.caller), 'both focused nodes projected').toMatchObject({ value: { current: { id: a.id }, secondary: { id: b.id } } });
+      r.facts.mockImplementation(async () => { r.tree.remove(b.id); return {} as ProjectionFacts; });
+      expect(await r.commands.invoke('assistant_tree', {}, r.caller), 'removed node omitted after await').toMatchObject({ value: { nodes: [{ id: a.id }], truncated: false } });
+    } finally { r.close(); }
+  });
+
+});

@@ -1,3 +1,4 @@
+import type { TitleSource } from '../../core/tree/types';
 import * as fs from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -48,14 +49,16 @@ import type { ModuleContext, ModuleHandle } from '../context';
 import { gateRecorderOf, provideHookLaunchFacts } from './hooks';
 
 export type SessionWithLeafInput =
-  | ({ kind: 'create'; cwd?: string } & Omit<SessionCreateInput, 'cwd'>)
-  | ({ kind: 'adopt' } & SessionAdoptInput);
+  | ({ kind: 'create'; cwd?: string; titleSource: TitleSource } & Omit<SessionCreateInput, 'cwd'>)
+  | ({ kind: 'adopt'; titleSource: TitleSource } & SessionAdoptInput);
 
 /** Starts the assistant fresh in place of a resume of one of its sessions and answers the new session; throws `refused` while it is off. */
 export type AssistantResume = (sessionId: SessionId) => Promise<{ sessionId: SessionId; leafId: NodeId; status: SessionStatus }>;
 
 export interface SessionModuleHandle extends ModuleHandle<SessionService> {
   readonly writable: Pick<ReturnType<typeof createProfileHostTools>['writable'], 'directories' | 'complete'>;
+  writableByOthers(path: string): import('../../core/isolation/index').WritableByOthers;
+  insideAppData(path: string): boolean;
   createSessionWithLeaf(input: SessionWithLeafInput): Promise<{ sessionId: string; leafId: NodeId; status: SessionInfo['status'] }>;
   /** What `session_resume` calls for every session of the assistant. Without it such a resume is refused. */
   setAssistantResume(resume: AssistantResume): void;
@@ -99,6 +102,7 @@ export async function init(
     claudeConfigDir: () => profileLaunchSpec(deps.profile.settings(), paths, process.env).claudeConfigDir,
     agentRoots: [taskBaseDir()],
     memory,
+    isAssistantSession: (id) => deps.registry.isAssistantSession(id),
   });
   const { writable } = host;
   const restoreTools = setHostTools(host.tools);
@@ -186,7 +190,7 @@ export async function init(
   // Every launch that a provider records writes its row when it goes ahead. The sessions stored by a build without the table, or by a build whose table had no such add, were never recorded: their directories are added once, at the start that applies the second version of the table, when the profile then records its launches: with `srt` or `container`, and with `local` while the Bash sandbox is on. A write that fails leaves the add due for the next start; once it is done a later start adds none, so a row that the user forgets stays forgotten.
   if (memory.storedAddDue) {
     const recordsLaunches = deps.profile.settings().isolation.provider !== 'local' || permissions.settings().network.bashSandbox;
-    writable.addStored(recordsLaunches ? sessions.list().map((session) => session.cwd) : []);
+    writable.addStored(recordsLaunches ? sessions.list().map((session) => ({ path: session.cwd, adder: session.id })) : []);
     if (writable.written()) {
       try {
         memory.finishStoredAdd();
@@ -299,7 +303,7 @@ export async function init(
     if (input.kind === 'create' && input.cwd === undefined) fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
     const session = input.kind === 'adopt' ? sessions.adopt({ ...input, cwd }) : await sessions.create({ ...input, cwd });
     try {
-      const leaf = tree.createLeaf({ title: session.title, parentId: session.folderId, surfaceType: SURFACE_TYPE, surfaceId: session.id });
+      const leaf = tree.createLeaf({ title: session.title, titleSource: input.titleSource, parentId: session.folderId, surfaceType: SURFACE_TYPE, surfaceId: session.id });
       leafIds.set(session.id, leaf.id);
       return { sessionId: session.id, leafId: leaf.id, status: session.status };
     } catch (error) {
@@ -320,6 +324,7 @@ export async function init(
         folderId: z.string().min(1),
         cwd: z.string().min(1).optional(),
         title: z.string().trim().min(1).optional(),
+        titleSource: z.enum(['user', 'app', 'assistant', 'agent', 'external', 'unknown']).optional().describe("Who wrote the title; without a title it counts for nothing"),
         prompt: z.string().min(1).optional(),
         permissionMode: permissionMode.optional(),
         confirmBypassPermissions: z.boolean().optional(),
@@ -339,6 +344,7 @@ export async function init(
           });
           return createSessionWithLeaf({
             kind: 'create',
+            titleSource: input.title === undefined ? 'app' : (input.titleSource ?? 'user'),
             folderId: folder.id,
             ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
             ...(input.title === undefined ? {} : { title: input.title }),
@@ -490,6 +496,8 @@ export async function init(
   return {
     service: sessions,
     writable,
+    writableByOthers: (path) => writable.writableByOthers(path, (id) => deps.registry.isAssistantSession(id)),
+    insideAppData: (path) => sessionDirectoryRefusal(path, appRoot, () => providerOf().capabilities) !== undefined,
     createSessionWithLeaf,
     setAssistantResume: (resume) => {
       assistantResume = resume;

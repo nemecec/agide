@@ -1,3 +1,4 @@
+import type { TitleSource } from '../../tree/types';
 import type { RefScanContext } from '../../sessionrefs/tailer';
 import { SessionDirectoryError } from '../../session/sessionDirectoryRule';
 import type { SessionAdoptInput } from '../../session/types';
@@ -13,7 +14,7 @@ export interface ImportWorkerDeps extends ImportSources {
   projectFolderOf(realCwd: string): string;
   storedSessions(): (id: string) => { importId?: string; leafId?: string } | undefined;
   selectFolder(row: ImportRow): string;
-  createSessionWithLeaf(input: SessionAdoptInput & { kind: 'adopt' }): Promise<{ sessionId: string; leafId: string }>;
+  createSessionWithLeaf(input: SessionAdoptInput & { kind: 'adopt'; titleSource: TitleSource }): Promise<{ sessionId: string; leafId: string }>;
   scanRefs(sessionId: string, path: string, context: RefScanContext & { anchor: string }): Promise<void>;
   projectKeys(): readonly string[];
   publish(event: ImportEvent): void;
@@ -121,6 +122,7 @@ export class ImportWorker {
     if (!validSessionId(row.sourceSessionId) || !validSessionId(row.newSessionId)) throw new JobError('invalid_id');
     const sameId = row.sourceSessionId.toLowerCase() === row.newSessionId.toLowerCase();
     if (row.mode === 'fork' ? sameId : row.newSessionId !== row.sourceSessionId) throw new JobError('invalid_id');
+    if (row.mode === 'fork' && d.isAssistantSession?.(row.sourceSessionId)) throw new JobError('invalid_id');
     const storedSession = d.storedSessions();
     const existing = storedSession(row.newSessionId);
     const signal = this.controller.signal;
@@ -140,7 +142,7 @@ export class ImportWorker {
     const folderId = d.selectFolder(row);
     const result = await d.createSessionWithLeaf({
       kind: 'adopt', id: row.newSessionId, importId: row.importId, folderId,
-      cwd, title: candidate.title, ...(row.mode === 'fork' ? { forkFrom: row.sourceSessionId } : {}),
+      cwd, title: candidate.title, titleSource: 'external', ...(row.mode === 'fork' ? { forkFrom: row.sourceSessionId } : {}),
     }).catch((error: unknown) => {
       // The provider of the profile or the directory can change after the question above.
       throw error instanceof SessionDirectoryError ? new JobError(REFUSAL_CODES[error.refusal.kind]) : error;

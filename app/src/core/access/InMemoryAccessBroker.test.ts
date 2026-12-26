@@ -10,8 +10,8 @@ describeAccessBrokerContract('InMemoryAccessBroker', (related) => {
   const inbox = new InMemoryInboxService(tree);
   const sessions = new ScriptedDeliverySessions();
   const delivery = new InMemoryNoticeDelivery(sessions);
-  const folder = tree.createFolder({ title: 'P' });
-  const leaf = tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+  const folder = tree.createFolder({ titleSource: 'user', title: 'P' });
+  const leaf = tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
   const settings = { waitSeconds: 115, requestHours: 24 };
   const ended = new Set<string>();
   const broker = new InMemoryAccessBroker({
@@ -45,8 +45,8 @@ describe('InMemoryAccessBroker without a running process', () => {
     try {
       const tree = new InMemoryTreeService();
       const inbox = new InMemoryInboxService(tree);
-      const folder = tree.createFolder({ title: 'P' });
-      const leaf = tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+      const folder = tree.createFolder({ titleSource: 'user', title: 'P' });
+      const leaf = tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
       let live = true;
       const broker = new InMemoryAccessBroker({
         inbox,

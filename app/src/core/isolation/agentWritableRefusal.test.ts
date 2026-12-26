@@ -198,7 +198,7 @@ describe('a launch whose row cannot be written', () => {
     }
   });
 
-  it('goes ahead for a directory below a row, which needs no write', () => {
+  it('refuses a covered directory when its adder cannot be written', () => {
     const { state, memory } = flaky();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
@@ -207,7 +207,7 @@ describe('a launch whose row cannot be written', () => {
       state.failing.record = false;
       registry.directories();
       state.failing.record = true;
-      expect(() => registry.addForLaunch(checkDirectories(['/w/below/launch'])), 'nothing to write').not.toThrow();
+      expect(() => registry.addForLaunch(checkDirectories(['/w/below/launch'])), 'the covered adder must be stored').toThrow(UNRECORDED_LAUNCH);
     } finally {
       warn.mockRestore();
     }
@@ -440,7 +440,7 @@ describe('a table that stays unreadable', () => {
     try {
       const { tools, writable } = createProfileHostTools({ options: () => ({}), claudeConfigDir: () => undefined, agentRoots: [], memory: new AgentWritableStore(db) });
       expect(writable.complete(), 'the table cannot be read').toBe(false);
-      const command = `sqlite3 '${join(dir, 'app.db')}' 'DROP TABLE agent_writable_directories'`;
+      const command = `sqlite3 '${join(dir, 'app.db')}' 'DROP TABLE agent_writable_directories; DROP TABLE IF EXISTS agent_writable_adders'`;
       const host = { hostTools: tools, writable };
       const srt = await new SrtProvider({ sessionFilesDir: join(dir, 'sessions'), srtBinary: 'agide-no-such-srt', settingsDir: join(dir, 'srt'), appState: { root: '/nonexistent/app' }, claudeBinary: '/bin/sh', ...host }).check();
       const container = await new ContainerProvider({ sessionFilesDir: join(dir, 'container'), dockerBinary: 'agide-no-such-docker', image: 'i', claudeConfigDir: join(dir, 'claude'), appState: { root: '/nonexistent/app' }, user: '1:1', ...host }).check();

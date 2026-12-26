@@ -1,0 +1,266 @@
+import { AssistantLifecycle } from '../../core/assistant/lifecycle';
+import { LocalProvider } from '../../core/isolation/LocalProvider';
+import { AssistantLaunchContributor, ASSISTANT_DENY_RULES } from '../../core/assistant/launchContribution';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { ensureProfilesRoot, profilePaths } from '../../core/profile';
+import { removeTrees } from '../../core/fixtures/tempTrees';
+import { ManualTimers } from '../../core/setup/setupRig';
+import type { AssistantStateView } from '../../core/assistant';
+import { leaksOf, TAINT } from '../../core/assistant/testing/taint';
+import { startAppModules, type AppModules } from '../appForTests';
+
+// Runs in the Linux container: the module graph starts the stand-in CLI in a PTY.
+let dir: string;
+let home: string;
+let root: string;
+let record: string;
+let app: AppModules | undefined;
+const saved = { ...process.env };
+const login = vi.fn(async () => ({ ok: true }));
+beforeEach(() => {
+  dir = realpathSync(mkdtempSync(join(tmpdir(), 'assistant-graph-')));
+  home = join(dir, 'home'); root = join(dir, 'profiles'); record = join(dir, 'launches.jsonl');
+  mkdirSync(home); mkdirSync(join(dir, 'transcripts'));
+  const cli = join(dir, 'claude');
+  writeFileSync(cli, `#!/bin/sh\nexport FAKE_CLAUDE_RECORD='${record}'\nexport FAKE_CLAUDE_ROOT='${join(dir, 'transcripts')}'\nexec '${process.execPath}' '${resolve('src/core/session/fixtures/fake-claude.mjs')}' "$@"\n`);
+  chmodSync(cli, 0o755);
+  process.env['HOME'] = home;
+  process.env['AGIDE_ASSISTANT'] = 'on';
+  process.env['AGIDE_CLAUDE_BIN'] = cli;
+  process.env['CLAUDE_CONFIG_DIR'] = join(dir, 'claude-config');
+  process.env['AGIDE_SESSION_CWD'] = join(dir, 'ordinary');
+  process.env['AGIDE_TASK_BASE'] = join(dir, 'tasks');
+  ensureProfilesRoot({ root, env: {} });
+  login.mockClear();
+});
+afterEach(async () => {
+  try { await app?.close(); app = undefined; }
+  finally { vi.restoreAllMocks(); process.env = { ...saved }; removeTrees(dir); }
+});
+async function boot() {
+  app = await startAppModules({ dbPath: join(dir, 'profile.db'), dataDir: profilePaths(root, 'default').data, profile: { root, id: 'default' },
+    setup: { home, accountHome: join(dir, 'account'), env: { HOME: home }, runners: { claude: login, gh: async () => ({ ok: true }) }, timers: new ManualTimers() } });
+  await app.services.assistant.started;
+  return app;
+}
+async function call<T>(id: string, input: unknown = {}): Promise<T> {
+  const answer = await app!.commands.invoke(id, input, { kind: 'ui' });
+  if (!answer.ok) throw new Error(`${id}: ${answer.error.code}: ${answer.error.message}`);
+  return answer.value as T;
+}
+const enable = () => call<AssistantStateView>('assistant_enable');
+const launches = (): { args: string[]; cwd: string; settings: { hooks?: { UserPromptSubmit?: unknown[] }; crossSessionInbound?: string; permissions?: { allow?: string[]; deny?: string[] } }; mcpConfigFile: { content: string } }[] => existsSync(record) ? readFileSync(record, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+async function ready() {
+  const state = await enable();
+  expect(state.status, 'assistant launches').toBe('ready');
+  await expect.poll(() => launches().length, { message: 'stand-in records launch' }).toBeGreaterThan(0);
+  return state;
+}
+
+describe('assistant module graph', () => {
+  it('starts off without an assistant directory, state file or assistant login check', async () => {
+    await boot();
+    const calls = login.mock.calls.length;
+    await app!.services.assistant.started;
+    expect(login.mock.calls.length, 'off assistant does not check login').toBe(calls);
+    expect(readdirSync(home), 'off startup writes nothing below home').toEqual([]);
+    expect(existsSync(profilePaths(root, 'default').assistant), 'no assistant state file').toBe(false);
+    expect(launches(), 'no assistant process').toEqual([]);
+  });
+  it('merges restricted arguments, only the app server, no browser hook and pairs its leaf', async () => {
+    await boot(); const view = await ready(); const launch = launches()[0]!;
+    checkLaunch(launch.args, launch.settings);
+    expect(launch.args, 'restricted CLI').toContain('--restricted');
+    expect(launch.args[launch.args.indexOf('--tools') + 1], 'no built-in tools').toBe('');
+    expect(launch.args, 'fresh transcript').not.toContain('--resume');
+    expect(launch.cwd, 'assistant ignores default session cwd').toBe(join(home, '.agide-assistant', 'default'));
+    // The app removes the settings file when the session has started, so the stand-in hands on what it read.
+    const { settings } = launch;
+    expect(JSON.stringify(settings.hooks?.UserPromptSubmit ?? []), 'no browser digest').not.toMatch(/digest\.json/);
+    expect(settings.crossSessionInbound, 'cross session input refused').toBe('refuse');
+    expect(Object.keys(JSON.parse(launch.mcpConfigFile.content).mcpServers), 'app server alone').toEqual(['app']);
+    expect(app!.services.tree.get(view.state.leafId!), 'leaf paired to registered session').toMatchObject({ surfaceId: view.state.sessionId, parentId: view.state.folderId });
+    const count = launches().length;
+    const refused = await app!.commands.invoke('session_create', { folderId: view.state.folderId }, { kind: 'ui' });
+    expect(refused.ok, 'another session cannot enter folder').toBe(false);
+    expect(launches().length, 'refusal starts no process').toBe(count);
+  });
+  it('restarts enabled profiles fresh and keeps disabled profiles off', async () => {
+    await boot(); const first = await ready(); await app!.close(); app = undefined;
+    await boot(); const next = await call<AssistantStateView>('assistant_state');
+    expect(next.status, 'enabled app startup completes').toBe('ready');
+    expect(next.state.sessionId, 'app startup uses fresh id').not.toBe(first.state.sessionId);
+    expect(next.state.folderId, 'folder retained').toBe(first.state.folderId);
+    await call('assistant_disable'); await app!.close(); app = undefined;
+    await boot(); expect((await call<AssistantStateView>('assistant_state')).status, 'disabled app stays off').toBe('off');
+  });
+  it('refuses launch when the app grant throws or transport uses inbox files', async () => {
+    await boot(); const grant = vi.spyOn(app!.services.mcp, 'grant').mockImplementation(() => { throw new Error(TAINT); });
+    expect(await enable(), 'missing grant blocks').toMatchObject({ status: 'blocked', blocked: { reason: 'no_grant' } });
+    expect(app!.services.assistant.registry.current, 'failed grant clears current').toBeUndefined();
+    expect(launches(), 'no process without grant').toEqual([]);
+    grant.mockRestore();
+    app!.services.profile.store.updateSettings('default', { hooks: { transport: 'inbox-dir' } });
+    expect(await enable(), 'inbox transport blocks').toMatchObject({ status: 'blocked', blocked: { reason: 'hook_transport' } });
+    expect(launches(), 'no process with inbox transport').toEqual([]);
+  });
+  it('lists only assistant tools and refuses reads after its process exits', async () => {
+    await boot(); const view = await ready();
+    const grant = app!.services.mcp.grant(view.state.sessionId!, view.state.folderId!);
+    let client = new Client({ name: 'assistant-test', version: '0' });
+    try {
+      await client.connect(new StreamableHTTPClientTransport(new URL(grant.url), { requestInit: { headers: { Authorization: `Bearer ${grant.token}` } } }));
+      expect((await client.listTools()).tools.map(tool => tool.name).sort(), 'only assistant reads').toEqual(['assistant_context', 'assistant_inbox', 'assistant_preferences', 'assistant_tree']);
+      for (const name of ['assistant_context', 'assistant_tree', 'assistant_inbox']) {
+        const answer = await client.callTool({ name, arguments: {} });
+        expect(answer.isError, `${name} reads while current`).not.toBe(true);
+        expect(answer.content, `${name} returns content`).not.toEqual([]);
+      }
+      await app!.services.sessions.stop(view.state.sessionId!);
+      expect(app!.services.assistant.registry.current, 'exit clears current').toBeUndefined();
+      await client.close();
+      const renewed = app!.services.mcp.grant(view.state.sessionId!, view.state.folderId!);
+      client = new Client({ name: 'assistant-test', version: '0' });
+      await client.connect(new StreamableHTTPClientTransport(new URL(renewed.url), { requestInit: { headers: { Authorization: `Bearer ${renewed.token}` } } }));
+      expect((await client.listTools()).tools.map(tool => tool.name).sort(), 'durable grant keeps tool set').toEqual(['assistant_context', 'assistant_inbox', 'assistant_preferences', 'assistant_tree']);
+      const answer = await client.callTool({ name: 'assistant_tree', arguments: {} });
+      expect(answer.isError, 'former session cannot read').toBe(true);
+    } finally { await client.close(); }
+  });
+  it('refuses session and browser reads aimed at the assistant from another session', async () => {
+    await boot(); const view = await ready();
+    const folder = app!.services.tree.createFolder({ title: TAINT, titleSource: 'agent' });
+    const caller = { kind: 'mcp', sessionId: 'other', folderId: folder.id } as const;
+    for (const [command, input] of [['session_read_output', { sessionId: view.state.sessionId }], ['session_get', { sessionId: view.state.sessionId }], ['session_send_text', { sessionId: view.state.sessionId, text: TAINT }], ['note_create', { folderId: view.state.folderId, body: TAINT }], ['note_list', { folderId: view.state.folderId }], ['note_search', { folderId: view.state.folderId, query: TAINT }], ['ui_open_to_side', { nodeId: view.state.leafId }], ['inbox_ask', { question: TAINT, wait: false, link: { nodeId: view.state.leafId } }]] as const) {
+      const answer = await app!.commands.invoke(command, input, caller);
+      expect(app!.commands.get(command), `${command} is registered`).toBeDefined();
+      expect(answer, `${command} refuses scope`).toMatchObject({ ok: false, error: { code: app!.commands.get(command)!.mcp ? 'out_of_scope' : 'not_found' } });
+      expect(leaksOf(answer), `${command} exposes no tainted text`).toEqual([]);
+    }
+    const listed = await app!.commands.invoke('ui_list_tree', {}, caller);
+    expect(listed.ok, 'tree listing succeeds within caller scope').toBe(true);
+    expect(JSON.stringify(listed), 'tree listing excludes assistant folder').not.toContain(view.state.folderId);
+    for (const command of ['browser_new_tab', 'mount_create']) {
+      const input = command === 'browser_new_tab' ? { folderId: view.state.folderId, url: 'about:blank' } : { parentId: view.state.folderId };
+      expect(await app!.commands.invoke(command, input, caller), `${command} is unavailable to agents`).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    }
+  });
+  it('allows a second fresh start under the local Bash sandbox and removes after stopping', async () => {
+    await boot();
+    const settings = app!.services.permissions.settings();
+    app!.services.profile.store.updateSettings('default', { permissions: { ...settings, network: { ...settings.network, bashSandbox: true } } });
+    const first = await ready();
+    const next = await call<{ leafId: string }>('assistant_restart_fresh');
+    expect(next.leafId, 'second sealed start creates a leaf').not.toBe(first.state.leafId);
+    expect(app!.services.tree.get(first.state.leafId!), 'old leaf retired').toBeUndefined();
+    const foreign = app!.services.tree.createFolder({ title: 'Other', titleSource: 'user' });
+    expect(await app!.commands.invoke('ui_move_node', { nodeId: next.leafId, parentId: foreign.id }, { kind: 'ui' }), 'drag out refused').toMatchObject({ ok: false, error: { code: 'refused' } });
+    await call('assistant_disable', { remove: true });
+    expect(app!.services.tree.get(first.state.folderId!), 'folder removed').toBeUndefined();
+    expect(app!.services.assistant.registry.current, 'current cleared before removal').toBeUndefined();
+  });
+
+  it('follows user preference saves while off and queues only fixed context notices while running', async () => {
+    await boot(); const view = await ready();
+    const enqueue = vi.spyOn(app!.services.delivery, 'enqueue');
+    const scans = vi.spyOn(app!.services.assistant.registry, 'sessions');
+    let note = app!.services.notes.get(view.state.preferencesNoteId!)!;
+    await app!.services.notes.save(note.id, 'A preference the user wrote', note.revision);
+    expect(scans, 'note listener avoids whole view').not.toHaveBeenCalled();
+    expect(enqueue, 'trusted save queues fixed context notice').toHaveBeenCalledWith(expect.objectContaining({ source: 'assistant', contextOnly: true, sessionId: view.state.sessionId, noticeLine: 'Your preferences changed. Read them with assistant_preferences.', contextLine: 'Your preferences changed. Read them with assistant_preferences.' }));
+    await call('assistant_disable'); enqueue.mockClear();
+    note = app!.services.notes.get(note.id)!;
+    await app!.services.notes.save(note.id, 'Another preference the user wrote', note.revision);
+    expect((await call<AssistantStateView>('assistant_state')).preferences?.text, 'off saves update trusted preferences').toBe('Another preference the user wrote');
+    expect(enqueue, 'off saves enqueue no notice').not.toHaveBeenCalled();
+  });
+
+});
+
+it('reports a rejected stop and retries it before granting a replacement', async () => {
+  await boot(); const first = await ready();
+  const stop = vi.spyOn(app!.services.sessions, 'stop').mockRejectedValueOnce(new Error('stop failure'));
+  const answer = await app!.commands.invoke('assistant_restart_fresh', {}, { kind: 'ui' });
+  expect(answer.ok, 'failed stop refuses restart').toBe(false);
+  expect(await call<AssistantStateView>('assistant_state'), 'blocked event state').toMatchObject({ status: 'blocked', blocked: { reason: 'stop_failed' } });
+  expect(app!.services.assistant.registry.current, 'failed stop revokes current authority').toBeUndefined();
+  await enable();
+  expect(stop, 'retry addresses the old session').toHaveBeenLastCalledWith(first.state.sessionId);
+  expect(app!.services.sessions.get(first.state.sessionId!)?.status, 'old process cannot run beside replacement').not.toBe('idle');
+});
+
+function checkLaunch(args: readonly string[], settings: { permissions?: { allow?: readonly string[]; deny?: readonly string[] }; crossSessionInbound?: unknown; disableAllHooks?: unknown; hooks?: { PreToolUse?: readonly unknown[]; UserPromptSubmit?: readonly unknown[] } }) {
+  for (const flag of ['--restricted', '--strict-mcp-config', '--disable-slash-commands', '--no-chrome', '--append-system-prompt-file', '--session-id', '--settings', '--mcp-config']) expect(args, `${flag} present`).toContain(flag);
+  for (const [flag, value] of [['--tools', ''], ['--permission-mode', 'manual'], ['--model', 'sonnet'], ['--setting-sources', 'user']]) expect(args[args.indexOf(flag!) + 1], `${flag} value`).toBe(value);
+  for (const flag of ['--resume', '--continue']) expect(args, `${flag} absent`).not.toContain(flag);
+  expect(settings.permissions?.allow, 'all assistant read tools allowed').toEqual(expect.arrayContaining(['mcp__app__assistant_context', 'mcp__app__assistant_tree', 'mcp__app__assistant_inbox', 'mcp__app__assistant_preferences']));
+  expect(settings.permissions?.deny, 'every external tool denied').toEqual(expect.arrayContaining([...ASSISTANT_DENY_RULES]));
+  expect(settings.crossSessionInbound, 'inbound channels refused').toBe('refuse');
+  expect(settings.disableAllHooks, 'app hooks enabled').not.toBe(true);
+  expect(settings.hooks?.PreToolUse?.length, 'app pre-tool hook retained').toBeGreaterThan(0);
+  expect(JSON.stringify(settings.hooks?.UserPromptSubmit ?? []), 'no browser digest hook').not.toContain('digest.json');
+}
+it('keeps the restricted contributor while provider preparation is held during quit', async () => {
+  await boot();
+  let release!: () => void; const held = new Promise<void>(resolve => { release = resolve; });
+  let reached!: () => void; const preparing = new Promise<void>(resolve => { reached = resolve; });
+  const original = LocalProvider.prototype.prepare;
+  const commands: { args: string[]; settings: Parameters<typeof checkLaunch>[1] }[] = [];
+  vi.spyOn(LocalProvider.prototype, 'prepare').mockImplementation(async function(this: LocalProvider, spec) {
+    const environment = await original.call(this, spec);
+    const command = environment.ptyCommand.bind(environment);
+    vi.spyOn(environment, 'ptyCommand').mockImplementation(async launch => {
+      const args = [...launch.args];
+      const settings = JSON.parse(readFileSync(args[args.indexOf('--settings') + 1]!, 'utf8'));
+      commands.push({ args, settings });
+      return command(launch);
+    });
+    reached(); await held; return environment;
+  });
+  const starting = enable(); await preparing;
+  const dispose = AssistantLifecycle.prototype.dispose;
+  vi.spyOn(AssistantLifecycle.prototype, 'dispose').mockImplementation(function(this: AssistantLifecycle) {
+    const result = dispose.call(this); release(); return result;
+  });
+  const closing = app!.close();
+  await starting; await closing; app = undefined;
+  expect(commands, 'pending launch passes the contributor before shutdown').toHaveLength(1);
+  for (const command of commands) checkLaunch(command.args, command.settings);
+});
+it('logs an assistant stop failure and continues disposing the other modules', async () => {
+  await boot(); await ready();
+  vi.spyOn(app!.services.sessions, 'stop').mockRejectedValueOnce(new Error('stop failure'));
+  const log = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  await expect(app!.close(), 'quit completes despite assistant stop failure').resolves.toBeUndefined();
+  expect(log, 'failed stop logged').toHaveBeenCalled(); app = undefined;
+});
+
+it('projects the focused session and open inbox items while the assistant runs', async () => {
+  await boot(); const view = await ready();
+  await call('ui_focus_node', { nodeId: view.state.leafId });
+  const item = app!.services.inbox.post({ folderId: view.state.folderId!, sessionId: view.state.sessionId!, kind: 'input', source: 'agent', origin: 'mcp:inbox_post', textAuthor: 'agent', message: TAINT }).item;
+  const caller = { kind: 'mcp', sessionId: view.state.sessionId!, folderId: view.state.folderId!, toolSet: 'assistant' } as const;
+  const context = await app!.commands.invoke('assistant_context', {}, caller);
+  expect(context, 'context includes real session facts and inbox counts').toMatchObject({ ok: true, value: { current: { id: view.state.leafId, session: { sessionId: view.state.sessionId, openItems: { input: 1 } } } } });
+  const inbox = await app!.commands.invoke('assistant_inbox', {}, caller);
+  expect(inbox, 'inbox read contains the posted item').toMatchObject({ ok: true, value: { otherItems: expect.arrayContaining([expect.objectContaining({ itemId: item.id })]) } });
+  expect(leaksOf(inbox), 'inbox projection withholds agent text').toEqual([]);
+});
+
+it('cleans a contributor refusal before any spawn', async () => {
+  await boot();
+  vi.spyOn(AssistantLaunchContributor.prototype, 'contribute').mockRejectedValueOnce(new Error('contribution refused'));
+  const view = await enable();
+  expect(view.blocked?.reason, 'launch refusal is reported').toBe('launch_failed');
+  expect(launches(), 'contributor failure prevents spawn').toEqual([]);
+  expect(app!.services.sessions.list(), 'failed launch leaves no session').toEqual([]);
+  expect(app!.services.assistant.registry.current, 'failed launch clears current').toBeUndefined();
+  for (const row of app!.services.assistant.registry.sessions()) {
+    expect(existsSync(join(app!.dataDir, 'sessions', row.sessionId)), 'failed launch removes session files').toBe(false);
+  }
+});

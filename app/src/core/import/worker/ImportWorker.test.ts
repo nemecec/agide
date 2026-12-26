@@ -31,7 +31,7 @@ describe('import worker', () => {
     await f.worker.start();
     expect(f.fs.copyExclusive, 'only the main file is streamed with the cap').toHaveBeenCalledExactlyOnceWith(f.file, f.destination, IMPORT_COPY_MAX_BYTES);
     expect(f.createSessionWithLeaf, 'scanned metadata and persisted fork id').toHaveBeenCalledExactlyOnceWith({
-      kind: 'adopt', id: 'child', forkFrom: 'parent', folderId: 'tree-folder', cwd: f.cwd, title: 'Desktop title', importId: job!.importId,
+      kind: 'adopt', id: 'child', forkFrom: 'parent', folderId: 'tree-folder', cwd: f.cwd, title: 'Desktop title', titleSource: 'external', importId: job!.importId,
     });
     expect(f.log.list('own', undefined).rows[0], 'adoption result').toMatchObject({ state: 'imported', resultSessionId: 'child', resultLeafId: 'leaf' });
     expect(f.log.claim('other'), 'other profile keeps its pending job').toHaveLength(1);
@@ -427,4 +427,24 @@ it('reads the target profile again for each job', async () => {
   await f.worker.start();
   const outcomes = f.log.list('own', undefined).rows.map(row => row.error ?? row.state).sort();
   expect(outcomes, 'one job before the change of the profile and one after it').toEqual(['folder_refused', 'imported']);
+});
+
+it.each(['fork', 'in-place', 'ordinary'] as const)('checks the assistant identity before reading a %s transcript', async mode => {
+  const f = importFixture();
+  const worker = new ImportWorker({ ...f.deps, isAssistantSession: id => mode !== 'ordinary' && id.toLowerCase() === 'parent' });
+  const row = mode === 'in-place' ? { ...f.row, mode: 'in-place' as const, newSessionId: 'parent' } : f.row;
+  if (mode === 'in-place') f.deps.target.mockReturnValue({ folder: f.folder, refusesDirectory: () => undefined });
+  f.log.enqueue([row]);
+  try {
+    await worker.start();
+    if (mode === 'fork') {
+      expect(f.log.list('own', undefined).rows[0], 'assistant fork refused').toMatchObject({ state: 'failed', error: 'invalid_id' });
+      expect(f.sources.scanner.candidateOf, 'no transcript lookup').not.toHaveBeenCalled();
+      expect(f.fs.copyExclusive, 'no transcript copy').not.toHaveBeenCalled();
+      expect(f.createSessionWithLeaf, 'no session created').not.toHaveBeenCalled();
+    } else {
+      expect(f.log.list('own', undefined).rows[0], 'permitted import completes').toMatchObject({ state: 'imported' });
+      expect(f.createSessionWithLeaf.mock.calls[0]?.[0].titleSource, 'imported title is external').toBe('external');
+    }
+  } finally { await worker.dispose(); }
 });

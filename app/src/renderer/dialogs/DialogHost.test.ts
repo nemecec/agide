@@ -83,3 +83,9 @@ it('opens Labels for the requested session and closes with Escape', async () => 
   await act(async () => { dialog.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' })); });
   expect(document.querySelector('[role=dialog]')).toBeNull();
 });
+
+for (const kind of ['assistant-titles', 'assistant-remove'] as const) it(`opens ${kind}`, async () => {
+  await mount();
+  await act(async () => openDialog({ kind }));
+  expect(document.querySelector(`[data-testid="${kind}"]`), 'requested assistant dialog shown').not.toBeNull();
+});

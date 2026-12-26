@@ -97,9 +97,9 @@ afterEach(async () => {
 
 it('reopens the adopted row with its leaf and closes a row without a leaf', async () => {
   const { handle, tree } = await start();
-  const { id: folderId } = tree.createFolder({ title: 'Imported' });
+  const { id: folderId } = tree.createFolder({ titleSource: 'user', title: 'Imported' });
   const input = { id: 'copy', folderId, cwd: work, title: 'Prior work', forkFrom: 'source', importId: 'job' };
-  const result = await handle.createSessionWithLeaf({ kind: 'adopt', ...input });
+  const result = await handle.createSessionWithLeaf({ titleSource: 'user', kind: 'adopt', ...input });
   expect(result, 'the adopted session and its leaf').toMatchObject({ sessionId: 'copy', status: 'exited' });
   handle.service.adopt({ ...input, id: 'orphan' });
   await close?.();
@@ -111,10 +111,10 @@ it('reopens the adopted row with its leaf and closes a row without a leaf', asyn
 
 it('forgets the adopted row if its leaf cannot be created', async () => {
   const { handle, tree } = await start();
-  const { id: folderId } = tree.createFolder({ title: 'Imports' });
+  const { id: folderId } = tree.createFolder({ titleSource: 'user', title: 'Imports' });
   vi.spyOn(tree, 'createLeaf').mockImplementationOnce(() => { throw new Error('leaf failed'); });
-  await expect(handle.createSessionWithLeaf({ kind: 'adopt', id: 'copy', folderId, cwd: work, title: 'Work' }), 'leaf failure reaches the worker').rejects.toThrow('leaf failed');
-  const replacement = { kind: 'adopt', id: 'copy', folderId, cwd: work, title: 'Replacement', importId: 'replacement-job' } as const;
+  await expect(handle.createSessionWithLeaf({ titleSource: 'user', kind: 'adopt', id: 'copy', folderId, cwd: work, title: 'Work' }), 'leaf failure reaches the worker').rejects.toThrow('leaf failed');
+  const replacement = { kind: 'adopt', titleSource: 'external', id: 'copy', folderId, cwd: work, title: 'Replacement', importId: 'replacement-job' } as const;
   const { leafId } = await handle.createSessionWithLeaf(replacement);
   await close?.();
   const reopened = await start();
@@ -124,7 +124,7 @@ it('forgets the adopted row if its leaf cannot be created', async () => {
 
 it.each(['adopt', 'create'] as const)('completes %s when a created subscriber throws', async (kind) => {
   const { handle, tree } = await start();
-  const { id: folderId } = tree.createFolder({ title: 'Imports' });
+  const { id: folderId } = tree.createFolder({ titleSource: 'user', title: 'Imports' });
   const failure = new Error('subscriber failed');
   const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
   handle.service.subscribe((event) => {
@@ -132,7 +132,7 @@ it.each(['adopt', 'create'] as const)('completes %s when a created subscriber th
   });
   const received = vi.fn();
   handle.service.subscribe(received);
-  const { leafId } = await handle.createSessionWithLeaf({ kind, id: 'copy', folderId, cwd: work, title: 'Work' });
+  const { leafId } = await handle.createSessionWithLeaf({ titleSource: 'user', kind, id: 'copy', folderId, cwd: work, title: 'Work' });
   expect(logged, 'the subscriber error').toHaveBeenCalledWith(failure);
   expect(received, 'the next subscriber receives the creation once').toHaveBeenCalledTimes(1);
   expect(received.mock.calls[0]?.[0], 'the delivered session').toMatchObject({ type: 'session.created', session: { id: 'copy' } });
@@ -142,27 +142,28 @@ it.each(['adopt', 'create'] as const)('completes %s when a created subscriber th
 
 it('refuses the same app data directory before creating or adopting a row', async () => {
   const { handle, tree, ctx } = await start();
-  const { id: folderId } = tree.createFolder({ title: 'Imports' });
+  const { id: folderId } = tree.createFolder({ titleSource: 'user', title: 'Imports' });
   const input = { folderId, cwd: dir, title: 'Work' };
   const events = vi.fn();
   handle.service.subscribe(events);
   expect(await ctx.commands.invoke('session_create', input, { kind: 'ui' }), 'create guard').toMatchObject({ ok: false, error: { code: 'invalid_input' } });
-  await expect(handle.createSessionWithLeaf({ kind: 'adopt', id: 'copy', ...input }), 'adoption guard').rejects.toMatchObject({ code: 'invalid_input', refusal: { kind: 'inside' } });
+  await expect(handle.createSessionWithLeaf({ titleSource: 'user', kind: 'adopt', id: 'copy', ...input }), 'adoption guard').rejects.toMatchObject({ code: 'invalid_input', refusal: { kind: 'inside' } });
   expect(handle.service.list(), 'the session list is empty').toEqual([]);
   expect(events, 'subscribers receive no event').not.toHaveBeenCalled();
+  expect([handle.insideAppData(dir), handle.insideAppData(work)], 'the check of the assistant directory follows the same rule').toEqual([true, false]);
 });
 
 it('asks for a provider only when an adopted directory holds the app data', async () => {
   const { handle, tree } = await start();
-  const { id: folderId } = tree.createFolder({ title: 'Imports' });
+  const { id: folderId } = tree.createFolder({ titleSource: 'user', title: 'Imports' });
   const provider = vi.mocked(IsolationProviders.prototype.get);
   provider.mockClear();
-  await expect(handle.createSessionWithLeaf({ kind: 'adopt', id: 'inside', folderId, cwd: dir, title: 'Inside' })).rejects.toThrow('a session cannot run inside the data directory of the app');
+  await expect(handle.createSessionWithLeaf({ titleSource: 'user', kind: 'adopt', id: 'inside', folderId, cwd: dir, title: 'Inside' })).rejects.toThrow('a session cannot run inside the data directory of the app');
   expect(provider).not.toHaveBeenCalled();
-  await handle.createSessionWithLeaf({ kind: 'adopt', id: 'beside', folderId, cwd: work, title: 'Beside' });
+  await handle.createSessionWithLeaf({ titleSource: 'user', kind: 'adopt', id: 'beside', folderId, cwd: work, title: 'Beside' });
   expect(provider).not.toHaveBeenCalled();
   provider.mockImplementationOnce(() => { throw new Error('provider requested'); });
-  await expect(handle.createSessionWithLeaf({ kind: 'adopt', id: 'above', folderId, cwd: dirname(dir), title: 'Above' })).rejects.toThrow('provider requested');
+  await expect(handle.createSessionWithLeaf({ titleSource: 'user', kind: 'adopt', id: 'above', folderId, cwd: dirname(dir), title: 'Above' })).rejects.toThrow('provider requested');
   expect(provider).toHaveBeenCalledOnce();
 });
 
@@ -175,13 +176,13 @@ it.each(['create', 'adopt'] as const)('checks both real paths for %s', async (ki
   symlinkSync(dir, otherAlias);
   symlinkSync(inner, join(work, 'inner'));
   const { handle, tree, ctx } = await start(undefined, rootAlias);
-  const { id: folderId } = tree.createFolder({ title: 'Imports' });
+  const { id: folderId } = tree.createFolder({ titleSource: 'user', title: 'Imports' });
   for (const cwd of [dir, otherAlias, inner, join(work, 'inner'), otherAlias + '/.', otherAlias + '/..internal/..', join(work, 'inner') + '/..']) {
     const input = { cwd, folderId, title: 'Work' };
     if (kind === 'create') {
       expect(await ctx.commands.invoke('session_create', input, { kind: 'ui' }), cwd).toMatchObject({ ok: false, error: { code: 'invalid_input' } });
     } else {
-      await expect(handle.createSessionWithLeaf({ kind, id: 'copy', ...input }), cwd).rejects.toMatchObject({ code: 'invalid_input' });
+      await expect(handle.createSessionWithLeaf({ titleSource: 'user', kind, id: 'copy', ...input }), cwd).rejects.toMatchObject({ code: 'invalid_input' });
     }
   }
   expect(handle.service.list(), 'the session list is empty').toEqual([]);
@@ -196,13 +197,13 @@ it.each(['absolute', 'relative'])('refuses a session whose lexical directory lie
   symlinkSync(target, link);
   const cwd = (form === 'relative' ? relative(process.cwd(), link) : link) + '/..';
   expect(realpathSync.native(cwd)).toBe(realpathSync.native(work));
-  const { id: folderId } = tree.createFolder({ title: 'Work' });
+  const { id: folderId } = tree.createFolder({ titleSource: 'user', title: 'Work' });
   expect(await ctx.commands.invoke('session_create', { folderId, cwd }, { kind: 'ui' })).toMatchObject({ ok: false, error: { code: 'invalid_input' } });
 });
 
 it('refuses trailing slashes and filesystem aliases of the app data directory', async () => {
   const { tree, ctx } = await start();
-  const { id: folderId } = tree.createFolder({ title: 'Work' });
+  const { id: folderId } = tree.createFolder({ titleSource: 'user', title: 'Work' });
   const path = realpathSync.native(dir);
   const candidates = [path + '/', path.replace('adopt-module-', 'ADOPT-MODULE-')];
   if (process.platform === 'darwin') candidates.push('/System/Volumes/Data' + path);
@@ -216,7 +217,7 @@ it('refuses a default directory under app data before making it', async () => {
   const { tree, ctx } = await start();
   const cwd = join(dir, 'missing', 'default');
   vi.stubEnv('AGIDE_SESSION_CWD', cwd);
-  const { id: folderId } = tree.createFolder({ title: 'Work' });
+  const { id: folderId } = tree.createFolder({ titleSource: 'user', title: 'Work' });
   expect(await ctx.commands.invoke('session_create', { folderId }, { kind: 'ui' })).toMatchObject({ ok: false, error: { code: 'invalid_input' } });
   expect(existsSync(join(dir, 'missing'))).toBe(false);
 });
@@ -242,20 +243,20 @@ it('creates the default working directory for an ordinary session', async () => 
   const { tree, ctx } = await start();
   const cwd = join(work, 'default', 'session');
   vi.stubEnv('AGIDE_SESSION_CWD', cwd);
-  const { id: folderId } = tree.createFolder({ title: 'Work' });
+  const { id: folderId } = tree.createFolder({ titleSource: 'user', title: 'Work' });
   expect(await ctx.commands.invoke('session_create', { folderId }, { kind: 'ui' })).toMatchObject({ ok: true });
   expect(existsSync(cwd), 'the default directory exists').toBe(true);
 });
 
 it('publishes the same bounded plain title in the row, leaf, tree event and session details', async () => {
   const { tree, ctx, handle } = await start();
-  const { id: folderId } = tree.createFolder({ title: 'Imports' });
+  const { id: folderId } = tree.createFolder({ titleSource: 'user', title: 'Imports' });
   const title = 'A\tB\u202e' + 'x'.repeat(4095);
   const prefix = 'A B\\u{202E}';
   const expected = prefix + 'x'.repeat(4096 - prefix.length);
   const created = vi.fn();
   tree.subscribe(created);
-  const { leafId } = await handle.createSessionWithLeaf({ kind: 'adopt', id: 'copy', folderId, cwd: work, title });
+  const { leafId } = await handle.createSessionWithLeaf({ titleSource: 'user', kind: 'adopt', id: 'copy', folderId, cwd: work, title });
   expect(handle.service.get('copy')?.title, 'the row title').toBe(expected);
   expect(tree.get(leafId)?.title, 'the leaf title').toBe(expected);
   expect(created).toHaveBeenCalledWith(expect.objectContaining({ node: expect.objectContaining({ title: expected }) }));
@@ -268,10 +269,10 @@ it.each([
   ['whitespace only', '  \t\n', 'Claude session'],
 ])('publishes the same title throughout adoption for %s', async (_label, title, expected) => {
   const { tree, ctx, handle } = await start();
-  const { id: folderId } = tree.createFolder({ title: 'Imports' });
+  const { id: folderId } = tree.createFolder({ titleSource: 'user', title: 'Imports' });
   const events = vi.fn();
   handle.service.subscribe(events);
-  const { leafId } = await handle.createSessionWithLeaf({ kind: 'adopt', id: 'copy', folderId, cwd: work, title });
+  const { leafId } = await handle.createSessionWithLeaf({ titleSource: 'user', kind: 'adopt', id: 'copy', folderId, cwd: work, title });
   expect(events).toHaveBeenCalledTimes(1);
   expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: 'session.created', session: expect.objectContaining({ title: expected }) }));
   expect(ctx.db.prepare('SELECT title FROM sessions WHERE id = ?').get('copy')).toEqual({ title: expected });
@@ -291,8 +292,8 @@ function childPath(config: string, cwd: string) {
 }
 
 async function adoptFork({ handle, tree }: Awaited<ReturnType<typeof start>>, cwd = work) {
-  const { id: folderId } = tree.createFolder({ title: 'Imports' });
-  await handle.createSessionWithLeaf({ kind: 'adopt', id: 'copy', forkFrom: 'source', importId: 'job', folderId, cwd, title: 'Work' });
+  const { id: folderId } = tree.createFolder({ titleSource: 'user', title: 'Imports' });
+  await handle.createSessionWithLeaf({ titleSource: 'user', kind: 'adopt', id: 'copy', forkFrom: 'source', importId: 'job', folderId, cwd, title: 'Work' });
   return folderId;
 }
 
@@ -475,7 +476,7 @@ it('excludes import fields from public commands and events', async () => {
 it.runIf(process.getuid!() !== 0)('starts although a session without a leaf cannot be closed, and closes it at the first start that can', async () => {
   const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
   const { handle, tree } = await start();
-  const { id: folderId } = tree.createFolder({ title: 'Project' });
+  const { id: folderId } = tree.createFolder({ titleSource: 'user', title: 'Project' });
   handle.service.adopt({ id: 'alone', folderId, cwd: work, title: 'No leaf' });
   const locked = join(dir, 'session-events', 'alone', 'locked');
   mkdirSync(locked, { recursive: true });

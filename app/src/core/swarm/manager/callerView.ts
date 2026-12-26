@@ -1,3 +1,6 @@
+import { callerTitleSource } from '../../commands/titleSource';
+import type { TitleSource } from '../../tree/types';
+import type { SwarmDefinition } from '../definition';
 import type { Caller } from '../../commands/types';
 import { cleanLine } from '../../inbox/text';
 import type { PermissionMode, SessionId } from '../../session/types';
@@ -22,6 +25,7 @@ export function swarmCallerOf(caller: Caller, facts: SessionFacts): SwarmCaller 
     depth: facts.depth(caller.sessionId),
     permissionMode: facts.permissionMode(caller.sessionId),
     ...(swarmAgent === undefined ? {} : { swarmAgent }),
+    ...(caller.toolSet === undefined ? {} : { toolSet: caller.toolSet }),
   };
 }
 
@@ -64,4 +68,9 @@ export function resultsForCaller(results: readonly AgentResult[], caller: Caller
 /** Commands only the user may run refuse every other caller, whatever the command table says. */
 export function assertUser(caller: Caller, refusal: string): void {
   if (caller.kind !== 'ui') throw new SwarmError('refused', refusal);
+}
+
+/** A red-base goal quotes the repository check command. */
+export function swarmTitleSource(definition: Pick<SwarmDefinition, 'purpose'>, caller: SwarmCaller): TitleSource {
+  return definition.purpose?.kind === 'base_fix' ? 'external' : callerTitleSource(caller);
 }

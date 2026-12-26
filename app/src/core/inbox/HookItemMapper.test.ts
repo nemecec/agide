@@ -21,9 +21,9 @@ beforeEach(() => {
   notified = [];
   tree = new InMemoryTreeService();
   inbox = new InMemoryInboxService(tree, { now: () => new Date(time) });
-  const folder = tree.createFolder({ title: 'Project' });
+  const folder = tree.createFolder({ titleSource: 'user', title: 'Project' });
   folderId = folder.id;
-  tree.createLeaf({ title: 'Claude session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: SID });
+  tree.createLeaf({ titleSource: 'user', title: 'Claude session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: SID });
   const info = { id: SID, folderId: folder.id } as SessionInfo;
   mapper = new HookItemMapper({
     inbox,

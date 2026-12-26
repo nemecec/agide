@@ -16,7 +16,7 @@ let port: ReturnType<typeof approvalPort>;
 beforeEach(() => {
   const tree = new InMemoryTreeService();
   inbox = new InMemoryInboxService(tree);
-  folderId = tree.createFolder({ title: 'P' }).id;
+  folderId = tree.createFolder({ titleSource: 'user', title: 'P' }).id;
   post = vi.fn();
   const sessions = new Map<string, SessionInfo>([
     ['pty', { id: 'pty', launchPath: 'pty' } as SessionInfo],

@@ -33,7 +33,7 @@ beforeEach(() => {
   fixture = new NodeMountFixture();
   db = openStore(':memory:');
   const tree = new SqliteTreeService(db);
-  folderId = tree.createFolder({ title: 'Home' }).id;
+  folderId = tree.createFolder({ titleSource: 'user', title: 'Home' }).id;
   inbox = new InMemoryInboxService(tree);
   const settings = { ...DEFAULT_NOTES_SETTINGS.mounts };
   service = new SqliteMountService({ db, tree, fs: new NodePathGuard(), settings: () => settings, layout: () => ({ home: `${fixture.base}/home`, protectedPaths: [], fileNoteDirs: [] }) });

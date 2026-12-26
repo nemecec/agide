@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TreeNode } from '../../core/tree/types';
 import { installFakeApi, type FakeApi } from '../testing/fakeApi';
 import { flush, render, type Rendered } from '../testing/render';
+import { DEFAULT_ASSISTANT_SETTINGS } from '../../core/assistant/types';
+import { closeDialog, currentDialog } from '../dialogs/dialogStore';
 import { MOVE_WAIT_MS, TreePane } from './TreePane';
 import { deferredFocusFeature } from './tree/deferredFocus';
 
@@ -19,6 +21,7 @@ beforeEach(() => {
   confirm = vi.spyOn(window, 'confirm');
 });
 afterEach(async () => {
+  closeDialog();
   confirm.mockRestore();
   await rendered?.unmount();
   rendered = undefined;
@@ -148,6 +151,7 @@ describe('TreePane: a node that the app focuses', () => {
 
 describe('TreePane: renaming', () => {
   const renameBox = (): HTMLInputElement | null => rendered!.container.querySelector<HTMLInputElement>('input[aria-label="Rename"]');
+  const renames = (): unknown[] => fake.invoke.mock.calls.filter(([id]) => id === 'ui_rename_node').map(([, input]) => input);
   const rowOf = (box: Element | null): string | null | undefined => box?.closest('[role="treeitem"]')?.getAttribute('aria-label');
   const menuEntry = async (title: string, label: string): Promise<void> => {
     await act(async () => void row(title).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })));
@@ -193,13 +197,68 @@ describe('TreePane: renaming', () => {
     vi.useRealTimers();
   });
 
+  it('does not overwrite an agent rename when Enter accepts an unedited box', async () => {
+    await show([folder('f', 'Before')]);
+    await key(row('Before'), 'F2');
+    await showNodes([{ ...folder('f', 'Agent title'), titleSource: 'agent' }]);
+    await key(renameBox()!, 'Enter');
+    expect(renames(), 'unchanged box sends nothing after external rename').toEqual([]);
+  });
+
   it('keeps the original title when the escaped rename field is accepted without edits', async () => {
     await show([folder('f', 'Sample\u202e')]);
     await menuEntry('Sample', 'Rename');
     expect(renameBox()!.closest<HTMLElement>('[role=treeitem]')!.draggable, 'the rename box disables dragging').toBe(false);
     expect(renameBox()!.value).toBe('Sample\\u{202E}');
     await key(renameBox()!, 'Enter');
-    expect(fake.invoke.mock.calls.filter(([id]) => id === 'ui_rename_node')).toEqual([]);
+    expect(renames(), 'the escaped title is not sent').toEqual([]);
+  });
+
+  it.each([
+    ['unknown', true], ['external', true], ['agent', true], ['user', false], ['app', false], ['assistant', false],
+  ] as const)('sends the unchanged title of the source %s on F2 and Enter: %s', async (titleSource, sent) => {
+    await show([{ ...folder('f', 'Billing'), titleSource }]);
+    await act(async () => row('Billing').focus());
+    await key(row('Billing'), 'F2');
+    await key(renameBox()!, 'Enter');
+    expect(renames(), 'the renames').toEqual(sent ? [{ nodeId: 'f', title: 'Billing' }] : []);
+    expect(renameBox(), 'Enter ends the rename').toBeNull();
+  });
+
+  it('sends nothing when the user leaves the unchanged title with Escape', async () => {
+    await show([folder('f', 'Billing')]);
+    await menuEntry('Billing', 'Rename');
+    await key(renameBox()!, 'Escape');
+    expect(renames(), 'the renames').toEqual([]);
+  });
+
+  it.each([
+    ['escapes', 'Billing\u202E'],
+    ['cuts', `Billing ${'x'.repeat(4_096)}`],
+    ['shows without its hidden character', `Billing${String.fromCodePoint(0xe0080)}`],
+    ['shows on one line', 'Billing\nof May'],
+  ])('sends nothing on Enter for an unchanged title of an agent that the tree %s, and the text that the user types', async (_label, title) => {
+    await show([{ ...folder('f', title), titleSource: 'agent' }]);
+    await menuEntry('Billing', 'Rename');
+    await key(renameBox()!, 'Enter');
+    expect(renames(), 'the user has not seen the stored title').toEqual([]);
+    await menuEntry('Billing', 'Rename');
+    await type(renameBox()!, 'Billing');
+    await key(renameBox()!, 'Enter');
+    expect(renames(), 'the edited title').toEqual([{ nodeId: 'f', title: 'Billing' }]);
+  });
+
+  it('sends nothing on Enter for an unchanged title that is wider than the rename box', async () => {
+    await show([{ ...folder('f', 'Billing of the year'), titleSource: 'agent' }]);
+    const enterAt = async (scrollWidth: number): Promise<void> => {
+      await menuEntry('Billing', 'Rename');
+      Object.defineProperties(renameBox()!, { clientWidth: { value: 80 }, scrollWidth: { value: scrollWidth } });
+      await key(renameBox()!, 'Enter');
+    };
+    await enterAt(81);
+    expect(renames(), 'the box shows a part of the title').toEqual([]);
+    await enterAt(80);
+    expect(renames(), 'the box shows the whole title').toEqual([{ nodeId: 'f', title: 'Billing of the year' }]);
   });
 
   it('opens the path to a new child after clearing a filter that expanded its ancestors', async () => {
@@ -213,6 +272,18 @@ describe('TreePane: renaming', () => {
     await showNodes([...nodes, fresh]);
     await answer(fresh);
     expect(rowOf(renameBox()), 'the new child is visible and starts renaming').toBe('New note');
+  });
+
+  it('keeps a typed rename when its row unmounts and returns', async () => {
+    const nodes = [folder('a', 'Work'), folder('b', 'Home')];
+    await show(nodes); await menuEntry('Work', 'Rename'); await type(renameBox()!, 'My new title');
+    const moved = [{ ...nodes[0]!, parentId: 'b' }, nodes[1]!];
+    await showNodes(moved);
+    expect(renameBox(), 'closed parent hides rename row').toBeNull();
+    await act(async () => row('Home').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
+    expect(renameBox()?.value, 'typed title survives remount').toBe('My new title');
+    await key(renameBox()!, 'Enter');
+    expect(fake.invoke, 'typed title is submitted').toHaveBeenCalledWith('ui_rename_node', { nodeId: 'a', title: 'My new title' });
   });
 
   it('keeps a rename box that opens while the tree still moves the focus after the rename before it', async () => {
@@ -508,4 +579,78 @@ it('checks the Labels command before opening the dialog for a session leaf', asy
     expect(fake.invoke).toHaveBeenCalledWith('session_labels_open', { nodeId: 'n' });
     expect(currentDialog()).toEqual({ kind: 'session-labels', sessionId: 's-n', title: 'Sample\u202e' });
   } finally { closeDialog(); }
+});
+
+describe('TreePane: assistant actions', () => {
+  const assistant = { offered: true, status: 'ready', unreadable: false, unretired: [], state: { enabled: true, settings: DEFAULT_ASSISTANT_SETTINGS } };
+  const nodes: TreeNode[] = [{ ...folder('a', 'Assistant'), sealedBy: 'assistant' } as TreeNode, leaf('prefs', 'Preferences', 'a'), folder('work', 'Work')];
+  const menu = async (title: string) => {
+    await act(async () => void row(title).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })));
+    return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+  };
+  const choose = async (title: string, label: string) => {
+    const entry = (await menu(title)).find(e => e.textContent === label)!;
+    await act(async () => entry.click());
+  };
+  it('offers assistant entries on the sealed folder and its leaf only', async () => {
+    await show(nodes, { assistant_state: assistant });
+    expect((await menu('Assistant')).map(e => e.textContent), 'sealed folder actions').toEqual(expect.arrayContaining(['Start fresh', 'Turn off', 'Turn off and remove…']));
+    await act(async () => row('Assistant').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
+    expect((await menu('Preferences')).map(e => e.textContent), 'sealed leaf actions').toEqual(expect.arrayContaining(['Start fresh', 'Turn off', 'Turn off and remove…']));
+    expect((await menu('Work')).map(e => e.textContent), 'other folder excludes assistant actions').not.toContain('Start fresh');
+  });
+  it('opens the fresh leaf and shows command refusals', async () => {
+    await show(nodes, { assistant_state: assistant, assistant_restart_fresh: { leafId: 'fresh' }, assistant_disable: { ok: false, error: { code: 'refused', message: 'Cannot stop' } } });
+    const onOpen = vi.fn();
+    await rendered!.rerender(createElement(TreePane, { nodes, loaded: true, onOpen }));
+    await choose('Assistant', 'Start fresh');
+    expect(onOpen, 'fresh leaf opened').toHaveBeenCalledWith('fresh');
+    await choose('Assistant', 'Turn off');
+    expect(rendered!.container.querySelector('.tree-error')?.textContent, 'command refusal visible').toBe('Cannot stop');
+  });
+  it('opens removal confirmation without sending a command and turns on only on a click', async () => {
+    await show(nodes, { assistant_state: { ...assistant, state: { ...assistant.state, enabled: false }, status: 'off' } });
+    expect(fake.invoke.mock.calls.filter(([id]) => id === 'assistant_enable'), 'no automatic enable').toEqual([]);
+    fake.respond('assistant_enable', { ...assistant, state: { ...assistant.state, leafId: 'enabled-leaf' } });
+    const onOpen = vi.fn();
+    await rendered!.rerender(createElement(TreePane, { nodes, loaded: true, onOpen }));
+    await choose('Assistant', 'Turn on');
+    expect(onOpen, 'Turn on opens new leaf').toHaveBeenCalledWith('enabled-leaf');
+    expect(fake.invoke, 'turn on command').toHaveBeenCalledWith('assistant_enable', {});
+    fake.invoke.mockClear();
+    await choose('Assistant', 'Turn off and remove…');
+    expect(currentDialog(), 'remove dialog opened').toEqual({ kind: 'assistant-remove' });
+    expect(fake.invoke.mock.calls.filter(([id]) => id.startsWith('assistant_') || id === 'ui_remove_node'), 'opening removal sends no assistant or removal command').toEqual([]);
+  });
+  it('does not ask before the seal refuses note deletion', async () => {
+    await show(nodes, { ui_remove_node: { ok: false, error: { code: 'refused', message: 'Use the assistant settings to remove this folder' } } });
+    await act(async () => row('Assistant').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
+    await pressDelete('Preferences');
+    expect(confirm, 'sealed deletion asks no question').not.toHaveBeenCalled();
+    expect(removed(), 'sealed deletion reaches command').toEqual([{ nodeId: 'prefs' }]);
+    expect(rendered!.container.querySelector('.tree-error')?.textContent, 'seal refusal visible').toContain('assistant settings');
+  });
+});
+
+it('stops a multiple-node keyboard drop at the first refusal', async () => {
+  let moves = 0;
+  await show([folder('one', 'One'), folder('two', 'Two'), { ...folder('a', 'Assistant'), sealedBy: 'assistant' } as TreeNode], {
+    ui_move_node: () => ++moves === 1 ? { ok: false, error: { code: 'refused', message: 'Assistant folder is sealed' } } : {},
+  });
+  const first = row('One');
+  await act(async () => { first.focus(); first.click(); });
+  await act(async () => row('Two').dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true, metaKey: true })));
+  expect(rendered!.container.querySelectorAll('[aria-selected="true"]'), 'two nodes selected for drag').toHaveLength(2);
+  const send = async (target: EventTarget, type: string, code: string) => act(async () => {
+    target.dispatchEvent(new KeyboardEvent(type, { code, key: code, bubbles: true, cancelable: true }));
+  });
+  for (const code of ['ControlLeft', 'ShiftLeft', 'KeyD']) await send(row('Two'), 'keydown', code);
+  for (const code of ['KeyD', 'ShiftLeft', 'ControlLeft']) await send(document, 'keyup', code);
+  for (const code of ['ArrowDown', 'Enter']) {
+    await send(row('Two'), 'keydown', code);
+    await send(document, 'keyup', code);
+  }
+  await flush();
+  expect(fake.invoke.mock.calls.filter(([id]) => id === 'ui_move_node'), 'first refusal stops the move batch').toHaveLength(1);
+  expect(rendered!.container.querySelector('.tree-error')?.textContent, 'refusal retained').toBe('Assistant folder is sealed');
 });

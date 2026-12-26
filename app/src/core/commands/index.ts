@@ -11,3 +11,5 @@ export { checkParity, renderParityMarkdown, type ParityReport, type ParityRow } 
 export { notBuilt } from './notBuilt';
 export { RemovalGuards, type RemovalGuard, type RemovalVerdict } from './removalGuard';
 export { registerTable, notBuiltHandlers, type CommandSpec, type CommandTable, type TableHandlers } from './commandTable';
+
+export { callerTitleSource } from './titleSource';

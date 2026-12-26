@@ -22,6 +22,8 @@ The user wants top-level profiles that separate Claude subscriptions, browser co
 - Otherwise nothing crosses a profile: no shared inbox, no observation across profiles, no cross-profile tool on any MCP server. Any aggregated view is an explicit, opt-in export. Notifications name the profile and the window chrome shows the profile name and colour.
 - The per-profile isolation of agents themselves (container, remote host) is covered by 0018.
 
+Each profile has one personal assistant, off by default, with its own sealed folder and session (0054).
+
 ## Consequences
 
 - The profile boundary is built at the start of milestone 2, before more state is added. Milestone 1's single data directory becomes the default profile.

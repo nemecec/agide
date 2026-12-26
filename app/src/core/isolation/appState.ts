@@ -17,7 +17,7 @@ import { IsolationError } from './types';
  */
 function places(path: string): string[] {
   const plain = resolve(path);
-  const found = [plain, ...realForms(plain), ...realForms(path)];
+  const found = [plain, ...realForms(plain), ...(plain === path ? [] : realForms(path))];
   return [...new Set([...found, ...found.map((place) => join(DATA_VOLUME, place))])];
 }
 
@@ -25,7 +25,13 @@ function places(path: string): string[] {
 const touch = (some: readonly string[], held: readonly string[]): boolean => some.some((place) => held.some((form) => contains(form, place) || contains(place, form)));
 
 /** True when `path` is `directory`, lies below it or holds it, in any spelling of either. */
-export const touchesDirectory = (path: string, directory: string): boolean => touch(places(path), places(directory));
+export function touchesDirectory(directory: string): (path: string) => boolean;
+export function touchesDirectory(path: string, directory: string): boolean;
+export function touchesDirectory(path: string, directory?: string): boolean | ((candidate: string) => boolean) {
+  if (directory !== undefined) return touch(places(path), places(directory));
+  const held = places(path);
+  return (candidate) => touch(places(candidate), held);
+}
 
 /**
  * Why no session may run in `cwd`; undefined when one may. `inside`: it lies in the app data, which holds for every

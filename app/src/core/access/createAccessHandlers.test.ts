@@ -41,9 +41,9 @@ beforeEach(() => {
   broker.register(handler);
   registry = new CommandRegistry();
   registerAccessCommands(registry, createAccessHandlers({ broker, settings: () => settings }));
-  const folder = tree.createFolder({ title: 'P' });
+  const folder = tree.createFolder({ titleSource: 'user', title: 'P' });
   folderId = folder.id;
-  target = { kind: 'note', id: 'n1', nodeId: tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' }).id };
+  target = { kind: 'note', id: 'n1', nodeId: tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' }).id };
 });
 
 afterEach(() => {

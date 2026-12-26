@@ -15,6 +15,7 @@ import { ConflictBanner } from './ConflictBanner';
 import { DocumentBody, type DocumentView } from './DocumentBody';
 import { dirtyOf } from './documentBuffer';
 import { FileStateBanner } from './FileStateBanner';
+import { PreferencesBanner } from './PreferencesBanner';
 import { AGENT_WRITES_CHOICES, observationSwitch, taskTitleAt } from './noteActions';
 import { ProposalPanel } from './ProposalPanel';
 import { RevisionsPanel } from './RevisionsPanel';
@@ -153,6 +154,7 @@ function OpenNote({ noteId, folderId, mode }: { readonly noteId: string; readonl
       </Toolbar>
       {state.conflict === undefined ? null : <ConflictBanner note={note} theirs={state.conflict.theirs} mine={state.buffer} onReload={doc.reload} onKeepMine={doc.keepMine} />}
       <FileStateBanner note={note} />
+      <PreferencesBanner note={note} state={state} />
       {note.suggestFile === 'shown' && note.storage === 'inline' ? <SuggestFileBanner noteId={noteId} /> : null}
       {state.message === undefined && message === undefined ? null : (
         <Notice tone="danger" data-testid="note-message">

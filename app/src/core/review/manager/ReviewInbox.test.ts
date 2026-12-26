@@ -40,7 +40,7 @@ class ScriptedVerdicts implements Pick<BaseChecks, 'verdict'> {
 function setup(budget?: FakeReviewBudget, verdicts?: ScriptedVerdicts) {
   db = openStore(':memory:');
   const tree = new InMemoryTreeService();
-  const folder = tree.createFolder({ title: 'swarm' });
+  const folder = tree.createFolder({ titleSource: 'user', title: 'swarm' });
   const inbox = new InMemoryInboxService(tree);
   rig = persistentRig(db, { folderId: folder.id, ...(budget === undefined ? {} : { budget }) });
   rig.store.putPolicy(NO_CHECK);

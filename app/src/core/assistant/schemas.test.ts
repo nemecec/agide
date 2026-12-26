@@ -1,3 +1,4 @@
+import { assistantBlockedSchema } from './schemas';
 import { describe, expect, it } from 'vitest';
 import { assistantSettingsSchema, assistantStateFileSchema, disableInput, preferencesConfirmInput, treeInput } from './schemas';
 import { DEFAULT_ASSISTANT_SETTINGS, type AssistantSettings, type AssistantState } from './types';
@@ -103,4 +104,8 @@ describe('the inputs of the commands', () => {
     expect(disableInput.safeParse({ remove: true }).success, 'a turn off that removes').toBe(true);
     expect(disableInput.safeParse({ remove: 'yes' }).success, 'a removal that is no boolean').toBe(false);
   });
+});
+
+it('accepts a failed stop reason in assistant state and events', () => {
+  expect(assistantBlockedSchema.parse({ reason: 'stop_failed' }), 'failed stop schema').toEqual({ reason: 'stop_failed' });
 });

@@ -1,3 +1,4 @@
+import { HIDDEN } from '../summary/summaryText';
 import { mkdtempSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -85,7 +86,7 @@ describe('the registry and the add of the stored sessions', () => {
   it('holds every directory it was given once the rows are written, so the add may be finished', () => {
     const store = new AgentWritableStore(db);
     const registry = new AgentWritableRegistry(source, store);
-    registry.addStored(['/w/stored-a', '/w/stored-b']);
+    registry.addStored([{ path: '/w/stored-a', adder: 'a' }, { path: '/w/stored-b', adder: 'b' }]);
     expect([registry.written(), store.load()], 'written, and the rows are in the table').toEqual([true, expect.arrayContaining(['/w/stored-a', '/w/stored-b'])]);
   });
 
@@ -96,7 +97,7 @@ describe('the registry and the add of the stored sessions', () => {
       let now = 1_000;
       const registry = new AgentWritableRegistry(source, store, () => now);
       db.exec('PRAGMA query_only = ON');
-      registry.addStored(['/w/stored-a']);
+      registry.addStored([{ path: '/w/stored-a', adder: 'a' }]);
       expect(registry.written(), 'the row waits for the database').toBe(false);
       db.exec('PRAGMA query_only = OFF');
       now += MEMORY_RETRY_MS;
@@ -130,7 +131,7 @@ describe('the command that makes the table anew', () => {
   it('drops the table with each part one shell word in single quotes, and the next start makes the table again', () => {
     const store = new AgentWritableStore(db);
     store.record(['/w/a']);
-    expect(store.resetCommand(), 'a command for a database file').toBe(`sqlite3 '${join(dir, 'app.db')}' 'DROP TABLE agent_writable_directories'`);
+    expect(store.resetCommand(), 'a command for a database file').toBe(`sqlite3 '${join(dir, 'app.db')}' 'DROP TABLE agent_writable_directories; DROP TABLE IF EXISTS agent_writable_adders'`);
     db.exec('DROP TABLE agent_writable_directories');
     expect(new AgentWritableStore(db).load(), 'the table is made again, empty').toEqual([]);
   });
@@ -147,13 +148,12 @@ describe('the command that makes the table anew', () => {
   it('quotes a database path that holds a single quote', () => {
     const quoted = openStore(join(dir, "it's.db"));
     try {
-      expect(new AgentWritableStore(quoted).resetCommand(), 'the quote is closed, escaped and opened again').toBe(`sqlite3 '${join(dir, 'it')}'\\''s.db' 'DROP TABLE agent_writable_directories'`);
+      expect(new AgentWritableStore(quoted).resetCommand(), 'the quote is closed, escaped and opened again').toBe(`sqlite3 '${join(dir, 'it')}'\\''s.db' 'DROP TABLE agent_writable_directories; DROP TABLE IF EXISTS agent_writable_adders'`);
     } finally {
       quoted.close();
     }
   });
 });
-
 
 it('loads lookup exclusions without rewriting them and names their stored form in the forget command', () => {
   const store = new AgentWritableStore(db);
@@ -165,4 +165,60 @@ it('loads lookup exclusions without rewriting them and names their stored form i
   expect(record, 'the stored exclusion is not inserted again').not.toHaveBeenCalled();
   expect(store.forgetCommand(['lookup:/w/tools']), 'the command deletes the marked row').toContain('lookup:/w/tools');
   expect(versionOf(), 'the existing database version').toBe(2);
+});
+
+it.each([0, 1, 2])('creates the adders table at schema version %s', version => {
+  if (version > 0) { new AgentWritableStore(db); setVersion(version); db.exec('DROP TABLE agent_writable_adders'); }
+  expect(new AgentWritableStore(db).adders(), 'the adders table exists at every supported version').toEqual([]);
+});
+it('records directories and adders atomically', () => {
+  const store = new AgentWritableStore(db);
+  db.exec("CREATE TRIGGER reject_adder BEFORE INSERT ON agent_writable_adders BEGIN SELECT RAISE(ABORT, 'no adder'); END");
+  expect(() => store.record(['/w/atomic'], [{ path: '/w/atomic', adder: 'session' }]), 'failed adder insert rejects the transaction').toThrow('no adder');
+  expect([store.load(), store.adders()], 'neither kind of row survives rollback').toEqual([[], []]);
+  db.exec('DROP TRIGGER reject_adder');
+  store.record(['/w/atomic'], [{ path: '/w/atomic', adder: 'session' }]);
+  expect([store.load(), store.adders()], 'both kinds of row commit').toEqual([['/w/atomic'], [{ path: '/w/atomic', adder: 'session' }]]);
+  expect(store.forgetCommand(['/w/atomic']), 'forget names both tables').toContain('DELETE FROM agent_writable_adders WHERE path IN');
+});
+
+it('forgets exactly the named directories and adders through the generated SQL', () => {
+  const store = new AgentWritableStore(db);
+  store.record(['/w/parent', '/w/parent/child'], [{ path: '/w/parent', adder: 'other' }, { path: '/w/parent/child', adder: 'assistant' }]);
+  const command = store.forgetCommand(['/w/parent'])!;
+  const prefix = `sqlite3 '${join(dir, 'app.db')}' `;
+  expect(command.startsWith(prefix), 'the command names its database').toBe(true);
+  const shellSql = command.slice(prefix.length);
+  const sql = shellSql.slice(1, -1).split("'\\''").join("'");
+  db.exec(sql);
+  expect(store.load(), 'only the exact parent directory is forgotten').toEqual(['/w/parent/child']);
+  expect(store.adders(), 'only the exact parent adder is forgotten').toEqual([{ path: '/w/parent/child', adder: 'assistant' }]);
+});
+
+it('preserves the write error when SQLite has already rolled back', () => {
+  const store = new AgentWritableStore(db);
+  db.exec("CREATE TRIGGER reject_write BEFORE INSERT ON agent_writable_adders BEGIN SELECT RAISE(ROLLBACK, 'original write failure'); END");
+  expect(() => store.record(['/w/path'], [{ path: '/w/path', adder: 'session' }]), 'rollback failure cannot replace the cause').toThrow('original write failure');
+});
+
+it.each(['line\nfeed', 'zero\u200dwidth', 'heart\ufe0f', 'supplement\u{E0100}', 'joiner\u034f', 'hangul\u115f', 'filler\u3164'])('encodes hidden characters in a forget command: %s', name => {
+  const store = new AgentWritableStore(db);
+  const path = join(dir, name);
+  store.record([path], [{ path, adder: 'other' }]);
+  const command = store.forgetCommand([path])!;
+  expect(command, 'hidden paths use printable UTF-8 hex').toContain('CAST(X');
+  const prefix = `sqlite3 '${join(dir, 'app.db')}' `;
+  db.exec(command.slice(prefix.length + 1, -1).split("'\\''").join("'"));
+  expect([store.load(), store.adders()], 'the printed SQL deletes the exact hidden path').toEqual([[], []]);
+});
+
+
+it('encodes every hidden character class in the forget command', () => {
+  const store = new AgentWritableStore(db);
+  const hidden = Array.from({ length: 0x110000 }, (_, point) => String.fromCodePoint(point)).filter((char) => HIDDEN.test(char)).join('');
+  for (const char of hidden) {
+    const path = join(dir, `hidden-${char}`);
+    const command = store.forgetCommand([path])!;
+    expect(command.includes(Buffer.from(path).toString('hex')), `U+${char.codePointAt(0)!.toString(16)} uses UTF-8 hex`).toBe(true);
+  }
 });

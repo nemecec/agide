@@ -95,6 +95,13 @@ export function describeMountServiceContract(name: string, create: () => MountHa
     const read = (mount: Mount, path: string, caller: NoteCaller = ui) => h.service.readFile(mount.id, path, {}, caller);
     const names = async (mount: Mount, path = '', caller: NoteCaller = ui): Promise<string[]> => (await h.service.listDir(mount.id, path, caller)).entries.map((entry) => entry.name);
 
+    it('takes a filename as external and preserves an explicit title source', async () => {
+      for (const input of [{}, { title: 'Named' }, { title: 'Named', titleSource: 'user' as const }, { titleSource: 'user' as const }]) {
+        const mount = await h.service.create({ parentId: h.folderId, path: h.fixture.root('source'), ...input });
+        expect(h.tree.get(mount.nodeId)?.titleSource).toBe(input.title === undefined ? 'external' : input.titleSource ?? 'unknown');
+      }
+    });
+
     describe('creating a mount', () => {
       it('makes a leaf of surface type mount named after the path, read-only, with agent access off, in the relaxed tier until the first walk', async () => {
         const root = h.fixture.root('vault');
@@ -163,7 +170,7 @@ export function describeMountServiceContract(name: string, create: () => MountHa
 
       it('follows a rename of the leaf in its title', async () => {
         const mount = await mountAt(h.fixture.root('named'));
-        h.tree.rename(mount.nodeId, 'Renamed');
+        h.tree.rename(mount.nodeId, 'Renamed', 'user');
         expect(h.service.get(mount.id)?.title, 'the title is the leaf\'s').toBe('Renamed');
       });
     });

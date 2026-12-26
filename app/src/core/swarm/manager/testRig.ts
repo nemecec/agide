@@ -1,3 +1,4 @@
+import type { TitleSource } from '../../tree/types';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -23,8 +24,8 @@ class RigFolders extends InMemorySwarmFolders {
     super();
   }
 
-  override create(title: string, parentId: string | null): string {
-    const id = this.tree.createFolder({ title }).id;
+  override create(title: string, parentId: string | null, titleSource: TitleSource): string {
+    const id = this.tree.createFolder({ title, titleSource }).id;
     this.add(id, parentId);
     this.db.prepare('INSERT INTO tree_nodes (id) VALUES (?)').run(id);
     return id;

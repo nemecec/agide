@@ -42,7 +42,7 @@ function rig(existing?: { readonly fixture: NodeMountFixture; readonly db: Datab
   const db = existing?.db ?? openStore(':memory:');
   if (existing === undefined) open.push({ fixture, db });
   const tree = new SqliteTreeService(db);
-  const folder = tree.list().find((node) => node.kind === 'folder' && node.title === 'Home') ?? tree.createFolder({ title: 'Home' });
+  const folder = tree.list().find((node) => node.kind === 'folder' && node.title === 'Home') ?? tree.createFolder({ titleSource: 'user', title: 'Home' });
   const home = `${fixture.base}/home`;
   const protectedDir = `${home}/.agide`;
   fixture.dir(protectedDir);
@@ -75,8 +75,8 @@ function rig(existing?: { readonly fixture: NodeMountFixture; readonly db: Datab
 
 function harness(): MountHarness {
   const r = rig();
-  const sub = r.tree.createFolder({ title: 'Sub', parentId: r.folderId });
-  const other = r.tree.createFolder({ title: 'Other' });
+  const sub = r.tree.createFolder({ titleSource: 'user', title: 'Sub', parentId: r.folderId });
+  const other = r.tree.createFolder({ titleSource: 'user', title: 'Other' });
   return { service: r.service(), tree: r.tree, settings: r.settings, fixture: r.fixture, layout: { home: r.home, protectedPaths: [r.protectedDir], fileNoteDirs: [`${r.protectedDir}/notes`] }, homeDir: r.home, protectedDir: r.protectedDir, revealed: r.revealed, folderId: r.folderId, subFolderId: sub.id, otherFolderId: other.id };
 }
 

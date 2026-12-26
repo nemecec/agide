@@ -1,3 +1,4 @@
+import type { TitleSource } from '../tree/types';
 import { randomUUID } from 'node:crypto';
 import type { Unsubscribe } from '../events/EventBus';
 import type { MountSettings } from '../notes/settings';
@@ -103,7 +104,7 @@ export class InMemoryMountService implements MountService {
     return () => this.listeners.delete(listener);
   }
 
-  async create(input: { parentId: NodeId; path: string; title?: string }): Promise<Mount> {
+  async create(input: { parentId: NodeId; path: string; title?: string; readonly titleSource?: TitleSource }): Promise<Mount> {
     const parent = this.options.tree.get(input.parentId);
     if (!parent) throw new MountError('not_found', `no folder ${input.parentId}`);
     if (parent.kind !== 'folder') throw new MountError('invalid_input', `${input.parentId} is not a folder`);
@@ -116,7 +117,7 @@ export class InMemoryMountService implements MountService {
     const base = input.path.replace(/\/+$/u, '').split('/').at(-1) || identity.realPath.split('/').at(-1) || 'Mount';
     let nodeId: NodeId;
     try {
-      nodeId = this.options.tree.createLeaf({ title: input.title ?? base, parentId: input.parentId, surfaceType: SURFACE_MOUNT, surfaceId: id }).id;
+      nodeId = this.options.tree.createLeaf({ title: input.title ?? base, titleSource: input.title === undefined ? 'external' : (input.titleSource ?? 'unknown'), parentId: input.parentId, surfaceType: SURFACE_MOUNT, surfaceId: id }).id;
     } catch (error) {
       if (error instanceof TreeError) throw new MountError('invalid_input', error.message);
       throw error;

@@ -193,7 +193,7 @@ export class SetupService {
 
   /** Makes the setup folder and moves the step leaves of other folders into it. An id that cannot be stored holds for the run, and `reconcile` tries again. */
   private createFolder(): NodeId {
-    const { id } = this.deps.tree.createFolder({ title: `Set up ${this.deps.profileName()}`, parentId: null, index: 0 });
+    const { id } = this.deps.tree.createFolder({ title: `Set up ${this.deps.profileName()}`, titleSource: 'app', parentId: null, index: 0 });
     this.folderId = id;
     this.guard(() => this.storeFolder());
     const present = new Set(this.deps.tree.list().filter(isStepLeaf).map((leaf) => leaf.surfaceId));
@@ -278,7 +278,7 @@ export class SetupService {
     const index = this.deps.tree.children(folderId).filter((node) => isStepLeaf(node) && rank(node.surfaceId) < rank(step)).length;
     const elsewhere = this.deps.tree.list().find((node) => isStepLeaf(node) && node.surfaceId === step);
     if (elsewhere !== undefined) return this.deps.tree.move(elsewhere.id, { parentId: folderId, index }).id;
-    return this.deps.tree.createLeaf({ title: spec?.title ?? step, parentId: folderId, surfaceType: SURFACE_PROFILE_SETUP, surfaceId: step, index }).id;
+    return this.deps.tree.createLeaf({ title: spec?.title ?? step, titleSource: 'app', parentId: folderId, surfaceType: SURFACE_PROFILE_SETUP, surfaceId: step, index }).id;
   }
 
   /**
@@ -408,7 +408,7 @@ export class SetupService {
     let session = this.loginSession(folderId);
     const reused = session !== undefined;
     if (session === undefined) {
-      const created = await this.deps.invoke('session_create', { folderId, cwd: this.deps.loginCwd(), title: LOGIN_SESSION_TITLE });
+      const created = await this.deps.invoke('session_create', { folderId, cwd: this.deps.loginCwd(), title: LOGIN_SESSION_TITLE, titleSource: 'app' });
       if (!created.ok) throw new SetupError('failed', created.error.message);
       const value = created.value as { sessionId: string; leafId: string };
       session = { id: value.sessionId, leafId: value.leafId };

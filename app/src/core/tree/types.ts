@@ -8,9 +8,6 @@ export type TitleSource = 'user' | 'app' | 'assistant' | 'agent' | 'external' | 
 /** The sources whose titles the personal assistant may read. */
 export const TRUSTED_TITLE_SOURCES: readonly TitleSource[] = ['user', 'app', 'assistant'];
 
-/** The source to store for a title that comes without one. */
-export const titleSourceOf = (source: TitleSource | undefined): TitleSource => source ?? 'unknown';
-
 interface NodeBase {
   readonly id: NodeId;
   /** `null` places the node at the top level of the tree. */
@@ -38,9 +35,10 @@ export interface LeafNode extends NodeBase {
 export type TreeNode = FolderNode | LeafNode;
 
 export interface CreateFolderInput {
+  /** Creates the top-level folder with its seal in the same operation. */
+  sealedBy?: 'assistant';
   title: string;
-  /** Stored as `unknown` when absent. */
-  titleSource?: TitleSource;
+  titleSource: TitleSource;
   parentId?: NodeId | null;
   /** Position among the new siblings; appends when absent or past the end. */
   index?: number;
@@ -48,8 +46,7 @@ export interface CreateFolderInput {
 
 export interface CreateLeafInput {
   title: string;
-  /** Stored as `unknown` when absent. */
-  titleSource?: TitleSource;
+  titleSource: TitleSource;
   parentId: NodeId | null;
   surfaceType: string;
   surfaceId: string;
@@ -121,8 +118,8 @@ export interface TreeService {
   createLeaf(input: CreateLeafInput): LeafNode;
   /** Throws `cycle` when the target parent is the node itself or one of its descendants. */
   move(id: NodeId, to: MoveInput): TreeNode;
-  /** The new title takes the given source, `unknown` without one, never the source of the old title. */
-  rename(id: NodeId, title: string, titleSource?: TitleSource): TreeNode;
+  /** The new title takes the given source, never the source of the old title. */
+  rename(id: NodeId, title: string, titleSource: TitleSource): TreeNode;
   /** Removes the node and all its descendants. */
   remove(id: NodeId): TreeNode[];
   /** True when `id` equals `ancestorId` or lies below it. Used to scope MCP callers to their folder. */

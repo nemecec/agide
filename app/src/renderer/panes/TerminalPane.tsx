@@ -17,16 +17,18 @@ import { Chip } from '../ui/Chip';
 import { Notice } from '../ui/Notice';
 import { STATUS_ICONS, STATUS_TONES, SURFACE_ICONS } from '../ui/icons';
 import { Toolbar, ToolbarItem } from '../ui/Toolbar';
+import { AssistantLeafHeader } from './assistant/AssistantLeafHeader';
+import { callCommand } from './notes/commandCall';
 
 /** Terminal of one Claude session, or a placeholder when none is selected. */
-export function TerminalPane({ sessionId }: { sessionId?: string | undefined }) {
+export function TerminalPane({ sessionId, nodeId }: { sessionId?: string | undefined; nodeId?: string | undefined }) {
   if (!sessionId) return <EmptyState icon={SURFACE_ICONS.session.icon} title="No session selected" />;
-  return <SessionTerminal key={sessionId} sessionId={sessionId} />;
+  return <SessionTerminal key={sessionId} sessionId={sessionId} nodeId={nodeId} />;
 }
 
 type View = { kind: 'loading' } | { kind: 'missing' } | { kind: 'ready'; status: SessionStatus };
 
-function SessionTerminal({ sessionId }: { sessionId: string }) {
+function SessionTerminal({ sessionId, nodeId }: { sessionId: string; nodeId?: string | undefined }) {
   const host = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal | null>(null);
   const [view, setView] = useState<View>({ kind: 'loading' });
@@ -115,15 +117,18 @@ function SessionTerminal({ sessionId }: { sessionId: string }) {
   const resume = async () => {
     terminal.current?.write('\r\n');
     setError(null);
-    const result = await api().invoke('session_resume', { sessionId });
+    const result = await callCommand<{ leafId?: string }>('session_resume', { sessionId });
     // The status events of a failed launch come before this reply.
-    if (!result.ok) setError(result.error.message);
+    if (!result.ok) return setError(result.message);
+    const leafId = result.value?.leafId;
+    if (leafId !== undefined) void api().invoke('ui_focus_node', { nodeId: leafId });
   };
 
   const kind = sessionStatusKind(view.kind === 'ready' ? view.status : view.kind === 'missing' ? 'closed' : 'loading');
   return (
     <div className="terminal-pane" data-testid="terminal-pane" onClick={() => terminal.current?.focus()}>
       <SessionHeader sessionId={sessionId} />
+      <AssistantLeafHeader sessionId={sessionId} nodeId={nodeId} />
       <TrustBanner sessionId={sessionId} />
       <Toolbar className="terminal-bar" aria-label="Session">
         <Chip
@@ -145,7 +150,7 @@ function SessionTerminal({ sessionId }: { sessionId: string }) {
         )}
         {view.kind === 'ready' && <SummarizeSessionButton sessionId={sessionId} />}
       </Toolbar>
-      {error && <Notice tone="danger">{error}</Notice>}
+      {error && <Notice tone="danger" data-testid="terminal-resume-problem">{error}</Notice>}
       <div className="terminal-host" ref={host} data-testid="terminal-host" />
     </div>
   );

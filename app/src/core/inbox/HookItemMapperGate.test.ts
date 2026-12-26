@@ -11,8 +11,8 @@ let mapper: HookItemMapper;
 beforeEach(() => {
   const tree = new InMemoryTreeService();
   inbox = new InMemoryInboxService(tree, { now: () => new Date('2026-11-17T12:00:00Z') });
-  const folder = tree.createFolder({ title: 'Project' });
-  tree.createLeaf({ title: 'Claude session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: SID });
+  const folder = tree.createFolder({ titleSource: 'user', title: 'Project' });
+  tree.createLeaf({ titleSource: 'user', title: 'Claude session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: SID });
   const info = { id: SID, folderId: folder.id } as SessionInfo;
   mapper = new HookItemMapper({ inbox, tree, sessions: { get: () => info }, now: () => new Date(), isInView: () => false, notifyNow: () => undefined });
 });

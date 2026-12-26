@@ -226,7 +226,7 @@ export function describeNoteServiceContract(name: string, create: () => NoteHarn
         await save(note, '# Second\n\ntext');
         expect(h.service.get(note.id)?.title, 'the heading changed').toBe('Second');
         expect(h.tree.get(note.nodeId)?.title, 'the leaf follows').toBe('Second');
-        h.tree.rename(note.nodeId, 'My own name');
+        h.tree.rename(note.nodeId, 'My own name', 'user');
         expect(h.service.get(note.id)?.title, 'a rename of the leaf is the note\'s title').toBe('My own name');
         await save(note, '# Second\n\nmore text');
         expect(h.service.get(note.id)?.title, 'the heading did not change, so the name stays').toBe('My own name');
@@ -236,7 +236,7 @@ export function describeNoteServiceContract(name: string, create: () => NoteHarn
 
       it('follows a rename of the leaf made by an agent, cut to 200 characters', () => {
         const note = make('x');
-        h.tree.rename(note.nodeId, 'y'.repeat(300));
+        h.tree.rename(note.nodeId, 'y'.repeat(300), 'user');
         expect(h.service.get(note.id)?.title.length, 'a long leaf title').toBe(200);
         expect(events.at(-1), 'a meta event').toEqual({ type: 'note.meta_changed', noteId: note.id });
       });
@@ -622,7 +622,7 @@ export function describeNoteServiceContract(name: string, create: () => NoteHarn
 
     describe('removing notes at an agent\'s request', () => {
       const folderWithNotes = (): { folder: NodeId; leaf: Note; second: Note } => {
-        const folder = h.tree.createFolder({ title: 'Removed', parentId: h.folderId }).id;
+        const folder = h.tree.createFolder({ titleSource: 'user', title: 'Removed', parentId: h.folderId }).id;
         const leaf = h.service.create({ folderId: folder, body: '# Plan\nlast words' }, agent());
         const second = make('', { folder });
         return { folder, leaf, second };
@@ -739,8 +739,8 @@ export function describeNoteServiceContract(name: string, create: () => NoteHarn
       });
 
       it('restores the notes of a removed folder after the request removed the folder with them, each into the nearest folder that is left', () => {
-        const outer = h.tree.createFolder({ title: 'Outer', parentId: h.folderId }).id;
-        const inner = h.tree.createFolder({ title: 'Inner', parentId: outer }).id;
+        const outer = h.tree.createFolder({ titleSource: 'user', title: 'Outer', parentId: h.folderId }).id;
+        const inner = h.tree.createFolder({ titleSource: 'user', title: 'Inner', parentId: outer }).id;
         make('# Deep\ndeep text', { folder: inner });
         make('# Shallow\nshallow text', { folder: outer });
         h.service.removeLeaves([outer], agent(), { requestId: 'req-1' });
@@ -755,8 +755,8 @@ export function describeNoteServiceContract(name: string, create: () => NoteHarn
         }
         expect(restored.map((entry) => textOf(entry.note)).sort(), 'the texts are back').toEqual(['# Deep\ndeep text', '# Shallow\nshallow text']);
         expect(h.service.recoverable(), 'the copies are used up').toEqual([]);
-        const next = h.tree.createFolder({ title: 'Middle', parentId: h.folderId }).id;
-        const lower = h.tree.createFolder({ title: 'Lower', parentId: next }).id;
+        const next = h.tree.createFolder({ titleSource: 'user', title: 'Middle', parentId: h.folderId }).id;
+        const lower = h.tree.createFolder({ titleSource: 'user', title: 'Lower', parentId: next }).id;
         const kept = make('# Kept\nkept text', { folder: lower });
         h.service.removeLeaves([lower], agent());
         const [copy] = h.service.recoverable();

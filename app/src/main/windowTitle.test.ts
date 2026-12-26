@@ -32,7 +32,7 @@ function rig(options: { base?: string; newId?: () => string } = {}): Rig {
 }
 
 const leaf = (tree: InMemoryTreeService, title: string, parentId: string | null) =>
-  tree.createLeaf({ title, parentId, surfaceType: 'browser-tab', surfaceId: `surface-${title}` });
+  tree.createLeaf({ titleSource: 'user', title, parentId, surfaceType: 'browser-tab', surfaceId: `surface-${title}` });
 
 describe('wireWindowTitle: what the title shows', () => {
   it('sets the base when it is wired, before any node is focused', () => {
@@ -42,7 +42,7 @@ describe('wireWindowTitle: what the title shows', () => {
 
   it('shows the focused leaf, its parent folder and the base', () => {
     const { tree, focus, latest } = rig();
-    const folder = tree.createFolder({ title: 'Billing' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'Billing' });
     focus(leaf(tree, 'Fix login', folder.id).id);
     expect(latest(), 'leaf, parent and base').toBe('Fix login · Billing · Work · Agide');
   });
@@ -55,8 +55,8 @@ describe('wireWindowTitle: what the title shows', () => {
 
   it('shows a focused folder with its own parent', () => {
     const { tree, focus, latest } = rig();
-    const outer = tree.createFolder({ title: 'Billing' });
-    const inner = tree.createFolder({ title: 'Invoices', parentId: outer.id });
+    const outer = tree.createFolder({ titleSource: 'user', title: 'Billing' });
+    const inner = tree.createFolder({ titleSource: 'user', title: 'Invoices', parentId: outer.id });
     focus(inner.id);
     expect(latest(), 'folder, its parent and base').toBe('Invoices · Billing · Work · Agide');
     focus(outer.id);
@@ -74,14 +74,14 @@ describe('wireWindowTitle: what the title shows', () => {
 
   it('uses the plain app name as the base when there is no profile', () => {
     const { tree, focus, latest } = rig({ base: 'Agide' });
-    const folder = tree.createFolder({ title: 'Billing' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'Billing' });
     focus(leaf(tree, 'Fix login', folder.id).id);
     expect(latest(), 'leaf, parent and the app name').toBe('Fix login · Billing · Agide');
   });
 
   it('cleans the titles it reads from the tree', () => {
     const { tree, focus, latest } = rig();
-    const folder = tree.createFolder({ title: 'Bill\u202Eing' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'Bill\u202Eing' });
     focus(leaf(tree, '  Fix\u200B\u0007 login\n  today ', folder.id).id);
     expect(latest(), 'bidi, zero-width and control characters and line breaks are gone').toBe('Fix login today · Billing · Work · Agide');
   });
@@ -96,50 +96,50 @@ describe('wireWindowTitle: what the title shows', () => {
 describe('wireWindowTitle: changes while a node is focused', () => {
   it('follows a rename of the focused leaf', () => {
     const { tree, focus, latest } = rig();
-    const folder = tree.createFolder({ title: 'Billing' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'Billing' });
     const node = leaf(tree, 'Fix login', folder.id);
     focus(node.id);
-    tree.rename(node.id, 'Fix logout');
+    tree.rename(node.id, 'Fix logout', 'user');
     expect(latest(), 'the new leaf title').toBe('Fix logout · Billing · Work · Agide');
   });
 
   it('follows a rename of the parent folder', () => {
     const { tree, focus, latest } = rig();
-    const folder = tree.createFolder({ title: 'Billing' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'Billing' });
     focus(leaf(tree, 'Fix login', folder.id).id);
-    tree.rename(folder.id, 'Payments');
+    tree.rename(folder.id, 'Payments', 'user');
     expect(latest(), 'the new parent title').toBe('Fix login · Payments · Work · Agide');
   });
 
   it('follows a rename of a focused folder and of its parent', () => {
     const { tree, focus, latest } = rig();
-    const outer = tree.createFolder({ title: 'Billing' });
-    const inner = tree.createFolder({ title: 'Invoices', parentId: outer.id });
+    const outer = tree.createFolder({ titleSource: 'user', title: 'Billing' });
+    const inner = tree.createFolder({ titleSource: 'user', title: 'Invoices', parentId: outer.id });
     focus(inner.id);
-    tree.rename(inner.id, 'Receipts');
+    tree.rename(inner.id, 'Receipts', 'user');
     expect(latest(), 'the focused folder renamed').toBe('Receipts · Billing · Work · Agide');
-    tree.rename(outer.id, 'Payments');
+    tree.rename(outer.id, 'Payments', 'user');
     expect(latest(), 'its parent renamed').toBe('Receipts · Payments · Work · Agide');
   });
 
   it('does not set the title again for a rename of a node it does not show', () => {
     const { tree, focus, titles } = rig();
-    const folder = tree.createFolder({ title: 'Billing' });
-    const other = tree.createFolder({ title: 'Other' });
-    const grandparent = tree.createFolder({ title: 'Everything' });
-    const nested = tree.createFolder({ title: 'Nested', parentId: grandparent.id });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'Billing' });
+    const other = tree.createFolder({ titleSource: 'user', title: 'Other' });
+    const grandparent = tree.createFolder({ titleSource: 'user', title: 'Everything' });
+    const nested = tree.createFolder({ titleSource: 'user', title: 'Nested', parentId: grandparent.id });
     focus(leaf(tree, 'Fix login', nested.id).id);
     const before = titles.length;
-    tree.rename(folder.id, 'Elsewhere');
-    tree.rename(other.id, 'Else');
-    tree.rename(grandparent.id, 'Everything else');
+    tree.rename(folder.id, 'Elsewhere', 'user');
+    tree.rename(other.id, 'Else', 'user');
+    tree.rename(grandparent.id, 'Everything else', 'user');
     expect(titles.length, 'no rename of an unrelated node or of the grandparent set a title').toBe(before);
   });
 
   it('follows a move of the focused leaf into another folder and to the top level', () => {
     const { tree, focus, latest } = rig();
-    const billing = tree.createFolder({ title: 'Billing' });
-    const support = tree.createFolder({ title: 'Support' });
+    const billing = tree.createFolder({ titleSource: 'user', title: 'Billing' });
+    const support = tree.createFolder({ titleSource: 'user', title: 'Support' });
     const node = leaf(tree, 'Fix login', billing.id);
     focus(node.id);
     tree.move(node.id, { parentId: support.id });
@@ -150,8 +150,8 @@ describe('wireWindowTitle: changes while a node is focused', () => {
 
   it('does not set the title again for a move of another node', () => {
     const { tree, focus, titles } = rig();
-    const billing = tree.createFolder({ title: 'Billing' });
-    const support = tree.createFolder({ title: 'Support' });
+    const billing = tree.createFolder({ titleSource: 'user', title: 'Billing' });
+    const support = tree.createFolder({ titleSource: 'user', title: 'Support' });
     focus(leaf(tree, 'Fix login', billing.id).id);
     const other = leaf(tree, 'Other', billing.id);
     const before = titles.length;
@@ -161,7 +161,7 @@ describe('wireWindowTitle: changes while a node is focused', () => {
 
   it('shows the base again when the focused leaf is removed', () => {
     const { tree, focus, latest } = rig();
-    const folder = tree.createFolder({ title: 'Billing' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'Billing' });
     const node = leaf(tree, 'Fix login', folder.id);
     focus(node.id);
     tree.remove(node.id);
@@ -170,7 +170,7 @@ describe('wireWindowTitle: changes while a node is focused', () => {
 
   it('shows the base again when the parent of the focused leaf is removed', () => {
     const { tree, focus, latest } = rig();
-    const folder = tree.createFolder({ title: 'Billing' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'Billing' });
     focus(leaf(tree, 'Fix login', folder.id).id);
     tree.remove(folder.id);
     expect(latest(), 'the base alone').toBe('Work · Agide');
@@ -178,8 +178,8 @@ describe('wireWindowTitle: changes while a node is focused', () => {
 
   it('shows the base again when a folder further up is removed', () => {
     const { tree, focus, latest } = rig();
-    const outer = tree.createFolder({ title: 'Everything' });
-    const inner = tree.createFolder({ title: 'Billing', parentId: outer.id });
+    const outer = tree.createFolder({ titleSource: 'user', title: 'Everything' });
+    const inner = tree.createFolder({ titleSource: 'user', title: 'Billing', parentId: outer.id });
     focus(leaf(tree, 'Fix login', inner.id).id);
     tree.remove(outer.id);
     expect(latest(), 'the base alone').toBe('Work · Agide');
@@ -187,8 +187,8 @@ describe('wireWindowTitle: changes while a node is focused', () => {
 
   it('keeps the title when a node that is not shown is removed', () => {
     const { tree, focus, titles } = rig();
-    const folder = tree.createFolder({ title: 'Billing' });
-    const other = tree.createFolder({ title: 'Other' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'Billing' });
+    const other = tree.createFolder({ titleSource: 'user', title: 'Other' });
     focus(leaf(tree, 'Fix login', folder.id).id);
     const before = titles.length;
     tree.remove(other.id);
@@ -203,7 +203,7 @@ describe('wireWindowTitle: changes while a node is focused', () => {
     focus(first.id);
     tree.remove(first.id);
     const second = leaf(tree, 'Second', null);
-    tree.rename(second.id, 'Second renamed');
+    tree.rename(second.id, 'Second renamed', 'user');
     expect(latest(), 'the base: nothing is focused after the removal').toBe('Work · Agide');
   });
 
@@ -233,7 +233,7 @@ describe('wireWindowTitle: repeated titles and unsubscribing', () => {
     const node = leaf(tree, 'Fix login', null);
     focus(node.id);
     const before = titles.length;
-    tree.rename(node.id, 'Fix\u200B  login');
+    tree.rename(node.id, 'Fix\u200B  login', 'user');
     expect(titles.length, 'the cleaned text is the same').toBe(before);
   });
 
@@ -246,14 +246,14 @@ describe('wireWindowTitle: repeated titles and unsubscribing', () => {
 
   it('stops following the bus after the unsubscribe function ran', () => {
     const { tree, focus, unsubscribe, titles } = rig();
-    const folder = tree.createFolder({ title: 'Billing' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'Billing' });
     const node = leaf(tree, 'Fix login', folder.id);
     focus(node.id);
     unsubscribe();
     const before = titles.length;
     focus(leaf(tree, 'Other', null).id);
-    tree.rename(node.id, 'Renamed');
-    tree.rename(folder.id, 'Renamed folder');
+    tree.rename(node.id, 'Renamed', 'user');
+    tree.rename(folder.id, 'Renamed folder', 'user');
     tree.move(node.id, { parentId: null });
     tree.remove(node.id);
     expect(titles.length, 'no event after the unsubscribe set a title').toBe(before);

@@ -176,6 +176,8 @@ export interface SessionSpec {
  * their swarms. It answers the delivery planner, the lease service and the message service, and records what was typed.
  */
 export class FakeCoordWorld implements DeliverySessions, CoordSessions, MessageFacts {
+  readonly assistants = new Set<SessionId>();
+  isAssistant(sessionId: SessionId): boolean { return this.assistants.has(sessionId); }
   readonly typed: { sessionId: SessionId; line: string }[] = [];
   readonly written: { sessionId: SessionId; line: string }[] = [];
   /** A thrown error stands for a terminal that no longer takes input. */

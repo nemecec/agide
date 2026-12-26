@@ -6,6 +6,7 @@ import type { DeliverySessions, Notice, NoticeDelivery } from './types';
  * line typed, an idle stream-json session gets it as a user message, a busy, waiting, starting or exited session
  * keeps it queued for `flush` or the next `UserPromptSubmit`. A failure of the port reports `failed`.
  */
+/** A contextOnly notice waits for the next prompt. */
 export class InMemoryNoticeDelivery implements NoticeDelivery {
   private readonly queued = new Map<string, Notice>();
 
@@ -34,6 +35,7 @@ export class InMemoryNoticeDelivery implements NoticeDelivery {
   }
 
   private deliver(notice: Notice): void {
+    if (notice.contextOnly === true) return;
     const state = this.sessions.state(notice.sessionId);
     if (state?.status !== 'idle') return;
     this.queued.delete(notice.recordId);

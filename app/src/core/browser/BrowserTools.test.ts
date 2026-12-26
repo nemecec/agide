@@ -91,8 +91,8 @@ interface World {
 function world(): World {
   let next = 0;
   const tree = new InMemoryTreeService(() => `n${++next}`);
-  const mine = tree.createFolder({ title: 'Mine' });
-  const theirs = tree.createFolder({ title: 'Theirs' });
+  const mine = tree.createFolder({ titleSource: 'user', title: 'Mine' });
+  const theirs = tree.createFolder({ titleSource: 'user', title: 'Theirs' });
   const catalog = new TabCatalog(new MemoryTabStore());
   const observation = new InMemoryObservationService();
   const runtime = new FakeRuntime();
@@ -105,7 +105,7 @@ function world(): World {
   let tools!: BrowserTools;
   const addTab = (folder: FolderNode, service: ServiceId, url: string, createdBy = 'user') => {
     const surfaceId = `surf-${++next}`;
-    const leaf = tree.createLeaf({ title: url, parentId: folder.id, surfaceType: 'browser-tab', surfaceId });
+    const leaf = tree.createLeaf({ titleSource: 'user', title: url, parentId: folder.id, surfaceType: 'browser-tab', surfaceId });
     const record = catalog.add({ leafId: leaf.id, surfaceId, service, url, title: 'T', observe: 'on-demand', createdBy });
     observation.register(surfaceId, service);
     runtime.infos.set(leaf.id, { url, title: `Title of ${url}`, loading: false, canGoBack: false, canGoForward: false, crashed: false });
@@ -178,7 +178,7 @@ describe('scope: an agent reaches the tabs of its own folder only', () => {
   });
 
   it('refuses a leaf the module did not record, so a forged browser-tab leaf has no tools', async () => {
-    const forged = w.tree.createLeaf({ title: 'forged', parentId: w.mine.id, surfaceType: 'browser-tab', surfaceId: 'forged' });
+    const forged = w.tree.createLeaf({ titleSource: 'user', title: 'forged', parentId: w.mine.id, surfaceType: 'browser-tab', surfaceId: 'forged' });
     expect(await text(w.tools.call('tabs_context_mcp', {}, agent(w.mine))), 'forged leaf is not listed').toContain('No tabs in your folder');
     await expect(w.tools.observe({ nodeId: forged.id, kind: 'text' }, agent(w.mine)), 'surfaces_observe on a forged leaf').rejects.toThrow('cannot be observed');
     await expect(w.tools.highlight({ nodeId: forged.id }, agent(w.mine)), 'highlight on a forged leaf').rejects.toThrow('only browser tabs of this app');

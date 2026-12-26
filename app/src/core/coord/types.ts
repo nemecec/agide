@@ -474,6 +474,8 @@ export interface MessageService {
 
 /** What the message service needs to know about sessions, their tree places and their swarms. */
 export interface MessageFacts {
+  /** Nobody messages an assistant session. */
+  isAssistant(sessionId: SessionId): boolean;
   session(sessionId: SessionId): MessageSessionFacts | undefined;
   /** Whether the session's leaf lies within the folder. */
   isWithin(sessionId: SessionId, folderId: NodeId): boolean;

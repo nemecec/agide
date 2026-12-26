@@ -59,12 +59,12 @@ export interface AssistantState {
   readonly settings: AssistantSettings;
 }
 
-/** `over_budget` comes with slice 4. */
+/** `ready` holds after the process ends by itself too. `over_budget` comes with slice 4. */
 export type AssistantStatus = 'off' | 'starting' | 'ready' | 'signed_out' | 'over_budget' | 'blocked';
 
 /** Why the assistant did not start; `paths` for the three reasons about directories and files. */
 export interface AssistantBlocked {
-  readonly reason: 'hook_transport' | 'directory_files' | 'directory_writable' | 'parent_claude_md' | 'no_grant' | 'launch_failed';
+  readonly reason: 'hook_transport' | 'directory_files' | 'directory_writable' | 'parent_claude_md' | 'no_grant' | 'launch_failed' | 'stop_failed';
   readonly paths?: readonly string[];
   /** The registry's forget command, with `directory_writable` when a stored row refuses. */
   readonly command?: string;
@@ -72,6 +72,7 @@ export interface AssistantBlocked {
 
 /** The answer of `assistant_state`, `assistant_enable` and `assistant_disable`. */
 export interface AssistantStateView {
+  readonly offered: boolean;
   readonly state: AssistantState;
   readonly status: AssistantStatus;
   /** With the status `blocked`. */

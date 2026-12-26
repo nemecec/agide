@@ -1,3 +1,4 @@
+import { touchesDirectory } from './appState';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { isWithin, judgeDirectories, type LinkGround } from './agentLinks';
@@ -118,10 +119,25 @@ export type AgentWritableSource = Omit<AgentWritableInput, 'writeDirs' | 'inbox'
 export const LOOKUP_ONLY = 'lookup:';
 const storedDirectory = (path: string): string => path.startsWith(LOOKUP_ONLY) ? path.slice(LOOKUP_ONLY.length) : directoryOf(path);
 
-/** Where a registry keeps its paths and lookup exclusions across restarts (`AgentWritableStore`). */
+/** The adder of an add without a session: the entries of the profile and the launch of a tool or a check. It counts as no session of the assistant. */
+export const PROFILE_ADDER = 'profile';
+
+/** A directory and who added it: a session id or `PROFILE_ADDER`. */
+export interface AdderRow { readonly path: string; readonly adder: string }
+
+/** A directory that is added, followed to its end, with who adds it. */
+interface AddedDirectory extends ResolvedPath { readonly adder: string }
+
+const adderKey = ({ path, adder }: AdderRow): string => JSON.stringify([path, adder]);
+
+/** The answer of `writableByOthers`: the directories that refuse, and the command that forgets them when all of them are stored rows. */
+export interface WritableByOthers { readonly paths: readonly string[]; readonly command?: string }
+
+/** Where a registry keeps its paths, their adders and the lookup exclusions across restarts (`AgentWritableStore`). */
 export interface AgentWritableMemory {
   load(): string[];
-  record(paths: readonly string[]): void;
+  record(paths: readonly string[], adders?: readonly AdderRow[]): void;
+  adders?(): readonly AdderRow[];
   /** The text of the command that deletes `paths` from the memory, for a user who checked them; undefined when there is none. */
   forgetCommand?(paths: readonly string[]): string | undefined;
   /** The text of the command that makes a memory that stays unreadable anew at the next start; undefined when there is none. */
@@ -190,16 +206,24 @@ const unfollowed = (path: string, place: string): ResolvedPath => ({ path, links
  * leads elsewhere, or into a protected place, is *moved*: no launch goes through it and its end does not join the set. A
  * link outside the set is the choice of the user, and its path and its end join the set, so a later launch goes through it
  * as well.
+ *
+ * Beside the set the registry keeps who added each directory (`AdderRow`), also for a directory that the set holds already
+ * and that gets no row of its own. A moved directory gets no adder, apart from that of a stored session, whose agent worked
+ * at its end. `writableByOthers` tells the directory of the assistant from one that another session may write by them.
  */
 export class AgentWritableRegistry {
   /** The directories in memory: none lies within another, apart from one in a protected place. */
   private rows: string[] = [];
   private readonly excluded = new Set<string>();
-  private readonly storedPending = new Map<string, ResolvedPath>();
+  private readonly storedPending = new Map<string, AddedDirectory>();
   /** Directories of `rows` that the memory does not hold yet. */
   private readonly unwritten = new Set<string>();
-  /** What was added while the memory could not be read, by its path: its links are judged once the rows of the memory are known. */
-  private readonly unjudged = new Map<string, ResolvedPath>();
+  /** What was added while the memory could not be read, by its path and adder: its links are judged once the rows of the memory are known. */
+  private readonly unjudged = new Map<string, AddedDirectory>();
+  /** The adders that the memory holds, or all of them without a memory. */
+  private readonly adders = new Map<string, AdderRow>();
+  /** Adders that the memory does not hold yet. */
+  private unwrittenAdders = new Map<string, AdderRow>();
   private loaded = false;
   /** What the profile says, for the turn of the event loop in which it was read. */
   private profile: AgentWritableSource | undefined;
@@ -212,31 +236,35 @@ export class AgentWritableRegistry {
     private readonly source: () => AgentWritableSource = () => ({ claudeConfigDir: undefined }),
     private readonly memory?: AgentWritableMemory,
     private readonly now: () => number = Date.now,
+    private readonly isAssistantSession: (id: string) => boolean = () => false,
   ) {
     this.sync();
   }
 
   /** Adds directories; a relative one is made absolute, an undefined one and an empty one are ignored. A new one is recorded in the memory. */
-  add(directories: Iterable<string | undefined>): void {
+  add(directories: Iterable<string | undefined>, adder: string = PROFILE_ADDER): void {
     this.readSource();
-    this.insertPaths(directories);
-    this.sync();
+    this.insertPaths([...directories].map((path) => ({ path, adder })));
   }
 
-  /** Adds the directories of sessions that ran before the registry recorded launches. An agent worked at the end of a suspect link too, so that place stays excluded from the lookup of programs, and it grants no permission to follow links. */
-  addStored(directories: Iterable<string>): void {
+  /** Adds the directories of sessions that ran before the registry recorded launches, each with its session, judged against each other. An agent worked at the end of a suspect link too, so that place keeps its adder and stays excluded from the lookup of programs, and it grants no permission to follow links. */
+  addStored(sessions: Iterable<AdderRow>): void {
     this.readSource();
-    const paths = [...directories];
-    const followed = paths.map((path) => followPath(path)).filter((entry): entry is ResolvedPath => entry !== undefined);
+    const stored = [...sessions];
+    const followed = stored.flatMap(({ path, adder }): AddedDirectory[] => {
+      const directory = followPath(path);
+      return directory === undefined ? [] : [{ ...directory, adder }];
+    });
     if (this.memory !== undefined && !this.loaded) for (const directory of followed) this.storedPending.set(directory.path, directory);
     this.excludeSuspects(followed);
-    this.insertPaths(paths);
-    this.sync();
+    this.insertPaths(stored);
   }
 
-  private excludeSuspects(directories: readonly ResolvedPath[]): void {
-    for (const { directory, suspect } of this.judge(directories)) {
+  private excludeSuspects(directories: readonly AddedDirectory[]): void {
+    for (const { directory, suspect, astray } of this.judge(directories)) {
       if (suspect === undefined) continue;
+      // `insertPaths` keeps the adder of every other directory.
+      if (astray !== undefined) this.noteAdder(directory);
       for (const path of formsOf(directory)) {
         this.excluded.add(path);
         if (this.memory !== undefined) this.unwritten.add(LOOKUP_ONLY + path);
@@ -262,7 +290,9 @@ export class AgentWritableRegistry {
     return judgeDirectories(directories, (): LinkGround => {
       const { claudeConfigDir, home = homedir() } = this.named();
       const claude = [...defaultClaudePaths(home), ...(claudeConfigDir === undefined ? [] : [claudeConfigDir])];
-      return { rows: this.rows, shield: this.shield(), agentRoots: this.agentRoots(), claude: claude.map((path) => followPath(path) ?? unfollowed(path, resolve(path))) };
+      const assistantOnly = new Map<string, boolean>();
+      for (const { path, adder } of this.adders.values()) assistantOnly.set(path, (assistantOnly.get(path) ?? true) && this.isAssistantSession(adder));
+      return { rows: this.rows, trusted: this.rows.filter((row) => assistantOnly.get(row) !== true), trusts: (directory) => !('adder' in directory) || !this.isAssistantSession(String(directory.adder)), shield: this.shield(), agentRoots: this.agentRoots(), claude: claude.map((path) => followPath(path) ?? unfollowed(path, resolve(path))) };
     });
   }
 
@@ -297,9 +327,10 @@ export class AgentWritableRegistry {
    * memory is written at once, whatever an earlier failure says, and a failure throws an `IsolationError` with the error
    * of the memory as its detail: `UNREADABLE_LAUNCH` while the memory cannot be read, whose way out is the reset command
    * of the provider status, and `UNRECORDED_LAUNCH` when a write fails. The set is then what it was before the call, so a
-   * refused launch leaves no directory in memory and no row, and a later write does not add one.
+   * refused launch leaves no directory in memory, no row and no adder, and a later write does not add one. `adder` is the
+   * session of the launch; a tool or a check has none.
    */
-  addForLaunch(directories: readonly LaunchDirectory[]): void {
+  addForLaunch(directories: readonly LaunchDirectory[], adder: string = PROFILE_ADDER): void {
     this.readSource();
     this.retryAt = 0;
     // The memory is read first, so that what is restored after a failed write holds its rows.
@@ -310,8 +341,10 @@ export class AgentWritableRegistry {
     }
     const rows = this.rows;
     const unwritten = [...this.unwritten];
-    this.insert(directories);
-    if (this.memory === undefined || this.unwritten.size === 0) return;
+    const unwrittenAdders = new Map(this.unwrittenAdders);
+    this.insert(directories.map((directory) => ({ ...directory, adder })));
+    if (this.written()) return;
+    this.unwrittenAdders = unwrittenAdders;
     this.rows = rows;
     this.unwritten.clear();
     for (const path of unwritten) this.unwritten.add(path);
@@ -331,9 +364,9 @@ export class AgentWritableRegistry {
     return this.memory === undefined || this.loaded;
   }
 
-  /** True when the memory holds every directory that was added (always true without a memory); false while it is not read, also before anything was added, and while a write failed and waits for a later try. */
+  /** True when the memory holds every directory that was added, with its adder (always true without a memory); false while it is not read, also before anything was added, and while a write failed and waits for a later try. */
   written(): boolean {
-    return this.memory === undefined || (this.loaded && this.unwritten.size === 0);
+    return this.memory === undefined || (this.loaded && this.unwritten.size === 0 && this.unwrittenAdders.size === 0);
   }
 
   /** The command that drops a memory that stays unreadable so that the next start makes it again, for the status of a provider; undefined when the memory names none. */
@@ -375,63 +408,117 @@ export class AgentWritableRegistry {
     return agentWritableDirectories({ ...this.named(), writeDirs: [] });
   }
 
+  /**
+   * The directories that hold `path`, are it or lie below it and that anyone but a session of the assistant may write: the
+   * entries of the profile at this moment, and the stored directories with another adder. A stored directory without an
+   * adder counts too, and so does one that only the lookup of programs reads (`LOOKUP_ONLY`), whose text no adder names.
+   * Reads the profile and the memory again, and throws while the memory cannot be read or written.
+   */
+  writableByOthers(path: string, isAssistantSession: (sessionId: string) => boolean): WritableByOthers {
+    this.profile = undefined;
+    this.readSource();
+    this.retryAt = 0;
+    this.sync();
+    if (!this.complete() || !this.written()) throw new IsolationError('failed', UNREADABLE_CAUSE, errorText(this.failure));
+    let rows: readonly string[];
+    let adders: readonly AdderRow[];
+    try {
+      rows = [...this.rows, ...[...this.excluded].map((directory) => LOOKUP_ONLY + directory), ...(this.memory?.load() ?? [])];
+      adders = [...this.adders.values(), ...(this.memory?.adders?.() ?? [])];
+    } catch (error) {
+      throw new IsolationError('failed', UNREADABLE_CAUSE, errorText(error));
+    }
+    const touches = touchesDirectory(path);
+    const source = this.sourceDirectories().filter(touches);
+    const foreign = new Map<string, boolean>();
+    const sessions = new Map<string, boolean>();
+    for (const { path, adder } of adders) {
+      if (!sessions.has(adder)) sessions.set(adder, isAssistantSession(adder));
+      foreign.set(path, (foreign.get(path) ?? false) || !sessions.get(adder));
+    }
+    const stored = [...new Set([...rows, ...foreign.keys()])].filter((row) => foreign.get(row) !== false && touches(storedDirectory(row))).sort();
+    const command = source.length === 0 && stored.length > 0 ? this.memory?.forgetCommand?.(stored) : undefined;
+    return { paths: [...new Set([...source, ...stored.map(storedDirectory)])].sort(), ...(command === undefined ? {} : { command }) };
+  }
+
+  /** Keeps who added a directory; a covered link keeps only its destination. */
+  private noteAdder(directory: AddedDirectory, endOnly = false): void {
+    for (const path of endOnly ? directory.real : formsOf(directory)) {
+      const row = { path, adder: directory.adder };
+      const key = adderKey(row);
+      if (!this.adders.has(key)) (this.memory === undefined ? this.adders : this.unwrittenAdders).set(key, row);
+    }
+  }
+
   private readSource(): void {
     if (this.profile !== undefined) return;
     this.profile = this.source();
     queueMicrotask(() => {
       this.profile = undefined;
     });
-    this.insertPaths(this.sourceDirectories());
+    this.insertPaths(this.sourceDirectories().map((path) => ({ path, adder: PROFILE_ADDER })));
   }
 
   /** Follows each path once and inserts it. One that cannot be followed is kept as it is spelled, and so is a link in the place of the temporary directory of the CLI, which no user puts there. */
-  private insertPaths(paths: Iterable<string | undefined>): void {
+  private insertPaths(added: readonly { readonly path: string | undefined; readonly adder: string }[]): void {
     const temp = tempDirOf(this.named());
     this.insert(
-      [...paths].flatMap((path) => {
+      added.flatMap(({ path, adder }) => {
         if (path === undefined || path === '') return [];
         const followed = followPath(path);
-        if (followed === undefined) return [unfollowed(path, resolve(path))];
-        return [isLink(followed) && path === temp ? unfollowed(path, followed.place) : followed];
+        if (followed === undefined) return [{ ...unfollowed(path, resolve(path)), adder }];
+        return [{ ...(isLink(followed) && path === temp ? unfollowed(path, followed.place) : followed), adder }];
       }),
     );
   }
 
-  private insert(directories: readonly ResolvedPath[]): void {
-    if (this.join(directories)) this.sync();
+  private insert(directories: readonly AddedDirectory[]): void {
+    this.join(directories);
+    this.sync();
   }
 
-  /** Puts directories into the set in memory; false when they add nothing. */
-  private join(directories: readonly ResolvedPath[]): boolean {
-    if (this.memory !== undefined && !this.loaded) for (const directory of directories) this.unjudged.set(directory.path, directory);
+  /** Puts directories into the set in memory and keeps their adders. */
+  private join(directories: readonly AddedDirectory[]): void {
+    const judged = this.judge(directories);
+    if (this.memory !== undefined && !this.loaded) for (const directory of directories) this.unjudged.set(adderKey(directory), directory);
     const fresh: string[] = [];
+    const covered = new Set<AddedDirectory>();
     const shield = this.shield();
     const isOpen = (path: string): boolean => this.rows.some((row) => contains(row, path) && !shield(row, path));
     // Suspect destinations grant no permission to follow links. Stored-session lookup exclusions are kept separately.
-    const taken = this.judge(directories).filter(({ suspect }) => suspect === undefined).map(({ directory }) => directory);
+    const taken = judged.filter(({ suspect }) => suspect === undefined).map(({ directory }) => directory);
     // The links come last, so that one into another directory of the same call adds nothing either.
     for (const directory of [...taken.filter((entry) => !isLink(entry)), ...taken.filter(isLink)]) {
       // A directory is judged by where it lies: one in the set adds nothing, and neither does a link into the set. A link of the user to a protected place of the set gets rows, so that a later launch knows it as the choice of the user.
       const known = [...this.rows, ...fresh];
       const toProtected = directory.links.some((link) => isWithin(this.rows, link) && !link.real.some(isOpen));
-      if (isWithin(known, directory) && !toProtected) continue;
+      if (isWithin(known, directory) && !toProtected) {
+        covered.add(directory);
+        continue;
+      }
       fresh.push(...formsOf(directory));
     }
-    if (fresh.length === 0) return false;
+    if (this.memory === undefined || this.loaded) {
+      for (const { directory, astray } of judged) {
+        if (astray === undefined) this.noteAdder(directory, covered.has(directory) && directory.links.length > 0);
+      }
+    }
+    if (fresh.length === 0) return;
     const added = outermost(fresh, shield);
     this.rows = [...this.rows.filter((row) => !added.some((path) => contains(path, row) && !shield(path, row))), ...added];
     if (this.memory !== undefined) for (const path of added) this.unwritten.add(path);
-    return true;
   }
 
   /** Loads the memory when that failed before and writes what it does not hold yet; after a failure it waits `MEMORY_RETRY_MS`. */
   private sync(): void {
-    if (this.memory === undefined || this.now() < this.retryAt || (this.loaded && this.unwritten.size === 0)) return;
+    if (this.memory === undefined || this.now() < this.retryAt || (this.loaded && this.unwritten.size === 0 && this.unwrittenAdders.size === 0)) return;
     try {
       if (!this.loaded) {
         const entries = this.memory.load();
+        for (const row of this.memory.adders?.() ?? []) this.adders.set(adderKey(row), row);
         for (const entry of entries) if (entry.startsWith(LOOKUP_ONLY)) this.excluded.add(storedDirectory(entry));
-        const stored = entries.filter((entry) => !entry.startsWith(LOOKUP_ONLY)).map(directoryOf);
+        const recorded = entries.filter((entry) => !entry.startsWith(LOOKUP_ONLY)).map(directoryOf);
+        const stored = [...recorded, ...[...this.adders.values()].map(({ path }) => path).filter((path) => !this.excluded.has(path) && !recorded.some((row) => contains(folded(row), folded(path))))];
         this.loaded = true;
         this.rows = outermost(stored, this.shield());
         this.unwritten.clear();
@@ -441,9 +528,11 @@ export class AgentWritableRegistry {
         this.join([...this.unjudged.values()]);
         this.unjudged.clear();
       }
-      if (this.unwritten.size > 0) {
+      if (this.unwritten.size > 0 || this.unwrittenAdders.size > 0) {
         const batch = [...this.unwritten];
-        this.memory.record(batch);
+        this.memory.record(batch, [...this.unwrittenAdders.values()]);
+        for (const [key, row] of this.unwrittenAdders) this.adders.set(key, row);
+        this.unwrittenAdders.clear();
         for (const path of batch) this.unwritten.delete(path);
       }
     } catch (error) {

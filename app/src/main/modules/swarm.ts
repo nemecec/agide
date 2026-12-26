@@ -1,3 +1,4 @@
+import type { AssistantRegistry } from '../../core/assistant/registry';
 import { join } from 'node:path';
 import { resolveAgentSettings } from '../../core/agents/index';
 import { CommandError, type Caller } from '../../core/commands/index';
@@ -53,6 +54,7 @@ export function init(
   ctx: ModuleContext,
   deps: {
     tree: TreeService;
+    registry: AssistantRegistry;
     sessions: SessionService;
     profile: ProfileService;
     permissions: PermissionService;
@@ -91,10 +93,10 @@ export function init(
   const taskStarts = new TaskStartStore(ctx.db);
   let beforeFirstLaunch: ((swarmId: string) => Promise<void | readonly string[]>) | undefined;
   const leaves = new Map<string, NodeId>();
-  /** The leaf of an agent's session: remembered, or found in the tree after an app restart. */
+  /** The leaf of an agent's session: remembered, or found in the tree after an app restart. A removed leaf does not count. */
   const leafOf = (sessionId: string): NodeId | undefined => {
     const known = leaves.get(sessionId);
-    if (known !== undefined) return known;
+    if (known !== undefined && tree.get(known) !== undefined) return known;
     const found = tree.list().find((node) => node.kind === 'leaf' && node.surfaceType === 'claude-session' && node.surfaceId === sessionId);
     if (found !== undefined) leaves.set(sessionId, found.id);
     return found?.id;
@@ -123,10 +125,13 @@ export function init(
     onAnswered: (sessionId, requestId, decision) => agents.controller.streamResponse(sessionId, requestId, decision),
     onStarted: ({ swarmId, folderId, agent, sessionId }) => {
       // The ledger holds what the agent's earlier processes reported, also across an app restart.
-      const priorCostUsd = manager.status(swarmId, { kind: 'ui' }).agents.find((candidate) => candidate.name === agent)?.spend.reportedUsd;
+      const status = manager.status(swarmId, { kind: 'ui' });
+      const starter = status.callerSessionId;
+      const titleSource = starter === undefined ? 'user' : deps.registry.isAssistantSession(starter) ? 'assistant' : 'agent';
+      const priorCostUsd = status.agents.find((candidate) => candidate.name === agent)?.spend.reportedUsd;
       agents.controller.trackAppStarted(sessionId, { description: agent, ...(priorCostUsd === undefined ? {} : { priorCostUsd }) });
       if (folderId === null || leafOf(sessionId) !== undefined || sessions.get(sessionId) === undefined) return;
-      leaves.set(sessionId, tree.createLeaf({ title: agent, parentId: folderId, surfaceType: 'claude-session', surfaceId: sessionId }).id);
+      leaves.set(sessionId, tree.createLeaf({ title: agent, titleSource, parentId: folderId, surfaceType: 'claude-session', surfaceId: sessionId }).id);
     },
   });
 

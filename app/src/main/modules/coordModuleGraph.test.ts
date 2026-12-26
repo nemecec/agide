@@ -204,7 +204,7 @@ describe('the coordination module and the access module in the real module graph
     const dbPath = join(dir, 'app.db');
     app = await startAppModules({ dbPath, dataDir: join(dir, 'data'), setup: { home: dir, accountHome: dir, runners: { claude: async () => ({ ok: false }), gh: async () => ({ ok: false }) } } });
     const live = app;
-    const folder = live.services.tree.createFolder({ title: 'Work' });
+    const folder = live.services.tree.createFolder({ titleSource: 'user', title: 'Work' });
     const create = async (): Promise<{ sessionId: string; leafId: string }> => {
       const result = await live.commands.invoke('session_create', { folderId: folder.id }, ui);
       if (!result.ok) throw new Error(result.error.message);
@@ -215,7 +215,7 @@ describe('the coordination module and the access module in the real module graph
     const stranger = await create();
     const db = openStore(dbPath);
     try {
-      const taskFolder = live.services.tree.createFolder({ title: 'Task' });
+      const taskFolder = live.services.tree.createFolder({ titleSource: 'user', title: 'Task' });
       new TaskStartStore(db).insert(
         { folderId: taskFolder.id, sourceKind: 'prompt', sourceRef: 'work', sessionId: task.sessionId, permissionMode: 'default', createdAt: new Date().toISOString() },
         { kind: 'agent', sessionId: agent.sessionId, spawnDepth: 1 },

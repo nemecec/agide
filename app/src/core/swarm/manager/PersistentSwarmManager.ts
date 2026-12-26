@@ -1,3 +1,4 @@
+import { swarmTitleSource } from './callerView';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import type { Unsubscribe } from '../../events/EventBus';
@@ -205,7 +206,7 @@ export class PersistentSwarmManager implements SwarmManager {
     const swarmMode: PermissionMode = request.bypass === true ? 'bypassPermissions' : definition.permissionMode;
     const id = this.newId();
     const at = this.iso();
-    const folderId = this.deps.folders.create(definition.goal.split('\n')[0]!.slice(0, 120), parentId);
+    const folderId = this.deps.folders.create(definition.goal.split('\n')[0]!.slice(0, 120), parentId, swarmTitleSource(definition, caller));
     const swarm: SwarmEntry = {
       id,
       seq: ++this.seq,

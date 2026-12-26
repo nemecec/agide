@@ -9,6 +9,8 @@ export type DialogRequest =
   | { readonly kind: 'new-task'; readonly parentFolderId: string | null; readonly source?: string }
   /** `draft` opens the dialog on a definition the app made, such as the fix of a red base. A request without one opens an empty dialog. */
   | { readonly kind: 'new-swarm'; readonly parentFolderId: string | null; readonly draft?: SwarmDefinitionInput }
+  | { readonly kind: 'assistant-titles' }
+  | { readonly kind: 'assistant-remove' }
   | { readonly kind: 'settings' };
 
 let current: DialogRequest | null = null;

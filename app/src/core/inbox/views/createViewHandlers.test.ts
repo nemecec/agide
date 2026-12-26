@@ -48,7 +48,7 @@ describe('inbox_views_list', () => {
   });
 
   it('is not an agent tool', async () => {
-    const agent: Caller = { kind: 'mcp', sessionId: 's1', folderId: tree.createFolder({ title: 'A' }).id };
+    const agent: Caller = { kind: 'mcp', sessionId: 's1', folderId: tree.createFolder({ titleSource: 'user', title: 'A' }).id };
     expect(codeOf(await call('inbox_views_list', {}, agent)), 'an agent cannot list views').toBe('not_found');
     expect(codeOf(await save('mine').then(() => call('inbox_view_delete', { id: 'mine' }, agent))), 'an agent cannot delete a view').toBe('not_found');
     expect(codeOf(await call('inbox_open_item', { itemId: 'x' }, agent)), 'an agent cannot move the user\'s screen').toBe('not_found');
@@ -57,7 +57,7 @@ describe('inbox_views_list', () => {
 
 describe('inbox_view_save', () => {
   it('stores a view with its folder, filter and sort and returns it, and announces the change', async () => {
-    const folder = tree.createFolder({ title: 'Billing' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'Billing' });
     const filter = { kinds: ['failure', 'alert'], states: ['new'], minUrgency: 'normal', sources: ['app'], text: 'deploy' };
     const saved = ok(await save('v1', { folderId: folder.id, filter, sort: 'project' }));
     expect(saved, 'the stored view').toEqual({ id: 'v1', name: 'View v1', folderId: folder.id, filter, sort: 'project', position: 10, builtin: false });
@@ -77,7 +77,7 @@ describe('inbox_view_save', () => {
     expect(codeOf(await save('all')), 'a built-in id').toBe('invalid_input');
     expect(codeOf(await save('needs-me', { name: 'Mine' })), 'another built-in id').toBe('invalid_input');
     expect(codeOf(await save('v1', { folderId: 'no-such-folder' })), 'an unknown folder').toBe('invalid_input');
-    const leaf = tree.createLeaf({ title: 'Tab', parentId: tree.createFolder({ title: 'Home' }).id, surfaceType: 'note', surfaceId: 'n1' });
+    const leaf = tree.createLeaf({ titleSource: 'user', title: 'Tab', parentId: tree.createFolder({ titleSource: 'user', title: 'Home' }).id, surfaceType: 'note', surfaceId: 'n1' });
     expect(codeOf(await save('v2', { folderId: leaf.id })), 'a leaf is not a folder').toBe('invalid_input');
     expect(ok(await call<InboxView[]>('inbox_views_list', {})).filter((view) => !view.builtin), 'nothing was stored').toEqual([]);
     expect(events.filter((event) => event.type === 'inbox.views_changed'), 'no change announced').toEqual([]);
@@ -91,7 +91,7 @@ describe('inbox_view_save', () => {
   });
 
   it('removes a saved view together with its folder', async () => {
-    const folder = tree.createFolder({ title: 'Gone soon' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'Gone soon' });
     ok(await save('scoped', { folderId: folder.id }));
     ok(await save('global'));
     tree.remove(folder.id);
@@ -132,16 +132,16 @@ describe('inbox_open_item', () => {
   });
 
   it('focuses the linked node of a reminder that a terminal dialog waits, and opens no inbox', async () => {
-    const folder = tree.createFolder({ title: 'P' });
-    const leaf = tree.createLeaf({ title: 'Claude session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = tree.createLeaf({ titleSource: 'user', title: 'Claude session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
     const item = post({ folderId: folder.id, kind: 'input', source: 'app', origin: 'hooks:terminal_dialog', linkNodeId: leaf.id, payload: { focusLink: true } });
     expect(ok(await call('inbox_open_item', { itemId: item.id })), 'the result names the node').toEqual({ opened: item.id, focused: leaf.id });
     expect(events.filter((event) => event.type.startsWith('ui.')), 'the node comes to the front').toEqual([{ type: 'ui.focus_node', nodeId: leaf.id }]);
   });
 
   it('opens the inbox when the tree no longer has the node that the item still names', async () => {
-    const folder = tree.createFolder({ title: 'P' });
-    const leaf = tree.createLeaf({ title: 'Claude session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = tree.createLeaf({ titleSource: 'user', title: 'Claude session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
     const stale = post({ linkNodeId: leaf.id, payload: { focusLink: true } });
     const lagging = new CommandRegistry();
     const forgetful = Object.create(tree, { get: { value: () => undefined } }) as SqliteTreeService;
@@ -151,8 +151,8 @@ describe('inbox_open_item', () => {
   });
 
   it('opens the inbox when the linked node of a focus link is gone, and for a payload that only looks like one', async () => {
-    const folder = tree.createFolder({ title: 'P' });
-    const leaf = tree.createLeaf({ title: 'Claude session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = tree.createLeaf({ titleSource: 'user', title: 'Claude session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
     const orphan = post({ linkNodeId: leaf.id, payload: { focusLink: true } });
     tree.remove(leaf.id);
     const lookalike = post({ message: 'other', linkNodeId: folder.id, payload: { focusLink: 'true' } });

@@ -43,9 +43,9 @@ beforeEach(() => {
   scheduleChanges = 0;
   registry = new CommandRegistry();
   registerTaskCommands(registry, { tasks: store, tree, events: { emit: (event) => events.push(event) }, onScheduleChanged: () => scheduleChanges++ });
-  folderA = tree.createFolder({ title: 'A' }).id;
-  folderA1 = tree.createFolder({ title: 'A1', parentId: folderA }).id;
-  folderB = tree.createFolder({ title: 'B' }).id;
+  folderA = tree.createFolder({ titleSource: 'user', title: 'A' }).id;
+  folderA1 = tree.createFolder({ titleSource: 'user', title: 'A1', parentId: folderA }).id;
+  folderB = tree.createFolder({ titleSource: 'user', title: 'B' }).id;
   agent = { kind: 'mcp', sessionId: 'sa', folderId: folderA };
   neighbour = { kind: 'mcp', sessionId: 'sa2', folderId: folderA };
   stranger = { kind: 'mcp', sessionId: 'sb', folderId: folderB };
@@ -245,4 +245,28 @@ describe('tool schemas', () => {
     const move = tools.get('task_move') as { properties: Record<string, { description?: string }> };
     expect(move.properties['folderId']?.description, 'the move says what an omitted folder means').toContain('stays');
   });
+});
+
+it('refuses task moves into a sealed subtree and preserves tasks and reminders', async () => {
+  const task = ok<Task>(await call('task_create', { title: 'Mine', dueAt: new Date(START + 3_600_000).toISOString() }, agent));
+  const nested = tree.createFolder({ title: 'Nested', titleSource: 'app', parentId: folderB });
+  const leaf = tree.createLeaf({ title: 'Leaf', titleSource: 'app', parentId: nested.id, surfaceType: 'note', surfaceId: 'note' });
+  tree.seal(folderB, 'assistant');
+  const snapshot = () => ({ task: store.getTask(task.id), tasks: store.listTasks({}), reminders: store.listSchedules() });
+  const before = snapshot();
+  for (const folderId of [folderB, nested.id, leaf.id]) {
+    for (const caller of [ui, agent]) {
+      expect(errorOf(await call('task_move', { taskId: task.id, folderId }, caller))).toBe(caller.kind === 'ui' ? 'refused' : 'out_of_scope');
+      expect(snapshot()).toEqual(before);
+    }
+  }
+  expect(errorOf(await call('task_move', { taskId: task.id, folderId: folderB }, agent))).toBe('out_of_scope');
+});
+
+it('allows a task move within and out of a sealed folder', async () => {
+  const task = ok<Task>(await call('task_create', { title: 'Inside', folderId: folderB }, ui));
+  const nested = tree.createFolder({ title: 'Nested', titleSource: 'app', parentId: folderB });
+  tree.seal(folderB, 'assistant');
+  expect((await call('task_move', { taskId: task.id, folderId: nested.id }, ui)).ok).toBe(true);
+  expect((await call('task_move', { taskId: task.id, folderId: folderA }, ui)).ok).toBe(true);
 });

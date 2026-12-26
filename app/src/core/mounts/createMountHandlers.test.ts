@@ -40,8 +40,8 @@ let rig: Rig;
 function build(options: { dialog?: boolean; reveal?: boolean } = {}): Rig {
   const tree = new InMemoryTreeService();
   const inbox = new InMemoryInboxService(tree);
-  const folder = tree.createFolder({ title: 'Home' });
-  const other = tree.createFolder({ title: 'Other' });
+  const folder = tree.createFolder({ titleSource: 'user', title: 'Home' });
+  const other = tree.createFolder({ titleSource: 'user', title: 'Other' });
   const fs = new InMemoryMountFs();
   fs.dir('/home/ann/.agide');
   const settings: { -readonly [K in keyof MountSettings]: MountSettings[K] } = { ...DEFAULT_NOTES_SETTINGS.mounts };

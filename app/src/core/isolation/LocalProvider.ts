@@ -118,7 +118,7 @@ class LocalEnvironment extends HostEnvironment {
     if (writable !== undefined) tools.refuseHolding(places, [this.claudeBinary, ...HOST_PROGRAMS, ...(this.options.hostPrograms?.() ?? [])]);
     // A name or a relative path would resolve through the PATH of the profile in the workspace, which the agent writes.
     const file = tools.require(this.claudeBinary, places, 'the Claude CLI');
-    writable?.addForLaunch(directories);
+    writable?.addForLaunch(directories, launch.sessionId);
     return { file, args: [...launch.args], cwd: launch.cwd, env: launchEnv(this.spec.profile, this.paths.toEnv, launch.env) };
   }
 }

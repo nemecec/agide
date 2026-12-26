@@ -69,8 +69,8 @@ function world(db: Database, options: { readonly ended?: Set<string>; readonly s
 
 describeAccessBrokerContract('SqliteAccessBroker', (related) => {
   const w = world(databaseFile().open(), { ...(related === undefined ? {} : { related }) });
-  const folder = w.tree.createFolder({ title: 'P' });
-  const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+  const folder = w.tree.createFolder({ titleSource: 'user', title: 'P' });
+  const leaf = w.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
   return {
     broker: w.broker,
     inbox: w.inbox,
@@ -118,8 +118,8 @@ describe('SqliteAccessBroker over a database file', () => {
   it('keeps open requests over a restart: a change stays open and can be taken, a read of a session without a process expires, no call counts as waiting', async () => {
     const file = databaseFile();
     const first = world(file.open(), { settings: { waitSeconds: 0, requestHours: 24 } });
-    const folder = first.tree.createFolder({ title: 'P' });
-    const leaf = first.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const folder = first.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = first.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
     const target: AccessTarget = { kind: 'note', id: 'n1', nodeId: leaf.id };
     first.broker.register(owner('note.change').handler);
     first.broker.register(owner('note.read').handler);
@@ -154,8 +154,8 @@ describe('SqliteAccessBroker over a database file', () => {
     const delivery = new InMemoryNoticeDelivery(new ScriptedDeliverySessions());
     const make = (): SqliteAccessBroker => new SqliteAccessBroker({ db, inbox, delivery, settings: () => ({ waitSeconds: 115, requestHours: 1 }), sessionTitle: () => 'S', isLive: () => true, now: () => clock });
     const broker = make();
-    const folder = tree.createFolder({ title: 'P' });
-    const leaf = tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
     broker.register(owner('note.change').handler);
     const controller = new AbortController();
     const call = broker.request(mcp('s1', folder.id), 'note.change', { kind: 'note', id: 'n1', nodeId: leaf.id }, {}, controller.signal);
@@ -185,8 +185,8 @@ describe('SqliteAccessBroker over a database file', () => {
     const inbox = new SqliteInboxService(db, tree);
     const broker = new SqliteAccessBroker({ db, inbox, delivery: new InMemoryNoticeDelivery(new ScriptedDeliverySessions()), settings: () => ({ waitSeconds: 0, requestHours: 1 }), sessionTitle: () => 'S', isLive: () => true, now: () => clock });
     cleanups.push(() => broker.dispose());
-    const folder = tree.createFolder({ title: 'P' });
-    const leaf = tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
     const change = owner('note.change');
     broker.register(change.handler);
     const target: AccessTarget = { kind: 'note', id: 'n1', nodeId: leaf.id };
@@ -208,8 +208,8 @@ describe('SqliteAccessBroker over a database file', () => {
     const make = (): SqliteAccessBroker =>
       new SqliteAccessBroker({ db, inbox, delivery, settings: () => ({ waitSeconds: 0, requestHours: 1 }), sessionTitle: () => 'S', isLive: () => true, related: () => true, now: () => clock });
     const first = make();
-    const folder = tree.createFolder({ title: 'P' });
-    const leaf = tree.createLeaf({ title: 'Session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 'task-1' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = tree.createLeaf({ titleSource: 'user', title: 'Session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 'task-1' });
     first.register(owner('message.reach').handler);
     const asked = (await first.request(mcp('s1', folder.id), 'message.reach', { kind: 'session', id: 'task-1', nodeId: leaf.id }, { messageId: 'm', subject: 's', body: 'b' }, never())) as { requestId: string };
     first.dispose();
@@ -224,9 +224,9 @@ describe('SqliteAccessBroker over a database file', () => {
 
   it('checks the folder of the request again before the action runs and ends it denied with reason scope', async () => {
     const w = world(databaseFile().open());
-    const folder = w.tree.createFolder({ title: 'P' });
-    const other = w.tree.createFolder({ title: 'Other' });
-    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const folder = w.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const other = w.tree.createFolder({ titleSource: 'user', title: 'Other' });
+    const leaf = w.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
     const change = owner('note.change');
     w.broker.register(change.handler);
     const call = w.broker.request(mcp('s1', folder.id), 'note.change', { kind: 'note', id: 'n1', nodeId: leaf.id }, {}, never());
@@ -243,8 +243,8 @@ describe('SqliteAccessBroker over a database file', () => {
 
   it('keeps a pending change of a closed session open for the user and queues no notice of a later decision, since no session reads it', async () => {
     const w = world(databaseFile().open(), { settings: { waitSeconds: 0, requestHours: 24 } });
-    const folder = w.tree.createFolder({ title: 'P' });
-    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const folder = w.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = w.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
     const change = owner('note.change');
     w.broker.register(change.handler);
     w.broker.register(owner('note.read').handler);
@@ -267,8 +267,8 @@ describe('SqliteAccessBroker over a database file', () => {
 
   it('cancels the queued notice of a decision when the session is closed before it read it', async () => {
     const w = world(databaseFile().open(), { settings: { waitSeconds: 0, requestHours: 24 } });
-    const folder = w.tree.createFolder({ title: 'P' });
-    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const folder = w.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = w.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
     w.broker.register(owner('note.change').handler);
     const pending = (await w.broker.request(mcp('s1', folder.id), 'note.change', { kind: 'note', id: 'n1', nodeId: leaf.id }, {}, never())) as { requestId: string };
     w.ended.add('s1');
@@ -286,8 +286,8 @@ describe('SqliteAccessBroker over a database file', () => {
 
   it('adds no session grant when the process of the session ends while the allowed action runs', async () => {
     const w = world(databaseFile().open());
-    const folder = w.tree.createFolder({ title: 'P' });
-    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const folder = w.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = w.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
     const change = owner('note.change');
     let release: () => void = () => undefined;
     change.hold = new Promise<void>((resolve) => (release = resolve));
@@ -308,8 +308,8 @@ describe('SqliteAccessBroker over a database file', () => {
 
   it('takes no decision for a request that ended while its action ran', async () => {
     const w = world(databaseFile().open());
-    const folder = w.tree.createFolder({ title: 'P' });
-    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const folder = w.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = w.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
     const change = owner('note.change');
     let release: () => void = () => undefined;
     change.hold = new Promise<void>((resolve) => (release = resolve));
@@ -329,8 +329,8 @@ describe('SqliteAccessBroker over a database file', () => {
 
   it('keeps a long refusal message within the limit of the table', async () => {
     const w = world(databaseFile().open(), { settings: { waitSeconds: 0, requestHours: 24 } });
-    const folder = w.tree.createFolder({ title: 'P' });
-    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const folder = w.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = w.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
     const change = owner('note.change');
     change.failWith = new AccessRefusal('stale', 'x'.repeat(900));
     w.broker.register(change.handler);
@@ -342,8 +342,8 @@ describe('SqliteAccessBroker over a database file', () => {
 
   it('replaces an open item of the same key that belongs to no pending request', async () => {
     const w = world(databaseFile().open(), { settings: { waitSeconds: 0, requestHours: 24 } });
-    const folder = w.tree.createFolder({ title: 'P' });
-    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const folder = w.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = w.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
     w.broker.register(owner('note.change').handler);
     const target: AccessTarget = { kind: 'note', id: 'n1', nodeId: leaf.id };
     const first = (await w.broker.request(mcp('s1', folder.id), 'note.change', target, {}, never())) as { requestId: string };
@@ -356,8 +356,8 @@ describe('SqliteAccessBroker over a database file', () => {
 
   it('lets an unregistered owner register again and refuses a request while no owner is registered', async () => {
     const w = world(databaseFile().open());
-    const folder = w.tree.createFolder({ title: 'P' });
-    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const folder = w.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = w.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
     const first = owner('note.read');
     const off = w.broker.register(first.handler);
     const later = owner('note.read');
@@ -370,8 +370,8 @@ describe('SqliteAccessBroker over a database file', () => {
   it('tells subscribers when a new call joins an open request whose call returned, also after a restart', async () => {
     const file = databaseFile();
     const first = world(file.open(), { settings: { waitSeconds: 0, requestHours: 24 } });
-    const folder = first.tree.createFolder({ title: 'P' });
-    const leaf = first.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const folder = first.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = first.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
     const target: AccessTarget = { kind: 'note', id: 'n1', nodeId: leaf.id };
     first.broker.register(owner('note.change').handler);
     const { requestId } = (await first.broker.request(mcp('s1', folder.id), 'note.change', target, {}, never())) as { requestId: string };
@@ -402,8 +402,8 @@ describe('SqliteAccessBroker over a database file', () => {
 
   it('lets an allow that runs win over a dismissal of the item, and the item shows the allow', async () => {
     const w = world(databaseFile().open());
-    const folder = w.tree.createFolder({ title: 'P' });
-    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const folder = w.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = w.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
     const target: AccessTarget = { kind: 'note', id: 'n1', nodeId: leaf.id };
     const read = owner('note.read');
     let release: () => void = () => undefined;
@@ -425,8 +425,8 @@ describe('SqliteAccessBroker over a database file', () => {
 
   it('applies a dismissal made while a decision ran when the decision is refused because the target moved', async () => {
     const w = world(databaseFile().open());
-    const folder = w.tree.createFolder({ title: 'P' });
-    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const folder = w.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = w.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
     const target: AccessTarget = { kind: 'note', id: 'n1', nodeId: leaf.id };
     const read = owner('note.read');
     w.broker.register({ ...read.handler, detail: () => Promise.resolve({ targetTitle: 'Plan', diff: { before: 'a', after: 'b', revision: 2 } }) });
@@ -444,8 +444,8 @@ describe('SqliteAccessBroker over a database file', () => {
 
   it('ends a pending request whose item is resolved another way, so a new call raises a new request with an open item', async () => {
     const w = world(databaseFile().open(), { settings: { waitSeconds: 0, requestHours: 24 } });
-    const folder = w.tree.createFolder({ title: 'P' });
-    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const folder = w.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = w.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
     const target: AccessTarget = { kind: 'note', id: 'n1', nodeId: leaf.id };
     const read = owner('note.read');
     w.broker.register(read.handler);
@@ -462,8 +462,8 @@ describe('SqliteAccessBroker over a database file', () => {
 
   it('tells a waiting call when the item of its request is resolved another way', async () => {
     const w = world(databaseFile().open());
-    const folder = w.tree.createFolder({ title: 'P' });
-    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const folder = w.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = w.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
     w.broker.register(owner('note.change').handler);
     const call = w.broker.request(mcp('s1', folder.id), 'note.change', { kind: 'note', id: 'n1', nodeId: leaf.id }, {}, never());
     await flush();
@@ -474,8 +474,8 @@ describe('SqliteAccessBroker over a database file', () => {
 
   it('keeps a pending request and its waiting call when its item is marked seen, snoozed or woken', async () => {
     const w = world(databaseFile().open());
-    const folder = w.tree.createFolder({ title: 'P' });
-    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const folder = w.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = w.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
     const target: AccessTarget = { kind: 'note', id: 'n1', nodeId: leaf.id };
     w.broker.register(owner('note.read').handler);
     let settled = false;
@@ -495,8 +495,8 @@ describe('SqliteAccessBroker over a database file', () => {
 
   it('announces a new request once, with its call waiting', async () => {
     const w = world(databaseFile().open());
-    const folder = w.tree.createFolder({ title: 'P' });
-    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const folder = w.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = w.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
     w.broker.register(owner('note.change').handler);
     const seen: string[] = [];
     w.broker.subscribe((record) => seen.push(`${record.state}/${record.callState}`));
@@ -510,8 +510,8 @@ describe('SqliteAccessBroker over a database file', () => {
 
   it('forgets the in-memory state of a request once it ended and nothing waits on it or still has to read its result', async () => {
     const w = world(databaseFile().open(), { settings: { waitSeconds: 0, requestHours: 24 } });
-    const folder = w.tree.createFolder({ title: 'P' });
-    const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const folder = w.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = w.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
     const target: AccessTarget = { kind: 'note', id: 'n1', nodeId: leaf.id };
     w.broker.register(owner('note.read').handler);
     w.broker.register(owner('note.change').handler);
@@ -548,8 +548,8 @@ describe('SqliteAccessBroker over a database file', () => {
   it('holds nothing in memory for the requests of a withdrawn action, and the withdrawal survives a restart', async () => {
     const file = databaseFile();
     const first = world(file.open());
-    const folder = first.tree.createFolder({ title: 'P' });
-    const leaf = first.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const folder = first.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = first.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
     const target: AccessTarget = { kind: 'note', id: 'n1', nodeId: leaf.id };
     first.broker.register(owner('note.read').handler);
     first.broker.register(owner('note.change').handler);
@@ -577,8 +577,8 @@ describe('SqliteAccessBroker over a database file', () => {
     vi.useFakeTimers();
     try {
       const w = world(databaseFile().open(), { settings: { waitSeconds: 0, requestHours: 24 } });
-      const folder = w.tree.createFolder({ title: 'P' });
-      const leaf = w.tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+      const folder = w.tree.createFolder({ titleSource: 'user', title: 'P' });
+      const leaf = w.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
       w.broker.register(owner('note.read').handler);
       const seen: string[] = [];
       const off = w.broker.subscribe((record) => seen.push(record.state));
@@ -599,8 +599,8 @@ describe('SqliteAccessBroker and the path of a mount request', () => {
 
   it('reads a row written without a path as the root of its mount, and a note row without one', () => {
     const w = mountWorld(databaseFile().open());
-    const folder = w.tree.createFolder({ title: 'P' });
-    const leaf = w.tree.createLeaf({ title: 'Mount', parentId: folder.id, surfaceType: 'mount', surfaceId: 'm1' });
+    const folder = w.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = w.tree.createLeaf({ titleSource: 'user', title: 'Mount', parentId: folder.id, surfaceType: 'mount', surfaceId: 'm1' });
     for (const [kind, id] of [['mount', 'm1'], ['note', 'n1']] as const) {
       const item = w.inbox.post({ folderId: folder.id, kind: 'approval', source: 'app', origin: 'access:request', message: 'asks', textAuthor: 'app', dedupeKey: `legacy:${id}` });
       w.db
@@ -618,8 +618,8 @@ describe('SqliteAccessBroker and the path of a mount request', () => {
   it('keeps the path of a request over a restart, joins the same path again and gives another path its own request', async () => {
     const file = databaseFile();
     const first = mountWorld(file.open());
-    const folder = first.tree.createFolder({ title: 'P' });
-    const leaf = first.tree.createLeaf({ title: 'Mount', parentId: folder.id, surfaceType: 'mount', surfaceId: 'm1' });
+    const folder = first.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = first.tree.createLeaf({ titleSource: 'user', title: 'Mount', parentId: folder.id, surfaceType: 'mount', surfaceId: 'm1' });
     first.broker.register(owner('mount.read').handler);
     const at = (path: string): AccessTarget => ({ kind: 'mount', id: 'm1', nodeId: leaf.id, path });
     const asked = (await first.broker.request(mcp('s1', folder.id), 'mount.read', at('docs/a.md'), { path: 'docs/a.md' }, never())) as { requestId: string };
@@ -639,8 +639,8 @@ describe('SqliteAccessBroker and the path of a mount request', () => {
   it('lets a restart keep the stored input of a request and the key that joins it', async () => {
     const file = databaseFile();
     const first = mountWorld(file.open());
-    const folder = first.tree.createFolder({ title: 'P' });
-    const leaf = first.tree.createLeaf({ title: 'Mount', parentId: folder.id, surfaceType: 'mount', surfaceId: 'm1' });
+    const folder = first.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = first.tree.createLeaf({ titleSource: 'user', title: 'Mount', parentId: folder.id, surfaceType: 'mount', surfaceId: 'm1' });
     first.broker.register(owner('mount.write').handler);
     const target: AccessTarget = { kind: 'mount', id: 'm1', nodeId: leaf.id, path: 'a.md' };
     const asked = (await first.broker.request(mcp('s1', folder.id), 'mount.write', target, { tool: 'mount_write', path: 'a.md', text: 'x' }, never())) as { requestId: string };
@@ -658,8 +658,8 @@ describe('SqliteAccessBroker and a request about a session', () => {
 
   it('reads the rows of the target kinds session and resource as targets without a path', () => {
     const w = world(databaseFile().open());
-    const folder = w.tree.createFolder({ title: 'P' });
-    const leaf = w.tree.createLeaf({ title: 'Session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
+    const folder = w.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = w.tree.createLeaf({ titleSource: 'user', title: 'Session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
     for (const [kind, id, action] of [['session', 's1', 'session.label'], ['resource', 'r1', 'resource.define']] as const) {
       const item = w.inbox.post({ folderId: folder.id, kind: 'approval', source: 'app', origin: 'access:request', message: 'asks', textAuthor: 'app', dedupeKey: `row:${id}` });
       w.db
@@ -675,8 +675,8 @@ describe('SqliteAccessBroker and a request about a session', () => {
   it('keeps a request about a session over a restart and runs it at the decision when the relation holds', async () => {
     const file = databaseFile();
     const first = world(file.open(), { settings: { waitSeconds: 0, requestHours: 24 }, related: ownSession });
-    const folder = first.tree.createFolder({ title: 'P' });
-    const leaf = first.tree.createLeaf({ title: 'Session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
+    const folder = first.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = first.tree.createLeaf({ titleSource: 'user', title: 'Session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
     const target: AccessTarget = { kind: 'session', id: 's1', nodeId: leaf.id };
     first.broker.register(owner('session.label').handler);
     const asked = (await first.broker.request(mcp('s1', folder.id), 'session.label', target, { ref: 'org/repo#1', relation: 'review' }, never())) as { requestId: string };
@@ -696,8 +696,8 @@ describe('SqliteAccessBroker and a request about a session', () => {
     const file = databaseFile();
     const settings = { waitSeconds: 0, requestHours: 24 };
     const first = world(file.open(), { settings, related: ownSession });
-    const folder = first.tree.createFolder({ title: 'P' });
-    const leaf = first.tree.createLeaf({ title: 'Session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
+    const folder = first.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = first.tree.createLeaf({ titleSource: 'user', title: 'Session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
     const target: AccessTarget = { kind: 'session', id: 's1', nodeId: leaf.id };
     first.broker.register(owner('session.label').handler);
     const asked = (await first.broker.request(mcp('s1', folder.id), 'session.label', target, { ref: 'org/repo#1', relation: 'review' }, never())) as { requestId: string };
@@ -729,8 +729,8 @@ describe('SqliteAccessBroker and a request about a session', () => {
     const tree = new SqliteTreeService(old);
     const inbox = new SqliteInboxService(old, tree);
     migrate(old, ACCESS_MODULE, accessMigrations.slice(0, 1));
-    const folder = tree.createFolder({ title: 'P' });
-    const leaf = tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
     const item = inbox.post({ folderId: folder.id, kind: 'approval', source: 'app', origin: 'access:request', message: 'Build s1 asks to change a note', textAuthor: 'app', dedupeKey: 'access:s1:note.change:n1' });
     old
       .prepare(

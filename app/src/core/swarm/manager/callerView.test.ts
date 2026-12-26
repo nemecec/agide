@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Caller } from '../../commands/types';
 import type { AgentResult, SwarmStatus } from '../types';
-import { assertUser, resultsForCaller, statusForCaller, swarmCallerOf, type SessionFacts } from './callerView';
+import { assertUser, resultsForCaller, statusForCaller, swarmCallerOf, swarmTitleSource, type SessionFacts } from './callerView';
 
 const facts: SessionFacts = {
   depth: (sessionId) => (sessionId === 'deep' ? 1 : 0),
@@ -101,4 +101,14 @@ describe('assertUser', () => {
     expect(() => assertUser({ kind: 'ui' }, 'no'), 'the user').not.toThrow();
     expect(() => assertUser(agentCaller('plain'), 'agents never answer approvals'), 'a session').toThrowError(expect.objectContaining({ code: 'refused', message: 'agents never answer approvals' }));
   });
+});
+
+
+it('keeps the assistant tool set and derives folder sources from the caller and goal', () => {
+  const assistant = swarmCallerOf({ kind: 'mcp', sessionId: 'helper', folderId: 'f1', toolSet: 'assistant' }, facts);
+  expect(assistant, 'assistant tool set survives mapping').toMatchObject({ toolSet: 'assistant' });
+  expect(swarmTitleSource({}, assistant), 'assistant goal').toBe('assistant');
+  expect(swarmTitleSource({}, { kind: 'ui' }), 'user goal').toBe('user');
+  expect(swarmTitleSource({}, swarmCallerOf(agentCaller('plain'), facts)), 'agent goal').toBe('agent');
+  expect(swarmTitleSource({ purpose: { kind: 'base_fix', commitId: 'a'.repeat(40), policyHash: 'b'.repeat(64) } }, { kind: 'ui' }), 'repository check text').toBe('external');
 });

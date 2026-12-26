@@ -1,3 +1,4 @@
+import type { TitleSource } from '../tree/types';
 import type { Unsubscribe } from '../events/EventBus';
 import type { NoteCaller } from '../notes/types';
 import type { NodeId } from '../tree/types';
@@ -160,7 +161,7 @@ export interface MountFileText {
 
 export interface MountService {
   /** The path comes from the user's dialog. Refuses the roots of 0044 section 4.9; the leaf is named after the base name. */
-  create(input: { readonly parentId: NodeId; readonly path: string; readonly title?: string }): Promise<Mount>;
+  create(input: { readonly parentId: NodeId; readonly path: string; readonly title?: string; readonly titleSource?: TitleSource }): Promise<Mount>;
   get(id: string): Mount | undefined;
   /** `folderId: null` is every mount (UI only); an agent lists its folder or one below it; mounts with access `off` are listed too. */
   list(scope: { readonly folderId: NodeId | null }, caller: NoteCaller): Mount[];

@@ -45,8 +45,8 @@ function start(options: { readonly withTree?: boolean; readonly startedTask?: (t
     { inbox, sessions, profile, delivery, ...(options.withTree === true ? { tree } : {}), ...(options.startedTask === undefined ? {} : { startedTask: options.startedTask }) },
   );
   handles.push(handle);
-  const folder = tree.createFolder({ title: 'P' });
-  const leaf = tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+  const folder = tree.createFolder({ titleSource: 'user', title: 'P' });
+  const leaf = tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
   const broker = handle.service;
   const fakes = new Map<AccessAction, ReturnType<typeof createFakeAccessAction>>();
   for (const action of ['note.read', 'note.change', 'session.label', 'message.reach'] as const) {
@@ -113,7 +113,7 @@ describe('the access module', () => {
   it('checks the folder of the request before the action runs when the tree is passed', async () => {
     const m = start({ withTree: true });
     const session = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
-    const other = m.tree.createFolder({ title: 'Other' });
+    const other = m.tree.createFolder({ titleSource: 'user', title: 'Other' });
     const id = await m.raise(session.id, 'note.change');
     m.tree.move(m.leaf.id, { parentId: other.id });
     const decided = await m.broker.decide(id, { allow: 'once' });

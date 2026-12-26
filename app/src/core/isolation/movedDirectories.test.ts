@@ -295,7 +295,7 @@ describe.each(PROVIDERS)('a session of the %s provider', (name) => {
     ['after', ['src/project/sub', 'src/project']],
   ])('is refused behind a link below a stored session, whose directory comes %s the one of the link', async (_order, stored) => {
     replaceByLink(join(project(), 'sub'), join(real, 'outside'));
-    registry.addStored(stored.map((path) => join(base, path)));
+    registry.addStored(stored.map((path) => ({ path: join(base, path), adder: 'stored' })));
     const work = join(project(), 'sub');
     refused(await launch(name, { work }), `the working directory ${CAUSE}${USE_TARGET}`, way(work, join(real, 'src', 'project', 'sub'), join(real, 'outside')));
   });
@@ -523,7 +523,7 @@ describe('stored session lookup exclusions', () => {
     const paths = form === 'child link'
       ? [parent, replaceByLink(join(parent, 'sub'), target)]
       : [replaceByLink(join(real, 'home', 'workspace'), target), replaceByLink(join(target, 'sub'), join(real, 'home'))];
-    registry.addStored(paths);
+    registry.addStored(paths.map((path) => ({ path, adder: 'stored' })));
     for (const restart of [false, true]) {
       if (restart) start();
       const tools = new HostTools({ appPath: join(target, 'bin'), fixedDirectories: [join(real, 'trusted')], excluded: () => registry.directories() });
@@ -557,9 +557,74 @@ it('keeps a stored destination excluded when the database read succeeds after th
     load: () => { if (failing) throw new Error('database unavailable'); return store.load(); },
     record: (paths) => store.record(paths),
   }, () => now);
-  delayed.addStored([link]);
+  delayed.addStored([{ path: link, adder: 'stored' }]);
   failing = false;
   now += MEMORY_RETRY_MS;
   expect(delayed.directories(), 'the destination after the retry').toContain(target);
   expect(store.load(), 'the destination is recorded only for lookup').toContain('lookup:' + target);
+});
+
+describe.each(PROVIDERS)('user links across repeated restarts with %s', (name) => {
+  it('launches a session of an earlier build at a user link after each restart', async () => {
+    const target = join(real, 'home', '.claude');
+    mkdirSync(target, { recursive: true });
+    const work = replaceByLink(join(base, 'user-link'), target);
+    registry.addStored([{ path: work, adder: 'stored' }]);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) {
+        db.close();
+        db = openStore(join(real, 'profile.db'));
+        start();
+      }
+      passes(name, await launch(name, { work }), target, `launch ${attempt}`);
+    }
+  });
+
+  it('allows the user to retarget a link into a recorded project after restart', async () => {
+    passes(name, await launch(name), join(real, 'src', 'project'), 'the recorded project');
+    const link = replaceByLink(join(base, 'user-link'), join(real, 'src', 'project'));
+    passes(name, await launch(name, { work: link }), join(real, 'src', 'project'), 'the user link');
+    db.close();
+    db = openStore(join(real, 'profile.db'));
+    start();
+    unlinkSync(link);
+    symlinkSync(join(real, 'outside'), link);
+    passes(name, await launch(name, { work: link }), join(real, 'outside'), 'the retargeted user link');
+    db.close();
+    db = openStore(join(real, 'profile.db'));
+    start();
+    passes(name, await launch(name, { work: link }), join(real, 'outside'), 'the retargeted link after another restart');
+  });
+
+  it.each(['Claude', 'task base', 'recorded project'])('launches a linked session directory into %s after each restart', async (kind) => {
+    const target = kind === 'Claude' ? join(real, 'home', '.claude') : kind === 'task base' ? join(real, 'agents') : join(real, 'src', 'project');
+    mkdirSync(target, { recursive: true });
+    if (kind === 'recorded project') passes(name, await launch(name), target, 'the recorded project');
+    const work = replaceByLink(join(base, 'user-link'), target);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) {
+        db.close();
+        db = openStore(join(real, 'profile.db'));
+        start();
+      }
+      passes(name, await launch(name, { work }), target, `launch ${attempt}`);
+    }
+  });
+});
+
+it.each(['Claude', 'task base', 'recorded project'])('launches with an extraWritePaths user link into %s after repeated restarts', async (kind) => {
+  const target = kind === 'Claude' ? join(real, 'home', '.claude', 'plugins') : kind === 'task base' ? join(real, 'agents') : join(real, 'src', 'project');
+  mkdirSync(target, { recursive: true });
+  if (kind === 'recorded project') passes('srt', await launch('srt'), target, 'the recorded project');
+  extra = [replaceByLink(join(base, 'user-extra'), target)];
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) {
+      db.close();
+      db = openStore(join(real, 'profile.db'));
+      start();
+    }
+    const outcome = await launch('srt');
+    passes('srt', outcome, join(real, 'src', 'project'), `launch ${attempt}`);
+    expect(opened('srt', outcome.command), 'the extra allowance includes the link destination').toContain(target);
+  }
 });

@@ -52,6 +52,7 @@ async function selectedRows(input: Selection, deps: ImportHandlerDeps, signal: A
   if (!input.items.length || input.items.length > IMPORT_BATCH_MAX) throw new CommandError('limit_reached', 'Invalid import batch size.');
   if (input.items.some(item => !validSessionId(item.sessionId))) refuse('invalid_id');
   if (input.mode !== 'fork' && input.mode !== 'in-place') refuse('invalid_mode');
+  if (input.mode === 'fork' && input.items.some(item => deps.isAssistantSession?.(item.sessionId) === true)) throw new CommandError('refused', "The assistant's transcript is not forked");
   if (!deps.profiles().some(p => p.id === input.targetProfileId)) refuse('unavailable_target');
   const target = deps.target(input.targetProfileId);
   if (!target.folder || target.unavailable) refuse('unavailable_target');

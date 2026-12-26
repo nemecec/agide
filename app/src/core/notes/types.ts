@@ -1,3 +1,4 @@
+import type { SealedTree } from '../tree/types';
 import type { Unsubscribe } from '../events/EventBus';
 import type { NodeId, TitleSource } from '../tree/types';
 
@@ -246,7 +247,7 @@ export interface RestoredNote {
 
 export interface NoteService {
   /** A UI caller or an agent in the folder; the note starts inline. Agent callers are limited per session. */
-  create(input: CreateNoteInput, caller: NoteCaller): Note;
+  create(input: CreateNoteInput, caller: NoteCaller, sealed?: SealedTree): Note;
   get(id: string): Note | undefined;
   /**
    * `viaRequest` marks a read that the user allowed (the `note.read` handler's `perform`, or a read under a session

@@ -195,3 +195,28 @@ describe('TerminalPane', () => {
     expect(terminals[0]?.disposed, 'first terminal disposed').toBe(true);
   });
 });
+
+it('shows a Resume refusal and clears it on the next attempt', async () => {
+  await mount('s1', { session: session('exited'), data: '' });
+  fake.respond('session_resume', { ok: false, error: { code: 'refused', message: 'Assistant is off' } });
+  await act(async () => rendered!.container.querySelector('button')!.click());
+  expect(rendered!.container.querySelector('[data-testid="terminal-resume-problem"]')?.textContent, 'resume refusal visible').toBe('Assistant is off');
+  fake.respond('session_resume', {});
+  await act(async () => rendered!.container.querySelector('button')!.click());
+  expect(rendered!.container.querySelector('[data-testid="terminal-resume-problem"]'), 'next resume clears refusal').toBeNull();
+  expect(calls('ui_focus_node'), 'plain resume leaves focus alone').toEqual([]);
+});
+it('focuses the leaf returned by Resume', async () => {
+  await mount('s1', { session: session('exited'), data: '' });
+  fake.respond('session_resume', { leafId: 'fresh' });
+  await act(async () => rendered!.container.querySelector('button')!.click());
+  expect(calls('ui_focus_node'), 'fresh leaf focused').toEqual([{ nodeId: 'fresh' }]);
+});
+it('shows the paste instruction only for the assistant session', async () => {
+  const { DEFAULT_ASSISTANT_SETTINGS } = await import('../../core/assistant/types');
+  fake = installFakeApi({ session_read_output: { session: session('idle'), data: '' }, assistant_state: { offered: true, status: 'ready', unreadable: false, unretired: [], state: { enabled: true, settings: DEFAULT_ASSISTANT_SETTINGS, sessionId: 's1' } } });
+  rendered = await render(createElement(TerminalPane, { sessionId: 's1' }));
+  expect(rendered.container.textContent, 'assistant paste instruction').toContain('Paste nothing you did not write');
+  await rendered.rerender(createElement(TerminalPane, { sessionId: 'other' }));
+  expect(rendered.container.textContent, 'ordinary session has no paste instruction').not.toContain('Paste nothing you did not write');
+});

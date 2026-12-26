@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import type { AppEventBus } from '../events/index';
-import { TreeError, type NodeId, type TreeNode, type TreeService } from '../tree/types';
+import { TreeSealedError, TreeError, type NodeId, type TreeNode, type TreeService } from '../tree/types';
 import type { CommandRegistry } from './CommandRegistry';
-import { notBuilt } from './notBuilt';
+import { callerTitleSource } from './titleSource';
 import { AGENT_CREATABLE_SURFACE_TYPES } from '../tree/surfaceCatalog';
 import type { RemovalGuard } from './removalGuard';
 import { requireInScope } from './scope';
@@ -24,6 +24,7 @@ function guarded<T>(operation: () => T): T {
   try {
     return operation();
   } catch (error) {
+    if (error instanceof TreeSealedError) throw new CommandError('refused', error.message);
     if (!(error instanceof TreeError)) throw error;
     throw new CommandError(error.code === 'not_found' ? 'not_found' : 'invalid_input', error.message);
   }
@@ -53,7 +54,7 @@ export function registerTreeCommands(registry: CommandRegistry, { tree, events, 
     run: (input, { caller }) => {
       const parentId = parentFor(caller, input.parentId);
       if (caller.kind === 'mcp') requireInScope(tree, caller, parentId);
-      return guarded(() => tree.createFolder({ title: input.title, parentId, ...withIndex(input.index) }));
+      return guarded(() => tree.createFolder({ title: input.title, titleSource: callerTitleSource(caller), parentId, ...withIndex(input.index) }));
     },
   });
 
@@ -85,6 +86,7 @@ export function registerTreeCommands(registry: CommandRegistry, { tree, events, 
       return guarded(() =>
         tree.createLeaf({
           title: input.title,
+          titleSource: callerTitleSource(caller),
           parentId,
           surfaceType: input.surfaceType,
           surfaceId: input.surfaceId,
@@ -122,7 +124,7 @@ export function registerTreeCommands(registry: CommandRegistry, { tree, events, 
     mcp: true,
     run: (input, { caller }) => {
       requireInScope(tree, caller, input.nodeId);
-      return guarded(() => tree.rename(input.nodeId, input.title));
+      return guarded(() => tree.rename(input.nodeId, input.title, callerTitleSource(caller)));
     },
   });
 
@@ -186,7 +188,20 @@ export function registerTreeCommands(registry: CommandRegistry, { tree, events, 
     ui: {},
     mcp: false,
     mcpExempt: 'Only the user says which titles the assistant may read.',
-    run: () => notBuilt('ui_confirm_titles'),
+    run: ({ titles }) => {
+      const skipped: NodeId[] = [];
+      let confirmed = 0;
+      for (const pair of titles) {
+        const node = tree.get(pair.nodeId);
+        if (node === undefined || node.title !== pair.title) {
+          skipped.push(pair.nodeId);
+          continue;
+        }
+        tree.rename(node.id, node.title, 'user');
+        confirmed += 1;
+      }
+      return { confirmed, skipped };
+    },
   });
 }
 

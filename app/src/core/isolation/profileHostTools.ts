@@ -12,6 +12,7 @@ export interface ProfileHostToolsInput {
   /** Keeps the set in the profile database (`AgentWritableStore`). */
   readonly memory?: AgentWritableMemory;
   readonly appPath?: string;
+  readonly isAssistantSession?: (id: string) => boolean;
 }
 
 /** The host tools of a profile process and the registry they read: always handed on together (`ProviderSetup.host`). */
@@ -29,6 +30,6 @@ export interface ProfileHostTools {
  * looked up in the fixed directories only.
  */
 export function createProfileHostTools(input: ProfileHostToolsInput): ProfileHostTools {
-  const writable = new AgentWritableRegistry(() => ({ claudeConfigDir: input.claudeConfigDir(), extraWritePaths: input.options().extraWritePaths, agentRoots: input.agentRoots }), input.memory);
+  const writable = new AgentWritableRegistry(() => ({ claudeConfigDir: input.claudeConfigDir(), extraWritePaths: input.options().extraWritePaths, agentRoots: input.agentRoots }), input.memory, Date.now, input.isAssistantSession);
   return { tools: new HostTools({ ...(input.appPath === undefined ? {} : { appPath: input.appPath }), excluded: () => writable.directories(), recorded: (paths) => writable.recordedHolding(paths), complete: () => writable.complete(), reset: () => writable.resetCommand() }), writable };
 }

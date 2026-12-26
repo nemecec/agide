@@ -13,7 +13,7 @@ function start() {
   onTestFinished(() => db.close());
   const tree = new SqliteTreeService(db);
   const registry = new AssistantRegistry({ db, tree });
-  return { tree, registry, folderId: tree.createFolder({ title: 'Work' }).id };
+  return { tree, registry, folderId: tree.createFolder({ titleSource: 'user', title: 'Work' }).id };
 }
 
 describe('the notices of a session of the assistant', () => {
@@ -81,7 +81,7 @@ describe('the notices of a session of the assistant', () => {
 describe('the link of a question', () => {
   function rig() {
     const { tree, registry, folderId } = start();
-    const leaf = (surfaceId: string): string => tree.createLeaf({ title: surfaceId, parentId: folderId, surfaceType: SURFACE_CLAUDE_SESSION, surfaceId }).id;
+    const leaf = (surfaceId: string): string => tree.createLeaf({ titleSource: 'user', title: surfaceId, parentId: folderId, surfaceType: SURFACE_CLAUDE_SESSION, surfaceId }).id;
     registry.begin('helper', folderId);
     const check = linkCheck(tree, registry);
     const agent = { kind: 'mcp', sessionId: 'agent', folderId } as const;
@@ -114,7 +114,7 @@ describe('the link of a question', () => {
 
   it('is refused to a node outside the caller\'s folder, also for the assistant', () => {
     const { tree, agent, code } = rig();
-    const outside = tree.createFolder({ title: 'Elsewhere' }).id;
+    const outside = tree.createFolder({ titleSource: 'user', title: 'Elsewhere' }).id;
     expect(code(outside), 'a folder beside the caller\'s').toBe('out_of_scope');
     expect(code(outside, { ...agent, toolSet: 'assistant' }), 'the tool set of the assistant does not widen its folder').toBe('out_of_scope');
     expect(code('missing'), 'an unknown node').toBe('not_found');

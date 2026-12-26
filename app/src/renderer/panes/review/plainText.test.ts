@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { summaryTextOf } from '../../../core/summary/summaryText';
 import { hasHiddenCharacters, plainText, shorten } from './plainText';
 
 describe('plainText', () => {
@@ -18,6 +19,25 @@ describe('plainText', () => {
     expect(plainText('a\uFE01b'), 'a variation selector').toBe('a\\u{FE01}b');
   });
 
+  it.each([
+    ['a deprecated format character', 0x206a],
+    ['an interlinear annotation anchor', 0xfff9],
+    ['a musical format character', 0x1d173],
+  ])('shows %s as an escape, as the summary does', (label, code) => {
+    const text = `a${String.fromCodePoint(code)}b`;
+    expect(plainText(text), label).toBe(`a\\u{${code.toString(16).toUpperCase()}}b`);
+    expect(plainText(text), `${label} as in a summary`).toBe(summaryTextOf(text));
+  });
+
+  it.each([
+    ['a reserved code point among the direction controls', 0x2065],
+    ['a reserved code point in front of the tag characters', 0xe0002],
+    ['a reserved code point behind the tag characters', 0xe0080],
+    ['a Hangul filler', 0x3164],
+  ])('shows %s as an escape', (label, code) => {
+    expect(plainText(`a${String.fromCodePoint(code)}b`), label).toBe(`a\\u{${code.toString(16).toUpperCase()}}b`);
+  });
+
   it('keeps line feeds and tabs only for multiline text', () => {
     expect(plainText('a\n\tb'), 'single line escapes them').toBe('a\\u{000A}\\u{0009}b');
     expect(plainText('a\n\tb', { multiline: true }), 'multiline keeps them').toBe('a\n\tb');
@@ -35,4 +55,9 @@ describe('plainText', () => {
     expect(shorten('abcdef', 3), 'cut text').toEqual({ text: 'abc…', cut: true });
     expect(shorten('abc', 3), 'short text').toEqual({ text: 'abc', cut: false });
   });
+});
+
+it('preserves visible Arabic signs and Mongolian selectors', () => {
+  const text = '\u0600\u0601\u0602\u0603\u0604\u0605\u06DD\u070F\u0890\u0891\u08E2\u{110BD}\u{110CD}\u180B\u180C\u180D\u180F';
+  expect(plainText(text), 'visible signs retain their rendering').toBe(text);
 });

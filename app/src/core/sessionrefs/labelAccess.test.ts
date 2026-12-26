@@ -24,10 +24,10 @@ async function rig(options: { related?: boolean; title?: string } = {}) {
   vi.useFakeTimers({ toFake: ['Date'], now: NOW });
   const tree = new InMemoryTreeService();
   const inbox = new InMemoryInboxService(tree);
-  const folder = tree.createFolder({ title: 'Work' });
+  const folder = tree.createFolder({ titleSource: 'user', title: 'Work' });
   const sessions = new FakeSessionService();
   const session = await sessions.create({ folderId: folder.id, cwd: '/work', title: options.title ?? 'Garden shed' });
-  const leaf = tree.createLeaf({ title: 'Garden shed', parentId: folder.id, surfaceType: 'claude-session', surfaceId: session.id });
+  const leaf = tree.createLeaf({ titleSource: 'user', title: 'Garden shed', parentId: folder.id, surfaceType: 'claude-session', surfaceId: session.id });
   const changed: string[] = [];
   const store = new MemorySessionRefsStore((id) => changed.push(id));
   const broker = new InMemoryAccessBroker({

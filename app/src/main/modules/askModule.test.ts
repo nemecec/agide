@@ -77,7 +77,7 @@ describe('the ask module in the app', () => {
     const running = await start();
     const folder = await ok<{ id: string }>(running, 'ui_create_folder', { title: 'Shared' });
     running.services.assistant.registry.begin('helper', folder.id);
-    const leaf = running.services.tree.createLeaf({ title: 'Assistant', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 'helper' });
+    const leaf = running.services.tree.createLeaf({ titleSource: 'app', title: 'Assistant', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 'helper' });
     const client = await connect(running, 'ordinary', folder.id);
     const result = await client.callTool({ name: 'inbox_ask', arguments: { question: 'Continue?', link: { nodeId: leaf.id }, wait: false } }) as { isError?: boolean; content: { text: string }[] };
     expect(result.isError, 'the module refuses the question').toBe(true);

@@ -5,9 +5,9 @@ import { CommandError, type Caller } from './types';
 
 function setup() {
   const tree = new InMemoryTreeService();
-  const mine = tree.createFolder({ title: 'Mine', parentId: null });
-  const theirs = tree.createFolder({ title: 'Theirs', parentId: null });
-  const inside = tree.createFolder({ title: 'Inside', parentId: mine.id });
+  const mine = tree.createFolder({ titleSource: 'user', title: 'Mine', parentId: null });
+  const theirs = tree.createFolder({ titleSource: 'user', title: 'Theirs', parentId: null });
+  const inside = tree.createFolder({ titleSource: 'user', title: 'Inside', parentId: mine.id });
   const agent: Caller = { kind: 'mcp', sessionId: 's1', folderId: mine.id };
   return { tree, mine, theirs, inside, agent };
 }

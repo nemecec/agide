@@ -22,9 +22,9 @@ beforeEach(() => {
   time = Date.parse('2026-12-04T10:00:00Z');
   tree = new InMemoryTreeService();
   inbox = new InMemoryInboxService(tree, { now: () => new Date(time) });
-  const folder = tree.createFolder({ title: 'Project' });
+  const folder = tree.createFolder({ titleSource: 'user', title: 'Project' });
   folderId = folder.id;
-  leafId = tree.createLeaf({ title: 'Release work', parentId: folder.id, surfaceType: 'claude-session', surfaceId: SID }).id;
+  leafId = tree.createLeaf({ titleSource: 'user', title: 'Release work', parentId: folder.id, surfaceType: 'claude-session', surfaceId: SID }).id;
   const info = { id: SID, folderId: folder.id, title: 'Release work', launchPath: 'pty' } as SessionInfo;
   reminders = new TerminalDialogReminders({ inbox, tree, sessions: { get: (id) => (id === SID ? info : undefined) } });
   notified = [];
@@ -79,7 +79,7 @@ describe('posting the terminal-dialog reminder', () => {
   });
 
   it('shortens a long session title and keeps the app sentence whole', () => {
-    tree.rename(leafId, `${'Very long title '.repeat(20)}\u202eend`);
+    tree.rename(leafId, `${'Very long title '.repeat(20)}\u202eend`, 'user');
     const message = reminders.post(expired(approvalItem().id), 15)?.message ?? '';
     expect(message.length, 'within the message limit').toBeLessThanOrEqual(140);
     expect(message.endsWith('…: a permission dialog waits in its terminal'), 'the title is cut, the sentence stays').toBe(true);

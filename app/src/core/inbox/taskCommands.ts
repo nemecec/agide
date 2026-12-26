@@ -1,3 +1,5 @@
+import { sealedFolderOf } from '../tree/sealed';
+import { TreeSealedError } from '../tree/types';
 import { z } from 'zod';
 import type { CommandRegistry } from '../commands/CommandRegistry';
 import { requireInScope } from '../commands/scope';
@@ -236,6 +238,10 @@ export function registerTaskCommands(registry: CommandRegistry, { tasks, tree, o
         const task = taskInScope(caller, taskId);
         if (to !== undefined) scoped(caller, to);
         if (beforeTaskId !== undefined) taskInScope(caller, beforeTaskId);
+        const sealed = to === undefined || to === null ? undefined : sealedFolderOf(tree, to);
+        if (sealed !== undefined && (task.folderId === null || sealedFolderOf(tree, task.folderId) !== sealed)) {
+          throw new CommandError('refused', new TreeSealedError().message);
+        }
         const moved = guarded(() => tasks.moveTask(taskId, { ...(to === undefined ? {} : { folderId: to }), ...(beforeTaskId === undefined ? {} : { beforeTaskId }) }));
         changed(task.folderId, moved.folderId);
         return moved;

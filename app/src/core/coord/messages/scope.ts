@@ -54,6 +54,7 @@ export function addressedRecipients(rule: ScopeRule, caller: Mcp, to: MessageSen
   if ('replyTo' in to) {
     const sender = senderOfReceived(to.replyTo);
     if (sender === undefined) throw new CoordError('not_found', `no message ${to.replyTo} to you`);
+    if (rule.facts.isAssistant(sender)) throw outOfScopeError({ session: sender });
     if (rule.facts.session(sender) === undefined) throw new CoordError('not_found', 'the sender of that message is gone');
     return { inScope: [sender], needsAccess: new Set(), outOfScope: 0 };
   }

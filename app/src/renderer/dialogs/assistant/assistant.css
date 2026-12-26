@@ -1,0 +1,3 @@
+.assistant-title-list { display: grid; gap: var(--agide-space-2); }
+.assistant-title-list .ui-check-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.assistant-title-list [data-skipped] { border-left: 2px solid var(--agide-warning-fg); }

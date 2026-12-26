@@ -71,7 +71,7 @@ afterEach(async () => {
 
 it('registers the folder-trust watch when the adopted session resumes', async () => {
   const watch = vi.spyOn(TrustAutomation.prototype, 'watch');
-  const folder = app.services.tree.createFolder({ title: 'Workspace' });
+  const folder = app.services.tree.createFolder({ titleSource: 'user', title: 'Workspace' });
   const session = app.services.sessions.adopt({ id: 'copy', title: 'Imported', folderId: folder.id, cwd: work });
   expect(watch).not.toHaveBeenCalled();
   await app.services.sessions.resume(session.id);
@@ -94,7 +94,7 @@ it('registers the folder-trust watch once when a fake session resumes', async ()
   vi.spyOn(tasksModule, 'init').mockImplementationOnce((ctx, deps) => initTasks(ctx, { ...deps, sessions: fake }));
   app = await startAppModules({ dataDir: dir });
   const watch = vi.spyOn(TrustAutomation.prototype, 'watch');
-  const folderId = app.services.tree.createFolder({ title: 'Workspace' }).id;
+  const folderId = app.services.tree.createFolder({ titleSource: 'user', title: 'Workspace' }).id;
   fake.adopt({ id: 'copy', title: 'Imported', folderId, cwd: dir });
   expect(watch).not.toHaveBeenCalled();
   await fake.resume('copy');
@@ -102,10 +102,10 @@ it('registers the folder-trust watch once when a fake session resumes', async ()
 });
 
 it('refuses main and agent archives for both spellings of a reopened pair', async () => {
-  const folderId = app.services.tree.createFolder({ title: 'Workspace' }).id;
+  const folderId = app.services.tree.createFolder({ titleSource: 'user', title: 'Workspace' }).id;
   const ids = ['Copy', 'copy', 'single'];
   for (const id of ids) {
-    app.services.tree.createLeaf({ parentId: folderId, title: id, surfaceType: 'claude-session', surfaceId: id });
+    app.services.tree.createLeaf({ titleSource: 'user', parentId: folderId, title: id, surfaceType: 'claude-session', surfaceId: id });
   }
   await app.close();
   const dbPath = join(dir, 'test.db');

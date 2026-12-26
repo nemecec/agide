@@ -66,8 +66,8 @@ describe('the inbox module', () => {
 
   it('focuses the session of a terminal-dialog reminder when its notification is clicked', async () => {
     const { services } = await start();
-    const folder = services.tree.createFolder({ title: 'P' });
-    const leaf = services.tree.createLeaf({ title: 'Claude session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
+    const folder = services.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = services.tree.createLeaf({ titleSource: 'user', title: 'Claude session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
     services.inbox.post({
       folderId: folder.id,
       kind: 'input',
@@ -127,7 +127,7 @@ describe('the inbox module', () => {
 
   it('tells the open task panes about a change through tasks.changed', async () => {
     const { services } = await start();
-    const folder = services.tree.createFolder({ title: 'P' });
+    const folder = services.tree.createFolder({ titleSource: 'user', title: 'P' });
     const created = await registry.invoke('task_create', { title: 'Write the report', folderId: folder.id }, { kind: 'ui' });
     expect(created.ok, 'the task is created').toBe(true);
     expect(events.filter((event) => event.type === 'tasks.changed'), 'the event names the folder of the task').toEqual([{ type: 'tasks.changed', folderId: folder.id }]);

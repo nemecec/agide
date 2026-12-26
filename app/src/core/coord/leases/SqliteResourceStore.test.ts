@@ -74,9 +74,9 @@ describe('SqliteResourceStore (coordinates: coord_resources of migration 1)', ()
     expect(() => h.store.define({ id: 'runs', title: 'Runs', kind: 'counted', unit: 'count' }), 'a counted resource without a capacity').toThrow(/capacity/);
     h.store.define(desktop);
     expect(() => h.store.define(desktop), 'a taken id').toThrow(CoordError);
-    const leaf = h.tree.createLeaf({ title: 'Leaf', parentId: null, surfaceType: 'note', surfaceId: 'n1' });
+    const leaf = h.tree.createLeaf({ titleSource: 'user', title: 'Leaf', parentId: null, surfaceType: 'note', surfaceId: 'n1' });
     expect(() => h.store.define({ ...desktop, id: 'phone', folderId: leaf.id }), 'a leaf is no folder').toThrow(/no folder/);
-    const folder = h.tree.createFolder({ title: 'P' });
+    const folder = h.tree.createFolder({ titleSource: 'user', title: 'P' });
     expect(h.store.define({ ...desktop, id: 'phone', folderId: folder.id }).folderId, 'a folder').toBe(folder.id);
   });
 
@@ -146,7 +146,7 @@ describe('SqliteResourceStore (coordinates: coord_resources of migration 1)', ()
 
   it('announces the resources a removed folder took with it when it reads the rows again', () => {
     const h = setup();
-    const folder = h.tree.createFolder({ title: 'P' });
+    const folder = h.tree.createFolder({ titleSource: 'user', title: 'P' });
     h.store.define({ ...desktop, folderId: folder.id });
     h.events.length = 0;
     h.tree.remove(folder.id);

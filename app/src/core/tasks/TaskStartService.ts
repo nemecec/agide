@@ -1,3 +1,5 @@
+import { callerTitleSource } from '../commands/titleSource';
+import type { TitleSource } from '../tree/types';
 import type { RefWriteResult } from '../import/types';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -111,7 +113,8 @@ export class TaskStartService implements TaskStarter {
     requireInScope(tree, caller, parentId);
 
     const plan = await this.plan(source, input);
-    const folder: FolderNode = tree.createFolder({ title: plan.title, parentId });
+    const titleSource = startTitleSource(source, caller);
+    const folder: FolderNode = tree.createFolder({ title: plan.title, titleSource, parentId });
     let worktree: Awaited<ReturnType<GitWorkingDirectoryManager['createWorktree']>> | undefined;
     try {
       if (plan.repoRoot !== undefined) {
@@ -159,6 +162,7 @@ export class TaskStartService implements TaskStarter {
         {
           folderId: folder.id,
           title: plan.title,
+          titleSource,
           prompt,
           ...(worktree === undefined ? {} : { cwd }),
           ...(agent?.mode === undefined ? (input.permissionMode === undefined ? {} : { permissionMode: input.permissionMode }) : { permissionMode: agent.mode }),
@@ -300,4 +304,10 @@ function sourceUrl(source: TaskSource, pr: PullRequestInfo | undefined): string 
   if (source.kind === 'pull-request') return pr?.url ?? `https://github.com/${source.owner}/${source.repo}/pull/${source.number}`;
   if (source.kind === 'jira' && source.site !== undefined) return `https://${source.site}/browse/${source.key}`;
   return undefined;
+}
+
+function startTitleSource(source: TaskSource, caller: Caller): TitleSource {
+  if (source.kind === 'pull-request') return 'external';
+  const given = callerTitleSource(caller);
+  return source.kind === 'jira' && given === 'assistant' ? 'external' : given;
 }

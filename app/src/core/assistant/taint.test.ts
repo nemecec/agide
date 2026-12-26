@@ -1,0 +1,71 @@
+import { expect, it, onTestFinished } from 'vitest';
+import { inboxSummary, nodeView } from './projection';
+import { TAINT, leaksOf, taintRig, preferenceNotice, noticeSource } from './testing/taint';
+
+it('keeps every marked channel out of the node and inbox projections', async () => {
+  const rig = await taintRig();
+  onTestFinished(() => rig.dispose());
+  for (const [channel, raw] of rig.channels) expect(leaksOf(await raw()), `${channel} carries its marker`).not.toEqual([]);
+  for (const node of rig.tree.list()) expect(leaksOf(nodeView(node, rig.facts)), `node ${node.id} (${node.title})`).toEqual([]);
+  for (const item of rig.inbox.list()) expect(leaksOf(inboxSummary([item])), `inbox ${item.origin}`).toEqual([]);
+  expect(leaksOf(inboxSummary(rig.inbox.list())), 'whole inbox').toEqual([]);
+});
+
+it('refuses moves, removals and task conversions without changing the tree, tasks or reminders', async () => {
+  const r = await taintRig();
+  onTestFinished(() => r.dispose());
+  const snapshot = () => ({ tree: r.tree.list(), tasks: r.tasks.listTasks(), reminders: r.tasks.listSchedules(), note: r.notes.read(r.preferences.id, {}, { kind: 'ui' }) });
+  const before = snapshot();
+  const operations: [string, string, unknown][] = [
+    ['task folder into Assistant', 'ui_move_node', { nodeId: r.taskFolders[0], parentId: r.assistantFolder.id }],
+    ['Assistant under agent scope', 'ui_move_node', { nodeId: r.assistantFolder.id, parentId: r.folder.id }],
+    ['assistant leaf out', 'ui_move_node', { nodeId: r.assistantLeaf.id, parentId: r.folder.id }],
+    ...[r.assistantFolder.id, r.assistantLeaf.id, r.preferences.nodeId].map(id => [`remove ${id}`, 'ui_remove_node', { nodeId: id }] as [string, string, unknown]),
+    ['task row into Assistant', 'task_move', { taskId: r.dueTask.id, folderId: r.assistantFolder.id }],
+  ];
+  for (const caller of [{ kind: 'ui' } as const, r.agent]) {
+    for (const [name, command, input] of operations) {
+      const result = await r.commands.invoke(command, input, caller);
+      expect(result.ok, `${caller.kind}: ${name}`).toBe(false);
+      if (!result.ok) expect(['refused', 'out_of_scope'], `${name} refusal`).toContain(result.error.code);
+      expect(snapshot(), name).toEqual(before);
+    }
+  }
+  const result = await r.commands.invoke('note_make_task', { noteId: r.preferences.id, line: 1, expectedRevision: r.preferences.revision }, { kind: 'ui' });
+  expect(result, 'disk task conversion refused').toMatchObject({ ok: false, error: { code: 'refused' } });
+  expect(snapshot(), 'note task refusal').toEqual(before);
+});
+
+
+it('keeps disk text and service errors out of commands, handover and notices until confirmation', async () => {
+  const r = await taintRig();
+  try {
+    for (const command of ['assistant_tree', 'assistant_context', 'assistant_inbox', 'assistant_preferences']) {
+      const answer = await r.commands.invoke(command, {}, r.assistantCaller);
+      expect(answer.ok, `${command} succeeds`).toBe(true);
+      expect(leaksOf(answer), `${command} hides every untrusted channel`).toEqual([]);
+    }
+    expect(leaksOf(r.handover()), 'handover excludes disk preferences').toEqual([]);
+    r.reads.facts = async () => { throw new Error(TAINT); };
+    const failed = await r.commands.invoke('assistant_tree', {}, r.assistantCaller);
+    expect(failed, 'service errors have fixed text').toMatchObject({ ok: false, error: { code: 'failed' } });
+    expect(leaksOf(failed), 'service error hidden').toEqual([]);
+    expect(String(r.errors.at(-1)), 'service error logged').toContain(TAINT);
+    expect(r.trusted.confirm(r.preferences.id, r.preferences.revision), 'explicit confirmation accepts revision').toBe(true);
+    expect(r.handover(), 'confirmed preferences are instructions').toContain(TAINT);
+    expect(r.noticeTexts, 'notice contains app text alone').toEqual([preferenceNotice]);
+    expect(leaksOf(r.noticeTexts), 'notice excludes preference text').toEqual([]);
+  } finally { r.dispose(); }
+});
+
+it('uses the product notice in both delivery lines and refuses marked messages and replies', async () => {
+  const r = await taintRig();
+  onTestFinished(() => r.dispose());
+  expect(noticeSource, 'notice and context share the product text').toContain('noticeLine: text, contextLine: text');
+  expect([...r.failures.keys()], 'all failing task boundaries exercised').toEqual(['gh stderr', 'git stderr', 'session error']);
+  for (const sender of ['task-child', 'swarm-child']) {
+    expect(() => r.messages.send(r.as(sender), { to: { session: 'assistant-session' }, subject: TAINT, body: TAINT }), `${sender} cannot send to assistant`).toThrow(expect.objectContaining({ code: 'out_of_scope' }));
+  }
+  expect(() => r.messages.send(r.as('task-child'), { to: { replyTo: r.prior.messageId }, subject: TAINT, body: TAINT }), 'reply cannot reach assistant').toThrow(expect.objectContaining({ code: 'out_of_scope' }));
+  expect(await r.messages.read(r.as('assistant-session'), { limit: 20, waitSeconds: 0 }), 'assistant receives no message').toEqual([]);
+});

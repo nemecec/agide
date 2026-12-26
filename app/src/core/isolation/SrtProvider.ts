@@ -266,7 +266,7 @@ class SrtEnvironment extends HostEnvironment {
     this.tools.refuseHolding(writeDirs, [this.options.srtBinary, this.claudeBinary, ...HOST_PROGRAMS, ...(this.options.hostPrograms?.() ?? [])]);
     const env = launchEnv(profile, this.paths.toEnv, launch.env);
     const host = hostStart(this.tools, this.options.srtBinary, writeDirs, env);
-    this.writable.addForLaunch(directories);
+    this.writable.addForLaunch(directories, launch.sessionId);
     const settingsPath = this.settings.writePrivate(launch.sessionId, SETTINGS_FILE, JSON.stringify(settings));
     // Linux read-deny patterns need the shared parent to exist when the runtime expands them.
     mkdirSync(this.files.dirOf(launch.sessionId), { recursive: true, mode: 0o700 });

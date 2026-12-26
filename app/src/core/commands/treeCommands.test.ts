@@ -60,7 +60,7 @@ describe('tree commands for the UI caller', () => {
     expect(await codeOf({ titles: [{ ...pair, extra: 1 }] }), 'an extra key in a pair').toBe('invalid_input');
     expect(await codeOf({ titles: [pair], extra: 1 }), 'an extra key beside the list').toBe('invalid_input');
     expect(await codeOf({ titles: [{ nodeId: 'n1', title: '' }] }), 'an empty title').toBe('invalid_input');
-    expect(await codeOf({ titles: Array.from({ length: 200 }, () => pair) }), '200 valid pairs').toBe('not_built');
+    expect(await codeOf({ titles: Array.from({ length: 200 }, () => pair) }), '200 valid pairs').toBe('ok');
     expect(await codeOf({ titles: [pair] }, { kind: 'mcp', sessionId: 's1', folderId: 'f1' }), 'an agent').toBe('not_found');
   });
 });
@@ -71,10 +71,10 @@ describe('the removal guard of ui_remove_node', () => {
     const events = createAppEventBus();
     const registry = new CommandRegistry();
     registerBuiltinCommands(registry, { tree, events, removalGuard: guard });
-    const home = tree.createFolder({ title: 'Home' });
-    const sub = tree.createFolder({ title: 'Sub', parentId: home.id });
-    const leaf = tree.createLeaf({ title: 'Note', parentId: sub.id, surfaceType: 'note', surfaceId: 'n1' });
-    const other = tree.createFolder({ title: 'Other' });
+    const home = tree.createFolder({ titleSource: 'user', title: 'Home' });
+    const sub = tree.createFolder({ titleSource: 'user', title: 'Sub', parentId: home.id });
+    const leaf = tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: sub.id, surfaceType: 'note', surfaceId: 'n1' });
+    const other = tree.createFolder({ titleSource: 'user', title: 'Other' });
     const agent: Caller = { kind: 'mcp', sessionId: 's1', folderId: home.id };
     return { tree, registry, home, sub, leaf, other, agent };
   }
@@ -133,8 +133,8 @@ describe('the removal guard of ui_remove_node', () => {
 
   it('runs a command without a guard as before', async () => {
     const { tree, registry } = setup();
-    const folder = tree.createFolder({ title: 'F' });
-    const sub = tree.createFolder({ title: 'S', parentId: folder.id });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'F' });
+    const sub = tree.createFolder({ titleSource: 'user', title: 'S', parentId: folder.id });
     expect(await registry.invoke('ui_remove_node', { nodeId: sub.id }, { kind: 'mcp', sessionId: 's', folderId: folder.id }), 'an MCP removal without a guard').toEqual({ ok: true, value: { removedIds: [sub.id] } });
   });
 });
@@ -171,5 +171,51 @@ describe('RemovalGuards', () => {
     const off = guards.add(() => Promise.resolve({ access: 'denied', requestId: 'r', reason: 'user' }));
     off();
     expect(await guards.run(['a'], caller, signal), 'no guard left').toBe('proceed');
+  });
+});
+
+
+describe('title writers and the sealed folder', () => {
+  it.each(['user', 'agent', 'assistant'] as const)('records %s for creates and renames', async (source) => {
+    const { tree, registry } = setup();
+    const root = tree.createFolder({ titleSource: 'user', title: 'root' });
+    const caller: Caller = source === 'user' ? ui : { kind: 'mcp', sessionId: 's', folderId: root.id, ...(source === 'assistant' ? { toolSet: 'assistant' as const } : {}) };
+    await registry.invoke('ui_create_folder', { title: 'folder', parentId: root.id }, caller);
+    await registry.invoke('ui_create_leaf', { title: 'leaf', parentId: root.id, surfaceType: 'browser-tab', surfaceId: 'n' }, caller);
+    expect(tree.children(root.id).map((node) => node.titleSource), 'both create commands record caller').toEqual([source, source]);
+    await registry.invoke('ui_rename_node', { nodeId: root.id, title: 'renamed' }, caller);
+    expect(tree.get(root.id)?.titleSource, 'rename records caller').toBe(source);
+  });
+
+  it('confirms exact pairs in a sealed folder and skips stale or missing titles', async () => {
+    const { tree, registry } = setup();
+    const root = tree.createFolder({ title: 'root', titleSource: 'external' });
+    const stale = tree.createFolder({ title: 'changed', titleSource: 'agent', parentId: root.id });
+    tree.seal(root.id, 'assistant');
+    const result = await registry.invoke('ui_confirm_titles', { titles: [
+      { nodeId: root.id, title: 'root' }, { nodeId: stale.id, title: 'old' },
+      { nodeId: stale.id, title: 'changed ' }, { nodeId: 'missing', title: 'missing' },
+    ] }, ui);
+    expect(result, 'exact pair confirmed and other pairs skipped').toEqual({ ok: true, value: { confirmed: 1, skipped: [stale.id, stale.id, 'missing'] } });
+    expect(tree.get(root.id)?.titleSource, 'matching title becomes user text').toBe('user');
+    expect(tree.get(stale.id)?.titleSource, 'stale title retains its source').toBe('agent');
+  });
+
+  it.each(['ui', 'mcp'] as const)('maps sealed changes to refused for %s', async (kind) => {
+    const { tree, registry } = setup();
+    const root = tree.createFolder({ titleSource: 'user', title: 'root' });
+    const child = tree.createFolder({ titleSource: 'user', title: 'child', parentId: root.id });
+    tree.seal(root.id, 'assistant');
+    const before = tree.list();
+    const caller: Caller = kind === 'ui' ? ui : { kind, sessionId: 's', folderId: root.id };
+    for (const [command, input] of [
+      ['ui_create_folder', { title: 'x', parentId: root.id }],
+      ['ui_create_leaf', { title: 'x', parentId: root.id, surfaceType: 'browser-tab', surfaceId: 'n' }],
+      ['ui_move_node', { nodeId: child.id, parentId: root.id }],
+      ['ui_remove_node', { nodeId: child.id }],
+    ] as const) {
+      expect(await registry.invoke(command, input, caller), 'sealed command refusal').toMatchObject({ ok: false, error: { code: 'refused', message: "The Assistant folder belongs to the assistant; turn it off or remove it in the assistant's settings" } });
+      expect(tree.list(), 'command leaves the tree unchanged').toEqual(before);
+    }
   });
 });

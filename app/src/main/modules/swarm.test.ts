@@ -1,9 +1,10 @@
+import type { SwarmModuleService } from './swarm';
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Caller } from '../../core/commands/types';
 import { startAppModules, type AppModules } from '../appForTests';
 import { removeTrees } from '../../core/fixtures/tempTrees';
@@ -79,6 +80,38 @@ describe('swarm module in the real module graph', () => {
     expect(await invoke('swarm_stop', { swarmId }), 'stop').toEqual({ ok: true, value: { ok: true } });
     await until(() => app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).agents.every((agent) => agent.state === 'stopped'), 'agents stopped');
     expect(app.services.swarm.manager.status(swarmId, { kind: 'ui' }).state, 'swarm stopped').toBe('stopped');
+  });
+
+  it.each(['user', 'agent', 'assistant'] as const)('keeps the %s source on swarm folders and resumed agent leaves', async source => {
+    app = await startAppModules({ dataDir: dir });
+    const parentId = await folder('Parent');
+    const runtime = (app.services.swarm as SwarmModuleService).runtime;
+    const launch = runtime.launch.bind(runtime);
+    vi.spyOn(runtime, 'launch').mockImplementation(async spec => {
+      app!.services.sessions.adopt({ id: spec.sessionId, folderId: spec.folderId, cwd: spec.cwd, title: 'Agent' });
+      await launch(spec);
+    });
+    if (source === 'assistant') app.services.assistant.registry.begin('starter', parentId);
+    const caller: Caller = source === 'user' ? { kind: 'ui' } : { kind: 'mcp', sessionId: 'starter', folderId: parentId, ...(source === 'assistant' ? { toolSet: 'assistant' as const } : {}) };
+    const started = await invoke('swarm_start', { definition: definition([{ name: 'a', prompt: '/text done' }]), parentFolderId: parentId }, caller);
+    expect(started.ok, 'swarm starts').toBe(true);
+    const { swarmId, folderId } = started.value;
+    await until(() => app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).state === 'done', 'first turn done');
+    const tree = app.services.tree;
+    expect(tree.get(folderId)?.titleSource, 'folder source follows caller').toBe(source);
+    expect(tree.children(folderId).map(node => node.titleSource), 'leaf source follows caller').toEqual([source]);
+    tree.rename(folderId, 'User renamed the folder', 'user');
+    const priorLeaf = tree.children(folderId)[0]!;
+    if (priorLeaf.kind !== 'leaf') throw new Error('Expected agent leaf');
+    const stored = app.services.sessions.get(priorLeaf.surfaceId)!;
+    tree.remove(priorLeaf.id);
+    await until(() => app!.services.sessions.get(priorLeaf.surfaceId) === undefined, 'removed session forgotten');
+    app.services.sessions.adopt({ id: priorLeaf.surfaceId, folderId, cwd: stored.cwd, title: 'Agent' });
+    expect((await invoke('swarm_send', { swarmId, agent: 'a', message: 'go on' }, caller)).ok, 'resume accepted').toBe(true);
+    await until(() => app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).state === 'done', 'resumed turn done');
+    expect(tree.children(folderId), 'resume creates one leaf').toHaveLength(1);
+    expect(tree.children(folderId)[0]?.id, 'resume creates a replacement leaf').not.toBe(priorLeaf.id);
+    expect(tree.children(folderId)[0]?.titleSource, 'resumed source comes from starter after folder rename').toBe(source);
   });
 
   it('reports every problem of an invalid definition so an agent can fix it in one call', async () => {
@@ -225,13 +258,13 @@ describe('swarm module in the real module graph', () => {
   it('adopts a leaf created in the session folder for a session without one, so removing that leaf closes the session', async () => {
     app = await startAppModules({ dataDir: dir });
     const { tree, sessions } = app.services;
-    const folder = tree.createFolder({ title: 'swarm' });
-    const other = tree.createFolder({ title: 'elsewhere' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'swarm' });
+    const other = tree.createFolder({ titleSource: 'user', title: 'elsewhere' });
     const work = join(taskBase, 'work');
     mkdirSync(work);
     const session = await sessions.create({ id: 'agent-1', folderId: folder.id, cwd: work });
-    tree.createLeaf({ title: 'forged', parentId: other.id, surfaceType: 'claude-session', surfaceId: session.id });
-    const leaf = tree.createLeaf({ title: 'impl', parentId: folder.id, surfaceType: 'claude-session', surfaceId: session.id });
+    tree.createLeaf({ titleSource: 'user', title: 'forged', parentId: other.id, surfaceType: 'claude-session', surfaceId: session.id });
+    const leaf = tree.createLeaf({ titleSource: 'user', title: 'impl', parentId: folder.id, surfaceType: 'claude-session', surfaceId: session.id });
     tree.remove(other.id);
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(sessions.get(session.id), 'a leaf in another folder does not drive the session').toBeDefined();
@@ -251,7 +284,7 @@ describe('swarm module in the real module graph', () => {
     const work = join(taskBase, 'work');
     mkdirSync(work);
     await sessions.create({ id: sessionId, folderId, cwd: work });
-    tree.createLeaf({ title: 'a', parentId: folderId, surfaceType: 'claude-session', surfaceId: sessionId });
+    tree.createLeaf({ titleSource: 'user', title: 'a', parentId: folderId, surfaceType: 'claude-session', surfaceId: sessionId });
     const leavesOf = () => tree.list().filter((node) => node.kind === 'leaf' && node.surfaceType === 'claude-session' && node.surfaceId === sessionId).length;
     expect(leavesOf(), 'one leaf before the resume').toBe(1);
     expect(await invoke('swarm_send', { swarmId, agent: 'a', message: 'go on' }), 'the resume is accepted').toMatchObject({ ok: true });

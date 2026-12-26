@@ -92,10 +92,13 @@ describe('AssistantRegistry', () => {
 
   it('answers for the leaf of an assistant session and for no other node', () => {
     const registry = registryOf();
-    const folder = tree.createFolder({ title: 'Assistant' });
-    const leaf = (surfaceType: string, surfaceId: string) => tree.createLeaf({ title: 'Leaf', parentId: folder.id, surfaceType, surfaceId }).id;
+    const folder = tree.createFolder({ titleSource: 'user', title: 'Assistant' });
+    const leaf = (surfaceType: string, surfaceId: string) => tree.createLeaf({ titleSource: 'user', title: 'Leaf', parentId: folder.id, surfaceType, surfaceId }).id;
     registry.begin('s1', folder.id);
-    expect(registry.isAssistantLeaf(leaf('claude-session', 's1')), 'the leaf of the session').toBe(true);
+    const orphan = leaf('claude-session', 's1');
+    expect(registryOf().isAssistantLeaf(orphan), 'restart identifies a leaf without a row pointer').toBe(true);
+    expect(registry.sessions()[0]?.leafId, 'row has no pointer').toBeUndefined();
+    expect(registry.isAssistantLeaf(orphan), 'the leaf of the session').toBe(true);
     expect(registry.isAssistantLeaf(leaf('claude-session', 's2')), 'the leaf of another session').toBe(false);
     expect(registry.isAssistantLeaf(leaf('browser-tab', 's1')), 'a leaf of another surface type with the same surface id').toBe(false);
     expect(registry.isAssistantLeaf(folder.id), 'the folder').toBe(false);

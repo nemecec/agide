@@ -21,8 +21,8 @@ function rig(options: { readonly rate?: PostRate } = {}) {
   const ask = new SqliteAskService({ db, inbox, delivery: new SessionNoticePlanner(sessions) });
   const registry = new CommandRegistry();
   registerAskCommands(registry, createAskHandlers({ ask, linkInScope: (caller, nodeId) => requireInScope(tree, caller, nodeId), ...(options.rate === undefined ? {} : { rate: options.rate }) }));
-  const project = tree.createFolder({ title: 'Project' });
-  const other = tree.createFolder({ title: 'Other' });
+  const project = tree.createFolder({ titleSource: 'user', title: 'Project' });
+  const other = tree.createFolder({ titleSource: 'user', title: 'Other' });
   const agent = (sessionId = 's1'): Caller => ({ kind: 'mcp', sessionId, folderId: project.id });
   const ui: Caller = { kind: 'ui' };
   return { tree, inbox, sessions, ask, registry, project, other, agent, ui };
@@ -120,8 +120,8 @@ describe('the inbox_ask, inbox_ask_result and inbox_answer commands', () => {
 
   it('checks that a linked node is in the caller\'s folder', async () => {
     const { registry, tree, inbox, agent, project, other } = rig();
-    const inside = tree.createLeaf({ title: 'Plan', parentId: project.id, surfaceType: 'note', surfaceId: 'n1' });
-    const outside = tree.createLeaf({ title: 'Secret', parentId: other.id, surfaceType: 'note', surfaceId: 'n2' });
+    const inside = tree.createLeaf({ titleSource: 'user', title: 'Plan', parentId: project.id, surfaceType: 'note', surfaceId: 'n1' });
+    const outside = tree.createLeaf({ titleSource: 'user', title: 'Secret', parentId: other.id, surfaceType: 'note', surfaceId: 'n2' });
     expect(codeOf(await registry.invoke('inbox_ask', question({ wait: false, link: { nodeId: outside.id } }), agent())), 'a node of another folder').toBe('out_of_scope');
     expect(codeOf(await registry.invoke('inbox_ask', question({ wait: false, link: { nodeId: 'missing' } }), agent())), 'an unknown node').toBe('not_found');
     expect(inbox.list().length, 'a refused link posts nothing').toBe(0);

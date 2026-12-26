@@ -128,7 +128,7 @@ export function init(ctx: ModuleContext, options: ImportsDeps): ModuleHandle<und
         };
       },
       selectFolder: row => {
-        const folderId = log.folderFor(row, () => tree.createFolder({ title: row.folderTitle ?? 'Imported' }).id);
+        const folderId = log.folderFor(row, () => tree.createFolder({ title: row.folderTitle ?? 'Imported', titleSource: 'external' }).id);
         if (tree.get(folderId)?.kind !== 'folder') throw new JobError('folder_gone');
         return folderId;
       },
@@ -142,7 +142,11 @@ export function init(ctx: ModuleContext, options: ImportsDeps): ModuleHandle<und
     });
     const ownHandlers = createImportHandlers({
       sources: deps, log, profileId: profile.id, profiles: () => profile.store.list(), target, loginEmail: id => loginIn(target(id).folder), sessionMembership,
-      folderExists: id => tree.get(id)?.kind === 'folder',
+      folderExists: id => {
+        const node = tree.get(id);
+        if (node?.sealedBy !== undefined) throw new CommandError('invalid_input', 'A sealed folder cannot receive imported sessions. Choose another destination.', { reason: 'invalid_folder' });
+        return node?.kind === 'folder';
+      },
       changed: (ids, wake) => {
         worker.changed(ids);
         if (wake) void worker.requestWork();

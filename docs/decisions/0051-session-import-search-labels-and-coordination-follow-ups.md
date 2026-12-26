@@ -176,6 +176,8 @@ The dialog is a new dialog kind `import-sessions` in the dialog store, built lik
 
 ### 5. The import
 
+An assistant session's transcript cannot be forked. An in-place import keeps its identity, and Resume goes through the assistant module to start fresh under the assistant's lifecycle rules (0054).
+
 #### 5.1 Modes
 
 | | Source folder is the target profile's folder | Source folder differs |

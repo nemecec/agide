@@ -39,8 +39,8 @@ beforeEach(() => {
   registry = new CommandRegistry();
   registerInboxCommands(registry, { inbox, tree, context, views: new ViewTracker(inbox), now: () => new Date(time) });
   registerTaskCommands(registry, { tasks: new SqliteTaskStore(db, tree, { now: () => new Date(time), defaultZone: 'Europe/Tallinn' }), tree });
-  folderA = tree.createFolder({ title: 'A' }).id;
-  folderB = tree.createFolder({ title: 'B' }).id;
+  folderA = tree.createFolder({ titleSource: 'user', title: 'A' }).id;
+  folderB = tree.createFolder({ titleSource: 'user', title: 'B' }).id;
   agentA = { kind: 'mcp', sessionId: 'sa', folderId: folderA };
   agentA2 = { kind: 'mcp', sessionId: 'sa2', folderId: folderA };
 });
@@ -86,8 +86,8 @@ describe('inbox_post', () => {
   });
 
   it('checks link.nodeId against the caller\'s folder and stores a URL as an anchor', async () => {
-    const outside = tree.createLeaf({ title: 'x', parentId: folderB, surfaceType: 'browser-tab', surfaceId: 'b' }).id;
-    const inside = tree.createLeaf({ title: 'y', parentId: folderA, surfaceType: 'browser-tab', surfaceId: 'c' }).id;
+    const outside = tree.createLeaf({ titleSource: 'user', title: 'x', parentId: folderB, surfaceType: 'browser-tab', surfaceId: 'b' }).id;
+    const inside = tree.createLeaf({ titleSource: 'user', title: 'y', parentId: folderA, surfaceType: 'browser-tab', surfaceId: 'c' }).id;
     expect(errorOf(await call('inbox_post', { message: 'm', link: { nodeId: outside } }, agentA)), 'outside node').toBe('out_of_scope');
     const { itemId } = ok<{ itemId: string }>(await call('inbox_post', { message: 'm', link: { nodeId: inside, url: 'https://example.org/pr/1' } }, agentA));
     expect([inbox.get(itemId)?.linkNodeId, inbox.get(itemId)?.linkAnchor], 'link stored').toEqual([inside, { url: 'https://example.org/pr/1' }]);
@@ -122,7 +122,7 @@ describe('inbox_post', () => {
 
 describe('inbox_list and inbox_resolve', () => {
   it('lists an agent only the items of its folder subtree, and the user everything, with names and unread count', async () => {
-    tree.createFolder({ title: 'Sub', parentId: folderA });
+    tree.createFolder({ titleSource: 'user', title: 'Sub', parentId: folderA });
     ok(await call('inbox_post', { message: 'mine' }, agentA));
     inbox.post({ folderId: folderB, kind: 'status', source: 'app', origin: 'x', message: 'other', textAuthor: 'app' });
     const mine = ok<{ items: ItemRow[]; unread: number }>(await call('inbox_list', {}, agentA));
@@ -134,7 +134,7 @@ describe('inbox_list and inbox_resolve', () => {
   });
 
   it('narrows the list by folder, source, text and urgency for the user, and passes the folder of a view as the user chose it', async () => {
-    const sub = tree.createFolder({ title: 'Sub', parentId: folderA });
+    const sub = tree.createFolder({ titleSource: 'user', title: 'Sub', parentId: folderA });
     const post = (folderId: string, message: string, extra: Record<string, unknown> = {}) =>
       inbox.post({ folderId, kind: 'status', source: 'app', origin: 'x', message, textAuthor: 'app', ...extra }).item.id;
     post(folderA, 'in a');
@@ -149,7 +149,7 @@ describe('inbox_list and inbox_resolve', () => {
   });
 
   it('keeps an agent inside its folder whatever folder, source or text it passes', async () => {
-    const sub = tree.createFolder({ title: 'Sub', parentId: folderA });
+    const sub = tree.createFolder({ titleSource: 'user', title: 'Sub', parentId: folderA });
     inbox.post({ folderId: sub.id, kind: 'status', source: 'app', origin: 'x', message: 'in sub', textAuthor: 'app' });
     inbox.post({ folderId: folderB, kind: 'status', source: 'app', origin: 'x', message: 'in b', textAuthor: 'app' });
     const messages = async (input: Record<string, unknown>) => ok<{ items: ItemRow[] }>(await call('inbox_list', input, agentA)).items.map((i) => i.message);
@@ -208,8 +208,8 @@ describe('user-only commands', () => {
   });
 
   it('uses the nearest marked project, else the top-level folder, as the project of a nested item', async () => {
-    const mid = tree.createFolder({ title: 'Mid', parentId: folderA }).id;
-    const leaf = tree.createFolder({ title: 'Leaf', parentId: mid }).id;
+    const mid = tree.createFolder({ titleSource: 'user', title: 'Mid', parentId: folderA }).id;
+    const leaf = tree.createFolder({ titleSource: 'user', title: 'Leaf', parentId: mid }).id;
     const item = inbox.post({ folderId: leaf, kind: 'status', source: 'app', origin: 'x', message: 'o', textAuthor: 'app' }).item;
     expect(ok<{ project: { name: string } }>(await call('inbox_context', { itemId: item.id }, ui)).project.name, 'top-level folder by default').toBe('A');
     ok(await call('inbox_set_project_summary', { folderId: mid, summary: 'Marked' }, ui));

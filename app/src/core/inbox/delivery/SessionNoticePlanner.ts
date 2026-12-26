@@ -16,6 +16,7 @@ export const LINE_TURN_LIMIT_MS = 15_000;
  * the notice is not queued again. The planner only ever sends the `noticeLine` and `contextLine` it was given, which
  * the owners make from their own record ids.
  */
+/** A contextOnly notice waits for the next prompt. */
 export class SessionNoticePlanner implements NoticeDelivery {
   private readonly queued = new Map<string, Notice>();
   /** Sessions that got a line since their last idle, with the timer that frees them when the line started no turn. */
@@ -63,7 +64,7 @@ export class SessionNoticePlanner implements NoticeDelivery {
     if (this.sent.has(sessionId)) return;
     const state = this.sessions.state(sessionId);
     if (state?.status !== 'idle') return;
-    const notice = this.queuedFor(sessionId)[0];
+    const notice = this.queuedFor(sessionId).find((queued) => queued.contextOnly !== true);
     if (notice === undefined) return;
     this.queued.delete(notice.recordId);
     try {

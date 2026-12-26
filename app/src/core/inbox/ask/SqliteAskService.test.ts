@@ -16,7 +16,7 @@ describeAskServiceContract('SqliteAskService', () => {
   const inbox = new SqliteInboxService(db, tree);
   const sessions = new ScriptedDeliverySessions();
   const delivery = new SessionNoticePlanner(sessions);
-  return { service: new SqliteAskService({ db, inbox, delivery }), inbox, delivery, sessions, folderId: tree.createFolder({ title: 'P' }).id };
+  return { service: new SqliteAskService({ db, inbox, delivery }), inbox, delivery, sessions, folderId: tree.createFolder({ titleSource: 'user', title: 'P' }).id };
 });
 
 function rig(db: Database = openStore(':memory:')) {
@@ -25,7 +25,7 @@ function rig(db: Database = openStore(':memory:')) {
   const sessions = new ScriptedDeliverySessions();
   const delivery = new SessionNoticePlanner(sessions);
   const service = new SqliteAskService({ db, inbox, delivery });
-  const folder = tree.list().find((node) => node.kind === 'folder') ?? tree.createFolder({ title: 'P' });
+  const folder = tree.list().find((node) => node.kind === 'folder') ?? tree.createFolder({ titleSource: 'user', title: 'P' });
   const caller = (sessionId = 's1'): Caller & { kind: 'mcp' } => ({ kind: 'mcp', sessionId, folderId: folder.id });
   return { db, tree, inbox, sessions, delivery, service, caller };
 }

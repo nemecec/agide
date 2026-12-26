@@ -242,6 +242,8 @@ export const MODE_RANK: Readonly<Record<PermissionMode, number>> = { plan: 0, de
 
 #### 4.4 `inbox_ask`
 
+The personal assistant's sealed folder and the scope guard of `requireInScope` keep other sessions out. The notice planner refuses notices to assistant sessions unless the source is `assistant`; a `contextOnly` notice, including a preferences-change notice, enters the next prompt as context and is never typed (0054).
+
 Schemas (zod, in `core/inbox/askCommands.ts`):
 
 ```ts

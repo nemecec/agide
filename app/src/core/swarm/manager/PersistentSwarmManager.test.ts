@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RuntimeError } from '../runtime/types';
 import { AGENT_TEXT_PREFIX } from '../../session/agentText';
 import type { PermissionMode } from '../../session/types';
@@ -757,4 +757,14 @@ describe('agent budget during a turn', () => {
     const status = await until(rig.manager, swarm.swarmId, (s) => s.state === 'failed', 'agent stopped at its budget');
     expect(spec(status, 'a'), 'ended at its budget while the long step was still running').toMatchObject({ state: 'failed', reason: 'agent-budget' });
   });
+});
+
+
+it.each(['user', 'agent', 'assistant'] as const)('passes the %s title source to the swarm folder', async source => {
+  rig = createRig();
+  const parentId = rig.folders.create('Parent', null, 'user');
+  const create = vi.spyOn(rig.folders, 'create');
+  const caller: SwarmCaller = source === 'user' ? UI : { kind: 'session', sessionId: 'starter', folderId: parentId, depth: 0, permissionMode: 'auto', ...(source === 'assistant' ? { toolSet: 'assistant' as const } : {}) };
+  await rig.manager.start({ definition: scratchSwarm([{ name: 'a', prompt: '/text done' }]), parentFolderId: parentId }, caller);
+  expect(create.mock.calls[0]?.[2], 'folder receives starting caller source').toBe(source);
 });

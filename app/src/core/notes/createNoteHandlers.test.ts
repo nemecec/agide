@@ -100,8 +100,8 @@ function build(): Rig {
     revealInFinder: (path) => void dialogs.revealed.push(path),
   };
   registerNoteCommands(registry, createNoteHandlers({ notes, tree, inbox, commands: registry, access, broker, log, dialogs: () => dialogs, notesDir: join(root, 'notes') }));
-  const folder = tree.createFolder({ title: 'Home' }).id;
-  return { tree, inbox, notes, broker, registry, access, files, settings, wait, logs, dialogs, live, root, folder, sub: tree.createFolder({ title: 'Sub', parentId: folder }).id, other: tree.createFolder({ title: 'Other' }).id };
+  const folder = tree.createFolder({ titleSource: 'user', title: 'Home' }).id;
+  return { tree, inbox, notes, broker, registry, access, files, settings, wait, logs, dialogs, live, root, folder, sub: tree.createFolder({ titleSource: 'user', title: 'Sub', parentId: folder }).id, other: tree.createFolder({ titleSource: 'user', title: 'Other' }).id };
 }
 
 const ui: Caller = { kind: 'ui' };
@@ -468,7 +468,7 @@ describe('the limits of access requests', () => {
     expect(rig.notes.proposals(sixth.id).map((proposal) => proposal.state), 'its proposal was rejected').toEqual(['rejected']);
     const off = make('secret', { observe: 'off' });
     expect(await errorOf('note_read', { noteId: off.id }, agent()), 'a read request is limited too').toMatch(/^limit_reached/);
-    const doomed = rig.tree.createFolder({ title: 'Doomed', parentId: rig.folder }).id;
+    const doomed = rig.tree.createFolder({ titleSource: 'user', title: 'Doomed', parentId: rig.folder }).id;
     make('in it', { folder: doomed });
     expect(await errorOf('ui_remove_node', { nodeId: doomed }, agent()), 'and a removal request').toMatch(/^limit_reached/);
     expect(rig.tree.get(doomed)?.id, 'nothing was removed').toBe(doomed);
@@ -527,7 +527,7 @@ describe('the merge view and the requests', () => {
 
 describe('ui_remove_node by an agent on a subtree with notes', () => {
   const folderWithNote = (): { folder: string; note: ReturnType<typeof make> } => {
-    const folder = rig.tree.createFolder({ title: 'Doomed', parentId: rig.folder }).id;
+    const folder = rig.tree.createFolder({ titleSource: 'user', title: 'Doomed', parentId: rig.folder }).id;
     return { folder, note: make('# Plan\nlast words', { folder }) };
   };
 
@@ -573,7 +573,7 @@ describe('ui_remove_node by an agent on a subtree with notes', () => {
     await call('ui_remove_node', { nodeId: folder }, agent());
     const requestId = approvals()[0]?.id ?? '';
     const shown = (await rig.broker.detail(requestId)).digest ?? '';
-    rig.tree.rename(note.nodeId, 'Harmless');
+    rig.tree.rename(note.nodeId, 'Harmless', 'user');
     await expect(rig.broker.decide(requestId, { allow: 'once' }, { digest: shown }), 'the card showed the old title').rejects.toMatchObject({ code: 'refused' });
     expect((await rig.broker.detail(requestId)).items?.[0]?.title, 'the card shows the new title').toBe('Harmless');
     expect(rig.tree.get(folder)?.id, 'nothing was removed').toBe(folder);
@@ -597,9 +597,9 @@ describe('ui_remove_node by an agent on a subtree with notes', () => {
     await rig.broker.decide(approvals()[0]?.id ?? '', { deny: true });
     expect(await pending, 'denied').toEqual({ ok: true, value: expect.objectContaining({ access: 'denied' }) });
     expect(await errorOf('ui_remove_node', { nodeId: folder }, agent()), 'quiet deny').toBe(`refused: ${ACCESS_QUIET_DENY_TEXT}`);
-    const empty = rig.tree.createFolder({ title: 'Empty', parentId: rig.folder }).id;
+    const empty = rig.tree.createFolder({ titleSource: 'user', title: 'Empty', parentId: rig.folder }).id;
     expect(await value('ui_remove_node', { nodeId: empty }, agent()), 'no notes, no request').toEqual({ removedIds: [empty] });
-    const mine = rig.tree.createFolder({ title: 'Mine', parentId: rig.folder }).id;
+    const mine = rig.tree.createFolder({ titleSource: 'user', title: 'Mine', parentId: rig.folder }).id;
     make('mine', { folder: mine });
     expect(await value('ui_remove_node', { nodeId: mine }, ui), 'the user removes at once').toEqual({ removedIds: [mine, expect.any(String)] });
     expect(rig.notes.recoverable().length, 'no copy for the user\'s removal').toBe(0);
@@ -697,7 +697,7 @@ describe('the commands of the user', () => {
 
   it('lists the recovery copies of a removal and restores one as a new note', async () => {
     rig.wait.waitSeconds = 0;
-    const folder = rig.tree.createFolder({ title: 'Doomed', parentId: rig.folder }).id;
+    const folder = rig.tree.createFolder({ titleSource: 'user', title: 'Doomed', parentId: rig.folder }).id;
     make('# Kept\nbody', { folder });
     await call('ui_remove_node', { nodeId: folder }, agent());
     const requestId = approvals()[0]?.id ?? '';
@@ -707,7 +707,7 @@ describe('the commands of the user', () => {
     const back = await value<{ note: { title: string; nodeId: string }; folderId: string; placement: string }>('note_restore', { recoveryId: copies[0]?.id });
     expect(back, 'the folder of the request is gone: the note goes into the folder above it, and the answer says so').toMatchObject({ note: { title: 'Kept' }, folderId: rig.folder, placement: 'ancestor' });
     expect(rig.tree.get(back.note.nodeId)?.parentId, 'the leaf is there').toBe(rig.folder);
-    const sub = rig.tree.createFolder({ title: 'Back', parentId: rig.folder }).id;
+    const sub = rig.tree.createFolder({ titleSource: 'user', title: 'Back', parentId: rig.folder }).id;
     const second = make('# Second\nbody', { folder: sub });
     const removal = asking('ui_remove_node', { nodeId: second.nodeId });
     await tick();
@@ -739,4 +739,24 @@ describe('the commands of the user', () => {
       ['note_restore', { recoveryId: 'r' }],
     ] as const) expect(await errorOf(id, input, agent()), `${id} is not found for an agent`).toMatch(/^not_found/);
   });
+});
+
+it('records the caller source and the captured item source', async () => {
+  for (const caller of [ui, agent()]) {
+    const made = await value<{ nodeId: string }>('note_create', { folderId: rig.folder, title: 'Named' }, caller);
+    expect(rig.tree.get(made.nodeId)?.titleSource).toBe(caller.kind === 'ui' ? 'user' : 'agent');
+  }
+  const { item } = rig.inbox.post({ folderId: rig.folder, kind: 'alert', source: 'agent', origin: 'mcp:inbox_post', message: 'Captured', textAuthor: 'agent' });
+  const captured = await value<{ nodeId: string }>('note_capture_item', { itemId: item.id });
+  expect(rig.tree.get(captured.nodeId)?.titleSource).toBe('external');
+});
+
+it('refuses a task line in a sealed folder without changing the note or tasks', async () => {
+  const note = make('- [ ] Work');
+  rig.tree.seal(rig.folder, 'assistant');
+  const before = rig.notes.get(note.id);
+  expect(await errorOf('note_make_task', { noteId: note.id, line: 1, expectedRevision: note.revision })).toMatch(/^refused:/);
+  expect(rig.notes.get(note.id)).toEqual(before);
+  expect(textOf(note.id)).toBe('- [ ] Work');
+  expect(tasksMade).toEqual([]);
 });

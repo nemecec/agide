@@ -3,7 +3,7 @@ export { LocalProvider, type LocalProviderOptions } from './LocalProvider';
 export { FakeProvider, type FakeCall, type FakeProviderOptions, type FakeStep } from './FakeProvider';
 export { trustedPath } from './hostLaunch';
 export { touchesDirectory, type AppStatePaths } from './appState';
-export { AgentWritableRegistry, agentWritableDirectories, sessionWriteAllowances, srtDefaultWritePaths, type AgentWritableMemory } from './agentWritable';
+export { AgentWritableRegistry, agentWritableDirectories, sessionWriteAllowances, srtDefaultWritePaths, PROFILE_ADDER, type AdderRow, type WritableByOthers, type AgentWritableMemory } from './agentWritable';
 export { AgentWritableStore } from './agentWritableStore';
 export { HostTools, hostDirectory, hostTools, INCOMPLETE_CAUSE, setHostTools, systemExecFile, systemExecFileSync, systemTool, type HostExecOptions, type SystemToolName } from './hostTools';
 export { createProfileHostTools, type ProfileHostTools } from './profileHostTools';

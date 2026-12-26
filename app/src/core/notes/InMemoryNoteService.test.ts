@@ -7,9 +7,9 @@ import { describeNoteServiceContract, type NoteHarness } from './noteServiceCont
 
 function harness(): NoteHarness {
   const tree = new InMemoryTreeService();
-  const folder = tree.createFolder({ title: 'Home' });
-  const sub = tree.createFolder({ title: 'Sub', parentId: folder.id });
-  const other = tree.createFolder({ title: 'Other' });
+  const folder = tree.createFolder({ titleSource: 'user', title: 'Home' });
+  const sub = tree.createFolder({ titleSource: 'user', title: 'Sub', parentId: folder.id });
+  const other = tree.createFolder({ titleSource: 'user', title: 'Other' });
   const settings: { -readonly [K in keyof NotesSettings]: NotesSettings[K] } = { ...DEFAULT_NOTES_SETTINGS };
   const files = new InMemoryNoteFiles(['/protected']);
   const service = new InMemoryNoteService({ tree, settings: () => settings, files });

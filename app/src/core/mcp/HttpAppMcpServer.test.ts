@@ -113,8 +113,8 @@ describe('app MCP server', () => {
 
   it('applies the scope at depth: a node two levels below the session folder is in scope', async () => {
     const client = await h.connect(h.server.grant('s1', h.mine.id));
-    const mid = h.tree.createFolder({ title: 'mid', parentId: h.mine.id });
-    const deep = h.tree.createFolder({ title: 'deep', parentId: mid.id });
+    const mid = h.tree.createFolder({ titleSource: 'user', title: 'mid', parentId: h.mine.id });
+    const deep = h.tree.createFolder({ titleSource: 'user', title: 'deep', parentId: mid.id });
     const renamed = await call(client, 'ui_rename_node', { nodeId: deep.id, title: 'renamed' });
     expect(renamed.isError, 'rename of a deep node in the folder succeeds').toBe(false);
     expect(h.tree.get(deep.id)?.title, 'deep node renamed').toBe('renamed');

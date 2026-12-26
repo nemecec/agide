@@ -1,3 +1,4 @@
+import type { TitleSource } from '../tree/types';
 import type { CommandResult } from '../commands/types';
 import { InMemoryInboxService } from '../inbox/InMemoryInboxService';
 import type { ProfileSettings } from '../profile/types';
@@ -107,9 +108,9 @@ export class SetupRig {
   private readonly invoke: SetupDeps['invoke'] = async (id, input): Promise<CommandResult> => {
     this.invoked.push({ id, input });
     if (id === 'session_create') {
-      const { folderId, cwd, title } = input as { folderId: string; cwd: string; title: string };
+      const { folderId, cwd, title, titleSource } = input as { folderId: string; cwd: string; title: string; titleSource: TitleSource };
       const session = await this.sessions.create({ folderId, cwd, title });
-      const leaf = this.tree.createLeaf({ title, parentId: folderId, surfaceType: SURFACE_CLAUDE_SESSION, surfaceId: session.id });
+      const leaf = this.tree.createLeaf({ title, titleSource, parentId: folderId, surfaceType: SURFACE_CLAUDE_SESSION, surfaceId: session.id });
       return { ok: true, value: { sessionId: session.id, leafId: leaf.id } };
     }
     return { ok: true, value: {} };

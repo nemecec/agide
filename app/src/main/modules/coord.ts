@@ -157,7 +157,7 @@ export function init(ctx: ModuleContext, deps: CoordDeps, io: CoordIo = systemIo
   const folderWithin = (folderId: string, ancestorId: string): boolean => folderId === ancestorId || deps.tree.isWithin(folderId, ancestorId);
   const sessions = coordSessionsOf({ session: (id) => deps.sessions.get(id), folderWithin, streamTasks: (id) => backgroundTasks.get(id) });
   const leases = new SessionLeaseService({ clock: io.clock, settings, resources, sessions, delivery: deps.delivery, measurer, machine, log });
-  const facts = messageFactsOf({ sessions: deps.sessions, tree: deps.tree, isWithin: sessions.isWithin, swarm: deps.swarm, tasks: deps.tasks });
+  const facts = messageFactsOf({ sessions: deps.sessions, tree: deps.tree, isWithin: sessions.isWithin, swarm: deps.swarm, tasks: deps.tasks, isAssistantSession: (id) => deps.registry.isAssistantSession(id) });
   const messages = createMessageService({ db: ctx.db, clock: io.clock, settings, delivery: deps.delivery, facts, reach: brokerReachGrants(deps.access) });
   const emit = (event: CoordEvent): void => ctx.events.emit(event);
 

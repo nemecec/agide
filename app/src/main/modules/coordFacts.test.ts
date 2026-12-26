@@ -78,11 +78,15 @@ function facts(
       },
     },
   } as unknown as SwarmService;
-  const result = messageFactsOf({ sessions: sessionService, tree, isWithin: (sessionId, folderId) => sessionId === 'b' && folderId === 'team', swarm, tasks });
+  const result = messageFactsOf({ sessions: sessionService, tree, isWithin: (sessionId, folderId) => sessionId === 'b' && folderId === 'team', swarm, tasks, isAssistantSession: (id) => id === 'assistant' });
   return { facts: result, callers, reads, sessions };
 }
 
 describe('messageFactsOf', () => {
+  it('reads assistant membership from the registry', () => {
+    const f = facts().facts;
+    expect([f.isAssistant('assistant'), f.isAssistant('a')], 'only the registered session is an assistant').toEqual([true, false]);
+  });
   it('gives the title, the status and the leaf of a session, and nothing for an unknown one', () => {
     const { facts: f } = facts();
     expect(f.session('a'), 'a session with a leaf').toEqual({ title: 'Session a', status: 'busy', leafId: 'leaf-a' });

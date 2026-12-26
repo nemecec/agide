@@ -33,3 +33,8 @@ it('keeps the session and title of a Labels request', () => {
   openDialog(request);
   expect(currentDialog()).toEqual(request);
 });
+
+for (const kind of ['assistant-titles', 'assistant-remove'] as const) it(`stores ${kind}`, () => {
+  openDialog({ kind });
+  expect(currentDialog(), 'assistant request retained').toEqual({ kind });
+});

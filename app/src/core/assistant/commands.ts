@@ -1,3 +1,11 @@
+import { CommandError } from '../commands/types';
+import type { InboxItem } from '../inbox/types';
+import type { NodeId, TreeService } from '../tree/types';
+import { requireAssistant } from './caller';
+import type { AssistantLifecycle } from './lifecycle';
+import type { TrustedPreferences } from './preferences';
+import { nodeView, inboxSummary, type ProjectionFacts } from './projection';
+import type { AssistantRegistry } from './registry';
 import type { CommandRegistry } from '../commands/CommandRegistry';
 import { registerTable, type CommandTable, type TableHandlers } from '../commands/commandTable';
 import { assistantSettingsSchema, disableInput, emptyInput, preferencesConfirmInput, treeInput } from './schemas';
@@ -108,3 +116,79 @@ export type AssistantCommandHandlers = TableHandlers<typeof ASSISTANT_COMMANDS>;
 
 /** Registers the assistant's commands; returns the function that unregisters them. */
 export const registerAssistantCommands = (registry: CommandRegistry, handlers: AssistantCommandHandlers): (() => void) => registerTable(registry, ASSISTANT_COMMANDS, handlers);
+
+export const ASSISTANT_CALL_FAILED = 'The app could not do this; the user finds the reason in the app log';
+export function assistantCalls(log: (commandId: string, error: unknown) => void): Parameters<CommandRegistry['setAssistantCalls']>[0] {
+  return async (commandId, _input, _caller, run) => {
+    try { return await run(); } catch (error) {
+    if (error instanceof CommandError) throw error;
+      log(commandId, error);
+      throw new CommandError('failed', ASSISTANT_CALL_FAILED);
+    }
+  };
+}
+export interface AssistantReads {
+  context(): Promise<{ readonly current?: NodeId; readonly secondary?: NodeId }>;
+  facts(nodeIds: readonly NodeId[]): Promise<ProjectionFacts>;
+  inboxItems(): readonly InboxItem[];
+}
+export interface AssistantHandlerDeps {
+  readonly registry: AssistantRegistry;
+  readonly tree: Pick<TreeService, 'get' | 'children'>;
+  readonly lifecycle: AssistantLifecycle;
+  readonly preferences: TrustedPreferences;
+  readonly reads: AssistantReads;
+  readonly projection?: Pick<typeof import('./projection'), 'nodeView' | 'inboxSummary'>;
+}
+const TREE_NODES_MAX = 500;
+export function createAssistantHandlers(deps: AssistantHandlerDeps): AssistantCommandHandlers {
+  const projection = deps.projection ?? { nodeView, inboxSummary };
+  const project = (id: string | undefined, facts: ProjectionFacts) => {
+    const node = id === undefined ? undefined : deps.tree.get(id);
+    return node === undefined ? undefined : projection.nodeView(node, facts);
+  };
+  return {
+    assistant_context: async (_input, ctx) => {
+      requireAssistant(ctx.caller, deps.registry);
+      const context = await deps.reads.context();
+      const facts = await deps.reads.facts([context.current, context.secondary].filter((id): id is string => id !== undefined));
+      const current = project(context.current, facts);
+      const secondary = project(context.secondary, facts);
+      return { ...(current ? { current } : {}), ...(secondary ? { secondary } : {}) };
+    },
+    assistant_tree: async (input, ctx) => {
+      requireAssistant(ctx.caller, deps.registry);
+      if (input.folderId != null) {
+        const folder = deps.tree.get(input.folderId);
+        if (!folder) throw new CommandError('not_found', 'The folder does not exist');
+        if (folder.kind !== 'folder') throw new CommandError('invalid_input', 'The node is not a folder');
+      }
+      const ids: string[] = [];
+      const visit = (parent: string | null, level: number): void => {
+        if (input.depth !== undefined && level > input.depth) return;
+        for (const node of deps.tree.children(parent)) {
+          if (ids.length > TREE_NODES_MAX) return;
+          ids.push(node.id);
+          if (node.kind === 'folder') visit(node.id, level + 1);
+        }
+      };
+      visit(input.folderId ?? null, 1);
+      const truncated = ids.length > TREE_NODES_MAX;
+      const shown = ids.slice(0, TREE_NODES_MAX);
+      const facts = await deps.reads.facts(shown);
+      return { nodes: shown.flatMap((id) => { const node = project(id, facts); return node === undefined ? [] : [node]; }), truncated };
+    },
+    assistant_inbox: (_input, ctx) => { requireAssistant(ctx.caller, deps.registry); return projection.inboxSummary(deps.reads.inboxItems().filter((item) => item.state !== 'done')); },
+    assistant_preferences: (_input, ctx) => { requireAssistant(ctx.caller, deps.registry); return deps.preferences.answer(deps.lifecycle.view().state.preferencesNoteId); },
+    assistant_state: () => deps.lifecycle.view(),
+    assistant_enable: () => deps.lifecycle.enable(),
+    assistant_disable: (input) => deps.lifecycle.disable(input.remove ?? false),
+    assistant_restart_fresh: () => deps.lifecycle.restart(),
+    assistant_settings_get: () => deps.lifecycle.settings(),
+    assistant_settings_set: (input) => deps.lifecycle.setSettings(input),
+    assistant_preferences_confirm: ({ revision }) => {
+      const id = deps.lifecycle.view().state.preferencesNoteId;
+      return { confirmed: id === undefined ? false : deps.preferences.confirm(id, revision) };
+    },
+  };
+}

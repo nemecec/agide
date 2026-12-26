@@ -157,7 +157,7 @@ describe('review over a real swarm manager', () => {
 
     const unit = capture(started.swarmId, one!.cwd!, one!.sessionId!, 'scoped');
     await manager.submit(unit);
-    const sibling = rig.folders.create('sibling', null);
+    const sibling = rig.folders.create('sibling', null, 'user');
     const outsider: ReviewCaller = { kind: 'session', sessionId: 'session-outside', folderId: sibling };
     expect(manager.list({ swarmId: started.swarmId, limit: 20 } as never, outsider), 'a session in a sibling folder sees nothing').toEqual([]);
     expect(() => manager.get({ changesetId: unit.id, hunks: false } as never, outsider), 'nor reads the changeset').toThrow(/outside your scope/);

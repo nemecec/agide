@@ -50,10 +50,10 @@ it('gets, suppresses, restores and confirms labels through the registry', async 
 it('checks session, node, reference and caller at the command boundary', async () => {
   const { sessions, tree, registry, call } = rig();
   await sessions.create({ id: 's', cwd: '/work', folderId: 'folder' });
-  const leaf = (surfaceType: string, surfaceId: string) => tree.createLeaf({ parentId: null, surfaceType, surfaceId, title: 'leaf' }).id;
+  const leaf = (surfaceType: string, surfaceId: string) => tree.createLeaf({ titleSource: 'user', parentId: null, surfaceType, surfaceId, title: 'leaf' }).id;
   expect(await call('session_labels_open', { nodeId: leaf(SURFACE_CLAUDE_SESSION, 's') })).toEqual({ ok: true, value: { opened: true } });
   const error = (code: string) => ({ ok: false, error: { code } });
-  for (const nodeId of [tree.createFolder({ title: 'folder' }).id, leaf('note', 's')]) {
+  for (const nodeId of [tree.createFolder({ titleSource: 'user', title: 'folder' }).id, leaf('note', 's')]) {
     expect(await call('session_labels_open', { nodeId })).toMatchObject(error('invalid_input'));
   }
   for (const nodeId of ['unknown', leaf(SURFACE_CLAUDE_SESSION, 'gone')]) {
@@ -78,7 +78,7 @@ it('checks session, node, reference and caller at the command boundary', async (
 it('takes a pasted pull request URL in the find, set and remove handlers', async () => {
   const { sessions, tree, handlers, call } = rig();
   const sessionId = 's';
-  const node = tree.createLeaf({ parentId: null, surfaceType: SURFACE_CLAUDE_SESSION, surfaceId: sessionId, title: 'Garden' });
+  const node = tree.createLeaf({ titleSource: 'user', parentId: null, surfaceType: SURFACE_CLAUDE_SESSION, surfaceId: sessionId, title: 'Garden' });
   await sessions.create({ id: sessionId, cwd: '/work', folderId: 'folder' });
   const edit = { sessionId, ref: 'HTTPS://GitHub.com/Garden/Shed/pull/42/', relation: 'review' as const };
   expect(handlers.session_label_set(edit).labels).toMatchObject([{ refKey: 'garden/shed#42', relation: 'review' }]);
@@ -109,9 +109,9 @@ it('returns every active label, including the ones above the cap that stronger e
 it('combines text and labels on session leaves and matches a missing session by title', async () => {
   const { sessions, store, tree, call } = rig();
   const leaf = (surfaceType: string, surfaceId: string, parentId: string | null, title: string) =>
-    tree.createLeaf({ surfaceType, surfaceId, parentId, title }).id;
-  const folder = tree.createFolder({ title: 'Outer' });
-  const inner = tree.createFolder({ title: 'Inner', parentId: folder.id });
+    tree.createLeaf({ titleSource: 'user', surfaceType, surfaceId, parentId, title }).id;
+  const folder = tree.createFolder({ titleSource: 'user', title: 'Outer' });
+  const inner = tree.createFolder({ titleSource: 'user', title: 'Inner', parentId: folder.id });
   const good = leaf(SURFACE_CLAUDE_SESSION, 's', inner.id, 'one');
   const gone = leaf(SURFACE_CLAUDE_SESSION, 'gone', inner.id, 'two');
   const note = leaf('note', 's', null, 'three');
@@ -132,7 +132,7 @@ it('combines text and labels on session leaves and matches a missing session by 
 
 it('asks for a narrower query when the matches exceed the result limit', async () => {
   const { tree, call } = rig();
-  const leaf = tree.createLeaf({ parentId: null, title: 'leaf', surfaceId: 'note', surfaceType: 'note' });
+  const leaf = tree.createLeaf({ titleSource: 'user', parentId: null, title: 'leaf', surfaceId: 'note', surfaceType: 'note' });
   const nodes = Array.from({ length: 20_000 }, (_, i) => ({ ...leaf, id: 'leaf-' + i }));
   vi.spyOn(tree, 'list').mockReturnValue(nodes);
   expect(await call('session_refs_find', {})).toEqual({ ok: true, value: { leafIds: nodes.map(node => node.id) } });
@@ -149,12 +149,12 @@ propertyCase('finds leaves in tree order by ancestor, title, session directory a
   for (let n = 0; n < 30; n++) {
     const parentId = folders[rand(folders.length)]!;
     if (rand(4) === 0) {
-      folders.push(tree.createFolder({ parentId, title: title() }).id);
+      folders.push(tree.createFolder({ titleSource: 'user', parentId, title: title() }).id);
       continue;
     }
     const surfaceId = 's' + rand(12);
     const surfaceType = [SURFACE_CLAUDE_SESSION, 'note', 'browser-tab'][rand(3)]!;
-    tree.createLeaf({ parentId, title: title(), surfaceId, surfaceType });
+    tree.createLeaf({ titleSource: 'user', parentId, title: title(), surfaceId, surfaceType });
     if (surfaceType !== SURFACE_CLAUDE_SESSION || sessions.get(surfaceId) || rand(5) === 0) continue;
     await sessions.create({ id: surfaceId, folderId: parentId ?? 'root', cwd: '/work/' + title() });
     for (let i = 0; i < 4; i++) {

@@ -1,5 +1,7 @@
-/** Control characters, soft hyphen, bidirectional and zero-width characters, line and paragraph separators, variation selectors and Unicode tag characters. */
-const HIDDEN = /[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u2069\uFE00-\uFE0F\uFEFF\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
+import { HIDDEN } from '../../../core/summary/summaryText';
+
+/** The hidden characters of the summary, and every other code point that Unicode draws as nothing. */
+const ESCAPED = new RegExp(HIDDEN.source, 'gu');
 
 const escapeChar = (char: string): string => `\\u{${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}}`;
 
@@ -10,7 +12,7 @@ const escapeChar = (char: string): string => `\\u{${(char.codePointAt(0) ?? 0).t
  */
 export function plainText(text: string, options: { readonly multiline?: boolean } = {}): string {
   const keep = options.multiline === true ? '\n\t' : '';
-  return text.replaceAll(HIDDEN, (char) => (keep.includes(char) ? char : escapeChar(char)));
+  return text.replaceAll(ESCAPED, (char) => (keep.includes(char) ? char : escapeChar(char)));
 }
 
 /** True when `plainText` changed something, so a view can say that the text held hidden characters. */

@@ -57,7 +57,7 @@ beforeEach(() => {
   settings = { ...DEFAULT_COORD_SETTINGS };
   tree = new InMemoryTreeService();
   inbox = new InMemoryInboxService(tree);
-  askFolder = tree.createFolder({ title: 'Swarm' }).id;
+  askFolder = tree.createFolder({ titleSource: 'user', title: 'Swarm' }).id;
   leaves = new Map();
   noLeaf = new Set();
   accessSettings = { waitSeconds: 0, requestHours: 24 };
@@ -94,7 +94,7 @@ beforeEach(() => {
 /** The leaf of a task session in the tree, made when the first request about it needs one. */
 function leafOfTask(sessionId: string): string | undefined {
   if (world.session(sessionId) === undefined) return undefined;
-  const leaf = tree.createLeaf({ title: sessionId, parentId: askFolder, surfaceType: 'claude-session', surfaceId: sessionId });
+  const leaf = tree.createLeaf({ titleSource: 'user', title: sessionId, parentId: askFolder, surfaceType: 'claude-session', surfaceId: sessionId });
   leaves.set(sessionId, leaf.id);
   return leaf.id;
 }

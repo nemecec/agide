@@ -14,9 +14,9 @@ async function start() {
   const db = openStore(':memory:');
   const tree = new SqliteTreeService(db);
   const registry = new AssistantRegistry({ db, tree });
-  const open = tree.createFolder({ title: 'Open' }).id;
-  const sealed = tree.createFolder({ title: 'Assistant' }).id;
-  const nested = tree.createFolder({ title: 'Nested', parentId: sealed }).id;
+  const open = tree.createFolder({ titleSource: 'user', title: 'Open' }).id;
+  const sealed = tree.createFolder({ titleSource: 'user', title: 'Assistant' }).id;
+  const nested = tree.createFolder({ titleSource: 'user', title: 'Nested', parentId: sealed }).id;
   db.prepare("UPDATE tree_nodes SET sealed_by = 'assistant' WHERE id = ?").run(sealed);
   registry.begin('helper', sealed);
   const commands = new CommandRegistry();

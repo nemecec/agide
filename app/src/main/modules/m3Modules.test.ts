@@ -73,7 +73,7 @@ describe('milestone 3 modules in the real module graph', () => {
   it('keep browser tabs in the tree without Electron and report that no page is available', async () => {
     app = await startAppModules({ dataDir: dir });
     const ui = { kind: 'ui' } as const;
-    const folder = app.services.tree.createFolder({ title: 'Work' });
+    const folder = app.services.tree.createFolder({ titleSource: 'user', title: 'Work' });
     const { leafId } = await app.services.browser.openTab({ folderId: folder.id, url: 'https://example.com/', createdBy: 'user' });
     expect(await app.commands.invoke('browser_tab_state', { leafId }, ui), 'state from the stored tab').toMatchObject({ ok: true, value: { known: true, url: 'https://example.com/', loading: false, crashed: false } });
     expect(await app.commands.invoke('browser_nav', { leafId, action: 'reload' }, ui), 'history action without a view').toMatchObject({ ok: true });

@@ -105,11 +105,11 @@ type SessionCase = 'the present session' | 'a former session' | 'a row without a
 /** A rig whose registry holds the session `helper` as the case says. The launches are counted from its return on. */
 async function rigWith(kind: SessionCase) {
   let rig = await start();
-  const folderId = rig.tree.createFolder({ title: 'Assistant' }).id;
+  const folderId = rig.tree.createFolder({ titleSource: 'user', title: 'Assistant' }).id;
   rig.registry.begin('helper', folderId);
   if (kind !== 'a row without a session') {
     await rig.handle.service.create({ id: 'helper', folderId, cwd: work });
-    rig.registry.setLeaf('helper', rig.tree.createLeaf({ title: 'Assistant', parentId: folderId, surfaceType: 'claude-session', surfaceId: 'helper' }).id);
+    rig.registry.setLeaf('helper', rig.tree.createLeaf({ titleSource: 'user', title: 'Assistant', parentId: folderId, surfaceType: 'claude-session', surfaceId: 'helper' }).id);
   }
   if (kind === 'a former session') {
     await close?.();
@@ -124,13 +124,13 @@ async function rigWith(kind: SessionCase) {
 describe('the grant of a session whose leaf moves', () => {
   async function movableRig() {
     const rig = await start({ listen: true });
-    const source = rig.tree.createFolder({ title: 'Source' }).id;
-    const target = rig.tree.createFolder({ title: 'Target' }).id;
+    const source = rig.tree.createFolder({ titleSource: 'user', title: 'Source' }).id;
+    const target = rig.tree.createFolder({ titleSource: 'user', title: 'Target' }).id;
     await rig.handle.service.create({ id: 'ordinary', folderId: source, cwd: work });
-    const leaf = rig.tree.createLeaf({ title: 'Session', parentId: source, surfaceType: 'claude-session', surfaceId: 'ordinary' });
+    const leaf = rig.tree.createLeaf({ titleSource: 'user', title: 'Session', parentId: source, surfaceType: 'claude-session', surfaceId: 'ordinary' });
     expect(() => rig.mcp.configFor('ordinary'), 'the launch gave the session a grant').not.toThrow();
     const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    return { ...rig, leafId: leaf.id, target, logged };
+    return { ...rig, leafId: leaf.id, source, target, logged };
   }
 
   it('goes with the leaf into another folder', async () => {
@@ -144,9 +144,10 @@ describe('the grant of a session whose leaf moves', () => {
   });
 
   it('is revoked when the new folder is sealed', async () => {
-    const { handle, tree, db, mcp, leafId, target, logged } = await movableRig();
-    db.prepare("UPDATE tree_nodes SET sealed_by = 'assistant' WHERE id = ?").run(target);
-    tree.move(leafId, { parentId: target });
+    const { handle, tree, mcp, leafId, source, target, logged } = await movableRig();
+    // Only the handle of the sealed folder moves a leaf into it, and only from a place inside it.
+    tree.move(source, { parentId: target });
+    tree.seal(target, 'assistant').move(leafId, { parentId: target });
     expect(handle.service.get('ordinary')?.folderId, 'the session follows its leaf').toBe(target);
     expect(() => mcp.configFor('ordinary'), 'the grant of the folder it left is gone').toThrow('has no grant');
     expect(logged, 'the refusal is logged').toHaveBeenCalledTimes(1);
@@ -190,7 +191,7 @@ describe('commands on a session of the assistant', () => {
 
   it('leave an ordinary session of the folder in scope', async () => {
     const { commands, folderId, handle } = await rigWith('the present session');
-    await handle.createSessionWithLeaf({ kind: 'adopt', id: 'other', folderId, cwd: work, title: 'Work' });
+    await handle.createSessionWithLeaf({ titleSource: 'user', kind: 'adopt', id: 'other', folderId, cwd: work, title: 'Work' });
     expect(await commands.invoke('session_get', { sessionId: 'other' }, { kind: 'mcp', sessionId: 'agent', folderId }), 'a session without a row').toMatchObject({ ok: true, value: { id: 'other' } });
   });
 });
@@ -234,7 +235,7 @@ describe('session_resume', () => {
     const { commands, handle, folderId } = await rigWith('the present session');
     const resume = vi.fn<AssistantResume>();
     handle.setAssistantResume(resume);
-    await handle.createSessionWithLeaf({ kind: 'adopt', id: 'other', folderId, cwd: work, title: 'Work' });
+    await handle.createSessionWithLeaf({ titleSource: 'user', kind: 'adopt', id: 'other', folderId, cwd: work, title: 'Work' });
     expect(await commands.invoke('session_resume', { sessionId: 'other' }, ui), 'the answer holds the status alone').toEqual({ ok: true, value: { status: 'starting' } });
     expect(resume, 'the assistant module is not asked').not.toHaveBeenCalled();
     expect(pty.spawn, 'one process starts').toHaveBeenCalledTimes(1);
@@ -245,8 +246,8 @@ describe('session_resume', () => {
 describe('a session in a sealed folder', () => {
   async function sealedRig() {
     const rig = await start();
-    const sealed = rig.tree.createFolder({ title: 'Assistant' }).id;
-    const nested = rig.tree.createFolder({ title: 'Nested', parentId: sealed }).id;
+    const sealed = rig.tree.createFolder({ titleSource: 'user', title: 'Assistant' }).id;
+    const nested = rig.tree.createFolder({ titleSource: 'user', title: 'Nested', parentId: sealed }).id;
     rig.db.prepare("UPDATE tree_nodes SET sealed_by = 'assistant' WHERE id = ?").run(sealed);
     return { ...rig, folders: { 'the sealed folder': sealed, 'a folder inside it': nested } };
   }
@@ -267,7 +268,30 @@ describe('a session in a sealed folder', () => {
 
   it.each(['the sealed folder', 'a folder inside it'] as const)('is not adopted in %s', async (where) => {
     const { handle, folders } = await sealedRig();
-    await expect(handle.createSessionWithLeaf({ kind: 'adopt', id: 'copy', folderId: folders[where], cwd: work, title: 'Work' }), 'the refusal of the seal').rejects.toBeInstanceOf(TreeSealedError);
+    await expect(handle.createSessionWithLeaf({ titleSource: 'user', kind: 'adopt', id: 'copy', folderId: folders[where], cwd: work, title: 'Work' }), 'the refusal of the seal').rejects.toBeInstanceOf(TreeSealedError);
     expect(handle.service.list(), 'no session is stored').toEqual([]);
   });
+});
+
+
+it.each([
+  [{}, 'app'],
+  [{ titleSource: 'agent' }, 'app'],
+  [{ title: 'Typed title' }, 'user'],
+  [{ title: 'Task title', titleSource: 'external' }, 'external'],
+] as const)('stores the source of a created session title: %j', async (input, expected) => {
+  const { tree, commands } = await start();
+  const folderId = tree.createFolder({ title: 'Work', titleSource: 'user' }).id;
+  const result = await commands.invoke('session_create', { folderId, cwd: work, ...input }, ui);
+  expect(result.ok, 'session starts').toBe(true);
+  if (!result.ok) throw new Error(result.error.message);
+  const { leafId } = result.value as { leafId: string };
+  expect(tree.get(leafId)?.titleSource, 'created leaf source').toBe(expected);
+});
+
+it('stores the supplied source on an adopted session leaf', async () => {
+  const { tree, handle } = await start();
+  const folderId = tree.createFolder({ title: 'Imports', titleSource: 'user' }).id;
+  const { leafId } = await handle.createSessionWithLeaf({ kind: 'adopt', id: 'copy', folderId, cwd: work, title: 'Imported', titleSource: 'external' });
+  expect(tree.get(leafId)?.titleSource, 'adopted leaf source').toBe('external');
 });

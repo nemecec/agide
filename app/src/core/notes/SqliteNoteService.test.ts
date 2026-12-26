@@ -46,7 +46,7 @@ function memoryHarness(): NoteHarness {
   const memory = new InMemoryNoteFiles(['/protected']);
   const { db, tree, service, settings } = build({ files: memory });
   seedInbox(db, REQUEST_IDS);
-  const folder = tree.createFolder({ title: 'Home' });
+  const folder = tree.createFolder({ titleSource: 'user', title: 'Home' });
   const files: NoteFileHarness = {
     path: (name) => `/notes/${name}`,
     refusedPath: () => '/protected/secret.md',
@@ -54,7 +54,7 @@ function memoryHarness(): NoteHarness {
     remove: (path) => Promise.resolve(memory.remove(path)),
     read: (path) => Promise.resolve(memory.text(path)),
   };
-  return { service, tree, settings, files, folderId: folder.id, subFolderId: tree.createFolder({ title: 'Sub', parentId: folder.id }).id, otherFolderId: tree.createFolder({ title: 'Other' }).id };
+  return { service, tree, settings, files, folderId: folder.id, subFolderId: tree.createFolder({ titleSource: 'user', title: 'Sub', parentId: folder.id }).id, otherFolderId: tree.createFolder({ titleSource: 'user', title: 'Other' }).id };
 }
 
 function diskHarness(): NoteHarness {
@@ -68,7 +68,7 @@ function diskHarness(): NoteHarness {
   const layout: RefusedRootsLayout = { home: join(root, 'home'), protectedPaths: [protectedDir], fileNoteDirs: [] };
   const { db, tree, service, settings } = build({ files: new NodeNoteFiles({ layout: () => layout }) });
   seedInbox(db, REQUEST_IDS);
-  const folder = tree.createFolder({ title: 'Home' });
+  const folder = tree.createFolder({ titleSource: 'user', title: 'Home' });
   const files: NoteFileHarness = {
     path: (name) => join(notesDir, name),
     refusedPath: () => join(protectedDir, 'secret.md'),
@@ -76,7 +76,7 @@ function diskHarness(): NoteHarness {
     remove: (path) => Promise.resolve(rmSync(path)),
     read: (path) => Promise.resolve(existsSync(path) ? readFileSync(path, 'utf8') : undefined),
   };
-  return { service, tree, settings, files, folderId: folder.id, subFolderId: tree.createFolder({ title: 'Sub', parentId: folder.id }).id, otherFolderId: tree.createFolder({ title: 'Other' }).id };
+  return { service, tree, settings, files, folderId: folder.id, subFolderId: tree.createFolder({ titleSource: 'user', title: 'Sub', parentId: folder.id }).id, otherFolderId: tree.createFolder({ titleSource: 'user', title: 'Other' }).id };
 }
 
 describeNoteServiceContract('SqliteNoteService with files in memory', memoryHarness);
@@ -100,7 +100,7 @@ describe('SqliteNoteService storage', () => {
     directories.push(dir);
     const first = openStore(join(dir, 'app.db'));
     const a = build({ db: first, files: new InMemoryNoteFiles() });
-    const folder = a.tree.createFolder({ title: 'F' });
+    const folder = a.tree.createFolder({ titleSource: 'user', title: 'F' });
     const note = a.service.create({ folderId: folder.id, body: '# Plan\n[t](agide:task/t1)' }, ui);
     const proposed = await a.service.change(note.id, { kind: 'append', text: 'more' }, { kind: 'agent', sessionId: 's1', folderId: folder.id }, 'propose');
     first.close();
@@ -116,7 +116,7 @@ describe('SqliteNoteService storage', () => {
 
   it('removes the index rows, revisions, proposals and links of a note with its leaf', async () => {
     const { db, tree, service } = fresh();
-    const folder = tree.createFolder({ title: 'F' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'F' });
     const note = service.create({ folderId: folder.id, body: '[t](agide:task/t1) word' }, ui);
     await service.change(note.id, { kind: 'append', text: 'x' }, { kind: 'agent', sessionId: 's1', folderId: folder.id }, 'propose');
     const count = (table: string): number => (db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
@@ -127,7 +127,7 @@ describe('SqliteNoteService storage', () => {
 
   it('counts the length in UTF-16 units, as the read offsets do', () => {
     const { service, tree } = fresh();
-    const folder = tree.createFolder({ title: 'F' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'F' });
     const note = service.create({ folderId: folder.id, body: 'a😀b' }, ui);
     expect(note.chars, 'an astral character is two units').toBe(4);
     expect(service.read(note.id, { offset: 1, maxChars: 2 }, ui).text, 'a range in units').toBe('😀');
@@ -135,7 +135,7 @@ describe('SqliteNoteService storage', () => {
 
   it('lets one of two saves from the same revision win and answers the other a conflict', async () => {
     const { service, tree } = fresh();
-    const folder = tree.createFolder({ title: 'F' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'F' });
     const note = service.create({ folderId: folder.id, body: 'base' }, ui);
     const [one, two] = await Promise.all([service.save(note.id, 'one', 1), service.save(note.id, 'two', 1)]);
     expect([one.status, two.status].sort(), 'exactly one saved').toEqual(['conflict', 'saved']);
@@ -146,7 +146,7 @@ describe('SqliteNoteService storage', () => {
     const files = new InMemoryNoteFiles();
     const { service, tree, db } = build({ files });
     open.push(db);
-    const folder = tree.createFolder({ title: 'F' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'F' });
     const note = service.create({ folderId: folder.id, body: 'text' }, ui);
     service.create({ folderId: folder.id, body: 'inline' }, ui);
     await service.saveToFile(note.id, '/n/a.md', false);
@@ -156,7 +156,7 @@ describe('SqliteNoteService storage', () => {
   it('keeps the text of a file note in the index, so a search finds it and a read returns it', async () => {
     const { service, tree, db } = build({ files: new InMemoryNoteFiles() });
     open.push(db);
-    const folder = tree.createFolder({ title: 'F' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'F' });
     const note = service.create({ folderId: folder.id, body: 'zebra stripes' }, ui);
     await service.saveToFile(note.id, '/n/z.md', false);
     expect(db.prepare('SELECT body FROM notes WHERE id = ?').get(note.id), 'the row holds no body').toMatchObject({ body: null });
@@ -166,9 +166,9 @@ describe('SqliteNoteService storage', () => {
 
   it('keeps one title in the leaf, the row and the index when the leaf is renamed', () => {
     const { service, tree, db } = fresh();
-    const folder = tree.createFolder({ title: 'F' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'F' });
     const note = service.create({ folderId: folder.id, body: 'body' }, ui);
-    tree.rename(note.nodeId, 'Renamed leaf');
+    tree.rename(note.nodeId, 'Renamed leaf', 'user');
     expect(service.get(note.id)?.title, 'the row').toBe('Renamed leaf');
     expect(db.prepare('SELECT title FROM notes_fts').get(), 'the index').toMatchObject({ title: 'Renamed leaf' });
     expect(service.search('renamed', { folderId: null }, ui).map((hit) => hit.title), 'a search by the new title').toEqual(['Renamed leaf']);
@@ -178,7 +178,7 @@ describe('SqliteNoteService storage', () => {
     const files = new InMemoryNoteFiles();
     const { service, tree, db } = build({ files });
     open.push(db);
-    const folder = tree.createFolder({ title: 'F' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'F' });
     const note = service.create({ folderId: folder.id, body: 'v1' }, ui);
     await service.saveToFile(note.id, '/n/m.md', false);
     await service.save(note.id, 'v2 typed', 1);
@@ -191,8 +191,8 @@ describe('SqliteNoteService storage', () => {
     vi.useFakeTimers({ now: new Date('2026-11-28T10:00:00.000Z') });
     try {
       const { service, tree } = fresh();
-      const folder = tree.createFolder({ title: 'F' });
-      const sub = tree.createFolder({ title: 'Sub', parentId: folder.id });
+      const folder = tree.createFolder({ titleSource: 'user', title: 'F' });
+      const sub = tree.createFolder({ titleSource: 'user', title: 'Sub', parentId: folder.id });
       const note = service.create({ folderId: sub.id, body: '# Gone' }, ui);
       service.removeLeaves([note.nodeId], { kind: 'agent', sessionId: 's1', folderId: folder.id });
       const [copy] = service.recoverable();
@@ -208,7 +208,7 @@ describe('SqliteNoteService storage', () => {
     const files = new InMemoryNoteFiles();
     const { service, tree, db } = build({ files });
     open.push(db);
-    const folder = tree.createFolder({ title: 'F' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'F' });
     const note = service.create({ folderId: folder.id, body: 'x' }, ui);
     await service.saveToFile(note.id, '/n/c.md', false);
     service.setAgentWrites(note.id, 'apply');
@@ -222,10 +222,10 @@ describe('SqliteNoteService storage', () => {
     const { service, tree } = fresh();
     const events: NoteEvent[] = [];
     service.subscribe((event) => events.push(event));
-    const folder = tree.createFolder({ title: 'F' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'F' });
     const note = service.create({ folderId: folder.id }, ui);
     service.dispose();
-    tree.rename(note.nodeId, 'After dispose');
+    tree.rename(note.nodeId, 'After dispose', 'user');
     expect(events.filter((event) => event.type === 'note.meta_changed'), 'no event after dispose').toEqual([]);
   });
 });
@@ -237,7 +237,7 @@ describe('SqliteNoteService with a file that becomes a link', () => {
     const layout: RefusedRootsLayout = { home: join(root, 'home'), protectedPaths: [], fileNoteDirs: [] };
     const { db, tree, service } = build({ files: new NodeNoteFiles({ layout: () => layout }) });
     try {
-      const folder = tree.createFolder({ title: 'F' });
+      const folder = tree.createFolder({ titleSource: 'user', title: 'F' });
       const note = service.create({ folderId: folder.id, body: 'mine' }, { kind: 'ui' });
       const path = join(root, 'n.md');
       await service.saveToFile(note.id, path, false);
@@ -275,7 +275,7 @@ function diskRig(options: { extract?: ExtractMarkdownFacts; protectedPaths?: (pr
   writeFileSync(join(protectedDir, 'cred'), 'secret credential');
   const layout: RefusedRootsLayout = { home: join(root, 'home'), protectedPaths: options.protectedPaths?.(protectedDir, notesDir) ?? [protectedDir], fileNoteDirs: [] };
   const made = build({ files: new NodeNoteFiles({ layout: () => layout }), ...(options.extract === undefined ? {} : { extract: options.extract }) });
-  const folder = made.tree.createFolder({ title: 'Home' });
+  const folder = made.tree.createFolder({ titleSource: 'user', title: 'Home' });
   const agent = { kind: 'agent', sessionId: 's1', folderId: folder.id } as const;
   return { ...made, root, notesDir, protectedDir, outside, folder, agent, ui: { kind: 'ui' } as const, textOf: (id: string): string => made.service.read(id, { maxChars: 1_000_000 }, { kind: 'ui' }).text };
 }
@@ -420,7 +420,7 @@ describe('SqliteNoteService with crafted Markdown', () => {
     const note = rig.service.create({ folderId: rig.folder.id, body: '# One\ntext' }, rig.ui);
     await rig.service.save(note.id, '# Two\ntext', 1);
     expect(rig.service.get(note.id)?.title, 'a changed first heading renames the note').toBe('Two');
-    rig.tree.rename(note.nodeId, 'Mine');
+    rig.tree.rename(note.nodeId, 'Mine', 'user');
     await rig.service.save(note.id, '# Two\ntext and more', 2);
     expect(rig.service.get(note.id)?.title, 'the heading did not change: the title the user gave stays').toBe('Mine');
   });
@@ -611,9 +611,9 @@ describe('SqliteNoteService recovery copies across a restart', () => {
     directories.push(dir);
     const first = openStore(join(dir, 'app.db'));
     const a = build({ db: first, files: new InMemoryNoteFiles() });
-    const top = a.tree.createFolder({ title: 'Top' });
-    const outer = a.tree.createFolder({ title: 'Outer', parentId: top.id });
-    const inner = a.tree.createFolder({ title: 'Inner', parentId: outer.id });
+    const top = a.tree.createFolder({ titleSource: 'user', title: 'Top' });
+    const outer = a.tree.createFolder({ titleSource: 'user', title: 'Outer', parentId: top.id });
+    const inner = a.tree.createFolder({ titleSource: 'user', title: 'Inner', parentId: outer.id });
     a.service.create({ folderId: inner.id, body: '# Kept\nbody' }, { kind: 'ui' });
     a.service.removeLeaves([outer.id], { kind: 'agent', sessionId: 's1', folderId: top.id });
     first.close();

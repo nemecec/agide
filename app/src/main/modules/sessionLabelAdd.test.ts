@@ -51,10 +51,10 @@ async function rig(options: { waitSeconds?: number; withAccess?: boolean } = {})
   const project = join(config, 'projects', projectFolderOf(dataDir));
   mkdirSync(project, { recursive: true });
   const tree = new SqliteTreeService(db);
-  const folder = tree.createFolder({ title: 'Work' });
+  const folder = tree.createFolder({ titleSource: 'user', title: 'Work' });
   const sessions = new FakeSessionService();
   const session = await sessions.create({ folderId: folder.id, cwd: dataDir, title: 'Garden shed' });
-  const leaf = tree.createLeaf({ title: 'Garden shed', parentId: folder.id, surfaceType: SURFACE_CLAUDE_SESSION, surfaceId: session.id });
+  const leaf = tree.createLeaf({ titleSource: 'user', title: 'Garden shed', parentId: folder.id, surfaceType: SURFACE_CLAUDE_SESSION, surfaceId: session.id });
   const inbox = new SqliteInboxService(db, tree);
   const accessProfile = { settings: () => ({ access: { waitSeconds: options.waitSeconds ?? 0 } }) } as unknown as ProfileService;
   const broker = createAccessBroker(db, { inbox, sessions, profile: accessProfile, delivery: new InMemoryNoticeDelivery(new ScriptedDeliverySessions()), tree });

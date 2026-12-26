@@ -46,7 +46,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
   const [targetId, setTargetId] = useState('');
   const { nodes, error: folderError } = useTreeNodes();
   const { list } = useProfiles();
-  const folders = nodes.filter(node => node.kind === 'folder');
+  const folders = nodes.filter(node => node.kind === 'folder' && node.sealedBy === undefined);
   const [folderId, setFolderId] = useState<string | null>('');
   const missingFolder = folderId === null || (!!folderId && !folderError && !folders.some(folder => folder.id === folderId));
   useEffect(() => {

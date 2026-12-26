@@ -177,8 +177,8 @@ const textOf = (result: unknown): string => ((result as { content: { type: strin
 describe('browser module in the real module graph', () => {
   it('captures and reports only the views the caller may see: not another folder, not a masked pane, not observation off, not a chat service', async () => {
     await start();
-    const work = services().tree.createFolder({ title: 'Work' });
-    const other = services().tree.createFolder({ title: 'Other' });
+    const work = services().tree.createFolder({ titleSource: 'user', title: 'Work' });
+    const other = services().tree.createFolder({ titleSource: 'user', title: 'Other' });
     const open = async (folderId: string, url: string) => (await services().browser.openTab({ folderId, url, createdBy: 'user' })).leafId;
     const own = await open(work.id, 'https://example.com/');
     const foreign = await open(other.id, 'about:blank');
@@ -210,7 +210,7 @@ describe('browser module in the real module graph', () => {
 
   it('masks a tab whose sensitive field holds a value or that shows an extension frame in the window capture, and reads no pixels of it', async () => {
     await start();
-    const work = services().tree.createFolder({ title: 'Work' });
+    const work = services().tree.createFolder({ titleSource: 'user', title: 'Work' });
     const open = async (url: string) => (await services().browser.openTab({ folderId: work.id, url, createdBy: 'user' })).leafId;
     const plain = await open('https://example.com/');
     const filled = await open('https://example.org/login');
@@ -242,7 +242,7 @@ describe('browser module in the real module graph', () => {
 
   it('draws a view that became shown between the listings as not shared, since its facts were not read', async () => {
     await start();
-    const work = services().tree.createFolder({ title: 'Work' });
+    const work = services().tree.createFolder({ titleSource: 'user', title: 'Work' });
     const open = async (url: string) => (await services().browser.openTab({ folderId: work.id, url, createdBy: 'user' })).leafId;
     const first = await open('https://example.com/');
     const late = await open('https://example.org/login');
@@ -265,7 +265,7 @@ describe('browser module in the real module graph', () => {
 
   it('leaves a blank view to the capture: it is not attached for facts and is captured as before', async () => {
     await start();
-    const work = services().tree.createFolder({ title: 'Work' });
+    const work = services().tree.createFolder({ titleSource: 'user', title: 'Work' });
     const blank = (await services().browser.openTab({ folderId: work.id, url: 'about:blank', createdBy: 'user' })).leafId;
     const captured: string[] = [];
     views.visibleViews = async (capture) => {
@@ -280,7 +280,7 @@ describe('browser module in the real module graph', () => {
 
   it('reports the contents id of a tab and the extensions loaded in its service in the tab state', async () => {
     await start();
-    const folder = services().tree.createFolder({ title: 'Work' });
+    const folder = services().tree.createFolder({ titleSource: 'user', title: 'Work' });
     const { leafId } = await services().browser.openTab({ folderId: folder.id, url: 'https://example.com/', createdBy: 'user' });
     views.infos.set(leafId, { ...(views.infos.get(leafId) as TabInfo), contentsId: 42 });
     const state = async () => ((await registry.invoke('browser_tab_state', { leafId }, ui)) as { ok: true; value: Record<string, unknown> }).value;
@@ -308,10 +308,10 @@ describe('browser module in the real module graph', () => {
 
   it('creates a tab leaf from a URL, records it with its service and shows it to the user through the tab state', async () => {
     await start();
-    const folder = services().tree.createFolder({ title: 'Work' });
+    const folder = services().tree.createFolder({ titleSource: 'user', title: 'Work' });
     const { leafId } = await services().browser.openTab({ folderId: folder.id, url: 'https://github.com/acme/app/pull/3', createdBy: 'user' });
     const leaf = services().tree.get(leafId);
-    expect(leaf, 'leaf in the tree').toMatchObject({ kind: 'leaf', surfaceType: 'browser-tab', parentId: folder.id, title: 'github.com' });
+    expect(leaf, 'leaf in the tree').toMatchObject({ kind: 'leaf', surfaceType: 'browser-tab', parentId: folder.id, title: 'github.com', titleSource: 'external' });
     const state = (await registry.invoke('browser_tab_state', { leafId }, ui)) as { ok: true; value: Record<string, unknown> };
     expect(state.value, 'state').toMatchObject({ known: true, service: 'github', mode: 'on-demand', url: 'https://github.com/acme/app/pull/3', object: { kind: 'pull_request', id: 'acme/app#3' } });
     await expect(services().browser.openTab({ folderId: folder.id, url: 'file:///etc/passwd', createdBy: 'user' }), 'file URL').rejects.toThrow('scheme is not allowed');
@@ -320,13 +320,18 @@ describe('browser module in the real module graph', () => {
 
   it('renames the leaf to the page title until the user renames it', async () => {
     await start();
-    const folder = services().tree.createFolder({ title: 'Work' });
+    const folder = services().tree.createFolder({ titleSource: 'user', title: 'Work' });
     const { leafId } = await services().browser.openTab({ folderId: folder.id, url: 'https://github.com/acme/app', createdBy: 'user' });
     views.fire({ type: 'title', leafId, title: 'Sample dashboard' });
     expect(services().tree.get(leafId)?.title, 'the host title follows the page title').toBe('Sample dashboard');
+    expect(services().tree.get(leafId)?.titleSource, 'page title source').toBe('external');
+    const confirmed = await registry.invoke('ui_confirm_titles', { titles: [{ nodeId: leafId, title: 'Sample dashboard' }] }, ui);
+    expect(confirmed.ok, 'page title confirmed').toBe(true);
+    expect(services().tree.get(leafId)?.titleSource, 'confirmation gives user source').toBe('user');
     views.fire({ type: 'title', leafId, title: 'Sample dashboard 2' });
+    expect(services().tree.get(leafId)?.titleSource, 'later page title is external').toBe('external');
     expect(services().tree.get(leafId)?.title, 'a later page title replaces the one the app set').toBe('Sample dashboard 2');
-    services().tree.rename(leafId, 'My tab');
+    services().tree.rename(leafId, 'My tab', 'user');
     views.fire({ type: 'title', leafId, title: 'Another page' });
     expect(services().tree.get(leafId)?.title, 'a title the user chose stays').toBe('My tab');
   });
@@ -334,7 +339,7 @@ describe('browser module in the real module graph', () => {
   it('keeps tabs, numbers and switches after a restart and removes a tab with its leaf', async () => {
     const db = join(dir, 'app.db');
     await start(db);
-    const folder = services().tree.createFolder({ title: 'Work' });
+    const folder = services().tree.createFolder({ titleSource: 'user', title: 'Work' });
     const first = await services().browser.openTab({ folderId: folder.id, url: 'https://example.com/', createdBy: 'user' });
     await registry.invoke('ui_set_observation', { nodeId: first.leafId, mode: 'off' }, ui);
     await modules?.dispose();
@@ -352,7 +357,7 @@ describe('browser module in the real module graph', () => {
 
   it('serves the hosted tools on the agide-browser endpoint only, and the app server does not list them', async () => {
     await start();
-    const folder = services().tree.createFolder({ title: 'Work' });
+    const folder = services().tree.createFolder({ titleSource: 'user', title: 'Work' });
     const browserTools = (await (await connect('s1', folder.id, 'browser')).listTools()).tools.map((tool) => tool.name);
     for (const name of ['navigate', 'computer', 'read_page', 'find', 'get_page_text', 'form_input', 'javascript_tool', 'read_console_messages', 'read_network_requests', 'tabs_context_mcp', 'tabs_create_mcp', 'tabs_close_mcp', 'browser_batch']) {
       expect(browserTools, `${name} on agide-browser`).toContain(name);
@@ -369,11 +374,11 @@ describe('browser module in the real module graph', () => {
 
   it('reads a tab over MCP, labels the content, refuses another folder and a forged leaf, and shows the call in the access log', async () => {
     await start();
-    const mine = services().tree.createFolder({ title: 'Mine' });
-    const theirs = services().tree.createFolder({ title: 'Theirs' });
+    const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
+    const theirs = services().tree.createFolder({ titleSource: 'user', title: 'Theirs' });
     const own = await services().browser.openTab({ folderId: mine.id, url: 'http://127.0.0.1:8123/page', createdBy: 'user' });
     const other = await services().browser.openTab({ folderId: theirs.id, url: 'http://127.0.0.1:8123/other', createdBy: 'user' });
-    const forged = services().tree.createLeaf({ title: 'forged', parentId: mine.id, surfaceType: 'browser-tab', surfaceId: 'forged-surface' });
+    const forged = services().tree.createLeaf({ titleSource: 'user', title: 'forged', parentId: mine.id, surfaceType: 'browser-tab', surfaceId: 'forged-surface' });
     const client = await connect('s1', mine.id, 'browser');
 
     const context = textOf(await client.callTool({ name: 'tabs_context_mcp', arguments: {} }));
@@ -403,7 +408,7 @@ describe('browser module in the real module graph', () => {
 
   it('switches observation off for the user only; the agent cannot call it and its tools and surfaces_observe refuse', async () => {
     await start();
-    const mine = services().tree.createFolder({ title: 'Mine' });
+    const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
     const own = await services().browser.openTab({ folderId: mine.id, url: 'http://127.0.0.1:8123/page', createdBy: 'user' });
     const agent = { kind: 'mcp', sessionId: 's1', folderId: mine.id } as const;
     expect((await registry.invoke('ui_set_observation', { nodeId: own.leafId, mode: 'live' }, agent)).ok, 'agent invoking the UI command').toBe(false);
@@ -421,7 +426,7 @@ describe('browser module in the real module graph', () => {
 
   it('turns a cross-service link event into a tab of the target service next to the source', async () => {
     await start();
-    const mine = services().tree.createFolder({ title: 'Mine' });
+    const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
     const source = await services().browser.openTab({ folderId: mine.id, url: 'https://acme.atlassian.net/browse/ABC-1', createdBy: 'user' });
     views.fire({ type: 'open_tab', leafId: source.leafId, url: 'https://github.com/acme/app/pull/9' });
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -434,9 +439,9 @@ describe('browser module in the real module graph', () => {
 
   it('places the view of a recorded leaf only and refuses a forged one', async () => {
     await start();
-    const mine = services().tree.createFolder({ title: 'Mine' });
+    const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
     const own = await services().browser.openTab({ folderId: mine.id, url: 'about:blank', createdBy: 'user' });
-    const forged = services().tree.createLeaf({ title: 'forged', parentId: mine.id, surfaceType: 'browser-tab', surfaceId: 'forged' });
+    const forged = services().tree.createLeaf({ titleSource: 'user', title: 'forged', parentId: mine.id, surfaceType: 'browser-tab', surfaceId: 'forged' });
     const bounds = { x: 10, y: 20, width: 300, height: 200 };
     expect((await registry.invoke('browser_view_place', { leafId: own.leafId, bounds, visible: true }, ui)).ok, 'recorded leaf').toBe(true);
     expect(views.placed.get(own.leafId), 'placed').toEqual({ bounds, visible: true });
@@ -451,7 +456,7 @@ describe('browser module in the real module graph', () => {
 
   it('answers a permission request through the tab state and lets the agent proceed', async () => {
     await start();
-    const mine = services().tree.createFolder({ title: 'Mine' });
+    const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
     const own = await services().browser.openTab({ folderId: mine.id, url: 'https://example.com/form', createdBy: 'user' });
     const browser = await connect('s1', mine.id, 'browser');
     const click = browser.callTool({ name: 'computer', arguments: { action: 'left_click', tabId: 1, coordinate: [5, 5], action_summary: 'Click Save' } });
@@ -473,7 +478,7 @@ describe('browser module in the real module graph', () => {
 
   it('takes only deny or allow once for the gate question, and keeps the app note apart from the agent summary', async () => {
     await start();
-    const mine = services().tree.createFolder({ title: 'Mine' });
+    const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
     const own = await services().browser.openTab({ folderId: mine.id, url: 'https://example.com/form', createdBy: 'user' });
     views.sensitive.add(own.leafId);
     const browser = await connect('s1', mine.id, 'browser');
@@ -493,7 +498,7 @@ describe('browser module in the real module graph', () => {
 
   it('lets an agent navigate to an https host on the profile network allowlist without asking and asks for any other host', async () => {
     await start();
-    const mine = services().tree.createFolder({ title: 'Mine' });
+    const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
     const own = await services().browser.openTab({ folderId: mine.id, url: 'https://example.com/', createdBy: 'user' });
     const browser = await connect('s1', mine.id, 'browser');
     expect(services().permissions.settings().network.allow, 'default allowlist names the registry').toContain('registry.npmjs.org');
@@ -534,7 +539,7 @@ async function openApprovals(leafId: string): Promise<OpenApproval[]> {
 describe('browser approvals end with the thing they were asked for', () => {
   const askClick = async () => {
     await start();
-    const mine = services().tree.createFolder({ title: 'Mine' });
+    const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
     const own = await services().browser.openTab({ folderId: mine.id, url: 'https://example.com/form', createdBy: 'user' });
     const browser = await connect('s1', mine.id, 'browser');
     const click = browser.callTool({ name: 'computer', arguments: { action: 'left_click', tabId: 1, coordinate: [5, 5] } });
@@ -572,7 +577,7 @@ describe('browser approvals end with the thing they were asked for', () => {
 
   it('gives an agent that has no tab a tab and an inbox item to answer when it navigates to an unlisted origin', async () => {
     await start();
-    const mine = services().tree.createFolder({ title: 'Mine' });
+    const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
     const browser = await connect('s1', mine.id, 'browser');
     const asked = browser.callTool({ name: 'navigate', arguments: { url: 'https://unlisted.example/' } });
     let item = services().inbox.list({ kinds: ['approval'] })[0];
@@ -589,7 +594,7 @@ describe('browser approvals end with the thing they were asked for', () => {
 
   it('asks before an agent opens a tab in the user Chrome', async () => {
     await start();
-    const mine = services().tree.createFolder({ title: 'Mine' });
+    const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
     const own = await services().browser.openTab({ folderId: mine.id, url: 'https://example.com/', createdBy: 'user' });
     const agent = { kind: 'mcp', sessionId: 's1', folderId: mine.id } as const;
     const opened = registry.invoke('browser_open_in_chrome', { nodeId: own.leafId }, agent);
@@ -603,7 +608,7 @@ describe('browser approvals end with the thing they were asked for', () => {
 describe('request policy of tabs an agent drives', () => {
   it('holds agent tabs to the allowlist under srt and leaves user tabs and other providers alone', async () => {
     await start();
-    const mine = services().tree.createFolder({ title: 'Mine' });
+    const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
     const agentTab = await services().browser.openTab({ folderId: mine.id, url: 'about:blank', createdBy: 's1' });
     const userTab = await services().browser.openTab({ folderId: mine.id, url: 'about:blank', createdBy: 'user' });
     expect(views.policy(agentTab.leafId, 'https://exfil.example/x'), 'local provider: no limit').toBe(true);
@@ -632,7 +637,7 @@ describe('denied hosts of the profile', () => {
     await start();
     const profile = services().profile;
     profile.store.updateSettings(profile.id, { permissions: { ...services().permissions.settings(), network: { bashSandbox: true, allow: [], deny: ['private.example.com', '127.0.0.1'] } } });
-    const mine = services().tree.createFolder({ title: 'Mine' });
+    const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
     const browser = await connect('s1', mine.id, 'browser');
     const refusal = 'agents cannot open https://private.example.com: the list "Denied hosts" in the Permissions settings of this profile';
     expect(textOf(await browser.callTool({ name: 'navigate', arguments: { url: 'https://private.example.com/x' } })), 'navigate').toContain(refusal);
@@ -647,7 +652,7 @@ describe('denied hosts of the profile', () => {
 describe('user commands of the tab chrome', () => {
   it('goes to a typed address, refuses a bad one, opens a cross-service address in a new tab and runs history actions', async () => {
     await start();
-    const mine = services().tree.createFolder({ title: 'Mine' });
+    const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
     const first = await registry.invoke('browser_new_tab', { folderId: mine.id, url: 'https://acme.atlassian.net/browse/ABC-1' }, ui);
     const leafId = (first as { ok: true; value: { leafId: string } }).value.leafId;
     expect((await registry.invoke('browser_nav', { leafId, action: 'go', address: 'file:///etc/hosts' }, ui)).ok, 'file address').toBe(false);
@@ -663,12 +668,12 @@ describe('user commands of the tab chrome', () => {
 
   it('records the call of open in Chrome, refuses a forged leaf and keeps clear site data and DevTools for the user', async () => {
     await start();
-    const mine = services().tree.createFolder({ title: 'Mine' });
+    const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
     const own = await services().browser.openTab({ folderId: mine.id, url: 'about:blank', createdBy: 'user' });
     const agent = { kind: 'mcp', sessionId: 's1', folderId: mine.id } as const;
     const empty = await registry.invoke('browser_open_in_chrome', { nodeId: own.leafId }, agent);
     expect(empty.ok, 'an empty tab has nothing to open').toBe(false);
-    const forged = services().tree.createLeaf({ title: 'forged', parentId: mine.id, surfaceType: 'browser-tab', surfaceId: 'forged' });
+    const forged = services().tree.createLeaf({ titleSource: 'user', title: 'forged', parentId: mine.id, surfaceType: 'browser-tab', surfaceId: 'forged' });
     expect((await registry.invoke('browser_open_in_chrome', { nodeId: forged.id }, agent)).ok, 'forged leaf').toBe(false);
     expect((await registry.invoke('browser_clear_site_data', { leafId: own.leafId }, agent)).ok, 'agent clearing site data').toBe(false);
     expect((await registry.invoke('browser_clear_site_data', { leafId: own.leafId }, ui)).ok, 'user clearing site data').toBe(true);
@@ -679,7 +684,7 @@ describe('user commands of the tab chrome', () => {
   it('reads blocked origins from browser-blocked.json and forces observation off for them', async () => {
     writeFileSync(join(dir, 'browser-blocked.json'), JSON.stringify([{ origin: 'bank.example' }]));
     await start();
-    const mine = services().tree.createFolder({ title: 'Mine' });
+    const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
     const tab = await services().browser.openTab({ folderId: mine.id, url: 'https://bank.example/accounts', createdBy: 'user' });
     const state = (await registry.invoke('browser_tab_state', { leafId: tab.leafId }, ui)) as { ok: true; value: { mode: string; blocked: boolean } };
     expect(state.value, 'forced off').toMatchObject({ mode: 'off', blocked: true });
@@ -689,9 +694,27 @@ describe('user commands of the tab chrome', () => {
 });
 
 describe('launch contribution and digest', () => {
+  it('omits the browser grant and digest for an assistant session', async () => {
+    const launch = new LaunchContributors();
+    const configFor = vi.fn(() => { throw new Error('grant must not be read'); });
+    const writeSessionFile = vi.fn();
+    const db = openStore(':memory:');
+    const handle = browserModule.init(
+      { events: createAppEventBus(), commands: new CommandRegistry(), db, dataDir: dir, browserViews: new FakeViews() },
+      { tree: new InMemoryTreeService(), mcp: { configFor } as never, sessions: { subscribe: () => () => undefined } as never,
+        profile: {} as never, permissions: {} as never, inbox: { subscribe: () => () => undefined } as never,
+        launch, registry: { isAssistantSession: () => true } as never },
+    );
+    try {
+      expect(await launch.list()[0]?.contribute({ session: { id: 'assistant' }, writeSessionFile } as never), 'assistant gets no browser contribution').toEqual({});
+      expect(configFor, 'the browser grant is not read').not.toHaveBeenCalled();
+      expect(writeSessionFile, 'no digest is written').not.toHaveBeenCalled();
+    } finally { await handle.dispose?.(); db.close(); }
+  });
+
   it('adds the agide-browser server with a timeout above the approval wait, --no-chrome and a UserPromptSubmit digest hook', async () => {
     const tree = new InMemoryTreeService();
-    const folder = tree.createFolder({ title: 'Work' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'Work' });
     const launch = new LaunchContributors();
     const bus = createAppEventBus();
     const files = new Map<string, string>();
@@ -706,7 +729,7 @@ describe('launch contribution and digest', () => {
         permissions: {} as never,
         inbox: { subscribe: () => () => undefined } as never,
         launch,
-        registry: {} as never,
+        registry: { isAssistantSession: () => false } as never,
       },
     );
     const [contributor] = launch.list();
@@ -747,7 +770,7 @@ describe('launch contribution and digest', () => {
 describe('browser module commands of the tab chrome', () => {
   async function tab(url = 'https://example.com/', service = 'web') {
     await start();
-    const folder = services().tree.createFolder({ title: 'Work' });
+    const folder = services().tree.createFolder({ titleSource: 'user', title: 'Work' });
     const { leafId } = await services().browser.openTab({ folderId: folder.id, url, createdBy: 'user' });
     return { folder, leafId, service };
   }
@@ -857,7 +880,7 @@ describe('browser module commands of the tab chrome', () => {
     writeFileSync(join(dir, 'browser-blocked.json'), JSON.stringify([{ origin: 'bank.example' }]));
     await modules?.dispose();
     await start();
-    const folder = services().tree.createFolder({ title: 'Work' });
+    const folder = services().tree.createFolder({ titleSource: 'user', title: 'Work' });
     const { leafId } = await services().browser.openTab({ folderId: folder.id, url: 'https://bank.example/accounts', createdBy: 'user' });
     const state = (await run('browser_tab_state', { leafId })) as { ok: true; value: { blocked: boolean; mode: string } };
     expect(state.value, 'blocked address forces off').toMatchObject({ blocked: true, mode: 'off' });
@@ -868,7 +891,7 @@ describe('browser module commands of the tab chrome', () => {
     writeFileSync(join(dir, 'browser-blocked.json'), '{"origin":"bank.example"}');
     await modules?.dispose();
     await start();
-    const folder = services().tree.createFolder({ title: 'Work' });
+    const folder = services().tree.createFolder({ titleSource: 'user', title: 'Work' });
     const { leafId } = await services().browser.openTab({ folderId: folder.id, url: 'https://bank.example/accounts', createdBy: 'user' });
     const state = (await run('browser_tab_state', { leafId })) as { ok: true; value: { blocked: boolean; mode: string } };
     expect(state.value, 'invalid file blocks nothing').toMatchObject({ blocked: false, mode: 'on-demand' });
@@ -877,7 +900,7 @@ describe('browser module commands of the tab chrome', () => {
   it('records the page address and title of a navigation and keeps them across a restart, except for an address that is not http', async () => {
     const db = join(dir, 'events.db');
     await start(db);
-    const folder = services().tree.createFolder({ title: 'Work' });
+    const folder = services().tree.createFolder({ titleSource: 'user', title: 'Work' });
     const { leafId } = await services().browser.openTab({ folderId: folder.id, url: 'https://example.com/', createdBy: 'user' });
     views.fire({ type: 'navigated', leafId, url: 'https://example.com/next', title: 'Next', history: { entries: [{ url: 'https://example.com/next', title: 'Next' }], index: 0 } });
     views.fire({ type: 'navigated', leafId, url: 'chrome://settings', title: '' });

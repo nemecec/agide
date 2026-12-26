@@ -9,5 +9,5 @@ describeAskServiceContract('InMemoryAskService', () => {
   const inbox = new InMemoryInboxService(tree);
   const sessions = new ScriptedDeliverySessions();
   const delivery = new InMemoryNoticeDelivery(sessions);
-  return { service: new InMemoryAskService({ inbox, delivery }), inbox, delivery, sessions, folderId: tree.createFolder({ title: 'P' }).id };
+  return { service: new InMemoryAskService({ inbox, delivery }), inbox, delivery, sessions, folderId: tree.createFolder({ titleSource: 'user', title: 'P' }).id };
 });

@@ -84,10 +84,11 @@ export function renewal(input: {
  * swarm agent reaches its swarm's caller, the agents of swarms it started, its siblings only under `messaging: 'swarm'`, and the
  * task sessions it started only under `reach: 'allow'` (0051 section 9.2); any other session reaches the sessions within its
  * folder, the session that started it, the sessions it started and the agents of swarms it started. A reply to a received message
- * is checked apart, by the service. Nobody messages itself.
+ * is checked apart, by the service. Nobody messages itself or an assistant session.
  */
 export function messageRelation(facts: MessageFacts, senderId: SessionId, senderFolder: NodeId, recipientId: SessionId, reach: StartedTaskReach): PeerRelation | undefined {
   if (senderId === recipientId) return undefined;
+  if (facts.isAssistant(recipientId)) return undefined;
   const sender = facts.session(senderId);
   const recipient = facts.session(recipientId);
   if (sender === undefined || recipient === undefined) return undefined;

@@ -10,8 +10,8 @@ import type { AccessActionHandler } from './types';
 function setup() {
   const tree = new InMemoryTreeService();
   const inbox = new InMemoryInboxService(tree);
-  const folder = tree.createFolder({ title: 'P' });
-  const leaf = tree.createLeaf({ title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+  const folder = tree.createFolder({ titleSource: 'user', title: 'P' });
+  const leaf = tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
   const inner = new InMemoryAccessBroker({ inbox, delivery: new InMemoryNoticeDelivery(new ScriptedDeliverySessions()), settings: () => ({ waitSeconds: 0, requestHours: 24 }), sessionTitle: () => 'S', isLive: () => true });
   const { broker, hook } = createAccessTestHook(inner);
   const owner: AccessActionHandler = { action: 'note.read', offered: () => ['once'], detail: () => Promise.resolve({ targetTitle: 'Owner' }), perform: () => Promise.resolve('owner') };

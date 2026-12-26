@@ -11,7 +11,7 @@ import { useTree } from '@headless-tree/react';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { SURFACE_BROWSER_TAB, SURFACE_CLAUDE_SESSION, SURFACE_MOUNT, SURFACE_PROFILE_SETUP } from '../../core/surfaces/types';
-import type { NodeId, TreeNode } from '../../core/tree/types';
+import { TRUSTED_TITLE_SOURCES, type NodeId, type TreeNode } from '../../core/tree/types';
 import { summaryTextOf } from '../../core/summary/summaryText';
 import { createTreeFilter } from './tree/filter/treeFilterStore';
 import { TreeFilterBar } from './tree/filter/TreeFilterBar';
@@ -31,6 +31,9 @@ import { SwarmFolderDecorations } from './tree/SwarmDecorations';
 import { openTasksPane } from './tasks/openTasksPane';
 import { openFolderInbox } from './tree/inboxMenu';
 import { summaryMenuEntries } from './tree/summaryMenu';
+import { sealedFolderOf } from '../../core/tree/sealed';
+import { useAssistant } from './assistant/assistantStore';
+import { assistantMenuEntries } from './tree/assistantMenu';
 import { swarmMenuEntries } from './tree/swarmMenu';
 import { addMenuTypes } from './tree/addMenu';
 import { createSurfaceLeaf } from './tree/createLeaf';
@@ -75,6 +78,7 @@ interface TreePaneProps {
 
 /** Task tree. Every change goes through the command registry; the tree on screen follows `tree.*` events. */
 export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
+  const assistant = useAssistant();
   const index = useMemo(() => indexTree(nodes), [nodes]);
   const mounted = useMounted();
   const [filter] = useState(createTreeFilter);
@@ -88,6 +92,7 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
   }, [filter]);
   const indexRef = useRef<TreeIndex>(index);
   indexRef.current = index;
+  const sealedIn = (id: NodeId): boolean => sealedFolderOf({ get: (nodeId) => indexRef.current.byId.get(nodeId) }, id) !== undefined;
 
   const [surfaceTypes, setSurfaceTypes] = useState<SurfaceTypeInfo[]>([]);
   const [menu, setMenu] = useState<MenuState | null>(null);
@@ -103,21 +108,23 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
       .then((result) => mounted.current && result.ok && setSurfaceTypes(result.value.surfaceTypes));
   }, [mounted]);
 
-  const run = useCallback(async <T,>(command: string, input: unknown): Promise<T | undefined> => {
+  const attempt = useCallback(async <T,>(command: string, input: unknown): Promise<{ value: T } | undefined> => {
     try {
       const result = await api().invoke<T>(command, input);
-      if (!mounted.current) return;
       if (result.ok) {
-        setError(null);
-        return result.value;
+        if (mounted.current) setError(null);
+        return { value: result.value };
       }
-      setError(result.error.message);
+      if (mounted.current) setError(result.error.message);
     } catch (reason) {
       if (mounted.current) setError(reason instanceof Error ? reason.message : 'The command failed.');
     }
     return undefined;
   }, [mounted]);
 
+  const run = useCallback(async <T,>(command: string, input: unknown): Promise<T | undefined> => (await attempt<T>(command, input))?.value, [attempt]);
+
+  const renameStart = useRef<{ id: string | null; title: string | undefined }>({ id: null, title: undefined });
   const tree = useTree<TreeNode>({
     ...expansion,
     rootItemId: ROOT_ID,
@@ -139,18 +146,21 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
       const start = 'insertionIndex' in target ? target.insertionIndex : undefined;
       let offset = 0;
       for (const item of items) {
-        await run('ui_move_node', {
+        const done = await attempt('ui_move_node', {
           nodeId: item.getId(),
           parentId,
           ...(start === undefined ? {} : { index: start + offset }),
         });
+        if (done === undefined) return;
         offset += 1;
       }
       if (parentId !== null) target.item.expand();
     },
     canRename: () => true,
     onRename: (item, value) => {
-      if (value.trim() && value.trim() !== item.getItemName()) {
+      const initial = renameStart.current.title;
+      if (value === initial && value !== item.getItemName()) return;
+      if (value.trim() && (value.trim() !== item.getItemName() || confirmsTitle(item))) {
         void run('ui_rename_node', { nodeId: item.getId(), title: value });
       }
     },
@@ -164,6 +174,9 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
       deferredFocusFeature,
     ],
   });
+
+  const renamingId = tree.getState().renamingItem ?? null;
+  if (renameStart.current.id !== renamingId) renameStart.current = { id: renamingId, title: renamingId === null ? undefined : tree.getItemInstance(renamingId).getItemName() };
 
   /** Opens the rename box of a new node, unless the user has since started another rename or gone to an element outside the tree. */
   const startRenaming = useCallback(
@@ -272,12 +285,25 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
 
   const remove = useCallback(
     async (item: ItemInstance<TreeNode>) => {
-      const prompt = removalPrompt(indexRef.current, item.getId());
+      const prompt = sealedIn(item.getId()) ? undefined : removalPrompt(indexRef.current, item.getId());
       if (prompt !== undefined && !window.confirm(prompt)) return;
       await run('ui_remove_node', { nodeId: item.getId() });
     },
     [run],
   );
+
+  const assistantActions = {
+    startFresh: async () => {
+      const result = await run<{ leafId: string }>('assistant_restart_fresh', {});
+      if (result?.leafId !== undefined) onOpen(result.leafId);
+    },
+    turnOn: async () => {
+      const result = await run<import('../../core/assistant/types').AssistantStateView>('assistant_enable', {});
+      if (result?.state.leafId !== undefined) onOpen(result.state.leafId);
+    },
+    turnOff: () => void run('assistant_disable', {}),
+    remove: () => openDialog({ kind: 'assistant-remove' }),
+  };
 
   const openMenu = (event: MouseEvent, target: ItemInstance<TreeNode> | null) => {
     event.preventDefault();
@@ -309,6 +335,7 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
       entries.push(
         ...swarmMenuEntries(target.getItemData()),
         ...summaryMenuEntries(target.getItemData()),
+        ...(sealedIn(target.getId()) ? assistantMenuEntries(assistant.view, assistantActions) : []),
         ...(target.getItemData().kind === 'folder'
           ? [
               { label: 'Open inbox for this folder', icon: PANE_ICONS.inbox.icon, run: () => void openFolderInbox(target.getId(), target.getItemData().title).then((message) => setError(message ?? null)) },
@@ -374,7 +401,7 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
                 </span>
                 <Icon icon={SURFACE_ICONS[surfaceKindOf(node, item.isExpanded())].icon} size="md" className="tree-icon" />
                 {item.isRenaming() ? (
-                  <input {...item.getRenameInputProps()} className="tree-rename" aria-label="Rename" />
+                  <RenameInput item={item} />
                 ) : (
                   <span className="tree-title">{title}</span>
                 )}
@@ -405,6 +432,18 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
   );
 }
 
+/**
+ * Whether Enter on the unchanged title makes it the user's, so that the assistant reads it (0054 section 6.2). The rename box then
+ * shows the stored title whole: the tree neither escapes nor cuts it, no character of it draws nothing, and it is no wider than the box.
+ */
+function confirmsTitle(item: ItemInstance<TreeNode>): boolean {
+  const { title, titleSource } = item.getItemData();
+  if (TRUSTED_TITLE_SOURCES.includes(titleSource)) return false;
+  if (item.getItemName() !== title) return false;
+  const box = item.getElement()?.querySelector('input.tree-rename');
+  return box != null && box.scrollWidth <= box.clientWidth;
+}
+
 function toggle(item: ItemInstance<TreeNode>): void {
   if (item.isExpanded()) item.collapse();
   else item.expand();
@@ -414,4 +453,9 @@ function typeLabel(types: readonly SurfaceTypeInfo[], id: string): string {
   // A setup step is made by the app, so the catalog of the add menu does not list it.
   if (id === SURFACE_PROFILE_SETUP) return SURFACE_ICONS.setup.label;
   return types.find((type) => type.id === id)?.label ?? id;
+}
+
+function RenameInput({ item }: { item: ItemInstance<TreeNode> }) {
+  const props = item.getRenameInputProps();
+  return <input {...props} className="tree-rename" aria-label="Rename" />;
 }

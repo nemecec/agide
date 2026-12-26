@@ -111,7 +111,7 @@ it('discovers and imports a desktop conversation into a resumable leaf with the 
     createSessionWithLeaf: async input => {
       if (input.kind !== 'adopt') throw new Error('Expected adoption');
       const session = deps.sessions.adopt(input);
-      const leaf = deps.tree.createLeaf({ title: session.title, parentId: session.folderId, surfaceId: session.id, surfaceType: 'claude-session' });
+      const leaf = deps.tree.createLeaf({ titleSource: input.titleSource, title: session.title, parentId: session.folderId, surfaceId: session.id, surfaceType: 'claude-session' });
       return { sessionId: session.id, status: session.status, leafId: leaf.id };
     },
   });
@@ -143,9 +143,10 @@ it('discovers and imports a desktop conversation into a resumable leaf with the 
     for (const value of [source, basename(source), email, organization]) expect(JSON.stringify(events)).not.toContain(value);
     const job = importHistoryPage.parse(await invoke('import_log', {})).rows.find(r => r.sourceSessionId === id)!;
     expect(deps.tree.children(null).filter(n => n.kind === 'folder' && n.title === 'From desktop')).toHaveLength(1);
+    expect(deps.tree.children(null).find(n => n.title === 'From desktop')?.titleSource, 'import folder source').toBe('external');
     expect(job).toMatchObject({ state: 'imported', sourceFolder: source, sourceEmail: email, sourceCwd: cwd, sourceTitle: 'Desk conversation' });
     expect(deps.sessions.get(job.newSessionId)).toMatchObject({ cwd, title: 'Desk conversation', status: 'exited', forkFrom: id, importId: job.importId });
-    expect(deps.tree.get(job.resultLeafId!)).toMatchObject({ kind: 'leaf', surfaceId: job.newSessionId });
+    expect(deps.tree.get(job.resultLeafId!)).toMatchObject({ kind: 'leaf', surfaceId: job.newSessionId, titleSource: 'external' });
     const copy = join(home, '.claude', 'projects', projectFolderOf(cwd), id + '.jsonl');
     expect(deps.refs.scanTranscript).toHaveBeenCalledWith(job.newSessionId, copy, { anchor: join(home, '.claude'), startedByTask: false, jiraProjectKeys: [] });
     expect(readFileSync(copy, 'utf8')).toBe(conversation);
@@ -491,4 +492,15 @@ it('refuses a queued directory inside the app data for a local target before cop
     expect(f.sources.fs.copyExclusive).not.toHaveBeenCalled();
     expect(f.deps.createSessionWithLeaf).not.toHaveBeenCalled();
   } finally { off(); await handle.dispose?.(); log.close(); }
+});
+
+it('refuses a sealed destination before queuing an import', async () => {
+  const f = await rig();
+  const folder = f.deps.tree.createFolder({ title: 'Assistant', titleSource: 'app', sealedBy: 'assistant' });
+  const handle = imports.init(f.ctx, f.deps);
+  try {
+    const result = await f.commands.invoke('import_run', { targetProfileId: f.deps.profile.id, mode: 'fork', folderId: folder.id, items: [{ sourceId: 'source', sessionId: randomUUID() }] }, ui);
+    expect(result, 'seal refusal names the destination problem').toMatchObject({ ok: false, error: { code: 'invalid_input', details: { reason: 'invalid_folder' }, message: expect.stringContaining('sealed folder') } });
+    expect(f.deps.createSessionWithLeaf, 'no session created').not.toHaveBeenCalled();
+  } finally { await handle.dispose?.(); }
 });

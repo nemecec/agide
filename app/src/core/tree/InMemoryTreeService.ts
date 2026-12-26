@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { notBuilt } from '../commands/notBuilt';
+import { requireOpen, requireMovable, sealedHandle } from './sealed';
 import type { Unsubscribe } from '../events/EventBus';
 import {
   TreeError,
-  titleSourceOf,
   type CreateFolderInput,
   type CreateLeafInput,
   type FolderNode,
@@ -48,20 +47,31 @@ export class InMemoryTreeService implements TreeService {
   }
 
   createFolder(input: CreateFolderInput): FolderNode {
+    return this.createFolderThrough(input);
+  }
+
+  private createFolderThrough(input: CreateFolderInput, through?: NodeId): FolderNode {
     const parentId = input.parentId ?? null;
+    if (input.sealedBy && parentId !== null) throw new TreeError('sealed', 'a sealed folder must be at the top level');
     this.requireFolderParent(parentId);
-    const node: FolderNode = { kind: 'folder', id: this.newId(), parentId, title: validTitle(input.title), titleSource: titleSourceOf(input.titleSource), order: 0 };
+    requireOpen(this, parentId, through);
+    const node: FolderNode = { kind: 'folder', id: this.newId(), parentId, title: validTitle(input.title), titleSource: input.titleSource, order: 0, ...(input.sealedBy ? { sealedBy: input.sealedBy } : {}) };
     return this.insert(node, input.index);
   }
 
   createLeaf(input: CreateLeafInput): LeafNode {
+    return this.createLeafThrough(input);
+  }
+
+  private createLeafThrough(input: CreateLeafInput, through?: NodeId): LeafNode {
     this.requireFolderParent(input.parentId);
+    requireOpen(this, input.parentId, through);
     const node: LeafNode = {
       kind: 'leaf',
       id: this.newId(),
       parentId: input.parentId,
       title: validTitle(input.title),
-      titleSource: titleSourceOf(input.titleSource),
+      titleSource: input.titleSource,
       order: 0,
       surfaceType: input.surfaceType,
       surfaceId: input.surfaceId,
@@ -70,8 +80,13 @@ export class InMemoryTreeService implements TreeService {
   }
 
   move(id: NodeId, to: MoveInput): TreeNode {
+    return this.moveThrough(id, to);
+  }
+
+  private moveThrough(id: NodeId, to: MoveInput, through?: NodeId): TreeNode {
     const node = this.require(id);
     this.requireFolderParent(to.parentId);
+    requireMovable(this, node, to.parentId, through);
     if (to.parentId !== null && this.isWithin(to.parentId, id)) {
       throw new TreeError('cycle', `cannot move ${id} into itself or its descendant ${to.parentId}`);
     }
@@ -83,16 +98,21 @@ export class InMemoryTreeService implements TreeService {
     return moved;
   }
 
-  rename(id: NodeId, title: string, titleSource?: TitleSource): TreeNode {
+  rename(id: NodeId, title: string, titleSource: TitleSource): TreeNode {
     const node = this.require(id);
-    const renamed: TreeNode = { ...node, title: validTitle(title), titleSource: titleSourceOf(titleSource) };
+    const renamed: TreeNode = { ...node, title: validTitle(title), titleSource: titleSource };
     this.nodes.set(id, renamed);
     this.emit({ type: 'tree.node_renamed', node: renamed, previousTitle: node.title });
     return renamed;
   }
 
   remove(id: NodeId): TreeNode[] {
+    return this.removeThrough(id);
+  }
+
+  private removeThrough(id: NodeId, through?: NodeId): TreeNode[] {
     const root = this.require(id);
+    requireOpen(this, id, through);
     const removed = [root, ...this.descendants(id)];
     for (const node of removed) this.nodes.delete(node.id);
     this.renumber(root.parentId);
@@ -109,8 +129,17 @@ export class InMemoryTreeService implements TreeService {
     return false;
   }
 
-  seal(_folderId: NodeId, _owner: 'assistant'): SealedTree {
-    return notBuilt('TreeService.seal');
+  seal(folderId: NodeId, owner: 'assistant'): SealedTree {
+    const folder = this.require(folderId);
+    if (folder.kind !== 'folder' || folder.parentId !== null) throw new TreeError('not_found', 'no top-level folder');
+    this.nodes.set(folderId, { ...folder, sealedBy: owner });
+    return sealedHandle(this, folderId, {
+      createFolder: (input) => this.createFolderThrough(input, folderId),
+      createLeaf: (input) => this.createLeafThrough(input, folderId),
+      move: (id, to) => this.moveThrough(id, to, folderId),
+      remove: (id) => this.removeThrough(id, folderId),
+      unseal: () => { const { sealedBy: _sealedBy, ...open } = this.require(folderId); this.nodes.set(folderId, open); },
+    });
   }
 
   subscribe(listener: (event: TreeEvent) => void): Unsubscribe {

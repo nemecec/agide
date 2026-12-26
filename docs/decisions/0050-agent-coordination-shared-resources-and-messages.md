@@ -273,6 +273,8 @@ Rules:
 
 #### 5.5 Messages
 
+Messages from any session to the profile's personal assistant are refused, including replies, swarm addresses and deliveries with a reach grant (0054 section 3.11).
+
 ```ts
 export type MessageAddress =
   | { readonly session: SessionId }

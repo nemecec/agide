@@ -120,6 +120,7 @@ export class InMemoryMessageService implements MessageService {
     const sender = this.senderOf(senderId);
     const recipient = this.deps.facts.session(recipientId);
     if (recipient === undefined) throw new CoordError('not_found', 'the recipient is gone');
+    if (this.deps.facts.isAssistant(recipientId)) throw new CoordError('refused', 'that session takes no messages');
     this.prune();
     const stored = this.messages.find((record) => record.messageId === message.messageId);
     if (stored !== undefined && stored.fromSessionId !== senderId) throw new CoordError('refused', 'that message belongs to another sender');

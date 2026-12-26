@@ -65,7 +65,7 @@ describe('SetupService at start', () => {
 
   it('puts the new folder before the folders that exist', async () => {
     const rig = new SetupRig();
-    rig.tree.createFolder({ title: 'Existing' });
+    rig.tree.createFolder({ titleSource: 'user', title: 'Existing' });
     await rig.start();
     expect(rig.folderTitles(), 'setup folder first').toEqual(['Set up Work', 'Existing']);
   });
@@ -336,7 +336,7 @@ describe('the login terminal', () => {
     const status = service.status();
     const result = await service.loginStart();
     const create = rig.invoked.find((call) => call.id === 'session_create');
-    expect(create?.input, 'session in the setup folder, in the login directory').toEqual({ folderId: status.folderId, cwd: '/cwd', title: 'Claude login' });
+    expect(create?.input, 'session in the setup folder, in the login directory').toEqual({ folderId: status.folderId, cwd: '/cwd', title: 'Claude login', titleSource: 'app' });
     expect(result.reused, 'a new session').toBe(false);
     const after = rig.invoked.filter((call) => call.id === 'ui_focus_node' || call.id === 'ui_open_to_side').slice(-2);
     expect(after, 'step leaf in front, terminal beside it').toEqual([
@@ -359,8 +359,8 @@ describe('the login terminal', () => {
     const service = await rig.start();
     const { folderId } = service.status();
     const agent = await rig.sessions.create({ folderId: folderId!, cwd: '/work', title: 'Agent' });
-    rig.tree.createLeaf({ title: 'Agent', parentId: folderId!, surfaceType: SURFACE_CLAUDE_SESSION, surfaceId: agent.id });
-    await rig.sessions.create({ folderId: rig.tree.createFolder({ title: 'Project' }).id, cwd: '/cwd', title: 'Agent in the login directory' });
+    rig.tree.createLeaf({ titleSource: 'user', title: 'Agent', parentId: folderId!, surfaceType: SURFACE_CLAUDE_SESSION, surfaceId: agent.id });
+    await rig.sessions.create({ folderId: rig.tree.createFolder({ titleSource: 'user', title: 'Project' }).id, cwd: '/cwd', title: 'Agent in the login directory' });
     expect(rig.timers.pending.size, 'neither its session nor one in the login directory of another folder starts a poll of the login').toBe(0);
     const started = await service.loginStart();
     expect([started.reused, started.sessionId === agent.id], 'a login terminal is started beside the agent').toEqual([false, false]);
@@ -840,11 +840,11 @@ describe('dispose while work is in flight', () => {
 describe('the folder of the setup', () => {
   const seededAt = '2026-12-01T00:00:00.000Z';
   const createdIn = (rig: SetupRig): unknown => (rig.invoked.find((call) => call.id === 'session_create')?.input as { folderId?: string } | undefined)?.folderId;
-  const addLeaf = (rig: SetupRig, parentId: string | null, step: StepId): string => rig.tree.createLeaf({ title: step, parentId, surfaceType: SURFACE_PROFILE_SETUP, surfaceId: step }).id;
+  const addLeaf = (rig: SetupRig, parentId: string | null, step: StepId): string => rig.tree.createLeaf({ titleSource: 'user', title: step, parentId, surfaceType: SURFACE_PROFILE_SETUP, surfaceId: step }).id;
 
   /** A folder at the top level that its own agent gives the title of the setup folder, through the command the agent has. */
   const lookalike = async (rig: SetupRig): Promise<string> => {
-    const { id } = rig.tree.createFolder({ title: 'Project', index: 0 });
+    const { id } = rig.tree.createFolder({ titleSource: 'user', title: 'Project', index: 0 });
     const registry = new CommandRegistry();
     registerTreeCommands(registry, { tree: rig.tree, events: createAppEventBus() });
     const renamed = await registry.invoke('ui_rename_node', { nodeId: id, title: 'Set up Work' }, { kind: 'mcp', sessionId: 's1', folderId: id });
@@ -896,8 +896,8 @@ describe('the folder of the setup', () => {
     const first = await rig.start();
     const folderId = first.status().folderId!;
     for (const leaf of rig.tree.children(folderId)) rig.tree.remove(leaf.id);
-    rig.tree.rename(folderId, 'My setup');
-    rig.tree.move(folderId, { parentId: rig.tree.createFolder({ title: 'Archive' }).id });
+    rig.tree.rename(folderId, 'My setup', 'user');
+    rig.tree.move(folderId, { parentId: rig.tree.createFolder({ titleSource: 'user', title: 'Archive' }).id });
     expect(first.status().folderId, 'found in the same run').toBe(folderId);
     first.dispose();
     const second = await rig.start();
@@ -925,7 +925,7 @@ describe('the folder of the setup', () => {
     const rig = new SetupRig();
     const service = await rig.start();
     const { folderId, steps } = service.status();
-    const project = rig.tree.createFolder({ title: 'Project', index: 0 }).id;
+    const project = rig.tree.createFolder({ titleSource: 'user', title: 'Project', index: 0 }).id;
     rig.tree.move(steps[4]!.leafId!, { parentId: project });
     await service.loginStart();
     expect(createdIn(rig), 'the login session goes into the setup folder').toBe(folderId);
@@ -945,7 +945,7 @@ describe('the folder of the setup', () => {
     const service = await rig.start();
     const { folderId, steps } = service.status();
     const leafId = steps[0]!.leafId!;
-    rig.tree.move(leafId, { parentId: rig.tree.createFolder({ title: 'Project', index: 0 }).id });
+    rig.tree.move(leafId, { parentId: rig.tree.createFolder({ titleSource: 'user', title: 'Project', index: 0 }).id });
     await act(service);
     expect(rig.tree.list().filter((node) => node.kind === 'leaf' && node.surfaceId === 'login').map((node) => node.id), 'one login leaf, the one that the reminder links').toEqual([leafId]);
     expect(rig.tree.children(folderId!)[0]?.id, 'it is the first leaf of the setup folder').toBe(leafId);
@@ -955,7 +955,7 @@ describe('the folder of the setup', () => {
   it('keeps the reminder of a step whose leaf it holds when another leaf of the step is deleted', async () => {
     const rig = new SetupRig();
     const service = await rig.start();
-    const project = rig.tree.createFolder({ title: 'Project' }).id;
+    const project = rig.tree.createFolder({ titleSource: 'user', title: 'Project' }).id;
     for (const step of ['login', 'git'] as const) addLeaf(rig, project, step);
     const open = rig.openMessages();
     rig.tree.remove(project);
@@ -966,7 +966,7 @@ describe('the folder of the setup', () => {
 
   it('is, in a profile without a recorded folder, the one that holds the step leaves, whatever its title and place', async () => {
     const rig = new SetupRig({ state: { seededAt } });
-    const folderId = rig.tree.createFolder({ title: 'Renamed', parentId: rig.tree.createFolder({ title: 'Archive' }).id }).id;
+    const folderId = rig.tree.createFolder({ titleSource: 'user', title: 'Renamed', parentId: rig.tree.createFolder({ titleSource: 'user', title: 'Archive' }).id }).id;
     const leaves = STEP_IDS.map((step) => addLeaf(rig, folderId, step));
     rig.tree.move(leaves[4]!, { parentId: null });
     const first = await rig.start();
@@ -978,7 +978,7 @@ describe('the folder of the setup', () => {
 
   it('is not a folder of an agent once the user has removed the step leaf that lay there', async () => {
     const rig = new SetupRig({ state: { seededAt } });
-    const project = rig.tree.createFolder({ title: 'Project' }).id;
+    const project = rig.tree.createFolder({ titleSource: 'user', title: 'Project' }).id;
     const leaf = addLeaf(rig, project, 'login');
     const first = await rig.start();
     expect(first.status().folderId, 'the folder counts while it holds the leaf').toBe(project);
@@ -998,7 +998,7 @@ describe('the folder of the setup', () => {
     const first = await rig.start();
     const earlier = first.status().folderId!;
     const leaves = first.status().steps.map((step) => step.leafId);
-    const project = rig.tree.createFolder({ title: 'Project' }).id;
+    const project = rig.tree.createFolder({ titleSource: 'user', title: 'Project' }).id;
     rig.tree.move(leaves[1]!, { parentId: project });
     rig.tree.move(leaves[4]!, { parentId: null });
     first.dispose();
@@ -1017,7 +1017,7 @@ describe('the folder of the setup', () => {
   it('is, in a profile without a recorded folder, a new one when no single folder holds step leaves', async () => {
     for (const parents of [0, 2]) {
       const rig = new SetupRig({ state: { seededAt } });
-      const folders = ['Set up Work', 'Project'].map((title) => rig.tree.createFolder({ title }).id);
+      const folders = ['Set up Work', 'Project'].map((title) => rig.tree.createFolder({ titleSource: 'user', title }).id);
       for (const folderId of folders.slice(0, parents)) addLeaf(rig, folderId, 'login');
       const service = await rig.start();
       expect([service.status().folderId, rig.state.read()], `no folder is taken with leaves in ${parents} folders`).toEqual([undefined, { seededAt }]);
@@ -1071,5 +1071,12 @@ describe('the folder of the setup', () => {
     await third.loginStart();
     expect(createdIn(rig), 'the login terminal goes into the folder made last').toBe(made);
     expect(rig.folderTitles(), 'no other folder is made').toEqual(['Set up Work']);
+  });
+
+  it('has a title of the app, and so have the leaves of its steps', async () => {
+    const rig = new SetupRig();
+    const { folderId } = (await rig.start()).status();
+    const nodes = [rig.tree.get(folderId!)!, ...rig.tree.children(folderId!)];
+    expect(nodes.map((node) => node.titleSource), 'the source of the titles of the folder and its leaves').toEqual(nodes.map(() => 'app'));
   });
 });

@@ -1,3 +1,4 @@
+import type { ToolSet } from '../commands/types';
 import type { Unsubscribe } from '../events/EventBus';
 import type { PermissionMode, SessionId } from '../session/types';
 import type { NodeId } from '../tree/types';
@@ -33,6 +34,7 @@ export type SwarmCaller =
   | { readonly kind: 'ui' }
   | {
       readonly kind: 'session';
+      readonly toolSet?: ToolSet;
       readonly sessionId: SessionId;
       readonly folderId: NodeId;
       readonly depth: number;

@@ -1,3 +1,6 @@
+import type { SealedTree } from '../tree/types';
+import { newNoteTitle } from './noteTitle';
+import type { TitleSource } from '../tree/types';
 import { randomUUID } from 'node:crypto';
 import type { Unsubscribe } from '../events/EventBus';
 import { TreeError, type NodeId, type TreeService } from '../tree/types';
@@ -18,7 +21,6 @@ import {
   NOTE_READ_DEFAULT_CHARS,
   NOTE_READ_MAX_CHARS,
   NOTE_TITLE_MAX,
-  NOTE_UNTITLED,
   NoteError,
   SNIPPET_END,
   SNIPPET_START,
@@ -112,6 +114,7 @@ interface Copy extends RecoveryCopy {
 
 /** The fields of a new note. `observe` and `agentWrites` default to the settings; only a restored note gives its own. */
 interface InsertInput {
+  readonly titleSource?: TitleSource | undefined;
   readonly parentId: NodeId | null;
   readonly title?: string | undefined;
   readonly format?: NoteFormat | undefined;
@@ -164,7 +167,7 @@ export class InMemoryNoteService implements NoteService {
 
   // Creating and reading
 
-  create(input: CreateNoteInput, caller: NoteCaller): Note {
+  create(input: CreateNoteInput, caller: NoteCaller, sealed?: SealedTree): Note {
     const folder = this.tree.get(input.folderId);
     if (!folder) throw new NoteError('not_found', `no folder ${input.folderId}`);
     if (folder.kind !== 'folder') throw new NoteError('invalid_input', `${input.folderId} is not a folder`);
@@ -173,8 +176,8 @@ export class InMemoryNoteService implements NoteService {
       if ((input.body ?? '').length > NOTE_AGENT_TEXT_MAX) throw new NoteError('invalid_input', `an agent's note body has at most ${String(NOTE_AGENT_TEXT_MAX)} characters`);
       this.checkRate(this.creates, caller.sessionId, NOTE_CREATES_PER_WINDOW, 'new notes');
     }
-    const fields = { parentId: input.folderId, title: input.title, format: input.format, body: input.body, index: input.index };
-    return this.view(this.insert(fields, caller.kind === 'agent' ? { kind: 'agent', sessionId: caller.sessionId } : { kind: 'user' }));
+    const fields = { parentId: input.folderId, title: input.title, titleSource: input.titleSource, format: input.format, body: input.body, index: input.index };
+    return this.view(this.insert(fields, caller.kind === 'agent' ? { kind: 'agent', sessionId: caller.sessionId } : { kind: 'user' }, sealed));
   }
 
   get(id: string): Note | undefined {
@@ -349,7 +352,7 @@ export class InMemoryNoteService implements NoteService {
     if (!copy || copy.expiresAt <= this.now().toISOString()) throw new NoteError('not_found', `no recoverable note ${recoveryId}`);
     const found = copy.ancestors.findIndex((id) => this.tree.get(id)?.kind === 'folder');
     const folderId = found === -1 ? null : (copy.ancestors[found] as NodeId);
-    const row = this.insert({ parentId: folderId, title: copy.title, format: copy.format, body: copy.text, observe: copy.observe, agentWrites: copy.agentWrites }, { kind: 'user' });
+    const row = this.insert({ parentId: folderId, title: copy.title, titleSource: 'unknown', format: copy.format, body: copy.text, observe: copy.observe, agentWrites: copy.agentWrites }, { kind: 'user' });
     this.copies.delete(recoveryId);
     return { note: this.view(row), folderId, placement: found === 0 || copy.ancestors.length === 0 ? 'stored' : found === -1 ? 'top' : 'ancestor' };
   }
@@ -509,16 +512,16 @@ export class InMemoryNoteService implements NoteService {
 
   // Helpers
 
-  private insert(input: InsertInput, author: NoteAuthor): Row {
+  private insert(input: InsertInput, author: NoteAuthor, sealed?: SealedTree): Row {
     const body = input.body ?? '';
     if (body.length > NOTE_BODY_MAX) throw new NoteError('invalid_input', `a note has at most ${String(NOTE_BODY_MAX)} characters`);
     const format = input.format ?? 'markdown';
     const heading = format === 'markdown' ? titleFromFacts(this.extract(body)) : undefined;
-    const title = (input.title?.trim() || heading || NOTE_UNTITLED).slice(0, NOTE_TITLE_MAX);
+    const { title, titleSource } = newNoteTitle(input, heading, author);
     const id = this.newId();
     let nodeId: NodeId;
     try {
-      nodeId = this.tree.createLeaf({ title, parentId: input.parentId, surfaceType: SURFACE_NOTE, surfaceId: id, ...(input.index === undefined ? {} : { index: input.index }) }).id;
+      nodeId = (sealed ?? this.tree).createLeaf({ title, titleSource, parentId: input.parentId, surfaceType: SURFACE_NOTE, surfaceId: id, ...(input.index === undefined ? {} : { index: input.index }) }).id;
     } catch (error) {
       if (error instanceof TreeError) throw new NoteError(error.code === 'not_found' ? 'not_found' : 'invalid_input', error.message);
       throw error;
@@ -703,7 +706,7 @@ export class InMemoryNoteService implements NoteService {
     const after = row.format === 'markdown' ? titleFromFacts(this.extract(text)) : undefined;
     if (after !== undefined && after !== before && after !== row.title) {
       row.title = after;
-      this.tree.rename(row.nodeId, after);
+      this.tree.rename(row.nodeId, after, 'external');
     }
     this.suggestIfLong(row);
   }

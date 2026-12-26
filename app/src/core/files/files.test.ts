@@ -12,7 +12,7 @@ import type { FileRootRef } from './types';
 
 function harness(): FileHarness {
   const tree = new InMemoryTreeService();
-  const folder = tree.createFolder({ title: 'Home' });
+  const folder = tree.createFolder({ titleSource: 'user', title: 'Home' });
   const fs = new InMemoryMountFs();
   fs.dir('/home/ann/.agide');
   const mounts = new InMemoryMountService({

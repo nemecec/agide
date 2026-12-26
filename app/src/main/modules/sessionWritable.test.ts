@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -52,7 +52,10 @@ const stop = async (): Promise<void> => {
 const forgetRows = (paths: readonly string[]): void => {
   const db = openStore(dbPath());
   try {
-    for (const path of paths) db.prepare('DELETE FROM agent_writable_directories WHERE path = ?').run(path);
+    for (const path of paths) {
+      db.prepare('DELETE FROM agent_writable_directories WHERE path = ?').run(path);
+      db.prepare('DELETE FROM agent_writable_adders WHERE path = ?').run(path);
+    }
   } finally {
     db.close();
   }
@@ -144,7 +147,7 @@ describe('the session module and the registry of agent-writable directories', ()
     makeProfile();
     mkdirSync(join(work, 'bin'));
     process.env['AGIDE_SRT_BIN'] = writeFakeSrt(join(work, 'bin'));
-    await sessionInFolder(await withProfile());
+    const sessionId = await sessionInFolder(await withProfile());
     await stop();
     earlierTableVersion();
     useProvider('srt');
@@ -152,6 +155,10 @@ describe('the session module and the registry of agent-writable directories', ()
     await stop();
     expect([refused.ok, refused.reason], 'the stored session was added although the table was there, and the status names the cause').toEqual([false, 'The sandbox runtime (srt) lies in a directory that an earlier agent launch made writable (such as the home directory)']);
     expect(rows(), 'the row').toContain(work);
+    const stored = openStore(dbPath());
+    try {
+      expect(new AgentWritableStore(stored).adders(), 'the stored add records its session').toContainEqual({ path: work, adder: sessionId });
+    } finally { stored.close(); }
     forgetRows([work]);
     expect(await srtCheck(await withProfile()), 'a later start adds nothing: the forgotten row stays forgotten and srt is usable').toEqual({ ok: true });
     await stop();
@@ -278,6 +285,25 @@ describe('the session module and the registry of agent-writable directories', ()
     } finally {
       profile.id = 'default';
     }
+  });
+
+  it('uses assistant identity when refusing a planted worktree link', async () => {
+    makeProfile(); useProvider('srt');
+    mkdirSync(join(dir, 'bin'));
+    process.env['AGIDE_SRT_BIN'] = writeFakeSrt(join(dir, 'bin'));
+    await withProfile(); await stop();
+    const target = join(work, 'assistant'); const planted = join(work, 'agent');
+    mkdirSync(target); symlinkSync(target, planted);
+    const db = openStore(dbPath());
+    try {
+      db.prepare('INSERT INTO assistant_sessions (session_id, folder_id, started_at) VALUES (?, ?, ?)').run('assistant', 'fixture-folder', new Date().toISOString());
+      new AgentWritableStore(db).record([target, planted], [{ path: target, adder: 'assistant' }, { path: planted, adder: 'agent' }]);
+    } finally { db.close(); }
+    const running = await withProfile();
+    const folder = await running.commands.invoke('ui_create_folder', { title: 'Link check' }, ui);
+    if (!folder.ok) throw new Error(folder.error.message);
+    const result = await running.commands.invoke('session_create', { folderId: (folder.value as { id: string }).id, cwd: planted }, ui);
+    expect(result.ok ? '' : result.error.message, 'the session registry excludes assistant-only link destinations').toContain('goes through a link that an agent could have made');
   });
 
   it('keeps the working directory of an srt session recorded at its launch across a restart', async () => {

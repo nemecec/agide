@@ -274,6 +274,7 @@ describe('SqliteMessageService', () => {
       const clock = new FakeClock();
       const world = new FakeCoordWorld(clock);
       const facts: MessageFacts = {
+        isAssistant: () => false,
         session: (sessionId) => {
           if (failing) throw new Error('the tree cannot be read');
           return world.session(sessionId);

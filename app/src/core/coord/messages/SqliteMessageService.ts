@@ -117,6 +117,7 @@ export class SqliteMessageService implements MessageService {
   deliverGranted(senderId: SessionId, recipientId: SessionId, message: GrantedMessage): GrantedOutcome {
     const sender = this.senderOf(senderId);
     if (this.deps.facts.session(recipientId) === undefined) throw new CoordError('not_found', 'the recipient is gone');
+    if (this.deps.facts.isAssistant(recipientId)) throw new CoordError('refused', 'that session takes no messages');
     this.prune();
     const stored = this.db.prepare('SELECT from_session_id FROM coord_messages WHERE id = ?').get(message.messageId) as { from_session_id: string } | undefined;
     if (stored !== undefined && stored.from_session_id !== senderId) throw new CoordError('refused', 'that message belongs to another sender');

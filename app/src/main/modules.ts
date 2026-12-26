@@ -133,7 +133,7 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
     startedByTask: (id): boolean => tasks.startedBy(id) !== undefined,
   });
   const tasks = keep(tasksModule.init(ctx, { tree, sessions, profile, permissions, inbox, browser, launch, agents, labels: refs.service }));
-  const swarm = keep(swarmModule.init(ctx, { tree, sessions, profile, permissions, inbox, agents, tasks, launch, streams, mcp }));
+  const swarm = keep(swarmModule.init(ctx, { tree, sessions, profile, permissions, inbox, agents, tasks, launch, streams, mcp, registry }));
   const coord = keep(coordModule.init(ctx, { tree, profile, sessions, inbox, mcp, delivery, agents, swarm, tasks, launch, access, registry }));
   const review = keep(reviewModule.init(ctx, { tree, sessions, profile, inbox, mcp, swarm, coord, writable: sessionHandle.writable }));
   const notes = keep(notesModule.init(ctx, { tree, profile, inbox, access, mcp, browser, sessions, removal }));

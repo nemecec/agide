@@ -229,7 +229,7 @@ export function init(
     const host = url === 'about:blank' ? undefined : new URL(url).hostname;
     const service = host === undefined ? 'web' : (serviceForHost(host) ?? 'web');
     const surfaceId = randomUUID();
-    const leaf = tree.createLeaf({ title: host ?? 'New tab', parentId: input.folderId, surfaceType: SURFACE_BROWSER_TAB, surfaceId });
+    const leaf = tree.createLeaf({ title: host ?? 'New tab', titleSource: 'external', parentId: input.folderId, surfaceType: SURFACE_BROWSER_TAB, surfaceId });
     appTitles.set(leaf.id, host ?? 'New tab');
     const record = catalog.add({ leafId: leaf.id, surfaceId, service, url, title: host ?? 'New tab', observe: 'on-demand', createdBy: input.createdBy, ...{} });
     observation.register(surfaceId, service);
@@ -333,7 +333,7 @@ export function init(
     const record = catalog.get(leafId);
     const known = appTitles.get(leafId) ?? (record === undefined ? undefined : hostOf(record.state.url));
     if (node.title !== known && node.title !== 'New tab') return;
-    tree.rename(leafId, title);
+    tree.rename(leafId, title, 'external');
     appTitles.set(leafId, title);
   };
 
@@ -431,6 +431,7 @@ export function init(
   const unregisterLaunch = deps.launch.register({
     id: 'browser',
     async contribute(context) {
+      if (deps.registry.isAssistantSession(context.session.id)) return {};
       let headers: { Authorization: string } | undefined;
       try {
         headers = deps.mcp.configFor(context.session.id).mcpServers.app.headers;

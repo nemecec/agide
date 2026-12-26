@@ -42,7 +42,7 @@ let rig: Rig;
 function build(options: { failWatch?: boolean } = {}): Rig {
   const db = openStore(':memory:');
   const tree = new SqliteTreeService(db);
-  const folder = tree.createFolder({ title: 'Home' });
+  const folder = tree.createFolder({ titleSource: 'user', title: 'Home' });
   const fs = new InMemoryMountFs();
   const settings: { -readonly [K in keyof MountSettings]: MountSettings[K] } = { ...DEFAULT_NOTES_SETTINGS.mounts };
   const cache = new ListingCache();

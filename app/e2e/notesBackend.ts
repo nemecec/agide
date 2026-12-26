@@ -215,8 +215,8 @@ export function createNotesBackend(): NotesBackend {
       if (command === 'ui_create_folder') {
         const folder = node as TreeNode;
         treeIds.push(folder.id);
-        tree.createFolder({ title: folder.title, parentId: folder.parentId });
-      } else if (command === 'ui_rename_node') tree.rename(String(input['nodeId']), String(input['title']));
+        tree.createFolder({ titleSource: 'user', title: folder.title, parentId: folder.parentId });
+      } else if (command === 'ui_rename_node') tree.rename(String(input['nodeId']), String(input['title']), 'user');
       else if (command === 'ui_remove_node') tree.remove(String(input['nodeId']));
     } catch {
       // A node the mirror does not hold (created by the app itself) needs no copy.

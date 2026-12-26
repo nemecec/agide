@@ -1,8 +1,11 @@
+import { HIDDEN } from '../summary/summaryText';
+import type { AdderRow } from './agentWritable';
 import { databaseFile, migrate, type Database, type Migration } from '../store/Store';
 
 export const AGENT_WRITABLE_MODULE = 'agent_writable';
 
 const TABLE = 'agent_writable_directories';
+const ADDERS = 'agent_writable_adders';
 
 const CREATE_TABLE = `
 CREATE TABLE IF NOT EXISTS ${TABLE} (
@@ -29,7 +32,7 @@ export const agentWritableMigrations: readonly Migration[] = [
 const shellWord = (text: string): string => `'${text.replace(/'/g, "'\\''")}'`;
 
 /** A text in single quotes for SQL. */
-const sqlText = (text: string): string => `'${text.replace(/'/g, "''")}'`;
+const sqlText = (text: string): string => HIDDEN.test(text) ? `CAST(X'${Buffer.from(text).toString('hex')}' AS TEXT)` : `'${text.replace(/'/g, "''")}'`;
 
 function tableExists(db: Database): boolean {
   try {
@@ -40,7 +43,7 @@ function tableExists(db: Database): boolean {
 }
 
 /**
- * The directories of `AgentWritableRegistry` in the profile database, so the set survives a closed session, a changed
+ * The directories and adders of `AgentWritableRegistry` in the profile database, so the set survives a closed session, a changed
  * option and a restart: what an agent planted in a directory stays there. The database lies in the data directory of
  * the profile. No sandboxed agent or check may write it; a check may not read it, and the srt provider denies a session
  * the read of the database files of every profile (`buildSrtSettings`). The constructor makes the table when it is
@@ -68,6 +71,7 @@ export class AgentWritableStore {
     }
     try {
       db.exec(CREATE_TABLE);
+      db.exec(`CREATE TABLE IF NOT EXISTS agent_writable_adders (path TEXT NOT NULL CHECK (length(path) > 0), adder TEXT NOT NULL CHECK (length(adder) > 0), PRIMARY KEY (path, adder));`);
     } catch {
       // As above.
     }
@@ -83,21 +87,34 @@ export class AgentWritableStore {
     return (this.db.prepare(`SELECT path FROM ${TABLE} ORDER BY path`).all() as { path: string }[]).map((row) => row.path);
   }
 
-  record(paths: readonly string[], at: Date = new Date()): void {
-    const insert = this.db.prepare(`INSERT INTO ${TABLE} (path, recorded_at) VALUES (?, ?) ON CONFLICT(path) DO NOTHING`);
-    for (const path of paths) insert.run(path, at.toISOString());
+  adders(): AdderRow[] {
+    return this.db.prepare(`SELECT path, adder FROM ${ADDERS} ORDER BY path, adder`).all() as unknown as AdderRow[];
   }
 
-  /** `sqlite3 '<database>' 'DROP TABLE agent_writable_directories'`, which makes the table anew at the next start, or undefined for a database in memory. */
+  record(paths: readonly string[], adders: readonly AdderRow[] = [], at: Date = new Date()): void {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const insert = this.db.prepare(`INSERT INTO ${TABLE} (path, recorded_at) VALUES (?, ?) ON CONFLICT(path) DO NOTHING`);
+      const insertAdder = this.db.prepare(`INSERT INTO ${ADDERS} (path, adder) VALUES (?, ?) ON CONFLICT(path, adder) DO NOTHING`);
+      for (const path of paths) insert.run(path, at.toISOString());
+      for (const row of adders) insertAdder.run(row.path, row.adder);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      try { this.db.exec('ROLLBACK'); } catch { /* SQLite may have ended the transaction. */ }
+      throw error;
+    }
+  }
+
+  /** `sqlite3 '<database>' 'DROP TABLE agent_writable_directories; DROP TABLE IF EXISTS agent_writable_adders'`, which makes the table anew at the next start, or undefined for a database in memory. */
   resetCommand(): string | undefined {
     const file = databaseFile(this.db);
-    return file === undefined ? undefined : `sqlite3 ${shellWord(file)} ${shellWord(`DROP TABLE ${TABLE}`)}`;
+    return file === undefined ? undefined : `sqlite3 ${shellWord(file)} ${shellWord(`DROP TABLE ${TABLE}; DROP TABLE IF EXISTS agent_writable_adders`)}`;
   }
 
-  /** `sqlite3 '<database>' 'DELETE FROM agent_writable_directories WHERE path IN (...)'`, each part one shell word in single quotes, or undefined for a database in memory. */
+  /** `sqlite3 '<database>' 'DELETE FROM agent_writable_directories WHERE path IN (...); DELETE FROM agent_writable_adders WHERE path IN (...)'`, each part one shell word in single quotes, or undefined for a database in memory. */
   forgetCommand(paths: readonly string[]): string | undefined {
     const file = databaseFile(this.db);
     if (file === undefined) return undefined;
-    return `sqlite3 ${shellWord(file)} ${shellWord(`DELETE FROM ${TABLE} WHERE path IN (${paths.map(sqlText).join(', ')})`)}`;
+    return `sqlite3 ${shellWord(file)} ${shellWord(`DELETE FROM ${TABLE} WHERE path IN (${paths.map(sqlText).join(', ')}); DELETE FROM ${ADDERS} WHERE path IN (${paths.map(sqlText).join(', ')})`)}`;
   }
 }

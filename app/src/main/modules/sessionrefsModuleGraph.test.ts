@@ -44,7 +44,7 @@ async function graph() {
 
 it('indexes a growing session transcript and forgets its labels when the leaf is removed', async () => {
   const f = await graph();
-  const folder = f.app.services.tree.createFolder({ title: 'Work' });
+  const folder = f.app.services.tree.createFolder({ titleSource: 'user', title: 'Work' });
   const { sessionId, leafId } = await f.invoke('session_create', { folderId: folder.id }) as { sessionId: string; leafId: string };
   const dir = join(f.config, 'projects', projectFolderOf(f.cwd));
   mkdirSync(dir, { recursive: true });
@@ -111,7 +111,7 @@ it('records the reference of a task started through the command registry', async
 
 it('indexes the final append before the profile database closes', async () => {
   const f = await graph();
-  const folder = f.app.services.tree.createFolder({ title: 'Work' });
+  const folder = f.app.services.tree.createFolder({ titleSource: 'user', title: 'Work' });
   const { sessionId } = await f.invoke('session_create', { folderId: folder.id }) as { sessionId: string };
   const project = join(f.config, 'projects', projectFolderOf(f.cwd));
   mkdirSync(project, { recursive: true });
@@ -130,7 +130,7 @@ it('indexes the final append before the profile database closes', async () => {
 
 it('uses the resumed root for the first poll and quit before a fresh hook', async () => {
   const f = await graph();
-  const folder = f.app.services.tree.createFolder({ title: 'Work' });
+  const folder = f.app.services.tree.createFolder({ titleSource: 'user', title: 'Work' });
   const { sessionId } = await f.invoke('session_create', { folderId: folder.id }) as { sessionId: string };
   function transcript(config: string, n: number) {
     const project = join(config, 'projects', projectFolderOf(f.cwd));
@@ -161,7 +161,7 @@ it('uses the resumed root for the first poll and quit before a fresh hook', asyn
 
 it('uses a transcript hint delivered while the session shuts down', async () => {
   const f = await graph();
-  const folder = f.app.services.tree.createFolder({ title: 'Work' });
+  const folder = f.app.services.tree.createFolder({ titleSource: 'user', title: 'Work' });
   const { sessionId } = await f.invoke('session_create', { folderId: folder.id }) as { sessionId: string };
   const dir = join(f.config, 'projects', 'reported');
   mkdirSync(dir, { recursive: true });
@@ -175,7 +175,7 @@ it('uses a transcript hint delivered while the session shuts down', async () => 
 
 it('saves final PTY usage and indexes the append on a same-directory resume before a fresh hook', async () => {
   const f = await graph();
-  const folder = f.app.services.tree.createFolder({ title: 'Work' });
+  const folder = f.app.services.tree.createFolder({ titleSource: 'user', title: 'Work' });
   const { sessionId } = await f.invoke('session_create', { folderId: folder.id }) as { sessionId: string };
   const dir = join(f.config, 'projects', projectFolderOf(f.cwd));
   mkdirSync(dir, { recursive: true });
@@ -201,7 +201,7 @@ it('saves final PTY usage and indexes the append on a same-directory resume befo
 it.each(['outside', 'different file', 'different session', 'directory', 'linked file'] as const)(
   'retains a validated hook path through polling and quit after a late hook for %s', async invalid => {
     const f = await graph();
-    const folder = f.app.services.tree.createFolder({ title: 'Work' });
+    const folder = f.app.services.tree.createFolder({ titleSource: 'user', title: 'Work' });
     const { sessionId } = await f.invoke('session_create', { folderId: folder.id }) as { sessionId: string };
     const dir = join(f.config, 'projects', 'reported');
     mkdirSync(dir, { recursive: true });
@@ -240,7 +240,7 @@ const aliases = process.platform === 'darwin' && /^\/private\/(?:var|tmp)\//.tes
 
 it.each(aliases)('accepts a hook through a %s for polling and graceful quit', async aliasKind => {
   const f = await graph();
-  const folder = f.app.services.tree.createFolder({ title: 'Work' });
+  const folder = f.app.services.tree.createFolder({ titleSource: 'user', title: 'Work' });
   const { sessionId } = await f.invoke('session_create', { folderId: folder.id }) as { sessionId: string };
   const project = join(f.config, 'projects', 'reported');
   mkdirSync(project, { recursive: true });
@@ -265,7 +265,7 @@ it.each(aliases)('accepts a hook through a %s for polling and graceful quit', as
 
 it('uses the working directory after resume when the only fresh hint is rejected', async () => {
   const f = await graph();
-  const folder = f.app.services.tree.createFolder({ title: 'Work' });
+  const folder = f.app.services.tree.createFolder({ titleSource: 'user', title: 'Work' });
   const { sessionId } = await f.invoke('session_create', { folderId: folder.id }) as { sessionId: string };
   const path = (project: string) => {
     const dir = join(f.config, 'projects', project);
@@ -294,7 +294,7 @@ it('uses the working directory after resume when the only fresh hint is rejected
 
 it.each(['reported', 'moved'] as const)('reads appends from the %s transcript after an early start hook', async location => {
   const f = await graph();
-  const folder = f.app.services.tree.createFolder({ title: 'Work' });
+  const folder = f.app.services.tree.createFolder({ titleSource: 'user', title: 'Work' });
   const { sessionId } = await f.invoke('session_create', { folderId: folder.id }) as { sessionId: string };
   const dir = join(f.config, 'projects', 'reported');
   const file = join(dir, sessionId + '.jsonl');
@@ -320,7 +320,7 @@ it.each(['reported', 'moved'] as const)('reads appends from the %s transcript af
 });
 
 async function proposed(f: Awaited<ReturnType<typeof graph>>, title?: string) {
-  const folder = f.app.services.tree.createFolder({ title: 'Work' });
+  const folder = f.app.services.tree.createFolder({ titleSource: 'user', title: 'Work' });
   const { sessionId } = await f.invoke('session_create', { folderId: folder.id, ...(title && { title }) }) as { sessionId: string };
   const agent = { kind: 'mcp' as const, sessionId, folderId: folder.id };
   const call = f.app.commands.invoke('session_label_add', { ref: 'acme/web#42', relation: 'review' }, agent);

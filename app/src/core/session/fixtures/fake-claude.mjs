@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // A stand-in for the claude CLI in unit tests. It records its launch (arguments, working directory,
-// environment, and the file named by --mcp-config) as JSON to $FAKE_CLAUDE_RECORD, runs the hook commands from --settings like the CLI does,
+// environment, the settings of --settings and the file named by --mcp-config) as JSON to $FAKE_CLAUDE_RECORD, runs the hook commands from --settings like the CLI does,
 // posts its `http` hook entries in the order the events happen (a PermissionRequest does not hold back later posts), takes
 // --settings as inline JSON or as the path of a JSON file,
 // and reads typed lines:
@@ -45,6 +45,7 @@ appendFileSync(
   process.env.FAKE_CLAUDE_RECORD,
   JSON.stringify({
     args,
+    settings,
     mcpConfigFile,
     cwd: process.cwd(),
     env: { CLAUDECODE: process.env.CLAUDECODE, CLAUDE_CODE_ENTRYPOINT: process.env.CLAUDE_CODE_ENTRYPOINT, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, TERM: process.env.TERM },

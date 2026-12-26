@@ -43,6 +43,7 @@ export function messageFactsOf(deps: {
   readonly isWithin: (sessionId: string, folderId: string) => boolean;
   readonly swarm: SwarmService;
   readonly tasks: TasksService;
+  readonly isAssistantSession: (sessionId: string) => boolean;
 }): MessageFacts {
   let current: Snapshot | undefined;
   const snapshot = (): Snapshot => {
@@ -79,6 +80,7 @@ export function messageFactsOf(deps: {
       };
     },
     isWithin: deps.isWithin,
+    isAssistant: deps.isAssistantSession,
     sessions: () => [...snapshot().sessions.keys()],
     swarm: (swarmId): SwarmFacts | undefined => snapshot().swarms.get(swarmId),
   };

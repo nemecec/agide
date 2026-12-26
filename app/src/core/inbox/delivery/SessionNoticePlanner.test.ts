@@ -270,3 +270,14 @@ describe('SessionNoticePlanner: notices a session does not take', () => {
     expect(reported, 'none is refused').toEqual([]);
   });
 });
+
+  it('keeps context-only notices for the prompt while later notices are typed', () => {
+    const { sessions, planner, notice } = rig();
+    sessions.set('s1', 'idle');
+    planner.enqueue({ ...notice('preferences'), contextOnly: true });
+    planner.flush('s1');
+    expect(sessions.typed, 'context is not typed at enqueue or at idle').toEqual([]);
+    planner.enqueue(notice('ordinary'));
+    expect(sessions.typed.map(row => row.line), 'the later notice is typed').toEqual(['notice ordinary']);
+    expect(planner.takeContext('s1'), 'the next prompt takes the preferences').toEqual([{ recordId: 'preferences', contextLine: 'context preferences' }]);
+  });

@@ -1,3 +1,5 @@
+import { sealedFolderOf } from '../tree/sealed';
+import { TreeSealedError } from '../tree/types';
 import { mkdirSync } from 'node:fs';
 import { ACCESS_QUIET_DENY_TEXT, AccessError, type AccessBroker, type AccessCallResult } from '../access/types';
 import type { ObservationOutcome } from '../browser/types';
@@ -270,6 +272,7 @@ export function createNoteHandlers(deps: NoteHandlerDeps): NoteCommandHandlers {
         const title = label.slice(0, 200);
         const folderId = tree.get(note.nodeId)?.parentId;
         if (folderId === null || folderId === undefined) throw new CommandError('failed', 'the note has no folder');
+        if (sealedFolderOf(tree, note.nodeId) !== undefined) throw new CommandError('refused', new TreeSealedError().message);
         const made = await commands.invoke('task_create', { title, folderId }, { kind: 'ui' });
         if (!made.ok) throw new CommandError(made.error.code, made.error.message);
         const taskId = (made.value as { id: string }).id;
@@ -286,7 +289,7 @@ export function createNoteHandlers(deps: NoteHandlerDeps): NoteCommandHandlers {
         if (item.folderId === null) throw new CommandError('invalid_input', 'the item is not in a folder');
         const quote = (text: string): string => text.split('\n').map((line) => (line === '' ? '>' : `> ${line}`)).join('\n');
         const body = `${quote(item.message)}\n${item.details === undefined ? '' : `>\n${quote(item.details)}\n`}\n[Inbox item](agide:item/${item.id})\n`;
-        return created(notes.create({ folderId: item.folderId, title: item.message.slice(0, 80), body }, { kind: 'ui' }));
+        return created(notes.create({ folderId: item.folderId, title: item.message.slice(0, 80), titleSource: 'external', body }, { kind: 'ui' }));
       }),
 
     note_recovery_list: (input) => guarded(() => ({ copies: notes.recoverable(input.requestId === undefined ? {} : { requestId: input.requestId }) })),

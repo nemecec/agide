@@ -1,3 +1,5 @@
+import { TitlesDialog } from './assistant/TitlesDialog';
+import { RemoveAssistantDialog } from './assistant/RemoveAssistantDialog';
 import { NewSessionDialog } from './NewSessionDialog';
 import { LabelsDialog } from './labels/LabelsDialog';
 import { ImportDialog } from './import/ImportDialog';
@@ -43,6 +45,10 @@ function body(dialog: NonNullable<ReturnType<typeof useDialog>>) {
       return <NewTaskDialog parentFolderId={dialog.parentFolderId} {...(dialog.source === undefined ? {} : { source: dialog.source })} onClose={closeDialog} />;
     case 'new-swarm':
       return <StartSwarmDialog parentFolderId={dialog.parentFolderId} onClose={closeDialog} {...(dialog.draft === undefined ? {} : { draft: dialog.draft })} />;
+    case 'assistant-titles':
+      return <TitlesDialog onClose={closeDialog} />;
+    case 'assistant-remove':
+      return <RemoveAssistantDialog onClose={closeDialog} />;
     case 'settings':
       return <SettingsPanel onClose={closeDialog} />;
   }

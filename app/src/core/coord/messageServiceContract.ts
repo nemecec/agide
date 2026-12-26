@@ -68,6 +68,30 @@ export function describeMessageServiceContract(name: string, create: () => Messa
     };
 
     describe('who may message whom', () => {
+      it('excludes assistant recipients across relations, replies and granted delivery', async () => {
+        const h = setup();
+        h.world.add('b', { folders: ['team', 'root'], status: 'busy', parentSessionId: 'out' });
+        h.world.add('dependent', { folders: ['team'], status: 'busy', parentSessionId: 'b' });
+        h.world.addSwarm('owned', 'b', [{ sessionId: 'owned-agent', agent: 'worker' }]);
+        const prior = send(h, 'b', { session: 'a' });
+        h.world.assistants.add('b');
+        for (const [from, relation] of [['out', 'parent'], ['a', 'folder'], ['dependent', 'child'], ['owned-agent', 'swarm agent']] as const) {
+          expect(() => send(h, from, { session: 'b' }), `the ${relation} cannot message the assistant`).toThrow(expect.objectContaining({ code: 'out_of_scope' }));
+          expect(h.service.peers(as(from)).map(peer => peer.sessionId), `peers of the ${relation} exclude the assistant`).not.toContain('b');
+        }
+        expect(() => send(h, 'a', { replyTo: prior.messageId }), 'a reply cannot reach the assistant').toThrow(expect.objectContaining({ code: 'out_of_scope' }));
+        h.world.setStatus('b', 'exited');
+        expect(() => send(h, 'a', { replyTo: prior.messageId }), 'a stopped assistant refuses the reply with the same code').toThrow(expect.objectContaining({ code: 'out_of_scope' }));
+        expect(() => h.service.deliverGranted('a', 'b', { messageId: 'granted-assistant', subject: 'hello', body: 'hello' }), 'a grant cannot deliver to the assistant').toThrow(expect.objectContaining({ code: 'refused' }));
+        expect(await read(h, 'b'), 'refused messages store no recipient row').toEqual([]);
+      });
+      it('excludes the assistant from a swarm address', () => {
+        const h = setup();
+        h.world.addSwarm('assistant-swarm', 'a', [{ sessionId: 'b', agent: 'assistant' }]);
+        h.world.assistants.add('b');
+        expect(() => send(h, 'a', { swarm: 'assistant-swarm' }), 'the swarm address cannot reach the assistant').toThrow(expect.objectContaining({ code: 'out_of_scope' }));
+      });
+
       it('lets a session that is no swarm agent reach its folder, its parent, its children and the agents of swarms it started', () => {
         const h = setup();
         expect(allowed(h, 'a', 'b'), 'a session within the folder').toBe(true);

@@ -221,7 +221,7 @@ class ContainerEnvironment extends HostEnvironment {
     this.tools.refuseHolding(directories.flatMap(formsOf), [this.options.dockerBinary, ...HOST_PROGRAMS, ...(this.options.hostPrograms?.() ?? [])]);
     const host = this.dockerLaunch(directories, env);
     // Recorded only when the launch goes ahead: one whose mount docker cannot take, or whose workspace holds the only docker, git or node of the app, is refused before and leaves no row and no directory.
-    this.writable.addForLaunch(directories);
+    this.writable.addForLaunch(directories, launch.sessionId);
     // After the last refusal of a directory: a directory made for a link that an agent put there would lie at its end.
     for (const directory of [...writable.map(({ source }) => source), sessionFiles]) mkdirSync(directory, { recursive: true, mode: 0o700 });
     this.sessions.add(launch.sessionId);

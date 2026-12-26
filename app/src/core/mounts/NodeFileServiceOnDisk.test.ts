@@ -31,7 +31,7 @@ function onDisk(): FileHarness {
   const fixture = new NodeMountFixture({ makeFifo });
   const db = openStore(':memory:');
   const tree = new SqliteTreeService(db);
-  const folder = tree.createFolder({ title: 'Home' });
+  const folder = tree.createFolder({ titleSource: 'user', title: 'Home' });
   const fs = new NodePathGuard();
   const home = `${fixture.base}/home`;
   fixture.dir(`${home}/.agide`);

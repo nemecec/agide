@@ -44,7 +44,7 @@ export function describeInboxServiceContract(name: string, create: (now: () => D
 
     it('creates a new item and counts it as unread unless its urgency is low', () => {
       const { inbox, tree } = setup();
-      const folder = tree.createFolder({ title: 'P' });
+      const folder = tree.createFolder({ titleSource: 'user', title: 'P' });
       const { item: created, coalesced } = inbox.post(item(folder.id));
       inbox.post(item(folder.id, { urgency: 'low' }));
       expect(coalesced, 'a first post does not coalesce').toBe(false);
@@ -137,9 +137,9 @@ export function describeInboxServiceContract(name: string, create: (now: () => D
 
     it('scopes a folder query to the folder and its descendants, top-level items to the unscoped view', () => {
       const { inbox, tree } = setup();
-      const project = tree.createFolder({ title: 'Project' });
-      const sub = tree.createFolder({ title: 'Sub', parentId: project.id });
-      const other = tree.createFolder({ title: 'Other' });
+      const project = tree.createFolder({ titleSource: 'user', title: 'Project' });
+      const sub = tree.createFolder({ titleSource: 'user', title: 'Sub', parentId: project.id });
+      const other = tree.createFolder({ titleSource: 'user', title: 'Other' });
       const inSub = inbox.post(item(sub.id)).item;
       const inOther = inbox.post(item(other.id)).item;
       const top = inbox.post(item(null)).item;
@@ -238,8 +238,8 @@ export function describeInboxServiceContract(name: string, create: (now: () => D
 
     it('moves the items of a removed folder to the top level and marks them', () => {
       const { inbox, tree } = setup();
-      const project = tree.createFolder({ title: 'Project' });
-      const sub = tree.createFolder({ title: 'Sub', parentId: project.id });
+      const project = tree.createFolder({ titleSource: 'user', title: 'Project' });
+      const sub = tree.createFolder({ titleSource: 'user', title: 'Sub', parentId: project.id });
       const approval = inbox.post(item(sub.id, { kind: 'approval' })).item;
       tree.remove(project.id);
       const moved = inbox.get(approval.id);
@@ -250,8 +250,8 @@ export function describeInboxServiceContract(name: string, create: (now: () => D
 
     it('moves the open items of a session with it and leaves done items in place', () => {
       const { inbox, tree } = setup();
-      const from = tree.createFolder({ title: 'From' });
-      const to = tree.createFolder({ title: 'To' });
+      const from = tree.createFolder({ titleSource: 'user', title: 'From' });
+      const to = tree.createFolder({ titleSource: 'user', title: 'To' });
       const open = inbox.post(item(from.id, { sessionId: 's1' })).item;
       const done = inbox.post(item(from.id, { sessionId: 's1' })).item;
       const otherSession = inbox.post(item(from.id, { sessionId: 's2' })).item;

@@ -1,3 +1,4 @@
+import type { TitleSource } from '../../tree/types';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -42,7 +43,7 @@ export function importFixture() {
   const row: NewImportRow = { sourceSessionId: 'parent', sourceFolder: folder, sourceCwd: '/untrusted', sourceTitle: 'From the row', mode: 'fork', newSessionId: 'child', targetProfile: 'own', folderTitle: 'Imported' };
   const log = Object.assign(new MemoryImportLog(() => new Date(1000)), { dataVersion: vi.fn(() => 1) });
   const stored = new Map<string, { importId?: string; leafId?: string }>();
-  const createSessionWithLeaf = vi.fn(async (input: SessionAdoptInput & { kind: 'adopt' }) => {
+  const createSessionWithLeaf = vi.fn(async (input: SessionAdoptInput & { kind: 'adopt'; titleSource: TitleSource }) => {
     stored.set(input.id, { importId: input.importId!, leafId: 'leaf' });
     return { sessionId: input.id, leafId: 'leaf' };
   });

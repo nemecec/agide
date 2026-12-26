@@ -120,6 +120,10 @@ export class AssistantPreferencesRows {
       .run(row.noteId, row.revision, row.body, row.trustedAt);
   }
 
+  noteIds(): readonly string[] {
+    return (this.db.prepare('SELECT note_id FROM assistant_preferences').all() as { note_id: string }[]).map(row => row.note_id);
+  }
+
   delete(noteId: string): void {
     this.db.prepare('DELETE FROM assistant_preferences WHERE note_id = ?').run(noteId);
   }

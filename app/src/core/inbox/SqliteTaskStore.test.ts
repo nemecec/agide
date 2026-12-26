@@ -21,8 +21,8 @@ beforeEach(() => {
   // Its migration creates the tables that the schedules of a task refer to.
   new SqliteInboxService(db, tree);
   store = new SqliteTaskStore(db, tree, { now: () => new Date(time), defaultZone: 'Europe/Tallinn' });
-  folderA = tree.createFolder({ title: 'A' }).id;
-  folderB = tree.createFolder({ title: 'B' }).id;
+  folderA = tree.createFolder({ titleSource: 'user', title: 'A' }).id;
+  folderB = tree.createFolder({ titleSource: 'user', title: 'B' }).id;
 });
 
 const codeOf = (work: () => unknown): string => {

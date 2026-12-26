@@ -57,7 +57,7 @@ describe('the registry of assistant sessions in the real module graph', () => {
     const db = openStore(':memory:');
     const running = await initModules({ db, commands: new CommandRegistry(), events: createAppEventBus(), dataDir });
     try {
-      const folderId = running.services.tree.createFolder({ title: 'Assistant' }).id;
+      const folderId = running.services.tree.createFolder({ titleSource: 'app', title: 'Assistant' }).id;
       db.prepare("UPDATE tree_nodes SET sealed_by = 'assistant' WHERE id = ?").run(folderId);
       expect(() => running.services.mcp.grant('ordinary', folderId), 'the graph refuses access to the sealed folder').toThrow(/no grant/);
       expect(() => running.services.mcp.configFor('ordinary'), 'the refused session has no grant').toThrow();

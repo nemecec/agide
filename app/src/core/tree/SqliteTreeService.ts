@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { notBuilt } from '../commands/notBuilt';
+import { requireOpen, requireMovable, sealedHandle } from './sealed';
 import type { Unsubscribe } from '../events/EventBus';
 import { migrate, type Database } from '../store/index';
 import { TREE_MODULE, treeMigrations } from './treeMigrations';
 import {
   TreeError,
-  titleSourceOf,
   type CreateFolderInput,
   type CreateLeafInput,
   type FolderNode,
@@ -77,14 +76,20 @@ export class SqliteTreeService implements TreeService {
   }
 
   createFolder(input: CreateFolderInput): FolderNode {
+    return this.createFolderThrough(input);
+  }
+
+  private createFolderThrough(input: CreateFolderInput, through?: NodeId): FolderNode {
     const title = validTitle(input.title);
     const parentId = input.parentId ?? null;
+    if (input.sealedBy && parentId !== null) throw new TreeError('sealed', 'a sealed folder must be at the top level');
     return this.mutate(() => {
       this.requireFolderParent(parentId);
+      requireOpen(this, parentId, through);
       const id = this.newId();
       this.db
-        .prepare('INSERT INTO tree_nodes (id, parent_id, kind, title, position, title_source) VALUES (?, ?, ?, ?, 0, ?)')
-        .run(id, parentId, 'folder', title, titleSourceOf(input.titleSource));
+        .prepare('INSERT INTO tree_nodes (id, parent_id, kind, title, position, title_source, sealed_by) VALUES (?, ?, ?, ?, 0, ?, ?)')
+        .run(id, parentId, 'folder', title, input.titleSource, input.sealedBy ?? null);
       this.place(id, parentId, input.index);
       const node = this.require(id) as FolderNode;
       return { result: node, events: [{ type: 'tree.node_created', node }] };
@@ -92,15 +97,20 @@ export class SqliteTreeService implements TreeService {
   }
 
   createLeaf(input: CreateLeafInput): LeafNode {
+    return this.createLeafThrough(input);
+  }
+
+  private createLeafThrough(input: CreateLeafInput, through?: NodeId): LeafNode {
     const title = validTitle(input.title);
     return this.mutate(() => {
       this.requireFolderParent(input.parentId);
+      requireOpen(this, input.parentId, through);
       const id = this.newId();
       this.db
         .prepare(
           'INSERT INTO tree_nodes (id, parent_id, kind, title, position, surface_type, surface_id, title_source) VALUES (?, ?, ?, ?, 0, ?, ?, ?)',
         )
-        .run(id, input.parentId, 'leaf', title, input.surfaceType, input.surfaceId, titleSourceOf(input.titleSource));
+        .run(id, input.parentId, 'leaf', title, input.surfaceType, input.surfaceId, input.titleSource);
       this.place(id, input.parentId, input.index);
       const node = this.require(id) as LeafNode;
       return { result: node, events: [{ type: 'tree.node_created', node }] };
@@ -108,9 +118,14 @@ export class SqliteTreeService implements TreeService {
   }
 
   move(id: NodeId, to: MoveInput): TreeNode {
+    return this.moveThrough(id, to);
+  }
+
+  private moveThrough(id: NodeId, to: MoveInput, through?: NodeId): TreeNode {
     return this.mutate(() => {
       const node = this.require(id);
       this.requireFolderParent(to.parentId);
+      requireMovable(this, node, to.parentId, through);
       if (to.parentId !== null && this.isWithin(to.parentId, id)) {
         throw new TreeError('cycle', `cannot move ${id} into itself or its descendant ${to.parentId}`);
       }
@@ -123,19 +138,24 @@ export class SqliteTreeService implements TreeService {
     });
   }
 
-  rename(id: NodeId, title: string, titleSource?: TitleSource): TreeNode {
+  rename(id: NodeId, title: string, titleSource: TitleSource): TreeNode {
     const next = validTitle(title);
     return this.mutate(() => {
       const previous = this.require(id);
-      this.db.prepare('UPDATE tree_nodes SET title = ?, title_source = ? WHERE id = ?').run(next, titleSourceOf(titleSource), id);
+      this.db.prepare('UPDATE tree_nodes SET title = ?, title_source = ? WHERE id = ?').run(next, titleSource, id);
       const node = this.require(id);
       return { result: node, events: [{ type: 'tree.node_renamed', node, previousTitle: previous.title }] };
     });
   }
 
   remove(id: NodeId): TreeNode[] {
+    return this.removeThrough(id);
+  }
+
+  private removeThrough(id: NodeId, through?: NodeId): TreeNode[] {
     return this.mutate(() => {
       const root = this.require(id);
+      requireOpen(this, id, through);
       const removed = [root, ...this.descendants(id)];
       this.db.prepare('DELETE FROM tree_nodes WHERE id = ?').run(id);
       this.renumber(root.parentId);
@@ -160,8 +180,17 @@ export class SqliteTreeService implements TreeService {
     return row !== undefined;
   }
 
-  seal(_folderId: NodeId, _owner: 'assistant'): SealedTree {
-    return notBuilt('TreeService.seal');
+  seal(folderId: NodeId, owner: 'assistant'): SealedTree {
+    const folder = this.require(folderId);
+    if (folder.kind !== 'folder' || folder.parentId !== null) throw new TreeError('not_found', 'no top-level folder');
+    this.mutate(() => { this.db.prepare('UPDATE tree_nodes SET sealed_by = ? WHERE id = ?').run(owner, folderId); return { result: undefined, events: [] }; });
+    return sealedHandle(this, folderId, {
+      createFolder: (input) => this.createFolderThrough(input, folderId),
+      createLeaf: (input) => this.createLeafThrough(input, folderId),
+      move: (id, to) => this.moveThrough(id, to, folderId),
+      remove: (id) => this.removeThrough(id, folderId),
+      unseal: () => { this.mutate(() => { this.db.prepare('UPDATE tree_nodes SET sealed_by = NULL WHERE id = ?').run(folderId); return { result: undefined, events: [] }; }); },
+    });
   }
 
   subscribe(listener: (event: TreeEvent) => void): Unsubscribe {

@@ -36,7 +36,7 @@ interface Rig {
 /** The service over the in-memory mount file system, which models the path guard until the Node guard of w-mounts exists. */
 function rig(edits: UserEditStore, prepare: (swarmId: string) => void = () => undefined): Rig {
   const tree = new InMemoryTreeService();
-  const folder = tree.createFolder({ title: 'Home' });
+  const folder = tree.createFolder({ titleSource: 'user', title: 'Home' });
   const fs = new InMemoryMountFs();
   fs.dir('/home/ann/.agide');
   const mounts = new InMemoryMountService({

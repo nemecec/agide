@@ -89,3 +89,14 @@ describe('NoticeDelivery in memory', () => {
     expect(sessions.typed, 'nothing is typed after the failure').toEqual([]);
   });
 });
+
+  it('keeps context-only notices for the prompt while later notices are typed', () => {
+    const { sessions, delivery, notice } = rig();
+    sessions.set('s1', 'idle');
+    delivery.enqueue({ ...notice('preferences'), contextOnly: true });
+    delivery.flush('s1');
+    expect(sessions.typed, 'context is not typed at enqueue or at idle').toEqual([]);
+    delivery.enqueue(notice('ordinary'));
+    expect(sessions.typed.map(row => row.line), 'the later notice is typed').toEqual(['notice ordinary']);
+    expect(delivery.takeContext('s1'), 'the next prompt takes the preferences').toEqual([{ recordId: 'preferences', contextLine: 'context preferences' }]);
+  });

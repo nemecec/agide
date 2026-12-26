@@ -1,3 +1,5 @@
+import type { TitleSource } from '../../tree/types';
+import { swarmTitleSource } from './callerView';
 import { randomUUID } from 'node:crypto';
 import type { Unsubscribe } from '../../events/EventBus';
 import { isLooser, MODE_ORDER } from '../../permissions/modes';
@@ -46,7 +48,7 @@ export function withReportsLine(prompt: string): string {
 
 /** Folders for swarms. The persistent manager uses the tree; the in-memory one keeps its own parent map. */
 export interface SwarmFolders {
-  create(title: string, parentId: NodeId | null): NodeId;
+  create(title: string, parentId: NodeId | null, titleSource: TitleSource): NodeId;
   /** True when `nodeId` is `ancestorId` or below it. */
   isWithin(nodeId: NodeId, ancestorId: NodeId): boolean;
 }
@@ -61,7 +63,7 @@ export class InMemorySwarmFolders implements SwarmFolders {
     return id;
   }
 
-  create(_title: string, parentId: NodeId | null): NodeId {
+  create(_title: string, parentId: NodeId | null, _titleSource: TitleSource): NodeId {
     return this.add(`swarm-folder-${this.next++}`, parentId);
   }
 
@@ -164,7 +166,7 @@ export class InMemorySwarmManager implements SwarmManager {
       callerMode = caller.permissionMode;
     }
     const id = this.newId();
-    const folderId = this.folders.create(definition.goal.split('\n')[0]!.slice(0, 120), parentId);
+    const folderId = this.folders.create(definition.goal.split('\n')[0]!.slice(0, 120), parentId, swarmTitleSource(definition, caller));
     const at = this.iso();
     const swarm: SwarmEntry = {
       id,

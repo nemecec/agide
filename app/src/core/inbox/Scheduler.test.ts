@@ -50,7 +50,7 @@ beforeEach(() => build('2026-11-17T06:00:00Z'));
 
 describe('reminders', () => {
   it('fires a one-off reminder as an inbox item when its time comes and records the run', () => {
-    const folder = tree.createFolder({ title: 'P' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'P' });
     store.createReminder({ folderId: folder.id, title: 'Call the vendor', details: 'ask about the invoice', dtstart: '2026-11-17T09:00', tzid: TZ });
     scheduler.start();
     expect(items(), 'nothing before the time').toEqual([]);
@@ -296,8 +296,8 @@ describe('tasks', () => {
   });
 
   it('fires the task reminder as an item linked to the task node', () => {
-    const folder = tree.createFolder({ title: 'P' });
-    const leaf = tree.createLeaf({ title: 'Doc', parentId: folder.id, surfaceType: 'browser-tab', surfaceId: 'b1' });
+    const folder = tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = tree.createLeaf({ titleSource: 'user', title: 'Doc', parentId: folder.id, surfaceType: 'browser-tab', surfaceId: 'b1' });
     store.createTask({ folderId: folder.id, title: 'Review doc', linkNodeId: leaf.id, dueAt: '2026-11-17T06:30:00Z' });
     scheduler.start();
     time = at('2026-11-17T06:30:30Z');
@@ -337,9 +337,9 @@ describe('tasks', () => {
   });
 
   it('lists tasks by folder subtree and state in position order, and refuses an unknown task', () => {
-    const project = tree.createFolder({ title: 'P' });
-    const sub = tree.createFolder({ title: 'S', parentId: project.id });
-    const other = tree.createFolder({ title: 'O' });
+    const project = tree.createFolder({ titleSource: 'user', title: 'P' });
+    const sub = tree.createFolder({ titleSource: 'user', title: 'S', parentId: project.id });
+    const other = tree.createFolder({ titleSource: 'user', title: 'O' });
     const a = store.createTask({ folderId: project.id, title: 'a' });
     const b = store.createTask({ folderId: sub.id, title: 'b' });
     store.createTask({ folderId: other.id, title: 'c' });

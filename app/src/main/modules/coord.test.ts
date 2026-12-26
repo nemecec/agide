@@ -152,7 +152,7 @@ function start(
   });
   const handle = init(
     { events: bus, commands, db, dataDir: options.dataDir ?? '/nonexistent', ...(options.profile === undefined ? {} : { profile: options.profile }) },
-    { tree, profile, sessions, inbox, mcp: {} as AppMcpServer, delivery, agents, swarm, tasks: { startedBy: (id: string) => options.startedBy?.get(id) } as unknown as TasksService, launch, access, registry: {} as never },
+    { tree, profile, sessions, inbox, mcp: {} as AppMcpServer, delivery, agents, swarm, tasks: { startedBy: (id: string) => options.startedBy?.get(id) } as unknown as TasksService, launch, access, registry: { isAssistantSession: () => false } as never },
     {
       clock,
       homeDir: '/home/u',
@@ -171,7 +171,7 @@ function start(
   const coord = handle.service;
   coordService = coord;
   const runtime = (event: RuntimeEvent) => runtimeListeners.forEach((listener) => listener(event));
-  const folder = tree.createFolder({ title: 'P' });
+  const folder = tree.createFolder({ titleSource: 'user', title: 'P' });
   const ui = async (id: string, input: unknown): Promise<unknown> => {
     const result = await commands.invoke(id, input, { kind: 'ui' });
     if (!result.ok) throw new Error(`${id}: ${result.error.code} ${result.error.message}`);
@@ -238,7 +238,7 @@ describe('the coordination module', () => {
     m.coord.resources.define({ id: 'phone', title: 'Phone', kind: 'exclusive' });
     const first = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
     const second = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
-    for (const session of [first, second]) m.tree.createLeaf({ title: session.id, parentId: m.folder.id, surfaceType: SURFACE_CLAUDE_SESSION, surfaceId: session.id });
+    for (const session of [first, second]) m.tree.createLeaf({ titleSource: 'user', title: session.id, parentId: m.folder.id, surfaceType: SURFACE_CLAUDE_SESSION, surfaceId: session.id });
     const exited = leaseOf(await acquire(m, first.id));
     const closed = leaseOf(await acquire(m, second.id, 'phone'));
     expect(m.coord.messages.send(mcp(first.id, m.folder.id), { to: { session: second.id }, subject: 'build', body: 'done' }).results, 'delivered').toHaveLength(1);
@@ -265,10 +265,10 @@ describe('the coordination module', () => {
 
   it('ends the leases of the resources a removed folder takes with it, and drops a removed leaf from the trusted senders', async () => {
     const m = start();
-    const inner = m.tree.createFolder({ title: 'Inner', parentId: m.folder.id });
+    const inner = m.tree.createFolder({ titleSource: 'user', title: 'Inner', parentId: m.folder.id });
     m.coord.resources.define({ id: 'desktop', title: 'Desktop', kind: 'exclusive', folderId: inner.id });
-    const leaf = m.tree.createLeaf({ title: 'S', parentId: inner.id, surfaceType: 'note', surfaceId: 'n1' });
-    const kept = m.tree.createLeaf({ title: 'T', parentId: m.folder.id, surfaceType: 'note', surfaceId: 'n2' });
+    const leaf = m.tree.createLeaf({ titleSource: 'user', title: 'S', parentId: inner.id, surfaceType: 'note', surfaceId: 'n1' });
+    const kept = m.tree.createLeaf({ titleSource: 'user', title: 'T', parentId: m.folder.id, surfaceType: 'note', surfaceId: 'n2' });
     m.profile.store.updateSettings('default', { coord: { trustedSenders: [leaf.id, kept.id] } } as never);
     const session = await m.sessions.create({ folderId: inner.id, cwd: '/nonexistent' });
     const held = leaseOf(await m.coord.leases.acquire(mcp(session.id, inner.id), { parts: [{ resourceId: 'desktop', amount: 1 }], reason: 'x', waitSeconds: 0 }));
@@ -422,7 +422,7 @@ describe('the coordination module and the messages of swarm agents to the task s
     const caller = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
     const agent = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
     const task = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
-    for (const session of [caller, agent, task]) m.tree.createLeaf({ title: session.id, parentId: m.folder.id, surfaceType: SURFACE_CLAUDE_SESSION, surfaceId: session.id });
+    for (const session of [caller, agent, task]) m.tree.createLeaf({ titleSource: 'user', title: session.id, parentId: m.folder.id, surfaceType: SURFACE_CLAUDE_SESSION, surfaceId: session.id });
     swarms.push({ id: 'sw', callerSessionId: caller.id, agents: [{ name: 'impl', sessionId: agent.id }] });
     if (extra.started !== false) started.set(task.id, agent.id);
     const target = (sessionId: string) => ({ kind: 'session' as const, id: sessionId, nodeId: m.tree.list().find((node) => node.kind === 'leaf' && node.surfaceId === sessionId)?.id ?? '' });
@@ -556,7 +556,7 @@ describe('the coordination module and the pending requests of swarm agents when 
     const caller = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
     const agent = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
     const task = await m.sessions.create({ folderId: m.folder.id, cwd: '/nonexistent' });
-    for (const session of [caller, agent, task]) m.tree.createLeaf({ title: session.id, parentId: m.folder.id, surfaceType: SURFACE_CLAUDE_SESSION, surfaceId: session.id });
+    for (const session of [caller, agent, task]) m.tree.createLeaf({ titleSource: 'user', title: session.id, parentId: m.folder.id, surfaceType: SURFACE_CLAUDE_SESSION, surfaceId: session.id });
     swarms.push({ id: 'sw', callerSessionId: caller.id, agents: [{ name: 'impl', sessionId: agent.id }] });
     started.set(task.id, agent.id);
     const leafOf = (sessionId: string): string => m.tree.list().find((node) => node.kind === 'leaf' && node.surfaceId === sessionId)?.id ?? '';

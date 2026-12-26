@@ -19,10 +19,10 @@ export async function startHarness() {
   const server = new HttpAppMcpServer(registry);
   const { port } = await server.start();
 
-  const mine: FolderNode = tree.createFolder({ title: 'Mine' });
-  const theirs: FolderNode = tree.createFolder({ title: 'Theirs' });
-  const myLeaf: LeafNode = tree.createLeaf({ title: 'My session', parentId: mine.id, surfaceType: 'claude-session', surfaceId: 's-mine' });
-  const theirLeaf: LeafNode = tree.createLeaf({ title: 'Other session', parentId: theirs.id, surfaceType: 'claude-session', surfaceId: 's-theirs' });
+  const mine: FolderNode = tree.createFolder({ titleSource: 'user', title: 'Mine' });
+  const theirs: FolderNode = tree.createFolder({ titleSource: 'user', title: 'Theirs' });
+  const myLeaf: LeafNode = tree.createLeaf({ titleSource: 'user', title: 'My session', parentId: mine.id, surfaceType: 'claude-session', surfaceId: 's-mine' });
+  const theirLeaf: LeafNode = tree.createLeaf({ titleSource: 'user', title: 'Other session', parentId: theirs.id, surfaceType: 'claude-session', surfaceId: 's-theirs' });
 
   const clients: Client[] = [];
   const connect = async (grant: McpGrant, headers: Record<string, string> = { Authorization: `Bearer ${grant.token}` }): Promise<Client> => {
