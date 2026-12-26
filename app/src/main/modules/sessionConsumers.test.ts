@@ -1,5 +1,5 @@
-import type { CheckClonesOptions } from '../../core/review/capture/CheckClones';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { cacheReadRules, type CheckClonesOptions } from '../../core/review/capture/CheckClones';
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { gzipSync } from 'node:zlib';
 import { join } from 'node:path';
@@ -146,4 +146,17 @@ it('builds the clone policy from the session registry and current profile settin
   app.services.profile.store.updateSettings(app.services.profile.id, { isolation: { provider: 'srt', options: { extraDenyRead: [denied] } } } as never);
   expect(policy().denied).toContain(denied);
   expect(policy().denied).toContain(dir);
+});
+
+it('clones no cache while the stored isolation options hold an invalid entry', () => {
+  const policy = cloneWiring.policy!;
+  const cache = join(realpathSync(work), 'cache');
+  mkdirSync(cache);
+  const deny = (...extraDenyRead: string[]) => app.services.profile.store.updateSettings(app.services.profile.id, { isolation: { provider: 'srt', options: { extraDenyRead } } } as never);
+  deny('/private/elsewhere');
+  expect(cacheReadRules(cache, cache, policy()).refusal, 'valid entries').toBeUndefined();
+  deny('/private/elsewhere', '~/cache');
+  expect(cacheReadRules(cache, cache, policy()).refusal, 'an entry that names no absolute path').toBe('it overlaps a denied read location');
+  deny('/private/elsewhere');
+  expect(cacheReadRules(cache, cache, policy()).refusal, 'the corrected list').toBeUndefined();
 });

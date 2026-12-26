@@ -569,6 +569,13 @@ it('denies a directory whose own name holds a bracket, and keeps the entry as a 
     const named = join(dir, '[WIP] secrets');
     mkdirSync(named);
     expect(settingsFor({ ...base, extraDenyRead: [named] }).filesystem.denyRead).toEqual([named, join(dir, '[[]WIP] secrets')]);
+    expect(settingsFor({ ...base, extraDenyRead: [`${named}/**`] }).filesystem.denyRead, 'the same directory with a trailing /**').toEqual([`${named}/**`, join(dir, '[[]WIP] secrets')]);
+    const check = buildToolSrtSettings({ appState, directories: checkDirectories(['/work']), network: 'none', loopback: false, extraDenyRead: [`${named}/**`] });
+    expect(check.filesystem.denyRead, 'the same for a check').toEqual([`${named}/**`, join(dir, '[[]WIP] secrets')]);
+    for (const pattern of [`${dir}/**`, join(dir, '[b] none', '**')]) expect(settingsFor({ ...base, extraDenyRead: [pattern] }).filesystem.denyRead, pattern).toEqual([pattern]);
+    const link = join(dir, 'link');
+    symlinkSync(named, link);
+    expect(settingsFor({ ...base, extraDenyRead: [`${link}/**`] }).filesystem.denyRead, 'a link to it with a trailing /**').toEqual([`${link}/**`, join(dir, '[WIP] secrets', '**'), link, join(dir, '[[]WIP] secrets')]);
     const absent = join(dir, '[a]*.pem');
     expect(settingsFor({ ...base, extraDenyRead: [absent] }).filesystem.denyRead, 'a pattern that names no existing place').toEqual([absent]);
   } finally { rmSync(dir, { recursive: true, force: true }); }

@@ -17,7 +17,7 @@ import { SqliteBaseChecks } from '../../core/review/base/SqliteBaseChecks';
 import type { BaseChangedEvent, BaseChecks, BaseJobRecord, BaseVerdict } from '../../core/review/base/types';
 import { repoDifferenceHash } from '../../core/review/capture/GitCaptureService';
 import { permissionSettingsOf } from '../../core/permissions/index';
-import { parseIsolationOptions, readIsolationOptions } from '../../core/isolation/providerOptions';
+import { parseIsolationOptions, type IsolationOptions } from '../../core/isolation/providerOptions';
 import { atEveryLocalMidnight, dailyLimitUsd, localDay } from '../../core/review/budgetDay';
 import { reviewCallerOf } from '../../core/review/reviewCaller';
 import { computeBaseline } from '../../core/review/reports/baseline';
@@ -411,7 +411,7 @@ function pipelineServices(
   const paths = profilePaths(appRoot, profile.id);
   const launch = () => profileLaunchSpec(profile.settings(), paths, process.env);
   const claudeDir = () => launch().claudeConfigDir ?? join(homedir(), '.claude');
-  const deniedReads = (options = readIsolationOptions(profile.settings().isolation.options)) =>
+  const deniedReads = (options: IsolationOptions) =>
     checkDenyRead({ agent: options.extraDenyRead, appRoot, appDirs: ctx.protectedReadDirs ?? [], claude: claudeConfigPaths({ configured: launch().claudeConfigDir, home: homedir() }), home: homedir() });
   const capture = new GitCaptureService({
     facts: parts.facts,
@@ -442,9 +442,11 @@ function pipelineServices(
   const clonesRoot = join(taskBaseDir(), 'review-check-caches', profile.id);
   const checkoutRoot = join(taskBaseDir(), 'review-checks', profile.id);
   const clones = new CheckClones({ root: clonesRoot, readPolicy: () => {
+    const { options, invalid } = parseIsolationOptions(profile.settings().isolation.options);
     const writable = deps.writable.directories();
     return {
-      denied: deniedReads(),
+      // An invalid entry can be a denial of a cache, so no cache is cloned beside one.
+      denied: invalid.length > 0 ? ['/'] : deniedReads(options),
       writable,
       complete: deps.writable.complete(),
     };

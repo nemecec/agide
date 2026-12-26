@@ -112,9 +112,14 @@ export function spellings(path: string): string[] {
 /**
  * The read denials of the user, as given and in every spelling of the place that each leads to: Seatbelt compares resolved
  * paths, so the denial of a link alone leaves its end readable. A pattern is resolved up to its deepest existing directory.
- * An entry with a wildcard character that names an existing place counts as that place and as a pattern.
+ * An entry that names an existing place, also with a trailing `/**`, counts as that place and as a pattern when the
+ * place, or the one it leads to, has a wildcard character in its name.
  */
-const userDenials = (entries: readonly string[] = []): string[] => [...new Set(entries.flatMap((entry) => [entry, ...(WILDCARD.test(entry) ? spellings(entry) : []), ...(WILDCARD.test(entry) && !existsSync(entry) ? [] : spellings(entry).map(asPattern))]))];
+const userDenials = (entries: readonly string[] = []): string[] => [...new Set(entries.flatMap((entry) => {
+  const place = directoryOf(entry);
+  const literal = !WILDCARD.test(entry) || (spellings(place).some((path) => WILDCARD.test(path)) && existsSync(place));
+  return [entry, ...(WILDCARD.test(entry) ? spellings(entry) : []), ...(literal ? spellings(place).map(asPattern) : [])];
+}))];
 
 /**
  * The most runs of `*` in a pattern that is matched. A regular expression with many of them takes time that grows
