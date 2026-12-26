@@ -263,10 +263,16 @@ export const ACCESS_WITHDRAWN_TEXT = 'This request is withdrawn.';
 
 export const ACCESS_QUIET_DENY_TEXT = 'The user denied this request for the rest of the session; ask in the conversation if you need it';
 export const ACCESS_PENDING_NOTE = 'The user has not decided yet. You will be told; read the decision with access_request_result.';
+/** What a call that waits hears when the time of its request runs out. */
+export const ACCESS_EXPIRED_TEXT = 'The time for this request ran out. Ask again if you still need it.';
 
 /** The lines the app types or passes as context after a decision made once the call ended; they hold the request id only. */
 export const accessNoticeLine = (requestId: string): string => `Access request ${requestId} was decided. Read it with access_request_result.`;
 export const accessContextLine = (requestId: string): string => `Your access request ${requestId} was decided. Read the result with access_request_result.`;
+
+/** The same lines for a request whose time ran out after its call ended. */
+export const accessExpiredNoticeLine = (requestId: string): string => `The time for access request ${requestId} ran out. Ask again if you still need it.`;
+export const accessExpiredContextLine = (requestId: string): string => `The time for your access request ${requestId} ran out. Ask again if you still need it.`;
 
 export type AccessEvent =
   | { readonly type: 'access.request_changed'; readonly requestId: string; readonly state: AccessState; readonly callState: AccessCallState; readonly delivery: AccessDelivery }

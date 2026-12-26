@@ -129,10 +129,10 @@ export class AccessRequestStore {
     return (this.db.prepare("SELECT * FROM access_requests WHERE state = 'allowed' AND performed = 0 AND action IN ('note.read', 'mount.read')").all() as unknown as Row[]).map(toRecord);
   }
 
-  /** Decided requests of the session whose decision has not reached it: their notices wait in the planner. */
+  /** Decided and expired requests of the session that it has not heard of: their notices wait in the planner. */
   undelivered(sessionId: SessionId): AccessRequestRecord[] {
     const rows = this.db
-      .prepare("SELECT * FROM access_requests WHERE session_id = ? AND state IN ('allowed', 'denied') AND delivery = 'none' ORDER BY created_at")
+      .prepare("SELECT * FROM access_requests WHERE session_id = ? AND state IN ('allowed', 'denied', 'expired') AND delivery = 'none' ORDER BY created_at")
       .all(sessionId) as unknown as Row[];
     return rows.map(toRecord);
   }

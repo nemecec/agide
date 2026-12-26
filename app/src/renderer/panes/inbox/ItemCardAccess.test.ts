@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createElement } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
-import { accessDismissTitle } from '../../../core/access/accessCard';
+import { accessDismissTitle, EXPIRED_HINT } from '../../../core/access/accessCard';
 import { ACCESS_ITEM_ORIGIN } from '../../../core/access/types';
 import type { ItemRow } from '../../../core/inbox/viewTypes';
 import { installFakeApi } from '../../testing/fakeApi';
@@ -56,6 +56,16 @@ describe('ItemCard for an access request', () => {
     expect(dismiss?.textContent, 'the button says that it denies').toBe('Dismiss and deny');
     expect(dismiss?.title, 'its title says what a dismissal of a read does').toBe(accessDismissTitle({ action: 'note.read' }));
     expect(dismiss?.title, 'and never that the request stays open').not.toContain('stays open');
+  });
+
+  it('says on the closed card that no answer was in time when the time ran out', async () => {
+    await show(item({ state: 'done', resolution: 'expired' }));
+    expect(byId('inbox-access-expired')?.textContent, 'what the end means').toBe(EXPIRED_HINT);
+  });
+
+  it.each([{ state: 'done', resolution: 'approved' }, { state: 'done', resolution: 'expired', origin: 'hook:PermissionRequest' }] as const)('says nothing of that for %o', async (patch) => {
+    await show(item(patch));
+    expect(byId('inbox-access-expired')).toBeNull();
   });
 
   it('keeps the session notice and button for a permission approval of the CLI', async () => {

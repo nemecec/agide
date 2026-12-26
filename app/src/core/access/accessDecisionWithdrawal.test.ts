@@ -8,7 +8,7 @@ import { InMemoryTreeService } from '../tree/InMemoryTreeService';
 import { SqliteTreeService } from '../tree/SqliteTreeService';
 import { InMemoryAccessBroker } from './InMemoryAccessBroker';
 import { SqliteAccessBroker } from './SqliteAccessBroker';
-import type { AccessAction, AccessDetail, AccessScope } from './types';
+import { ACCESS_EXPIRED_TEXT, AccessError, accessExpiredContextLine, type AccessAction, type AccessDetail, type AccessScope } from './types';
 
 const HOUR_MS = 3_600_000;
 const cleanups: (() => void)[] = [];
@@ -73,11 +73,12 @@ function decided(storage: 'memory' | 'sqlite', action: AccessAction, scope: Acce
 }
 
 type Decided = ReturnType<typeof decided>;
-const ENDS: readonly { readonly name: string; readonly action: AccessAction; readonly state: string; readonly answer: object; end(w: Decided): void }[] = [
+const TIME_OVER = { access: 'denied', reason: 'stale', message: ACCESS_EXPIRED_TEXT };
+const ENDS: readonly { readonly name: string; readonly byTime?: true; readonly action: AccessAction; readonly state: string; readonly answer: object; end(w: Decided): void }[] = [
   { name: 'the withdrawal of its action', action: 'note.change', state: 'withdrawn', answer: { access: 'denied', reason: 'stale' }, end: (w) => w.broker.withdrawAction('note.change') },
   { name: 'the removal of its target', action: 'note.change', state: 'withdrawn', answer: { access: 'denied', reason: 'stale' }, end: (w) => w.broker.withdrawTarget('note') },
-  { name: 'its clock deadline', action: 'note.change', state: 'expired', answer: { access: 'pending' }, end: () => void vi.setSystemTime(new Date(Date.now() + HOUR_MS)) },
-  { name: 'its expiry', action: 'note.change', state: 'expired', answer: { access: 'pending' }, end: () => void vi.advanceTimersByTime(HOUR_MS) },
+  { name: 'its clock deadline', byTime: true, action: 'note.change', state: 'expired', answer: TIME_OVER, end: () => void vi.setSystemTime(new Date(Date.now() + HOUR_MS)) },
+  { name: 'its expiry', byTime: true, action: 'note.change', state: 'expired', answer: TIME_OVER, end: () => void vi.advanceTimersByTime(HOUR_MS) },
   { name: 'the exit of its session', action: 'note.remove', state: 'expired', answer: { access: 'pending' }, end: (w) => w.exitSession() },
 ];
 
@@ -96,7 +97,7 @@ describe.each(['memory', 'sqlite'] as const)('a request that ends while its deci
     expect(w.ended).toHaveBeenCalledTimes(1);
   });
 
-  it.each(ENDS)('changes no standing answer when $name comes during the action', async ({ action, state, end }) => {
+  it.each(ENDS.filter((end) => !end.byTime))('changes no standing answer when $name comes during the action', async ({ action, state, end }) => {
     const w = decided(storage, action, 'always');
     w.showCard();
     await vi.waitFor(() => expect(w.perform).toHaveBeenCalledTimes(1));
@@ -108,12 +109,36 @@ describe.each(['memory', 'sqlite'] as const)('a request that ends while its deci
     expect(w.broker.get(w.id)).toMatchObject({ state, performed: true });
   });
 
-  it.each(ENDS)('keeps $name when the action fails after it', async ({ name, action, state, end }) => {
+  it.each(ENDS.filter((end) => end.byTime))('takes an allow that came in time when $name comes during the action', async ({ action, end }) => {
+    const w = decided(storage, action, 'always');
+    w.showCard();
+    await vi.waitFor(() => expect(w.perform).toHaveBeenCalledTimes(1));
+    end(w);
+    expect(w.broker.openRequestId('session', action, 'note'), 'the clock does not end a request below its action').toBe(w.id);
+    w.work.resolve('applied');
+    expect(await w.deciding).toMatchObject({ state: 'allowed', performed: true });
+    expect(w.applyAlways, 'the whole answer counts').toHaveBeenCalledTimes(1);
+    expect(w.inbox.get(w.id)?.resolution, 'the card shows the allow').toBe('approved');
+    expect(await w.call, 'the agent gets the result and no word to ask again').toBe('applied');
+  });
+
+  it.each(ENDS.filter((end) => end.byTime))('ends the request when the action refuses the card after $name', async ({ action, end }) => {
     const w = decided(storage, action, 'once');
     w.showCard();
     await vi.waitFor(() => expect(w.perform).toHaveBeenCalledTimes(1));
     end(w);
-    const resolution = name === 'its clock deadline' ? 'expired' : w.inbox.get(w.id)?.resolution;
+    w.work.reject(new AccessError('refused', 'the target changed'));
+    await expect(w.deciding).rejects.toMatchObject({ code: 'refused' });
+    expect(w.broker.get(w.id)).toMatchObject({ state: 'expired', performed: false });
+    await expect(w.call).resolves.toMatchObject(TIME_OVER);
+  });
+
+  it.each(ENDS)('keeps $name when the action fails after it', async ({ byTime, action, state, end }) => {
+    const w = decided(storage, action, 'once');
+    w.showCard();
+    await vi.waitFor(() => expect(w.perform).toHaveBeenCalledTimes(1));
+    end(w);
+    const resolution = byTime ? 'expired' : w.inbox.get(w.id)?.resolution;
     w.work.reject(new Error('the action failed'));
     expect((await w.deciding).state).toBe(state);
     expect(w.inbox.get(w.id)?.resolution).toBe(resolution);
@@ -141,7 +166,18 @@ describe.each(['memory', 'sqlite'] as const)('a request whose time passes while 
     expect((await w.deciding).state).toBe('expired');
     expect(w.perform).not.toHaveBeenCalled();
     expect(w.applyAlways).not.toHaveBeenCalled();
-    await expect(w.call).resolves.toMatchObject({ access: 'pending' });
+    await expect(w.call).resolves.toMatchObject(TIME_OVER);
+  });
+
+  it('tells a session whose call has ended once, when the time passes during the check of the card', async () => {
+    const w = decided(storage, 'note.change', 'once');
+    w.leaveCall();
+    await w.call;
+    vi.setSystemTime(new Date(Date.now() + HOUR_MS));
+    w.showCard();
+    expect((await w.deciding).state).toBe('expired');
+    await vi.advanceTimersByTimeAsync(HOUR_MS);
+    expect(w.notices, 'one notice of the end').toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ recordId: w.id, contextLine: accessExpiredContextLine(w.id) }));
   });
 
   it('takes no decision, and a deny leaves no quiet deny', async () => {

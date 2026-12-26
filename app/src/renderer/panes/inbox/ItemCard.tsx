@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { accessDismissTitle, isAccessRequestOrigin } from '../../../core/access/accessCard';
+import { accessDismissTitle, EXPIRED_HINT, isAccessRequestOrigin } from '../../../core/access/accessCard';
 import { HOOK_APPROVAL_ORIGIN, isHeld } from '../../../core/hooks/approvals/heldItem';
 import { TERMINAL_DIALOG_ORIGIN } from '../../../core/inbox/InboxNotifier';
 import type { ItemContextInfo, ItemRow } from '../../../core/inbox/viewTypes';
@@ -144,6 +144,7 @@ export function ItemCard({ item, canPeek, peeking, onPeek }: { item: ItemRow; ca
           </p>
         )}
         {item.resolution !== undefined && <Hint>Done: {item.resolution}</Hint>}
+        {accessRequest && item.resolution === 'expired' && <Hint data-testid="inbox-access-expired">{EXPIRED_HINT}</Hint>}
         {item.snoozedUntil !== undefined && <Hint>Snoozed until {new Date(item.snoozedUntil).toLocaleString()}</Hint>}
       </div>
 

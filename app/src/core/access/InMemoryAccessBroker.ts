@@ -9,6 +9,7 @@ import { AccessGrants } from './AccessGrants';
 import { accessDedupeKey, anotherInputText, joinsRunningDecision, sameStoredInput } from './accessKey';
 import type { AccessSettings } from './settings';
 import {
+  ACCESS_EXPIRED_TEXT,
   ACCESS_ITEM_ORIGIN,
   ACCESS_ITEM_TEXT,
   ACCESS_MESSAGE_MAX_CHARS,
@@ -20,6 +21,8 @@ import {
   AccessError,
   AccessRefusal,
   accessContextLine,
+  accessExpiredContextLine,
+  accessExpiredNoticeLine,
   accessNoticeLine,
   accessOpenLimitText,
   accessPathOf,
@@ -82,6 +85,8 @@ interface Row {
   message: string | undefined;
   performed: boolean;
   deciding: boolean;
+  /** The action of an allow that came in time runs; the clock does not end the request meanwhile. */
+  acting: boolean;
   /** The run of an allowed read after the call ended; concurrent results wait for it. */
   performing: Promise<void> | undefined;
   callState: AccessCallState;
@@ -145,7 +150,7 @@ export class InMemoryAccessBroker implements AccessBroker {
     const handler = this.handlers.get(action);
     if (!handler) throw new AccessError('invalid', `no owner handles ${action}`);
     const keyed = keyedTarget(target);
-    const held = this.findOpen(caller.sessionId, action, keyed.id, accessPathOf(keyed), (row) => !row.deciding || joinsRunningDecision(row, input));
+    const held = this.fresh(this.findOpen(caller.sessionId, action, keyed.id, accessPathOf(keyed), (row) => !row.deciding || joinsRunningDecision(row, input)));
     if (held !== undefined && (keyed.kind === 'mount' || keyed.kind === 'session') && !sameStoredInput(held.input, input)) {
       throw new AccessError('refused', anotherInputText(keyed.kind, held.requestId));
     }
@@ -177,6 +182,7 @@ export class InMemoryAccessBroker implements AccessBroker {
       this.expireIfDue(row);
       if (row.state !== 'pending') return this.record(row);
       const performNow = row.calls.size > 0 || PERFORM_AT_DECISION.includes(row.action);
+      row.acting = performNow;
       if (!(performNow ? await this.perform(row, handler, expected ?? {}) : this.passesScope(row))) return this.record(row);
       if (row.state !== 'pending') return this.record(row);
       if (!this.disposed) {
@@ -200,6 +206,7 @@ export class InMemoryAccessBroker implements AccessBroker {
   async result(caller: Caller & { kind: 'mcp' }, requestId: string, waitSeconds: number, signal: AbortSignal): Promise<AccessResultValue> {
     const row = this.rows.get(requestId);
     if (!row || row.sessionId !== caller.sessionId) throw new AccessError('not_found', `no access request ${requestId}`);
+    this.expireIfDue(row);
     if (row.state === 'pending' && waitSeconds > 0) await this.untilDecided(row, waitSeconds * 1000, signal);
     if (row.state === 'allowed' && !row.performed) await this.performOnce(row, caller.folderId);
     return this.valueOf(row);
@@ -263,7 +270,7 @@ export class InMemoryAccessBroker implements AccessBroker {
   }
 
   openRequestId(sessionId: SessionId, action: AccessAction, targetId: string): string | undefined {
-    return this.findOpen(sessionId, action, targetId, '')?.requestId;
+    return this.fresh(this.findOpen(sessionId, action, targetId, ''))?.requestId;
   }
 
   subscribe(listener: (record: AccessRequestRecord) => void): Unsubscribe {
@@ -324,6 +331,7 @@ export class InMemoryAccessBroker implements AccessBroker {
       message: undefined,
       performed: false,
       deciding: false,
+      acting: false,
       performing: undefined,
       callState: 'waiting',
       delivery: 'none',
@@ -333,7 +341,9 @@ export class InMemoryAccessBroker implements AccessBroker {
       watchers: new Set(),
       timer: undefined,
     };
-    row.timer = setTimeout(() => this.end(row, 'expired', 'expired', this.pending(row)), hours * 3_600_000);
+    row.timer = setTimeout(() => {
+      if (!row.acting) this.end(row, 'expired', 'expired');
+    }, hours * 3_600_000);
     unref(row.timer);
     this.rows.set(row.requestId, row);
     return row;
@@ -427,6 +437,7 @@ export class InMemoryAccessBroker implements AccessBroker {
       if (request.target.kind !== 'session' && this.options.inScope && (currentFolder == null || !this.options.inScope(request.target, currentFolder))) throw new AccessRefusal('scope', 'the target is outside the folder of the session');
       row.result = await handler.perform(request, expected, currentFolder);
     } catch (error) {
+      row.acting = false;
       this.refuseAfterDispose();
       this.expireIfDue(row);
       if (error instanceof AccessError && error.code === 'refused') throw error;
@@ -435,14 +446,19 @@ export class InMemoryAccessBroker implements AccessBroker {
       this.deny(row, reason, message);
       return false;
     }
-    this.expireIfDue(row);
     row.performed = true;
     return true;
   }
 
+  /** The open request, or `undefined` after it expired here because its time had passed while no timer ran. */
+  private fresh(row: Row | undefined): Row | undefined {
+    if (row !== undefined) this.expireIfDue(row);
+    return row?.state === 'pending' ? row : undefined;
+  }
+
   /** Ends a pending request whose time has passed while no timer ran, as after a sleep. */
   private expireIfDue(row: Row): void {
-    if (row.state === 'pending' && Date.parse(row.expiresAt) <= this.now().getTime()) this.end(row, 'expired', 'expired', this.pending(row));
+    if (row.state === 'pending' && !row.acting && Date.parse(row.expiresAt) <= this.now().getTime()) this.end(row, 'expired', 'expired');
   }
 
   private deny(row: Row, reason: AccessDenyReason, message: string | undefined): void {
@@ -458,13 +474,17 @@ export class InMemoryAccessBroker implements AccessBroker {
     this.announce(row, () => this.deniedCall(row));
   }
 
-  /** The row leaves `pending` without a decision of the user: expiry, a removed target, a withdrawn action. */
-  private end(row: Row, state: 'expired' | 'withdrawn', resolution: 'expired' | 'superseded', answer: unknown): void {
+  /**
+   * The row leaves `pending` without a decision of the user: expiry, a removed target, a withdrawn action. When its time ran out,
+   * the session is told as of a decision; else the calls that wait get `answer`.
+   */
+  private end(row: Row, state: 'expired' | 'withdrawn', resolution: 'expired' | 'superseded', answer?: unknown): void {
     if (row.state !== 'pending') return;
     this.finish(row, state, {});
     this.resolveItem(row, resolution);
     this.handlerOf(row).ended?.(this.record(row));
-    this.closeCalls(row, answer);
+    if (state === 'expired' && resolution === 'expired') this.announce(row, () => this.expiredCall(row));
+    else this.closeCalls(row, answer);
   }
 
   private finish(row: Row, state: AccessState, fields: { scope?: AccessScope; reason?: AccessDenyReason; message?: string }): void {
@@ -478,7 +498,7 @@ export class InMemoryAccessBroker implements AccessBroker {
     for (const watcher of [...row.watchers]) watcher();
   }
 
-  /** Tells the waiting calls, or announces the decision to the session when no call waits. */
+  /** Tells the waiting calls, or announces the decision, or that the time ran out, to the session when no call waits. */
   private announce(row: Row, answer: () => unknown): void {
     if (row.calls.size > 0) {
       row.delivery = 'in_call';
@@ -487,12 +507,13 @@ export class InMemoryAccessBroker implements AccessBroker {
       return;
     }
     this.emit(row);
+    const expired = row.state === 'expired';
     this.options.delivery.enqueue({
       recordId: row.requestId,
       source: 'access',
       sessionId: row.sessionId,
-      noticeLine: accessNoticeLine(row.requestId),
-      contextLine: accessContextLine(row.requestId),
+      noticeLine: expired ? accessExpiredNoticeLine(row.requestId) : accessNoticeLine(row.requestId),
+      contextLine: expired ? accessExpiredContextLine(row.requestId) : accessContextLine(row.requestId),
       onDelivered: (delivery: NoticeDeliveryKind) => {
         row.delivery = delivery;
         this.emit(row);
@@ -518,12 +539,16 @@ export class InMemoryAccessBroker implements AccessBroker {
     return { access: 'denied', requestId: row.requestId, reason: row.reason ?? 'user', ...(row.message === undefined ? {} : { message: row.message }) };
   }
 
+  private expiredCall(row: Row): AccessCallResult {
+    return { access: 'denied', requestId: row.requestId, reason: 'stale', message: ACCESS_EXPIRED_TEXT };
+  }
+
   private pending(row: Row): AccessCallResult {
     return { access: 'pending', requestId: row.requestId, note: ACCESS_PENDING_NOTE };
   }
 
   private valueOf(row: Row): AccessResultValue {
-    if (row.state === 'allowed' || row.state === 'denied') {
+    if (row.state !== 'pending') {
       this.options.delivery.cancel(row.requestId);
       row.delivery = 'read';
       this.emit(row);

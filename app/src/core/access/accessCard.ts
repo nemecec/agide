@@ -47,6 +47,7 @@ export const CALL_WAITS_HINT = 'The agent waits for your decision.';
 export const CALL_ENDED_HINT = "The agent's call ended; it is told when you decide.";
 export const SESSION_CLOSED_HINT = 'The session was closed. Your decision still applies, but no agent hears of it.';
 export const TARGET_MOVED_TEXT = 'The target changed after this card showed it. Check the new detail and decide again.';
+export const EXPIRED_HINT = 'The time for this request ran out before an answer was complete. An agent that still needs it can ask again.';
 export const SESSION_ENDED_TEXT = 'The session has no running process any more, so it takes no session grant. Allow once, always or deny.';
 
 /** Items of access requests, which the access card part answers in the inbox. */

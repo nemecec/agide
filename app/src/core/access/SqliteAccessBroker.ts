@@ -11,6 +11,7 @@ import { AccessRequestStore } from './AccessRequestStore';
 import { accessDedupeKey, anotherInputText, joinsRunningDecision, sameStoredInput } from './accessKey';
 import type { AccessSettings } from './settings';
 import {
+  ACCESS_EXPIRED_TEXT,
   ACCESS_ITEM_ORIGIN,
   ACCESS_ITEM_TEXT,
   ACCESS_MESSAGE_MAX_CHARS,
@@ -22,6 +23,8 @@ import {
   AccessError,
   AccessRefusal,
   accessContextLine,
+  accessExpiredContextLine,
+  accessExpiredNoticeLine,
   accessNoticeLine,
   accessOpenLimitText,
   accessPathOf,
@@ -80,6 +83,8 @@ interface Live {
   readonly watchers: Set<() => void>;
   timer: ReturnType<typeof setTimeout> | undefined;
   deciding: boolean;
+  /** The action of an allow that came in time runs; the clock does not end the request meanwhile. */
+  acting: boolean;
   /** The run of an allowed read after the call ended; concurrent results wait for it. */
   performing: Promise<void> | undefined;
   result: unknown;
@@ -189,6 +194,7 @@ export class SqliteAccessBroker implements AccessBroker {
       const checked = this.require(requestId);
       if (checked.state !== 'pending') return checked;
       const performNow = live.calls.size > 0 || PERFORM_AT_DECISION.includes(record.action);
+      live.acting = performNow;
       if (!(performNow ? await this.perform(record, handler, expected ?? {}) : this.passesScope(record))) return this.require(requestId);
       if (!this.finish(record, { state: 'allowed', scope })) return this.require(requestId);
       if (!this.disposed) {
@@ -323,7 +329,7 @@ export class SqliteAccessBroker implements AccessBroker {
       if (record.callState === 'waiting') this.store.setCallState(record.requestId, 'closed');
       const current = this.require(record.requestId);
       if (this.fresh(current) === undefined) continue;
-      if (!OPEN_AFTER_SESSION_EXIT.includes(record.action) && !this.options.isLive(record.sessionId)) this.end(current, 'expired', 'superseded', undefined);
+      if (!OPEN_AFTER_SESSION_EXIT.includes(record.action) && !this.options.isLive(record.sessionId)) this.end(current, 'expired', 'superseded');
       else this.armExpiry(current);
     }
   }
@@ -331,8 +337,8 @@ export class SqliteAccessBroker implements AccessBroker {
   /** The record, or `undefined` after it expired here because its time had passed while no timer ran (sleep, a restart). */
   private fresh(record: AccessRequestRecord | undefined): AccessRequestRecord | undefined {
     if (record === undefined || record.state !== 'pending') return record;
-    if (Date.parse(record.expiresAt) > this.now().getTime()) return record;
-    this.end(record, 'expired', 'expired', this.pendingAnswer(record.requestId));
+    if (this.lives.get(record.requestId)?.acting || Date.parse(record.expiresAt) > this.now().getTime()) return record;
+    this.end(record, 'expired', 'expired');
     return undefined;
   }
 
@@ -470,6 +476,7 @@ export class SqliteAccessBroker implements AccessBroker {
       this.checkScope(record, folderId);
       live.result = await handler.perform(record, expected, folderId);
     } catch (error) {
+      live.acting = false;
       this.refuseAfterDispose();
       this.fresh(this.require(record.requestId));
       if (error instanceof AccessError && error.code === 'refused') throw error;
@@ -477,7 +484,6 @@ export class SqliteAccessBroker implements AccessBroker {
       this.deny(record, reason, error instanceof AccessRefusal ? error.message : undefined);
       return false;
     }
-    this.fresh(this.require(record.requestId));
     this.store.setPerformed(record.requestId);
     return true;
   }
@@ -532,12 +538,16 @@ export class SqliteAccessBroker implements AccessBroker {
     else this.end(record, 'withdrawn', resolution, { access: 'denied', requestId: record.requestId, reason: 'failed', message: CLOSED_WITHOUT_DECISION });
   }
 
-  /** The request leaves `pending` without a decision of the user: expiry, a removed target, a withdrawn action, the end of its session. */
-  private end(record: AccessRequestRecord, state: 'expired' | 'withdrawn', resolution: Resolution, answer: unknown): void {
+  /**
+   * The request leaves `pending` without a decision of the user: expiry, a removed target, a withdrawn action, the end of its session.
+   * When its time ran out, the session is told as of a decision; else the calls that wait get `answer`.
+   */
+  private end(record: AccessRequestRecord, state: 'expired' | 'withdrawn', resolution: Resolution, answer?: unknown): void {
     if (!this.finish(record, { state })) return;
     this.resolveItem(record.requestId, resolution);
     this.tellEnded(this.require(record.requestId));
-    if (answer !== undefined) this.closeCalls(record.requestId, answer);
+    if (state === 'expired' && resolution === 'expired') this.announce(record.requestId, () => this.expiredAnswer(record.requestId));
+    else if (answer !== undefined) this.closeCalls(record.requestId, answer);
     else this.emit(record.requestId);
     this.prune(record.requestId);
   }
@@ -559,7 +569,7 @@ export class SqliteAccessBroker implements AccessBroker {
     this.grantStore.add({ sessionId: record.sessionId, action: record.action, target: record.target, effect, requestId: record.requestId, createdAt: this.now().toISOString() });
   }
 
-  /** Tells the waiting calls, or announces the decision to the session through the notice planner when no call waits. */
+  /** Tells the waiting calls, or announces the decision, or that the time ran out, to the session through the notice planner when no call waits. */
   private announce(requestId: string, answer: () => unknown): void {
     const live = this.live(requestId);
     if (live.calls.size > 0) {
@@ -571,12 +581,13 @@ export class SqliteAccessBroker implements AccessBroker {
     this.emit(requestId);
     const record = this.require(requestId);
     if (record.delivery === 'failed') return;
+    const expired = record.state === 'expired';
     this.options.delivery.enqueue({
       recordId: requestId,
       source: 'access',
       sessionId: record.sessionId,
-      noticeLine: accessNoticeLine(requestId),
-      contextLine: accessContextLine(requestId),
+      noticeLine: expired ? accessExpiredNoticeLine(requestId) : accessNoticeLine(requestId),
+      contextLine: expired ? accessExpiredContextLine(requestId) : accessContextLine(requestId),
       onDelivered: (delivery: NoticeDeliveryKind) => {
         if (this.store.get(requestId)?.delivery === 'read') return;
         this.store.setDelivery(requestId, delivery);
@@ -595,7 +606,7 @@ export class SqliteAccessBroker implements AccessBroker {
     if (live.timer) clearTimeout(live.timer);
     live.timer = setTimeout(() => {
       const current = this.store.get(record.requestId);
-      if (current?.state === 'pending') this.end(current, 'expired', 'expired', this.pendingAnswer(record.requestId));
+      if (current?.state === 'pending' && !live.acting) this.end(current, 'expired', 'expired');
     }, Math.max(0, Date.parse(record.expiresAt) - this.now().getTime()));
     (live.timer as { unref?: () => void }).unref?.();
   }
@@ -633,13 +644,17 @@ export class SqliteAccessBroker implements AccessBroker {
     return { access: 'denied', requestId, reason: record.reason ?? 'user', ...(record.message === undefined ? {} : { message: record.message }) };
   }
 
+  private expiredAnswer(requestId: string): AccessCallResult {
+    return { access: 'denied', requestId, reason: 'stale', message: ACCESS_EXPIRED_TEXT };
+  }
+
   private pendingAnswer(requestId: string): AccessCallResult {
     return { access: 'pending', requestId, note: ACCESS_PENDING_NOTE };
   }
 
   private valueOf(requestId: string): AccessResultValue {
     const record = this.require(requestId);
-    if (record.state === 'allowed' || record.state === 'denied') {
+    if (record.state !== 'pending') {
       this.options.delivery.cancel(requestId);
       this.store.setDelivery(requestId, 'read');
       this.emit(requestId);
@@ -667,7 +682,7 @@ export class SqliteAccessBroker implements AccessBroker {
   private live(requestId: string): Live {
     let live = this.lives.get(requestId);
     if (live === undefined) {
-      live = { calls: new Set(), watchers: new Set(), timer: undefined, deciding: false, performing: undefined, result: undefined, readers: 0, itemClosed: undefined };
+      live = { calls: new Set(), watchers: new Set(), timer: undefined, deciding: false, acting: false, performing: undefined, result: undefined, readers: 0, itemClosed: undefined };
       this.lives.set(requestId, live);
     }
     return live;

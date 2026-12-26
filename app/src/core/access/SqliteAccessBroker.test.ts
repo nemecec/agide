@@ -9,7 +9,7 @@ import { SqliteTreeService } from '../tree/SqliteTreeService';
 import { describeAccessBrokerContract } from './accessBrokerContract';
 import { ACCESS_MODULE, accessMigrations } from './accessMigrations';
 import { SqliteAccessBroker } from './SqliteAccessBroker';
-import { AccessRefusal, type AccessAction, type AccessActionHandler, type AccessRelation, type AccessRequestRecord, type AccessTarget } from './types';
+import { accessExpiredContextLine, AccessRefusal, type AccessAction, type AccessActionHandler, type AccessRelation, type AccessRequestRecord, type AccessTarget } from './types';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -179,6 +179,7 @@ describe('SqliteAccessBroker over a database file', () => {
     cleanups.push(() => later.dispose());
     expect(later.get(id)?.state, 'a request past its time expires at start').toBe('expired');
     expect(inbox.get(id)?.resolution, 'its item expired').toBe('expired');
+    expect(delivery.takeContext('s1'), 'the session is told with its next prompt').toEqual([{ recordId: id, contextLine: accessExpiredContextLine(id) }]);
   });
 
   it('expires a request on its next use when its time passed while no timer ran', async () => {
@@ -269,6 +270,41 @@ describe('SqliteAccessBroker over a database file', () => {
     expect(enqueue, 'no notice is queued for the closed session').not.toHaveBeenCalled();
     expect(w.delivery.takeContext('s1'), 'no notice waits for the closed session').toEqual([]);
     expect(w.broker.get(pendingChange.requestId)?.delivery, 'the delivery stays failed').toBe('failed');
+  });
+
+  it('cancels the queued notice of a request whose time ran out when the session is closed before it read it', async () => {
+    vi.useFakeTimers();
+    try {
+      const w = world(databaseFile().open(), { settings: { waitSeconds: 0, requestHours: 1 } });
+      const folder = w.tree.createFolder({ titleSource: 'user', title: 'P' });
+      const leaf = w.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+      w.broker.register(owner('note.change').handler);
+      const asked = (await w.broker.request(mcp('s1', folder.id), 'note.change', { kind: 'note', id: 'n1', nodeId: leaf.id }, {}, never())) as { requestId: string };
+      vi.advanceTimersByTime(3_600_000);
+      expect(w.broker.get(asked.requestId), 'its notice waits for the session').toMatchObject({ state: 'expired', delivery: 'none' });
+      w.broker.sessionClosed('s1');
+      expect(w.delivery.takeContext('s1'), 'no notice waits for the closed session').toEqual([]);
+      expect(w.broker.get(asked.requestId)?.delivery, 'recorded').toBe('failed');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('queues no notice when the time of a request runs out after its session was closed', async () => {
+    vi.useFakeTimers();
+    try {
+      const w = world(databaseFile().open(), { settings: { waitSeconds: 0, requestHours: 1 } });
+      const folder = w.tree.createFolder({ titleSource: 'user', title: 'P' });
+      const leaf = w.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+      w.broker.register(owner('note.change').handler);
+      const asked = (await w.broker.request(mcp('s1', folder.id), 'note.change', { kind: 'note', id: 'n1', nodeId: leaf.id }, {}, never())) as { requestId: string };
+      w.broker.sessionClosed('s1');
+      vi.advanceTimersByTime(3_600_000);
+      expect(w.broker.get(asked.requestId), 'it ends, and no agent hears of it').toMatchObject({ state: 'expired', delivery: 'failed' });
+      expect(w.delivery.takeContext('s1'), 'no notice waits for the closed session').toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('cancels the queued notice of a decision when the session is closed before it read it', async () => {
