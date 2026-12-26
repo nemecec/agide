@@ -27,13 +27,16 @@ export class ShellParseError extends Error {
 
 const MAX_DEPTH = 12;
 const MAX_OPEN = 100;
-const MAX_LENGTH = 100_000;
+export const MAX_LENGTH = 100_000;
 const NAME_CHAR = /[A-Za-z0-9_]/;
 const SPECIAL_PARAMETER = /[@*#?$!\-0-9]/;
 const DOUBLE_QUOTE_ESCAPES = '$`"\\';
 
 /** Words a command can follow inside the same simple command. */
-export const RESERVED_WORDS: ReadonlySet<string> = new Set(['{', '}', '!', 'if', 'then', 'else', 'elif', 'fi', 'while', 'until', 'do', 'done', 'coproc', 'always']);
+export const RESERVED_WORDS: ReadonlySet<string> = new Set(['{', '}', '!', 'if', 'then', 'else', 'elif', 'fi', 'while', 'until', 'do', 'done', 'coproc']);
+
+/** zsh: `{ … } always { … }`. Without the brace in front of it, `always` is the name of a program. */
+export const startsAlwaysBlock = (word: string, before: string | undefined): boolean => word === 'always' && before === '}';
 
 interface State {
   readonly src: string;
@@ -62,11 +65,10 @@ interface Heredoc {
   readonly expands: boolean;
 }
 
-/** Every simple command of `source`, nested ones included, in reading order. */
-export function parseShell(source: string, bodies: Body[] = []): SimpleCommand[] {
+/** Every simple command of `source`, nested ones included, in reading order. When it throws, `out` holds the commands before that place. */
+export function parseShell(source: string, bodies: Body[] = [], out: SimpleCommand[] = []): SimpleCommand[] {
   if (source.includes('\r')) throw new ShellParseError('carriage return requires approval');
   if (source.length > MAX_LENGTH) throw new ShellParseError('command is too long to read');
-  const out: SimpleCommand[] = [];
   parseList({ src: source, pos: 0, out, depth: 0, bodies }, false);
   return out;
 }
@@ -81,6 +83,8 @@ function nested(state: State, src: string, pos: number): State {
 function parseSubstitution(state: State, src: string, pos: number): number {
   const inner = nested(state, src, pos);
   parseList(inner, true);
+  // bash finds the end of `$((` by counting parentheses, also the ones in a comment or a here-document.
+  if (src.startsWith('((', pos - 1) && /#|<</.test(src.slice(pos, inner.pos)) && src[skipBalanced(src, pos, '(', ')')] !== ')') throw new ShellParseError('unreadable nested subshell');
   return inner.pos;
 }
 
@@ -110,7 +114,7 @@ function parseList(state: State, insideSubstitution: boolean): void {
       skipNextWord = false;
       return;
     }
-    atCommandStart &&= !quoted && (RESERVED_WORDS.has(finished.text) || (finished.text === 'time' && words.at(-1)?.text !== 'time'));
+    atCommandStart &&= !quoted && (RESERVED_WORDS.has(finished.text) || startsAlwaysBlock(finished.text, words.at(-1)?.text) || (finished.text === 'time' && words.at(-1)?.text !== 'time'));
     words.push(finished);
   };
   const endCommand = (): void => {

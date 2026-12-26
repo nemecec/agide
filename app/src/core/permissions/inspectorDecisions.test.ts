@@ -89,6 +89,52 @@ describe('a command line with several classes', () => {
   });
 });
 
+describe('an outward action in a command the gate cannot read', () => {
+  const push = 'arr=(a b); git -C x push origin main';
+
+  it('names the action, what it reaches and that the command cannot be read', () => {
+    expect(bash(push), 'a push').toEqual({ decision: 'ask', classId: 'git.push', mode: 'approve', audience: 'origin main', reason: 'Needs approval: command the gate cannot read, with git push (git.push, approve)' });
+    expect(bash(push, {}, 'bypassPermissions'), 'under bypass').toMatchObject({ decision: 'deny', reason: 'command the gate cannot read, with git push (git.push, approve) is not allowed under bypass mode; the action needs a person to approve it.' });
+    expect(bash('arr=(a b); gh pr create; ssh a; ssh b'), 'several actions').toMatchObject({ classId: 'remote.shell', reason: 'Needs approval: command the gate cannot read, with GitHub pull requests, issues and gists; ssh, scp, sftp and rsync (remote.shell, approve)' });
+    expect(bash('eval "$x"; git push'), 'a push beside eval').toMatchObject({ classId: 'git.push', reason: 'Needs approval: eval runs text the gate cannot read, with git push (git.push, approve)' });
+    expect(decide('Bash', { command: 'git push', allowed_domains: [] }), 'a push with a host list of its own').toMatchObject({ classId: 'git.push', reason: 'Needs approval: a per-command host list, with git push (git.push, approve)' });
+    expect(bash(`arr=(a b); gh api graphql -f query='mutation { x }'`), 'an action with a reason of its own').toMatchObject({ reason: 'Needs approval: command the gate cannot read, with GraphQL mutation (github.approve, approve)' });
+  });
+
+  it('names the action also when the mode of the unreadable command decides', () => {
+    expect(bash('arr=(a b); gh pr create'), 'an action with a milder mode').toMatchObject({ classId: 'shell.opaque', mode: 'approve', reason: 'Needs approval: command the gate cannot read, with GitHub pull requests, issues and gists (shell.opaque, approve)' });
+    expect(bash(push, { 'git.push': 'allow' }), 'an action that the profile allows').toMatchObject({ decision: 'ask', classId: 'shell.opaque', reason: 'Needs approval: command the gate cannot read, with git push (shell.opaque, approve)' });
+    expect(bash(push, { 'shell.opaque': 'deny' }), 'unreadable commands denied').toMatchObject({ decision: 'deny', classId: 'shell.opaque' });
+  });
+
+  it('names a read when the read decides', () => {
+    const modes = { read: 'approve', 'shell.opaque': 'allow', 'git.push': 'allow' } as const;
+    expect(bash('arr=(a b); git fetch; git push', modes)).toMatchObject({ decision: 'ask', classId: 'read', reason: 'Needs approval: command the gate cannot read, with Reads; git push (read, approve)' });
+  });
+
+  it('keeps the plain question when the command holds no outward action', () => {
+    for (const command of ['arr=(a b)', 'arr=(a b); git fetch', 'eval "$x"; git fetch']) expect(bash(command), command).toMatchObject({ classId: 'shell.opaque', reason: expect.stringMatching(/ cannot read \(shell\.opaque, approve\)$/) });
+    expect(bash('git fetch; git push'), 'a command that can be read').toMatchObject({ reason: 'Needs approval: git push (git.push, approve)' });
+  });
+
+  it.each(['allow', 'notify'] as const)('asks for the action when unreadable commands are on %s', (mode) => {
+    expect(bash(push, { 'shell.opaque': mode }), 'the push').toMatchObject({ decision: 'ask', classId: 'git.push' });
+    expect(bash('arr=(a b); git push -f', { 'shell.opaque': mode, 'git.push': mode }), 'the floor of a forced push').toMatchObject({ decision: 'ask', classId: 'git.push' });
+    expect(bash('arr=(a b); git push origin "$x"', { 'shell.opaque': mode, 'git.push': mode }), 'the floor of a push to a place that is not known').toMatchObject({ decision: 'ask', classId: 'git.push' });
+    expect(bash(push, { 'shell.opaque': mode, 'git.push': mode }), 'the action in the record').toEqual({ decision: 'none', classId: 'git.push', mode, audience: 'origin main' });
+    for (const command of ['arr=(a b)', 'eval "$x"; git fetch']) expect(bash(command, { 'shell.opaque': mode }), `${command}, no outward action`).toEqual({ decision: 'none', classId: 'shell.opaque', mode });
+  });
+
+  it('refuses an action that the profile denies', () => {
+    for (const command of [push, 'case a in a) git push;; esac', `sh -c 'arr=(a b); git push'`]) {
+      expect(bash(command, { 'git.push': 'deny' }), command).toMatchObject({ decision: 'deny', classId: 'git.push' });
+      expect(bash(command, { 'git.push': 'deny', 'shell.opaque': 'deny' }), `${command}, both denied`).toMatchObject({ decision: 'deny', classId: 'git.push' });
+    }
+    expect(bash('arr=(a b); git fetch', { read: 'deny' }), 'a denied read').toMatchObject({ decision: 'deny', classId: 'read' });
+    expect(bash('arr=(a b)', { 'git.push': 'deny' }), 'no push').toMatchObject({ decision: 'ask', classId: 'shell.opaque' });
+  });
+});
+
 describe('hard floors', () => {
   it.each(['allow', 'notify', 'draft'] as const)('asks for a merge of agent work when the profile says %s', (mode) => {
     expect(decide('mcp__app__swarm_merge', {}, { 'app.merge': mode }), 'the merge asks').toMatchObject({ decision: 'ask', mode: 'approve', classId: 'app.merge' });

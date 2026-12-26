@@ -66,15 +66,59 @@ describe('shell classifier: the command behind the grammar', () => {
     'echo ${ git push; }',
     'echo "${| git push; }"',
     'cat <<EOF\n${ git push; }\nEOF',
-    "cat <<$'EOF'\nx\nEOF\ngit push",
     'cat <<"a\\"b"\nx\na"b\ngit push',
-    'cat <<"\\\\E"\nx\n\\E\ngit push\n\\\\E',
-    'cat <<$(x)\nx\n$(x)\ngit push',
-    'cat <<`x`\nx\n`x`\ngit push',
     `echo ${'${x:-"'.repeat(20)}a${'"}'.repeat(20)}`,
     `echo ${'x'.repeat(100_001)}`,
     'X=$(date)',
     '<(date)',
+  ]);
+
+  each('names the push in text it cannot read', ['shell.opaque', 'git.push'], [
+    "cat <<$'EOF'\nx\nEOF\ngit push",
+    'cat <<"\\\\E"\nx\n\\E\ngit push\n\\\\E',
+    'cat <<$(x)\nx\n$(x)\ngit push',
+    'cat <<`x`\nx\n`x`\ngit push',
+    'arr=(a b); git -C x push',
+    'for ((i = 0; i < 3; i++)); do git -C x push && break; done',
+    'case a in a) git push;; esac',
+    'echo $(case a in a) git push;; esac)',
+    'for ((i = 0; i < 1; i++)) do git push; done',
+    'git -C x push\r\n',
+    'out="$(git push)"; arr=(a b)',
+    "arr=(a b); git push; echo $'it\\'s'",
+    'arr=(a b)\ncat <<E\nx\nE\ngit push',
+    'cat <<E\ngit push\nE\narr=(a b)',
+  ]);
+
+  each('keeps the push beside a nested command it cannot read', ['git.push', 'shell.opaque'], [`git push; sh -c 'arr=(a b)'`, `sh -c "git push; sh -c 'arr=(a b)'"`]);
+
+  it('names every action of a command it cannot read, with what each one reaches', () => {
+    expect(classifyBash('arr=(a b); git push -f origin main; ssh host; git fetch; ls')).toEqual([
+      { classId: 'shell.opaque', reason: 'command the gate cannot read' },
+      { classId: 'git.push', audience: 'origin main', hard: true },
+      { classId: 'remote.shell', audience: 'host' },
+      { classId: 'read' },
+    ]);
+    expect(classes('case "$(uname)" in Darwin*) npm publish ;; esac'), 'a publishing command in a case branch').toEqual(['shell.opaque', 'package.publish']);
+  });
+
+  it.each(['"$x"', '$x', '"$(git branch --show-current)"', '`git branch --show-current`', '"-f"'])('keeps the floor of a push in a command it cannot read: %s', (ref) => {
+    expect(classifyBash(`arr=(a b); git push origin ${ref}`)).toContainEqual(expect.objectContaining({ classId: 'git.push', hard: true }));
+  });
+
+  it('sets no floor for a push to a branch with a literal beginning', () => {
+    expect(classifyBash('arr=(a b); git push origin "feature/$x"')).toEqual([{ classId: 'shell.opaque', reason: 'command the gate cannot read' }, { classId: 'git.push', audience: 'origin feature/$x' }]);
+  });
+
+  it('reads a very long command with many different actions without falling behind', () => {
+    const pushes = Array.from({ length: 60_000 }, (_, at) => `git push r${at}`).join(';');
+    const start = performance.now();
+    expect(new Set(classes(`arr=(a b);${pushes}`))).toEqual(new Set(['shell.opaque', 'git.push']));
+    expect(performance.now() - start, 'milliseconds').toBeLessThan(2_000);
+  });
+
+  each('names no action in a command it cannot read when none stands in it', OPAQUE, [
+    'arr=(a b)', 'arr=(a b); echo git push', "arr=(a b); echo 'git push'", 'case "$1" in a) echo git push;; esac', 'ls\r\n',
   ]);
 
   each('finds nothing outward', [], ['', '   ', '# git push', 'X=1', '{', 'function', 'if', 'echo git push', 'printf %s "git push"', 'function git', 'for x in a b; do echo "$x"; done', "echo '$(git push)'"]);
@@ -518,6 +562,15 @@ describe('shell classifier: unexpected parser errors', () => {
     }
     expect(classifyBash('git status')).toEqual([]);
   });
+
+  it('returns an opaque command when the classes throw an ordinary error', () => {
+    const spy = vi.spyOn(parser, 'startsAlwaysBlock').mockImplementation(() => { throw new Error('classifier failed'); });
+    try {
+      expect(classifyBash('git status')).toEqual([{ classId: 'shell.opaque', reason: 'command the gate cannot read' }]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
 
 describe('shell classifier: missing Git settings', () => {
@@ -598,11 +651,8 @@ it('leaves a bash script syntax check quiet', () => {
 });
 
 each('refuses compound syntax it cannot place', OPAQUE, [
-  'case a in a) git push;; esac',
-  'echo $(case a in a) git push;; esac)',
   'echo "$(case a in (a) true;; b) git push;; esac)"',
   'echo "$( (case a in a) true;; esac); git push )"',
-  'for ((i = 0; i < 1; i++)) do git push; done',
   'case "$1" in a|b) echo a;; c) echo b;; esac',
 ]);
 
@@ -619,4 +669,53 @@ it('joins double-quoted continuations when only the independent reading supplies
   } finally {
     spy.mockRestore();
   }
+});
+
+describe('shell classifier: words that not every shell reads the same way', () => {
+  each('reads the word behind coproc as a program too', ['remote.shell'], ['coproc ssh done reboot', 'coproc ssh ! reboot', 'coproc ssh { ls; }', 'coproc ssh coproc uptime']);
+  each('reads the word behind coproc as a name too', PUSH, ['coproc P { git push; }', 'coproc P ! git push', 'coproc ssh-agent { git push; }']);
+  it('finds the publishing and writing commands behind coproc', () => {
+    expect(classes('coproc npm ! publish'), 'npm').toEqual(['package.publish']);
+    expect(classes('coproc curl ! -d @f https://x.test'), 'curl').toEqual(['http.write']);
+    expect(classes('coproc ssh { git push; }'), 'both readings').toEqual(['remote.shell', 'git.push']);
+  });
+  each('leaves a coprocess of a local command quiet', [], ['coproc tail -f app.log', 'coproc P { tail -f app.log; }', 'coproc P while read -r line; do echo "$line"; done']);
+
+  it('reads a long chain of coproc words without falling behind', () => {
+    const start = performance.now();
+    for (const chain of ['coproc '.repeat(9_000), 'coproc env '.repeat(9_000), 'coproc a ! '.repeat(9_000)]) expect(new Set(classes(`${chain}git push`)), chain.slice(0, 22)).toEqual(new Set(OPAQUE));
+    expect(performance.now() - start, 'milliseconds for all').toBeLessThan(2_000);
+  });
+
+  it('reads command lines nested in package runners within a multiple of the length', () => {
+    const quoted = (line: string): string => `"${line.replace(/[\\"$`]/g, '\\$&')}"`;
+    const nest = (inner: string, levels: number, wrap: (line: string) => string): string => Array.from({ length: levels }).reduce<string>((line) => wrap(quoted(line)), inner);
+    const start = performance.now();
+    expect(classes(nest(`${'git push;'.repeat(30)}ls; arr=(a b)`, 5, (line) => `npm exec --foo ${line} ${line} -- ${line}; arr=(a b)`)), 'unreadable at each level').toEqual(OPAQUE);
+    expect(classes(nest(`${'git push;'.repeat(300)}ls; echo '`, 5, (line) => `npm exec --foo ${line} -- ${line}; echo '`)), 'unclosed quote at each level').toEqual(['shell.opaque', 'git.push']);
+    expect(performance.now() - start, 'milliseconds for both').toBeLessThan(2_000);
+    expect(new Set(classes(nest(`ssh ${'a'.repeat(11_000)}`, 3, (line) => `npm exec --foo ${line} -- ${line}`))), 'a part that is not read asks').toEqual(new Set(['shell.opaque', 'remote.shell']));
+    expect(new Set(classes(nest('ssh a;'.repeat(1_800), 2, (line) => `npm exec --foo ${line} ${line} -- ${line}`))), 'more actions than a call takes arguments').toEqual(new Set(['remote.shell']));
+    expect(new Set(classes(nest('git push', 4, (line) => `npm exec --foo ${line} ${line} -- ${line}`))), 'a short line is read whole').toEqual(new Set(PUSH));
+  });
+
+  each('asks for a guessed command line of a package runner that the parser stops in', OPAQUE, ["npx --foo pkg 'arr=(a b); >f git push'", "npx --foo pkg 'a (b)'"]);
+  each('leaves a guessed command with an unknown word quiet', [], ['npx --foo pkg "$x y"', 'npx --foo pkg $x']);
+
+  each('asks for a program called always in front of a compound command', OPAQUE, [
+    'always [[ a || >f git push origin main || echo ]]', 'always (( a || >f git push origin main || echo ))', 'always ! [[ a || >f git push origin main || echo ]]',
+  ]);
+  each('reads the block behind always', PUSH, ['{ echo a; } always { git push; }', '{ echo a; } always { [[ -f x || -f y ]] && git push; }']);
+  each('takes always without a brace in front of it for a program', [], ['always git push', 'echo a; always git push', '{ echo a; }; always git push']);
+});
+
+describe('shell classifier: a substitution that starts with two parentheses', () => {
+  each('asks when a comment or a here-document can move its end', OPAQUE, [
+    'echo $((ls) # ); git push origin main\n)', 'echo "$((ls) # x\n)"', 'cat <((ls) # ); git push origin main\n)', 'cat <<E\n$((ls) # x\n)\nE',
+  ]);
+  each('names the push on the line that bash can run', ['shell.opaque', 'git.push'], ['echo $((ls) | cat <<E\n); git push origin main\nE\n)', 'echo $((ls) && cat <<E\n)\ngit push origin main\nE\n)']);
+  each('leaves arithmetic and other nested subshells quiet', [], [
+    'echo $((1 << 2))', 'echo $((16#ff))', 'echo $(( (1 << 2) + 1 ))', 'cat <<E\n$((1 << 2))\nE', 'cat <<E\n$(( (1 << 2) + 1 ))\nE', 'echo "${x:-$((1 << 2))}"',
+    'echo $((ls) | wc -l)', 'echo $((echo a; echo b) | wc -l)', 'echo $( (ls) # x\n)', 'echo $((ls) | wc -l) # x',
+  ]);
 });

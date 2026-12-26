@@ -1,5 +1,5 @@
 import type { ActionClassId } from '../types';
-import { parseShell, RESERVED_WORDS, type Body, type ShellWord } from './parse';
+import { MAX_LENGTH, parseShell, RESERVED_WORDS, startsAlwaysBlock, type Body, type ShellWord, type SimpleCommand } from './parse';
 
 /** One class a command line falls into. A command line can have several, one per simple command. */
 export interface ClassHit {
@@ -13,6 +13,11 @@ export interface ClassHit {
 
 const OPAQUE: ClassHit = { classId: 'shell.opaque', reason: 'command the gate cannot read' };
 const MAX_DEPTH = 4;
+/** A nested command line can be read in several ways, each of which holds the next one. All readings of one call together take this many times its length. */
+const READ_FACTOR = 20;
+let room = 0;
+/** How many texts of this call the parser stopped in. */
+let unread = 0;
 
 /** A table read with names from the command. A `Map` finds no inherited member for a name such as `toString`. */
 const table = <Value>(rows: Readonly<Record<string, Value>>): ReadonlyMap<string, Value> => new Map(Object.entries(rows));
@@ -20,8 +25,8 @@ const table = <Value>(rows: Readonly<Record<string, Value>>): ReadonlyMap<string
 const ASSIGNMENT = /^(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)\+?=/;
 const GIT_ALIAS_INJECTION = /^GIT_CONFIG_(KEY_[0-9]+|PARAMETERS)=.*alias\./i;
 const ALIAS_OPAQUE: ClassHit = { classId: 'shell.opaque', reason: 'a git alias set outside the command the gate reads' };
-/** `for x do`, `select x do` and `coproc NAME {`: the word after them is a name when a reserved word follows it. */
-const NAMING_WORDS = new Set(['for', 'select', 'coproc']);
+/** `for x do` and `select x do`: the word after them is a name when a reserved word follows it. */
+const NAMING_WORDS = new Set(['for', 'select']);
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
 
 /** Wrapper programs and the options of each that take a value. The wrapped command is classified in their place. */
@@ -61,43 +66,67 @@ function isLongOption(text: string, options: readonly string[]): boolean {
   return name.length > 2 && options.some((option) => option.startsWith(name));
 }
 
-/** The classes of every command of a Bash input. A command the parser cannot read is `shell.opaque`. */
+/** The classes of every command of a Bash input. A command the parser cannot read is `shell.opaque`, beside the classes that a partial reading finds in it. */
 export function classifyBash(command: string): ClassHit[] {
+  room = READ_FACTOR * Math.max(command.length, MAX_LENGTH);
   try {
-    return classifySource(command, 0);
+    const hits = classifySource(command, 0);
+    return room < 0 && !hits.includes(OPAQUE) ? [OPAQUE, ...hits] : hits;
   } catch {
     return [OPAQUE];
   }
 }
 
 function classifySource(source: string, depth: number): ClassHit[] {
+  const commands: SimpleCommand[] = [];
   const bodies: Body[] = [];
-  const hits = parseShell(source, bodies).flatMap((simple) => classifySimple(simple.words, depth));
-  if (!/[\[\]()]|<</.test(source)) return hits;
-  for (const [from, to] of bodies.sort((a, b) => b[0] - a[0])) source = source.slice(0, from) + source.slice(to);
+  const hits: ClassHit[] = [];
+  room -= source.length;
+  if (room < 0) return [];
+  let readable = true;
+  try {
+    parseShell(source, bodies, commands);
+  } catch {
+    readable = false;
+    hits.push(OPAQUE);
+    unread += 1;
+  }
+  for (const simple of commands) for (const hit of classifySimple(simple.words, depth)) hits.push(hit);
+  if (readable && !/[\[\]()]|<</.test(source)) return hits;
+  // A parser that stopped can have taken commands for the body of a here-document, so then nothing is left out.
+  if (readable) for (const [from, to] of bodies.sort((a, b) => b[0] - a[0])) source = source.slice(0, from) + source.slice(to);
   // The plain reading knows no compound forms. A failed fragment is harmless only without a listed program word.
   try {
     for (const words of splitPlain(source)) {
-      const extra = classifySimple(words, depth);
-      hits.push(...extra.filter((hit) => hit.classId !== 'read' && (hit.classId !== 'shell.opaque' || hasListedProgram(words.map((word) => word.text).join(' ')))));
+      let listed: boolean | undefined;
+      for (const hit of classifySimple(words, depth)) {
+        if ((hit.classId !== 'read' || !readable) && (hit.classId !== 'shell.opaque' || (listed ??= hasListedProgram(words.map((word) => word.text).join(' '))))) hits.push(hit);
+      }
     }
   } catch {
     if (hasListedProgram(source)) hits.push(OPAQUE);
   }
-  return hits.filter((hit, index) => hits.findIndex((other) => other.classId === hit.classId && other.hard === hit.hard && (hit.classId === 'shell.opaque' || other.audience === hit.audience)) === index);
+  // A set, so that a long command with many classes is read before the hook times out.
+  const seen = new Set<string>();
+  return hits.filter((hit) => {
+    const key = JSON.stringify([hit.classId, hit.hard, hit.classId === 'shell.opaque' ? undefined : hit.audience]);
+    return !seen.has(key) && seen.add(key);
+  });
 }
 
 function hasListedProgram(source: string): boolean {
-  return source.replaceAll('\\\n', '').replaceAll(/['"\\]/g, '').split(/[ \t\r\n;&|()<>{}]+/).some((word) => {
+  return source.replaceAll('\\\n', '').replaceAll(/['"\\]/g, '').split(/[ \t\n;&|()<>{}]+/).some((word) => {
     const name = programName(word);
     return PUBLISHERS.has(name) || WRAPPERS.has(name) || SHELLS.has(name) || /^python[0-9.]*$/.test(name) ||
       /^(?:git(?:-.*)?|gh|curl|wget|ssh|scp|sftp|mosh|rsync|find|eval|source|\.)$/.test(name);
   });
 }
 
-/** Independent lexical reading: quotes protect words; every operator separates commands, including in compound forms. */
-function splitPlain(source: string): ShellWord[][] {
-  const commands: ShellWord[][] = [];
+/**
+ * Independent lexical reading: quotes protect words; every operator separates commands, including in compound forms.
+ * The commands before an unclosed quote are yielded before it throws.
+ */
+function* splitPlain(source: string): Generator<ShellWord[]> {
   let words: ShellWord[] = [];
   let text = '';
   let active = false;
@@ -126,15 +155,14 @@ function splitPlain(source: string): ShellWord[][] {
       }
       if (i >= source.length) throw new Error('unclosed plain quote');
     } else if (/[;&|()<>\n]/.test(ch)) {
-      endWord(); commands.push(words); words = [];
+      endWord(); yield words; words = [];
     } else if (/[ \t\r]/.test(ch)) endWord();
     else {
       active = true; text += ch;
       if (ch === '$' || ch === '`' || ch === '[' || ch === '*' || ch === '?') dynamic = true;
     }
   }
-  endWord(); commands.push(words);
-  return commands;
+  endWord(); yield words;
 }
 
 function classifySimple(words: readonly ShellWord[], depth: number): ClassHit[] {
@@ -151,7 +179,10 @@ function classifySimple(words: readonly ShellWord[], depth: number): ClassHit[] 
       return [OPAQUE];
     } else if (word.text === 'function' || word.text === 'repeat' || (NAMING_WORDS.has(word.text) && RESERVED_WORDS.has(words[i + 2]?.text ?? ''))) {
       i += 2;
-    } else if (RESERVED_WORDS.has(word.text)) {
+    } else if (word.text === 'coproc' && RESERVED_WORDS.has(words[i + 2]?.text ?? '')) {
+      // bash 5 reads the next word as a name; zsh and older bash run it. Each reading is a level deeper, which bounds a chain of them.
+      return [...classifySimple(words.slice(i + 1), depth + 1), ...classifySimple(words.slice(i + 2), depth + 1)];
+    } else if (RESERVED_WORDS.has(word.text) || startsAlwaysBlock(word.text, words[i - 1]?.text)) {
       i++;
     } else if (wrapped && /\s/.test(word.text)) {
       return classifySource(word.text, depth + 1);
@@ -316,7 +347,7 @@ function classifyFind(args: readonly ShellWord[], depth: number): ClassHit[] {
     if (!['-exec', '-execdir', '-ok', '-okdir'].includes(args[i]!.text)) continue;
     const start = i + 1;
     while (i + 1 < args.length && args[i + 1]!.text !== ';' && args[i + 1]!.text !== '+') i++;
-    hits.push(...classifySimple(args.slice(start, i + 1), depth + 1));
+    for (const hit of classifySimple(args.slice(start, i + 1), depth + 1)) hits.push(hit);
   }
   return hits;
 }
@@ -377,7 +408,7 @@ function classifyGit(args: readonly ShellWord[], depth: number): ClassHit[] {
         const arg = rest[at]!;
         if (/^-[a-zA-Z]*x$/.test(arg.text) || arg.text === '--exec') hits.push(...classifyCarried(rest.slice(at + 1, at + 2), depth));
         else if (arg.text.startsWith('--exec=') || /^-[a-zA-Z]*x./.test(arg.text)) {
-          hits.push(...classifyCarried([{ ...arg, text: arg.text.replace(/^(--exec=|-[a-zA-Z]*?x)/, '') }], depth));
+          for (const hit of classifyCarried([{ ...arg, text: arg.text.replace(/^(--exec=|-[a-zA-Z]*?x)/, '') }], depth)) hits.push(hit);
         }
       }
       return hits;
@@ -416,7 +447,7 @@ function classifyPython(args: readonly ShellWord[], depth: number): ClassHit[] {
 function classifyPush(args: readonly ShellWord[]): ClassHit {
   const positional = args.filter((arg) => !arg.text.startsWith('-'));
   const hard =
-    args.some((arg) => arg.dynamic && arg.text.startsWith('$')) ||
+    args.some((arg) => /^[$`]/.test(arg.text)) ||
     args.some(({ text }) => (text.startsWith('--') ? isLongOption(text, GIT_FORCE_OPTIONS) : /^-[a-zA-Z0-9]+$/.test(text) && /[fd]/.test(text))) ||
     positional.some((arg) => arg.text.startsWith('+') || arg.text.startsWith(':'));
   const audience = positional.map((arg) => arg.text).join(' ');
@@ -896,7 +927,7 @@ function classifyPublisher(name: string, args: readonly ShellWord[], depth: numb
         uncertain = true;
       }
       const value = option.takesNext ? args[++at] : option.attached === undefined ? undefined : { ...word, text: option.attached };
-      if (value !== undefined && current.shellOptions.has(option.name)) hits.push(...classifyCarried([value], depth));
+      if (value !== undefined && current.shellOptions.has(option.name)) for (const hit of classifyCarried([value], depth)) hits.push(hit);
       continue;
     }
     if (operands > 0) {
@@ -956,7 +987,7 @@ function buildUploads(args: readonly ShellWord[], from: number): boolean {
 /**
  * The command that a package runner starts. `npm exec` takes its own options out of it up to `--`, so the line is read
  * with and without them. Behind an unknown option the first word can be the value of that option. That reading is a
- * guess, so a command it cannot read does not count.
+ * guess: a word in it that the gate does not know does not count, and a line in it that the parser stops in asks.
  */
 function classifyRun(runner: Grammar, words: readonly ShellWord[], uncertain: boolean, depth: number): ClassHit[] {
   const readings = [words];
@@ -964,8 +995,10 @@ function classifyRun(runner: Grammar, words: readonly ShellWord[], uncertain: bo
   const hits = readings.flatMap((command) => classifyPackageCommand(command, depth));
   if (!uncertain) return hits;
   const separator = words.findIndex((word) => word.text === '--');
+  const stops = unread;
   const guesses = [words.slice(1), ...(separator < 0 ? [] : [words.slice(separator + 1)])].flatMap((command) => classifyPackageCommand(command, depth));
-  return [...hits, ...guesses.filter((hit) => hit.classId !== 'shell.opaque')];
+  // A guess that the parser stops in can hold a command that no reading finds, so it asks.
+  return [...hits, ...(unread > stops ? [OPAQUE] : []), ...guesses.filter((hit) => hit.classId !== 'shell.opaque')];
 }
 
 /** The words up to `--` that are neither an option of the program nor its value, and all words behind it. */

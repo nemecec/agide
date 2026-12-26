@@ -55,7 +55,7 @@ describe('contributor provider capabilities', () => {
 
 it.each(['allow', 'notify'] as const)('keeps forced push and deletion asks when pushes %s', (mode) => {
   const policy = build({ 'git.push': mode });
-  for (const rule of ['Bash(git push --force*)', 'Bash(git push * --force*)', 'Bash(git push -f*)', 'Bash(git push * -f*)', 'Bash(git push --delete*)', 'Bash(git push * --delete*)', 'Bash(git push -d*)', 'Bash(git push * -d*)', 'Bash(git push +*)', 'Bash(git push * +*)', 'Bash(git push :*)', 'Bash(git push * :*)']) expect(policy.ask).toContain(rule);
+  for (const rule of ['Bash(git push --force*)', 'Bash(git push * --force*)', 'Bash(git push -f*)', 'Bash(git push * -f*)', 'Bash(git push --delete*)', 'Bash(git push * --delete*)', 'Bash(git push -d*)', 'Bash(git push * -d*)', 'Bash(git push +*)', 'Bash(git push * +*)']) expect(policy.ask).toContain(rule);
   expect(policy.ask).not.toContain('Bash(git push *)');
   expect(policy.deny).toEqual([]);
 });
@@ -80,9 +80,10 @@ it.each(['auto', 'bypassPermissions'])('treats PowerShell as unreadable in %s', 
   }
 });
 
+/** The CLI reads `:*` at the end of a rule as ` *`. */
 function matchesBash(rule: string, command: string): boolean {
   if (!rule.startsWith('Bash(') || !rule.endsWith(')')) return false;
-  const pattern = rule.slice(5, -1).split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
+  const pattern = rule.slice(5, -1).replace(/:\*$/, ' *').split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
   return new RegExp(`^${pattern}$`).test(command);
 }
 
@@ -94,11 +95,24 @@ it.each([
   expect(build({ 'git.push': 'allow' }).ask.filter((rule) => matchesBash(rule, command))).toEqual([]);
 });
 
-it.each(['--mirror', '--prune', '--force', '--force-with-lease', '--force-with-lease=main', '--force-if-includes', '-f', '--delete', '-d', '+HEAD:main', ':old'])('generates a rule matching a push marker in the test matcher: %s', (marker) => {
+it.each(['--mirror', '--prune', '--force', '--force-with-lease', '--force-with-lease=main', '--force-if-includes', '-f', '--delete', '-d', '+HEAD:main'])('generates a rule matching a push marker in the test matcher: %s', (marker) => {
   const policy = build({ 'git.push': 'allow' });
   for (const command of [`git push ${marker} origin main`, `git push origin ${marker}`]) {
     expect(policy.ask.some((rule) => matchesBash(rule, command)), command).toBe(true);
   }
+});
+
+it.each(['git push origin :old', 'git push :old'])('leaves a deletion by an empty source to the floor of the inspector: %s', (command) => {
+  const policy = build({ 'git.push': 'allow' });
+  const payload = (text: string) => ({ hook_event_name: 'PreToolUse' as const, session_id: 's1', tool_name: 'Bash', tool_input: { command: text }, permission_mode: 'auto' });
+  expect(policy.ask.filter((rule) => matchesBash(rule, command)), 'no rule').toEqual([]);
+  expect(new ToolCallInspector().inspect(payload(command), { ...policy.gate, inboxDir: '/hooks' }), 'the deletion').toMatchObject({ decision: 'ask', classId: 'git.push' });
+  expect(new ToolCallInspector().inspect(payload('git push origin old'), { ...policy.gate, inboxDir: '/hooks' }), 'an ordinary push').toMatchObject({ decision: 'none' });
+});
+
+it('ends no rule in a colon and a star, which the CLI reads as a blank and a star', () => {
+  const policies = (['allow', 'approve', 'deny'] as const).map((mode) => build(Object.fromEntries(ACTION_CLASSES.map((row) => [row.id, mode]))));
+  expect(policies.flatMap((policy) => [...policy.ask, ...policy.deny]).filter((rule) => rule.endsWith(':*)'))).toEqual([]);
 });
 
 it.each(['looks-all-right', 'please-review', 'text--approve', 'text--request-changes', 'looks+fine', 'note:ready'])('generates no approval rule matching comment text in the test matcher: %s', (body) => {

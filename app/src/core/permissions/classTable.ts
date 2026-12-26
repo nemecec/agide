@@ -114,7 +114,7 @@ const PUBLISHERS: readonly string[] = [
 
 const REMOTE_SHELL_PROGRAMS: readonly string[] = ['ssh', 'scp', 'sftp', 'rsync', 'git send-email'];
 
-export const GIT_PUSH_FLOOR_RULES: readonly string[] = ['Bash(git push --mirror*)', 'Bash(git push * --mirror*)', 'Bash(git push --prune*)', 'Bash(git push * --prune*)', 'Bash(git push --force*)', 'Bash(git push * --force*)', 'Bash(git push -f*)', 'Bash(git push * -f*)', 'Bash(git push --delete*)', 'Bash(git push * --delete*)', 'Bash(git push -d*)', 'Bash(git push * -d*)', 'Bash(git push +*)', 'Bash(git push * +*)', 'Bash(git push :*)', 'Bash(git push * :*)'];
+export const GIT_PUSH_FLOOR_RULES: readonly string[] = ['Bash(git push --mirror*)', 'Bash(git push * --mirror*)', 'Bash(git push --prune*)', 'Bash(git push * --prune*)', 'Bash(git push --force*)', 'Bash(git push * --force*)', 'Bash(git push -f*)', 'Bash(git push * -f*)', 'Bash(git push --delete*)', 'Bash(git push * --delete*)', 'Bash(git push -d*)', 'Bash(git push * -d*)', 'Bash(git push +*)', 'Bash(git push * +*)'];
 
 const GH_REVIEW_RULES = ['Bash(gh pr review --approve*)', 'Bash(gh pr review * --approve*)', 'Bash(gh pr review --request-changes*)', 'Bash(gh pr review * --request-changes*)', 'Bash(gh pr review -a*)', 'Bash(gh pr review * -a*)', 'Bash(gh pr review -r*)', 'Bash(gh pr review * -r*)'];
 

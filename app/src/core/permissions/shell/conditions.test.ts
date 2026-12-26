@@ -16,10 +16,12 @@ const unreadable = [
   "[[ $'x' == x ]]", '[[ x; echo x ]]',
 ];
 it.each(unreadable)('asks for an unreadable condition and denies it under bypass: %s', (condition) => {
-  for (const suffix of ['', '\ngit push']) {
-    expect(inspect(condition + suffix)).toMatchObject({ classId: 'shell.opaque', decision: 'ask' });
-    expect(inspect(condition + suffix, 'bypassPermissions')).toMatchObject({ classId: 'shell.opaque', decision: 'deny' });
-  }
+  const unread = expect.stringContaining('command the gate cannot read');
+  expect(inspect(condition)).toMatchObject({ decision: 'ask', reason: unread });
+  expect(inspect(condition, 'bypassPermissions')).toMatchObject({ decision: 'deny', reason: unread });
+  const push = { classId: 'git.push', reason: expect.stringContaining('command the gate cannot read, with git push') };
+  expect(inspect(`${condition}\ngit push`)).toMatchObject({ decision: 'ask', ...push });
+  expect(inspect(`${condition}\ngit push`, 'bypassPermissions')).toMatchObject({ decision: 'deny', ...push });
 });
 
 it('classifies a following push or rejects generated condition syntax', () => {

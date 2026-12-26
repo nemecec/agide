@@ -100,6 +100,16 @@ function titleOf(classId: ActionClassId, gate: GateFile): string {
   return gate.table.find((row) => row.id === classId)?.title ?? classId;
 }
 
+const isOutward = (hit: ClassHit): boolean => hit.classId !== 'read' && hit.classId !== 'shell.opaque';
+
+/** What a question is about. For a call that the gate cannot read, whichever class decides, it also names the outward actions found in it. */
+function subjectOf(decisive: ClassHit, hits: readonly ClassHit[], gate: GateFile): string {
+  const unread = hits.find((hit) => hit.classId === 'shell.opaque');
+  const actions = [...new Set(hits.filter((hit) => isOutward(hit) || (hit === decisive && hit !== unread)).map((hit) => hit.reason ?? titleOf(hit.classId, gate)))];
+  if (unread === undefined || actions.length === 0) return decisive.reason ?? titleOf(decisive.classId, gate);
+  return `${unread.reason ?? titleOf(unread.classId, gate)}, with ${actions.join('; ')}`;
+}
+
 /** Table-driven inspector (0028 section 3). It never answers allow; the mode and the rules decide what it leaves open. */
 export class ToolCallInspector implements HookInspector {
   inspect(payload: PreToolUsePayload, gate: GateFile): InspectorDecision {
@@ -109,25 +119,24 @@ export class ToolCallInspector implements HookInspector {
     let strictestMode = effectiveMode(strictest, gate);
     for (const hit of hits.slice(1)) {
       const mode = effectiveMode(hit, gate);
-      if (RANK[mode] > RANK[strictestMode]) {
+      // An action says more than "cannot read", so it decides between two equal modes.
+      if (RANK[mode] > RANK[strictestMode] || (mode === strictestMode && strictest.classId === 'shell.opaque' && isOutward(hit))) {
         strictest = hit;
         strictestMode = mode;
       }
     }
     const { classId } = strictest;
     const audience = strictest.audience === undefined ? {} : { audience: strictest.audience };
-    const title = titleOf(classId, gate);
     if (strictestMode === 'deny') {
-      return { decision: 'deny', classId, mode: strictestMode, reason: `The profile's policy blocks ${title} (${classId}). Ask the user to change the permission settings of the profile if this action is needed.`, ...audience };
+      return { decision: 'deny', classId, mode: strictestMode, reason: `The profile's policy blocks ${titleOf(classId, gate)} (${classId}). Ask the user to change the permission settings of the profile if this action is needed.`, ...audience };
     }
     if (strictestMode === 'draft' || strictestMode === 'approve') {
-      const detail = strictest.reason === undefined ? `${title} (${classId}, ${strictestMode})` : `${strictest.reason} (${classId}, ${strictestMode})`;
+      const detail = `${subjectOf(strictest, hits, gate)} (${classId}, ${strictestMode})`;
       if (payload.permission_mode === 'bypassPermissions') {
         return { decision: 'deny', classId, mode: strictestMode, reason: `${detail} is not allowed under bypass mode; the action needs a person to approve it.`, ...audience };
       }
       return { decision: 'ask', classId, mode: strictestMode, reason: `Needs approval: ${detail}`, ...audience };
     }
-    const noted = hits.find((hit) => effectiveMode(hit, gate) === 'notify') ?? strictest;
-    return { decision: 'none', classId: noted.classId, mode: effectiveMode(noted, gate), ...(noted.audience === undefined ? {} : { audience: noted.audience }) };
+    return { decision: 'none', classId, mode: strictestMode, ...audience };
   }
 }
