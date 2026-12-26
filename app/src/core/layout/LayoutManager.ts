@@ -170,11 +170,11 @@ export class LayoutManager {
     return this.commit(layoutId, state, report.layout, source, report.warnings, lens, candidate.written);
   }
 
-  /** Applies an earlier revision as a new one, so an undo can itself be undone. Default: the revision before the current one. */
+  /** Applies an earlier revision as a new one, so an undo can itself be undone. Default: the newest recorded revision before the current one. */
   undo(layoutId: string, toRevision?: number, lens?: LayoutLens): ApplyResult {
     const state = this.stateOrUndefined(layoutId);
     if (!state) throw this.notFound(layoutId);
-    const target = toRevision ?? state.doc.revision - 1;
+    const target = toRevision ?? this.revisionBefore(layoutId, state);
     this.ensureBase(layoutId, state);
     const entry = this.options.history.get(layoutId, target);
     if (!entry) {
@@ -189,7 +189,13 @@ export class LayoutManager {
   undoTarget(layoutId: string, toRevision?: number): LayoutDocument | undefined {
     const state = this.stateOrUndefined(layoutId);
     if (!state) throw this.notFound(layoutId);
-    return this.options.history.get(layoutId, toRevision ?? state.doc.revision - 1)?.document;
+    return this.options.history.get(layoutId, toRevision ?? this.revisionBefore(layoutId, state))?.document;
+  }
+
+  /** The revision an undo without a number goes to. A file can raise the revision by more than one, so the number before the current one may never have existed. */
+  private revisionBefore(layoutId: string, state: State): number {
+    const { revision } = state.doc;
+    return this.options.history.list(layoutId).find((entry) => entry.revision < revision)?.revision ?? revision - 1;
   }
 
   /** Takes over the file of a layout when its content is not the one that the app last read or wrote. */
@@ -340,7 +346,7 @@ export class LayoutManager {
     const preset = this.options.presets.find((p) => p.id === id);
     const fallback = preset ?? this.options.presets.find((p) => p.id === DEFAULT_LAYOUT_ID);
     if (!fallback) throw new LayoutError('not_found', `no layout ${id}`);
-    const state: State = { doc: structuredClone(fallback), origin: 'preset', readOnly: false, fileIssues: [] };
+    const state: State = { doc: { ...structuredClone(fallback), id }, origin: 'preset', readOnly: false, fileIssues: [] };
     const file = this.options.files.read(id);
     if (file) {
       state.fileHash = file.hash;

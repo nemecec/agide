@@ -178,6 +178,28 @@ describe('the layout and its file', () => {
     expect(title(), 'the layout from before the change').toBe(shown);
   });
 
+  it.each([
+    ['while the app runs', () => onDisk(titled('Restored', 40))],
+    ['between two starts', () => reopen(titled('Restored', 40))],
+  ])('undoes a file whose revision is far ahead, saved %s', (_when, save) => {
+    retitle('Mine');
+    save();
+    expect(manager.get(), 'the layout of the file').toMatchObject({ revision: 40, layout: { title: 'Restored' } });
+    expect(manager.undoTarget('session')?.title, 'the layout that an undo gives').toBe('Mine');
+    manager.undo('session');
+    expect(manager.get(), 'the layout from before the file').toMatchObject({ revision: 41, layout: { title: 'Mine' } });
+    manager.undo('session');
+    expect(title(), 'the undo is undone').toBe('Restored');
+  });
+
+  it('takes the whole document back for a layout of the profile whose file was broken at the start', () => {
+    writeFileSync(path.replace('session.json', 'mine.json'), BROKEN);
+    const { layout, revision } = manager.get('mine');
+    expect(layout, 'the default layout under the id of the file').toMatchObject({ id: 'mine', title: 'Session' });
+    manager.apply('mine', revision, { document: { ...layout, title: 'Repaired' } });
+    expect(manager.get('mine').layout.title, 'the change is taken').toBe('Repaired');
+  });
+
   it('undoes to the edit of a file that kept its revision between two starts', () => {
     retitle('Mine');
     const { revision } = manager.get();

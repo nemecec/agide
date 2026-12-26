@@ -11,6 +11,7 @@ import { useTheme } from '../theme/themeContext';
 import { Banner } from '../ui/Banner';
 import { Button } from '../ui/Button';
 import { Disclosure } from '../ui/Disclosure';
+import { Notice } from '../ui/Notice';
 import { dockTheme } from './dockTheme';
 import { toDockview } from './dockviewAdapter';
 import { arrangementToSave, fixedWidth, hidesHeader, knownAfter, resolveInputs, syncStep, titleOf } from './hostModel';
@@ -159,9 +160,15 @@ function DockEngine({ view, titled, dock }: { view: LayoutViewState; titled: Lay
 function Notices({ view }: { view: LayoutViewState }) {
   const [dismissed, setDismissed] = useState(0);
   const [errorHidden, setErrorHidden] = useState(false);
+  const [refusedUndo, setRefusedUndo] = useState<{ readonly layoutId: string; readonly revision: number; readonly reason: string } | undefined>();
   const issueKey = JSON.stringify(view.fileIssues);
   useEffect(() => setErrorHidden(false), [issueKey]);
   const change = view.lastChange;
+  const undo = async (revision: number): Promise<void> => {
+    const { layoutId } = view;
+    const result = await api().invoke('layout_undo', { layoutId });
+    setRefusedUndo(result.ok ? undefined : { layoutId, revision, reason: result.error.message });
+  };
   const showChange = change !== undefined && (change.source === 'mcp' || change.source === 'file') && change.revision > dismissed;
   return (
     <>
@@ -207,11 +214,16 @@ function Notices({ view }: { view: LayoutViewState }) {
                   <li key={index}>{line}</li>
                 ))}
               </ul>
+              {refusedUndo?.layoutId === view.layoutId && refusedUndo.revision === change.revision && (
+                <Notice tone="warning" role="alert" data-testid="layout-undo-refused">
+                  The change stays, the undo was refused: {refusedUndo.reason}
+                </Notice>
+              )}
             </>
           }
           actions={
             <>
-              <Button size="sm" onClick={() => void api().invoke('layout_undo', {})}>
+              <Button size="sm" data-testid="layout-change-undo" onClick={() => void undo(change.revision)}>
                 Undo
               </Button>
               <Button size="sm" variant="quiet" onClick={() => setDismissed(change.revision)}>

@@ -159,6 +159,28 @@ describe('LayoutHost notices', () => {
     expect(byId('lockdir-banner'), 'the banner is gone when the state clears').toBeNull();
   });
 
+  it('says beside the change of a file why its undo was refused, and forgets it with the next change', async () => {
+    const changed = (revision: number, layoutId = 'main') => ({ ...view('Inbox: Billing'), layoutId, revision, lastChange: { revision, source: 'file', summary: ['Pane added'], at: 1 } }) as unknown as LayoutViewState;
+    fake.respond('layout_get', changed(4));
+    fake.respond('layout_undo', { ok: false, error: { code: 'refused', message: 'no earlier revision' } });
+    rendered = await render(createElement(LayoutHost));
+    await settle();
+    expect(byId('layout-undo-refused'), 'nothing before the click').toBeNull();
+    await act(async () => byId('layout-change-undo')?.click());
+    expect(fake.invoke, 'the undo of the layout on show').toHaveBeenCalledWith('layout_undo', { layoutId: 'main' });
+    expect(byId('layout-undo-refused')?.textContent, 'the reason').toBe('The change stays, the undo was refused: no earlier revision');
+    fake.respond('layout_get', changed(4, 'pair'));
+    await act(async () => fake.emit({ type: 'layout.applied', layoutId: 'pair', revision: 4 } as never));
+    await settle();
+    expect(byId('layout-change'), 'the change of another layout').not.toBeNull();
+    expect(byId('layout-undo-refused'), 'nobody undid that one').toBeNull();
+    fake.respond('layout_get', changed(5));
+    await act(async () => fake.emit({ type: 'layout.applied', layoutId: 'main', revision: 5 } as never));
+    await settle();
+    expect(byId('layout-change'), 'the next change').not.toBeNull();
+    expect(byId('layout-undo-refused'), 'its undo is open').toBeNull();
+  });
+
   it('shows no banner of the lock directory while the locks work', async () => {
     fake.respond('coord_lockdir_state', { available: true, localLeases: false });
     rendered = await render(createElement(LayoutHost));
