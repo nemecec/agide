@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { catalogueReason, FakeReviewBudget } from '../fakes/fakes';
 import { captureFixture, changesetRecord, policySnapshot } from '../fakes/fixtures';
 import { reviewPolicySchema } from '../policy/schema';
+import { failureSets, testRef, testSummary } from '../rules/ruleFixtures';
 import type { ChangesetRecord, ChangesetState, CheckRecord, DecisionRecord } from '../schemas';
 import { openStore, type Database } from '../../store/Store';
 import type { ReviewCaller, ReviewRunRequest } from '../types';
@@ -299,6 +300,90 @@ describe('persistent review manager while the app quits', () => {
     expect(ended, 'the shutdown waits').toBe(false);
     told();
     await shutdown;
+  });
+
+  it.each(['captured', 'in_review'] as const)('waits for that also when the recovery of a changeset %s finds the repository, and reads nothing after the shutdown', async (state) => {
+    let told!: () => void;
+    const telling = new Promise<void>((resolve) => (told = resolve));
+    const stopped: string[] = [];
+    const rig = rigWithRepo(
+      { compareRepo: async () => [catalogueReason('repo.armed')], refreshRef: async () => true },
+      async (swarmId) => {
+        stopped.push(swarmId);
+        await telling;
+      },
+    );
+    const left = leave(rig, `left-${state}`, state);
+    const recovery = rig.manager.recover();
+    await reach(rig, left.id, 'awaiting_human');
+    expect(stopped, 'the app is asked to tell the user').toEqual(['sw1']);
+    let ended = false;
+    const shutdown = rig.manager.shutdown().then(() => (ended = true));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(ended, 'the shutdown waits').toBe(false);
+    const list = vi.spyOn(rig.store, 'list');
+    told();
+    await shutdown;
+    await recovery;
+    expect(list, 'the app closes the database after the shutdown').not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the run', false],
+    ['the repeat', true],
+  ])('leaves the changeset checking when the quit ends %s of its check, and the next start runs the check again', async (_what, repeat) => {
+    const db = database();
+    const quitting = open(db);
+    const unit = captureFixture({ seed: `quit-check-${repeat}`, policyHash: WITH_CHECK.hash });
+    if (repeat) {
+      quitting.checks.set(unit.id, 'failed');
+      quitting.checks.setTests(unit.id, testSummary(1, 1), [], { sets: failureSets({ baselineState: 'flaky', flaky: [testRef('sometimes')] }) });
+    }
+    let endRun!: () => void;
+    const ended = new Promise<void>((resolve) => (endRun = resolve));
+    const answer = quitting.checks.run.bind(quitting.checks);
+    const run = vi.spyOn(quitting.checks, 'run').mockImplementation(async (request) => {
+      const outcome = await answer(request);
+      if (repeat && request.rerunOf === undefined) return outcome;
+      await ended;
+      return { checkpoint: { ...outcome.checkpoint, outcome: 'not_run', notRunReason: 'the check was cancelled' } };
+    });
+    vi.spyOn(quitting.checks, 'cancel').mockImplementation(async () => endRun());
+    await quitting.manager.submit(unit);
+    await vi.waitFor(() => expect(run, 'the run that the quit ends').toHaveBeenCalledTimes(repeat ? 2 : 1));
+    await end(quitting, 'quit');
+
+    const restarted = open(db);
+    expect(restarted.store.get(unit.id)?.state, 'the changeset waits for its check').toBe('checking');
+    await restarted.manager.recover();
+    await reach(restarted, unit.id, 'accepted');
+    expect(restarted.checks.requests.length, 'the check ran again').toBe(1);
+  });
+
+  it('waits at the shutdown until a merge that moves the target branch is stored, and starts none after it', async () => {
+    const rig = open(database());
+    const unit = captureFixture({ seed: 'quit-merge', policyHash: WITH_CHECK.hash });
+    await rig.manager.submit(unit);
+    await reach(rig, unit.id, 'accepted');
+    let move!: () => void;
+    const moving = new Promise<void>((resolve) => (move = resolve));
+    const answer = rig.merger.merge.bind(rig.merger);
+    const merger = vi.spyOn(rig.merger, 'merge').mockImplementation(async (input) => {
+      await moving;
+      return answer(input);
+    });
+    const request = { swarmId: 'sw1', exclude: [], dryRun: false };
+    const merging = rig.manager.merge(request, UI);
+    await vi.waitFor(() => expect(merger, 'git moves the target').toHaveBeenCalled());
+    let ended = false;
+    const shutdown = rig.manager.shutdown().then(() => (ended = true));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(ended, 'the shutdown waits').toBe(false);
+    move();
+    await shutdown;
+    expect(rig.store.get(unit.id)?.mergedCommit, 'the changeset is stored as merged').toEqual(expect.any(String));
+    await merging;
+    await expect(rig.manager.merge(request, UI), 'a merge after the shutdown').rejects.toThrow('the app is closing');
   });
 });
 

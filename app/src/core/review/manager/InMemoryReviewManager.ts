@@ -257,10 +257,13 @@ export class InMemoryReviewManager implements ReviewManager {
         policy: policy.effective,
       };
       outcome = await this.runCheck(request);
+      // The quit ends the run. The changeset stays `checking`, so the next start runs the check again.
+      if (this.closed) return;
       this.storeOutcome(outcome);
       // One repeat of the checkpoint run per changeset, also across a restart.
       if (!store.checks(changesetId).some((check) => check.rerunOf != null) && this.checkDecision.rerun({ changeset, outcome, policy: policy.effective })) {
         outcome = await this.runCheck({ ...request, rerunOf: outcome.checkpoint.id });
+        if (this.closed) return;
         this.storeOutcome(outcome);
       }
       changeset = this.require(changesetId);
@@ -906,6 +909,7 @@ export class InMemoryReviewManager implements ReviewManager {
   async merge(input: SwarmMergeInput, caller: ReviewCaller): Promise<SwarmMergeResult> {
     const { facts } = this.deps;
     if (caller.kind === 'reviewer') throw new ReviewError('out_of_scope', 'reviewers never merge');
+    if (this.closed) throw new ReviewError('refused', 'the app is closing');
     if (caller.kind === 'session' && !this.actsForSwarm(input.swarmId, caller))
       throw new ReviewError('out_of_scope', 'only the user or the session that started the swarm merges it');
     const swarm = facts.swarm(input.swarmId);
@@ -986,7 +990,8 @@ export class InMemoryReviewManager implements ReviewManager {
   async shutdown(): Promise<void> {
     this.closed = true;
     for (const changeset of this.deps.store.list({ states: ['checking', 'in_review'] })) await this.stopWork(changeset.id, 'app-exit');
-    await Promise.allSettled([...this.pending]);
+    // A merge moves the target branch before its changesets are stored as merged.
+    await Promise.allSettled([...this.merging.values(), ...this.pending]);
     this.off();
   }
 

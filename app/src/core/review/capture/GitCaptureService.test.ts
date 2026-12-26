@@ -6,7 +6,7 @@ import { InMemoryChangesetStore } from '../store/InMemoryChangesetStore';
 import { GitPolicyLoader } from '../policy/GitPolicyLoader';
 import { POLICY_PATH } from '../policy/schema';
 import { fieldsHash } from '../rungs';
-import type { CaptureAgentFacts, CapturedChangeset, ReviewSwarmFacts, ReviewSwarmView } from '../types';
+import type { CaptureAgentFacts, CapturedChangeset, CaptureResult, ReviewSwarmFacts, ReviewSwarmView } from '../types';
 import { InMemoryCaptureState, SqliteCaptureState, type CaptureStateStore } from './captureState';
 import { checkpointRef } from './checkpoint';
 import { DEFAULT_DIFF_LIMITS } from './parseDiff';
@@ -525,22 +525,42 @@ describe('user-level Claude files behind links', () => {
 });
 
 describe('restart', () => {
+  /** What the pending jobs give, in the order in which the caller gets it. */
+  const resumed = async (given: GitCaptureService): Promise<CaptureResult[]> => {
+    const results: CaptureResult[] = [];
+    await given.resumePending(async (result) => void results.push(result));
+    return results;
+  };
+
   it('runs a pending job again with its changeset id and reuses the checkpoint of a job that stopped after the commit', async () => {
     const first = service();
     await first.prepare('sw1');
     write(join(work, 'src/a.ts'), 'edited\n');
     state.putJob({ id: 'job_1', swarmId: 'sw1', agent: 'a', sessionId: 'session-a', trigger: 'agent-ended', state: 'pending', changesetId: 'cs_0123456789abcdef', error: null, createdAt: '2026-11-21T10:00:00.000Z', endedAt: null });
     const restarted = service();
-    const [one] = await restarted.resumePending();
+    const [one] = await resumed(restarted);
     const changeset = captured(one!);
     expect(changeset.id, 'the stored changeset id is reused').toBe('cs_0123456789abcdef');
     expect(state.job('job_1')?.state, 'the job is done').toBe('done');
     const commit = changeset.checkpointCommit;
 
     state.putJob({ ...state.job('job_1')!, state: 'pending', endedAt: null });
-    const [again] = await restarted.resumePending();
+    const [again] = await resumed(restarted);
     expect(captured(again!).checkpointCommit, 'a retry finds the ref with the same tree and reuses its commit').toBe(commit);
-    expect(await restarted.resumePending(), 'nothing is pending any more').toEqual([]);
+    expect(await resumed(restarted), 'nothing is pending any more').toEqual([]);
+  });
+
+  it('hands over the capture of a pending job before the next job runs, since a job that has ended is not run again', async () => {
+    const s = service();
+    await s.prepare('sw1');
+    write(join(work, 'src/a.ts'), 'edited\n');
+    const job = { swarmId: 'sw1', agent: 'a', sessionId: 'session-a', trigger: 'agent-ended', state: 'pending', error: null, createdAt: '2026-11-21T10:00:00.000Z', endedAt: null } as const;
+    state.putJob({ ...job, id: 'job_1', changesetId: 'cs_0123456789abcdef' });
+    state.putJob({ ...job, id: 'job_2', changesetId: 'cs_fedcba9876543210' });
+    const next: (string | undefined)[] = [];
+    await s.resumePending(async () => void next.push(state.job('job_2')?.state));
+    expect(next[0], 'the second job waits until the first capture is stored').toBe('pending');
+    expect(next.length, 'both captures are handed over').toBe(2);
   });
 
   it('fails a retried job whose ref holds another tree and never overwrites it', async () => {
@@ -549,7 +569,7 @@ describe('restart', () => {
     write(join(work, 'src/a.ts'), 'edited\n');
     sh(repo.main, ['update-ref', checkpointRef('cs_0123456789abcdef'), repo.base]);
     state.putJob({ id: 'job_2', swarmId: 'sw1', agent: 'a', sessionId: 'session-a', trigger: 'agent-ended', state: 'pending', changesetId: 'cs_0123456789abcdef', error: null, createdAt: '2026-11-21T10:00:00.000Z', endedAt: null });
-    const [result] = await s.resumePending();
+    const [result] = await resumed(s);
     expect(result!.kind, 'the ref of that id holds a different tree').toBe('failed');
     expect(sh(repo.main, ['rev-parse', checkpointRef('cs_0123456789abcdef')]).trim(), 'the ref was not touched').toBe(repo.base);
     expect(state.job('job_2')?.state, 'the job is failed').toBe('failed');

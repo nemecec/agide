@@ -165,8 +165,8 @@ export interface CaptureService {
    */
   prepare(swarmId: SwarmId): Promise<SwarmReviewSetup>;
   capture(subject: CaptureSubject, trigger: CaptureTrigger): Promise<CaptureResult>;
-  /** At app start: runs the capture jobs left `pending` again (0040 section 4.1) and returns their results for `submit`. */
-  resumePending(): Promise<readonly CaptureResult[]>;
+  /** At app start: runs the capture jobs left `pending` again (0040 section 4.1), one after the other. `store` gets the result of each before the next one runs, since a job that has ended is not run again. */
+  resumePending(store: (result: CaptureResult) => Promise<void>): Promise<void>;
   /**
    * Compares the swarm's repository snapshot without reading a work tree (0040 sections 4.2, 15.3 and 17): `repo.armed`
    * and `repo.ref_moved` for a changed shared configuration, hooks directory, `info/attributes` or ref, and

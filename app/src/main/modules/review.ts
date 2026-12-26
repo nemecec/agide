@@ -194,6 +194,8 @@ export function init(
   let stopMidnight: (() => void) | undefined;
 
   const capturing = new Map<string, Promise<void>>();
+  /** The capture of an earlier run whose changeset or alert is being stored. */
+  let storing: Promise<void> = Promise.resolve();
   /** The captures in flight by swarm: from the end of an agent until its changeset is stored or the capture failed. */
   const inFlight = new Map<SwarmId, number>();
   const callerOf = (caller: Caller): ReviewCaller => reviewCallerOf(caller, (sessionId) => store.runBySession(sessionId)?.state === 'running');
@@ -335,8 +337,7 @@ export function init(
         const connected = services.capture;
         connectedCapture = connected;
         resumed = connected
-          .resumePending()
-          .then((results) => service.ingest(results))
+          .resumePending((result) => (storing = service.ingest([result])))
           .catch((error: unknown) => console.warn('review: pending captures', error));
       }
       // The captures left pending at the last quit run first: until their changesets are stored, a swarm that ended has no checking changeset that holds its jobs.
@@ -387,7 +388,7 @@ export function init(
     dispose: async () => {
       stopMidnight?.();
       releases.close();
-      await Promise.allSettled([...capturing.values()]);
+      await Promise.allSettled([...capturing.values(), storing]);
       await manager.shutdown();
       await connectedBases?.shutdown();
       await reviewer.dispose();

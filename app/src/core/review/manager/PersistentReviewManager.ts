@@ -19,7 +19,7 @@ export class PersistentReviewManager extends InMemoryReviewManager {
    */
   async recover(processes: ProcessControl = systemProcesses): Promise<void> {
     const { store } = this.deps;
-    const work: Promise<unknown>[] = [];
+    const work: Promise<void>[] = [];
     const savedChangesets = store.list().sort((a, b) => a.seq - b.seq);
     for (const changeset of savedChangesets) work.push(this.guarded(this.settleInterruptedRuns(changeset, processes)));
     for (const previous of savedChangesets) {
@@ -37,7 +37,10 @@ export class PersistentReviewManager extends InMemoryReviewManager {
       } else if (changeset.state === 'assessed') work.push(this.guarded(this.decide(changeset, this.storedChecks(changeset))));
       else work.push(this.guarded(this.recoverReview(changeset)));
     }
+    // The shutdown waits for these, so an alert that they raise is stored before the app ends. It waits for none of the carries above, whose file reads have no limit.
+    for (const step of work) this.track(step);
     await Promise.all(work);
+    if (this.closed) return;
     await this.releaseQueued();
   }
 

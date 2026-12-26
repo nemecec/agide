@@ -637,9 +637,9 @@ describe('review module in the real module graph', () => {
           if (typeof plan === 'function') return given.kind === 'swarm-agent' ? plan(given, calls.length) : { kind: 'no-change' };
           return plan ?? { kind: 'no-change' };
         },
-        resumePending: async () => {
+        resumePending: async (store) => {
           await results.resumeAfter;
-          return results.resumed ?? [];
+          for (const result of results.resumed ?? []) await store(result);
         },
         compareRepo: async () => results.repoReasons ?? [],
         acceptRepoChange: async (swarmId, expectedHash) => {
@@ -685,6 +685,43 @@ describe('review module in the real module graph', () => {
         ['alert', 'review:repo:sw1'],
         ['failure', 'review:capture:sw1:helper'],
       ]);
+    });
+
+    it('stores a capture left pending while the next one runs, so a quit loses none', async () => {
+      const unit = captureFixture({ seed: 'pending-first', policyHash: NO_CHECK.hash });
+      const { service } = capturing();
+      const running = await connected({
+        ...service,
+        resumePending: async (store) => {
+          await store({ kind: 'captured', changeset: unit });
+          await new Promise(() => undefined);
+        },
+      });
+      expect((await until(() => running.services.review.store.get(unit.id), 'the first capture to be stored')).id, 'the changeset of the first capture').toBe(unit.id);
+    });
+
+    it('stores the alert of a capture left pending before the app closes', async () => {
+      const armed = { id: 'repo.armed', subject: '', source: 'rule', evidence: { changed: ['hooks'] }, minRung: 'E', hard: true } as unknown as Reason;
+      const { service } = capturing({ resumed: [{ kind: 'failed', subject, error: 'the repository changed', reasons: [armed] }] });
+      let comparing = false;
+      let answer!: () => void;
+      const held = new Promise<void>((resolve) => (answer = resolve));
+      const compareRepo = async (): Promise<readonly Reason[]> => {
+        comparing = true;
+        await held;
+        return [armed];
+      };
+      const dbPath = join(dir, 'app.db');
+      const running = await connected({ ...service, compareRepo }, { dbPath });
+      await until(() => comparing || undefined, 'the comparison for the alert');
+      const shutdown = vi.spyOn(running.services.review.manager, 'shutdown');
+      const closing = running.close();
+      await vi.waitFor(() => expect(shutdown).toHaveBeenCalled(), { timeout: 500 }).catch(() => undefined);
+      expect(shutdown, 'the reviews end after the alert').not.toHaveBeenCalled();
+      answer();
+      await closing;
+      app = await startAppModules({ dataDir: dir, dbPath });
+      expect(app.services.inbox.list({ kinds: ['alert'] }).map((item) => item.message), 'the alert is there at the next start').toEqual([expect.stringContaining('hooks')]);
     });
 
     it('lets go of the jobs of a swarm that had ended only after the captures that the last quit left pending are stored', async () => {

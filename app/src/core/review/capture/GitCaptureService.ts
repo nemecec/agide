@@ -149,13 +149,11 @@ export class GitCaptureService implements CaptureService {
     return this.runJob(job, subject);
   }
 
-  async resumePending(): Promise<readonly CaptureResult[]> {
-    const results: CaptureResult[] = [];
+  async resumePending(store: (result: CaptureResult) => Promise<void>): Promise<void> {
     for (const job of this.state.pendingJobs()) {
       const subject: CaptureSubject = { kind: 'swarm-agent', swarmId: job.swarmId, agent: job.agent };
-      results.push(await this.runJob(job, subject));
+      await store(await this.runJob(job, subject));
     }
-    return results;
   }
 
   private end(job: CaptureJob, state: CaptureJob['state'], error: string | null = null): void {
