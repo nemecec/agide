@@ -79,7 +79,8 @@ export function createQuickbarHandlers(deps: QuickbarHandlerDeps): QuickbarComma
   return {
     quickbar_open: (input) => {
       deps.opener.record(input.leafId);
-      deps.emit(input.leafId === undefined ? { type: 'quickbar.open' } : { type: 'quickbar.open', leafId: input.leafId });
+      // The window opened its bar itself before a call without a tab; an event would open the bar again after a quick Escape.
+      if (input.leafId !== undefined) deps.emit({ type: 'quickbar.open', leafId: input.leafId });
       return { opened: true };
     },
     quickbar_resolve: (input): Promise<QuickbarResolveResult> => deps.resolver.resolve(input),

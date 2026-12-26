@@ -25,7 +25,7 @@ describe('summaryEnv', () => {
   };
 
   it('keeps the process basics, the locale and the proxy settings and nothing else', () => {
-    expect(summaryEnv(base, undefined), 'only the allow list reaches the run').toEqual({ HOME: '/home/u', USER: 'u', LANG: 'en_US.UTF-8', LC_ALL: 'C', HTTPS_PROXY: 'http://proxy.invalid:3128' });
+    expect(summaryEnv(base, undefined), 'only the allow list reaches the run').toEqual({ CLAUDE_CODE_DISABLE_ATTACHMENTS: '1', CLAUDE_CODE_DISABLE_FILE_MENTIONS: '1', HOME: '/home/u', USER: 'u', LANG: 'en_US.UTF-8', LC_ALL: 'C', HTTPS_PROXY: 'http://proxy.invalid:3128' });
   });
 
   it('sets the configuration directory of the profile and drops an inherited one', () => {
@@ -53,7 +53,7 @@ describe('summaryArgs', () => {
     expect(args, 'the Chrome server is off').toContain('--no-chrome');
     expect(at('--tools'), 'the empty tool list').toBe('');
     expect(args, 'no session file').toContain('--no-session-persistence');
-    expect(JSON.parse(at('--settings') ?? ''), 'hooks are off, and messages of other sessions are refused').toEqual({ disableAllHooks: true, crossSessionInbound: 'refuse' });
+    expect(JSON.parse(at('--settings') ?? ''), 'hooks are off, and messages of other sessions are refused').toEqual({ disableAllHooks: true, crossSessionInbound: 'refuse', env: { CLAUDE_CODE_DISABLE_ATTACHMENTS: '1', CLAUDE_CODE_DISABLE_FILE_MENTIONS: '1' } });
     expect(at('--output-format'), 'JSON output').toBe('json');
   });
 
@@ -78,4 +78,8 @@ describe('summaryPrompt', () => {
     expect(marker(summaryPrompt('x')), 'a marker is present').toMatch(/^[0-9a-f]{24}$/);
     expect(marker(summaryPrompt('x')), 'two runs use different markers').not.toBe(marker(summaryPrompt('x')));
   });
+});
+
+it('forces mention expansion off despite inherited opt-ins', () => {
+  expect(summaryEnv({ CLAUDE_CODE_DISABLE_ATTACHMENTS: '0', CLAUDE_CODE_DISABLE_FILE_MENTIONS: '0' }, undefined), 'both protections override inherited settings').toEqual({ CLAUDE_CODE_DISABLE_ATTACHMENTS: '1', CLAUDE_CODE_DISABLE_FILE_MENTIONS: '1' });
 });

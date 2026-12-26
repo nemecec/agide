@@ -62,7 +62,7 @@ export type AgentFact =
       readonly transcriptPath?: string;
       readonly totalTokens?: number;
     }
-  | { readonly kind: 'usage'; readonly ref: AgentRef; readonly at: string; readonly messageId: string; readonly model?: string; readonly usage: TokenUsage }
+  | { readonly kind: 'usage'; readonly ref: AgentRef; readonly at: string; readonly messageId: string; readonly model?: string; readonly usage: TokenUsage; /** Written before the reader started: it counts for totals and not for rates. */ readonly history?: true }
   | { readonly kind: 'session-cost'; readonly sessionId: SessionId; readonly at: string; readonly costUsd: number; readonly basis: 'status-line' | 'result' | 'cost-state' }
   | {
       readonly kind: 'plan';
@@ -96,6 +96,8 @@ export interface AgentRecord {
   /** Open approval requests attributed to the agent. */
   readonly openRequests: readonly string[];
   readonly tokens: TokenUsage;
+  /** Estimated cost an earlier run saved; the model that priced it is not kept. */
+  readonly costUsd?: number;
   readonly startedAt: string;
   readonly endedAt?: string;
   readonly updatedAt: string;

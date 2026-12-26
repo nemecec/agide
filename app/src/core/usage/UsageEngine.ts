@@ -2,8 +2,11 @@ import type { AgentFact, AgentRef, PlanWindow, TokenUsage, UsageAggregator, Usag
 import { forecast, FORECAST_SPAN_MS, type PlanSample } from './forecast';
 import { costOf, weightedTokens } from './prices';
 import { RateBuffer } from './RateBuffer';
+import { totalOf } from '../agents/InMemoryAgentStore';
 import { subjectKey, type PlanWindowView, type RankedSubject, type SessionTotals } from './types';
 
+/** How long the transcript lines of a request may come after the status-line update that holds its cost. */
+const AHEAD_MS = 5000;
 const ZERO: TokenUsage = { input: 0, output: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0 };
 
 interface SeenMessage {
@@ -11,18 +14,32 @@ interface SeenMessage {
   readonly model: string | undefined;
 }
 
+/** What is known about a process of a session when it starts. */
+export interface ProcessStart {
+  /** The count that the CLI saved in the transcript that the process opens. */
+  readonly savedCost?: number | undefined;
+  /** The process opens the transcript of another session: what that session cost is not part of this one. */
+  readonly fork?: boolean;
+}
+
 interface SessionState {
   tokens: TokenUsage;
+  /** The tokens an earlier run of the app saved. A transcript is read again from its start, so its count replaces them as soon as it is as large. */
+  savedTokens: TokenUsage;
   costUsd: number | undefined;
   basis: string | undefined;
   final: boolean;
   /** Status-line cost counted in earlier segments: a cost that drops starts a new segment (0027 section 7). */
   segmentBase: number;
+  /** Set from the start of a process to its first cost, which says from which count the process goes on. */
+  started?: ProcessStart | undefined;
   lastStatusCost: number;
   /** The first status-line cost of a session is a baseline, not activity: a resumed session starts above zero. */
   statusSeen: boolean;
   /** Transcript estimate counted since the last status-line update, so that update adds only its excess. */
   estimatedSinceStatus: number;
+  /** What the latest status-line update added above the estimates; the transcript lines of the same requests, read just after it, use it up. */
+  ahead: { usd: number; until: number };
 }
 
 export interface UsageEngineOptions {
@@ -55,6 +72,7 @@ export class UsageEngine implements UsageAggregator {
   constructor(
     private readonly options: UsageEngineOptions,
     private readonly planStorage?: PlanStorage,
+    private readonly stored?: (sessionId: string) => SessionTotals | undefined,
   ) {}
 
   apply(fact: AgentFact): void {
@@ -77,10 +95,27 @@ export class UsageEngine implements UsageAggregator {
     this.planWindows.set(window.window, window);
   }
 
+  beginProcess(sessionId: string, started: ProcessStart = {}): void {
+    if (!this.sessions.has(sessionId)) {
+      const before = this.stored?.(sessionId) ?? (started.fork ? { tokens: ZERO, costUsd: 0, final: false } : undefined);
+      if (!before) return;
+      Object.assign(this.session(sessionId), before, { tokens: ZERO, savedTokens: before.tokens });
+    }
+    const state = this.session(sessionId);
+    state.started = started;
+    state.statusSeen = false;
+    state.lastStatusCost = 0;
+    state.estimatedSinceStatus = 0;
+    state.ahead = { usd: 0, until: 0 };
+  }
+
   forgetSession(sessionId: string): void {
     this.sessions.delete(sessionId);
     this.buffers.delete(`session:${sessionId}`);
     this.subjects.delete(`session:${sessionId}`);
+    this.sessionModels.delete(sessionId);
+    this.messages.delete(sessionId);
+    for (const map of [this.agentTokens, this.agentModels]) for (const key of [...map.keys()]) if (key.startsWith(`agent:${sessionId}:`)) map.delete(key);
     for (const key of [...this.buffers.keys()]) if (key.startsWith(`agent:${sessionId}:`)) this.buffers.delete(key);
     for (const key of [...this.subjects.keys()]) if (key.startsWith(`agent:${sessionId}:`)) this.subjects.delete(key);
   }
@@ -88,7 +123,8 @@ export class UsageEngine implements UsageAggregator {
   sessionTotals(sessionId: string): SessionTotals | undefined {
     const state = this.sessions.get(sessionId);
     if (!state) return undefined;
-    return { tokens: state.tokens, ...(state.costUsd === undefined ? {} : { costUsd: state.costUsd }), ...(state.basis === undefined ? {} : { basis: state.basis }), final: state.final };
+    const tokens = totalOf(state.tokens) >= totalOf(state.savedTokens) ? state.tokens : state.savedTokens;
+    return { tokens, ...(state.costUsd === undefined ? {} : { costUsd: state.costUsd }), ...(state.basis === undefined ? {} : { basis: state.basis }), final: state.final };
   }
 
   /**
@@ -148,7 +184,7 @@ export class UsageEngine implements UsageAggregator {
     return [...this.planWindows.values()]
       .sort((a, b) => a.window.localeCompare(b.window))
       .map((window) => {
-        const verdict = forecast(this.planSamples.get(window.window) ?? [], window.usedPercentage, now, Date.parse(window.resetsAt));
+        const verdict = Date.parse(window.resetsAt) <= now ? undefined : forecast((this.planSamples.get(window.window) ?? []).filter((sample) => now - sample.at <= FORECAST_SPAN_MS), window.usedPercentage, now, Date.parse(window.resetsAt));
         return { ...window, ...(verdict === undefined ? {} : { runsOutInMinutes: verdict.minutesToFull, runsOutBeforeReset: verdict.beforeReset }) };
       });
   }
@@ -156,7 +192,7 @@ export class UsageEngine implements UsageAggregator {
   private session(sessionId: string): SessionState {
     let state = this.sessions.get(sessionId);
     if (!state) {
-      state = { tokens: ZERO, costUsd: undefined, basis: undefined, final: false, segmentBase: 0, lastStatusCost: 0, statusSeen: false, estimatedSinceStatus: 0 };
+      state = { tokens: ZERO, savedTokens: ZERO, costUsd: undefined, basis: undefined, final: false, segmentBase: 0, lastStatusCost: 0, statusSeen: false, estimatedSinceStatus: 0, ahead: { usd: 0, until: 0 } };
       this.sessions.set(sessionId, state);
       this.subjects.set(`session:${sessionId}`, { kind: 'session', sessionId });
     }
@@ -176,9 +212,9 @@ export class UsageEngine implements UsageAggregator {
 
   private applyUsage(fact: Extract<AgentFact, { kind: 'usage' }>): void {
     const { sessionId, agentKey } = fact.ref;
-    const seenKey = `${sessionId}:${agentKey}`;
-    const seen = this.messages.get(seenKey) ?? new Map<string, SeenMessage>();
-    this.messages.set(seenKey, seen);
+    // Per session, not per file: a file that repeats messages of another one (the copy a compaction makes) adds nothing.
+    const seen = this.messages.get(sessionId) ?? new Map<string, SeenMessage>();
+    this.messages.set(sessionId, seen);
     const previous = seen.get(fact.messageId);
     // A repeated line never lowers a class: the largest value seen for the message counts.
     const usage = previous === undefined ? fact.usage : maxOf(previous.usage, fact.usage);
@@ -194,12 +230,18 @@ export class UsageEngine implements UsageAggregator {
     state.tokens = add(state.tokens, delta);
     const cost = costOf(fact.model, delta);
     const amount = { ...(cost === undefined ? {} : { cost }), tokens: weightedTokens(fact.model, delta) };
-    this.buffer({ kind: 'session', sessionId }).add(now, amount);
-    this.profile.add(now, amount);
-    state.estimatedSinceStatus += cost ?? 0;
+    const live = fact.history !== true;
+    if (live) {
+      const covered = now <= state.ahead.until ? Math.min(state.ahead.usd, cost ?? 0) : 0;
+      state.ahead = { ...state.ahead, usd: state.ahead.usd - covered };
+      const rest = { ...amount, ...(cost === undefined ? {} : { cost: cost - covered }) };
+      this.buffer({ kind: 'session', sessionId }).add(now, rest);
+      this.profile.add(now, rest);
+      state.estimatedSinceStatus += (cost ?? 0) - covered;
+    }
     if (agentKey !== 'main' && agentKey !== 'session') {
       const subject = { kind: 'agent', ref: fact.ref } as const;
-      this.buffer(subject).add(now, amount);
+      if (live) this.buffer(subject).add(now, amount);
       const key = subjectKey(subject);
       this.agentTokens.set(key, add(this.agentTokens.get(key) ?? ZERO, delta));
     }
@@ -208,7 +250,12 @@ export class UsageEngine implements UsageAggregator {
   private applyCost(fact: Extract<AgentFact, { kind: 'session-cost' }>): void {
     const state = this.session(fact.sessionId);
     const now = this.options.now();
+    if (!Number.isFinite(fact.costUsd) || fact.costUsd < 0) return;
+    if (state.started && state.costUsd !== undefined && fact.basis !== 'result') state.segmentBase = state.costUsd - startOf(fact.costUsd, fact.basis === 'status-line', state.started.savedCost, state.costUsd, state.final);
+    state.started = undefined;
     if (fact.basis === 'status-line') {
+      state.final = false;
+      const baseline = !state.statusSeen;
       const dropped = state.statusSeen && fact.costUsd < state.lastStatusCost;
       if (dropped) state.segmentBase += state.lastStatusCost;
       const delta = !state.statusSeen ? 0 : dropped ? fact.costUsd : fact.costUsd - state.lastStatusCost;
@@ -217,13 +264,14 @@ export class UsageEngine implements UsageAggregator {
       state.costUsd = state.segmentBase + fact.costUsd;
       // The status line covers main and subagent requests; the transcript estimates already counted part of it.
       const excess = Math.max(0, delta - state.estimatedSinceStatus);
-      state.estimatedSinceStatus = 0;
+      if (baseline || delta > 0) state.estimatedSinceStatus = 0;
+      if (excess > 0) state.ahead = { usd: (now <= state.ahead.until ? state.ahead.usd : 0) + excess, until: now + AHEAD_MS };
       if (excess > 0) {
         this.buffer({ kind: 'session', sessionId: fact.sessionId }).add(now, { cost: excess, tokens: 0 });
         this.profile.add(now, { cost: excess, tokens: 0 });
       }
     } else {
-      state.costUsd = fact.costUsd;
+      state.costUsd = fact.basis === 'cost-state' ? state.segmentBase + fact.costUsd : fact.costUsd;
       state.final = fact.basis === 'cost-state';
     }
     state.basis = fact.basis;
@@ -232,7 +280,8 @@ export class UsageEngine implements UsageAggregator {
   private applyPlan(fact: Extract<AgentFact, { kind: 'plan' }>): void {
     const observedAt = fact.at;
     const current = this.planWindows.get(fact.window);
-    if (current && current.observedAt > observedAt) return;
+    // A window past its reset says nothing about the present one.
+    if ((current && current.observedAt > observedAt) || Date.parse(fact.resetsAt) <= this.options.now()) return;
     const window: PlanWindow = { window: fact.window, usedPercentage: fact.usedPercentage, resetsAt: fact.resetsAt, observedAt, source: fact.source };
     this.planWindows.set(fact.window, window);
     const now = this.options.now();
@@ -242,6 +291,18 @@ export class UsageEngine implements UsageAggregator {
     this.planSamples.set(fact.window, samples);
     this.planStorage?.save(window);
   }
+}
+
+/**
+ * The count from which a process goes on, by the first cost it shows. A CLI starts at 0 or goes on with the count that it saved
+ * at an exit, and a cost below the saved count shows a start at 0. After a kill the saved count can be missing or old; the status
+ * line runs when a process starts, so its first cost is the start itself. `final` says that the process before ended with an exit.
+ */
+function startOf(cost: number, live: boolean, savedCost: number | undefined, sum: number, final: boolean): number {
+  const isStart = live && !final;
+  const saved = savedCost ?? (isStart ? 0 : sum);
+  if (cost < saved) return 0;
+  return isStart ? cost : saved;
 }
 
 function shareOf(rate: { costPerMinute?: number; tokensPerMinute: number }, profile: { costPerMinute?: number; tokensPerMinute: number }): number {

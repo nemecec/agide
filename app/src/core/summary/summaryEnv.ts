@@ -12,11 +12,14 @@ const ALLOWED = [
   /^(NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR)$/,
 ];
 
+/** The input of these runs is text of a transcript or of a paste: an `@` mention in it must stay text and never read a file. */
+export const NO_MENTIONS = { CLAUDE_CODE_DISABLE_ATTACHMENTS: '1', CLAUDE_CODE_DISABLE_FILE_MENTIONS: '1' };
+
 export function summaryEnv(base: NodeJS.ProcessEnv, claudeConfigDir: string | undefined): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(base)) {
     if (value !== undefined && ALLOWED.some((pattern) => pattern.test(key))) env[key] = value;
   }
   if (claudeConfigDir !== undefined) env['CLAUDE_CONFIG_DIR'] = claudeConfigDir;
-  return env;
+  return { ...env, ...NO_MENTIONS };
 }

@@ -79,7 +79,7 @@ describe('alerts', () => {
     const evaluator = new AlertEvaluator(() => thresholds);
     expect(evaluator.evaluate({ now: 0, ranked: [ranked(0.9)], plan: [] }).raise, 'just crossed').toEqual([]);
     expect(evaluator.evaluate({ now: 4 * MIN, ranked: [ranked(0.9)], plan: [] }).raise, 'under a window').toEqual([]);
-    const result = evaluator.evaluate({ now: 5 * MIN, ranked: [ranked(0.9)], plan: [] });
+    const result = evaluator.evaluate({ now: 5 * MIN + 10_001, ranked: [ranked(0.9)], plan: [] });
     expect(result.raise, 'a whole window').toHaveLength(1);
     expect(result.raise[0], 'alert content').toMatchObject({ urgency: 'normal', actions: ['open', 'pause', 'stop'], dedupeKey: `usage:rate:${subjectKey({ kind: 'session', sessionId: 's1' })}:1970-01-01T00:00:00.000Z` });
     expect(evaluator.evaluate({ now: 6 * MIN, ranked: [ranked(0.9)], plan: [] }).raise, 'not raised twice').toEqual([]);
@@ -95,7 +95,7 @@ describe('alerts', () => {
   it('clears the alert after the condition has been false for a whole window', () => {
     const evaluator = new AlertEvaluator(() => thresholds);
     evaluator.evaluate({ now: 0, ranked: [ranked(0.9)], plan: [] });
-    const [raised] = evaluator.evaluate({ now: 5 * MIN, ranked: [ranked(0.9)], plan: [] }).raise;
+    const [raised] = evaluator.evaluate({ now: 5 * MIN + 10_001, ranked: [ranked(0.9)], plan: [] }).raise;
     expect(evaluator.evaluate({ now: 6 * MIN, ranked: [], plan: [] }).clear, 'just below').toEqual([]);
     expect(evaluator.evaluate({ now: 11 * MIN, ranked: [], plan: [] }).clear, 'a whole window below').toEqual([raised?.dedupeKey]);
   });
@@ -108,7 +108,7 @@ describe('alerts', () => {
     const both = evaluator.evaluate({ now: 0, ranked: [], plan: [plan(96)] }).raise;
     expect(both.map((a) => [a.dedupeKey.split(':')[3], a.urgency]), 'second threshold only, high').toEqual([['95', 'high']]);
     expect(evaluator.evaluate({ now: 0, ranked: [], plan: [plan(97)] }).raise, 'no repeat').toEqual([]);
-    expect(evaluator.evaluate({ now: 0, ranked: [], plan: [plan(85, { resetsAt: '2026-11-18T00:00:00.000Z' })] }).raise, 'a new window alerts again').toHaveLength(1);
+    expect(evaluator.evaluate({ now: Date.parse('2026-11-17T15:00:00.001Z'), ranked: [], plan: [plan(85, { resetsAt: '2026-11-18T00:00:00.000Z' })] }).raise, 'a new window alerts again').toHaveLength(1);
   });
 
   it('raises a forecast alert only when the window runs out within 30 minutes and before its reset', () => {
@@ -159,10 +159,10 @@ describe('status line', () => {
     expect(JSON.stringify(snapshot), 'no path in the result').not.toContain('/home/user');
   });
 
-  it('accepts the first call without cost context or plan and refuses broken input', () => {
+  it('accepts the first call without cost context or plan, leaves out a cost out of range and refuses broken input', () => {
     expect(parseStatusSnapshot('{"cost":{"total_cost_usd":0},"context_window":{"used_percentage":null},"session_id":"s"}'), 'first call').toEqual({ costUsd: 0, plan: [] });
     expect(parseStatusSnapshot('nope'), 'not json').toBeUndefined();
-    expect(parseStatusSnapshot('{"cost":{"total_cost_usd":-1}}'), 'negative cost').toBeUndefined();
+    expect(parseStatusSnapshot('{"cost":{"total_cost_usd":-1}}'), 'negative cost').toEqual({ plan: [] });
   });
 
   it('turns a snapshot into a cost fact and plan facts', () => {

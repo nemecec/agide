@@ -120,3 +120,57 @@ describe('runPrint', () => {
     expect(existsSync(join(kept, 'session.jsonl')), 'a project directory with a file stays').toBe(true);
   });
 });
+
+describe('the project directory of a cancelled run', () => {
+  const cancelled = async (make: (project: string) => void, when: 'before' | 'after'): Promise<{ atAbort: boolean; atEnd: boolean; project: string }> => {
+    const config = mkdtempSync(join(root, 'config-'));
+    const controller = new AbortController();
+    let project = '';
+    let atAbort = false;
+    const running = runPrint(
+      input(
+        async (call) => {
+          project = join(config, 'projects', projectFolderOf(realpathSync(call.cwd)));
+          if (when === 'before') make(project);
+          controller.abort();
+          atAbort = existsSync(project);
+          if (when === 'after') make(project);
+          throw Object.assign(new Error('cancelled'), { code: 'ABORT_ERR' });
+        },
+        { env: { CLAUDE_CONFIG_DIR: config }, signal: controller.signal },
+      ),
+    );
+    await expect(running, 'the cancelled run rejects').rejects.toMatchObject({ code: 'ABORT_ERR' });
+    return { atAbort, atEnd: existsSync(project), project };
+  };
+
+  it.each(['memory', ''])('goes at the abort, before the process ends (inner directory "%s")', async (inner) => {
+    const seen = await cancelled((project) => mkdirSync(join(project, inner), { recursive: true }), 'before');
+    expect(seen.atAbort, 'a quit right after the abort leaves no project directory').toBe(false);
+    expect(seen.atEnd, 'gone after the run').toBe(false);
+  });
+
+  it('goes at the end when the CLI makes it after the abort', async () => {
+    const seen = await cancelled((project) => mkdirSync(join(project, 'memory'), { recursive: true }), 'after');
+    expect(seen.atEnd, 'gone after the run').toBe(false);
+  });
+
+  it('stays when it holds a file', async () => {
+    const seen = await cancelled((project) => {
+      mkdirSync(join(project, 'memory'), { recursive: true });
+      writeFileSync(join(project, 'memory', 'note.md'), 'x');
+    }, 'before');
+    expect(existsSync(join(seen.project, 'memory', 'note.md')), 'a file of the CLI is kept').toBe(true);
+  });
+});
+
+it('removes the prompt synchronously on abort while the child is pending', async () => {
+  const controller = new AbortController();
+  let finish!: (value: string) => void;
+  const rec = recording(() => new Promise(resolve => { finish = resolve; }));
+  const running = runPrint(input(rec.run, { signal: controller.signal }));
+  controller.abort();
+  expect(existsSync(dirname(rec.seen[0]!.call.inputFile)), 'quit removes the transcript before process completion').toBe(false);
+  finish('');
+  await running;
+});

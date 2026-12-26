@@ -191,3 +191,169 @@ describe('UsageEngine plan usage', () => {
     expect(engine.plan()[0]?.runsOutInMinutes, 'no forecast from one sample').toBeUndefined();
   });
 });
+
+it('adds current exit cost to earlier segments and clears final on a resumed cost', () => {
+  const { engine } = setup();
+  engine.apply(cost('s', 2));
+  engine.apply(cost('s', 2, 'cost-state'));
+  engine.apply(cost('s', 0));
+  expect(engine.sessionTotals('s')?.final, 'resumed process is provisional').toBe(false);
+  engine.apply(cost('s', 5));
+  engine.apply(cost('s', 5, 'cost-state'));
+  expect(engine.sessionTotals('s'), 'exit cost includes earlier segment').toMatchObject({ costUsd: 7, final: true });
+});
+
+it('keeps history in totals, deduplicates compact copies within a session, and keeps sessions independent', () => {
+  const { engine } = setup();
+  const fact = usage('s', 'main', 'old', tokens(1000));
+  engine.apply({ ...fact, history: true } as AgentFact);
+  expect(engine.sessionTotals('s')?.tokens.input, 'historical tokens kept').toBe(1000);
+  expect(engine.profileRate().weightedTokensPerMinute, 'history adds no rate').toBe(0);
+  engine.apply(usage('s', 'acompact-x', 'old', tokens(1000)));
+  expect(engine.sessionTotals('s')?.tokens.input, 'compaction copy adds nothing').toBe(1000);
+  engine.apply(usage('other', 'main', 'old', tokens(1000)));
+  expect(engine.sessionTotals('other')?.tokens.input, 'another session counts independently').toBe(1000);
+});
+it('covers transcript estimates arriving after the status cost, only within the grace period', () => {
+  const { engine, advance } = setup();
+  engine.apply(cost('s', 0));
+  engine.apply(cost('s', 2));
+  engine.apply(usage('s', 'main', 'a', tokens(1_000_000)));
+  engine.apply(usage('s', 'main', 'b', tokens(1_000_000)));
+  expect(engine.profileRate().costUsdPerMinute, 'two estimates covered by status').toBeCloseTo(12);
+  engine.apply(cost('s', 3));
+  advance(6000);
+  engine.apply(usage('s', 'main', 'c', tokens(1_000_000)));
+  expect(engine.profileRate().costUsdPerMinute, 'late estimate counts independently').toBeCloseTo(24);
+});
+it('forgets closed session models, messages and ranking while keeping profile activity', () => {
+  const { engine } = setup();
+  engine.apply(usage('s', 'a', 'm', tokens(1000)));
+  engine.forgetSession('s');
+  expect(engine.rankedSubjects(), 'closed subject removed').toEqual([]);
+  expect(engine.agentTokensOf({ sessionId: 's', agentKey: 'a' }), 'agent totals removed').toBeUndefined();
+  expect(engine.modelOf({ sessionId: 's', agentKey: 'a' }), 'agent model removed').toBeUndefined();
+  expect(engine.profileRate().weightedTokensPerMinute, 'profile retains activity').toBeGreaterThan(0);
+  engine.apply(usage('s', 'a', 'm', tokens(1000)));
+  expect(engine.sessionTotals('s')?.tokens.input, 'dedupe removed').toBe(1000);
+});
+it('expires forecast samples without another snapshot and ignores expired windows', () => {
+  const { engine, advance, time } = setup();
+  const plan = (percent: number, reset = time() + 3600000): AgentFact => ({ kind: 'plan', at: new Date(time()).toISOString(), window: 'five_hour', usedPercentage: percent, resetsAt: new Date(reset).toISOString(), source: 'status-line' });
+  const reset = time() + 3600000;
+  engine.apply(plan(20, reset)); advance(300000); engine.apply(plan(35, reset)); advance(300000); engine.apply(plan(50, reset));
+  expect(engine.plan()[0]?.runsOutInMinutes, 'fresh samples forecast').toBeDefined();
+  advance(31 * MIN);
+  expect(engine.plan()[0]?.runsOutInMinutes, 'old samples cannot forecast').toBeUndefined();
+  engine.apply(plan(99, time() - 1));
+  expect(engine.plan()[0]?.usedPercentage, 'expired reading ignored').toBe(50);
+});
+it.each(['cumulative', 'reset'])('counts three processes once with %s CLI costs', mode => {
+  const { engine } = setup();
+  for (let process = 1; process <= 3; process++) {
+    engine.beginProcess('s');
+    engine.apply(cost('s', mode === 'reset' ? 0 : (process - 1) * 2));
+    engine.apply(cost('s', mode === 'reset' ? 2 : process * 2));
+    engine.apply(cost('s', mode === 'reset' ? 2 : process * 2, 'cost-state'));
+    expect(engine.sessionTotals('s'), 'each process adds its spend once').toMatchObject({ costUsd: process * 2, final: true });
+  }
+});
+it('keeps unused status credit through idle redraws and successive updates', () => {
+  const { engine } = setup();
+  engine.apply(cost('s', 0));
+  engine.apply(cost('s', 1));
+  engine.apply(cost('s', 1));
+  engine.apply(cost('s', 2));
+  engine.apply(usage('s', 'main', 'a', tokens(1_000_000)));
+  engine.apply(usage('s', 'main', 'b', tokens(1_000_000)));
+  expect(engine.profileRate().costUsdPerMinute, 'both requests consume prior status credit').toBeCloseTo(12);
+});
+
+describe('UsageEngine cost across the processes of a session', () => {
+  /** Process 1 ends at 6 with an exit. With `killed`, process 2 goes on to 7 and is killed, so the CLI holds a saved count of 6. */
+  const before = (killed: boolean) => {
+    const { engine } = setup();
+    engine.beginProcess('s');
+    for (const fact of [cost('s', 0), cost('s', 6), cost('s', 6, 'cost-state')]) engine.apply(fact);
+    if (killed) {
+      engine.beginProcess('s', { savedCost: 6 });
+      for (const count of [6, 7]) engine.apply(cost('s', count));
+      expect(engine.sessionTotals('s'), 'a kill keeps the sum').toMatchObject({ costUsd: 7, final: false });
+    }
+    return engine;
+  };
+
+  it.each([
+    ['goes on with the saved count', 6, 9, 10],
+    ['starts at 0', 0, 3, 10],
+    ['starts at 0 and shows its first cost late', 2, 3, 10],
+    ['goes on with a count that it kept through the kill', 7, 10, 10],
+  ])('after a kill counts a CLI once that %s', (_name, first, last, total) => {
+    const engine = before(true);
+    engine.beginProcess('s', { savedCost: 6 });
+    engine.apply(cost('s', first));
+    engine.apply(cost('s', last));
+    engine.apply(cost('s', last, 'cost-state'));
+    expect(engine.sessionTotals('s'), 'spend of all three processes').toMatchObject({ costUsd: total, final: true });
+  });
+
+  it.each([
+    ['goes on and closes at once', 6, 7],
+    ['goes on', 9, 10],
+    ['starts at 0', 3, 10],
+  ])('takes the saved count as the start of a process that shows only its cost at exit and %s', (_name, exit, total) => {
+    const engine = before(true);
+    engine.beginProcess('s', { savedCost: 6 });
+    engine.apply(cost('s', exit, 'cost-state'));
+    expect(engine.sessionTotals('s')?.costUsd, 'only the spend of the process is added').toBe(total);
+  });
+
+  it('counts the spend before the first cost that is seen when the process before ended with an exit', () => {
+    const engine = before(false);
+    engine.beginProcess('s', { savedCost: 6 });
+    engine.apply(cost('s', 9));
+    expect(engine.sessionTotals('s')?.costUsd, 'the process went on from 6').toBe(9);
+  });
+
+  it('never counts a sum twice when the transcript holds no saved count', () => {
+    const engine = before(true);
+    engine.beginProcess('s');
+    engine.apply(cost('s', 6.5));
+    engine.apply(cost('s', 7.5));
+    expect(engine.sessionTotals('s')?.costUsd, 'the first cost is the start of the process').toBe(8);
+  });
+
+  it.each([
+    ['goes on with the cost of the parent', [40, 41.5]],
+    ['starts at 0', [0, 1.5]],
+  ])('gives a fork its own cost only when the CLI %s', (_name, counts) => {
+    const { engine } = setup();
+    engine.beginProcess('fork', { savedCost: 40, fork: true });
+    for (const count of counts) engine.apply(cost('fork', count));
+    expect(engine.sessionTotals('fork')?.costUsd, 'what the fork spent').toBe(1.5);
+    engine.apply(cost('fork', counts[1]!, 'cost-state'));
+    expect(engine.sessionTotals('fork'), 'the cost at exit agrees').toMatchObject({ costUsd: 1.5, final: true });
+    engine.beginProcess('fork', { savedCost: counts[1] });
+    engine.apply(cost('fork', counts[1]!));
+    engine.apply(cost('fork', counts[1]! + 1));
+    expect(engine.sessionTotals('fork')?.costUsd, 'a later resume adds its spend').toBe(2.5);
+  });
+
+  it('gives a fork without a status line its own cost at exit', () => {
+    const { engine } = setup();
+    engine.beginProcess('fork', { savedCost: 40, fork: true });
+    engine.apply(cost('fork', 41.5, 'cost-state'));
+    expect(engine.sessionTotals('fork'), 'the cost of the parent is left out').toMatchObject({ costUsd: 1.5, final: true });
+  });
+});
+
+it('answers the stored totals until the transcript that is read again holds more', () => {
+  const stored = { tokens: tokens(5000, 100), costUsd: 7, basis: 'cost-state', final: true };
+  const engine = new UsageEngine({ now: () => 0, windowMinutes: () => 5 }, undefined, () => stored);
+  engine.beginProcess('s', { savedCost: 7 });
+  expect(engine.sessionTotals('s'), 'a process that shows nothing changes nothing').toEqual(stored);
+  engine.apply({ ...usage('s', 'main', 'old', tokens(3000)), history: true } as AgentFact);
+  expect(engine.sessionTotals('s')?.tokens, 'a part of the transcript does not lower the tokens').toEqual(stored.tokens);
+  engine.apply(usage('s', 'main', 'new', tokens(4000)));
+  expect(engine.sessionTotals('s')?.tokens.input, 'the whole transcript replaces the stored tokens').toBe(7000);
+});

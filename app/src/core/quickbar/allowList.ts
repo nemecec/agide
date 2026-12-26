@@ -51,8 +51,11 @@ export interface QuickbarEntry {
 export const QUICKBAR_DENY_PATTERN = /_(delete|remove|revoke|stop|interrupt|merge|decide|answer|accept|reject|set_mode|write)/;
 export const isDeniedId = (id: string): boolean => QUICKBAR_DENY_PATTERN.test(id) || id.startsWith('browser_extension');
 
-/** A value the preview shows: hidden characters escaped, at most the preview length. */
-const shown = (value: string): string => summaryTextOf(value, QUICKBAR_TITLE_MAX);
+/** A value the preview shows: hidden characters escaped, at most `max` characters, and "…" at the end of a value that was cut. */
+const shown = (value: string, max: number = QUICKBAR_TITLE_MAX): string => {
+  const whole = summaryTextOf(value, max + 12);
+  return [...whole].length <= max ? whole : `${summaryTextOf(value, max - 1)}…`;
+};
 
 /** A title the preview shows in full: at most the preview length and no character that it would escape. */
 const barTitle = z
@@ -70,15 +73,17 @@ const text = (input: Record<string, unknown>, key: string): string | undefined =
 
 function taskSourcePreview(source: string): string {
   const parsed = parseTaskSource(source);
-  if (parsed.kind === 'pull-request') return `Start a task from pull request ${shown(`${parsed.owner}/${parsed.repo}#${parsed.number}`)}`;
+  if (parsed.kind === 'pull-request') return `Start a task from pull request ${shown(`${parsed.owner}/${parsed.repo}`, QUICKBAR_TITLE_MAX - `#${parsed.number}`.length)}#${parsed.number}`;
   if (parsed.kind === 'jira') return `Start a task from Jira ${shown(parsed.key)}`;
   return `Start a task from ${shown(source)}`;
 }
 
 const layoutIds = (facts: QuickbarFacts): z.ZodType => {
-  const ids = facts.layouts().map((layout) => layout.id);
-  const [first, ...rest] = ids;
-  return first === undefined ? z.never() : z.enum([first, ...rest]);
+  const layouts = facts.layouts();
+  const [first, ...rest] = layouts.map((layout) => layout.id);
+  if (first === undefined) return z.never();
+  // The user names a layout by its title, so the model needs the title of each id.
+  return z.enum([first, ...rest]).describe(layouts.map((layout) => `${layout.id}: ${shown(layout.title)}`).join('; '));
 };
 
 export const QUICKBAR_ALLOW_LIST: readonly QuickbarEntry[] = [

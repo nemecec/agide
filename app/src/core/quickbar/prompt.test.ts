@@ -47,3 +47,9 @@ describe('catalogueOf', () => {
     expect(text, 'no URL').not.toContain('intranet.example');
   });
 });
+
+it('includes layout titles alongside ids in the model catalogue', () => {
+  const w = world();
+  w.layouts = [{ id: 'opaque-id', title: 'Morning review' }];
+  expect(quickbarPrompt(catalogueOf(w.facts), 'Morning review'), 'model can map title to layout id').toContain('opaque-id: Morning review');
+});

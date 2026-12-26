@@ -1,5 +1,5 @@
 export * from './types';
-export { InMemoryAgentStore, PENDING_FACT_MS } from './InMemoryAgentStore';
+export { InMemoryAgentStore, PENDING_FACT_MS, totalOf } from './InMemoryAgentStore';
 export { AgentsController, type AgentsControllerDeps, type AppStartedResult } from './AgentsController';
 export { RemovalScheduler, type RemovalDelays, type SchedulerTimers } from './RemovalScheduler';
 export { SqliteAgentStore, type SessionContext } from './SqliteAgentStore';

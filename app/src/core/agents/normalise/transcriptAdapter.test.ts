@@ -79,3 +79,17 @@ describe('outcome check on the end of a transcript', () => {
     expect(() => tail.forEach((line) => JSON.parse(line)), 'every returned line is whole').not.toThrow();
   });
 });
+
+ it.each([1e18, -1, 1.5])('rejects invalid token counts %s', (input_tokens) => {
+  expect(parseUsageLine(assistant('bad', { input_tokens })), 'invalid usage is discarded').toBeUndefined();
+ });
+ it('rejects negative exit costs', () => {
+  expect(parseCostState('{"type":"cost-state","totalCostUSD":-3}'), 'negative cost is discarded').toBeUndefined();
+ });
+
+it('bounds every token class including split cache writes', () => {
+  for (const field of ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']) {
+    expect(parseUsageLine(assistant('bad', { [field]: 1e18 })), `${field} bounded`).toBeUndefined();
+  }
+  expect(parseUsageLine(assistant('bad', { cache_creation: { ephemeral_1h_input_tokens: -1 } })), 'split cache write bounded').toBeUndefined();
+});

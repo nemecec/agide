@@ -166,3 +166,14 @@ describe('StreamNormaliser', () => {
     expect(new StreamNormaliser(S).message('text', T), 'not an object').toEqual([]);
   });
 });
+
+it.each([-1, 1.5, 1e18])('ignores unsafe workflow index %s', index => {
+  const normaliser = new StreamNormaliser('s');
+  const facts = normaliser.message({ type: 'system', subtype: 'task_progress', task_id: 'workflow', workflow_progress: [{ type: 'workflow_agent', index, state: 'running' }] }, 't');
+  expect(facts, 'invalid index never becomes a stored row').toEqual([]);
+});
+
+it.each([{ utilization: -0.01, resetsAt: 1794913800 }, { utilization: 1e308, resetsAt: 1794913800 }, { utilization: 0.1, resetsAt: 1e15 }])('isolates an invalid plan window %j', bad => {
+  const facts = new StreamNormaliser(S).message({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: bad, seven_day: { utilization: 0.19, resetsAt: 1795208400 } } } }, T);
+  expect(facts, 'valid sibling survives without invalid percentage or date').toEqual([{ kind: 'plan', at: T, window: 'seven_day', usedPercentage: 19, resetsAt: new Date(1795208400 * 1000).toISOString(), source: 'rate-limit-event' }]);
+});

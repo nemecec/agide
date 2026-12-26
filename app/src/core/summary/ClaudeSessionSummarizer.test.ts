@@ -45,7 +45,7 @@ function recorder(answer: (call: SummaryCall, index: number) => Promise<string> 
   };
 }
 
-const make = (run: SummaryProcess, extra: { now?: () => Date; dailyCap?: number; timeoutMs?: number } = {}) =>
+const make = (run: SummaryProcess, extra: { now?: () => Date; dailyCap?: number; timeoutMs?: number; turns?: (sessionId: string) => number } = {}) =>
   new ClaudeSessionSummarizer({ run, env: () => ({ HOME: '/home/u' }), tempRoot: root, ...extra });
 
 describe('ClaudeSessionSummarizer', () => {
@@ -331,4 +331,21 @@ it.each(['projects', 'project'])('opens a queued transcript below its trusted ro
   await first;
   await refusal;
   expect(rec.calls).toHaveLength(1);
+});
+
+it('samples turns when a queued transcript is read', async () => {
+  let turns = 1;
+  let release!: () => void;
+  let started!: () => void;
+  const ready = new Promise<void>(resolve => { started = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const rec = recorder(async (_call, index) => { if (index === 0) { started(); await gate; } return success('Done.'); });
+  const summarizer = make(rec.run, { turns: () => turns });
+  const first = summarizer.summarize(request('a'));
+  await ready;
+  const queued = summarizer.summarize(request('b'));
+  turns = 4;
+  release();
+  expect((await first).turns, 'active run retains the counter of its input').toBe(1);
+  expect((await queued).turns, 'waiting run samples after the earlier run ends').toBe(4);
 });

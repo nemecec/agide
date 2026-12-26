@@ -21,9 +21,24 @@ export class InMemoryAgentStore implements AgentStore {
   private readonly sessionRequests = new Map<SessionId, Set<string>>();
   /** Message ids counted per record, with the usage last counted for each. */
   private readonly messages = new Map<string, Map<string, TokenUsage>>();
+  /** The tokens an earlier run saved, and the tokens of the messages this run has read, per record. */
+  private readonly saved = new Map<string, TokenUsage>();
+  private readonly counted = new Map<string, TokenUsage>();
   private readonly listeners = new Set<(changed: readonly AgentRecord[]) => void>();
 
   constructor(private readonly now: () => number = Date.now) {}
+
+  /**
+   * Puts back what an earlier run saved. A transcript is read again from its start, so its count replaces the saved one as soon as
+   * it is larger; the stream of an app-started agent brings new messages only, so they add up.
+   */
+  restoreSaved(ref: AgentRef, tokens: TokenUsage, costUsd: number | undefined): void {
+    const record = this.records.get(keyOf(ref));
+    if (!record) return;
+    this.saved.set(keyOf(ref), tokens);
+    record.tokens = tokens;
+    if (costUsd !== undefined) record.costUsd = costUsd;
+  }
 
   apply(fact: AgentFact): void {
     if (fact.kind === 'session-cost' || fact.kind === 'plan') return;
@@ -65,7 +80,7 @@ export class InMemoryAgentStore implements AgentStore {
     const record = this.records.get(keyOf(ref));
     if (!record) return;
     this.records.delete(keyOf(ref));
-    this.messages.delete(keyOf(ref));
+    for (const map of [this.messages, this.saved, this.counted]) map.delete(keyOf(ref));
     this.changed([record]);
   }
 
@@ -138,7 +153,11 @@ export class InMemoryAgentStore implements AgentStore {
         const previous = seen.get(fact.messageId) ?? ZERO;
         seen.set(fact.messageId, fact.usage);
         // Each message id counts once: a repeated line replaces the usage counted before (P13).
-        record.tokens = add(record.tokens, fact.usage, previous);
+        const key = keyOf(record.ref);
+        const counted = add(this.counted.get(key) ?? ZERO, fact.usage, previous);
+        this.counted.set(key, counted);
+        const saved = this.saved.get(key) ?? ZERO;
+        record.tokens = record.ref.agentKey === APP_STARTED_AGENT_KEY ? add(saved, counted, ZERO) : totalOf(counted) >= totalOf(saved) ? counted : saved;
         record.updatedAt = fact.at;
         return;
       }
@@ -166,6 +185,8 @@ export class InMemoryAgentStore implements AgentStore {
     for (const listener of this.listeners) listener(copies);
   }
 }
+
+export const totalOf = (tokens: TokenUsage): number => tokens.input + tokens.output + tokens.cacheWrite5m + tokens.cacheWrite1h + tokens.cacheRead;
 
 function add(total: TokenUsage, next: TokenUsage, previous: TokenUsage): TokenUsage {
   return {

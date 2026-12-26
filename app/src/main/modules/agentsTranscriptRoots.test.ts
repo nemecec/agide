@@ -17,9 +17,9 @@ import { init } from './agents';
 
 const AT = '2026-11-17T10:00:00.000Z';
 const info = (status: SessionInfo['status'] = 'idle'): SessionInfo => ({ id: 's1', folderId: 'f', title: 't', cwd: '/w', launchPath: 'pty', permissionMode: 'default', status, createdAt: AT });
-const stops: (() => void)[] = [];
-afterEach(() => {
-  for (const stop of stops.splice(0)) stop();
+const stops: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const stop of stops.splice(0)) await stop();
   removeTempDirs();
 });
 
@@ -46,10 +46,10 @@ function rig(provider: ProviderId, linked = false) {
     },
   } as unknown as SessionService;
   const profile = { id: 'default', settings: () => ({ claudeConfig: { mode: 'directory', path: settings.claudeDir }, isolation: { provider: settings.provider } }) } as unknown as ProfileService;
-  const start = () => init({ events: createAppEventBus(), commands, db, dataDir }, { tree: new InMemoryTreeService(), sessions, folderOf: () => undefined, inbox: {} as InboxService, profile, launch });
+  const start = () => init({ events: createAppEventBus(), commands, db, dataDir }, { tree: new InMemoryTreeService(), sessions, folderOf: () => undefined, inbox: { list: () => [] } as unknown as InboxService, profile, launch });
   let handle = start();
-  stops.push(() => {
-    handle.dispose?.();
+  stops.push(async () => {
+    await handle.dispose?.();
     db.close();
   });
   const filesBelow = (claudeDir: string) => {
@@ -76,8 +76,8 @@ function rig(provider: ProviderId, linked = false) {
       return result.ok ? (result.value as { available: boolean; entries: unknown[] }) : undefined;
     },
     copy: (agentKey: string) => join(dataDir, 'transcripts', 's1', transcriptCopyName(agentKey)),
-    restart: () => {
-      handle.dispose?.();
+    restart: async () => {
+      await handle.dispose?.();
       handle = start();
     },
   };
@@ -100,7 +100,7 @@ it.each([['container', false], ['local', false], ['srt', true]] as const)('finds
   await vi.waitFor(() => expect(existsSync(r.copy('main')), 'the copy of the session').toBe(true));
   r.hook('SubagentStart', transcript, { agent_id: 'a3', agent_transcript_path: agent('a3') });
   writeFileSync(agent('a3').replace('.jsonl', '.meta.json'), '{"finished":true}');
-  r.restart();
+  await r.restart();
   expect(r.outcome('a3'), 'an agent that finished before the restart').toBe('done/completed');
 });
 

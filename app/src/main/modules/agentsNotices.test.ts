@@ -28,7 +28,7 @@ async function startUsage() {
     profile: { settings: () => ({ agents: { usage: { alertUsdPerMinute: 0.01, rateWindowMinutes: 1 } } }) },
     launch: { register: () => () => undefined },
   } as never);
-  onTestFinished(() => { handle.dispose?.(); db.close(); removeTrees(dir); });
+  onTestFinished(async () => { await handle.dispose?.(); db.close(); removeTrees(dir); });
   const spend = async (sessionId: string) => {
     for (let costUsd = 0; costUsd <= 100; costUsd += 10) {
       handle.service.usage?.apply({ kind: 'session-cost', sessionId, at: new Date().toISOString(), costUsd, basis: 'status-line' });
@@ -92,7 +92,7 @@ it('lists the agents with the folder of their session, looked up once per sessio
   await first.dispose?.();
   await sessions.close(closed.id);
   const { commands, dispose } = start();
-  onTestFinished(() => { dispose?.(); db.close(); removeTrees(dir); });
+  onTestFinished(async () => { await dispose?.(); db.close(); removeTrees(dir); });
   folderOf.mockClear();
   const read = vi.spyOn(tree, 'list');
   const answer = await commands.invoke('agents_list', {}, { kind: 'ui' });

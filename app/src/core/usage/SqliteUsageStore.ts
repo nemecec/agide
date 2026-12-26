@@ -11,6 +11,20 @@ interface PlanRow {
   source: PlanWindow['source'];
 }
 
+interface TotalsRow {
+  input_tokens: number;
+  output_tokens: number;
+  cache_write_tokens: number;
+  cache_read_tokens: number;
+  cost_usd: number | null;
+  cost_basis: string | null;
+  final: number;
+}
+
+const TOTALS_COLUMNS = [...['input_tokens', 'output_tokens', 'cache_write_tokens', 'cache_read_tokens'].map((name) => `min(${name}, 9007199254740991) AS ${name}`), 'cost_usd', 'cost_basis', 'final'].join(', ');
+
+const count = (value: number): number => Number.isNaN(value) ? 0 : Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.round(value)));
+
 /** The `plan_usage` and `usage_totals` tables of migration 1 (0027 section 4); the agents store creates them. */
 export class SqliteUsageStore implements PlanStorage {
   constructor(private readonly db: Database) {}
@@ -37,12 +51,14 @@ export class SqliteUsageStore implements PlanStorage {
          ON CONFLICT(session_id) DO UPDATE SET input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens, cache_write_tokens = excluded.cache_write_tokens,
            cache_read_tokens = excluded.cache_read_tokens, cost_usd = excluded.cost_usd, cost_basis = excluded.cost_basis, final = excluded.final, updated_at = excluded.updated_at`,
       )
-      .run(sessionId, totals.tokens.input, totals.tokens.output, totals.tokens.cacheWrite5m + totals.tokens.cacheWrite1h, totals.tokens.cacheRead, totals.costUsd ?? null, basis, totals.final ? 1 : 0, at);
+      .run(sessionId, count(totals.tokens.input), count(totals.tokens.output), count(totals.tokens.cacheWrite5m + totals.tokens.cacheWrite1h), count(totals.tokens.cacheRead), totals.costUsd ?? null, basis, totals.final ? 1 : 0, at);
   }
 
-  loadTotals(sessionId: string): { costUsd?: number; basis?: string; final: boolean } | undefined {
-    const row = this.db.prepare('SELECT cost_usd, cost_basis, final FROM usage_totals WHERE session_id = ?').get(sessionId) as { cost_usd: number | null; cost_basis: string | null; final: number } | undefined;
+  /** The row holds one figure for both cache write classes; it comes back as the 5-minute class. */
+  loadTotals(sessionId: string): SessionTotals | undefined {
+    const row = this.db.prepare(`SELECT ${TOTALS_COLUMNS} FROM usage_totals WHERE session_id = ?`).get(sessionId) as unknown as TotalsRow | undefined;
     if (!row) return undefined;
-    return { ...(row.cost_usd === null ? {} : { costUsd: row.cost_usd }), ...(row.cost_basis === null ? {} : { basis: row.cost_basis }), final: row.final === 1 };
+    const tokens = { input: row.input_tokens, output: row.output_tokens, cacheWrite5m: row.cache_write_tokens, cacheWrite1h: 0, cacheRead: row.cache_read_tokens };
+    return { tokens, ...(row.cost_usd === null ? {} : { costUsd: row.cost_usd }), ...(row.cost_basis === null ? {} : { basis: row.cost_basis }), final: row.final === 1 };
   }
 }

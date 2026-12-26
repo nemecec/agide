@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ComponentProps } from 'react';
+import { useCallback, useEffect, useState, type ComponentProps, type ReactNode } from 'react';
 import type { SessionSummaryView } from '../../../core/summary/types';
 import { api } from '../../api';
 import { Button } from '../../ui/Button';
@@ -9,6 +9,7 @@ import { Popover } from '../../ui/Popover';
 import { Tooltip } from '../../ui/Tooltip';
 import { ToolbarItem } from '../../ui/Toolbar';
 import { plainText } from '../review/plainText';
+import { useNow } from '../tasks/TaskRow';
 import './SessionSummaryMark.css';
 import { summaryByline } from './summaryAge';
 import { startSummary, useSummaryRun } from './summaryRuns';
@@ -17,9 +18,16 @@ type ButtonProps = Omit<ComponentProps<typeof IconButton>, 'label' | 'icon' | 's
 
 interface MarkButtonProps extends ButtonProps {
   readonly label: string;
-  readonly tip: { readonly text: string | undefined; readonly meta: string | undefined };
+  readonly tip: { readonly text: string | undefined; readonly meta: ReactNode };
   readonly running: boolean;
   readonly stale: boolean;
+}
+
+const CLOCK_MS = 30_000;
+
+/** The age and the model, with the age read again while it shows. The tooltip and the popover mount it when they open, so a closed mark has no timer. */
+function Byline({ view }: { readonly view: SessionSummaryView }) {
+  return <>{plainText(summaryByline(view, useNow(CLOCK_MS)))}</>;
 }
 
 /** The glyph on the row: a quiet icon button that a popover can open and a tooltip describes. The popover hands its trigger props to this component, which passes them on to the button. */
@@ -75,7 +83,7 @@ export function SessionSummaryMark({ sessionId }: { readonly sessionId: string }
 
   if (view === null && !run.running && run.reason === undefined) return null;
   const text = view === null ? undefined : plainText(view.summary);
-  const meta = view === null ? undefined : plainText(summaryByline(view, Date.now()));
+  const meta = view === null ? undefined : <Byline view={view} />;
   const tip = { text: text ?? (run.running ? 'Summarizing the session' : undefined), meta: text === undefined ? run.reason : meta };
   const stale = view?.stale === true;
   return (
@@ -94,7 +102,9 @@ export function SessionSummaryMark({ sessionId }: { readonly sessionId: string }
         )}
         {view === null ? null : (
           <Hint data-testid="session-summary-time">
-            <time dateTime={view.generatedAt}>{summaryByline(view, Date.now())}</time>
+            <time dateTime={view.generatedAt}>
+              <Byline view={view} />
+            </time>
           </Hint>
         )}
         {run.reason === undefined ? null : (

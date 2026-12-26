@@ -1,6 +1,7 @@
-import { closeSync, existsSync, readdirSync, realpathSync } from 'node:fs';
+import { closeSync, lstatSync, readdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDirectory } from '../claudefs/directories';
+import { projectFolderOf } from '../session/projectFolder';
 import { safeTranscriptPath } from '../agents/transcriptFiles';
 
 /** Session ids are chosen by the app (UUIDs); anything else never becomes part of a path. */
@@ -11,7 +12,7 @@ const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
  * working directory part is how the CLI spells it, so the directories of `projects` are searched for the file. The
  * result is the real path of a regular file below `projects`, or undefined.
  */
-export function locateTranscript(claudeConfigDir: string, sessionId: string): string | undefined {
+export function locateTranscript(claudeConfigDir: string, sessionId: string, cwd?: string): string | undefined {
   if (!SESSION_ID.test(sessionId)) return undefined;
   const file = `${sessionId}.jsonl`;
   try {
@@ -19,9 +20,24 @@ export function locateTranscript(claudeConfigDir: string, sessionId: string): st
     const projects = join(claudeDir, 'projects');
     const directory = openDirectory(projects, false, claudeDir);
     try {
-      // Most directories do not hold the file: only a hit is opened and checked.
-      const hits = readdirSync(directory.path).filter((name) => existsSync(join(directory.path, name, file)));
-      return hits.map((name) => safeTranscriptPath(join(projects, name, file), [projects])).find((path) => path !== undefined);
+      const inFolder = (name: string): string | undefined => {
+        try {
+          const path = join(projects, name, file);
+          if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return undefined;
+          return safeTranscriptPath(path, [projects]);
+        } catch { return undefined; }
+      };
+      if (cwd !== undefined) {
+        let known: string | undefined;
+        try { known = projectFolderOf(realpathSync(cwd)); } catch { /* The session directory may be gone. */ }
+        const direct = known === undefined ? undefined : inFolder(known);
+        if (direct !== undefined) return direct;
+      }
+      for (const name of readdirSync(directory.path)) {
+        const found = inFolder(name);
+        if (found !== undefined) return found;
+      }
+      return undefined;
     } finally { closeSync(directory.fd); }
   } catch {
     return undefined;

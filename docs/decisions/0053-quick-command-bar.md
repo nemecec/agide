@@ -119,12 +119,12 @@ Nothing else: no tree titles or node ids, no tab URLs, no file content, no setti
 
 | Part | Value | Source |
 |---|---|---|
-| Arguments | `summaryArgs()` unchanged: `-p --model haiku --max-budget-usd 0.05 --setting-sources user --strict-mcp-config --no-chrome --tools '' --no-session-persistence --settings '{"disableAllHooks":true,"crossSessionInbound":"refuse"}' --output-format json`: no tools, no MCP server (strict config with none given), no hooks, no session file, no browser | `core/summary/summaryPrompt.ts` (reused) |
-| Environment | `summaryEnv(process.env, claudeConfigDir)`: the allow list of `summaryEnv.ts`, `CLAUDE_CONFIG_DIR` for a profile with its own folder, the trusted PATH of `HostTools` | `core/summary/summaryEnv.ts` (reused) |
+| Arguments | `summaryArgs()`: `-p --model haiku --max-budget-usd 0.05 --setting-sources user --strict-mcp-config --no-chrome --tools '' --no-session-persistence --settings '{"disableAllHooks":true,"crossSessionInbound":"refuse","env":{"CLAUDE_CODE_DISABLE_ATTACHMENTS":"1","CLAUDE_CODE_DISABLE_FILE_MENTIONS":"1"}}' --output-format json`: no tools, no MCP server (strict config with none given), no hooks, no session file, no browser | `core/summary/summaryPrompt.ts` (reused) |
+| Environment | `summaryEnv(process.env, claudeConfigDir)`: the allow list of `summaryEnv.ts`, `CLAUDE_CONFIG_DIR` for a profile with its own folder, `CLAUDE_CODE_DISABLE_ATTACHMENTS=1` and `CLAUDE_CODE_DISABLE_FILE_MENTIONS=1` to keep file mentions as text, the trusted PATH of `HostTools` | `core/summary/summaryEnv.ts` (reused) |
 | Process | `hostToolsProcess(binary, 'the Claude CLI for the quick bar')`: the CLI through `HostTools.require` with that purpose in its refusal text, standard input from the prompt file through `sh -c 'exec "$@" < "$0"'`, so no typed text is in the arguments | `core/summary/summaryProcess.ts` (reused, with a new optional `purpose` parameter whose default stays "the Claude CLI for session summaries", and the output limit below) |
-| Run directory | a new temporary directory with the prompt file (0600) and an empty working directory (0700), removed when the run ends; the empty project directory the CLI makes under `projects/` is removed | moved from `ClaudeSessionSummarizer.ts` to `core/summary/printRun.ts` (shared) |
-| Time limit | 20 s, then the process is killed: `timeout` | quickbar |
-| Output limit | 64 KiB of standard output (`SummaryCall.outputLimit`, new and optional; `hostToolsProcess` passes `maxBuffer: call.outputLimit ?? OUTPUT_LIMIT`, so the summary keeps 1 MiB); the `result` text of the envelope at most 4,096 characters | quickbar |
+| Run directory | a new temporary directory with the prompt file (0600) and an empty working directory (0700), removed when the run ends or its signal is aborted, together with the empty project directory the CLI makes under `projects/` | moved from `ClaudeSessionSummarizer.ts` to `core/summary/printRun.ts` (shared) |
+| Time limit | The deadline is 20 s (`timeout`). On timeout, abort or output failure, output pipes are closed and the child receives SIGTERM, followed by SIGKILL after 2 s if it has not ended; the promise settles when the child ends, without waiting for pipes held by descendants, or 2 s after SIGKILL when the child does not end | quickbar |
+| Output limit | 64 KiB of standard output (`SummaryCall.outputLimit`, new and optional; `hostToolsProcess` measures each output stream and stops at `call.outputLimit ?? OUTPUT_LIMIT`, so the summary keeps 1 MiB); the `result` text of the envelope at most 4,096 characters | quickbar |
 | Budget | 0.05 USD per run (the CLI's `--max-budget-usd`) | reused |
 | Runs at a time | one per profile: a new full resolve, `quickbar_cancel` and the module's dispose abort the running one, whose answer is `cancelled`. The renderer calls `quickbar_cancel` when the user types while a model run goes on and when the bar closes (section 7) | quickbar |
 
@@ -160,7 +160,7 @@ The text cannot close its block: it is a single line of at most 500 characters w
 
 Each step that fails ends the resolve with the code named.
 
-1. The process ends with an error, classified in this order: `cancelled` when aborted (`ABORT_ERR`); `bad_output` when the output passed the output limit (`code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'`; `execFile` kills the child then, so `killed` is true, and this check comes before the `killed` test of the time limit); `timeout` when killed at the time limit; `no_cli` for a refusal of `HostTools`; else the login check after a failed run (section 4.1) and then `not_signed_in` or `failed`. `cancelled`, `bad_output`, `timeout` and `no_cli` run no login check, and neither does a resolve whose signal is aborted or whose request is superseded.
+1. The process ends with an error, classified in this order: `cancelled` when aborted (`ABORT_ERR`); `bad_output` when the output passed the output limit (`code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'`; the process runner stops the child then, so `killed` is true, and this check comes before the `killed` test of the time limit); `timeout` when killed at the time limit; `no_cli` for a refusal of `HostTools`; else the login check after a failed run (section 4.1) and then `not_signed_in` or `failed`. `cancelled`, `bad_output`, `timeout` and `no_cli` run no login check, and neither does a resolve whose signal is aborted or whose request is superseded.
 2. `cliResultOf(stdout)` (`core/summary/cliResult.ts`, moved from `ClaudeSessionSummarizer.ts`): output that is not JSON gives `bad_output`; the subtype `error_max_budget_usd` gives `failed` ("The run stopped at its budget."); `is_error` or a `result` that is not a string gives the login check after a failed run and then `not_signed_in` or `failed`.
 3. The `result` text, trimmed, is longer than 4,096 characters: `bad_output`.
 4. `JSON.parse` of the whole trimmed text fails, or the value is not a plain object: `bad_output`. No part of the text is searched for an object; a fence, a lead-in sentence or a second object fails here. A Markdown code fence around the object is accepted only if probe P2 finds it in more than 3 answers in 100. P2 ran on 2026-12-12 and every answer of its sample was the bare object, so the bare object is the only accepted form, and the tests of the fence follow that outcome.
@@ -411,7 +411,7 @@ No new IPC channel: the renderer calls these through `commands:invoke`. None is 
 
 | Command | Input | UI binding | `mcpExempt` | Answer |
 |---|---|---|---|---|
-| `quickbar_open` | `openInput` | `{ accelerator: 'CmdOrCtrl+T' }` | "It changes the user's screen." | records its `leafId` as the opener, undefined when absent; emits `quickbar.open`; `{ opened: true }` |
+| `quickbar_open` | `openInput` | `{ accelerator: 'CmdOrCtrl+T' }` | "It changes the user's screen." | records its `leafId` as the opener, undefined when absent; emits `quickbar.open` only when `leafId` is supplied; `{ opened: true }` |
 | `quickbar_resolve` | `resolveInput` | `{}` | "It sends the user's typed text to a model run on the user's subscription; agents call the commands themselves." | `QuickbarResolveResult` |
 | `quickbar_cancel` | `cancelInput` | `{}` | "It stops the user's own run." | `{ cancelled: boolean }` |
 | `quickbar_settings_get` | `{}` | `{}` | "The settings of the user." | `QuickbarSettings` |
@@ -479,7 +479,7 @@ Re-pointed entries (`w-quickbar-core`): the move of the run directory to `printR
 |---|---|---|
 | 1917 | `w-summary: directory of the run is kept` | `rmSync(directory, { recursive: true, force: true });`, as long as the moved code keeps it |
 | 1918 | `w-summary: prompt file in the working directory` | `join(directory, 'prompt.txt')`, likewise |
-| 1919 | `w-summary: project directory of the CLI is kept` | the `rmdirSync` loop of `removeProjectDirectory`, likewise |
+| 1919 | `w-summary: project directory of the CLI is kept` | the `rmdirSync` loop of `removeEmptyProject`, likewise |
 | 1955 | `w-summary review: the prompt file readable by others` | rewritten: `runPrint` writes `input.prompt`, so the `summaryPrompt(input.text)` of the old text is gone |
 | 1956 | `w-summary review: the working directory open to others` | `mkdirSync(cwd, { mode: 0o700 });`, likewise |
 

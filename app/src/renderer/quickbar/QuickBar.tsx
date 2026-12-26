@@ -77,6 +77,10 @@ export function QuickBar({ state, modelHelp, onRefuse, onType, onEnter, onClose,
           field.current?.focus();
         }}
         onCloseAutoFocus={onCloseAutoFocus}
+        onEscapeKeyDown={(event) => {
+          // This Escape ends an input-method composition and not the bar.
+          if (event.isComposing) event.preventDefault();
+        }}
       >
         <input
           ref={field}

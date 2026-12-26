@@ -162,7 +162,7 @@ export class StreamNormaliser {
       const entry = asRecord(raw);
       if (!entry || entry['type'] !== 'workflow_agent') continue;
       const index = num(entry['index']);
-      if (index === undefined) continue;
+      if (index === undefined || !Number.isSafeInteger(index) || index < 0) continue;
       const key = `wf:${taskId}:${index}`;
       const previous = known.get(index);
       const state = str(entry['state']);
@@ -249,7 +249,7 @@ export class StreamNormaliser {
       const entry = asRecord(windows?.[window]);
       const utilization = num(entry?.['utilization']);
       const resetsAt = num(entry?.['resetsAt']);
-      if (utilization === undefined || resetsAt === undefined) continue;
+      if (utilization === undefined || resetsAt === undefined || utilization < 0 || !Number.isFinite(utilization * 10000) || Math.abs(resetsAt) > 8.64e12) continue;
       facts.push({ kind: 'plan', at, window, usedPercentage: Math.round(utilization * 10000) / 100, resetsAt: new Date(resetsAt * 1000).toISOString(), source: 'rate-limit-event' });
     }
     return facts;

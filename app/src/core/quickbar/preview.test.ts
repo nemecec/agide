@@ -42,7 +42,7 @@ describe('the preview of each entry', () => {
 
   it('ui_create_folder and note_create show the title cut to the preview length and escaped', () => {
     expect(previewOf('ui_create_folder', { title: `a${RLO}b` }, { folderId: null }), 'a folder at the top level').toBe('New folder a\\u{202E}b in the top level');
-    expect(previewOf('note_create', { title: 'x'.repeat(80) }, { folderId: 'f1' }), 'a long title').toBe(`New note ${'x'.repeat(60)} in Work\\u{202E}gpj`);
+    expect(previewOf('note_create', { title: 'x'.repeat(80) }, { folderId: 'f1' }), 'a long title').toBe(`New note ${'x'.repeat(59)}… in Work\\u{202E}gpj`);
     expect(previewOf('note_create', {}, { folderId: 'f1' }), 'no title').toBe('New note in Work\\u{202E}gpj');
   });
 
@@ -56,4 +56,8 @@ describe('the preview of each entry', () => {
     const result = await answerOf(modelAnswer('swarm_start', {}, `Run rm -rf now${RLO}`), { facts: w.facts });
     expect(result.status === 'proposal' ? [result.proposal.preview, result.proposal.reason] : [], 'the template and the reason').toEqual(['New swarm in Work\\u{202E}gpj (opens the dialog)', 'Run rm -rf now\\u{202E}']);
   });
+});
+
+it('retains the complete pull request number and marks a shortened repository', () => {
+  expect(previewOf('task_start', { source: `owner/${'r'.repeat(100)}#1234` }, { folderId: null }), 'the number is intact and the cut is visible').toMatch(/…#1234 \(opens New task\)$/);
 });

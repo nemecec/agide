@@ -130,7 +130,7 @@ export async function taintRig() {
   channels.set('transcript line', () => readSummaryInput(transcript).text);
   const summary = new SummaryStore(db);
   const sessionId = sessions.list()[0]!.id;
-  summary.save(sessionId, TAINT, 'sonnet', new Date().toISOString(), 0);
+  summary.save(sessionId, TAINT, 'sonnet', new Date().toISOString(), { turns: 0, transcriptBytes: 0 });
   channels.set('session summary', () => summary.get(sessionId));
   const clock = new FakeClock();
   const world = new FakeCoordWorld(clock);

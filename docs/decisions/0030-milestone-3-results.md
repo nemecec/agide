@@ -97,7 +97,7 @@ At the end of the fix step `pnpm typecheck`, `pnpm coverage`, `pnpm build`, `pnp
 | 0019 statement | Build or review finding | Amendment |
 |---|---|---|
 | The status line command "writes the received JSON to the session's events directory" | It writes `status.snapshot` (no `.json` suffix, so the hook reader neither delivers nor deletes it); only identifiers and numeric fields are kept, never the absolute paths of the payload. | Record the file name and the kept fields. |
-| Session totals from `cost-state` at exit (0024) | The integration real-Claude run ended after an interrupted turn and its transcript held no `cost-state` row. The first status line cost of a session is a baseline, so a resumed session does not spike the rate; a lower cost starts a new segment. | `cost-state` at exit is unverified for sessions the app ends; the status line baseline rule applies. |
+| Session totals from `cost-state` at exit (0024) | The integration real-Claude run ended after an interrupted turn and its transcript held no `cost-state` row. The first cost of a process gives the count from which it goes on (0027 section 7); a lower cost within a process starts a new segment. Exit cost reads exclude bytes present when the watcher starts and add the current process cost to earlier segments. A new status cost clears the final mark. Historical transcript usage contributes to totals without adding rate activity. | `cost-state` at exit is unverified for sessions the app ends; the status line baseline rule applies. |
 | Plan usage per profile | The rail shows the own profile only. | Other profiles stay a question for the user (0025). |
 
 0022 (in addition to 0029):

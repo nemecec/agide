@@ -4,7 +4,7 @@ import { migrate, type Database } from '../store/Store';
 import type { NodeId } from '../tree/types';
 import { AGENTS_MODULE, agentMigrations } from './agentMigrations';
 import { InMemoryAgentStore } from './InMemoryAgentStore';
-import type { AgentFact, AgentOutcome, AgentRecord, AgentRef, AgentState, AgentStore, OutcomeBasis, TokenUsage } from './types';
+import type { AgentFact, AgentOutcome, AgentRecord, AgentRef, AgentState, AgentStore, OutcomeBasis } from './types';
 import { APP_STARTED_AGENT_KEY } from './types';
 
 /** What the store keeps about the session an agent runs in. */
@@ -40,12 +40,15 @@ interface Row {
   output_tokens: number;
   cache_write_tokens: number;
   cache_read_tokens: number;
+  cost_usd: number | null;
 }
 
+const count = (value: number): number => Number.isNaN(value) ? 0 : Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.round(value)));
+const COLUMNS = ['id', 'session_id', 'agent_key', 'agent_id', 'parent_agent_id', 'workflow_task_id', 'folder_id', 'origin', 'agent_type', 'label', 'phase', 'description', 'state', 'outcome', 'outcome_basis', 'project_dir', 'transcript_path', 'summary', 'started_at', 'ended_at', 'updated_at', 'cost_usd',
+  'CASE WHEN workflow_index BETWEEN 0 AND 9007199254740991 THEN workflow_index END AS workflow_index',
+  ...['input_tokens', 'output_tokens', 'cache_write_tokens', 'cache_read_tokens'].map(name => `min(${name}, 9007199254740991) AS ${name}`)].join(', ');
+
 const FLUSH_DELAY_MS = 500;
-/** Stands for the messages behind a saved total. */
-const RESTORED = 'restored';
-const NO_TOKENS: TokenUsage = { input: 0, output: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0 };
 const cut = (value: string | undefined, max: number): string | null => (value === undefined ? null : value.slice(0, max));
 
 /**
@@ -57,8 +60,6 @@ export class SqliteAgentStore implements AgentStore {
   private readonly inner: InMemoryAgentStore;
   private readonly dirty = new Set<string>();
   private readonly contexts = new Map<SessionId, SessionContext>();
-  /** Agents whose saved total comes from a transcript that a resumed session reads again from its start. */
-  private readonly recounted = new Set<string>();
   private timer: NodeJS.Timeout | undefined;
   private readonly off: Unsubscribe;
 
@@ -66,6 +67,8 @@ export class SqliteAgentStore implements AgentStore {
     private readonly db: Database,
     private readonly contextOf: (sessionId: SessionId) => SessionContext | undefined,
     now: () => number = Date.now,
+    /** The estimated cost of a record, saved with its row because the model that prices it is only in memory. */
+    private readonly costOf: (record: AgentRecord) => number | undefined = () => undefined,
   ) {
     migrate(db, AGENTS_MODULE, agentMigrations);
     this.inner = new InMemoryAgentStore(now);
@@ -79,8 +82,6 @@ export class SqliteAgentStore implements AgentStore {
   }
 
   apply(fact: AgentFact): void {
-    // The messages of the transcript arrive again one by one, so the saved total makes way for them.
-    if (fact.kind === 'usage' && this.recounted.delete(`${fact.ref.sessionId}:${fact.ref.agentKey}`)) this.inner.apply({ ...fact, messageId: RESTORED, usage: NO_TOKENS });
     this.inner.apply(fact);
   }
 
@@ -102,6 +103,20 @@ export class SqliteAgentStore implements AgentStore {
     this.dirty.delete(`${ref.sessionId}:${ref.agentKey}`);
   }
 
+  purgeExpired(before: string, limit = 100): AgentRef[] {
+    this.flush();
+    const rows = this.db.prepare("SELECT session_id, agent_key FROM agents WHERE state IN ('done', 'failed') AND ended_at < ? ORDER BY ended_at LIMIT ?").all(before, limit) as { session_id: string; agent_key: string }[];
+    const removed: AgentRef[] = [];
+    for (const row of rows) {
+      const ref = { sessionId: row.session_id, agentKey: row.agent_key };
+      const record = this.inner.get(ref);
+      if (record && (record.state === 'running' || record.state === 'waiting')) continue;
+      this.remove(ref);
+      removed.push(ref);
+    }
+    return removed;
+  }
+
   subscribe(listener: (changed: readonly AgentRecord[]) => void): Unsubscribe {
     return this.inner.subscribe(listener);
   }
@@ -115,7 +130,11 @@ export class SqliteAgentStore implements AgentStore {
     for (const key of keys) {
       const separator = key.indexOf(':');
       const record = this.inner.get({ sessionId: key.slice(0, separator), agentKey: key.slice(separator + 1) });
-      if (record) this.write(record);
+      if (!record) continue;
+      try { this.write(record); } catch (error) {
+        console.error('agents: a row could not be saved', error);
+        this.dirty.add(key);
+      }
     }
   }
 
@@ -134,17 +153,18 @@ export class SqliteAgentStore implements AgentStore {
   private write(record: AgentRecord): void {
     const context = this.contextOf(record.ref.sessionId) ?? this.contexts.get(record.ref.sessionId) ?? { projectDir: '', folderId: null };
     const tokens = record.tokens;
+    const cost = this.costOf(record) ?? record.costUsd;
     const folder = context.folderId !== null && this.db.prepare('SELECT 1 FROM tree_nodes WHERE id = ?').get(context.folderId) ? context.folderId : null;
     this.db
       .prepare(
         `INSERT INTO agents (id, session_id, agent_key, agent_id, parent_agent_id, workflow_task_id, workflow_index, folder_id, origin, source, agent_type, label, phase, description,
-           state, outcome, outcome_basis, project_dir, transcript_path, summary, started_at, ended_at, updated_at, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens)
+           state, outcome, outcome_basis, project_dir, transcript_path, summary, started_at, ended_at, updated_at, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cost_usd, cost_basis)
          VALUES (@id, @session_id, @agent_key, @agent_id, @parent_agent_id, @workflow_task_id, @workflow_index, @folder_id, @origin, @source, @agent_type, @label, @phase, @description,
-           @state, @outcome, @outcome_basis, @project_dir, @transcript_path, @summary, @started_at, @ended_at, @updated_at, @input_tokens, @output_tokens, @cache_write_tokens, @cache_read_tokens)
+           @state, @outcome, @outcome_basis, @project_dir, @transcript_path, @summary, @started_at, @ended_at, @updated_at, @input_tokens, @output_tokens, @cache_write_tokens, @cache_read_tokens, @cost_usd, @cost_basis)
          ON CONFLICT(id) DO UPDATE SET agent_id = excluded.agent_id, parent_agent_id = excluded.parent_agent_id, folder_id = excluded.folder_id, agent_type = excluded.agent_type, label = excluded.label,
            phase = excluded.phase, description = excluded.description, state = excluded.state, outcome = excluded.outcome, outcome_basis = excluded.outcome_basis, transcript_path = excluded.transcript_path,
            summary = excluded.summary, started_at = excluded.started_at, ended_at = excluded.ended_at, updated_at = excluded.updated_at, input_tokens = excluded.input_tokens,
-           output_tokens = excluded.output_tokens, cache_write_tokens = excluded.cache_write_tokens, cache_read_tokens = excluded.cache_read_tokens`,
+           output_tokens = excluded.output_tokens, cache_write_tokens = excluded.cache_write_tokens, cache_read_tokens = excluded.cache_read_tokens, cost_usd = excluded.cost_usd, cost_basis = excluded.cost_basis`,
       )
       .run({
         id: `${record.ref.sessionId}:${record.ref.agentKey}`,
@@ -153,7 +173,7 @@ export class SqliteAgentStore implements AgentStore {
         agent_id: record.agentId ?? null,
         parent_agent_id: record.parentAgentId ?? null,
         workflow_task_id: record.workflow?.taskId ?? null,
-        workflow_index: record.workflow?.index ?? null,
+        workflow_index: record.workflow === undefined ? null : count(record.workflow.index),
         folder_id: folder,
         origin: record.origin,
         source: record.origin === 'app-started' ? 'stream' : 'hook',
@@ -170,16 +190,18 @@ export class SqliteAgentStore implements AgentStore {
         started_at: record.startedAt,
         ended_at: record.endedAt ?? null,
         updated_at: record.updatedAt,
-        input_tokens: tokens.input,
-        output_tokens: tokens.output,
-        cache_write_tokens: tokens.cacheWrite5m + tokens.cacheWrite1h,
-        cache_read_tokens: tokens.cacheRead,
+        input_tokens: count(tokens.input),
+        output_tokens: count(tokens.output),
+        cache_write_tokens: count(tokens.cacheWrite5m + tokens.cacheWrite1h),
+        cache_read_tokens: count(tokens.cacheRead),
+        cost_usd: cost !== undefined && Number.isFinite(cost) && cost >= 0 ? cost : null,
+        cost_basis: cost === undefined ? null : record.origin === 'app-started' ? 'reported' : 'price-table',
       });
   }
 
   /** Replays saved rows as facts, so the state rules stay in one place. */
   private restore(): void {
-    const rows = this.db.prepare('SELECT * FROM agents ORDER BY started_at').all() as unknown as Row[];
+    const rows = this.db.prepare(`SELECT ${COLUMNS} FROM agents ORDER BY started_at`).all() as unknown as Row[];
     for (const row of rows) {
       const ref: AgentRef = { sessionId: row.session_id, agentKey: row.agent_key };
       this.contexts.set(row.session_id, { projectDir: row.project_dir, folderId: row.folder_id });
@@ -196,16 +218,8 @@ export class SqliteAgentStore implements AgentStore {
           ? {}
           : { workflow: { taskId: row.workflow_task_id, index: row.workflow_index, ...(row.label === null ? {} : { label: row.label }), ...(row.phase === null ? {} : { phase: row.phase }) } }),
       });
-      if (row.input_tokens + row.output_tokens + row.cache_write_tokens + row.cache_read_tokens > 0) {
-        this.inner.apply({
-          kind: 'usage',
-          ref,
-          at: row.updated_at,
-          messageId: RESTORED,
-          usage: { input: row.input_tokens, output: row.output_tokens, cacheWrite5m: row.cache_write_tokens, cacheWrite1h: 0, cacheRead: row.cache_read_tokens },
-        });
-        // The row of an app-started process counts the messages of its live stream, which arrive once.
-        if (!isAppStartedRef(ref)) this.recounted.add(row.id);
+      if (row.cost_usd !== null || row.input_tokens + row.output_tokens + row.cache_write_tokens + row.cache_read_tokens > 0) {
+        this.inner.restoreSaved(ref, { input: row.input_tokens, output: row.output_tokens, cacheWrite5m: row.cache_write_tokens, cacheWrite1h: 0, cacheRead: row.cache_read_tokens }, row.cost_usd ?? undefined);
       }
       if (row.state === 'done' || row.state === 'failed') {
         this.inner.apply({

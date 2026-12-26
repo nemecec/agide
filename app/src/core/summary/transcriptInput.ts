@@ -11,7 +11,8 @@ import { SUMMARY_INPUT_MAX_CHARS } from './types';
  * written by the user and the agent; it only ever reaches the model's standard input.
  */
 
-const HEAD_BYTES = 256 * 1024;
+/** How far the search for the first prompt goes: a prompt with a pasted image is one line of several megabytes. */
+const HEAD_MAX_BYTES = 8 * 1024 * 1024;
 const TAIL_BYTES = 4 * 1024 * 1024;
 const ENTRY_MAX_CHARS = 3_000;
 const FIRST_PROMPT_MAX_CHARS = 2_000;
@@ -40,27 +41,37 @@ function userText(text: string): string {
   return WHOLE_TAGGED_BLOCK.test(rest) ? '' : rest;
 }
 
-/** The entries one transcript line holds: none for a line that is not a plain user or assistant message of the main conversation. */
-export function entriesOfTranscriptLine(line: string): SummaryEntry[] {
+interface Message {
+  readonly role: SummaryEntry['role'];
+  readonly blocks: readonly unknown[];
+}
+
+/** The message of one transcript line: none for a line that is not a plain user or assistant message of the main conversation. */
+function messageOf(line: string): Message | undefined {
   let parsed: Record<string, unknown> | undefined;
   try {
     parsed = record(JSON.parse(line));
   } catch {
-    return [];
+    return undefined;
   }
   const role = parsed?.['type'];
-  if (parsed === undefined || (role !== 'user' && role !== 'assistant')) return [];
-  if (isContextRecord(parsed)) return [];
+  if (parsed === undefined || (role !== 'user' && role !== 'assistant')) return undefined;
+  if (isContextRecord(parsed)) return undefined;
   const content = record(parsed['message'])?.['content'];
-  const blocks: unknown[] = typeof content === 'string' ? [content] : Array.isArray(content) ? content : [];
-  const entries: SummaryEntry[] = [];
-  for (const block of blocks) {
-    const text = typeof block === 'string' ? block : record(block)?.['type'] === 'text' ? record(block)?.['text'] : undefined;
-    if (typeof text !== 'string') continue;
-    const kept = role === 'user' ? userText(text) : text.trim();
-    if (kept !== '') entries.push({ role, text: kept });
-  }
-  return entries;
+  return { role, blocks: typeof content === 'string' ? [content] : Array.isArray(content) ? content : [] };
+}
+
+function entryOf(role: SummaryEntry['role'], block: unknown): SummaryEntry | undefined {
+  const text = typeof block === 'string' ? block : record(block)?.['type'] === 'text' ? record(block)?.['text'] : undefined;
+  if (typeof text !== 'string') return undefined;
+  const kept = role === 'user' ? userText(text) : text.trim();
+  return kept === '' ? undefined : { role, text: kept };
+}
+
+/** The entries one transcript line holds. */
+export function entriesOfTranscriptLine(line: string): SummaryEntry[] {
+  const message = messageOf(line);
+  return message === undefined ? [] : message.blocks.flatMap((block) => entryOf(message.role, block) ?? []);
 }
 
 function readRange(fd: number, start: number, length: number): string {
@@ -78,7 +89,7 @@ const clip = (text: string, limit: number): string => (text.length > limit ? `${
 
 const same = (a: SummaryEntry, b: SummaryEntry): boolean => a.role === b.role && a.text === b.text;
 const clipped = (entry: SummaryEntry, limit: number): SummaryEntry => ({ role: entry.role, text: clip(entry.text, limit) });
-const cost = (entry: SummaryEntry): number => entry.role.length + entry.text.length + 4;
+const cost = (entry: SummaryEntry): number => entry.role.length + entry.text.length + 5;
 
 /**
  * Picks the first prompt and the newest entries that fit the budget, oldest first. The first prompt comes first unless
@@ -102,6 +113,50 @@ export function chooseEntries(first: SummaryEntry | undefined, all: readonly Sum
 const render = (entries: readonly SummaryEntry[]): string => entries.map((entry) => `[${entry.role}]\n${entry.text}`).join('\n\n');
 
 /**
+ * How many lines and content blocks, counted together, one search looks at. The end of a real transcript holds fewer: a
+ * line of the CLI is longer than 256 bytes on average and holds one block. So only a file of tiny or broken lines, or a
+ * line of countless blocks, reaches the limit, and it cannot hold the app.
+ */
+const STEP_LIMIT = TAIL_BYTES / 128;
+
+/** The entries of the text one by one, from its start or from its end, so the caller stops when it has enough. */
+function* entriesFrom(text: string, end: 'start' | 'end'): Generator<SummaryEntry> {
+  const backwards = end === 'end';
+  let edge = backwards ? text.length : 0;
+  let steps = 0;
+  while (steps++ < STEP_LIMIT && (backwards ? edge > 0 : edge < text.length)) {
+    const separator = backwards ? text.lastIndexOf('\n', edge - 1) : text.indexOf('\n', edge);
+    const message = messageOf(backwards ? text.slice(separator + 1, edge) : text.slice(edge, separator < 0 ? text.length : separator));
+    const count = message?.blocks.length ?? 0;
+    for (let i = 0; message !== undefined && i < count && steps++ < STEP_LIMIT; i++) {
+      const entry = entryOf(message.role, message.blocks[backwards ? count - 1 - i : i]);
+      if (entry !== undefined) yield entry;
+    }
+    if (separator < 0) return;
+    edge = backwards ? separator : separator + 1;
+  }
+}
+
+function firstPrompt(fd: number, size: number): SummaryEntry | undefined {
+  const text = readRange(fd, 0, Math.min(size, HEAD_MAX_BYTES));
+  const complete = size > HEAD_MAX_BYTES ? text.slice(0, text.lastIndexOf('\n') + 1) : text;
+  for (const entry of entriesFrom(complete, 'start')) if (entry.role === 'user') return entry;
+  return undefined;
+}
+
+/** The newest entries of the text, oldest first. The search ends with the first entry that does not fit the input, which tells `chooseEntries` that older text is left out. */
+function newestEntries(text: string): SummaryEntry[] {
+  const newest: SummaryEntry[] = [];
+  let size = 0;
+  for (const entry of entriesFrom(text, 'end')) {
+    newest.push(entry);
+    size += cost(clipped(entry, ENTRY_MAX_CHARS));
+    if (size > SUMMARY_INPUT_MAX_CHARS) break;
+  }
+  return newest.reverse();
+}
+
+/**
  * Reads the first user prompt from the start of the file and the newest entries from its end, as far as they fit.
  * Throws when the file cannot be read; the text is empty for a transcript without a user or assistant message.
  */
@@ -112,13 +167,11 @@ export function readSummaryInput(path: string, root?: string): SummaryInput {
     const stat = fstatSync(fd);
     if (!stat.isFile()) throw new Error('the transcript is not a regular file');
     const size = stat.size;
-    const headLines = readRange(fd, 0, Math.min(size, HEAD_BYTES)).split('\n');
-    if (size > HEAD_BYTES) headLines.pop();
-    const first = headLines.flatMap(entriesOfTranscriptLine).find((entry) => entry.role === 'user');
+    const first = firstPrompt(fd, size);
     const tailStart = Math.max(0, size - TAIL_BYTES);
-    const tailLines = readRange(fd, tailStart, size - tailStart).split('\n');
-    if (tailStart > 0) tailLines.shift();
-    const entries = chooseEntries(first, tailLines.flatMap(entriesOfTranscriptLine));
+    const tail = readRange(fd, tailStart, size - tailStart);
+    const completeTail = tailStart > 0 ? tail.slice(tail.indexOf('\n') + 1) : tail;
+    const entries = chooseEntries(first, newestEntries(completeTail));
     return { text: render(entries), transcriptBytes: size };
   } finally {
     closeSync(fd);

@@ -79,3 +79,13 @@ describe('assistant sends', () => {
     expect(invoke.mock.calls, 'exact assistant input').toEqual([['assistant_ask', { text: 'hello' }]]);
   });
 });
+
+it.each([
+  [false, undefined, {}, 'This profile uses the sign-ins of your environment, so it has no setup steps.'],
+  [true, undefined, {}, 'Every setup step of this profile is done.'],
+  [true, undefined, { step: 'copy' }, 'This profile has no such setup step.'],
+  [true, 'leaf', { step: 'login' }, undefined],
+] as const)('reports setup outcome needed=%s focused=%s', async (needed, focusedNodeId, input, expected) => {
+  const { deps } = rig(async () => ({ ok: true, value: { status: { needed, steps: [] }, focusedNodeId } }));
+  expect(await runProposal(proposalOf('setup_open', { kind: 'invoke', commandId: 'setup_open', input }), deps), 'setup outcome has visible feedback or a focused leaf').toBe(expected);
+});

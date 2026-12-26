@@ -1,6 +1,6 @@
-import { readdirSync, lstatSync, unlinkSync } from 'node:fs';
+import { existsSync, readdirSync, lstatSync, unlinkSync, fstatSync, closeSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { readRegularAt } from '../profile/fsio';
+import { openRegularAt, readRegularDescriptor } from '../profile/fsio';
 import { withInboxDirectory } from '../session/HookInbox';
 import { transcriptMetaFinished } from '../agents/transcriptFiles';
 import { outcomeFromTail, readTailLines } from '../agents/normalise/outcomeCheck';
@@ -12,16 +12,26 @@ import { parseStatusSnapshot, snapshotFacts, STATUS_SNAPSHOT_FILE } from './stat
 const MAX_LINE_BYTES = 1024 * 1024;
 const MAX_READ_BYTES = 8 * 1024 * 1024;
 const STALE_TEMP_MS = 60_000;
+const COST_BLOCK_BYTES = 1024 * 1024;
+/** Blocks of a cost search overlap by more than the length of a cost line, so no such line is cut in both. */
+const COST_LINE_BYTES = 64 * 1024;
+const EXIT_COST_BYTES = 256 * 1024;
+const SAVED_COST_BYTES = 16 * 1024 * 1024;
 
 interface FileCursor {
   offset: number;
   agentKey: string;
   /** Set while skipping the rest of a line over the size limit. */
   discarding: boolean;
+  observed?: { size: number; mtimeMs: number; ino: number };
+  read?: { size: number; mtimeMs: number; ino: number };
 }
 
 export interface SessionWatcherOptions {
   readonly transcriptRoots?: (() => readonly string[]) | undefined;
+  readonly initialTranscripts?: readonly string[];
+  /** The transcript of the session that this one is a fork of, for the launch that makes the fork. */
+  readonly forkOf?: string | undefined;
   readonly sessionId: string;
   /** The session's hook inbox directory on the host; the status snapshot lands there. */
   readonly eventsDir: string;
@@ -36,32 +46,67 @@ export interface SessionWatcherOptions {
  * `cost-state` the CLI writes at exit (0027 section 7).
  */
 export class SessionWatcher {
+  /** The cost that the CLI saved last in the transcript that the process opens. */
+  readonly savedCost: number | undefined;
+  /** The transcript of the parent, until it is read, and the messages and costs in it. */
+  private parent: { path: string; cursor: FileCursor } | undefined;
+  private readonly copiedMessages = new Set<string>();
+  private readonly copiedCosts = new Set<number>();
   private transcriptPath: string | undefined;
-  private statusMtime = 0;
+  private statusVersion: string | undefined;
+  private readonly initialFiles = new Map<string, { size: number; identity: string }>();
+  private bytesRead = 0;
+  private exitOffset = 0;
+  private lastCost: number | undefined;
   private lastSweep = 0;
   private readonly skippedTemporary = new Set<string>();
   private readonly cursors = new Map<string, FileCursor>();
 
-  constructor(private readonly options: SessionWatcherOptions) {}
+  constructor(private readonly options: SessionWatcherOptions) {
+    this.statusVersion = this.statusFile()?.version;
+    for (const path of options.initialTranscripts ?? []) {
+      this.rememberInitial(path);
+      try {
+        const dir = join(dirname(path), options.sessionId, 'subagents');
+        for (const name of readdirSync(dir)) if (/^agent-.+\.jsonl$/.test(name)) this.rememberInitial(join(dir, name));
+      } catch { /* No subagents yet. */ }
+    }
+    const { forkOf } = options;
+    if (forkOf !== undefined) this.parent = { path: forkOf, cursor: { offset: 0, agentKey: 'main', discarding: false } };
+    for (const path of forkOf === undefined ? [...(options.initialTranscripts ?? [])].reverse() : [forkOf]) this.savedCost ??= lastCost(path, 0, SAVED_COST_BYTES);
+  }
+
+  private rememberInitial(path: string): void {
+    const read = readAppendedFrom(path, 'tail', 1);
+    if (read.status === 'ok') this.initialFiles.set(path, { size: read.size, identity: read.identity });
+  }
 
   setTranscript(path: string): void {
     if (this.transcriptPath === path) return;
     this.transcriptPath = path;
+    this.exitOffset = this.initialFiles.get(path)?.size ?? 0;
     this.cursors.set(path, this.cursors.get(path) ?? { offset: 0, agentKey: 'main', discarding: false });
   }
 
   poll(): void {
-    const facts = [...this.readStatus(), ...this.readTranscripts()];
+    const facts = [...this.readTranscripts({ remaining: MAX_READ_BYTES }), ...this.readStatus()];
     this.sweepTemporaryFiles();
     if (facts.length > 0) this.options.onFacts(facts);
   }
 
   /** The final read: the rest of every transcript and the exit cost, when the process has written it. */
-  finish(): void {
-    const facts = [...this.readStatus(), ...this.readTranscripts()];
+  finish(deadline = Infinity): void {
+    for (let pass = 0; pass < 64 && performance.now() < deadline; pass += 1) {
+      const before = this.bytesRead;
+      const facts = this.readTranscripts({ remaining: Number.isFinite(deadline) ? MAX_LINE_BYTES + 1 : MAX_READ_BYTES }, deadline);
+      if (facts.length) this.options.onFacts(facts);
+      if (before === this.bytesRead) break;
+    }
+    if (performance.now() >= deadline) return;
+    const facts = this.readStatus();
     const cost = this.exitCost();
     if (cost !== undefined) facts.push({ kind: 'session-cost', sessionId: this.options.sessionId, at: this.iso(), costUsd: cost, basis: 'cost-state' });
-    if (facts.length > 0) this.options.onFacts(facts);
+    if (facts.length) this.options.onFacts(facts);
   }
 
   /** The `.meta.json` of a finished agent says whether it finished (repair after a crash). */
@@ -75,15 +120,30 @@ export class SessionWatcher {
     return new Date(this.options.now()).toISOString();
   }
 
+  private statusFile() {
+    try {
+      return withInboxDirectory(this.options.eventsDir, directory => {
+        const fd = openRegularAt({ path: directory }, STATUS_SNAPSHOT_FILE);
+        try {
+          const info = fstatSync(fd);
+          return { ...readRegularDescriptor(fd, 1024 * 1024, false, info), version: `${info.mtimeMs}:${info.size}:${info.ino}` };
+        } finally { closeSync(fd); }
+      });
+    } catch { return undefined; }
+  }
+
   private readStatus(): AgentFact[] {
     try {
-      const read = withInboxDirectory(this.options.eventsDir, directory => readRegularAt(directory, STATUS_SNAPSHOT_FILE, 1024 * 1024));
+      const read = this.statusFile();
       if (!read) return [];
       const mtime = read.mtimeMs;
-      if (mtime === this.statusMtime) return [];
-      this.statusMtime = mtime;
+      if (read.version === this.statusVersion) return [];
+      this.statusVersion = read.version;
       const snapshot = parseStatusSnapshot(read.bytes.toString('utf8'));
-      return snapshot ? snapshotFacts(this.options.sessionId, snapshot, this.iso()) : [];
+      if (!snapshot) return [];
+      const requested = snapshot.costUsd === undefined || snapshot.costUsd !== this.lastCost;
+      this.lastCost = snapshot.costUsd;
+      return snapshotFacts(this.options.sessionId, requested ? snapshot : { ...snapshot, plan: [] }, new Date(Math.min(mtime, this.options.now())).toISOString());
     } catch {
       return [];
     }
@@ -93,8 +153,8 @@ export class SessionWatcher {
     return this.transcriptPath === undefined ? undefined : join(dirname(this.transcriptPath), this.options.sessionId, 'subagents');
   }
 
-  private readTranscripts(): AgentFact[] {
-    if (this.transcriptPath === undefined) return [];
+  private readTranscripts(budget: { remaining: number }, deadline = Infinity): AgentFact[] {
+    if (this.transcriptPath === undefined || !this.readParent(this.transcriptPath, budget)) return [];
     const facts: AgentFact[] = [];
     const dir = this.subagentDir();
     if (dir !== undefined) {
@@ -109,27 +169,66 @@ export class SessionWatcher {
       }
     }
     for (const [path, cursor] of this.cursors) {
-      for (const line of this.readAppended(path, cursor)) {
+      if (budget.remaining <= 0 || performance.now() >= deadline) break;
+      for (const { line, history } of this.readAppended(path, cursor, budget)) {
         const usage = parseUsageLine(line);
-        if (usage) facts.push(usageFact(this.options.sessionId, cursor.agentKey, usage, this.iso()));
+        if (usage) facts.push({ ...usageFact(this.options.sessionId, cursor.agentKey, usage, this.iso()), ...(history || this.copiedMessages.has(usage.messageId) ? { history: true as const } : {}) } as AgentFact);
       }
     }
     return facts;
   }
 
-  private readAppended(path: string, cursor: FileCursor): string[] {
-    let read = readAppendedFrom(path, cursor.offset, MAX_READ_BYTES);
+  /**
+   * A fork starts with the turns of its parent. They are known by their message ids. The parent is read when the transcript of
+   * the fork exists, so it holds every turn that the CLI copied. Returns whether the transcript of the fork can be read.
+   */
+  private readParent(transcript: string, budget: { remaining: number }): boolean {
+    if (!this.parent) return true;
+    if (!existsSync(transcript)) return false;
+    const { path, cursor } = this.parent;
+    const before = this.bytesRead;
+    for (const { line } of this.readAppended(path, cursor, budget)) {
+      const messageId = parseUsageLine(line)?.messageId;
+      if (messageId !== undefined) this.copiedMessages.add(messageId);
+      const cost = parseCostState(line);
+      if (cost !== undefined) this.copiedCosts.add(cost);
+    }
+    if (this.bytesRead > before && !cursor.read) return false;
+    this.parent = undefined;
+    return true;
+  }
+
+  private readAppended(path: string, cursor: FileCursor, budget: { remaining: number }): { line: string; history: boolean }[] {
+    let file;
+    try { file = lstatSync(path); } catch { return []; }
+    if (cursor.read && cursor.read.size === file.size && cursor.read.mtimeMs === file.mtimeMs && cursor.read.ino === file.ino) return [];
+    if (cursor.observed && (cursor.observed.ino !== file.ino || file.size < cursor.observed.size || (file.size === cursor.observed.size && file.mtimeMs !== cursor.observed.mtimeMs))) {
+      cursor.offset = 0;
+      cursor.discarding = false;
+    }
+    cursor.observed = { size: file.size, mtimeMs: file.mtimeMs, ino: file.ino };
+    const limit = Math.min(MAX_READ_BYTES, budget.remaining);
+    let read = readAppendedFrom(path, cursor.offset, limit);
     if (read.status === 'truncated') {
       cursor.offset = 0;
       cursor.discarding = false;
-      read = readAppendedFrom(path, 0, MAX_READ_BYTES);
+      read = readAppendedFrom(path, 0, limit);
     }
     if (read.status !== 'ok') return [];
+    this.bytesRead += read.bytes.length;
+    budget.remaining -= read.bytes.length;
+    if (read.readEnd >= read.size) cursor.read = { size: file.size, mtimeMs: file.mtimeMs, ino: file.ino };
+    else delete cursor.read;
     if (cursor.discarding && read.lines.length) {
       read.lines.shift();
       cursor.discarding = false;
     }
-    const lines = read.lines.filter(line => Buffer.byteLength(line) <= MAX_LINE_BYTES);
+    let end = read.offset - read.lines.reduce((bytes, line) => bytes + Buffer.byteLength(line) + 1, 0);
+    const initial = this.initialFiles.get(path);
+    const lines = read.lines.map(line => {
+      end += Buffer.byteLength(line) + 1;
+      return { line, history: initial?.identity === read.identity && end <= initial.size };
+    }).filter(({ line }) => Buffer.byteLength(line) <= MAX_LINE_BYTES);
     cursor.offset = read.offset;
     if (read.tail.length > MAX_LINE_BYTES || cursor.discarding) {
       cursor.offset = read.readEnd;
@@ -139,18 +238,15 @@ export class SessionWatcher {
   }
 
   private exitCost(): number | undefined {
-    if (this.transcriptPath === undefined) return undefined;
-    const budget = 256 * 1024;
-    const tail = readAppendedFrom(this.transcriptPath, 'tail', budget);
-    if (tail.status !== 'ok') return;
-    const lines = tail.lines;
-    if (tail.tail.length) lines.push(tail.tail.toString('utf8'));
-    if (tail.size > budget) lines.shift();
-    for (let index = lines.length - 1; index >= 0; index -= 1) {
-      const cost = parseCostState(lines[index] ?? '');
-      if (cost !== undefined) return cost;
-    }
-    return undefined;
+    // Until the parent of a fork is read, a cost in the transcript can be a copy.
+    if (this.transcriptPath === undefined || this.parent) return undefined;
+    const end = readAppendedFrom(this.transcriptPath, 'tail', 1);
+    if (end.status !== 'ok') return;
+    const initial = this.initialFiles.get(this.transcriptPath);
+    if ((initial && initial.identity !== end.identity) || end.size < this.exitOffset) this.exitOffset = 0;
+    if (end.size <= this.exitOffset) return;
+    const cost = lastCost(this.transcriptPath, this.exitOffset, EXIT_COST_BYTES);
+    return cost === undefined || this.copiedCosts.has(cost) ? undefined : cost;
   }
 
   private sweepTemporaryFiles(): void {
@@ -173,6 +269,25 @@ export class SessionWatcher {
       // The directory is gone with the session.
     }
   }
+}
+
+/** The last cost that the CLI wrote into a transcript after `from`, searched back from the end over at most `limit` bytes. */
+function lastCost(path: string, from: number, limit: number): number | undefined {
+  const file = readAppendedFrom(path, 'tail', 1);
+  if (file.status !== 'ok') return undefined;
+  const first = Math.max(from, file.size - limit);
+  for (let end = file.size; end > first; ) {
+    const start = Math.max(first, end - COST_BLOCK_BYTES);
+    const read = readAppendedFrom(path, start, end - start);
+    if (read.status !== 'ok') return undefined;
+    // The first line can be cut; it is no JSON then.
+    for (const line of [...read.lines, read.tail.toString('utf8')].reverse()) {
+      const cost = parseCostState(line);
+      if (cost !== undefined) return cost;
+    }
+    end = start === first ? first : start + COST_LINE_BYTES;
+  }
+  return undefined;
 }
 
 /** The outcome check of 0027 section 1 on an agent transcript file. */

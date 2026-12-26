@@ -10,9 +10,17 @@ export interface TranscriptUsage {
   readonly at?: string;
 }
 
+/** More tokens than one request can have. A larger, negative or fractional count comes from a damaged or hostile line, and the line counts nothing. */
+const MAX_CLASS_TOKENS = 1_000_000_000;
+
 export function tokenUsageFrom(raw: unknown): TokenUsage | undefined {
   const usage = asRecord(raw);
   if (!usage) return undefined;
+  const counts = countsFrom(usage);
+  return Object.values(counts).every((count) => Number.isSafeInteger(count) && count >= 0 && count <= MAX_CLASS_TOKENS) ? counts : undefined;
+}
+
+function countsFrom(usage: Json): TokenUsage {
   const creation = asRecord(usage['cache_creation']);
   const write5m = num(creation?.['ephemeral_5m_input_tokens']);
   const write1h = num(creation?.['ephemeral_1h_input_tokens']);
@@ -30,6 +38,7 @@ export function tokenUsageFrom(raw: unknown): TokenUsage | undefined {
 
 /** The usage of one transcript line, or undefined for lines without a message id and usage. */
 export function parseUsageLine(line: string): TranscriptUsage | undefined {
+  if (!line.includes('"usage"')) return undefined;
   const entry = parseJson(line);
   if (!entry || entry['type'] !== 'assistant') return undefined;
   const message = asRecord(entry['message']);
@@ -50,7 +59,8 @@ export function usageFact(sessionId: SessionId, agentKey: string, usage: Transcr
 export function parseCostState(line: string): number | undefined {
   if (!line.includes('totalCostUSD')) return undefined;
   const entry = parseJson(line);
-  return entry ? findNumber(entry, 'totalCostUSD', 3) : undefined;
+  const cost = entry ? findNumber(entry, 'totalCostUSD', 3) : undefined;
+  return cost !== undefined && Number.isFinite(cost) && cost >= 0 ? cost : undefined;
 }
 
 /** A user line the CLI writes after an interrupt (P10, P1). */

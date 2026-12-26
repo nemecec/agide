@@ -8,10 +8,15 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { archiveTranscript, openTranscript, pruneArchive, readTranscript, safeTranscriptPath, transcriptCopyName, transcriptCopyNames } from './transcriptFiles';
 
 const race = vi.hoisted(() => ({ beforeStream: undefined as (() => void) | undefined }));
+const outputFailure = vi.hoisted(() => ({ enabled: false }));
 const watch = vi.hoisted(() => ({ onLstat: undefined as (() => void) | undefined }));
 vi.mock('node:fs', async original => {
   const fs = await original<typeof import('node:fs')>();
-  return { ...fs, lstatSync: (...args: Parameters<typeof fs.lstatSync>) => {
+  return { ...fs, createWriteStream: (...args: Parameters<typeof fs.createWriteStream>) => {
+    const stream = fs.createWriteStream(...args);
+    if (outputFailure.enabled) stream._write = (_chunk, _encoding, callback) => callback(Object.assign(new Error('disk full'), { code: 'ENOSPC' }));
+    return stream;
+  }, lstatSync: (...args: Parameters<typeof fs.lstatSync>) => {
     watch.onLstat?.();
     return fs.lstatSync(...args);
   }, createReadStream: (...args: Parameters<typeof fs.createReadStream>) => {
@@ -234,4 +239,20 @@ it('prunes the oldest copies with one session directory open at a time and remov
   expect(removed.map((path) => path.slice(archive.length + 1)), 'the oldest beyond the limit').toEqual(Array.from({ length: 19 }, (_, session) => `s${session}/agent~61.jsonl.gz`));
   expect(readdirSync(archive).sort(), 'the directories that hold a copy, and the link').toEqual([...Array.from({ length: 10 }, (_, index) => `s${index + 19}`), 'linked'].sort());
   expect(most, 'descriptors open beside the archive and one session directory').toBeLessThanOrEqual(2);
+});
+
+it('preserves the abort error when the input stream closes its descriptor', async () => {
+  const root = temp();
+  const file = join(root, 'input.jsonl'); writeFileSync(file, 'x'.repeat(100000));
+  const abort = new AbortController(); abort.abort();
+  await expect(archiveTranscript(file, join(root, 'out.jsonl.gz'), undefined, abort.signal), 'stream owns its descriptor on abort').rejects.toMatchObject({ name: 'AbortError' });
+});
+
+it('preserves the output failure when the pipeline destroys its source stream', async () => {
+  const root = temp();
+  const file = join(root, 'input.jsonl'); writeFileSync(file, 'data');
+  outputFailure.enabled = true;
+  try {
+    await expect(archiveTranscript(file, join(root, 'out.jsonl.gz')), 'failed output keeps its ENOSPC error').rejects.toMatchObject({ code: 'ENOSPC' });
+  } finally { outputFailure.enabled = false; }
 });

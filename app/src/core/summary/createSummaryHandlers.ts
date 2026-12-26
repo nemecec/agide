@@ -71,6 +71,7 @@ export function createSummaryHandlers(deps: SummaryHandlerDeps, options: Summary
         return summaryEnv(options.baseEnv ?? process.env, location.mode === 'directory' ? location.path : undefined);
       },
       now,
+      turns: (sessionId) => store.counters(sessionId).turns,
       ...(options.run === undefined ? {} : { run: options.run }),
       ...(options.dailyCap === undefined ? {} : { dailyCap: options.dailyCap }),
     });
@@ -86,15 +87,16 @@ export function createSummaryHandlers(deps: SummaryHandlerDeps, options: Summary
     get: (input) => store.get(input.sessionId),
     async summarize(input, ctx): Promise<SessionSummaryView> {
       if (ctx.caller.kind !== 'ui') throw new CommandError('refused', 'Only the user starts a session summary.');
-      if (deps.sessions.get(input.sessionId) === undefined) throw new CommandError('not_found', 'The session does not exist.');
+      const session = deps.sessions.get(input.sessionId);
+      if (session === undefined) throw new CommandError('not_found', 'The session does not exist.');
       const claudeDir = claudeConfigDir(deps);
-      const transcriptPath = claudeDir === undefined ? undefined : locateTranscript(claudeDir, input.sessionId);
+      const transcriptPath = claudeDir === undefined ? undefined : (locateTranscript(claudeDir, input.sessionId, session.cwd) ?? (session.forkFrom === undefined ? undefined : locateTranscript(claudeDir, session.forkFrom, session.cwd)));
       if (claudeDir === undefined || transcriptPath === undefined) throw new CommandError('not_found', 'The session has no transcript yet.');
       try {
         const outcome = await summarizer.summarize({ sessionId: input.sessionId, transcriptPath, transcriptRoot: join(claudeDir, 'projects') });
         // A session closed during the run is forgotten with its summary; a row saved now would stay for good.
         if (deps.sessions.get(input.sessionId) === undefined) throw new CommandError('not_found', 'The session was closed while its summary ran.');
-        const view = store.save(input.sessionId, outcome.summary, outcome.model, outcome.generatedAt, outcome.transcriptBytes);
+        const view = store.save(input.sessionId, outcome.summary, outcome.model, outcome.generatedAt, outcome);
         deps.events.emit({ type: 'session.summary_changed', sessionId: input.sessionId });
         return view;
       } catch (error) {

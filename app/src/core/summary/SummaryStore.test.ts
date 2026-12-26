@@ -38,27 +38,27 @@ describe('SummaryStore', () => {
 
   it('saves a summary that is not stale and replaces the earlier one of the session', () => {
     const { store } = fresh();
-    expect(store.save('s1', 'First.', 'haiku', '2026-12-04T10:00:00.000Z', 100), 'the saved view').toEqual({ sessionId: 's1', summary: 'First.', model: 'haiku', generatedAt: '2026-12-04T10:00:00.000Z', stale: false });
-    store.save('s1', 'Second.', 'haiku', '2026-12-04T11:00:00.000Z', 200);
+    expect(store.save('s1', 'First.', 'haiku', '2026-12-04T10:00:00.000Z', { turns: 0, transcriptBytes: 100 }), 'the saved view').toEqual({ sessionId: 's1', summary: 'First.', model: 'haiku', generatedAt: '2026-12-04T10:00:00.000Z', stale: false });
+    store.save('s1', 'Second.', 'haiku', '2026-12-04T11:00:00.000Z', { turns: 0, transcriptBytes: 200 });
     expect(store.get('s1')?.summary, 'the new text replaces the old').toBe('Second.');
   });
 
   it('turns stale after the turns of the record and starts again from the new summary', () => {
     const { store } = fresh();
     store.recordTurn('s1', 't', 10);
-    store.save('s1', 'A.', 'haiku', 't', 10);
+    store.save('s1', 'A.', 'haiku', 't', { turns: 1, transcriptBytes: 10 });
     for (let turn = 0; turn < SUMMARY_STALE_TURNS - 1; turn += 1) store.recordTurn('s1', 't', 10);
     expect(store.get('s1')?.stale, 'two turns after the summary').toBe(false);
     store.recordTurn('s1', 't', 10);
     expect(store.get('s1')?.stale, 'three turns after the summary').toBe(true);
-    store.save('s1', 'B.', 'haiku', 't', 10);
+    store.save('s1', 'B.', 'haiku', 't', { turns: 1 + SUMMARY_STALE_TURNS, transcriptBytes: 10 });
     expect(store.get('s1')?.stale, 'a new summary is current').toBe(false);
   });
 
   it('turns stale after the transcript growth of the record', () => {
     const { store } = fresh();
     store.recordTurn('s1', 't', 1_000);
-    store.save('s1', 'A.', 'haiku', 't', 1_000);
+    store.save('s1', 'A.', 'haiku', 't', { turns: 1, transcriptBytes: 1_000 });
     store.recordTurn('s1', 't', 1_000 + SUMMARY_STALE_TRANSCRIPT_BYTES);
     expect(store.get('s1')?.stale, 'the transcript grew by the limit in one turn').toBe(true);
   });
@@ -81,13 +81,13 @@ describe('SummaryStore', () => {
   it('forgets the summary and the counters of a session', () => {
     const { db, store } = fresh();
     store.recordTurn('s1', 't', 1);
-    store.save('s1', 'A.', 'haiku', 't', 1);
+    store.save('s1', 'A.', 'haiku', 't', { turns: 1, transcriptBytes: 1 });
     store.forget('s1');
     expect(store.get('s1'), 'the summary is gone').toBeNull();
     expect(db.prepare('SELECT count(*) AS n FROM session_activity').get(), 'the counters are gone').toEqual({ n: 0 });
   });
 
   it('refuses a summary above the length of the column', () => {
-    expect(() => fresh().store.save('s1', 'x'.repeat(401), 'haiku', 't', 1), 'the column holds at most 400 characters').toThrow();
+    expect(() => fresh().store.save('s1', 'x'.repeat(401), 'haiku', 't', { turns: 0, transcriptBytes: 1 }), 'the column holds at most 400 characters').toThrow();
   });
 });

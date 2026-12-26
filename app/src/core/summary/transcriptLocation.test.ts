@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { projectFolderOf } from '../session/projectFolder';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -47,4 +48,15 @@ it('refuses linked projects and accepts a linked Claude directory', () => {
   mkdirSync(otherConfig);
   symlinkSync(join(config, 'projects'), join(otherConfig, 'projects'));
   expect(locateTranscript(otherConfig, 'abc-123')).toBeUndefined();
+});
+
+it('prefers the checked direct hit and falls back for a moved session', () => {
+  const cwd = mkdtempSync(join(root, 'work-'));
+  const known = join(config, 'projects', projectFolderOf(realpathSync(cwd)));
+  mkdirSync(known);
+  writeFileSync(join(known, 'abc-123.jsonl'), '{}');
+  expect(locateTranscript(config, 'abc-123', cwd), 'known directory wins over another matching file').toBe(realpathSync(join(known, 'abc-123.jsonl')));
+  expect(locateTranscript(config, 'abc-123', join(root, 'gone'))?.endsWith('abc-123.jsonl'), 'moved sessions use the search').toBe(true);
+  symlinkSync(join(config, 'projects', '-other-project', 'abc-123.jsonl'), join(known, 'direct-link.jsonl'));
+  expect(locateTranscript(config, 'direct-link', cwd), 'direct hits reject even internal symlinks').toBeUndefined();
 });

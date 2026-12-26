@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { flushSync } from 'react-dom';
 import type { QuickbarSettings } from '../../core/quickbar/types';
 import { api } from '../api';
+import { openNode } from '../panes/openNode';
+import { startNewSession } from '../dialogs/newSession';
 import { currentDialog, openDialog, useDialog, type DialogRequest } from '../dialogs/dialogStore';
 import { resumeViews, useViewSuspension } from '../panes/browser/suspension';
 import { EnterSwallow } from './enterSwallow';
@@ -42,7 +44,15 @@ export function QuickBarHost() {
     const element = opener.current;
     if (element instanceof HTMLElement && element.isConnected) element.focus();
     viewAfterDialog.current = leaf.current;
-    openDialog(request);
+    if (request.kind !== 'new-session') {
+      openDialog(request);
+      return;
+    }
+    void startNewSession(request.folderId, 'Claude session').then((outcome) => {
+      if (!('leafId' in outcome)) return;
+      viewAfterDialog.current = undefined;
+      void openNode(outcome.leafId);
+    });
   }
 
   const [{ controller, swallow }] = useState(() => {

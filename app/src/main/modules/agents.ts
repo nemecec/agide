@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
@@ -10,6 +11,7 @@ import {
   resolveAgentSettings,
   SqliteAgentStore,
   toView,
+  totalOf,
   withoutPaths,
   type AgentNodeView,
   type AgentRecord,
@@ -18,10 +20,12 @@ import {
   type AppStartedResult,
   type HistoryFilter,
 } from '../../core/agents/index';
-import { archiveTranscript, pruneArchive, readTranscript, openTranscript, transcriptCopyName, transcriptCopyNames, transcriptMetaFinished } from '../../core/agents/transcriptFiles';
+import { archiveTranscript, pruneArchive, removeTranscriptCopies, readTranscript, openTranscript, transcriptCopyName, transcriptCopyNames, transcriptMetaFinished } from '../../core/agents/transcriptFiles';
 import { CommandError } from '../../core/commands/index';
+import { resolveInboxSettings } from '../../core/inbox/inboxSettings';
 import type { InboxService } from '../../core/inbox/index';
 import { claudeConfigDirOf, type ProfileService } from '../../core/profile/index';
+import { projectFolderOf } from '../../core/session/projectFolder';
 import { validId } from '../../core/session/adoption';
 import type { LaunchContributors, SessionService } from '../../core/session/index';
 import type { TreeService } from '../../core/tree/index';
@@ -32,6 +36,8 @@ const TICK_MS = 1000;
 const ALERT_EVERY_MS = 10_000;
 const FLUSH_TOTALS_EVERY_MS = 30_000;
 const EVENT_COALESCE_MS = 250;
+const DISPOSE_MS = 2000;
+const FINAL_READ_MS = 500;
 
 /** What the agents module gives other code: the contract's store and usage plus the controller for app-started agents. */
 export interface AgentsRuntime extends AgentsService {
@@ -63,9 +69,9 @@ export function init(
   const store = new SqliteAgentStore(ctx.db, (sessionId) => {
     const session = sessions.get(sessionId);
     return session ? { projectDir: session.cwd, folderId: session.folderId } : undefined;
-  });
+  }, now, (record) => costOfRecord(usage, record));
   const usageStore = new SqliteUsageStore(ctx.db);
-  const usage = new UsageEngine({ now, windowMinutes: () => settings().usage.rateWindowMinutes }, usageStore);
+  const usage = new UsageEngine({ now, windowMinutes: () => settings().usage.rateWindowMinutes }, usageStore, (sessionId) => usageStore.loadTotals(sessionId));
   for (const window of usageStore.loadPlan()) usage.restorePlan(window);
 
   const changedRefs = new Map<string, AgentRef>();
@@ -110,16 +116,43 @@ export function init(
   };
   const copyPath = (ref: AgentRef): string => join(archiveRoot, encodeURIComponent(ref.sessionId).replace(/\./g, '%2E'), transcriptCopyName(ref.agentKey));
 
+  const pendingCopies = new Set<Promise<void>>();
+  const copies = new Map<string, { complete: boolean; running?: Promise<void> }>();
+  const copyAbort = new AbortController();
+  /** Copies of one transcript run one after the other. With `unlessCopied` a completed copy is enough. */
+  const copy = (sessionId: string, agentKey: string, path: string, unlessCopied = false): void => {
+    if (settings().keepTranscriptsMb === 0 || copyAbort.signal.aborted) return;
+    const target = copyPath({ sessionId, agentKey });
+    const roots = transcriptRoots(sessionId);
+    const last = copies.get(target);
+    if (unlessCopied && last?.complete) return;
+    const attempt: { complete: boolean; running?: Promise<void> } = { complete: false };
+    copies.set(target, attempt);
+    const work = async (): Promise<void> => {
+      if (last?.running) await last.running;
+      if (unlessCopied && last?.complete) attempt.complete = true;
+      const source = attempt.complete || copyAbort.signal.aborted ? undefined : openTranscript(path, roots);
+      if (!source) return;
+      await archiveTranscript(source, target, ctx.dataDir, copyAbort.signal);
+      attempt.complete = true;
+      if (!copyAbort.signal.aborted) pruneArchive(archiveRoot, settings().keepTranscriptsMb);
+    };
+    const running = work()
+      .catch((error: unknown) => { if (!copyAbort.signal.aborted) console.warn('agents: transcript copy failed', error); })
+      .finally(() => {
+        delete attempt.running;
+        pendingCopies.delete(running);
+      });
+    attempt.running = running;
+    pendingCopies.add(running);
+  };
   const archive = (record: AgentRecord): void => {
-    if (settings().keepTranscriptsMb === 0 || record.transcriptPath === undefined) return;
-    const source = openTranscript(record.transcriptPath, transcriptRoots(record.ref.sessionId));
-    if (source === undefined) return;
-    void archiveTranscript(source, copyPath(record.ref), ctx.dataDir)
-      .then(() => pruneArchive(archiveRoot, settings().keepTranscriptsMb))
-      .catch((error: unknown) => console.warn('agents: transcript copy failed', error));
+    if (record.transcriptPath !== undefined) copy(record.ref.sessionId, record.ref.agentKey, record.transcriptPath);
   };
 
+  const runs = (sessionId: string): boolean => (sessions.get(sessionId)?.status ?? 'exited') !== 'exited';
   const controller = new AgentsController({
+    runs,
     transcriptRoots,
     store,
     usage,
@@ -130,19 +163,18 @@ export function init(
     onAgentEnded: archive,
     onSessionExited: (sessionId, transcript) => {
       const totals = usage.sessionTotals(sessionId);
-      if (totals) usageStore.saveTotals(sessionId, totals, iso());
-      if (transcript !== undefined && settings().keepTranscriptsMb > 0) {
-        const source = openTranscript(transcript, transcriptRoots(sessionId));
-        if (source !== undefined) void archiveTranscript(source, copyPath({ sessionId, agentKey: 'main' }), ctx.dataDir).catch(() => undefined);
-      }
+      try { if (totals) usageStore.saveTotals(sessionId, totals, iso()); } catch (error) { console.error('agents: exit totals could not be saved', error); }
+      if (transcript !== undefined) copy(sessionId, 'main', transcript);
     },
     debug: (message) => console.debug(`agents: ${message}`),
   });
 
   // Rows left running by an earlier run end now; finished rows never show in the tree.
+  const repairing = store.list({ states: ['running', 'waiting'] });
   repairAfterRestart(store, iso(), (record) => record.transcriptPath !== undefined && transcriptMetaFinished(record.transcriptPath, transcriptRoots(record.ref.sessionId)));
   for (const record of store.list()) if (record.state === 'done' || record.state === 'failed') scheduler.seedFinished(record);
   store.flush();
+  for (const record of repairing) archive(record);
 
   const unsubscribers = [
     store.subscribe((records) => {
@@ -158,12 +190,41 @@ export function init(
     }),
   ];
 
+  let purgeTimer: NodeJS.Timeout | undefined;
+  const purge = (): void => {
+    try {
+      const before = new Date(now() - resolveInboxSettings(profile.settings().inbox).retentionDays * 86400000).toISOString();
+      const removed = store.purgeExpired(before);
+      for (const ref of removed) removeTranscriptCopies(archiveRoot, ref.sessionId, ref.agentKey === 'session' ? 'main' : ref.agentKey);
+      purgeTimer = unrefTimer(setTimeout(purge, removed.length === 100 ? 0 : 86400000));
+    } catch (error) {
+      console.error('agents: retention failed', error);
+      purgeTimer = unrefTimer(setTimeout(purge, 86400000));
+    }
+  };
+  purge();
+
   const unregisterLaunch = deps.launch.register({
     id: 'agents',
-    contribute: ({ session, transcriptConfigDir, hookDir }) => ({
-      settings: { statusLine: { type: 'command', command: statusLineCommand(hookDir) } },
-      onStarted: () => { launchedWith.set(session.id, transcriptConfigDir); },
-    }),
+    contribute: ({ session, transcriptConfigDir, hookDir }) => {
+      const paths: string[] = [];
+      const parent = sessions.get(session.id)?.forkFrom;
+      let forkOf = parent === undefined ? undefined : controller.transcriptOf(parent);
+      const previous = controller.transcriptOf(session.id);
+      if (previous) paths.push(previous);
+      if (transcriptConfigDir && validId(session.id)) {
+        let cwd = session.cwd;
+        try { cwd = realpathSync(cwd); } catch { /* The launch reports unavailable working directories. */ }
+        const project = join(transcriptConfigDir, 'projects', projectFolderOf(cwd));
+        paths.push(join(project, session.id + '.jsonl'));
+        if (parent !== undefined && validId(parent)) forkOf ??= join(project, parent + '.jsonl');
+      }
+      if (session.launchPath !== 'stream-json') controller.prepareProcess(session.id, paths, forkOf);
+      return {
+        settings: { statusLine: { type: 'command', command: statusLineCommand(hookDir) } },
+        onStarted: () => { launchedWith.set(session.id, transcriptConfigDir); },
+      };
+    },
   });
 
   const folderOfSession = (sessionId: string): string | undefined => {
@@ -256,10 +317,26 @@ export function init(
       dedupeKey: spec.dedupeKey,
     });
   };
+  // Rates start empty, so open rate alerts of an earlier run have no active condition. Plan alerts stay told for their window.
+  const earlier = inbox.list({ kinds: ['alert'], sources: ['app'] }).filter((item) => item.origin === 'usage' && item.dedupeKey !== undefined);
+  const expired = (key: string): boolean => key.startsWith('usage:rate:') || Date.parse(/^usage:(?:plan:[a-z_]+:[0-9.]+|forecast:[a-z_]+):(.+)$/.exec(key)?.[1] ?? '') <= now();
+  for (const item of earlier) if (item.dedupeKey !== undefined && item.state !== 'done' && expired(item.dedupeKey)) inbox.resolve(item.id, 'superseded');
+  alerts.seed(earlier.filter((item) => item.resolution !== 'superseded').map((item) => item.dedupeKey as string));
+  /** An alert and its actions are about a session that still runs. */
+  const runningSubjects = () => usage.rankedSubjects().filter((entry) => runs(entry.subject.kind === 'session' ? entry.subject.sessionId : entry.subject.ref.sessionId));
   const evaluateAlerts = (): void => {
-    const result = alerts.evaluate({ now: now(), ranked: usage.rankedSubjects(), plan: usage.plan() });
-    for (const spec of result.raise) postAlert(spec);
-    for (const key of result.clear) inbox.resolveByDedupeKey(key, 'superseded');
+    const result = alerts.evaluate({ now: now(), ranked: runningSubjects(), plan: usage.plan() });
+    for (const key of result.clear) {
+      try { inbox.resolveByDedupeKey(key, 'superseded'); } catch (error) { console.error('agents: usage alert not cleared', error); }
+    }
+    for (const spec of result.raise) {
+      try {
+        postAlert(spec);
+      } catch (error) {
+        console.error('agents: a usage alert could not be posted', error);
+        alerts.retry(spec);
+      }
+    }
   };
 
   let lastPlan = '';
@@ -281,7 +358,11 @@ export function init(
       lastTotals = at;
       for (const session of sessions.list()) {
         const totals = usage.sessionTotals(session.id);
-        if (totals) usageStore.saveTotals(session.id, totals, iso());
+        try {
+          if (totals) usageStore.saveTotals(session.id, totals, iso());
+        } catch (error) {
+          console.error(`agents: the totals of session ${session.id} could not be saved`, error);
+        }
       }
     }
   }, TICK_MS);
@@ -436,7 +517,7 @@ export function init(
       run: async ({ itemId, action }) => {
         const item = inbox.get(itemId);
         if (!item || item.origin !== 'usage') throw new CommandError('not_found', `no usage alert ${itemId}`);
-        const sessionId = alertActionSession(item.payload, action, topSessionId(usage.rankedSubjects()));
+        const sessionId = alertActionSession(item.payload, action, topSessionId(runningSubjects()));
         if (sessionId === undefined) throw new CommandError('not_found', 'the alert names no session');
         if (action === 'stop') await sessions.stop(sessionId);
         else pause(sessionId);
@@ -470,8 +551,33 @@ export function init(
 
   return {
     service: runtime,
-    dispose: () => {
+    dispose: async () => {
+      const deadline = performance.now() + DISPOSE_MS;
       clearInterval(timer);
+      if (purgeTimer) clearTimeout(purgeTimer);
+      controller.finish(performance.now() + FINAL_READ_MS);
+      for (const session of [...sessions.list()].sort((a, b) => Number(runs(b.id)) - Number(runs(a.id)))) {
+        if (performance.now() >= deadline) break;
+        try {
+          const totals = usage.sessionTotals(session.id);
+          if (totals) usageStore.saveTotals(session.id, totals, iso());
+          const path = controller.transcriptOf(session.id);
+          if (path !== undefined) copy(session.id, 'main', path, !runs(session.id));
+        } catch (error) { console.error('agents: final session save failed', error); }
+      }
+      for (const record of store.list({ states: ['running', 'waiting'] })) {
+        if (performance.now() >= deadline) break;
+        archive(record);
+      }
+      if (pendingCopies.size) {
+        let timeout: NodeJS.Timeout | undefined;
+        await Promise.race([
+          Promise.all([...pendingCopies]),
+          new Promise<void>(resolve => { timeout = setTimeout(() => { copyAbort.abort(); resolve(); }, Math.max(0, deadline - performance.now())); }),
+        ]);
+        if (timeout) clearTimeout(timeout);
+      }
+      copyAbort.abort();
       if (coalesce) clearTimeout(coalesce);
       scheduler.dispose();
       for (const off of [...unregister, ...unsubscribers, unregisterLaunch]) off();
@@ -491,9 +597,10 @@ function costOfRecord(usage: UsageEngine, record: AgentRecord): number | undefin
     const reported = usage.sessionTotals(record.ref.sessionId)?.costUsd;
     if (reported !== undefined) return reported;
   }
-  const tokens = usage.agentTokensOf(record.ref) ?? record.tokens;
-  const total = tokens.input + tokens.output + tokens.cacheWrite5m + tokens.cacheWrite1h + tokens.cacheRead;
-  if (total === 0) return undefined;
+  const read = usage.agentTokensOf(record.ref);
+  // The engine keeps the split of the cache writes, but after a restart it may not have read the whole transcript yet.
+  const tokens = read !== undefined && totalOf(read) >= totalOf(record.tokens) ? read : record.tokens;
+  if (totalOf(tokens) === 0) return record.costUsd;
   // The model of a subagent is not in the hook payloads; the price table matches the family of the session's model when the transcript names it.
-  return costOf(usage.modelOf(record.ref), tokens);
+  return costOf(usage.modelOf(record.ref), tokens) ?? record.costUsd;
 }

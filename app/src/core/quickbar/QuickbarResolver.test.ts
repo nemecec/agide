@@ -414,7 +414,7 @@ describe('QuickbarResolver: the focused page', () => {
     const { r, handlers, events } = pairWindow();
     handlers.quickbar_open({ leafId: 'tabA' }, { caller: { kind: 'ui' } });
     handlers.quickbar_open({}, { caller: { kind: 'ui' } });
-    expect(events.at(-1), 'the open by the chord names no tab').toEqual({ type: 'quickbar.open' });
+    expect(events, 'the window chord emits no delayed reopen event').toEqual([{ type: 'quickbar.open', leafId: 'tabA' }]);
     expect(sourceOf(await full(r, 'start a task from this pull request', 'r1', 'tabA')), 'tab A of the earlier open is not used').toBe(other);
   });
 });

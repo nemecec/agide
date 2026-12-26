@@ -178,7 +178,7 @@ describe('a resolve in the real module graph', () => {
     const { running } = await boot(events);
     expect(await call(running, 'quickbar_open', { leafId: 'leaf-1' }), 'the answer').toEqual({ opened: true });
     await call(running, 'quickbar_open', {});
-    expect(events.filter((event) => event.type === 'quickbar.open'), 'the open events').toEqual([{ type: 'quickbar.open', leafId: 'leaf-1' }, { type: 'quickbar.open' }]);
+    expect(events.filter((event) => event.type === 'quickbar.open'), 'the open events').toEqual([{ type: 'quickbar.open', leafId: 'leaf-1' }]);
   });
 
   it('aborts a running resolve when the modules are disposed', async () => {

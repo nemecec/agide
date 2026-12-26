@@ -1,3 +1,5 @@
+import type { SetupOpenResult, StepId } from '../../core/setup/types';
+import { applySetupStatus } from '../panes/setup/setupStore';
 import type { QuickbarProposal } from '../../core/quickbar/types';
 import type { RendererApi } from '../../shared/ipc';
 import type { DialogRequest } from '../dialogs/dialogStore';
@@ -38,8 +40,18 @@ export async function runProposal(proposal: QuickbarProposal, deps: RunDeps): Pr
   if (action.commandId === ASK_COMMAND && !(proposal.origin === 'local' && proposal.rule === 'assistant')) return REFUSED_ASK;
   try {
     const result = await deps.api().invoke(action.commandId, action.input);
-    if (result.ok && action.commandId === ASK_COMMAND) return askFailure(result.value);
-    return result.ok ? undefined : result.error.message;
+    if (!result.ok) return result.error.message;
+    if (action.commandId === ASK_COMMAND) return askFailure(result.value);
+    if (action.commandId !== 'setup_open') return undefined;
+    const { status, focusedNodeId } = result.value as SetupOpenResult;
+    applySetupStatus(status);
+    if (!status.needed) return 'This profile uses the sign-ins of your environment, so it has no setup steps.';
+    if (focusedNodeId !== undefined) return undefined;
+    const step = (action.input as { step?: StepId }).step;
+    const leafId = status.steps.find(candidate => candidate.id === step)?.leafId;
+    if (leafId === undefined) return step === undefined ? 'Every setup step of this profile is done.' : 'This profile has no such setup step.';
+    const focused = await deps.api().invoke('ui_focus_node', { nodeId: leafId });
+    return focused.ok ? undefined : focused.error.message;
   } catch {
     return UNREACHABLE;
   }

@@ -13,6 +13,7 @@ import type { SummaryCall } from './summaryProcess';
 import { migrate, openStore, type Database } from '../store/index';
 import { InMemoryTreeService } from '../tree/InMemoryTreeService';
 import { treeMigrations, TREE_MODULE } from '../tree/treeMigrations';
+import { SummaryStore } from './SummaryStore';
 import { SummaryError, type SummaryOutcome } from './ClaudeSessionSummarizer';
 import { createSummaryHandlers } from './createSummaryHandlers';
 import { registerSummaryCommands, type SummaryCommandHandlers } from './summaryCommands';
@@ -42,7 +43,7 @@ interface Rig {
   close(): void;
 }
 
-function rig(options: { sessionExists?: boolean; writeTranscript?: boolean; run?: (call: SummaryCall) => Promise<string>; profileMode?: 'directory' | 'cli-default'; provider?: 'local' | 'container' | 'ssh'; baseEnv?: NodeJS.ProcessEnv } = {}): Rig {
+function rig(options: { forkFrom?: string; sessionExists?: boolean; writeTranscript?: boolean; run?: (call: SummaryCall) => Promise<string>; profileMode?: 'directory' | 'cli-default'; provider?: 'local' | 'container' | 'ssh'; baseEnv?: NodeJS.ProcessEnv } = {}): Rig {
   const config = mkdtempSync(join(root, 'config-'));
   const { provider = 'local' } = options;
   const data = mkdtempSync(join(root, 'data-'));
@@ -60,7 +61,7 @@ function rig(options: { sessionExists?: boolean; writeTranscript?: boolean; run?
   const listeners = new Set<(event: SessionEvent) => void>();
   let exists = options.sessionExists !== false;
   const sessions = {
-    get: (id: string) => (exists && id === SESSION ? ({ id } as SessionInfo) : undefined),
+    get: (id: string) => (exists && id === SESSION ? ({ id, ...(options.forkFrom === undefined ? {} : { forkFrom: options.forkFrom }) } as SessionInfo) : undefined),
     subscribe: (listener: (event: SessionEvent) => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -81,7 +82,7 @@ function rig(options: { sessionExists?: boolean; writeTranscript?: boolean; run?
     transcript,
     unregister: () => undefined,
     handlers: undefined as unknown as SummaryCommandHandlers,
-    answer: (calls) => ({ summary: `Summary ${calls}.`, model: 'haiku', generatedAt: '2026-12-04T10:00:00.000Z', transcriptBytes: 40 }),
+    answer: (calls) => ({ summary: `Summary ${calls}.`, model: 'haiku', generatedAt: '2026-12-04T10:00:00.000Z', transcriptBytes: 40, turns: new SummaryStore(db).counters(SESSION).turns }),
     gate: undefined,
     close: () => {
       exists = false;
@@ -91,8 +92,8 @@ function rig(options: { sessionExists?: boolean; writeTranscript?: boolean; run?
   const stub = {
     summarize: async (request: { sessionId: string; transcriptPath: string; transcriptRoot?: string }): Promise<SummaryOutcome> => {
       summarizeCalls.push(request);
-      await state.gate;
       const answer = state.answer(summarizeCalls.length);
+      await state.gate;
       if (answer instanceof Error) throw answer;
       return answer;
     },
@@ -219,7 +220,7 @@ describe('the generator the handlers build', () => {
     const rigged = (current = rig({ run: async (call) => (calls.push(call), answerOf('Fixing the build.')), baseEnv: { HOME: '/home/u', ANTHROPIC_API_KEY: 'k', GITHUB_TOKEN: 't', CLAUDECODE: '1' } }));
     const view = value<SessionSummaryView>(await call(rigged, 'session_summarize', { sessionId: SESSION }));
     expect(view.summary, 'the text of the run is stored').toBe('Fixing the build.');
-    expect(Object.keys(calls[0]?.env ?? {}).sort(), 'only the allowed variables and the profile directory').toEqual(['CLAUDE_CONFIG_DIR', 'HOME']);
+    expect(Object.keys(calls[0]?.env ?? {}).sort(), 'only the allowed variables and the profile directory').toEqual(['CLAUDE_CODE_DISABLE_ATTACHMENTS', 'CLAUDE_CODE_DISABLE_FILE_MENTIONS', 'CLAUDE_CONFIG_DIR', 'HOME']);
     expect(calls[0]?.env['CLAUDE_CONFIG_DIR']?.includes('config-'), 'the directory of the profile').toBe(true);
   });
 
@@ -238,7 +239,7 @@ describe('the generator the handlers build', () => {
       if (previous === undefined) delete process.env['HOME'];
       else process.env['HOME'] = previous;
     }
-    expect(calls[0]?.env, 'no CLAUDE_CONFIG_DIR: the CLI uses its default').toEqual({ HOME: config });
+    expect(calls[0]?.env, 'no CLAUDE_CONFIG_DIR: the CLI uses its default').toEqual({ HOME: config, CLAUDE_CODE_DISABLE_ATTACHMENTS: '1', CLAUDE_CODE_DISABLE_FILE_MENTIONS: '1' });
   });
 });
 
@@ -307,4 +308,31 @@ describe('session_summary_get', () => {
     rigged.unregister();
     expect(rigged.listeners.size, 'none after the unregister').toBe(0);
   });
+});
+
+it('keeps turns completed during generation outside the saved summary', async () => {
+  const rigged = (current = rig());
+  let release!: () => void;
+  rigged.gate = new Promise<void>(resolve => { release = resolve; });
+  const running = call(rigged, 'session_summarize', { sessionId: SESSION });
+  await vi.waitFor(() => expect(rigged.summarizeCalls, 'generation started').toHaveLength(1));
+  for (let n = 0; n < SUMMARY_STALE_TURNS; n++) rigged.emit(stop(SESSION));
+  release();
+  expect(value<SessionSummaryView>(await running).stale, 'turns outside the input make the returned view stale').toBe(true);
+  expect(value<SessionSummaryView>(await call(rigged, 'session_summary_get', { sessionId: SESSION })).stale, 'stored counters retain the read time').toBe(true);
+});
+
+it.each([false, true])('uses a fork source only without an own transcript (own: %s)', async own => {
+  const rigged = (current = rig({ forkFrom: 'source', writeTranscript: own }));
+  mkdirSync(dirname(rigged.transcript), { recursive: true });
+  writeFileSync(join(dirname(rigged.transcript), 'source.jsonl'), '{}');
+  await call(rigged, 'session_summarize', { sessionId: SESSION });
+  expect(rigged.summarizeCalls[0]?.transcriptPath.endsWith(`${own ? SESSION : 'source'}.jsonl`), 'own transcript takes precedence over fork source').toBe(true);
+});
+
+it('wires persisted turns into the generated summary', async () => {
+  const rigged = (current = rig({ run: async () => JSON.stringify({ result: 'Fresh summary' }) }));
+  for (let turn = 0; turn < 3; turn++) rigged.emit(stop(SESSION));
+  const result = await call(rigged, 'session_summarize', { sessionId: SESSION });
+  expect(value<SessionSummaryView>(result).stale, 'generation starts from the persisted turn count').toBe(false);
 });

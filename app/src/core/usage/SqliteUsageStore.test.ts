@@ -10,6 +10,8 @@ const store = (): SqliteUsageStore => {
   return new SqliteUsageStore(db);
 };
 const tokens = { input: 10, output: 5, cacheWrite5m: 3, cacheWrite1h: 4, cacheRead: 7 };
+/** The row holds one figure for both cache write classes. */
+const storedTokens = { ...tokens, cacheWrite5m: 7, cacheWrite1h: 0 };
 
 describe('plan windows', () => {
   it('keeps one row per window and replaces it on the next save', () => {
@@ -33,18 +35,32 @@ describe('session totals', () => {
   it('stores the cost with its basis and whether it is final, and replaces it on the next save', () => {
     const usage = store();
     usage.saveTotals('s1', { tokens, costUsd: 0.5, basis: 'result', final: false }, '2026-11-21T08:00:00Z');
-    expect(usage.loadTotals('s1'), 'first save').toEqual({ costUsd: 0.5, basis: 'result', final: false });
+    expect(usage.loadTotals('s1'), 'first save').toEqual({ tokens: storedTokens, costUsd: 0.5, basis: 'result', final: false });
     usage.saveTotals('s1', { tokens, costUsd: 0.9, basis: 'price-table', final: true }, '2026-11-21T08:05:00Z');
-    expect(usage.loadTotals('s1'), 'the second save replaced the first').toEqual({ costUsd: 0.9, basis: 'price-table', final: true });
+    expect(usage.loadTotals('s1'), 'the second save replaced the first').toEqual({ tokens: storedTokens, costUsd: 0.9, basis: 'price-table', final: true });
   });
 
   it('leaves out the cost and the basis when the session has none', () => {
     const usage = store();
     usage.saveTotals('s1', { tokens, final: false }, '2026-11-21T08:00:00Z');
-    expect(usage.loadTotals('s1'), 'tokens only').toEqual({ final: false });
+    expect(usage.loadTotals('s1'), 'tokens only').toEqual({ tokens: storedTokens, final: false });
   });
 
   it('answers undefined for a session never saved', () => {
     expect(store().loadTotals('missing'), 'unknown session').toBeUndefined();
   });
+});
+
+it('clamps invalid aggregate counts before SQLite writes', () => {
+  const usage = store();
+  expect(() => usage.saveTotals('s', { tokens: { ...tokens, input: -3, output: 1e18 }, final: false }, 't'), 'counts fit the schema').not.toThrow();
+  expect(usage.loadTotals('s'), 'row persisted').toEqual({ tokens: { ...storedTokens, input: 0, output: Number.MAX_SAFE_INTEGER }, final: false });
+});
+
+it('loads a row with more tokens than a number can hold', () => {
+  const db = openStore(':memory:');
+  db.exec('CREATE TABLE tree_nodes (id TEXT PRIMARY KEY)');
+  new SqliteAgentStore(db, () => ({ projectDir: '/work', folderId: 'f1' }));
+  db.exec("INSERT INTO usage_totals (session_id, input_tokens, updated_at) VALUES ('s', 9223372036854775807, 't')");
+  expect(new SqliteUsageStore(db).loadTotals('s')?.tokens.input, 'the count is cut to the largest safe number').toBe(Number.MAX_SAFE_INTEGER);
 });

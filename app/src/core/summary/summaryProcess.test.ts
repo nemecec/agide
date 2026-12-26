@@ -112,3 +112,42 @@ describe('hostToolsProcess', () => {
     expect(Date.now() - started, 'well before the program would have ended').toBeLessThan(10_000);
   });
 });
+
+it('escalates for a child that ignores TERM and settles after it ends', async () => {
+  const hanging = standIn('ignores-term', "trap '' TERM\nwhile :; do :; done");
+  const inputFile = join(root, 'ignore-input');
+  writeFileSync(inputFile, 'x');
+  const started = Date.now();
+  await expect(hostToolsProcess(() => hanging)(call(inputFile, { timeoutMs: 500 })), 'timeout remains a timeout after forced termination').rejects.toMatchObject({ killed: true });
+  expect(Date.now() - started, 'the graceful interval elapsed').toBeGreaterThanOrEqual(2400);
+  expect(Date.now() - started, 'forced termination releases the caller').toBeLessThan(8000);
+});
+
+it('reports timeout even when TERM makes the child exit successfully', async () => {
+  const child = standIn('term-zero', "trap 'exit 0' TERM\nwhile :; do :; done");
+  const inputFile = join(root, 'zero-input');
+  writeFileSync(inputFile, 'x');
+  await expect(hostToolsProcess(() => child)(call(inputFile, { timeoutMs: 500 })), 'success after the deadline is a timeout').rejects.toMatchObject({ killed: true });
+});
+
+it.each(['timeout', 'abort', 'error'] as const)('settles a wrapper with inherited output on %s', async reason => {
+  const wrapper = standIn(`wrapper-${reason}`, `cat > /dev/null\n/bin/sleep 8 &\n${reason === 'error' ? 'exit 3' : 'wait'}`);
+  const inputFile = join(root, `wrapper-input-${reason}`);
+  writeFileSync(inputFile, 'x');
+  const controller = new AbortController();
+  const timer = reason === 'abort' ? setTimeout(() => controller.abort(), 500) : undefined;
+  const started = Date.now();
+  try {
+    await expect(hostToolsProcess(() => wrapper)(call(inputFile, { timeoutMs: 500, signal: controller.signal })), 'wrapper failure settles').rejects.toBeInstanceOf(Error);
+    expect(Date.now() - started, 'inherited pipes do not hold the caller until the descendant exits').toBeLessThan(4000);
+  } finally { clearTimeout(timer); }
+});
+
+it('escalates output overflow even when TERM is ignored', async () => {
+  const child = standIn('overflow-term', "trap '' TERM\nprintf 'overflow'\nwhile :; do :; done");
+  const inputFile = join(root, 'overflow-input');
+  writeFileSync(inputFile, 'x');
+  const started = Date.now();
+  await expect(hostToolsProcess(() => child)(call(inputFile, { outputLimit: 2 })), 'overflow retains its error through escalation').rejects.toMatchObject({ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' });
+  expect(Date.now() - started, 'overflow has the same termination bound').toBeLessThan(5000);
+});

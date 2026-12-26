@@ -32,9 +32,13 @@ export interface SummaryOutcome {
   readonly model: string;
   readonly generatedAt: string;
   readonly transcriptBytes: number;
+  /** The turns counted when the transcript was read: a turn that ends later is not in the summary. */
+  readonly turns: number;
 }
 
 export interface SummarizerOptions {
+  /** The finished turns of a session, read together with its transcript. */
+  readonly turns?: (sessionId: string) => number;
   readonly run?: SummaryProcess;
   /** The environment of a run, read at each run so a changed profile applies at once. */
   readonly env: () => Record<string, string>;
@@ -76,7 +80,7 @@ export class ClaudeSessionSummarizer implements SessionSummarizer {
 
   constructor(private readonly options: SummarizerOptions) {}
 
-  /** Stops the runs that go on (the app quits or the module stops); their directories are removed as each run ends. */
+  /** Stops the runs that go on (the app quits or the module stops); their directories are removed at once. */
   dispose(): void {
     this.stopped.abort();
   }
@@ -108,6 +112,7 @@ export class ClaudeSessionSummarizer implements SessionSummarizer {
 
   private async runOnce(request: SummaryRequest): Promise<SummaryOutcome> {
     if (this.stopped.signal.aborted) throw new SummaryError('failed', CANCELLED);
+    const turns = this.options.turns?.(request.sessionId) ?? 0;
     const input = this.input(request);
     if (input.text === '') throw new SummaryError('no_input', 'The session has no text to summarize yet.');
     this.countRun();
@@ -129,7 +134,7 @@ export class ClaudeSessionSummarizer implements SessionSummarizer {
     const result = cliResultOf(stdout);
     const summary = result.kind === 'text' ? summaryTextOf(result.text) : '';
     if (summary === '') throw new SummaryError('failed', result.kind === 'text' ? 'The model returned no text.' : RESULT_REASONS[result.kind]);
-    return { summary, model: SUMMARY_MODEL, generatedAt: this.now().toISOString(), transcriptBytes: input.transcriptBytes };
+    return { summary, model: SUMMARY_MODEL, generatedAt: this.now().toISOString(), transcriptBytes: input.transcriptBytes, turns };
   }
 
   private input(request: SummaryRequest) {

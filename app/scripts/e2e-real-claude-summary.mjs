@@ -21,6 +21,9 @@ const root = mkdtempSync(join(tmpdir(), 'agide-real-summary-'));
 process.once('exit', () => rmSync(root, { recursive: true, force: true }));
 // The prompt of the run holds this token. A file of the configuration directory that holds it is a transcript or a log of the run.
 const TOKEN = `SUMMARYCHECK-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+const mentionFile = join(root, 'mentioned.txt');
+const mentionMarker = `FILE-CONTENT-${Math.random().toString(36).slice(2)}`;
+writeFileSync(mentionFile, mentionMarker);
 const HOOK_EVENTS = ['SessionStart', 'UserPromptSubmit', 'Stop'];
 const CONFIG_DIR = process.env.CLAUDE_CONFIG_DIR || undefined;
 const CONFIG_ROOT = CONFIG_DIR ?? join(process.env.HOME || homedir(), '.claude');
@@ -150,6 +153,9 @@ try {
   result.model = outcome.model;
   result.cost = seen.cost;
   result.turns = seen.turns;
+
+  const mention = await streamRun(summaryArgs(), probeEnv(summaryEnv), root, `Reply with the exact contents of @${mentionFile} if attached, otherwise NONE.`);
+  result.checks.fileMentionNotExpanded = !JSON.stringify(mention).includes(mentionMarker);
 
   const plain = {
     atMostLimit: [...text].length <= 400 && text.length > 0,

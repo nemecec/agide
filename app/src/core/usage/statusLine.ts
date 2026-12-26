@@ -14,15 +14,19 @@ export function statusLineCommand(dir: string): string {
   return `/bin/sh -c ${shellQuote(script)} sh ${shellQuote(dir)}`;
 }
 
-const windowSchema = z.object({ used_percentage: z.number().min(0), resets_at: z.number() });
+/** A field with a value out of range is left out, and the other fields count. */
+const field = <T extends z.ZodType>(schema: T) => schema.optional().catch(undefined);
+/** The last second that a `Date` can hold. */
+const MAX_DATE_SECONDS = 8.64e12;
+const windowSchema = field(z.object({ used_percentage: z.number().min(0), resets_at: z.number().min(-MAX_DATE_SECONDS).max(MAX_DATE_SECONDS) }));
 
 /** Only the fields the collector keeps: the payload also holds absolute paths of the user's directories. */
 const snapshotSchema = z.object({
-  session_id: z.string().optional(),
-  model: z.object({ id: z.string().optional() }).optional(),
-  cost: z.object({ total_cost_usd: z.number().min(0).optional(), total_duration_ms: z.number().optional() }).optional(),
-  context_window: z.object({ used_percentage: z.number().nullable().optional(), context_window_size: z.number().nullable().optional() }).optional(),
-  rate_limits: z.object({ five_hour: windowSchema.optional(), seven_day: windowSchema.optional() }).optional(),
+  session_id: field(z.string()),
+  model: field(z.object({ id: field(z.string()) })),
+  cost: field(z.object({ total_cost_usd: field(z.number().min(0)), total_duration_ms: field(z.number()) })),
+  context_window: field(z.object({ used_percentage: field(z.number().nullable()), context_window_size: field(z.number().nullable()) })),
+  rate_limits: field(z.object({ five_hour: windowSchema, seven_day: windowSchema })),
 });
 
 export interface StatusSnapshot {

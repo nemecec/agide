@@ -172,3 +172,14 @@ describe('SummarizeSessionButton', () => {
     expect(byId('summarize-session')?.textContent, 'ready again').toBe('Summarize');
   });
 });
+
+it('updates the visible age without another summary event', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+  try {
+    await mount(view({ generatedAt: new Date().toISOString() }));
+    await act(async () => byId('session-summary-button')?.focus());
+    expect(document.querySelector('.ui-tooltip')?.textContent, 'fresh age').toContain('just now');
+    await act(async () => { await vi.advanceTimersByTimeAsync(3 * 60 * 60_000); });
+    expect(document.querySelector('.ui-tooltip')?.textContent, 'visible clock advances').toContain('3 hours ago');
+  } finally { vi.useRealTimers(); }
+});

@@ -1,3 +1,4 @@
+import { finishNewSession } from '../dialogs/newSession';
 // @vitest-environment jsdom
 import { act, createElement, Fragment } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -19,6 +20,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
 });
 afterEach(async () => {
+  finishNewSession({ error: '' });
   closeDialog();
   await rendered?.unmount();
   rendered = undefined;
@@ -843,7 +845,7 @@ describe('the keyboard after a dialog that the bar opened', () => {
     await mountWithDialogs({ quickbar_resolve: local });
     const button = await openDialogFromBar();
     expect(document.activeElement, 'the dialog took the keyboard').not.toBe(button);
-    await act(async () => closeDialog());
+    await act(async () => { finishNewSession({ error: '' }); closeDialog(); });
     await advance(10);
     expect(document.querySelector('[data-testid="new-session-dialog"]'), 'the dialog closed').toBeNull();
     expect(document.activeElement, 'back on the button, not on the page body').toBe(button);
@@ -863,7 +865,7 @@ describe('the keyboard after a dialog that the bar opened', () => {
     await advance(1000);
     expect(callsOf('browser_view_focus'), 'nor does the release of the key or the time limit give it to the view').toEqual([]);
     fake.invoke.mockClear();
-    await act(async () => closeDialog());
+    await act(async () => { finishNewSession({ error: '' }); closeDialog(); });
     await advance(10);
     const order = fake.invoke.mock.calls.map(([id]) => id).filter((id) => id === 'browser_views_resume' || id === 'browser_view_focus');
     expect(order, 'the views resume, then the view takes the keyboard').toEqual(['browser_views_resume', 'browser_view_focus']);
@@ -882,7 +884,7 @@ describe('the keyboard after a dialog that the bar opened', () => {
     await settle();
     await advance(10);
     hold = true;
-    await act(async () => closeDialog());
+    await act(async () => { finishNewSession({ error: '' }); closeDialog(); });
     await advance(10);
     expect(resumes, 'the views are on their way back').toHaveLength(1);
     pressTerminal();
@@ -896,7 +898,7 @@ describe('the keyboard after a dialog that the bar opened', () => {
     await mountWithDialogs({ quickbar_resolve: local });
     await openDialogFromBar();
     fake.invoke.mockClear();
-    await act(async () => closeDialog());
+    await act(async () => { finishNewSession({ error: '' }); closeDialog(); });
     await advance(10);
     expect(callsOf('browser_view_focus'), 'no tab, no view focus').toEqual([]);
   });
@@ -966,7 +968,7 @@ describe('the host', () => {
     await settle();
     expect(bar(), 'no bar over the dialog').toBeNull();
     expect(event.defaultPrevented, 'the key is left to the dialog').toBe(false);
-    await act(async () => closeDialog());
+    await act(async () => { finishNewSession({ error: '' }); closeDialog(); });
     chord();
     await settle();
     expect(bar(), 'the bar opens when no dialog shows').not.toBeNull();
@@ -1090,4 +1092,64 @@ it.each([true, false])('shows the assistant hint only when offered, with model h
   fake.respond('assistant_state', { offered: true, status: 'off' });
   await act(async () => fake.emit({ type: 'assistant.changed' } as never));
   expect(status().textContent, 'offered assistant keeps its hint while off').toContain('Start with > to ask the assistant.');
+});
+
+it.each([false, true])('focuses a new session from the bar (browser opener: %s)', async browser => {
+  await mount({ quickbar_resolve: (input: { requestId: string }) => proposed(input.requestId, proposalOf({ kind: 'dialog', dialog: { kind: 'new-session', folderId: 'f1' } })) });
+  if (browser) act(() => fake.emit({ type: 'quickbar.open', leafId: 'tab-a' })); else chord();
+  await settle();
+  await typeText('new session');
+  await advance(250);
+  pressEnter();
+  await settle();
+  await act(async () => { finishNewSession({ leafId: 'new-terminal' }); closeDialog(); });
+  await settle();
+  expect(callsOf('ui_focus_node'), 'the created terminal is shown').toEqual([{ nodeId: 'new-terminal' }]);
+  expect(callsOf('browser_view_focus'), 'the browser cannot take back the keyboard').toEqual([]);
+});
+it('returns to the browser on new-session cancellation', async () => {
+  await mount({ quickbar_resolve: (input: { requestId: string }) => proposed(input.requestId, proposalOf({ kind: 'dialog', dialog: { kind: 'new-session', folderId: 'f1' } })) });
+  act(() => fake.emit({ type: 'quickbar.open', leafId: 'tab-a' }));
+  await settle(); await typeText('new session'); await advance(250); pressEnter(); await settle();
+  await act(async () => { finishNewSession({ error: '' }); closeDialog(); });
+  await settle();
+  expect(callsOf('ui_focus_node'), 'cancel creates no terminal focus').toEqual([]);
+  expect(callsOf('browser_view_focus'), 'cancel restores the browser').toEqual([{ leafId: 'tab-a' }]);
+});
+it('keeps the bar open when Escape ends composition', async () => {
+  await mount(); chord(); await settle();
+  press({ key: 'Escape', isComposing: true }, field()); await settle();
+  expect(bar(), 'composition Escape does not close the bar').not.toBeNull();
+});
+
+it('returns to the browser after a replacement dialog closes', async () => {
+  await mount({ quickbar_resolve: (input: { requestId: string }) => proposed(input.requestId, proposalOf({ kind: 'dialog', dialog: { kind: 'new-session', folderId: 'f1' } })) });
+  act(() => fake.emit({ type: 'quickbar.open', leafId: 'tab-a' }));
+  await settle(); await typeText('new session'); await advance(250); pressEnter(); release(); await settle();
+  act(() => openDialog({ kind: 'new-swarm', parentFolderId: null }));
+  await settle();
+  act(() => closeDialog());
+  await settle();
+  expect(callsOf('browser_view_focus'), 'replacement closure restores its browser opener').toEqual([{ leafId: 'tab-a' }]);
+  fake.invoke.mockClear();
+  act(() => { openDialog({ kind: 'new-session', folderId: 'f1' }); finishNewSession({ error: '' }); });
+  await settle();
+  expect(callsOf('browser_view_focus'), 'late cancellation cannot steal focus from another dialog').toEqual([]);
+});
+
+it('keeps typing in a note while opening the new terminal', async () => {
+  let complete!: (value: unknown) => void;
+  await mount({ ui_focus_node: () => new Promise(resolve => { complete = resolve; }), quickbar_resolve: (input: { requestId: string }) => proposed(input.requestId, proposalOf({ kind: 'dialog', dialog: { kind: 'new-session', folderId: 'f1' } })) });
+  const unwatch = watchKeyboard();
+  try {
+    chord(); await settle(); await typeText('new session'); await advance(250); pressEnter(); release(); await settle();
+    await act(async () => { finishNewSession({ leafId: 'terminal' }); closeDialog(); });
+    const note = pressTerminal();
+    act(() => fake.emit({ type: 'ui.focus_node', nodeId: 'terminal' }));
+    const focus = vi.fn();
+    takeKeyboard(keyboardAtOpening('terminal'), focus);
+    expect(focus, 'opening does not take the keyboard from later typing').not.toHaveBeenCalled();
+    expect(document.activeElement, 'the note retains focus').toBe(note);
+    await act(async () => complete({}));
+  } finally { unwatch(); }
 });

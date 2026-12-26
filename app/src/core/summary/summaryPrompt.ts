@@ -1,3 +1,4 @@
+import { NO_MENTIONS } from './summaryEnv';
 import { randomBytes } from 'node:crypto';
 import { SUMMARY_MAX_CHARS } from './types';
 
@@ -16,7 +17,7 @@ export function summaryArgs(): string[] {
     '--tools', '',
     '--no-session-persistence',
     // The run is no session of a profile, so the profile's `coord.cliCrossSession` does not apply: it always refuses the messages of other sessions.
-    '--settings', '{"disableAllHooks":true,"crossSessionInbound":"refuse"}',
+    '--settings', JSON.stringify({ disableAllHooks: true, crossSessionInbound: 'refuse', env: NO_MENTIONS }),
     '--output-format', 'json',
   ];
 }

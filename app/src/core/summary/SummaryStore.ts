@@ -66,17 +66,16 @@ export class SummaryStore {
       .run(sessionId, bytes ?? null, at);
   }
 
-  /** Stores a summary with the counters of the moment it was made: the turns counted so far and the size of the transcript it read. */
-  save(sessionId: string, summary: string, model: string, generatedAt: string, transcriptBytes: number): SessionSummaryView {
-    const { turns } = this.counters(sessionId);
+  /** Stores a summary with the counters of the moment its transcript was read, so what the session did during the run counts towards staleness. */
+  save(sessionId: string, summary: string, model: string, generatedAt: string, at: { readonly turns: number; readonly transcriptBytes: number }): SessionSummaryView {
     this.db
       .prepare(
         `INSERT INTO session_summaries (session_id, summary, generated_at, model, turns_at, transcript_bytes_at) VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(session_id) DO UPDATE SET summary = excluded.summary, generated_at = excluded.generated_at, model = excluded.model,
            turns_at = excluded.turns_at, transcript_bytes_at = excluded.transcript_bytes_at`,
       )
-      .run(sessionId, summary, generatedAt, model, turns, transcriptBytes);
-    return { sessionId, summary, model, generatedAt, stale: false };
+      .run(sessionId, summary, generatedAt, model, at.turns, at.transcriptBytes);
+    return { sessionId, summary, model, generatedAt, stale: isStale({ turns: at.turns, bytes: at.transcriptBytes }, this.counters(sessionId)) };
   }
 
   /** Forgets the summary and the counters of a session that no longer exists. */

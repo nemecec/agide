@@ -147,8 +147,9 @@ const TEMPORARY_NAME = /^tmp-[a-f0-9]{24}$/;
 const COPY_NAME = /^(?:[A-Za-z0-9_-]{1,128}|(?:key|agent)~[a-f0-9]+|long~[a-f0-9]{64}|session~main|wf:[A-Za-z0-9_-]{1,128}:[0-9]+)\.jsonl\.gz$/;
 
 /** Copies from the checked descriptor and publishes the completed gzip through its held directory. Only the way to `root` may lead through links. */
-export async function archiveTranscript(source: string | OpenedTranscript, destination: string, root?: string): Promise<void> {
+export async function archiveTranscript(source: string | OpenedTranscript, destination: string, root?: string, signal?: AbortSignal): Promise<void> {
   const fd = typeof source === 'string' ? openRegularFile(source) : source.fd;
+  let held = true;
   try {
     const size = fstatSync(fd).size;
     if (size > ARCHIVE_LIMIT_BYTES) throw new Error('Transcript exceeds copy limit.');
@@ -157,15 +158,17 @@ export async function archiveTranscript(source: string | OpenedTranscript, desti
     copying.add(temporary);
     try {
       const output = openIn(directory, temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
-      const input = size ? createReadStream('', { fd, autoClose: false, start: 0, end: size - 1 }) : Readable.from([]);
-      await pipeline(input, createGzip(), createWriteStream('', { fd: output }));
+      const input = size ? createReadStream('', { fd, start: 0, end: size - 1 }) : Readable.from([]);
+      if (size) held = false;
+      await pipeline(input, createGzip(), createWriteStream('', { fd: output }), { signal });
+      signal?.throwIfAborted();
       renameSync(join(directory.path, temporary), join(directory.path, basename(destination)));
     } finally {
       try { unlinkSync(join(directory.path, temporary)); } catch { /* The completed copy has its final name. */ }
       copying.delete(temporary);
       closeSync(directory.fd);
     }
-  } finally { closeSync(fd); }
+  } finally { if (held) closeSync(fd); }
 }
 
 /**
@@ -232,4 +235,19 @@ export function transcriptMetaFinished(transcriptPath: string, roots?: readonly 
   } catch {
     return false;
   }
+}
+
+/** Removes only named copies under the app archive, through held directories. */
+export function removeTranscriptCopies(archive: string, sessionId: string, agentKey: string): void {
+  let root: HeldDirectory | undefined;
+  let directory: HeldDirectory | undefined;
+  try {
+    root = openDirectory(resolve(archive), false, dirname(resolve(archive)));
+    directory = openChild(root, encodeURIComponent(sessionId).replace(/\./g, '%2E'));
+    for (const name of transcriptCopyNames(agentKey)) {
+      const path = join(directory.path, name);
+      try { if (lstatSync(path).isFile()) unlinkSync(path); } catch { /* Missing copies need no removal. */ }
+    }
+  } catch { /* Missing or linked archive directories are left alone. */ }
+  finally { if (directory) closeSync(directory.fd); if (root) closeSync(root.fd); }
 }

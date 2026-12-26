@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, symlinkSync, appendFileSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -145,11 +145,13 @@ describe('AgentsController over session hooks', () => {
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'status.snapshot'), JSON.stringify({ cost: { total_cost_usd: 0.4 } }));
     controller.handleSession({ type: 'session.created', session: { ...info, status: 'exited' } });
+    writeFileSync(join(dir, 'status.snapshot'), JSON.stringify({ cost: { total_cost_usd: 0.45 } }));
     controller.tick();
-    expect(usage.sessionTotals(info.id)?.costUsd).toBeUndefined();
+    expect(usage.sessionTotals(info.id)?.costUsd, 'a snapshot written before the resume is not read').toBeUndefined();
     controller.handleSession({ type: 'session.status_changed', previous: 'exited', session: { ...info, status: 'starting' } });
+    writeFileSync(join(dir, 'status.snapshot'), JSON.stringify({ cost: { total_cost_usd: 0.5 } }));
     controller.tick();
-    expect(usage.sessionTotals(info.id)?.costUsd).toBe(0.4);
+    expect(usage.sessionTotals(info.id)?.costUsd, 'only a fresh post-resume snapshot counts').toBe(0.5);
   });
 
   it('reads the status snapshot of a launched session into the session cost and plan', () => {
@@ -285,3 +287,43 @@ it('repairs and completes agents through a linked configuration directory', () =
   hook('SubagentStop', { agent_id: 'a3', agent_transcript_path: join(subagents, 'agent-a3.jsonl') });
   expect(store.get({ sessionId: 's1', agentKey: 'a3' })?.outcome).toBe('stopped');
 });
+it('stops polling failed launches while preserving the explicit exit final read', () => {
+  const { controller, usage, hook, transcript } = setup();
+  hook('SessionStart', {});
+  writeFileSync(transcript, line('final', 9) + '\n');
+  controller.handleSession({ type: 'session.status_changed', session: { ...session('s1'), status: 'exited' }, previous: 'idle' } as SessionEvent);
+  controller.handleSession({ type: 'session.exited', session: { ...session('s1'), status: 'exited' }, exitCode: 0 } as SessionEvent);
+  expect(usage.sessionTotals('s1')?.tokens.input, 'final read occurs before watcher removal').toBe(9);
+  const failed = new AgentsController({ store: new InMemoryAgentStore(), usage, now: Date.now, eventsDirOf: () => '/missing', maxAppStarted: () => 4, runs: () => false });
+  failed.handleSession({ type: 'session.hook', sessionId: 'failed', hookEvent: 'SessionStart', payload: { transcript_path: transcript } } as SessionEvent);
+  failed.tick();
+  expect(usage.sessionTotals('failed'), 'failed launch is not polled').toBeUndefined();
+});
+
+it.each(['new', 'same folder', 'other folder', 'fork', 'late hook', 'changed path', 'crash'] as const)(
+  'attributes exit cost across the %s launch order', kind => {
+    const { controller, usage, transcript } = setup();
+    const cost = (value: number) => JSON.stringify({ type: 'cost-state', totalCostUSD: value }) + '\n';
+    const event = (id: string, path: string) => controller.handleSession({ type: 'session.hook', sessionId: id, hookEvent: 'SessionStart', payload: { transcript_path: path } } as SessionEvent);
+    const resumed = ['same folder', 'other folder', 'fork', 'crash'].includes(kind);
+    if (resumed) {
+      controller.prepareProcess('s1', [transcript]);
+      writeFileSync(transcript, cost(1)); event('s1', transcript);
+      if (kind !== 'crash') controller.handleSession({ type: 'session.exited', session: { ...session('s1'), status: 'exited' }, exitCode: 0 } as SessionEvent);
+    }
+    let path = transcript;
+    const id = kind === 'fork' ? 's2' : 's1';
+    if (kind === 'other folder' || kind === 'fork') {
+      const folder = join(root!, 'projects', 'next'); mkdirSync(folder);
+      path = join(folder, id + '.jsonl'); copyFileSync(transcript, path);
+    }
+    const known = kind === 'late hook' || kind === 'changed path' ? [] : [path];
+    controller.prepareProcess(id, known);
+    if (resumed && kind !== 'fork') controller.handleSession({ type: 'session.status_changed', previous: 'exited', session: { ...session(id), status: 'starting' } });
+    if (kind === 'changed path') event(id, transcript + '.missing');
+    appendFileSync(path, cost(2));
+    if (kind !== 'same folder' && kind !== 'other folder') event(id, path);
+    controller.handleSession({ type: 'session.exited', session: { ...session(id), status: 'exited' }, exitCode: 0 } as SessionEvent);
+    expect(usage.sessionTotals(id), 'the current cumulative cost counts once').toMatchObject({ costUsd: 2, final: true });
+  },
+);

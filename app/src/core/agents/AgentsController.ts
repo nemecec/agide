@@ -23,6 +23,8 @@ export interface AgentsControllerDeps {
   readonly onSessionExited?: (sessionId: SessionId, transcriptPath: string | undefined) => void;
   /** The launch path of a known session; a stream-json session is read through the stream adapter only. */
   readonly launchPathOf?: (sessionId: SessionId) => LaunchPath | undefined;
+  /** Whether the session has a process or a launch; absent: every watched session does. */
+  readonly runs?: (sessionId: SessionId) => boolean;
   readonly debug?: (message: string) => void;
 }
 
@@ -36,6 +38,7 @@ export type AppStartedResult = { readonly ok: true } | { readonly ok: false; rea
 export class AgentsController {
   readonly hooks = new HookNormaliser();
   private readonly watchers = new Map<SessionId, SessionWatcher>();
+  private readonly prepared = new Set<SessionId>();
   private readonly streams = new Map<SessionId, StreamNormaliser>();
   private readonly transcripts = new Map<SessionId, string>();
 
@@ -65,7 +68,7 @@ export class AgentsController {
         return;
       case 'session.status_changed':
         // A resumed session starts a new process; its hook directory is new.
-        if (event.previous === 'exited') this.restartWatcher(event.session.id);
+        if (event.previous === 'exited' && !this.prepared.delete(event.session.id)) this.restartWatcher(event.session.id);
         return;
       case 'session.hook':
         this.onHook(event.sessionId, event.hookEvent, event.payload);
@@ -74,9 +77,11 @@ export class AgentsController {
         this.onExit(event.session.id);
         return;
       case 'session.closed':
+        this.prepared.delete(event.sessionId);
         this.watchers.delete(event.sessionId);
         this.hooks.forget(event.sessionId);
         this.transcripts.delete(event.sessionId);
+        this.deps.usage.forgetSession(event.sessionId);
         return;
       default:
     }
@@ -103,7 +108,25 @@ export class AgentsController {
 
   /** Polls the watchers of running sessions (status snapshot and appended transcript lines). */
   tick(): void {
-    for (const watcher of this.watchers.values()) watcher.poll();
+    for (const [sessionId, watcher] of this.watchers) {
+      // A launch that failed ends without an exit.
+      if (this.deps.runs?.(sessionId) === false) {
+        this.watchers.delete(sessionId);
+        continue;
+      }
+      try {
+        watcher.poll();
+      } catch (error) {
+        console.error(`agents: the usage of session ${sessionId} could not be read`, error);
+      }
+    }
+  }
+
+  finish(deadline: number): void {
+    for (const [sessionId, watcher] of this.watchers) {
+      if (performance.now() >= deadline) break;
+      try { watcher.finish(deadline); } catch (error) { console.error(`agents: final read failed for ${sessionId}`, error); }
+    }
   }
 
   transcriptOf(sessionId: SessionId): string | undefined {
@@ -152,12 +175,23 @@ export class AgentsController {
     this.streams.delete(sessionId);
   }
 
-  private watcher(sessionId: SessionId): SessionWatcher {
+  /** `forkOf` is the transcript of the parent when this launch makes the session as a fork. */
+  prepareProcess(sessionId: SessionId, paths: readonly string[], forkOf?: string): void {
+    this.watchers.delete(sessionId);
+    this.watcher(sessionId, paths, forkOf);
+    this.prepared.add(sessionId);
+  }
+
+  private watcher(sessionId: SessionId, paths?: readonly string[], forkOf?: string): SessionWatcher {
     let watcher = this.watchers.get(sessionId);
     if (!watcher) {
-      watcher = new SessionWatcher({ transcriptRoots: this.deps.transcriptRoots && (() => this.deps.transcriptRoots!(sessionId)), sessionId, eventsDir: this.deps.eventsDirOf(sessionId), now: this.deps.now, onFacts: (facts) => this.apply(facts) });
-      const transcript = this.transcripts.get(sessionId);
-      if (transcript !== undefined) watcher.setTranscript(transcript);
+      const transcript = paths?.at(-1) ?? this.transcripts.get(sessionId);
+      watcher = new SessionWatcher({ initialTranscripts: paths ?? (transcript ? [transcript] : []), forkOf, transcriptRoots: this.deps.transcriptRoots && (() => this.deps.transcriptRoots!(sessionId)), sessionId, eventsDir: this.deps.eventsDirOf(sessionId), now: this.deps.now, onFacts: (facts) => this.apply(facts) });
+      this.deps.usage.beginProcess(sessionId, { savedCost: watcher.savedCost, fork: forkOf !== undefined });
+      if (transcript !== undefined) {
+        this.transcripts.set(sessionId, transcript);
+        watcher.setTranscript(transcript);
+      }
       this.watchers.set(sessionId, watcher);
     }
     return watcher;
@@ -197,6 +231,7 @@ export class AgentsController {
   }
 
   private onExit(sessionId: SessionId): void {
+    this.prepared.delete(sessionId);
     const watcher = this.watcher(sessionId);
     watcher.finish();
     const facts = this.hooks.exited(sessionId, this.iso(), (agentId) => watcher.agentFinished(agentId));
