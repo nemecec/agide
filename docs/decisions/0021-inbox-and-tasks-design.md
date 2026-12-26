@@ -4,6 +4,7 @@ Status: accepted (2026-11-26, confirmed by the user with the amendments of 0024,
 Date: 2026-11-17
 Proposed by: spike agents; confirmed by the user on 2026-11-26 (0043)
 Inputs: 0003, 0004, 0006, 0009, 0010, 0011, 0012, 0013, 0014, 0015 (R20), 0016 (R21), 0017 (R22), 0018 (R23), 0019 (R24); `probes/RESULTS.md`, `notes/probes-m2.md`, `probes/out/p11_*` to `p15_*`, the Claude Code hooks, MCP and environment variable references, `notes/probes.md`, `notes/probes-stage2.md`, `notes/swarm-visibility.md`; the milestone 1 code in `app/src/core/store`, `app/src/core/session` and `app/src/core/surfaces`
+Proposed amendments: 0055 sections 4 and 10 extend `review` to service review requests (section 1), separate source notification throttles (section 8) and fix service notification titles (section 10); 0056 uses these shared rules.
 
 ## Context
 

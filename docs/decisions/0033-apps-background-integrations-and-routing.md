@@ -6,6 +6,7 @@ Decided by: Neeme (idea and answers); the design direction is an agent proposal
 Adds: R26 apps and routing (weight 2 proposed)
 Extends: 0016 (inbox), 0020 (blocks), 0011 (collaboration tooling)
 Amends: 0001 (Jira tokens)
+Proposed amendments: 0055 and 0056 narrow lossless catch-up to bounded observations with stated omissions (section 3), use existing task and label references and defer Triage (section 5), and use built-in main-process modules with settings approval and defer the durable activity log (section 9).
 
 ## Context
 
