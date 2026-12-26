@@ -1,3 +1,4 @@
+import { hookApprovalAnswerInput } from '../hookCommands';
 import { describe, expect, it, vi } from 'vitest';
 import { CommandError } from '../../commands/types';
 import type { CommandContext } from '../../commands/types';
@@ -38,6 +39,7 @@ describe('hook_approval_answer', () => {
     ['not_found', 'not_found'],
     ['not_waiting', 'refused'],
     ['invalid', 'invalid_input'],
+    ['superseded', 'invalid_input'],
   ] as const)('answers the broker error %s with the command code %s', (code, expected) => {
     const { created } = handlers(() => {
       throw new ApprovalError(code, 'x');
@@ -90,4 +92,19 @@ describe('session_set_mode', () => {
     const { created } = handlers(undefined, () => true);
     expect(() => created.setMode({ sessionId: 'nope', mode: 'plan' }, ctx), 'an unknown session comes first').toThrow(expect.objectContaining({ code: 'not_found' }));
   });
+});
+
+
+it('passes the revision the user read to the broker', () => {
+  const { created, answerSpy } = handlers(); const revision = 'b'.repeat(64);
+  created.approvalAnswer({ itemId: 'i1', behavior: 'allow', revision }, ctx);
+  expect(answerSpy, 'revision passed intact').toHaveBeenLastCalledWith('i1', { behavior: 'allow' }, revision);
+  created.approvalAnswer({ itemId: 'i1', behavior: 'deny' }, ctx);
+  expect(answerSpy, 'missing revision stays undefined').toHaveBeenLastCalledWith('i1', { behavior: 'deny' }, undefined);
+  for (const behavior of ['allow', 'deny']) {
+    expect(hookApprovalAnswerInput.safeParse({ itemId: 'i1', behavior, revision }).success, 'valid card revision').toBe(true);
+    for (const revision of ['', 'b'.repeat(63), 'B'.repeat(64), 1]) expect(hookApprovalAnswerInput.safeParse({ itemId: 'i1', behavior, revision }).success, 'invalid revision').toBe(false);
+  }
+  const stale = handlers(() => { throw new ApprovalError('superseded', 'Read the changed card'); });
+  expect(() => stale.created.approvalAnswer({ itemId: 'i1', behavior: 'allow', revision }, ctx), 'changed card text reaches user').toThrow(expect.objectContaining({ code: 'invalid_input', message: 'Read the changed card' }));
 });

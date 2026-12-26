@@ -599,6 +599,16 @@ describe('TreePane: assistant actions', () => {
     expect((await menu('Preferences')).map(e => e.textContent), 'sealed leaf actions').toEqual(expect.arrayContaining(['Start fresh', 'Turn off', 'Turn off and remove…']));
     expect((await menu('Work')).map(e => e.textContent), 'other folder excludes assistant actions').not.toContain('Start fresh');
   });
+  it('opens Activity from the Assistant folder and reports a layout refusal', async () => {
+    const layout = { schemaVersion: 1, revision: 1, id: 'default', title: 'Default', instances: { main: { type: 'agide/surface-host', version: '^1', configVersion: 1, config: {} } }, arrangement: { tabs: { panes: ['main'], active: 'main' } } };
+    await show(nodes, { assistant_state: assistant, layout_get: { layout, layoutId: 'default', revision: 1 }, layout_apply: {} });
+    expect((await menu('Work')).map(entry => entry.textContent), 'ordinary folder has no Activity').not.toContain('Activity');
+    await choose('Assistant', 'Activity');
+    expect(fake.invoke, 'Activity opens').toHaveBeenCalledWith('layout_apply', expect.objectContaining({ expectedRevision: 1 }));
+    fake.respond('layout_apply', { ok: false, error: { code: 'failed', message: 'Layout changed' } });
+    await choose('Assistant', 'Activity');
+    expect(rendered!.container.querySelector('.tree-error')?.textContent, 'layout failure visible').toContain('Layout changed');
+  });
   it('opens the fresh leaf and shows command refusals', async () => {
     await show(nodes, { assistant_state: assistant, assistant_restart_fresh: { leafId: 'fresh' }, assistant_disable: { ok: false, error: { code: 'refused', message: 'Cannot stop' } } });
     const onOpen = vi.fn();

@@ -150,6 +150,7 @@ export function QuickBarHost() {
     <QuickBar
       state={state}
       modelHelp={modelHelp}
+      onRefuse={(message) => controller.dispatch({ type: 'refuse', message })}
       onType={(text) => controller.dispatch({ type: 'type', text })}
       onEnter={({ repeat }) => controller.dispatch({ type: 'enter', at: performance.now(), repeat })}
       onClose={() => controller.dispatch({ type: 'close' })}

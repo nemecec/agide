@@ -1,3 +1,6 @@
+import type { z } from 'zod';
+import type { assistantLaunchInputSchema } from './schemas';
+import type { AssistantCaller } from './caller';
 import type { ItemKind, Urgency } from '../inbox/types';
 import type { LaunchPath, PermissionMode, SessionId, SessionStatus } from '../session/types';
 import type { NodeId, TitleSource } from '../tree/types';
@@ -163,3 +166,78 @@ export interface AssistantPreferences {
 export type AssistantEvent =
   | { readonly type: 'assistant.changed'; readonly enabled: boolean; readonly status: AssistantStatus; readonly blocked?: AssistantBlocked }
   | { readonly type: 'assistant.audit_added'; readonly auditId: string };
+
+/** A node id, or `$n`: the folder that operation n of the same batch created, counted from 0. */
+export type OrganiseRef = NodeId | `$${number}`;
+
+export type OrganiseOp =
+  | { readonly op: 'create_folder'; readonly parentId: OrganiseRef | null; readonly title: string; readonly index?: number }
+  | { readonly op: 'move'; readonly nodeId: OrganiseRef; readonly parentId: OrganiseRef | null; readonly index?: number }
+  | { readonly op: 'rename'; readonly nodeId: OrganiseRef; readonly title: string };
+
+/** `failed`: the audit row could not be written, or the tree failed with another error. */
+export type OrganiseCode =
+  | 'not_found' | 'protected' | 'widens_reach' | 'leaves_scope' | 'invalid_title' | 'cycle' | 'parent_not_folder' | 'invalid_reference' | 'failed';
+
+interface OrganiseStep { readonly op: number; readonly nodeId: NodeId; readonly auditId: string }
+
+export type OrganiseResult =
+  | { readonly status: 'done'; readonly results: readonly OrganiseStep[] }
+  | { readonly status: 'stopped'; readonly results: readonly OrganiseStep[]; readonly at: number; readonly code: OrganiseCode; readonly message: string };
+
+export interface NodeState { readonly parentId: NodeId | null; readonly index: number; readonly title: string; readonly titleSource: TitleSource }
+
+/**
+ * `before` is what Undo brings back, `after` the state right after the operation (section 3.12). Undo compares the parent of
+ * `after` for a move, its title and title source for a rename, and all three for a created folder, never its index. A pending row
+ * holds the expected `after`, and the finished row the one read from the tree. The tree makes the id of a new folder, so a pending `create_folder` has none.
+ */
+export type AuditUndo =
+  | { readonly op: 'move' | 'rename'; readonly nodeId: NodeId; readonly before: NodeState; readonly after: NodeState }
+  | { readonly op: 'create_folder'; readonly nodeId?: NodeId; readonly after: NodeState };
+
+export interface AuditEntry {
+  readonly auditId: string;
+  readonly at: string;
+  /** The assistant session that called. */
+  readonly sessionId: SessionId;
+  readonly command: string;
+  /** App text for the Activity view, at most 500 characters. */
+  readonly summary: string;
+  readonly outcome: 'ok' | 'refused' | 'failed' | 'pending';
+  /** A refusal or failure code; `interrupted` for a row that the app found pending at its start. */
+  readonly code?: string;
+  readonly undo?: AuditUndo;
+  /** When an undo of the row began, stored before the tree changes. Without `undoneAt` its end is unknown, and it does not run again. */
+  readonly undoClaimedAt?: string;
+  readonly undoneAt?: string;
+}
+
+/** Whether Undo may be offered: the operation ran, or was interrupted, its node is known, and no undo of it began. */
+export function offersUndo(entry: Pick<AuditEntry, 'outcome' | 'code' | 'undo' | 'undoClaimedAt' | 'undoneAt'>): boolean {
+  if (entry.undo?.nodeId === undefined || entry.undoneAt !== undefined || entry.undoClaimedAt !== undefined) return false;
+  return entry.outcome === 'ok' || (entry.outcome === 'failed' && entry.code === 'interrupted');
+}
+
+/** The table of section 3.4 says where each code comes from. */
+export type LaunchFailureCode =
+  | 'cancelled'
+  | 'assistant_off' | 'parent_refused' | 'mode_above_cap' | 'bypass_refused' | 'unknown_repository' | 'not_approved'
+  | 'invalid_source' | 'source_unreadable' | 'gh_not_signed_in' | 'no_repository' | 'worktree_failed' | 'agent_cap'
+  | 'session_failed' | 'swarm_refused' | 'internal';
+
+/** Ids and codes only. `auditId` is absent when the row could not be written. */
+export type LaunchResult =
+  | { readonly status: 'started'; readonly folderId: NodeId; readonly sessionId?: SessionId; readonly leafId?: NodeId; readonly swarmId?: string; readonly auditId: string }
+  | { readonly status: 'failed'; readonly code: LaunchFailureCode; readonly message: string; readonly auditId?: string };
+
+/** What the field `launch` of the input holds, parsed. */
+export type AssistantLaunchInput = z.output<typeof assistantLaunchInputSchema>['launch'];
+
+/** Starts a task or a swarm for the assistant. It asks for no card approval; the handler of `assistant_launch` does. */
+export type AssistantLaunch = (launch: AssistantLaunchInput, caller: AssistantCaller) => Promise<LaunchResult>;
+
+/** `external` for a title that came from a reader; the default is `assistant`. */
+export type ApplyOrganise = (ops: readonly OrganiseOp[], caller: AssistantCaller, titleSource?: 'assistant' | 'external') => OrganiseResult;
+
+export const NOT_OFFERED_TEXT = 'Not offered yet: checks of Claude in a terminal are open.';

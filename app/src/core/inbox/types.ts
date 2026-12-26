@@ -200,3 +200,13 @@ export interface Schedule {
 }
 
 export type ScheduleRunOutcome = 'fired' | 'caught_up' | 'folded' | 'skipped';
+
+/** What the app writes on the card of a held permission request (0054 section 3.4). */
+export interface AppLine {
+  /** The message of the card; the mapper cuts it with `messageFrom`. */
+  readonly line: string;
+  /** Facts of the app, each whole. */
+  readonly facts: readonly { readonly label: string; readonly value: string }[];
+  /** Words of a model, each whole; the label says who wrote them. */
+  readonly quotes: readonly { readonly label: string; readonly text: string }[];
+}

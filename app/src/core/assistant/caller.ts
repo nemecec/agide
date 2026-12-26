@@ -5,12 +5,14 @@ import type { AssistantRegistry } from './registry';
 
 export type AssistantCaller = Caller & { readonly kind: 'mcp'; readonly toolSet: 'assistant' };
 
-const isAssistantCaller = (caller: Caller): caller is AssistantCaller => caller.kind === 'mcp' && caller.toolSet === 'assistant';
+export const isAssistantCaller = (caller: Caller): caller is AssistantCaller => caller.kind === 'mcp' && caller.toolSet === 'assistant';
+
+export const NOT_THE_ASSISTANT = "only the user's personal assistant can call this";
 
 /** Throws `refused` unless the caller is the profile's assistant: an MCP caller with the tool set `assistant` and its session id. */
 export function requireAssistant(caller: Caller, registry: AssistantRegistry): AssistantCaller {
   if (!isAssistantCaller(caller) || caller.sessionId !== registry.current) {
-    throw new CommandError('refused', "only the user's personal assistant can call this");
+    throw new CommandError('refused', NOT_THE_ASSISTANT);
   }
   return caller;
 }

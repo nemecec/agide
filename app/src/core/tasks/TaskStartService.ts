@@ -83,6 +83,9 @@ interface Plan {
 export class TaskStartService implements TaskStarter {
   /** Agent starts that passed the cap check and have no task row yet. */
   private pendingAgentStarts = 0;
+  private readonly startingFolders = new Set<string>();
+
+  isStartingFolder(folderId: string): boolean { return this.startingFolders.has(folderId); }
 
   private spawnContext: SpawnContext = () => undefined;
 
@@ -127,9 +130,12 @@ export class TaskStartService implements TaskStarter {
 
     const plan = await this.plan(source, input);
     signal?.throwIfAborted();
+    const refusal = caller.kind === 'mcp' ? caller.startRefusal?.() : undefined;
+    if (refusal !== undefined) throw new TaskStartError('not_allowed', refusal);
     if (caller.kind === 'mcp') agent = this.agentContext(caller, { ...input, parentFolderId: parentId! }, 1);
     const titleSource = startTitleSource(source, caller);
     const folder: FolderNode = tree.createFolder({ title: plan.title, titleSource, parentId });
+    this.startingFolders.add(folder.id);
     let worktree: Awaited<ReturnType<GitWorkingDirectoryManager['createWorktree']>> | undefined;
     let openSession: string | undefined;
     try {
@@ -170,7 +176,8 @@ export class TaskStartService implements TaskStarter {
         ...(claudeMd === undefined ? {} : { claudeMd }),
         ...(sourceFile === undefined ? {} : { sourceFile }),
         ...(plan.pr?.isCrossRepository === true ? { crossRepository: true } : {}),
-        ...(agent === undefined ? {} : { starterSessionId: agent.sessionId }),
+        // The assistant takes no messages, so its tasks report to nobody (0054 section 3.4).
+        ...(agent === undefined || (caller.kind === 'mcp' && caller.toolSet === 'assistant') ? {} : { starterSessionId: agent.sessionId }),
       });
 
       signal?.throwIfAborted();
@@ -233,6 +240,8 @@ export class TaskStartService implements TaskStarter {
         await directories.removeWorktree({ ...worktree, repoPath: plan.repoRoot }, { force: true, deleteBranch: true }).catch(() => undefined);
       }
       throw error;
+    } finally {
+      this.startingFolders.delete(folder.id);
     }
   }
 

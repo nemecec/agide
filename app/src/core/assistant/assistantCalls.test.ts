@@ -1,0 +1,84 @@
+import { expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { CommandRegistry } from '../commands/CommandRegistry';
+import { CommandError, inToolSet } from '../commands/types';
+import { notBuiltHandlers } from '../commands/commandTable';
+import { openStore } from '../store';
+import { SqliteTreeService } from '../tree/SqliteTreeService';
+import { SqliteInboxService } from '../inbox/SqliteInboxService';
+import { SqliteTaskStore } from '../inbox/SqliteTaskStore';
+import { ItemContext } from '../inbox/ItemContext';
+import { ViewTracker } from '../inbox/ViewTracker';
+import { registerTaskCommands } from '../inbox/taskCommands';
+import { registerInboxCommands } from '../inbox/inboxCommands';
+import { AssistantRegistry } from './registry';
+import { SqliteAuditStore } from './auditStore';
+import { assistantCalls, ASSISTANT_COMMANDS, ASSISTANT_READS, OWN_FOLDER_COMMANDS, ASSISTANT_CALL_FAILED, registerAssistantCommands } from './commands';
+function rig() {
+  const db = openStore(':memory:'); const tree = new SqliteTreeService(db); const inbox = new SqliteInboxService(db, tree); const views = new ViewTracker(inbox);
+  const folder = tree.createFolder({ title: 'Assistant', titleSource: 'app' }); const other = tree.createFolder({ title: 'Other', titleSource: 'user' });
+  const registry = new AssistantRegistry({ db, tree }); registry.begin('current', folder.id);
+  const audit = new SqliteAuditStore(db); const commands = new CommandRegistry(); const log = vi.fn();
+  registerTaskCommands(commands, { tasks: new SqliteTaskStore(db, tree), tree });
+  registerInboxCommands(commands, { inbox, tree, views, context: new ItemContext(db, tree, { get: () => undefined }) });
+  registerAssistantCommands(commands, notBuiltHandlers(ASSISTANT_COMMANDS));
+  const wrapper = assistantCalls({ registry, tree, audit, log }); commands.setAssistantCalls(wrapper);
+  const caller = { kind: 'mcp', sessionId: 'current', folderId: folder.id, toolSet: 'assistant' } as const;
+  return { db, tree, folder, other, registry, audit, commands, log, caller, wrapper, close() { views.dispose(); inbox.dispose(); db.close(); } };
+}
+it('audits every changing tool before running and spares reads and tools with their own rows', async () => {
+  const r = rig(); try {
+    for (const command of r.commands.list().filter(c => c.mcp && inToolSet(c, 'assistant'))) {
+      const writes = ![...ASSISTANT_READS, 'assistant_launch', 'assistant_organise'].includes(command.id);
+      const before = r.audit.list({ limit: 100 }).length;
+      const registry = new CommandRegistry(); registry.setAssistantCalls(r.wrapper);
+      registry.register({ ...command, input: z.object({}), run: () => {
+        expect(r.audit.list({ limit: 100 }).length, `${command.id} row precedes run`).toBe(before + Number(writes));
+        if (writes) expect(r.audit.list({ limit: 1 })[0]?.outcome, `${command.id} pending during run`).toBe('pending'); return 'done';
+      } });
+      expect(await registry.invoke(command.id, {}, r.caller), `${command.id} result`).toEqual({ ok: true, value: 'done' });
+      expect(r.audit.list({ limit: 100 }).length, `${command.id} row count`).toBe(before + Number(writes));
+      if (writes) expect(r.audit.list({ limit: 1 })[0]?.outcome, `${command.id} finished`).toBe('ok');
+    }
+  } finally { r.close(); }
+});
+it('refuses every own-folder tool before reading or writing from another folder', async () => {
+  const r = rig(); try {
+    for (const id of OWN_FOLDER_COMMANDS) {
+      const run = vi.fn(async () => null);
+      await expect(r.wrapper(id, {}, { ...r.caller, folderId: r.other.id }, run), `${id} refuses another folder`).rejects.toMatchObject({ code: 'refused' });
+      expect(run, `${id} did not run`).not.toHaveBeenCalled();
+    }
+    expect(r.audit.list({ limit: 100 }), 'no refusal rows').toEqual([]);
+  } finally { r.close(); }
+});
+it('fails closed on begin, preserves command errors and hides other errors', async () => {
+  const r = rig(); const run = vi.fn((): unknown => 'ok');
+  r.commands.register({ id: 'future_action', title: 'Future', description: 'Future action', input: z.object({}), ui: {}, mcp: true, toolSets: ['assistant', 'default'], run });
+  try {
+    const begin = vi.spyOn(r.audit, 'begin').mockImplementationOnce(() => { throw new Error('disk'); });
+    expect(await r.commands.invoke('future_action', {}, r.caller), 'begin failure answer').toMatchObject({ error: { code: 'failed', message: ASSISTANT_CALL_FAILED } });
+    expect(run, 'begin failure stops operation').not.toHaveBeenCalled(); begin.mockRestore();
+    for (const [error, outcome, code] of [[new CommandError('failed', 'fixed'), 'failed', 'failed'], [new CommandError('not_found', 'fixed'), 'refused', 'not_found'], [new Error('private'), 'failed', 'failed']] as const) {
+      run.mockImplementationOnce(() => { throw error; });
+      expect(await r.commands.invoke('future_action', {}, r.caller), 'error code and safe text').toMatchObject({ error: { code, message: error instanceof CommandError ? 'fixed' : ASSISTANT_CALL_FAILED } });
+      expect(r.audit.list({ limit: 1 })[0], 'audit failure outcome').toMatchObject({ outcome, code });
+    }
+    expect(r.log, 'the begin, the failed command and the unexpected error are logged, the refusal is not').toHaveBeenCalledTimes(3);
+    expect(await r.commands.invoke('future_action', {}, { ...r.caller, sessionId: 'former' }), 'former session refused').toMatchObject({ error: { code: 'refused' } });
+    const count = r.audit.list({ limit: 100 }).length;
+    for (const caller of [{ kind: 'ui' } as const, { ...r.caller, toolSet: 'default' as const }]) expect(await r.commands.invoke('future_action', {}, caller), 'other callers bypass wrapper').toMatchObject({ ok: true });
+    expect(r.audit.list({ limit: 100 }), 'other callers leave no rows').toHaveLength(count);
+  } finally { r.close(); }
+});
+it('lists tasks of the user and a former assistant and hides sentence ids in the handover', async () => {
+  const r = rig(); try {
+    await r.commands.invoke('task_create', { title: 'User task', folderId: r.folder.id }, { kind: 'ui' });
+    await r.commands.invoke('task_create', { title: 'Former task' }, r.caller);
+    r.registry.begin('next', r.folder.id);
+    const result = await r.commands.invoke('task_list', {}, { ...r.caller, sessionId: 'next' });
+    expect(JSON.stringify(result), 'user task visible').toContain('User task'); expect(JSON.stringify(result), 'former task visible').toContain('Former task');
+    for (const [id, input] of [['task_update', { taskId: 'Sentence chosen by model', state: 'done' }], ['assistant_focus', { nodeId: 'Sentence chosen by model' }]] as const) await r.wrapper(id, input, { ...r.caller, sessionId: 'next' }, async () => null);
+    expect(JSON.stringify(r.audit.handoverRows()), 'sentence ids absent').not.toContain('Sentence chosen');
+  } finally { r.close(); }
+});

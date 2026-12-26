@@ -45,7 +45,7 @@ Findings in the code that this record builds on (paths relative to `app/src`):
 
 ### 2. Behaviour and states
 
-1. Cmd+T opens the bar at the top centre of the window. It has one text field (at most 500 characters) and one status line under it.
+1. Cmd+T opens the bar at the top centre of the window. It has one text field (at most 4,000 characters) and one status line under it.
 2. While the user types, the bar asks for the local rules only (`mode: 'local'`, after 120 ms without a key). A local match shows its preview at once. Nothing is sent to a model while the user types.
 3. Enter with no preview asks for a full resolve (`mode: 'full'`): the local rules, then the model run. Enter with a preview runs the preview. Enter never runs anything that has not been shown as a preview: in the idle, resolving and error states Enter resolves (or does nothing while resolving). An Enter that arrives within 250 ms of a preview appearing, or that is a key repeat (`event.repeat`), is ignored.
 4. Escape closes the bar and cancels a running resolve (`quickbar_cancel`). A press outside the bar does the same. Closing resets the latest `requestId`, so an answer that arrives after the bar closed is dropped.
@@ -54,11 +54,13 @@ Findings in the code that this record builds on (paths relative to `app/src`):
 
 | State | Status line | Enter | Escape |
 |---|---|---|---|
-| `idle` | the hint: "Paste a pull request link or a Jira key, type a command name, or say what to do. Enter asks Claude Haiku." With model help off: "Pull request links, Jira keys and command names only." | full resolve; nothing for empty text | close |
+| `idle` | the hint: "Paste a pull request link or a Jira key, type a command name, or say what to do. Enter asks Claude Haiku. Start with > to ask the assistant." With model help off: "Pull request links, Jira keys and command names only. Start with > to ask the assistant." | full resolve; nothing for empty text | close |
 | `resolving` | "Asking Claude Haiku…" with a spinner and `aria-busy` | nothing | cancel the run and close |
 | `preview` | the preview text, an origin chip ("Local" or "Haiku"), and for a model answer its reason in secondary text | run, after the 250 ms guard | close |
 | `running` | the preview text with a spinner and `aria-busy` | nothing | close; the pending `invoke` goes on and its answer is dropped |
 | `error` | the error's one-line message, and for `no_match` the model's reason | full resolve again | close |
+
+The assistant sentence in either hint appears only when the assistant is offered.
 
 ```mermaid
 flowchart TD
@@ -82,10 +84,11 @@ flowchart TD
 
 ### 3. Local rules
 
-The text is trimmed; control characters (`\p{Cc}`) become spaces. Empty text answers `none` in local mode and `empty` in full mode; text above 500 characters answers `too_long`. The rules run in this order, and the first that matches decides. A text matched by a rule is never sent to the model.
+The `assistant` rule comes first and sees the text as typed. For every other text, the text is trimmed; control characters (`\p{Cc}`) become spaces. Empty text answers `none` in local mode and `empty` in full mode; text above 500 characters answers `too_long`. The rules run in this order, and the first that matches decides. A text matched by a rule is never sent to the model.
 
 | Rule | Pattern | Result |
 |---|---|---|
+| `assistant` | The first character after leading spaces and invisible characters is `>` | The text after it as an `assistant_ask` proposal, or the reason of `askTextRefusal` (0054 section 3.1); empty text answers `none` in local mode |
 | `pull-request` | `parseTaskSource(text).kind === 'pull-request'`: `https://github.com/<owner>/<repo>/pull/<n>` with an optional `/files`, `/commits`, `/checks` or `/changes` and an optional `#…`, or `<owner>/<repo>#<n>`; the whole text must match (`core/tasks/parseSource.ts`) | `task_start` as the New task dialog with `source` the text and the parent folder of section 5 |
 | `jira` | `parseTaskSource(text).kind === 'jira'`: a key `^[A-Z][A-Z0-9_]{1,9}-[0-9]{1,7}$` or `https://<site>.atlassian.net/browse/<key>` | the same, with the Jira source |
 | `command-title` | the text, with runs of white space made one space, a trailing `…` or `...` removed and the case folded with `toLowerCase`, equals the registry `title` of a command of the allow-list, folded the same way | that command with an empty bar input; a command whose bar input has a required field answers `needs_input` with the entry's hint (for example "Switch layout needs the layout: type which one and press Enter.") |
@@ -173,7 +176,7 @@ The local rules go through steps 8 to 11 with their own input, so a local propos
 
 ### 5. Allow-list
 
-The bar proposes only commands of `QUICKBAR_ALLOW_LIST` (`core/quickbar/allowList.ts`). Every entry names the reason the bar may propose it, its action (`invoke`: `api().invoke` with the input; `dialog`: the dialog that the command's menu entry opens), its bar input (the fields a rule or the model may set; a strict zod object), the facts it takes from the current node, and its preview template. Values that come from typed text or from the model and node titles are shown through `summaryTextOf(value, 60)`. The bar's inputs cap titles at 60 characters (`QUICKBAR_TITLE_MAX`), the length the preview shows, so the model cannot propose a title longer than what the user sees; a title also refuses control and format characters, line and paragraph separators and variation selectors, which the preview escapes and counts, so a hidden prefix cannot push the visible part out of the cut; the commands themselves accept 120, and a longer title is typed in the app's own menus.
+The model proposes only commands of `QUICKBAR_ALLOW_LIST` (`core/quickbar/allowList.ts`). `assistant_ask` stands in no allow-list: the `assistant` rule builds its proposal itself, and a model answer naming that command is refused. Every entry names the reason the bar may propose it, its action (`invoke`: `api().invoke` with the input; `dialog`: the dialog that the command's menu entry opens), its bar input (the fields a rule or the model may set; a strict zod object), the facts it takes from the current node, and its preview template. Values that come from typed text or from the model and node titles are shown through `summaryTextOf(value, 60)`. The bar's inputs cap titles at 60 characters (`QUICKBAR_TITLE_MAX`), the length the preview shows, so the model cannot propose a title longer than what the user sees; a title also refuses control and format characters, line and paragraph separators and variation selectors, which the preview escapes and counts, so a hidden prefix cannot push the visible part out of the cut; the commands themselves accept 120, and a longer title is typed in the app's own menus.
 
 | Command | Action | Bar input | From the current node | Preview | Reason |
 |---|---|---|---|---|---|
@@ -239,6 +242,7 @@ renderer/panes/settings/QuickbarSection.tsx
 ```ts
 // core/quickbar/types.ts
 export const QUICKBAR_TEXT_MAX = 500;
+export const QUICKBAR_INPUT_MAX = 4_000;
 export const QUICKBAR_TIMEOUT_MS = 20_000;
 export const QUICKBAR_OUTPUT_MAX_BYTES = 64 * 1024;
 export const QUICKBAR_RESULT_MAX_CHARS = 4_096;
@@ -257,11 +261,11 @@ export type QuickbarAction =
   | { readonly kind: 'invoke'; readonly commandId: string; readonly input: Readonly<Record<string, unknown>> }
   | { readonly kind: 'dialog'; readonly dialog: QuickbarDialog };
 
-export type QuickbarRule = 'pull-request' | 'jira' | 'command-title' | 'command-id';
+export type QuickbarRule = 'pull-request' | 'jira' | 'command-title' | 'command-id' | 'assistant';
 
 export interface QuickbarProposal {
   readonly proposalId: string;            // 'qp_' + UUID
-  readonly commandId: string;             // an id of QUICKBAR_ALLOW_LIST
+  readonly commandId: string;             // an id of QUICKBAR_ALLOW_LIST; assistant_ask for rule assistant
   readonly origin: 'local' | 'model';
   readonly rule?: QuickbarRule;           // origin 'local'
   readonly preview: string;               // app text from the template; values cleaned
@@ -382,7 +386,7 @@ export function hostToolsProcess(binary?: () => string, purpose?: string): Summa
 ```ts
 // core/quickbar/schemas.ts
 export const resolveInput = z.strictObject({
-  text: z.string().max(QUICKBAR_TEXT_MAX * 2),             // the handler trims and answers too_long above QUICKBAR_TEXT_MAX
+  text: z.string().max(QUICKBAR_INPUT_MAX),             // askTextRefusal checks assistant text; other text answers too_long above QUICKBAR_TEXT_MAX
   requestId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
   mode: z.enum(['local', 'full']),
   leafId: z.string().min(1).max(64).optional(),            // the leafId of quickbar.open, if any
@@ -436,9 +440,9 @@ A resolver for agents would turn agent text into command choices and spend the u
 | Part | File | Built from | Notes |
 |---|---|---|---|
 | `QuickBarHost` | `renderer/quickbar/QuickBarHost.tsx`, mounted in `App.tsx` after `DialogHost` | | the capture listener; subscribes to `quickbar.open` behind `shouldOpen`; keeps the `leafId` of the open that showed the bar (undefined for an open by the chord in the renderer, which calls `quickbar_open {}`) and passes it in every `quickbar_resolve`; holds `useViewSuspension(open)` so browser views do not draw over the bar |
-| `QuickBar` | `renderer/quickbar/QuickBar.tsx` | `DialogRoot` and a content of its own on Radix Dialog, `Field` text input, `Chip`, `Hint`, the spinner of `Button` | width `min(560px, calc(100vw - 32px))`, top 12vh as `.ui-dialog`; tokens of 0035 only (`--agide-surface-raised`, `--agide-shadow-3`, `--agide-radius-xl`, `--agide-text-secondary` for the reason); a press outside closes it, unlike a dialog, since the text is short |
-| `quickbarModel` | `renderer/quickbar/quickbarModel.ts` | | reducer over the states of section 2; drops an answer whose `requestId` is not the latest; closing resets the latest `requestId`, so an answer after Escape is dropped; typing while a model run is pending, and closing, call `quickbar_cancel`; Enter does nothing in `running`; the Enter guard |
-| `runProposal` | `renderer/quickbar/runProposal.ts` | | `invoke`: the bar enters `running`, `api().invoke(commandId, input)`, then close, or the error state with `error.message`; `dialog`: `QuickBarHost.openFromBar` closes the bar, focuses the element that had the keyboard before the bar opened, then calls `openDialog(dialog)`, so the dialog records that element as its opener; for a browser opener `browser_view_focus` runs after the dialog closes, and after an invoke that Enter ran the keyboard goes back to a browser tab only once the swallow is released; after an action that Enter ran, the host swallows Enter keydowns until the Enter keyup (section 8 rule 5) |
+| `QuickBar` | `renderer/quickbar/QuickBar.tsx` | `DialogRoot` and a content of its own on Radix Dialog, `Field` text input, `Chip`, `Hint`, the spinner of `Button` | width `min(560px, calc(100vw - 32px))`, top 12vh as `.ui-dialog`; tokens of 0035 only (`--agide-surface-raised`, `--agide-shadow-3`, `--agide-radius-xl`, `--agide-text-secondary` for the reason); a press outside closes it, unlike a dialog, since the text is short; a paste of several lines behind `>` is refused because the field drops line breaks |
+| `quickbarModel` | `renderer/quickbar/quickbarModel.ts` | | reducer over the states of section 2; drops an answer whose `requestId` is not the latest; closing resets the latest `requestId`, so an answer after Escape is dropped; typing while a model run is pending, and closing, call `quickbar_cancel`; Enter does nothing in `running`; the Enter guard; `refuse` keeps the text, shows the paste refusal and cancels a resolve |
+| `runProposal` | `renderer/quickbar/runProposal.ts` | | `invoke` of `assistant_ask` requires a proposal of the local `assistant` rule; `sent: false` shows its reason as a failure. `invoke`: the bar enters `running`, `api().invoke(commandId, input)`, then close, or the error state with `error.message`; `dialog`: `QuickBarHost.openFromBar` closes the bar, focuses the element that had the keyboard before the bar opened, then calls `openDialog(dialog)`, so the dialog records that element as its opener; for a browser opener `browser_view_focus` runs after the dialog closes, and after an invoke that Enter ran the keyboard goes back to a browser tab only once the swallow is released; after an action that Enter ran, the host swallows Enter keydowns until the Enter keyup (section 8 rule 5) |
 | `QuickbarSection` | `renderer/panes/settings/QuickbarSection.tsx`, placed in `renderer/dialogs/SettingsPanel.tsx` after `<ResourcesSection />` (so the adjacent `<IsolationSection />` and `<ExtensionsSection />` lines that mutation entries read stay as they are) | `Switch`, `Hint` | "Use Claude Haiku for free text in the quick bar (Cmd+T)"; the hint says what is sent (section 4.2), that the text may hold whatever is pasted, and that model help is off when the app cannot read the profile's quick bar settings file |
 
 Accessibility: the bar is a modal Radix dialog with `aria-label="Quick command bar"`; the field has `aria-label="Command"` and `aria-describedby` pointing to the status line; the status line is `role="status"` with `aria-live="polite"`, so the preview, an error and "Asking Claude Haiku…" are announced; `aria-busy` while resolving. Text from the model, typed text and node titles are React text children only; no `innerHTML` (the static scan of section 10 checks it). `pnpm check:colours` passes: `quickbar.css` uses tokens only.

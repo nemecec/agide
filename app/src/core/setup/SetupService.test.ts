@@ -128,6 +128,8 @@ describe('the held focus request', () => {
   it('focuses the login leaf once, at the first status call after seeding', async () => {
     const rig = new SetupRig();
     const service = await rig.start();
+    expect(service.folder(), 'recorded setup folder').toBe(rig.tree.children(null)[0]?.id);
+    await flush();
     expect(rig.focused(), 'nothing is focused before the renderer asks').toEqual([]);
     const status = service.status();
     await flush();
@@ -1079,4 +1081,17 @@ describe('the folder of the setup', () => {
     const nodes = [rig.tree.get(folderId!)!, ...rig.tree.children(folderId!)];
     expect(nodes.map((node) => node.titleSource), 'the source of the titles of the folder and its leaves').toEqual(nodes.map(() => 'app'));
   });
+});
+
+
+it('reads only the recorded setup folder, excluding a user folder holding a moved step', async () => {
+  const empty = new SetupRig({ settings: { tools: { mode: 'inherit' } } });
+  expect((await empty.start()).folder(), 'profile without setup').toBeUndefined();
+  const rig = new SetupRig(); const service = await rig.start(); const folder = service.folder()!;
+  const user = rig.tree.createFolder({ title: 'User', titleSource: 'user' });
+  const leaf = rig.tree.children(folder)[0]!;
+  rig.tree.move(leaf.id, { parentId: user.id });
+  expect(service.folder(), 'moved leaf does not change setup identity').toBe(folder);
+  rig.tree.remove(folder);
+  expect(service.folder(), 'removed setup folder is absent').toBeUndefined();
 });

@@ -10,7 +10,7 @@ import { DefaultPolicyBuilder } from '../permissions/policyBuilder';
 function rig(id = 'assistant', transport = 'http') {
   const writeSessionFile = vi.fn(async (name: string) => `/session/${name}`);
   const context = { session: { id, launchPath: 'pty' }, permissionMode: 'default', hookTransport: transport, hookDir: '/hooks', provider: { id: 'local', capabilities: { filesystem: 'host-user', network: 'none', login: 'host-keychain', hookTransports: ['http'], transcripts: 'host-files' } }, writeSessionFile } as unknown as LaunchContext;
-  const deps = { isAssistantSession: (id: string) => id !== 'other', current: () => 'assistant', model: () => 'sonnet' as const, toolIds: () => ['assistant_tree'], handover: () => 'trusted handover', requireGrant: vi.fn(), refused: vi.fn() };
+  const deps = { launchClass: () => 'approve' as import('../permissions/types').OutwardMode, isAssistantSession: (id: string) => id !== 'other', current: () => 'assistant', model: () => 'sonnet' as const, toolIds: () => ['assistant_tree'], handover: () => 'trusted handover', requireGrant: vi.fn(), refused: vi.fn() };
   return { context, deps, writeSessionFile, contributor: new AssistantLaunchContributor(deps) };
 }
 it('contributes nothing for another session', async () => { const r = rig('other'); expect(await r.contributor.contribute(r.context), 'empty contribution').toEqual({}); expect(r.writeSessionFile, 'no file').not.toHaveBeenCalled(); expect(r.deps.requireGrant, 'no grant lookup').not.toHaveBeenCalled(); });
@@ -40,4 +40,13 @@ it('refuses a durable assistant session that is not current', async () => {
   const r = rig('former');
   await expect(r.contributor.contribute(r.context), 'former assistant cannot launch unrestricted').rejects.toThrow('not current');
   expect(r.writeSessionFile, 'refusal precedes file writes').not.toHaveBeenCalled();
+});
+
+it('reads the launch class for each contribution', async () => {
+  const r = rig(); r.deps.toolIds = () => ['assistant_launch'];
+  for (const mode of ['allow', 'notify', 'approve', 'draft', 'deny'] as const) {
+    r.deps.launchClass = () => mode;
+    const result = await r.contributor.contribute(r.context);
+    expect(result.settings?.permissions?.allow, `rules for ${mode}`).toEqual(assistantAllowRules(['assistant_launch'], mode));
+  }
 });

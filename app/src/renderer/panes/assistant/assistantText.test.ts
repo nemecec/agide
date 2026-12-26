@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { DEFAULT_ASSISTANT_SETTINGS, type AssistantBlocked, type AssistantStatus } from '../../../core/assistant/types';
-import { blockedText, statusText } from './assistantText';
+import { blockedText, statusText, resultText } from './assistantText';
 import { plainText } from '../review/plainText';
 it('names each status', () => {
   for (const status of ['off', 'starting', 'ready', 'signed_out', 'over_budget', 'blocked'] as AssistantStatus[]) {
@@ -25,4 +25,44 @@ it('names directories and orders the forget instructions', () => {
 
 it('describes parent Claude instructions without claiming they are a file', () => {
   expect(blockedText({ reason: 'parent_claude_md', paths: ['/project/.claude/rules'] }), 'rules directory explanation').toBe("Claude instructions above the assistant's folder on disk would reach it: /project/.claude/rules. Move it away, then try again.");
+});
+it('describes outcomes, unknown codes and an undo with an unknown end', () => {
+  for (const [outcome, text] of [['ok', 'Done'], ['pending', 'Running'], ['refused', 'Refused'], ['failed', 'Failed']] as const) {
+    expect(resultText({ outcome }), 'outcome').toBe(text);
+    expect(resultText({ outcome, undoneAt: 'today' }), 'undone').toBe(text + ', undone');
+    expect(resultText({ outcome, undoClaimedAt: 'today' }), 'unknown undo end').toContain('An undo began');
+  }
+  expect(resultText({ outcome: 'failed', code: 'interrupted', undoClaimedAt: 'today' }), 'interrupted undo').toContain('app quit before it ended. An undo began');
+  expect(resultText({ outcome: 'ok', undoClaimedAt: 'today', undoneAt: 'today' }), 'recorded end wins').toBe('Done, undone');
+  expect(resultText({ outcome: 'refused', code: 'constructor' }), 'prototype is no reason').toBe('Refused: constructor');
+  expect(resultText({ outcome: 'failed', code: '\u202e' }), 'hidden code escaped').not.toContain('\u202e');
+});
+
+it('gives a readable reason for every launch and tree failure code', () => {
+  const reasons = {
+    interrupted: 'the app quit before it ended', not_approved: 'you did not approve its card', assistant_off: 'the assistant was off',
+    parent_refused: 'the target is no folder, or the app owns it', mode_above_cap: "the permission mode is looser than the assistant's own", bypass_refused: "the permission mode is looser than the assistant's own",
+    unknown_repository: 'you have used this repository in no task', invalid_source: 'the source or the base cannot be used', source_unreadable: 'GitHub gave no pull request',
+    gh_not_signed_in: 'the GitHub command line tool is not signed in', no_repository: 'no local repository for the pull request', worktree_failed: 'Git could not make the working folder',
+    agent_cap: 'too many sessions that agents started', session_failed: 'the session did not start', swarm_refused: 'the swarm did not start', not_found: 'it does not exist',
+    protected: 'the app owns this place in the tree', widens_reach: 'a session would reach more than before', leaves_scope: 'the session leaf would lose its folder',
+    invalid_title: 'the title is empty, too long or has hidden characters', cycle: 'a folder cannot go into itself', parent_not_folder: 'the target is not a folder',
+    invalid_reference: 'the batch named a folder it had not made', invalid_input: 'the input was not valid', internal: 'the reason is in the app log', failed: 'the reason is in the app log',
+  };
+  for (const [code, reason] of Object.entries(reasons)) {
+    expect(resultText({ outcome: 'refused', code }), code).toBe('Refused: ' + reason);
+    expect(resultText({ outcome: 'failed', code, undoneAt: 'today' }), code + ' undone').toBe('Failed: ' + reason + ', undone');
+    expect(resultText({ outcome: 'ok', code }), 'successful row ignores failure code').toBe('Done');
+    expect(resultText({ outcome: 'pending', code }), 'pending row ignores failure code').toBe('Running');
+  }
+});
+
+it.each([
+  ['cancelled', 'the call was cancelled before the work started'],
+  ['out_of_scope', "it lies outside the assistant's own folder"],
+  ['limit_reached', 'the limit of the app is reached'],
+  ['refused', 'the app does not allow this'],
+  ['not_built', 'the app does not provide this yet'],
+])('explains command result %s', (code, reason) => {
+  expect(resultText({ outcome: 'refused', code }), 'readable result').toBe('Refused: ' + reason);
 });

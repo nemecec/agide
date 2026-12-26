@@ -49,3 +49,7 @@ describe('QUICKBAR_ALLOW_LIST', () => {
     expect(QUICKBAR_ALLOW_LIST.find((entry) => entry.id === 'layout_switch')!.barInput(world.facts).safeParse({ layoutId: 'pair' }).success, 'no layout to switch to').toBe(false);
   });
 });
+
+it('keeps assistant_ask outside the model allow-list', () => {
+  expect(QUICKBAR_ALLOW_LIST.some(entry => entry.id === 'assistant_ask'), 'assistant input requires its own rule').toBe(false);
+});

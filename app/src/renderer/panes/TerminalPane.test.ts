@@ -306,3 +306,52 @@ it('takes the failure of the first prompt away once that prompt was submitted, a
   await act(async () => rendered?.container.querySelector('button')?.click());
   expect(alert(), 'a resume').toBeUndefined();
 });
+
+it.each([false, true])('keeps the keyboard until a user opens the same terminal, ready=%s', async ready => {
+  let release!: (value: unknown) => void;
+  fake = installFakeApi({ session_read_output: () => new Promise(resolve => { release = resolve; }), session_resize: {} });
+  const stop = watchKeyboard();
+  const field = document.createElement('button'); document.body.append(field); field.focus();
+  try {
+    fake.emit({ type: 'ui.focus_node', nodeId: 'leaf', keepKeyboard: true });
+    rendered = await render(createElement(TerminalPane, { sessionId: 's1', nodeId: 'leaf' }));
+    field.remove();
+    if (ready) { release({ session: session('idle'), data: '' }); await flush(); }
+    expect(terminals[0]?.focused, 'assistant never takes the keyboard, even after its prior owner disappears').toBe(0);
+    await act(async () => fake.emit({ type: 'ui.focus_node', nodeId: 'leaf' }));
+    if (!ready) { release({ session: session('idle'), data: '' }); await flush(); }
+    expect(terminals[0]?.focused, 'user opening takes the keyboard when ready').toBe(1);
+    await act(async () => fake.emit({ type: 'ui.focus_node', nodeId: 'leaf', keepKeyboard: true }));
+    expect(terminals[0]?.focused, 'assistant event on a mounted pane does not focus').toBe(1);
+  } finally { stop(); field.remove(); }
+});
+
+it('honours keepKeyboard when the terminal subscribes before the keyboard watcher', async () => {
+  await mount('s1', { session: session('idle'), data: '' });
+  await rendered!.unmount();
+  let stop = watchKeyboard();
+  try {
+    fake.emit({ type: 'ui.focus_node', nodeId: 'leaf', keepKeyboard: true });
+    rendered = await render(createElement(TerminalPane, { sessionId: 's1', nodeId: 'leaf' }));
+    const term = terminals.at(-1)!;
+    expect(term.focused, 'the assistant opening takes no keyboard').toBe(0);
+    stop();
+    stop = watchKeyboard();
+    await act(async () => fake.emit({ type: 'ui.focus_node', nodeId: 'leaf' }));
+    expect(term.focused, 'the opening by the user takes the keyboard although the pane listens first').toBe(1);
+  } finally { stop(); }
+});
+
+it('leaves the keyboard alone when the node of an open terminal is opened again', async () => {
+  const stop = watchKeyboard();
+  try {
+    await mount('s1', { session: session('idle'), data: '' });
+    await rendered!.unmount();
+    fake.emit({ type: 'ui.focus_node', nodeId: 'leaf' });
+    rendered = await render(createElement(TerminalPane, { sessionId: 's1', nodeId: 'leaf' }));
+    const term = terminals.at(-1)!;
+    expect(term.focused, 'the first opening takes the keyboard').toBe(1);
+    await act(async () => fake.emit({ type: 'ui.focus_node', nodeId: 'leaf' }));
+    expect(term.focused, 'a second opening of the same node moves no keyboard').toBe(1);
+  } finally { stop(); }
+});

@@ -5,7 +5,7 @@ import type { HookApproval, PermissionDecision } from '../types';
 import { ApprovalError } from './HeldApprovalBroker';
 
 export interface HookCommandDeps {
-  readonly approvals: { answer(itemId: string, decision: PermissionDecision): HookApproval };
+  readonly approvals: { answer(itemId: string, decision: PermissionDecision, revision?: string): HookApproval };
   readonly sessions: { get(id: SessionId): SessionInfo | undefined; setPermissionMode(id: SessionId, mode: PermissionMode): void };
   /** The permission module's rule for a mode the user asks for: bypass needs the confirmation and a provider that qualifies (0028). Throws to refuse. */
   readonly resolveMode: (request: { readonly requested: PermissionMode; readonly confirmBypassPermissions?: boolean }) => PermissionMode;
@@ -13,15 +13,15 @@ export interface HookCommandDeps {
   readonly isAssistantSession: (id: SessionId) => boolean;
 }
 
-const CODES = { not_found: 'not_found', not_waiting: 'refused', invalid: 'invalid_input' } as const;
+const CODES = { not_found: 'not_found', not_waiting: 'refused', invalid: 'invalid_input', superseded: 'invalid_input' } as const;
 
 /** The handlers of `hook_approval_answer` and `session_set_mode` (0043 section 4.8), both commands of the user only. */
 export function createHookCommandHandlers(deps: HookCommandDeps): HookCommandHandlers {
   return {
-    approvalAnswer: ({ itemId, behavior, message }) => {
+    approvalAnswer: ({ itemId, behavior, message, revision }) => {
       const decision: PermissionDecision = behavior === 'allow' ? { behavior } : { behavior, ...(message === undefined ? {} : { message }) };
       try {
-        return deps.approvals.answer(itemId, decision);
+        return deps.approvals.answer(itemId, decision, revision);
       } catch (error) {
         if (error instanceof ApprovalError) throw new CommandError(CODES[error.code], error.message);
         throw error;

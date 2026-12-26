@@ -1,3 +1,8 @@
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import { capLine } from '../window/plainLine';
+import type { AuditSummary } from './auditText';
+import type { AuditEntry, AuditUndo } from './types';
 import type { SessionId } from '../session/types';
 import type { Database, Migration } from '../store/index';
 import type { NodeId } from '../tree/types';
@@ -36,6 +41,7 @@ export const assistantMigrations: readonly Migration[] = [
       );
     `,
   },
+  { version: 2, sql: 'ALTER TABLE assistant_audit ADD COLUMN undo_claimed_at TEXT;' },
 ];
 
 /** A session the assistant module started. The row comes before the session, and the leaf once it exists. */
@@ -126,5 +132,104 @@ export class AssistantPreferencesRows {
 
   delete(noteId: string): void {
     this.db.prepare('DELETE FROM assistant_preferences WHERE note_id = ?').run(noteId);
+  }
+}
+
+export interface AuditStart {
+  readonly sessionId: SessionId;
+  readonly command: string;
+  readonly summary: AuditSummary;
+  readonly undo?: AuditUndo;
+}
+export interface AuditHandoverRow {
+  readonly at: string;
+  readonly command: string;
+  readonly summary: string;
+  readonly outcome: AuditEntry['outcome'];
+  readonly code?: string;
+}
+export interface AuditStoreOptions {
+  readonly now?: () => Date;
+  readonly written?: (auditId: string) => void;
+  readonly log?: (message: string, error?: unknown) => void;
+}
+const nodeState = z.object({ parentId: z.string().nullable(), index: z.number().int().nonnegative(), title: z.string(), titleSource: z.enum(['user', 'app', 'assistant', 'agent', 'external', 'unknown']) });
+const undoSchema = z.union([
+  z.object({ op: z.enum(['move', 'rename']), nodeId: z.string(), before: nodeState, after: nodeState }),
+  z.object({ op: z.literal('create_folder'), nodeId: z.string().optional(), after: nodeState }),
+]);
+interface AuditRow {
+  id: string; at: string; session_id: string; command: string; summary: string; handover_summary: string;
+  outcome: AuditEntry['outcome']; code: string | null; undo: string | null; undone_at: string | null; undo_claimed_at: string | null;
+}
+function entry(row: AuditRow): AuditEntry {
+  let undo: AuditUndo | undefined;
+  try { const parsed = undoSchema.safeParse(JSON.parse(row.undo ?? 'null')); if (parsed.success) {
+    const data = parsed.data;
+    undo = data.op === 'create_folder' ? { op: data.op, after: data.after, ...(data.nodeId === undefined ? {} : { nodeId: data.nodeId }) } : data;
+  } } catch { /* Invalid stored undo data offers no undo. */ }
+  return { auditId: row.id, at: row.at, sessionId: row.session_id, command: row.command, summary: row.summary, outcome: row.outcome,
+    ...(row.code === null ? {} : { code: row.code }), ...(undo ? { undo } : {}),
+    ...(row.undone_at === null ? {} : { undoneAt: row.undone_at }), ...(row.undo_claimed_at === null ? {} : { undoClaimedAt: row.undo_claimed_at }) };
+}
+function bounded(text: string, limit: number): string {
+  let result = capLine(text, limit);
+  while (result.length > limit) result = capLine(result, [...result].length - 1);
+  return result;
+}
+export class SqliteAuditStore {
+  constructor(private readonly db: Database, private readonly options: AuditStoreOptions = {}) {}
+  private at(): string { return (this.options.now?.() ?? new Date()).toISOString(); }
+  private written(id: string): void {
+    try { this.options.written?.(id); } catch (error) { this.options.log?.('Could not announce assistant activity', error); }
+  }
+  begin(row: AuditStart): string {
+    const id = `aud_${randomUUID()}`;
+    this.db.prepare("INSERT INTO assistant_audit (id, at, session_id, command, summary, handover_summary, outcome, undo) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)")
+      .run(id, this.at(), row.sessionId, row.command, bounded(row.summary.activity, 500), bounded(row.summary.handover, 500), row.undo ? JSON.stringify(row.undo) : null);
+    this.written(id);
+    return id;
+  }
+  finish(auditId: string, outcome: Exclude<AuditEntry['outcome'], 'pending'>, code?: string, undo?: AuditUndo): void {
+    try {
+      const result = undo === undefined
+        ? this.db.prepare("UPDATE assistant_audit SET outcome = ?, code = ? WHERE id = ? AND outcome = 'pending'").run(outcome, code === undefined ? null : bounded(code, 40), auditId)
+        : this.db.prepare("UPDATE assistant_audit SET outcome = ?, code = ?, undo = ? WHERE id = ? AND outcome = 'pending'").run(outcome, code === undefined ? null : bounded(code, 40), JSON.stringify(undo), auditId);
+      if (result.changes) this.written(auditId);
+    } catch (error) { this.options.log?.('Could not finish assistant activity', error); }
+  }
+  interrupt(): void {
+    const rows = this.db.prepare("UPDATE assistant_audit SET outcome = 'failed', code = 'interrupted' WHERE outcome = 'pending' RETURNING id").all() as { id: string }[];
+    for (const row of rows) this.written(row.id);
+  }
+  get(auditId: string): AuditEntry | undefined {
+    const row = this.db.prepare('SELECT * FROM assistant_audit WHERE id = ?').get(auditId) as AuditRow | undefined;
+    return row && entry(row);
+  }
+  list(input: { readonly before?: string | undefined; readonly limit: number }): readonly AuditEntry[] {
+    const rows = input.before === undefined
+      ? this.db.prepare('SELECT * FROM assistant_audit ORDER BY rowid DESC LIMIT ?').all(input.limit)
+      : this.db.prepare('SELECT * FROM assistant_audit WHERE rowid < (SELECT rowid FROM assistant_audit WHERE id = ?) ORDER BY rowid DESC LIMIT ?').all(input.before, input.limit);
+    return (rows as unknown as AuditRow[]).map(entry);
+  }
+  handoverRows(limit = 20): readonly AuditHandoverRow[] {
+    const rows = this.db.prepare('SELECT * FROM assistant_audit ORDER BY rowid DESC LIMIT ?').all(limit) as unknown as AuditRow[];
+    return rows.map(row => ({ at: row.at, command: row.command, summary: row.handover_summary, outcome: row.outcome, ...(row.code === null ? {} : { code: row.code }) }));
+  }
+  claimUndo(auditId: string): boolean {
+    const result = this.db.prepare('UPDATE assistant_audit SET undo_claimed_at = ? WHERE id = ? AND undo_claimed_at IS NULL AND undone_at IS NULL').run(this.at(), auditId);
+    if (result.changes) this.written(auditId);
+    return result.changes > 0;
+  }
+  releaseUndo(auditId: string): void {
+    if (this.db.prepare('UPDATE assistant_audit SET undo_claimed_at = NULL WHERE id = ? AND undone_at IS NULL').run(auditId).changes) this.written(auditId);
+  }
+  markUndone(auditId: string): void {
+    if (this.db.prepare('UPDATE assistant_audit SET undone_at = ? WHERE id = ? AND undo_claimed_at IS NOT NULL AND undone_at IS NULL').run(this.at(), auditId).changes) this.written(auditId);
+  }
+  purgeDone(olderThan: string): number {
+    const rows = this.db.prepare("DELETE FROM assistant_audit WHERE at < ? AND outcome != 'pending' RETURNING id").all(olderThan) as { id: string }[];
+    for (const row of rows) this.written(row.id);
+    return rows.length;
   }
 }

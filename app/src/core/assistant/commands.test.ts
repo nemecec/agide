@@ -1,3 +1,5 @@
+import { SqliteAuditStore } from './auditStore';
+import { inputJsonSchema } from '../commands/jsonSchema';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { CommandRegistry } from '../commands/CommandRegistry';
@@ -17,8 +19,8 @@ beforeEach(() => {
 const listed = (set: ToolSet): string[] => toolsFrom(registry, 'app', set).map((tool) => tool.name).sort();
 
 describe('the commands of the assistant', () => {
-  it('gives the assistant exactly its reads', () => {
-    expect(listed('assistant'), 'the tools of the set assistant').toEqual(['assistant_context', 'assistant_inbox', 'assistant_preferences', 'assistant_tree']);
+  it('gives the assistant exactly its reads and actions', () => {
+    expect(listed('assistant'), 'the tools of the set assistant').toEqual(['assistant_context', 'assistant_focus', 'assistant_inbox', 'assistant_launch', 'assistant_organise', 'assistant_preferences', 'assistant_tree']);
   });
 
   it('shows no command of the assistant to another tool set', () => {
@@ -31,6 +33,9 @@ describe('the commands of the assistant', () => {
   it('keeps the switch, the settings and the confirmations from every agent and says why', async () => {
     const bound = registry.list().filter((command) => command.ui !== false);
     expect(bound.map((command) => command.id).sort(), 'the commands of the user').toEqual([
+      'assistant_ask',
+      'assistant_audit_list',
+      'assistant_audit_undo',
       'assistant_disable',
       'assistant_enable',
       'assistant_preferences_confirm',
@@ -72,10 +77,11 @@ function readsRig() {
   const projection = { nodeView: vi.fn((node: { id: string }) => ({ id: node.id }) as import('./types').AssistantNode), inboxSummary: vi.fn(() => ({ open: [], appItems: [], otherItems: [] })) };
   const lifecycle = { view: vi.fn(() => ({ state: {} })), enable: vi.fn(async () => 'enabled'), disable: vi.fn(async () => 'disabled'), restart: vi.fn(async () => ({ leafId: 'new' })), settings: vi.fn(() => ({ model: 'sonnet' })), setSettings: vi.fn((value) => value) };
   const preferences = { answer: vi.fn(() => ({ text: 'trusted' })), confirm: vi.fn(() => true) };
-  registerAssistantCommands(commands, createAssistantHandlers({ tree, registry: own, lifecycle: lifecycle as unknown as AssistantLifecycle, preferences: preferences as unknown as TrustedPreferences, reads: { facts, context, inboxItems: () => [] }, projection }));
-  const log = vi.fn(); commands.setAssistantCalls(assistantCalls(log));
+  const actions = { launch: vi.fn(async () => ({ status: 'failed' as const, code: 'not_approved' as const, message: 'Not approved' })), organise: vi.fn(() => ({ status: 'done' as const, results: [] })), ask: vi.fn(async () => ({ sent: true as const })), focus: vi.fn(), audit: { list: vi.fn(() => []), undo: vi.fn(() => ({ status: 'undone' as const })) } };
+  registerAssistantCommands(commands, createAssistantHandlers({ ...actions, tree, registry: own, lifecycle: lifecycle as unknown as AssistantLifecycle, preferences: preferences as unknown as TrustedPreferences, reads: { facts, context, inboxItems: () => [] }, projection }));
+  const log = vi.fn(); commands.setAssistantCalls(assistantCalls({ registry: own, tree, audit: new SqliteAuditStore(db), log }));
   const caller: Caller = { kind: 'mcp', sessionId: 'current', folderId: 'assistant-folder', toolSet: 'assistant' };
-  return { tree, own, commands, facts, context, projection, lifecycle, preferences, log, caller, close: () => db.close() };
+  return { actions, tree, own, commands, facts, context, projection, lifecycle, preferences, log, caller, close: () => db.close() };
 }
 
 describe('assistant read handlers', () => {
@@ -157,4 +163,45 @@ describe('assistant read handlers', () => {
     } finally { r.close(); }
   });
 
+});
+
+
+it('exports every tool as an object schema with launch under one property', () => {
+  for (const command of registry.list({ mcp: true })) expect(inputJsonSchema(command).type, `${command.id} is an object`).toBe('object');
+  expect(Object.keys(inputJsonSchema(registry.list().find(c => c.id === 'assistant_launch')!).properties ?? {}), 'launch is the outer field').toEqual(['launch']);
+});
+
+
+
+it('passes action inputs, raw launch input, audit cursors and caller through', async () => {
+  const r = readsRig(); const ui = { kind: 'ui' } as const;
+  try {
+    const launch = { kind: 'task', source: 'Write tests', parentFolderId: 'target' };
+    const signal = new AbortController().signal;
+    await r.commands.invoke('assistant_launch', { launch }, r.caller, signal);
+    expect(r.actions.launch, 'raw input passed alongside parsed launch').toHaveBeenCalledWith(expect.objectContaining(launch), r.caller, { launch }, signal);
+    const ops = [{ op: 'rename', nodeId: 'n', title: 'Title' }];
+    await r.commands.invoke('assistant_organise', { ops }, r.caller);
+    expect(r.actions.organise, 'organise gets caller without a title source override').toHaveBeenCalledWith(ops, r.caller);
+    expect(await r.commands.invoke('assistant_focus', { nodeId: 'missing' }, r.caller), 'missing focus target').toMatchObject({ error: { code: 'not_found' } });
+    const node = r.tree.createFolder({ title: 'Folder', titleSource: 'user' });
+    expect(await r.commands.invoke('assistant_focus', { nodeId: node.id }, r.caller), 'focus result').toMatchObject({ value: { focused: true } });
+    expect(r.actions.focus, 'focus target').toHaveBeenCalledWith(node.id);
+    for (const input of [{ limit: 10 }, { limit: 3, before: 'audit-row' }]) { await r.commands.invoke('assistant_audit_list', input, ui); expect(r.actions.audit.list, 'pagination passed').toHaveBeenLastCalledWith(input); }
+    await r.commands.invoke('assistant_audit_undo', { auditId: 'audit-row' }, ui); expect(r.actions.audit.undo, 'undo id').toHaveBeenCalledWith('audit-row');
+    await r.commands.invoke('assistant_ask', { text: 'Hello' }, ui); expect(r.actions.ask, 'ask text').toHaveBeenCalledWith('Hello');
+    for (const caller of [ui, { ...r.caller, sessionId: 'former' }, { ...r.caller, toolSet: 'default' as const }]) {
+      for (const [id, input] of [['assistant_focus', { nodeId: node.id }], ['assistant_organise', { ops }]] as const) expect(await r.commands.invoke(id, input, caller), `${id} refuses noncurrent caller`).toMatchObject({ error: { code: 'refused' } });
+    }
+  } finally { r.close(); }
+});
+
+it('logs failed command errors referenced by Activity', async () => {
+  const r = readsRig();
+  try {
+    const failure = new CommandError('failed', 'Reminder limit');
+    r.commands.register({ id: 'reminder_create', title: 'Reminder', description: 'Reminder', input: z.unknown(), ui: false, mcp: true, toolSets: ['assistant'], run: () => { throw failure; } });
+    await r.commands.invoke('reminder_create', {}, r.caller);
+    expect(r.log, 'failed command error reaches app log').toHaveBeenCalledWith('reminder_create', failure);
+  } finally { r.close(); }
 });

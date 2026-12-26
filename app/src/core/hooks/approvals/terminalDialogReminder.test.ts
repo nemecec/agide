@@ -158,3 +158,8 @@ it('posts a top-level reminder with no folder', () => {
   tree.move(leafId, { parentId: null });
   expect(reminders.post(expired(approvalItem().id), 15)?.folderId).toBeNull();
 });
+
+it.each([{ classId: 'assistant.launch' }, { gate: { classId: 'assistant.launch', mode: 'approve' } }])('asks for a fresh card after a launch expires with %j', payload => {
+  const item = approvalItem(payload);
+  expect(reminders.post(expired(item.id), 1)?.details, 'launches require the card').toBe("Bash, class assistant.launch. Agide stopped waiting after 1 minute. Deny the dialog in the assistant's terminal and ask again; a launch starts only from its card.");
+});

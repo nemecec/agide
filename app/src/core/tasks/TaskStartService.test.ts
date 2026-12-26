@@ -12,7 +12,7 @@ import { DEFAULT_INSTRUCTION } from './promptComposer';
 import { TaskStartService } from './TaskStartService';
 import { TaskStartStore } from './TaskStartStore';
 
-function rig() {
+function rig(agentCap?: number) {
   const dir = mkdtempSync(join(tmpdir(), 'task-label-'));
   const tree = new InMemoryTreeService();
   const db = openStore(':memory:');
@@ -29,13 +29,13 @@ function rig() {
   const addTaskStartLabel = vi.fn();
   const sessions = new FakeSessionService();
   const service = new TaskStartService({
-    tree, commands, directories, inbox, store: new TaskStartStore(db), sessions,
+    tree, commands, directories, inbox, ...(agentCap === undefined ? {} : { agentCap }), store: new TaskStartStore(db), sessions,
     browser: { openTab: async () => ({ leafId: 'browser' }) },
     reader: { read: async source => ({ ...source, url: '', title: 'Sample', author: 'author', state: 'open',
       headRefName: 'topic', baseRefName: 'main', isCrossRepository: false, body: '', files: [] }) },
     labels: { addTaskStartLabel }, sourceDir: () => dir, emit: () => {},
   });
-  return { service, addTaskStartLabel, tree, commands, sessions };
+  return { service, addTaskStartLabel, tree, commands, db, inbox, directories, sessions };
 }
 
 it.each([
@@ -71,4 +71,69 @@ it.each(['ui', 'agent', 'assistant'] as const)('records each task title source f
     expect(tree.get(result.folderId)?.titleSource, source).toBe(expected);
     expect(commands.invoke).toHaveBeenCalledWith('session_create', expect.objectContaining({ titleSource: expected }), { kind: 'ui' }, undefined);
   }
+});
+
+it.each(['ui', 'agent', 'assistant'] as const)('sends progress instructions only to an ordinary agent starter: %s', async kind => {
+  const { service, tree, commands, db, sessions } = rig();
+  const folderId = tree.createFolder({ title: 'Target', titleSource: 'user' }).id;
+  await sessions.create({ id: 'starter', folderId, title: 'Starter', cwd: '/tmp' });
+  const caller = kind === 'ui' ? { kind: 'ui' } as const : { kind: 'mcp', sessionId: 'starter', folderId, ...(kind === 'assistant' ? { toolSet: 'assistant' as const } : {}) } as const;
+  await service.start({ source: 'Write tests' }, caller);
+  const input = vi.mocked(commands.invoke).mock.calls.find(call => call[0] === 'session_create')?.[1];
+  expect(JSON.stringify(input).includes('Report your progress'), 'only ordinary agents receive reports').toBe(kind === 'agent');
+  const row = db.prepare('SELECT started_by_session FROM task_starts').get() as { started_by_session: string | null };
+  expect(row.started_by_session, 'starter identity remains in storage').toBe(kind === 'ui' ? null : 'starter');
+  if (kind !== 'ui') expect(JSON.stringify(input), 'agent instruction heading stays').toContain('Instruction from agent session');
+});
+
+it('posts the cap alert in the derived target with the assistant session', async () => {
+  const { service, tree, inbox, sessions } = rig(0);
+  const folderId = tree.createFolder({ title: 'Target', titleSource: 'user' }).id;
+  await sessions.create({ id: 'assistant', folderId, title: 'Assistant', cwd: '/tmp' });
+  await expect(service.start({ source: 'Write tests' }, { kind: 'mcp', sessionId: 'assistant', folderId, toolSet: 'assistant' }), 'cap refuses start').rejects.toMatchObject({ code: 'at_cap' });
+  expect(inbox.list({ kinds: ['alert'] })[0], 'alert belongs to target and starter').toMatchObject({ folderId, sessionId: 'assistant', origin: 'tasks:agent_cap' });
+});
+
+it('asks for a start refusal after planning and leaves no folder, session or row', async () => {
+  const r = rig();
+  const folderId = r.tree.createFolder({ title: 'Target', titleSource: 'user' }).id;
+  await r.sessions.create({ id: 'assistant', folderId, title: 'Assistant', cwd: '/tmp' });
+  let release!: () => void;
+  let entered!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  vi.mocked(r.directories.findRepository).mockImplementation(async () => { entered(); await gate; return { repoPath: '/repo', remote: 'origin' }; });
+  let reason: string | undefined;
+  const startRefusal = vi.fn(() => reason);
+  const pending = r.service.start({ source: 'sample/repo#2' }, { kind: 'mcp', sessionId: 'assistant', folderId, toolSet: 'assistant', startRefusal });
+  await waiting;
+  expect(startRefusal, 'check follows the planning wait').not.toHaveBeenCalled();
+  reason = 'Start refused'; release();
+  await expect(pending, 'start refuses after planning').rejects.toMatchObject({ message: reason });
+  expect(startRefusal, 'one check before creation').toHaveBeenCalledOnce();
+  expect(r.tree.children(folderId), 'no task folder').toEqual([]);
+  expect(r.commands.invoke, 'no session command').not.toHaveBeenCalled();
+  expect(r.db.prepare('SELECT * FROM task_starts').all(), 'no task row').toEqual([]);
+});
+
+it('gives the refusal of the starter when the target went during planning', async () => {
+  const r = rig();
+  const folderId = r.tree.createFolder({ title: 'Target', titleSource: 'user' }).id;
+  await r.sessions.create({ id: 'assistant', folderId, title: 'Assistant', cwd: '/tmp' });
+  vi.mocked(r.directories.findRepository).mockImplementation(async () => { r.tree.remove(folderId); return { repoPath: '/repo', remote: 'origin' }; });
+  await expect(r.service.start({ source: 'sample/repo#2' }, { kind: 'mcp', sessionId: 'assistant', folderId, toolSet: 'assistant', startRefusal: () => 'The folder is gone' }), 'the reason of the starter').rejects.toMatchObject({ code: 'not_allowed', message: 'The folder is gone' });
+  expect(r.commands.invoke, 'no session command').not.toHaveBeenCalled();
+});
+
+it.each([false, true])('tracks folders during a pending start, failure %s', async fail => {
+  const { service, commands, tree } = rig();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  vi.mocked(commands.invoke).mockImplementationOnce(async () => { await gate; return fail ? { ok: false, error: { code: 'failed', message: 'failed' } } : { ok: true, value: { sessionId: 'started', leafId: 'leaf' } }; });
+  const result = service.start({ source: 'Write tests' }, { kind: 'ui' }).catch(() => undefined);
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  const folder = tree.children(null)[0]!;
+  expect(service.isStartingFolder(folder.id), 'pending folder is protected').toBe(true);
+  release(); await result;
+  expect(service.isStartingFolder(folder.id), 'finished start releases pending membership').toBe(false);
 });

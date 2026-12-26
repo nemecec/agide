@@ -1,12 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import type { CommandResult } from '../src/core/commands/types';
+import type { McpConfigJson } from '../src/core/mcp/types';
 import type { TreeNode } from '../src/core/tree/types';
 import type { RendererApi } from '../src/shared/ipc';
 import { removeTrees } from '../src/core/fixtures/tempTrees';
-import { recordedLaunches, flag, type RecordedLaunch } from './sessionMcp';
+import { connectAsSession, toolJson, recordedLaunches, flag, type RecordedLaunch } from './sessionMcp';
 
 const MAIN = join(import.meta.dirname, '..', 'out', 'main', 'index.js');
 const FAKE = join(import.meta.dirname, 'fixtures', 'fake-claude-m3.mjs');
@@ -27,7 +28,7 @@ test.afterEach(async () => {
 async function launch(offered = true) {
   const env = { ...process.env };
   delete env['AGIDE_ASSISTANT'];
-  app = await electron.launch({ args: [MAIN], env: { ...env, ...(offered ? { AGIDE_ASSISTANT: 'on' } : {}), AGIDE_HIDDEN: '1', AGIDE_USER_DATA: join(root, 'data'), AGIDE_CLAUDE_BIN: FAKE, AGIDE_SESSION_CWD: join(root, 'cwd'), HOME: home, CLAUDE_CONFIG_DIR: join(home, '.claude'), FAKE_CLAUDE_ROOT: join(root, 'claude'), FAKE_CLAUDE_RECORD: join(root, 'launches.jsonl') } });
+  app = await electron.launch({ args: [MAIN], env: { ...env, ...(offered ? { AGIDE_ASSISTANT: 'on' } : {}), AGIDE_HIDDEN: '1', AGIDE_USER_DATA: join(root, 'data'), AGIDE_CLAUDE_BIN: FAKE, AGIDE_SESSION_CWD: join(root, 'cwd'), HOME: home, CLAUDE_CONFIG_DIR: join(home, '.claude'), FAKE_CLAUDE_ROOT: join(root, 'claude'), FAKE_CLAUDE_RECORD: join(root, 'launches.jsonl'), FAKE_CLAUDE_INPUT: join(root, 'inputs.jsonl') } });
   page = await app.firstWindow();
   await expect(page.getByRole('tree', { name: 'Task tree' }), 'window rendered').toBeVisible();
 }
@@ -138,4 +139,57 @@ test('terminal checks hold back the assistant without the environment switch', a
   expect((await invoke<{ nodes: TreeNode[] }>('ui_list_tree')).nodes.some(n => n.sealedBy === 'assistant'), 'no assistant folder').toBe(false);
   expect(existsSync(join(home, '.agide-assistant')), 'no assistant directory on disk').toBe(false);
   expect(launches(), 'no assistant process').toEqual([]);
+});
+
+const inputs = (): { sessionId: string; text: string }[] => existsSync(join(root, 'inputs.jsonl'))
+  ? readFileSync(join(root, 'inputs.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as { sessionId: string; text: string }) : [];
+
+test('the quick bar sends the user line to the assistant and refuses a mention', async () => {
+  await enable();
+  await folder().click();
+  await page.keyboard.press('Meta+t');
+  await page.getByTestId('quickbar-input').fill('> Which tasks wait?');
+  await expect(page.getByTestId('quickbar-preview'), 'assistant preview').toHaveText('Ask the assistant: Which tasks wait?');
+  await expect(page.getByTestId('quickbar-origin'), 'local rule chip').toHaveText('Local');
+  await expect(async () => {
+    if (await page.getByTestId('quickbar').isVisible()) await page.keyboard.press('Enter');
+    await expect(page.getByTestId('quickbar'), 'bar closes after send').toHaveCount(0);
+  }, 'Enter runs after the preview guard').toPass({ timeout: 10_000 });
+  await expect.poll(inputs, 'one line delivered to assistant session').toEqual([{ sessionId: flag(launches()[0]!.args, '--session-id'), text: 'Which tasks wait?' }]);
+  await expect(page.locator('.xterm').first(), 'assistant terminal visible').toBeVisible();
+  await page.keyboard.press('Meta+t');
+  await page.getByTestId('quickbar-input').fill('> look at @notes.md');
+  await expect(page.getByTestId('quickbar-error'), 'mention refused').toHaveText("An @ can attach a file. Type it in the assistant's terminal");
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('quickbar-error'), 'mention remains refused').toHaveText("An @ can attach a file. Type it in the assistant's terminal");
+  expect(inputs(), 'no second submitted line').toHaveLength(1);
+});
+
+test('Activity undoes a folder creation and explains a changed folder', async () => {
+  await enable();
+  const launched = launches()[0]! as unknown as RecordedLaunch & { readonly mcpConfig: McpConfigJson };
+  const client = await connectAsSession({ ...launched, mcpConfigFile: { mode: 0o600, content: JSON.stringify(launched.mcpConfig) } });
+  try {
+    const create = async (title: string) => {
+      const answer = toolJson<{ status: string }>(await client.callTool({ name: 'assistant_organise', arguments: { ops: [{ op: 'create_folder', parentId: null, title }] } }));
+      expect(answer.status, 'folder creation completed').toBe('done');
+      await expect(page.getByRole('treeitem', { name: title, exact: true }), 'created folder in tree').toBeVisible();
+    };
+    await create('Planning');
+    await menu(folder(), 'Activity');
+    const activity = page.getByTestId('assistant-activity');
+    await expect(activity, 'Activity pane opened').toBeVisible();
+    const planning = activity.getByTestId('assistant-activity-row').filter({ hasText: 'Planning' }).first();
+    await expect(planning, 'completed row').toContainText('Done');
+    await planning.getByRole('button', { name: /^Undo:/ }).click();
+    await expect(page.getByRole('treeitem', { name: 'Planning', exact: true }), 'undo removes folder').toHaveCount(0);
+    await expect(planning, 'undo outcome').toContainText('Done, undone');
+    await create('Later');
+    const { nodes } = await invoke<{ nodes: TreeNode[] }>('ui_list_tree');
+    await invoke('ui_rename_node', { nodeId: nodes.find(node => node.title === 'Later')!.id, title: 'Later changed' });
+    const later = activity.getByTestId('assistant-activity-row').filter({ hasText: 'Later' }).first();
+    await later.getByRole('button', { name: /^Undo:/ }).click();
+    await expect(later, 'changed folder cannot be undone').toContainText('Not undone: The folder has changed since.');
+    await expect(page.getByRole('treeitem', { name: 'Later changed', exact: true }), 'changed folder retained').toBeVisible();
+  } finally { await client.close(); }
 });

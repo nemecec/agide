@@ -58,6 +58,8 @@ export function describeHookInspectorContract(name: string, create: () => Inspec
       expect(decide(payload('mcp__claude_ai_Other__get_thing', {})), 'unknown connector read prefix').toMatchObject({ decision: 'none' });
       expect(decide(payload('mcp__app__task_start', {})), 'agent task start').toMatchObject({ decision: 'ask', classId: 'app.agent_start' });
       expect(decide(payload('mcp__app__swarm_start', {})), 'agent swarm start').toMatchObject({ decision: 'ask', classId: 'app.agent_start' });
+      expect(decide(payload('mcp__app__assistant_launch', {})), 'launch by the assistant').toMatchObject({ decision: 'ask', classId: 'assistant.launch' });
+      expect(decide(payload('mcp__app__assistant_organise', {})), 'assistant tree action').toMatchObject({ decision: 'none' });
       expect(decide(payload('mcp__app__ui_list_tree', {})), 'own app tool').toMatchObject({ decision: 'none' });
       expect(decide(payload('mcp__someserver__delete_everything', {})), 'user MCP write').toMatchObject({ decision: 'ask', classId: 'mcp.other' });
     });

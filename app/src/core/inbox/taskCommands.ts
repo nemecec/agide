@@ -1,3 +1,4 @@
+import { ASSISTANT_TOO } from '../commands/types';
 import { sealedFolderOf } from '../tree/sealed';
 import { TreeSealedError } from '../tree/types';
 import { z } from 'zod';
@@ -74,6 +75,7 @@ export function registerTaskCommands(registry: CommandRegistry, { tasks, tree, o
         .strict(),
       ui: {},
       mcp: true,
+      toolSets: ASSISTANT_TOO,
       run: (input, { caller }) => {
         const where = folderFor(caller, input.folderId);
         scoped(caller, where);
@@ -101,6 +103,7 @@ export function registerTaskCommands(registry: CommandRegistry, { tasks, tree, o
       input: z.object({ folderId, states: z.array(state).optional() }).strict(),
       ui: {},
       mcp: true,
+      toolSets: ASSISTANT_TOO,
       run: (input, { caller }) => {
         const where = input.folderId === undefined && caller.kind === 'ui' ? undefined : folderFor(caller, input.folderId);
         if (where !== undefined) scoped(caller, where);
@@ -123,6 +126,7 @@ export function registerTaskCommands(registry: CommandRegistry, { tasks, tree, o
         .strict(),
       ui: {},
       mcp: true,
+      toolSets: ASSISTANT_TOO,
       run: ({ taskId, ...patch }, { caller }) => {
         const before = taskInScope(caller, taskId);
         const defined = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)) as TaskPatch;
@@ -151,6 +155,7 @@ export function registerTaskCommands(registry: CommandRegistry, { tasks, tree, o
         .strict(),
       ui: {},
       mcp: true,
+      toolSets: ASSISTANT_TOO,
       run: (input, { caller }) => {
         const where = folderFor(caller, input.folderId);
         scoped(caller, where);
@@ -182,6 +187,7 @@ export function registerTaskCommands(registry: CommandRegistry, { tasks, tree, o
       input: z.object({ folderId }).strict(),
       ui: {},
       mcp: true,
+      toolSets: ASSISTANT_TOO,
       run: (input, { caller }) => {
         const where = input.folderId === undefined && caller.kind === 'ui' ? undefined : folderFor(caller, input.folderId);
         if (where !== undefined) scoped(caller, where);
@@ -264,6 +270,7 @@ export function registerTaskCommands(registry: CommandRegistry, { tasks, tree, o
         .strict(),
       ui: {},
       mcp: true,
+      toolSets: ASSISTANT_TOO,
       run: ({ reminderId, ...patch }, { caller }) => {
         const schedule = scheduleInScope(caller, reminderId);
         const defined = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)) as ReminderPatch;
@@ -280,6 +287,7 @@ export function registerTaskCommands(registry: CommandRegistry, { tasks, tree, o
       input: z.object({ reminderId: z.string().min(1), enabled: z.boolean() }).strict(),
       ui: {},
       mcp: true,
+      toolSets: ASSISTANT_TOO,
       run: ({ reminderId, enabled }, { caller }) => {
         const schedule = ownScheduleInScope(caller, reminderId);
         const updated = guarded(() => tasks.setScheduleEnabled(reminderId, enabled));

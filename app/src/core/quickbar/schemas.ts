@@ -1,13 +1,13 @@
 import { z } from 'zod';
 import { parseTaskSource } from '../tasks/parseSource';
-import { FOCUSED_PAGE, QUICKBAR_TEXT_MAX } from './types';
+import { FOCUSED_PAGE, QUICKBAR_INPUT_MAX, QUICKBAR_TEXT_MAX } from './types';
 
 const requestId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 const leafId = z.string().min(1).max(64);
 
 export const resolveInput = z.strictObject({
-  /** The handler trims the text and answers `too_long` above `QUICKBAR_TEXT_MAX`. */
-  text: z.string().max(QUICKBAR_TEXT_MAX * 2),
+  /** Assistant text is checked by askTextRefusal; other text answers `too_long` above QUICKBAR_TEXT_MAX. */
+  text: z.string().max(QUICKBAR_INPUT_MAX),
   requestId,
   mode: z.enum(['local', 'full']),
   /** The `leafId` of `quickbar.open`, if any. */

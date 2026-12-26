@@ -69,3 +69,41 @@ it('uses the product notice in both delivery lines and refuses marked messages a
   expect(() => r.messages.send(r.as('task-child'), { to: { replyTo: r.prior.messageId }, subject: TAINT, body: TAINT }), 'reply cannot reach assistant').toThrow(expect.objectContaining({ code: 'out_of_scope' }));
   expect(await r.messages.read(r.as('assistant-session'), { limit: 20, waitSeconds: 0 }), 'assistant receives no message').toEqual([]);
 });
+
+it('keeps launch results and errors, organise titles and activity handover out of assistant answers', async () => {
+  const r = await taintRig(); onTestFinished(() => r.dispose());
+  for (const fail of [false, true]) {
+    r.startResult.fail = fail;
+    for (const launch of [
+      { kind: 'task', source: TAINT, parentFolderId: r.folder.id },
+      { kind: 'swarm', parentFolderId: r.folder.id, definition: { version: 1, goal: TAINT, budget: { usdTotal: 7 }, agents: [{ name: 'worker', prompt: TAINT, workspace: 'scratch' }] } },
+    ]) {
+      const answer = await r.commands.invoke('assistant_launch', { launch }, r.assistantCaller);
+      expect(answer, 'launch handler ran').toMatchObject({ ok: true, value: { status: fail ? 'failed' : 'started' } });
+      expect(leaksOf(answer), 'launch answer contains only ids and codes').toEqual([]);
+    }
+  }
+  expect(leaksOf(r.audit.list({ limit: 100 })), 'launch activity excludes agent folder titles').toEqual([]);
+  const answer = await r.commands.invoke('assistant_organise', { ops: [{ op: 'create_folder', parentId: null, title: TAINT }, { op: 'rename', nodeId: '$0', title: TAINT + ' renamed' }] }, r.assistantCaller);
+  expect(answer, 'organise completed').toMatchObject({ value: { status: 'done' } });
+  expect(leaksOf(answer), 'organise answers contain no title').toEqual([]);
+  expect(r.audit.handoverRows().filter(row => row.command === 'assistant_organise'), 'create and rename both recorded').toHaveLength(2);
+  expect(leaksOf(r.handover()), 'activity handover has no model words').toEqual([]);
+  expect(leaksOf(r.noticeTexts), 'no marked notices').toEqual([]);
+  expect(JSON.stringify(r.audit.list({ limit: 100 })), 'user activity may show assistant title').toContain(TAINT);
+});
+
+it('keeps outside text out of every own-folder command answer and its handover', async () => {
+  const r = await taintRig(); onTestFinished(() => r.dispose());
+  const task = await r.call<{ id: string }>('task_create', { title: 'Todo' }, r.assistantCaller);
+  const reminder = await r.call<{ id: string }>('reminder_create', { title: 'Reminder', dtstart: '2027-01-01T10:00', tzid: 'UTC' }, r.assistantCaller);
+  for (const [id, input] of [
+    ['task_list', {}], ['task_update', { taskId: task.id, state: 'done' }], ['reminder_list', {}],
+    ['reminder_update', { reminderId: reminder.id, title: 'Updated' }], ['reminder_set_enabled', { reminderId: reminder.id, enabled: false }],
+    ['inbox_post', { message: 'A message' }],
+  ] as const) {
+    const answer = await r.commands.invoke(id, input, r.assistantCaller);
+    expect(answer.ok, `${id} succeeds`).toBe(true); expect(leaksOf(answer), `${id} excludes outside text`).toEqual([]);
+  }
+  expect(leaksOf([task, reminder, r.handover(), r.noticeTexts]), 'create results, handover and notices exclude outside text').toEqual([]);
+});

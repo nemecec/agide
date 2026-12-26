@@ -16,10 +16,16 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `agents_list` | none | no | ok |
 | `agents_settings_set` | none | no | ok |
 | `agents_transcript` | none | no | ok |
+| `assistant_ask` | bound | no | exempt: The user's own words to the assistant. |
+| `assistant_audit_list` | bound | no | exempt: The user's view of what the assistant did. |
+| `assistant_audit_undo` | bound | no | exempt: Only the user undoes the assistant's work. |
 | `assistant_context` | none | assistant set only | ok |
 | `assistant_disable` | bound | no | exempt: The assistant's switch and state are the user's. |
 | `assistant_enable` | bound | no | exempt: The assistant's switch and state are the user's. |
+| `assistant_focus` | none | assistant set only | ok |
 | `assistant_inbox` | none | assistant set only | ok |
+| `assistant_launch` | none | assistant set only | ok |
+| `assistant_organise` | none | assistant set only | ok |
 | `assistant_preferences` | none | assistant set only | ok |
 | `assistant_preferences_confirm` | bound | no | exempt: Only the user says which preferences the assistant reads. |
 | `assistant_restart_fresh` | menu tree-node | no | exempt: Only the user starts the assistant afresh. |

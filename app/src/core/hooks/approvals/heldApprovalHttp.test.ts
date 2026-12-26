@@ -48,7 +48,7 @@ beforeEach(async () => {
   endpoint.addContributor(broker);
   const itemPort: ApprovalPort = {
     isPty: () => true,
-    itemFor: (sessionId) => `item-${sessionId}`,
+    revisionOf: () => undefined, itemFor: (sessionId) => `item-${sessionId}`,
     dialogOpen: () => false,
     resolveItem: (itemId, resolution) => void resolved.push([itemId, resolution]),
     expired: (approval, minutes) => void expired.push([approval, minutes]),

@@ -28,6 +28,7 @@ import { MountRows } from './mounts/MountRows';
 import { AgentRows } from './tree/AgentRows';
 import { FolderDecorations } from './tree/FolderDecorations';
 import { SwarmFolderDecorations } from './tree/SwarmDecorations';
+import { openActivityPane } from './assistant/openActivityPane';
 import { openTasksPane } from './tasks/openTasksPane';
 import { openFolderInbox } from './tree/inboxMenu';
 import { summaryMenuEntries } from './tree/summaryMenu';
@@ -293,6 +294,7 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
   );
 
   const assistantActions = {
+    activity: () => void openActivityPane().then((message) => setError(message ?? null)),
     startFresh: async () => {
       const result = await run<{ leafId: string }>('assistant_restart_fresh', {});
       if (result?.leafId !== undefined) onOpen(result.leafId);

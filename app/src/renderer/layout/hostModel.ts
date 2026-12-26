@@ -12,7 +12,7 @@ const humanise = (segment: string): string => {
 };
 
 /** Pane types whose tab title is not their type id in words. */
-const TITLES_BY_TYPE: ReadonlyMap<string, string> = new Map([['agide/coord', 'Resources']]);
+const TITLES_BY_TYPE: ReadonlyMap<string, string> = new Map([['agide/coord', 'Resources'], ['agide/assistant', 'Assistant activity']]);
 
 const plainTitleOf = (layout: LayoutDocument, id: string): string => {
   const instance = layout.instances[id];

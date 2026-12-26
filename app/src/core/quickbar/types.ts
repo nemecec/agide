@@ -1,6 +1,8 @@
 /** The quick command bar (0053): limits, the proposal the bar shows, the answers of a resolve, the setting and the events. */
 
 export const QUICKBAR_TEXT_MAX = 500;
+/** Field and resolve limit; other text keeps QUICKBAR_TEXT_MAX. */
+export const QUICKBAR_INPUT_MAX = 4_000;
 export const QUICKBAR_TIMEOUT_MS = 20_000;
 export const QUICKBAR_OUTPUT_MAX_BYTES = 64 * 1024;
 export const QUICKBAR_RESULT_MAX_CHARS = 4_096;
@@ -21,12 +23,12 @@ export type QuickbarAction =
   | { readonly kind: 'invoke'; readonly commandId: string; readonly input: Readonly<Record<string, unknown>> }
   | { readonly kind: 'dialog'; readonly dialog: QuickbarDialog };
 
-export type QuickbarRule = 'pull-request' | 'jira' | 'command-title' | 'command-id';
+export type QuickbarRule = 'pull-request' | 'jira' | 'command-title' | 'command-id' | 'assistant';
 
 export interface QuickbarProposal {
   /** `qp_` and a UUID. */
   readonly proposalId: string;
-  /** An id of `QUICKBAR_ALLOW_LIST`. */
+  /** An id of `QUICKBAR_ALLOW_LIST`; `assistant_ask` for the rule `assistant`. */
   readonly commandId: string;
   readonly origin: 'local' | 'model';
   /** For origin `local`. */

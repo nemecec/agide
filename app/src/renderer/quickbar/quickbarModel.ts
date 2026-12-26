@@ -32,6 +32,8 @@ export type QuickbarAction =
   | { readonly type: 'open'; readonly session: string }
   | { readonly type: 'close' }
   | { readonly type: 'type'; readonly text: string }
+  /** A paste that the field does not take. */
+  | { readonly type: 'refuse'; readonly message: string }
   | { readonly type: 'local_due' }
   | { readonly type: 'enter'; readonly at: number; readonly repeat: boolean }
   | { readonly type: 'answered'; readonly requestId: string; readonly result: QuickbarResolveResult; readonly at: number }
@@ -94,6 +96,10 @@ export function reduce(state: QuickbarState, action: QuickbarAction): QuickbarSt
       const next = cleared(state, { text: action.text });
       return { state: next, effects: [...cancelOf(state), ...(action.text.trim() === '' ? [] : [{ kind: 'local_timer' } as const])] };
     }
+
+    case 'refuse':
+      if (state.phase === 'running' || !state.open) return stay(state);
+      return { state: cleared(state, { phase: 'error', failure: { message: action.message } }), effects: cancelOf(state) };
 
     case 'local_due': {
       if (!state.open || state.phase !== 'idle' || state.requestId !== undefined || state.text.trim() === '') return stay(state);

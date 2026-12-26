@@ -278,7 +278,7 @@ describe('a text that was typed and not submitted', () => {
 
   it('is submitted alone before another text, which waits for the next turn', async () => {
     const { service, terminal, hook } = await idleRig();
-    expect(await send(service, SESSION_ID, 'second line', allow), 'the other text').toMatchObject({ sent: false, typed: false, reason: expect.stringContaining('without its Enter') });
+    expect(await send(service, SESSION_ID, 'second line', allow), 'the other text').toMatchObject({ sent: false, typed: false, reason: expect.stringContaining('was submitted first; send this text again') });
     expect(terminal.writes, 'the Enter of the first line only').toEqual(['first line', '\r']);
     expect(await send(service, SESSION_ID, 'second line', allow), 'before the CLI took the first line').toMatchObject({ sent: false, typed: false, reason: expect.stringContaining('still on its way') });
     hook('UserPromptSubmit', { prompt: 'first line' });

@@ -911,7 +911,7 @@ describe('the status line', () => {
     expect(bar()?.getAttribute('aria-modal'), 'modal').toBe('true');
     expect(status().getAttribute('aria-live'), 'polite').toBe('polite');
     expect(field().getAttribute('aria-describedby'), 'the field is described by the status line').toBe(status().id);
-    expect(field().maxLength, 'the field holds at most 500 characters').toBe(500);
+    expect(field().maxLength, 'the field holds at most 4,000 characters').toBe(4000);
   });
 
   it('names the local-only hint when model help is off, and follows a change of the setting', async () => {
@@ -924,7 +924,7 @@ describe('the status line', () => {
     await act(async () => fake.emit({ type: 'quickbar.settings_changed' }));
     chord();
     await settle();
-    expect(status().textContent, 'the hint with the model').toContain('Enter asks Claude Haiku.');
+    expect(status().textContent, 'the hint with the model').toBe('Paste a pull request link or a Jira key, type a command name, or say what to do. Enter asks Claude Haiku.');
   });
 
   it('shows the local-only hint when the setting cannot be read', async () => {
@@ -1042,4 +1042,52 @@ describe('details of the bar', () => {
     await pressEscape();
     expect(vi.getTimerCount(), 'closing leaves no wait behind').toBeLessThanOrEqual(idle);
   });
+});
+
+describe('assistant input in the host', () => {
+  it.each(['> ', '\u3164> '])('refuses pasted lines behind %j and preserves the field', async text => {
+    await mount(); chord(); await settle();
+    await setValue(field(), text);
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: { getData: () => 'a\nb' } });
+    act(() => void field().dispatchEvent(event));
+    expect(event.defaultPrevented, 'browser cannot drop line breaks').toBe(true);
+    expect(field().value, 'original field retained').toBe(text);
+    expect(status().textContent, 'core line-break reason').toBe("The text has more than one line. Type it in the assistant's terminal");
+  });
+  it('leaves an ordinary multiline paste to the browser', async () => {
+    await mount(); chord(); await settle();
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: { getData: () => 'a\nb' } });
+    act(() => void field().dispatchEvent(event));
+    expect(event.defaultPrevented, 'ordinary paste is the browser action').toBe(false);
+  });
+  it.each([true, false])('keeps or closes the field after sent=%s', async sent => {
+    const ask = proposalOf({ kind: 'invoke', commandId: 'assistant_ask', input: { text: 'hello' } }, { rule: 'assistant' });
+    await mount({ quickbar_resolve: (_input: unknown) => proposed((_input as { requestId: string }).requestId, ask), assistant_ask: { sent, reason: 'Busy' } });
+    const opener = document.createElement('button'); document.body.append(opener); extras.push(opener); opener.focus();
+    chord(); await settle(); await setValue(field(), '> hello'); await advance(120); await advance(250);
+    pressEnter(); release(); await settle();
+    if (sent) {
+      expect(bar(), 'successful send closes bar').toBeNull();
+      expect(document.activeElement, 'keyboard returns to opener').toBe(opener);
+    } else {
+      expect(status().textContent, 'refusal shown').toBe('Busy');
+      expect(field().value, 'text retained').toBe('> hello');
+      pressEnter(); release(); await settle(); await advance(250); pressEnter(); release(); await settle();
+      expect(callsOf('assistant_ask'), 'Enter retries the send').toHaveLength(2);
+    }
+  });
+});
+
+it.each([true, false])('shows the assistant hint only when offered, with model help %s', async modelHelp => {
+  let answer!: (value: unknown) => void;
+  await mount({ quickbar_settings_get: { modelHelp }, assistant_state: () => new Promise(resolve => { answer = resolve; }) });
+  chord(); await settle();
+  expect(status().textContent, 'unknown availability has no assistant hint').not.toContain('Start with >');
+  await act(async () => answer({ offered: false, status: 'off' }));
+  expect(status().textContent, 'unavailable assistant has no hint').not.toContain('Start with >');
+  fake.respond('assistant_state', { offered: true, status: 'off' });
+  await act(async () => fake.emit({ type: 'assistant.changed' } as never));
+  expect(status().textContent, 'offered assistant keeps its hint while off').toContain('Start with > to ask the assistant.');
 });

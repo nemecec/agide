@@ -142,3 +142,21 @@ describe('the wrapper of the assistant\'s calls', () => {
     expect(await registry.invoke('test_read', { limit: 2 }, assistant), 'the command itself').toEqual({ ok: true, value: 'read 2' });
   });
 });
+
+
+it('preserves the caller input before trimming and defaults for every caller', async () => {
+  const registry = new CommandRegistry();
+  registry.setAssistantCalls(async (_id, _input, _caller, run) => run());
+  const raw = { text: ' hello ' };
+  registry.register({ id: 'raw_test', title: 'Raw', description: 'Raw input', input: z.object({ text: z.string().trim(), count: z.number().default(2) }), ui: {}, mcp: true, toolSets: ['default', 'assistant'], run: (input, ctx) => {
+    expect(input, 'parsed text and default').toEqual({ text: 'hello', count: 2 });
+    expect(ctx.rawInput, 'original object identity').toBe(raw);
+  } });
+  for (const caller of [{ kind: 'ui' } as const, { kind: 'mcp', sessionId: 's', folderId: 'f' } as const, { kind: 'mcp', sessionId: 's', folderId: 'f', toolSet: 'assistant' } as const]) {
+    expect(await registry.invoke('raw_test', raw, caller), 'caller reaches handler').toMatchObject({ ok: true });
+  }
+  registry.register({ id: 'no_input', title: 'Empty', description: 'Empty input', input: z.unknown(), ui: {}, mcp: false, run: (_input, ctx) => {
+    expect(ctx.rawInput, 'undefined input stays undefined').toBeUndefined();
+  } });
+  expect(await registry.invoke('no_input', undefined, { kind: 'ui' }), 'empty input reaches handler').toMatchObject({ ok: true });
+});

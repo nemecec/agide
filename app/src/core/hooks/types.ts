@@ -88,8 +88,8 @@ export interface GateRecorder {
 }
 
 export interface HookApprovalBroker extends HookReplyContributor {
-  /** Answers a waiting approval. Refused when it is not `waiting`. */
-  answer(itemId: string, decision: PermissionDecision): HookApproval;
+  /** Answers a waiting approval. Refused when it is not `waiting`, and for an allow whose revision is not that of the card. */
+  answer(itemId: string, decision: PermissionDecision, revision?: string): HookApproval;
   get(itemId: string): HookApproval | undefined;
   subscribe(listener: (approval: HookApproval) => void): Unsubscribe;
 }

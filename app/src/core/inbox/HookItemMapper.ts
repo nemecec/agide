@@ -1,10 +1,11 @@
+import type { AppLine } from './types';
 import { HOOK_APPROVAL_ORIGIN, isHeld } from '../hooks/approvals/heldItem';
 import { decideMode } from '../hooks/mode/modeRule';
 import type { GateRecorder } from '../hooks/types';
 import { PERMISSION_REQUEST_CLOSED } from '../session/status';
 import type { PermissionMode, SessionId, SessionInfo } from '../session/types';
 import type { TreeService } from '../tree/types';
-import { detailsFrom, firstSentence, inputHeadline, messageFrom, requestHash } from './itemText';
+import { cardRevision, detailsFrom, firstSentence, inputHeadline, messageFrom, requestHash } from './itemText';
 import type { InboxItem, InboxService, NewItem } from './types';
 
 const SURFACE_TYPE = 'claude-session';
@@ -22,6 +23,7 @@ const END_REASON = /^[a-z_]{1,40}$/;
 
 /** The broker's view of a permission request it holds for the card (0043 section 4.2). */
 export interface HeldApprovals {
+  get?(itemId: string): { readonly state: string } | undefined;
   pending(sessionId: SessionId, toolName: string, input: unknown): { readonly openedAt: string; readonly expiresAt: string } | undefined;
 }
 
@@ -32,6 +34,9 @@ export interface ReminderEvents {
 }
 
 export interface HookItemMapperDeps {
+  /** The app's own text for the card of a permission request; undefined leaves the card with the agent's text (0054 section 3.4). */
+  readonly appLine?: (sessionId: SessionId, toolName: string, input: unknown) => AppLine | undefined;
+
   readonly inbox: InboxService;
   readonly tree: TreeService;
   readonly sessions: { get(id: SessionId): SessionInfo | undefined };
@@ -260,6 +265,7 @@ export class HookItemMapper {
   private permissionRequested(sessionId: SessionId, payload: Payload): void {
     const tool = text(payload['tool_name']) ?? 'a tool';
     const input = payload['tool_input'];
+    const line = this.deps.appLine?.(sessionId, tool, input);
     const headline = inputHeadline(input);
     const key = `${sessionId}:${requestHash(tool, input)}`;
     const gate = this.gateAsks.get(key);
@@ -270,12 +276,13 @@ export class HookItemMapper {
     this.post(sessionId, {
       kind: 'approval',
       origin: 'hook:PermissionRequest',
-      message: messageFrom(gateTitle ?? (headline ? `Wants to run ${tool}: ${headline}` : `Wants to run ${tool}`)),
-      ...(input === undefined ? {} : { details: detailsFrom(JSON.stringify(input, null, 2)) }),
-      textAuthor: 'agent',
+      message: messageFrom(line?.line ?? gateTitle ?? (headline ? `Wants to run ${tool}: ${headline}` : `Wants to run ${tool}`)),
+      ...(line !== undefined || input === undefined ? {} : { details: detailsFrom(JSON.stringify(input, null, 2)) }),
+      textAuthor: line === undefined ? 'agent' : 'app',
       payload: {
         toolName: tool,
         ...(input === undefined ? {} : { toolInput: input }),
+        ...(line === undefined ? {} : { appLine: { revision: cardRevision(line), facts: line.facts, quotes: line.quotes } }),
         ...(gate === undefined ? {} : { gate }),
         ...(hold === undefined ? {} : { hold: { expiresAt: hold.expiresAt } }),
         ...(classId === undefined ? {} : { classId }),
@@ -296,6 +303,7 @@ export class HookItemMapper {
     const itemId = closed !== null && typeof closed === 'object' ? text((closed as Payload)['itemId']) : undefined;
     const item = itemId === undefined ? undefined : this.deps.inbox.get(itemId);
     if (item === undefined || item.sessionId !== sessionId || item.origin !== 'hook:PermissionRequest' || item.state === 'done') return;
+    if (this.deps.approvals?.get?.(item.id)?.state === 'waiting') return;
     this.deps.inbox.resolve(item.id, 'superseded');
   }
 

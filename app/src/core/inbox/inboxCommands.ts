@@ -1,3 +1,4 @@
+import { ASSISTANT_TOO } from '../commands/types';
 import { z } from 'zod';
 import type { CommandRegistry } from '../commands/CommandRegistry';
 import { requireInScope } from '../commands/scope';
@@ -85,6 +86,7 @@ export function registerInboxCommands(registry: CommandRegistry, deps: InboxComm
       input: postInput,
       ui: false,
       mcp: true,
+    toolSets: ASSISTANT_TOO,
       run: (input, { caller }) => {
         if (caller.kind !== 'mcp') throw new CommandError('invalid_input', 'inbox_post is for agent sessions; the user posts reminders with reminder_create');
         if (input.link?.nodeId !== undefined) requireInScope(tree, caller, input.link.nodeId);
@@ -136,6 +138,7 @@ export function registerInboxCommands(registry: CommandRegistry, deps: InboxComm
           sources: z.array(z.enum(ITEM_SOURCES)).max(ITEM_SOURCES.length).optional().describe('The producer classes: hook, agent, app or scheduler'),
           text: z.string().max(200).optional().describe('Case-insensitive text in the message or the details'),
           folderId: z.string().min(1).max(64).optional().describe('Only the items of this folder and below. Default: your own folder; the user sees all folders'),
+          sessionId: z.string().min(1).max(64).optional().describe('Only the items of this session'),
           limit: z.number().int().min(1).max(200).default(50),
         })
         .strict(),
@@ -153,6 +156,7 @@ export function registerInboxCommands(registry: CommandRegistry, deps: InboxComm
               ...(input.minUrgency === undefined ? {} : { minUrgency: input.minUrgency }),
               ...(input.sources === undefined ? {} : { sources: input.sources }),
               ...(input.text === undefined ? {} : { text: input.text }),
+              ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
               limit: input.limit,
             })
             .map(row),

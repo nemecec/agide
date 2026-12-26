@@ -55,3 +55,27 @@ describe('runProposal', () => {
     expect(openDialog, 'no dialog either').not.toHaveBeenCalled();
   });
 });
+
+describe('assistant sends', () => {
+  const ask: QuickbarProposal = { ...proposalOf('assistant_ask', { kind: 'invoke', commandId: 'assistant_ask', input: { text: 'hello' } }), rule: 'assistant' };
+  it.each([{ origin: 'model' as const }, { rule: 'command-id' as const }, { rule: undefined }])('refuses another source %j', patch => {
+    const { invoke, deps } = rig();
+    const { rule: _rule, ...withoutRule } = ask;
+    const proposal = patch.rule === undefined && 'rule' in patch ? withoutRule : { ...ask, ...patch } as QuickbarProposal;
+    return runProposal(proposal, deps).then(failure => {
+      expect(failure, 'source refused').toBe('The bar types to the assistant only what you wrote after a >.');
+      expect(invoke, 'nothing typed').not.toHaveBeenCalled();
+    });
+  });
+  it.each([
+    [{ sent: true }, undefined], [{ sent: false, reason: 'Busy' }, 'Busy'],
+    [{ sent: false }, "The app did not say whether it sent the text. Look at the assistant's terminal."],
+    [{}, "The app did not say whether it sent the text. Look at the assistant's terminal."],
+    [null, "The app did not say whether it sent the text. Look at the assistant's terminal."],
+    [{ sent: false, reason: '' }, "The app did not say whether it sent the text. Look at the assistant's terminal."],
+  ])('checks whether the app sent the text: %j', async (value, expected) => {
+    const { invoke, deps } = rig(async () => ({ ok: true, value }));
+    expect(await runProposal(ask, deps), 'send outcome').toBe(expected);
+    expect(invoke.mock.calls, 'exact assistant input').toEqual([['assistant_ask', { text: 'hello' }]]);
+  });
+});

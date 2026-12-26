@@ -77,3 +77,13 @@ describe('the approval port', () => {
     expect(post, 'one reminder with the minutes').toHaveBeenCalledWith(expired, 4);
   });
 });
+
+
+it('reads only a well-formed app card revision from the current item', () => {
+  const revision = 'a'.repeat(64);
+  expect(port.revisionOf('missing'), 'unknown item').toBeUndefined();
+  for (const payload of [undefined, null, {}, { appLine: null }, ...[1, 'a'.repeat(63), 'A'.repeat(64)].map(revision => ({ appLine: { revision } })), { appLine: { revision, facts: [], quotes: [] } }]) {
+    const { item } = inbox.post({ folderId, kind: 'approval', source: 'app', origin: 'test', message: 'Approval', textAuthor: 'app', ...(payload === undefined ? {} : { payload }) });
+    expect(port.revisionOf(item.id), 'only valid revision returned').toBe(payload && typeof payload === 'object' && payload.appLine?.revision === revision ? revision : undefined);
+  }
+});

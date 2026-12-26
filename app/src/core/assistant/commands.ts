@@ -1,3 +1,9 @@
+import { callSummary } from './auditText';
+import type { SqliteAuditStore } from './auditStore';
+import type { Caller } from '../commands/types';
+import type { AssistantLaunchInput, LaunchResult, AuditEntry, ApplyOrganise } from './types';
+import type { AskResult } from './ask';
+import { assistantLaunchInputSchema, organiseInput, focusInput, askInput, auditListInput, auditUndoInput } from './schemas';
 import { CommandError } from '../commands/types';
 import type { InboxItem } from '../inbox/types';
 import type { NodeId, TreeService } from '../tree/types';
@@ -14,7 +20,7 @@ const SWITCH_EXEMPT = "The assistant's switch and state are the user's.";
 const SETTINGS_EXEMPT = "Only the user sets the assistant's model and budgets.";
 
 /**
- * The commands of the personal assistant (section 6.4). Its reads are tools of the tool set `assistant` alone; the switch, the
+ * The commands of the personal assistant (section 6.4). Its reads and actions are tools of the tool set `assistant` alone; the switch, the
  * settings and the confirmations are the user's and no tool.
  */
 export const ASSISTANT_COMMANDS = {
@@ -50,6 +56,32 @@ export const ASSISTANT_COMMANDS = {
     description:
       'Returns the text of the user\'s preferences note that the app trusts, with its revision. truncated true means that the note holds more text than the answer. changedOutside true means that the note changed and the user has not confirmed the change; the text is then the last confirmed one.',
     input: emptyInput,
+    ui: false,
+    mcp: true,
+    toolSets: ['assistant'],
+  },
+  assistant_launch: {
+    title: 'Start work for the user',
+    description:
+      'Starts a task or a swarm in a folder of the tree once the user approves it on a card in the app. launch.kind "task" takes source (a pull request, a Jira key, or a prompt you write from the user\'s request), parentFolderId, and optional instruction, repoPath, base and permissionMode. launch.kind "swarm" takes a swarm definition and parentFolderId. The parent is a folder of the user; make one with assistant_organise when none fits. The Assistant folder, the setup folder and the folders of tasks and swarms are refused. Returns ids and codes only. not_approved means that the user did not approve this launch on its card: say so, and ask again only when the user wants it. A started task does not report to you.',
+    input: assistantLaunchInputSchema,
+    ui: false,
+    mcp: true,
+    toolSets: ['assistant'],
+  },
+  assistant_organise: {
+    title: 'Organise the tree',
+    description:
+      'Creates folders, moves nodes and renames nodes: 1 to 20 operations, run in order. $0, $1, … names the folder that the operation with that number in this batch created. A title has 1 to 60 visible characters. The first operation that is refused stops the batch, and the ones before it stay. A move that would let a session reach more than before answers widens_reach; the user can make it by hand. Nothing is removed. The user sees each operation in Activity and can undo it.',
+    input: organiseInput,
+    ui: false,
+    mcp: true,
+    toolSets: ['assistant'],
+  },
+  assistant_focus: {
+    title: 'Show a node',
+    description: 'Brings a node to the front of the window, as if the user had selected it. Use it when the user asks to see the node.',
+    input: focusInput,
     ui: false,
     mcp: true,
     toolSets: ['assistant'],
@@ -110,7 +142,36 @@ export const ASSISTANT_COMMANDS = {
     mcp: false,
     mcpExempt: 'Only the user starts the assistant afresh.',
   },
+  assistant_ask: {
+    title: 'Ask the assistant',
+    description: "Types one line of the user into the assistant's session while it is idle and submits it. Returns sent, with the reason when it is false.",
+    input: askInput,
+    ui: {},
+    mcp: false,
+    mcpExempt: "The user's own words to the assistant.",
+  },
+  assistant_audit_list: {
+    title: 'Activity of the assistant',
+    description: 'Returns what the assistant did, the last first. With before, only the rows written before that one.',
+    input: auditListInput,
+    ui: {},
+    mcp: false,
+    mcpExempt: "The user's view of what the assistant did.",
+  },
+  assistant_audit_undo: {
+    title: 'Undo what the assistant did',
+    description: 'Takes back one operation of the assistant on the tree when nothing changed the same part of the node since. Returns undone, or skipped with the reason.',
+    input: auditUndoInput,
+    ui: {},
+    mcp: false,
+    mcpExempt: "Only the user undoes the assistant's work.",
+  },
 } as const satisfies CommandTable;
+
+/** The commands on tasks, reminders and the inbox that the assistant may call in its own folder (section 6.4). */
+export const OWN_FOLDER_COMMANDS: readonly string[] = [
+  'reminder_create', 'reminder_list', 'reminder_update', 'reminder_set_enabled', 'task_create', 'task_list', 'task_update', 'inbox_post',
+];
 
 export type AssistantCommandHandlers = TableHandlers<typeof ASSISTANT_COMMANDS>;
 
@@ -118,11 +179,43 @@ export type AssistantCommandHandlers = TableHandlers<typeof ASSISTANT_COMMANDS>;
 export const registerAssistantCommands = (registry: CommandRegistry, handlers: AssistantCommandHandlers): (() => void) => registerTable(registry, ASSISTANT_COMMANDS, handlers);
 
 export const ASSISTANT_CALL_FAILED = 'The app could not do this; the user finds the reason in the app log';
-export function assistantCalls(log: (commandId: string, error: unknown) => void): Parameters<CommandRegistry['setAssistantCalls']>[0] {
-  return async (commandId, _input, _caller, run) => {
+export const ASSISTANT_READS: readonly string[] = [
+  'assistant_context', 'assistant_tree', 'assistant_inbox', 'assistant_preferences', 'task_list', 'reminder_list',
+  'reader_result', 'proposal_result', 'janitor_rules', 'assistant_events', 'assistant_digest',
+];
+const OWN_ROWS: readonly string[] = ['assistant_launch', 'assistant_organise'];
+export interface AssistantCallDeps {
+  readonly registry: AssistantRegistry;
+  readonly tree: Pick<TreeService, 'get'>;
+  readonly audit: Pick<SqliteAuditStore, 'begin' | 'finish'>;
+  readonly log: (commandId: string, error: unknown) => void;
+}
+export function assistantCalls(deps: AssistantCallDeps): Parameters<CommandRegistry['setAssistantCalls']>[0] {
+  const safe = async (commandId: string, run: () => Promise<unknown>) => {
     try { return await run(); } catch (error) {
     if (error instanceof CommandError) throw error;
-      log(commandId, error);
+      deps.log(commandId, error);
+      throw new CommandError('failed', ASSISTANT_CALL_FAILED);
+    }
+  };
+  return async (commandId, input, caller, run) => {
+    if (OWN_ROWS.includes(commandId)) return safe(commandId, run);
+    const assistant = requireAssistant(caller, deps.registry);
+    if (OWN_FOLDER_COMMANDS.includes(commandId) && assistant.folderId !== deps.registry.folderId) {
+      throw new CommandError('refused', 'The assistant uses this command in its own folder only');
+    }
+    if (ASSISTANT_READS.includes(commandId)) return safe(commandId, run);
+    let id: string;
+    try { id = deps.audit.begin({ sessionId: assistant.sessionId, command: commandId, summary: callSummary(commandId, input, deps.tree) }); }
+    catch (error) { deps.log(commandId, error); throw new CommandError('failed', ASSISTANT_CALL_FAILED); }
+    try {
+      const answer = await run();
+      deps.audit.finish(id, 'ok');
+      return answer;
+    } catch (error) {
+      if (error instanceof CommandError) { if (error.code === 'failed') deps.log(commandId, error); deps.audit.finish(id, error.code === 'failed' ? 'failed' : 'refused', error.code); throw error; }
+      deps.audit.finish(id, 'failed', 'failed');
+      deps.log(commandId, error);
       throw new CommandError('failed', ASSISTANT_CALL_FAILED);
     }
   };
@@ -133,6 +226,14 @@ export interface AssistantReads {
   inboxItems(): readonly InboxItem[];
 }
 export interface AssistantHandlerDeps {
+  readonly launch: (launch: AssistantLaunchInput, caller: Caller, rawInput: unknown, signal?: AbortSignal) => Promise<LaunchResult>;
+  readonly organise: ApplyOrganise;
+  readonly ask: (text: string) => Promise<AskResult>;
+  readonly focus: (nodeId: NodeId) => void;
+  readonly audit: {
+    list(input: { readonly before?: string | undefined; readonly limit: number }): readonly AuditEntry[];
+    undo(auditId: string): { readonly status: 'undone' } | { readonly status: 'skipped'; readonly reason: string };
+  };
   readonly registry: AssistantRegistry;
   readonly tree: Pick<TreeService, 'get' | 'children'>;
   readonly lifecycle: AssistantLifecycle;
@@ -180,6 +281,17 @@ export function createAssistantHandlers(deps: AssistantHandlerDeps): AssistantCo
     },
     assistant_inbox: (_input, ctx) => { requireAssistant(ctx.caller, deps.registry); return projection.inboxSummary(deps.reads.inboxItems().filter((item) => item.state !== 'done')); },
     assistant_preferences: (_input, ctx) => { requireAssistant(ctx.caller, deps.registry); return deps.preferences.answer(deps.lifecycle.view().state.preferencesNoteId); },
+    assistant_launch: ({ launch }, ctx) => deps.launch(launch, ctx.caller, ctx.rawInput, ctx.signal),
+    assistant_organise: ({ ops }, ctx) => deps.organise(ops, requireAssistant(ctx.caller, deps.registry)),
+    assistant_focus: ({ nodeId }, ctx) => {
+      requireAssistant(ctx.caller, deps.registry);
+      if (!deps.tree.get(nodeId)) throw new CommandError('not_found', 'The node does not exist');
+      deps.focus(nodeId);
+      return { focused: true };
+    },
+    assistant_ask: ({ text }) => deps.ask(text),
+    assistant_audit_list: input => deps.audit.list(input),
+    assistant_audit_undo: ({ auditId }) => deps.audit.undo(auditId),
     assistant_state: () => deps.lifecycle.view(),
     assistant_enable: () => deps.lifecycle.enable(),
     assistant_disable: (input) => deps.lifecycle.disable(input.remove ?? false),

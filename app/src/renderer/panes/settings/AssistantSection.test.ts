@@ -70,3 +70,16 @@ it('offers another try of a failed stop while the assistant is not offered', asy
   await act(async () => button('Try again')!.click());
   expect(fake.invoke, 'the retry stops').toHaveBeenCalledWith('assistant_disable', {});
 });
+
+it('opens Activity while off and closes settings only on success', async () => {
+  const layout = { schemaVersion: 1, revision: 1, id: 'default', title: 'Default', instances: { main: { type: 'agide/surface-host', version: '^1', configVersion: 1, config: {} } }, arrangement: { tabs: { panes: ['main'], active: 'main' } } };
+  const fake = installFakeApi({ assistant_state: view, layout_get: { layout, layoutId: 'default', revision: 1 }, layout_apply: {} });
+  rendered = await render(createElement(AssistantSection));
+  await act(async () => button('Titles the assistant may read…').click());
+  await act(async () => button('Activity').click());
+  expect(fake.invoke, 'Activity layout change').toHaveBeenCalledWith('layout_apply', expect.objectContaining({ expectedRevision: 1 }));
+  expect(currentDialog(), 'settings closes after open').toBeNull();
+  fake.respond('layout_apply', { ok: false, error: { code: 'failed', message: 'Layout changed' } });
+  await act(async () => button('Activity').click());
+  expect(rendered.container.textContent, 'layout refusal visible').toContain('Layout changed');
+});

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
+import { askInput } from '../assistant/schemas';
 import { CommandRegistry } from '../commands/CommandRegistry';
 import { noteCreateInput } from '../notes/schemas';
 import { STEP_IDS } from '../setup/types';
@@ -26,6 +27,7 @@ export function standInRegistry(): CommandRegistry {
   const add = (id: string, title: string, input: z.ZodType): void => {
     registry.register({ id, title, description: `The ${title} command.`, input, ui: {}, mcp: false, run: () => ({}) });
   };
+  add('assistant_ask', 'Ask the assistant', askInput);
   add('task_start', 'Start a task', taskStartInputSchema);
   add('session_create', 'New Claude session', z.object({ folderId: z.string().min(1), cwd: z.string().min(1).optional(), title: z.string().trim().min(1).optional() }));
   add('swarm_start', 'Start a swarm', SWARM_COMMAND_INPUTS.swarm_start);

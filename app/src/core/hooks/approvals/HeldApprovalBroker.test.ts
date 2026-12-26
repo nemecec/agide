@@ -27,7 +27,7 @@ beforeEach(() => {
   endpoint = new InMemoryHookEndpoint();
   broker = new HeldApprovalBroker({ endpoint, waitMinutes: () => wait });
   endpoint.addContributor(broker);
-  port = { isPty: () => pty, itemFor: () => item, dialogOpen: () => itemOpen, resolveItem: vi.fn<ApprovalPort['resolveItem']>(), expired: vi.fn<ApprovalPort['expired']>() };
+  port = { isPty: () => pty, revisionOf: () => undefined, itemFor: () => item, dialogOpen: () => itemOpen, resolveItem: vi.fn<ApprovalPort['resolveItem']>(), expired: vi.fn<ApprovalPort['expired']>() };
   broker.connect(port);
   changes = [];
   dismissed = [];
@@ -280,4 +280,106 @@ describe('dispose', () => {
     broker.dispose();
     expect((await reply).reply, 'released').toEqual({});
   });
+});
+
+describe('one approval of the card revision', () => {
+  it.each([undefined, 'old'])('leaves a changed card waiting when the shown revision is %s', async revision => {
+    broker.connect({ ...port, revisionOf: () => 'current' });
+    const reply = permission(); await settled(reply);
+    expect(() => broker.answer('item-1', { behavior: 'allow' }, revision), 'stale allow is refused').toThrow(expect.objectContaining({ code: 'superseded' }));
+    expect(await settled(reply), 'request waits').toBe(false);
+    expect(port.resolveItem, 'card stays open').not.toHaveBeenCalled();
+    broker.answer('item-1', { behavior: 'allow' }, 'current'); await reply;
+    for (const [session, tool, input, rev] of [['s2', 'Bash', TOOL_INPUT, 'current'], ['s1', 'Other', TOOL_INPUT, 'current'], ['s1', 'Bash', {}, 'current'], ['s1', 'Bash', TOOL_INPUT, 'old']] as const)
+      expect(broker.takeCardApproval(session, tool, input, rev), 'a different request cannot take approval').toBe(false);
+    expect(broker.takeCardApproval('s1', 'Bash', TOOL_INPUT, 'current'), 'the matching request takes approval').toBe(true);
+    expect(broker.takeCardApproval('s1', 'Bash', TOOL_INPUT, 'current'), 'approval is consumed').toBe(false);
+  });
+  it('refuses a revision on an agent card and grants no approval for its allow', async () => {
+    const reply = permission(); await settled(reply);
+    expect(() => broker.answer('item-1', { behavior: 'allow' }, 'extra'), 'agent card has no revision').toThrow(expect.objectContaining({ code: 'superseded' }));
+    broker.answer('item-1', { behavior: 'allow' }); await reply;
+    expect(broker.takeCardApproval('s1', 'Bash', TOOL_INPUT, 'extra'), 'agent card grants nothing').toBe(false);
+  });
+  it('grants one approval for two equal waiting requests and two for separately answered items', async () => {
+    broker.connect({ ...port, revisionOf: () => 'current' });
+    const first = permission(); await settled(first); const second = permission(); await settled(second);
+    broker.answer('item-1', { behavior: 'allow' }, 'current'); await Promise.all([first, second]);
+    expect(broker.takeCardApproval('s1', 'Bash', TOOL_INPUT, 'current'), 'one click grants one').toBe(true);
+    expect(broker.takeCardApproval('s1', 'Bash', TOOL_INPUT, 'current'), 'second request has no approval').toBe(false);
+    for (const id of ['second', 'third']) { item = id; const reply = permission(); await settled(reply); broker.answer(id, { behavior: 'allow' }, 'current'); await reply; }
+    expect(broker.takeCardApproval('s1', 'Bash', TOOL_INPUT, 'current'), 'second item approval').toBe(true);
+    expect(broker.takeCardApproval('s1', 'Bash', TOOL_INPUT, 'current'), 'third item approval').toBe(true);
+  });
+  it.each(['Stop', 'StopFailure', 'UserPromptSubmit', 'launched', 'forget', 'dispose', 'expiry'])('drops unused approvals at %s', async event => {
+    broker.connect({ ...port, revisionOf: () => 'current' });
+    const reply = permission(); await settled(reply); broker.answer('item-1', { behavior: 'allow' }, 'current'); await reply;
+    if (event === 'launched' || event === 'forget') { broker[event]('s2'); broker[event]('s1'); }
+    else if (event === 'dispose') broker.dispose();
+    else if (event === 'expiry') await vi.advanceTimersByTimeAsync(wait * MINUTE);
+    else { await post(event, {}, { sessionId: 's2' }); await post(event); }
+    expect(broker.takeCardApproval('s1', 'Bash', TOOL_INPUT, 'current'), 'ended approval cannot be used').toBe(false);
+  });
+  it.each(['deny', 'expiry', 'close'])('grants nothing after %s', async end => {
+    broker.connect({ ...port, revisionOf: () => 'current' });
+    const controller = new AbortController(); const reply = permission({ signal: controller.signal }); await settled(reply);
+    if (end === 'deny') broker.answer('item-1', { behavior: 'deny' });
+    else if (end === 'expiry') await vi.advanceTimersByTimeAsync(wait * MINUTE);
+    else controller.abort();
+    await reply;
+    expect(broker.takeCardApproval('s1', 'Bash', TOOL_INPUT, 'current'), 'only a card allow grants approval').toBe(false);
+  });
+  it.each(['Stop', 'StopFailure', 'UserPromptSubmit', 'launched', 'forget'])('retains approvals across %s of another session', async event => {
+    broker.connect({ ...port, revisionOf: () => 'current' }); const reply = permission(); await settled(reply);
+    broker.answer('item-1', { behavior: 'allow' }, 'current'); await reply;
+    if (event === 'launched' || event === 'forget') broker[event]('s2'); else await post(event, {}, { sessionId: 's2' });
+    expect(broker.takeCardApproval('s1', 'Bash', TOOL_INPUT, 'current'), 'other session does not consume approval').toBe(true);
+  });
+});
+
+it.each(['limit', 'close', 'abort'] as const)('keeps a shared card answerable after the first %s', async reason => {
+  wait = 1;
+  const controller = new AbortController();
+  const first = permission({ signal: controller.signal }); await settled(first);
+  await vi.advanceTimersByTimeAsync(10_000);
+  const second = permission(); await settled(second);
+  if (reason === 'limit') await vi.advanceTimersByTimeAsync(50_000);
+  else { controller.abort(); if (reason === 'close') await vi.advanceTimersByTimeAsync(CLOSE_GRACE_MS); }
+  await first;
+  expect(broker.get('item-1')?.state, 'other request remains waiting').toBe('waiting');
+  expect(changes.at(-1)?.state, 'event retains approval controls').toBe('waiting');
+  expect(port.resolveItem, 'card remains open').not.toHaveBeenCalled();
+  broker.answer('item-1', { behavior: 'allow' });
+  expect((await second).reply, 'second receives card answer').toMatchObject({ hookSpecificOutput: { decision: { behavior: 'allow' } } });
+  if (reason === 'limit') expect(port.expired, 'ended request gets terminal reminder').toHaveBeenCalledOnce();
+});
+it('closes the shared card when both waits reach their limits', async () => {
+  wait = 1; const first = permission(); await settled(first);
+  await vi.advanceTimersByTimeAsync(10_000); const second = permission(); await settled(second);
+  await vi.advanceTimersByTimeAsync(60_000); await Promise.all([first, second]);
+  expect(port.resolveItem, 'only last expiry closes the card').toHaveBeenCalledExactlyOnceWith('item-1', 'expired');
+  expect(port.expired, 'each expired request gets a reminder').toHaveBeenCalledTimes(2);
+});
+
+it('retains the waiting state when the latest shared request closes, even while pruning', async () => {
+  const first = permission(); await settled(first);
+  await vi.advanceTimersByTimeAsync(100);
+  const controller = new AbortController(); const second = permission({ signal: controller.signal }); await settled(second);
+  controller.abort(); await second; await vi.advanceTimersByTimeAsync(CLOSE_GRACE_MS);
+  expect(broker.get('item-1')?.state, 'older request keeps item waiting').toBe('waiting');
+  for (let i = 0; i < 501; i++) {
+    item = `other-${i}`; const request = permission(); await settled(request); broker.answer(item, { behavior: 'deny' }); await request;
+  }
+  expect(broker.get('item-1')?.state, 'prune retains live item').toBe('waiting');
+  broker.answer('item-1', { behavior: 'allow' });
+  expect((await first).reply, 'older waiter receives answer').toMatchObject({ hookSpecificOutput: { decision: { behavior: 'allow' } } });
+});
+it('reports both closed requests and leaves the shared card ended', async () => {
+  const a = new AbortController(), b = new AbortController();
+  const first = permission({ signal: a.signal }); await settled(first);
+  await vi.advanceTimersByTimeAsync(100);
+  const second = permission({ signal: b.signal }); await settled(second);
+  a.abort(); b.abort(); await Promise.all([first, second]); await vi.advanceTimersByTimeAsync(CLOSE_GRACE_MS);
+  expect(dismissed, 'both closes retain their signals').toHaveLength(2);
+  expect(() => broker.answer('item-1', { behavior: 'allow' }), 'last close ends answerability').toThrow(expect.objectContaining({ code: 'not_waiting' }));
 });

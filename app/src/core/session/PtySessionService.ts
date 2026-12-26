@@ -252,6 +252,7 @@ const newLaunch = (kind: PendingLaunch['kind']): PendingLaunch => ({ kind, abort
 const SENT: TextDelivery = { sent: true };
 const EARLIER_TEXT = 'earlier text of the session is still on its way; send again once the session took it';
 const UNSUBMITTED_TEXT = 'an earlier text lies in the prompt of the session without its Enter; submit that line in the terminal, or clear it and submit another prompt, before sending another text';
+const SUBMITTED_EARLIER = 'an earlier text lay in the prompt and was submitted first; send this text again when the session is idle';
 const EDITED_TEXT = 'the terminal got other input before the Enter, so the text lies in the prompt without it; submit that line in the terminal, or clear it and submit another prompt';
 const LAUNCH_STOPPED = 'the session was stopped before its process started';
 const typingFailed = (typed: boolean, error: unknown): TextDelivery => ({ sent: false, typed, reason: `the typing failed: ${error instanceof Error ? error.message : String(error)}` });
@@ -504,7 +505,7 @@ export class PtySessionService implements SessionService {
         this.emit({ type: 'session.text_submitted', sessionId: entry.info.id, text: lies.text });
         if (typed) return SENT;
         this.onItsWay(entry);
-        return { sent: false, typed: false, reason: UNSUBMITTED_TEXT };
+        return { sent: false, typed: false, reason: SUBMITTED_EARLIER };
       }
       proc?.write(text.includes('\n') ? `\x1b[200~${text}\x1b[201~` : text);
       const pending: UnsubmittedText = { text, touched: false, entered: false, submitted: false };

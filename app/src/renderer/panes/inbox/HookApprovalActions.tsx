@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties } from 'react';
-import { heldClassId, HOOK_APPROVAL_ORIGIN, isHeld, waitLeftText } from '../../../core/hooks/approvals/heldItem';
+import { cardRevisionOf, heldClassId, HOOK_APPROVAL_ORIGIN, isHeld, waitLeftText } from '../../../core/hooks/approvals/heldItem';
 import { HOOK_DENY_MESSAGE_MAX, type HookApprovalState } from '../../../core/hooks/types';
 import type { ItemRow } from '../../../core/inbox/viewTypes';
 import { api } from '../../api';
@@ -23,12 +23,15 @@ const STYLE = {
  */
 export function HookApprovalActions({ item }: { readonly item: ItemRow }) {
   if (item.origin !== HOOK_APPROVAL_ORIGIN || item.state === 'done' || !isHeld(item.payload)) return null;
-  return <HeldCard key={item.id} itemId={item.id} expiresAt={item.payload.hold.expiresAt} classId={heldClassId(item.payload)} />;
+  return <HeldCard key={item.id} itemId={item.id} expiresAt={item.payload.hold.expiresAt} classId={heldClassId(item.payload)} revision={cardRevisionOf(item.payload)} />;
 }
 
-function HeldCard({ itemId, expiresAt, classId }: { readonly itemId: string; readonly expiresAt: string; readonly classId: string | undefined }) {
+function HeldCard({ itemId, expiresAt, classId, revision }: { readonly revision: string | undefined; readonly itemId: string; readonly expiresAt: string; readonly classId: string | undefined }) {
   const [state, setState] = useState<HookApprovalState>('waiting');
   const [now, setNow] = useState(() => Date.now());
+  /** The revision that the user read. A card that the app writes anew while it is open asks for a second look (0054 section 3.4). */
+  const [read, setRead] = useState(revision);
+  const changed = revision !== read;
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | undefined>();
@@ -46,14 +49,14 @@ function HeldCard({ itemId, expiresAt, classId }: { readonly itemId: string; rea
     return () => clearInterval(timer);
   }, []);
 
-  const waitLeft = waitLeftText(expiresAt, now);
+  const waitLeft = waitLeftText(expiresAt, now, classId);
   if (state !== 'waiting' || waitLeft === undefined) return null;
 
   const answer = async (behavior: 'allow' | 'deny'): Promise<void> => {
     setBusy(true);
     setFailure(undefined);
     const note = message.trim();
-    const result = await api().invoke('hook_approval_answer', { itemId, behavior, ...(behavior === 'deny' && note !== '' ? { message: note } : {}) });
+    const result = await api().invoke('hook_approval_answer', { itemId, behavior, ...(behavior === 'deny' && note !== '' ? { message: note } : {}), ...(behavior === 'allow' && revision !== undefined ? { revision } : {}) });
     setBusy(false);
     if (!result.ok) setFailure(result.error.code === 'refused' ? 'The request no longer waits; the session went on without this answer.' : result.error.message);
   };
@@ -66,8 +69,11 @@ function HeldCard({ itemId, expiresAt, classId }: { readonly itemId: string; rea
           {failure}
         </Notice>
       )}
+      {changed && <Notice tone="warning" data-testid="hook-approval-changed">The card changed while it was open. Read it again before you allow it.
+        <Button size="sm" onClick={() => setRead(revision)} data-testid="hook-approval-reread">I read it again</Button>
+      </Notice>}
       <div style={STYLE.buttons}>
-        <Button variant="primary" disabled={busy} onClick={() => void answer('allow')} data-testid="hook-approval-allow">
+        <Button variant="primary" disabled={busy || changed} onClick={() => void answer('allow')} data-testid="hook-approval-allow">
           Allow once
         </Button>
         <Button variant="danger-quiet" disabled={busy} onClick={() => void answer('deny')} data-testid="hook-approval-deny">

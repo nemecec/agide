@@ -7,7 +7,7 @@ import type { NodeId } from '../../core/tree/types';
 import { api } from '../api';
 import { currentTerminalOptions, followTheme } from '../theme/terminalOptions';
 import './TerminalPane.css';
-import { keyboardAtOpening, takeKeyboard } from './openNode';
+import { KEEP_KEYBOARD, keyboardAtOpening, keyboardForEvent, takeKeyboard } from './openNode';
 import { AccessGrantsChip } from './session/AccessGrantsChip';
 import { ModeChip } from './session/ModeChip';
 import { SessionHeader } from './session/SessionHeader';
@@ -61,6 +61,7 @@ function SessionTerminal({ sessionId, nodeId }: { sessionId: string; nodeId: Nod
     const stopTheme = followTheme(term, true);
 
     let live = true;
+    let openingKeyboard = keyboard;
     // Output that arrives before the snapshot is part of the snapshot: events and the snapshot reply travel
     // the same channel in order, so everything received before the reply was emitted before the snapshot was taken.
     let replayed = false;
@@ -85,7 +86,12 @@ function SessionTerminal({ sessionId, nodeId }: { sessionId: string; nodeId: Nod
     observer.observe(element);
 
     const unsubscribe = api().subscribe((event) => {
-      if (event.type === 'session.output' && event.sessionId === sessionId) {
+      if (event.type === 'ui.focus_node' && event.nodeId === nodeId) {
+        // Only a pane that opened without the keyboard takes it later, when the user opens the same node.
+        if (openingKeyboard !== KEEP_KEYBOARD || event.keepKeyboard) return;
+        openingKeyboard = keyboardForEvent(event);
+        if (replayed) takeKeyboard(openingKeyboard, () => term.focus());
+      } else if (event.type === 'session.output' && event.sessionId === sessionId) {
         if (replayed) term.write(event.data);
       } else if (event.type === 'session.status_changed' && event.session.id === sessionId) {
         setView({ kind: 'ready', status: event.session.status });
@@ -113,7 +119,7 @@ function SessionTerminal({ sessionId, nodeId }: { sessionId: string; nodeId: Nod
         setView({ kind: 'ready', status: result.value.session.status });
         refit();
         if (result.value.session.status !== 'exited') sendSize();
-        takeKeyboard(keyboard, () => term.focus());
+        takeKeyboard(openingKeyboard, () => term.focus());
       });
 
     return () => {

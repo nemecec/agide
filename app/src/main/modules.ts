@@ -89,7 +89,7 @@ export interface InitializedModules {
  * - setup comes after files and before the final `mcp.start()` (0052 section 5): it needs the profile, the tree, the inbox, the sessions and
  *   the command registry, and starts the checks of `claude` and `gh` at once. Dispose runs in reverse, so its timers, listeners and a
  *   running GitHub sign-in end first.
- * - assistant comes after setup and before the quick bar (0054 section 6.2): its dependencies are the registry and services above it, and the
+ * - assistant comes after setup and before the quick bar (0054 section 6.2): its dependencies include the registry, approval broker, inbox card line, permissions, lease resources and setup folder; the
  *   login step that its start depends on is the one of setup.
  * - quickbar comes after setup (0053): it reads the tree, the layouts and the profile, and calls `ui_get_context` and
  *   `browser_tab_state` through the registry. It is a handle without a `Services` entry, as the editor commands are; dispose
@@ -120,7 +120,8 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   const layout = keep(await layoutModule.init(ctx, { tree }));
   const theme = keep(themeModule.init(ctx));
   const postRate = new PostRate();
-  const inbox = keep(await inboxModule.init(ctx, { tree, sessions, hooks, approvals, gates, profile, postRate }));
+  const inboxHandle = await inboxModule.init(ctx, { tree, sessions, hooks, approvals, gates, profile, postRate });
+  const inbox = keep(inboxHandle);
   const delivery = askModule.createNoticeDelivery(sessions, registry, sessionHandle.typingRefusal);
   const ask = keep(askModule.init(ctx, { inbox, sessions, hooks, delivery, tree, postRate, registry }));
   // The relation of a message to a task session reads the coordination facts, which exist when coord has started; a request is raised only after init.
@@ -141,7 +142,7 @@ export async function initModules(ctx: ModuleContext): Promise<InitializedModule
   const files = keep(filesModule.init(ctx, { profile, swarm, mounts, fs: filesModule.worktreeFs() }));
   review.connectUserEdits(files);
   const setup = keep(setupModule.init(ctx, { tree, inbox, sessions, profile }, ctx.setup));
-  const assistant = keep(await assistantModule.init(ctx, { registry, tree, profile, sessions, session: sessionHandle, mcp, launch, inbox, delivery, notes, tasks, labels: refs.service.store }));
+  const assistant = keep(await assistantModule.init(ctx, { registry, tree, profile, sessions, session: sessionHandle, mcp, launch, inbox, delivery, notes, tasks, labels: refs.service.store, approvals, setAppLine: inboxHandle.setAppLine, permissions, coord, setup }));
   handles.push(quickbarModule.init(ctx, { tree, profile, layout }));
   const imports = importsModule.init(ctx, { profile, tree, sessions, refs: refs.service, createSessionWithLeaf: sessionHandle.createSessionWithLeaf, registry });
   handles.push({ service: undefined, dispose: async () => {

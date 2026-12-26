@@ -163,3 +163,8 @@ describe('fixedWidth', () => {
     expect(fixedWidth([]), 'empty group').toBeUndefined();
   });
 });
+
+it('names the Activity tab', () => {
+  const layout = { ...SESSION_PRESET, instances: { a: { ...SESSION_PRESET.instances['tree']!, type: 'agide/assistant', config: {} } } };
+  expect(titleOf(layout, 'a'), 'activity title').toBe('Assistant activity');
+});

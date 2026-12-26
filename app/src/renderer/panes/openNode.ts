@@ -1,3 +1,4 @@
+import type { UiEvent } from '../../core/commands/uiEvents';
 import type { CommandResult } from '../../core/commands/types';
 import type { NodeId } from '../../core/tree/types';
 import { api } from '../api';
@@ -7,9 +8,13 @@ const TEXT_FIELDS = 'input, textarea, select, [contenteditable], [role="textbox"
 /** The dialogs and the quick bar. They give the keyboard back when they close, which is no move of the user. */
 const OVERLAY = '[aria-modal="true"]';
 
+/** Marks an opening that leaves the keyboard where it is. */
+export const KEEP_KEYBOARD = Symbol('keep keyboard');
+type Keyboard = Element | null | typeof KEEP_KEYBOARD;
+
 interface Opening {
   readonly nodeId: NodeId;
-  readonly keyboard: Element | null;
+  readonly keyboard: Keyboard;
 }
 
 /** The element outside the overlays that got the keyboard last. */
@@ -37,7 +42,7 @@ export function watchKeyboard(): () => void {
   document.addEventListener('focusin', onFocusIn, true);
   // The event comes before the answer to its request.
   const unsubscribe = api().subscribe((event) => {
-    if (event.type === 'ui.focus_node') opened = [...requests].find(({ nodeId }) => nodeId === event.nodeId) ?? { nodeId: event.nodeId, keyboard: latest };
+    if (event.type === 'ui.focus_node') opened = { nodeId: event.nodeId, keyboard: keyboardForEvent(event) };
     // "Open to the side" shows a node in a second pane, also the one that the first pane shows.
     else if (event.type === 'context.changed' && event.key === 'node.secondary') opened = undefined;
   });
@@ -47,11 +52,17 @@ export function watchKeyboard(): () => void {
   };
 }
 
-/** The element that had the keyboard when the node was asked for, or has it when the pane opens in another way. */
-export const keyboardAtOpening = (nodeId: NodeId | undefined): Element | null => (opened !== undefined && opened.nodeId === nodeId ? opened.keyboard : latest);
+/** The keyboard of an opening, read from its event, so that an open pane does not depend on the order of the listeners. */
+export const keyboardForEvent = (event: UiEvent): Keyboard => event.keepKeyboard
+  ? KEEP_KEYBOARD
+  : ([...requests].find(({ nodeId }) => nodeId === event.nodeId) ?? { keyboard: latest }).keyboard;
 
-/** Gives the keyboard to a pane that is ready, unless a text field got it after `before` had it: that text is not for the pane. */
-export function takeKeyboard(before: Element | null, focus: () => void): void {
+/** The keyboard at opening, or the marker that prevents taking it. */
+export const keyboardAtOpening = (nodeId: NodeId | undefined): Keyboard => (opened !== undefined && opened.nodeId === nodeId ? opened.keyboard : latest);
+
+/** Gives the keyboard to a ready pane unless its opening forbids it or the user moved to a text field. */
+export function takeKeyboard(before: Keyboard, focus: () => void): void {
+  if (before === KEEP_KEYBOARD) return;
   const active = document.activeElement;
   if (active !== before && active !== given && active?.matches(TEXT_FIELDS)) return;
   focus();

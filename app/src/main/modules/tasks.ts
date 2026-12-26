@@ -37,6 +37,8 @@ export interface TasksModuleService extends TasksService {
   reservedStarts(): number;
   /** Replaces the count of the app-started processes that `task_start` did not start. */
   setOtherLive(count: () => number): void;
+  /** Whether the folder belongs to a task start that has not answered. */
+  isStartingFolder(folderId: string): boolean;
 }
 
 /**
@@ -228,6 +230,7 @@ export function init(
   return {
     service: {
       starter,
+      isStartingFolder: id => starter.isStartingFolder(id),
       directories,
       setSpawnContext: (context) => starter.setSpawnContext(context),
       reservedStarts: () => starter.reservedStarts(),

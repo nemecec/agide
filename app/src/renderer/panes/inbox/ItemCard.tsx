@@ -5,6 +5,9 @@ import { TERMINAL_DIALOG_ORIGIN } from '../../../core/inbox/InboxNotifier';
 import type { ItemContextInfo, ItemRow } from '../../../core/inbox/viewTypes';
 import { SETUP_ORIGIN } from '../../../core/setup/reminders';
 import { SWARM_APPROVAL_ORIGIN } from '../../../core/swarm/types';
+import { plainText } from '../review/plainText';
+import { appLineOf, isLaunch } from './appLine';
+import { CardFacts } from './CardFacts';
 import { AccessRequestActions } from './AccessRequestActions';
 import { AskCardActions } from './AskCardActions';
 import { HookApprovalActions } from './HookApprovalActions';
@@ -75,6 +78,8 @@ export function ItemCard({ item, canPeek, peeking, onPeek }: { item: ItemRow; ca
   const accessRequest = isAccessRequestOrigin(item.origin);
   // A request the session holds open is answered on the card; its terminal stays the second way.
   const heldApproval = item.origin === HOOK_APPROVAL_ORIGIN && isHeld(item.payload);
+  const line = appLineOf(item);
+  const launch = isLaunch(item);
   const terminalDialog = item.origin === TERMINAL_DIALOG_ORIGIN;
   const where = [context.project?.name, context.session?.name].filter(Boolean).join(' / ');
 
@@ -94,7 +99,7 @@ export function ItemCard({ item, canPeek, peeking, onPeek }: { item: ItemRow; ca
         </p>
       </header>
 
-      <dl className="inbox-card-context" data-testid="inbox-card-context">
+      {!launch && <dl className="inbox-card-context" data-testid="inbox-card-context">
         <dt>Folder</dt>
         <dd>
           <strong data-testid="inbox-project-name">{context.project?.name ?? 'No project'}</strong>
@@ -105,9 +110,10 @@ export function ItemCard({ item, canPeek, peeking, onPeek }: { item: ItemRow; ca
         <dd>
           <strong data-testid="inbox-session-name">{context.session?.name ?? 'No session'}</strong>
         </dd>
-      </dl>
+      </dl>}
 
       <div className="inbox-card-body">
+        {line !== undefined && <CardFacts line={line} />}
         {details !== undefined && (
           <>
             <pre className={`${structured ? 'inbox-raw ' : ''}${expanded || !long ? 'inbox-details' : 'inbox-details collapsed'}`} data-testid="inbox-details" data-expanded={expanded}>
@@ -121,15 +127,15 @@ export function ItemCard({ item, canPeek, peeking, onPeek }: { item: ItemRow; ca
           </>
         )}
         {raw !== undefined && (
-          <Disclosure label="Details" className="inbox-raw-block" defaultOpen={details === undefined}>
+          <Disclosure label={launch ? 'Details, text written by the agent' : 'Details'} className="inbox-raw-block" defaultOpen={details === undefined && !launch}>
             <pre className="inbox-raw" data-testid="inbox-raw">
-              {raw}
+              {launch ? plainText(raw, { multiline: true }) : raw}
             </pre>
           </Disclosure>
         )}
         {needsAnswer(item) && typeof browserApprovalId !== 'string' && item.origin !== SWARM_APPROVAL_ORIGIN && !accessRequest && !heldApproval && (
           <Notice tone="warning" role="status" data-testid="inbox-answer-note">
-            The session is waiting for your answer. Allow or deny it in the session; this card cannot answer for it.
+            {launch ? 'This card cannot answer the request, and an answer in the terminal starts nothing. Deny the dialog there and ask the assistant again.' : 'The session is waiting for your answer. Allow or deny it in the session; this card cannot answer for it.'}
           </Notice>
         )}
         {url !== undefined && (
@@ -162,7 +168,7 @@ export function ItemCard({ item, canPeek, peeking, onPeek }: { item: ItemRow; ca
             <HookApprovalActions item={item} />
             <TerminalDialogReminder item={item} />
             <AccessRequestActions item={item} />
-            {needsAnswer(item) && item.linkNodeId !== undefined && typeof browserApprovalId !== 'string' && item.origin !== SWARM_APPROVAL_ORIGIN && !accessRequest && (
+            {needsAnswer(item) && !launch && item.linkNodeId !== undefined && typeof browserApprovalId !== 'string' && item.origin !== SWARM_APPROVAL_ORIGIN && !accessRequest && (
               <Button {...(heldApproval ? {} : { variant: 'primary' as const })} onClick={openSession} data-testid="inbox-answer-in-session">
                 Open session to answer
               </Button>
@@ -186,6 +192,7 @@ export function ItemCard({ item, canPeek, peeking, onPeek }: { item: ItemRow; ca
                     ? undefined
                     : accessRequest
                       ? accessDismissTitle(item.payload)
+                      : launch ? "Hides this item. The launch does not start; its dialog stays open in the assistant's terminal."
                       : swarmApproval
                         ? 'Hides this item. The call is denied automatically when the request expires.'
                         : 'Hides this item. The request stays open in its session.'

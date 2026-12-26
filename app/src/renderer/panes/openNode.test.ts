@@ -144,3 +144,19 @@ it('takes the keyboard for a pane whose node was not the one asked for', () => {
   beside.ready();
   expect(document.activeElement, 'the pane beside has the keyboard').toBe(beside.area);
 });
+
+it.each(['input', 'textarea', 'button', 'none', 'removed'])('preserves the keyboard of %s for assistant openings', tag => {
+  const previous = tag === 'none' ? null : add(tag === 'removed' ? 'input' : tag);
+  previous?.focus();
+  fake.emit({ type: 'ui.focus_node', nodeId: 'b', keepKeyboard: true });
+  const pane = open('b');
+  if (tag === 'removed') previous?.remove();
+  pane.ready();
+  expect(document.activeElement, 'assistant opening takes no keyboard').toBe(previous?.isConnected ? previous : document.body);
+  focusEvent('b');
+  const userPane = open('b');
+  userPane.ready();
+  expect(document.activeElement, 'user opening of the same node takes keyboard').toBe(userPane.area);
+  pane.ready();
+  expect(document.activeElement, 'late assistant readiness takes no keyboard').toBe(userPane.area);
+});

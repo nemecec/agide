@@ -98,9 +98,12 @@ Each class has a default mode (0010 section 6); the profile's `outward` map over
 | `web.fetch` | `WebFetch` | allow for hosts on the profile allowlist, approve for others | none | asks for hosts off the allowlist (WebFetch runs in the CLI process, outside the Bash sandbox) | not covered by the sandbox |
 | `shell.opaque` | `eval`, `source` of a file the session wrote, `sh -c`/`bash -c`/`zsh -c` whose string cannot be parsed, a Bash input with `allowed_domains` | approve | none | asks with reason "command the gate cannot read" | sandbox applies |
 | `app.agent_start` | `mcp__app__task_start` (section 13) and later `swarm_start` | approve | exact tool names | asks | not applicable |
+| `assistant.launch` | `mcp__app__assistant_launch`, a task or a swarm that the personal assistant starts (0054 section 3.4) | approve | exact tool name, left out while the class is `allow` or `notify` | asks; the reason is the fixed text of the class | not applicable |
 | `builtin.outward` | built-in tools of 2.1.326 that publish or start work outside the machine: `RemoteTrigger` (cloud routines), `PublishPlugin`, `ShareOnboardingGuide`, and `Artifact` where the login offers it | approve | exact tool names | asks | not covered: these run in the CLI process |
 | `mcp.other` | a tool on any other MCP server (user-scope and plugin servers, the built-in `claude-in-chrome`) whose name does not start with a read prefix of `connector.unknown`; the app's own servers `app` and `agide-browser` are excepted | draft (0010 section 6: unknown MCP write tools default to draft) | none (unknown names) | asks with reason "unknown MCP tool" | not covered: local MCP servers run with the user's full access (sandboxing docs) |
 | `deploy` | commands the project policy names (none by default) | deny | `permissions.deny` from the policy | denies | not applicable |
+
+The user decides an assistant launch on the card that the app writes (0043 section 4.2); an answer in the terminal starts nothing.
 
 Rules not listed in the table:
 

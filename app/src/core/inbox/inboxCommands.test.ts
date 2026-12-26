@@ -243,3 +243,14 @@ describe('task and reminder tools', () => {
     expect(errorOf(await call('reminder_create', { title: 'user', dtstart: '2026-12-01T09:00', folderId: folderA }, ui)), 'the user is not capped').toBe('ok');
   });
 });
+
+it('filters by session before the limit and preserves the agent folder scope', async () => {
+  const post = (sessionId: string, folderId: string) => inbox.post({ folderId, sessionId, kind: 'approval', urgency: 'normal', source: 'hook', origin: 'hook:PermissionRequest', message: 'Launch', textAuthor: 'app' });
+  const target = post('assistant', folderA);
+  for (let i = 0; i < 201; i++) { time++; post('other', folderA); }
+  post('outside', folderB);
+  const rows = (caller: Caller, sessionId: string) => call<{ items: ItemRow[] }>('inbox_list', { sessionId, limit: 200 }, caller).then(ok);
+  expect((await rows(ui, 'assistant')).items.map(item => item.id), 'session match behind other approvals').toEqual([target.item.id]);
+  expect((await rows(agentA, 'assistant')).items.map(item => item.id), 'agent can narrow inside its folder').toEqual([target.item.id]);
+  expect((await rows(agentA, 'outside')).items, 'session cannot widen the folder').toEqual([]);
+});

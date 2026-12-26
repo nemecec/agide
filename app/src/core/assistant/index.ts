@@ -14,3 +14,14 @@ export * from './handover';
 export * from './launchContribution';
 export * from './scopeGuard';
 export { assistantCalls, createAssistantHandlers, ASSISTANT_CALL_FAILED, type AssistantReads, type AssistantHandlerDeps } from './commands';
+
+export { OWN_FOLDER_COMMANDS } from './commands';
+export { assistantLaunchInputSchema, organiseInput, askTextRefusal, ASK_TEXT_MAX } from './schemas';
+
+export * from './ask';
+export * from './auditText';
+export { SqliteAuditStore, type AuditStart, type AuditHandoverRow, type AuditStoreOptions } from './auditStore';
+export { ASSISTANT_READS, type AssistantCallDeps } from './commands';
+export * from './launch';
+export * from './organise';
+export * from './folderUse';

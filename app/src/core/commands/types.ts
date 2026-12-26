@@ -9,7 +9,9 @@ import type { NodeId } from '../tree/types';
  */
 export type Caller =
   | { readonly kind: 'ui' }
-  | { readonly kind: 'mcp'; readonly sessionId: string; readonly folderId: NodeId; readonly toolSet?: ToolSet };
+  | { readonly kind: 'mcp'; readonly sessionId: string; readonly folderId: NodeId; readonly toolSet?: ToolSet;
+      /** Asked right before a start creates its folder; a text refuses the start. */
+      readonly startRefusal?: () => string | undefined };
 
 /** Tool sets of the app MCP server: every session today, swarm agents with a worktree, reviewers, and the personal assistant (0054). */
 export type ToolSet = 'default' | 'worker' | 'reviewer' | 'assistant';
@@ -17,6 +19,9 @@ export type ToolSet = 'default' | 'worker' | 'reviewer' | 'assistant';
 /** Whether a command's tool is listed for a session with the given tool set. */
 export const inToolSet = (command: { readonly toolSets?: readonly ToolSet[] }, set: ToolSet): boolean =>
   (command.toolSets ?? ['default', 'worker']).includes(set);
+
+/** The tool sets of a command that the assistant may call too, in its own folder (0054 section 6.4). */
+export const ASSISTANT_TOO: readonly ToolSet[] = ['default', 'worker', 'assistant'];
 
 export interface CommandContext {
   readonly caller: Caller;
@@ -27,6 +32,9 @@ export interface CommandContext {
   readonly signal?: AbortSignal;
   /** `_meta["claudecode/toolUseId"]` of the MCP call that runs the command. Absent for the UI and for a call without it. */
   readonly toolUseId?: string;
+  /** The input as the caller sent it, before the schema trimmed it and filled in defaults. `CommandRegistry.invoke` sets it for every caller. */
+  readonly rawInput?: unknown;
+
 }
 
 /** Where a command shows in the UI. `false` means no UI binding: the command is for MCP or internal use. */

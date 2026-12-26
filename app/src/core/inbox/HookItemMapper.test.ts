@@ -321,6 +321,18 @@ describe('held approvals (0043 section 4.2)', () => {
     expect(open()[0]?.payload, 'the ask record, the hold, no second class').toEqual({ toolName: 'Bash', toolInput: { command: 'git push' }, gate: { classId: 'net.push', mode: 'approve' }, hold: { expiresAt: '2026-11-17T12:15:00.000Z' } });
   });
 
+  it('keeps a shared card when another held request waits after a close', () => {
+    let waiting = true;
+    held({ approvals: { pending: () => undefined, get: () => ({ state: waiting ? 'waiting' : 'closed' }) } });
+    mapper.handle(SID, 'PermissionRequest', permission('a'));
+    const item = open()[0]!;
+    mapper.handle(SID, PERMISSION_REQUEST_CLOSED, { agide_approval: { itemId: item.id } });
+    expect(open(), 'another waiter keeps the card open').toHaveLength(1);
+    waiting = false;
+    mapper.handle(SID, PERMISSION_REQUEST_CLOSED, { agide_approval: { itemId: item.id } });
+    expect(inbox.get(item.id)?.resolution, 'last close ends the card').toBe('superseded');
+  });
+
   it('resolves the held item as superseded on the close signal of the same session only', () => {
     held();
     mapper.handle(SID, 'PermissionRequest', permission('a'));
@@ -467,4 +479,30 @@ it('posts top-level session items with no folder', () => {
   tree.move(leaf.id, { parentId: null });
   mapper.handle(SID, 'PermissionRequest', permission('pwd'));
   expect(open()[0]?.folderId).toBeNull();
+});
+
+it('posts app facts and whole quotes, and updates the revision when the card changes', async () => {
+  const { cardRevision } = await import('./itemText');
+  const { cardRevisionOf } = await import('../hooks/approvals/heldItem');
+  let line = { line: 'Start '.repeat(40), facts: [{ label: 'Folder', value: 'Project' }], quotes: [{ label: 'Prompt', text: 'x'.repeat(20_000) }] };
+  const custom = new HookItemMapper({ inbox, tree, sessions: { get: () => undefined }, now: () => new Date(time), isInView: () => false, notifyNow: () => {}, appLine: () => line, approvals: { pending: () => ({ openedAt: 'start', expiresAt: 'end' }) } });
+  custom.handle(SID, 'PreToolUse', { ...permission('raw'), agide_gate: { decision: 'ask', classId: 'assistant.launch', mode: 'approve' } });
+  custom.handle(SID, 'PermissionRequest', permission('raw'));
+  const first = open()[0]!;
+  expect(first.message.length, 'message is bounded').toBe(140);
+  expect(first.textAuthor, 'app owns its facts').toBe('app');
+  expect(first.details, 'raw input is not details').toBeUndefined();
+  expect(first.payload, 'whole quote and hold are preserved').toMatchObject({ gate: { classId: 'assistant.launch', mode: 'approve' }, toolInput: { command: 'raw' }, appLine: { revision: cardRevision(line), facts: line.facts, quotes: line.quotes }, hold: { expiresAt: 'end' } });
+  expect(cardRevisionOf(first.payload), 'revision matches the visible card').toBe(cardRevision(line));
+  line = { ...line, line: 'Changed folder' };
+  custom.handle(SID, 'PermissionRequest', permission('raw'));
+  expect(open(), 'equal request updates one card').toHaveLength(1);
+  expect(open()[0]?.textAuthor, 'updated card remains app text').toBe('app');
+  expect(cardRevisionOf(open()[0]?.payload), 'updated revision').toBe(cardRevision(line));
+});
+
+it('keeps agent cards when the app has no line', () => {
+  const custom = new HookItemMapper({ inbox, tree, sessions: { get: () => undefined }, now: () => new Date(time), isInView: () => false, notifyNow: () => {}, appLine: () => undefined });
+  custom.handle(SID, 'PermissionRequest', permission('raw'));
+  expect(open()[0], 'ordinary permission card stays agent text').toMatchObject({ textAuthor: 'agent', details: JSON.stringify({ command: 'raw' }, null, 2) });
 });

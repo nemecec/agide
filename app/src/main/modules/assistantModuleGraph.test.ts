@@ -115,7 +115,7 @@ describe('assistant module graph', () => {
     let client = new Client({ name: 'assistant-test', version: '0' });
     try {
       await client.connect(new StreamableHTTPClientTransport(new URL(grant.url), { requestInit: { headers: { Authorization: `Bearer ${grant.token}` } } }));
-      expect((await client.listTools()).tools.map(tool => tool.name).sort(), 'only assistant reads').toEqual(['assistant_context', 'assistant_inbox', 'assistant_preferences', 'assistant_tree']);
+      expect((await client.listTools()).tools.map(tool => tool.name).sort(), 'the tools of the assistant').toEqual(ASSISTANT_TOOLS);
       for (const name of ['assistant_context', 'assistant_tree', 'assistant_inbox']) {
         const answer = await client.callTool({ name, arguments: {} });
         expect(answer.isError, `${name} reads while current`).not.toBe(true);
@@ -127,7 +127,7 @@ describe('assistant module graph', () => {
       const renewed = app!.services.mcp.grant(view.state.sessionId!, view.state.folderId!);
       client = new Client({ name: 'assistant-test', version: '0' });
       await client.connect(new StreamableHTTPClientTransport(new URL(renewed.url), { requestInit: { headers: { Authorization: `Bearer ${renewed.token}` } } }));
-      expect((await client.listTools()).tools.map(tool => tool.name).sort(), 'durable grant keeps tool set').toEqual(['assistant_context', 'assistant_inbox', 'assistant_preferences', 'assistant_tree']);
+      expect((await client.listTools()).tools.map(tool => tool.name).sort(), 'durable grant keeps tool set').toEqual(ASSISTANT_TOOLS);
       const answer = await client.callTool({ name: 'assistant_tree', arguments: {} });
       expect(answer.isError, 'former session cannot read').toBe(true);
     } finally { await client.close(); }
@@ -263,4 +263,119 @@ it('cleans a contributor refusal before any spawn', async () => {
   for (const row of app!.services.assistant.registry.sessions()) {
     expect(existsSync(join(app!.dataDir, 'sessions', row.sessionId)), 'failed launch removes session files').toBe(false);
   }
+});
+
+const ASSISTANT_TOOLS = [...Object.entries(ASSISTANT_COMMANDS).filter(([, command]) => command.mcp).map(([id]) => id), ...OWN_FOLDER_COMMANDS].sort();
+
+import * as inboxModule from './inbox';
+import * as sessionModule from './session';
+import { SqliteAuditStore } from '../../core/assistant/auditStore';
+import { openStore } from '../../core/store';
+import { ASSISTANT_COMMANDS, OWN_FOLDER_COMMANDS } from '../../core/assistant/commands';
+import { SURFACE_PROFILE_SETUP } from '../../core/surfaces/types';
+
+async function hookAssistant() {
+  process.env['AGIDE_CLAUDE_BIN'] = resolve('src/core/inbox/fixtures/fake-claude-hooks.mjs');
+  await boot(); const view = await enable();
+  expect(view.status, 'hook assistant ready').toBe('ready');
+  await expect.poll(() => app!.services.sessions.get(view.state.sessionId!)?.status, { message: 'hook CLI started' }).toBe('idle');
+  return view;
+}
+const sendHook = (sessionId: string, event: string, payload: object) => app!.services.sessions.sendText(sessionId, `/hook ${event} ${JSON.stringify(payload)}`);
+
+it('takes one revision-bound card approval through MCP and refuses a replay', async () => {
+  const view = await hookAssistant(); const sessionId = view.state.sessionId!;
+  const target = app!.services.tree.createFolder({ title: 'User target', titleSource: 'user' });
+  const input = { launch: { kind: 'task', source: 'Write a small test', parentFolderId: target.id } };
+  await sendHook(sessionId, 'PermissionRequest', { tool_name: 'mcp__app__assistant_launch', tool_input: input, permission_mode: 'default' });
+  await expect.poll(() => app!.services.inbox.list({ kinds: ['approval'], sessionId }).length, { message: 'launch card posted' }).toBe(1);
+  const item = app!.services.inbox.list({ kinds: ['approval'], sessionId })[0]!;
+  expect(item, 'app owns launch card').toMatchObject({ textAuthor: 'app', message: expect.stringContaining('User target') });
+  expect(item.details, 'no details').toBeUndefined();
+  expect(await app!.commands.invoke('hook_approval_answer', { itemId: item.id, behavior: 'allow' }, { kind: 'ui' }), 'revision required').toMatchObject({ error: { code: 'invalid_input' } });
+  const revision = (item.payload as { appLine: { revision: string } }).appLine.revision;
+  await call('hook_approval_answer', { itemId: item.id, behavior: 'allow', revision });
+  const grant = app!.services.mcp.grant(sessionId, view.state.folderId!);
+  const client = new Client({ name: 'launch-test', version: '0' });
+  try {
+    await client.connect(new StreamableHTTPClientTransport(new URL(grant.url), { requestInit: { headers: { Authorization: `Bearer ${grant.token}` } } }));
+    const result = await client.callTool({ name: 'assistant_launch', arguments: input });
+    const text = JSON.stringify(result.content);
+    expect(text, 'approved task starts').toContain('started');
+    expect(app!.services.tree.children(target.id).length, 'task placed in selected folder').toBeGreaterThan(0);
+    expect(JSON.stringify((await client.callTool({ name: 'assistant_launch', arguments: input })).content), 'approval consumed once').toContain('not_approved');
+  } finally { await client.close(); }
+});
+
+it('replaces the app line and an old removal keeps the replacement', async () => {
+  let handle!: inboxModule.InboxModuleHandle;
+  const original = inboxModule.init;
+  vi.spyOn(inboxModule, 'init').mockImplementation(async (...args) => { handle = await original(...args); return handle; });
+  const view = await hookAssistant(); const sessionId = view.state.sessionId!;
+  const old = handle.setAppLine(() => ({ line: 'First line', facts: [], quotes: [] }));
+  const latest = handle.setAppLine(() => ({ line: 'Second line', facts: [], quotes: [] })); old();
+  await sendHook(sessionId, 'PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'line-check' } });
+  await expect.poll(() => app!.services.inbox.list({ kinds: ['approval'], sessionId })[0]?.message, { message: 'replacement survives old removal' }).toBe('Second line');
+  const item = app!.services.inbox.list({ kinds: ['approval'], sessionId })[0]!;
+  await call('hook_approval_answer', { itemId: item.id, behavior: 'deny' }); latest();
+});
+
+it('types an ask into the terminal and refuses dialogs and running subagents', async () => {
+  let handle!: sessionModule.SessionModuleHandle;
+  const original = sessionModule.init;
+  vi.spyOn(sessionModule, 'init').mockImplementation(async (...args) => { handle = await original(...args); return handle; });
+  const view = await hookAssistant(); const sessionId = view.state.sessionId!;
+  const focus = vi.fn(); app!.events.on('ui.focus_node', focus);
+  const send = vi.spyOn(app!.services.sessions, 'sendText');
+  expect(await call('assistant_ask', { text: 'Hello assistant' }), 'ask sent').toEqual({ sent: true });
+  expect(focus, 'ask brings assistant leaf forward').toHaveBeenCalledWith({ type: 'ui.focus_node', nodeId: view.state.leafId });
+  expect(send, 'ask uses guarded terminal delivery').toHaveBeenCalledWith(sessionId, 'Hello assistant', expect.any(Function));
+  await sendHook(sessionId, 'SubagentStart', { agent_id: 'child' });
+  await expect.poll(() => handle.typingRefusal(sessionId), { message: 'the running subagent refuses typing' }).toContain('a subagent of the session still runs');
+  expect(await call('assistant_ask', { text: 'Hello again' }), 'subagent blocks ask').toMatchObject({ sent: false });
+  await sendHook(sessionId, 'SubagentStop', { agent_id: 'child' });
+  await expect.poll(() => handle.typingRefusal(sessionId), { message: 'typing is allowed after the subagent' }).toBeUndefined();
+  await sendHook(sessionId, 'PermissionRequest', { tool_name: 'mcp__app__assistant_launch', tool_input: { launch: { kind: 'task', source: 'Task', parentFolderId: 'missing' } } });
+  await expect.poll(() => app!.services.inbox.list({ kinds: ['approval'], sessionId }).length, { message: 'held launch dialog exists' }).toBe(1);
+  expect(await call('assistant_ask', { text: 'Answer me' }), 'held launch blocks ask').toMatchObject({ sent: false });
+});
+
+it('interrupts pending audit rows and includes their safe form in the next session handover', async () => {
+  await boot(); await ready(); await app!.close(); app = undefined;
+  const db = openStore(join(dir, 'profile.db')); const audit = new SqliteAuditStore(db);
+  const id = audit.begin({ sessionId: 'former', command: 'assistant_focus', summary: { activity: TAINT, handover: 'show an unknown id' } }); db.close();
+  await boot(); const rows = await call<{ auditId: string; code?: string }[]>('assistant_audit_list', { limit: 20 });
+  expect(rows.find(row => row.auditId === id), 'pending row interrupted').toMatchObject({ code: 'interrupted' });
+  await expect.poll(() => launches().length, { message: 'replacement launch recorded' }).toBe(2);
+  const args = launches().at(-1)!.args;
+  const handover = readFileSync(args[args.indexOf('--append-system-prompt-file') + 1]!, 'utf8');
+  expect(handover, 'handover includes last activity').toContain('show an unknown id, failed (interrupted)');
+  expect(leaksOf(handover), 'handover excludes activity title').toEqual([]);
+});
+
+it('refuses the setup folder as a parent and accepts a user folder holding a moved setup leaf', async () => {
+  await boot(); const view = await ready(); const tree = app!.services.tree;
+  await call('setup_open', { step: 'login' });
+  const setup = app!.services.setup.folder(); expect(setup, 'setup has its own folder').toBeDefined();
+  const target = tree.createFolder({ title: 'User work', titleSource: 'user' });
+  const step = tree.list().find(node => node.kind === 'leaf' && node.surfaceType === SURFACE_PROFILE_SETUP);
+  expect(step, 'setup step exists').toBeDefined(); tree.move(step!.id, { parentId: target.id });
+  const settings = app!.services.permissions.settings();
+  app!.services.profile.store.updateSettings('default', { permissions: { ...settings, outward: { ...settings.outward, 'assistant.launch': 'allow' } } });
+  const caller = { kind: 'mcp', sessionId: view.state.sessionId!, folderId: view.state.folderId!, toolSet: 'assistant' } as const;
+  expect(await app!.commands.invoke('assistant_launch', { launch: { kind: 'task', source: 'Write tests', parentFolderId: setup } }, caller), 'setup parent refused').toMatchObject({ value: { code: 'parent_refused' } });
+  expect(await app!.commands.invoke('assistant_launch', { launch: { kind: 'task', source: 'Write tests', parentFolderId: target.id } }, caller), 'user parent accepted').toMatchObject({ value: { status: 'started' } });
+});
+
+it('keeps keyboard focus and refuses a folder whose task start is pending', async () => {
+  const { TaskStartService } = await import('../../core/tasks/TaskStartService');
+  const view = await hookAssistant();
+  const folder = app!.services.tree.createFolder({ title: 'Starting task', titleSource: 'app' });
+  vi.spyOn(TaskStartService.prototype, 'isStartingFolder').mockImplementation(id => id === folder.id);
+  const caller = { kind: 'mcp', toolSet: 'assistant', sessionId: view.state.sessionId!, folderId: view.state.folderId! } as const;
+  const focus = vi.fn(); app!.events.on('ui.focus_node', focus);
+  await app!.commands.invoke('assistant_focus', { nodeId: folder.id }, caller);
+  expect(focus, 'assistant focus preserves the keyboard').toHaveBeenCalledWith({ type: 'ui.focus_node', nodeId: folder.id, keepKeyboard: true });
+  const result = await app!.commands.invoke('assistant_organise', { ops: [{ op: 'create_folder', parentId: folder.id, title: 'Child' }] }, caller);
+  expect(result, 'pending task folder belongs to the app').toMatchObject({ ok: true, value: { status: 'stopped', code: 'protected' } });
 });

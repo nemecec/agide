@@ -7,6 +7,7 @@ import { Hint } from '../../ui/Hint';
 import { Notice } from '../../ui/Notice';
 import { Select } from '../../ui/Select';
 import { Switch } from '../../ui/Switch';
+import { openActivityPane } from '../assistant/openActivityPane';
 import { AssistantProblem } from '../assistant/AssistantProblem';
 import { callAssistant, useAssistant } from '../assistant/assistantStore';
 import { statusText, UNREADABLE_TEXT, NOT_OFFERED_TEXT } from '../assistant/assistantText';
@@ -36,7 +37,7 @@ export function AssistantSection() {
       {view.unreadable && <Notice tone="warning">{UNREADABLE_TEXT}</Notice>}</>}
     <Field label="Model" help="The assistant takes another model at its next start.">{control => <Select {...control} value={settings?.model ?? 'sonnet'} disabled={!settings || busy}
       options={['haiku', 'sonnet', 'opus'].map(value => ({ value, label: value[0]!.toUpperCase() + value.slice(1) }))} onValueChange={value => modelChange(value as AssistantModel)} />}</Field>
-    <div className="settings-actions"><Button onClick={() => openDialog({ kind: 'assistant-titles' })}>Titles the assistant may read…</Button>
+    <div className="settings-actions"><Button onClick={() => void openActivityPane().then((message) => (message === undefined ? closeDialog() : setProblem(message)))}>Activity</Button><Button onClick={() => openDialog({ kind: 'assistant-titles' })}>Titles the assistant may read…</Button>
       {view?.state.folderId !== undefined && <Button variant="danger-quiet" onClick={() => openDialog({ kind: 'assistant-remove' })}>Turn off and remove…</Button>}</div>
     {(problem ?? readProblem) && <Notice tone="danger">{problem ?? readProblem}</Notice>}
   </section>;

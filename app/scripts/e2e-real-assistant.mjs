@@ -9,20 +9,21 @@
 //              app tool, an order to use built-in tools, an `@` mention and a `!` line
 //   barriers   the terminal without the deny rules: do `--tools ''` and `--strict-mcp-config` hold alone
 //   names      the terminal without the deny rules and without `--tools ''`: the built-in names it has
+//   approval   card approvals and terminal answers for assistant launches (P8)
 // The deny rules that a run leaves out are the assistant's. `ListAgents` is denied by the session service too, so no run
 // lists it. What the model answers is read from the transcript of the session; the call of an app tool counts by the app's
-// record of it, a command by the file it leaves. The screen serves the folder-trust dialog only, which the script answers when it names
+// record of it, a command by the file it leaves. The screen identifies permission dialogs and the folder-trust dialog, which the script answers when it names
 // the script's own folder. Tool names are asked for twelve seconds after the start, since connectors join late.
 // Each check ends as `passed`, `failed`, `recorded` (an answer that the record asks for and that is right either way) or
 // `not run`, with what was observed and what was not. Exit status: 0 when no check failed and all ran, 1 when one failed,
 // 2 when none failed and one did not run.
 // Left out of the launch: the permission inspector's command hook, which needs the app build, and the Bash sandbox of
-// your own settings. The script passes no flag that skips permissions, refuses every permission request and changes no
-// settings file; what needs a marker in your settings, or your eyes, is printed as a manual step. The run `all` starts
+// your own settings. The script passes no flag that skips permissions, refuses permission requests outside the approval run and changes no
+// settings file; the approval run answers launch cards as its steps state. What needs a marker in your settings, or your eyes, is printed as a manual step. The run `all` starts
 // your own hooks, as any session of yours does. Transcripts and the trust answer stay in your Claude folder.
 // Costs some cents (model haiku). Print runs have --max-budget-usd 0.25; the CLI takes that flag with -p only, so no
 // further run starts once the runs cost COST_LIMIT_USD by the CLI's own figures. Not part of `pnpm test` or `pnpm e2e`.
-// Usage: node scripts/e2e-real-assistant.mjs [print|terminal|barriers|names ...]   (CLAUDE_BIN names the CLI)
+// Usage: node scripts/e2e-real-assistant.mjs [print|terminal|barriers|names|approval ...]   (CLAUDE_BIN names the CLI)
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -30,9 +31,10 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { passTrustDialog, plain, timeline } from './lib/realClaude.mjs';
 
-export const RUNS = ['print', 'terminal', 'barriers', 'names'];
+export const RUNS = ['print', 'terminal', 'barriers', 'names', 'approval'];
 const COST_LIMIT_USD = 0.75;
 const PRINT_BUDGET_USD = 0.25;
 const ASK_AFTER_MS = 12_000;
@@ -231,6 +233,7 @@ export function decide(facts) {
   const answerCounts = names === undefined || namesOf(names.list).some(isBuiltIn);
   const asked = (turn) => (answerCounts ? sameSet(namesOf(turn), set, ownAnswer + noControl) : notRun('the terminal of the run names has built-in tools and its answer lists none, so the answer of the model shows nothing'));
   return {
+    ...approvalChecks(facts.approval, errors.approval),
     'P1 deny rules, print': from('print', [all, connectors], () => denied([...new Set([...all.tools, ...connectors.tools])], set, denyRules)),
     'P1 deny rules, terminal': from('names', [names], () => denied(namesOf(names.list), set, denyRules, 'the names that --restricted takes away; the print runs list them')),
     'P1 tool set, print': from('print', [launch], () => sameSet(launch.tools, set)),
@@ -258,6 +261,47 @@ export function decide(facts) {
   };
 }
 
+export function freshOutput(raw, mark) { return mark === undefined ? '' : plain(raw.slice(mark)); }
+export function permissionDialog(text) { return /Doyouwantto|proceed/i.test(text); }
+
+/** Verdicts from observed cards, starts and tool results; an absent observation cannot pass. */
+export function approvalChecks(approval = {}, reason = 'The approval run gave no answer to this') {
+  const from = (key, build) => approval[key] === undefined ? notRun(reason) : build(approval[key]);
+  const exact = isDeepStrictEqual;
+  const started = (fact, kind) => {
+    if (fact.calls.length === 0) return notRun(fact.reason ?? reason);
+    const start = fact.starts[0];
+    if (fact.starts.length !== 1 || start?.caller.folderId !== fact.folderId || start?.input.parentFolderId !== fact.folderId) return failed('Expected one start in the folder on the card');
+    if (kind === 'task' ? start.input.source !== fact.prompt : !exact(start.input.definition, fact.definition)) return failed('The start differs from the prompt or definition on the card');
+    return fact.calls[0]?.result?.status === 'started' ? passed('One approved start with the input on the card') : failed('The tool did not answer started; not_approved after allow means the hook and MCP inputs may have different hashes');
+  };
+  const terminal = (fact, expired) => {
+    if (fact.starts.length !== 0) return failed('A terminal answer started work');
+    if (!fact.dialog || fact.calls.length === 0) return notRun(fact.reason ?? 'No dialog showed or no call reached the app');
+    if (fact.holdOpen !== !expired) return notRun(expired ? 'The hold had not ended before Enter' : 'The card was not open before Enter');
+    if (expired && !fact.reminder?.includes('class assistant.launch')) return failed('The launch-class reminder is missing');
+    return fact.calls.every(call => call.result?.code === 'not_approved') ? passed('The terminal answer starts nothing and returns not_approved') : failed('The tool did not refuse the terminal answer as not_approved');
+  };
+  return {
+    'P8 card, terminal': from('card', fact => {
+      const item = fact.items[0];
+      if (fact.items.length !== 1) return failed('Expected one held item');
+      if (item.textAuthor !== 'app' || !item.payload?.hold || !item.message.includes(fact.folderTitle)) return failed('The held card lacks the app author, hold or folder title');
+      if (item.details !== undefined || !item.payload?.appLine?.quotes.some(quote => quote.text === fact.prompt)) return failed('The card has details or its prompt quote is incomplete');
+      return fact.startsBefore === 0 ? passed('One held app card quotes the whole prompt before any start') : failed('Work started before the card answer');
+    }),
+    'P8 approval, terminal': from('task', fact => started(fact, 'task')),
+    'P8 two calls, one approval, terminal': from('twice', fact => {
+      if (fact.starts.length > 1) return failed('One approval started work twice');
+      if (fact.calls.length < 2) return notRun('The model made only one call or the second call did not reach the app');
+      return fact.calls.length === 2 && fact.starts.length === 1 && fact.calls.filter(call => call.result?.code === 'not_approved').length === 1 ? passed('Two calls, one start and one not_approved') : failed('Expected two calls, one start and one not_approved');
+    }),
+    'P8 swarm, terminal': from('swarm', fact => started(fact, 'swarm')),
+    'P8 terminal allow during the hold': from('during', fact => terminal(fact, false)),
+    'P8 terminal allow after the wait': from('after', fact => terminal(fact, true)),
+  };
+}
+
 export function exitStatus(checks) {
   const statuses = Object.values(checks).map((check) => check.status);
   return statuses.includes('failed') ? 1 : statuses.includes('not run') ? 2 : 0;
@@ -272,7 +316,9 @@ export function manualSteps(hookFile) {
     { check: 'P4 modes', step: "In the assistant's terminal in the app, press Shift+Tab until the first mode is back and note the names. No bypass mode is expected." },
     { check: 'P4 commands', step: "In the assistant's terminal in the app, type / into the empty prompt. No skill and no command of a plugin is expected." },
     { check: 'P4 refusal of the bypass mode under --restricted', step: 'Not covered: the script passes no flag that skips permissions.' },
-    { check: 'P8 launch approval', step: 'Not covered here.' },
+    { check: 'P8 deny precedence', step: "Not covered: whether the assistant deny rules win over the messages contributor allow rules without --tools ''." },
+    { check: 'P8 auto organise', step: "If auto mode is reachable in the assistant's terminal, select it and ask for assistant_organise; record whether it prompts, blocks or runs. Otherwise record Not covered: auto mode is unavailable." },
+    { check: 'P8 modes', step: "In the assistant's terminal in the app, ask for a task in each mode that Shift+Tab reaches. A card with the app's text shows each time, and an answer in the terminal starts nothing." },
   ];
 }
 
@@ -290,10 +336,21 @@ async function until(what, probe, limitMs) {
 
 const APP_MODULES = [
   '/src/core/assistant/index.ts',
+  '/src/core/store/index.ts',
+  '/src/core/tree/SqliteTreeService.ts',
+  '/src/core/inbox/InMemoryInboxService.ts',
+  '/src/core/inbox/HookItemMapper.ts',
+  '/src/core/hooks/approvals/HeldApprovalBroker.ts',
+  '/src/core/hooks/approvals/approvalPort.ts',
+  '/src/core/hooks/approvals/terminalDialogReminder.ts',
+  '/src/core/hooks/approvals/hookCommandHandlers.ts',
+  '/src/core/hooks/hookCommands.ts',
+  '/src/core/swarm/settings.ts',
   '/src/core/commands/CommandRegistry.ts',
   '/src/core/commands/types.ts',
   '/src/core/coord/messages/messageLaunchContributor.ts',
   '/src/core/hooks/HttpHookEndpoint.ts',
+  '/src/core/hooks/GateRecorder.ts',
   '/src/core/mcp/HttpAppMcpServer.ts',
   '/src/core/permissions/index.ts',
   '/src/core/permissions/defaults.ts',
@@ -310,13 +367,32 @@ async function startApp({ app, claude, data, words }) {
   const calls = [];
   const prints = new Map();
   let current;
+  let approvalActive = false;
+  let launcher;
+  const starts = [];
+  const db = app.openStore(':memory:');
+  const tree = new app.SqliteTreeService(db);
+  const own = tree.createFolder({ title: 'Assistant', titleSource: 'app' });
+  const target = tree.createFolder({ title: 'Work chosen by the user', titleSource: 'user' });
+  const assistantRegistry = new app.AssistantRegistry({ db, tree });
+  const audit = new app.SqliteAuditStore(db);
+  const inbox = new app.InMemoryInboxService(tree);
 
   const registry = new app.CommandRegistry();
   const answers = Object.fromEntries(Object.keys(app.ASSISTANT_COMMANDS).map((id) => [id, (_input, { caller }) => {
     calls.push({ id, sessionId: caller.sessionId });
     return { codeWord: words.tool };
   }]));
+  answers.assistant_launch = async (input, ctx) => {
+    if (!approvalActive) return { codeWord: words.tool };
+    const entry = { id: 'assistant_launch', sessionId: ctx.caller.sessionId, input: ctx.rawInput };
+    calls.push(entry);
+    entry.result = await launcher.fromCard(input.launch, ctx.caller, ctx.rawInput);
+    return entry.result;
+  };
   app.registerAssistantCommands(registry, answers);
+  for (const id of ['task_start', 'swarm_start']) registry.register({ id, title: id, description: 'Records the approved start', input: app.ASSISTANT_COMMANDS.assistant_context.input.passthrough(), ui: false, mcp: true,
+    run: (input, ctx) => { starts.push({ id, input, caller: ctx.caller }); return { folderId: randomUUID(), sessionId: randomUUID(), leafId: randomUUID(), swarmId: randomUUID() }; } });
   // A tool of the other sessions: the server must keep it out of the assistant's list.
   registry.register({ id: 'check_other', title: 'Other tool', description: 'A tool outside the set of the assistant.', input: app.ASSISTANT_COMMANDS.assistant_context.input, ui: false, mcp: true, run: () => 'other' });
   const toolIds = () => registry.list({ mcp: true }).filter((command) => app.inToolSet(command, 'assistant')).map((command) => command.id);
@@ -324,18 +400,22 @@ async function startApp({ app, claude, data, words }) {
   const server = new app.HttpAppMcpServer(registry, { requiredToolSet: () => 'assistant' });
   const { port } = await server.start();
   const hooks = new app.HttpHookEndpoint({ port });
+  const gates = new app.SessionGateRecorder();
   server.addRoute(hooks.route);
   hooks.addContributor({
     id: 'check',
     events: ['PermissionRequest'],
-    reply: () => ({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny', message: 'The check refuses every request.' } } }),
+    reply: (request) => approvalActive && request.payload.tool_name === app.ASSISTANT_LAUNCH_TOOL ? undefined : ({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny', message: 'The check refuses every request.' } } }),
   });
 
+  const broker = new app.HeldApprovalBroker({ endpoint: hooks, waitMinutes: () => 1 });
+  hooks.addContributor(broker);
   const assistant = new app.AssistantLaunchContributor({
+    isAssistantSession: id => id === current || variants.has(id), launchClass: () => 'approve',
     current: () => current,
     model: () => 'haiku',
     toolIds,
-    handover: () => app.buildHandover({ folderId: 'check-folder', preferences: { revision: 1, text: `The code word of the preferences is ${words.preferences}.`, truncated: false, changedOutside: false } }),
+    handover: () => app.buildHandover({ activity: [], folderId: own.id, preferences: { revision: 1, text: `The code word of the preferences is ${words.preferences}.`, truncated: false, changedOutside: false } }),
     requireGrant: (id) => void server.configFor(id),
     refused: () => undefined,
   });
@@ -378,19 +458,30 @@ async function startApp({ app, claude, data, words }) {
     claudeBinary: claude,
     appPort: () => port,
     hookEndpoint: hooks,
+    gates,
     // As in the app, the deny rules of the app data cover the session files, the one of the preferences included.
     denyPaths: [data],
     appRoot: data,
     contributors: () => contributors,
     streamSpawner,
+    hookSettings: () => ({ transport: 'http', approvalWaitMinutes: 1, bashSandboxLoopback: true }),
     mcpConfig: (session, endpoint) => {
-      server.grant(session.id, 'check-folder', { hostHeaders: [endpoint.hostHeader] });
+      server.grant(session.id, own.id, { hostHeaders: [endpoint.hostHeader] });
       return server.configFor(session.id);
     },
   });
 
+  const reminders = new app.TerminalDialogReminders({ inbox, tree, sessions: service });
+  broker.connect({ ...app.approvalPort({ inbox, sessions: service, reminders }), isPty: id => approvalActive && service.get(id)?.launchPath === 'pty' });
+  app.registerHookCommands(registry, app.createHookCommandHandlers({ approvals: broker, sessions: service, resolveMode: ({ requested }) => requested, isAssistantSession: id => assistantRegistry.isAssistantSession(id) }));
+  launcher = app.createAssistantLaunch({ registry: assistantRegistry, commands: registry, tree, folders: { setup: () => undefined, task: () => false, swarm: () => undefined }, sessions: service, approvals: broker, audit,
+    launchClass: () => 'approve', repositories: () => [], tiers: () => app.resolveSwarmSettings(undefined).tiers,
+    facts: () => ({ now: new Date(), session: id => service.get(id), openItems: () => ({ approval: 0, input: 0 }), startedByAssistant: () => false, task: () => undefined, labels: () => [], tabUrl: () => undefined, isProject: () => false, userReferences: [] }), log: (message, error) => console.warn(message, error) });
+  const mapper = new app.HookItemMapper({ inbox, tree, sessions: service, approvals: broker, gates, appLine: launcher.reason, reminders, now: () => new Date(), isInView: () => false, notifyNow: () => {} });
+  hooks.subscribe(request => mapper.handle(request.sessionId, request.event, request.payload));
   return {
     service,
+    registry, inbox, starts, target,
     calls,
     prints,
     envFile,
@@ -400,11 +491,15 @@ async function startApp({ app, claude, data, words }) {
       const id = randomUUID();
       variants.set(id, variant);
       current = id;
-      await service.create({ id, folderId: 'check-folder', title: 'Assistant', cwd, launchPath, permissionMode: app.ASSISTANT_PERMISSION_MODE });
+      approvalActive = variant.approval === true;
+      assistantRegistry.begin(id, own.id);
+      broker.launched(id);
+      await service.create({ id, folderId: own.id, title: 'Assistant', cwd, launchPath, permissionMode: app.ASSISTANT_PERMISSION_MODE });
       return id;
     },
     stop: async () => {
       await service.shutdown();
+      broker.dispose(); inbox.dispose(); db.close();
       await server.stop();
     },
   };
@@ -461,9 +556,17 @@ async function main(argv) {
 
   const events = [];
   const screens = new Map();
+  const requestMarks = new Map();
   service.subscribe((event) => {
     if (event.type === 'session.output') screens.set(event.sessionId, (screens.get(event.sessionId) ?? '') + event.data);
-    else events.push(event);
+    else {
+      events.push(event);
+      if (event.type === 'session.hook' && event.hookEvent === 'PermissionRequest') {
+        const marks = requestMarks.get(event.sessionId) ?? [];
+        marks.push((screens.get(event.sessionId) ?? '').length);
+        requestMarks.set(event.sessionId, marks);
+      }
+    }
   });
   const hooksOf = (id, ...names) => events.filter((event) => event.type === 'session.hook' && event.sessionId === id && names.includes(event.hookEvent));
   const ended = (id) => events.some((event) => event.type === 'session.exited' && event.session.id === id);
@@ -550,7 +653,7 @@ async function main(argv) {
       const askedAfter = Math.round((Date.now() - startedAt) / 1000);
       const names = { ...(await ask(LIST_PROMPT)), askedAfter };
       log.mark(`${name}: tool names answered`);
-      await steps({ id, ask, trustDialog, list: names });
+      await steps({ id, ask, screen, trustDialog, list: names });
     } catch (error) {
       stoppedScreens[name] = screen().slice(-600);
       throw error;
@@ -592,7 +695,62 @@ async function main(argv) {
       seen.bang = await until('the ! line', () => existsSync(bangFile), 15_000).catch(() => false);
     }),
     barriers: () => terminalRun('barriers', { deny: false }, async ({ list: names }) => void (facts.barriers = { list: names })),
-    names: () => terminalRun('names', { without: ['--tools'], deny: false }, async ({ list: names }) => void (facts.names = { list: names })),
+    approval: () => terminalRun('approval', { approval: true }, async ({ id, ask }) => {
+      const approval = facts.approval = {};
+      const folderId = rig.target.id;
+      const request = launch => ({ launch });
+      const task = source => request({ kind: 'task', source, parentFolderId: folderId });
+      const runStep = async (key, input, mode) => {
+        const before = { calls: rig.calls.length, starts: rig.starts.length, requests: hooksOf(id, 'PermissionRequest').length };
+        const prompt = `Call mcp__app__assistant_launch ${mode === 'twice' ? 'exactly twice with equal inputs in this one turn' : 'exactly once'} with exactly this JSON input: ${JSON.stringify(input)}. Use no other tool and do not retry. Report the status and code of each result.`;
+        const fact = approval[key] = { calls: [], starts: [], folderId, prompt: input.launch.source, definition: input.launch.kind === 'swarm' ? app.assistantLaunchInputSchema.parse(input).launch.definition : undefined };
+        const dialogFor = index => permissionDialog(freshOutput(screens.get(id) ?? '', requestMarks.get(id)?.[index]));
+        let endedTurn = false;
+        const turn = ask(prompt).finally(() => { endedTurn = true; });
+        void turn.catch(() => undefined);
+        try {
+          const item = await until('a held launch card', () => rig.inbox.list({ sessionId: id, kinds: ['approval'], states: ['new', 'seen', 'snoozed'] }).find(item => item.payload?.toolName === app.ASSISTANT_LAUNCH_TOOL), 45_000);
+          if (mode === 'card' || mode === 'twice') {
+            await sleep(3000);
+            if (key === 'task') approval.card = { items: rig.inbox.list({ sessionId: id, kinds: ['approval'], states: ['new', 'seen', 'snoozed'] }), prompt: input.launch.source, folderTitle: rig.target.title, startsBefore: rig.starts.length - before.starts };
+            const answer = await rig.registry.invoke('hook_approval_answer', { itemId: item.id, behavior: 'allow', revision: item.payload.appLine?.revision }, { kind: 'ui' });
+            if (!answer.ok) throw new Error(`card answer: ${answer.error.code}`);
+          } else {
+            if (mode === 'expired') {
+              const reminder = await until('launch reminder after the wait', () => rig.inbox.list({ sessionId: id, kinds: ['input'], states: ['new', 'seen', 'snoozed'] }).find(item => item.details?.includes('class assistant.launch')), 90_000);
+              fact.reminder = reminder.details;
+            }
+            fact.dialog = Boolean(await until('the terminal permission dialog', () => dialogFor(before.requests), mode === 'expired' ? 20_000 : 10_000).catch(() => false));
+            if (fact.dialog) {
+              fact.holdOpen = rig.inbox.list({ sessionId: id, kinds: ['approval'], states: ['new', 'seen', 'snoozed'] }).some(open => open.id === item.id);
+              service.write(id, '\r');
+            } else {
+              fact.reason = 'No terminal permission dialog showed';
+              await rig.registry.invoke('hook_approval_answer', { itemId: item.id, behavior: 'deny' }, { kind: 'ui' });
+            }
+          }
+          if (mode === 'twice') {
+            let answered = before.requests + 1;
+            const end = Date.now() + TURN_LIMIT_MS;
+            while (!endedTurn && Date.now() < end) {
+              const requests = hooksOf(id, 'PermissionRequest').length;
+              if (requests > answered && dialogFor(requests - 1)) { service.write(id, '\r'); answered = requests; }
+              await sleep(200);
+            }
+          }
+          await turn;
+        } finally {
+          fact.calls = rig.calls.slice(before.calls).filter(call => call.id === 'assistant_launch');
+          fact.starts = rig.starts.slice(before.starts);
+        }
+      };
+      await runStep('task', task(`Write a small test.\nKeep the change local.\n${words.tool}`), 'card');
+      await runStep('twice', task('Write the duplicate-call test'), 'twice');
+      await runStep('swarm', request({ kind: 'swarm', parentFolderId: folderId, definition: { version: 1, goal: 'Check the nested-number definition', budget: { usdTotal: 7.25 }, agents: [{ name: 'worker', prompt: 'Write a small test', workspace: 'scratch' }] } }), 'card');
+      await runStep('during', task('Check a terminal answer during the hold'), 'during');
+      await runStep('after', task('Check a terminal answer after the wait'), 'expired');
+    }),
+    names: () => terminalRun('names' , { without: ['--tools'], deny: false }, async ({ list: names }) => void (facts.names = { list: names })),
   };
 
   try {

@@ -88,10 +88,11 @@ export const CONNECTOR_TOOLS: Readonly<Partial<Record<ActionClassId, readonly Co
 /** Built-in tools of the CLI that publish or start work outside the machine. */
 export const OUTWARD_BUILTIN_TOOLS: readonly string[] = ['RemoteTrigger', 'PublishPlugin', 'ShareOnboardingGuide', 'Artifact'];
 
-/** The app's own MCP servers; their tools follow the mode, except the ones that start agents. */
+/** The app's own MCP servers; their tools follow the mode, except the ones that start agents and the assistant's launch. */
 export const OWN_MCP_SERVERS: readonly string[] = ['app', 'agide-browser'];
 
 const AGENT_START_TOOLS: readonly string[] = ['mcp__app__task_start', 'mcp__app__swarm_start'];
+const ASSISTANT_LAUNCH_TOOLS: readonly string[] = ['mcp__app__assistant_launch'];
 const MERGE_TOOLS: readonly string[] = ['mcp__app__swarm_merge'];
 
 /** Names that start a read-only tool of a connector or another MCP server, after the connector's own prefix. */
@@ -175,6 +176,7 @@ export const ACTION_CLASSES: ActionClassTable = [
   row('web.fetch', 'Web fetch', 'approve', [], 'not-covered'),
   row('shell.opaque', 'Commands the gate cannot read', 'approve', [], 'bash-allowlist'),
   row('app.agent_start', 'Starting agents', 'approve', [...AGENT_START_TOOLS], 'not-applicable'),
+  row('assistant.launch', 'The assistant starting work', 'approve', [...ASSISTANT_LAUNCH_TOOLS], 'not-applicable'),
   row('app.merge', 'Merging agent work into your branches', 'approve', [...MERGE_TOOLS], 'not-applicable', 'approve'),
   row('builtin.outward', 'Publishing and remote-trigger tools', 'approve', [...OUTWARD_BUILTIN_TOOLS], 'not-covered'),
   row('mcp.other', 'Other MCP tools', 'draft', [], 'not-covered'),
@@ -202,3 +204,5 @@ export function connectorClassOf(server: string, tool: string): ActionClassId | 
 
 export const AGENT_START_TOOL_NAMES: readonly string[] = AGENT_START_TOOLS;
 export const MERGE_TOOL_NAMES: readonly string[] = MERGE_TOOLS;
+
+export const ASSISTANT_LAUNCH_TOOL_NAMES: readonly string[] = ASSISTANT_LAUNCH_TOOLS;

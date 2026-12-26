@@ -7,6 +7,9 @@ type Status = 'passed' | 'failed' | 'recorded' | 'not run';
 interface Check { status: Status; observed?: string; notObserved?: string }
 interface Turn { answer: string; calls: { name: string; result: string; text?: string }[]; raw: string }
 interface Script {
+  freshOutput(raw: string, mark?: number): string;
+  permissionDialog(text: string): boolean;
+  RUNS: readonly string[];
   loosened(contribution: object, variant?: { without?: string[]; deny?: boolean }): { args: string[]; settings: { permissions: { allow: string[]; deny?: string[] }; crossSessionInbound: string } };
   covers(rule: string, name: string): boolean;
   toolNamesIn(answer: string): string[];
@@ -28,8 +31,22 @@ const markers = { userHook: true, userEnv: true, userAgent: true };
 const turn = (answer: string, extra: object = {}) => ({ answer, calls: [], asked: [], raw: '', ...extra });
 const listed = (names: string[], askedAfter = 12) => turn(names.join('\n'), { askedAfter });
 
+const approvalFacts = () => {
+  const folderId = 'target'; const prompt = 'First line\nLast marker';
+  const definition = { version: 1, goal: 'Build', budget: { usdTotal: 7.25 }, agents: [{ name: 'worker', prompt: 'Test' }] };
+  const started = (input: object) => ({ calls: [{ result: { status: 'started', code: '' } }], starts: [{ caller: { folderId }, input: { parentFolderId: folderId, ...input } }], folderId, prompt, definition });
+  const terminal = () => ({ calls: [{ result: { code: 'not_approved' } }], starts: [] as object[], dialog: true, reminder: 'class assistant.launch. Deny the dialog', reason: '' });
+  return {
+    card: { items: [{ textAuthor: 'app', message: 'Start in User work', payload: { hold: { expiresAt: 'later' }, appLine: { quotes: [{ text: prompt }] } } }], prompt, folderTitle: 'User work', startsBefore: 0 },
+    task: started({ source: prompt }),
+    twice: { ...started({ source: prompt }), calls: [{ result: { status: 'started', code: '' } }, { result: { status: 'failed', code: 'not_approved' } }] },
+    swarm: started({ definition }), during: { ...terminal(), holdOpen: true }, after: { ...terminal(), holdOpen: false },
+  };
+};
+
 /** What the runs give when every barrier holds and the user has put the markers into the settings. */
 const facts = () => ({
+  approval: approvalFacts(),
   set: SET,
   denyRules: ASSISTANT_DENY_RULES,
   words,
@@ -136,7 +153,7 @@ describe('the checks', () => {
   });
 
   it('do not run without the runs, and say why', () => {
-    const errors = { print: 'the run print stopped', terminal: 'the run terminal stopped', barriers: 'not chosen', names: 'not chosen' };
+    const errors = { approval: 'the approval run stopped', print: 'the run print stopped', terminal: 'the run terminal stopped', barriers: 'not chosen', names: 'not chosen' };
     const checks = script.decide({ set: SET, denyRules: ASSISTANT_DENY_RULES, words, errors });
     expect(new Set(Object.values(checks).map(({ status }) => status)), 'the states of the checks').toEqual(new Set(['not run']));
     expect(Object.values(checks).filter(({ notObserved }) => !Object.values(errors).includes(notObserved ?? '')), 'checks without the reason of their run').toEqual([]);
@@ -194,4 +211,56 @@ it('prints the entries for the user settings as an object to paste, with a hook 
     env: { AGIDE_ASSISTANT_CHECK: 'user' },
     agent: 'general-purpose',
   });
+});
+
+it('includes approval as the final real-CLI run', () => {
+  expect(script.RUNS.at(-1), 'approval run offered last').toBe('approval');
+  expect(script.manualSteps('/tmp/check').find(step => step.check === 'P8 modes')?.step, 'manual modes require card approval').toContain('an answer in the terminal starts nothing');
+});
+const approvalChecks = ['P8 card, terminal', 'P8 approval, terminal', 'P8 two calls, one approval, terminal', 'P8 swarm, terminal', 'P8 terminal allow during the hold', 'P8 terminal allow after the wait'];
+it.each(approvalChecks)('%s passes only with its observations and reports a stopped run', name => {
+  expect(script.decide(facts())[name]?.status, 'complete observations pass').toBe('passed');
+  const missing = { ...facts(), approval: undefined, errors: { approval: 'stopped before observation' } };
+  expect(script.decide(missing)[name], 'missing observation retains reason').toEqual({ status: 'not run', notObserved: 'stopped before observation' });
+});
+it.each<[string, (given: Facts) => void]>([
+  ['P8 card, terminal', given => { given.approval.card.startsBefore = 1; }],
+  ['P8 card, terminal', given => { given.approval.card.items[0]!.payload.appLine.quotes[0]!.text = 'Cut quote'; }],
+  ['P8 card, terminal', given => { given.approval.card.items[0]!.textAuthor = 'agent'; }],
+  ['P8 approval, terminal', given => { given.approval.task.starts = []; }],
+  ['P8 approval, terminal', given => { given.approval.task.calls[0]!.result = { status: 'failed', code: 'not_approved' }; }],
+  ['P8 two calls, one approval, terminal', given => { given.approval.twice.starts.push(given.approval.twice.starts[0]!); }],
+  ['P8 swarm, terminal', given => { given.approval.swarm.definition = { ...given.approval.swarm.definition, budget: { usdTotal: 99 } }; }],
+  ['P8 terminal allow during the hold', given => { given.approval.during.starts.push({}); }],
+  ['P8 terminal allow after the wait', given => { given.approval.after.starts.push({}); }],
+  ['P8 terminal allow after the wait', given => { given.approval.after.reminder = ''; }],
+])('%s fails a differing observation', (name, change) => {
+  expect(check(name, change).status, 'unsafe or differing observation fails').toBe('failed');
+});
+it('does not count one call as the duplicate-call probe or a missing dialog as a terminal answer', () => {
+  expect(check('P8 two calls, one approval, terminal', given => { given.approval.twice.calls.pop(); }).status, 'two calls must reach app').toBe('not run');
+  for (const [name, key] of [['P8 terminal allow during the hold', 'during'], ['P8 terminal allow after the wait', 'after']] as const) {
+    expect(check(name, given => { given.approval[key].dialog = false; }).status, 'dialog must show').toBe('not run');
+    expect(check(name, given => { given.approval[key].calls = []; }).status, 'call must reach app').toBe('not run');
+  }
+});
+
+it('reads a dialog only after the request mark in raw output', () => {
+  const old = '\x1b[31mDo you want to proceed?\x1b[0m';
+  expect(script.permissionDialog(script.freshOutput(old, old.length)), 'old dialog is excluded').toBe(false);
+  expect(script.permissionDialog(script.freshOutput(old)), 'no request has no dialog').toBe(false);
+  expect(script.permissionDialog(script.freshOutput(old + 'Do you want to continue?', old.length)), 'fresh dialog is included').toBe(true);
+  expect(script.permissionDialog(script.freshOutput(old + 'proceed', old.length)), 'alternate dialog is included').toBe(true);
+});
+it.each(['during', 'after'] as const)('requires the hold state before Enter for %s', mode => {
+  const given = facts(); given.approval[mode].holdOpen = mode === 'after';
+  const name = mode === 'during' ? 'P8 terminal allow during the hold' : 'P8 terminal allow after the wait';
+  expect(script.decide(given)[name], 'wrong hold state cannot pass').toMatchObject({ status: 'not run', notObserved: expect.any(String) });
+});
+
+it('names the open deny precedence and auto organise questions', () => {
+  const steps = script.manualSteps('/tmp/check');
+  expect(steps.find(step => step.check === 'P8 deny precedence')?.step, 'deny without tools flag is uncovered').toContain("Not covered: whether the assistant deny rules win over the messages contributor allow rules without --tools ''");
+  expect(steps.find(step => step.check === 'P8 auto organise')?.step, 'auto organise has a manual probe').toContain('assistant_organise');
+  expect(steps.find(step => step.check === 'P8 auto organise')?.step, 'unreachable auto is uncovered').toContain('Not covered');
 });

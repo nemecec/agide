@@ -8,6 +8,7 @@ const PANE_TYPE_ICONS: Readonly<Record<string, IconComponent>> = {
   'agide/usage-ranking': PANE_ICONS.usage.icon,
   'agide/agent-history': PANE_ICONS['agent-history'].icon,
   'agide/coord': PANE_ICONS.coord.icon,
+  'agide/assistant': PANE_ICONS['agent-history'].icon,
 };
 
 /** The tab title of a surface host with no node bound. */

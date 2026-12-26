@@ -57,9 +57,11 @@ test.afterEach(async () => {
 });
 
 async function launch(): Promise<void> {
+  const env = { ...process.env };
+  delete env['AGIDE_ASSISTANT'];
   app = await electron.launch({
     args: [MAIN],
-    env: { ...process.env, AGIDE_HIDDEN: '1', AGIDE_USER_DATA: join(root, 'data'), AGIDE_CLAUDE_BIN: FAKE, AGIDE_SESSION_CWD: join(root, 'cwd'), HOME: home, FAKE_CLAUDE_RECORD: join(root, 'launches.jsonl') },
+    env: { ...env, AGIDE_HIDDEN: '1', AGIDE_USER_DATA: join(root, 'data'), AGIDE_CLAUDE_BIN: FAKE, AGIDE_SESSION_CWD: join(root, 'cwd'), HOME: home, FAKE_CLAUDE_RECORD: join(root, 'launches.jsonl') },
   });
   page = await app.firstWindow();
   await expect(page.getByRole('tree', { name: 'Task tree' }), 'the window rendered').toBeVisible();

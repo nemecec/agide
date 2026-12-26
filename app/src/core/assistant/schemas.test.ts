@@ -1,3 +1,5 @@
+import { assistantLaunchInputSchema, organiseInput, askTextRefusal, auditListInput } from './schemas';
+import type { OrganiseOp } from './types';
 import { assistantBlockedSchema } from './schemas';
 import { describe, expect, it } from 'vitest';
 import { assistantSettingsSchema, assistantStateFileSchema, disableInput, preferencesConfirmInput, treeInput } from './schemas';
@@ -108,4 +110,47 @@ describe('the inputs of the commands', () => {
 
 it('accepts a failed stop reason in assistant state and events', () => {
   expect(assistantBlockedSchema.parse({ reason: 'stop_failed' }), 'failed stop schema').toEqual({ reason: 'stop_failed' });
+});
+
+
+it('parses task and swarm launches and refuses unrecognised launch fields', () => {
+  const task = { kind: 'task', source: 'Write a test', parentFolderId: 'folder' };
+  const definition = { version: 1, goal: 'Test', budget: { usdTotal: 1 }, agents: [{ name: 'worker', prompt: 'Test' }] };
+  const swarm = { kind: 'swarm', definition, parentFolderId: 'folder' };
+  expect(assistantLaunchInputSchema.safeParse({ launch: task }).success, 'task launch').toBe(true);
+  const parsed = assistantLaunchInputSchema.parse({ launch: swarm }).launch;
+  expect(parsed.kind === 'swarm' && parsed.definition, 'swarm defaults').toMatchObject({ permissionMode: 'auto', maxTier: 'strong' });
+  for (const launch of [{ ...task, confirmBypassPermissions: true }, { ...task, unknown: true }, { ...task, kind: 'other' }, { kind: 'task', source: task.source }, { ...swarm, definition: { ...definition, permissionMode: 'bypassPermissions' } }]) {
+    expect(assistantLaunchInputSchema.safeParse({ launch }).success, 'invalid launch refused').toBe(false);
+  }
+  expect(assistantLaunchInputSchema.safeParse(task).success, 'launch wrapper required').toBe(false);
+});
+it('bounds organise batches while leaving reference resolution and title checks to the operation', () => {
+  const op = { op: 'create_folder', parentId: '$0', title: '' };
+  for (const count of [0, 1, 20, 21]) expect(organiseInput.safeParse({ ops: Array.from({ length: count }, () => op) }).success, `batch of ${count}`).toBe(count === 1 || count === 20);
+  for (const invalid of [{ ...op, op: 'delete' }, { ...op, unknown: true }, { ...op, index: -1 }]) expect(organiseInput.safeParse({ ops: [invalid] }).success, 'invalid operation').toBe(false);
+  for (const parentId of ['$0', 'any text']) {
+    const parsed: OrganiseOp = organiseInput.parse({ ops: [{ ...op, parentId }] }).ops[0]!;
+    expect(parsed, 'operation fits the public type').toEqual({ ...op, parentId });
+  }
+});
+it('accepts plain ask text and refuses terminal syntax, mentions and invisible characters', () => {
+  for (const text of ['hello', '  hello  ', 'a ! / # b', 'a'.repeat(2000)]) expect(askTextRefusal(text), 'plain prompt').toBeUndefined();
+  for (const text of ['', '  ', 'a'.repeat(2001), ...['\n', '\r', '\u2028', '\u2029', '\t', '\u200b', '\u202e', '\ufe0f', '\u3164'].map(c => `a${c}b`), ...['!', '/', '#'].flatMap(c => [`${c}hello`, `  ${c}hello`]), '@file', '"@file"', 'a@b']) expect(askTextRefusal(text), 'unsafe prompt has a reason').toEqual(expect.any(String));
+});
+it('bounds audit pages and accepts an absent cursor', () => {
+  for (const limit of [0, 1, 200, 201]) expect(auditListInput.safeParse({ before: undefined, limit }).success, `limit ${limit}`).toBe(limit === 1 || limit === 200);
+});
+
+
+it.each([
+  ['hello\\', 'A \\ at the end makes a new line'],
+  ['hello :smile', 'A : before the last word opens the emoji list'],
+  [':sm', 'A : before the last word opens the emoji list'],
+  ['?', '? alone opens the help'],
+])('refuses prompt syntax %j that changes Enter', (text, reason) => {
+  expect(askTextRefusal('  ' + text + '  '), 'terminal action explained').toBe(reason + ". Type it in the assistant's terminal");
+});
+it.each(['see 10:30', 'why?', 'hello :s', ':smile:', 'a\\b'])('allows ordinary punctuation in %j', text => {
+  expect(askTextRefusal(text), 'plain prompt').toBeUndefined();
 });

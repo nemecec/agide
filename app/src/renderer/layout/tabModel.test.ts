@@ -21,3 +21,7 @@ describe('dock tab content', () => {
     expect(tabIconFor('agide/unknown', undefined), 'unknown type').toBe(SURFACE_ICONS.note.icon);
   });
 });
+
+it('uses the history icon for Activity', () => {
+  expect(tabIconFor('agide/assistant', undefined), 'activity glyph').toBe(PANE_ICONS['agent-history'].icon);
+});

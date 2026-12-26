@@ -1,3 +1,4 @@
+import type { AppLine } from './types';
 import { createHash } from 'node:crypto';
 import { cleanLine, cleanText } from './text';
 import { DETAILS_MAX, MESSAGE_MAX } from './types';
@@ -44,4 +45,10 @@ export function inputHeadline(toolInput: unknown): string {
     }
   }
   return typeof toolInput === 'string' ? (toolInput.split('\n')[0] ?? '') : stableJson(toolInput ?? '');
+}
+
+/** Names what the app wrote on a card, whole: two cards with the same revision show the same line, facts and quotes (0054 section 3.4). */
+export function cardRevision({ line, facts, quotes }: AppLine): string {
+  const shown = [line, facts.map(({ label, value }) => [label, value]), quotes.map(({ label, text }) => [label, text])];
+  return createHash('sha256').update(JSON.stringify(shown)).digest('hex');
 }

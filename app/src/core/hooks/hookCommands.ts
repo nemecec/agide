@@ -7,7 +7,7 @@ import { HOOK_DENY_MESSAGE_MAX, type HookApproval } from './types';
 /** The commands of hook approvals and of the mode (0043 section 4.8): the schemas, and the registration with the handlers a builder fills. */
 
 export const hookApprovalAnswerInput = z
-  .object({ itemId: z.string().min(1).max(64), behavior: z.enum(['allow', 'deny']), message: z.string().min(1).max(HOOK_DENY_MESSAGE_MAX).optional() })
+  .object({ revision: z.string().regex(/^[0-9a-f]{64}$/).optional().describe('The revision of the card that the user read; an allow of a card that the app wrote needs it'), itemId: z.string().min(1).max(64), behavior: z.enum(['allow', 'deny']), message: z.string().min(1).max(HOOK_DENY_MESSAGE_MAX).optional() })
   .strict()
   .refine((value) => value.behavior === 'deny' || value.message === undefined, 'only a deny carries a message');
 

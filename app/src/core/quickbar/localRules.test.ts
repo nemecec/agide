@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { QuickbarAnswer } from './answer';
-import { localProposal } from './localRules';
+import { askTextRefusal } from '../assistant/schemas';
+import { assistantAnswer, localProposal } from './localRules';
 import { QuickbarWorld } from './quickbarTestKit';
 
 function world(): QuickbarWorld {
@@ -75,5 +76,19 @@ describe('localProposal', () => {
     expect(summary(await local(w, 'open the review of the setup folder')), 'free text').toBe('none');
     const facts = { ...w.facts, command: (id: string) => (id === 'task_start' ? undefined : w.facts.command(id)) };
     expect(await localProposal('octo/repo#7', { facts }), 'no task_start registered').toBeUndefined();
+  });
+});
+
+describe('assistantAnswer', () => {
+  it.each(['hello', 'x'.repeat(60), 'x'.repeat(61)])('previews valid text without changing its input', text => {
+    const result = assistantAnswer(`  ${text}  `);
+    expect(result, 'local assistant proposal with trimmed input').toMatchObject({ status: 'proposal', proposal: {
+      commandId: 'assistant_ask', origin: 'local', rule: 'assistant',
+      action: { kind: 'invoke', commandId: 'assistant_ask', input: { text } },
+      preview: `Ask the assistant: ${text.length > 60 ? 'x'.repeat(60) : text}`,
+    } });
+  });
+  it.each(['', 'a\nb', 'a\tb', 'a\u202eb', '!ls', '/clear', '#x', '@file', 'x'.repeat(2001)])('returns the core refusal for %j', text => {
+    expect(assistantAnswer(text), 'refusal has the core reason').toMatchObject({ status: 'error', code: text === '' ? 'needs_input' : 'invalid_input', message: askTextRefusal(text) });
   });
 });

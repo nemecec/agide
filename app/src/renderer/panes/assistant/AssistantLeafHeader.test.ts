@@ -64,3 +64,9 @@ it('offers no start in an unoffered leaf header', async () => {
   expect(rendered.container.textContent, 'terminal checks explained').toContain('Not offered yet: checks of Claude in a terminal are open.');
   expect(rendered.container.querySelector('button'), 'no retry action').toBeNull();
 });
+it.each(['ready', 'off', 'former', 'other', 'unoffered'])('reads launch links only for the offered active assistant leaf: %s', async kind => {
+  const fake = installFakeApi({ assistant_state: { ...view, offered: kind !== 'unoffered', status: kind === 'off' ? 'off' : 'ready' }, inbox_list: { items: [{ id: 'card', sessionId: 's', state: 'new', origin: 'hook:PermissionRequest', updatedAt: '', payload: { classId: 'assistant.launch', hold: { expiresAt: 'later' } } }] } });
+  rendered = await render(createElement(AssistantLeafHeader, { sessionId: kind === 'other' ? 'other' : 's', ...(kind === 'former' ? { nodeId: 'old' } : {}) }));
+  expect(fake.invoke.mock.calls.filter(call => call[0] === 'inbox_list').length, 'only active leaf reads inbox').toBe(kind === 'ready' ? 1 : 0);
+  expect(rendered.container.querySelector('[data-testid="assistant-open-launch"]') !== null, 'only active leaf links card').toBe(kind === 'ready');
+});

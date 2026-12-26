@@ -11,12 +11,22 @@ export interface RunDeps {
 export type RunFailure = string | undefined;
 
 const REFUSED_TASK = 'A task starts only from the New task dialog.';
+const ASK_COMMAND = 'assistant_ask';
+const REFUSED_ASK = 'The bar types to the assistant only what you wrote after a >.';
+const UNCLEAR_ASK = "The app did not say whether it sent the text. Look at the assistant's terminal.";
+
+function askFailure(value: unknown): RunFailure {
+  const answer = typeof value === 'object' && value !== null ? (value as { sent?: unknown; reason?: unknown }) : {};
+  if (answer.sent === true) return undefined;
+  return answer.sent === false && typeof answer.reason === 'string' && answer.reason !== '' ? answer.reason : UNCLEAR_ASK;
+}
+
 const UNREACHABLE = 'The command could not be run.';
 
 /**
  * Runs a proposal the way a click in the app runs its command (0053 section 7): a dialog action opens the dialog the command's
  * menu entry opens, and an invoke action calls the command as the UI caller. The New task dialog is the only way to start a
- * task, so an invoke action that names `task_start` is refused.
+ * task, so an invoke action that names `task_start` is refused. Assistant invokes require the local assistant rule.
  */
 export async function runProposal(proposal: QuickbarProposal, deps: RunDeps): Promise<RunFailure> {
   const { action } = proposal;
@@ -25,8 +35,10 @@ export async function runProposal(proposal: QuickbarProposal, deps: RunDeps): Pr
     return undefined;
   }
   if (action.commandId === 'task_start') return REFUSED_TASK;
+  if (action.commandId === ASK_COMMAND && !(proposal.origin === 'local' && proposal.rule === 'assistant')) return REFUSED_ASK;
   try {
     const result = await deps.api().invoke(action.commandId, action.input);
+    if (result.ok && action.commandId === ASK_COMMAND) return askFailure(result.value);
     return result.ok ? undefined : result.error.message;
   } catch {
     return UNREACHABLE;

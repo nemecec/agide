@@ -1,3 +1,4 @@
+import type { HookItemMapperDeps } from '../../core/inbox/HookItemMapper';
 import { statSync } from 'node:fs';
 import { approvalPort } from '../../core/hooks/approvals/approvalPort';
 import type { HeldApprovalBroker } from '../../core/hooks/approvals/HeldApprovalBroker';
@@ -27,6 +28,14 @@ import type { ProfileService } from '../../core/profile/index';
 import type { SessionService } from '../../core/session/index';
 import type { TreeService } from '../../core/tree/index';
 import type { ModuleContext, ModuleHandle } from '../context';
+
+/** What the app writes on the card of a held permission request. */
+export type AppLineOf = NonNullable<HookItemMapperDeps['appLine']>;
+
+export interface InboxModuleHandle extends ModuleHandle<InboxService> {
+  /** Sets the function that writes the app's text on the card of a held request; a second call replaces it. The answer takes it away. */
+  setAppLine(line: AppLineOf): () => void;
+}
 
 const SESSION_SURFACE = 'claude-session';
 
@@ -59,7 +68,7 @@ function transcriptSize(path: string): number | undefined {
 export async function init(
   ctx: ModuleContext,
   deps: { tree: TreeService; sessions: SessionService; hooks: HookEndpoint; approvals: HeldApprovalBroker; gates?: GateRecorder | undefined; profile: ProfileService; postRate?: PostRate },
-): Promise<ModuleHandle<InboxService>> {
+): Promise<InboxModuleHandle> {
   const { tree, sessions, profile } = deps;
   const inbox = new SqliteInboxService(ctx.db, tree);
   const tasks = new SqliteTaskStore(ctx.db, tree);
@@ -76,6 +85,7 @@ export async function init(
   // Held approvals of the hook broker (0043 section 4.2): the mapper marks their items, the broker resolves them and
   // posts the terminal-dialog reminder at the limit, and the reminder resolves on the session's next events.
   const reminders = new TerminalDialogReminders({ inbox, tree, sessions });
+  let appLine: AppLineOf | undefined;
   const mapper = new HookItemMapper({
     inbox,
     tree,
@@ -86,6 +96,7 @@ export async function init(
     transcriptSize,
     approvals: deps.approvals,
     reminders,
+    appLine: (sessionId, toolName, input) => appLine?.(sessionId, toolName, input),
     ...(deps.gates === undefined ? {} : { gates: deps.gates }),
   });
   mapper.dropStaleHolds();
@@ -142,6 +153,12 @@ export async function init(
 
   return {
     service: inbox,
+    setAppLine: (line) => {
+      appLine = line;
+      return () => {
+        if (appLine === line) appLine = undefined;
+      };
+    },
     dispose: () => {
       offResume?.();
       stopRetention();
@@ -152,4 +169,3 @@ export async function init(
     },
   };
 }
-

@@ -2,6 +2,8 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { askTextRefusal } from '../assistant/schemas';
+import { resolveInput } from './schemas';
 import { IsolationError } from '../isolation/types';
 import { summaryArgs } from '../summary/summaryPrompt';
 import type { SummaryCall, SummaryProcess } from '../summary/summaryProcess';
@@ -433,5 +435,41 @@ describe('the quick bar commands', () => {
     expect(handlers.quickbar_settings_set({ modelHelp: false }, ctx), 'the new setting').toEqual({ modelHelp: false });
     expect(handlers.quickbar_settings_get({}, ctx), 'read back').toEqual({ modelHelp: false });
     expect(events, 'the change is announced').toEqual([{ type: 'quickbar.settings_changed' }]);
+  });
+});
+
+describe('assistant resolution', () => {
+  it.each(['local', 'full'] as const)('keeps assistant text out of the CLI in %s mode', async mode => {
+    for (const modelHelp of [false, true]) {
+      const cli = answering(modelAnswer(null));
+      const r = rig(cli.run); r.settings.set(modelHelp);
+      for (const prefix of ['>', '\u3164>', '\ufe0f>']) {
+        for (const text of ['hello', 'a\nb', 'a\tb', 'a\u200bb', '!ls', '/clear', '#x', '@file', 'x'.repeat(2000), 'x'.repeat(2001), 'https://github.com/octo/repo/pull/7']) {
+          const answer = await r.resolver.resolve({ text: prefix + text, mode, requestId: 'ask' });
+          const refusal = askTextRefusal(text);
+          expect(answer, `assistant result for ${JSON.stringify(text.slice(0, 20))}`).toMatchObject(refusal === undefined
+            ? { status: 'proposal', proposal: { rule: 'assistant', action: { commandId: 'assistant_ask', input: { text } } } }
+            : { status: 'error', code: 'invalid_input', message: refusal });
+        }
+      }
+      expect(await r.resolver.resolve({ text: '>', mode, requestId: 'empty' }), 'bare prefix waits in local mode').toMatchObject(mode === 'local' ? { status: 'none' } : { status: 'error', code: 'needs_input' });
+      for (const length of [501, 4000]) expect(await r.resolver.resolve({ text: 'x'.repeat(length), mode, requestId: 'long' }), 'ordinary text keeps its limit').toMatchObject({ status: 'error', code: 'too_long' });
+      expect(cli.calls, 'assistant text never reaches CLI').toEqual([]);
+      expect(r.logins, 'assistant text needs no login check').toEqual([]);
+    }
+  });
+  it('rejects assistant_ask from a model answer', async () => {
+    const cli = answering(modelAnswer('assistant_ask', { text: 'hello' }));
+    expect(await full(rig(cli.run), 'ask about work'), 'model cannot propose assistant input').toMatchObject({ status: 'error', code: 'not_allowed' });
+  });
+  it('cancels the earlier full run when assistant text arrives', async () => {
+    const { cli, pending } = heldCli(); const r = rig(cli.run);
+    const earlier = full(r, 'what can I do', 'earlier');
+    await vi.waitFor(() => expect(pending.length, 'earlier CLI started').toBe(1));
+    expect(await full(r, '> hello', 'assistant'), 'assistant proposal').toMatchObject({ status: 'proposal' });
+    expect(await earlier, 'earlier run cancelled').toMatchObject({ status: 'error', code: 'cancelled' });
+  });
+  it('accepts the field limit in the resolve schema', () => {
+    for (const length of [4000, 4001]) expect(resolveInput.safeParse({ text: 'x'.repeat(length), mode: 'local', requestId: 'r' }).success, `schema boundary ${length}`).toBe(length === 4000);
   });
 });

@@ -35,6 +35,7 @@ export type SwarmCaller =
   | {
       readonly kind: 'session';
       readonly toolSet?: ToolSet;
+      readonly startRefusal?: () => string | undefined;
       readonly sessionId: SessionId;
       readonly folderId: NodeId;
       readonly depth: number;

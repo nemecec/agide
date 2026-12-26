@@ -328,3 +328,7 @@
 :root[data-differentiate='true'] .inbox-row[aria-current='true'] {
   box-shadow: inset 2px 0 0 var(--agide-text-primary);
 }
+
+.inbox-quote { align-self: stretch; display: flex; flex-direction: column; gap: var(--agide-space-1); }
+.inbox-quote-text { max-height: 40vh; overflow: auto; max-width: none; }
+.inbox-card-context dd[data-attention] { color: var(--agide-warning-fg); font-weight: var(--agide-font-weight-medium); }

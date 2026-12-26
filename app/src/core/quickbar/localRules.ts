@@ -1,3 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import { askTextRefusal } from '../assistant/schemas';
+import { summaryTextOf } from '../summary/summaryText';
+import { QUICKBAR_TITLE_MAX } from './types';
 import { parseTaskSource } from '../tasks/parseSource';
 import type { QuickbarEntry, QuickbarFacts } from './allowList';
 import { answerError, notAllowedMessage, proposalFor, registeredEntries, type QuickbarAnswer } from './answer';
@@ -47,4 +51,22 @@ export async function localProposal(text: string, deps: LocalRuleDeps): Promise<
   const outside = facts.commands().find((command) => !listed.has(command.id) && (fold(command.title) === folded || fold(command.id) === folded));
   if (outside !== undefined) return answerError('not_allowed', notAllowedMessage(outside.title));
   return undefined;
+}
+
+/** Assistant text is answered here without another rule or a model call. */
+export function assistantAnswer(part: string): QuickbarAnswer {
+  const refusal = askTextRefusal(part);
+  if (refusal !== undefined) return answerError(part.trim() === '' ? 'needs_input' : 'invalid_input', refusal);
+  const text = part.trim();
+  return {
+    status: 'proposal',
+    proposal: {
+      proposalId: `qp_${randomUUID()}`,
+      commandId: 'assistant_ask',
+      origin: 'local',
+      rule: 'assistant',
+      preview: `Ask the assistant: ${summaryTextOf(text, QUICKBAR_TITLE_MAX)}`,
+      action: { kind: 'invoke', commandId: 'assistant_ask', input: { text } },
+    },
+  };
 }

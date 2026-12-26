@@ -1,7 +1,8 @@
-import type { AssistantBlocked, AssistantStateView } from '../../../core/assistant/types';
+import type { AssistantBlocked, AssistantStateView, AuditEntry, OrganiseCode, LaunchFailureCode } from '../../../core/assistant/types';
+import type { CommandErrorCode } from '../../../core/commands/types';
 import { plainText } from '../review/plainText';
 
-export const NOT_OFFERED_TEXT = 'Not offered yet: checks of Claude in a terminal are open.';
+export { NOT_OFFERED_TEXT } from '../../../core/assistant/types';
 export const PASTE_WARNING = 'Paste nothing you did not write';
 export const UNREADABLE_TEXT = "The app could not read this profile's assistant file, so the assistant is off with the default settings.";
 const shownPaths = (paths: readonly string[]): string => paths.map((path) => plainText(path)).join(', ');
@@ -26,4 +27,47 @@ export function statusText(view: AssistantStateView): string {
     case 'over_budget': return "The assistant's estimate for today is used up.";
     case 'blocked': return blockedText(view.blocked ?? { reason: 'launch_failed' });
   }
+}
+
+const RESULT_REASONS: Readonly<Record<OrganiseCode | LaunchFailureCode | CommandErrorCode | 'interrupted', string>> = {
+  cancelled: 'the call was cancelled before the work started',
+  out_of_scope: "it lies outside the assistant's own folder",
+  limit_reached: 'the limit of the app is reached',
+  refused: 'the app does not allow this',
+  not_built: 'the app does not provide this yet',
+  interrupted: 'the app quit before it ended',
+  not_approved: 'you did not approve its card',
+  assistant_off: 'the assistant was off',
+  parent_refused: 'the target is no folder, or the app owns it',
+  mode_above_cap: "the permission mode is looser than the assistant's own",
+  bypass_refused: "the permission mode is looser than the assistant's own",
+  unknown_repository: 'you have used this repository in no task',
+  invalid_source: 'the source or the base cannot be used',
+  source_unreadable: 'GitHub gave no pull request',
+  gh_not_signed_in: 'the GitHub command line tool is not signed in',
+  no_repository: 'no local repository for the pull request',
+  worktree_failed: 'Git could not make the working folder',
+  agent_cap: 'too many sessions that agents started',
+  session_failed: 'the session did not start',
+  swarm_refused: 'the swarm did not start',
+  not_found: 'it does not exist',
+  protected: 'the app owns this place in the tree',
+  widens_reach: 'a session would reach more than before',
+  leaves_scope: 'the session leaf would lose its folder',
+  invalid_title: 'the title is empty, too long or has hidden characters',
+  cycle: 'a folder cannot go into itself',
+  parent_not_folder: 'the target is not a folder',
+  invalid_reference: 'the batch named a folder it had not made',
+  invalid_input: 'the input was not valid',
+  internal: 'the reason is in the app log',
+  failed: 'the reason is in the app log',
+};
+export function resultText(entry: Pick<AuditEntry, 'outcome' | 'code' | 'undoClaimedAt' | 'undoneAt'>): string {
+  let text = { ok: 'Done', pending: 'Running', refused: 'Refused', failed: 'Failed' }[entry.outcome];
+  if ((entry.outcome === 'refused' || entry.outcome === 'failed') && entry.code !== undefined) {
+    text += `: ${Object.hasOwn(RESULT_REASONS, entry.code) ? RESULT_REASONS[entry.code as keyof typeof RESULT_REASONS] : plainText(entry.code)}`;
+  }
+  if (entry.undoneAt !== undefined) text += ', undone';
+  else if (entry.undoClaimedAt !== undefined) text += '. An undo began, and the app did not record its end. Look at the tree';
+  return text;
 }

@@ -207,6 +207,8 @@ export class PersistentSwarmManager implements SwarmManager {
     });
     if (this.closed) throw new SwarmError('refused', 'the app is closing; no swarm starts');
     context?.signal?.throwIfAborted();
+    const refusal = caller.kind === 'session' ? caller.startRefusal?.() : undefined;
+    if (refusal !== undefined) throw new SwarmError('refused', refusal);
     caller = context?.callerNow() ?? caller;
     const { parentId, depth, callerMode } = this.checkCaller(request, caller);
     const { definition } = validated;

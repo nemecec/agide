@@ -18,11 +18,24 @@ export function heldClassId(payload: unknown): string | undefined {
   return typeof value === 'string' && CLASS_ID.test(value) ? value : undefined;
 }
 
-/** "Waits 14 more minutes" for the card, or undefined once the wait is over. */
-export function waitLeftText(expiresAt: string, now: number): string | undefined {
+/** Only a card approval starts a launch. */
+export const LAUNCH_CLASS = 'assistant.launch';
+
+/** The time left for a card answer, or undefined once the wait is over. */
+export function waitLeftText(expiresAt: string, now: number, classId?: string): string | undefined {
   const left = Date.parse(expiresAt) - now;
   if (!Number.isFinite(left) || left <= 0) return undefined;
   const minutes = Math.floor(left / 60_000);
   const span = minutes < 1 ? 'less than a minute more' : minutes === 1 ? '1 more minute' : `${minutes} more minutes`;
-  return `Waits ${span}; then the dialog in the session's terminal decides.`;
+  return `Waits ${span}; ${classId === LAUNCH_CLASS ? 'then ask the assistant again.' : "then the dialog in the session's terminal decides."}`;
+}
+
+const REVISION = /^[0-9a-f]{64}$/;
+
+/** The revision of what the app wrote on the card of a held request (`cardRevision`); undefined for a card with the agent's text. */
+export function cardRevisionOf(payload: unknown): string | undefined {
+  if (payload === null || typeof payload !== 'object') return undefined;
+  const line = (payload as { appLine?: unknown }).appLine;
+  const value = line !== null && typeof line === 'object' ? (line as { revision?: unknown }).revision : undefined;
+  return typeof value === 'string' && REVISION.test(value) ? value : undefined;
 }

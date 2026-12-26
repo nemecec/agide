@@ -109,3 +109,29 @@ describe('HookApprovalActions', () => {
     expect(byId('hook-approval-class'), 'no class line').toBeNull();
   });
 });
+
+const revised = (revision: string) => item({ textAuthor: 'app', payload: { hold: { expiresAt: new Date(NOW + 14 * 60000 + 30000).toISOString() }, gate: { classId: 'assistant.launch' }, appLine: { revision } } });
+it('binds allow to the read revision and asks for another look after a change', async () => {
+  const first = 'a'.repeat(64), second = 'b'.repeat(64);
+  await mount(revised(first));
+  expect(byId('hook-approval-wait')?.textContent, 'launch wait').toBe('Waits 14 more minutes; then ask the assistant again.');
+  await click(byId('hook-approval-allow')!);
+  expect(fake.invoke.mock.calls.at(-1), 'read revision sent').toEqual(['hook_approval_answer', { itemId: 'i1', behavior: 'allow', revision: first }]);
+  await rendered!.rerender(createElement(HookApprovalActions, { item: { ...revised(first), occurrences: 2 } }));
+  expect(byId('hook-approval-changed'), 'same revision needs no reread').toBeNull();
+  await rendered!.rerender(createElement(HookApprovalActions, { item: revised(second) }));
+  expect(byId('hook-approval-changed'), 'changed notice').not.toBeNull();
+  expect((byId('hook-approval-allow') as HTMLButtonElement).disabled, 'unread card cannot be allowed').toBe(true);
+  fake.invoke.mockClear();
+  await click(byId('hook-approval-allow')!);
+  expect(fake.invoke, 'disabled allow sends nothing').not.toHaveBeenCalled();
+  await click(byId('hook-approval-deny')!);
+  expect(fake.invoke.mock.calls.at(-1), 'denial has no revision').toEqual(['hook_approval_answer', { itemId: 'i1', behavior: 'deny' }]);
+  await click(byId('hook-approval-reread')!);
+  expect(byId('hook-approval-changed'), 'reread dismisses notice').toBeNull();
+  fake.respond('hook_approval_answer', { ok: false, error: { code: 'invalid_input', message: 'The card changed at the click.' } });
+  await click(byId('hook-approval-allow')!);
+  expect(fake.invoke.mock.calls.at(-1), 'second revision sent').toEqual(['hook_approval_answer', { itemId: 'i1', behavior: 'allow', revision: second }]);
+  expect(byId('hook-approval-failure')?.textContent, 'broker refusal shown').toBe('The card changed at the click.');
+  expect(byId('hook-approval-allow'), 'request keeps waiting').not.toBeNull();
+});

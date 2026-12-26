@@ -27,6 +27,7 @@ export interface AssistantLaunchDeps {
   model(): AssistantModel;
   toolIds(): readonly string[];
   handover(): string;
+  launchClass(): OutwardMode;
   requireGrant(sessionId: SessionId): void;
   refused(blocked: AssistantBlocked): void;
 }
@@ -46,7 +47,7 @@ export class AssistantLaunchContributor implements LaunchContributor {
       return this.refuse({ reason: 'no_grant' }, 'the assistant needs an app grant');
     }
     const systemPromptPath = await context.writeSessionFile('assistant.md', this.deps.handover());
-    return assistantContribution({ model: this.deps.model(), systemPromptPath, allowRules: assistantAllowRules(this.deps.toolIds(), 'approve') });
+    return assistantContribution({ model: this.deps.model(), systemPromptPath, allowRules: assistantAllowRules(this.deps.toolIds(), this.deps.launchClass()) });
   }
   private refuse(blocked: AssistantBlocked, message: string): never {
     this.deps.refused(blocked);

@@ -22,6 +22,7 @@ export function swarmCallerOf(caller: Caller, facts: SessionFacts): SwarmCaller 
     kind: 'session',
     sessionId: caller.sessionId,
     folderId: caller.folderId,
+    ...(caller.startRefusal === undefined ? {} : { startRefusal: caller.startRefusal }),
     depth: facts.depth(caller.sessionId),
     permissionMode: facts.permissionMode(caller.sessionId),
     ...(swarmAgent === undefined ? {} : { swarmAgent }),

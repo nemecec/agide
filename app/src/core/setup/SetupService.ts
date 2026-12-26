@@ -139,6 +139,11 @@ export class SetupService {
     return status;
   }
 
+  /** The setup folder, while the tree has it. Unlike `status` it only reads: no reminder ends and the focus stays. */
+  folder(): NodeId | undefined {
+    return this.findFolder();
+  }
+
   private compute(): { inputs: StepInputs; status: SetupStatus } {
     const settings = this.deps.settings();
     const folderId = this.findFolder();

@@ -235,3 +235,11 @@ describe('answers of earlier requests', () => {
     expect(state.failure, 'message and reason').toEqual({ message: 'No matching command', reason: 'It is a question.' });
   });
 });
+
+it('refuses a paste while keeping text and cancelling a resolve', () => {
+  const state = { ...CLOSED, open: true, phase: 'resolving' as const, text: '> hello', requestId: 'r' };
+  const step = reduce(state, { type: 'refuse', message: 'One line only' });
+  expect(step.state, 'text kept and reason shown').toMatchObject({ text: '> hello', phase: 'error', failure: { message: 'One line only' }, requestId: undefined });
+  expect(step.effects, 'pending resolve cancelled').toEqual([{ kind: 'cancel', requestId: 'r' }]);
+  for (const ignored of [CLOSED, { ...state, phase: 'running' as const }]) expect(reduce(ignored, { type: 'refuse', message: 'x' }), 'closed and running ignore refusal').toEqual({ state: ignored, effects: [] });
+});

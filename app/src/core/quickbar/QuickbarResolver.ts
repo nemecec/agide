@@ -7,7 +7,8 @@ import { summaryArgs } from '../summary/summaryPrompt';
 import type { QuickbarEntry, QuickbarFacts } from './allowList';
 import { answerError, answerOf, type QuickbarAnswer } from './answer';
 import { catalogueOf } from './catalogue';
-import { localProposal } from './localRules';
+import { assistantPart } from './askPrefix';
+import { assistantAnswer, localProposal } from './localRules';
 import { quickbarPrompt } from './prompt';
 import type { QuickbarSettingsStore } from './settingsStore';
 import { QUICKBAR_OUTPUT_MAX_BYTES, QUICKBAR_TEXT_MAX, QUICKBAR_TIMEOUT_MS, type QuickbarMode, type QuickbarResolveResult } from './types';
@@ -61,6 +62,7 @@ interface Run {
 }
 
 /**
+ * Assistant text is answered by its rule and never reaches the model.
  * The resolve of section 4: the local rules first, then, for a full resolve that no rule answers, one headless run of the CLI
  * when model help is on and the text does not look like a secret. One request at a time: a full resolve is registered when it
  * starts and until it ends, and a newer full resolve, `cancel` and `dispose` abort it, whatever it is doing; its answer is then
@@ -107,6 +109,11 @@ export class QuickbarResolver {
   }
 
   private async decide(input: QuickbarResolveInput, run: Run | undefined): Promise<QuickbarAnswer | typeof NONE> {
+    const part = assistantPart(input.text);
+    if (part !== undefined) {
+      if (part.trim() === '' && input.mode === 'local') return NONE;
+      return assistantAnswer(part);
+    }
     const text = cleanText(input.text);
     if (text === '') return input.mode === 'local' ? NONE : answerError('empty', MESSAGES.empty);
     if ([...text].length > QUICKBAR_TEXT_MAX) return answerError('too_long', MESSAGES.tooLong);

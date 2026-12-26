@@ -39,6 +39,7 @@ export const ACTION_CLASS_IDS = [
   'web.fetch',
   'shell.opaque',
   'app.agent_start',
+  'assistant.launch',
   'app.merge',
   'builtin.outward',
   'mcp.other',

@@ -1,5 +1,11 @@
+import { createAssistantLaunch } from '../launch';
+import { createOrganiser } from '../organise';
+import { resolveSwarmSettings } from '../../swarm/settings';
+import { registerInboxCommands } from '../../inbox/inboxCommands';
+import { ItemContext } from '../../inbox/ItemContext';
+import { ViewTracker } from '../../inbox/ViewTracker';
 import { AssistantRegistry } from '../registry';
-import { AssistantPreferencesRows } from '../auditStore';
+import { AssistantPreferencesRows, SqliteAuditStore } from '../auditStore';
 import { TrustedPreferences } from '../preferences';
 import { MemoryAssistantStateStore } from '../stateStore';
 import { AssistantLifecycle } from '../lifecycle';
@@ -181,11 +187,20 @@ export async function taintRig() {
   const store = new MemoryAssistantStateStore();
   store.set({ ...store.get().state, enabled: true, folderId: assistantFolder.id, leafId: assistantLeaf.id, sessionId: 'assistant-session', preferencesNoteId: preferences.id });
   const lifecycle = new AssistantLifecycle({ offered: true, registry, tree, sessions, notes, store, preferences: trusted, directory: join(dir, 'assistant'), prepareDirectory: () => undefined, signedIn: async () => true, focus: async () => {}, changed: () => {}, log: (_message, error) => errors.push(error) });
+  const audit = new SqliteAuditStore(db);
+  const views = new ViewTracker(inbox);
+  registerInboxCommands(commands, { inbox, tree, views, context: new ItemContext(db, tree, sessions) });
+  const startResult = { fail: false };
+  for (const id of ['task_start', 'swarm_start']) commands.register({ id, title: 'Start', description: 'Scripted start', input: z.unknown(), ui: {}, mcp: true,
+    run: () => { if (startResult.fail) throw new Error(TAINT); return { folderId: folder.id, sessionId: 'started', leafId: tab.id, swarmId: 'swarm', title: TAINT }; } });
+  const folders = { task: () => false, swarm: () => undefined, setup: () => undefined };
+  const launcher = createAssistantLaunch({ registry, commands, tree, folders, sessions, approvals: { takeCardApproval: () => true }, audit, launchClass: () => 'approve', repositories: () => [], tiers: () => resolveSwarmSettings(undefined).tiers, facts: () => facts, log: (_message, error) => errors.push(error) });
+  const organiser = createOrganiser({ registry, tree, folders, audit, reach: () => ({ sessions: [], grantFolders: [] }), inUse: () => false, log: (_message, error) => errors.push(error) });
   const reads = { context: async () => ({ current: tab.id, secondary: imported.id }), facts: async () => facts, inboxItems: () => inbox.list() };
-  registerAssistantCommands(commands, createAssistantHandlers({ registry, tree, lifecycle, preferences: trusted, reads }));
-  commands.setAssistantCalls(assistantCalls((_command, error) => errors.push(error)));
+  registerAssistantCommands(commands, createAssistantHandlers({ launch: (launch, caller, rawInput) => launcher.fromCard(launch, caller, rawInput), organise: organiser.apply, ask: async () => ({ sent: false, reason: 'Off' }), focus: () => {}, audit: { list: input => audit.list(input), undo: id => organiser.undo(id) }, registry, tree, lifecycle, preferences: trusted, reads }));
+  commands.setAssistantCalls(assistantCalls({ registry, tree, audit, log: (_command, error) => { errors.push(error); } }));
   const assistantCaller = { kind: 'mcp', sessionId: 'assistant-session', folderId: assistantFolder.id, toolSet: 'assistant' } as const;
-  const handover = () => buildHandover({ folderId: assistantFolder.id, preferences: trusted.answer(preferences.id) });
-  return { messages, world, prior, as, failures, registry, trusted, noticeTexts, errors, lifecycle, reads, assistantCaller, handover, db, tree, inbox, sqlInbox, tasks, starts, sessions, commands, files, notes, broker, access, starter, directories, facts, channels, labels, tabUrls, agent, folder, taskFolders, assistantFolder, assistantLeaf, preferences, sealed, dueTask, call,
-    dispose() { messages.dispose(); access.dispose(); broker.dispose(); notes.dispose(); inbox.dispose(); sqlInbox.dispose(); db.close(); rmSync(dir, { recursive: true, force: true }); } };
+  const handover = () => buildHandover({ activity: audit.handoverRows(), folderId: assistantFolder.id, preferences: trusted.answer(preferences.id) });
+  return { audit, organiser, launcher, startResult, messages, world, prior, as, failures, registry, trusted, noticeTexts, errors, lifecycle, reads, assistantCaller, handover, db, tree, inbox, sqlInbox, tasks, starts, sessions, commands, files, notes, broker, access, starter, directories, facts, channels, labels, tabUrls, agent, folder, taskFolders, assistantFolder, assistantLeaf, preferences, sealed, dueTask, call,
+    dispose() { views.dispose(); messages.dispose(); access.dispose(); broker.dispose(); notes.dispose(); inbox.dispose(); sqlInbox.dispose(); db.close(); rmSync(dir, { recursive: true, force: true }); } };
 }

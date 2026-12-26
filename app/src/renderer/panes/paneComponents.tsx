@@ -1,5 +1,6 @@
 import type { ComponentType } from 'react';
 import type { FirstPartyPaneType } from '../../core/blocks/firstParty';
+import { AssistantActivityPane } from './assistant/AssistantActivityPane';
 import { AgentHistoryPane } from './AgentHistoryPane';
 import { CoordinationPane } from './coord/CoordinationPane';
 import { FilePane } from './files/FilePane';
@@ -37,4 +38,5 @@ export const PANE_COMPONENTS: Partial<Record<FirstPartyPaneType, ComponentType<P
   'agide/tasks': TasksPane,
   'agide/file': FilePane,
   'agide/coord': CoordinationPane,
+  'agide/assistant': AssistantActivityPane,
 };

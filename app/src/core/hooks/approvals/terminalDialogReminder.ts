@@ -57,7 +57,9 @@ export class TerminalDialogReminders {
       ...(leaf === undefined ? {} : { linkNodeId: leaf.id }),
       textAuthor: 'app',
       message: `${messageFrom(title, MESSAGE_MAX - SUFFIX.length)}${SUFFIX}`,
-      details: `${tool}, ${this.classLabel(approval.itemId)}. Agide stopped waiting after ${minutes}; answer the dialog in the session's terminal.`,
+      details: heldClassId(inbox.get(approval.itemId)?.payload) === 'assistant.launch'
+        ? `${tool}, class assistant.launch. Agide stopped waiting after ${minutes}. Deny the dialog in the assistant's terminal and ask again; a launch starts only from its card.`
+        : `${tool}, ${this.classLabel(approval.itemId)}. Agide stopped waiting after ${minutes}; answer the dialog in the session's terminal.`,
       payload,
       dedupeKey: terminalDialogKey(approval.sessionId),
     }).item;

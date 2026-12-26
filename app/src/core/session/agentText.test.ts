@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AGENT_TEXT_MAX, AGENT_TEXT_PREFIX, agentLine, agentTargetRefusal, agentTextRefusal } from './agentText';
+import { AGENT_TEXT_MAX, AGENT_TEXT_PREFIX, agentLine, agentTargetRefusal, agentTextRefusal, typingRefusal } from './agentText';
 import type { SessionStatus } from './types';
 
 const target = (status: SessionStatus = 'idle') => ({ id: 'target', status });
@@ -91,4 +91,14 @@ describe('agentLine', () => {
   it('allows the agent text as long as swarm_send allows a message', () => {
     expect(AGENT_TEXT_MAX, 'the limit of swarm_send').toBe(8000);
   });
+});
+
+
+it('checks the target prompt, dialog and subagent without refusing its own session', () => {
+  const clear = { dialogOpen: false, subagentRunning: false };
+  expect(typingRefusal({ status: 'idle' }, clear), 'idle prompt').toBeUndefined();
+  for (const status of ['busy', 'starting', 'waiting', 'exited'] as const) expect(typingRefusal({ status }, clear), `${status} reason`).toEqual(expect.any(String));
+  expect(typingRefusal({ status: 'idle' }, { ...clear, dialogOpen: true }), 'open dialog reason').toContain('permission request');
+  expect(typingRefusal({ status: 'idle' }, { ...clear, subagentRunning: true }), 'running subagent reason').toContain('subagent');
+  expect(agentTargetRefusal('same', { id: 'same', status: 'busy' }, { dialogOpen: true, subagentRunning: true }), 'own session refused first').toContain('own session');
 });

@@ -8,7 +8,7 @@ export const CLOSE_GRACE_MS = 2000;
 /** Ended approvals the broker remembers, so that a late answer is refused as not waiting and not as unknown. */
 const ENDED_KEPT = 500;
 
-export type ApprovalErrorCode = 'not_found' | 'not_waiting' | 'invalid';
+export type ApprovalErrorCode = 'not_found' | 'not_waiting' | 'invalid' | 'superseded';
 
 export class ApprovalError extends Error {
   constructor(
@@ -22,6 +22,9 @@ export class ApprovalError extends Error {
 
 /** What the broker needs from the inbox side; the inbox module connects it once the item store exists. */
 export interface ApprovalPort {
+  /** The revision of what the app wrote on the card, as the open item holds it; undefined for a card with the agent's text. */
+  revisionOf(itemId: string): string | undefined;
+
   /** The app holds the permission requests of PTY sessions only; stream-json sessions answer through `can_use_tool` (0037). */
   isPty(sessionId: SessionId): boolean;
   /** The open approval item that the hook mapper posted for this request, if there is one. */
@@ -60,6 +63,7 @@ const keyOf = (sessionId: SessionId, hash: string): string => `${sessionId}:${ha
  * or the `hooks.approvalWaitMinutes` of the session's launch passes (0043 section 4.2). The first answer wins. The only replies are the user's
  * decision and `{}` at the limit, which hands the decision back to the terminal dialog; the app never allows or
  * denies on its own, and no agent text becomes part of a reply.
+ * An allow on an app card grants one approval for its revision, handed out once by `takeCardApproval`.
  */
 export class HeldApprovalBroker implements HookApprovalBroker {
   readonly id = 'hook-approvals';
@@ -72,6 +76,8 @@ export class HeldApprovalBroker implements HookApprovalBroker {
   private readonly live = new Set<Held>();
   /** The wait of each session's current process: the CLI's entry timeout of `PermissionRequest` was written from it at the launch. */
   private readonly launchWaits = new Map<SessionId, number>();
+  /** Approvals no call has taken: one per answered item and revision (0054 section 3.4). */
+  private cardApprovals: readonly { readonly sessionId: SessionId; readonly key: string; readonly revision: string; readonly until: number }[] = [];
   private readonly listeners = new Set<(approval: HookApproval) => void>();
   private readonly dismissedListeners = new Set<(approval: HookApproval) => void>();
   private readonly now: () => Date;
@@ -98,11 +104,13 @@ export class HeldApprovalBroker implements HookApprovalBroker {
    * launch, so that a later, longer setting cannot outlast the entry timeout and turn the CLI's close into a refusal.
    */
   launched(sessionId: SessionId): void {
+    this.dropCardApprovals(sessionId);
     this.launchWaits.set(sessionId, this.options.waitMinutes());
   }
 
   /** The session's hook token is revoked: its process wrote no settings that the broker knows of. */
   forget(sessionId: SessionId): void {
+    this.dropCardApprovals(sessionId);
     this.launchWaits.delete(sessionId);
   }
 
@@ -140,7 +148,7 @@ export class HeldApprovalBroker implements HookApprovalBroker {
     });
   }
 
-  answer(itemId: string, decision: PermissionDecision): HookApproval {
+  answer(itemId: string, decision: PermissionDecision, revision?: string): HookApproval {
     const helds = this.byItem.get(itemId);
     if (helds === undefined || helds.length === 0) throw new ApprovalError('not_found', `no held permission request for item ${itemId}`);
     const waiting = helds.filter((held) => held.approval.state === 'waiting');
@@ -148,15 +156,28 @@ export class HeldApprovalBroker implements HookApprovalBroker {
     if (decision.behavior === 'deny' && decision.message !== undefined && decision.message.length > HOOK_DENY_MESSAGE_MAX) {
       throw new ApprovalError('invalid', `a deny message holds at most ${HOOK_DENY_MESSAGE_MAX} characters`);
     }
+    const shown = decision.behavior === 'allow' ? this.port?.revisionOf(itemId) : undefined;
+    if (decision.behavior === 'allow' && shown !== revision) throw new ApprovalError('superseded', 'The card changed after it was shown. Read it again before you allow it.');
     // Built from the user's choice alone, so nothing of the request goes back to the CLI.
     const answer: PermissionDecision = decision.behavior === 'allow' ? { behavior: 'allow' } : { behavior: 'deny', ...(decision.message === undefined ? {} : { message: decision.message }) };
+    if (shown !== undefined) this.cardApprovals = [...this.cardApprovals, this.approvalOf(waiting.at(-1)!, shown)];
     for (const held of waiting) this.end(held, 'answered', { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: answer } });
     this.port?.resolveItem(itemId, answer.behavior === 'allow' ? 'approved' : 'denied');
     return waiting.at(-1)!.approval;
   }
 
+  /** Takes the user's approval of this very request on a card with this revision; each approval is taken once (0054 section 3.4). */
+  takeCardApproval(sessionId: SessionId, toolName: string, input: unknown, revision: string): boolean {
+    const key = keyOf(sessionId, requestHash(toolName, input));
+    const index = this.cardApprovals.findIndex((approval) => approval.key === key && approval.revision === revision && approval.until > this.now().getTime());
+    if (index < 0) return false;
+    this.cardApprovals = this.cardApprovals.filter((_, position) => position !== index);
+    return true;
+  }
+
   get(itemId: string): HookApproval | undefined {
-    return this.byItem.get(itemId)?.at(-1)?.approval;
+    const helds = this.byItem.get(itemId);
+    return (helds?.findLast(held => held.approval.state === 'waiting') ?? helds?.at(-1))?.approval;
   }
 
   subscribe(listener: (approval: HookApproval) => void): Unsubscribe {
@@ -174,6 +195,7 @@ export class HeldApprovalBroker implements HookApprovalBroker {
   dispose(): void {
     this.offEndpoint();
     this.launchWaits.clear();
+    this.cardApprovals = [];
     for (const held of [...this.live]) {
       clearTimeout(held.expiry);
       clearTimeout(held.grace);
@@ -186,6 +208,8 @@ export class HeldApprovalBroker implements HookApprovalBroker {
   private observe(request: HookRequest): void {
     const { sessionId, payload } = request;
     switch (request.event) {
+      case 'UserPromptSubmit':
+        return this.dropCardApprovals(sessionId);
       case 'PermissionRequest':
         return this.open(request);
       case 'PostToolUse': {
@@ -194,9 +218,18 @@ export class HeldApprovalBroker implements HookApprovalBroker {
       }
       case 'Stop':
       case 'StopFailure':
+        this.dropCardApprovals(sessionId);
         return this.goneOn(sessionId, () => true);
       default:
     }
+  }
+
+  private approvalOf(held: Held, revision: string) {
+    return { sessionId: held.approval.sessionId, key: held.key, revision, until: this.now().getTime() + held.waitMinutes * 60_000 };
+  }
+
+  private dropCardApprovals(sessionId: SessionId): void {
+    this.cardApprovals = this.cardApprovals.filter((approval) => approval.sessionId !== sessionId);
   }
 
   private open(request: HookRequest): void {
@@ -249,7 +282,7 @@ export class HeldApprovalBroker implements HookApprovalBroker {
   private expire(held: Held): void {
     if (held.approval.state !== 'waiting') return;
     this.end(held, 'expired', {});
-    this.port?.resolveItem(held.approval.itemId, 'expired');
+    if (this.get(held.approval.itemId)?.state !== 'waiting') this.port?.resolveItem(held.approval.itemId, 'expired');
     this.port?.expired(held.approval, held.waitMinutes);
   }
 
@@ -265,7 +298,7 @@ export class HeldApprovalBroker implements HookApprovalBroker {
   }
 
   private emit(held: Held): void {
-    for (const listener of [...this.listeners]) listener(held.approval);
+    for (const listener of [...this.listeners]) listener(this.byItem.get(held.approval.itemId)?.findLast(other => other.approval.state === 'waiting')?.approval ?? held.approval);
   }
 
   private prune(): void {
