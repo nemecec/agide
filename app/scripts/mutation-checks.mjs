@@ -9218,7 +9218,6 @@ mutations.push(
   { name: "tree: a finished operation is rolled back", file: "src/core/tree/SqliteTreeService.ts", from: "this.db.exec('COMMIT');", to: "this.db.exec('ROLLBACK');", tests: ["src/core/tree/SqliteTreeService.test.ts"] },
   { name: "tree: a sealed handle moves a node out of its folder", file: "src/core/tree/sealed.ts", from: "inside(id); inside(to.parentId);", to: "inside(id);", tests: ["src/core/tree/SqliteTreeService.test.ts"] },
   { name: "tree: a leaf takes children in memory", file: "src/core/tree/InMemoryTreeService.ts", from: "if (this.require(parentId).kind !== 'folder')", to: "if (false)", tests: ["src/core/tree/InMemoryTreeService.test.ts"] },
-  { name: "tree: a removed folder leaves the rows of its descendants", file: "src/core/tree/treeMigrations.ts", from: " ON DELETE CASCADE", to: "", tests: ["src/core/tree/SqliteTreeService.test.ts"] },
   { name: "theme: a choice counts although it is not saved", file: "src/core/theme/themeChoice.ts", from: "    this.save(entries);\n    this.entries = entries;", to: "    this.entries = entries;\n    this.save(entries);", tests: ["src/core/theme/service.test.ts"] },
   { name: "theme: a choice that cannot be saved ends the preview", file: "src/core/theme/service.ts", from: "    const entry = themeId === previous.themeId", to: "    this.clearPreview();\n    const entry = themeId === previous.themeId", tests: ["src/core/theme/service.test.ts"] },
   { name: "theme: a saved choice leaves the preview", file: "src/core/theme/service.ts", from: "    this.clearPreview();\n    const name", to: "    const name", tests: ["src/core/theme/service.test.ts"] },
@@ -9234,7 +9233,6 @@ mutations.push(
   { name: "theme: an import with an include is taken", file: "src/core/theme/vscode/mapping.ts", from: "if ('include' in file)", to: "if (false)", tests: ["src/core/theme/vscode/mapping.test.ts"] },
   { name: "theme: an archive entry with a wrong checksum is read", file: "src/core/theme/vscode/zip.ts", from: " || crc32(data) !== entry.crc", to: "", tests: ["src/core/theme/vscode/zip.test.ts"] },
   { name: "theme: an archive entry lies outside of the extension", file: "src/core/theme/vscode/vsix.ts", from: "if (part === '..') return undefined;", to: "", tests: ["src/core/theme/vscode/vsix.test.ts"] },
-  { name: "theme: a theme of a newer schema is read", file: "src/core/theme/schema.ts", from: "typeof version === 'number' && version > THEME_SCHEMA_VERSION", to: "false", tests: ["src/core/theme/schema.test.ts"] },
   { name: "theme: reduced motion leaves the durations", file: "src/core/theme/resolve.ts", from: "if (input.reducedMotion)", to: "if (false)", tests: ["src/core/theme/resolve.test.ts"] },
   { name: "theme: a window gets the document of another theme", file: "src/core/theme/appearance.ts", from: "theme && theme.id === themeId", to: "theme", tests: ["src/core/theme/appearanceMessage.test.ts"] },
   { name: "theme: a text token carries a CSS declaration", file: "src/core/theme/tokens.ts", from: "return /^[^;{}<>]{1,200}$/.test(value);", to: "return true;", tests: ["src/core/theme/schema.test.ts"] },
@@ -9887,6 +9885,8 @@ mutations.push(
   { name: "access: a request stays open past its time when its action refuses the card (sqlite)", file: "src/core/access/SqliteAccessBroker.ts", from: "      live.acting = false;\n", to: "", tests: ["src/core/access/accessDecisionWithdrawal.test.ts"] },
   { name: "access: a call joins a request whose time has passed (in memory)", file: "src/core/access/InMemoryAccessBroker.ts", from: "    if (row !== undefined) this.expireIfDue(row);\n", to: "", tests: ["src/core/access/InMemoryAccessBroker.test.ts"] },
   { name: "access: a result says pending when the time has passed (in memory)", file: "src/core/access/InMemoryAccessBroker.ts", from: "    this.expireIfDue(row);\n    if (row.state === 'pending' && waitSeconds > 0)", to: "    if (row.state === 'pending' && waitSeconds > 0)", tests: ["src/core/access/InMemoryAccessBroker.test.ts"] },
+  { name: "tree: a folder with descendants cannot be removed", file: "src/core/tree/treeMigrations.ts", from: " ON DELETE CASCADE", to: "", tests: ["src/core/tree/SqliteTreeService.test.ts"] },
+  { name: "theme: a theme of a newer schema is not named as newer", file: "src/core/theme/schema.ts", from: "typeof version === 'number' && version > THEME_SCHEMA_VERSION", to: "false", tests: ["src/core/theme/schema.test.ts"] },
 );
 
 const filter = process.argv[2];
