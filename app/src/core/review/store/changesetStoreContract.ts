@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { EDITOR_LIMITS } from '../../editor/limits';
 import { captureFixture, changesetRecord, policySnapshot, sha1Of, sha256Of } from '../fakes/fixtures';
 import { REPORT_LIMITS, type Baseline, type FailureSets, type TestFailure, type TestRunSummary } from '../reports/types';
 import { changesetFileSchema, changesetSchema, hunkSchema, type CheckRecord, type DecisionRecord, type ReviewReport, type ReviewRunRecord, type ThreadRecord } from '../schemas';
@@ -103,6 +104,24 @@ export function describeChangesetStoreContract(name: string, setup: () => Promis
       expect(h.store.latest('sw1', 'nobody'), 'no changeset').toBeUndefined();
     });
 
+    it('refuses a decision on a rung that another decision changed meanwhile, also when the state is the same', () => {
+      const changeset = insert('rung-race');
+      const raised = decision(changeset.id, { action: 'escalate', toState: 'captured', toRung: 'C' });
+      h.store.applyDecision(raised, { state: 'captured', rung: 'C', floor: 'A' });
+      expect(h.store.applyDecision(decision(changeset.id, {}), { state: 'checking', rung: 'A', floor: 'A' }), 'the decision names rung A').toBeUndefined();
+      expect(h.store.get(changeset.id), 'the raised rung stays').toMatchObject({ state: 'captured', rung: 'C' });
+      expect(h.store.decisions(changeset.id), 'nothing was recorded for it').toEqual([raised]);
+    });
+
+    it('reads the files and hunks of the changeset it is asked for only', () => {
+      const first = insert('first-files');
+      const files = h.store.files(first.id);
+      const hunks = h.store.hunks(first.id);
+      insert('second-files', 2);
+      expect(h.store.files(first.id), 'the files').toEqual(files);
+      expect(h.store.hunks(first.id), 'the hunks').toEqual(hunks);
+    });
+
     it('applies a decision only from the state and rung it names, and records it', () => {
       const changeset = insert('one');
       const moved = h.store.applyDecision(decision(changeset.id, {}), { state: 'checking', rung: 'A', floor: 'A' });
@@ -204,6 +223,16 @@ export function describeChangesetStoreContract(name: string, setup: () => Promis
         expect(h.store.thread(thread.id), 'the thread with both messages in order').toEqual({ ...thread, state: 'open', messages: [sent, reply] });
         expect(h.store.threads('sw1/worker').map((row) => row.id), 'only the scope of the agent').toEqual([thread.id]);
         expect(h.store.thread('th_ffffffffffff'), 'an unknown id').toBeUndefined();
+      });
+
+      it('counts the length of an agent reply in characters, and a refused put changes nothing', () => {
+        const changeset = insert('emoji-reply');
+        const reply = agentReply({ body: '😀'.repeat(EDITOR_LIMITS.replyMaxChars) });
+        const saved = { ...first(changeset), state: 'open' as const, messages: [reply] };
+        h.store.putThread(saved);
+        expect(h.store.thread(saved.id), 'a reply at the limit').toEqual(saved);
+        expect(() => h.store.putThread({ ...saved, messages: [{ ...reply, body: `${reply.body}x` }] }), 'one character more').toThrow();
+        expect(h.store.thread(saved.id), 'the stored thread').toEqual(saved);
       });
 
       it('replaces the thread and its messages on a second put, and keeps the earlier snapshot of a moved thread', () => {

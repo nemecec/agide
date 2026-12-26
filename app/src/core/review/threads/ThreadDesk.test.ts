@@ -1,16 +1,17 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { EDITOR_LIMITS } from '../../editor/limits';
 import { captureFixture, changesetRecord, policySnapshot, type FixtureFile } from '../fakes/fixtures';
-import type { ThreadRecord } from '../schemas';
+import { replySchema, type ThreadRecord } from '../schemas';
 import { InMemoryChangesetStore } from '../store/InMemoryChangesetStore';
-import { lineThread } from './threadFixtures';
+import { draftMessage, lineThread } from './threadFixtures';
 import { ThreadDesk } from './ThreadDesk';
 
-/** The rules of `ThreadDesk` that the manager contract cannot reach: a thread of the earlier schema, which only a store holds. */
+/** The rules of `ThreadDesk` that the manager contract does not reach: a thread of the earlier schema, which only a store holds, and the length of a reply that the input schema took. */
 
 const policy = policySnapshot();
 const LEGACY = { version: 1, legacy: true, commentId: 'cmt_1' } as const;
 
-describe('ThreadDesk and threads of the earlier schema', () => {
+describe('ThreadDesk', () => {
   let store: InMemoryChangesetStore;
   let desk: ThreadDesk;
   let minute = 0;
@@ -52,5 +53,14 @@ describe('ThreadDesk and threads of the earlier schema', () => {
     expect([carried?.anchoredIn, carried?.anchorState], 'carried to the next changeset as outdated').toEqual([next.id, 'outdated']);
     expect(carried?.snapshot, 'its legacy snapshot stays: file 0 of the next changeset is another file').toEqual(LEGACY);
     expect(store.thread('th_000000000001')?.snapshot, 'nothing was stored from the other file').toEqual(LEGACY);
+  });
+
+  it('stores every reply that the input schema takes, also one with emoji at the length limit', () => {
+    const changeset = insert('emoji', 1, []);
+    const thread = lineThread(changeset, { state: 'open', messages: [draftMessage({ state: 'sent', sentIn: 'decision' })] });
+    store.putThread(thread);
+    const reply = replySchema.parse({ thread: thread.id, state: 'done', text: `Fixed ✨ ${'😀'.repeat(EDITOR_LIMITS.replyMaxChars - 8)}` });
+    expect(desk.storeReplies(changeset.swarmId, changeset.agent, 'session', [reply]), 'stored, not refused by the store').toEqual({ stored: 1, dropped: 0 });
+    expect(store.thread(thread.id)?.messages.at(-1)?.body, 'the whole text').toBe(reply.text);
   });
 });

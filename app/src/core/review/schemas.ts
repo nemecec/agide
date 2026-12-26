@@ -480,7 +480,7 @@ export const threadMessageSchema = z
   .strict()
   .refine((message) => (message.author === 'agent') === (message.state === 'received'), 'an agent message is received and a user message is not')
   .refine((message) => (message.author === 'agent') === (message.sessionId !== null && message.replyState !== null), 'an agent message names its session and its reply state, a user message neither')
-  .refine((message) => message.author === 'user' || message.body.length <= EDITOR_LIMITS.replyMaxChars, `a reply has at most ${String(EDITOR_LIMITS.replyMaxChars)} characters`)
+  .refine((message) => message.author === 'user' || Array.from(message.body).length <= EDITOR_LIMITS.replyMaxChars, `a reply has at most ${String(EDITOR_LIMITS.replyMaxChars)} characters`)
   .refine((message) => (message.state === 'sent') === (message.sentIn !== null), 'a sent message names its send-back');
 export type ThreadMessage = z.output<typeof threadMessageSchema>;
 
