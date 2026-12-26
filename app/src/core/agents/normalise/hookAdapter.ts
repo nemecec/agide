@@ -3,7 +3,7 @@ import { requestHash } from '../../inbox/itemText';
 import type { SessionId } from '../../session/types';
 import { MAIN_AGENT_KEY, type AgentFact, type AgentRef } from '../types';
 import { parseTaskNotification } from './taskNotification';
-import { asRecord, defined, str } from './payload';
+import { asRecord, defined, endOutcome, str } from './payload';
 
 interface OpenRequest {
   readonly agentKey: string;
@@ -205,7 +205,7 @@ export class HookNormaliser {
     if (!notification) return this.answerAll(sessionId, state, at);
     const agentId = notification.taskId ?? [...state.toolUseIds].find(([, toolUseId]) => toolUseId === notification.toolUseId)?.[0];
     if (agentId === undefined || !state.known.has(agentId)) return [];
-    const outcome = notification.status === 'failed' ? 'failed' : notification.status === 'stopped' ? 'stopped' : notification.status === 'completed' ? 'completed' : undefined;
+    const outcome = endOutcome(notification.status);
     if (outcome === undefined) return [];
     state.running.delete(agentId);
     return [

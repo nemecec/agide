@@ -1,6 +1,6 @@
 import type { SessionId } from '../../session/types';
 import { APP_STARTED_AGENT_KEY, MAIN_AGENT_KEY, type AgentFact, type AgentOutcome, type AgentRef } from '../types';
-import { asRecord, defined, num, str, type Json } from './payload';
+import { asRecord, defined, endOutcome, num, str, type Json } from './payload';
 import { tokenUsageFrom } from './transcriptAdapter';
 
 interface WorkflowEntry {
@@ -17,8 +17,6 @@ interface StreamState {
   workflows: Map<string, Map<number, WorkflowEntry>>;
   running: Set<string>;
 }
-
-const END_STATUS: Record<string, AgentOutcome> = { completed: 'completed', failed: 'failed', stopped: 'stopped', killed: 'stopped', cancelled: 'stopped' };
 
 /**
  * Turns the stream-json messages of an app-started `claude -p` process into agent facts (0027 section 1).
@@ -95,14 +93,10 @@ export class StreamNormaliser {
         return this.taskStarted(message, at);
       case 'task_progress':
         return this.taskProgress(message, at);
-      case 'task_updated': {
-        const status = str(asRecord(message['patch'])?.['status']);
-        return status === undefined || END_STATUS[status] === undefined ? [] : this.end(message, status, at);
-      }
-      case 'task_notification': {
-        const status = str(message['status']);
-        return status === undefined ? [] : this.end(message, status, at);
-      }
+      case 'task_updated':
+        return this.end(message, str(asRecord(message['patch'])?.['status']), at);
+      case 'task_notification':
+        return this.end(message, str(message['status']), at);
       default:
         return [];
     }
@@ -184,9 +178,9 @@ export class StreamNormaliser {
     return facts;
   }
 
-  private end(message: Json, status: string, at: string): AgentFact[] {
+  private end(message: Json, status: string | undefined, at: string): AgentFact[] {
     const taskId = str(message['task_id']);
-    const reported = END_STATUS[status];
+    const reported = endOutcome(status);
     if (taskId === undefined || reported === undefined) return [];
     const key = this.state.workflows.has(taskId) ? `wf:${taskId}` : taskId;
     // One end arrives twice, as `task_updated` and as `task_notification`, so the denial stays until the agent starts again.

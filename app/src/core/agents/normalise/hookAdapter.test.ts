@@ -262,7 +262,7 @@ describe('HookNormaliser: what a session leaves behind', () => {
     const report = (id: string, status: string) => ({ ...base, prompt: `<task-notification><task-id>${id}</task-id><status>${status}</status></task-notification>` });
     run(normaliser, [['SubagentStart', subagentStart('a1')], ['PermissionRequest', request]]);
     expect(run(normaliser, [['UserPromptSubmit', report('ghost', 'completed')]]), 'an unknown agent').toEqual([]);
-    expect(run(normaliser, [['UserPromptSubmit', report('a1', 'paused')]]), 'an unknown status').toEqual([]);
+    for (const status of ['paused', 'constructor']) expect(run(normaliser, [['UserPromptSubmit', report('a1', status)]]), `the unknown status ${status}`).toEqual([]);
     expect(normaliser.exited(S, T).map((fact) => fact.kind), 'the request and the agent are open until the exit').toEqual(['answered', 'ended']);
   });
 
@@ -276,14 +276,14 @@ describe('HookNormaliser: what a session leaves behind', () => {
 });
 
 describe('HookNormaliser: background completion before session exit', () => {
-  it.each(['completed', 'failed', 'stopped'])('keeps a reported %s outcome when the parent exits', (status) => {
+  it.each([['completed', 'completed'], ['failed', 'failed'], ['stopped', 'stopped'], ['killed', 'stopped'], ['cancelled', 'stopped']])('ends an agent that is reported as %s as %s and keeps that when the parent exits', (status, outcome) => {
     const normaliser = new HookNormaliser();
     normaliser.handle(S, 'SubagentStart', subagentStart('background'), T);
     const completed = normaliser.handle(S, 'UserPromptSubmit', {
       ...base,
       prompt: `<task-notification><task-id>background</task-id><status>${status}</status></task-notification>`,
     }, T);
-    expect(completed).toEqual([expect.objectContaining({ kind: 'ended', outcome: status, basis: 'reported' })]);
+    expect(completed).toEqual([expect.objectContaining({ kind: 'ended', outcome, basis: 'reported' })]);
     expect(normaliser.exited(S, T), 'the parent exit cannot replace the reported outcome with lost').toEqual([]);
   });
 
