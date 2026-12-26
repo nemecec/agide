@@ -15,6 +15,7 @@ export interface HistoryEntry {
 /** Bounded record of the applied revisions of each layout. Undo reads an earlier revision from here. */
 export interface LayoutHistory {
   record(entry: HistoryEntry): void;
+  /** An entry whose document cannot be read counts as missing. */
   get(layoutId: string, revision: number): HistoryEntry | undefined;
   /** Newest first. */
   list(layoutId: string): Omit<HistoryEntry, 'document'>[];
@@ -76,7 +77,12 @@ export class SqliteLayoutHistory implements LayoutHistory {
     const row = this.db.prepare('SELECT * FROM layout_history WHERE layout_id = ? AND revision = ?').get(layoutId, revision) as
       | { document: string; source: ChangeSource; at: number }
       | undefined;
-    return row && { layoutId, revision, document: JSON.parse(row.document) as LayoutDocument, source: row.source, at: row.at };
+    if (!row) return undefined;
+    try {
+      return { layoutId, revision, document: JSON.parse(row.document) as LayoutDocument, source: row.source, at: row.at };
+    } catch {
+      return undefined;
+    }
   }
 
   list(layoutId: string): Omit<HistoryEntry, 'document'>[] {

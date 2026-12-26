@@ -29,3 +29,45 @@ describe('EventBus', () => {
     expect(errors, 'both throws reported').toHaveLength(2);
   });
 });
+
+describe('a listener that acts during a delivery', () => {
+  it('changes the subscriptions of the next event, not of this one', () => {
+    const bus = new EventBus<TestEvent>();
+    const seen: string[] = [];
+    let offTyped = () => {};
+    let offAny = () => {};
+    bus.on('a', () => {
+      seen.push('first');
+      offTyped();
+      offAny();
+      bus.onAny(late);
+    });
+    const late = () => seen.push('late');
+    offTyped = bus.on('a', () => seen.push('typed'));
+    offAny = bus.onAny(() => seen.push('any'));
+    bus.emit({ type: 'a', n: 1 });
+    expect(seen, 'the listeners at the time of the event').toEqual(['first', 'typed', 'any']);
+    seen.length = 0;
+    bus.emit({ type: 'a', n: 2 });
+    expect(seen, 'the listeners after the change').toEqual(['first', 'late']);
+  });
+
+  it('gets its own event delivered at once, and an error in it is reported with the event it was for', () => {
+    const errors: unknown[][] = [];
+    const bus = new EventBus<TestEvent>((error, event) => errors.push([error, event]));
+    const failure = new Error('listener failure');
+    const event: TestEvent = { type: 'a', n: 1 };
+    const seen: string[] = [];
+    bus.on('a', () => {
+      bus.emit({ type: 'b', s: 'nested' });
+      throw failure;
+    });
+    bus.on('b', (e) => seen.push(e.s));
+    bus.onAny((e) => seen.push(e.type));
+    bus.emit(event);
+    expect(seen, 'the inner event ends before the outer one goes on').toEqual(['nested', 'b', 'a']);
+    expect(errors, 'one report').toHaveLength(1);
+    expect(errors[0]?.[0], 'the error itself').toBe(failure);
+    expect(errors[0]?.[1], 'the outer event').toBe(event);
+  });
+});

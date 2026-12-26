@@ -117,3 +117,15 @@ describe('theme schema', () => {
     expect(JSON.stringify(themeJsonSchema()), 'schema mentions the kind field').toContain('"kind"');
   });
 });
+
+it('rejects CSS declarations and markup in font and text tokens', () => {
+  const check = (token: string, value: string) => validateThemeDocument({ ...valid(), tokens: { [token]: value } });
+  for (const token of ['font.ui', 'font.numeric']) {
+    for (const value of ['sans-serif; color: red', 'text{color:red}', '<style>text</style>']) {
+      const { ok, issues } = check(token, value);
+      expect(ok, `${token} is ${value}`).toBe(false);
+      expect(issues, `${token} is ${value}`).toContainEqual(expect.objectContaining({ code: 'invalid_value', path: `/tokens/${token}` }));
+    }
+  }
+  expect([check('font.ui', 'system-ui, sans-serif').ok, check('font.numeric', 'tabular-nums').ok], 'plain values').toEqual([true, true]);
+});

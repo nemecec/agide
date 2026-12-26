@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { validateThemeDocument } from '../schema';
-import { importVsCodeTheme, slugify, type ImportRequest } from './import';
+import { MAX_IMPORT_BYTES, importVsCodeTheme, slugify, type ImportRequest } from './import';
 import { guessSpdx } from './license';
 import { buildZip } from './zipFixture';
 
@@ -117,4 +117,11 @@ it('keeps malformed file text out of parse errors', () => {
   const outcome = importVsCodeTheme(request({ bytes: Buffer.from(`{"value":${marker}}`), fileName: 'theme.json' }));
   expect(outcome.ok).toBe(false);
   expect(JSON.stringify(outcome)).not.toContain(marker);
+});
+
+it('refuses a file above the size limit even when it holds a valid theme', () => {
+  const bytes = Buffer.alloc(MAX_IMPORT_BYTES + 1, ' ');
+  bytes.write(JSON.stringify({ colors: { 'editor.background': '#101010', foreground: '#eeeeee' } }));
+  const outcome = importVsCodeTheme(request({ bytes, fileName: 'large.json', license: { spdx: 'MIT', copyright: 'c', text: MIT } }));
+  expect(outcome, 'one byte too many').toMatchObject({ ok: false, issues: [{ code: 'invalid_value' }] });
 });

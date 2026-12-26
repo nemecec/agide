@@ -6,6 +6,9 @@ const LAYOUT_FILE = /^([a-z][a-z0-9-]{0,63})\.json$/;
 
 export const hashText = (text: string): string => createHash('sha256').update(text).digest('hex');
 
+/** A layout file on disk: its text, or why it cannot be read. An equal `hash` means the same text or the same reason. */
+export type LayoutFile = { readonly hash: string; readonly text: string } | { readonly hash: string; readonly unreadable: string };
+
 /** The layout files of one profile, `layouts/<id>.json`, and the file that names the window's layout. */
 export class LayoutFiles {
   private watcher: FSWatcher | undefined;
@@ -27,12 +30,14 @@ export class LayoutFiles {
     return readdirSync(this.dir).flatMap((name) => LAYOUT_FILE.exec(name)?.[1] ?? []);
   }
 
-  read(id: string): { text: string; hash: string } | undefined {
+  /** The file of a layout, or `undefined` when there is none. */
+  read(id: string): LayoutFile | undefined {
     try {
       const text = readFileSync(this.path(id), 'utf8');
       return { text, hash: hashText(text) };
-    } catch {
-      return undefined;
+    } catch (error) {
+      const { code = 'unknown error' } = error as NodeJS.ErrnoException;
+      return code === 'ENOENT' ? undefined : { unreadable: code, hash: `unreadable: ${code}` };
     }
   }
 

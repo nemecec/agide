@@ -38,3 +38,11 @@ describe('readVsix', () => {
     expect(() => readVsix(buildZip([{ name: 'extension/readme.md', data: 'x' }])), 'missing manifest').toThrow(ZipError);
   });
 });
+
+it('offers no theme whose path leaves the extension, even when the archive holds an entry with that name', () => {
+  const bytes = buildZip([
+    { name: 'extension/package.json', data: manifest([{ label: 'Outside', path: '../outside.json' }]) },
+    { name: 'extension/../outside.json', data: '{"colors":{}}' },
+  ]);
+  expect(readVsix(bytes).themes, 'the themes').toEqual([]);
+});

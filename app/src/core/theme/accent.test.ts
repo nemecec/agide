@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deriveAccent } from './accent';
+import { deriveAccent, deriveAccentText } from './accent';
 import { builtinTheme } from './builtin/index';
 import { ratio } from './colour';
 import { checkPairs } from './contrast';
@@ -62,4 +62,11 @@ describe('System theme accent derivation', () => {
       expect(resolved.tokens['accent'], `${id} accent`).toBe(theme.tokens?.['accent']);
     }
   });
+});
+
+it('derives another accent text when the selection has the colour of the first one', () => {
+  const base = tokensFor(false, null);
+  const selection = deriveAccentText(base, false, '#007aff', '#ffffff')!.colour;
+  const adjusted = deriveAccentText(base, false, '#007aff', selection)!.colour;
+  expect(ratio(adjusted, selection), 'contrast of the text on the selection').toBeGreaterThanOrEqual(3);
 });

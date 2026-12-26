@@ -262,13 +262,14 @@ export class ThemeService {
     } else {
       theme = this.require(target.id);
     }
-    this.clearPreview();
     return this.save(theme.id, source, 'apply');
   }
 
   private save(themeId: string, source: ChoiceSource, kind: ThemeChange['kind']) {
     const previous = this.choice.current();
     const entry = themeId === previous.themeId ? previous : this.choice.record(themeId, source);
+    // A choice that cannot be saved leaves the preview as it is, so that Keep can be tried again.
+    this.clearPreview();
     const name = this.require(themeId).name;
     if (entry !== previous) this.lastChange = { kind, revision: entry.revision, name, at: this.now() };
     this.notify();
@@ -280,7 +281,6 @@ export class ThemeService {
     const target: ChoiceEntry | undefined = revision === undefined ? this.choice.previous() : this.choice.get(revision);
     if (!target) throw new ThemeError('not_found', revision === undefined ? 'there is no earlier revision to restore' : `history holds no revision ${revision}`, { revisions: this.choice.list().map((entry) => entry.revision) });
     if (!this.find(target.themeId)) throw new ThemeError('not_found', `theme ${target.themeId} of revision ${target.revision} no longer exists`);
-    this.clearPreview();
     return { ...this.save(target.themeId, 'undo', 'undo'), restoredRevision: target.revision };
   }
 

@@ -1,0 +1,209 @@
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { FIRST_PARTY_MANIFEST, InMemoryBlockRegistry, PRESETS, SESSION_PRESET } from '../blocks/index';
+import { removeTrees } from '../fixtures/tempTrees';
+import { openStore, type Database } from '../store/index';
+import { LayoutFiles } from './LayoutFiles';
+import { HISTORY_LIMIT, SqliteLayoutHistory } from './LayoutHistory';
+import { LayoutManager } from './LayoutManager';
+
+const BROKEN = '{ "schemaVersion": 1, "titl';
+const NEWER = JSON.stringify({ ...SESSION_PRESET, schemaVersion: 7 });
+const titled = (title: string, revision = 1) => JSON.stringify({ ...SESSION_PRESET, title, revision });
+
+describe('the layout and its file', () => {
+  let dir: string;
+  let db: Database;
+  let manager: LayoutManager;
+  let path: string;
+
+  const open = () => {
+    const files = new LayoutFiles(join(dir, 'layouts'), join(dir, 'window.json'));
+    path = files.path('session');
+    const registry = new InMemoryBlockRegistry();
+    registry.register(FIRST_PARTY_MANIFEST, 'first-party');
+    manager = new LayoutManager({ files, presets: PRESETS, registry, history: new SqliteLayoutHistory(db), emit: () => undefined, clock: () => 1000 });
+    manager.start();
+  };
+  /** Starts again on the same profile, with `text` as the file or without a file. */
+  const reopen = (text?: string) => {
+    manager.stop();
+    if (text === undefined) rmSync(path, { force: true });
+    else writeFileSync(path, text);
+    open();
+  };
+  const onDisk = (text: string) => {
+    writeFileSync(path, text);
+    manager.reloadFromDisk('session');
+  };
+  const deleted = () => {
+    rmSync(path);
+    manager.reloadFromDisk('session');
+  };
+  const retitle = (title: string) => manager.apply('session', manager.get().revision, { patch: [{ op: 'replace', path: '/title', value: title }] });
+  const title = () => manager.get().layout.title;
+  const content = () => readFileSync(path, 'utf8');
+  const savedTitle = () => (JSON.parse(content()) as { title: string }).title;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'agide-layout-recovery-'));
+    db = openStore(':memory:');
+    open();
+  });
+  afterEach(() => {
+    try {
+      manager.stop();
+      db.close();
+    } finally {
+      removeTrees(dir);
+    }
+  });
+
+  it.each([['broken', BROKEN], ['newer', NEWER]])('saves changes again after the %s file of the start is deleted', (_kind, text) => {
+    reopen(text);
+    deleted();
+    expect(manager.get(), 'the preset without the problem').toMatchObject({ origin: 'preset', readOnly: false, fileIssues: [], layout: { title: 'Session' } });
+    retitle('Mine');
+    expect(savedTitle(), 'the change is in the file').toBe('Mine');
+  });
+
+  it.each([['broken', BROKEN], ['newer', NEWER]])('saves changes again after the %s file of the start is replaced with a valid one', (_kind, text) => {
+    reopen(text);
+    onDisk(titled('Replaced'));
+    expect(manager.get(), 'the layout of the file').toMatchObject({ origin: 'file', readOnly: false, fileIssues: [], layout: { title: 'Replaced' } });
+    retitle('Mine');
+    expect(savedTitle(), 'the change is in the file').toBe('Mine');
+  });
+
+  it('takes changes in memory when a broken file replaces the newer one of the start', () => {
+    reopen(NEWER);
+    onDisk(BROKEN);
+    expect(retitle('Mine').warnings.map((warning) => warning.path), 'the change is not in the file').toEqual(['/file']);
+    expect([title(), content()], 'the layout and the file').toEqual(['Mine', BROKEN]);
+  });
+
+  it.each([
+    ['deleted', () => deleted(), 'Session'],
+    ['replaced with a valid one', () => onDisk(titled('Replaced')), 'Replaced'],
+  ])('restores with an undo what was changed while the file was broken, after the file is %s', (_how, change, shown) => {
+    onDisk(BROKEN);
+    retitle('Mine');
+    change();
+    expect(title(), 'the layout follows the file').toBe(shown);
+    manager.undo('session');
+    expect([title(), savedTitle()], 'the layout and the file').toEqual(['Mine', 'Mine']);
+  });
+
+  it('restores with an undo the layout of a file that was read at the start and deleted', () => {
+    reopen(titled('Read at start', 4));
+    deleted();
+    expect(title(), 'the preset').toBe('Session');
+    manager.undo('session');
+    expect(title(), 'the layout of the file').toBe('Read at start');
+  });
+
+  it('takes over a file that gets back a content from before the last change', () => {
+    const first = titled('First');
+    onDisk(first);
+    retitle('Mine');
+    const written = content();
+    onDisk(first);
+    expect(title(), 'the content that the app read').toBe('First');
+    onDisk(written);
+    expect(title(), 'the content that the app wrote').toBe('Mine');
+  });
+
+  it('takes over a deleted file that comes back with the same content', () => {
+    const text = titled('First');
+    onDisk(text);
+    deleted();
+    expect(title(), 'the preset').toBe('Session');
+    onDisk(text);
+    expect(title(), 'the layout of the file').toBe('First');
+  });
+
+  it('refuses a change on top of a file that changed without a notice, and takes the file over', () => {
+    onDisk(titled('First'));
+    const { revision } = manager.get();
+    const edited = titled('Edited');
+    writeFileSync(path, edited);
+    expect(() => retitle('Mine'), 'the change names the revision before the edit').toThrowError(new RegExp(`is at revision ${revision + 1}, not ${revision}`));
+    expect([title(), content()], 'the edit of the user stays').toEqual(['Edited', edited]);
+    writeFileSync(path, BROKEN);
+    retitle('Mine');
+    expect([title(), content()], 'a broken file is left alone and the change is in memory').toEqual(['Mine', BROKEN]);
+  });
+
+  describe.skipIf(process.getuid?.() === 0)('a file that the user may not read', () => {
+    const lock = () => chmodSync(path, 0o000);
+    const unlock = () => chmodSync(path, 0o600);
+    const unreadable = [{ path: '', message: 'the file cannot be read: EACCES' }];
+
+    it('is reported at the start, stays as it is after a change, and shows once it can be read', () => {
+      const text = titled('Locked', 3);
+      writeFileSync(path, text);
+      lock();
+      manager.stop();
+      open();
+      expect(manager.get(), 'the preset and the problem').toMatchObject({ origin: 'preset', fileIssues: unreadable, layout: { title: 'Session' } });
+      retitle('Mine');
+      unlock();
+      expect(content(), 'the file').toBe(text);
+      manager.reloadFromDisk('session');
+      expect(manager.get(), 'the layout of the file').toMatchObject({ origin: 'file', fileIssues: [], layout: { title: 'Locked' } });
+    });
+
+    it('leaves the running layout in place', () => {
+      retitle('Mine');
+      lock();
+      manager.reloadFromDisk('session');
+      expect(manager.get(), 'not the preset').toMatchObject({ origin: 'file', fileIssues: unreadable, layout: { title: 'Mine' } });
+      unlock();
+    });
+  });
+
+  it.each([
+    ['broken', BROKEN, 'Session'],
+    ['deleted', undefined, 'Session'],
+    ['replaced with an older one', titled('Older', 3), 'Older'],
+  ])('undoes the first change of a start when the history is full and the file was %s in between', (_how, text, shown) => {
+    for (let change = 1; change <= HISTORY_LIMIT + 10; change += 1) retitle(`Change ${change}`);
+    const last = manager.get().revision;
+    reopen(text);
+    expect([title(), manager.get().revision], 'the layout goes on after the recorded revisions').toEqual([shown, last + 1]);
+    retitle('Mine');
+    manager.undo('session');
+    expect(title(), 'the layout from before the change').toBe(shown);
+  });
+
+  it('undoes to the edit of a file that kept its revision between two starts', () => {
+    retitle('Mine');
+    const { revision } = manager.get();
+    reopen(titled('By hand', revision));
+    retitle('Later');
+    manager.undo('session');
+    expect(title(), 'the edit').toBe('By hand');
+  });
+
+  it('starts and takes changes when the newest entry of the history cannot be read', () => {
+    retitle('Mine');
+    db.exec("UPDATE layout_history SET document = '{broken'");
+    reopen(content());
+    expect(title(), 'the layout of the file').toBe('Mine');
+    retitle('Later');
+    manager.undo('session');
+    expect(title(), 'the layout from before the change').toBe('Mine');
+  });
+
+  it('keeps the revision over a start that changes nothing', () => {
+    retitle('Mine');
+    const { revision } = manager.get();
+    reopen(content());
+    expect(manager.get(), 'the same revision of the same layout').toMatchObject({ revision, layout: { title: 'Mine' } });
+    deleted();
+    reopen();
+    expect(manager.get().revision, 'the preset has the revision that it got when the file went').toBe(revision + 1);
+  });
+});

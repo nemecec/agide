@@ -6,7 +6,8 @@ export interface BaseEvent {
 export type Unsubscribe = () => void;
 
 /**
- * Synchronous typed event bus. Handlers run in subscription order during `emit`.
+ * Synchronous typed event bus. During `emit` the handlers of the event's type run first and those of every event after them,
+ * both in subscription order. Subscribing and unsubscribing take effect from the next `emit`.
  * A handler that throws does not stop the other handlers; the error goes to `onError`.
  */
 export class EventBus<E extends BaseEvent> {

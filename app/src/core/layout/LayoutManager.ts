@@ -1,7 +1,8 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { LayoutDocument, LayoutIssue } from '../blocks/layout';
 import type { BlockRegistry, BlocksEvent } from '../blocks/types';
 import { describeDiff, diffLayouts, isEmptyDiff, type LayoutDiff } from './diff';
-import { hashText, type LayoutFiles } from './LayoutFiles';
+import { hashText, type LayoutFile, type LayoutFiles } from './LayoutFiles';
 import type { ChangeSource, LayoutHistory } from './LayoutHistory';
 import { applyPatch, type PatchOperation } from './jsonPatch';
 import { migrateLayout } from './migrations';
@@ -60,8 +61,8 @@ interface State {
   origin: 'preset' | 'file';
   readOnly: boolean;
   fileIssues: LayoutIssue[];
-  lastWrittenHash?: string;
-  lastSeenHash?: string;
+  /** The content of the file that the app last read or wrote. */
+  fileHash?: string;
   migratedFrom?: number;
   lastChange?: LastChange;
 }
@@ -132,8 +133,8 @@ export class LayoutManager {
   switchTo(layoutId: string): LayoutView {
     if (!this.stateOrUndefined(layoutId)) throw this.notFound(layoutId);
     if (layoutId !== this.active) {
-      this.active = layoutId;
       this.options.files.writeWindowLayout(layoutId);
+      this.active = layoutId;
       this.options.emit({ type: 'layout.applied', layoutId, revision: this.get(layoutId).revision });
     }
     return this.get(layoutId);
@@ -157,13 +158,7 @@ export class LayoutManager {
     if (state.readOnly) {
       throw new LayoutError('read_only', `layout ${layoutId} was written by a newer version of the app and is open read only`);
     }
-    if (expectedRevision !== state.doc.revision) {
-      throw new LayoutError(
-        'stale_revision',
-        `layout ${layoutId} is at revision ${state.doc.revision}, not ${expectedRevision}; call layout_get and apply your change to the current revision`,
-        { currentRevision: state.doc.revision },
-      );
-    }
+    if (expectedRevision !== state.doc.revision) throw this.stale(layoutId, state, expectedRevision);
     const candidate = this.candidate(layoutId, state, input);
     if (!candidate.ok) throw this.invalid(candidate.issues);
     const report = validateLayoutDocument(candidate.value, this.options.registry);
@@ -193,24 +188,25 @@ export class LayoutManager {
     return this.options.history.get(layoutId, toRevision ?? state.doc.revision - 1)?.document;
   }
 
-  /** The file of a layout changed on disk. Own writes are recognised by content hash and ignored. */
+  /** Takes over the file of a layout when its content is not the one that the app last read or wrote. */
   reloadFromDisk(id: string): void {
     const state = this.states.get(id);
     if (!state) return;
     const file = this.options.files.read(id);
     if (file === undefined) {
       const preset = this.options.presets.find((p) => p.id === id);
-      if (preset && state.origin === 'file') {
-        delete state.lastWrittenHash;
-        delete state.lastSeenHash;
+      if (preset && (state.origin === 'file' || state.fileIssues.length > 0)) {
+        state.readOnly = false;
+        delete state.fileHash;
+        this.ensureBase(id, state);
         this.adopt(id, state, { ...preset, revision: state.doc.revision + 1 }, 'preset', 'preset');
       }
       return;
     }
-    const known = file.hash === state.lastWrittenHash || file.hash === state.lastSeenHash;
-    if (state.fileIssues.length === 0 ? known : file.hash === state.lastSeenHash) return;
-    state.lastSeenHash = file.hash;
-    const loaded = this.parseFile(file.text);
+    if (file.hash === state.fileHash) return;
+    state.fileHash = file.hash;
+    const loaded = this.parseFile(file);
+    if (loaded.kind !== 'newer') state.readOnly = false;
     if (loaded.kind === 'invalid') {
       state.fileIssues = loaded.issues;
       this.options.emit({ type: 'layout.applied', layoutId: id, revision: state.doc.revision });
@@ -235,6 +231,9 @@ export class LayoutManager {
     if (isEmptyDiff(diff)) {
       return { layoutId, changed: false, revision: previous.revision, previousRevision: previous.revision, diff, summary: ['no change'], warnings, undo };
     }
+    // The file can hold an edit of the user that the watcher has not reported yet.
+    this.reloadFromDisk(layoutId);
+    if (state.doc !== previous) throw this.stale(layoutId, state, previous.revision);
     this.ensureBase(layoutId, state);
     const summary = describeDiff(diff);
     if (state.fileIssues.length > 0) {
@@ -246,7 +245,7 @@ export class LayoutManager {
       this.options.files.keepOriginal(layoutId, state.migratedFrom);
       delete state.migratedFrom;
     }
-    state.lastWrittenHash = this.options.files.write(layoutId, document);
+    state.fileHash = this.options.files.write(layoutId, document);
     this.adopt(layoutId, state, document, source, 'file', summary);
     return { layoutId, changed: true, revision: document.revision, previousRevision: previous.revision, diff, summary, warnings, undo };
   }
@@ -300,6 +299,14 @@ export class LayoutManager {
     return new LayoutError('invalid', `the layout is invalid: ${issues.map((i) => `${i.path || '/'} ${i.message}`).join('; ')}`, { issues });
   }
 
+  private stale(layoutId: string, state: State, expected: number): LayoutError {
+    return new LayoutError(
+      'stale_revision',
+      `layout ${layoutId} is at revision ${state.doc.revision}, not ${expected}; call layout_get and apply your change to the current revision`,
+      { currentRevision: state.doc.revision },
+    );
+  }
+
   private notFound(layoutId: string): LayoutError {
     const ids = this.list().map((l) => l.id);
     return new LayoutError('not_found', `no layout ${layoutId}; layouts: ${ids.join(', ')}`);
@@ -322,8 +329,8 @@ export class LayoutManager {
     const state: State = { doc: structuredClone(fallback), origin: 'preset', readOnly: false, fileIssues: [] };
     const file = this.options.files.read(id);
     if (file) {
-      state.lastSeenHash = file.hash;
-      const loaded = this.parseFile(file.text);
+      state.fileHash = file.hash;
+      const loaded = this.parseFile(file);
       if (loaded.kind === 'ok') {
         state.doc = { ...loaded.layout, id };
         state.origin = 'file';
@@ -335,19 +342,33 @@ export class LayoutManager {
         state.fileIssues = loaded.issues;
       }
     }
+    this.continueHistory(id, state);
     this.states.set(id, state);
     return state;
   }
 
+  /**
+   * Numbers a layout after its recorded revisions, unless it is the newest of them: the history keeps the highest revisions,
+   * so a change with a lower one would drop out of it at once and could not be undone.
+   */
+  private continueHistory(id: string, state: State): void {
+    const newest = this.options.history.list(id)[0]?.revision;
+    if (newest === undefined || newest < state.doc.revision) return;
+    const renumbered = { ...state.doc, revision: newest };
+    const recorded = isDeepStrictEqual(this.options.history.get(id, newest)?.document, renumbered);
+    state.doc = recorded ? renumbered : { ...renumbered, revision: newest + 1 };
+  }
+
   private parseFile(
-    text: string,
+    file: LayoutFile,
   ):
     | { kind: 'ok'; layout: LayoutDocument; migratedFrom?: number }
     | { kind: 'newer'; schemaVersion: number }
     | { kind: 'invalid'; issues: LayoutIssue[] } {
+    if ('unreadable' in file) return { kind: 'invalid', issues: [issue('', `the file cannot be read: ${file.unreadable}`)] };
     let raw: unknown;
     try {
-      raw = JSON.parse(text);
+      raw = JSON.parse(file.text);
     } catch (error) {
       return { kind: 'invalid', issues: [issue('', `the file is not valid JSON: ${(error as Error).message}`)] };
     }

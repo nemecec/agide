@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { builtinTheme } from './builtin/index';
 import { ThemeError, ThemeService } from './service';
 
@@ -55,6 +55,20 @@ describe('the theme choice and its revisions', () => {
     const applied = service.apply({ id: 'agide-dark' }, 'ui', 1);
     expect(applied, 'new revision with undo arguments').toMatchObject({ revision: 2, themeId: 'agide-dark', undo: { tool: 'theme_undo', arguments: { revision: 1 } } });
     expect(create().state().themeId, 'a new service reads the saved choice').toBe('agide-dark');
+  });
+
+  it('keeps the choice, tells no window and accepts the same call again when the file cannot be written', () => {
+    const service = create();
+    const before = service.state();
+    const told = vi.fn();
+    service.subscribe(told);
+    mkdirSync(join(dir, 'appearance.json'));
+    expect(() => service.apply({ id: 'agide-dark' }, 'ui', 1), 'a directory is in the place of the file').toThrow();
+    expect(service.state(), 'the choice and its revision').toEqual(before);
+    expect(told, 'the windows hear nothing').not.toHaveBeenCalled();
+    rmdirSync(join(dir, 'appearance.json'));
+    expect(service.apply({ id: 'agide-dark' }, 'ui', 1), 'the same call').toMatchObject({ revision: 2, changed: true });
+    expect(create().state(), 'the saved choice').toMatchObject({ themeId: 'agide-dark', revision: 2 });
   });
 
   it('refuses a stale expected revision and reports the current one', () => {
@@ -148,6 +162,20 @@ describe('previews', () => {
     expect(JSON.parse(readFileSync(join(dir, 'themes', 'proposed-theme.json'), 'utf8')).name, 'the file is saved').toBe('My Theme');
     expect(create().state().theme?.id, 'a new service loads it as the user theme of the choice').toBe('proposed-theme');
     expect(service.state().preview, 'the preview ended').toBeUndefined();
+  });
+
+  it.each(['apply', 'undo'] as const)('goes on with a preview when %s cannot save the choice, and ends it when the choice is saved', (call) => {
+    const service = create();
+    if (call === 'undo') service.apply({ id: 'agide-light' }, 'ui');
+    const { previewId } = service.startPreview({ id: 'agide-dark' }, 7);
+    const save = () => (call === 'apply' ? service.apply({ previewId }, 'ui') : service.undo());
+    rmSync(join(dir, 'appearance.json'), { force: true });
+    mkdirSync(join(dir, 'appearance.json'));
+    expect(save, 'a directory is in the place of the file').toThrow();
+    expect([service.state().preview?.previewId, timers.pending.size], 'the windows show the preview, and it runs out by itself').toEqual([previewId, 1]);
+    rmdirSync(join(dir, 'appearance.json'));
+    expect(save().changed, 'the second try').toBe(true);
+    expect([service.state().preview, timers.pending.size], 'the preview is over').toEqual([undefined, 0]);
   });
 
   it('refuses an invalid document and a previewed id that exists', () => {

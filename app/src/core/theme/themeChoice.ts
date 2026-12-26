@@ -51,9 +51,9 @@ export class ThemeChoiceStore {
     }
   }
 
-  private save(): void {
-    const current = this.current();
-    writeFileAtomic(join(this.dataDir, FILE_NAME), `${JSON.stringify({ schema: 1, themeId: current.themeId, revision: current.revision, history: this.entries }, null, 2)}\n`);
+  private save(entries: readonly ChoiceEntry[]): void {
+    const current = entries.at(-1) as ChoiceEntry;
+    writeFileAtomic(join(this.dataDir, FILE_NAME), `${JSON.stringify({ schema: 1, themeId: current.themeId, revision: current.revision, history: entries }, null, 2)}\n`);
   }
 
   current(): ChoiceEntry {
@@ -78,8 +78,9 @@ export class ThemeChoiceStore {
   /** Records a new revision and saves. */
   record(themeId: string, source: ChoiceSource): ChoiceEntry {
     const entry: ChoiceEntry = { revision: this.current().revision + 1, themeId, source, at: this.now() };
-    this.entries = [...this.entries, entry].slice(-HISTORY_LIMIT);
-    this.save();
+    const entries = [...this.entries, entry].slice(-HISTORY_LIMIT);
+    this.save(entries);
+    this.entries = entries;
     return entry;
   }
 }

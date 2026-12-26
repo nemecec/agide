@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -51,6 +51,20 @@ describe('JSON Patch', () => {
     expect(applyPatch(doc, [{ op: 'replace', path: '/nope', value: 1 }]).ok, 'replace needs an existing value').toBe(false);
     expect(applyPatch(doc, [{ op: 'test', path: '/c', value: 'other' }]).ok, 'test compares values').toBe(false);
     expect(applyPatch(doc, [{ op: 'move', from: '/a', path: '/a/b/0' }]).ok, 'move into own subtree').toBe(false);
+  });
+
+  it('refuses an insertion past the end of an array and leaves the input intact', () => {
+    const panes = { panes: ['one'] };
+    expect(applyPatch(panes, [{ op: 'add', path: '/panes/2', value: 'two' }]).ok, 'index 1 is the last one that can be added').toBe(false);
+    expect(panes, 'the input document is unchanged').toEqual({ panes: ['one'] });
+  });
+
+  it('copies a subtree that later operations change without the source', () => {
+    const result = applyPatch({ source: { value: 'original' } }, [
+      { op: 'copy', from: '/source', path: '/target' },
+      { op: 'replace', path: '/target/value', value: 'edited' },
+    ]);
+    expect(result, 'only the copy is edited').toEqual({ ok: true, value: { source: { value: 'original' }, target: { value: 'edited' } } });
   });
 
   it('unescapes ~0 and ~1 in pointers', () => {
@@ -159,6 +173,13 @@ describe('layout diff', () => {
     expect(diffLayouts(PAIR_PRESET, tabbed).moved, 'side joined the group of main').toContain('side');
     expect(isEmptyDiff(diffLayouts(PAIR_PRESET, clone(PAIR_PRESET))), 'same layout').toBe(true);
   });
+
+  it('sees another active tab as a change that moves no pane', () => {
+    const active = (id: string): LayoutDocument => ({ ...SESSION_PRESET, arrangement: { tabs: { panes: ['main', 'inbox'], active: id } } });
+    const diff = diffLayouts(active('main'), active('inbox'));
+    expect(isEmptyDiff(diff), 'a change').toBe(false);
+    expect(diff, 'of the tab alone').toMatchObject({ activeTabsChanged: true, arrangementChanged: false, moved: [] });
+  });
 });
 
 function historyContract(name: string, create: () => LayoutHistory) {
@@ -170,6 +191,24 @@ function historyContract(name: string, create: () => LayoutHistory) {
       expect(history.get('a', 1)?.document.revision, 'revision 1 document').toBe(1);
       expect(history.list('a').map((e) => e.revision), 'newest first').toEqual([2, 1]);
       expect(history.get('b', 1), 'other layout is empty').toBeUndefined();
+    });
+
+    it('keeps documents apart from the ones of its callers', () => {
+      const history = create();
+      const document = clone(SESSION_PRESET);
+      history.record({ layoutId: 'a', revision: 1, document, source: 'ui', at: 1 });
+      document.instances['main']!.config = { emptyText: 'edit of the recorder' };
+      expect(history.get('a', 1)?.document, 'an edit after the record').toEqual(SESSION_PRESET);
+      history.get('a', 1)!.document.instances['main']!.config = { emptyText: 'edit of a reader' };
+      expect(history.get('a', 1)?.document, 'an edit after a read').toEqual(SESSION_PRESET);
+    });
+
+    it('replaces a revision that is recorded again, for its own layout only', () => {
+      const history = create();
+      for (const layoutId of ['a', 'b']) history.record({ layoutId, revision: 1, document: SESSION_PRESET, source: 'preset', at: 1 });
+      history.record({ layoutId: 'a', revision: 1, document: { ...SESSION_PRESET, title: 'Again' }, source: 'mcp', at: 2 });
+      expect(history.list('a'), 'listed once').toEqual([{ layoutId: 'a', revision: 1, source: 'mcp', at: 2 }]);
+      expect([history.get('a', 1)?.document.title, history.get('b', 1)?.document.title], 'the other layout keeps its document').toEqual(['Again', 'Session']);
     });
 
     it('bounds the history per layout', () => {
@@ -227,6 +266,11 @@ describe('LayoutManager', () => {
     expect(existsSync(files.path('session')), 'no file until the first change').toBe(false);
   });
 
+  it('gives out a copy of the running layout', () => {
+    manager.get().layout.instances['main']!.config = { emptyText: 'edit of a caller' };
+    expect(manager.get().layout, 'the running layout').toEqual(SESSION_PRESET);
+  });
+
   it('applies a patch, writes the file with a raised revision and returns a diff and the undo arguments', () => {
     const result = manager.apply('session', 1, retitle('Mine'), 'mcp');
     expect(result.revision, 'revision raised').toBe(2);
@@ -280,6 +324,21 @@ describe('LayoutManager', () => {
     build();
     expect(manager.activeId(), 'kept after restart').toBe('pair');
     expect(() => manager.switchTo('nope'), 'unknown layout').toThrowError(/layouts: session, pair/);
+  });
+
+  it('stays on the layout of the window when the switch cannot be saved', () => {
+    mkdirSync(join(dir, 'window.json'));
+    expect(() => manager.switchTo('pair'), 'a directory is in the place of the file').toThrow();
+    expect([manager.activeId(), events], 'nothing switched and nothing announced').toEqual(['session', []]);
+  });
+
+  it('opens the default layout when the file of the window names none', () => {
+    for (const text of ['{broken', 'null', '{"layoutId":"../outside"}', '{"layoutId":17}', '{"layoutId":"absent"}']) {
+      manager.stop();
+      writeFileSync(join(dir, 'window.json'), text);
+      build();
+      expect(manager.activeId(), text).toBe('session');
+    }
   });
 
   it('hot reloads a valid edited file with a new revision, and ignores its own write', () => {
@@ -352,7 +411,11 @@ describe('LayoutManager', () => {
     build();
     // Migration from an older version has no step in this build; the original copy rule is exercised directly.
     files.keepOriginal('session', 0);
-    expect(readFileSync(join(files.dir, 'session.v0.json'), 'utf8'), 'original kept').toBe(original);
+    const kept = () => readFileSync(join(files.dir, 'session.v0.json'), 'utf8');
+    expect(kept(), 'original kept').toBe(original);
+    writeFileSync(files.path('session'), 'a later content');
+    files.keepOriginal('session', 0);
+    expect(kept(), 'the first copy stays').toBe(original);
   });
 
   it('returns to the preset when the profile file is deleted', () => {

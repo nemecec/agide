@@ -105,6 +105,42 @@ describe('SqliteTreeService persistence', () => {
     expect(rows, 'table is empty after the subtree removal').toMatchObject({ n: 0 });
   });
 
+  it('undoes the insertion when placing the siblings fails, and tells no listener', () => {
+    const db = openStore(':memory:');
+    const tree = new SqliteTreeService(db);
+    const create = (title: string, index?: number) => tree.createFolder({ titleSource: 'user', title, ...(index === undefined ? {} : { index }) });
+    try {
+      create('first');
+      create('second');
+      const before = tree.list();
+      const events: unknown[] = [];
+      tree.subscribe((event) => events.push(event));
+      db.exec(`CREATE TRIGGER reject_position BEFORE UPDATE OF position ON tree_nodes
+        WHEN NEW.title = 'first' BEGIN SELECT RAISE(ABORT, 'placement refused'); END`);
+      expect(() => create('inserted', 0), 'the sibling cannot move').toThrow(/placement refused/);
+      expect([tree.list(), events], 'the tree is as before').toEqual([before, []]);
+      db.exec('DROP TRIGGER reject_position');
+      create('retry', 0);
+      expect(tree.children(null).map((node) => [node.title, node.order]), 'a later insertion').toEqual([['retry', 0], ['first', 1], ['second', 2]]);
+      expect(events, 'one event').toHaveLength(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('has committed a change when its listeners hear of it', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tree-db-'));
+    dirs.push(dir);
+    const tree = new SqliteTreeService(database(dir));
+    const other = new SqliteTreeService(database(dir));
+    const read: unknown[] = [];
+    tree.subscribe((event) => {
+      if (event.type === 'tree.node_created') read.push(other.get(event.node.id));
+    });
+    const node = tree.createFolder({ titleSource: 'user', title: 'visible' });
+    expect(read, 'what another connection reads during the event').toEqual([node]);
+  });
+
   it('leaves the database unchanged when an operation fails midway', () => {
     const db = openStore(':memory:');
     const tree = new SqliteTreeService(db, () => 'same-id');
@@ -114,7 +150,6 @@ describe('SqliteTreeService persistence', () => {
     expect(() => db.exec('BEGIN; COMMIT;'), 'no transaction is left open').not.toThrow();
   });
 });
-
 
 it('persists the seal across service instances and allows a fresh handle', () => {
   const db = openStore(':memory:');
