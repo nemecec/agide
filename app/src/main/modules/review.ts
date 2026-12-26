@@ -339,7 +339,7 @@ export function init(
           .catch((error: unknown) => console.warn('review: pending captures', error));
       }
       // The captures left pending at the last quit run first: until their changesets are stored, a swarm that ended has no checking changeset that holds its jobs.
-      if (services.bases !== undefined) void resumed.then(() => releases.sweep(swarm.manager.list({ states: ENDED_SWARM_STATES, limit: SWEPT_SWARMS }, UI).map((summary) => summary.id)));
+      if (services.bases !== undefined) void resumed.then(() => releases.sweep(() => swarm.manager.list({ states: ENDED_SWARM_STATES, limit: SWEPT_SWARMS }, UI).map((summary) => summary.id)));
       if (!recovered && rules.connected && checks.connected && reviewer.connected) {
         recovered = true;
         stopMidnight = atEveryLocalMidnight(() => void manager.releaseQueued().catch((error: unknown) => console.warn('review: queued reviews', error)));
@@ -385,6 +385,7 @@ export function init(
     service,
     dispose: async () => {
       stopMidnight?.();
+      releases.close();
       await Promise.allSettled([...capturing.values()]);
       await manager.shutdown();
       await connectedBases?.shutdown();

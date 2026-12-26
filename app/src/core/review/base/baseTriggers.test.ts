@@ -186,7 +186,7 @@ describe('the release of the jobs of a swarm that ended', () => {
 
   it('keeps the jobs of a swarm that ended before the start while a capture of it is in flight', () => {
     const { subject, released, setCapturing } = releases({ capturing: true });
-    subject.sweep(['sw1']);
+    subject.sweep(() => ['sw1']);
     expect(released, 'a capture is in flight').toEqual([]);
     setCapturing(false);
     subject.onChangeset('sw1');
@@ -198,7 +198,7 @@ describe('the release of the jobs of a swarm that ended', () => {
     subject.onSwarm(ended('done'));
     captures[0]!.done();
     await settle();
-    subject.sweep(['sw1']);
+    subject.sweep(() => ['sw1']);
     expect(released, 'the job of the user runs to its end').toEqual([]);
     setHeld(false);
     subject.onChangeset('sw1');
@@ -213,18 +213,45 @@ describe('the release of the jobs of a swarm that ended', () => {
 
   it('keeps the jobs of the swarms that ended before the start while a changeset waits for its check, and lets go swarm by swarm', async () => {
     const { subject, released, setChecking } = releases({ checking: true });
-    subject.sweep(['sw1', 'sw2']);
+    subject.sweep(() => ['sw1', 'sw2']);
     expect(released, 'a changeset of the swarms waits for its check').toEqual([]);
     setChecking(false);
     subject.onChangeset('sw2');
     expect(released, 'the change of one swarm lets go of that swarm only').toEqual(['sw2']);
-    subject.sweep(['sw1']);
+    subject.sweep(() => ['sw1']);
     expect(released, 'the next pass releases the other').toEqual(['sw2', 'sw1']);
+  });
+
+  it('reads and releases nothing once it is closed, also when the captures of an ended swarm end after that', async () => {
+    const captures: (() => void)[] = [];
+    const reads: string[] = [];
+    const read = (name: string) => (): boolean => {
+      reads.push(name);
+      return false;
+    };
+    const subject = new BaseReleases({
+      captures: () => new Promise<void>((resolve) => captures.push(resolve)),
+      working: read('working'),
+      capturing: read('capturing'),
+      held: read('held'),
+      checking: read('checking'),
+      release: read('release'),
+    });
+    subject.onSwarm(ended('stopped'));
+    subject.close();
+    captures[0]!();
+    await settle();
+    subject.onChangeset('sw1');
+    subject.sweep(() => {
+      reads.push('ended swarms');
+      return ['sw2'];
+    });
+    expect(reads, 'the stores behind these reads close after the app asked for the end').toEqual([]);
   });
 
   it('keeps the jobs of a swarm that ended before the start while a worktree agent of it is working', () => {
     const { subject, released, setWorking } = releases({ working: true });
-    subject.sweep(['sw1']);
+    subject.sweep(() => ['sw1']);
     expect(released, 'a working agent holds the jobs').toEqual([]);
     setWorking(false);
     subject.onChangeset('sw1');

@@ -47,10 +47,12 @@ export function hasWorkingAgent(agents: ReviewSwarmView['agents'] | readonly { r
  * for its check: a check waits for the job of its pair, so a job that is released earlier makes the check ask for a new
  * one. A stop ends the swarm before the agents it stops, and an agent that the stop ends at once brings its capture
  * after the end of the swarm, so the end of each agent is looked at again after its capture. A job that the user asked
- * for with "Run base again" is not released with the end of the swarm, also not after a restart.
+ * for with "Run base again" is not released with the end of the swarm, also not after a restart. Once closed it looks at
+ * no swarm: the stores close after it, and the sweep of the next start finds the swarms that ended.
  */
 export class BaseReleases {
   private readonly ended = new Set<SwarmId>();
+  private closed = false;
 
   constructor(
     private readonly deps: {
@@ -82,8 +84,9 @@ export class BaseReleases {
   }
 
   /** The swarms that had ended before this instance started: the same rule applies to them. */
-  sweep(swarmIds: readonly SwarmId[]): void {
-    for (const swarmId of swarmIds) {
+  sweep(swarmIds: () => readonly SwarmId[]): void {
+    if (this.closed) return;
+    for (const swarmId of swarmIds()) {
       this.ended.add(swarmId);
       this.settle(swarmId);
     }
@@ -94,11 +97,16 @@ export class BaseReleases {
     this.settle(swarmId);
   }
 
+  close(): void {
+    this.closed = true;
+  }
+
   private afterCaptures(swarmId: SwarmId): void {
     void this.deps.captures(swarmId).then(() => this.settle(swarmId));
   }
 
   private settle(swarmId: SwarmId): void {
+    if (this.closed) return;
     if (!this.ended.has(swarmId) || this.deps.working(swarmId) || this.deps.capturing(swarmId) || this.deps.checking(swarmId) || this.deps.held(swarmId)) return;
     this.ended.delete(swarmId);
     this.deps.release(swarmId);

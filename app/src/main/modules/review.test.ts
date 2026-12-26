@@ -675,6 +675,21 @@ describe('review module in the real module graph', () => {
       expect(released, 'the sweep looked at the ended swarm once the pending captures were stored').toEqual([swarmId]);
     });
 
+    it('does not look for ended swarms when the pending captures end after the app closed', async () => {
+      const running = await connected(capturing().service);
+      const bases = { release: async () => undefined, subscribe: () => () => undefined, verdict: () => ({ state: 'unknown' }), shutdown: async () => undefined } as unknown as BaseChecks;
+      let openPending!: () => void;
+      const pending = capturing({ resumeAfter: new Promise<void>((resolve) => (openPending = resolve)) });
+      running.services.review.connect({ bases, capture: pending.service });
+      const list = vi.spyOn(running.services.swarm.manager, 'list').mockReturnValue([]);
+      await running.close();
+      app = undefined;
+      list.mockClear();
+      openPending();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(list, 'the database of the swarms is closed').not.toHaveBeenCalled();
+    });
+
     it('captures a worktree agent when its run ends, and posts the failure of that capture', async () => {
       const failed = { kind: 'failed', subject, error: 'git could not run' } as const;
       const { service, calls } = capturing({ captured: failed });
