@@ -173,3 +173,131 @@ it.each(['a1', 'agent_1-A', 'a123456', 'acompact-123456', '12345678-1234-1234-12
   expect(run(normaliser, [['SubagentStart', subagentStart(id)]])).toContainEqual(expect.objectContaining({ kind: 'started', agentId: id }));
   expect(run(normaliser, [['PostToolUse', { ...agentToolPre('toolu_1', 'work'), tool_response: { agentId: id } }]])).toContainEqual(expect.objectContaining({ kind: 'linked', agentId: id }));
 });
+
+describe('HookNormaliser: an agent that runs again and a call that starts none', () => {
+  const summaryOf = (facts: AgentFact[]) => facts.flatMap((fact) => (fact.kind === 'ended' ? [fact.summary] : []));
+  const describedAs = (facts: AgentFact[]) => facts.flatMap((fact) => (fact.kind === 'started' ? [fact.description] : []));
+
+  it('takes the summary of a resumed agent from its own run', () => {
+    const facts = run(new HookNormaliser(), [
+      ['SubagentStart', subagentStart('a1')],
+      ['PreToolUse', { ...base, agent_id: 'a1', tool_name: 'SubagentHandback', tool_input: { message: 'the first report' } }],
+      ['SubagentStop', subagentStop('a1', 'closing words')],
+      ['SubagentStart', subagentStart('a1')],
+      ['SubagentStop', subagentStop('a1', 'the second answer')],
+    ]);
+    expect(summaryOf(facts)).toEqual(['the first report', 'the second answer']);
+  });
+
+  it('gives a queued description to the agent of the call and not to one that resumes before it', () => {
+    const facts = run(new HookNormaliser(), [
+      ['SubagentStart', subagentStart('a1')],
+      ['SubagentStop', subagentStop('a1')],
+      ['PreToolUse', agentToolPre('toolu_2', 'second')],
+      ['SubagentStart', subagentStart('a1')],
+      ['SubagentStart', subagentStart('a2')],
+    ]);
+    expect(describedAs(facts)).toEqual([undefined, undefined, 'second']);
+  });
+
+  it('names the agents after a call that started none by their own calls once one of them has its result', () => {
+    const normaliser = new HookNormaliser();
+    const facts = run(normaliser, [
+      ['PreToolUse', agentToolPre('toolu_1', 'refused')],
+      ['PreToolUse', agentToolPre('toolu_2', 'second')],
+      ['SubagentStart', subagentStart('a2')],
+      ['PostToolUse', { ...agentToolPre('toolu_2', 'second'), tool_response: { agentId: 'a2' } }],
+      ['PreToolUse', agentToolPre('toolu_3', 'third')],
+      ['SubagentStart', subagentStart('a3')],
+    ]);
+    expect(describedAs(facts).at(-1), 'the start after it').toBe('third');
+    const report = (toolUseId: string) => ({ ...base, prompt: `<task-notification><tool-use-id>${toolUseId}</tool-use-id><status>failed</status></task-notification>` });
+    expect(run(normaliser, [['UserPromptSubmit', report('toolu_1')]]), 'the refused call has no agent').toEqual([]);
+    expect(run(normaliser, [['UserPromptSubmit', report('toolu_2')]]), 'the report finds the agent of the call').toEqual([expect.objectContaining({ kind: 'ended', ref: { sessionId: S, agentKey: 'a2' }, outcome: 'failed' })]);
+  });
+});
+
+it('names an agent by its own call when the result of the call comes before the start', () => {
+  const normaliser = new HookNormaliser();
+  const facts = run(normaliser, [
+    ['PreToolUse', agentToolPre('toolu_1', 'first')],
+    ['PreToolUse', agentToolPre('toolu_2', 'second')],
+    ['PostToolUse', { ...agentToolPre('toolu_2', 'second'), tool_response: { status: 'async_launched', agentId: 'a2' } }],
+    ['SubagentStart', subagentStart('a2')],
+    ['SubagentStart', subagentStart('a1')],
+  ]);
+  expect(facts.filter((fact) => fact.kind === 'started')).toEqual([
+    expect.objectContaining({ agentId: 'a2', description: 'second', toolUseId: 'toolu_2' }),
+    expect.objectContaining({ agentId: 'a1', description: 'first', toolUseId: 'toolu_1' }),
+  ]);
+});
+
+describe('HookNormaliser: what a session leaves behind', () => {
+  const request = { ...base, tool_name: 'Bash', tool_input: { command: 'ls' } };
+
+  it('ends each open agent once and forgets the waiting calls at the exit, so a resumed session starts clean', () => {
+    const normaliser = new HookNormaliser();
+    run(normaliser, [
+      ['SubagentStart', subagentStart('a1')],
+      ['PreToolUse', agentToolPre('toolu_1', 'cut off by the exit')],
+    ]);
+    expect(normaliser.exited(S, T), 'the first process').toHaveLength(1);
+    expect(normaliser.exited(S, T), 'the next one has no agents').toEqual([]);
+    expect(run(normaliser, [['SubagentStart', subagentStart('a2')]])[0], 'an agent of the next process').not.toHaveProperty('description');
+  });
+
+  it.each([
+    ['StopFailure', base],
+    ['SessionEnd', base],
+    ['UserPromptSubmit', { ...base, prompt: 'go on' }],
+  ])('answers the open request of the session on %s', (event, payload) => {
+    const normaliser = new HookNormaliser();
+    run(normaliser, [['PermissionRequest', request]]);
+    expect(run(normaliser, [[event, payload]])).toEqual([{ kind: 'answered', ref: { sessionId: S, agentKey: 'main' }, at: T }]);
+    expect(run(normaliser, [[event, payload]]), 'answered once').toEqual([]);
+  });
+
+  it('changes nothing for a report of an agent it does not know or with a status it does not know', () => {
+    const normaliser = new HookNormaliser();
+    const report = (id: string, status: string) => ({ ...base, prompt: `<task-notification><task-id>${id}</task-id><status>${status}</status></task-notification>` });
+    run(normaliser, [['SubagentStart', subagentStart('a1')], ['PermissionRequest', request]]);
+    expect(run(normaliser, [['UserPromptSubmit', report('ghost', 'completed')]]), 'an unknown agent').toEqual([]);
+    expect(run(normaliser, [['UserPromptSubmit', report('a1', 'paused')]]), 'an unknown status').toEqual([]);
+    expect(normaliser.exited(S, T).map((fact) => fact.kind), 'the request and the agent are open until the exit').toEqual(['answered', 'ended']);
+  });
+
+  it('knows no agent and no file of a session after it is forgotten', () => {
+    const normaliser = new HookNormaliser();
+    run(normaliser, [['SubagentStart', subagentStart('a1')]]);
+    normaliser.forget(S);
+    expect(normaliser.agentFiles(S, 'a1')).toBeUndefined();
+    expect(run(normaliser, [['SubagentStop', subagentStop('a1')]])).toEqual([]);
+  });
+});
+
+describe('HookNormaliser: background completion before session exit', () => {
+  it.each(['completed', 'failed', 'stopped'])('keeps a reported %s outcome when the parent exits', (status) => {
+    const normaliser = new HookNormaliser();
+    normaliser.handle(S, 'SubagentStart', subagentStart('background'), T);
+    const completed = normaliser.handle(S, 'UserPromptSubmit', {
+      ...base,
+      prompt: `<task-notification><task-id>background</task-id><status>${status}</status></task-notification>`,
+    }, T);
+    expect(completed).toEqual([expect.objectContaining({ kind: 'ended', outcome: status, basis: 'reported' })]);
+    expect(normaliser.exited(S, T), 'the parent exit cannot replace the reported outcome with lost').toEqual([]);
+  });
+
+  it('clears only the completed agent permission request', () => {
+    const normaliser = new HookNormaliser();
+    for (const agentId of ['finished', 'running']) {
+      normaliser.handle(S, 'SubagentStart', subagentStart(agentId), T);
+      normaliser.handle(S, 'PermissionRequest', { ...base, agent_id: agentId, tool_name: 'Read', tool_input: { file_path: agentId } }, T);
+    }
+    const completed = normaliser.handle(S, 'UserPromptSubmit', {
+      ...base,
+      prompt: '<task-notification><task-id>finished</task-id><status>completed</status></task-notification>',
+    }, T);
+    expect(completed.map(fact => [fact.kind, 'ref' in fact ? fact.ref.agentKey : undefined])).toEqual([['answered', 'finished'], ['ended', 'finished']]);
+    expect(normaliser.exited(S, T).map(fact => [fact.kind, 'ref' in fact ? fact.ref.agentKey : undefined])).toEqual([['answered', 'running'], ['ended', 'running']]);
+  });
+});

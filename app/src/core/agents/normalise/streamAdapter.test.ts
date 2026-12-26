@@ -50,6 +50,61 @@ describe('StreamNormaliser', () => {
     expect(n.message(notification('completed'), T)[0], 'completed').toMatchObject({ outcome: 'completed', basis: 'reported' });
   });
 
+  it('keeps a denied end through both messages of the end, until the agent starts again', () => {
+    const n = new StreamNormaliser(S);
+    n.message(started, T);
+    n.message(canUseTool('r1', 'a1'), T);
+    n.controlResponse('r1', 'deny', T);
+    const updated = { type: 'system', subtype: 'task_updated', task_id: 'a1', patch: { status: 'completed' } };
+    const ends = [...n.message(updated, T), ...n.message(notification('completed'), T)];
+    expect(ends.map((fact) => (fact.kind === 'ended' ? [fact.outcome, fact.basis] : fact.kind)), 'task_updated, then task_notification').toEqual([['denied', 'derived'], ['denied', 'derived']]);
+    n.message(started, T);
+    expect(n.message(notification('completed'), T)[0], 'a later run without a denial').toMatchObject({ outcome: 'completed', basis: 'reported' });
+  });
+
+  it('reports a denied agent that failed as failed', () => {
+    const n = new StreamNormaliser(S);
+    n.message(started, T);
+    n.message(canUseTool('r1', 'a1'), T);
+    n.controlResponse('r1', 'deny', T);
+    expect(n.message(notification('failed'), T)[0]).toMatchObject({ outcome: 'failed', basis: 'reported' });
+  });
+
+  it('forgets a denial when the app allows a later request of the agent', () => {
+    const n = new StreamNormaliser(S);
+    n.message(started, T);
+    for (const [id, decision] of [['r1', 'deny'], ['r2', 'allow']] as const) {
+      n.message(canUseTool(id, 'a1'), T);
+      n.controlResponse(id, decision, T);
+    }
+    expect(n.message(notification('completed'), T)[0], 'its last request was allowed').toMatchObject({ outcome: 'completed', basis: 'reported' });
+  });
+
+  it('makes no agent of a background command, and an agent of a task without a type', () => {
+    const n = new StreamNormaliser(S);
+    expect(n.message({ ...started, task_id: 'b1', task_type: 'local_bash', description: 'pnpm test' }, T), 'a command').toEqual([]);
+    expect(n.message(canUseTool('r1', 'b1'), T)[0], 'a request in its name marks the process').toMatchObject({ ref: { agentKey: 'session' }, attribution: 'session' });
+    const { task_type: _type, ...untyped } = started;
+    expect(n.message(untyped, T)[0], 'no type').toMatchObject({ kind: 'started', agentId: 'a1' });
+    expect(n.exited(T).map((fact) => ('ref' in fact ? fact.ref.agentKey : fact.kind)), 'the exit ends the agent and the process').toEqual(['a1', 'session']);
+  });
+
+  it.each([['completed', 'completed'], ['failed', 'failed'], ['stopped', 'stopped'], ['killed', 'stopped'], ['cancelled', 'stopped']])('reads the end status %s as %s, once', (status, outcome) => {
+    const n = new StreamNormaliser(S);
+    n.message(started, T);
+    expect(n.message({ type: 'system', subtype: 'task_updated', task_id: 'a1', patch: { status } }, T), 'the end').toEqual([{ kind: 'ended', ref: { sessionId: S, agentKey: 'a1' }, at: T, outcome, basis: 'reported' }]);
+    expect(n.exited(T), 'only the process is left to end').toHaveLength(1);
+  });
+
+  it('ends a workflow under its group key, and leaves its finished agents alone at the exit', () => {
+    const n = new StreamNormaliser(S);
+    n.message({ type: 'system', subtype: 'task_started', task_id: 'w1', task_type: 'local_workflow', workflow_name: 'probe' }, T);
+    const entry = (index: number, state: string) => ({ type: 'workflow_agent', index, label: `agent-${index}`, state, startedAt: 1 });
+    n.message({ type: 'system', subtype: 'task_progress', task_id: 'w1', workflow_progress: [entry(1, 'done'), entry(2, 'start')] }, T);
+    expect(n.message({ ...notification('failed'), task_id: 'w1' }, T)[0], 'the group').toMatchObject({ kind: 'ended', ref: { agentKey: 'wf:w1' }, outcome: 'failed' });
+    expect(n.exited(T).map((fact) => (fact.kind === 'ended' ? `${fact.ref.agentKey}:${fact.outcome}` : fact.kind)), 'the open agent is lost').toEqual(['wf:w1:2:lost', 'session:completed']);
+  });
+
   it('takes the session cost from each result, replacing the earlier one', () => {
     const n = new StreamNormaliser(S);
     expect(n.message({ type: 'result', total_cost_usd: 0.005 }, T), 'first').toEqual([{ kind: 'session-cost', sessionId: S, at: T, costUsd: 0.005, basis: 'result' }]);
@@ -65,6 +120,11 @@ describe('StreamNormaliser', () => {
       { kind: 'plan', at: T, window: 'five_hour', usedPercentage: 15, resetsAt: new Date(1794913800 * 1000).toISOString(), source: 'rate-limit-event' },
       { kind: 'plan', at: T, window: 'seven_day', usedPercentage: 19, resetsAt: new Date(1795208400 * 1000).toISOString(), source: 'rate-limit-event' },
     ]);
+  });
+
+  it('leaves out a plan window without its reset time and reads the other', () => {
+    const event = { type: 'rate_limit_event', rate_limit_info: { unifiedWindows: { five_hour: { utilization: 0.15 }, seven_day: { utilization: 0.19, resetsAt: 1795208400 } } } };
+    expect(new StreamNormaliser(S).message(event, T)).toEqual([expect.objectContaining({ kind: 'plan', window: 'seven_day', usedPercentage: 19 })]);
   });
 
   it('diffs the cumulative workflow_progress array into started, queued, linked and ended agents', () => {

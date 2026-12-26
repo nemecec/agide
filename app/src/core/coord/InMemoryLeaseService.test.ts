@@ -86,3 +86,41 @@ describe('InMemoryLeaseService forgetting', () => {
     service.dispose();
   });
 });
+
+describe('InMemoryLeaseService notice and timer cleanup', () => {
+  it('keeps a failed offer available until a successful notice starts its claim window', async () => {
+    const h = inMemory();
+    const caller = (sessionId: string) => ({ kind: 'mcp' as const, sessionId, folderId: 'root' });
+    h.world.add('holder', { status: 'busy' });
+    h.world.add('waiter', { status: 'idle' });
+    h.resources.exclusive('desktop');
+    const input = { parts: [{ resourceId: 'desktop', amount: 1 }], reason: 'test', waitSeconds: 0 };
+    const held = await h.service.acquire(caller('holder'), input);
+    const queued = await h.service.acquire(caller('waiter'), input);
+    if (held.status !== 'granted' || queued.status !== 'queued') throw new Error('expected holder and waiter');
+    h.world.failWith = new Error('delivery unavailable');
+    h.service.release(caller('holder'), held.lease.leaseId);
+    await h.clock.advance(h.settings.claimSeconds * 1000 + 1000);
+    expect(h.service.status({ kind: 'ui' }, queued.lease.leaseId)).toMatchObject({ state: 'offered' });
+    expect(h.service.status({ kind: 'ui' }, queued.lease.leaseId).claimBy).toBeUndefined();
+    h.world.failWith = undefined;
+    h.notices.find(notice => notice.recordId === queued.lease.leaseId)?.onDelivered('notice');
+    await h.clock.advance(h.settings.claimSeconds * 1000);
+    expect(h.service.status({ kind: 'ui' }, queued.lease.leaseId)).toMatchObject({ state: 'ended', endReason: 'claim_lapsed' });
+    h.service.dispose();
+  });
+
+  it('cancels the sweep at disposal without waiting for its next tick', async () => {
+    const h = inMemory();
+    h.world.add('holder', { status: 'busy' });
+    h.resources.exclusive('desktop');
+    await h.service.acquire({ kind: 'mcp', sessionId: 'holder', folderId: 'root' }, {
+      parts: [{ resourceId: 'desktop', amount: 1 }], reason: 'test', waitSeconds: 0,
+    });
+    expect(h.clock.pending).toBeGreaterThan(0);
+    h.service.dispose();
+    expect(h.clock.pending).toBe(0);
+    await h.clock.advance(60_000);
+    expect(h.notices).toEqual([]);
+  });
+});

@@ -1,8 +1,11 @@
+import { z } from 'zod';
 import type { Database } from '../../store/Store';
 import type { EndedLeaseArchive } from '../InMemoryLeaseService';
+import { storedJson } from '../storedJson';
 import { LEASE_LOG_DAYS, type AppHolderLabel, type HolderRef, type Lease, type LeaseEndReason, type LeasePart } from '../types';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const partsSchema: z.ZodType<LeasePart[]> = z.array(z.object({ resourceId: z.string(), amount: z.number() }));
 
 interface Row {
   lease_id: string;
@@ -22,7 +25,8 @@ interface Row {
 
 /**
  * The history of ended leases in `coord_lease_log` (0050 section 5.7) for the History tab of the pane, kept for `LEASE_LOG_DAYS`,
- * with the run of an app holder and the user's message of a revoke. Migration 1 of module `coord` must have run.
+ * with the run of an app holder and the user's message of a revoke. A lease whose parts cannot be read is listed without parts.
+ * Migration 1 of module `coord` must have run.
  */
 export class SqliteLeaseLog implements EndedLeaseArchive {
   constructor(
@@ -105,7 +109,7 @@ function leaseOf(row: Row): Lease {
   return {
     leaseId: row.lease_id,
     holder,
-    parts: JSON.parse(row.parts) as LeasePart[],
+    parts: storedJson(partsSchema, row.parts) ?? [],
     reason: row.reason,
     state: 'ended',
     endReason: row.end_reason,

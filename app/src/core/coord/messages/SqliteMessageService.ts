@@ -5,6 +5,8 @@ import { cleanLine, cleanText } from '../../inbox/text';
 import type { SessionId } from '../../session/types';
 import type { Database } from '../../store/Store';
 import type { InMemoryMessageServiceDeps } from '../InMemoryMessageService';
+import { messageAddressSchema } from '../schemas';
+import { storedJson } from '../storedJson';
 import {
   CoordError,
   MESSAGE_BODY_MAX,
@@ -157,7 +159,7 @@ export class SqliteMessageService implements MessageService {
       for (const row of rows) mark.run(readAt, row.id, caller.sessionId);
     });
     this.notices.cancel(caller.sessionId);
-    return rows.map((row) => ({ ...toRecord(row), trusted: trusted.get(row.from_session_id) === true }));
+    return rows.map((row) => ({ ...this.stored(row), trusted: trusted.get(row.from_session_id) === true }));
   }
 
   list(query: { readonly sessionId?: SessionId; readonly since?: string; readonly limit: number }): readonly MessageRecord[] {
@@ -174,7 +176,7 @@ export class SqliteMessageService implements MessageService {
     }
     const sql = `SELECT ${COLUMNS} FROM coord_messages m ${where.length === 0 ? '' : `WHERE ${where.join(' AND ')}`} ORDER BY m.seq DESC LIMIT ?`;
     const rows = this.db.prepare(sql).all(...params, Math.max(0, query.limit)) as unknown as MessageRow[];
-    return rows.reverse().map(toRecord);
+    return rows.reverse().map((row) => this.stored(row));
   }
 
   mute(sessionId: SessionId, muted: boolean): void {
@@ -318,6 +320,14 @@ export class SqliteMessageService implements MessageService {
     this.db.prepare('DELETE FROM coord_messages WHERE sent_at < ?').run(cutoff);
   }
 
+  /** A stored message. One whose address cannot be read is shown as sent to the first session it went to. */
+  private stored(row: MessageRow): MessageRecord {
+    const to = storedJson(messageAddressSchema, row.to_address) as MessageAddress | undefined;
+    if (to !== undefined) return toRecord(row, to);
+    const first = this.db.prepare('SELECT session_id FROM coord_message_recipients WHERE message_id = ? ORDER BY rowid').get(row.id) as { session_id: string } | undefined;
+    return toRecord(row, { session: first?.session_id ?? '' });
+  }
+
   private waitForMessage(sessionId: SessionId, ms: number, signal: AbortSignal | undefined): Promise<void> {
     return new Promise((resolve) => {
       const readers = this.readers.get(sessionId) ?? new Set<() => void>();
@@ -356,13 +366,13 @@ export class SqliteMessageService implements MessageService {
   }
 }
 
-function toRecord(row: MessageRow): MessageRecord {
+function toRecord(row: MessageRow, to: MessageAddress): MessageRecord {
   return {
     messageId: row.id,
     seq: row.seq,
     fromSessionId: row.from_session_id,
     fromTitle: row.from_title,
-    to: JSON.parse(row.to_address) as MessageAddress,
+    to,
     subject: row.subject,
     body: row.body,
     ...(row.reply_to === null ? {} : { replyTo: row.reply_to }),

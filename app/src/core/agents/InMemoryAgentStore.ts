@@ -82,6 +82,8 @@ export class InMemoryAgentStore implements AgentStore {
       delete existing.endedAt;
       delete existing.outcome;
       delete existing.outcomeBasis;
+      // A queued workflow agent starts a second time when its turn comes, without the mark.
+      if (details.queued === undefined) delete existing.queued;
       this.changed([existing]);
       return;
     }

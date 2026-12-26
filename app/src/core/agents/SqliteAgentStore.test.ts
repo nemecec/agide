@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { migrate, openStore } from '../store/Store';
 import { describeAgentStoreContract } from './agentStoreContract';
 import { SqliteAgentStore } from './SqliteAgentStore';
@@ -73,6 +73,87 @@ describe('SqliteAgentStore persistence', () => {
     store.remove(ref('a1'));
     expect(db.prepare('SELECT count(*) AS n FROM agents').get(), 'row deleted').toEqual({ n: 0 });
     store.dispose();
+  });
+
+  it('saves a workflow agent with texts over the column limits, and loads it under its key with its place in the workflow', () => {
+    const { open } = twoRuns();
+    const first = open();
+    const long = 'x'.repeat(3000);
+    first.apply({ kind: 'started', ref: ref('wf:w1:2'), at: T, agentType: long, description: long, workflow: { taskId: 'w1', index: 2, label: long, phase: long } });
+    first.apply({ kind: 'ended', ref: ref('wf:w1:2'), at: T, outcome: 'completed', basis: 'reported', summary: long });
+    first.dispose();
+
+    const second = open();
+    expect(second.get(ref('wf:w1:2')), 'each text cut to its limit').toMatchObject({
+      state: 'done',
+      agentType: 'x'.repeat(120),
+      description: 'x'.repeat(400),
+      summary: 'x'.repeat(2000),
+      workflow: { taskId: 'w1', index: 2, label: 'x'.repeat(120), phase: 'x'.repeat(120) },
+    });
+    second.dispose();
+  });
+
+  it('keeps the folder of a session that is gone when the restart ends its agents', () => {
+    const { db, open } = twoRuns();
+    const first = open();
+    first.apply({ kind: 'started', ref: ref('a1'), at: T });
+    first.dispose();
+    const second = new SqliteAgentStore(db, () => undefined);
+    repairAfterRestart(second, T, () => false);
+    second.dispose();
+    expect(db.prepare('SELECT state, folder_id FROM agents').get()).toEqual({ state: 'failed', folder_id: 'f1' });
+  });
+
+  it('keeps the time of an end through a restart when usage was read after it', () => {
+    const { open } = twoRuns();
+    const first = open();
+    first.apply({ kind: 'started', ref: ref('a1'), at: T });
+    first.apply({ kind: 'ended', ref: ref('a1'), at: '2026-11-17T10:01:00.000Z', outcome: 'completed', basis: 'derived' });
+    first.apply({ kind: 'usage', ref: ref('a1'), at: '2026-11-17T10:02:00.000Z', messageId: 'm1', usage: { input: 1, output: 1, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0 } });
+    first.dispose();
+    const second = open();
+    expect(second.get(ref('a1'))?.endedAt).toBe('2026-11-17T10:01:00.000Z');
+    second.dispose();
+  });
+
+  it('counts the transcript of an agent once when a resumed session reads it again after a restart', () => {
+    const { open } = twoRuns();
+    const usage = (key: string, messageId: string, output: number) => ({ kind: 'usage' as const, ref: ref(key), at: T, messageId, usage: { input: 1, output, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0 } });
+    const first = open();
+    for (const key of ['a1', 'session']) {
+      first.apply({ kind: 'started', ref: ref(key), at: T });
+      first.apply(usage(key, 'm1', 100));
+      first.apply(usage(key, 'm2', 50));
+    }
+    first.dispose();
+
+    const second = open();
+    for (const message of [usage('a1', 'm1', 100), usage('a1', 'm2', 50), usage('a1', 'm3', 7)]) second.apply(message);
+    expect(second.get(ref('a1'))?.tokens, 'the whole transcript, with its new message').toMatchObject({ input: 3, output: 157 });
+    second.apply(usage('session', 'm3', 7));
+    expect(second.get(ref('session'))?.tokens, 'a process of the app reports only new messages').toMatchObject({ input: 3, output: 157 });
+    second.dispose();
+    expect(open().get(ref('a1'))?.tokens, 'saved').toMatchObject({ input: 3, output: 157 });
+  });
+
+  describe('between two flushes', () => {
+    afterEach(() => vi.useRealTimers());
+
+    it('writes each round of changes by itself soon after it', () => {
+      vi.useFakeTimers();
+      const { db, open } = twoRuns();
+      const store = open();
+      const state = () => db.prepare('SELECT state FROM agents').get();
+      store.apply({ kind: 'started', ref: ref('a1'), at: T });
+      expect(state(), 'gathered first').toBeUndefined();
+      vi.advanceTimersByTime(500);
+      expect(state(), 'the start').toEqual({ state: 'running' });
+      store.apply({ kind: 'ended', ref: ref('a1'), at: T, outcome: 'completed', basis: 'derived' });
+      vi.advanceTimersByTime(500);
+      expect(state(), 'the end').toEqual({ state: 'done' });
+      store.dispose();
+    });
   });
 
   it('saves an unknown folder as no folder, and the schema refuses an app-started row with an agent key', () => {

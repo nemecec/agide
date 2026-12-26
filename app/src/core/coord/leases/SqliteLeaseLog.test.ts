@@ -38,6 +38,15 @@ describe('SqliteLeaseLog (coordinates: coord_lease_log of migration 1)', () => {
     expect(log.prune(), 'the prune removes them').toBe(2);
   });
 
+  it.each(['null', '{}', '[null]', '[{"resourceId":"disk-home"}]'])('lists a lease whose parts read %s without parts, with its holder and its end', (parts) => {
+    const db = coordDatabase();
+    const log = new SqliteLeaseLog(db, () => new Date('2026-12-06T10:00:00.000Z'));
+    for (const leaseId of ['lease_a', 'lease_b']) log.write({ ...base, leaseId, holder: { kind: 'session', sessionId: 's1' }, state: 'ended', endReason: 'released', endedAt: '2026-12-06T09:30:00.000Z' });
+    db.prepare("UPDATE coord_lease_log SET parts = ? WHERE lease_id = 'lease_a'").run(parts);
+    expect(log.list({ limit: 10 }).map((lease) => [lease.leaseId, lease.parts]), 'the history').toEqual([['lease_a', []], ['lease_b', base.parts]]);
+    expect(log.find('lease_a'), 'the holder that asks for it').toMatchObject({ holder: { kind: 'session', sessionId: 's1' }, parts: [], state: 'ended', endReason: 'released' });
+  });
+
   it('writes nothing for a lease that has not ended', () => {
     const log = new SqliteLeaseLog(coordDatabase(), () => new Date('2026-12-06T10:00:00.000Z'));
     log.write({ ...base, leaseId: 'lease_q', holder: { kind: 'session', sessionId: 's1' }, state: 'held' });

@@ -57,7 +57,8 @@ describe('historyOf', () => {
   it('filters by state, origin, folder, end time and text', () => {
     expect(historyOf(rows, { states: ['failed'] }).map((r) => r.agentKey), 'state').toEqual(['b']);
     expect(historyOf(rows, { origin: 'app-started' }).map((r) => r.agentKey), 'origin').toEqual(['b']);
-    expect(historyOf(rows, { folderIds: ['f1'] }).map((r) => r.agentKey), 'folder').toEqual(['a']);
+    const homeless = view({ agentKey: 'd', state: 'done', endedAt: '2026-11-17T10:06:00.000Z' });
+    expect(historyOf([...rows, homeless], { folderIds: ['f1'] }).map((r) => r.agentKey), 'folder, without the agent of no folder').toEqual(['a']);
     expect(historyOf(rows, { endedSince: '2026-11-17T10:03:00.000Z' }).map((r) => r.agentKey), 'time range').toEqual(['b']);
     expect(historyOf(rows, { text: 'READ' }).map((r) => r.agentKey), 'text, case-insensitive').toEqual(['a']);
   });

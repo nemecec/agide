@@ -67,6 +67,11 @@ describe('outcome check on the end of a transcript', () => {
     expect(outcomeFromTail(readTailLines('/nonexistent/file.jsonl')), 'missing file stays completed').toBe('completed');
   });
 
+  it('takes an answer that quotes the interrupt text as a normal end', () => {
+    const quote = JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'The log says "[Request interrupted by user]".' }] } });
+    expect(outcomeFromTail([quote])).toBe('completed');
+  });
+
   it('reads at most the tail and drops the line it starts inside', () => {
     const lines = Array.from({ length: 200 }, (_, i) => assistant(`m${i}`, {}));
     const tail = readTailLines(write(lines), 2000) ?? [];

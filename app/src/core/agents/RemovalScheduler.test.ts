@@ -139,4 +139,101 @@ describe('RemovalScheduler', () => {
     expect(clock.timers, 'no timer').toBe(0);
     expect(hidden, 'no callback for a seeded node').toEqual([]);
   });
+
+  it('forgets a finished agent without a later hidden callback', () => {
+    const h = setup();
+    h.scheduler.observe(record('a', 'done'));
+    h.scheduler.forget(ref('a'));
+    expect(h.clock.timers).toBe(0);
+    h.clock.advance(60_000);
+    expect(h.hidden).toEqual([]);
+    expect(h.scheduler.isHidden(ref('a'))).toBe(false);
+  });
+
+  it('disposes pending removals without hiding their agents', () => {
+    const h = setup();
+    h.scheduler.observe(record('a', 'done'));
+    h.scheduler.observe(record('b', 'failed'));
+    h.scheduler.dispose();
+    expect(h.clock.timers).toBe(0);
+    h.clock.advance(600_000);
+    expect(h.hidden).toEqual([]);
+  });
+
+  it('keeps the original deadline when a finished record is observed again', () => {
+    const h = setup();
+    h.scheduler.observe(record('a', 'done'));
+    h.clock.advance(5_000);
+    h.scheduler.observe(record('a', 'done'));
+    expect(h.clock.timers).toBe(1);
+    h.clock.advance(5_000);
+    expect(h.hidden).toEqual(['a']);
+    h.clock.advance(10_000);
+    expect(h.clock.timers).toBe(0);
+  });
+
+  it('does not postpone removal when a node that is not held is released', () => {
+    const h = setup();
+    h.scheduler.observe(record('a', 'done'));
+    h.clock.advance(5_000);
+    h.scheduler.release(ref('a'));
+    expect(h.clock.timers).toBe(1);
+    h.clock.advance(5_000);
+    expect(h.hidden).toEqual(['a']);
+  });
+
+  it.each(['running', 'waiting'] as const)('keeps a held agent visible when it becomes %s before release', state => {
+    const h = setup();
+    h.scheduler.observe(record('a', 'done'));
+    h.scheduler.hold(ref('a'));
+    h.scheduler.observe(record('a', state));
+    h.scheduler.release(ref('a'));
+    expect(h.clock.timers).toBe(0);
+    h.clock.advance(600_000);
+    expect(h.hidden).toEqual([]);
+  });
+
+  it('reports hiding only once when an expired agent is dismissed', () => {
+    const h = setup();
+    h.scheduler.observe(record('a', 'done'));
+    h.clock.advance(10_000);
+    h.scheduler.dismiss(ref('a'));
+    h.scheduler.dismiss(ref('a'));
+    expect(h.hidden).toEqual(['a']);
+    expect(h.scheduler.isHidden(ref('a'))).toBe(true);
+  });
+
+  it('gives an agent whose end turns out to be a failure the failed delay', () => {
+    const h = setup();
+    h.scheduler.observe(record('a', 'done'));
+    h.clock.advance(5_000);
+    h.scheduler.observe(record('a', 'failed'));
+    h.clock.advance(299_999);
+    expect(h.hidden, 'the done delay is over, the failed one is not').toEqual([]);
+    h.clock.advance(1);
+    expect(h.hidden, 'the failed delay from the report on').toEqual(['a']);
+  });
+
+  it('brings back an agent that left as done when its failure is reported', () => {
+    const h = setup();
+    h.scheduler.observe(record('a', 'done'));
+    h.clock.advance(10_000);
+    h.scheduler.observe(record('a', 'failed'));
+    expect([h.shown, h.scheduler.isHidden(ref('a'))], 'shown again').toEqual([['a'], false]);
+    h.clock.advance(300_000);
+    expect(h.hidden, 'gone after the failed delay').toEqual(['a', 'a']);
+    h.scheduler.observe(record('a', 'failed'));
+    expect(h.shown, 'the same end again brings nothing back').toEqual(['a']);
+  });
+
+  it('keeps a held agent without a timer when its end turns out to be a failure', () => {
+    const h = setup();
+    h.scheduler.observe(record('a', 'done'));
+    h.scheduler.hold(ref('a'));
+    h.scheduler.observe(record('a', 'failed'));
+    expect(h.clock.timers, 'held').toBe(0);
+    h.scheduler.release(ref('a'));
+    h.clock.advance(299_999);
+    expect(h.hidden, 'the failed delay runs from the release').toEqual([]);
+  });
 });

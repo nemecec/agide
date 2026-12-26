@@ -177,11 +177,12 @@ export class AgentsController {
     }
     const facts = this.hooks.handle(sessionId, hookEvent, payload, this.iso()).map((fact) => this.checkOutcome(fact));
     this.apply(facts);
-    if (hookEvent === 'SubagentStop') {
-      // The agent's last transcript lines carry usage the periodic read has not seen yet.
-      watcher.poll();
-      for (const fact of facts) if (fact.kind === 'ended') this.endedRecord(fact.ref);
-    }
+    // A background agent can end by the report of its task alone, with no `SubagentStop`.
+    const ended = facts.filter((fact) => fact.kind === 'ended');
+    if (ended.length === 0) return;
+    // The agent's last transcript lines carry usage the periodic read has not seen yet.
+    watcher.poll();
+    for (const fact of ended) this.endedRecord(fact.ref);
   }
 
   private checkOutcome(fact: AgentFact): AgentFact {

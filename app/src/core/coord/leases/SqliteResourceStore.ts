@@ -2,7 +2,8 @@ import type { Database } from '../../store/Store';
 import { migrate } from '../../store/Store';
 import { DEFAULT_BUILTINS, builtinDefinition } from '../builtins';
 import { COORD_MODULE, coordMigrations } from '../coordMigrations';
-import { resourceDefinitionInputSchema, type ResourceDefinitionInput } from '../schemas';
+import { resourceDefinitionInputSchema, resourceMeasureSchema, type ResourceDefinitionInput } from '../schemas';
+import { storedJson } from '../storedJson';
 import { BUILTIN_RESOURCES, CoordError, type BuiltinResourceId, type ResourceDefinition, type ResourceId, type ResourceMeasure, type ResourceSource } from '../types';
 
 /** What `resource_update` may change; `null` clears an optional field. */
@@ -78,11 +79,15 @@ export interface SqliteResourceStoreOptions {
 /**
  * The resource definitions in `coord_resources` (0050 section 5.7), kept in memory between changes, since the lease service reads
  * them on every grant. Migration 1 of module `coord` must have run (`migrateCoord`). A built-in that is off has no row; defining
- * its id again turns it back on with its built-in kind and measure.
+ * its id again turns it back on with its built-in kind and measure. A row whose measure cannot be read at the start is left out of
+ * the list with a warning and stays in the table; a definition of its id takes its place. A listed resource keeps the measure in
+ * memory when its row cannot be read later, since the leases on a resource end when it leaves the list.
  */
 export class SqliteResourceStore implements ResourceStore {
   private cache: ResourceDefinition[] = [];
   private readonly listeners = new Set<(event: ResourceStoreEvent) => void>();
+  /** The rows left out of the list, each warned about once. */
+  private readonly unreadable = new Set<ResourceId>();
 
   constructor(
     private readonly db: Database,
@@ -105,7 +110,12 @@ export class SqliteResourceStore implements ResourceStore {
     const rank = this.nextRank();
     const definition = isBuiltin(input.id) ? this.builtinFrom(input.id, input, rank) : this.parsed(input, rank);
     this.checkFolder(definition.folderId);
-    this.insert(definition, 'user');
+    this.transaction(() => {
+      // The new definition takes the place of a row that is left out of the list.
+      if (this.unreadable.has(definition.id)) this.db.prepare('DELETE FROM coord_resources WHERE id = ?').run(definition.id);
+      this.insert(definition, 'user');
+    });
+    this.unreadable.delete(definition.id);
     return this.changed(definition.id);
   }
 
@@ -133,20 +143,17 @@ export class SqliteResourceStore implements ResourceStore {
   reorder(resourceIds: readonly ResourceId[]): readonly ResourceDefinition[] {
     for (const id of resourceIds) this.require(id);
     const named = new Set(resourceIds);
-    const order = [...resourceIds, ...this.cache.map((definition) => definition.id).filter((id) => !named.has(id))];
-    this.db.exec('BEGIN');
-    try {
+    // Every row gets a new rank, also one that is left out of the list: the ranks are unique over the table.
+    const stored = this.db.prepare('SELECT id FROM coord_resources ORDER BY rank').all() as { id: string }[];
+    const order = [...resourceIds, ...stored.map((row) => row.id).filter((id) => !named.has(id))];
+    this.transaction(() => {
       // The ranks are unique, so they move out of the way before they take their new values.
       this.db.prepare('UPDATE coord_resources SET rank = -1 - rank').run();
       const set = this.db.prepare('UPDATE coord_resources SET rank = ? WHERE id = ?');
       order.forEach((id, rank) => set.run(rank, id));
-      this.db.exec('COMMIT');
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+    });
     this.cache = this.read();
-    for (const id of order) this.emit({ type: 'changed', resourceId: id });
+    for (const definition of [...this.cache]) this.emit({ type: 'changed', resourceId: definition.id });
     return this.cache;
   }
 
@@ -263,7 +270,25 @@ export class SqliteResourceStore implements ResourceStore {
   }
 
   private read(): ResourceDefinition[] {
-    return (this.db.prepare('SELECT * FROM coord_resources ORDER BY rank').all() as unknown as Row[]).map(definitionOf);
+    const rows = this.db.prepare('SELECT * FROM coord_resources ORDER BY rank').all() as unknown as Row[];
+    return rows.flatMap((row) => {
+      const measure = storedJson(resourceMeasureSchema, row.measure) ?? this.get(row.id)?.measure;
+      if (measure !== undefined) return [definitionOf(row, measure)];
+      if (!this.unreadable.has(row.id)) console.warn(`coord: the stored measure of the resource ${row.id} cannot be read, so the resource is left out`);
+      this.unreadable.add(row.id);
+      return [];
+    });
+  }
+
+  private transaction(work: () => void): void {
+    this.db.exec('BEGIN');
+    try {
+      work();
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   private nextRank(): number {
@@ -292,7 +317,7 @@ function isBuiltin(id: ResourceId): id is BuiltinResourceId {
   return (BUILTIN_RESOURCES as readonly string[]).includes(id);
 }
 
-function definitionOf(row: Row): ResourceDefinition {
+function definitionOf(row: Row, measure: ResourceMeasure): ResourceDefinition {
   return {
     id: row.id,
     title: row.title,
@@ -300,7 +325,7 @@ function definitionOf(row: Row): ResourceDefinition {
     ...(row.unit === null ? {} : { unit: row.unit }),
     ...(row.capacity === null ? {} : { capacity: row.capacity }),
     ...(row.max_amount === null ? {} : { maxAmount: row.max_amount }),
-    measure: JSON.parse(row.measure) as ResourceMeasure,
+    measure,
     ...(row.advice === null ? {} : { advice: row.advice }),
     defaultHoldMinutes: row.default_hold_minutes,
     maxHoldMinutes: row.max_hold_minutes,

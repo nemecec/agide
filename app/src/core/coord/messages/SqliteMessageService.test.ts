@@ -177,6 +177,18 @@ describe('SqliteMessageService', () => {
       expect(r.db.prepare('SELECT session_id, state FROM coord_message_recipients WHERE message_id = ?').all(sent.messageId), 'one unread row').toEqual([{ session_id: 'b', state: 'unread' }]);
     });
 
+    it.each(['null', '{}', '{"team":"x"}'])('shows a message whose stored address reads %s as sent to the session it went to, and delivers it', async (address) => {
+      const r = rig(databaseFile().open());
+      team(r);
+      const damaged = r.service.send(as('a'), { to: { session: 'b' }, subject: 'one', body: 'first' });
+      r.service.send(as('a'), { to: { session: 'b' }, subject: 'two', body: 'second' });
+      r.db.prepare('UPDATE coord_messages SET to_address = ? WHERE id = ?').run(address, damaged.messageId);
+      expect(r.service.list({ limit: 10 }).map((message) => [message.subject, message.to]), 'the list of the user').toEqual([['one', { session: 'b' }], ['two', { session: 'b' }]]);
+      expect((await r.service.read(as('b'), { limit: 5, waitSeconds: 0 })).map((message) => message.body), 'the recipient').toEqual(['first', 'second']);
+      r.service.sessionRemoved('b');
+      expect(r.service.list({ limit: 10 })[0]?.to, 'no recipient is left').toEqual({ session: '' });
+    });
+
     it('deletes the messages past retention with their recipient rows, and a reply to one keeps its text', async () => {
       const r = rig(databaseFile().open());
       team(r);

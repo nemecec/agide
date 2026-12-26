@@ -86,11 +86,56 @@ describe('AgentsController over session hooks', () => {
   });
 
   it('ends agents still open when the process exits and reports the transcript for the last copy', () => {
-    const { controller, hook, store, exited, transcript } = setup();
+    const { controller, hook, store, archived, exited, transcript } = setup();
     hook('SubagentStart', { agent_id: 'a1' });
     controller.handleSession({ type: 'session.exited', session: session('s1'), exitCode: 0, signal: null });
     expect(store.get({ sessionId: 's1', agentKey: 'a1' }), 'lost').toMatchObject({ state: 'failed', outcome: 'lost' });
+    expect(archived, 'the lost agent is handed to the copy too').toEqual(['a1']);
     expect(exited, 'main transcript passed on').toEqual([transcript]);
+  });
+
+  it('copies the transcript of a background agent whose end only its task report tells, and keeps that end at the exit', () => {
+    const { controller, hook, store, archived, subagents } = setup();
+    hook('SubagentStart', { agent_id: 'a1' });
+    writeFileSync(join(subagents, 'agent-a1.jsonl'), `${line('m1', 100)}\n`);
+    hook('UserPromptSubmit', { prompt: '<task-notification><task-id>a1</task-id><status>stopped</status></task-notification>' });
+    expect(archived, 'handed to the copy at the report').toEqual(['a1']);
+    expect(store.get({ sessionId: 's1', agentKey: 'a1' })?.tokens.input, 'its last lines are counted').toBe(100);
+    controller.handleSession({ type: 'session.exited', session: session('s1'), exitCode: 0, signal: null });
+    expect(store.get({ sessionId: 's1', agentKey: 'a1' }), 'the reported end').toMatchObject({ state: 'done', outcome: 'stopped', outcomeBasis: 'reported' });
+    expect(archived, 'the exit ends nothing').toEqual(['a1']);
+  });
+
+  it('reads the transcript to its end at the exit and not after it', () => {
+    const { controller, hook, usage, transcript } = setup();
+    hook('SessionStart', {});
+    writeFileSync(transcript, `${line('m1', 100)}\n`);
+    controller.handleSession({ type: 'session.exited', session: session('s1'), exitCode: 0, signal: null });
+    expect(usage.sessionTotals('s1')?.tokens.input, 'the lines before the exit').toBe(100);
+    writeFileSync(transcript, `${line('m1', 100)}\n${line('m2', 50)}\n`);
+    controller.tick();
+    expect(usage.sessionTotals('s1')?.tokens.input, 'no poll after the exit').toBe(100);
+  });
+
+  it('reads the transcript of a resumed session before its first hook, each message once', () => {
+    const { controller, hook, usage, transcript } = setup();
+    hook('SessionStart', {});
+    writeFileSync(transcript, `${line('m1', 100)}\n`);
+    controller.handleSession({ type: 'session.exited', session: session('s1'), exitCode: 0, signal: null });
+    controller.handleSession({ type: 'session.status_changed', previous: 'exited', session: session('s1') });
+    writeFileSync(transcript, `${line('m1', 100)}\n${line('m2', 50)}\n`);
+    controller.tick();
+    expect(usage.sessionTotals('s1')?.tokens.input).toBe(150);
+  });
+
+  it('forgets the transcript and the agents of a closed session', () => {
+    const { controller, hook, store, transcript } = setup();
+    hook('SubagentStart', { agent_id: 'a1' });
+    expect(controller.transcriptOf('s1')).toBe(transcript);
+    controller.handleSession({ type: 'session.closed', sessionId: 's1' } as SessionEvent);
+    expect(controller.transcriptOf('s1'), 'no path').toBeUndefined();
+    hook('SubagentStop', { agent_id: 'a1' });
+    expect(store.get({ sessionId: 's1', agentKey: 'a1' })?.state, 'a stop with no start is dropped').toBe('running');
   });
 
   it('polls an adopted session only after resume', () => {
@@ -130,6 +175,26 @@ describe('AgentsController over stream-json', () => {
     controller.streamExited('p1');
     expect(store.get({ sessionId: 'p1', agentKey: 'session' })?.state, 'process ended').toBe('done');
     expect(controller.beginAppStarted('p2'), 'room again').toEqual({ ok: true });
+  });
+
+  it('counts an app-started agent that waits for an approval against the cap', () => {
+    const { controller, store } = setup(undefined, 1);
+    controller.beginAppStarted('p1');
+    controller.streamMessage('p1', { type: 'control_request', request_id: 'r1', request: { subtype: 'can_use_tool', tool_name: 'Write', input: {} } });
+    expect(store.get({ sessionId: 'p1', agentKey: 'session' })?.state).toBe('waiting');
+    expect(controller.beginAppStarted('p2')).toEqual({ ok: false, reason: 'cap', running: 1, cap: 1 });
+    controller.streamResponse('p1', 'r1', 'allow');
+    expect(store.get({ sessionId: 'p1', agentKey: 'session' })?.state, 'answered').toBe('running');
+  });
+
+  it('takes no message of a process that exited', () => {
+    const { controller, store, usage } = setup();
+    controller.beginAppStarted('p1');
+    controller.streamExited('p1', { stopped: true });
+    controller.streamMessage('p1', { type: 'system', subtype: 'task_started', task_id: 'late', task_type: 'local_agent' });
+    controller.streamMessage('p1', { type: 'result', total_cost_usd: 0.02 });
+    expect(store.list().map((record) => [record.ref.agentKey, record.outcome]), 'the row of the process only').toEqual([['session', 'stopped']]);
+    expect(usage.sessionTotals('p1')?.costUsd).toBeUndefined();
   });
 
   it('applies the session cost of a result to the usage engine', () => {

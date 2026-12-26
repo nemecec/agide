@@ -16,7 +16,7 @@ export interface RemovalSchedulerOptions {
   readonly delays: () => RemovalDelays;
   /** A node left the tree (expired, dismissed or seeded as finished). */
   readonly onHidden: (ref: AgentRef) => void;
-  /** A hidden node came back because its agent started again. */
+  /** A hidden node came back because its agent started again or its end turned out to be a failure. */
   readonly onShown: (ref: AgentRef) => void;
 }
 
@@ -25,8 +25,9 @@ const keyOf = (ref: AgentRef): string => `${ref.sessionId}:${ref.agentKey}`;
 /**
  * Decides when finished agents leave the tree (0027 section 3). Running and waiting agents never leave on a
  * timer; a done agent leaves after the done delay, a failed one after the failed delay or when dismissed. A
- * node that is selected or has its transcript open is held: its timer restarts when it is released. A revived
- * agent comes back and loses its timer. The records stay in the store; the history view still lists them.
+ * later report can turn a done agent into a failed one, which gets the failed delay and comes back when it has
+ * left. A node that is selected or has its transcript open is held: its timer restarts when it is released. A
+ * revived agent comes back and loses its timer. The records stay in the store; the history view still lists them.
  */
 export class RemovalScheduler {
   private readonly timers = new Map<string, unknown>();
@@ -44,6 +45,7 @@ export class RemovalScheduler {
   /** Call for every changed record. */
   observe(record: AgentRecord): void {
     const key = keyOf(record.ref);
+    const before = this.records.get(key)?.state;
     this.records.set(key, record);
     if (record.state === 'running' || record.state === 'waiting') {
       this.cancel(key);
@@ -51,6 +53,8 @@ export class RemovalScheduler {
       if (this.hidden.delete(key)) this.options.onShown(record.ref);
       return;
     }
+    if (before !== record.state) this.cancel(key);
+    if (before === 'done' && record.state === 'failed' && this.hidden.delete(key)) this.options.onShown(record.ref);
     if (this.hidden.has(key) || this.timers.has(key) || this.held.has(key)) return;
     this.start(record);
   }

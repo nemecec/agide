@@ -59,6 +59,32 @@ export function describeAgentStoreContract(name: string, create: (now: () => num
       expect(store.waitingSessions(), 'marker cleared by an answer for every request').toEqual([]);
     });
 
+    it('keeps the session marked until each of its requests is answered', () => {
+      const store = create(now);
+      for (const requestKey of ['r1', 'r2']) store.apply({ kind: 'waiting', ref: ref('main'), at: 't', requestKey, attribution: 'session' });
+      store.apply({ kind: 'answered', ref: ref('main'), at: 't', requestKey: 'r1' });
+      expect(store.waitingSessions(), 'one request is open').toEqual(['s1']);
+      store.apply({ kind: 'answered', ref: ref('main'), at: 't', requestKey: 'r2' });
+      expect(store.waitingSessions(), 'both are answered').toEqual([]);
+    });
+
+    it('keeps the summary and the transcript of an end that a second report without them confirms', () => {
+      const store = create(now);
+      store.apply(started('a1'));
+      store.apply({ kind: 'ended', ref: ref('a1'), at: 't1', outcome: 'completed', basis: 'derived', summary: 'done', transcriptPath: '/t/a1.jsonl' });
+      store.apply({ kind: 'ended', ref: ref('a1'), at: 't2', outcome: 'failed', basis: 'reported' });
+      expect(store.get(ref('a1'))).toMatchObject({ outcome: 'failed', outcomeBasis: 'reported', summary: 'done', transcriptPath: '/t/a1.jsonl' });
+    });
+
+    it('gives a listener the record as it is at the change', () => {
+      const store = create(now);
+      const seen: AgentRecord[] = [];
+      store.subscribe((records) => seen.push(...records));
+      store.apply(started('a1'));
+      store.apply({ kind: 'ended', ref: ref('a1'), at: 't1', outcome: 'completed', basis: 'derived' });
+      expect(seen.map((record) => record.state)).toEqual(['running', 'done']);
+    });
+
     it('revives an ended agent that starts again', () => {
       const store = create(now);
       store.apply(started('a1'));
@@ -68,6 +94,44 @@ export function describeAgentStoreContract(name: string, create: (now: () => num
       expect(record?.state, 'running again').toBe('running');
       expect(record?.endedAt, 'end cleared').toBeUndefined();
       expect(record?.outcome, 'outcome cleared').toBeUndefined();
+    });
+
+    it('keeps an ended agent ended through a late request and its answer, and closes its requests at the end', () => {
+      const store = create(now);
+      store.apply(started('a1'));
+      store.apply({ kind: 'waiting', ref: ref('a1'), at: 't', requestKey: 'r1', attribution: 'exact' });
+      store.apply({ kind: 'ended', ref: ref('a1'), at: 't', outcome: 'stopped', basis: 'reported' });
+      expect(store.get(ref('a1')), 'the end closes the request').toMatchObject({ state: 'done', openRequests: [] });
+      store.apply({ kind: 'waiting', ref: ref('a1'), at: 't', requestKey: 'r2', attribution: 'exact' });
+      expect(store.get(ref('a1'))?.state, 'a late request').toBe('done');
+      store.apply({ kind: 'answered', ref: ref('a1'), at: 't', requestKey: 'r2' });
+      expect(store.get(ref('a1')), 'its answer').toMatchObject({ state: 'done', outcome: 'stopped' });
+    });
+
+    it('counts the usage of an agent that starts again after its removal from zero', () => {
+      const store = create(now);
+      for (const _run of ['first', 'second']) {
+        store.apply(started('a1'));
+        store.apply({ kind: 'usage', ref: ref('a1'), at: 't', messageId: 'm1', usage: usage(10, 5) });
+        expect(store.get(ref('a1'))?.tokens).toMatchObject({ input: 10, output: 5 });
+        store.remove(ref('a1'));
+      }
+    });
+
+    it('lists by start time, whatever order the starts arrive in', () => {
+      const store = create(now);
+      store.apply(started('second', '2026-11-17T10:02:00.000Z'));
+      store.apply(started('first', '2026-11-17T10:01:00.000Z'));
+      expect(store.list().map((record) => record.ref.agentKey)).toEqual(['first', 'second']);
+    });
+
+    it('drops the queued mark when the agent starts its work, and keeps what the start does not repeat', () => {
+      const store = create(now);
+      store.apply({ kind: 'started', ref: ref('wf:w1:1'), at: 't', description: 'check', queued: true });
+      expect(store.get(ref('wf:w1:1')), 'waits for its turn').toMatchObject({ state: 'running', queued: true });
+      store.apply({ kind: 'started', ref: ref('wf:w1:1'), at: 't', agentId: 'x1' });
+      expect(store.get(ref('wf:w1:1'))?.queued, 'at work').toBeUndefined();
+      expect(store.get(ref('wf:w1:1')), 'the first description').toMatchObject({ state: 'running', agentId: 'x1', description: 'check' });
     });
 
     it('counts each message id once and replaces its usage when the line repeats', () => {

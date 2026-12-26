@@ -68,6 +68,7 @@ export class StreamNormaliser {
     if (agentKey === undefined) return [];
     this.state.requests.delete(requestId);
     if (decision === 'deny') this.state.denied.add(agentKey);
+    else this.state.denied.delete(agentKey);
     return [{ kind: 'answered', ref: this.ref(agentKey), at, requestKey: requestId }];
   }
 
@@ -123,7 +124,11 @@ export class StreamNormaliser {
         },
       ];
     }
+    // A background command of the session is a task too, and no agent.
+    const type = str(message['task_type']);
+    if (type !== undefined && type !== 'local_agent') return [];
     this.state.running.add(taskId);
+    this.state.denied.delete(taskId);
     return [
       {
         kind: 'started',
@@ -184,7 +189,8 @@ export class StreamNormaliser {
     const reported = END_STATUS[status];
     if (taskId === undefined || reported === undefined) return [];
     const key = this.state.workflows.has(taskId) ? `wf:${taskId}` : taskId;
-    const denied = this.state.denied.delete(key);
+    // One end arrives twice, as `task_updated` and as `task_notification`, so the denial stays until the agent starts again.
+    const denied = this.state.denied.has(key);
     this.state.running.delete(key);
     // A host denial ends the task as `completed` (P5), so the app's own record decides.
     const outcome: AgentOutcome = denied && reported === 'completed' ? 'denied' : reported;

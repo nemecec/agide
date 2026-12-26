@@ -4,7 +4,7 @@ import { migrate, type Database } from '../store/Store';
 import type { NodeId } from '../tree/types';
 import { AGENTS_MODULE, agentMigrations } from './agentMigrations';
 import { InMemoryAgentStore } from './InMemoryAgentStore';
-import type { AgentFact, AgentOutcome, AgentRecord, AgentRef, AgentState, AgentStore, OutcomeBasis } from './types';
+import type { AgentFact, AgentOutcome, AgentRecord, AgentRef, AgentState, AgentStore, OutcomeBasis, TokenUsage } from './types';
 import { APP_STARTED_AGENT_KEY } from './types';
 
 /** What the store keeps about the session an agent runs in. */
@@ -43,6 +43,9 @@ interface Row {
 }
 
 const FLUSH_DELAY_MS = 500;
+/** Stands for the messages behind a saved total. */
+const RESTORED = 'restored';
+const NO_TOKENS: TokenUsage = { input: 0, output: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0 };
 const cut = (value: string | undefined, max: number): string | null => (value === undefined ? null : value.slice(0, max));
 
 /**
@@ -54,6 +57,8 @@ export class SqliteAgentStore implements AgentStore {
   private readonly inner: InMemoryAgentStore;
   private readonly dirty = new Set<string>();
   private readonly contexts = new Map<SessionId, SessionContext>();
+  /** Agents whose saved total comes from a transcript that a resumed session reads again from its start. */
+  private readonly recounted = new Set<string>();
   private timer: NodeJS.Timeout | undefined;
   private readonly off: Unsubscribe;
 
@@ -74,6 +79,8 @@ export class SqliteAgentStore implements AgentStore {
   }
 
   apply(fact: AgentFact): void {
+    // The messages of the transcript arrive again one by one, so the saved total makes way for them.
+    if (fact.kind === 'usage' && this.recounted.delete(`${fact.ref.sessionId}:${fact.ref.agentKey}`)) this.inner.apply({ ...fact, messageId: RESTORED, usage: NO_TOKENS });
     this.inner.apply(fact);
   }
 
@@ -194,9 +201,11 @@ export class SqliteAgentStore implements AgentStore {
           kind: 'usage',
           ref,
           at: row.updated_at,
-          messageId: 'restored',
+          messageId: RESTORED,
           usage: { input: row.input_tokens, output: row.output_tokens, cacheWrite5m: row.cache_write_tokens, cacheWrite1h: 0, cacheRead: row.cache_read_tokens },
         });
+        // The row of an app-started process counts the messages of its live stream, which arrive once.
+        if (!isAppStartedRef(ref)) this.recounted.add(row.id);
       }
       if (row.state === 'done' || row.state === 'failed') {
         this.inner.apply({

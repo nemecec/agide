@@ -106,9 +106,11 @@ export class HookNormaliser {
   private subagentStart(sessionId: SessionId, state: SessionState, body: Record<string, unknown>, at: string): AgentFact[] {
     const agentId = str(body['agent_id']);
     if (agentId === undefined) return [];
+    const queued = this.callOf(state, agentId);
+    // The report of an earlier run is no summary of this one.
+    state.handback.delete(agentId);
     state.known.add(agentId);
     state.running.add(agentId);
-    const queued = state.queued.shift();
     if (queued) state.toolUseIds.set(agentId, queued.toolUseId);
     const files = this.agentFiles(sessionId, agentId);
     return [
@@ -125,6 +127,13 @@ export class HookNormaliser {
         }),
       },
     ];
+  }
+
+  /** Takes the queued call of a starting agent: its own when the result came first, else the oldest. An agent that starts again has none. */
+  private callOf(state: SessionState, agentId: string): SessionState['queued'][number] | undefined {
+    if (state.known.has(agentId)) return undefined;
+    const own = state.queued.findIndex((call) => call.toolUseId === state.toolUseIds.get(agentId));
+    return state.queued.splice(Math.max(own, 0), 1)[0];
   }
 
   private subagentStop(sessionId: SessionId, state: SessionState, body: Record<string, unknown>, at: string): AgentFact[] {
@@ -167,10 +176,13 @@ export class HookNormaliser {
   private postToolUse(sessionId: SessionId, state: SessionState, body: Record<string, unknown>, at: string): AgentFact[] {
     const tool = str(body['tool_name']);
     if (tool !== undefined && AGENT_TOOLS.has(tool)) {
+      const toolUseId = str(body['tool_use_id']);
       const response = asRecord(body['tool_response']);
       const agentId = str(response?.['agentId']);
+      // With its result a call waits for no start, unless the start is late. An earlier call that started no agent can have taken its place.
+      if (agentId === undefined || state.known.has(agentId)) state.queued = state.queued.filter((call) => call.toolUseId !== toolUseId);
       if (agentId === undefined) return [];
-      const toolUseId = str(body['tool_use_id']);
+      if (toolUseId !== undefined) state.toolUseIds.set(agentId, toolUseId);
       const description = str(response?.['description']) ?? str(asRecord(body['tool_input'])?.['description']);
       return [{ kind: 'linked', ref: ref(sessionId, agentId), agentId, ...defined({ toolUseId, description }) }];
     }
@@ -195,7 +207,9 @@ export class HookNormaliser {
     if (agentId === undefined || !state.known.has(agentId)) return [];
     const outcome = notification.status === 'failed' ? 'failed' : notification.status === 'stopped' ? 'stopped' : notification.status === 'completed' ? 'completed' : undefined;
     if (outcome === undefined) return [];
+    state.running.delete(agentId);
     return [
+      ...this.answerFor(sessionId, state, agentId, at),
       {
         kind: 'ended',
         ref: ref(sessionId, agentId),

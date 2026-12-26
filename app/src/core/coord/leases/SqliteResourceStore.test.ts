@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openStore } from '../../store/Store';
 import { SqliteTreeService } from '../../tree/SqliteTreeService';
 import { builtinDefinition } from '../builtins';
@@ -78,6 +78,8 @@ describe('SqliteResourceStore (coordinates: coord_resources of migration 1)', ()
     expect(() => h.store.define({ ...desktop, id: 'phone', folderId: leaf.id }), 'a leaf is no folder').toThrow(/no folder/);
     const folder = h.tree.createFolder({ titleSource: 'user', title: 'P' });
     expect(h.store.define({ ...desktop, id: 'phone', folderId: folder.id }).folderId, 'a folder').toBe(folder.id);
+    expect(() => h.store.update('phone', { folderId: leaf.id }), 'a change to a leaf').toThrow(/no folder/);
+    expect(h.make().get('phone')?.folderId, 'the stored folder').toBe(folder.id);
   });
 
   it('changes a definition and checks the changed one as a whole', () => {
@@ -96,6 +98,7 @@ describe('SqliteResourceStore (coordinates: coord_resources of migration 1)', ()
     expect(() => h.store.update('disk-home', { measure: { source: 'none' } }), 'another source').toThrow(/keeps its measure/);
     expect(() => h.store.update('app-agents', { capacity: 2 }), 'a measured built-in has no capacity').toThrow(/capacity/);
     expect(() => h.store.update('disk-home', { title: 'My disk' }), 'a built-in keeps its title').toThrow(/keeps its title/);
+    expect(() => h.store.update('disk-home', { defaultHoldMinutes: 90, maxHoldMinutes: 60 }), 'a default above the maximum').toThrow(CoordError);
   });
 
   it('turns a built-in that is off back on, with its built-in kind and measure and the limit of the user', () => {
@@ -136,6 +139,66 @@ describe('SqliteResourceStore (coordinates: coord_resources of migration 1)', ()
       ['disk-home', 0],
       ['app-agents', 1],
     ]);
+  });
+
+  describe('a stored measure that cannot be read', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it.each(['null', '[]', '{"source":"gpu","limitMiB":5}', '{"source":"disk","folder":"/home/u"}'])('leaves out the row that holds %s, with one warning, and lists the others', (measure) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const h = setup();
+      h.store.define(desktop);
+      h.db.prepare("UPDATE coord_resources SET measure = ? WHERE id = 'disk-home'").run(measure);
+      const store = h.make();
+      expect(store.list().map((definition) => definition.id), 'the start lists the readable rows').toEqual(['app-agents', 'e2e-desktop']);
+      store.reload();
+      expect(warn.mock.calls, 'one warning, which names the row').toEqual([[expect.stringContaining('disk-home')]]);
+      expect(h.db.prepare("SELECT measure FROM coord_resources WHERE id = 'disk-home'").get(), 'the row stays as it is').toEqual({ measure });
+    });
+
+    it('gives its id to a new definition', () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const h = setup();
+      h.db.exec("UPDATE coord_resources SET measure = 'null', paused = 1 WHERE id = 'disk-home'");
+      const store = h.make();
+      const { rank: _rank, builtin: _builtin, paused: _paused, ...defaults } = builtinDefinition('disk-home', '/home/u', 0);
+      expect(store.define(defaults), 'the built-in is on again').toEqual(builtinDefinition('disk-home', '/home/u', 2));
+      expect(h.make().list().map((definition) => definition.id), 'stored once').toEqual(['app-agents', 'disk-home']);
+    });
+
+    it('stays in the table when the new definition of its id cannot be written, and gives its id to the next one', () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const h = setup();
+      h.store.define(desktop);
+      h.db.exec("UPDATE coord_resources SET measure = 'null' WHERE id = 'e2e-desktop'");
+      const store = h.make();
+      h.db.exec("CREATE TRIGGER refuse BEFORE INSERT ON coord_resources BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+      expect(() => store.define(desktop), 'the write fails').toThrow(/disk full/);
+      expect(h.db.prepare("SELECT measure FROM coord_resources WHERE id = 'e2e-desktop'").get(), 'the row stays').toEqual({ measure: 'null' });
+      h.db.exec('DROP TRIGGER refuse');
+      expect(store.define(desktop).id, 'the next try').toBe('e2e-desktop');
+    });
+
+    it('keeps a listed resource, on which leases can stand, when its row turns unreadable while the app runs', () => {
+      const h = setup();
+      h.db.exec("UPDATE coord_resources SET measure = 'null' WHERE id = 'disk-home'");
+      h.store.reload();
+      expect(h.events, 'no removal, which would end its leases').toEqual([]);
+      expect(h.store.get('disk-home'), 'its definition').toEqual(builtinDefinition('disk-home', '/home/u', 0));
+    });
+
+    it('lets the readable rows be ordered again and again', () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const h = setup();
+      h.store.define(desktop);
+      h.db.exec("UPDATE coord_resources SET measure = 'null' WHERE id = 'app-agents'");
+      const store = h.make();
+      const events: ResourceStoreEvent[] = [];
+      store.subscribe((event) => events.push(event));
+      for (const first of ['e2e-desktop', 'disk-home', 'e2e-desktop']) expect(store.reorder([first])[0]?.id, 'the named one is first').toBe(first);
+      expect(events.map((event) => event.resourceId), 'the listed resources are announced').toEqual(['e2e-desktop', 'disk-home', 'disk-home', 'e2e-desktop', 'e2e-desktop', 'disk-home']);
+      expect(h.db.prepare('SELECT id FROM coord_resources ORDER BY rank').all(), 'every row has a rank').toEqual([{ id: 'e2e-desktop' }, { id: 'disk-home' }, { id: 'app-agents' }]);
+    });
   });
 
   it('stores a pause', () => {
