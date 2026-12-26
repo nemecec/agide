@@ -7676,6 +7676,29 @@ const mutations = [
   {"name": "assistant pending checks: failed restart stop exits to off", "file": "src/core/assistant/lifecycle.ts", "from": "this.emit(this.state.enabled ? 'ready' : 'off');", "to": "this.emit('off');", "tests": ["src/core/assistant/lifecycle.test.ts"]},
 ];
 
+mutations.push(
+  { name: "tree filter: a session that loads takes the keyboard from the filter", file: "src/renderer/panes/openNode.ts", from: "if (active !== before && active !== given && active?.matches(TEXT_FIELDS)) return;", to: "", tests: ["src/renderer/panes/tree/filter/treeFilterKeyboard.test.ts"] },
+  { name: "tree filter: a session that loads leaves the keyboard at the clicked row", file: "src/renderer/panes/TerminalPane.tsx", from: "takeKeyboard(keyboard, () => term.focus());", to: "void keyboard;", tests: ["src/renderer/panes/TerminalPane.test.ts"] },
+  { name: "tree filter: a session that loads compares with the keyboard at its snapshot", file: "src/renderer/panes/TerminalPane.tsx", from: "takeKeyboard(keyboard, ", to: "takeKeyboard(keyboardAtOpening(nodeId), ", tests: ["src/renderer/panes/TerminalPane.test.ts"] },
+  { name: "tree filter: a session that loads takes the keyboard from an input", file: "src/renderer/panes/openNode.ts", from: "'input, textarea, select, [contenteditable], [role=\"textbox\"]'", to: "'textarea, select, [contenteditable], [role=\"textbox\"]'", tests: ["src/renderer/panes/TerminalPane.test.ts"] },
+  { name: "tree filter: a session that loads takes the keyboard from a text area", file: "src/renderer/panes/openNode.ts", from: "'input, textarea, select, [contenteditable], [role=\"textbox\"]'", to: "'input, select, [contenteditable], [role=\"textbox\"]'", tests: ["src/renderer/panes/TerminalPane.test.ts"] },
+  { name: "tree filter: a session that loads takes the keyboard from a select", file: "src/renderer/panes/openNode.ts", from: "'input, textarea, select, [contenteditable], [role=\"textbox\"]'", to: "'input, textarea, [contenteditable], [role=\"textbox\"]'", tests: ["src/renderer/panes/TerminalPane.test.ts"] },
+  { name: "tree filter: a session that loads takes the keyboard from an editable element", file: "src/renderer/panes/openNode.ts", from: "'input, textarea, select, [contenteditable], [role=\"textbox\"]'", to: "'input, textarea, select, [role=\"textbox\"]'", tests: ["src/renderer/panes/TerminalPane.test.ts"] },
+  { name: "tree filter: a session that loads takes the keyboard from a code editor", file: "src/renderer/panes/openNode.ts", from: "'input, textarea, select, [contenteditable], [role=\"textbox\"]'", to: "'input, textarea, select, [contenteditable]'", tests: ["src/renderer/panes/TerminalPane.test.ts"] },
+  { name: "tree filter: a session leaves the keyboard in the field that had it before", file: "src/renderer/panes/openNode.ts", from: "active !== before && ", to: "", tests: ["src/renderer/panes/TerminalPane.test.ts"] },
+  { name: "tree filter: a session leaves the keyboard in a terminal that opened just before it", file: "src/renderer/panes/openNode.ts", from: "active !== given && ", to: "", tests: ["src/renderer/panes/openNode.test.ts"] },
+  { name: "tree filter: a session takes the keyboard from a terminal that the user went back to", file: "src/renderer/panes/openNode.ts", from: "    given = null;\n", to: "", tests: ["src/renderer/panes/openNode.test.ts"] },
+  { name: "tree filter: a session leaves the keyboard in the terminal below the quick bar that opened it", file: "src/renderer/panes/openNode.ts", from: " || target.closest(OVERLAY) !== null", to: "", tests: ["src/renderer/quickbar/QuickBarHost.test.ts"] },
+  { name: "tree filter: a click counts from the answer of the app", file: "src/renderer/panes/openNode.ts", from: "[...requests].find(({ nodeId }) => nodeId === event.nodeId) ?? ", to: "", tests: ["src/renderer/panes/tree/filter/treeFilterKeyboard.test.ts"] },
+  { name: "tree filter: an answered click counts for a later opening", file: "src/renderer/panes/openNode.ts", from: ".finally(() => requests.delete(request))", to: "", tests: ["src/renderer/panes/openNode.test.ts"] },
+  { name: "tree filter: the opening of one node counts for the pane of another", file: "src/renderer/panes/openNode.ts", from: "opened !== undefined && opened.nodeId === nodeId", to: "opened !== undefined", tests: ["src/renderer/panes/openNode.test.ts"] },
+  { name: "tree filter: the opening of a session counts for a second pane that shows it", file: "src/renderer/panes/openNode.ts", from: "else if (event.type === 'context.changed' && event.key === 'node.secondary') opened = undefined;", to: "", tests: ["src/renderer/panes/openNode.test.ts"] },
+  { name: "tree filter: the tree does not announce the click on a session", file: "src/renderer/panes/TreeBlock.tsx", from: "void openNode(nodeId)", to: "void window.api.invoke('ui_focus_node', { nodeId })", tests: ["src/renderer/panes/tree/filter/treeFilterKeyboard.test.ts"] },
+  { name: "tree filter: the terminal does not know its node", file: "src/renderer/panes/SurfacePane.tsx", from: " nodeId={node.id} />", to: " />", tests: ["src/renderer/panes/tree/filter/treeFilterKeyboard.test.ts"] },
+  { name: "tree filter: the window does not follow the keyboard", file: "src/renderer/App.tsx", from: "useEffect(watchKeyboard, []);", to: "", tests: ["src/renderer/App.test.ts"] },
+  { name: "tree filter: the focus event of a row that shows clears the text", file: "src/renderer/panes/TreePane.tsx", from: "if (filter.snapshot().active && !tree.getItems().some(item => item.getId() === event.nodeId)) clearForAction();", to: "clearForAction();", tests: ["src/renderer/panes/TreeBlock.test.ts"] },
+);
+
 const filter = process.argv[2];
 const fragments = filter?.split('|');
 const selected = fragments === undefined ? mutations : mutations.filter((m) => fragments.some((fragment) => m.name.includes(fragment)));

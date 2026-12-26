@@ -87,3 +87,16 @@ it('keeps a title filter that hides the selected node after two clicks that cros
   expect(text.value, 'the filter text stays').toBe('blue');
   expect(titles(), 'only the matching row shows').toEqual(['Blue']);
 });
+
+it('keeps a title that is typed before the focus event of a click comes back', async () => {
+  await click('Green');
+  const text = view.container.querySelector<HTMLInputElement>('.tree-filter-bar input')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(text, 'blue');
+    text.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await deliver();
+  await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+  expect(text.value, 'the filter text stays').toBe('blue');
+  expect(titles(), 'only the matching row shows').toEqual(['Blue']);
+});

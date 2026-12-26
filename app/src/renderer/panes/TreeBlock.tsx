@@ -1,9 +1,9 @@
-import { api } from '../api';
+import { openNode } from './openNode';
 import type { PaneProps } from './paneTypes';
 import { TreePane } from './TreePane';
 import { useTreeNodes } from './useTreeNodes';
 
-const open = (nodeId: string): void => void api().invoke('ui_focus_node', { nodeId });
+const open = (nodeId: string): void => void openNode(nodeId);
 
 /**
  * `agide/tree`: the task tree. Opening a node goes through `ui_focus_node`, which sets `node.current` in the

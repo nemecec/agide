@@ -122,6 +122,30 @@ test('Escape restores the open folders and the selected session after a title se
   await expect(item('Fix login')).toHaveAttribute('aria-selected', 'true');
 });
 
+test('a title typed before the clicked session opens goes to the filter', async () => {
+  // The request of the click waits until the filter has the keyboard, as on a slow machine.
+  await page.evaluate(() => {
+    const scope = globalThis as unknown as { api: RendererApi; __agideApi: RendererApi; sendClick: () => void };
+    const { api } = scope;
+    const sent = new Promise<void>((resolve) => { scope.sendClick = resolve; });
+    scope.__agideApi = {
+      ...api,
+      invoke: async <O>(id: string, input?: unknown, requestId?: string) => {
+        if (id === 'ui_focus_node') await sent;
+        return api.invoke<O>(id, input, requestId);
+      },
+    };
+  });
+  await item('Fix login').click();
+  await textFilter().focus();
+  await page.evaluate(() => (globalThis as unknown as { sendClick: () => void }).sendClick());
+  await expect(page.getByTestId('terminal-host').locator('.xterm-rows')).toContainText('fake-claude ready');
+  await expect(textFilter()).toBeFocused();
+  await page.keyboard.insertText('upload');
+  await expectOnly('Beta', 'Review upload');
+  await expect(textFilter()).toHaveValue('upload');
+});
+
 test('two quick clicks in the tree select the last row and leave a title search in place', async () => {
   await page.evaluate(() => {
     const scope = globalThis as unknown as { api: RendererApi; focused: string[] };

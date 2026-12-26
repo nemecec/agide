@@ -2,9 +2,11 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import { useEffect, useRef, useState } from 'react';
 import type { SessionInfo, SessionStatus } from '../../core/session/types';
+import type { NodeId } from '../../core/tree/types';
 import { api } from '../api';
 import { currentTerminalOptions, followTheme } from '../theme/terminalOptions';
 import './TerminalPane.css';
+import { keyboardAtOpening, takeKeyboard } from './openNode';
 import { AccessGrantsChip } from './session/AccessGrantsChip';
 import { ModeChip } from './session/ModeChip';
 import { SessionHeader } from './session/SessionHeader';
@@ -20,19 +22,26 @@ import { Toolbar, ToolbarItem } from '../ui/Toolbar';
 import { AssistantLeafHeader } from './assistant/AssistantLeafHeader';
 import { callCommand } from './notes/commandCall';
 
+interface TerminalPaneProps {
+  readonly sessionId?: string | undefined;
+  /** The tree node that the pane shows. */
+  readonly nodeId?: NodeId | undefined;
+}
+
 /** Terminal of one Claude session, or a placeholder when none is selected. */
-export function TerminalPane({ sessionId, nodeId }: { sessionId?: string | undefined; nodeId?: string | undefined }) {
+export function TerminalPane({ sessionId, nodeId }: TerminalPaneProps) {
   if (!sessionId) return <EmptyState icon={SURFACE_ICONS.session.icon} title="No session selected" />;
   return <SessionTerminal key={sessionId} sessionId={sessionId} nodeId={nodeId} />;
 }
 
 type View = { kind: 'loading' } | { kind: 'missing' } | { kind: 'ready'; status: SessionStatus };
 
-function SessionTerminal({ sessionId, nodeId }: { sessionId: string; nodeId?: string | undefined }) {
+function SessionTerminal({ sessionId, nodeId }: { sessionId: string; nodeId: NodeId | undefined }) {
   const host = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal | null>(null);
   const [view, setView] = useState<View>({ kind: 'loading' });
   const [error, setError] = useState<string | null>(null);
+  const [keyboard] = useState(() => keyboardAtOpening(nodeId));
 
   useEffect(() => {
     const element = host.current;
@@ -98,7 +107,7 @@ function SessionTerminal({ sessionId, nodeId }: { sessionId: string; nodeId?: st
         setView({ kind: 'ready', status: result.value.session.status });
         refit();
         if (result.value.session.status !== 'exited') sendSize();
-        term.focus();
+        takeKeyboard(keyboard, () => term.focus());
       });
 
     return () => {
@@ -112,7 +121,7 @@ function SessionTerminal({ sessionId, nodeId }: { sessionId: string; nodeId?: st
       term.dispose();
       terminal.current = null;
     };
-  }, [sessionId]);
+  }, [sessionId, keyboard]);
 
   const resume = async () => {
     terminal.current?.write('\r\n');

@@ -7,6 +7,7 @@ import { DialogHost } from '../dialogs/DialogHost';
 import { setValue } from '../testing/dom';
 import { installFakeApi, type FakeApi } from '../testing/fakeApi';
 import { render, type Rendered } from '../testing/render';
+import { keyboardAtOpening, takeKeyboard, watchKeyboard } from '../panes/openNode';
 import { overlayRoot } from '../ui/overlayRoot';
 import { QuickBarHost } from './QuickBarHost';
 
@@ -476,6 +477,32 @@ describe('closing and the keyboard', () => {
     await pressEscape();
     expect(bar(), 'closed').toBeNull();
     expect(document.activeElement, 'back on the button').toBe(button);
+  });
+
+  it.each(['before', 'after'] as const)('leaves the keyboard to the session that its action opened when the pane shows %s the terminal below has it back', async (order) => {
+    await mount({
+      quickbar_resolve: (input: { requestId: string }) => proposed(input.requestId, proposalOf({ kind: 'invoke', commandId: 'ui_open_to_side', input: { nodeId: 'b' } })),
+      ui_open_to_side: {},
+    });
+    const stop = watchKeyboard();
+    const [below, opened] = [document.createElement('textarea'), document.createElement('textarea')];
+    document.body.append(below, opened);
+    extras.push(below, opened);
+    below.focus();
+    chord();
+    await settle();
+    await typeText('open b to the side');
+    await advance(250);
+    pressEnter();
+    if (order === 'after') await settle();
+    else await act(async () => {});
+    expect(bar(), 'the bar is closed').toBeNull();
+    expect(document.activeElement === below, 'the terminal below has the keyboard').toBe(order === 'after');
+    const keyboard = keyboardAtOpening('b');
+    await settle();
+    takeKeyboard(keyboard, () => opened.focus());
+    stop();
+    expect(document.activeElement, 'the opened session has the keyboard').toBe(opened);
   });
 
   it('closes on a press outside the bar', async () => {

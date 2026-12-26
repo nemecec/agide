@@ -9,6 +9,7 @@ vi.mock('./panes/swarm/SwarmActionDialogs', () => ({ SwarmActionDialogs: () => n
 vi.mock('./theme/ThemeNotice', () => ({ ThemeNotice: () => null }));
 
 const { App } = await import('./App');
+const { keyboardAtOpening } = await import('./panes/openNode');
 
 let rendered: Rendered | undefined;
 afterEach(async () => {
@@ -25,5 +26,14 @@ describe('App', () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', metaKey: true, bubbles: true, cancelable: true }));
     });
     expect(document.querySelector('[data-testid="quickbar"]'), 'the bar shows after the chord').not.toBeNull();
+  });
+
+  it('follows the keyboard for the panes that open', async () => {
+    installFakeApi({ quickbar_settings_get: { modelHelp: true } });
+    rendered = await render(createElement(App));
+    const button = document.createElement('button');
+    rendered.container.append(button);
+    button.focus();
+    expect(keyboardAtOpening(undefined), 'a pane that opens knows the element that has the keyboard').toBe(button);
   });
 });

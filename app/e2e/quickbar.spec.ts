@@ -166,6 +166,21 @@ test('P4: Cmd+T with a terminal focused opens the bar and the session receives n
   await expect(terminal.locator('.xterm-rows'), 'the t of the chord never reached the session').not.toContainText('echo: thi');
 });
 
+test('the session that the bar opens to the side takes the keyboard from the terminal below', async () => {
+  await launch();
+  const folderId = await createFolder('Sessions');
+  const { leafId } = await invoke<{ leafId: string }>('session_create', { folderId, title: 'Agent', cwd: join(root, 'cwd') });
+  await invoke('layout_switch', { layoutId: 'pair' });
+  await invoke('ui_focus_node', { nodeId: leafId });
+  const terminal = (pane: string) => page.locator(`[data-instance-id=${pane}]`).getByRole('textbox', { name: 'Terminal input' });
+  await expect(terminal('main'), 'the session has the keyboard').toBeFocused();
+  await page.keyboard.press('Meta+t');
+  await field().fill('Open to the side');
+  await expect(status(), 'the preview names the session').toContainText('Open Agent to the side');
+  await runPreview(async () => expect(bar(), 'the bar closed after the run').toBeHidden({ timeout: 400 }));
+  await expect(terminal('side'), 'the pane beside has the keyboard').toBeFocused();
+});
+
 test('shows the local preview of a pull request link without a model run, and Enter opens New task with the source filled', async () => {
   await launch();
   const folderId = await createFolder('Work');

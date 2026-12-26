@@ -59,6 +59,7 @@ vi.mock('@xterm/xterm', () => ({
 vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} } }));
 
 const { TerminalPane } = await import('./TerminalPane');
+const { watchKeyboard } = await import('./openNode');
 
 const session = (status: SessionInfo['status']) => ({ id: 's1', status }) as SessionInfo;
 let rendered: Rendered | undefined;
@@ -95,6 +96,56 @@ describe('TerminalPane', () => {
     expect(status()?.textContent, 'status label').toBe('idle');
     expect(calls('session_resize'), 'size announced').toEqual([{ sessionId: 's1', cols: 80, rows: 24 }]);
     expect(terminals[0]?.focused, 'terminal focused').toBe(1);
+  });
+
+  describe('when another element has the keyboard as the snapshot comes', () => {
+    let stop: () => void = () => {};
+    afterEach(() => stop());
+
+    /** Shows a terminal whose snapshot comes while `element` has the keyboard, which it got before or after the pane opened. */
+    async function openWhileFocused(element: HTMLElement, got: 'before' | 'after' = 'after'): Promise<void> {
+      let release: (value: unknown) => void = () => {};
+      fake = installFakeApi({ session_read_output: () => new Promise((resolve) => (release = resolve)), session_resize: {} });
+      stop = watchKeyboard();
+      document.body.append(element);
+      if (got === 'before') element.focus();
+      rendered = await render(createElement(TerminalPane, { sessionId: 's1' }));
+      element.focus();
+      expect(document.activeElement, 'the element has the keyboard').toBe(element);
+      release({ session: session('idle'), data: '' });
+      await flush();
+      expect(status()?.textContent, 'the snapshot is in').toBe('idle');
+      element.remove();
+    }
+    const element = (tag: string, attributes: Record<string, string> = {}): HTMLElement => {
+      const made = document.createElement(tag);
+      for (const [name, value] of Object.entries(attributes)) made.setAttribute(name, value);
+      return made;
+    };
+
+    it.each([
+      ['an input', () => element('input')],
+      ['a text area', () => element('textarea')],
+      ['a select', () => element('select')],
+      ['an editable element', () => element('div', { contenteditable: 'true', tabindex: '0' })],
+      ['the text box of a code editor', () => element('div', { role: 'textbox', tabindex: '0' })],
+    ])('leaves it to %s that got it after the pane opened', async (_name, make) => {
+      await openWhileFocused(make());
+      expect(terminals[0]?.focused, 'the terminal does not ask for it').toBe(0);
+    });
+
+    it('takes it from a text field that had it before the pane opened', async () => {
+      await openWhileFocused(element('textarea'), 'before');
+      expect(terminals[0]?.focused, 'the terminal asks for it once').toBe(1);
+    });
+
+    it.each([
+      ['a tree row', () => element('div', { role: 'treeitem', tabindex: '0' })],
+      ['a button', () => element('button')],
+    ])('takes it from %s', async (_name, make) => {
+      await openWhileFocused(make());
+      expect(terminals[0]?.focused, 'the terminal asks for it once').toBe(1);
+    });
   });
 
   it('does not send a size for an exited session and offers Resume', async () => {
