@@ -39,6 +39,7 @@ interface Directory {
  * ignored, and a burst of events becomes one report. Names are compared in their composed form, since a volume may report them decomposed.
  */
 export class FileWatches {
+  private disposed = false;
   private readonly directories = new Map<string, Directory>();
   private readonly active = new Map<string, Entry>();
   private readonly stopped = new Set<string>();
@@ -51,12 +52,13 @@ export class FileWatches {
 
   /** Finds the target and attaches the watch. A target that is not found or a directory that cannot be watched leaves the file unwatched. */
   start(token: string, target: () => Promise<WatchTarget | undefined>): void {
+    if (this.disposed) return;
     this.stopped.delete(token);
     this.pending.set(
       token,
       target()
         .then((found) => {
-          if (found !== undefined && !this.stopped.has(token)) this.attach(token, found);
+          if (found !== undefined && !this.disposed && !this.stopped.has(token)) this.attach(token, found);
         })
         .catch(() => undefined),
     );
@@ -82,6 +84,7 @@ export class FileWatches {
   }
 
   dispose(): void {
+    this.disposed = true;
     for (const token of [...this.active.keys()]) this.stop(token);
     this.pending.clear();
     this.stopped.clear();

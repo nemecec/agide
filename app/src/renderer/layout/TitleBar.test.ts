@@ -113,6 +113,17 @@ describe('TitleBar', () => {
     expect(bar().querySelector('[data-testid="title-bar-inbox"]')?.getAttribute('aria-disabled'), 'unavailable').toBe('true');
   });
 
+  it.each([0, 5])('keeps an unread event of %s when the initial inbox read finishes later', async (count) => {
+    let answer: (value: unknown) => void = () => undefined;
+    const fake = answers({ inbox_list: () => new Promise((resolve) => { answer = resolve; }) });
+    await mount();
+    await act(async () => fake.emit({ type: 'inbox.unread_changed', count } as never));
+    await act(async () => answer({ items: [], unread: 2 }));
+    const badge = bar().querySelector('[data-testid="title-bar-unread"]');
+    if (count === 0) expect(badge).toBeNull();
+    else expect(badge?.textContent).toContain(String(count));
+  });
+
   it('keeps the unread count current from events', async () => {
     const fake = answers({ inbox_list: { items: [], unread: 0 } });
     await mount();

@@ -12,6 +12,15 @@ describe('dockview adapter', () => {
     }
   });
 
+  it('treats a different active tab as a layout change and preserves it through serialization', () => {
+    const first = { tabs: { panes: ['tree', 'main'], active: 'tree' } };
+    const second = { tabs: { panes: ['tree', 'main'], active: 'main' } };
+    const restored = fromDockview(toDockview({ ...SESSION_PRESET, arrangement: second }, title));
+    expect(arrangementsClose(restored, first)).toBe(false);
+    expect(arrangementsClose(restored, second)).toBe(true);
+    expect(arrangementsClose(first, { tabs: { panes: ['tree', 'main'] } })).toBe(true);
+  });
+
   it('wraps a single tab group in a split the engine can hold', () => {
     const layout = { ...SESSION_PRESET, instances: { tree: SESSION_PRESET.instances['tree']! }, arrangement: { tabs: { panes: ['tree'] } } };
     const serialized = toDockview(layout, title);

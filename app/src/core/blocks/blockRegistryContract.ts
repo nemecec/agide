@@ -88,6 +88,32 @@ export function describeBlockRegistryContract(name: string, create: () => BlockR
       expect(listener, 'event names the block').toHaveBeenLastCalledWith({ type: 'blocks.changed', blockIds: ['review-board'] });
     });
 
+    it('keeps a replacement registered when an earlier unregister is called again', () => {
+      const registry = create();
+      const unregister = registry.register(thirdParty(), 'plugin');
+      unregister();
+      registry.register(thirdParty({ version: '0.4.0' }), 'local');
+      const listener = vi.fn();
+      registry.subscribe(listener);
+      unregister();
+      expect(registry.resolve({ type: 'review-board/board', version: '^0.4' }).status).toBe('ok');
+      expect(listener).not.toHaveBeenCalled();
+    });
+
+    it('reports only changes when enabling or disabling a block', () => {
+      const registry = create();
+      registry.register(thirdParty(), 'plugin');
+      const listener = vi.fn();
+      registry.subscribe(listener);
+      registry.setEnabled('review-board', true);
+      expect(listener).not.toHaveBeenCalled();
+      registry.setEnabled('review-board', false);
+      expect(listener).toHaveBeenCalledOnce();
+      listener.mockClear();
+      registry.setEnabled('review-board', false);
+      expect(listener).not.toHaveBeenCalled();
+    });
+
     it('answers not_found when enabling an unknown block', () => {
       expect(codeOf(() => create().setEnabled('nothing', true)), 'unknown block').toBe('not_found');
     });

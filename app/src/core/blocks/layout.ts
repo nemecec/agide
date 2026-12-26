@@ -80,7 +80,7 @@ export const layoutDocumentSchema = z
         return;
       }
       node.tabs.panes.forEach((id, index) => {
-        if (!(id in layout.instances)) ctx.addIssue({ code: 'custom', path: [...path, 'tabs', 'panes', index], message: `no instance ${id}` });
+        if (!Object.hasOwn(layout.instances, id)) ctx.addIssue({ code: 'custom', path: [...path, 'tabs', 'panes', index], message: `no instance ${id}` });
         placed.set(id, (placed.get(id) ?? 0) + 1);
       });
       if (node.tabs.active !== undefined && !node.tabs.panes.includes(node.tabs.active)) {

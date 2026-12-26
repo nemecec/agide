@@ -24,6 +24,15 @@ describe('layout documents', () => {
     }
   });
 
+  it('requires an instance for a tab whose id also names an object prototype property', () => {
+    const layout = { ...SESSION_PRESET, instances: {}, arrangement: { tabs: { panes: ['constructor'] } } };
+    expect(validateLayout(layout)).toMatchObject({
+      ok: false,
+      issues: [{ path: '/arrangement/tabs/panes/0', message: 'no instance constructor' }],
+    });
+    expect(validateLayout({ ...layout, instances: { constructor: SESSION_PRESET.instances['tree']! } }).ok).toBe(true);
+  });
+
   it('reports an arrangement entry without an instance by its JSON Pointer', () => {
     const broken = structuredClone(SESSION_PRESET) as { arrangement: { children: { tabs: { panes: string[] } }[] } };
     const treeGroup = broken.arrangement.children[1];

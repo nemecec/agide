@@ -123,6 +123,22 @@ describe('FileWatches', () => {
     expect(changed, 'the working watch is told').toEqual(['ok']);
   });
 
+  it('leaves pending targets closed after disposal, including a stopped target', async () => {
+    const targets: ((value: { directory: string; name: string }) => void)[] = [];
+    for (const token of ['pending', 'stopped']) {
+      watches.start(token, () => new Promise((resolve) => targets.push(resolve)));
+    }
+    const ready = Promise.all(['pending', 'stopped'].map((token) => watches.ready(token)));
+    watches.stop('stopped');
+    watches.dispose();
+    for (const resolve of targets) resolve({ directory: '/w', name: 'a.ts' });
+    await ready;
+    expect(watcher.opened, 'disposal prevents late attachment').toEqual([]);
+    watcher.fire('/w', 'a.ts');
+    await vi.advanceTimersByTimeAsync(40);
+    expect(changed, 'disposed watches stay silent').toEqual([]);
+  });
+
   it('closes every watcher and cancels every report on dispose', async () => {
     watches.start('t1', target('/w', 'a.ts'));
     await watches.ready('t1');

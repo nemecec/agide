@@ -54,7 +54,9 @@ export function renderSshConfig(settings: ProfileSettings, paths: ProfilePaths):
 /** Creates the tool directories and writes the generated files of an isolated profile. */
 export function writeToolFiles(settings: ProfileSettings, paths: ProfilePaths): void {
   if (settings.tools.mode !== 'isolated') return;
+  const gitConfig = renderGitConfig(settings, paths);
+  const sshConfig = renderSshConfig(settings, paths);
   for (const dir of [dirname(paths.tools.gitconfig), paths.tools.gh, paths.tools.docker, dirname(paths.tools.awsConfig)]) ensureDir(dir);
-  writeFileAtomic(paths.tools.gitconfig, renderGitConfig(settings, paths));
-  writeFileAtomic(paths.tools.sshConfig, renderSshConfig(settings, paths));
+  writeFileAtomic(paths.tools.gitconfig, gitConfig);
+  writeFileAtomic(paths.tools.sshConfig, sshConfig);
 }

@@ -45,6 +45,50 @@ describe('FileProfileStore on disk', () => {
     for (const file of [paths.definition, paths.settings, paths.tools.gitconfig, paths.tools.sshConfig]) expect(mode(file), `${file} mode`).toBe(0o600);
   });
 
+  it('releases a claimed profile after creation fails so the user can retry its id', () => {
+    const root = freshRoot();
+    const store = new FileProfileStore({ root, ownerId: 'work' });
+    expect(() => store.create({
+      id: 'work', name: 'Work', colour: '#336699',
+      settings: { tools: { mode: 'isolated', ssh: { agentSocket: '/socket', publicKeyFile: '/public\nkey' } } },
+    })).toThrow('ssh config value holds a control character');
+    expect(existsSync(profilePaths(root, 'work').dir)).toBe(false);
+    expect(store.list()).toEqual([]);
+    expect(store.create({ id: 'work', name: 'Work', colour: '#336699' }).id).toBe('work');
+  });
+
+  it('keeps generated files and settings intact when an SSH value is refused', () => {
+    const root = freshRoot();
+    const store = new FileProfileStore({ root, ownerId: 'work' });
+    store.create({ name: 'Work', colour: '#336699' });
+    const paths = profilePaths(root, 'work');
+    const files = [paths.settings, paths.tools.gitconfig, paths.tools.sshConfig];
+    const before = files.map((file) => readFileSync(file, 'utf8'));
+    expect(() => store.updateSettings('work', {
+      tools: {
+        mode: 'isolated',
+        git: { userName: 'Changed', userEmail: 'changed@example.test' },
+        ssh: { agentSocket: '/socket', publicKeyFile: '/public\nkey' },
+      },
+    })).toThrow('ssh config value holds a control character');
+    expect(files.map((file) => readFileSync(file, 'utf8'))).toEqual(before);
+  });
+
+  it('refuses oversized settings before changing settings or generated tool files', () => {
+    const root = freshRoot();
+    const store = new FileProfileStore({ root, ownerId: 'work' });
+    store.create({ name: 'Work', colour: '#336699' });
+    const paths = profilePaths(root, 'work');
+    const files = [paths.settings, paths.tools.gitconfig, paths.tools.sshConfig];
+    const before = files.map((file) => readFileSync(file, 'utf8'));
+    expect(() => store.updateSettings('work', {
+      isolation: { provider: 'local', options: { text: '界'.repeat(30_000) } },
+      tools: { mode: 'isolated', git: { userName: 'Changed', userEmail: 'changed@example.test' } },
+    })).toThrow('Profile settings are too large.');
+    expect(files.map((file) => readFileSync(file, 'utf8'))).toEqual(before);
+    expect(store.readSettings('work').isolation).toEqual({ provider: 'local' });
+  });
+
   it('skips a directory without a valid definition', () => {
     const root = freshRoot();
     const store = new FileProfileStore({ root, ownerId: 'a' });

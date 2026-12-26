@@ -254,6 +254,8 @@ describe('NodeFileService beyond the contract', () => {
 
     it('announce a save only to the watchers of the root that was saved, also when another root has the same relative path', async () => {
       const other = current.harness.worktree('sw2', 'worker', { 'src/a.ts': 'other\n' }, 'done');
+      const sibling = current.harness.worktree('sw1', 'sibling', { 'src/a.ts': 'sibling\n' }, 'done');
+      current.harness.service.watch(sibling, 'src/a.ts');
       const mine = current.harness.service.watch(root, 'src/a.ts');
       current.harness.service.watch(other, 'src/a.ts');
       await vi.advanceTimersByTimeAsync(1);
