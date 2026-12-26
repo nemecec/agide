@@ -9282,8 +9282,8 @@ mutations.push(
   { name: "modules: a failed disposal stops the others", file: "src/main/startedModules.ts", from: "failures.push(error);", to: "failures.push(error); break;", tests: ["src/main/startedModules.test.ts"] },
   { name: "modules: a failed disposal is not reported", file: "src/main/startedModules.ts", from: "if (failures.length > 0) throw", to: "if (false) throw", tests: ["src/main/startedModules.test.ts"] },
   { name: "modules: a second disposal does not wait for the first", file: "src/main/startedModules.ts", from: "this.disposing ??= this.disposeAll();", to: "this.disposing = this.disposeAll();", tests: ["src/main/startedModules.test.ts"] },
-  { name: "modules: a failed start leaves the started modules running", file: "src/main/startedModules.ts", from: "await started.dispose().catch(", to: "await Promise.resolve().catch(", tests: ["src/main/startedModules.test.ts"] },
-  { name: "modules: a failed disposal hides why the start failed", file: "src/main/startedModules.ts", from: "[error, ...(failure.errors as unknown[])]", to: "failure.errors as unknown[]", tests: ["src/main/startedModules.test.ts"] },
+  { name: "modules: a failed start leaves the started modules running", file: "src/main/startedModules.ts", from: "disposeAfterFailure(() => started.dispose(), limitMs)", to: "disposeAfterFailure(async () => undefined, limitMs)", tests: ["src/main/startedModules.test.ts"] },
+  { name: "modules: a failed disposal hides why the start failed", file: "src/main/startedModules.ts", from: "[error, ...failures]", to: "[...failures]", tests: ["src/main/startedModules.test.ts"] },
   { name: "modules: a failed start reads the references before they exist", file: "src/main/modules.ts", from: "dispose: () => disposeRefs?.()", to: "dispose: () => refs.dispose()", tests: ["src/main/modules/startFailure.test.ts"] },
   { name: "modules: a failed start leaves the listener of the app open", file: "src/main/modules.ts", from: "const mcp = keep(await mcpModule.init(ctx, { tree, removal, registry }));", to: "const mcp = (await mcpModule.init(ctx, { tree, removal, registry })).service;", tests: ["src/main/modules/startFailure.test.ts"] },
   {"name": "approvals: an aborted request can be held", "file": "src/core/hooks/approvals/HeldApprovalBroker.ts", "from": "    if (request.signal.aborted) {\n      this.closed(held);\n      return undefined;\n    }\n", "to": "", "tests": ["src/core/hooks/approvals/approvalRequestLifetime.test.ts"]},
@@ -9861,6 +9861,13 @@ mutations.push(
   { name: "layout: a refused undo of a file or an agent says nothing", file: "src/renderer/layout/LayoutHost.tsx", from: "setRefusedUndo(result.ok ? undefined : { layoutId, revision, reason: result.error.message });", to: "void result; void layoutId; void revision;", tests: ["src/renderer/layout/LayoutHost.test.ts"] },
   { name: "layout: a refused undo is shown with the next change", file: "src/renderer/layout/LayoutHost.tsx", from: " && refusedUndo.revision === change.revision", to: "", tests: ["src/renderer/layout/LayoutHost.test.ts"] },
   { name: "layout: a refused undo is shown with a change of another layout", file: "src/renderer/layout/LayoutHost.tsx", from: "refusedUndo?.layoutId === view.layoutId && refusedUndo.revision", to: "refusedUndo?.revision", tests: ["src/renderer/layout/LayoutHost.test.ts"] },
+  { name: "modules: a disposal that hangs hides why the start failed", file: "src/main/startedModules.ts", from: "await Promise.race([ended, limit])", to: "await ended", tests: ["src/main/startedModules.test.ts"] },
+  { name: "modules: a failed start leaves out that the disposal did not end", file: "src/main/startedModules.ts", from: "[new Error(`what had started did not stop within ${limitMs / 1000} s`)]", to: "[]", tests: ["src/main/startedModules.test.ts"] },
+  { name: "modules: the reason of a failed start of the app is not reported", file: "src/main/startedModules.ts", from: "    report(error);\n", to: "", tests: ["src/main/startedModules.test.ts"] },
+  { name: "modules: what a failed start of the app has made is not disposed", file: "src/main/startedModules.ts", from: "disposeAfterFailure(dispose, limitMs)", to: "disposeAfterFailure(async () => undefined, limitMs)", tests: ["src/main/startedModules.test.ts"] },
+  { name: "modules: the failures of the disposal are not reported", file: "src/main/startedModules.ts", from: "(error.errors as unknown[]) : [error]", to: "[] : []", tests: ["src/main/startedModules.test.ts"] },
+  { name: "modules: the app runs on after a failed start", file: "src/main/startedModules.ts", from: "    exit(1);\n", to: "", tests: ["src/main/startedModules.test.ts"] },
+  { name: "modules: an app that has started exits", file: "src/main/startedModules.ts", from: "    await start();\n", to: "    await start();\n    exit(1);\n", tests: ["src/main/startedModules.test.ts"] },
 );
 
 const filter = process.argv[2];

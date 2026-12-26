@@ -33,18 +33,54 @@ export class StartedModules {
   }
 }
 
+/** How long a failed start waits for the disposal of what has started: a module that hangs then hides neither the reason nor the end of the process. */
+export const FAILED_START_DISPOSAL_MS = 5_000;
+
+/** Disposes what a failed start leaves running and gives the failures of that. It waits for at most `limitMs`; the time that ran out is a failure too. */
+async function disposeAfterFailure(dispose: () => Promise<void>, limitMs: number): Promise<readonly unknown[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<readonly unknown[]>((resolve) => {
+    timer = setTimeout(() => resolve([new Error(`what had started did not stop within ${limitMs / 1000} s`)]), limitMs);
+  });
+  const ended = dispose().then(
+    () => [],
+    (error: unknown) => (error instanceof AggregateError ? (error.errors as unknown[]) : [error]),
+  );
+  const failures = await Promise.race([ended, limit]);
+  clearTimeout(timer);
+  return failures;
+}
+
 /**
  * Runs `start`, which gives the services of the modules that it keeps. When it fails, the modules kept so far are disposed first;
  * then its error goes to the caller, together with the failures of the disposal if there are any.
  */
-export async function startModules<S>(start: (started: StartedModules) => Promise<S>): Promise<{ readonly services: S; dispose(): Promise<void> }> {
+export async function startModules<S>(start: (started: StartedModules) => Promise<S>, limitMs = FAILED_START_DISPOSAL_MS): Promise<{ readonly services: S; dispose(): Promise<void> }> {
   const started = new StartedModules();
   try {
     return { services: await start(started), dispose: () => started.dispose() };
   } catch (error) {
-    await started.dispose().catch((failure: AggregateError) => {
-      throw new AggregateError([error, ...(failure.errors as unknown[])], 'the modules failed to start, and to dispose after that');
-    });
-    throw error;
+    const failures = await disposeAfterFailure(() => started.dispose(), limitMs);
+    if (failures.length === 0) throw error;
+    throw new AggregateError([error, ...failures], 'the modules failed to start, and to dispose after that');
+  }
+}
+
+export interface AppStart {
+  start(): Promise<void>;
+  /** Disposes what `start` has made, however far it came. */
+  dispose(): Promise<void>;
+  report(error: unknown): void;
+  exit(code: number): void;
+}
+
+/** Starts the app. When the start fails, the reason is reported, what has started is disposed, and the app exits. */
+export async function startOrExit({ start, dispose, report, exit }: AppStart, limitMs = FAILED_START_DISPOSAL_MS): Promise<void> {
+  try {
+    await start();
+  } catch (error) {
+    report(error);
+    for (const failure of await disposeAfterFailure(dispose, limitMs)) report(failure);
+    exit(1);
   }
 }

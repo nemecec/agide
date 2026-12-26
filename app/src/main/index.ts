@@ -14,6 +14,7 @@ import { initModules, type InitializedModules } from './modules';
 import { bootProfile, type BootResult } from './profileBoot';
 import { installProfileHost } from './profileHost';
 import { createProfileLauncher } from './profileLauncher';
+import { startOrExit } from './startedModules';
 import { APP_TITLE, createMainWindow } from './window';
 import { wireWindowTitle } from './windowTitle';
 
@@ -126,6 +127,21 @@ async function start(): Promise<void> {
   });
 }
 
+/** Disposes what the start has made, the modules before the views and the database that they use. */
+async function disposeApp(): Promise<void> {
+  const disposing = modules;
+  modules = undefined;
+  disposeIpc?.();
+  appearance?.dispose();
+  disposeWindowTitle?.();
+  try {
+    await disposing?.dispose();
+  } finally {
+    browserViews?.dispose();
+    closeDb?.();
+  }
+}
+
 app.on('window-all-closed', () => app.quit());
 
 // Backstop for every webContents that is neither the app window nor one the browser module built (0026 section
@@ -146,19 +162,9 @@ app.on('web-contents-created', (_event, contents) => {
 app.on('will-quit', (event) => {
   if (!modules) return;
   event.preventDefault();
-  const disposing = modules;
-  modules = undefined;
-  disposeIpc?.();
-  appearance?.dispose();
-  disposeWindowTitle?.();
-  void disposing
-    .dispose()
+  void disposeApp()
     .catch((error: unknown) => console.error(error))
-    .finally(() => {
-      browserViews?.dispose();
-      closeDb?.();
-      app.exit(0);
-    });
+    .finally(() => app.exit(0));
 });
 
 function onSecondInstance(additionalData: unknown): void {
@@ -184,12 +190,6 @@ if (boot.kind === 'busy') {
       if (boot.kind === 'profile' && !isFocusRequest(additionalData, boot.resolved.id)) return;
       onSecondInstance(additionalData);
     });
-    app
-      .whenReady()
-      .then(start)
-      .catch((error: unknown) => {
-        console.error(error);
-        app.exit(1);
-      });
+    void app.whenReady().then(() => startOrExit({ start, dispose: disposeApp, report: (error) => console.error(error), exit: (code) => app.exit(code) }));
   }
 }

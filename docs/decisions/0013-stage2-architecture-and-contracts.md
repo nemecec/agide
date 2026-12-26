@@ -57,7 +57,7 @@ e2e           Playwright tests against the built app
 
 A test in `src/core` fails when a core file imports `electron` or code from `main`, `preload` or `renderer`.
 
-`modules.ts` initializes the modules in dependency order and passes each the `ModuleContext` (event bus, command registry, database, data directory) plus the services it depends on: tree first, then mcp (gets the tree), then session (gets the tree and the mcp server). Each `init` returns `{ service, dispose? }`. Dispose runs in reverse order on quit. The modules are the real ones: the SQLite tree, the Streamable HTTP MCP server and the PTY sessions. `src/main/appForTests.ts` starts the same module graph on a chosen database and data directory without Electron; the module tests and `pnpm parity` use it.
+`modules.ts` initializes the modules in dependency order and passes each the `ModuleContext` (event bus, command registry, database, data directory) plus the services it depends on: tree first, then mcp (gets the tree), then session (gets the tree and the mcp server). Each `init` returns `{ service, dispose? }`. Dispose runs in reverse order on quit and after a start that fails. A failed start waits a few seconds for it at most, so the reason is printed and the process ends. The modules are the real ones: the SQLite tree, the Streamable HTTP MCP server and the PTY sessions. `src/main/appForTests.ts` starts the same module graph on a chosen database and data directory without Electron; the module tests and `pnpm parity` use it.
 
 ### Contracts
 
