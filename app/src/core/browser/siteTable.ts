@@ -23,8 +23,8 @@ export function isLoopbackOrigin(origin: string): boolean {
 }
 
 /**
- * Grants the user gave. A session grant lasts for one session and origin and ends on "Stop agent"; an
- * always-allow grant is per origin for the profile. Service origins never take a standing grant for acting
+ * Grants the user gave. A session grant is per session and origin and ends with the process of the session or on
+ * "Stop agent"; an always-allow grant is per origin for the profile. Service origins never take a standing grant for acting
  * calls, only a session grant, and `javascript_tool` on them needs an explicit script grant.
  */
 export class SiteGrants {
@@ -55,9 +55,12 @@ export class SiteGrants {
     this.scripts.add(origin);
   }
 
+  /** Ends the session grants for acting calls and for navigation, of one origin or of all. */
   revokeSession(sessionId: string, origin?: string): void {
-    for (const key of [...this.session]) {
-      if (key.startsWith(`${sessionId} `) && (origin === undefined || key === `${sessionId} ${origin}`)) this.session.delete(key);
+    for (const granted of [this.session, this.navigationSession]) {
+      for (const key of [...granted]) {
+        if (key.startsWith(`${sessionId} `) && (origin === undefined || key === `${sessionId} ${origin}`)) granted.delete(key);
+      }
     }
   }
 

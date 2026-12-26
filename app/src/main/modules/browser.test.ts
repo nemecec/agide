@@ -658,6 +658,34 @@ describe('browser approvals end with the thing they were asked for', () => {
     expect(services().inbox.list({ kinds: ['approval'], states: ['done'] })[0], 'the item is superseded with its call').toMatchObject({ resolution: 'superseded' });
   });
 
+  it.each([
+    ['exits', { type: 'session.exited', session: { id: 's1' }, exitCode: 0, signal: null }],
+    ['is closed', { type: 'session.closed', sessionId: 's1' }],
+  ])('asks again for a site that the user allowed for the session after the session %s, and not for another session', async (_name, end) => {
+    await start();
+    const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
+    vi.spyOn(services().sessions, 'get').mockImplementation((id) => ({ id, folderId: mine.id }) as never);
+    const own = await services().browser.openTab({ folderId: mine.id, url: 'https://example.com/form', createdBy: 'user' });
+    const as = (sessionId: string) => ({ kind: 'mcp', sessionId, folderId: mine.id }) as const;
+    const click = (sessionId: string) => registry.invoke('browser_computer', { action: 'left_click', tabId: 1, coordinate: [5, 5] }, as(sessionId));
+    const open = (sessionId: string) => registry.invoke('browser_navigate', { tabId: 1, url: 'https://example.com/next' }, as(sessionId));
+    /** Whether the call put a question to the user, who gives `answer`. */
+    const asks = async (call: Promise<{ ok: boolean }>, answer: 'session' | 'deny'): Promise<boolean> => {
+      const question = await Promise.race([call.then(() => undefined), openApprovals(own.leafId).then(([first]) => first)]);
+      if (question !== undefined) await registry.invoke('browser_answer_approval', { id: question.id, answer }, ui);
+      expect((await call).ok, 'the call runs unless the user denies it').toBe(question === undefined || answer === 'session');
+      return question !== undefined;
+    };
+    for (const sessionId of ['s1', 's2']) for (const call of [click, open]) expect(await asks(call(sessionId), 'session'), `the first ${call.name} of ${sessionId} asks`).toBe(true);
+    for (const call of [click, open]) expect(await asks(call('s1'), 'deny'), `the next ${call.name} runs on the answer for the session`).toBe(false);
+
+    (services().sessions as unknown as { emit(event: object): void }).emit(end);
+    for (const call of [click, open]) {
+      expect(await asks(call('s1'), 'deny'), `${call.name} of the resumed session asks`).toBe(true);
+      expect(await asks(call('s2'), 'deny'), `${call.name} of the other session runs`).toBe(false);
+    }
+  });
+
   it('denies the open question when its inbox item is dismissed', async () => {
     const { click } = await askClick();
     const [item] = services().inbox.list({ kinds: ['approval'] });

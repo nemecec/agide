@@ -111,6 +111,7 @@ export class InMemoryAccessBroker implements AccessBroker {
   private readonly listeners = new Set<(record: AccessRequestRecord) => void>();
   private readonly now: () => Date;
   private readonly off: () => void;
+  private disposed = false;
 
   constructor(private readonly options: InMemoryAccessBrokerOptions) {
     this.now = options.now ?? (() => new Date());
@@ -121,7 +122,9 @@ export class InMemoryAccessBroker implements AccessBroker {
     });
   }
 
+  /** No decision takes effect afterwards. An action that runs already ends on its own, and its outcome is recorded without a standing answer. */
   dispose(): void {
+    this.disposed = true;
     this.off();
     for (const row of this.rows.values()) if (row.timer) clearTimeout(row.timer);
   }
@@ -152,7 +155,9 @@ export class InMemoryAccessBroker implements AccessBroker {
   }
 
   async decide(requestId: string, decision: AccessDecision, expected?: AccessExpected): Promise<AccessRequestRecord> {
+    this.refuseAfterDispose();
     const row = this.require(requestId);
+    this.expireIfDue(row);
     if (row.state !== 'pending' || row.deciding) throw new AccessError('invalid_state', 'the request is decided already');
     if ('deny' in decision) {
       if (decision.message !== undefined && decision.message.length > ACCESS_MESSAGE_MAX_CHARS) throw new AccessError('invalid', `a message has at most ${ACCESS_MESSAGE_MAX_CHARS} characters`);
@@ -166,10 +171,18 @@ export class InMemoryAccessBroker implements AccessBroker {
     row.deciding = true;
     try {
       if (expected !== undefined) await this.checkExpected(row, handler, expected);
+      // While the check of the card waits, the app can close, the owner of the action can go and the request can end.
+      this.refuseAfterDispose();
+      this.handlerOf(row);
+      this.expireIfDue(row);
+      if (row.state !== 'pending') return this.record(row);
       const performNow = row.calls.size > 0 || PERFORM_AT_DECISION.includes(row.action);
       if (performNow && !(await this.perform(row, handler, expected ?? {}))) return this.record(row);
-      if (scope === 'always') handler.applyAlways?.(row.target);
-      if (scope === 'session') this.addGrant(row, 'allow');
+      if (row.state !== 'pending') return this.record(row);
+      if (!this.disposed) {
+        if (scope === 'always') handler.applyAlways?.(row.target);
+        if (scope === 'session' && this.options.isLive(row.sessionId)) this.addGrant(row, 'allow');
+      }
       this.finish(row, 'allowed', { scope });
       this.resolveItem(row, 'approved');
       this.announce(row, () => row.result);
@@ -177,6 +190,11 @@ export class InMemoryAccessBroker implements AccessBroker {
     } finally {
       row.deciding = false;
     }
+  }
+
+  /** The quit of the app can overtake a decision: the request then stays open for the user. */
+  private refuseAfterDispose(): void {
+    if (this.disposed) throw new AccessError('invalid_state', 'the app is closing; the request stays open');
   }
 
   async result(caller: Caller & { kind: 'mcp' }, requestId: string, waitSeconds: number, signal: AbortSignal): Promise<AccessResultValue> {
@@ -395,17 +413,26 @@ export class InMemoryAccessBroker implements AccessBroker {
       if (request.target.kind !== 'session' && this.options.inScope && (currentFolder == null || !this.options.inScope(request.target, currentFolder))) throw new AccessRefusal('scope', 'the target is outside the folder of the session');
       row.result = await handler.perform(request, expected, folderId);
     } catch (error) {
+      this.refuseAfterDispose();
+      this.expireIfDue(row);
       if (error instanceof AccessError && error.code === 'refused') throw error;
       const reason = error instanceof AccessRefusal ? error.reason : 'failed';
       const message = error instanceof AccessRefusal ? error.message : undefined;
       this.deny(row, reason, message);
       return false;
     }
+    this.expireIfDue(row);
     row.performed = true;
     return true;
   }
 
+  /** Ends a pending request whose time has passed while no timer ran, as after a sleep. */
+  private expireIfDue(row: Row): void {
+    if (row.state === 'pending' && Date.parse(row.expiresAt) <= this.now().getTime()) this.end(row, 'expired', 'expired', this.pending(row));
+  }
+
   private deny(row: Row, reason: AccessDenyReason, message: string | undefined): void {
+    if (row.state !== 'pending' && row.state !== 'allowed') return;
     this.finishDenied(row, reason, message);
     if (reason === 'user' && QUIET_DENY_ACTIONS.includes(row.action) && this.options.isLive(row.sessionId)) this.addGrant(row, 'deny');
   }

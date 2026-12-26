@@ -108,6 +108,7 @@ export class SqliteAccessBroker implements AccessBroker {
   private readonly listeners = new Set<(record: AccessRequestRecord) => void>();
   private readonly now: () => Date;
   private readonly off: Unsubscribe;
+  private disposed = false;
 
   constructor(private readonly options: SqliteAccessBrokerOptions) {
     this.now = options.now ?? (() => new Date());
@@ -125,7 +126,9 @@ export class SqliteAccessBroker implements AccessBroker {
     this.restore();
   }
 
+  /** No decision takes effect afterwards. An action that runs already ends on its own, and its outcome is recorded without a standing answer. */
   dispose(): void {
+    this.disposed = true;
     this.off();
     for (const live of this.lives.values()) if (live.timer) clearTimeout(live.timer);
   }
@@ -163,6 +166,7 @@ export class SqliteAccessBroker implements AccessBroker {
   }
 
   async decide(requestId: string, decision: AccessDecision, expected?: AccessExpected): Promise<AccessRequestRecord> {
+    this.refuseAfterDispose();
     const record = this.fresh(this.require(requestId)) ?? this.require(requestId);
     if (record.state !== 'pending' || this.lives.get(requestId)?.deciding) throw new AccessError('invalid_state', 'the request is decided already');
     const live = this.live(requestId);
@@ -178,11 +182,19 @@ export class SqliteAccessBroker implements AccessBroker {
     live.deciding = true;
     try {
       if (expected !== undefined) await this.checkExpected(record, handler, expected);
+      // While the check of the card waits, the app can close, the owner of the action can go and the request can end.
+      this.refuseAfterDispose();
+      this.handlerOf(record);
+      this.fresh(this.require(requestId));
+      const checked = this.require(requestId);
+      if (checked.state !== 'pending') return checked;
       const performNow = live.calls.size > 0 || PERFORM_AT_DECISION.includes(record.action);
       if (performNow && !(await this.perform(record, handler, expected ?? {}))) return this.require(requestId);
       if (!this.finish(record, { state: 'allowed', scope })) return this.require(requestId);
-      if (scope === 'always') handler.applyAlways?.(record.target);
-      if (scope === 'session') this.grant(record, 'allow');
+      if (!this.disposed) {
+        if (scope === 'always') handler.applyAlways?.(record.target);
+        if (scope === 'session') this.grant(record, 'allow');
+      }
       this.showAllowed(requestId);
       this.announce(requestId, () => live.result);
       return this.require(requestId);
@@ -190,10 +202,15 @@ export class SqliteAccessBroker implements AccessBroker {
       live.deciding = false;
       const closed = live.itemClosed;
       live.itemClosed = undefined;
-      const current = this.store.get(requestId);
+      const current = closed === undefined ? undefined : this.store.get(requestId);
       if (closed !== undefined && current?.state === 'pending') this.itemClosed(current, closed);
-      this.prune(requestId);
+      if (!this.disposed) this.prune(requestId);
     }
+  }
+
+  /** The quit of the app can overtake a decision: the request then stays open for the user. */
+  private refuseAfterDispose(): void {
+    if (this.disposed) throw new AccessError('invalid_state', 'the app is closing; the request stays open');
   }
 
   async result(caller: Caller & { kind: 'mcp' }, requestId: string, waitSeconds: number, signal: AbortSignal): Promise<AccessResultValue> {
@@ -453,11 +470,14 @@ export class SqliteAccessBroker implements AccessBroker {
       this.checkScope(record, folderId);
       live.result = await handler.perform(record, expected, folderId);
     } catch (error) {
+      this.refuseAfterDispose();
+      this.fresh(this.require(record.requestId));
       if (error instanceof AccessError && error.code === 'refused') throw error;
       const reason = error instanceof AccessRefusal ? error.reason : 'failed';
       this.deny(record, reason, error instanceof AccessRefusal ? error.message : undefined);
       return false;
     }
+    this.fresh(this.require(record.requestId));
     this.store.setPerformed(record.requestId);
     return true;
   }

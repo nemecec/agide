@@ -439,7 +439,11 @@ export function init(
       if (event.type === 'session.hook' && event.hookEvent === 'UserPromptSubmit') {
         changes.delete(event.sessionId);
         writeDigest(event.sessionId);
+      } else if (event.type === 'session.exited') {
+        // A resume keeps the session id, and its new process starts without the answers given to the old one.
+        grants.revokeSession(event.session.id);
       } else if (event.type === 'session.closed') {
+        grants.revokeSession(event.sessionId);
         sessionWriters.delete(event.sessionId);
         changes.delete(event.sessionId);
         writeChains.delete(event.sessionId);

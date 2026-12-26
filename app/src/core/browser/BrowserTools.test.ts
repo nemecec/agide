@@ -992,6 +992,16 @@ describe('a call ends when its caller or the user ends it', () => {
     for (const sessionId of ['s1', 's2']) expect(w.grants.decide({ service: 'web', sessionId, origin: 'https://example.com', tool: 'computer' }), `the site asks ${sessionId} again`).toBe('ask');
   });
 
+  it('"Stop agent" ends the answer that let the session open the site of the tab, and keeps the one for another site', async () => {
+    const tab = w.addTab(w.mine, 'web', 'https://example.com/');
+    for (const origin of ['https://example.com', 'https://example.org']) w.grants.allowNavigationForSession('s1', origin);
+    const waiting = outcome(w.tools.call('computer', { action: 'wait', tabId: tab.tab, duration: 0.05 }, agent(w.mine)));
+    await pause(5);
+    w.tools.stop(tab.leafId);
+    expect(await waiting, 'the answer').toBe('stopped by the user');
+    expect(['https://example.com', 'https://example.org'].map((origin) => w.grants.navigationDecision({ sessionId: 's1', origin, allowlisted: false })), 'opening the site of the tab, and the other site').toEqual(['ask', 'allow']);
+  });
+
   it('leaves no timer of a wait behind', async () => {
     const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
     vi.useFakeTimers();

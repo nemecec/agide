@@ -61,6 +61,28 @@ describe('site decisions', () => {
     expect(grants.decide(gh), 'session grant on a service').toBe('allow');
   });
 
+  it('end the answers of one session, of one origin or of all, and leave other sessions and "always" alone', () => {
+    const grants = new SiteGrants();
+    const [first, second, always] = ['https://example.com', 'https://example.org', 'https://example.net'];
+    for (const sessionId of ['s1', 's2']) {
+      for (const origin of [first, second]) {
+        grants.allowForSession(sessionId, origin);
+        grants.allowNavigationForSession(sessionId, origin);
+      }
+    }
+    grants.allowAlways(always);
+    grants.allowNavigationAlways(always);
+    const allowed = (sessionId: string, origin: string) => [grants.decide({ service: 'web', sessionId, origin, tool }), grants.navigationDecision({ sessionId, origin, allowlisted: false })];
+
+    grants.revokeSession('s1', first);
+    expect(allowed('s1', first), 'the origin of the revoke, to act on and to open').toEqual(['ask', 'ask']);
+    expect(allowed('s1', second), 'another origin of the session').toEqual(['allow', 'allow']);
+    grants.revokeSession('s1');
+    expect(allowed('s1', second), 'every origin of the session').toEqual(['ask', 'ask']);
+    for (const origin of [first, second]) expect(allowed('s2', origin), `another session on ${origin}`).toEqual(['allow', 'allow']);
+    expect(allowed('s1', always), 'an answer for every session').toEqual(['allow', 'allow']);
+  });
+
   it('deny javascript_tool on service origins unless the user enabled scripts there', () => {
     const grants = new SiteGrants();
     const input = { service: 'jira' as const, sessionId: 's1', origin: 'https://acme.atlassian.net', tool: 'javascript_tool' };

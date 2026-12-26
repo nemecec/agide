@@ -30,7 +30,7 @@ export interface ApprovalPort {
   /** The open approval item that the hook mapper posted for this request, if there is one. */
   itemFor(sessionId: SessionId, toolName: string, input: unknown): string | undefined;
   /** Ends the approval item; an item that is done already stays as it is. */
-  resolveItem(itemId: string, resolution: 'approved' | 'denied' | 'expired'): void;
+  resolveItem(itemId: string, resolution: 'approved' | 'denied' | 'expired' | 'superseded'): void;
   /** The wait ran out and the decision went back to the terminal dialog: the reminder of 0043 section 4.2. */
   expired(approval: HookApproval, waitMinutes: number): void;
   /** Whether an open approval item of the hooks or an open terminal-dialog reminder shows a dialog of the session. */
@@ -69,6 +69,7 @@ export class HeldApprovalBroker implements HookApprovalBroker {
   readonly id = 'hook-approvals';
   readonly events: readonly HookEventName[] = ['PermissionRequest'];
   private port: ApprovalPort | undefined;
+  private disposed = false;
   private readonly byRequest = new WeakMap<HookRequest, Held>();
   /** Requests seen by the listener that wait for their reply, by session and request hash. */
   private readonly pendingByKey = new Map<string, Held>();
@@ -108,10 +109,16 @@ export class HeldApprovalBroker implements HookApprovalBroker {
     this.launchWaits.set(sessionId, this.options.waitMinutes());
   }
 
-  /** The session's hook token is revoked: its process wrote no settings that the broker knows of. */
+  /** The session's hook token is revoked: its process is gone or never started, so its requests end without a decision. */
   forget(sessionId: SessionId): void {
     this.dropCardApprovals(sessionId);
     this.launchWaits.delete(sessionId);
+    this.goneOn(sessionId, () => true);
+    for (const [key, held] of this.pendingByKey) {
+      if (held.approval.sessionId !== sessionId) continue;
+      held.approval = { ...held.approval, state: 'closed' };
+      this.pendingByKey.delete(key);
+    }
   }
 
   /** The hold of a request that the listener saw and whose reply has not started, for the mapper's approval item. */
@@ -125,20 +132,25 @@ export class HeldApprovalBroker implements HookApprovalBroker {
    * side for one (a request the broker does not hold, or the reminder after the limit). Agents type nothing then (0043 section 16).
    */
   holdsDialog(sessionId: SessionId): boolean {
-    const ofSession = (held: Held): boolean => held.approval.sessionId === sessionId && held.approval.state === 'waiting';
-    if ([...this.pendingByKey.values()].some(ofSession) || [...this.live].some(ofSession)) return true;
+    if (this.requestWaits(sessionId)) return true;
     return this.port?.dialogOpen(sessionId) ?? false;
   }
 
   reply(request: HookRequest): Promise<HookReply | undefined> | undefined {
+    if (this.disposed) return undefined;
     const held = this.byRequest.get(request);
     if (held === undefined) return undefined;
+    if (held.approval.state !== 'waiting') return undefined;
     this.pendingByKey.delete(held.key);
     const itemId = this.port?.itemFor(held.approval.sessionId, held.approval.toolName, request.payload['tool_input']);
-    if (itemId === undefined || request.signal.aborted) return undefined;
+    if (itemId === undefined) return undefined;
     held.approval = { ...held.approval, itemId };
     this.byItem.set(itemId, [...(this.byItem.get(itemId) ?? []), held]);
     this.live.add(held);
+    if (request.signal.aborted) {
+      this.closed(held);
+      return undefined;
+    }
     return new Promise<HookReply | undefined>((resolve) => {
       held.settle = resolve;
       const left = Math.max(0, Date.parse(held.approval.expiresAt) - this.now().getTime());
@@ -151,6 +163,9 @@ export class HeldApprovalBroker implements HookApprovalBroker {
   answer(itemId: string, decision: PermissionDecision, revision?: string): HookApproval {
     const helds = this.byItem.get(itemId);
     if (helds === undefined || helds.length === 0) throw new ApprovalError('not_found', `no held permission request for item ${itemId}`);
+    for (const held of helds) {
+      if (Date.parse(held.approval.expiresAt) <= this.now().getTime()) this.expire(held);
+    }
     const waiting = helds.filter((held) => held.approval.state === 'waiting');
     if (waiting.length === 0) throw new ApprovalError('not_waiting', `the permission request is ${helds.at(-1)!.approval.state}, not waiting`);
     if (decision.behavior === 'deny' && decision.message !== undefined && decision.message.length > HOOK_DENY_MESSAGE_MAX) {
@@ -193,13 +208,15 @@ export class HeldApprovalBroker implements HookApprovalBroker {
 
   /** Releases every held request with no decision and stops listening. */
   dispose(): void {
+    this.disposed = true;
+    this.pendingByKey.clear();
     this.offEndpoint();
     this.launchWaits.clear();
     this.cardApprovals = [];
     for (const held of [...this.live]) {
       clearTimeout(held.expiry);
       clearTimeout(held.grace);
-      held.settle?.(undefined);
+      if (held.approval.state === 'waiting') this.end(held, 'closed', undefined);
     }
     this.live.clear();
   }
@@ -222,6 +239,10 @@ export class HeldApprovalBroker implements HookApprovalBroker {
         return this.goneOn(sessionId, () => true);
       default:
     }
+  }
+
+  private requestWaits(sessionId: SessionId): boolean {
+    return [...this.pendingByKey.values(), ...this.live].some((held) => held.approval.sessionId === sessionId && held.approval.state === 'waiting');
   }
 
   private approvalOf(held: Held, revision: string) {
@@ -275,6 +296,10 @@ export class HeldApprovalBroker implements HookApprovalBroker {
     held.grace = setTimeout(() => {
       held.grace = undefined;
       this.live.delete(held);
+      // An equal request on the same card that waits, was answered or expired decides what the card and the session show.
+      if (this.get(held.approval.itemId)?.state !== 'closed') return;
+      // The close signal ends the wait of the whole session, so while another of its requests waits only this card ends.
+      if (this.requestWaits(held.approval.sessionId)) return this.port?.resolveItem(held.approval.itemId, 'superseded');
       for (const listener of [...this.dismissedListeners]) listener(held.approval);
     }, this.closeGraceMs);
   }
@@ -289,6 +314,8 @@ export class HeldApprovalBroker implements HookApprovalBroker {
   private end(held: Held, state: HookApproval['state'], reply: HookReply | undefined, keepLive = false): void {
     clearTimeout(held.expiry);
     held.approval = { ...held.approval, state };
+    const helds = this.byItem.get(held.approval.itemId) ?? [];
+    this.byItem.set(held.approval.itemId, [...helds.filter((other) => other !== held), held]);
     if (!keepLive) this.live.delete(held);
     const settle = held.settle;
     held.settle = undefined;

@@ -1,10 +1,12 @@
-import { mkdirSync, mkdtempSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccessCallResult } from '../../core/access/index';
 import type { Caller } from '../../core/commands/index';
+import type { PtySessionService } from '../../core/session/PtySessionService';
 import { knowSession, startAppModules, type AppModules } from '../appForTests';
 import { codeOf, connectAgent, folderOf, openCard, ui } from './notesTestKit';
 import { removeTrees } from '../../core/fixtures/tempTrees';
@@ -37,8 +39,8 @@ afterEach(async () => {
   }
 });
 
-async function start(): Promise<AppModules> {
-  app = await startAppModules({ dataDir });
+async function start(options: { readonly dbPath?: string } = {}): Promise<AppModules> {
+  app = await startAppModules({ ...options, dataDir });
   return app;
 }
 
@@ -127,8 +129,8 @@ describe('notes and mounts in the real module graph', () => {
 
 describe('notes and mounts wired together', () => {
   /** A mount of a directory with two files, in a folder of its own, with an access wait of zero so an agent's call returns at once. */
-  async function mounted(): Promise<{ running: AppModules; folder: string; mountId: string; vault: string; agent: Caller }> {
-    const running = await start();
+  async function mounted(options: { readonly dbPath?: string } = {}): Promise<{ running: AppModules; folder: string; mountId: string; vault: string; agent: Caller }> {
+    const running = await start(options);
     const settings = running.services.profile.settings();
     running.services.profile.store.updateSettings(running.services.profile.id, { access: { ...settings.access, waitSeconds: 0 } });
     const vault = join(dir, 'vault');
@@ -168,6 +170,45 @@ describe('notes and mounts wired together', () => {
     await running.services.access.decide(first, { allow: 'once' });
     expect(await running.services.access.result({ kind: 'mcp', sessionId: 's1', folderId: agent.kind === 'mcp' ? agent.folderId : '' }, first, 0, new AbortController().signal), 'the allowed file is read').toMatchObject({ state: 'allowed', result: { text: 'alpha' } });
     expect(running.services.access.get(second)?.state, 'the other file still waits for its own decision').toBe('pending');
+  });
+
+  it('writes no file for an allow whose card is still checked when the app quits, and the card waits for the user at the next start', async () => {
+    const stored = { dbPath: join(dir, 'app.db') };
+    const { running, mountId, vault, agent } = await mounted(stored);
+    const { mounts, sessions, access } = running.services;
+    const file = join(vault, 'a.md');
+    const expectedSha256 = createHash('sha256').update('alpha').digest('hex');
+    const asked = await running.commands.invoke('mount_write', { mountId, path: 'a.md', text: 'by agent', expectedSha256 }, agent);
+    const { requestId } = (asked.ok ? asked.value : {}) as { requestId: string };
+    expect(access.get(requestId)?.state, 'the write waits on a card').toBe('pending');
+
+    // The read of the file for the card ends once the modules above the sessions are disposed, while the database is open.
+    let quit = (): void => undefined;
+    const quitting = new Promise<void>((resolve) => { quit = resolve; });
+    const preview = mounts.previewWrite.bind(mounts);
+    vi.spyOn(mounts, 'previewWrite').mockImplementation(async (...input) => {
+      await quitting;
+      return preview(...input);
+    });
+    const allow = { requestId, decision: 'once', expectedSha256 };
+    const deciding = running.commands.invoke('access_decide', allow, ui);
+    const pty = sessions as PtySessionService;
+    const shutdown = pty.shutdown.bind(pty);
+    vi.spyOn(pty, 'shutdown').mockImplementation(async () => {
+      quit();
+      await deciding;
+      return shutdown();
+    });
+    await running.close();
+    app = undefined;
+    expect((await deciding).ok, 'the allow came too late').toBe(false);
+    expect(readFileSync(file, 'utf8'), 'the file keeps its text').toBe('alpha');
+
+    const again = await start(stored);
+    expect(again.services.access.get(requestId), 'the request is open after the start').toMatchObject({ state: 'pending', performed: false });
+    expect(again.services.inbox.get(requestId)?.state, 'its card is in the inbox').not.toBe('done');
+    expect((await again.commands.invoke('access_decide', allow, ui)).ok, 'the user allows it').toBe(true);
+    expect(readFileSync(file, 'utf8'), 'the write runs').toBe('by agent');
   });
 
   it('lists the copies of an allowed removal by the id of its card, and restores one', async () => {
