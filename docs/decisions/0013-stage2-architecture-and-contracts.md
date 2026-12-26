@@ -117,6 +117,7 @@ The session module creates the `claude-session` leaf through the tree service an
 - `node:sqlite` is experimental in Node 22. The store is behind `openStore` and `migrate`, so a switch to better-sqlite3 touches one file plus the rebuild step.
 - There is no linter until typescript-eslint supports TypeScript 7.
 - The app quits through `app.exit` after async disposal, because under Playwright a second `app.quit` after a held `will-quit` does not quit.
+- After `app.exit` no JavaScript runs, and the process ends only when Chromium's background threads have finished the disk work they began. `src/main/chromiumFeatures.ts` turns off the feature `DIPS`, whose database Chromium closes at every quit. What stays is Electron's store of compiled preload scripts, written once for each new profile or preload script; it has no switch, and the end-to-end tests start the app with `--disable-best-effort-tasks` (`e2e/launchSwitches.ts`), which leaves it out.
 - Not verified: `pnpm dev` with the renderer's Content Security Policy (the React refresh preamble is an inline script). The Streamable HTTP rules and the zod JSON Schema output are covered by `scripts/e2e-claude-mcp.mjs` against the real CLI.
 
 ## Amendments after review

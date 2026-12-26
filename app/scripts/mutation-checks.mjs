@@ -7700,6 +7700,10 @@ mutations.push(
   { name: "tree filter: the terminal does not know its node", file: "src/renderer/panes/SurfacePane.tsx", from: " nodeId={node.id} />", to: " />", tests: ["src/renderer/panes/tree/filter/treeFilterKeyboard.test.ts"] },
   { name: "tree filter: the window does not follow the keyboard", file: "src/renderer/App.tsx", from: "useEffect(watchKeyboard, []);", to: "", tests: ["src/renderer/App.test.ts"] },
   { name: "tree filter: the focus event of a row that shows clears the text", file: "src/renderer/panes/TreePane.tsx", from: "if (filter.snapshot().active && !tree.getItems().some(item => item.getId() === event.nodeId)) clearForAction();", to: "clearForAction();", tests: ["src/renderer/panes/TreeBlock.test.ts"] },
+  { name: "chromium features: the database of visited sites stays on", file: "src/main/chromiumFeatures.ts", from: "[...given, ...DISABLED_FEATURES]", to: "[...given]", tests: ["src/main/chromiumFeatures.test.ts"] },
+  { name: "chromium features: the features of the command line are lost", file: "src/main/chromiumFeatures.ts", from: "[...given, ...DISABLED_FEATURES]", to: "[...DISABLED_FEATURES]", tests: ["src/main/chromiumFeatures.test.ts"] },
+  { name: "chromium features: a feature is named twice", file: "src/main/chromiumFeatures.ts", from: "[...new Set([...given, ...DISABLED_FEATURES])]", to: "[...given, ...DISABLED_FEATURES]", tests: ["src/main/chromiumFeatures.test.ts"] },
+  { name: "chromium features: an absent switch leaves an empty name", file: "src/main/chromiumFeatures.ts", from: ".filter((name) => name !== '')", to: "", tests: ["src/main/chromiumFeatures.test.ts"] },
 );
 
 const filter = process.argv[2];

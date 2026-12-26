@@ -40,3 +40,10 @@ test('exposes the command API to the renderer', async () => {
   );
   expect(result, 'unknown command comes back as a not_found result').toMatchObject({ ok: false, error: { code: 'not_found' } });
 });
+
+test('runs without the database of visited sites and keeps the features its command line disables', async () => {
+  await app.firstWindow();
+  const disabled = await app.evaluate(({ app: electronApp }) => electronApp.commandLine.getSwitchValue('disable-features').split(','));
+  expect(disabled, 'the feature of the app').toContain('DIPS');
+  expect(disabled, 'a feature that the test runner disables').toContain('PaintHolding');
+});

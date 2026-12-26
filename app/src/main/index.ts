@@ -6,6 +6,7 @@ import { writeLastProfile } from '../core/profile/index';
 import { openStore } from '../core/store/index';
 import { ElectronViews } from './browser/ElectronViews';
 import { wireAppearance, type AppearanceTestHook, type AppearanceWiring } from './appearanceIpc';
+import { disableFeatures } from './chromiumFeatures';
 import { createDesktop } from './desktop';
 import { isFocusRequest } from './focusRequest';
 import { registerIpc } from './ipc';
@@ -32,6 +33,8 @@ interface TestHooks {
   focusRequests: unknown[];
   appearance?: AppearanceTestHook;
 }
+
+disableFeatures(app.commandLine);
 
 const boot: BootResult = bootProfile({ argv: process.argv.slice(1), env: process.env, defaultRoot: join(app.getPath('appData'), 'agide') });
 if (boot.kind === 'profile') {

@@ -1,6 +1,8 @@
 import { defineConfig } from '@playwright/test';
 import { installCoverageHook } from './e2e/coverageHook';
+import { installLaunchSwitches } from './e2e/launchSwitches';
 
+installLaunchSwitches();
 installCoverageHook(process.env['AGIDE_E2E_COVERAGE_DIR']);
 
 export default defineConfig({
