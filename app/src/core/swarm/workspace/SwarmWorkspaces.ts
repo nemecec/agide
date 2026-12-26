@@ -45,6 +45,12 @@ export interface PreparedWorkspace {
   readonly conflicts: readonly PreviewConflict[];
 }
 
+/** The worktree `prepare` is about to make. */
+export interface PlannedWorktree {
+  readonly path: string;
+  readonly branch?: string;
+}
+
 /** A finished agent's patch, input to a merge preview. */
 export interface PreviewInput {
   readonly agent: string;
@@ -102,7 +108,8 @@ export class SwarmWorkspaces {
     return { root, commit: await this.options.git.resolveCommit(root, base ?? 'HEAD') };
   }
 
-  async prepare(request: WorkspaceRequest, previews: readonly PreviewInput[] = []): Promise<PreparedWorkspace> {
+  /** `planned` hears of a worktree before git makes it, so a caller can remove one that a crash left behind. */
+  async prepare(request: WorkspaceRequest, previews: readonly PreviewInput[] = [], planned: (worktree: PlannedWorktree) => void = () => undefined): Promise<PreparedWorkspace> {
     const dir = this.agentDir(request.swarmId);
     if (isWithin(this.options.appRoot, dir)) throw new Error('a working directory cannot be inside the data directory of the app');
     await this.ensurePrivate(dir);
@@ -121,9 +128,11 @@ export class SwarmWorkspaces {
     await mkdir(this.options.worktreeBase, { recursive: true, mode: 0o700 });
     if (request.workspace === 'worktree') {
       const branch = await this.freeBranch(repoPath, `agide/swarm-${short}/${request.name}`, short);
+      planned({ path, branch });
       await this.options.git.addWorktree(repoPath, path, baseCommit, branch);
       return { kind: 'worktree', cwd: path, branch, base: baseCommit, inputsDir, conflicts: [] };
     }
+    planned({ path });
     await this.options.git.addWorktree(repoPath, path, baseCommit);
     if (previews.length === 0) return { kind: 'readonly', cwd: path, base: baseCommit, inputsDir, conflicts: [] };
     return this.applyPreview(path, baseCommit, inputsDir, previews);
@@ -168,6 +177,14 @@ export class SwarmWorkspaces {
   async removeReadonly(repo: string, cwd: string): Promise<void> {
     if (!existsSync(cwd)) return;
     await this.options.git.removeWorktree(repo, cwd, true);
+  }
+
+  /** Removes a planned worktree no agent has worked in, and its branch while it names no commit beyond the base. */
+  async removePlanned(repo: string, base: string, { path, branch }: PlannedWorktree): Promise<void> {
+    // git keeps a worktree locked while it makes it; the second `--force` removes one that was cut off.
+    const removed = await this.options.git.run(repo, ['worktree', 'remove', '--force', '--force', '--', path]).then(() => true, () => false);
+    if (!removed) await rm(path, { recursive: true, force: true });
+    if (branch !== undefined && (await this.options.git.isAncestor(repo, branch, base))) await this.options.git.deleteBranch(repo, branch, true);
   }
 
   /**

@@ -24,10 +24,11 @@ import { SwarmStore } from '../../core/swarm/manager/SwarmStore';
 import { TreeFolders } from '../../core/swarm/manager/TreeFolders';
 import { Git } from '../../core/swarm/workspace/git';
 import { SwarmWorkspaces } from '../../core/swarm/workspace/SwarmWorkspaces';
-import { taskBaseDir, TaskStartStore, type TasksService } from '../../core/tasks/index';
+import { taskBaseDir, TaskStartStore } from '../../core/tasks/index';
 import type { NodeId, TreeService } from '../../core/tree/index';
 import type { ModuleContext, ModuleHandle } from '../context';
 import type { AgentsRuntime } from './agents';
+import type { TasksModuleService } from './tasks';
 
 /** The manager the module builds, with the steps the swarm pane's "Remove swarm…" dialog calls. */
 export interface SwarmModuleService extends SwarmService {
@@ -61,7 +62,7 @@ export function init(
     permissions: PermissionService;
     inbox: InboxService;
     agents: AgentsRuntime;
-    tasks: TasksService;
+    tasks: TasksModuleService;
     launch: LaunchContributors;
     streams: StreamSpawners;
     /** Grants of the app MCP server: a launch's tool set (worker, reviewer) is declared on the grant. */
@@ -103,6 +104,16 @@ export function init(
     return found?.id;
   };
 
+  /** The app-started processes that are no agents of a swarm, with the given ones of `task_start`. */
+  const countOthers = (taskStartSessions: readonly string[], reservedTaskStarts: number): number =>
+    countOtherLive({
+      appStarted: agents.store.list({ states: ['running', 'waiting'] }).map((record) => ({ sessionId: record.ref.sessionId, origin: record.origin })),
+      isSwarmAgent: (sessionId) => manager.agentOf(sessionId) !== undefined,
+      taskStartSessions,
+      reservedTaskStarts,
+      statusOf: (sessionId) => sessions.get(sessionId)?.status,
+    });
+
   const manager = new PersistentSwarmManager({
     runtime,
     store: new SwarmStore(ctx.db),
@@ -111,13 +122,7 @@ export function init(
     folders: new TreeFolders(tree),
     cap: () => resolveAgentSettings(profile.settings().agents).maxConcurrentAppStarted,
     // Other app-started processes and the live sessions agents started with task_start share the cap.
-    otherLive: () =>
-      countOtherLive({
-        appStarted: agents.store.list({ states: ['running', 'waiting'] }).map((record) => ({ sessionId: record.ref.sessionId, origin: record.origin })),
-        isSwarmAgent: (sessionId) => manager.agentOf(sessionId) !== undefined,
-        taskStartSessions: taskStarts.agentSessionIds(),
-        statusOf: (sessionId) => sessions.get(sessionId)?.status,
-      }),
+    otherLive: () => countOthers(taskStarts.agentSessionIds(), tasks.reservedStarts()),
     settings,
     knownRepositories: () => taskStarts.repositories(),
     sessionTitle: (sessionId) => sessions.get(sessionId)?.title,
@@ -138,6 +143,8 @@ export function init(
 
   // task_start from a swarm agent hands the agent's depth on, so the depth limit holds across a hop through it.
   tasks.setSpawnContext((sessionId) => manager.agentOf(sessionId));
+  // task_start counts its own sessions and starts; an agent of a swarm counts from the moment it takes its slot, before it has a row.
+  tasks.setOtherLive(() => manager.slotsHeld() + countOthers([], 0));
 
   cleanups.push(
     runtime.subscribe((event) => {

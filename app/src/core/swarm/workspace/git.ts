@@ -1,9 +1,13 @@
 import { lstat, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { ExecError, execFileNoShell, type Exec } from '../../tasks/exec';
+import { execFileNoShell, ExecError, type Exec } from '../../tasks/exec';
 
 export const GIT_TIMEOUT_MS = 60_000;
+/** A diff with a data file in it is long; the capture of a review reads as much. */
+export const GIT_MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
+
+const execGit: Exec = (file, args, options) => execFileNoShell(file, args, { ...options, maxBuffer: GIT_MAX_OUTPUT_BYTES });
 
 export class GitError extends Error {
   constructor(message: string) {
@@ -91,7 +95,7 @@ export class Git {
   private readonly registered = new Map<string, string>();
 
   constructor(
-    private readonly exec: Exec = execFileNoShell,
+    private readonly exec: Exec = execGit,
     private readonly env: () => NodeJS.ProcessEnv = () => process.env,
     private readonly timeoutMs: number = GIT_TIMEOUT_MS,
   ) {}

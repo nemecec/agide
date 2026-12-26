@@ -54,12 +54,13 @@ export function statusForCaller(status: SwarmStatus, caller: Caller): SwarmStatu
  */
 export function resultsForCaller(results: readonly AgentResult[], caller: Caller, ownSwarm: boolean): AgentResult[] {
   if (caller.kind === 'ui') return [...results];
-  return results.map(({ worktreePath, text, commits, numstat, outsideOwns, conflict, ...rest }) => ({
+  return results.map(({ worktreePath, text, commits, numstat, outsideOwns, conflict, collectError, ...rest }) => ({
     ...rest,
     commits: commits.map((commit) => ({ sha: commit.sha, subject: quotedValue(commit.subject, 200) })),
     numstat: numstat.map((row) => ({ ...row, path: quotedValue(row.path) })),
     outsideOwns: outsideOwns.map((path) => quotedValue(path)),
     ...(conflict === undefined ? {} : { conflict: cleanLine(conflict) }),
+    ...(collectError === undefined ? {} : { collectError: cleanLine(collectError) }),
     ...(text === undefined ? {} : { text: untrustedBlock(rest.name, text) }),
     ...(ownSwarm && worktreePath !== undefined ? { worktreePath } : {}),
   }));

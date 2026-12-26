@@ -8,6 +8,9 @@ import { TaskStartError, type WorkingDirectoryManager, type WorktreeInfo, type W
 
 export const GIT_TIMEOUT_MS = 60_000;
 
+/** `--quiet` leaves the reason of a failure on stderr alone; the FETCH_HEAD of the user stays as it is. */
+const FETCH = ['fetch', '--quiet', '--no-write-fetch-head'] as const;
+
 /** `~/Agide`, or `AGIDE_TASK_BASE` for tests. Worktrees and source files live below it. */
 export function taskBaseDir(env: NodeJS.ProcessEnv = process.env): string {
   return env['AGIDE_TASK_BASE'] || join(env['HOME'] || homedir(), 'Agide');
@@ -98,22 +101,35 @@ export class GitWorkingDirectoryManager implements WorkingDirectoryManager {
     const path = join(this.options.baseDir, 'worktrees', `${basename(repoPath)}-${folderId}`);
     this.guardRoot(path);
 
+    // Any other fetch in the repository can overwrite FETCH_HEAD at any time, so a start fetches into a ref of its
+    // own. `--no-tags` and the empty refmap keep the fetch from writing tags and remote branches.
+    const startRef = `refs/agide/start/${folderId}`;
     let commit: string;
-    if (spec.pullRequest !== undefined) {
-      await this.step(repoPath, ['fetch', remote, `pull/${spec.pullRequest}/head`], 'fetching the pull request');
-      commit = await this.resolve(repoPath, 'FETCH_HEAD');
-    } else {
-      try {
-        await this.git(repoPath, ['fetch', remote]);
-      } catch (error) {
-        warnings.push(`git fetch ${remote} failed (${gitMessage(error)}); the worktree starts from the local base`);
+    let branch: string;
+    try {
+      if (spec.pullRequest !== undefined) {
+        await this.step(repoPath, [...FETCH, '--no-tags', '--refmap=', '--', remote, `+refs/pull/${spec.pullRequest}/head:${startRef}`], 'fetching the pull request');
+        commit = await this.resolve(repoPath, startRef);
+      } else {
+        try {
+          await this.git(repoPath, [...FETCH, '--', remote]);
+        } catch (error) {
+          warnings.push(`git fetch ${remote} failed (${gitMessage(error)}); the worktree starts from the local base`);
+        }
+        commit = await this.resolveBase(repoPath, spec.base, remote);
       }
-      commit = await this.resolveBase(repoPath, spec.base, remote);
+      branch = await this.createBranch(repoPath, spec.branch, folderId, commit);
+    } finally {
+      if (spec.pullRequest !== undefined) await this.git(repoPath, ['update-ref', '-d', startRef]).catch(() => undefined);
     }
 
-    const branch = await this.freeBranch(repoPath, spec.branch, folderId);
-    mkdirSync(join(this.options.baseDir, 'worktrees'), { recursive: true, mode: 0o700 });
-    await this.step(repoPath, ['worktree', 'add', '-b', branch, '--', path, commit], 'creating the worktree');
+    try {
+      mkdirSync(join(this.options.baseDir, 'worktrees'), { recursive: true, mode: 0o700 });
+      await this.step(repoPath, ['worktree', 'add', '--quiet', '--', path, branch], 'creating the worktree');
+    } catch (error) {
+      await this.git(repoPath, ['branch', '-D', '--', branch]).catch(() => undefined);
+      throw error;
+    }
     this.created.add(resolve(path));
     return { path, branch, base: commit, ...(warnings.length > 0 ? { warnings } : {}) };
   }
@@ -156,23 +172,24 @@ export class GitWorkingDirectoryManager implements WorkingDirectoryManager {
     }
   }
 
-  /** The wanted branch name, or a name with the folder id when the branch exists. A checked name is never overwritten. */
-  private async freeBranch(repoPath: string, wanted: string, folderId: string): Promise<string> {
-    const named = async (name: string): Promise<string> => {
-      try {
-        await this.git(repoPath, ['check-ref-format', '--branch', name]);
-      } catch {
-        throw new TaskStartError('git_failed', `${name} is not a valid branch name`);
-      }
-      return name;
-    };
-    const first = await named(wanted);
+  /**
+   * Creates the wanted branch at the commit, or one with the folder id when that fails, and returns its name. git
+   * never creates a branch over an existing one, so two starts at one time each get their own.
+   */
+  private async createBranch(repoPath: string, wanted: string, folderId: string, commit: string): Promise<string> {
     try {
-      await this.git(repoPath, ['show-ref', '--verify', '--quiet', `refs/heads/${first}`]);
+      await this.git(repoPath, ['check-ref-format', '--branch', wanted]);
     } catch {
-      return first;
+      throw new TaskStartError('git_failed', `${wanted} is not a valid branch name`);
     }
-    return named(`${first}-${folderId.slice(0, 6)}`);
+    try {
+      await this.git(repoPath, ['branch', '--', wanted, commit]);
+      return wanted;
+    } catch {
+      const own = `${wanted}-${folderId.slice(0, 6)}`;
+      await this.step(repoPath, ['branch', '--', own, commit], 'creating the branch');
+      return own;
+    }
   }
 }
 

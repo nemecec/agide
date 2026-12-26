@@ -31,6 +31,14 @@ import type { AgentsRuntime } from './agents';
 
 const TRUST_ITEM_MESSAGE = 'Claude asks whether to trust this folder; answer in the terminal';
 
+/** What the swarm module needs beyond `TasksService`: both share one cap (0037 section 3.2). */
+export interface TasksModuleService extends TasksService {
+  /** The calls of `task_start` that hold a slot and have no task row yet. */
+  reservedStarts(): number;
+  /** Replaces the count of the app-started processes that `task_start` did not start. */
+  setOtherLive(count: () => number): void;
+}
+
 /**
  * Task start module (0028 Part 2). Owner: w-tasks.
  * The `task_starts` table, `task_start` and the commands the new-task dialog uses, the working directory
@@ -51,7 +59,7 @@ export function init(
     agents: AgentsRuntime;
     labels?: NonNullable<TaskStartDeps['labels']>;
   },
-): ModuleHandle<TasksService> {
+): ModuleHandle<TasksModuleService> {
   const { tree, sessions, profile, permissions, inbox } = deps;
   const appRoot = ctx.profile?.root ?? ctx.dataDir;
   const paths = profilePaths(appRoot, profile.id);
@@ -60,6 +68,7 @@ export function init(
   const baseDir = taskBaseDir();
   const directories = new GitWorkingDirectoryManager({ baseDir, appRoot, env: launchEnv, knownRepositories: () => store.repositories() });
   const sourceDir = (folderId: string): string => join(baseDir, 'sources', folderId);
+  let otherLive = (): number => deps.agents.controller.appStartedRunning();
   const starter = new TaskStartService({
     tree,
     sessions,
@@ -76,7 +85,7 @@ export function init(
     // One cap for every app-started agent: swarm agents count against the sessions agents start here.
     appStarted: {
       cap: () => resolveAgentSettings(profile.settings().agents).maxConcurrentAppStarted,
-      otherLive: () => deps.agents.controller.appStartedRunning(),
+      otherLive: () => otherLive(),
     },
   });
 
@@ -221,6 +230,10 @@ export function init(
       starter,
       directories,
       setSpawnContext: (context) => starter.setSpawnContext(context),
+      reservedStarts: () => starter.reservedStarts(),
+      setOtherLive: (count) => {
+        otherLive = count;
+      },
       startedBy: (sessionId) => store.startedBy(sessionId),
       startOf: (folderId) => store.startOf(folderId),
       userReferences: () => store.userReferences(),

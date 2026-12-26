@@ -9,8 +9,12 @@ describe('previewTaskStart', () => {
     expect(preview.kind, 'kind').toBe('pull-request');
     expect(preview.repoPath, 'repo').toBe('/repos/widgets');
     expect(preview.commands[0], 'reads the pull request').toMatch(/^gh pr view 42 --repo=acme\/widgets /);
-    expect(preview.commands, 'fetches the head and adds the worktree').toContain('git -C /repos/widgets fetch origin pull/42/head');
-    expect(preview.commands.at(-1), 'worktree branch').toBe(`git -C /repos/widgets worktree add -b agide/pr-42 -- ${worktreeDir} FETCH_HEAD`);
+    expect(preview.commands.slice(1), 'fetches the head into a ref of the start, makes the branch and adds the worktree').toEqual([
+      'git -C /repos/widgets fetch --quiet --no-write-fetch-head --no-tags --refmap= -- origin +refs/pull/42/head:refs/agide/start/<folder id>',
+      'git -C /repos/widgets branch -- agide/pr-42 <commit id>',
+      'git -C /repos/widgets update-ref -d refs/agide/start/<folder id>',
+      `git -C /repos/widgets worktree add --quiet -- ${worktreeDir} agide/pr-42`,
+    ]);
     expect(preview.prompt, 'prompt names the pull request').toContain('42');
   });
 
@@ -23,19 +27,22 @@ describe('previewTaskStart', () => {
 
   it('uses the given remote for the fetch', () => {
     const preview = previewTaskStart({ source: 'acme/widgets#7', repoPath: '/r', remote: 'upstream', worktreeDir });
-    expect(preview.commands, 'upstream fetch').toContain('git -C /r fetch upstream pull/7/head');
+    expect(preview.commands[1], 'upstream fetch').toContain(' -- upstream +refs/pull/7/head:');
   });
 
   it('previews a ticket with a fetch and a worktree on the base, with a placeholder for the folder id', () => {
     const preview = previewTaskStart({ source: 'ABC-12', repoPath: '/repos/widgets', base: 'origin/main', worktreeDir });
     expect(preview.kind, 'kind').toBe('jira');
-    expect(preview.commands[0], 'fetch').toBe('git -C /repos/widgets fetch origin');
-    expect(preview.commands[1], 'worktree').toBe(`git -C /repos/widgets worktree add -b agide/abc-12-<folder id> -- ${worktreeDir} origin/main`);
+    expect(preview.commands, 'fetch, branch and worktree').toEqual([
+      'git -C /repos/widgets fetch --quiet --no-write-fetch-head -- origin',
+      'git -C /repos/widgets branch -- agide/abc-12-<folder id> <commit id of origin/main>',
+      `git -C /repos/widgets worktree add --quiet -- ${worktreeDir} agide/abc-12-<folder id>`,
+    ]);
   });
 
   it('defaults the base to the remote head', () => {
     const preview = previewTaskStart({ source: 'ABC-12', repoPath: '/r', worktreeDir });
-    expect(preview.commands[1], 'default base').toMatch(/ origin\/HEAD$/);
+    expect(preview.commands[1], 'default base').toContain('<commit id of origin/HEAD>');
   });
 
   it('previews a prompt without a repository as no commands', () => {

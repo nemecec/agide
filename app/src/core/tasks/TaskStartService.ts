@@ -36,7 +36,7 @@ const TITLE_CAP = 80;
 
 export interface TaskStartDeps {
   readonly tree: TreeService;
-  readonly sessions: Pick<SessionService, 'get' | 'list'>;
+  readonly sessions: Pick<SessionService, 'get' | 'list' | 'close'>;
   readonly folderOf?: (sessionId: string) => string | undefined;
   readonly commands: CommandRegistry;
   readonly inbox: InboxService;
@@ -92,6 +92,11 @@ export class TaskStartService implements TaskStarter {
     this.spawnContext = context;
   }
 
+  /** The agent starts that hold a slot of the cap before their session is on the list of the store. */
+  reservedStarts(): number {
+    return this.pendingAgentStarts;
+  }
+
   async start(input: TaskStartInput, caller: Caller, signal?: AbortSignal): Promise<TaskStartResult> {
     signal?.throwIfAborted();
     const source = parseTaskSource(input.source);
@@ -126,6 +131,7 @@ export class TaskStartService implements TaskStarter {
     const titleSource = startTitleSource(source, caller);
     const folder: FolderNode = tree.createFolder({ title: plan.title, titleSource, parentId });
     let worktree: Awaited<ReturnType<GitWorkingDirectoryManager['createWorktree']>> | undefined;
+    let openSession: string | undefined;
     try {
       if (plan.repoRoot !== undefined) {
         worktree = await directories.createWorktree({
@@ -186,6 +192,7 @@ export class TaskStartService implements TaskStarter {
         { kind: 'ui' },
         signal,
       );
+      if (created.ok) openSession = (created.value as { sessionId: string }).sessionId;
       signal?.throwIfAborted();
       if (!created.ok) throw new TaskStartError('not_allowed', created.error.message);
       const { sessionId, leafId } = created.value as { sessionId: string; leafId: string };
@@ -217,6 +224,8 @@ export class TaskStartService implements TaskStarter {
       this.deps.emit({ type: 'tasks.started', record });
       return { folderId: folder.id, sessionId, leafId, ...(worktree === undefined ? {} : { worktreePath: worktree.path, branch: worktree.branch }) };
     } catch (error) {
+      // The process of the session writes in the worktree until it has ended.
+      if (openSession !== undefined) await this.deps.sessions.close(openSession).catch(() => undefined);
       if (tree.get(folder.id)) tree.remove(folder.id);
       rmSync(this.deps.sourceDir(folder.id), { recursive: true, force: true });
       if (worktree !== undefined && plan.repoRoot !== undefined) {

@@ -266,7 +266,7 @@ function ResultCard({ result }: { readonly result: AgentResult }) {
           </>
         )}
         <dt>Changes</dt>
-        <dd>{numstatSummary(result.numstat)}</dd>
+        <dd>{result.collectError === undefined ? numstatSummary(result.numstat) : 'unknown'}</dd>
         {result.commits.length > 0 && (
           <>
             <dt>Commits</dt>

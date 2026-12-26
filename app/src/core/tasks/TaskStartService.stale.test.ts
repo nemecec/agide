@@ -17,6 +17,8 @@ function rig(stage: 'plan' | 'worktree') {
   let cap = 1;
   const recorded: string[] = [];
   const labels = { addTaskStartLabel: vi.fn(async () => {}) };
+  const close = vi.fn(async (_id: string) => {});
+  const insert = vi.fn((record: { sessionId: string }) => { recorded.push(record.sessionId); });
   const pause = async () => { reached.open(); await held.wait; };
   const commands = { invoke: vi.fn(async () => ({ ok: true, value: { sessionId: 'new', leafId: 'leaf' } })) };
   const directories = {
@@ -28,13 +30,13 @@ function rig(stage: 'plan' | 'worktree') {
   onTestFinished(() => rmSync(sourceRoot, { recursive: true, force: true }));
   const service = new TaskStartService({ tree, commands, directories,
     folderOf: () => session?.folderId,
-    sessions: { get: (id: string) => id === 'caller' || recorded.includes(id) ? session : undefined, list: () => [] },
-    store: { agentSessionIds: () => recorded, repositories: () => [], depthOf: () => 0, insert: (record: { sessionId: string }) => { recorded.push(record.sessionId); } },
+    sessions: { get: (id: string) => id === 'caller' || recorded.includes(id) ? session : undefined, list: () => [], close },
+    store: { agentSessionIds: () => recorded, repositories: () => [], depthOf: () => 0, insert },
     labels, inbox: { post: () => {} }, browser: { openTab: async () => ({ leafId: 'browser' }) },
     reader: { read: async () => { if (stage === 'plan') await pause(); return { number: 2, title: 'Task', baseRefName: 'main', files: [], body: '', author: 'author', url: '', state: 'open', headRefName: 'topic', isCrossRepository: false }; } },
     sourceDir: (id: string) => join(sourceRoot, id), emit: () => {}, appStarted: { cap: () => cap, otherLive: () => 0 },
   } as unknown as TaskStartDeps);
-  return { labels, setCap: (value: number) => { cap = value; }, service, tree, mine, other, parent, commands, directories, held, reached, session: () => session!, close: () => { session = undefined; }, lowerCap: () => { cap = 0; } };
+  return { labels, closeSession: close, insert, setCap: (value: number) => { cap = value; }, service, tree, mine, other, parent, commands, directories, held, reached, session: () => session!, close: () => { session = undefined; }, lowerCap: () => { cap = 0; } };
 }
 it.each(['plan', 'worktree'] as const)('checks current authority after %s', async stage => {
   for (const change of ['move-parent', 'move-created', 'move-caller', 'mode', 'close', 'exit', 'cap', 'abort'] as const) {
@@ -83,6 +85,26 @@ it('cleans up when the command is aborted during session creation', async () => 
   await expect(start).rejects.toMatchObject({ name: 'AbortError' });
   expect(r.tree.children(r.parent)).toHaveLength(0);
   expect(r.directories.removeWorktree).toHaveBeenCalledOnce();
+});
+
+it('removes the folder and the worktree of a failed start after the process of its session has ended', async () => {
+  for (const how of ['abort', 'row'] as const)
+    for (const closes of [true, false]) {
+      const r = rig('plan'), controller = new AbortController(), closing = gate(), ended = gate();
+      r.held.open();
+      r.commands.invoke.mockImplementationOnce(async () => { if (how === 'abort') controller.abort(); return { ok: true, value: { sessionId: 'new', leafId: 'leaf' } }; });
+      if (how === 'row') r.insert.mockImplementationOnce(() => { throw new Error('the disk is full'); });
+      r.closeSession.mockImplementationOnce(async () => { closing.open(); await ended.wait; if (!closes) throw new Error('no such session'); });
+      const start = r.service.start({ source: 'sample/repo#2', parentFolderId: r.parent }, { kind: 'mcp', sessionId: 'caller', folderId: r.mine }, controller.signal);
+      const failed = expect(start, how).rejects.toThrow(how === 'row' ? 'the disk is full' : 'aborted');
+      await closing.wait;
+      expect(r.closeSession, 'the session of the start closes').toHaveBeenCalledExactlyOnceWith('new');
+      expect(r.directories.removeWorktree, 'the worktree waits for the process').not.toHaveBeenCalled();
+      expect(r.tree.children(r.parent), 'and so does the folder').toHaveLength(1);
+      ended.open(); await failed;
+      expect(r.tree.children(r.parent), 'the folder has gone').toHaveLength(0);
+      expect(r.directories.removeWorktree, `the worktree has gone, the close ${closes ? 'worked' : 'failed'}`).toHaveBeenCalledOnce();
+    }
 });
 
 it('keeps cleaning up after the task folder is removed during preparation', async () => {

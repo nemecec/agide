@@ -24,7 +24,7 @@ function rig(overrides: Partial<PersistentSwarmManagerDeps> = {}) {
   folders.create = (title, parent, titleSource) => { const id = create(title, parent, titleSource); db.prepare('INSERT INTO tree_nodes (id) VALUES (?)').run(id); return id; };
   folders.add('mine'); folders.add('sub', 'mine'); folders.add('other');
   const inbox = new InMemoryInboxService(new InMemoryTreeService());
-  const workspaces = { prepare: async (_request: { name: string }): Promise<{ cwd: string; branch?: string; conflicts: [] }> => ({ cwd: '/tmp', conflicts: [] }), collect: vi.fn(async () => ({ commits: [], numstat: [], patch: '', patchFile: '' })), resolveRepository: vi.fn(async () => ({ root: '/repo', commit: 'abc' })), removeReadonly: vi.fn(async (_repo: string, _cwd: string) => {}), removeScratchAndInputs: vi.fn(async () => {}), removeWorktree: vi.fn(async () => ({ removed: false })) };
+  const workspaces = { patchPath: (id: string, name: string) => `/patches/${id}/${name}.patch`, prepare: async (_request: { name: string }): Promise<{ cwd: string; branch?: string; conflicts: [] }> => ({ cwd: '/tmp', conflicts: [] }), collect: vi.fn(async () => ({ commits: [], numstat: [], patch: '', patchFile: '' })), resolveRepository: vi.fn(async () => ({ root: '/repo', commit: 'abc' })), removeReadonly: vi.fn(async (_repo: string, _cwd: string) => {}), removeScratchAndInputs: vi.fn(async () => {}), removeWorktree: vi.fn(async () => ({ removed: false })) };
   const build = () => new PersistentSwarmManager({ runtime, folders, inbox, workspaces, store,
     knownRepositories: () => ['/repo'], cap: () => 4, timers: clock, now: clock.now, retryDelayMs: false,
     processes: { alive: () => false, commandLine: () => undefined, terminate: () => { throw new Error('process forbidden'); } },
@@ -248,9 +248,9 @@ it('finalizes late readonly preparation and awaits cleanup before removal', asyn
   try {
     expect(removed).toBe(false);
     expect(r.workspaces.removeScratchAndInputs).not.toHaveBeenCalled();
+    expect(r.workspaces.removeReadonly, 'the removal of the swarm waits for the clean-up').toHaveBeenCalledExactlyOnceWith('/repo', '/tmp');
   } finally { cleaned.open(); }
   await expect(remove).resolves.toMatchObject({ removed: true });
-  expect(r.workspaces.removeReadonly).toHaveBeenCalledExactlyOnceWith('/repo', '/tmp');
 });
 
 type Rig = ReturnType<typeof rig>;
@@ -306,7 +306,7 @@ describe('a message that arrives while a process starts', () => {
     const r = rig(), id = await resumable(r);
     await r.manager.send(id, { agent: 'a', message: FIRST }, UI);
     expect(rowOf(r).resume_message, 'after the start').toBeNull();
-    await r.manager.interrupt(id, {}, UI);
+    await r.manager.interrupt(id, { agent: 'a' }, UI);
     const live = (r.manager as unknown as { swarms: Map<string, import('./entries').SwarmEntry> }).swarms.get(id)!.agents[0]!;
     live.resumeWith = SECOND;
     await r.manager.send(id, { agent: 'a', message: THIRD }, UI);
@@ -341,7 +341,7 @@ describe('a message that arrives while a process starts', () => {
   it.each(MOMENTS)('is not repeated by the message after a pause, %s the process exists', async at => {
     const r = rig(), id = await resumable(r), log = deliveries(r), hold = holdStart(r, 'resume', at);
     const first = r.manager.send(id, { agent: 'a', message: FIRST }, UI);
-    await hold.reached; await r.manager.interrupt(id, {}, UI);
+    await hold.reached; await r.manager.interrupt(id, { agent: 'a' }, UI);
     hold.release(); await first; await settled();
     expect(agentOf(r).state).toBe('interrupted');
     await r.manager.send(id, { agent: 'a', message: SECOND }, UI);
@@ -887,10 +887,13 @@ describe('a launch that takes time', () => {
   it('keeps a dependent behind a dependency that was resumed meanwhile', async () => {
     const r = rig(), launch = r.runtime.launch.bind(r.runtime), held = gate(), reached = gate();
     vi.spyOn(r.runtime, 'launch').mockImplementation(async spec => { if (spec.title === 'b') { reached.open(); await held.wait; } await launch(spec); });
+    let before: string | undefined;
+    vi.spyOn(r.workspaces, 'prepare').mockImplementation(async ({ name }) => { if (name === 'c') before ??= agentOf(r).state; return { cwd: '/tmp', conflicts: [] }; });
     const start = r.manager.start({ definition: chain }, UI);
     await reached.wait;
     const sending = r.manager.send(r.manager.list({}, UI)[0]!.id, { agent: 'a', message: '/text again' }, UI);
     held.open(); await Promise.all([start, sending]); await settled();
+    expect(before, 'the dependent prepares nothing before the dependency has ended again').toBe('done');
     expect(r.runtime.launches.map(spec => spec.title)).toEqual(['a', 'b', 'a', 'c']);
   });
   it('counts the wait for a slot of the agents that wait only', async () => {
@@ -956,6 +959,7 @@ describe('the clean-up of an ended swarm', () => {
   });
   it('removes no further workspace after a resume, and never one workspace twice at a time', async () => {
     const r = rig(), dirs = directories(r), held = gate(), reached = gate();
+    r.workspaces.removeReadonly.mockImplementation(async (_repo, cwd) => dirs.remove(cwd));
     r.workspaces.removeReadonly.mockImplementationOnce(async (_repo, cwd) => { reached.open(); await held.wait; dirs.remove(cwd); });
     const removed = () => r.workspaces.removeReadonly.mock.calls.map(([, cwd]) => cwd);
     const { swarmId } = await r.manager.start({ definition: readonly('a', 'b') }, UI);

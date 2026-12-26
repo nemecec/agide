@@ -13,6 +13,8 @@ export interface DependencyInput {
   readonly outcome: string;
   readonly branch?: string | undefined;
   readonly files: readonly { readonly path: string; readonly added: number; readonly removed: number }[];
+  /** The app could not read the changes of the agent. */
+  readonly changesMissing?: boolean;
   readonly text?: string | undefined;
   readonly error?: string | undefined;
 }
@@ -23,6 +25,7 @@ export function renderInputs(dependencies: readonly DependencyInput[]): string {
     if (dependency.branch !== undefined) lines.push(`Branch: ${dependency.branch}`);
     if (dependency.error !== undefined) lines.push(`Error: ${cleanText(dependency.error).slice(0, 500)}`);
     if (dependency.files.length > 0) lines.push('', 'Changed files:', ...dependency.files.map((file) => `- ${quotedValue(file.path)} (+${file.added} -${file.removed})`));
+    if (dependency.changesMissing === true) lines.push('', 'The app could not collect the changes of this agent: they are not listed here, and a checkout you got does not hold them.');
     if (dependency.text !== undefined) lines.push('', 'Final result:', untrustedBlock(dependency.name, dependency.text.slice(0, INPUT_RESULT_MAX)));
     return lines.join('\n');
   });

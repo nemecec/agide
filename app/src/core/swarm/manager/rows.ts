@@ -2,9 +2,9 @@ import type { PermissionMode } from '../../session/types';
 import { defaultAgentBudget } from '../budget';
 import { defaultReviewShare, swarmDefinitionSchema, type AgentSpec, type SwarmDefinition } from '../definition';
 import { resolveTier, type TierTable } from '../tiers';
-import type { AgentRunState, EndReason, InterruptedBy, SwarmState } from '../types';
+import { ENDED_RUN_STATES, type AgentRunState, type EndReason, type InterruptedBy, type SwarmState } from '../types';
 import { BudgetLedger } from './BudgetLedger';
-import { emptyMeta, followedBy, type AgentEntry, type ResultMeta, type SwarmEntry } from './entries';
+import { emptyMeta, followedBy, needsNoPreparation, type AgentEntry, type ResultMeta, type SwarmEntry } from './entries';
 import type { AgentRow, SwarmRow } from './SwarmStore';
 
 export const RESULT_TEXT_MAX = 8_000;
@@ -44,13 +44,13 @@ export function swarmRow(swarm: SwarmEntry): SwarmRow {
 
 export function agentRow(swarm: SwarmEntry, agent: AgentEntry): AgentRow {
   const spend = swarm.ledger.spendOf(agent.spec.name);
-  // An agent paused before its first process has no session: after a restart it starts afresh, as a queued one does.
-  const unstarted = agent.state === 'interrupted' && agent.sessionId === undefined;
+  // The session of an agent exists from the first output of its process. After a restart an agent without one starts afresh, as a queued one does.
+  const unstarted = !agent.started && !ENDED_RUN_STATES.includes(agent.state);
   return {
     swarm_id: swarm.id,
     name: agent.spec.name,
     position: agent.position,
-    session_id: agent.sessionId ?? null,
+    session_id: agent.started ? (agent.sessionId ?? null) : null,
     state: unstarted ? 'queued' : agent.state,
     reason: agent.reason ?? null,
     interrupted_by: unstarted ? null : (agent.interruptedBy ?? null),
@@ -70,7 +70,7 @@ export function agentRow(swarm: SwarmEntry, agent: AgentEntry): AgentRow {
     result_meta: JSON.stringify(agent.meta),
     patch_path: agent.meta.patchStored === true ? `swarms/${swarm.id}/${agent.spec.name}.patch` : null,
     queued_at: agent.queuedAt,
-    started_at: agent.startedAt ?? null,
+    started_at: unstarted ? null : (agent.startedAt ?? null),
     ended_at: agent.endedAt ?? null,
     resume_message: followedBy(agent.start?.message, agent.resumeWith) ?? null,
   };
@@ -116,7 +116,8 @@ export function entryFromRows(row: SwarmRow, agentRows: readonly AgentRow[], tie
         deniedTools: [],
         cwd: agentRow.cwd ?? undefined,
         branch: agentRow.branch ?? undefined,
-        meta: parseMeta(agentRow.result_meta),
+        // The row of an agent that has not ended can lack the count of runs; its work has not been collected.
+        meta: { ...(agentRow.session_id !== null && agentRow.ended_at === null ? { runs: 1 } : {}), ...parseMeta(agentRow.result_meta) },
         approvals: new Map(),
         queuedAt: agentRow.queued_at,
         startedAt: agentRow.started_at ?? undefined,
@@ -145,5 +146,6 @@ export function entryFromRows(row: SwarmRow, agentRows: readonly AgentRow[], tie
     lastTickMs: 0,
     alertedShare: false,
     finalized: ['done', 'failed', 'stopped'].includes(row.state),
+    prepared: needsNoPreparation({ repoRoot: row.repo_path ?? undefined, agents }),
   };
 }

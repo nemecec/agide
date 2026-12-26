@@ -144,6 +144,7 @@ describe('results', () => {
       'Merge conflict: a.ts',
     ]);
     expect(resultWarnings({ outsideOwns: [], overlapsWith: [], editedInputs: false }), 'a clean result has none').toEqual([]);
+    expect(resultWarnings({ outsideOwns: [], overlapsWith: [], editedInputs: false, collectError: 'git took too long' }), 'changes that could not be read').toEqual(['The changes of this agent could not be read: git took too long']);
   });
   it('summarises the changed files', () => {
     expect(numstatSummary([]), 'none').toBe('no changed files');

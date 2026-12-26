@@ -3,6 +3,7 @@ import type { NodeId } from '../../tree/types';
 import type { AgentSpec, SwarmDefinition } from '../definition';
 import type { ResolvedTier } from '../tiers';
 import type { AgentRunState, EndReason, InterruptedBy, OpenApproval, SwarmId, SwarmState } from '../types';
+import type { PlannedWorktree } from '../workspace/SwarmWorkspaces';
 import type { BudgetLedger } from './BudgetLedger';
 
 /** What collecting an agent's workspace found; stored as `result_meta` (0037 section 12). */
@@ -16,10 +17,16 @@ export interface ResultMeta {
   workspaceBase?: string;
   /** A readonly agent changed files; the changes are in its stored patch. */
   readonlyChanged?: boolean;
+  /** Why the changes of the last run could not be read; there is no patch and no list of files then. */
   collectError?: string;
   /** The agent's patch is in the swarm's patch directory. */
   patchStored?: boolean;
   inputsDir?: string;
+  /** How many processes were started in the workspace, and how many of them the last collection covers. */
+  runs?: number;
+  collectedRuns?: number;
+  /** The worktree that is being made; a start that finds one removes it and makes another. */
+  planned?: PlannedWorktree;
 }
 
 export const emptyMeta = (): ResultMeta => ({ commits: [], numstat: [], outsideOwns: [], editedInputs: false });
@@ -43,6 +50,8 @@ export interface AgentStart {
 export interface AgentPause {
   /** The agent had a process, or got it while it was paused, so the pause ended a turn. */
   live: boolean;
+  /** The interrupted turn has given its result. */
+  cut?: boolean;
 }
 
 export interface AgentEntry {
@@ -113,10 +122,24 @@ export interface SwarmEntry {
   lastTickMs: number;
   alertedShare: boolean;
   finalized: boolean;
+  /** The review has seen the repository as it was before the first agent, or it has nothing to prepare. No agent starts before. */
+  prepared: boolean;
+  /** The preparation of the review that runs. */
+  preparing?: Promise<void> | undefined;
   /** The clean-up after the last end, which waits for the clean-ups before it. */
   finalizing?: Promise<void>;
   /** Aborted by a resume of the ended swarm. */
   cleanup?: AbortController;
+}
+
+/** True when a process has worked in the workspace of the agent since its last collection. */
+export function uncollected(agent: Pick<AgentEntry, 'spec' | 'cwd' | 'meta'>): boolean {
+  return agent.spec.workspace !== 'scratch' && agent.cwd !== undefined && (agent.meta.runs ?? 0) > (agent.meta.collectedRuns ?? 0);
+}
+
+/** True when the review of the swarm has nothing to prepare: an agent has started before, or no agent edits a repository. */
+export function needsNoPreparation(swarm: Pick<SwarmEntry, 'repoRoot' | 'agents'>): boolean {
+  return swarm.repoRoot === undefined || swarm.agents.some((agent) => agent.startedAt !== undefined) || swarm.agents.every((agent) => agent.spec.workspace !== 'worktree');
 }
 
 /** Two texts as one message, in order. */

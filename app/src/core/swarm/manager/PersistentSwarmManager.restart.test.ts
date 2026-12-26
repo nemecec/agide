@@ -129,6 +129,8 @@ describe('persistence and restart', () => {
     const row = new SwarmStore(rig.db).agents(swarm.swarmId);
     row.forEach((r) => r.pid !== null && r.session_id !== null && pids.set(r.pid, `claude -p --session-id ${r.session_id}`));
     expect(pids.size, 'the rows hold the pids of both processes').toBe(2);
+    await registerKnown(fresh, a!.sessionId!);
+    await registerKnown(fresh, b!.sessionId!);
     const restarted = rig.restart({
       runtime: fresh,
       processes: { alive: (pid) => pid === row[0]!.pid, commandLine: (pid) => pids.get(pid), terminate: (pid) => terminated.push(pid) },
@@ -144,8 +146,6 @@ describe('persistence and restart', () => {
     ]);
     expect(terminated, 'only the live process that names the session is ended').toEqual([row[0]!.pid]);
     expect(rig.inbox.list({ kinds: ['approval'] })[0], 'the open approval expired').toMatchObject({ state: 'done', resolution: 'expired' });
-    await registerKnown(fresh, a!.sessionId!);
-    await registerKnown(fresh, b!.sessionId!);
     await restarted.send(swarm.swarmId, { message: '/text carry on' }, UI);
     await until(restarted, swarm.swarmId, (s) => s.state === 'done', 'both resumed');
     expect(

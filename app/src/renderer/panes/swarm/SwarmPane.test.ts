@@ -28,7 +28,7 @@ const results: SwarmResults = {
   swarmId: 's1',
   agents: [
     { name: 'impl', state: 'done', text: '<b>Added</b> the checks', branch: 'agide/swarm-s1/impl', commits: [{ sha: 'a', subject: 'Add checks' }], numstat: [{ path: 'src/a.ts', added: 10, removed: 2 }], outsideOwns: ['README.md'], overlapsWith: ['tests'], editedInputs: false },
-    { name: 'tests', state: 'failed', reason: 'agent-budget', commits: [], numstat: [], outsideOwns: [], overlapsWith: [], editedInputs: true, conflict: 'a.ts' },
+    { name: 'tests', state: 'failed', reason: 'agent-budget', commits: [], numstat: [], outsideOwns: [], overlapsWith: [], editedInputs: true, conflict: 'a.ts', collectError: 'git took too long' },
     { name: 'review', state: 'queued', commits: [], numstat: [], outsideOwns: [], overlapsWith: [], editedInputs: false },
   ],
 };
@@ -146,6 +146,7 @@ describe('SwarmPane', () => {
     expect(cards[0]!.textContent, 'files and branch').toContain('1 file, +10 −2');
     expect(cards[0]!.textContent, 'outside owns warning').toContain('Changed files outside its owned paths: README.md');
     expect(cards[1]!.textContent, 'conflict and edit warnings').toContain('Merge conflict: a.ts');
+    expect(cards[1]!.textContent, 'changes that could not be read').toContain('Changesunknown');
     expect(cards[1]!.textContent, 'reason').toContain('the agent spent its budget');
   });
 

@@ -206,8 +206,10 @@ export function resultWarnings(result: {
   readonly overlapsWith: readonly string[];
   readonly editedInputs: boolean;
   readonly conflict?: string | undefined;
+  readonly collectError?: string | undefined;
 }): string[] {
   const warnings: string[] = [];
+  if (result.collectError !== undefined) warnings.push(`The changes of this agent could not be read: ${result.collectError}`);
   if (result.outsideOwns.length > 0) warnings.push(`Changed files outside its owned paths: ${toUnique(result.outsideOwns).join(', ')}`);
   if (result.overlapsWith.length > 0) warnings.push(`Changed files that ${toUnique(result.overlapsWith).join(', ')} also changed`);
   if (result.editedInputs) warnings.push('You edited a tool input of this agent; the agent was not told');

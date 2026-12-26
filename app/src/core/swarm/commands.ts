@@ -65,7 +65,7 @@ export const SWARM_COMMANDS: Readonly<Record<SwarmCommandId, SwarmCommandMeta>> 
   swarm_send: {
     title: 'Send a message to a swarm',
     description:
-      'Sends a message to one agent of a swarm you started; it waits for the running turn unless now is true, and resumes an agent whose process ended. Without agent it resumes the whole paused swarm with the message (default "Continue where you stopped.").',
+      'Sends a message to one agent of a swarm you started; it waits for the running turn unless now is true, and resumes an agent whose process ended. In a paused swarm the message waits until the swarm resumes. Without agent it resumes the whole paused swarm with the message (default "Continue where you stopped.").',
     ui: {},
     mcp: true,
   },
@@ -84,7 +84,7 @@ export const SWARM_COMMANDS: Readonly<Record<SwarmCommandId, SwarmCommandMeta>> 
   swarm_results: {
     title: 'Swarm results',
     description:
-      'Returns per agent its outcome, its final text as untrusted data, branch, worktree path, commits, changed files with line counts and the warnings outsideOwns, overlapsWith, editedInputs and conflict. The patch text only with patch: true, capped at 100 KB.',
+      'Returns per agent its outcome, its final text as untrusted data, branch, worktree path, commits, changed files with line counts and the warnings outsideOwns, overlapsWith, editedInputs, conflict and collectError (the app could not read the changes of the agent). The patch text only with patch: true, capped at 100 KB.',
     ui: {},
     mcp: true,
   },

@@ -32,13 +32,20 @@ export function previewTaskStart(input: PreviewInput): TaskPreview {
   if (source.kind === 'pull-request') {
     commands.push(`gh pr view ${source.number} --repo=${source.owner}/${source.repo} --json number,title,url,state,author,headRefName,baseRefName,isCrossRepository,headRepositoryOwner,body,files`);
     if (repo !== undefined) {
-      commands.push(`git -C ${repo} fetch ${remote} pull/${source.number}/head`, `git -C ${repo} worktree add -b agide/pr-${source.number} -- ${input.worktreeDir} FETCH_HEAD`);
+      commands.push(
+        `git -C ${repo} fetch --quiet --no-write-fetch-head --no-tags --refmap= -- ${remote} +refs/pull/${source.number}/head:refs/agide/start/<folder id>`,
+        `git -C ${repo} branch -- agide/pr-${source.number} <commit id>`,
+        `git -C ${repo} update-ref -d refs/agide/start/<folder id>`,
+        `git -C ${repo} worktree add --quiet -- ${input.worktreeDir} agide/pr-${source.number}`,
+      );
     }
   } else if (repo !== undefined) {
     const base = input.base ?? 'origin/HEAD';
+    const branch = `agide/${slugOf(sourceTitle(source)) || 'task'}-<folder id>`;
     commands.push(
-      `git -C ${repo} fetch ${remote}`,
-      `git -C ${repo} worktree add -b agide/${slugOf(sourceTitle(source)) || 'task'}-<folder id> -- ${input.worktreeDir} ${base}`,
+      `git -C ${repo} fetch --quiet --no-write-fetch-head -- ${remote}`,
+      `git -C ${repo} branch -- ${branch} <commit id of ${base}>`,
+      `git -C ${repo} worktree add --quiet -- ${input.worktreeDir} ${branch}`,
     );
   }
   const prompt = composePrompt({

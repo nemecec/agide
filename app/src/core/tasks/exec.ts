@@ -3,6 +3,7 @@ import { hostTools } from '../isolation/hostTools';
 export interface ExecOptions {
   readonly env: NodeJS.ProcessEnv;
   readonly timeoutMs: number;
+  readonly maxBuffer?: number;
   /** How stdout is decoded; `latin1` keeps every byte, for output that is written back unchanged. Default `utf8`. */
   readonly encoding?: 'utf8' | 'latin1';
 }
@@ -23,15 +24,16 @@ export class ExecError extends Error {
     this.name = 'ExecError';
   }
 
-  /** The first non-empty line of stderr, or the message. */
+  /** The first line of stderr that is not a warning or a hint, else its first non-empty line, or the message. */
   get firstLine(): string {
-    return this.stderr.split('\n').find((line) => line.trim() !== '')?.trim() ?? this.message;
+    const lines = this.stderr.split('\n').map((line) => line.trim()).filter((line) => line !== '');
+    return lines.find((line) => !/^(?:warning|hint):/i.test(line)) ?? lines[0] ?? this.message;
   }
 }
 
-export const execFileNoShell: Exec = (file, args, { env, timeoutMs, encoding = 'utf8' }) =>
+export const execFileNoShell: Exec = (file, args, { env, timeoutMs, encoding = 'utf8', maxBuffer = 8 * 1024 * 1024 }) =>
   new Promise((resolve, reject) => {
-    hostTools().execFile(file, args, { env, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, encoding }, (error, stdout, stderr) => {
+    hostTools().execFile(file, args, { env, timeout: timeoutMs, maxBuffer, encoding }, (error, stdout, stderr) => {
       if (error) reject(new ExecError(error.message, String(stderr)));
       else resolve({ stdout: String(stdout) });
     });

@@ -137,6 +137,8 @@ export interface AgentResult {
   readonly overlapsWith: readonly string[];
   readonly editedInputs: boolean;
   readonly conflict?: string;
+  /** Why the commits, the changed files and the patch are missing: the app could not read them. */
+  readonly collectError?: string;
   /** Only with `patch: true`, capped at 100 KB. */
   readonly patch?: string;
 }

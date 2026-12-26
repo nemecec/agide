@@ -5,6 +5,7 @@ const input = (overrides: Partial<LiveCountInput>): LiveCountInput => ({
   appStarted: [],
   isSwarmAgent: () => false,
   taskStartSessions: [],
+  reservedTaskStarts: 0,
   statusOf: () => 'running',
   ...overrides,
 });
@@ -35,7 +36,11 @@ describe('countOtherLive', () => {
     expect(countOtherLive(input({ taskStartSessions: ['live', 'waiting', 'gone', 'unknown'], statusOf: (id) => statuses[id] })), 'running and waiting sessions hold a slot').toBe(2);
   });
 
-  it('adds both kinds', () => {
-    expect(countOtherLive(input({ appStarted: [{ sessionId: 'a', origin: 'app-started' }], taskStartSessions: ['t'] })), 'one of each').toBe(2);
+  it('counts a task start whose session is not on the list yet', () => {
+    expect(countOtherLive(input({ reservedTaskStarts: 1 })), 'the start holds its slot from the check on').toBe(1);
+  });
+
+  it('adds every kind', () => {
+    expect(countOtherLive(input({ appStarted: [{ sessionId: 'a', origin: 'app-started' }], taskStartSessions: ['t'], reservedTaskStarts: 1 })), 'one of each').toBe(3);
   });
 });
