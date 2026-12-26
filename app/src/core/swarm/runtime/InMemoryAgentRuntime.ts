@@ -1,6 +1,8 @@
+import { existsSync } from 'node:fs';
+import { resolve as resolvePath } from 'node:path';
 import type { Unsubscribe } from '../../events/EventBus';
 import type { SessionId } from '../../session/types';
-import { FAKE_COST_PER_MESSAGE_USD, parseFakeSteps, type FakeStep } from './fakeScript';
+import { FAKE_COST_PER_MESSAGE_USD, FAKE_UNTIL_POLL_MS, parseFakeSteps, type FakeStep } from './fakeScript';
 import { RuntimeError, type AgentLaunchSpec, type AgentRuntime, type PermissionAnswer, type RuntimeEvent, type TurnResult } from './types';
 
 interface Waiter {
@@ -259,6 +261,11 @@ export class InMemoryAgentRuntime implements AgentRuntime {
         case 'sleep':
           await this.sleep(proc, step.ms);
           break;
+        case 'until': {
+          const file = resolvePath(proc.spec.cwd, step.file);
+          while (!proc.aborted && !existsSync(file)) await this.sleep(proc, FAKE_UNTIL_POLL_MS);
+          break;
+        }
         case 'fail':
           this.result(proc, {
             subtype: 'error_during_execution',

@@ -46,7 +46,7 @@ describe('swarm module in the real module graph', () => {
     app!.commands.invoke(id, input, caller) as Promise<{ ok: boolean; value?: any; error?: { code: string; message: string } }>;
   const folder = async (title: string): Promise<string> => ((await invoke('ui_create_folder', { title })) as { value: { id: string } }).value.id;
   const until = async (check: () => boolean, what: string): Promise<void> => {
-    const deadline = Date.now() + 5_000;
+    const deadline = Date.now() + 20_000;
     while (!check()) {
       if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -57,8 +57,8 @@ describe('swarm module in the real module graph', () => {
     app = await startAppModules({ dataDir: dir });
     const started = await invoke('swarm_start', {
       definition: definition([
-        { name: 'a', prompt: '/sleep 5000' },
-        { name: 'b', prompt: '/sleep 5000' },
+        { name: 'a', prompt: '/sleep 600000' },
+        { name: 'b', prompt: '/sleep 600000' },
       ]),
     });
     expect(started, 'the start answers with the swarm').toMatchObject({

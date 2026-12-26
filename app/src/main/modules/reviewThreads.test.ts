@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Caller } from '../../core/commands/types';
 import { EDITOR_LIMITS } from '../../core/editor/limits';
 import { startAppModules, type AppModules } from '../appForTests';
@@ -36,8 +36,12 @@ afterEach(async () => {
   }
 });
 
+/** How long a wait may take: it ends at once when its condition holds, so a loaded machine gets the time it needs. */
+const WAIT_MS = 30_000;
+vi.setConfig({ testTimeout: 4 * WAIT_MS });
+
 async function until<T>(read: () => T | false | undefined, what: string): Promise<T> {
-  const deadline = Date.now() + 15_000;
+  const deadline = Date.now() + WAIT_MS;
   for (;;) {
     const found = read();
     if (found !== false && found !== undefined) return found;
@@ -68,7 +72,8 @@ describe('review_file_text and the thread seams in the real module graph', () =>
     git('add', '-A');
     git('commit', '-q', '-m', 'base');
     app = await startAppModules({ dataDir: dir });
-    const started = await invoke('swarm_start', { definition: { version: 1, goal: 'file text', repository: { path: repo, base: 'main' }, budget: { usdTotal: 2 }, agents: [{ name: 'worker', workspace: 'worktree', prompt: '/sleep 600\n/text done' }] } });
+    const agentEnds = join(taskBase, 'agent-ends');
+    const started = await invoke('swarm_start', { definition: { version: 1, goal: 'file text', repository: { path: repo, base: 'main' }, budget: { usdTotal: 2 }, agents: [{ name: 'worker', workspace: 'worktree', prompt: `/until ${agentEnds}\n/text done` }] } });
     expect(started.ok, 'the swarm started').toBe(true);
     const swarmId = (started.value as { swarmId: string }).swarmId;
     const cwd = await until(() => app!.services.swarm.manager.status(swarmId, ui).agents[0]?.cwd, 'the worktree');
@@ -77,6 +82,7 @@ describe('review_file_text and the thread seams in the real module graph', () =>
     writeFileSync(join(cwd, 'docs', 'notes.md'), '# Notes\n');
     writeFileSync(join(cwd, 'blob.bin'), Buffer.from([0x50, 0x4b, 0x00, 0x03]));
     writeFileSync(join(cwd, 'big.txt'), `${'a'.repeat(EDITOR_LIMITS.reviewMaxBytes)}\n`);
+    writeFileSync(agentEnds, '');
     const { store } = app.services.review;
     const unit = await until(() => store.list({ swarmId })[0], 'the capture at the end of the agent');
     await until(() => (['awaiting_human', 'accepted'].includes(store.get(unit.id)!.state) ? true : undefined), 'the pipeline');

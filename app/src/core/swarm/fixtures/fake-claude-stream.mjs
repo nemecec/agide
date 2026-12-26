@@ -8,9 +8,10 @@
 // - Writes nothing before the first user message (P33); each user message is one turn that starts with
 //   system/init carrying the requested --permission-mode (manual reads as default, P30), or $FAKE_CLAUDE_MODE.
 // - User messages are read in the step language of src/core/swarm/runtime/fakeScript.ts:
-//   /text <words>, /tool <name> <json>, /cost <usd>, /sleep <ms>, /fail <terminal reason>, /exit <code>,
+//   /text <words>, /tool <name> <json>, /cost <usd>, /sleep <ms>, /until <file>, /fail <terminal reason>, /exit <code>,
 //   /write <file> <text>, /report <json> and /background <json list>. A message without steps gets the reply
 //   "echo: <message>".
+// - /until <file> also ends when the parent process is gone: nobody is left to create the file.
 // - /report <json> calls the tool report_review of the app MCP server named by --mcp-config (a file path or JSON) or
 //   $FAKE_CLAUDE_MCP_CONFIG, shows the call and its result in the stream like the CLI does, and adds the tool
 //   name mcp__app__report_review to the tools of system/init. A server that is not listed answers the call with an error result.
@@ -35,7 +36,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { endWithParent, spawnStandIn } from './standIn.mjs';
+import { endWithParent, processRuns, spawnStandIn } from './standIn.mjs';
 
 const args = process.argv.slice(2);
 const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
@@ -51,6 +52,8 @@ const alias = flag('--model') ?? 'default';
 const model = ['haiku', 'sonnet', 'opus', 'fable'].includes(alias) ? `claude-${alias}-5-5` : alias === 'default' ? 'claude-opus-5-5' : alias;
 const maxBudget = flag('--max-budget-usd') === undefined ? Infinity : Number(flag('--max-budget-usd'));
 const COST_PER_MESSAGE = 0.001;
+const UNTIL_POLL_MS = 10;
+const parentPid = process.ppid;
 
 if (process.env.FAKE_CLAUDE_RECORD) {
   appendFileSync(
@@ -92,7 +95,7 @@ if (resumed && !existsSync(marker)) {
 writeFileSync(marker, '');
 
 if (stubborn) process.on('SIGTERM', () => undefined);
-if (ignoreStdinClose) endWithParent(process.ppid);
+if (ignoreStdinClose) endWithParent(parentPid);
 if (process.env.FAKE_CLAUDE_CHILD_PID_FILE) {
   const child = spawnStandIn({ parentPid: Number(process.env.FAKE_CLAUDE_CHILD_WATCH_PID ?? process.pid) });
   writeFileSync(process.env.FAKE_CLAUDE_CHILD_PID_FILE, String(child.pid));
@@ -131,6 +134,7 @@ function parseSteps(text) {
       });
     else if (name === 'cost') steps.push({ kind: 'cost', usd: Number(rest) });
     else if (name === 'sleep') steps.push({ kind: 'sleep', ms: Number(rest) });
+    else if (name === 'until') steps.push({ kind: 'until', file: rest });
     else if (name === 'fail') steps.push({ kind: 'fail', reason: rest || 'api_error' });
     else if (name === 'exit') steps.push({ kind: 'exit', code: Number(rest || '0') });
     else if (name === 'write') steps.push({ kind: 'write', file: head, text: tail });
@@ -410,6 +414,9 @@ async function turn(text) {
       costSet = step.usd;
     } else if (step.kind === 'sleep') {
       await wait(step.ms);
+    } else if (step.kind === 'until') {
+      const file = resolve(process.cwd(), step.file);
+      while (!state.aborted && !existsSync(file) && processRuns(parentPid)) await wait(UNTIL_POLL_MS);
     } else if (step.kind === 'fail') {
       if (costSet !== undefined) costUsd = costSet;
       result({

@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import type { AgentLaunchSpec, AgentRuntime, RuntimeEvent } from './types';
 
 /** What the contract suite gets per test: a runtime and a working directory for its agents. */
@@ -178,6 +181,36 @@ export function describeAgentRuntimeContract(name: string, setup: () => Promise<
         [true, undefined],
         [false, 'steered'],
       ]);
+    });
+
+    /** A file in a directory of its own that does not exist yet. */
+    const fileToCome = (): string => {
+      const dir = mkdtempSync(join(tmpdir(), 'runtime-contract-'));
+      onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+      return join(dir, 'go on');
+    };
+
+    it('holds a turn at an until step for as long as the file is missing, and goes on once it exists', async () => {
+      const file = fileToCome();
+      const spec = contractSpec(harness, `/until ${file}\n/text went on`);
+      await harness.runtime.launch(spec);
+      await waitFor(spec.sessionId, 'init');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect([harness.runtime.isBusy(spec.sessionId), of(spec.sessionId, 'result')], 'the turn waits for the file').toEqual([true, []]);
+      writeFileSync(file, '');
+      const [result] = await waitFor(spec.sessionId, 'result');
+      expect(result?.result, 'the steps after the wait ran').toMatchObject({ subtype: 'success', text: 'went on', interrupted: false });
+    });
+
+    it('ends the wait of an until step at an interrupt, and the next message runs', async () => {
+      const spec = contractSpec(harness, `/until ${fileToCome()}\n/text never`);
+      await harness.runtime.launch(spec);
+      await waitFor(spec.sessionId, 'init');
+      await harness.runtime.interrupt(spec.sessionId);
+      expect(of(spec.sessionId, 'result')[0]?.result, 'interrupted result').toMatchObject({ isError: true, interrupted: true, terminalReason: 'aborted_streaming' });
+      harness.runtime.send(spec.sessionId, '/text the next turn');
+      const results = await waitFor(spec.sessionId, 'result', 2);
+      expect(results[1]?.result.text, 'the next message runs').toBe('the next turn');
     });
 
     it('ends the process after the running turn when asked to end', async () => {

@@ -74,6 +74,21 @@ describe('a stand-in that its parent leaves behind', () => {
     parent.kill('SIGKILL');
     await eventually(() => !processRuns(childPid), 'the fake CLI ends after its parent was killed');
   });
+
+  it('is a fake CLI that waits for a file, and ends within a bound after its parent is killed with SIGKILL', async () => {
+    const { parent, childPid } = await startParent((dir, pidFile) =>
+      [
+        `import { spawn } from 'node:child_process';`,
+        `const env = { ...process.env, FAKE_CLAUDE_STATE: ${JSON.stringify(join(dir, 'state'))} };`,
+        `const fake = spawn(process.execPath, [${JSON.stringify(FAKE_CLAUDE_STREAM)}, '--session-id', ${JSON.stringify(randomUUID())}], { env, stdio: ['pipe', 'pipe', 'ignore'] });`,
+        `fake.stdin.write(JSON.stringify({ type: 'user', message: { content: ${JSON.stringify(`/until ${join(dir, 'never')}`)} } }) + '\\n');`,
+        `fake.stdout.once('data', () => writeFileSync(${JSON.stringify(pidFile)}, String(fake.pid)));`,
+      ].join('\n'),
+    );
+    expect(processRuns(childPid), 'the fake CLI waits while its parent runs').toBe(true);
+    parent.kill('SIGKILL');
+    await eventually(() => !processRuns(childPid), 'the fake CLI ends after its parent was killed');
+  });
 });
 
 describe('a test of the stream harness that fails or times out', () => {

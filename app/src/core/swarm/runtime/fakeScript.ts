@@ -9,6 +9,7 @@
  * | `/tool <name> <json input>` | a `can_use_tool` request; the turn waits for the answer |
  * | `/cost <usd>` | sets the cumulative cost the next result reports |
  * | `/sleep <ms>` | waits; an interrupt ends the wait |
+ * | `/until <file>` | waits until the file exists, so a test decides when the agent goes on; an interrupt ends the wait. A relative path starts at the working directory |
  * | `/fail <terminal reason>` | ends the turn with an error result |
  * | `/exit <code>` | the process exits without a result |
  * | `/write <file> <text>` | writes a file in the working directory (the CLI fake only) |
@@ -18,6 +19,7 @@ export type FakeStep =
   | { readonly kind: 'tool'; readonly name: string; readonly input: Record<string, unknown> }
   | { readonly kind: 'cost'; readonly usd: number }
   | { readonly kind: 'sleep'; readonly ms: number }
+  | { readonly kind: 'until'; readonly file: string }
   | { readonly kind: 'fail'; readonly reason: string }
   | { readonly kind: 'exit'; readonly code: number }
   | { readonly kind: 'write'; readonly file: string; readonly text: string };
@@ -45,6 +47,9 @@ export function parseFakeSteps(message: string): FakeStep[] {
       case 'sleep':
         steps.push({ kind: 'sleep', ms: Number(rest) });
         break;
+      case 'until':
+        steps.push({ kind: 'until', file: rest });
+        break;
       case 'fail':
         steps.push({ kind: 'fail', reason: rest || 'api_error' });
         break;
@@ -61,6 +66,9 @@ export function parseFakeSteps(message: string): FakeStep[] {
   if (steps.length === 0) steps.push({ kind: 'text', text: `echo: ${message}` });
   return steps;
 }
+
+/** Time between two looks at the file of an `/until` step. */
+export const FAKE_UNTIL_POLL_MS = 10;
 
 /** Cost each fake assistant message adds when no `/cost` step sets it. */
 export const FAKE_COST_PER_MESSAGE_USD = 0.001;

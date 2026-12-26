@@ -3,12 +3,13 @@ import { parseFakeSteps } from './fakeScript';
 
 describe('parseFakeSteps', () => {
   it('reads every step of the language, one per line', () => {
-    const steps = parseFakeSteps(['/text all done', '/tool Write {"file_path":"a.txt"}', '/cost 0.25', '/sleep 40', '/fail max_turns', '/write a.txt hello world'].join('\n'));
+    const steps = parseFakeSteps(['/text all done', '/tool Write {"file_path":"a.txt"}', '/cost 0.25', '/sleep 40', '/until /tmp/a file', '/fail max_turns', '/write a.txt hello world'].join('\n'));
     expect(steps, 'one step per line, in order').toEqual([
       { kind: 'text', text: 'all done' },
       { kind: 'tool', name: 'Write', input: { file_path: 'a.txt' } },
       { kind: 'cost', usd: 0.25 },
       { kind: 'sleep', ms: 40 },
+      { kind: 'until', file: '/tmp/a file' },
       { kind: 'fail', reason: 'max_turns' },
       { kind: 'write', file: 'a.txt', text: 'hello world' },
     ]);
