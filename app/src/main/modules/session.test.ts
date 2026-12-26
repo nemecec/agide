@@ -1,7 +1,10 @@
+import * as sessionModule from './session';
+import type { PtySessionService } from '../../core/session/PtySessionService';
+import { hostTools } from '../../core/isolation/hostTools';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Caller } from '../../core/commands/index';
 import { writeFakeSrt } from '../../core/isolation/fakeSrt';
 import type { IsolationStatus } from '../../core/isolation/statusTypes';
@@ -176,4 +179,21 @@ describe('the session module and a directory that holds the data of the app', ()
     expect(await statusWith(join(dir, 'cache')), 'a directory beside the app root').toEqual({ ok: true });
     expect(await statusWith(join(root, 'profiles', 'other')), 'the directory of another profile').toMatchObject({ ok: false, reason: expect.stringMatching(/^An entry of extraWritePaths holds the data of the app/) });
   });
+});
+
+it('restores host tools when session shutdown rejects', async () => {
+  const previous = hostTools();
+  const init = sessionModule.init;
+  let handle: sessionModule.SessionModuleHandle | undefined;
+  const build = vi.spyOn(sessionModule, 'init').mockImplementation(async (...args) => {
+    handle = await init(...args);
+    return handle;
+  });
+  try { app = await startAppModules({ dataDir: dir }); }
+  finally { build.mockRestore(); }
+  const shutdown = vi.spyOn(app.services.sessions as PtySessionService, 'shutdown').mockRejectedValueOnce(new Error('session disposal failed'));
+  try {
+    await expect(handle!.dispose!(), 'shutdown failure reaches caller').rejects.toThrow('session disposal failed');
+    expect(hostTools(), 'host tools are restored').toBe(previous);
+  } finally { shutdown.mockRestore(); }
 });

@@ -1,4 +1,6 @@
-import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, fstatSync, readSync } from 'node:fs';
+import { openRegularFile } from '../profile/fsio';
+import { openTranscript } from '../agents/transcriptFiles';
 import { isContextRecord, splitInjectedSpans } from '../session/injectedText';
 import { SUMMARY_INPUT_MAX_CHARS } from './types';
 
@@ -103,10 +105,9 @@ const render = (entries: readonly SummaryEntry[]): string => entries.map((entry)
  * Reads the first user prompt from the start of the file and the newest entries from its end, as far as they fit.
  * Throws when the file cannot be read; the text is empty for a transcript without a user or assistant message.
  */
-export function readSummaryInput(path: string): SummaryInput {
-  // The path was checked when the request came, but the read comes later, after the profile's queue: an open that does
-  // not wait and a check of what was opened keep a FIFO or a link swapped in meanwhile from blocking the main process.
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+export function readSummaryInput(path: string, root?: string): SummaryInput {
+  const fd = root === undefined ? openRegularFile(path) : openTranscript(path, [root])?.fd;
+  if (fd === undefined) throw new Error('Transcript unavailable.');
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile()) throw new Error('the transcript is not a regular file');

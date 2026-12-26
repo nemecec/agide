@@ -306,6 +306,6 @@ describe('the session module and the registry of agent-writable directories', ()
     const { denyRead, allowRead } = (JSON.parse(readFileSync(settings, 'utf8')) as { filesystem: { denyRead: string[]; allowRead: string[] } }).filesystem;
     expect(denyRead, 'the database file and its journal files').toEqual(expect.arrayContaining([dbPath(), `${dbPath()}-wal`, `${dbPath()}-shm`, `${dbPath()}-journal`]));
     expect(denyRead, 'the databases of every profile below the profiles directory of the app root').toEqual(expect.arrayContaining(['', '-wal', '-shm', '-journal'].map((suffix) => join(profile.root, 'profiles', '*', 'data', `app.db${suffix}`))));
-    expect([denyRead.includes(join(profile.root, 'profiles')), allowRead], 'the profiles directory is denied and only the directory of the profile of the session is read again').toEqual([true, [join(profile.root, 'profiles', profile.id)]]);
+    expect([denyRead.includes(join(profile.root, 'profiles')), allowRead], 'the profiles directory is denied, and only the profile of the session, its own files and its own inbox are read again').toEqual([true, [join(profile.root, 'profiles', profile.id), join(dir, 'sessions', sessionId), join(dir, 'session-events', sessionId)]]);
   });
 });

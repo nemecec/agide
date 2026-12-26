@@ -1,6 +1,8 @@
+import { canonicalHostEntry, srtHostSupported } from '../permissions/hosts';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { CLAUDE_CONFIG_PROTECTED } from '../claudefs/userConfigNames';
 import { claudeTempDir, directoryOf, WILDCARD } from './agentWritable';
 import { refuseAppState, type AppStateInput, type AppStatePaths } from './appState';
 import { contains, realForms } from './hostLaunch';
@@ -8,9 +10,9 @@ import { GUARDED, refuseReplaced, type LaunchDirectory } from './launchDirectori
 import { SRT_PROTECTED } from './protectedPlaces';
 import type { NetworkPolicy } from './types';
 
-export { claudeTempDir };
+export { CLAUDE_CONFIG_PROTECTED, claudeTempDir };
 
-/** Hosts the CLI needs for the API and the sign-in flow. Always allowed. */
+/** Hosts the CLI needs for the API and the sign-in flow. Explicit denials take precedence. */
 export const ANTHROPIC_HOSTS: readonly string[] = ['api.anthropic.com', '*.anthropic.com', 'claude.ai', '*.claude.ai', 'platform.claude.com'];
 
 /** Loopback: the app MCP server. srt sets NO_PROXY for it, so the allowlist entry only documents the intent. */
@@ -71,16 +73,11 @@ export interface SrtSettingsInput {
   readonly profileDirectory?: string;
   /** The lock directory that the profiles of the machine share (`<app root>/coord/`): the session may read none of its files, those of its own profile included. */
   readonly machineLockDirectory?: string;
+  /** The own session files below the shared sessions directory. */
+  readonly sessionDirectory?: string;
   readonly network: NetworkPolicy;
   readonly home?: string;
 }
-
-/**
- * Files and directories of a Claude configuration directory that change what a later, unsandboxed session loads
- * (user settings with hooks, instructions, commands, agents, skills, plugins). A sandboxed session reads them and
- * cannot write them. `.claude.json` stays writable because the CLI keeps its own state there.
- */
-export const CLAUDE_CONFIG_PROTECTED: readonly string[] = ['settings.json', 'settings.local.json', 'CLAUDE.md', 'keybindings.json', 'commands', 'agents', 'skills', 'plugins', 'hooks'];
 
 /** A path and its resolved form, for a denial: Seatbelt matches resolved paths, and a directory under `/tmp` or `/var` is behind a link. */
 function withResolved(path: string): string[] {
@@ -108,7 +105,7 @@ function sharedDirectory(directory: string | undefined): string[] {
 }
 
 /** Every spelling of an absolute path that a denial or an allowance to read may be matched by: as given, resolved, and the native form of the volume. */
-function spellings(path: string): string[] {
+export function spellings(path: string): string[] {
   return [...new Set([resolve(path), ...withResolved(path), ...realForms(path)])];
 }
 
@@ -159,7 +156,7 @@ function escapeRegex(text: string): string {
 }
 
 /** Whether a read denial of the user, a path or a pattern, covers one of the spellings of the directory: it is the directory, lies above it, or matches either. */
-function denies(entry: string, directory: readonly string[]): boolean {
+export function denies(entry: string, directory: readonly string[]): boolean {
   const named = directoryOf(entry);
   if (!WILDCARD.test(named)) return directory.some((form) => contains(named, form));
   if ((named.match(/\*+/g) ?? []).length > MAX_STAR_RUNS) return true;
@@ -177,7 +174,7 @@ function otherProfiles(profilesDirectory: string | undefined, profileDirectory: 
   if (profilesDirectory === undefined || profileDirectory === undefined) return { deny: [], allow: [] };
   const own = spellings(profileDirectory);
   const covered = extraDenyRead.flatMap(spellings).some((entry) => denies(entry, own));
-  return { deny: withResolved(profilesDirectory), allow: covered ? [] : withResolved(profileDirectory) };
+  return { deny: spellings(profilesDirectory), allow: covered ? [] : spellings(profileDirectory) };
 }
 
 /**
@@ -192,7 +189,7 @@ function profileDatabaseFiles(profilesDirectory: string | undefined, database: s
 
 export function srtAllowedDomains(network: NetworkPolicy): string[] {
   const entries = network.mode === 'unrestricted' ? [...DEVELOPMENT_HOSTS] : network.allow.map((entry) => (entry.port === undefined ? entry.host : `${entry.host}:${entry.port}`));
-  return [...new Set([...ANTHROPIC_HOSTS, ...LOOPBACK_HOSTS, ...entries])];
+  return [...new Set([...ANTHROPIC_HOSTS, ...LOOPBACK_HOSTS, ...entries.map(canonicalHostEntry)])];
 }
 
 /** The entry for one path. The app passes a path and never means a pattern by it, so one with a wildcard character in its name (`~/src/[WIP] x`) is marked as literal. */
@@ -262,9 +259,15 @@ export function buildSrtSettings(input: SrtSettingsInput): SrtSettings {
   const inbox = directories.filter(({ what }) => what === GUARDED.inbox).map(({ path }) => path);
   const allowWrite = writeEntries(directories, appState.root, [...inbox, ...(appState.claudeDirectory === undefined ? [] : [appState.claudeDirectory])], input.suspectLink);
   const profiles = otherProfiles(input.profilesDirectory, input.profileDirectory, input.extraDenyRead ?? []);
+  const sessions = [input.sessionDirectory, ...inbox].filter((path): path is string => path !== undefined).map((own) => {
+    const paths = otherProfiles(dirname(own), own, input.extraDenyRead ?? []);
+    // A literal denial inside the profile allowance is reapplied after every allowance on macOS.
+    // A directory pattern preserves the narrower own-session exception, including future siblings.
+    return { ...paths, deny: paths.deny.map((path) => `${asPattern(path.slice(0, -1))}[${path.slice(-1)}]`) };
+  });
   return {
     allowPty: true,
-    network: { allowedDomains: srtAllowedDomains(input.network), deniedDomains: [], allowLocalBinding: true },
+    network: { allowedDomains: srtAllowedDomains(input.network), deniedDomains: input.network.mode === 'allowlist' ? (input.network.deny ?? []).map(canonicalHostEntry).filter((entry) => srtHostSupported(entry, true)) : [], allowLocalBinding: true },
     filesystem: {
       denyRead: [
         ...(input.extraDenyRead ?? []),
@@ -273,9 +276,10 @@ export function buildSrtSettings(input: SrtSettingsInput): SrtSettings {
         ...sharedDirectory(input.machineLockDirectory),
         ...imports,
         ...profiles.deny,
+        ...sessions.flatMap(({ deny }) => deny),
       ],
       // Read after the denials above: the own profile's directory is readable again, while its database files stay denied; none while a denial of the user covers it.
-      allowRead: profiles.allow,
+      allowRead: [...profiles.allow, ...sessions.flatMap(({ allow }) => allow)],
       denyWrite: [...new Set([...protectedPaths.flatMap(withResolved), ...imports]), ...unprotectedDirectories(directories, input.cwd, configDir).flatMap((path) => protectedEntries(path, directories.some((directory) => directory.real.includes(path) && input.suspectLink?.(directory) !== undefined))),
         ...configDirs.flatMap((directory) => ['hooks', 'config'].map((name) => join(directory, '.git', name)).filter(existsSync).map(pathEntry))],
       allowWrite,

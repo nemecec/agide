@@ -11,6 +11,8 @@ import type { SessionInfo } from './types';
  * and spawns it with pipes.
  */
 export interface StreamSpawnRequest {
+  /** Checks cancellation in the same tick as the process spawn. */
+  readonly beforeSpawn?: () => void;
   readonly session: SessionInfo;
   readonly resume: boolean;
   readonly environment: AgentEnvironment;

@@ -210,7 +210,7 @@ function rig(options: { bases?: BaseChecks; reports?: ReportReader; compare?: Ch
     }),
     checkoutRoot: (swarmId, runId) => join(r.root, 'checks', swarmId, runId),
     dataDir,
-    clones: new CheckClones({ root: join(r.root, 'clones'), clone: copyClone, probe: async () => undefined }),
+    clones: new CheckClones({ readPolicy: () => ({ denied: [], writable: [], complete: true }), root: join(r.root, 'clones'), clone: copyClone, probe: async () => undefined }),
     processes: options.processes ?? processes,
     maxConcurrent: () => options.maxConcurrent ?? 1,
     ...(options.ready === undefined ? {} : { ready: options.ready }),
@@ -789,7 +789,7 @@ describe('reading the reports of a run', () => {
       environment: async () => ({ kind: 'ready', environment: { toolCommand: async (launch) => direct(launch) }, profileEnv: { PATH: process.env['PATH'] ?? '/usr/bin:/bin', HOME: tempDir('seam-home') }, enforcesNetwork: true }),
       checkoutRoot: (swarmId, runId) => join(own.repo.root, 'checks', swarmId, runId),
       dataDir: own.dataDir,
-      clones: new CheckClones({ root: join(own.repo.root, 'clones'), clone: copyClone, probe: async () => undefined }),
+      clones: new CheckClones({ readPolicy: () => ({ denied: [], writable: [], complete: true }), root: join(own.repo.root, 'clones'), clone: copyClone, probe: async () => undefined }),
       processes: survivors,
       reports: { read: async (input) => {
         reads.push(input.checkout);

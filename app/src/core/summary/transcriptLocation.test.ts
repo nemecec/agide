@@ -38,3 +38,13 @@ describe('locateTranscript', () => {
     expect(locateTranscript(config, 'linked'), 'a link to a file outside is refused').toBeUndefined();
   });
 });
+
+it('refuses linked projects and accepts a linked Claude directory', () => {
+  const linkedConfig = join(root, 'linked-config');
+  symlinkSync(config, linkedConfig);
+  expect(locateTranscript(linkedConfig, 'abc-123')).toBeDefined();
+  const otherConfig = join(root, 'other-config');
+  mkdirSync(otherConfig);
+  symlinkSync(join(config, 'projects'), join(otherConfig, 'projects'));
+  expect(locateTranscript(otherConfig, 'abc-123')).toBeUndefined();
+});

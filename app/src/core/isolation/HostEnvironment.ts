@@ -26,16 +26,22 @@ import { signalProcess } from './safeSignal';
 export abstract class HostEnvironment implements AgentEnvironment {
   abstract readonly provider: ProviderId;
   readonly paths = { toEnv: (hostPath: string) => hostPath, toHost: (envPath: string): string | undefined => envPath };
-  protected readonly pids = new Map<SessionId, number>();
-  protected readonly sessions = new Set<SessionId>();
-  protected readonly inboxes = new Map<SessionId, string>();
+  protected readonly pids: Map<SessionId, number>;
+  protected readonly sessions: Set<SessionId>;
+  protected readonly inboxes: Map<SessionId, string>;
+  readonly spec: EnvironmentSpec;
 
   constructor(
     readonly id: string,
-    /** The latest spec of the key: a repeated `prepare` replaces it, so a changed profile applies to the next launch. */
-    public spec: EnvironmentSpec,
+    spec: EnvironmentSpec,
     protected readonly files: SessionFiles,
-  ) {}
+    state: HostEnvironmentState,
+  ) {
+    this.spec = immutableSpec(spec);
+    this.pids = state.pids;
+    this.sessions = state.sessions;
+    this.inboxes = state.inboxes;
+  }
 
   abstract ptyCommand(launch: ClaudeLaunch): Promise<PtyCommand>;
   abstract processCommand(launch: ProcessLaunch): Promise<PtyCommand>;
@@ -103,7 +109,41 @@ export abstract class HostEnvironment implements AgentEnvironment {
     this.sessions.delete(sessionId);
   }
 
-  async dispose(): Promise<void> {
-    for (const sessionId of [...this.sessions]) await this.releaseSession(sessionId);
+  dispose(): Promise<void> {
+    return this.releaseAll();
   }
+
+  private async releaseAll(): Promise<void> {
+    const failures: unknown[] = [];
+    for (const sessionId of [...this.sessions]) {
+      try { await this.releaseSession(sessionId); } catch (error) { failures.push(error); }
+    }
+    if (failures.length > 0) throw new AggregateError(failures, 'Could not release session files');
+  }
+}
+
+/** Session bookkeeping shared by the launches of an environment key. */
+export class HostEnvironmentState {
+  readonly pids = new Map<SessionId, number>();
+  readonly sessions = new Set<SessionId>();
+  readonly inboxes = new Map<SessionId, string>();
+}
+
+export function immutableSpec(spec: EnvironmentSpec): EnvironmentSpec {
+  const copy = structuredClone(spec);
+  const freeze = (value: object): void => {
+    for (const child of Object.values(value)) if (child !== null && typeof child === 'object') freeze(child);
+    Object.freeze(value);
+  };
+  freeze(copy);
+  return copy;
+}
+
+const cleanedSessionDirectories = new Set<string>();
+
+/** Removes leftovers before the first launch that uses this directory in the app process. */
+export function cleanSessionDirectory(root: string): void {
+  if (cleanedSessionDirectories.has(root)) return;
+  new SessionFiles(root).removeAll();
+  cleanedSessionDirectories.add(root);
 }

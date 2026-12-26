@@ -129,6 +129,8 @@ A builder may add folders for its slice: `core/usage` (w-agents), `main/browser/
 
 ### Contracts
 
+The session trust check uses the bounded owned-file reader for the login’s `.claude.json`. An unreadable file supplies no trust answer; the terminal watches for the CLI trust prompt.
+
 Session launch (`core/session/launchContributions.ts`):
 
 - A `LaunchContributor` has an `id` and `contribute(context)`. The session service asks every registered contributor before each spawn, for `create` and for `resume`, after the provider prepared the environment and before `mcp.json` is written. The context names the session, `resume`, the permission mode, the provider id and capabilities, the hook directory and the MCP URL as the CLI inside the environment sees them, a path mapper, and `writeSessionFile(name, content)`, which writes a 0600 session file through the environment and returns its path inside it.
@@ -223,7 +225,7 @@ Session and isolation:
 
 - `ProviderCapabilities.inspectorHook` is optional: `host-executable` (the default) or `unavailable`. The permission contributor adds no `PreToolUse` hook for a provider that says `unavailable`; the container says so, because the hook command names the host's executable. The capability statement of the container says that only the ask rules apply there.
 - `ModeRequest.inspectorAvailable` is false when the inspector script is missing or the provider cannot run it. `resolveSessionMode` refuses `bypassPermissions` then, because the rule that turns asks into denials under bypass lives in the inspector.
-- srt `filesystem.denyWrite` lists `settings.json`, `settings.local.json`, `CLAUDE.md`, `keybindings.json`, `commands`, `agents`, `skills`, `plugins` and `hooks` of the Claude configuration directory, whose directory stays writable for transcripts. `.claude.json` stays writable, because the CLI keeps its state in it; the capability statement says so. Whether srt's own mandatory deny list covers more of these paths is not verified.
+- srt `filesystem.denyWrite` lists `settings.json`, `settings.local.json`, `CLAUDE.md`, `keybindings.json`, `commands`, `agents`, `skills`, `plugins`, `hooks`, `output-styles` and `rules` of the Claude configuration directory (`CLAUDE_CONFIG_PROTECTED`; 0022 says which names stay out and why), whose directory stays writable for transcripts. `.claude.json` stays writable, because the CLI keeps its state in it; the capability statement says so. Whether srt's own mandatory deny list covers more of these paths is not verified.
 - The container run uses `--mount type=bind,src=...,dst=...[,readonly]`; a path with a comma or a line break is refused. The gh configuration directory is mounted read-only.
 - `profile_setup_status.loginDirectory` is `defaultSessionCwd('login-<profile id>')`, outside the app root, because `session_create` refuses a working directory inside it. `ProfilePaths.login` is removed. The setup pane removes the folder it created when the login session cannot start.
 

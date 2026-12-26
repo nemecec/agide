@@ -12,7 +12,7 @@ export interface IsolationProvider {
   readonly capabilities: ProviderCapabilities;
   /** Checks prerequisites (binary present, daemon up, host reachable) without changing anything. */
   check(): Promise<ProviderCheck>;
-  /** Prepares or reuses the environment for a profile or one session. Returns the same environment for the same key. */
+  /** Prepares a fresh environment with an immutable launch spec. Session bookkeeping is shared for the same key. */
   prepare(spec: EnvironmentSpec): Promise<AgentEnvironment>;
 }
 
@@ -68,8 +68,8 @@ export type WorkspaceSpec =
 
 export type NetworkPolicy =
   | { readonly mode: 'unrestricted' }
-  /** Anthropic API and OAuth hosts and the app endpoint are always added by the provider. */
-  | { readonly mode: 'allowlist'; readonly allow: readonly { readonly host: string; readonly port?: number }[] };
+  /** The provider adds the CLI hosts; explicit denials take precedence at its proxy. */
+  | { readonly mode: 'allowlist'; readonly allow: readonly { readonly host: string; readonly port?: number }[]; readonly deny?: readonly string[] };
 
 /**
  * Files the CLI or the app's hook commands read inside the environment: the MCP config, the settings file of
@@ -118,7 +118,7 @@ export interface AgentEnvironment {
   readFile(envPath: string): Promise<Uint8Array>;
   /** Removes the session's files and forgets its process. */
   releaseSession(sessionId: SessionId): Promise<void>;
-  /** Releases every session of the environment. */
+  /** Releases every session of the key, including those of other launches. */
   dispose(): Promise<void>;
 }
 

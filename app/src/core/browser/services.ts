@@ -19,9 +19,9 @@ export const SIGN_IN_HOSTS: readonly string[] = ['id.atlassian.com', 'accounts.g
 
 const endsWith = (host: string, suffix: string) => host === suffix || host.endsWith(`.${suffix}`);
 
-/** The service of a parsed host, case-insensitive; `undefined` for a sign-in host. */
+/** The service of a parsed host, for any case and with or without the DNS root dot; `undefined` for a sign-in host. */
 export function serviceForHost(rawHost: string): ServiceId | undefined {
-  const host = rawHost.toLowerCase();
+  const host = rawHost.toLowerCase().replace(/\.$/, '');
   if (SIGN_IN_HOSTS.includes(host)) return undefined;
   if (host.endsWith('.atlassian.net')) return 'jira';
   if (host === 'github.com') return 'github';

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InMemoryAgentRuntime } from '../runtime/InMemoryAgentRuntime';
 import { RuntimeError, type AgentLaunchSpec } from '../runtime/types';
 import type { SwarmCaller } from '../types';
@@ -10,6 +10,7 @@ const UI: SwarmCaller = { kind: 'ui' };
 let rig: ManagerRig;
 afterEach(async () => {
   await rig?.close();
+  vi.restoreAllMocks();
 });
 
 /** A runtime whose launch waits until the test opens the gate, as a slow provider start does. */
@@ -24,6 +25,49 @@ class GatedRuntime extends InMemoryAgentRuntime {
     this.reached();
     await this.gate;
     await super.launch(spec);
+  }
+}
+
+/** A runtime whose held start is cancelled by the test, as the session service cancels a start when the app quits. */
+class CancelledStartRuntime extends InMemoryAgentRuntime {
+  hold = true;
+  /** The held start has a process that has written nothing yet; ending it fails the start. */
+  silentProcess = false;
+  cancel: () => void = () => undefined;
+  reached: () => void = () => undefined;
+  readonly waiting = new Promise<void>((resolve) => (this.reached = resolve));
+  private readonly cancelled = new Promise<never>((_, reject) => (this.cancel = () => reject(new RuntimeError('spawn', 'session was closed'))));
+
+  private async unlessHeld(spec: AgentLaunchSpec, go: () => Promise<void>): Promise<void> {
+    if (!this.hold) return go();
+    this.held = spec.sessionId;
+    this.reached();
+    await this.cancelled;
+  }
+
+  private held: string | undefined;
+  private readonly silent = (sessionId: string): boolean => this.silentProcess && this.held === sessionId;
+
+  override launch(spec: AgentLaunchSpec): Promise<void> {
+    return this.unlessHeld(spec, () => super.launch(spec));
+  }
+
+  override resume(spec: AgentLaunchSpec): Promise<void> {
+    return this.unlessHeld(spec, () => super.resume(spec));
+  }
+
+  override isLive(sessionId: string): boolean {
+    return this.silent(sessionId) || super.isLive(sessionId);
+  }
+
+  override async interrupt(sessionId: string): Promise<void> {
+    if (!this.silent(sessionId)) await super.interrupt(sessionId);
+  }
+
+  override async stop(sessionId: string): Promise<void> {
+    if (!this.silent(sessionId)) return super.stop(sessionId);
+    this.held = undefined;
+    this.cancel();
   }
 }
 
@@ -122,6 +166,122 @@ describe('a stop during the start of a process', () => {
     expect(runtime.isLive(sessionId), 'no process is left').toBe(false);
     expect(stateOf('a', swarmId)[0], 'the agent can be resumed later').toBe('interrupted');
     await runtime.dispose();
+  });
+});
+
+describe('a quit that cancels the start of an agent', () => {
+  const PAIR = [
+    { name: 'a', prompt: 'one' },
+    { name: 'b', prompt: 'two', dependsOn: ['a'] },
+  ];
+  const agentsOf = (manager: ManagerRig['manager'], swarmId: string) =>
+    manager.status(swarmId, UI).agents.map((agent) => [agent.name, agent.state, agent.reason, agent.interruptedBy, agent.sessionId === undefined ? 'no session' : 'session']);
+  const NEW = (name: string) => [name, 'queued', undefined, undefined, 'no session'];
+
+  /** Closes the app while the start of `a` is held, cancels the start, and gives the swarm as the next app start shows it. */
+  const quit = async (runtime: CancelledStartRuntime, starting: Promise<unknown>) => {
+    await runtime.waiting;
+    const swarmId = rig.manager.list({}, UI)[0]!.id;
+    await rig.manager.shutdown();
+    runtime.cancel();
+    await starting;
+    expect(rig.inbox.list({}).filter((item) => item.kind === 'failure'), 'no failure is reported').toEqual([]);
+    const next = rig.restart();
+    expect(agentsOf(next, swarmId), 'the stored agents are those the quit left').toEqual(agentsOf(rig.manager, swarmId));
+    return { next, swarmId, status: next.status(swarmId, UI) };
+  };
+
+  for (const failurePolicy of ['stop-dependents', 'stop-swarm', 'continue'] as const) {
+    it(`leaves a new agent and the one that depends on it queued without a session under ${failurePolicy}, and both run after a resume`, async () => {
+      const runtime = new CancelledStartRuntime();
+      rig = createRig({ overrides: { runtime } });
+      const { next, swarmId, status } = await quit(runtime, rig.manager.start({ definition: scratchSwarm(PAIR, { failurePolicy }) }, UI));
+      expect(status.state, 'the swarm waits for its resume').toBe('paused');
+      expect(agentsOf(next, swarmId), 'both agents wait for their first start').toEqual([NEW('a'), NEW('b')]);
+      expect(rig.manager.status(swarmId, UI).agents[0]!.spend.reservedUsd, 'the reservation is released').toBe(0);
+      runtime.hold = false;
+      await next.send(swarmId, {}, UI);
+      await vi.waitFor(() => expect(next.status(swarmId, UI).state, 'the resumed swarm ends').toBe('done'));
+      expect(runtime.launches.map((spec) => spec.firstMessage.split('\n')[0]), 'each agent starts with its own prompt').toEqual(['one', 'two']);
+    });
+  }
+
+  it('leaves an agent that ran before interrupted by the quit, with its session', async () => {
+    const runtime = new CancelledStartRuntime();
+    runtime.hold = false;
+    rig = createRig({ overrides: { runtime } });
+    const swarm = await rig.manager.start({ definition: scratchSwarm(PAIR, { failurePolicy: 'stop-swarm' }) }, UI);
+    await vi.waitFor(() => expect(rig.manager.status(swarm.swarmId, UI).state, 'the first run ends').toBe('done'));
+    const session = rig.manager.status(swarm.swarmId, UI).agents[0]!.sessionId;
+    runtime.hold = true;
+    const { status } = await quit(runtime, rig.manager.send(swarm.swarmId, { agent: 'a', message: 'more' }, UI));
+    expect(status.state, 'the swarm waits for its resume').toBe('paused');
+    expect(status.agents[0], 'the agent resumes its session later').toMatchObject({ state: 'interrupted', interruptedBy: 'quit', sessionId: session });
+    expect(status.agents[1]!.state, 'the finished agent stays finished').toBe('done');
+  });
+
+  it('leaves a new agent queued without a session when its process had written nothing', async () => {
+    const runtime = new CancelledStartRuntime();
+    runtime.silentProcess = true;
+    rig = createRig({ overrides: { runtime } });
+    const { next, swarmId, status } = await quit(runtime, rig.manager.start({ definition: scratchSwarm([PAIR[0]!]) }, UI));
+    expect(status.state, 'the swarm waits for its resume').toBe('paused');
+    expect(agentsOf(next, swarmId), 'the agent waits for its first start').toEqual([NEW('a')]);
+  });
+
+  for (const ran of [false, true]) {
+    it(`leaves ${ran ? 'an agent that ran before interrupted' : 'a new agent queued'} when the app closes before the runtime is asked`, async () => {
+      const runtime = new CancelledStartRuntime();
+      runtime.hold = false;
+      rig = createRig({ overrides: { runtime } });
+      const definition = scratchSwarm([PAIR[0]!]);
+      const swarm = ran ? await rig.manager.start({ definition }, UI) : undefined;
+      if (swarm !== undefined) await vi.waitFor(() => expect(rig.manager.status(swarm.swarmId, UI).state, 'the first run ends').toBe('done'));
+      const launches = runtime.launches.length;
+      let closing: Promise<void> | undefined;
+      // The state change comes before the workspace of the agent is prepared.
+      rig.manager.subscribe((event) => {
+        if (event.type === 'swarm.agent_changed' && event.state === 'running') closing ??= rig.manager.shutdown();
+      });
+      await (swarm === undefined ? rig.manager.start({ definition }, UI) : rig.manager.send(swarm.swarmId, { agent: 'a', message: 'more' }, UI));
+      await closing;
+      expect(runtime.launches, 'no process starts').toHaveLength(launches);
+      const agent = rig.restart().status(rig.manager.list({}, UI)[0]!.id, UI).agents[0]!;
+      expect([agent.state, agent.interruptedBy, agent.sessionId !== undefined], 'the stored agent').toEqual(ran ? ['interrupted', 'quit', true] : ['queued', undefined, false]);
+    });
+  }
+
+  it('keeps an agent stopped that the user stopped before the quit cancelled its start', async () => {
+    const runtime = new CancelledStartRuntime();
+    rig = createRig({ overrides: { runtime } });
+    const starting = rig.manager.start({ definition: scratchSwarm(PAIR, { failurePolicy: 'continue' }) }, UI);
+    await runtime.waiting;
+    const stopping = rig.manager.stop(rig.manager.list({}, UI)[0]!.id, { agent: 'a' }, UI);
+    const { status } = await quit(runtime, Promise.all([starting, stopping]));
+    expect([status.agents[0]!.state, status.agents[0]!.reason], 'the stop held').toEqual(['stopped', 'user']);
+  });
+});
+
+describe('a warning whose cause comes back', () => {
+  it('is listed once, however often the swarm ends', async () => {
+    rig = createRig();
+    const { workspaces } = rig;
+    // A readonly agent without a repository on disk: its directory is a plain one and each collection finds a change.
+    vi.spyOn(workspaces, 'resolveRepository').mockResolvedValue({ root: rig.root, commit: 'c'.repeat(40) });
+    vi.spyOn(workspaces, 'trackedFiles').mockResolvedValue([]);
+    vi.spyOn(workspaces, 'prepare').mockResolvedValue({ kind: 'readonly', cwd: rig.root, base: 'c'.repeat(40), inputsDir: rig.root, conflicts: [] });
+    const collect = vi.spyOn(workspaces, 'collect').mockResolvedValue({ patch: '', patchFile: '', commits: [], numstat: [{ path: 'a.txt', added: 1, removed: 0 }] } as unknown as Awaited<ReturnType<typeof workspaces.collect>>);
+    vi.spyOn(workspaces, 'removeReadonly').mockRejectedValue(new Error('the directory is in use'));
+    const definition = { ...scratchSwarm([{ name: 'look', prompt: 'one', workspace: 'readonly' }]), repository: { path: rig.root } };
+    const { swarmId } = await rig.manager.start({ definition }, UI);
+    for (const ends of [1, 2, 3]) {
+      if (ends > 1) await rig.manager.send(swarmId, { agent: 'look', message: 'again' }, UI);
+      await vi.waitFor(() => expect(collect, 'the work of the agent is collected at each end').toHaveBeenCalledTimes(ends));
+      await vi.waitFor(() => expect(rig.manager.status(swarmId, UI).state, 'the swarm ends').toBe('done'));
+    }
+    const warnings = rig.manager.status(swarmId, UI).warnings.filter((warning) => warning.includes('changed files in a readonly workspace'));
+    expect(warnings, 'the warnings about the change').toHaveLength(1);
+    expect(rig.restart().status(swarmId, UI).warnings, 'the stored warnings are the shown ones').toEqual(rig.manager.status(swarmId, UI).warnings);
   });
 });
 

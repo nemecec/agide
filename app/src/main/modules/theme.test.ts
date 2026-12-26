@@ -125,6 +125,6 @@ describe('theme commands', () => {
     const chosen = await call('theme_import', { data: bytes.toString('base64'), fileName: 'p.vsix', themeLabel: 'B', dryRun: true });
     expect(chosen.value.theme, 'chosen theme with the license of the package').toMatchObject({ name: 'B', kind: 'light', license: { spdx: 'MIT' } });
     expect((await call('theme_import', { path: join(dir, 'notes.txt') })).error?.code, 'extension check').toBe('invalid_input');
-    expect((await call('theme_import', { path: join(dir, 'missing.json') })).error?.code, 'missing file').toBe('not_found');
+    expect((await call('theme_import', { path: join(dir, 'missing.json') })).error?.code, 'a missing file reads like a refused one').toBe('invalid_input');
   });
 });

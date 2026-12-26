@@ -47,6 +47,15 @@ describe('FileSetupStateStore', () => {
     expect(new FileSetupStateStore(path).read(), 'a new store reads both').toEqual({ seededAt, copy });
   });
 
+  it('keeps the id of the setup folder beside the other keys and reads it back from a new store', () => {
+    const path = fresh();
+    const store = new FileSetupStateStore(path);
+    store.update({ folderId: 'node-1' });
+    store.update({ seededAt });
+    expect(JSON.parse(readFileSync(path, 'utf8')), 'both keys in the file').toEqual({ schema: 1, seededAt, folderId: 'node-1' });
+    expect(new FileSetupStateStore(path).read(), 'a new store reads both').toEqual({ seededAt, folderId: 'node-1' });
+  });
+
   it('drops keys it does not know when it reads', () => {
     const path = fresh();
     mkdirSync(join(path, '..'), { recursive: true });
@@ -61,6 +70,7 @@ describe('FileSetupStateStore', () => {
     ['a schema that is not a number', JSON.stringify({ schema: '2', seededAt })],
     ['a marker that is not a time', JSON.stringify({ schema: 1, seededAt: 'yesterday' })],
     ['a copy record with a relative source', JSON.stringify({ schema: 1, copy: { appliedAt: copy.appliedAt, source: 'rel/path' } })],
+    ['a folder id that is not text', JSON.stringify({ schema: 1, seededAt, folderId: 7 })],
     ['an array', '[]'],
   ])('reads %s as empty and leaves the file as it is until the next write', (_name, text) => {
     const path = fresh();

@@ -91,7 +91,7 @@ function pick(request: ImportRequest): Picked | ImportOutcome {
   try {
     pkg = readVsix(request.bytes);
   } catch (error) {
-    if (error instanceof ZipError) return failure('invalid_json', '', `The package cannot be read: ${error.message}.`, 'Use a .vsix of a VS Code colour theme.');
+    if (error instanceof ZipError) return failure('invalid_json', '', 'The package cannot be read.', 'Use a .vsix of a VS Code colour theme.');
     throw error;
   }
   if (pkg.themes.length === 0) return failure('missing_field', '/contributes/themes', 'The package contributes no colour theme.', 'Use an extension that lists `contributes.themes`.');
@@ -131,8 +131,8 @@ export function importVsCodeTheme(request: ImportRequest): ImportOutcome {
   let file: unknown;
   try {
     file = parseJsonc(picked.text);
-  } catch (error) {
-    return failure('invalid_json', '', 'The theme file is not valid JSON.', error instanceof Error ? error.message : String(error));
+  } catch {
+    return failure('invalid_json', '', 'The theme file is not valid JSON.', 'Use a valid JSON or JSONC theme file.');
   }
   const mapped = mapVsCodeTheme({ file, uiTheme: picked.uiTheme });
   if (!mapped.ok) return { ok: false, issues: mapped.issues };

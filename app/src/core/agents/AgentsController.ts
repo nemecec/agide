@@ -7,6 +7,8 @@ import { StreamNormaliser } from './normalise/streamAdapter';
 import type { AgentFact, AgentOutcome, AgentRecord, AgentStore } from './types';
 
 export interface AgentsControllerDeps {
+  /** The directories that may hold the transcripts of a session. */
+  readonly transcriptRoots?: (sessionId: SessionId) => readonly string[];
   readonly store: AgentStore;
   readonly usage: UsageEngine;
   readonly now: () => number;
@@ -153,7 +155,7 @@ export class AgentsController {
   private watcher(sessionId: SessionId): SessionWatcher {
     let watcher = this.watchers.get(sessionId);
     if (!watcher) {
-      watcher = new SessionWatcher({ sessionId, eventsDir: this.deps.eventsDirOf(sessionId), now: this.deps.now, onFacts: (facts) => this.apply(facts) });
+      watcher = new SessionWatcher({ transcriptRoots: this.deps.transcriptRoots && (() => this.deps.transcriptRoots!(sessionId)), sessionId, eventsDir: this.deps.eventsDirOf(sessionId), now: this.deps.now, onFacts: (facts) => this.apply(facts) });
       const transcript = this.transcripts.get(sessionId);
       if (transcript !== undefined) watcher.setTranscript(transcript);
       this.watchers.set(sessionId, watcher);
@@ -184,7 +186,7 @@ export class AgentsController {
 
   private checkOutcome(fact: AgentFact): AgentFact {
     if (fact.kind !== 'ended' || fact.basis !== 'derived' || fact.outcome !== 'completed' || fact.transcriptPath === undefined) return fact;
-    const outcome = (this.deps.outcomeOf ?? outcomeOfAgentTranscript)(fact.transcriptPath);
+    const outcome = this.deps.outcomeOf ? this.deps.outcomeOf(fact.transcriptPath) : outcomeOfAgentTranscript(fact.transcriptPath, this.deps.transcriptRoots?.(fact.ref.sessionId));
     return outcome === 'completed' ? fact : { ...fact, outcome };
   }
 

@@ -6,6 +6,8 @@ import { AgentWritableRegistry, type AgentWritableMemory } from './agentWritable
 import type { AppStateInput } from './appState';
 import { caseInsensitiveVolume } from './caseProbe';
 import { ContainerProvider } from './ContainerProvider';
+import * as safeSignal from './safeSignal';
+import { LocalProvider } from './LocalProvider';
 import { HostTools } from './hostTools';
 import { srtToolEnvironment, SrtProvider } from './SrtProvider';
 import type { SrtSettings, SrtWriteEntry } from './srtSettings';
@@ -455,4 +457,112 @@ describe('a directory with a wildcard character in its name', () => {
     const tool = settingsOf((await launchTool('srtToolEnvironment', { cwd: project, writeDirs: [join(base, 'tmp')] })).command);
     expect(tool.filesystem.allowWrite, 'a check').toEqual([{ path: project, literal: true }, join(base, 'tmp')]);
   });
+});
+
+
+describe('interleaved launches of a profile', () => {
+  for (const name of ['local', 'srt', 'container'] as const) {
+    it(`${name} keeps the launch inputs across an await`, async () => {
+      const provider = name === 'local'
+        ? new LocalProvider({ sessionFilesDir: join(profile, 'data', 'sessions'), claudeBinary: join(trusted, 'claude'), hostTools: toolsOver() })
+        : providerOf(name);
+      const makeSpec = (label: string, port: number) => ({
+        key: { profileId: 'p1' },
+        profile: { claudeConfigDir: join(profile, 'claude'), env: { LAUNCH_LABEL: label }, extraEnv: { EXTRA_LABEL: label }, toolFiles: [] },
+        workspace: { mode: 'bind' as const, hostPath: join(base, label) },
+        network: { mode: 'allowlist' as const, allow: [{ host: `${label}.example.test` }] },
+        appEndpoint: { port },
+      });
+      const a = makeSpec('alpha', 1234);
+      const b = makeSpec('beta', 5678);
+      mkdirSync(a.workspace.hostPath);
+      mkdirSync(b.workspace.hostPath);
+      const first = await provider.prepare(a);
+      const second = await provider.prepare(b);
+      const commands = await Promise.all([first.processCommand({ sessionId: 'alpha', cwd: a.workspace.hostPath, args: [] }), second.ptyCommand({ sessionId: 'beta', cwd: b.workspace.hostPath, args: [], cols: 80, rows: 24 })]);
+      expect(first.mcpEndpoint('alpha').url, 'endpoint belongs to the launch').toContain(':1234/');
+      for (const [index, label] of ['alpha', 'beta'].entries()) {
+        const command = commands[index]!;
+        if (name === 'srt') {
+          expect(command.env['AGIDE_INSIDE_LAUNCH_LABEL'], 'profile belongs to the launch').toBe(label);
+          expect(command.env['AGIDE_INSIDE_EXTRA_LABEL'], 'extra environment belongs to the launch').toBe(label);
+          const settings = readFileSync(command.args[1]!, 'utf8');
+          expect(settings, 'workspace belongs to the launch').toContain(join(base, label));
+          expect(settings, 'network belongs to the launch').toContain(`${label}.example.test`);
+          expect(settings, 'other workspace is absent').not.toContain(join(base, label === 'alpha' ? 'beta' : 'alpha'));
+        } else {
+          expect(command.env['LAUNCH_LABEL'], 'profile belongs to the launch').toBe(label);
+          expect(command.env['EXTRA_LABEL'], 'extra environment belongs to the launch').toBe(label);
+          if (name === 'container') expect(command.args.join(' '), 'workspace mount belongs to the launch').toContain(`src=${join(base, label)},`);
+        }
+      }
+      expect(first, 'each preparation returns a launch environment').not.toBe(second);
+      a.profile.env.LAUNCH_LABEL = 'changed';
+      a.profile.extraEnv.EXTRA_LABEL = 'changed';
+      a.network.allow[0]!.host = 'changed.example.test';
+      a.appEndpoint.port = 9012;
+      expect(first.mcpEndpoint('alpha').url, 'caller mutation cannot change the endpoint').toContain(':1234/');
+      const spec = (first as unknown as { spec: object }).spec;
+      expect(Object.isFrozen(spec), 'launch spec is immutable').toBe(true);
+      expect(Object.isFrozen((spec as typeof a).network.allow[0]), 'nested network rule is immutable').toBe(true);
+      const again = await first.processCommand({ sessionId: 'alpha', cwd: a.workspace.hostPath, args: [] });
+      expect(again, 'caller mutation cannot change the command').toEqual(commands[0]);
+      const path = await first.writeSessionFile('alpha', 'mcp.json', '{}');
+      await second.releaseSession('alpha');
+      expect(existsSync(path), 'release through another launch removes the file').toBe(false);
+      const signal = vi.spyOn(safeSignal, 'signalProcess').mockImplementation(() => undefined);
+      try {
+        first.attach('alpha', 12345);
+        await second.terminate('alpha', 'SIGTERM');
+        expect(signal, 'attached processes are shared').toHaveBeenCalledWith(12345, 'SIGTERM');
+        signal.mockClear();
+        const remaining = await second.writeSessionFile('beta', 'settings.json', '{}');
+        await Promise.all([first.dispose(), second.dispose()]);
+        await first.dispose();
+        await second.terminate('alpha', 'SIGTERM');
+        expect(signal, 'disposed processes are forgotten').not.toHaveBeenCalled();
+        expect(existsSync(remaining), 'dispose releases shared session files').toBe(false);
+      } finally {
+        signal.mockRestore();
+      }
+    });
+  }
+});
+
+
+describe('local CLI readiness', () => {
+  it('reports an absent bare name with a way out and accepts an executable configured path', async () => {
+    const provider = (binary: string, tools = toolsOver()) => new LocalProvider({ sessionFilesDir: join(base, 'session-files'), claudeBinary: binary, hostTools: tools });
+    const empty = new HostTools({ appPath: '', fixedDirectories: [], excluded: () => [] });
+    expect(await provider('claude', empty).check(), 'missing CLI gives an actionable failure').toEqual({ ok: false, reason: 'The Claude CLI was not found', fix: 'Install Claude Code or set AGIDE_CLAUDE_BIN, then restart the app.' });
+    expect(await provider(join(trusted, 'claude')).check(), 'configured executable passes').toEqual({ ok: true });
+    expect(await provider('claude').check(), 'trusted name passes').toEqual({ ok: true });
+    const incomplete = new HostTools({ appPath: '', fixedDirectories: [], excluded: () => [], complete: () => false });
+    expect(await provider('claude', incomplete).check(), 'incomplete registry explains the refusal').toMatchObject({ ok: false, reason: expect.stringContaining('could not be read from the profile database') });
+    const shadowed = new HostTools({ appPath: trusted, fixedDirectories: [], excluded: () => [trusted] });
+    expect(await provider('claude', shadowed).check(), 'shadowed CLI explains the refusal').toMatchObject({ ok: false, reason: 'The Claude CLI lies in a directory that an agent may write' });
+  });
+});
+
+it('passes the own session files and inbox into the runtime read rules', async () => {
+  const result = await launch('srt');
+  expect(result.error).toBeUndefined();
+  expect(existsSync(join(profile, 'data/sessions/s1'))).toBe(true);
+  const fs = settingsOf(result.command).filesystem;
+  expect(fs.allowRead).toEqual(expect.arrayContaining([join(profile, 'data/sessions/s1'), inbox]));
+  expect(fs.denyRead).toEqual(expect.arrayContaining([join(profile, 'data/session[s]'), join(profile, 'data/session-event[s]')]));
+});
+
+it.each([{ args: [] }, { args: ['--resume', 's1'] }])('prepares a session with saved unsupported denials: $args', async ({ args }) => {
+  const environment = await providerOf('srt').prepare({
+    key: { profileId: 'p1', sessionId: 's1' },
+    profile: { claudeConfigDir: claudeOf('srt'), env: { PATH: '/usr/bin:/bin' }, toolFiles: [] },
+    workspace: { mode: 'bind', hostPath: work },
+    network: { mode: 'allowlist', allow: [{ host: '*.example.com' }], deny: ['internal', '*.com', 'PRIVATE.EXAMPLE.COM.'] },
+    appEndpoint: { port: 4567 },
+  });
+  environment.hookDelivery('s1', { inboxHostDir: inbox, httpPath: '/hooks/s1', token: 'none' });
+  const result = await outcomeOf(() => environment.processCommand({ sessionId: 's1', cwd: work, args }));
+  expect(result.error).toBeUndefined();
+  expect(settingsOf(result.command).network.deniedDomains).toEqual(['private.example.com']);
 });

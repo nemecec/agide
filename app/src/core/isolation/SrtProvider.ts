@@ -1,8 +1,9 @@
+import { mkdirSync } from 'node:fs';
 import { resolveClaudeBinary } from '../session/env';
 import type { SessionId } from '../session/types';
 import { AgentWritableRegistry, directoryOf, MOVED, PATTERN_ENTRY, patternEntry, sessionDirectories } from './agentWritable';
 import { appStateRefusal, LEADS_TO_APP_STATE, type AppStatePaths } from './appState';
-import { HostEnvironment } from './HostEnvironment';
+import { cleanSessionDirectory, HostEnvironment, HostEnvironmentState } from './HostEnvironment';
 import { signalProcess, signalProcessGroup } from './safeSignal';
 import { findExecutable, insideRoute, splitHostVariables } from './hostLaunch';
 import { HOST_PROGRAMS, HostTools, hostDirectory, hostTools, INCOMPLETE_CAUSE, RECORDED_CAUSE } from './hostTools';
@@ -73,6 +74,8 @@ const SETTINGS_FILE = 'srt.json';
 
 export { findExecutable };
 
+const cleanedSettings = new Set<string>();
+
 /**
  * Anthropic's sandbox runtime around the whole `claude` process (0022 section 6 row 2, probe I1):
  * `srt -s <settings> -- claude <args>`. The settings carry the filesystem and network policy and the keys the TUI
@@ -89,7 +92,7 @@ export class SrtProvider implements IsolationProvider {
     hookTransports: ['inbox-dir', 'http'],
     transcripts: 'host-files',
   };
-  private readonly environments = new Map<string, SrtEnvironment>();
+  private readonly environments = new Map<string, HostEnvironmentState>();
   private readonly claudeBinary: string;
   private readonly writable: AgentWritableRegistry;
   private readonly tools: HostTools;
@@ -100,7 +103,6 @@ export class SrtProvider implements IsolationProvider {
     // The provider keeps the entries it was built with for every session it starts, also after the profile no longer names them.
     this.writable.add((options.extraWritePaths ?? []).map(directoryOf));
     this.tools = options.hostTools ?? new HostTools({ ...(options.appPath === undefined ? {} : { appPath: options.appPath }), excluded: () => this.writable.directories(), recorded: (paths) => this.writable.recordedHolding(paths), complete: () => this.writable.complete(), reset: () => this.writable.resetCommand() });
-    new SessionFiles(options.settingsDir).removeAll();
   }
 
   check(): Promise<ProviderCheck> {
@@ -146,16 +148,20 @@ export class SrtProvider implements IsolationProvider {
   }
 
   prepare(spec: EnvironmentSpec): Promise<AgentEnvironment> {
+    if (!cleanedSettings.has(this.options.settingsDir)) {
+      new SessionFiles(this.options.settingsDir).removeAll();
+      cleanedSettings.add(this.options.settingsDir);
+    }
+    cleanSessionDirectory(this.options.sessionFilesDir);
     const id = ['srt', spec.key.profileId, spec.key.sessionId].filter(Boolean).join(':');
     // The Claude directory of the profile is writable for every session; the directories of a launch are recorded when it goes ahead (`processCommand`).
     this.writable.add([spec.profile.claudeConfigDir]);
-    let environment = this.environments.get(id);
-    if (environment) environment.spec = spec;
-    else {
-      environment = new SrtEnvironment(id, spec, new SessionFiles(this.options.sessionFilesDir), this.options, this.claudeBinary, this.tools, this.writable);
-      this.environments.set(id, environment);
+    let state = this.environments.get(id);
+    if (state === undefined) {
+      state = new HostEnvironmentState();
+      this.environments.set(id, state);
     }
-    return Promise.resolve(environment);
+    return Promise.resolve(new SrtEnvironment(id, spec, new SessionFiles(this.options.sessionFilesDir), this.options, this.claudeBinary, this.tools, this.writable, state));
   }
 }
 
@@ -224,8 +230,9 @@ class SrtEnvironment extends HostEnvironment {
     private readonly claudeBinary: string,
     private readonly tools: HostTools,
     private readonly writable: AgentWritableRegistry,
+    state: HostEnvironmentState,
   ) {
-    super(id, spec, files);
+    super(id, spec, files, state);
     this.settings = new SessionFiles(options.settingsDir);
   }
 
@@ -246,6 +253,7 @@ class SrtEnvironment extends HostEnvironment {
       suspectLink: (directory) => this.writable.suspectLink(directory),
       claudeConfigDir: profile.claudeConfigDir,
       network: this.spec.network,
+      sessionDirectory: this.files.dirOf(launch.sessionId),
       ...(home === undefined ? {} : { home }),
       ...(this.options.extraDenyRead === undefined ? {} : { extraDenyRead: this.options.extraDenyRead }),
       ...(this.options.profileDatabase === undefined ? {} : { profileDatabase: this.options.profileDatabase }),
@@ -260,6 +268,8 @@ class SrtEnvironment extends HostEnvironment {
     const host = hostStart(this.tools, this.options.srtBinary, writeDirs, env);
     this.writable.addForLaunch(directories);
     const settingsPath = this.settings.writePrivate(launch.sessionId, SETTINGS_FILE, JSON.stringify(settings));
+    // Linux read-deny patterns need the shared parent to exist when the runtime expands them.
+    mkdirSync(this.files.dirOf(launch.sessionId), { recursive: true, mode: 0o700 });
     this.sessions.add(launch.sessionId);
     return {
       file: host.file,

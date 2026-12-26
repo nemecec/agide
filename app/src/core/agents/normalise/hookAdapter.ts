@@ -38,6 +38,9 @@ export class HookNormaliser {
   handle(sessionId: SessionId, hookEvent: string, payload: unknown, at: string): AgentFact[] {
     const body = asRecord(payload);
     if (!body) return [];
+    // Only the agent tools answer with an agent id; the result of any other tool may hold a field of that name.
+    const response = AGENT_TOOLS.has(str(body['tool_name']) ?? '') ? asRecord(body['tool_response']) : undefined;
+    if ([body['agent_id'], response?.['agentId']].some((id) => id !== undefined && id !== null && !validExternalAgentId(id))) return [];
     const state = this.stateOf(sessionId, body);
     switch (hookEvent) {
       case 'SubagentStart':
@@ -235,3 +238,5 @@ export class HookNormaliser {
 }
 
 const ref = (sessionId: SessionId, agentKey: string): AgentRef => ({ sessionId, agentKey });
+
+export const validExternalAgentId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id) && id !== 'main' && id !== 'session';

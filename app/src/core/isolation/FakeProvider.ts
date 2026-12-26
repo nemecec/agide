@@ -4,6 +4,7 @@ import { sessionUrl } from '../mcp/mcpConfig';
 import type { SessionId } from '../session/types';
 import { launchEnv } from './launchEnv';
 import { signalProcess } from './safeSignal';
+import { HostEnvironmentState, immutableSpec } from './HostEnvironment';
 import { SessionFiles } from './SessionFiles';
 import {
   IsolationError,
@@ -47,7 +48,7 @@ export class FakeProvider implements IsolationProvider {
   readonly capabilities: ProviderCapabilities;
   readonly calls: FakeCall[] = [];
   readonly failAt = new Set<FakeStep>();
-  private readonly environments = new Map<string, FakeEnvironment>();
+  private readonly environments = new Map<string, HostEnvironmentState>();
 
   constructor(readonly options: FakeProviderOptions) {
     this.capabilities = {
@@ -74,13 +75,12 @@ export class FakeProvider implements IsolationProvider {
     const id = ['fake', spec.key.profileId, spec.key.sessionId].filter(Boolean).join(':');
     this.calls.push({ step: 'prepare', environmentId: id, detail: spec.key });
     this.step('prepare');
-    let environment = this.environments.get(id);
-    if (environment) environment.spec = spec;
-    else {
-      environment = new FakeEnvironment(id, spec, this);
-      this.environments.set(id, environment);
+    let state = this.environments.get(id);
+    if (state === undefined) {
+      state = new HostEnvironmentState();
+      this.environments.set(id, state);
     }
-    return environment;
+    return new FakeEnvironment(id, immutableSpec(spec), this, state);
   }
 }
 
@@ -88,14 +88,17 @@ class FakeEnvironment implements AgentEnvironment {
   readonly provider = 'fake';
   readonly paths = { toEnv: (hostPath: string) => hostPath, toHost: (envPath: string) => envPath };
   private readonly files: SessionFiles;
-  private readonly pids = new Map<SessionId, number>();
-  private readonly sessions = new Set<SessionId>();
+  private readonly pids: Map<SessionId, number>;
+  private readonly sessions: Set<SessionId>;
 
   constructor(
     readonly id: string,
-    public spec: EnvironmentSpec,
+    readonly spec: EnvironmentSpec,
     private readonly fake: FakeProvider,
+    state: HostEnvironmentState,
   ) {
+    this.pids = state.pids;
+    this.sessions = state.sessions;
     this.files = new SessionFiles(fake.options.sessionFilesDir);
   }
 

@@ -111,7 +111,7 @@ function rig(files: Record<string, string | Buffer>, options: { home?: string; e
     environment: async () => ({ kind: 'ready', environment, profileEnv: { PATH: process.env['PATH'] ?? '/usr/bin:/bin', HOME: home, ...(process.env['JAVA_HOME'] === undefined ? {} : { JAVA_HOME: process.env['JAVA_HOME'] }), ...options.env }, enforcesNetwork: true }),
     checkoutRoot: (swarmId, runId) => join(r.root, 'checks', swarmId, runId),
     dataDir,
-    clones: new CheckClones({ root: clonesRoot }),
+    clones: new CheckClones({ readPolicy: () => ({ denied: [], writable: [], complete: true }), root: clonesRoot }),
     processes,
     bases,
     maxConcurrent: () => 1,

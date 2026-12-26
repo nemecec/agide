@@ -37,14 +37,16 @@ const TEXT: Partial<Record<ProviderId, Text>> = {
   srt: {
     label: 'Sandbox runtime (srt)',
     isolated: [
-      'Writes: only the workspace, the session folder of this app, the Claude configuration and the CLI temp directory. The settings, instructions, commands, agents, skills and plugins of the Claude configuration are read-only.',
-      'Network: only the allowed hosts, for the whole agent process.',
+      'Writes: only the workspace, the session folder of this app, the Claude configuration and the CLI temp directory. The settings, instructions, keybindings, commands, agents, skills, plugins, hooks, output styles and rules of the Claude configuration are read-only.',
+      'Reads: the launch files, hook inboxes and sandbox settings of other sessions are out of reach, including sessions started later.',
+      'Network: only the allowed hosts, for the whole agent process. Denied hosts supported by srt take precedence, including CLI hosts; denying them can prevent sign-in or API calls.',
       'Browser: a tab an agent opened or drives loads loopback, the allowed hosts and origins you let it open, and nothing else.',
     ],
     notIsolated: [
-      'Reads: the agent can read the files your user can read.',
-      'Loopback: every port on this computer is open to the agent, because the app MCP server needs it.',
+      'Reads: outside the denied app data and your read denials, the agent can read the files your user can read, also the transcripts and working directories of other sessions.',
+      'Loopback: every port on this computer is open to the agent, because the app MCP server needs it. Host denials cannot close these direct loopback connections.',
       'Claude state file: the agent can write .claude.json, which holds the MCP servers of your user and the state of the CLI.',
+      'A server or script that an agent leaves in the Claude configuration runs with your rights in the next session without a sandbox, also in your own terminal. The CLI writes shell-snapshots and session-env, and it may write jobs, daemon, daemon.json and remote-settings.json, so these remain writable; scripts in them can affect a session already running.',
       'Browser: tabs you opened and the sign-in windows of a service are not held to the allowed hosts.',
       'Login: the Claude login stays in the Keychain, where the agent can read it.',
     ],

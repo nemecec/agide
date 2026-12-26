@@ -1,27 +1,15 @@
-import { closeSync, openSync, readSync, statSync } from 'node:fs';
+import { readTranscriptFile } from '../transcriptFiles';
 import type { AgentOutcome } from '../types';
 import { isApiErrorLine, isInterruptLine } from './transcriptAdapter';
 
 const TAIL_BYTES = 64 * 1024;
 
 /** The last lines of a file, at most 64 KiB from the end; undefined when the file cannot be read. */
-export function readTailLines(path: string, maxBytes = TAIL_BYTES): string[] | undefined {
-  try {
-    const size = statSync(path).size;
-    const start = Math.max(0, size - maxBytes);
-    const fd = openSync(path, 'r');
-    try {
-      const buffer = Buffer.alloc(size - start);
-      readSync(fd, buffer, 0, buffer.length, start);
-      const lines = buffer.toString('utf8').split('\n').filter((line) => line.trim() !== '');
-      // A read that starts mid-file begins inside a line.
-      return start > 0 ? lines.slice(1) : lines;
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    return undefined;
-  }
+export function readTailLines(path: string, maxBytes = TAIL_BYTES, roots?: readonly string[]): string[] | undefined {
+  const read = readTranscriptFile(path, maxBytes, true, roots);
+  if (!read) return undefined;
+  const lines = read.bytes.toString('utf8').split('\n').filter(line => line.trim() !== '');
+  return read.size > maxBytes ? lines.slice(1) : lines;
 }
 
 /**

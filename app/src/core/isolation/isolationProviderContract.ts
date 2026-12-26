@@ -62,10 +62,13 @@ export function describeIsolationProviderContract(name: string, create: (dir: st
       expect(await create(dir).check(), 'check result').toEqual({ ok: true });
     });
 
-    it('returns the same environment for the same key and another for another session', async () => {
+    it('keeps launch inputs separate over the same key', async () => {
       const provider = create(dir);
       const first = await provider.prepare(spec);
-      const again = await provider.prepare(spec);
+      const again = await provider.prepare({ ...spec, appEndpoint: { port: 8765 } });
+      expect(first.mcpEndpoint('s1').url, 'first launch keeps its port').toContain(':4567/');
+      expect(again.mcpEndpoint('s1').url, 'next launch gets its port').toContain(':8765/');
+      expect(again, 'launch environments differ').not.toBe(first);
       const other = await provider.prepare({ ...spec, key: { profileId: 'default', sessionId: 's2' } });
       expect(again.id, 'same key, same environment').toBe(first.id);
       expect(other.id, 'per-session key, another environment').not.toBe(first.id);

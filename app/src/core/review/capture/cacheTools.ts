@@ -1,4 +1,5 @@
-import { lstat, readdir, readFile } from 'node:fs/promises';
+import { readdir } from 'node:fs/promises';
+import { readRegularFile } from '../../profile/fsio';
 import { basename, join } from 'node:path';
 
 /**
@@ -284,10 +285,8 @@ export function gradleDistributionOf(properties: string): string | undefined {
 const MAX_PROPERTIES_BYTES = 64 * 1024;
 
 /** The text of a regular file of the checkout, which the agent wrote: never through a link, never a large file. */
-async function readSmallFile(path: string): Promise<string | undefined> {
-  const stat = await lstat(path).catch(() => undefined);
-  if (stat === undefined || !stat.isFile() || stat.size > MAX_PROPERTIES_BYTES) return undefined;
-  return readFile(path, 'utf8').catch(() => undefined);
+async function readSmallFile(checkout: string, name: string): Promise<string | undefined> {
+  return readRegularFile(join(checkout, name), MAX_PROPERTIES_BYTES, false, checkout)?.bytes.toString('utf8');
 }
 
 /** Marker file names at the root and one level below, the Gradle wrapper distribution, and the words of the commands. */
@@ -301,7 +300,7 @@ export async function readProjectFacts(checkout: string, argvs: readonly (readon
     }
   };
   await visit(checkout, 0);
-  const properties = await readSmallFile(join(checkout, WRAPPER_PROPERTIES));
+  const properties = await readSmallFile(checkout, WRAPPER_PROPERTIES);
   const gradleDistribution = properties === undefined ? undefined : gradleDistributionOf(properties);
   return { markers, words: commandWords(argvs), programs: commandPrograms(argvs), ...(gradleDistribution === undefined ? {} : { gradleDistribution }) };
 }

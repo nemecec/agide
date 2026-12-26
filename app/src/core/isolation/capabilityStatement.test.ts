@@ -39,3 +39,18 @@ describe('describeProvider', () => {
     expect(statement.verifiedWithClaude, 'unknown providers are unverified').toBe(false);
   });
 });
+
+it('describes session reads, host denials and scripts shared with unconfined sessions', () => {
+  const statement = describeProvider('srt', srt.capabilities);
+  expect(statement.isolated.join(' ')).toContain('launch files, hook inboxes and sandbox settings of other sessions are out of reach');
+  expect(statement.notIsolated.join(' ')).toContain('also the transcripts and working directories of other sessions');
+  expect(statement.isolated.join(' ')).toContain('Denied hosts supported by srt take precedence');
+  const [writes] = statement.isolated;
+  for (const name of ['settings', 'instructions', 'keybindings', 'commands', 'agents', 'skills', 'plugins', 'hooks', 'output styles', 'rules']) expect(writes, `${name} is named as read-only`).toContain(name);
+  expect(statement.notIsolated.join(' ')).toContain('runs with your rights in the next session without a sandbox, also in your own terminal');
+  for (const name of ['shell-snapshots', 'session-env', 'jobs', 'daemon', 'daemon.json', 'remote-settings.json']) {
+    expect(writes, `${name} is not named as read-only`).not.toContain(name);
+    expect(statement.notIsolated.join(' '), `${name} is named as writable`).toContain(name);
+  }
+  expect(statement.notIsolated.join(' ')).toContain('Host denials cannot close these direct loopback connections');
+});

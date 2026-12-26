@@ -1,9 +1,11 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { LaunchPath, SessionEvent, SessionInfo } from '../session/types';
 import { UsageEngine } from '../usage/UsageEngine';
+import { transcriptMetaFinished } from './transcriptFiles';
+import { repairAfterRestart } from './restore';
 import { AgentsController } from './AgentsController';
 import { InMemoryAgentStore } from './InMemoryAgentStore';
 import type { AgentOutcome } from './types';
@@ -16,10 +18,12 @@ afterEach(() => {
   root = undefined;
 });
 
-function setup(outcomeOf?: (path: string) => AgentOutcome, maxAppStarted = 4) {
+function setup(outcomeOf?: (path: string) => AgentOutcome, maxAppStarted = 4, linked = false) {
   root = mkdtempSync(join(tmpdir(), 'agents-controller-'));
-  const transcript = join(root, 'projects', 'p', 's1.jsonl');
-  const subagents = join(root, 'projects', 'p', 's1', 'subagents');
+  const config = linked ? join(root, 'alias') : root;
+  if (linked) symlinkSync(root, config);
+  const transcript = join(config, 'projects', 'p', 's1.jsonl');
+  const subagents = join(config, 'projects', 'p', 's1', 'subagents');
   mkdirSync(subagents, { recursive: true });
   writeFileSync(transcript, '');
   const clock = { now: Date.parse('2026-11-17T10:00:00.000Z') };
@@ -29,6 +33,7 @@ function setup(outcomeOf?: (path: string) => AgentOutcome, maxAppStarted = 4) {
   const exited: (string | undefined)[] = [];
   const launchPaths = new Map<string, LaunchPath>();
   const controller = new AgentsController({
+    transcriptRoots: () => [join(config, 'projects')],
     store,
     usage,
     now: () => clock.now,
@@ -196,4 +201,22 @@ it.each(['pty', 'stream-json'] as const)('keeps the %s transcript available on r
   const current = join(transcript, '..', 'current.jsonl');
   hook('SessionStart', { transcript_path: current });
   expect(controller.transcriptOf(id)).toBe(current);
+});
+
+
+it('repairs and completes agents through a linked configuration directory', () => {
+  const { controller, hook, store, subagents } = setup(undefined, 4, true);
+  hook('SubagentStart', { agent_id: 'a1' });
+  writeFileSync(join(subagents, 'agent-a1.meta.json'), '{"finished":true}');
+  controller.handleSession({ type: 'session.exited', session: session('s1'), exitCode: 0, signal: null });
+  expect(store.get({ sessionId: 's1', agentKey: 'a1' })?.outcome).toBe('completed');
+  hook('SubagentStart', { agent_id: 'a2' });
+  writeFileSync(join(subagents, 'agent-a2.meta.json'), '{"finished":true}');
+  store.apply({ kind: 'linked', ref: { sessionId: 's1', agentKey: 'a2' }, transcriptPath: join(subagents, 'agent-a2.jsonl') });
+  repairAfterRestart(store, new Date().toISOString(), record => record.transcriptPath !== undefined && transcriptMetaFinished(record.transcriptPath, [join(root!, 'alias', 'projects')]));
+  expect(store.get({ sessionId: 's1', agentKey: 'a2' })?.outcome).toBe('completed');
+  hook('SubagentStart', { agent_id: 'a3' });
+  writeFileSync(join(subagents, 'agent-a3.jsonl'), JSON.stringify({ type: 'user', message: { content: '[Request interrupted by user]' } }) + '\n');
+  hook('SubagentStop', { agent_id: 'a3', agent_transcript_path: join(subagents, 'agent-a3.jsonl') });
+  expect(store.get({ sessionId: 's1', agentKey: 'a3' })?.outcome).toBe('stopped');
 });

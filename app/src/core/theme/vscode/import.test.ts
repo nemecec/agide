@@ -111,3 +111,10 @@ describe('license and names', () => {
     expect(slugify('Ünïcode Théme'), 'accents').toBe('unicode-theme');
   });
 });
+
+it('keeps malformed file text out of parse errors', () => {
+  const marker = 'private-content-marker';
+  const outcome = importVsCodeTheme(request({ bytes: Buffer.from(`{"value":${marker}}`), fileName: 'theme.json' }));
+  expect(outcome.ok).toBe(false);
+  expect(JSON.stringify(outcome)).not.toContain(marker);
+});

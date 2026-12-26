@@ -42,6 +42,8 @@ import {
   type BlobReader,
   type ChangesetSummary,
   type CheckExecutor,
+  type CheckRequest,
+  type CheckOutcomeSet,
   type FileTextResult,
   type DemoteResult,
   type MergeGate,
@@ -227,7 +229,7 @@ export class InMemoryReviewManager implements ReviewManager {
   }
 
   protected async pipeline(changesetId: ChangesetId): Promise<void> {
-    const { store, checks, rules } = this.deps;
+    const { store, rules } = this.deps;
     let changeset = this.require(changesetId);
     const policy = store.policy(changeset.policyHash)!;
     let outcome: Awaited<ReturnType<CheckExecutor['run']>> | undefined;
@@ -242,11 +244,11 @@ export class InMemoryReviewManager implements ReviewManager {
         policyHash: changeset.policyHash,
         policy: policy.effective,
       };
-      outcome = await checks.run(request);
+      outcome = await this.runCheck(request);
       this.storeOutcome(outcome);
       // One repeat of the checkpoint run per changeset, also across a restart.
       if (!store.checks(changesetId).some((check) => check.rerunOf != null) && this.checkDecision.rerun({ changeset, outcome, policy: policy.effective })) {
-        outcome = await checks.run({ ...request, rerunOf: outcome.checkpoint.id });
+        outcome = await this.runCheck({ ...request, rerunOf: outcome.checkpoint.id });
         this.storeOutcome(outcome);
       }
       changeset = this.require(changesetId);
@@ -273,6 +275,21 @@ export class InMemoryReviewManager implements ReviewManager {
     store.addReasons(changesetId, reasons, this.clock());
     changeset = this.move(changeset, 'assess', 'app', 'assessed', { ...this.rungNow(changesetId) });
     await this.decide(changeset, outcome);
+  }
+
+  private async runCheck(request: CheckRequest): Promise<CheckOutcomeSet> {
+    try { return await this.deps.checks.run(request); }
+    catch (error) {
+      console.warn('Check executor failed', error);
+      const at = this.clock();
+      return { checkpoint: {
+        id: `chk_${randomUUID()}`, changesetId: request.changesetId, target: 'checkpoint',
+        commitId: request.checkpointCommit, policyHash: request.policyHash, command: request.policy.check?.command ?? [],
+        outcome: 'not_run', notRunReason: 'the check executor failed', exitCode: null, signal: null, durationMs: null,
+        outputPath: null, outputTail: 'the check executor failed', truncated: false, startedAt: at, endedAt: at,
+        ...(request.rerunOf === undefined ? {} : { rerunOf: request.rerunOf }),
+      } };
+    }
   }
 
   /** The step after the rules: accept at A, send back a failed check, or start the review. */

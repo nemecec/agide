@@ -169,7 +169,7 @@ interface IsolationProvider {
   readonly capabilities: ProviderCapabilities;
   /** Checks prerequisites (binary present, daemon up, host reachable) without changing anything. */
   check(): Promise<ProviderCheck>;
-  /** Prepares or reuses the environment for a profile or one session. Idempotent per `key`. */
+  /** Prepares a fresh environment with an immutable launch spec. Session bookkeeping is shared per `key`. */
   prepare(spec: EnvironmentSpec): Promise<AgentEnvironment>;
 }
 
@@ -241,6 +241,7 @@ interface AgentEnvironment {
   /** Reads a file such as a transcript by its environment path. */
   readFile(envPath: string): Promise<Uint8Array>;
   releaseSession(sessionId: SessionId): Promise<void>;
+  // Releases every session of the key, including those of other launches.
   dispose(): Promise<void>;
 }
 
@@ -297,6 +298,15 @@ Further rules:
 - `--settings <path>` and `--mcp-config <path>` take file paths as documented (the CLI reference requires a regular file of at most 2 MiB for `--settings`); probe C2 confirms both in the PTY. The files are 0600 and readable by the same user and by the agent, which needs the token anyway. The change removes the token from `ps` output and from crash reports that list arguments; it does not protect against a same-user process (0013 limit stands otherwise).
 - Every provider declares `login`. `host-keychain` and `environment-file` mean the agent can read its own login credential; only `held-outside` (API key behind a proxy) keeps it out. The profile settings show this per provider.
 - The fake provider records every `prepare`, `ptyCommand`, `writeSessionFile` and `terminate` call, returns a configurable `PtyCommand` (the fake `claude` script of the session tests), and can be told to fail at any step. Contract tests run against `local` and `fake`.
+
+#### Launch, close and cleanup
+
+- **Cancelled launch.** A close or a quit during a launch cancels the preparation and waits until it settles. A process that has started is ended before the caller of the create or resume gets "session was closed". That caller gets the same answer when the close or the quit fails; the error goes to the one who closed. No exited event goes out for the cancelled launch. The swarm manager does not count it as a failure of the agent (0038, "Late processes").
+- **Quit.** A quit removes a pending create. A pending resume keeps its stored row and its labels, and its inbox follows the ordinary retention.
+- **Close.** A close ends the process and then removes the session files, the hook grant, the gate, the inbox and, last, the stored row. The entry goes before the listeners of the close run, and the id stays reserved until they return. When a step fails, the close reports the error and the session stays. Without a process it counts as exited, so it can be closed again or resumed. A quit after a failed close ends the process and removes the session files; the row stays. The next start closes a stored session whose leaf is gone; when that fails too, the error is logged, the start goes on, and the start after it tries again.
+- **Failed create.** The caller gets the cause of the failure, and an error of the cleanup goes to the log. The id is free again. Only when the stored row cannot be removed does the session stay listed, as exited, until a close removes it.
+- **Session files.** They go when the process exits or its launch fails. From that moment the app refuses each later write of a hook contributor of that launch, so close and quit leave no file behind. When the removal fails, the close or the quit tries again.
+- **Leftovers.** Each provider removes what an earlier app process left before its own first launch, once per app process and directory, or container owner. Status checks remove nothing. A container sweep that failed is not repeated by the same app process; the next one tries again.
 
 ### 6. Provider roadmap
 
@@ -410,3 +420,21 @@ Waits: the OpenShell and SSH providers and their probes; a network policy for th
 - 0009's agent history index stores the provider and environment id with each transcript path.
 - 0017's estimate of 3 to 6 working days covers items 1 to 4 and 8; items 5 to 7 fall under 0018's estimate for the interface and the local provider. Low confidence.
 - Open questions for the user: whether new profiles may point at an existing Claude directory used from the terminal; whether plan usage of other profiles may appear in the rail; whether the reading of Anthropic's credential terms in section 6 holds; whether container profiles should see the profile's skills and agents through read-only mounts. 0052 settles the tools of the default profile for a fresh app root (`isolated`); whether the default profile of an app root with milestone 1 data moves from `inherit` to `isolated` is open.
+
+### Session reads and shared Claude configuration
+
+The srt settings deny the shared session-files and hook-inbox directories and allow only the session's own directories. Paths include their given and resolved spellings, with missing suffixes resolved through the nearest existing ancestor. Parent patterns cover sessions created after launch. A user read denial covering the own directory removes its exception. The own MCP, settings, gate, digest and assistant files remain readable otherwise. The settings that the provider writes for each session below `isolation/srt/` are denied to every session, the own one included, since srt reads them before the sandbox starts. The transcripts and working directories of other sessions stay readable. The container mounts the own session files and inbox only.
+
+The installed srt 0.0.83 on macOS reapplies literal denials nested inside the allowed profile directory after read allowances. The session parent denials therefore use directory patterns, such as `session[s]`, whose exceptions survive that ordering. Linux expands those patterns into directory mounts and restores the allowed child directories; the runtime needs the shared parent to exist when it prepares those mounts. The provider creates the own session directory before it returns the launch command. The inbox exists before that point for a stream session; for a terminal session it is made after the command is returned and before the process starts. The denial of `isolation/srt/` is such a nested literal and has no exception below it: macOS applies it after the allowance of the profile directory, and Linux mounts an empty directory over it. Real macOS probes cover late sibling creation and both spellings of a linked parent. Linux execution remains to be checked.
+
+The process policy and tool gate carry the user's denied hosts. The srt proxy checks denials before allowances, including the CLI API and sign-in hosts. Those denials are kept even when they prevent the CLI from working. Direct loopback connections remain open because the app endpoint needs them; host denials do not close them. Under `srt`, the requests of a tab that an agent opened or drives check denials before origin grants; with the other providers a page in such a tab loads what it asks for. With every provider, `navigate` and `browser_open_in_chrome` refuse an agent a denied origin before a question reaches the user, also one with an earlier grant, and the text names the setting. Both leave loopback open. The container has no process network allowlist. Review checks have their separate none/development policy and deny the app root.
+
+Two lists in `core/claudefs/userConfigNames.ts` answer two questions. `CLAUDE_CONFIG_PROTECTED` names what a session under `srt` reads and cannot write: settings, instructions, keybindings, commands, agents, skills, plugins, hooks, output styles and rules. `CLAUDE_CONFIG_REVIEWED` names what a reviewer loads: instructions, settings, skills, agents, commands, output styles, hooks, rules and the plugin manifest. A change of one of these, or of a script that the settings name as a hook command, after the start of a swarm stops its reviewers. `.claude.json` is in neither list: the CLI rewrites it while a session runs, and a reviewer starts with `--strict-mcp-config`, so it does not load the MCP servers in that file.
+
+`jobs`, `daemon`, `daemon.json` and `remote-settings.json` stay writable under `srt` and are not hashed. They look like files that the CLI keeps itself, and what a CLI does that cannot write them is unknown. An agent can therefore leave content there that a later session without a sandbox may load. They stay out of the read-only list until a run of the real CLI shows that it does not write them. No run of the real CLI has been made with `output-styles` and `rules` read-only either; nothing in the repository shows that the CLI writes these two.
+
+A server or script that an agent leaves in the Claude configuration runs with the user's rights in the next session without a sandbox, also in the user's own terminal. `.claude.json`, `shell-snapshots` and `session-env` remain writable because the CLI writes them. Shared script directories can affect an unconfined session already running. A separate Claude directory that no unconfined session uses remains open work; these name protections do not provide that separation.
+
+A user read denial covering the own inbox removes its read exception but leaves the required write allowance. On Linux, srt restores writable directories with bind mounts after mounting over a denied directory, so the own inbox is readable even when the user denies it. Launch is permitted. Removing the read exception alone does not enforce that denial on Linux.
+
+Host comparisons share URL canonicalization for case, a trailing DNS dot, and equivalent IP spellings, among them an IPv4 address written as an IPv4-mapped IPv6 address. srt receives normalized supported denials. Entries such as `internal` and `*.com` stay in the browser and tool gate but cannot be enforced for the process; the permission settings of a profile that uses `srt` and the provider status name them and permit launch. Unsupported allowed entries remain in the runtime settings and prevent launch, as the settings and status explain.

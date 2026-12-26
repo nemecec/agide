@@ -1,3 +1,7 @@
+import { closeSync, lstatSync, realpathSync } from 'node:fs';
+import { basename, dirname } from 'node:path';
+import { readOwnRegularFile } from '../profile/fsio';
+import { openDirectory } from './directories';
 import { join } from 'node:path';
 import type { CopyFs } from './fsPort';
 
@@ -36,5 +40,25 @@ export function readJsonObject(fs: CopyFs, path: string, maxBytes: number): Read
     return isObject(parsed) ? { kind: 'ok', value: parsed } : { kind: 'unreadable' };
   } catch {
     return { kind: 'unreadable' };
+  }
+}
+
+/** Reads the profile's own file through its resolved configuration directory. */
+export function readOwnJsonObject(path: string, maxBytes: number): ReadJson {
+  let directory;
+  try {
+    directory = openDirectory(realpathSync(dirname(path)));
+    const child = join(directory.path, basename(path));
+    try { lstatSync(child); } catch (error) {
+      return { kind: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable' };
+    }
+    const text = readOwnRegularFile(child, { maxBytes });
+    if (text === undefined) return { kind: 'unreadable' };
+    const value: unknown = JSON.parse(text);
+    return isObject(value) ? { kind: 'ok', value } : { kind: 'unreadable' };
+  } catch (error) {
+    return { kind: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable' };
+  } finally {
+    if (directory !== undefined) closeSync(directory.fd);
   }
 }

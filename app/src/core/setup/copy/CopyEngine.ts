@@ -1,3 +1,4 @@
+import { readOwnJsonObject } from '../../claudefs/claudeJson';
 import { dirname, join } from 'node:path';
 import { CLAUDE_JSON_MAX_BYTES, claudeJsonPath, isSafeServerName, mcpServersOf, previewServer, readJsonObject } from './claudeJson';
 import type { CopyFs } from './fsPort';
@@ -164,7 +165,7 @@ export class CopyEngine {
 
   /** Names of the servers the target's `.claude.json` holds already. */
   private targetServers(target: string): ReadonlySet<string> {
-    const read = readJsonObject(this.deps.fs, join(target, '.claude.json'), CLAUDE_JSON_MAX_BYTES);
+    const read = readOwnJsonObject(join(target, '.claude.json'), CLAUDE_JSON_MAX_BYTES);
     return new Set(read.kind === 'ok' ? Object.keys(mcpServersOf(read.value)) : []);
   }
 
@@ -192,7 +193,7 @@ export class CopyEngine {
 
     const servers = names.length === 0 ? undefined : this.pickServers(source, names, claudeJsonPath(fs, home, source));
     const targetFile = join(target, '.claude.json');
-    const targetJson = servers === undefined ? undefined : readJsonObject(fs, targetFile, CLAUDE_JSON_MAX_BYTES);
+    const targetJson = servers === undefined ? undefined : readOwnJsonObject(targetFile, CLAUDE_JSON_MAX_BYTES);
     if (targetJson?.kind === 'unreadable') throw new CopyError('unreadable_target', 'the .claude.json of this profile cannot be read, so nothing was merged into it');
 
     const copied: string[] = [];

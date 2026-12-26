@@ -1,3 +1,4 @@
+import { srtHostNotice } from '../../../core/permissions/hosts';
 import { useEffect, useState } from 'react';
 import { launchesBashSandbox, type HookSettingsView } from '../../../core/hooks/hookSettingsView';
 import type { PermissionOptions } from '../../../core/permissions/options';
@@ -75,6 +76,8 @@ export function PermissionsSection() {
     setMessage('Saved. New and resumed sessions use it.');
   };
   const current = options.modes.find((mode) => mode.id === settings.defaultMode);
+  // The options do not name the provider; they offer bypass under `srt` only.
+  const underSrt = options.bypassOffered;
 
   return (
     <section className="settings-section" data-testid="settings-permissions">
@@ -107,6 +110,12 @@ export function PermissionsSection() {
       ) : null}
       <TextArea label="Allowed hosts, one per line" aria-label="Allowed hosts" mono value={allow} rows={4} onChange={(e) => setAllow(e.target.value)} />
       <TextArea label="Denied hosts, one per line" aria-label="Denied hosts" mono value={deny} rows={2} onChange={(e) => setDeny(e.target.value)} />
+      {underSrt ? (
+        <>
+          <Hint data-testid="permissions-denied-notice">{srtHostNotice(parseHostLines(deny), true)}</Hint>
+          <Hint data-testid="permissions-allowed-notice">{srtHostNotice(parseHostLines(allow), false)}</Hint>
+        </>
+      ) : null}
       <Checkbox checked={settings.trustAppCreatedFolders} onCheckedChange={(checked) => setSettings({ ...settings, trustAppCreatedFolders: checked })} label="Answer Claude's folder-trust question for folders the app creates" />
       <Disclosure label="Outward actions">
         <ul className="settings-outward">

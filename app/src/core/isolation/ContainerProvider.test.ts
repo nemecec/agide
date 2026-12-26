@@ -120,14 +120,14 @@ describe('ContainerProvider removeOrphans with a fake docker', () => {
 
   it('removes the containers that carry the label of its owner', async () => {
     const docker = fakeDocker({ containers: ['c1', 'c2'] });
-    await provider({ dockerBinary: docker.binary, ownerId: 'o1' }).removeOrphans();
-    expect(docker.calls(), 'the owner label selects the containers and one forced removal takes them all').toEqual([ownerFilter('o1'), 'rm -f c1 c2']);
+    await provider({ dockerBinary: docker.binary, ownerId: ownerIdOf(dir) }).removeOrphans();
+    expect(docker.calls(), 'the owner label selects the containers and one forced removal takes them all').toEqual([ownerFilter(ownerIdOf(dir)), 'rm -f c1 c2']);
   });
 
   it('removes nothing when no container carries the label', async () => {
     const docker = fakeDocker();
-    await provider({ dockerBinary: docker.binary, ownerId: 'o1' }).removeOrphans();
-    expect(docker.calls(), 'the list is asked for and no removal follows').toEqual([ownerFilter('o1')]);
+    await provider({ dockerBinary: docker.binary, ownerId: ownerIdOf(dir) }).removeOrphans();
+    expect(docker.calls(), 'the list is asked for and no removal follows').toEqual([ownerFilter(ownerIdOf(dir))]);
   });
 
   it('does not call docker without an owner, because it could not tell its containers from others', async () => {
@@ -138,8 +138,8 @@ describe('ContainerProvider removeOrphans with a fake docker', () => {
 
   it('lets start-up go on when docker fails', async () => {
     const docker = fakeDocker({ failing: ['ps'], containers: ['c1'] });
-    await expect(provider({ dockerBinary: docker.binary, ownerId: 'o1' }).removeOrphans(), 'removeOrphans resolves').resolves.toBeUndefined();
-    expect(docker.calls(), 'the list failed and nothing was removed').toEqual([ownerFilter('o1')]);
+    await expect(provider({ dockerBinary: docker.binary, ownerId: ownerIdOf(dir) }).removeOrphans(), 'removeOrphans resolves').resolves.toBeUndefined();
+    expect(docker.calls(), 'the list failed and nothing was removed').toEqual([ownerFilter(ownerIdOf(dir))]);
   });
 });
 
@@ -197,7 +197,7 @@ describe('ContainerProvider command', () => {
   const fakeProvider = (extra: Partial<ContainerProviderOptions> = {}) => provider({ dockerBinary: fakeDockerClient(join(dir, 'client')), ...extra });
 
   it('builds docker run with the same-path mounts, the host alias and no secret or host variable in the arguments', async () => {
-    const environment = await fakeProvider({ ownerId: 'o1' }).prepare(spec);
+    const environment = await fakeProvider({ ownerId: ownerIdOf(dir) }).prepare(spec);
     const inbox = join(dir, 'inbox');
     environment.hookDelivery('s1', { inboxHostDir: inbox, httpPath: '/h', token: 't' });
     await environment.writeSessionFile('s1', 'mcp.json', '{"token":"secret-token"}');
@@ -232,7 +232,7 @@ describe('ContainerProvider command', () => {
   });
 
   it('runs a process without a terminal as docker run -i, with the mounts and variables of the PTY launch', async () => {
-    const environment = await fakeProvider({ ownerId: 'o1' }).prepare(spec);
+    const environment = await fakeProvider({ ownerId: ownerIdOf(dir) }).prepare(spec);
     const launch = { sessionId: 's1', cwd: join(dir, 'work'), args: ['-p', '--session-id', 's1'], env: { LAUNCH_VAR: 'l' } };
     const command = await environment.processCommand?.(launch);
     const withTerminal = await environment.ptyCommand({ ...launch, cols: 80, rows: 24 });
@@ -325,7 +325,7 @@ describe('ContainerProvider host-side lookups against what the agent can write',
   it('says that Docker is not installed when the only client lies in a workspace that a launch recorded, and runs none of the committed clients for the check or the cleanup', async () => {
     plant(join(dir, 'work'));
     fakeDockerClient(join(dir, 'client'));
-    const writable = provider({ dockerBinary: 'docker', ...confined(`${join(dir, 'work')}:${join(dir, 'client')}`), ownerId: 'o1' });
+    const writable = provider({ dockerBinary: 'docker', ...confined(`${join(dir, 'work')}:${join(dir, 'client')}`), ownerId: ownerIdOf(dir) });
     await (await writable.prepare(spec)).processCommand?.({ sessionId: 's1', cwd: join(dir, 'work'), args: [] });
     rmSync(join(dir, 'client'), { recursive: true, force: true });
     expect(await writable.check(), 'check result').toMatchObject({ ok: false, reason: 'Docker is not installed' });
@@ -339,7 +339,7 @@ describe('ContainerProvider host-side lookups against what the agent can write',
     const docker = fakeDocker({ containers: ['c1'] });
     mkdirSync(join(dir, 'trusted'));
     writeFileSync(join(dir, 'trusted', 'docker'), readFileSync(docker.binary), { mode: 0o755 });
-    const scoped = provider({ dockerBinary: 'docker', ...confined(`${join(dir, 'work', 'bin')}:${join(dir, 'trusted')}`), ownerId: 'o1', image: 'agide-fake-image:0', ...options });
+    const scoped = provider({ dockerBinary: 'docker', ...confined(`${join(dir, 'work', 'bin')}:${join(dir, 'trusted')}`), ownerId: ownerIdOf(dir), image: 'agide-fake-image:0', ...options });
     /** The environment of a session that was launched in the workspace, which the launch recorded. */
     const launched = async () => {
       const environment = await scoped.prepare(spec);
@@ -353,7 +353,7 @@ describe('ContainerProvider host-side lookups against what the agent can write',
     const { docker, scoped, launched } = withPlanted();
     await launched();
     expect(await scoped.check(), 'the engine answers and the image is local').toEqual({ ok: true });
-    expect(docker.calls().map((call) => call.split(' ')[0]), 'version and the image were asked of the trusted client').toEqual(['version', 'image']);
+    expect(docker.calls().map((call) => call.split(' ')[0]), 'startup cleanup and readiness use the trusted client').toEqual(['ps', 'rm', 'version', 'image']);
     expect(planted(), 'the committed client did not run').toBe(false);
   });
 
@@ -369,7 +369,7 @@ describe('ContainerProvider host-side lookups against what the agent can write',
     const { docker, launched } = withPlanted();
     const environment = await launched();
     await environment.terminate('s1', 'SIGKILL');
-    expect(docker.calls().map((call) => call.split(' ')[0]), 'the kill went to the trusted client').toEqual(['kill']);
+    expect(docker.calls().map((call) => call.split(' ')[0]), 'startup cleanup and termination use the trusted client').toEqual(['ps', 'rm', 'kill']);
     expect(planted(), 'the committed client did not run').toBe(false);
   });
 
@@ -467,7 +467,7 @@ docker(`ContainerProvider on Docker with ${TEST_IMAGE}${containerTestsUnavailabl
     }
   }, 90_000);
 
-  it('removes only the containers of its owner at start-up', async () => {
+  it('does not repeat startup cleanup after a launch', async () => {
     const owner = `test-${Date.now()}`;
     const mine = provider({ ownerId: owner, command: script('echo ready; exec sleep 60') });
     const environment = await mine.prepare({ ...spec, key: { profileId: 'default', sessionId: 'orphan' } });
@@ -480,6 +480,7 @@ docker(`ContainerProvider on Docker with ${TEST_IMAGE}${containerTestsUnavailabl
     await provider({ ownerId: ownerIdOf('another-data-dir') }).removeOrphans();
     expect(containerExists(containerName('orphan')), 'another owner leaves it alone').toBe(true);
     await mine.removeOrphans();
-    expect(containerExists(containerName('orphan')), 'its owner removes it').toBe(false);
+    expect(containerExists(containerName('orphan')), 'startup cleanup does not repeat').toBe(true);
+    await environment.terminate('orphan', 'SIGKILL');
   }, 60_000);
 });

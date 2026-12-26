@@ -46,7 +46,7 @@ export function init(ctx: ModuleContext, deps: { profile: ProfileService; launch
     settings,
     resolveMode: (request) => resolveSessionMode({ ...request, inspectorAvailable: hasScript && request.capabilities.inspectorHook !== 'unavailable' }, settings(), process.env['AGIDE_PERMISSION_MODE'] ? defaultPermissionModeFromEnv() : undefined),
     // Providers that enforce no process-wide allowlist ignore the policy; srt enforces it.
-    networkPolicy: () => ({ mode: 'allowlist', allow: settings().network.allow.map((host) => ({ host })) }),
+    networkPolicy: () => ({ mode: 'allowlist', allow: settings().network.allow.map((host) => ({ host })), deny: [...settings().network.deny] }),
     table: ACTION_CLASSES,
     contributor,
   };

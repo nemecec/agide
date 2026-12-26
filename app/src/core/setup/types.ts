@@ -4,12 +4,14 @@ export type { CopyApplyInput, CopyItemId, CopyListing, CopyPreview, CopyResult }
 
 /** Profile setup as leaves in the tree and reminders in the inbox (0052). */
 
-/** What the setup of a profile remembers (the file `setup.json`): when the folder was seeded and which Claude folder was copied from. */
+/** What the setup of a profile remembers (the file `setup.json`): when the folder was seeded, which Claude folder was copied from and which tree folder is the setup folder. */
 export interface SetupState {
   /** ISO time of the first seeding. With it present, later starts create and repeat nothing. */
   readonly seededAt?: string;
   /** Written by a successful copy from a Claude folder. */
   readonly copy?: { readonly appliedAt: string; readonly source: string };
+  /** The tree node of the folder that the setup made last. It stays when that folder is deleted. */
+  readonly folderId?: string;
 }
 
 export const STEP_IDS = ['login', 'git', 'copy', 'github', 'ssh'] as const;

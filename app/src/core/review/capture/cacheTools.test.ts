@@ -232,6 +232,16 @@ describe('the Gradle wrapper distribution', () => {
     expect([project.words.has('pnpm'), project.gradleDistribution], 'words and the distribution').toEqual([true, 'gradle-9.8.2-bin']);
   });
 
+  it('reads the distribution of a checkout that the user reaches through a link, and none behind a link of the checkout', async () => {
+    const root = tempDir('facts-home');
+    write(join(root, 'disk', 'checkout', 'gradle', 'wrapper', 'gradle-wrapper.properties'), 'distributionUrl=https\\://x/gradle-9.8.2-bin.zip\n');
+    symlinkSync(join(root, 'disk'), join(root, 'home'));
+    expect((await readProjectFacts(join(root, 'home', 'checkout'), [])).gradleDistribution, 'a link above the checkout').toBe('gradle-9.8.2-bin');
+    write(join(root, 'other', 'x'), '');
+    symlinkSync(join(root, 'disk', 'checkout', 'gradle'), join(root, 'other', 'gradle'));
+    expect((await readProjectFacts(join(root, 'other'), [])).gradleDistribution, 'a link in the checkout').toBeUndefined();
+  });
+
   it('does not read a wrapper properties file that is a link or too large', async () => {
     const linked = tempDir('facts-link');
     const target = tempDir('facts-target');
@@ -244,4 +254,12 @@ describe('the Gradle wrapper distribution', () => {
     expect((await readProjectFacts(large, [])).gradleDistribution, 'a large file is not read').toBeUndefined();
     expect((await readProjectFacts(join(large, 'missing'), [])).markers.size, 'a missing checkout has no markers').toBe(0);
   });
+});
+
+it('refuses a linked wrapper parent', async () => {
+  const checkout = tempDir('wrapper-checkout');
+  const outside = tempDir('wrapper-outside');
+  write(join(outside, 'wrapper', 'gradle-wrapper.properties'), 'distributionUrl=https://example.test/gradle-8.0-bin.zip');
+  symlinkSync(outside, join(checkout, 'gradle'));
+  expect((await readProjectFacts(checkout, [])).gradleDistribution).toBeUndefined();
 });

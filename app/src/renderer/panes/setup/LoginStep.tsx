@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import type { SetupLoginStartResult, StepStatus } from '../../../core/setup/types';
 import { SURFACE_CLAUDE_SESSION } from '../../../core/surfaces/types';
 import type { SessionInfo, SessionStatus } from '../../../core/session/types';
-import type { LeafNode } from '../../../core/tree/types';
 import { api } from '../../api';
 import { Button } from '../../ui/Button';
 import { Hint } from '../../ui/Hint';
@@ -37,11 +36,11 @@ function useSessionStatuses(): ReadonlyMap<string, SessionStatus> {
   return statuses;
 }
 
-/** Whether a login terminal of this profile runs: a session leaf beside the step leaf in the same folder that has not exited. */
-function useLoginSession(node: LeafNode): boolean {
+/** Whether a login terminal of this profile runs: a session leaf in the setup folder that has not exited. The step leaf itself can lie in another folder. */
+function useLoginSession(folderId: string | undefined): boolean {
   const { nodes } = useTreeNodes();
   const statuses = useSessionStatuses();
-  return newestLiveSession(nodes, node.parentId, statuses) !== undefined;
+  return folderId !== undefined && newestLiveSession(nodes, folderId, statuses) !== undefined;
 }
 
 /** Whether the window's layout has a surface host that shows the node of "Open to the side" (the Pair layout has one). */
@@ -59,8 +58,8 @@ async function layoutShowsSide(): Promise<boolean> {
  * "Sign in" starts the login terminal beside this view (`setup_login_start`). The view holds no terminal: the main process
  * puts the session leaf next to it, checks the login by itself, and turns the step done.
  */
-export function LoginStep({ step, node }: { readonly step: StepStatus; readonly node: LeafNode }) {
-  const running = useLoginSession(node);
+export function LoginStep({ step, folderId }: { readonly step: StepStatus; readonly folderId: string | undefined }) {
+  const running = useLoginSession(folderId);
   const [beside, setBeside] = useState(true);
   useEffect(() => {
     let live = true;

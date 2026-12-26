@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readSync, renameSync, unlinkSync, writeSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { chmodSync, closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readSync, renameSync, unlinkSync, writeSync, type Stats } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+
+import { openDirectory, openIn } from '../claudefs/directories';
 
 export const DIR_MODE = 0o700;
 export const FILE_MODE = 0o600;
@@ -40,22 +42,8 @@ function readOwnRegularBytes(path: string, maxBytes: number): Buffer | undefined
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = fstatSync(fd);
-    if (!info.isFile() || info.size > maxBytes) return undefined;
-    if (typeof process.getuid === 'function' && info.uid !== process.getuid()) return undefined;
-    const readLimit = maxBytes + 1;
-    let bytes = Buffer.allocUnsafe(info.size + 1);
-    let used = 0;
-    while (used < readLimit) {
-      if (used === bytes.length) {
-        const larger = Buffer.allocUnsafe(Math.min(bytes.length * 2, readLimit));
-        bytes.copy(larger);
-        bytes = larger;
-      }
-      const count = readSync(fd, bytes, used, bytes.length - used, null);
-      if (count === 0) break;
-      used += count;
-    }
-    return used > maxBytes ? undefined : bytes.subarray(0, used);
+    if (!info.isFile() || (typeof process.getuid === 'function' && info.uid !== process.getuid())) return undefined;
+    return readRegularDescriptor(fd, maxBytes, false, info).bytes;
   } finally {
     closeSync(fd);
   }
@@ -82,4 +70,65 @@ export function readOwnRegularFile(path: string, limits: ReadLimits & { reportIn
 /** Blocks the thread for a short time. Used before Electron's `ready`, where nothing else can run. */
 export function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** The system aliases are outside the directories an agent can replace. */
+export function hostPath(path: string): string {
+  const absolute = resolve(path);
+  return process.platform === 'darwin' ? absolute.replace(/^\/(var|tmp)(?=\/|$)/, '/private/$1') : absolute;
+}
+
+/** Links on the way to `root` are followed and links below it are not; without a `root` no link is followed. */
+export function openRegularFile(path: string, root?: string): number {
+  const directory = root === undefined ? openDirectory(dirname(hostPath(path)), false, '/', false) : openDirectory(dirname(resolve(path)), false, resolve(root), false);
+  try { return openRegularAt(directory, basename(path)); }
+  finally { closeSync(directory.fd); }
+}
+
+/** The directory must be held by the caller; name is a single directory entry. */
+export function openRegularAt(directory: { readonly path: string }, name: string): number {
+  if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\')) throw new Error('Invalid file name.');
+  const fd = openIn(directory, name, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.nlink !== 1 || (typeof process.getuid === 'function' && info.uid !== process.getuid())) throw new Error('File unavailable.');
+    return fd;
+  } catch (error) { closeSync(fd); throw error; }
+}
+
+export function readRegularDescriptor(fd: number, maxBytes: number, tail = false, info: Stats = fstatSync(fd)): { bytes: Buffer; size: number; mtimeMs: number } {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) throw new Error('Invalid read limit.');
+  if (!tail && info.size > maxBytes) throw new Error('File exceeds read limit.');
+  const start = tail ? Math.max(0, info.size - maxBytes) : 0;
+  const readLimit = tail ? Math.min(info.size, maxBytes) : maxBytes + 1;
+  let bytes = Buffer.allocUnsafe(Math.min(info.size + 1, readLimit));
+  let used = 0;
+  while (used < readLimit) {
+    if (used === bytes.length) {
+      const larger = Buffer.allocUnsafe(Math.min(bytes.length * 2, readLimit));
+      bytes.copy(larger);
+      bytes = larger;
+    }
+    const count = readSync(fd, bytes, used, bytes.length - used, start + used);
+    if (count === 0) break;
+    used += count;
+  }
+  if (used > maxBytes) throw new Error('File exceeds read limit.');
+  return { bytes: bytes.subarray(0, used), size: info.size, mtimeMs: info.mtimeMs };
+}
+
+export function readRegularFile(path: string, maxBytes: number, tail = false, root?: string): ReturnType<typeof readRegularDescriptor> | undefined {
+  try {
+    const fd = openRegularFile(path, root);
+    try { return readRegularDescriptor(fd, maxBytes, tail); }
+    finally { closeSync(fd); }
+  } catch { return undefined; }
+}
+
+export function readRegularAt(directory: string | { readonly path: string }, name: string, maxBytes: number): ReturnType<typeof readRegularDescriptor> | undefined {
+  try {
+    const fd = openRegularAt(typeof directory === 'string' ? { path: directory } : directory, name);
+    try { return readRegularDescriptor(fd, maxBytes); }
+    finally { closeSync(fd); }
+  } catch { return undefined; }
 }

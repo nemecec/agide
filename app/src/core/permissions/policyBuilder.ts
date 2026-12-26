@@ -46,9 +46,10 @@ export class DefaultPolicyBuilder implements PolicyBuilder {
         table,
         outward: settings.outward ?? {},
         allowedHosts: [...settings.network.allow],
+        deniedHosts: [...settings.network.deny],
         ...(input.ownBranch === undefined ? {} : { ownBranch: input.ownBranch }),
       },
-      network: capabilities.network === 'allowlist' ? { mode: 'allowlist', allow: settings.network.allow.map((host) => ({ host })) } : { mode: 'unrestricted' },
+      network: capabilities.network === 'allowlist' ? { mode: 'allowlist', allow: settings.network.allow.map((host) => ({ host })), deny: [...settings.network.deny] } : { mode: 'unrestricted' },
     };
   }
 }

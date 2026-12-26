@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -41,4 +41,14 @@ describe('login trust entries', () => {
     expect(claudeJsonPath({ CLAUDE_CONFIG_DIR: '/cfg' }), 'config dir').toBe(join('/cfg', '.claude.json'));
     expect(claudeJsonPath({ HOME: '/home/u' }), 'home').toBe(join('/home/u', '.claude.json'));
   });
+});
+
+it('refuses linked, oversized and directory trust files', () => {
+  const file = config(root);
+  const link = join(root, 'linked.json');
+  symlinkSync(file, link);
+  expect(isFolderTrusted(root, link)).toBe(false);
+  expect(isFolderTrusted(root, root)).toBe(false);
+  truncateSync(file, 16 * 1024 * 1024 + 1);
+  expect(isFolderTrusted(root, file)).toBe(false);
 });

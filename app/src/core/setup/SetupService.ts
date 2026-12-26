@@ -3,7 +3,7 @@ import type { InboxEvent, InboxItem, InboxService } from '../inbox/types';
 import { ITEM_STATES } from '../inbox/types';
 import type { Timers } from '../inbox/ViewTracker';
 import type { ProfileSettings } from '../profile/types';
-import type { SessionEvent, SessionService } from '../session/types';
+import type { SessionEvent, SessionInfo, SessionService } from '../session/types';
 import { SURFACE_CLAUDE_SESSION, SURFACE_PROFILE_SETUP } from '../surfaces/types';
 import type { LeafNode, NodeId, TreeEvent, TreeNode, TreeService } from '../tree/types';
 import { CopyEngine } from './copy/CopyEngine';
@@ -76,6 +76,7 @@ export interface SetupDeps {
 }
 
 const isLeaf = (node: TreeNode): node is LeafNode => node.kind === 'leaf';
+const isStepLeaf = (node: TreeNode): node is LeafNode => isLeaf(node) && node.surfaceType === SURFACE_PROFILE_SETUP;
 const hasControlCharacter = (value: string): boolean => [...value].some((char) => char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f);
 const stepOf = (item: InboxItem): StepId | undefined => {
   const step = (item.payload as { step?: unknown } | undefined)?.step;
@@ -91,7 +92,10 @@ export class SetupService {
   private readonly unsubscribe: (() => void)[];
   private readonly github: GithubLogin;
   private chain: Promise<unknown> = Promise.resolve();
-  private knownFolderId: NodeId | undefined;
+  /** The folder that this service made. No title makes a folder the setup folder: an agent can give the folder of its own scope any title. */
+  private folderId: NodeId | undefined;
+  /** The one folder that held step leaves at the start. In a profile without a stored id it is the setup folder while it holds one, and its id is not stored. */
+  private earlierFolderId: NodeId | undefined;
   private lastPublished = '';
   private focusPending = false;
   private asked = false;
@@ -114,6 +118,7 @@ export class SetupService {
         return this.checks.github?.ok === true;
       },
     });
+    this.guard(() => this.recallFolder());
     this.unsubscribe = [
       deps.tree.subscribe((event) => this.guard(() => this.onTree(event))),
       deps.inbox.subscribe((event) => this.guard(() => this.onInbox(event))),
@@ -137,19 +142,20 @@ export class SetupService {
   private compute(): { inputs: StepInputs; status: SetupStatus } {
     const settings = this.deps.settings();
     const folderId = this.findFolder();
-    const leaves: Partial<Record<StepId, string>> = {};
-    if (folderId !== undefined) {
-      for (const node of this.deps.tree.children(folderId)) {
-        if (isLeaf(node) && node.surfaceType === SURFACE_PROFILE_SETUP) {
-          const step = STEP_IDS.find((id) => id === node.surfaceId);
-          if (step !== undefined) leaves[step] = node.id;
-        }
-      }
-    }
-    const inputs: StepInputs = { settings, state: this.deps.state.read(), checks: this.checks, reminders: this.reminderFacts(), leaves, folderId };
+    const inputs: StepInputs = { settings, state: this.deps.state.read(), checks: this.checks, reminders: this.reminderFacts(), leaves: this.stepLeaves(folderId), folderId };
     const status = computeSteps(inputs);
     this.lastStatus = status;
     return { inputs, status };
+  }
+
+  /** The step leaves that lie directly in the folder. */
+  private stepLeaves(folderId: NodeId | undefined): Partial<Record<StepId, NodeId>> {
+    const leaves: Partial<Record<StepId, NodeId>> = {};
+    for (const node of folderId === undefined ? [] : this.deps.tree.children(folderId).filter(isStepLeaf)) {
+      const step = STEP_IDS.find((id) => id === node.surfaceId);
+      if (step !== undefined) leaves[step] = node.id;
+    }
+    return leaves;
   }
 
   private reminderFacts(): Partial<Record<StepId, ReminderFacts>> {
@@ -169,17 +175,30 @@ export class SetupService {
     return facts;
   }
 
-  /** The folder that holds step leaves, or a top-level folder with the setup title. */
   private findFolder(): NodeId | undefined {
-    const nodes = this.deps.tree.list();
-    const leaf = nodes.find((node) => isLeaf(node) && node.surfaceType === SURFACE_PROFILE_SETUP);
-    const found = leaf?.parentId ?? nodes.find((node) => node.kind === 'folder' && node.parentId === null && node.title === this.folderTitle())?.id;
-    if (found !== undefined) this.knownFolderId = found;
-    return found ?? undefined;
+    if (this.folderId !== undefined) return this.deps.tree.get(this.folderId)?.id;
+    return this.earlierFolderId !== undefined && this.deps.tree.children(this.earlierFolderId).some(isStepLeaf) ? this.earlierFolderId : undefined;
   }
 
-  private folderTitle(): string {
-    return `Set up ${this.deps.profileName()}`;
+  /** The id that is stored, and for a profile without one the folder that holds the step leaves. The user can have put such a leaf into the folder of an agent, so that folder is not stored. */
+  private recallFolder(): void {
+    this.folderId = this.deps.state.read().folderId;
+    const holders = new Set(this.deps.tree.list().flatMap((node) => (isStepLeaf(node) && node.parentId !== null ? [node.parentId] : [])));
+    if (holders.size === 1) [this.earlierFolderId] = holders;
+  }
+
+  private storeFolder(): void {
+    if (this.folderId !== undefined && this.deps.state.read().folderId !== this.folderId) this.deps.state.update({ folderId: this.folderId });
+  }
+
+  /** Makes the setup folder and moves the step leaves of other folders into it. An id that cannot be stored holds for the run, and `reconcile` tries again. */
+  private createFolder(): NodeId {
+    const { id } = this.deps.tree.createFolder({ title: `Set up ${this.deps.profileName()}`, parentId: null, index: 0 });
+    this.folderId = id;
+    this.guard(() => this.storeFolder());
+    const present = new Set(this.deps.tree.list().filter(isStepLeaf).map((leaf) => leaf.surfaceId));
+    for (const step of STEP_IDS) if (present.has(step)) this.placeLeaf(id, step);
+    return id;
   }
 
   private publish(status: SetupStatus): void {
@@ -238,34 +257,42 @@ export class SetupService {
 
   /** Creates the folder, the leaves and the reminders the plan names. */
   private applyPlan(status: SetupStatus, plan: SeedingPlan = planSeeding(status)): SetupStatus {
-    const { tree, inbox } = this.deps;
-    let folderId = status.folderId;
-    if (plan.createFolder) folderId = tree.createFolder({ title: this.folderTitle(), parentId: null, index: 0 }).id;
+    const folderId = plan.createFolder ? this.createFolder() : status.folderId;
     const leaves: Partial<Record<StepId, string>> = Object.fromEntries(status.steps.flatMap((step) => (step.leafId === undefined ? [] : [[step.id, step.leafId]])));
     if (folderId !== undefined) {
-      for (const step of plan.createLeaves) leaves[step] = this.createLeaf(folderId, step).id;
+      for (const step of plan.createLeaves) leaves[step] = this.placeLeaf(folderId, step);
     }
     for (const step of plan.postReminders) {
       const leafId = leaves[step];
-      if (leafId !== undefined) inbox.post(buildReminder(step, leafId));
+      if (leafId !== undefined) this.deps.inbox.post(buildReminder(step, leafId));
     }
-    this.knownFolderId = folderId;
     return this.compute().status;
   }
 
-  private createLeaf(folderId: NodeId, step: StepId): LeafNode {
+  /** The leaf of the step in the folder. One that lies elsewhere moves there, so that a step has one leaf and its reminder keeps the link; without one, a leaf is made. */
+  private placeLeaf(folderId: NodeId, step: StepId): NodeId {
+    const placed = this.stepLeaves(folderId)[step];
+    if (placed !== undefined) return placed;
     const spec = STEP_TABLE.find((candidate) => candidate.id === step);
     const rank = (id: string): number => STEP_TABLE.findIndex((candidate) => candidate.id === id);
-    const before = this.deps.tree.children(folderId).filter((node) => isLeaf(node) && node.surfaceType === SURFACE_PROFILE_SETUP && rank(node.surfaceId) < rank(step)).length;
-    return this.deps.tree.createLeaf({ title: spec?.title ?? step, parentId: folderId, surfaceType: SURFACE_PROFILE_SETUP, surfaceId: step, index: before });
+    const index = this.deps.tree.children(folderId).filter((node) => isStepLeaf(node) && rank(node.surfaceId) < rank(step)).length;
+    const elsewhere = this.deps.tree.list().find((node) => isStepLeaf(node) && node.surfaceId === step);
+    if (elsewhere !== undefined) return this.deps.tree.move(elsewhere.id, { parentId: folderId, index }).id;
+    return this.deps.tree.createLeaf({ title: spec?.title ?? step, parentId: folderId, surfaceType: SURFACE_PROFILE_SETUP, surfaceId: step, index }).id;
   }
 
   /**
    * Dismisses the open reminders of steps that are not in the status (every step, for a profile that is not isolated),
-   * resolves the reminders of steps that are done, and posts the login reminder again when the sign-in was lost.
+   * resolves the reminders of steps that are done, and posts the login reminder again when the sign-in was lost. It also
+   * stores the id of the setup folder when the state file holds another one.
    */
   private reconcile(): void {
     const { inputs, status } = this.compute();
+    try {
+      this.storeFolder();
+    } catch {
+      // `createFolder` reported the failure.
+    }
     for (const id of STEP_IDS) {
       const open = inputs.reminders[id]?.open;
       if (open !== undefined && status.steps.every((step) => step.id !== id)) this.deps.inbox.resolve(open.id, 'dismissed');
@@ -275,11 +302,7 @@ export class SetupService {
       if (step.state === 'done' && step.itemId !== undefined) this.deps.inbox.resolve(step.itemId, 'acted');
     }
     if (loginRepostDue(inputs)) {
-      let folderId = status.folderId;
-      let leafId = status.steps.find((step) => step.id === 'login')?.leafId;
-      if (folderId === undefined) folderId = this.deps.tree.createFolder({ title: this.folderTitle(), parentId: null, index: 0 }).id;
-      if (leafId === undefined) leafId = this.createLeaf(folderId, 'login').id;
-      this.knownFolderId = folderId;
+      const leafId = status.steps.find((step) => step.id === 'login')?.leafId ?? this.placeLeaf(status.folderId ?? this.createFolder(), 'login');
       this.deps.inbox.post(buildReminder('login', leafId, { again: true }));
     }
   }
@@ -360,8 +383,13 @@ export class SetupService {
 
   // Login terminal
 
+  /** The setup folder can hold sessions that the user started for other work; the login terminal is the one that runs in the login directory. */
+  private isLoginTerminal(session: SessionInfo, folderId: NodeId | undefined): boolean {
+    return session.folderId === folderId && session.cwd === this.deps.loginCwd();
+  }
+
   private loginSession(folderId: NodeId): { id: string; leafId: string } | undefined {
-    const alive = this.deps.sessions.list().find((session) => session.folderId === folderId && session.status !== 'exited');
+    const alive = this.deps.sessions.list().find((session) => session.status !== 'exited' && this.isLoginTerminal(session, folderId));
     if (alive === undefined) return undefined;
     const leaf = this.deps.tree.children(folderId).find((node) => isLeaf(node) && node.surfaceType === SURFACE_CLAUDE_SESSION && node.surfaceId === alive.id);
     return leaf === undefined ? undefined : { id: alive.id, leafId: leaf.id };
@@ -371,11 +399,8 @@ export class SetupService {
   async loginStart(): Promise<SetupLoginStartResult> {
     if (!isIsolated(this.deps.settings())) throw new SetupError('invalid', 'this profile uses the Claude login of the environment');
     let status = this.compute().status;
-    if (status.folderId === undefined || status.steps.find((step) => step.id === 'login')?.leafId === undefined) {
-      let folderId = status.folderId;
-      if (folderId === undefined) folderId = this.deps.tree.createFolder({ title: this.folderTitle(), parentId: null, index: 0 }).id;
-      this.knownFolderId = folderId;
-      if (status.steps.find((step) => step.id === 'login')?.leafId === undefined) this.createLeaf(folderId, 'login');
+    if (status.steps.find((step) => step.id === 'login')?.leafId === undefined) {
+      this.placeLeaf(status.folderId ?? this.createFolder(), 'login');
       status = this.compute().status;
     }
     const folderId = status.folderId as string;
@@ -401,7 +426,7 @@ export class SetupService {
 
   private loginRunning(): boolean {
     const folderId = this.findFolder();
-    return folderId !== undefined && this.deps.sessions.list().some((session) => session.folderId === folderId && session.status !== 'exited');
+    return folderId !== undefined && this.deps.sessions.list().some((session) => session.status !== 'exited' && this.isLoginTerminal(session, folderId));
   }
 
   private syncPolling(): void {
@@ -428,15 +453,15 @@ export class SetupService {
 
   private onTree(event: TreeEvent): void {
     if (event.type !== 'tree.subtree_removed') return;
-    const folderGone = this.knownFolderId !== undefined && event.removed.some((node) => node.id === this.knownFolderId);
+    const folderGone = event.removed.some((node) => node.id === this.folderId);
+    const held = this.stepLeaves(this.findFolder());
     const steps = new Set<StepId>();
     for (const node of event.removed) {
-      if (!isLeaf(node) || node.surfaceType !== SURFACE_PROFILE_SETUP) continue;
+      if (!isStepLeaf(node)) continue;
       const step = STEP_IDS.find((id) => id === node.surfaceId);
       if (step !== undefined) steps.add(step);
     }
-    for (const step of folderGone ? STEP_IDS : steps) this.deps.inbox.resolveByDedupeKey(reminderKey(step), 'dismissed');
-    if (folderGone) this.knownFolderId = undefined;
+    for (const step of folderGone ? STEP_IDS : steps) if (held[step] === undefined) this.deps.inbox.resolveByDedupeKey(reminderKey(step), 'dismissed');
     if (folderGone || steps.size > 0) this.publish(this.compute().status);
     this.syncPolling();
   }
@@ -449,7 +474,7 @@ export class SetupService {
     if (event.type === 'session.created' || event.type === 'session.status_changed' || event.type === 'session.closed') this.syncPolling();
     if (event.type === 'session.exited') {
       this.syncPolling();
-      if (event.session.folderId === this.findFolder()) void this.check(['login']).then(() => undefined, (error: unknown) => this.deps.onError?.(error));
+      if (this.isLoginTerminal(event.session, this.findFolder())) void this.check(['login']).then(() => undefined, (error: unknown) => this.deps.onError?.(error));
     }
   }
 

@@ -24,7 +24,7 @@ export function SetupStepView({ node }: { readonly node: LeafNode }) {
   return (
     <main className="setup-view" data-testid="setup-view" aria-label={step.title}>
       <StepFrame step={step}>
-        {step.id === 'login' ? <LoginStep step={step} node={node} /> : null}
+        {step.id === 'login' ? <LoginStep step={step} folderId={status.folderId} /> : null}
         {step.id === 'git' ? <GitStep step={step} /> : null}
         {step.id === 'copy' ? <CopyStep step={step} /> : null}
         {step.id === 'github' ? <GithubStep step={step} /> : null}

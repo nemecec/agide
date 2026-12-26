@@ -37,6 +37,7 @@ function rig(options: { clone?: CloneFunction; tools?: readonly CacheTool[]; max
   const calls: Rig['calls'] = [];
   const clones = new CheckClones({
     root,
+    readPolicy: () => ({ denied: [], writable: [], complete: true }),
     ...(options.tools === undefined ? {} : { tools: options.tools }),
     limits: { ...(options.maxFiles === undefined ? {} : { maxFiles: options.maxFiles }), ...(options.maxMilliseconds === undefined ? {} : { maxMilliseconds: options.maxMilliseconds }) },
     clone: async (source, destination, signal) => {
@@ -59,7 +60,7 @@ describe('creating the clones of a run', () => {
     expect(readFileSync(join(run.directory, 'npm', '_cacache', 'content', 'entry'), 'utf8'), 'the clone holds the cache').toBe('cached\n');
     expect(run.environment, 'npm is pointed at its clone').toEqual({ npm_config_cache: join(run.directory, 'npm') });
     expect(run.files, 'the files of the clone are counted').toBe(1);
-    expect(r.calls.map((call) => call.source), 'the clone function got the real cache').toEqual([join(realpathSync(r.home), '.npm', '_cacache')]);
+    expect(r.calls[0]?.source, 'the clone function uses the held directory').toMatch(/\/\.vol\/|\/proc\//);
   });
 
   it('reports loopback for a tool that binds a loopback port only when a command of the policy names it, never for a marker file of the checkpoint', async () => {
@@ -103,7 +104,7 @@ describe('creating the clones of a run', () => {
   it('does not fail the run when the directory cannot be removed, and leaves it to the sweep', async () => {
     const root = join(tempDir('clones-stuck'), 'clones');
     let stuck = true;
-    const clones = new CheckClones({ root, clone: copy, probe: async () => undefined, removeTree: async (path) => (stuck ? Promise.reject(new Error('directory not empty')) : removeTree(path)) });
+    const clones = new CheckClones({ root, readPolicy: () => ({ denied: [], writable: [], complete: true }), clone: copy, probe: async () => undefined, removeTree: async (path) => (stuck ? Promise.reject(new Error('directory not empty')) : removeTree(path)) });
     const run = await clones.create('chk_stuck', { host: { home: tempDir('clones-home2'), env: {} }, project: project(['README.md']), current: {}, signal: never });
     await expect(run.remove(), 'the run is not failed by a directory that stays').resolves.toBeUndefined();
     expect(existsSync(run.directory), 'the directory stays').toBe(true);
@@ -127,7 +128,7 @@ describe('creating the clones of a run', () => {
     const linked = tempDir('clones-linkhome');
     symlinkSync(target, join(linked, '.npm'));
     await r.clones.create('chk_link', r.request({ host: { home: linked, env: {} } }));
-    expect(r.calls[0]!.source, 'the clone starts from the resolved path, not from the link').toBe(join(realpathSync(target), '_cacache'));
+    expect(r.calls[0]!.source, 'the clone uses the held directory').toMatch(/\/\.vol\/|\/proc\//);
   });
 });
 
@@ -255,7 +256,7 @@ describe('when a clone cannot be made', () => {
     const error = await rejection(r.clones.create('chk_df', r.request()));
     expect(error.message, 'fixed text with the tool').toBe('the npm cache cannot be cloned: the filesystem of a directory could not be read');
     expect(error.message.includes(realpathSync(r.home)), 'no path in the reason').toBe(false);
-    expect(error.detail, 'the path is in the detail').toContain(realpathSync(r.home));
+    expect(error.detail, 'the directory descriptor path is in the detail').toMatch(/\/\.vol\/|\/proc\//);
   });
 
   it('reads no path into the reason of the real df probe either', async () => {

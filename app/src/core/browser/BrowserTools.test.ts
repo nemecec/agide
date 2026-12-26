@@ -83,6 +83,8 @@ interface World {
   /** Runs while a question is open, before the answer arrives. */
   duringQuestion: { run?: () => void };
   blocked: { origin: string; pathPrefix?: string }[];
+  /** Origins that the denied hosts of the profile cover. */
+  denied: Set<string>;
   addTab(folder: FolderNode, service: ServiceId, url: string, createdBy?: string): { leafId: string; tab: number };
 }
 
@@ -99,6 +101,7 @@ function world(): World {
   const answer = { value: 'once' as ApprovalAnswer };
   const duringQuestion: { run?: () => void } = {};
   const blocked: { origin: string; pathPrefix?: string }[] = [];
+  const denied = new Set<string>();
   let tools!: BrowserTools;
   const addTab = (folder: FolderNode, service: ServiceId, url: string, createdBy = 'user') => {
     const surfaceId = `surf-${++next}`;
@@ -120,6 +123,7 @@ function world(): World {
       return answer.value;
     },
     allowlisted: () => false,
+    denied: (origin) => denied.has(origin),
     blocked: () => blocked,
     open: async ({ folderId, url, createdBy }) => {
       const folder = tree.get(folderId) as FolderNode;
@@ -127,7 +131,7 @@ function world(): World {
       return { leafId: addTab(folder, service, url, createdBy).leafId };
     },
   });
-  return { tree, mine, theirs, catalog, observation, runtime, grants, tools, asked, answer, duringQuestion, blocked, addTab };
+  return { tree, mine, theirs, catalog, observation, runtime, grants, tools, asked, answer, duringQuestion, blocked, denied, addTab };
 }
 
 let w: World;
@@ -351,6 +355,17 @@ describe('navigate', () => {
     const result = await text(w.tools.call('navigate', { tabId: tab.tab, url: 'example.com' }, agent(w.mine)));
     expect(w.runtime.loads, 'loaded with https').toEqual([{ leafId: tab.leafId, url: 'https://example.com/' }]);
     expect(result, 'names the tab and the title').toContain(`Navigated tab ${tab.tab} to`);
+  });
+
+  it('refuses an agent a denied host before any question, also with an earlier grant, and names the setting', async () => {
+    const tab = w.addTab(w.mine, 'web', 'about:blank');
+    w.grants.allowNavigationAlways('https://private.example');
+    w.denied.add('https://private.example');
+    const refusal = 'agents cannot open https://private.example: the list "Denied hosts" in the Permissions settings of this profile';
+    await expect(w.tools.call('navigate', { tabId: tab.tab, url: 'https://private.example/x' }, agent(w.mine)), 'in a tab').rejects.toThrow(refusal);
+    expect(w.observation.log({ nodeId: tab.leafId })[0], 'the access log of the tab').toMatchObject({ kind: 'navigate', outcome: 'refused_site' });
+    await expect(w.tools.call('navigate', { url: 'https://private.example/x' }, agent(w.mine, 's2')), 'without a tab').rejects.toThrow(refusal);
+    expect([w.asked, w.runtime.loads, w.catalog.list().length], 'no question, no load and no new tab').toEqual([[], [], 1]);
   });
 
   it('loads loopback without asking and goes back and forward', async () => {

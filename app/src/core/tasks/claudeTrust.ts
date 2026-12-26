@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { CLAUDE_JSON_MAX_BYTES, readOwnJsonObject } from '../claudefs/claudeJson';
+import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -10,7 +11,9 @@ export function claudeJsonPath(env: NodeJS.ProcessEnv): string {
 
 function trustedProjects(file: string): ReadonlySet<string> {
   try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { projects?: Record<string, { hasTrustDialogAccepted?: unknown }> };
+    const read = readOwnJsonObject(file, CLAUDE_JSON_MAX_BYTES);
+    if (read.kind !== 'ok') return new Set();
+    const parsed = read.value as { projects?: Record<string, { hasTrustDialogAccepted?: unknown }> };
     return new Set(Object.entries(parsed.projects ?? {}).filter(([, entry]) => entry.hasTrustDialogAccepted === true).map(([path]) => path));
   } catch {
     return new Set();

@@ -23,6 +23,8 @@ Milestone 2 changed the facts under both records:
 
 ### 1. Event normaliser
 
+External agent ids contain letters, digits, underscores or hyphens, are at most 128 characters long, and exclude `main` and `session`. A hook with an invalid id is dropped before it changes normaliser state. An id in the result of a tool is read only for the agent tools, and a null id counts as absent. Archive filenames encode external ids and internal keys as lowercase hex in separate namespaces; the session copy has its own namespace. A key whose hex form is longer than a file name may be is named by its SHA-256 hash. Distinct case variants have distinct names on volumes that fold case. The viewer also checks exact legacy names, including validated `wf:<task>:<index>` names, and pruning includes them in the retention budget. Lookup reads only the requested session directory; there is no migration scan.
+
 One pure module, `core/agents/normalise`, turns each source into `AgentFact` values. It does no I/O and keeps no state beyond what the caller passes in; the store (section 2) applies facts in order. Each source has its own adapter, tested against fixtures copied from `probes/out` with paths and personal values replaced.
 
 ```ts
@@ -148,6 +150,8 @@ Both settings live in the profile settings (0022) and apply to new timers at onc
 
 ### 4. History view and what is persisted
 
+Transcript copies and views consume the descriptor opened during root validation. The Claude directory is the one the session was launched with, which the isolation provider decides: a container session has its transcripts below the data directory of the profile. A session that this run of the app did not start uses the directory that the settings of the profile give. Copy, view, outcome check, finished marker, repair after a restart and summary use this directory. It may be behind links of the user; `projects` and its descendants must be real directories, and transcript files must be regular files owned by the user with a single link. Copies are limited to 256 MiB of source data and are published by rename through an opened destination directory. Compressed views limit both input and expanded data to 256 MiB and display the last 20 MiB.
+
 - A tree filter, "Show finished agents", keeps ended nodes in the tree with a muted style. A history pane, block `agide/agent-history`, lists the same rows grouped by project folder, session and workflow run, with filters for state, origin, folder (the caller's scope) and time range. Columns: label or type, description, state with outcome and basis, start, duration, tokens, estimated cost.
 - Selecting a row opens the transcript read-only in an `agide/transcript-viewer` pane: user, assistant, tool use and tool result lines rendered as plain text, unknown line types as raw JSON text. Never a PTY and never `--resume`. A file over 20 MB opens at its last 20 MB with a notice.
 
@@ -225,7 +229,7 @@ Rows are written at `started` and updated on every state change and at the end; 
 Keeping transcripts reachable:
 
 - The CLI deletes transcripts after `cleanupPeriodDays` (30 by default). The app does not raise it through `--settings`: the cleanup runs over every project of the configuration directory, so a session's setting would change retention for the user's own sessions too.
-- When an agent ends, the app copies its transcript (and `.meta.json`) gzip-compressed to `transcripts/<session id>/agent-<id>.jsonl.gz` in the profile data directory (0700 directory, 0600 files), and the main transcript of a session when it exits. Setting `agents.keepTranscriptsMb`, default 200; above it the oldest copies go first, and their rows lose `transcript_copy`. 0 turns copying off.
+- When an agent ends, the app copies its transcript (and `.meta.json`) gzip-compressed to `transcripts/<session id>/agent~<id in hex>.jsonl.gz` in the profile data directory (0700 directory, 0600 files), and the main transcript of a session when it exits. Setting `agents.keepTranscriptsMb`, default 200; above it the oldest copies go first, and their rows lose `transcript_copy`. Pruning also removes the temporary files of copies that were cut off and session directories that hold nothing. It keeps one session directory open at a time. 0 turns copying off.
 - The viewer opens the original while it exists, else the copy. A row with neither shows its summary and "transcript removed". A reported path that never existed (seen for internal agents) shows the same mark.
 - Done and failed rows follow the inbox retention setting (default 90 days, 0021); their copies go with them.
 
@@ -246,6 +250,8 @@ App-started agents use stream-json because the PTY cannot show waiting and failu
 
 ### 6. Status line command
 
+Status snapshots are read as regular files through checked descriptors, with a 1 MiB limit. Snapshot reads and temporary cleanup share the hook directory held at launch.
+
 The session launch adds a `statusLine` to the `--settings` JSON next to the hooks:
 
 ```ts
@@ -259,6 +265,8 @@ The status line JSON reaches the collector only; no MCP tool returns it, and the
 A user-level `statusLine` is expected to be replaced by the app's: the settings docs place `--settings` above the user file, and P12 showed the same order against a project file; it is not tested for user settings (U6). Once U6 confirms it, a setting `usage.keepUserStatusLine` lets the app's command pass the JSON on to the user's command and print its output; it is off until then.
 
 ### 7. Counting usage
+
+Agent metadata for restart repair and session completion, and outcome tails, open below the same trusted roots as copy and viewing. A user-linked Claude configuration directory is supported; links below it are refused. With a linked `projects` directory these reads find nothing: an interrupted agent shows as completed, and an agent that is open when its session exits or the app restarts shows as lost, also when its metadata says finished. Metadata has a 1 MiB limit and outcome checks read at most the last 64 KiB. Whole-file reads reject an already oversized file before reading bytes from its descriptor.
 
 | Figure | Live source | Final source | Label |
 |---|---|---|---|
@@ -330,8 +338,10 @@ The status line and `result` compute cost at list price unless the user's settin
 
 ### 13. Threats and limits
 
+The hook inbox holds its directory from the launch to the last drain at the end of the session, then closes it. A later reader of the status snapshot opens the directory for that read, and a resume opens it again. The data directory of the profile may be behind links of the user, and it is resolved once when the inbox opens; links below it are refused, also for transcript copies. On a volume without paths by file number, such as ExFAT, the app uses the name of the directory and compares device and file number before and after each open. Payloads are opened without following links or waiting on special files, and are limited to 16 MiB. Unreadable entries are unlinked; entries that cannot be unlinked are skipped for the lifetime of the inbox. Construction, disposal and stale-file cleanup do not recurse into directories. A stale directory and its contents remain intact. Linked transcript roots or descendants are unavailable to copy, view and summary discovery; a linked Claude configuration directory is supported. A queued summary opens component by component below its trusted root when its turn starts and extracts text from that descriptor.
+
 - Forged events: local agents run as the user (0025), so any process of the user can write files into a session's events directory and forge hook payloads or a status snapshot. Forged agents, states or usage mislead the views; they never authorize anything. Budget stops of 0011 use `result` events from processes the app owns.
-- Forged transcript paths: the viewer and the copier open a path only after `realpath` shows it below the session's `<config dir>/projects/` directory or the profile's `transcripts/` directory, and only regular files; anything else shows "transcript removed".
+- Forged transcript paths: the viewer and copier open regular files below the resolved Claude directory’s real `projects/` or the profile’s real `transcripts/`, without following further links, and retain the descriptor for consumption; anything else shows "transcript removed".
 - Untrusted text: descriptions, labels, summaries and transcript content are agent text, rendered as plain text by the rules of 0021 section 9.
 - Personal data: the status line payload and transcript paths hold absolute user paths. The collector keeps only the identifiers and numeric fields listed in section 6; paths stay in the profile's database and never cross profiles, enter the registry, logs kept in the repository, MCP results or layout files.
 - Resource use: polling covers running subjects only, reads appended bytes, caps line size and viewer size, and coalesces `agents.changed`. A swarm at the cap of 4 with a few subagents each is the expected load.

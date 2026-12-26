@@ -263,7 +263,7 @@ describe('SessionWatcher', () => {
     expect(existsSync(fresh), 'fresh file kept').toBe(true);
   });
 
-  it('removes a stale temporary directory and keeps sweeping the entries after it', () => {
+  it('keeps a stale temporary directory and sweeps the entries after it', () => {
     const { eventsDir, watcher } = setup();
     const staleDir = join(eventsDir, 'tmp-aaaaaa');
     const staleFile = join(eventsDir, 'tmp-zzzzzz');
@@ -272,7 +272,7 @@ describe('SessionWatcher', () => {
     writeFileSync(staleFile, 'x');
     for (const path of [staleDir, staleFile]) utimesSync(path, new Date(Date.now() - 5 * MIN), new Date(Date.now() - 5 * MIN));
     watcher.poll();
-    expect(existsSync(staleDir), 'stale directory removed').toBe(false);
+    expect(existsSync(staleDir), 'stale directory kept').toBe(true);
     expect(existsSync(staleFile), 'the file after it is removed too').toBe(false);
   });
 });

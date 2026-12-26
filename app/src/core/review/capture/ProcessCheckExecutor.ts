@@ -469,6 +469,7 @@ export class ProcessCheckExecutor implements CheckExecutor, BaseRunner {
     let phase: 'setup' | 'command' = 'command';
     let cloneFailure: string | undefined;
     let cloneDetail = '';
+    let cleanupDetail = '';
     let clones: RunClones | undefined;
     let swept: SweepOutcome | undefined;
     let sweepFailed = false;
@@ -514,23 +515,33 @@ export class ProcessCheckExecutor implements CheckExecutor, BaseRunner {
       const isolation = error instanceof IsolationError;
       result = { kind: 'spawn_failed', error: isolation ? error.message : codeText(error, 'the launch could not be prepared'), detail: isolation ? error.detail : (error as Error).message };
     } finally {
-      for (const key of keys) environment.environment.release?.(key);
       // Before anything is removed: a process that is still running could write into the directories again.
       try {
         swept = await this.deps.processes.endRun(runId);
       } catch {
         sweepFailed = true;
       }
+      const cleanupFailures: unknown[] = [];
+      const cleanup = async (action: () => unknown): Promise<void> => {
+        try { await action(); } catch (error) { cleanupFailures.push(error); }
+      };
+      for (const key of keys) await cleanup(() => environment.environment.release?.(key));
       // The processes of the run are ended and the checkout exists: nothing writes while the reports are read. A base run that left processes behind is no base and its reports are of no use.
       const disturbed = sweepFailed || (swept?.count ?? 0) > 0;
-      if (sources !== undefined && result?.kind === 'exited' && phase === 'command' && !(target === 'base' && disturbed)) {
-        if (removal !== undefined && !removal.complete) parsed = refusedRun(sources, removal.reason);
-        else if (sweepFailed || (swept?.remaining ?? 0) > 0) parsed = refusedRun(sources, PROCESSES_REMAIN);
-        else parsed = await this.readReports(sources, { checkout, tempDirectory, output: ring, signal: state.abort.signal });
+      await cleanup(async () => {
+        if (sources !== undefined && result?.kind === 'exited' && phase === 'command' && !(target === 'base' && disturbed)) {
+          if (removal !== undefined && !removal.complete) parsed = refusedRun(sources, removal.reason);
+          else if (sweepFailed || (swept?.remaining ?? 0) > 0) parsed = refusedRun(sources, PROCESSES_REMAIN);
+          else parsed = await this.readReports(sources, { checkout, tempDirectory, output: ring, signal: state.abort.signal });
+        }
+      });
+      await cleanup(() => this.removeCheckout(request, checkout));
+      await cleanup(() => rm(tempDirectory, { recursive: true, force: true }));
+      await cleanup(() => clones?.remove());
+      for (const error of cleanupFailures) {
+        notes.push(`note: check cleanup failed: ${codeText(error, 'cleanup could not be completed')}\n`);
+        cleanupDetail += `cleanup detail: ${error instanceof Error ? error.message : String(error)}\n`;
       }
-      await this.removeCheckout(request, checkout);
-      await rm(tempDirectory, { recursive: true, force: true });
-      await clones?.remove();
     }
     const launchDetail = result?.kind === 'spawn_failed' && result.detail !== undefined ? `launch detail: ${result.detail}\n` : '';
     if (swept !== undefined && swept.count > 0) notes.push(`note: ${sweepNote(swept)}\n`);
@@ -540,7 +551,7 @@ export class ProcessCheckExecutor implements CheckExecutor, BaseRunner {
     const durationMs = Date.now() - started;
     const noteText = notes.join('');
     const tail = ring.tailText(TAIL_CHARACTERS);
-    const log = Buffer.concat([Buffer.from(noteText + cloneDetail + launchDetail), ring.contents()]);
+    const log = Buffer.concat([Buffer.from(noteText + cloneDetail + launchDetail + cleanupDetail), ring.contents()]);
     const outputPath = await this.writeLog(request.swarmId, logName(changesetId, commitId), runId, log);
     const common = { durationMs, outputPath, outputTail: (noteText + ring.tailText(Math.max(0, TAIL_CHARACTERS - noteText.length))).slice(0, TAIL_CHARACTERS), truncated: ring.truncated };
     const made = (fields: Partial<CheckRecord> & Pick<CheckRecord, 'outcome'>): CheckRecord => this.record(request, target, commitId, changesetId, { ...fields, ...common }, startedAt);

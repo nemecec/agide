@@ -9,7 +9,7 @@ export interface ProfilePaths {
   readonly dir: string;
   readonly definition: string;
   readonly settings: string;
-  /** The setup state of the profile: the seeding marker and the record of the copy step. */
+  /** The setup state of the profile: the seeding marker, the record of the copy step and the id of the setup folder. */
   readonly setup: string;
   /** The quick bar's setting (`modelHelp`), apart from `settings.json` so that older builds still read the settings. */
   readonly quickbar: string;

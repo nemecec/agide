@@ -1,40 +1,76 @@
-import { closeSync, createReadStream, createWriteStream, existsSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, rmSync, statSync } from 'node:fs';
-import { dirname, join, relative, isAbsolute, resolve } from 'node:path';
+import { createHash, randomBytes } from 'node:crypto';
+import { Readable } from 'node:stream';
+import { closeSync, constants, createReadStream, createWriteStream, fstatSync, lstatSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { createGzip, gunzipSync } from 'node:zlib';
-import { readFileSync } from 'node:fs';
+import { contains } from '../isolation/hostLaunch';
+import { openChild, openDirectory, openIn, type HeldDirectory } from '../claudefs/directories';
+import { hostPath, openRegularFile, readRegularDescriptor, readRegularFile, openRegularAt } from '../profile/fsio';
 import { asRecord, str } from './normalise/payload';
 import type { TranscriptEntry } from './view';
 
 export const VIEW_LIMIT_BYTES = 20 * 1024 * 1024;
 
-const within = (root: string, path: string): boolean => {
-  const from = relative(root, path);
-  return from !== '' && !from.startsWith('..') && !isAbsolute(from);
-};
+const within = (root: string, path: string): boolean => root !== path && contains(root, path);
+
+export interface OpenedTranscript { readonly fd: number; readonly path: string }
 
 /**
- * A path the viewer or the copier may open (0027 section 13): after `realpath` it lies below one of the allowed
- * roots (a configuration directory's `projects` directory or the profile's `transcripts` directory) and it is a
- * regular file. A link that leaves the roots, a path outside them and a missing file all give undefined.
+ * The reader or copier takes ownership of this descriptor. The directory that holds a root may be behind links of the
+ * user; the root and everything below it are not links. A path may name the root as given or by its resolved parent.
  */
-export function safeTranscriptPath(path: string, roots: readonly string[]): string | undefined {
-  try {
-    const real = realpathSync(resolve(path));
-    if (!statSync(real).isFile()) return undefined;
-    for (const root of roots) {
-      let realRoot: string;
+export function openTranscript(path: string, roots: readonly string[], exactName = false): OpenedTranscript | undefined {
+  const absolute = resolve(path);
+  for (const root of roots.map((entry) => resolve(entry))) {
+    try {
+      const anchored = join(realpathSync(dirname(root)), basename(root));
+      const spelled = [root, anchored].find((form) => within(form, absolute));
+      if (spelled === undefined) continue;
+      const directory = openDirectory(dirname(absolute), false, dirname(spelled), exactName);
       try {
-        realRoot = realpathSync(root);
-      } catch {
-        continue;
-      }
-      if (within(realRoot, real)) return real;
-    }
-  } catch {
-    return undefined;
+        if (exactName && !readdirSync(directory.path).includes(basename(absolute))) continue;
+        return { fd: openRegularAt(directory, basename(absolute)), path: join(anchored, relative(spelled, absolute)) };
+      } finally { closeSync(directory.fd); }
+    } catch { /* An unavailable root has no transcripts. */ }
   }
   return undefined;
+}
+
+/** Discovery only; readers use openTranscript to retain the checked descriptor. */
+export function safeTranscriptPath(path: string, roots: readonly string[]): string | undefined {
+  const opened = openTranscript(path, roots);
+  if (!opened) return undefined;
+  closeSync(opened.fd);
+  return opened.path;
+}
+
+const NAME_LIMIT_BYTES = 255;
+
+/** Hex names preserve identity on volumes that fold case. A key whose hex form is longer than a file name may be is named by its hash. */
+export function transcriptCopyName(key: string): string {
+  if (key === 'main') return 'session~main.jsonl.gz';
+  const kind = /^[A-Za-z0-9_-]{1,128}$/.test(key) ? 'agent' : 'key';
+  const name = `${kind}~${Buffer.from(key).toString('hex')}.jsonl.gz`;
+  return name.length <= NAME_LIMIT_BYTES ? name : `long~${createHash('sha256').update(key).digest('hex')}.jsonl.gz`;
+}
+
+/** Validated names from profiles with earlier archive naming. */
+export function transcriptCopyNames(key: string): string[] {
+  const names = [transcriptCopyName(key)];
+  if (/^[A-Za-z0-9_-]{1,128}$/.test(key) || /^wf:[A-Za-z0-9_-]{1,128}:[0-9]+$/.test(key)) names.push(`${key}.jsonl.gz`);
+  const encoded = `key~${Buffer.from(key).toString('hex')}.jsonl.gz`;
+  if (!names.includes(encoded)) names.push(encoded);
+  return names;
+}
+
+export function readTranscriptFile(path: string, maxBytes: number, tail = false, roots?: readonly string[]): ReturnType<typeof readRegularDescriptor> | undefined {
+  if (roots === undefined) return readRegularFile(path, maxBytes, tail);
+  const opened = openTranscript(path, roots);
+  if (!opened) return undefined;
+  try { return readRegularDescriptor(opened.fd, maxBytes, tail); }
+  catch { return undefined; }
+  finally { closeSync(opened.fd); }
 }
 
 export type { TranscriptEntry, TranscriptRole } from './view';
@@ -89,73 +125,110 @@ export function entriesOfLine(line: string): TranscriptEntry[] {
 }
 
 /** Reads a transcript for the viewer: plain text entries, at most the last 20 MB of the file. */
-export function readTranscript(path: string, compressed = false, limit = VIEW_LIMIT_BYTES): TranscriptView {
+export function readTranscript(path: string | OpenedTranscript, compressed = false, limit = VIEW_LIMIT_BYTES): TranscriptView {
+  const fd = typeof path === 'string' ? openRegularFile(path) : path.fd;
   let text: string;
-  let truncated = false;
-  if (compressed) {
-    const buffer = gunzipSync(readFileSync(path));
-    truncated = buffer.length > limit;
+  let truncated: boolean;
+  try {
+    const read = readRegularDescriptor(fd, compressed ? ARCHIVE_LIMIT_BYTES : limit, !compressed);
+    const buffer = compressed ? gunzipSync(read.bytes, { maxOutputLength: ARCHIVE_LIMIT_BYTES }) : read.bytes;
+    truncated = compressed ? buffer.length > limit : read.size > limit;
     text = buffer.subarray(Math.max(0, buffer.length - limit)).toString('utf8');
-  } else {
-    const size = statSync(path).size;
-    const start = Math.max(0, size - limit);
-    truncated = start > 0;
-    const buffer = Buffer.alloc(size - start);
-    const fd = openSync(path, 'r');
-    try {
-      readSync(fd, buffer, 0, buffer.length, start);
-    } finally {
-      closeSync(fd);
-    }
-    text = buffer.toString('utf8');
-  }
+  } finally { closeSync(fd); }
   const lines = text.split('\n').filter((line) => line.trim() !== '');
   return { entries: (truncated ? lines.slice(1) : lines).flatMap(entriesOfLine), truncated };
 }
 
-/** Gzip copy of a transcript under the profile's `transcripts` directory (0027 section 4); returns the copy's path. */
-export async function archiveTranscript(source: string, destination: string): Promise<void> {
-  mkdirSync(dirname(destination), { recursive: true, mode: 0o700 });
-  await pipeline(createReadStream(source), createGzip(), createWriteStream(destination, { mode: 0o600 }));
+const ARCHIVE_LIMIT_BYTES = 256 * 1024 * 1024;
+
+/** The temporary names of the copies that run. Another one belongs to a copy that was cut off: one process of the app writes the archive. */
+const copying = new Set<string>();
+const TEMPORARY_NAME = /^tmp-[a-f0-9]{24}$/;
+const COPY_NAME = /^(?:[A-Za-z0-9_-]{1,128}|(?:key|agent)~[a-f0-9]+|long~[a-f0-9]{64}|session~main|wf:[A-Za-z0-9_-]{1,128}:[0-9]+)\.jsonl\.gz$/;
+
+/** Copies from the checked descriptor and publishes the completed gzip through its held directory. Only the way to `root` may lead through links. */
+export async function archiveTranscript(source: string | OpenedTranscript, destination: string, root?: string): Promise<void> {
+  const fd = typeof source === 'string' ? openRegularFile(source) : source.fd;
+  try {
+    const size = fstatSync(fd).size;
+    if (size > ARCHIVE_LIMIT_BYTES) throw new Error('Transcript exceeds copy limit.');
+    const directory = root === undefined ? openDirectory(dirname(hostPath(destination)), true) : openDirectory(dirname(resolve(destination)), true, resolve(root));
+    const temporary = `tmp-${randomBytes(12).toString('hex')}`;
+    copying.add(temporary);
+    try {
+      const output = openIn(directory, temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+      const input = size ? createReadStream('', { fd, autoClose: false, start: 0, end: size - 1 }) : Readable.from([]);
+      await pipeline(input, createGzip(), createWriteStream('', { fd: output }));
+      renameSync(join(directory.path, temporary), join(directory.path, basename(destination)));
+    } finally {
+      try { unlinkSync(join(directory.path, temporary)); } catch { /* The completed copy has its final name. */ }
+      copying.delete(temporary);
+      closeSync(directory.fd);
+    }
+  } finally { closeSync(fd); }
 }
 
-/** Removes the oldest copies until the directory is within the limit; returns the removed paths. */
-export function pruneArchive(root: string, limitMb: number): string[] {
-  const files: { path: string; size: number; mtime: number }[] = [];
-  const walk = (dir: string): void => {
-    let names: string[];
-    try {
-      names = readdirSync(dir);
-    } catch {
-      return;
-    }
-    for (const name of names) {
-      const path = join(dir, name);
-      const info = statSync(path);
-      if (info.isDirectory()) walk(path);
-      else if (name.endsWith('.gz')) files.push({ path, size: info.size, mtime: info.mtimeMs });
-    }
-  };
-  if (!existsSync(root)) return [];
-  walk(root);
-  let total = files.reduce((sum, file) => sum + file.size, 0);
+/**
+ * Removes what cut-off copies left, the oldest copies until the rest is within the limit, and directories that hold
+ * nothing. One directory at a time is open besides the archive. Returns the removed files.
+ */
+export function pruneArchive(archive: string, limitMb: number): string[] {
+  let root: HeldDirectory;
+  try { root = openDirectory(resolve(archive), false, dirname(resolve(archive))); } catch { return []; }
+  const files: { directory: string; name: string; size: number; mtime: number }[] = [];
   const removed: string[] = [];
-  for (const file of files.sort((a, b) => a.mtime - b.mtime)) {
-    if (total <= limitMb * 1024 * 1024) break;
-    rmSync(file.path, { force: true });
-    total -= file.size;
-    removed.push(file.path);
-  }
+  const remove = (held: HeldDirectory, directory: string, name: string): void => {
+    unlinkSync(join(held.path, name));
+    removed.push(join(archive, directory, name));
+  };
+  /** Lists one directory; returns the names of the directories in it, and removes a session directory that holds nothing. */
+  const list = (held: HeldDirectory, directory: string): string[] => {
+    const nested: string[] = [];
+    const entries = readdirSync(held.path, { withFileTypes: true });
+    let kept = entries.length;
+    for (const entry of entries) {
+      try {
+        if (entry.isDirectory()) nested.push(entry.name);
+        else if (entry.isFile() && TEMPORARY_NAME.test(entry.name) && !copying.has(entry.name)) {
+          remove(held, directory, entry.name);
+          kept--;
+        } else if (entry.isFile() && COPY_NAME.test(entry.name)) {
+          const info = lstatSync(join(held.path, entry.name));
+          files.push({ directory, name: entry.name, size: info.size, mtime: info.mtimeMs });
+        }
+      } catch { /* A removed entry needs no pruning. */ }
+    }
+    if (directory && !kept) rmdirSync(join(root.path, directory));
+    return nested;
+  };
+  const inside = (directory: string, work: (held: HeldDirectory) => void): void => {
+    if (!directory) return work(root);
+    const held = openChild(root, directory);
+    try { work(held); } finally { closeSync(held.fd); }
+  };
+  try {
+    for (const directory of list(root, '')) {
+      try { inside(directory, (held) => { list(held, directory); }); } catch { /* A replaced or removed directory needs no pruning. */ }
+    }
+    let total = files.reduce((sum, file) => sum + file.size, 0);
+    for (const file of files.sort((a, b) => a.mtime - b.mtime)) {
+      if (total <= limitMb * 1024 * 1024) break;
+      try {
+        inside(file.directory, (held) => remove(held, file.directory, file.name));
+        total -= file.size;
+        if (file.directory) rmdirSync(join(root.path, file.directory));
+      } catch { /* Keep pruning other copies; a directory with more entries stays. */ }
+    }
+  } catch { /* The archive was replaced or removed. */ } finally { closeSync(root.fd); }
   return removed;
 }
 
 /** Whether the `<name>.meta.json` beside a subagent transcript says the agent finished. A missing or unreadable file says no. */
-export function transcriptMetaFinished(transcriptPath: string): boolean {
+export function transcriptMetaFinished(transcriptPath: string, roots?: readonly string[]): boolean {
   const name = /^(.*)\.jsonl$/.exec(transcriptPath.split('/').pop() ?? '')?.[1] ?? '';
   const metaPath = join(dirname(transcriptPath), `${name}.meta.json`);
-  if (!existsSync(metaPath)) return false;
   try {
-    return (JSON.parse(readFileSync(metaPath, 'utf8')) as { finished?: unknown }).finished === true;
+    return (JSON.parse(readTranscriptFile(metaPath, 1024 * 1024, false, roots)?.bytes.toString('utf8') ?? '') as { finished?: unknown }).finished === true;
   } catch {
     return false;
   }

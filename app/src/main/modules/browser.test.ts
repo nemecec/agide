@@ -613,7 +613,34 @@ describe('request policy of tabs an agent drives', () => {
     expect(views.policy(agentTab.leafId, 'http://127.0.0.1:3000/page'), 'agent tab, loopback').toBe(true);
     expect(views.policy(agentTab.leafId, 'https://registry.npmjs.org/react'), 'agent tab, allowlisted host').toBe(true);
     expect(views.policy(agentTab.leafId, 'https://github.com/acme/app'), 'agent tab, signed-in service on the list').toBe(false);
+    expect(views.policy(agentTab.leafId, 'https://github.com./acme/app'), 'agent tab, signed-in service on the list with the DNS root dot').toBe(false);
     expect(views.policy(userTab.leafId, 'https://exfil.example/x'), 'user tab').toBe(true);
+    const network = { bashSandbox: true, allow: ['*.example.com', '192.0.2.1'], deny: ['private.example.com', '192.0.2.1', 'internal', '*.com'] };
+    profile.store.updateSettings(profile.id, { permissions: { ...services().permissions.settings(), network } });
+    for (const host of ['PRIVATE.EXAMPLE.COM.', '0xc0000201', '[::ffff:192.0.2.1]', 'internal']) {
+      expect(views.policy(agentTab.leafId, `https://${host}/x`), host).toBe(false);
+    }
+    profile.store.updateSettings(profile.id, { permissions: { ...services().permissions.settings(), network: { ...network, deny: [] } } });
+    for (const host of ['PRIVATE.EXAMPLE.COM.', '0xc0000201', '[::ffff:192.0.2.1]']) {
+      expect(views.policy(agentTab.leafId, `https://${host}/x`), host).toBe(true);
+    }
+  });
+});
+
+describe('denied hosts of the profile', () => {
+  it('refuses an agent a denied host without a question, in a tab and in Chrome, and leaves loopback and the user alone', async () => {
+    await start();
+    const profile = services().profile;
+    profile.store.updateSettings(profile.id, { permissions: { ...services().permissions.settings(), network: { bashSandbox: true, allow: [], deny: ['private.example.com', '127.0.0.1'] } } });
+    const mine = services().tree.createFolder({ title: 'Mine' });
+    const browser = await connect('s1', mine.id, 'browser');
+    const refusal = 'agents cannot open https://private.example.com: the list "Denied hosts" in the Permissions settings of this profile';
+    expect(textOf(await browser.callTool({ name: 'navigate', arguments: { url: 'https://private.example.com/x' } })), 'navigate').toContain(refusal);
+    const own = await services().browser.openTab({ folderId: mine.id, url: 'https://private.example.com/', createdBy: 'user' });
+    const chrome = await registry.invoke('browser_open_in_chrome', { nodeId: own.leafId }, { kind: 'mcp', sessionId: 's1', folderId: mine.id });
+    expect(chrome, 'open in Chrome').toMatchObject({ ok: false, error: { message: expect.stringContaining(refusal) } });
+    expect(services().inbox.list({ kinds: ['approval'] }), 'no question reached the user').toEqual([]);
+    expect((await browser.callTool({ name: 'navigate', arguments: { url: 'http://127.0.0.1:3000/' } })).isError ?? false, 'loopback stays open').toBe(false);
   });
 });
 

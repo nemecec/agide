@@ -215,3 +215,18 @@ describe('inspector: calls the table cannot place', () => {
     expect(inspector.inspect(call('Bash', 'git push'), gate()), 'input that is not an object').toMatchObject({ decision: 'ask', classId: 'shell.opaque' });
   });
 });
+
+it('denies a listed host even when web fetch is allowed', () => {
+  expect(inspector.inspect(call('WebFetch', { url: 'https://private.example.org' }), { ...gate({ 'web.fetch': 'allow' }), deniedHosts: ['private.example.org'] })).toMatchObject({ decision: 'deny', classId: 'web.fetch' });
+});
+
+it.each([
+  ['PRIVATE.EXAMPLE.ORG.', 'private.example.org'],
+  ['0xc0000201', '192.0.2.1'],
+  ['[2001:0DB8:0:0:0:0:0:1]', '[2001:db8::1]'],
+  ['internal', 'internal'],
+  ['example.com', '*.com'],
+])('denies equivalent and app-enforced host entries: %s', (host, denied) => {
+  expect(inspector.inspect(call('WebFetch', { url: `https://${host}` }), { ...gate({ 'web.fetch': 'allow' }), deniedHosts: [denied] })).toMatchObject({ decision: 'deny' });
+  expect(inspector.inspect(call('WebFetch', { url: `https://${host}` }), { ...gate(), allowedHosts: [denied] })).toMatchObject({ decision: 'none' });
+});

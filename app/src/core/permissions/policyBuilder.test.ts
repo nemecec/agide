@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { isBashSandboxed, withLoopbackEntry } from './policyBuilder';
+import { defaultPermissionSettings } from './defaults';
+import { DefaultPolicyBuilder, isBashSandboxed, withLoopbackEntry } from './policyBuilder';
 
 const network = (bashSandbox: boolean) => ({ network: { bashSandbox, allow: [], deny: [] } });
 
@@ -23,4 +24,11 @@ describe('the loopback entry in the sandbox settings', () => {
   it('starts a list when the sandbox has none', () => {
     expect(withLoopbackEntry({ enabled: true }, '127.0.0.1:4321'), 'a new network list').toEqual({ enabled: true, network: { allowedDomains: ['127.0.0.1:4321'] } });
   });
+});
+
+it('carries host denials into the provider and the tool gate', () => {
+  const settings = defaultPermissionSettings({ isDefaultProfile: false });
+  const policy = new DefaultPolicyBuilder().build({ sessionId: 's1', permissionMode: 'auto', table: [], settings: { ...settings, network: { ...settings.network, allow: ['*.example.com'], deny: ['private.example.com'] } }, capabilities: { filesystem: 'enforced', network: 'allowlist', login: 'host-keychain', hookTransports: ['inbox-dir'], transcripts: 'host-files' } });
+  expect(policy.network).toEqual({ mode: 'allowlist', allow: [{ host: '*.example.com' }], deny: ['private.example.com'] });
+  expect(policy.gate.deniedHosts).toEqual(['private.example.com']);
 });

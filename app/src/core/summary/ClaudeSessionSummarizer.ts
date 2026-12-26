@@ -134,7 +134,7 @@ export class ClaudeSessionSummarizer implements SessionSummarizer {
 
   private input(request: SummaryRequest) {
     try {
-      return readSummaryInput(request.transcriptPath);
+      return readSummaryInput(request.transcriptPath, request.transcriptRoot);
     } catch {
       throw new SummaryError('no_input', 'The transcript of this session cannot be read yet.');
     }

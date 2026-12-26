@@ -1,6 +1,12 @@
-import { statfsSync } from 'node:fs';
-import { lstat, mkdir, readdir, realpath, rm, stat } from 'node:fs/promises';
-import { dirname, join, relative } from 'node:path';
+import { WILDCARD } from '../../isolation/agentWritable';
+import { folded } from '../../isolation/launchDirectories';
+import { spellings } from '../../isolation/srtSettings';
+import { contains, realForms } from '../../isolation/hostLaunch';
+import { openDirectory } from '../../claudefs/directories';
+import { HOME_CREDENTIAL_PATHS } from './checkDenyRead';
+import { closeSync, fstatSync, lstatSync, readlinkSync, statfsSync } from 'node:fs';
+import { chmod, lstat, mkdir, readdir, realpath, rm, stat } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { systemExecFile, systemTool } from '../../isolation/hostTools';
 import { CACHE_TOOLS, EXCLUDED_DIRECTORIES, EXCLUDED_FILES, needsLoopback, selectTools, type CachePart, type CacheTool, type HostPaths, type ProjectFacts } from './cacheTools';
 
@@ -100,9 +106,188 @@ export const probeCloneable: CloneProbe = async (source, destinationRoot) => {
   return refusal;
 };
 
+export interface CloneReadPolicy {
+  readonly denied: readonly string[];
+  readonly writable: readonly string[];
+  readonly complete: boolean;
+}
+
+/** One character of a name, one of several, or `undefined` for a run of any length. */
+type NameToken = string | RegExp | undefined;
+
+/** One name of a denied path: its text, and what it matches as a pattern. */
+interface DeniedName {
+  readonly text: string;
+  readonly tokens: readonly NameToken[];
+}
+
+/** The names of a denied path; `**` stands for any number of directories. */
+type DeniedNames = readonly (DeniedName | '**')[];
+
+/** A denied path and the places in it that a path has reached: the next name is matched there. */
+interface DenialReach {
+  readonly names: DeniedNames;
+  readonly at: readonly number[];
+}
+
+/** A name for a comparison that takes every spelling of it for one. Decomposed capitals read the same in a part of a name and in the whole. */
+const caseless = (text: string): string => folded(text).toUpperCase().normalize('NFD');
+
+/** One of the characters in the brackets of a pattern. Undefined where `srt` reads the brackets as text or the set matches a separator. */
+function setOf(members: string): RegExp | undefined {
+  try {
+    const set = new RegExp(`^[${members.replace(/[\\^]/g, '\\$&')}]$`, 'i');
+    return members === '' || set.test('/') ? undefined : set;
+  } catch {
+    return undefined;
+  }
+}
+
+/** What one name of a pattern matches, read as `srt` reads it. Undefined for a form that can match across directories or is no pattern to `srt`. */
+function nameTokens(name: string): NameToken[] | undefined {
+  const tokens: NameToken[] = [];
+  for (const part of name.match(/\*+|\?|\[[^\]]*\]?|[^*?[]+/g) ?? []) {
+    if (part === '*') tokens.push(undefined);
+    else if (part === '?') tokens.push(/^[^]$/);
+    else if (part.startsWith('*')) return undefined;
+    else if (part.startsWith('[')) {
+      const set = part.endsWith(']') ? setOf(part.slice(1, -1)) : undefined;
+      if (set === undefined) return undefined;
+      tokens.push(set);
+    } else tokens.push(...caseless(part).split(''));
+  }
+  return tokens;
+}
+
+/** The names of an absolute path or pattern. Undefined for a pattern with a form that is not understood. */
+function deniedNames(path: string): DeniedNames | undefined {
+  const names: (DeniedName | '**')[] = [];
+  for (const part of path.split('/').filter(Boolean)) {
+    const tokens = part === '**' ? [] : nameTokens(part);
+    if (tokens === undefined) return undefined;
+    names.push(part === '**' ? part : { text: caseless(part), tokens });
+  }
+  return names;
+}
+
+/** Whether a name in caseless form is the denied one, as text or as a pattern. */
+function isDeniedName(denied: DeniedName, name: string): boolean {
+  if (denied.text === name) return true;
+  // How many characters the sandbox counts for a letter outside ASCII is open, so `?` and a set match any run in such a name.
+  const loose = /[\u0080-\uffff]/.test(name);
+  const isRun = (token: number): boolean => token < denied.tokens.length && (denied.tokens[token] === undefined || (loose && typeof denied.tokens[token] !== 'string'));
+  let token = 0;
+  let run = -1;
+  let runEnd = 0;
+  for (let at = 0; at < name.length; ) {
+    const wanted = denied.tokens[token];
+    if (isRun(token)) {
+      run = token++;
+      runEnd = at;
+    } else if (typeof wanted === 'string' ? wanted === name.charAt(at) : wanted?.test(name.charAt(at))) {
+      token++;
+      at++;
+    } else if (run >= 0) {
+      token = run + 1;
+      at = ++runEnd;
+    } else return false;
+  }
+  while (isRun(token)) token++;
+  return token === denied.tokens.length;
+}
+
+/** The places `at` and the ones behind a `**`, which also stands for no directory: `srt` reads a `/**` at the end as the directory before it. */
+function withoutDirectories(names: DeniedNames, at: readonly number[]): number[] {
+  const places = new Set<number>();
+  for (let place of at) {
+    places.add(place);
+    while (names[place] === '**') places.add(++place);
+  }
+  return [...places];
+}
+
+/** Where a denial stands after one more name of a path, in caseless form. */
+function advance({ names, at }: DenialReach, name: string): DenialReach {
+  const next = at.flatMap((place) => {
+    const wanted = names[place];
+    if (wanted === '**') return [place];
+    return wanted !== undefined && isDeniedName(wanted, name) ? [place + 1] : [];
+  });
+  return { names, at: withoutDirectories(names, next) };
+}
+
+/** Whether the path that led here is denied. */
+const isDenied = ({ names, at }: DenialReach): boolean => at.includes(names.length);
+
+/** What one spelling of a denial does to a cache with the paths `sources`: it covers the cache, or these are its places below the cache. */
+export function denialBelow(path: string, sources: readonly string[]): 'covers' | DenialReach {
+  const names = deniedNames(path);
+  if (names === undefined) {
+    // Only the text before the first wildcard is certain.
+    const fixed = caseless(path.slice(0, path.search(WILDCARD)));
+    const covers = sources.map((source) => `${caseless(source)}/`).some((source) => source.startsWith(fixed) || fixed.startsWith(source));
+    return covers ? 'covers' : { names: [], at: [] };
+  }
+  const below = new Set<number>();
+  for (const source of sources) {
+    let reach: DenialReach = { names, at: withoutDirectories(names, [0]) };
+    for (const name of source.split('/').filter(Boolean)) {
+      if (isDenied(reach)) return 'covers';
+      reach = advance(reach, caseless(name));
+    }
+    if (isDenied(reach)) return 'covers';
+    for (const place of reach.at) below.add(place);
+  }
+  // A cache that holds a place denied by its path is refused before anything is copied.
+  if (below.size > 0 && !WILDCARD.test(path)) return 'covers';
+  return { names, at: [...below] };
+}
+
+export interface CloneReadRules {
+  /** Why the cache is not cloned: text for a reviewer, without a path. */
+  readonly refusal?: string;
+  /** The denial behind the refusal, for the log of the run. */
+  readonly detail?: string;
+  /** The denials that can match below the cache: `prune` removes what they match. */
+  readonly below: readonly DenialReach[];
+}
+
+/**
+ * What the read denials and the links of a cache allow. A denial that covers the cache or a directory above it refuses
+ * the cache, and so does a pattern with a form that is not understood; a pattern that can match below the cache is
+ * left to `prune`. A linked cache needs a complete record of the directories agents may write.
+ */
+export function cacheReadRules(path: string, source: string, policy: CloneReadPolicy): CloneReadRules {
+  const sources = new Set([...realForms(source), ...spellings(path)]);
+  let pending = resolve(path).split('/').filter(Boolean);
+  let component = '/';
+  let links = 0;
+  while (pending.length) {
+    component = resolve(component, pending.shift()!);
+    const parent = dirname(component);
+    if (lstatSync(component).isSymbolicLink()) {
+      if (!policy.complete || policy.writable.some(root => realForms(resolve(root)).some(root => realForms(parent).some(parent => contains(root, parent))))) return { refusal: 'a link is in an agent-writable directory', below: [] };
+      if (++links > 40) return { refusal: 'its links cannot be resolved', below: [] };
+      const target = readlinkSync(component);
+      pending = [...target.split('/').filter(Boolean), ...pending];
+      component = target.startsWith('/') ? '/' : parent;
+      sources.add(resolve(component, ...pending));
+    }
+  }
+  const below: DenialReach[] = [];
+  for (const entry of policy.denied) {
+    const understood = isAbsolute(entry) && !(WILDCARD.test(entry) && entry.split('/').includes('..'));
+    const reaches = understood ? spellings(entry).map((spelling) => denialBelow(spelling, [...sources])) : ['covers' as const];
+    if (reaches.includes('covers')) return { refusal: 'it overlaps a denied read location', detail: `the read denial ${entry} applies to the cache ${path}; extraDenyRead in the isolation options of the profile holds the denials of the user`, below: [] };
+    below.push(...reaches.filter((reach) => reach !== 'covers').filter((reach) => reach.at.length > 0));
+  }
+  return { below };
+}
+
 export interface CheckClonesOptions {
   /** The directory below which each run gets its own directory; it holds nothing else and is swept at start. */
   readonly root: string;
+  readonly readPolicy: () => CloneReadPolicy;
   readonly tools?: readonly CacheTool[];
   readonly limits?: Partial<CloneLimits>;
   readonly clone?: CloneFunction;
@@ -188,7 +373,7 @@ export class CheckClones implements CloneService {
       for (const tool of selected) {
         const toolDirectory = join(directory, tool.id);
         await mkdir(toolDirectory, { mode: 0o700 });
-        for (const part of tool.parts(host, request.project)) files += await this.clonePart(tool, toolDirectory, part, signal);
+        for (const part of tool.parts(host, request.project)) files += await this.clonePart(tool, toolDirectory, part, signal, request.host.home);
         Object.assign(environment, tool.environment(toolDirectory, { ...request.current, ...environment }));
       }
       return { directory, environment, tools: selected.map((tool) => tool.id), loopback: needsLoopback(selected, request.project), files, milliseconds: Date.now() - started, remove };
@@ -204,30 +389,44 @@ export class CheckClones implements CloneService {
   }
 
   /** Clones one subtree and returns its file count; a subtree that does not exist is skipped, since the tool then starts with an empty cache. */
-  private async clonePart(tool: CacheTool, toolDirectory: string, part: CachePart, signal: AbortSignal): Promise<number> {
+  private async clonePart(tool: CacheTool, toolDirectory: string, part: CachePart, signal: AbortSignal, home: string): Promise<number> {
     signal.throwIfAborted();
+    const policy = this.options.readPolicy?.();
+    if (policy === undefined) throw new CloneError(`the ${tool.id} cache is unavailable: its read policy is missing`);
     const source = await realpath(part.from).catch(() => undefined);
     if (source === undefined || !(await stat(source)).isDirectory()) return 0;
-    // The reason names the tool and the cause, never a path: the cache root may be a link that whoever writes its parent chose. The path goes to the log.
-    const refusal = await this.probe(source, this.options.root).catch((error: unknown) => {
-      if (error instanceof CloneError) throw new CloneError(`the ${tool.id} cache cannot be cloned: ${error.message}`, error.detail);
-      throw error;
-    });
-    if (refusal !== undefined) throw new CloneError(`the ${tool.id} cache cannot be cloned: ${refusal}`, `${source}: ${refusal}`);
-    const counted = await countFiles(source, this.limits.maxFiles, this.deviceOf).catch((error: unknown) => {
-      if (error instanceof MountBelowRoot) throw new CloneError(`the ${tool.id} cache holds another volume below it; \`cp -c\` would copy it`, `the other volume is at ${relative(source, error.path)}`);
-      throw error;
-    });
-    if (counted > this.limits.maxFiles) throw new CloneError(`the ${tool.id} cache is too large to clone (more than ${this.limits.maxFiles} files)`);
-    const destination = join(toolDirectory, part.to);
-    await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+    const denied = [...(policy.denied), this.options.root, ...HOME_CREDENTIAL_PATHS.map((name) => join(home, name))];
+    const rules = cacheReadRules(part.from, source, { ...policy, denied });
+    if (rules.refusal !== undefined) throw new CloneError(`the ${tool.id} cache is unavailable: ${rules.refusal}`, rules.detail);
+    const directory = openDirectory(source);
     try {
-      await this.clone(source, destination, signal);
-    } catch (error) {
-      if (error instanceof CloneError && error.detail !== undefined) throw new CloneError(`cp -c could not clone the ${tool.id} cache`, error.detail);
-      throw error;
+      const before = await stat(source);
+      const opened = fstatSync(directory.fd);
+      if (before.dev !== opened.dev || before.ino !== opened.ino) throw new CloneError(`the ${tool.id} cache is unavailable: its directory changed`);
+      const heldSource = process.platform === 'linux' ? `/proc/${process.pid}/fd/${directory.fd}/.` : directory.path;
+      // The reason names the tool and the cause, never a path: the cache root may be a link that whoever writes its parent chose. The path goes to the log.
+      const refusal = await this.probe(heldSource, this.options.root).catch((error: unknown) => {
+        if (error instanceof CloneError) throw new CloneError(`the ${tool.id} cache cannot be cloned: ${error.message}`, error.detail);
+        throw error;
+      });
+      if (refusal !== undefined) throw new CloneError(`the ${tool.id} cache cannot be cloned: ${refusal}`, `${source}: ${refusal}`);
+      const counted = await countFiles(heldSource, this.limits.maxFiles, this.deviceOf).catch((error: unknown) => {
+        if (error instanceof MountBelowRoot) throw new CloneError(`the ${tool.id} cache holds another volume below it; \`cp -c\` would copy it`, `the other volume is at ${relative(heldSource, error.path)}`);
+        throw error;
+      });
+      if (counted > this.limits.maxFiles) throw new CloneError(`the ${tool.id} cache is too large to clone (more than ${this.limits.maxFiles} files)`);
+      const destination = join(toolDirectory, part.to);
+      await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+      try {
+        await this.clone(heldSource, destination, signal);
+      } catch (error) {
+        if (error instanceof CloneError && error.detail !== undefined) throw new CloneError(`cp -c could not clone the ${tool.id} cache`, error.detail);
+        throw error;
+      }
+      return await prune(destination, rules.below, this.removeTree);
+    } finally {
+      closeSync(directory.fd);
     }
-    return prune(destination);
   }
 }
 
@@ -259,23 +458,39 @@ async function countFiles(directory: string, limit: number, deviceOf: DeviceOf):
   return count;
 }
 
-const isExcluded = (name: string, directory: boolean): boolean => (directory ? EXCLUDED_DIRECTORIES : EXCLUDED_FILES).includes(name);
+const EXCLUDED = { files: new Set(EXCLUDED_FILES.map(caseless)), directories: new Set(EXCLUDED_DIRECTORIES.map(caseless)) };
 
 /**
  * Removes from a fresh clone what must not be in it: links (a link inside a clone could lead to a real directory),
- * special files and the excluded names. Returns the regular files that remain.
+ * special files, the excluded names in any letter case, and every file and directory that one of `denied` matches.
+ * Returns the regular files that remain. Rejects when something cannot be removed.
  */
-export async function prune(directory: string): Promise<number> {
+export async function prune(directory: string, denied: readonly DenialReach[] = [], remove = removeTree): Promise<number> {
   let files = 0;
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);
-    if (entry.isDirectory()) {
-      if (isExcluded(entry.name, true)) await removeTree(path);
-      else files += await prune(path);
-    } else if (entry.isFile() && !isExcluded(entry.name, false)) files++;
-    else await rm(path, { force: true });
+    const name = caseless(entry.name);
+    const below = denied.map((reach) => advance(reach, name)).filter((reach) => reach.at.length > 0);
+    if (below.some(isDenied)) await removeEntry(path, remove);
+    else if (entry.isDirectory()) {
+      if (EXCLUDED.directories.has(name)) await removeEntry(path, remove);
+      else files += await prune(path, below, remove);
+    } else if (entry.isFile() && !EXCLUDED.files.has(name)) files++;
+    else await removeEntry(path, remove);
   }
   return files;
+}
+
+async function removeEntry(path: string, remove: (path: string) => Promise<void>): Promise<void> {
+  try {
+    // A Go module cache has read-only directories, and so has its clone.
+    await chmod(dirname(path), 0o700);
+    // A name that is not valid UTF-8 is not found under the text that `readdir` gives, and its removal would pass without an effect.
+    await lstat(path);
+    await remove(path);
+  } catch (error) {
+    throw new CloneError('a file that a check may not read could not be removed from a cache clone', `${basename(path)}: ${(error as Error).message}`);
+  }
 }
 
 /** Removes a tree whose directories may be read-only (a Go module cache is). Resolves when the path is gone. */

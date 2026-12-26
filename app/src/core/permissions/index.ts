@@ -9,4 +9,4 @@ export { resolveSessionMode } from './modeRules';
 export { runGate, type GateRecord, type GateRun } from './gateRun';
 export { PermissionLaunchContributor, inspectorCommandFor } from './launchContributor';
 export { MODE_SENTENCES, permissionOptions, type PermissionOptions } from './options';
-export { hostAllowed, originAllowed } from './hosts';
+export { hostAllowed, originAllowed, originDenied, originPermitted } from './hosts';

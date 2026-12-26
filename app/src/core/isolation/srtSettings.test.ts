@@ -15,6 +15,34 @@ const base = { appState, writeDirs: ['/work/project'], claudeConfigDir: '/data/c
 const settingsFor = (input: Omit<SrtSettingsInput, 'directories'> & WriteAllowanceInput): SrtSettings => buildSrtSettings({ ...input, directories: sessionDirectories(input) });
 
 describe('buildSrtSettings', () => {
+  it('hides sibling sessions and inboxes with exceptions for the own directories', () => {
+    const profileDirectory = '/missing/profiles/p';
+    const sessionDirectory = `${profileDirectory}/data/sessions/own`;
+    const inbox = `${profileDirectory}/data/session-events/own`;
+    const input = { ...base, profilesDirectory: '/missing/profiles', profileDirectory, sessionDirectory, inbox };
+    const fs = settingsFor(input).filesystem;
+    expect(fs.denyRead).toEqual(expect.arrayContaining([`${profileDirectory}/data/session[s]`, `${profileDirectory}/data/session-event[s]`]));
+    expect(fs.allowRead).toEqual(expect.arrayContaining([profileDirectory, sessionDirectory, inbox]));
+    for (const extraDenyRead of [[profileDirectory], [sessionDirectory, inbox], ['/missing/profiles/*/data/*']]) {
+      const denied = settingsFor({ ...input, extraDenyRead }).filesystem;
+      expect(denied.allowRead).not.toContain(sessionDirectory);
+      expect(denied.allowRead).not.toContain(inbox);
+    }
+  });
+
+  it('keeps explicit host denials including the hosts the CLI needs', () => {
+    const deny = ['private.example.com', '*.anthropic.com', 'localhost', '*:8443'];
+    const settings = settingsFor({ ...base, network: { mode: 'allowlist', allow: [{ host: '*.example.com' }], deny } });
+    expect(settings.network.deniedDomains).toEqual(deny);
+    expect(settings.network.allowedDomains).toContain('*.example.com');
+  });
+
+  it('protects the configuration that a later session loads, and leaves the names that the CLI writes or may write', () => {
+    const denied = settingsFor(base).filesystem.denyWrite.map((entry) => (typeof entry === 'string' ? entry : entry.path)).filter((path) => path.startsWith('/data/claude/'));
+    const names = ['settings.json', 'settings.local.json', 'CLAUDE.md', 'keybindings.json', 'commands', 'agents', 'skills', 'plugins', 'hooks', 'output-styles', 'rules'];
+    expect(denied.map((path) => basename(path)).sort(), 'the read-only names of the Claude directory').toEqual(names.sort());
+  });
+
   it('sets the keys the TUI and the loopback MCP server need', () => {
     const settings = settingsFor(base);
     expect(settings.allowPty, 'pseudo-terminal ioctls allowed').toBe(true);
@@ -470,4 +498,27 @@ describe('buildToolSrtSettings', () => {
     expect(buildToolSrtSettings({ appState, directories: checkDirectories(['/work']), network: 'development', loopback: false }).network.allowLocalBinding, 'the development hosts do not open loopback').toBe(false);
     expect(buildToolSrtSettings({ appState, directories: checkDirectories(['/work']), network: 'none', loopback: true }).network.allowLocalBinding, 'a program that binds a loopback port').toBe(true);
   });
+});
+
+it('covers missing session directories in both spellings of a linked ancestor', () => {
+  const root = mkdtempSync(join(tmpdir(), 'srt-session-names-'));
+  try {
+    const actual = join(realpathSync(root), 'actual');
+    const alias = join(root, 'alias');
+    mkdirSync(actual);
+    symlinkSync(actual, alias);
+    const sessionDirectory = join(alias, 'sessions', 'own');
+    const fs = settingsFor({ ...base, sessionDirectory }).filesystem;
+    expect(fs.denyRead).toEqual(expect.arrayContaining([join(alias, 'session[s]'), join(actual, 'session[s]')]));
+    expect(fs.allowRead).toEqual(expect.arrayContaining([sessionDirectory, join(actual, 'sessions/own')]));
+    expect(settingsFor({ ...base, sessionDirectory, extraDenyRead: [actual] }).filesystem.allowRead).toEqual([]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('emits supported saved denials and preserves rejected allowances for runtime validation', () => {
+  const settings = settingsFor({ ...base, network: { mode: 'allowlist', allow: [{ host: 'internal' }, { host: '*.com' }, { host: 'EXAMPLE.COM.' }], deny: ['internal', '*.com', 'PRIVATE.EXAMPLE.COM.', 'invalid.example.com..'] } });
+  expect(settings.network.deniedDomains).toEqual(['private.example.com']);
+  expect(settings.network.allowedDomains).toEqual(expect.arrayContaining(['internal', '*.com', 'example.com']));
 });

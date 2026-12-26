@@ -55,6 +55,7 @@ export type SessionWithLeafInput =
 export type AssistantResume = (sessionId: SessionId) => Promise<{ sessionId: SessionId; leafId: NodeId; status: SessionStatus }>;
 
 export interface SessionModuleHandle extends ModuleHandle<SessionService> {
+  readonly writable: Pick<ReturnType<typeof createProfileHostTools>['writable'], 'directories' | 'complete'>;
   createSessionWithLeaf(input: SessionWithLeafInput): Promise<{ sessionId: string; leafId: NodeId; status: SessionInfo['status'] }>;
   /** What `session_resume` calls for every session of the assistant. Without it such a resume is refused. */
   setAssistantResume(resume: AssistantResume): void;
@@ -262,8 +263,8 @@ export async function init(
     }),
   ];
 
-  // A session whose leaf is gone cannot be opened again.
-  for (const session of sessions.list()) if (!leafOf(session.id)) await closeQuietly(session.id);
+  // A session whose leaf is gone cannot be opened again. One that cannot be closed stays for the next start.
+  for (const session of sessions.list()) if (!leafOf(session.id)) await closeQuietly(session.id).catch(logError);
 
   const toCommandError = (error: unknown): never => {
     if (error instanceof SessionError) throw new CommandError(error.code === 'not_found' ? 'not_found' : 'failed', error.message);
@@ -488,14 +489,15 @@ export async function init(
 
   return {
     service: sessions,
+    writable,
     createSessionWithLeaf,
     setAssistantResume: (resume) => {
       assistantResume = resume;
     },
     dispose: async () => {
       for (const off of [...unregister, ...unsubscribers]) off();
-      await sessions.shutdown();
-      restoreTools();
+      try { await sessions.shutdown(); }
+      finally { restoreTools(); }
     },
   };
 }

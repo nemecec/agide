@@ -1,10 +1,7 @@
+import { CLAUDE_CONFIG_REVIEWED } from '../../claudefs/userConfigNames';
 import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, delimiter, isAbsolute, join } from 'node:path';
-
-/** What a reviewer started with `--setting-sources user` loads from the Claude configuration directory. */
-const FILES = ['CLAUDE.md', 'settings.json', 'settings.local.json', join('plugins', 'installed_plugins.json')];
-const DIRECTORIES = ['skills', 'agents', 'commands', 'output-styles', 'hooks'];
 
 function hookCommands(settings: unknown): string[] {
   const hooks = (settings as { hooks?: unknown } | null)?.hooks;
@@ -82,11 +79,11 @@ function scriptPaths(command: string, claudeDir: string): string[] {
 
 /**
  * The files and directories of the user's Claude configuration that a reviewer would load: instructions and
- * settings, skills, agents, commands, output styles, hooks, the plugin manifest, and the programs and scripts the
- * settings name as hook commands. The caller hashes them before a swarm starts and again before each reviewer starts.
+ * settings, rules, skills, agents, commands, output styles, hooks, the plugin manifest, and the programs and scripts
+ * the settings name as hook commands. The caller hashes them before a swarm starts and again before each reviewer starts.
  */
 export function userConfigPaths(claudeDir: string): string[] {
-  const paths = [...FILES.map((file) => join(claudeDir, file)), ...DIRECTORIES.map((directory) => join(claudeDir, directory))];
+  const paths = CLAUDE_CONFIG_REVIEWED.map((name) => join(claudeDir, name));
   try {
     const settings: unknown = JSON.parse(readFileSync(join(claudeDir, 'settings.json'), 'utf8'));
     for (const command of hookCommands(settings)) paths.push(...scriptPaths(command, claudeDir));

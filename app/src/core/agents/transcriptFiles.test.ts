@@ -36,11 +36,11 @@ describe('safeTranscriptPath', () => {
     expect(safeTranscriptPath(root, [root]), 'a directory is no regular file').toBeUndefined();
   });
 
-  it('accepts a link that stays inside the root', () => {
+  it('refuses a link that stays inside the root', () => {
     const root = temp();
     writeFileSync(join(root, 'real.jsonl'), '{}');
     symlinkSync(join(root, 'real.jsonl'), join(root, 'inside.jsonl'));
-    expect(safeTranscriptPath(join(root, 'inside.jsonl'), [root]), 'resolved to the real file').toContain('real.jsonl');
+    expect(safeTranscriptPath(join(root, 'inside.jsonl'), [root]), 'linked file refused').toBeUndefined();
   });
 });
 

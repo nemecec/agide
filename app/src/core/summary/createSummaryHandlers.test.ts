@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommandRegistry } from '../commands/CommandRegistry';
 import type { CommandResult } from '../commands/types';
@@ -28,7 +28,7 @@ interface Rig {
   readonly registry: CommandRegistry;
   readonly db: Database;
   readonly events: AppEvent[];
-  readonly summarizeCalls: { sessionId: string; transcriptPath: string }[];
+  readonly summarizeCalls: { sessionId: string; transcriptPath: string; transcriptRoot?: string }[];
   readonly emit: (event: SessionEvent) => void;
   readonly inbox: InMemoryInboxService;
   readonly listeners: Set<(event: SessionEvent) => void>;
@@ -42,14 +42,16 @@ interface Rig {
   close(): void;
 }
 
-function rig(options: { sessionExists?: boolean; writeTranscript?: boolean; run?: (call: SummaryCall) => Promise<string>; profileMode?: 'directory' | 'cli-default'; baseEnv?: NodeJS.ProcessEnv } = {}): Rig {
+function rig(options: { sessionExists?: boolean; writeTranscript?: boolean; run?: (call: SummaryCall) => Promise<string>; profileMode?: 'directory' | 'cli-default'; provider?: 'local' | 'container' | 'ssh'; baseEnv?: NodeJS.ProcessEnv } = {}): Rig {
   const config = mkdtempSync(join(root, 'config-'));
-  const transcript = join(config, 'projects', '-work', `${SESSION}.jsonl`);
+  const { provider = 'local' } = options;
+  const data = mkdtempSync(join(root, 'data-'));
+  const transcript = join(provider === 'container' ? join(data, 'isolation', 'container', 'claude') : config, 'projects', '-work', `${SESSION}.jsonl`);
   if (options.writeTranscript !== false) {
-    mkdirSync(join(config, 'projects', '-work'), { recursive: true });
+    mkdirSync(dirname(transcript), { recursive: true });
     writeFileSync(transcript, JSON.stringify({ type: 'user', message: { content: 'Fix the build' } }) + '\n');
   }
-  const db = openStore(':memory:');
+  const db = openStore(join(data, 'agide.db'));
   migrate(db, TREE_MODULE, treeMigrations);
   migrate(db, INBOX_MODULE, inboxMigrations);
   const bus = createAppEventBus();
@@ -66,7 +68,7 @@ function rig(options: { sessionExists?: boolean; writeTranscript?: boolean; run?
   } as unknown as SessionService;
   const tree = new InMemoryTreeService();
   const inbox = new InMemoryInboxService(tree);
-  const profile = { settings: () => ({ claudeConfig: options.profileMode === 'cli-default' ? { mode: 'cli-default' } : { mode: 'directory', path: config } }) } as unknown as ProfileService;
+  const profile = { settings: () => ({ claudeConfig: options.profileMode === 'cli-default' ? { mode: 'cli-default' } : { mode: 'directory', path: config }, isolation: { provider } }) } as unknown as ProfileService;
   const summarizeCalls: Rig['summarizeCalls'] = [];
   const state: Rig = {
     registry: new CommandRegistry(),
@@ -87,7 +89,7 @@ function rig(options: { sessionExists?: boolean; writeTranscript?: boolean; run?
     },
   };
   const stub = {
-    summarize: async (request: { sessionId: string; transcriptPath: string }): Promise<SummaryOutcome> => {
+    summarize: async (request: { sessionId: string; transcriptPath: string; transcriptRoot?: string }): Promise<SummaryOutcome> => {
       summarizeCalls.push(request);
       await state.gate;
       const answer = state.answer(summarizeCalls.length);
@@ -120,6 +122,17 @@ describe('session_summarize', () => {
     expect(rigged.summarizeCalls[0]?.transcriptPath.endsWith(`${SESSION}.jsonl`), 'the generator got the transcript file of the session').toBe(true);
     expect(rigged.events, 'the change is announced to the tree row').toContainEqual({ type: 'session.summary_changed', sessionId: SESSION });
     expect(value<SessionSummaryView>(await call(rigged, 'session_summary_get', { sessionId: SESSION })), 'the stored summary reads back').toEqual(view);
+  });
+
+  it('reads the transcript of a container session from the Claude directory of the containers', async () => {
+    const rigged = (current = rig({ provider: 'container' }));
+    value<SessionSummaryView>(await call(rigged, 'session_summarize', { sessionId: SESSION }));
+    expect(rigged.summarizeCalls[0], 'the file of the session and its root').toMatchObject({ transcriptPath: realpathSync(rigged.transcript), transcriptRoot: dirname(dirname(realpathSync(rigged.transcript))) });
+  });
+
+  it('answers not_found for a provider whose sessions keep no transcript on this machine', async () => {
+    const rigged = (current = rig({ provider: 'ssh' }));
+    expect(await call(rigged, 'session_summarize', { sessionId: SESSION }), 'the transcript of the default directory is not taken').toMatchObject({ ok: false, error: { code: 'not_found' } });
   });
 
   it('is never an inbox item: a summary adds nothing to the inbox', async () => {

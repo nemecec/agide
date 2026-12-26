@@ -1,7 +1,6 @@
-import { accessSync, constants } from 'node:fs';
 import { resolveClaudeBinary } from '../session/env';
 import { workAndInbox, type AgentWritableRegistry } from './agentWritable';
-import { HostEnvironment } from './HostEnvironment';
+import { cleanSessionDirectory, HostEnvironment, HostEnvironmentState } from './HostEnvironment';
 import { HOST_PROGRAMS, hostTools, INCOMPLETE_CAUSE, RECORDED_CAUSE, type HostTools } from './hostTools';
 import { formsOf, launchDirectories, refuseReplaced } from './launchDirectories';
 import { launchEnv } from './launchEnv';
@@ -54,13 +53,10 @@ export class LocalProvider implements IsolationProvider {
     hookTransports: ['inbox-dir', 'http'],
     transcripts: 'host-files',
   };
-  private readonly environments = new Map<string, LocalEnvironment>();
-  private readonly claudeBinary: string;
+  private readonly environments = new Map<string, HostEnvironmentState>();
+  private get claudeBinary(): string { return this.options.claudeBinary ?? resolveClaudeBinary(process.env); }
 
-  constructor(private readonly options: LocalProviderOptions) {
-    this.claudeBinary = options.claudeBinary ?? resolveClaudeBinary(process.env);
-    new SessionFiles(options.sessionFilesDir).removeAll();
-  }
+  constructor(private readonly options: LocalProviderOptions) {}
 
   check(): Promise<ProviderCheck> {
     const tools = this.options.hostTools ?? hostTools();
@@ -75,23 +71,19 @@ export class LocalProvider implements IsolationProvider {
       });
     }
     if (!found && tools.incomplete()) return Promise.resolve({ ok: false, reason: `The Claude CLI was not found: ${INCOMPLETE_CAUSE}`, fix: tools.incompleteFix() });
-    try {
-      if (this.claudeBinary.includes('/')) accessSync(this.claudeBinary, constants.X_OK);
-      return Promise.resolve({ ok: true });
-    } catch {
-      return Promise.resolve({ ok: false, reason: 'The Claude CLI is not executable at the configured path', fix: 'Install Claude Code or set AGIDE_CLAUDE_BIN.' });
-    }
+    if (!found) return Promise.resolve({ ok: false, reason: this.claudeBinary.includes('/') ? 'The Claude CLI is not executable at the configured path' : 'The Claude CLI was not found', fix: 'Install Claude Code or set AGIDE_CLAUDE_BIN, then restart the app.' });
+    return Promise.resolve({ ok: true });
   }
 
   prepare(spec: EnvironmentSpec): Promise<AgentEnvironment> {
+    cleanSessionDirectory(this.options.sessionFilesDir);
     const id = ['local', spec.key.profileId, spec.key.sessionId].filter(Boolean).join(':');
-    let environment = this.environments.get(id);
-    if (environment) environment.spec = spec;
-    else {
-      environment = new LocalEnvironment(id, spec, this.claudeBinary, new SessionFiles(this.options.sessionFilesDir), this.options);
-      this.environments.set(id, environment);
+    let state = this.environments.get(id);
+    if (state === undefined) {
+      state = new HostEnvironmentState();
+      this.environments.set(id, state);
     }
-    return Promise.resolve(environment);
+    return Promise.resolve(new LocalEnvironment(id, spec, new SessionFiles(this.options.sessionFilesDir), this.options, state));
   }
 }
 
@@ -101,12 +93,14 @@ class LocalEnvironment extends HostEnvironment {
   constructor(
     id: string,
     spec: EnvironmentSpec,
-    private readonly claudeBinary: string,
     files: SessionFiles,
     private readonly options: LocalProviderOptions,
+    state: HostEnvironmentState,
   ) {
-    super(id, spec, files);
+    super(id, spec, files, state);
   }
+
+  private get claudeBinary(): string { return this.options.claudeBinary ?? resolveClaudeBinary(process.env); }
 
   ptyCommand(launch: ClaudeLaunch): Promise<PtyCommand> {
     return this.processCommand(launch);

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, renameSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -305,4 +305,30 @@ describe('ClaudeSessionSummarizer', () => {
     await make(rec.run, { timeoutMs: 1234 }).summarize(request());
     expect(rec.calls[0]?.timeoutMs, 'the timeout of the call').toBe(1234);
   });
+});
+
+
+it.each(['projects', 'project'])('opens a queued transcript below its trusted root after a %s replacement', async (part) => {
+  const config = join(root, `queued-config-${part}`);
+  const projects = join(config, 'projects');
+  mkdirSync(join(projects, 'p'), { recursive: true });
+  const path = join(projects, 'p', 'queued.jsonl');
+  writeFileSync(path, JSON.stringify({ type: 'user', message: { content: 'intended' } }));
+  let release!: () => void;
+  let started!: () => void;
+  const ready = new Promise<void>(resolve => { started = resolve; });
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const rec = recorder(async () => { started(); await blocked; return success('Summary text.'); });
+  const summarizer = make(rec.run);
+  const first = summarizer.summarize(request('first'));
+  await ready;
+  const queued = summarizer.summarize({ sessionId: 'queued', transcriptPath: path, transcriptRoot: projects });
+  const refusal = expect(queued).rejects.toMatchObject({ code: 'no_input' });
+  const replaced = part === 'projects' ? projects : join(projects, 'p');
+  renameSync(replaced, join(config, 'moved'));
+  symlinkSync(join(config, 'moved'), replaced);
+  release();
+  await first;
+  await refusal;
+  expect(rec.calls).toHaveLength(1);
 });

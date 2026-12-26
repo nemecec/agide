@@ -1,4 +1,4 @@
-import { hostAllowed } from './hosts';
+import { hostAllowed, originDenied } from './hosts';
 import { classifyBash, type ClassHit } from './shell/classify';
 import { connectorClassOf, OUTWARD_BUILTIN_TOOLS, OWN_MCP_SERVERS, READ_PREFIXES, AGENT_START_TOOL_NAMES, MERGE_TOOL_NAMES } from './classTable';
 import type { ActionClassId, GateFile, HookInspector, InspectorDecision, OutwardMode, PreToolUsePayload } from './types';
@@ -68,6 +68,7 @@ function classifyCall(payload: PreToolUsePayload, gate: GateFile): Classified[] 
     } catch {
       host = undefined;
     }
+    if (url !== undefined && originDenied(url, gate.deniedHosts ?? [])) return [{ classId: 'web.fetch', ...(host === undefined ? {} : { audience: host }), defaultOverride: 'deny', hard: true }];
     const allowed = host !== undefined && hostAllowed(host, gate.allowedHosts);
     return [{ classId: 'web.fetch', ...(host === undefined ? {} : { audience: host }), ...(allowed ? { defaultOverride: 'allow' as const } : {}) }];
   }
@@ -79,6 +80,7 @@ function classifyCall(payload: PreToolUsePayload, gate: GateFile): Classified[] 
 /** The mode the profile gives a class, with the hard floor applied to a forced action. */
 export function effectiveMode(hit: ClassHit & { readonly defaultOverride?: OutwardMode }, gate: GateFile): OutwardMode {
   const row = gate.table.find((candidate) => candidate.id === hit.classId);
+  if (hit.hard === true && hit.defaultOverride === 'deny') return 'deny';
   const base = gate.outward[hit.classId] ?? hit.defaultOverride ?? row?.defaultMode ?? 'approve';
   if (hit.hard === true && row?.hardFloor !== undefined && RANK[base] < RANK[row.hardFloor]) return row.hardFloor;
   return base;

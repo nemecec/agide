@@ -664,12 +664,7 @@ export class PersistentSwarmManager implements SwarmManager {
     try {
       const spec = await this.launchSpec(swarm, agent, sessionId, fresh, message, reservedUsd);
       if (this.closed && agent.state === 'running') {
-        swarm.ledger.release(agent.spec.name);
-        if (fresh) {
-          this.bySession.delete(sessionId);
-          agent.sessionId = undefined;
-        }
-        this.setAgent(swarm, agent, 'queued');
+        this.keepForResume(swarm, agent, sessionId);
         return;
       }
       if (agent.state !== 'running' || agent.sessionId !== sessionId) {
@@ -688,6 +683,10 @@ export class PersistentSwarmManager implements SwarmManager {
         return;
       }
     } catch (error) {
+      if (this.closed && (agent.state === 'running' || agent.state === 'interrupted')) {
+        this.keepForResume(swarm, agent, sessionId);
+        return;
+      }
       if (agent.state !== 'running') return;
       agent.ending = undefined;
       if (!agent.started) {
@@ -698,6 +697,23 @@ export class PersistentSwarmManager implements SwarmManager {
       return;
     }
     this.learnModels(sessionId);
+  }
+
+  /**
+   * The quit ended a start before it gave the agent a process: no failure of the agent. One that ran before resumes its
+   * session with the swarm, a new one has no session and waits for its first start.
+   */
+  private keepForResume(swarm: SwarmEntry, agent: AgentEntry, sessionId: SessionId): void {
+    swarm.ledger.release(agent.spec.name);
+    agent.ending = undefined;
+    if (!agent.started) {
+      this.bySession.delete(sessionId);
+      agent.sessionId = undefined;
+      this.setAgent(swarm, agent, 'queued');
+    } else if (agent.state === 'running') {
+      agent.interruptedBy = 'quit';
+      this.setAgent(swarm, agent, 'interrupted');
+    }
   }
 
   /** The agent was stopped, finished or requeued, or the app began to close, while its process was starting. */
@@ -733,7 +749,7 @@ export class PersistentSwarmManager implements SwarmManager {
       if (prepared.conflicts.length > 0) {
         const conflict = prepared.conflicts.map((entry) => `${entry.agent}: ${entry.files.join(', ') || 'files unknown'}`).join('; ');
         agent.meta.conflict = `the patch of ${conflict} does not apply to the merge preview`;
-        swarm.warnings.push(`merge preview conflict for ${spec.name}: ${conflict}`);
+        this.warn(swarm, `merge preview conflict for ${spec.name}: ${conflict}`);
       }
     }
     if (fresh && dependencies.length > 0 && agent.meta.inputsDir !== undefined) {
@@ -854,11 +870,7 @@ export class PersistentSwarmManager implements SwarmManager {
       agent.ending = { state: 'failed', reason: 'mode-mismatch' };
       void this.deps.runtime.stop(sessionId).catch(() => undefined);
     } else if (mode !== agent.permissionMode) {
-      const warning = `${agent.spec.name} runs in ${mode}, stricter than the requested ${agent.permissionMode}`;
-      if (!swarm.warnings.includes(warning)) {
-        swarm.warnings.push(warning);
-        this.persistSwarm(swarm);
-      }
+      this.warn(swarm, `${agent.spec.name} runs in ${mode}, stricter than the requested ${agent.permissionMode}`);
     }
   }
 
@@ -1220,7 +1232,7 @@ export class PersistentSwarmManager implements SwarmManager {
       agent.meta.outsideOwns = owns.length === 0 ? [] : stored.numstat.map((row) => row.path).filter((path) => !owns.some((glob) => matchesOwns(glob, path)));
       if (agent.spec.workspace === 'readonly' && stored.numstat.length > 0) {
         agent.meta.readonlyChanged = true;
-        swarm.warnings.push(`${agent.spec.name} changed files in a readonly workspace; the changes are in its stored patch`);
+        this.warn(swarm, `${agent.spec.name} changed files in a readonly workspace; the changes are in its stored patch`);
       }
     } catch (error) {
       agent.meta.collectError = (error as Error).message;
@@ -1329,6 +1341,13 @@ export class PersistentSwarmManager implements SwarmManager {
     if (agent.retryTimer !== undefined) this.clock.clearTimeout(agent.retryTimer);
     agent.keepTimer = undefined;
     agent.retryTimer = undefined;
+  }
+
+  /** Adds a warning that later runs of the swarm can raise again; it is listed once. */
+  private warn(swarm: SwarmEntry, warning: string): void {
+    if (swarm.warnings.includes(warning)) return;
+    swarm.warnings.push(warning);
+    this.persistSwarm(swarm);
   }
 
   private setAgent(swarm: SwarmEntry, agent: AgentEntry, state: AgentRunState): void {

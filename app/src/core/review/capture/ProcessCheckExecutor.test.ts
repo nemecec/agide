@@ -141,7 +141,7 @@ function setup(options: { clones?: CloneService; files?: Record<string, string>;
   const late: { executor?: ProcessCheckExecutor } = {};
   const jobs = new InMemoryBaseChecks({ store: new InMemoryChangesetStore(), slots: 4, runner: { runBase: async (request, signal) => (storedBase === null ? late.executor!.runBase(request, signal) : { check: storedBase }) } });
   bases.push(jobs);
-  const clones = new CheckClones({ root: join(repo.root, 'clones'), clone: options.clone ?? copyClone, probe: async () => undefined });
+  const clones = new CheckClones({ readPolicy: () => ({ denied: [], writable: [], complete: true }), root: join(repo.root, 'clones'), clone: options.clone ?? copyClone, probe: async () => undefined });
   const deps: CheckExecutorDeps = {
     environment: async () => environment,
     checkoutRoot: options.checkoutRoot ?? ((swarmId, runId) => join(repo!.root, 'checks', swarmId, runId)),
@@ -422,6 +422,32 @@ describe('running the check', () => {
     expect(await asked({ 'package.json': '{}\n' }, plainCommand, { 'tools/build.gradle': '\n' }), 'a Gradle marker that the agent added in the checkpoint').toBe(false);
   });
 
+  it('ends processes and removes directories when settings release fails', async () => {
+    const order: string[] = [];
+    const launches: ToolLaunch[] = [];
+    const s = setup({
+      processes: new FakeProcesses([], [], () => { order.push('processes'); }),
+      environment: {
+        kind: 'ready', profileEnv: {}, enforcesNetwork: true,
+        environment: {
+          toolCommand: async (launch) => { launches.push(launch); return { file: '/bin/sh', args: ['-c', 'printf check-output'], cwd: launch.cwd, env: {} }; },
+          release: () => { order.push('settings'); throw Object.assign(new Error('cannot remove /check-data/private/settings'), { code: 'EACCES' }); },
+        },
+      },
+    });
+    const outcome = await s.executor.run(s.request(['sh', '-c', 'true']));
+    expect(outcome.checkpoint.outputTail, 'command output is kept').toContain('check-output');
+    expect(outcome.checkpoint.outcome, 'check verdict is kept').toBe('passed');
+    expect(outcome.checkpoint.outputTail, 'cleanup failure is recorded').toContain('check cleanup failed: cleanup could not be completed (EACCES)');
+    expect(outcome.checkpoint.outputTail, 'cleanup paths stay out of check text').not.toContain('/check-data/private');
+    expect(readFileSync(join(s.repo.root, 'data', outcome.checkpoint.outputPath!), 'utf8'), 'run log keeps cleanup detail').toContain('cannot remove /check-data/private/settings');
+    expect(order.slice(0, 2), 'processes end before settings release').toEqual(['processes', 'settings']);
+    for (const launch of launches) {
+      expect(existsSync(launch.cwd), 'checkout is removed').toBe(false);
+      for (const path of launch.writeDirs) expect(existsSync(path), 'temporary directories are removed').toBe(false);
+    }
+  });
+
   it('releases what the environment left for every launch key when the run ends', async () => {
     const released: string[] = [];
     const keys: string[] = [];
@@ -657,7 +683,7 @@ describe('processes a check leaves behind', () => {
     let release: () => void = () => undefined;
     const ready = new Promise<void>((resolve) => (release = resolve));
     const s = setup();
-    const executor = new ProcessCheckExecutor({ environment: async () => ({ kind: 'unavailable', why: 'x' }), checkoutRoot: () => join(s.scratch, 'x'), dataDir: s.scratch, clones: new CheckClones({ root: s.clonesRoot }), processes: s.processes, ready });
+    const executor = new ProcessCheckExecutor({ environment: async () => ({ kind: 'unavailable', why: 'x' }), checkoutRoot: () => join(s.scratch, 'x'), dataDir: s.scratch, clones: new CheckClones({ readPolicy: () => ({ denied: [], writable: [], complete: true }), root: s.clonesRoot }), processes: s.processes, ready });
     let finished = false;
     const running = executor.run(s.request(['sh', '-c', 'true'])).then(() => (finished = true));
     await new Promise((resolve) => setTimeout(resolve, 50));

@@ -1,5 +1,5 @@
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import {
   AgentsController,
@@ -18,10 +18,10 @@ import {
   type AppStartedResult,
   type HistoryFilter,
 } from '../../core/agents/index';
-import { archiveTranscript, pruneArchive, readTranscript, safeTranscriptPath, transcriptMetaFinished } from '../../core/agents/transcriptFiles';
+import { archiveTranscript, pruneArchive, readTranscript, openTranscript, transcriptCopyName, transcriptCopyNames, transcriptMetaFinished } from '../../core/agents/transcriptFiles';
 import { CommandError } from '../../core/commands/index';
 import type { InboxService } from '../../core/inbox/index';
-import type { ProfileService } from '../../core/profile/index';
+import { claudeConfigDirOf, type ProfileService } from '../../core/profile/index';
 import { validId } from '../../core/session/adoption';
 import type { LaunchContributors, SessionService } from '../../core/session/index';
 import type { TreeService } from '../../core/tree/index';
@@ -97,23 +97,30 @@ export function init(
     },
   });
 
-  const claudeConfigDir = (): string => {
-    const config = profile.settings().claudeConfig;
-    return config.mode === 'directory' ? config.path : (process.env['CLAUDE_CONFIG_DIR'] ?? join(homedir(), '.claude'));
+  /** The Claude directory that each session was launched with; a session that this run of the app did not start has the one that the profile's provider gives. */
+  const launchedWith = new Map<string, string | undefined>();
+  const claudeDirOf = (sessionId: string): string | undefined => {
+    if (launchedWith.has(sessionId)) return launchedWith.get(sessionId);
+    const { claudeConfig, isolation } = profile.settings();
+    return claudeConfigDirOf({ ok: true, claudeConfig, provider: isolation.provider }, { home: homedir(), profileData: ctx.dataDir });
   };
-  const transcriptRoots = (): string[] => [join(claudeConfigDir(), 'projects'), archiveRoot];
-  const copyPath = (ref: AgentRef): string => join(archiveRoot, ref.sessionId, `${ref.agentKey}.jsonl.gz`);
+  const transcriptRoots = (sessionId: string): string[] => {
+    const claudeDir = claudeDirOf(sessionId);
+    return [...(claudeDir === undefined ? [] : [join(claudeDir, 'projects')]), archiveRoot];
+  };
+  const copyPath = (ref: AgentRef): string => join(archiveRoot, encodeURIComponent(ref.sessionId).replace(/\./g, '%2E'), transcriptCopyName(ref.agentKey));
 
   const archive = (record: AgentRecord): void => {
     if (settings().keepTranscriptsMb === 0 || record.transcriptPath === undefined) return;
-    const source = safeTranscriptPath(record.transcriptPath, transcriptRoots());
+    const source = openTranscript(record.transcriptPath, transcriptRoots(record.ref.sessionId));
     if (source === undefined) return;
-    void archiveTranscript(source, copyPath(record.ref))
+    void archiveTranscript(source, copyPath(record.ref), ctx.dataDir)
       .then(() => pruneArchive(archiveRoot, settings().keepTranscriptsMb))
       .catch((error: unknown) => console.warn('agents: transcript copy failed', error));
   };
 
   const controller = new AgentsController({
+    transcriptRoots,
     store,
     usage,
     now,
@@ -125,15 +132,15 @@ export function init(
       const totals = usage.sessionTotals(sessionId);
       if (totals) usageStore.saveTotals(sessionId, totals, iso());
       if (transcript !== undefined && settings().keepTranscriptsMb > 0) {
-        const source = safeTranscriptPath(transcript, transcriptRoots());
-        if (source !== undefined) void archiveTranscript(source, join(archiveRoot, sessionId, 'main.jsonl.gz')).catch(() => undefined);
+        const source = openTranscript(transcript, transcriptRoots(sessionId));
+        if (source !== undefined) void archiveTranscript(source, copyPath({ sessionId, agentKey: 'main' }), ctx.dataDir).catch(() => undefined);
       }
     },
     debug: (message) => console.debug(`agents: ${message}`),
   });
 
   // Rows left running by an earlier run end now; finished rows never show in the tree.
-  repairAfterRestart(store, iso(), (record) => record.transcriptPath !== undefined && transcriptMetaFinished(record.transcriptPath));
+  repairAfterRestart(store, iso(), (record) => record.transcriptPath !== undefined && transcriptMetaFinished(record.transcriptPath, transcriptRoots(record.ref.sessionId)));
   for (const record of store.list()) if (record.state === 'done' || record.state === 'failed') scheduler.seedFinished(record);
   store.flush();
 
@@ -145,12 +152,18 @@ export function init(
       }
       scheduleEvent();
     }),
-    sessions.subscribe((event) => controller.handleSession(event)),
+    sessions.subscribe((event) => {
+      controller.handleSession(event);
+      if (event.type === 'session.closed') launchedWith.delete(event.sessionId);
+    }),
   ];
 
   const unregisterLaunch = deps.launch.register({
     id: 'agents',
-    contribute: (context) => ({ settings: { statusLine: { type: 'command', command: statusLineCommand(context.hookDir) } } }),
+    contribute: ({ session, transcriptConfigDir, hookDir }) => ({
+      settings: { statusLine: { type: 'command', command: statusLineCommand(hookDir) } },
+      onStarted: () => { launchedWith.set(session.id, transcriptConfigDir); },
+    }),
   });
 
   const folderOfSession = (sessionId: string): string | undefined => sessions.get(sessionId)?.folderId ?? store.sessionContext(sessionId)?.folderId ?? undefined;
@@ -333,9 +346,10 @@ export function init(
         const record = store.get(ref);
         const candidates: { path: string; compressed: boolean }[] = [];
         if (record?.transcriptPath !== undefined) candidates.push({ path: record.transcriptPath, compressed: false });
-        candidates.push({ path: ref.agentKey === 'session' || ref.agentKey === 'main' ? join(archiveRoot, ref.sessionId, 'main.jsonl.gz') : copyPath(ref), compressed: true });
+        const key = ref.agentKey === 'session' ? 'main' : ref.agentKey;
+        for (const name of transcriptCopyNames(key)) candidates.push({ path: join(dirname(copyPath(ref)), name), compressed: true });
         for (const candidate of candidates) {
-          const safe = safeTranscriptPath(candidate.path, transcriptRoots());
+          const safe = openTranscript(candidate.path, transcriptRoots(ref.sessionId), candidate.compressed);
           if (safe === undefined) continue;
           try {
             return { available: true, ...readTranscript(safe, candidate.compressed) };

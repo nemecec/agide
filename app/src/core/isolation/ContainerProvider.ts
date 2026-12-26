@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { AgentWritableRegistry, workAndInbox } from './agentWritable';
 import { refuseAppState, type AppStatePaths } from './appState';
 import { buildDockerRunArgs, containerEnvNames, containerName, CONTAINER_RUN_FLAGS, type Mount } from './dockerArgs';
-import { HostEnvironment } from './HostEnvironment';
+import { cleanSessionDirectory, HostEnvironment, HostEnvironmentState } from './HostEnvironment';
 import { signalProcess } from './safeSignal';
 import { HOST_PROGRAMS, hostDirectory, HostTools, INCOMPLETE_CAUSE } from './hostTools';
 import { checkDirectories, formsOf, GUARDED, launchDirectories, refuseReplaced, type LaunchDirectory } from './launchDirectories';
@@ -66,6 +66,8 @@ const DOCKER_TIMEOUT_MS = 8000;
 /** The writable mount of a directory: the place that it led to when it was checked, at the path that the launch names. */
 const writableMount = ({ path, real }: LaunchDirectory): Mount & { readonly source: string } => ({ hostPath: path, source: real.at(-1) ?? path, readOnly: false });
 
+const startupCleanup = new Map<string, Promise<void>>();
+
 /**
  * Claude in a Docker container per launch (0022 section 6 row 3, probe I2): `docker run -it --rm --init` on the
  * PTY, the workspace, the session's files, the hook inbox and the provider's Claude directory mounted at the same
@@ -84,7 +86,7 @@ export class ContainerProvider implements IsolationProvider {
     /** The hook command names the host's executable, which does not exist inside the image. */
     inspectorHook: 'unavailable',
   };
-  private readonly environments = new Map<string, ContainerEnvironment>();
+  private readonly environments = new Map<string, HostEnvironmentState>();
   private readonly writable: AgentWritableRegistry;
   private readonly tools: HostTools;
 
@@ -113,12 +115,22 @@ export class ContainerProvider implements IsolationProvider {
     return { ok: true };
   }
 
-  /** Removes the containers of this owner that a crash left behind. Call once at start, before any session runs. */
-  async removeOrphans(): Promise<void> {
+  /** Removes the containers of this owner that a crash left behind, once per app process: `prepare` calls it, and each later call gets the result of the first. */
+  removeOrphans(excluded: readonly string[] = []): Promise<void> {
+    const key = this.options.ownerId ?? this.options.sessionFilesDir;
+    let cleanup = startupCleanup.get(key);
+    if (cleanup === undefined) {
+      cleanup = this.cleanOrphans(excluded);
+      startupCleanup.set(key, cleanup);
+    }
+    return cleanup;
+  }
+
+  private async cleanOrphans(excluded: readonly string[]): Promise<void> {
     const { dockerBinary, ownerId } = this.options;
     if (ownerId === undefined) return;
     try {
-      const call = { env: process.env };
+      const call = { env: process.env, excluded };
       const { stdout } = await this.tools.run(dockerBinary, ['ps', '-aq', '--filter', `label=${CONTAINER_RUN_FLAGS.ownerLabel}=${ownerId}`], { ...call, timeout: DOCKER_TIMEOUT_MS });
       const ids = stdout.split('\n').filter(Boolean);
       if (ids.length > 0) await this.tools.run(dockerBinary, ['rm', '-f', ...ids], { ...call, timeout: DOCKER_TIMEOUT_MS * 2 });
@@ -127,15 +139,16 @@ export class ContainerProvider implements IsolationProvider {
     }
   }
 
-  prepare(spec: EnvironmentSpec): Promise<AgentEnvironment> {
+  async prepare(spec: EnvironmentSpec): Promise<AgentEnvironment> {
+    await this.removeOrphans(spec.workspace.mode === 'bind' ? [spec.workspace.hostPath] : []);
+    cleanSessionDirectory(this.options.sessionFilesDir);
     const id = ['container', spec.key.profileId, spec.key.sessionId].filter(Boolean).join(':');
-    let environment = this.environments.get(id);
-    if (environment) environment.spec = spec;
-    else {
-      environment = new ContainerEnvironment(id, spec, new SessionFiles(this.options.sessionFilesDir), this.options, this.tools, this.writable);
-      this.environments.set(id, environment);
+    let state = this.environments.get(id);
+    if (state === undefined) {
+      state = new HostEnvironmentState();
+      this.environments.set(id, state);
     }
-    return Promise.resolve(environment);
+    return Promise.resolve(new ContainerEnvironment(id, spec, new SessionFiles(this.options.sessionFilesDir), this.options, this.tools, this.writable, state));
   }
 }
 
@@ -149,8 +162,9 @@ class ContainerEnvironment extends HostEnvironment {
     private readonly options: ContainerProviderOptions,
     private readonly tools: HostTools,
     private readonly writable: AgentWritableRegistry,
+    state: HostEnvironmentState,
   ) {
-    super(id, spec, files);
+    super(id, spec, files, state);
   }
 
   /** The docker client as an absolute file that lies outside `directories`, those of the launch, with the trusted PATH and a working directory that holds nothing: `docker run -w` sets the directory inside the container. */

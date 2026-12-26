@@ -144,3 +144,32 @@ describe('HookNormaliser: approvals', () => {
     expect(run(normaliser, [['Stop', base]]).flatMap((f) => (f.kind === 'answered' ? [f.ref.agentKey] : [])), 'session request answered at Stop').toEqual(['main']);
   });
 });
+
+it('drops records with invalid external ids before changing state', () => {
+  for (const id of ['../other', 'main', 'session', '', 'a'.repeat(129), 'a/b', 'a\\b', 42]) {
+    const normaliser = new HookNormaliser();
+    for (const event of ['SubagentStart', 'SubagentStop', 'PreToolUse', 'PostToolUse', 'PermissionRequest']) {
+      expect(normaliser.handle(S, event, { ...base, agent_id: id, tool_name: 'Read' }, T)).toEqual([]);
+    }
+    expect(normaliser.handle(S, 'PostToolUse', { ...base, tool_name: 'Agent', tool_response: { agentId: id } }, T)).toEqual([]);
+    expect(normaliser.exited(S, T)).toEqual([]);
+  }
+});
+
+it('reads the agent id of a result only for the agent tools and treats null as no id', () => {
+  const perm = { ...base, tool_name: 'mcp__files__find', tool_input: { q: 'x' } };
+  const answered = (events: [string, unknown][]) => {
+    const normaliser = new HookNormaliser();
+    run(normaliser, [['PermissionRequest', perm]]);
+    return run(normaliser, events).map((fact) => fact.kind);
+  };
+  expect(answered([['PostToolUse', { ...perm, tool_response: { agentId: 'agents/42' } }]]), 'a field of that name in the result of another tool').toEqual(['answered']);
+  expect(answered([['PostToolUse', { ...perm, agent_id: null, tool_response: {} }]]), 'a null agent id').toEqual(['answered']);
+  expect(run(new HookNormaliser(), [['PostToolUse', { ...agentToolPre('toolu_1', 'work'), tool_response: { agentId: null } }]]), 'a null id in the result of an agent tool links nothing').toEqual([]);
+});
+
+it.each(['a1', 'agent_1-A', 'a123456', 'acompact-123456', '12345678-1234-1234-1234-123456789abc'])('retains the CLI agent id %s at start and tool response', (id) => {
+  const normaliser = new HookNormaliser();
+  expect(run(normaliser, [['SubagentStart', subagentStart(id)]])).toContainEqual(expect.objectContaining({ kind: 'started', agentId: id }));
+  expect(run(normaliser, [['PostToolUse', { ...agentToolPre('toolu_1', 'work'), tool_response: { agentId: id } }]])).toContainEqual(expect.objectContaining({ kind: 'linked', agentId: id }));
+});

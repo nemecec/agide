@@ -155,13 +155,13 @@ describe('state from hook events', () => {
     expect(stop, 'Stop hook event').toMatchObject({ payload: { session_id: session.id, last_assistant_message: 'echo: hi' } });
   });
 
-  it('removes mcp.json after the first SessionStart and removes stale session directories at start', async () => {
+  it('removes mcp.json after the first SessionStart and removes stale session directories before the first launch', async () => {
     const sessionFilesDir = join(dir, 'sessions');
     mkdirSync(join(sessionFilesDir, 'stale'), { recursive: true });
     writeFileSync(join(sessionFilesDir, 'stale', 'mcp.json'), '{"token":"old"}');
     start({ sessionFilesDir, mcpConfig: () => ({ mcpServers: {} }) });
-    expect(existsSync(join(sessionFilesDir, 'stale')), 'directory left by a crash is removed').toBe(false);
     const session = await service.create({ folderId: FOLDER, cwd: workdir });
+    expect(existsSync(join(sessionFilesDir, 'stale')), 'directory left by a crash is removed').toBe(false);
     await idle(session.id);
     await until('mcp.json removed', () => !existsSync(join(sessionFilesDir, session.id, 'mcp.json')));
     expect(hooks(session.id), 'SessionStart arrived').toContain('SessionStart');

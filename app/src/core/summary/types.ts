@@ -8,6 +8,7 @@ import type { SessionId } from '../session/types';
 export interface SummaryRequest {
   readonly sessionId: SessionId;
   readonly transcriptPath: string;
+  readonly transcriptRoot?: string;
 }
 
 export interface SessionSummarizer {

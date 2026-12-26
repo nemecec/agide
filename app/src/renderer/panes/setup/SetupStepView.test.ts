@@ -187,6 +187,25 @@ describe('the login step', () => {
     expect(byTestId('setup-login-running'), 'not the login terminal').toBeNull();
   });
 
+  it('looks for the terminal in the setup folder, not beside its own leaf that lies in another folder', async () => {
+    const beside = { kind: 'leaf', id: 'leaf-agent', parentId: 'folder-setup', title: 'Claude', order: 1, surfaceType: 'claude-session', surfaceId: 's-agent' };
+    const terminal = { kind: 'leaf', id: 'leaf-session', parentId: 'folder-made', title: 'Claude login', order: 1, surfaceType: 'claude-session', surfaceId: 's1' };
+    const session_list = [{ id: 's-agent', status: 'idle' }, { id: 's1', status: 'idle' }];
+    const status = setupStatus({}, { folderId: 'folder-made' });
+    await mount('login', status, { ui_list_tree: { nodes: [beside] }, session_list });
+    expect(byTestId('setup-login-running'), 'the session of an agent beside the leaf is not the login terminal').toBeNull();
+    await rendered?.unmount();
+    await mount('login', status, { ui_list_tree: { nodes: [beside, terminal] }, session_list });
+    expect(byTestId('setup-login-running'), 'the terminal in the setup folder is').not.toBeNull();
+  });
+
+  it('knows no terminal while there is no setup folder', async () => {
+    const nodes = [{ kind: 'leaf', id: 'leaf-top', parentId: null, title: 'Claude', order: 0, surfaceType: 'claude-session', surfaceId: 's-top' }];
+    const { folderId: _none, ...status } = setupStatus();
+    await mount('login', status, { ui_list_tree: { nodes }, session_list: [{ id: 's-top', status: 'idle' }] });
+    expect(byTestId('setup-login-running'), 'a session at the top level is not the login terminal').toBeNull();
+  });
+
   it('shows the permission mode note while the step is open and when it is done', async () => {
     await mount('login', setupStatus());
     expect(byTestId('setup-permission-note')?.textContent, 'open').toContain('New sessions start in auto mode unless you choose another');

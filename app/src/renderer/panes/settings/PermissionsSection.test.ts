@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { defaultPermissionSettings } from '../../../core/permissions/defaults';
 import { permissionOptions } from '../../../core/permissions/options';
-import { chooseOption, click } from '../../testing/dom';
+import { chooseOption, click, setValue } from '../../testing/dom';
 import { installFakeApi } from '../../testing/fakeApi';
 import { render, type Rendered } from '../../testing/render';
 import { LOOPBACK_HINT, PermissionsSection } from './PermissionsSection';
@@ -125,4 +125,30 @@ describe('the loopback row of the permissions section', () => {
     await click(find('permissions-save')!);
     expect(rendered.container.querySelector('[role="status"]')?.textContent, 'the error is shown').toBe('cannot store hooks');
   });
+});
+
+it('displays saved entries that srt cannot enforce', async () => {
+  const saved = { ...settings, network: { ...settings.network, allow: ['internal'], deny: ['*.com', 'PRIVATE.EXAMPLE.COM.'] } };
+  installFakeApi({ permissions_options: permissionOptions(saved, 'srt') });
+  rendered = await render(createElement(PermissionsSection));
+  expect(find('permissions-denied-notice')?.textContent).toContain('srt cannot enforce these denied entries for the process: *.com');
+  expect(find('permissions-denied-notice')?.textContent).not.toContain('PRIVATE.EXAMPLE.COM.');
+  expect(find('permissions-allowed-notice')?.textContent).toContain('They prevent session launch');
+});
+
+it.each(['local', 'container'] as const)('says nothing about the host forms of srt for the provider %s', async (provider) => {
+  const saved = { ...settings, network: { ...settings.network, allow: ['internal'], deny: ['*.com'] } };
+  installFakeApi({ permissions_options: permissionOptions(saved, provider) });
+  rendered = await render(createElement(PermissionsSection));
+  expect(rendered.container.querySelector<HTMLTextAreaElement>('[aria-label="Denied hosts"]')?.value, 'the saved list is shown').toBe('*.com');
+  expect(rendered.container.textContent, 'no sentence about srt').not.toMatch(/\bsrt\b/);
+});
+
+it('names unsupported entries while the user types', async () => {
+  installFakeApi({ permissions_options: permissionOptions(settings, 'srt') });
+  rendered = await render(createElement(PermissionsSection));
+  await setValue(rendered.container.querySelector<HTMLTextAreaElement>('[aria-label="Denied hosts"]')!, 'internal');
+  expect(find('permissions-denied-notice')?.textContent).toContain('for the process: internal');
+  await setValue(rendered.container.querySelector<HTMLTextAreaElement>('[aria-label="Allowed hosts"]')!, '*.com');
+  expect(find('permissions-allowed-notice')?.textContent).toContain('srt rejects these allowed entries: *.com');
 });

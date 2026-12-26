@@ -342,7 +342,7 @@ describe('the other directories that a session of the srt provider writes', () =
     const detail = way(join(base, 'cache'), join(real, 'cache'), join(real, 'outside'));
     const refusal = await launch('srt');
     refused(refusal, new RegExp(`^an entry of extraWritePaths ${CAUSE}${FORGET}`), detail);
-    expect(existsSync(join(base, 'data', 'srt', 's1', 'srt.json')), 'the settings file of the first launch only').toBe(false);
+    expect(existsSync(join(base, 'data', 'srt', 's1', 'srt.json')), 'the settings file of the first launch is preserved').toBe(true);
     const status = await providerOf('srt').check();
     expect(status, 'the status').toMatchObject({ ok: false, reason: 'An entry of extraWritePaths goes through a link that an agent could have made, and the link leads to a place that agents may not write' });
     expect(status.ok ? '' : status.fix, 'the way out').toBe(`In \`isolation.options.extraWritePaths\` in the \`settings.json\` of the profile, ${detail}: ${refusal.error!.message.split('; ').slice(1).join('; ')}`);

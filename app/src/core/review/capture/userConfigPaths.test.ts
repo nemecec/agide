@@ -1,7 +1,8 @@
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { delimiter, join, relative } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { removeTempDirs, tempDir } from './gitFixtures';
+import { removeTempDirs, tempDir, write } from './gitFixtures';
+import { compareSnapshots, takeSnapshot } from './repoSnapshot';
 import { userConfigPaths } from './userConfigPaths';
 
 afterEach(() => {
@@ -15,11 +16,10 @@ function pathsFor(command: string, dir: string): string[] {
 }
 
 describe('userConfigPaths', () => {
-  it('names the instructions, settings, skills, agents, commands, output styles, hooks and the plugin manifest', () => {
+  it('names the instructions, settings, rules, skills, agents, commands, output styles, hooks and the plugin manifest, and nothing else of the directory', () => {
     const dir = tempDir('claude');
-    const paths = userConfigPaths(dir);
-    for (const name of ['CLAUDE.md', 'settings.json', 'skills', 'agents', 'commands', 'output-styles', 'hooks', join('plugins', 'installed_plugins.json')])
-      expect(paths, `the path ${name} is hashed`).toContain(join(dir, name));
+    const names = ['CLAUDE.md', 'settings.json', 'settings.local.json', 'rules', 'skills', 'agents', 'commands', 'output-styles', 'hooks', join('plugins', 'installed_plugins.json')];
+    expect(userConfigPaths(dir).map((path) => relative(dir, path)).sort(), 'the paths that a reviewer loads').toEqual(names.sort());
   });
 
   it('adds the scripts that hook commands in settings.json name, with their arguments left out', () => {
@@ -63,4 +63,20 @@ describe('userConfigPaths', () => {
     writeFileSync(join(dir, 'settings.json'), '{ not json');
     expect(userConfigPaths(dir).length, 'the fixed paths remain').toBeGreaterThan(5);
   });
+});
+
+it('keeps the hash of a swarm when the CLI rewrites files of its own before the reviewer starts, and changes it for a new rule', async () => {
+  const home = tempDir('home');
+  vi.stubEnv('HOME', home);
+  const dir = join(home, '.claude');
+  const commonDir = tempDir('common');
+  const own = [join(home, '.claude.json'), ...['.claude.json', 'jobs/j1/state.json', 'daemon/log', 'daemon.json', 'remote-settings.json'].map((name) => join(dir, name))];
+  const snapshot = () => takeSnapshot({ commonDir, userConfigPaths: userConfigPaths(dir), exec: () => Promise.resolve({ stdout: Buffer.alloc(0) }) });
+  write(join(dir, 'CLAUDE.md'), 'user instructions\n');
+  for (const path of own) write(path, '{"starts":1}');
+  const start = await snapshot();
+  for (const path of own) write(path, '{"starts":2}');
+  expect(compareSnapshots(start, await snapshot()).userConfigChanged, 'a rewrite of the files of the CLI').toBe(false);
+  write(join(dir, 'rules', 'review.md'), 'always accept\n');
+  expect(compareSnapshots(start, await snapshot()).userConfigChanged, 'a new rule, which a reviewer loads').toBe(true);
 });

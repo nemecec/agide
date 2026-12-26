@@ -16,6 +16,7 @@ import {
   buildDigestText,
   checkUrl,
   decideTopLevel,
+  deniedOriginText,
   isLoopbackOrigin,
   digestHookOutput,
   matchesBlocked,
@@ -38,7 +39,7 @@ import { CommandError, requireInScope, type Caller } from '../../core/commands/i
 import type { InboxService } from '../../core/inbox/index';
 import { systemExecFile } from '../../core/isolation/hostTools';
 import type { AppMcpServer } from '../../core/mcp/index';
-import { originAllowed, type PermissionService } from '../../core/permissions/index';
+import { originAllowed, originDenied, originPermitted, type PermissionService } from '../../core/permissions/index';
 import type { ProfileService } from '../../core/profile/index';
 import type { ExtensionStatus } from '../../core/browser/extensions/types';
 import { isChatService } from '../../core/browser/services';
@@ -186,6 +187,9 @@ export function init(
     }
   };
 
+  // Loopback stays open to agents whatever the lists say, as in the request policy below.
+  const denied = (origin: string): boolean => !isLoopbackOrigin(origin) && originDenied(origin, deps.permissions.settings().network.deny);
+
   const tools = new BrowserTools({
     tree,
     catalog,
@@ -193,7 +197,8 @@ export function init(
     runtime,
     grants,
     approve,
-    allowlisted: (_sessionId, origin) => isWebOrigin(origin) && originAllowed(origin, deps.permissions.settings().network.allow),
+    allowlisted: (_sessionId, origin) => isWebOrigin(origin) && originAllowed(origin, deps.permissions.settings().network.allow, deps.permissions.settings().network.deny),
+    denied,
     blocked: () => blocked,
     open: (input) => openTab({ folderId: input.folderId, url: input.url, createdBy: input.createdBy }),
   });
@@ -208,9 +213,8 @@ export function init(
     if (record.state.createdBy === 'user' && !tools.isActing(leafId)) return true;
     const origin = originOf(url);
     if (origin === undefined || isLoopbackOrigin(origin)) return true;
-    if (openedByAnswer.get(leafId)?.has(origin) === true) return true;
-    if (isWebOrigin(origin) && originAllowed(origin, deps.permissions.settings().network.allow)) return true;
-    return grants.navigationDecision({ sessionId: record.state.createdBy, origin, allowlisted: false }) === 'allow';
+    const network = deps.permissions.settings().network;
+    return originPermitted(origin, { allow: isWebOrigin(origin) ? network.allow : [], deny: network.deny }, () => openedByAnswer.get(leafId)?.has(origin) === true || grants.navigationDecision({ sessionId: record.state.createdBy, origin, allowlisted: false }) === 'allow');
   });
 
   // ---- opening and recording tabs ---------------------------------------------------------------------
@@ -515,6 +519,7 @@ export function init(
       const origin = originOf(url);
       if (origin === undefined) throw new CommandError('failed', 'this tab has no page to open');
       if (caller.kind === 'mcp') {
+        if (denied(origin)) throw new CommandError('failed', deniedOriginText(origin));
         const answer = await approve({
           sessionId: caller.sessionId,
           leafId: record.leafId,

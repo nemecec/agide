@@ -1,5 +1,5 @@
-import { lstatSync, readFileSync } from 'node:fs';
-import { extname } from 'node:path';
+import { readRegularFile } from '../profile/fsio';
+import { dirname, extname, resolve } from 'node:path';
 import { z } from 'zod';
 import type { CommandRegistry } from '../commands/CommandRegistry';
 import { CommandError, type Caller } from '../commands/types';
@@ -28,15 +28,10 @@ const source = (caller: Caller): 'ui' | 'mcp' => caller.kind;
 
 function readImportFile(path: string): Buffer {
   if (!IMPORT_EXTENSIONS.has(extname(path).toLowerCase())) throw new CommandError('invalid_input', 'the file must be a .json or .jsonc theme file or a .vsix package');
-  let info;
-  try {
-    info = lstatSync(path);
-  } catch {
-    throw new CommandError('not_found', `no file at ${path}`);
-  }
-  if (!info.isFile()) throw new CommandError('invalid_input', 'the path is not a regular file');
-  if (info.size > MAX_IMPORT_BYTES) throw new CommandError('invalid_input', 'the file is larger than the importer reads (16 MiB)');
-  return readFileSync(path);
+  // The folder is the choice of the caller, also through a link such as a linked `Downloads`; the file itself is never a link.
+  const read = readRegularFile(resolve(path), MAX_IMPORT_BYTES, false, dirname(resolve(path)));
+  if (read === undefined) throw new CommandError('invalid_input', 'the theme file cannot be read');
+  return read.bytes;
 }
 
 export function registerThemeCommands(registry: CommandRegistry, service: ThemeService): (() => void)[] {

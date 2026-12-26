@@ -13,6 +13,7 @@ export const setupStateSchema = z.object({
     .object({ appliedAt: z.iso.datetime(), source: z.string().startsWith('/').max(4096) })
     .strict()
     .optional(),
+  folderId: z.string().min(1).max(200).optional(),
 });
 
 export interface SetupStateStore {
@@ -31,6 +32,7 @@ const isoTime = z.iso.datetime();
 const clean = (state: SetupState): SetupState => ({
   ...(state.seededAt === undefined ? {} : { seededAt: state.seededAt }),
   ...(state.copy === undefined ? {} : { copy: { appliedAt: state.copy.appliedAt, source: state.copy.source } }),
+  ...(state.folderId === undefined ? {} : { folderId: state.folderId }),
 });
 
 /** A run without an app root keeps the state in memory. */

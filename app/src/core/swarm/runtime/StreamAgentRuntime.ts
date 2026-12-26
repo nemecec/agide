@@ -151,6 +151,7 @@ export class StreamAgentRuntime implements AgentRuntime, StreamSpawner {
     logDropped(sessionId, command);
     requireAbsoluteFile(command);
     // Its own process group, so `stop` can end the agent's children with it.
+    request.beforeSpawn?.();
     const child = spawn(command.file, [...command.args], { cwd: command.cwd, env: { ...command.env }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
     await new Promise<void>((resolve, reject) => {
       child.once('spawn', resolve);

@@ -1,7 +1,7 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommandRegistry } from '../commands/CommandRegistry';
 import type { ProfileService, ProfileSettings } from '../profile/types';
 import { buildIsolatingProvider, createIsolationProviders, registerIsolationCommands } from './defaultProviders';
@@ -39,14 +39,22 @@ const executable = (name: string): string => {
 
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'isolation-commands-')));
+  vi.stubEnv('AGIDE_CLAUDE_BIN', executable('claude'));
   settings = { schema: 1, claudeConfig: { mode: 'cli-default' }, tools: { mode: 'inherit' }, isolation: { provider: 'local' }, showBadge: true, shareUnread: true };
   registry = new CommandRegistry();
   const providers = createIsolationProviders({ sessionFilesDir: join(dir, 'sessions'), dataDir: dir, options: () => settings.isolation.options, appState });
   registerIsolationCommands(registry, { providers, profile: profile() });
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); });
 
 describe('isolation_status', () => {
+  it('refuses local when its CLI is absent and gives the installation step', async () => {
+    vi.stubEnv('AGIDE_CLAUDE_BIN', join(dir, 'absent'));
+    const result = await invoke('isolation_status', {});
+    const status = (result as { value: IsolationStatus }).value;
+    expect(status.providers.find((row) => row.id === 'local')?.selectable, 'missing CLI is not selectable').toBe(false);
+    expect(await invoke('isolation_set_provider', { provider: 'local' }), 'selection gives the installation step').toMatchObject({ ok: false, error: { message: expect.stringContaining('Install Claude Code') } });
+  });
   it('lists local, srt and container with their statements and says which one is selected', async () => {
     const result = await invoke('isolation_status', { srtBinary: join(dir, 'no-srt'), dockerBinary: join(dir, 'no-docker') });
     expect(result.ok, 'status succeeds').toBe(true);
@@ -148,9 +156,25 @@ describe('buildIsolatingProvider', () => {
     expect(provider.options.profileDatabase, 'the database of the setup').toBe(join(dir, 'app.db'));
   });
 
+  it('denies an srt session the read of the settings that the provider writes for every session, in both spellings of the data directory, beside the denials of the user', () => {
+    mkdirSync(join(dir, 'data'));
+    symlinkSync(join(dir, 'data'), join(dir, 'alias'));
+    const provider = buildIsolatingProvider('srt', { sessionFilesDir: join(dir, 'sessions'), dataDir: join(dir, 'alias'), options: () => undefined, appState }, { extraDenyRead: ['/secrets'] }) as SrtProvider;
+    expect(provider.options.extraDenyRead, 'the entry of the user and the directory of the settings').toEqual(expect.arrayContaining(['/secrets', provider.options.settingsDir, join(dir, 'data', 'isolation', 'srt')]));
+  });
+
   it('puts the Claude directory that the container provider mounts writable into the registry when the provider is built', () => {
     const host = createProfileHostTools({ options: () => ({}), claudeConfigDir: () => undefined, agentRoots: [] });
     buildIsolatingProvider('container', { sessionFilesDir: join(dir, 'sessions'), dataDir: dir, options: () => undefined, appState, host }, {});
     expect(host.writable.directories(), 'the directory below the data directory that the containers write').toContain(join(dir, 'isolation', 'container', 'claude'));
   });
+});
+
+it('names unsupported saved host entries in the srt status', async () => {
+  settings = { ...settings, permissions: { defaultMode: 'auto', outward: {}, trustAppCreatedFolders: true, network: { bashSandbox: true, allow: ['internal'], deny: ['*.com', 'PRIVATE.EXAMPLE.COM.'] } } };
+  const result = await invoke('isolation_status', { srtBinary: join(dir, 'missing'), dockerBinary: join(dir, 'missing-docker') });
+  const notes = (result as { value: IsolationStatus }).value.providers.find(({ id }) => id === 'srt')!.statement.notes.join(' ');
+  expect(notes).toContain('srt cannot enforce these denied entries for the process: *.com');
+  expect(notes).toContain('srt rejects these allowed entries: internal');
+  expect(notes).not.toContain('PRIVATE.EXAMPLE.COM.');
 });

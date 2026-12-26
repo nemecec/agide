@@ -1,5 +1,8 @@
-import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { readdirSync, lstatSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { readRegularAt } from '../profile/fsio';
+import { withInboxDirectory } from '../session/HookInbox';
+import { transcriptMetaFinished } from '../agents/transcriptFiles';
 import { outcomeFromTail, readTailLines } from '../agents/normalise/outcomeCheck';
 import { parseCostState, parseUsageLine, usageFact } from '../agents/normalise/transcriptAdapter';
 import type { AgentFact } from '../agents/types';
@@ -18,6 +21,7 @@ interface FileCursor {
 }
 
 export interface SessionWatcherOptions {
+  readonly transcriptRoots?: (() => readonly string[]) | undefined;
   readonly sessionId: string;
   /** The session's hook inbox directory on the host; the status snapshot lands there. */
   readonly eventsDir: string;
@@ -35,6 +39,7 @@ export class SessionWatcher {
   private transcriptPath: string | undefined;
   private statusMtime = 0;
   private lastSweep = 0;
+  private readonly skippedTemporary = new Set<string>();
   private readonly cursors = new Map<string, FileCursor>();
 
   constructor(private readonly options: SessionWatcherOptions) {}
@@ -63,12 +68,7 @@ export class SessionWatcher {
   agentFinished(agentId: string): boolean {
     const dir = this.subagentDir();
     if (dir === undefined) return false;
-    try {
-      const meta = JSON.parse(readFileSync(join(dir, `agent-${agentId}.meta.json`), 'utf8')) as { finished?: unknown };
-      return meta.finished === true;
-    } catch {
-      return false;
-    }
+    return transcriptMetaFinished(join(dir, `agent-${agentId}.jsonl`), this.options.transcriptRoots?.());
   }
 
   private iso(): string {
@@ -76,12 +76,13 @@ export class SessionWatcher {
   }
 
   private readStatus(): AgentFact[] {
-    const path = join(this.options.eventsDir, STATUS_SNAPSHOT_FILE);
     try {
-      const mtime = statSync(path).mtimeMs;
+      const read = withInboxDirectory(this.options.eventsDir, directory => readRegularAt(directory, STATUS_SNAPSHOT_FILE, 1024 * 1024));
+      if (!read) return [];
+      const mtime = read.mtimeMs;
       if (mtime === this.statusMtime) return [];
       this.statusMtime = mtime;
-      const snapshot = parseStatusSnapshot(readFileSync(path, 'utf8'));
+      const snapshot = parseStatusSnapshot(read.bytes.toString('utf8'));
       return snapshot ? snapshotFacts(this.options.sessionId, snapshot, this.iso()) : [];
     } catch {
       return [];
@@ -157,15 +158,17 @@ export class SessionWatcher {
     if (now - this.lastSweep < STALE_TEMP_MS) return;
     this.lastSweep = now;
     try {
-      for (const name of readdirSync(this.options.eventsDir)) {
-        if (!name.startsWith('tmp-') || name.endsWith('.json')) continue;
-        const path = join(this.options.eventsDir, name);
-        try {
-          if (now - statSync(path).mtimeMs > STALE_TEMP_MS) rmSync(path, { recursive: true, force: true });
-        } catch {
-          // One entry that cannot be read or removed does not stop the sweep.
+      withInboxDirectory(this.options.eventsDir, directory => {
+        for (const name of readdirSync(directory)) {
+          if (!name.startsWith('tmp-') || name.endsWith('.json') || this.skippedTemporary.has(name)) continue;
+          const path = join(directory, name);
+          try {
+            if (now - lstatSync(path).mtimeMs > STALE_TEMP_MS) unlinkSync(path);
+          } catch {
+            this.skippedTemporary.add(name);
+          }
         }
-      }
+      });
     } catch {
       // The directory is gone with the session.
     }
@@ -173,6 +176,6 @@ export class SessionWatcher {
 }
 
 /** The outcome check of 0027 section 1 on an agent transcript file. */
-export const outcomeOfAgentTranscript = (path: string) => outcomeFromTail(readTailLines(path));
+export const outcomeOfAgentTranscript = (path: string, roots?: readonly string[]) => outcomeFromTail(readTailLines(path, undefined, roots));
 
 export const agentKeyOfFile = (path: string): string => /^agent-(.+)\.jsonl$/.exec(basename(path))?.[1] ?? 'main';

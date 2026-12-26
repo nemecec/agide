@@ -1,3 +1,4 @@
+import type { CheckClonesOptions } from '../../core/review/capture/CheckClones';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { gzipSync } from 'node:zlib';
@@ -12,6 +13,22 @@ import * as tasksModule from './tasks';
 import { TrustAutomation } from '../../core/tasks/TrustAutomation';
 import { startAppModules, type AppModules } from '../appForTests';
 import { removeTrees } from '../../core/fixtures/tempTrees';
+
+const cloneWiring = vi.hoisted(() => ({ policy: undefined as CheckClonesOptions['readPolicy'] | undefined, writable: undefined as ReturnType<typeof import('../../core/isolation/profileHostTools').createProfileHostTools>['writable'] | undefined }));
+vi.mock('../../core/isolation/profileHostTools', async original => {
+  const module = await original<typeof import('../../core/isolation/profileHostTools')>();
+  return { ...module, createProfileHostTools: (...args: Parameters<typeof module.createProfileHostTools>) => {
+    const host = module.createProfileHostTools(...args);
+    cloneWiring.writable = host.writable;
+    return host;
+  } };
+});
+vi.mock('../../core/review/capture/CheckClones', async original => {
+  const module = await original<typeof import('../../core/review/capture/CheckClones')>();
+  return { ...module, CheckClones: class extends module.CheckClones {
+    constructor(options: CheckClonesOptions) { super(options); cloneWiring.policy = options.readPolicy; }
+  } };
+});
 
 vi.mock('../../core/review/capture/ProcessSweep', async (original) => ({
   ...await original<typeof import('../../core/review/capture/ProcessSweep')>(),
@@ -62,7 +79,7 @@ it('registers the folder-trust watch when the adopted session resumes', async ()
 });
 
 it.each(['prior name', '../x'])('refuses transcript requests for %j before archive lookup', async (sessionId) => {
-  const lookup = vi.spyOn(transcriptFiles, 'safeTranscriptPath').mockReturnValue(undefined);
+  const lookup = vi.spyOn(transcriptFiles, 'openTranscript').mockReturnValue(undefined);
   for (const agentKey of ['main', 'session', 'agent']) {
     const result = await app.commands.invoke('agents_transcript', { sessionId, agentKey }, { kind: 'ui' });
     expect(result).toMatchObject({ ok: false, error: { code: 'invalid_input' } });
@@ -103,16 +120,30 @@ it('refuses main and agent archives for both spellings of a reopened pair', asyn
   for (const id of ['Copy', 'single']) {
     const archive = join(dir, 'transcripts', id);
     mkdirSync(archive, { recursive: true });
-    for (const key of ['main', 'agent']) {
+    for (const key of ['main', 'agent', 'wf:task:0']) {
       const line = JSON.stringify({ type: 'user', message: { content: key } });
       writeFileSync(join(archive, key + '.jsonl.gz'), gzipSync(line + '\n'));
     }
   }
-  for (const agentKey of ['main', 'session', 'agent']) {
+  for (const agentKey of ['main', 'session', 'agent', 'wf:task:0']) {
     const request = (sessionId: string) => app.commands.invoke('agents_transcript', { sessionId, agentKey }, { kind: 'ui' });
     expect(await request('single')).toMatchObject({ ok: true, value: { available: true } });
     for (const id of ['Copy', 'copy', 'cOpY']) {
       expect(await request(id)).toMatchObject({ ok: false, error: { code: 'not_found' } });
     }
   }
+});
+
+it('builds the clone policy from the session registry and current profile settings', () => {
+  const writable = cloneWiring.writable!;
+  const policy = cloneWiring.policy!;
+  const directory = join(work, 'launch');
+  writable.add([directory]);
+  expect(policy().writable).toContain(directory);
+  vi.spyOn(writable, 'complete').mockReturnValue(false);
+  expect(policy().complete).toBe(false);
+  const denied = join(work, 'private');
+  app.services.profile.store.updateSettings(app.services.profile.id, { isolation: { provider: 'srt', options: { extraDenyRead: [denied] } } } as never);
+  expect(policy().denied).toContain(denied);
+  expect(policy().denied).toContain(dir);
 });

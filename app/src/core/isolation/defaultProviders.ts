@@ -1,3 +1,5 @@
+import { srtHostNotice } from '../permissions/hosts';
+import { permissionSettingsOf } from '../permissions/defaults';
 import { join } from 'node:path';
 import { containerClaudeDir } from '../session/profileLaunch';
 import { z } from 'zod';
@@ -12,6 +14,7 @@ import { readIsolationOptions, type IsolationOptions } from './providerOptions';
 import type { IsolationStatus, ProviderRow } from './statusTypes';
 import { IsolationProviders } from './providerRegistry';
 import { SrtProvider } from './SrtProvider';
+import { spellings } from './srtSettings';
 import { IsolationError, type IsolationProvider, type ProviderId } from './types';
 
 export interface ProviderSetup {
@@ -63,7 +66,8 @@ export function buildIsolatingProvider(id: ProviderId, setup: ProviderSetup, opt
       ...hostToolOptions(setup),
       hostPrograms: () => configuredPrograms(setup),
       ...(options.extraWritePaths === undefined ? {} : { extraWritePaths: options.extraWritePaths }),
-      ...(options.extraDenyRead === undefined ? {} : { extraDenyRead: options.extraDenyRead }),
+      // The settings of every session name its directories and hosts. srt reads its own before the sandbox starts, so no agent needs the directory.
+      extraDenyRead: [...(options.extraDenyRead ?? []), ...spellings(setup.dataDir).map((data) => join(data, 'isolation', 'srt'))],
       ...(setup.profileDatabase === undefined ? {} : { profileDatabase: setup.profileDatabase }),
       ...(setup.profilesDirectory === undefined ? {} : { profilesDirectory: setup.profilesDirectory }),
       ...(setup.profileDirectory === undefined ? {} : { profileDirectory: setup.profileDirectory }),
@@ -102,7 +106,6 @@ export function createIsolationProviders(setup: ProviderSetup): IsolationProvide
   providers.register('srt', () => buildIsolatingProvider('srt', setup, readIsolationOptions(setup.options())));
   providers.register('container', () => {
     const provider = buildIsolatingProvider('container', setup, readIsolationOptions(setup.options())) as ContainerProvider;
-    void provider.removeOrphans();
     return provider;
   });
   return providers;
@@ -156,7 +159,9 @@ export function registerIsolationCommands(commands: CommandRegistry, deps: Isola
       run: async (input): Promise<IsolationStatus> => {
         const { provider: selected, options } = saved();
         const providers = await Promise.all(CHOOSABLE_PROVIDERS.map((id) => rowOf(id, candidate(id, input))));
-        return { selected, options: { ...options, ...input }, providers };
+        const network = permissionSettingsOf(deps.profile.settings(), { isDefaultProfile: deps.profile.id === 'default' }).network;
+        const notices = [srtHostNotice(network.deny, true), srtHostNotice(network.allow, false)].filter((notice): notice is string => notice !== undefined);
+        return { selected, options: { ...options, ...input }, providers: providers.map((row) => row.id === 'srt' ? { ...row, statement: { ...row.statement, notes: [...row.statement.notes, ...notices] } } : row) };
       },
     }),
     commands.register({

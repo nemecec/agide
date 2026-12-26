@@ -1,3 +1,4 @@
+import type { SessionModuleHandle } from './session';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { CommandError, type Caller } from '../../core/commands/index';
@@ -97,6 +98,7 @@ const NO_VERDICT: BaseVerdict = { state: 'unknown', job: undefined, check: undef
 export function init(
   ctx: ModuleContext,
   deps: {
+    writable: SessionModuleHandle['writable'];
     tree: TreeService;
     sessions: SessionService;
     profile: ProfileService;
@@ -399,7 +401,7 @@ export function init(
  */
 function pipelineServices(
   ctx: ModuleContext,
-  deps: { readonly profile: ProfileService; readonly swarm: SwarmModuleService; readonly coord?: Pick<CoordModuleService, 'appLeases'> },
+  deps: { readonly writable: SessionModuleHandle['writable']; readonly profile: ProfileService; readonly swarm: SwarmModuleService; readonly coord?: Pick<CoordModuleService, 'appLeases'> },
   parts: { readonly store: SqliteChangesetStore; readonly facts: ReviewSwarmFacts; readonly manager: PersistentReviewManager; readonly settings: () => ReturnType<typeof resolveReviewSettings> },
 ): Required<ReviewServices> {
   const { profile, swarm } = deps;
@@ -407,6 +409,10 @@ function pipelineServices(
   const paths = profilePaths(appRoot, profile.id);
   const launch = () => profileLaunchSpec(profile.settings(), paths, process.env);
   const claudeDir = () => launch().claudeConfigDir ?? join(homedir(), '.claude');
+  const deniedReads = () => {
+    const options = readIsolationOptions(profile.settings().isolation.options);
+    return checkDenyRead({ agent: options.extraDenyRead, appRoot, appDirs: ctx.protectedReadDirs ?? [], claude: claudeConfigPaths({ configured: launch().claudeConfigDir, home: homedir() }), home: homedir() });
+  };
   const capture = new GitCaptureService({
     facts: parts.facts,
     store: parts.store,
@@ -427,14 +433,21 @@ function pipelineServices(
         binary: options.srtBinary ?? process.env['AGIDE_SRT_BIN'] ?? 'srt',
         settingsDir: join(ctx.dataDir, 'isolation', 'srt-checks'),
         appState: { root: appRoot },
-        extraDenyRead: checkDenyRead({ agent: options.extraDenyRead, appRoot, appDirs: ctx.protectedReadDirs ?? [], claude: claudeConfigPaths({ configured: launch().claudeConfigDir, home: homedir() }), home: homedir() }),
+        extraDenyRead: deniedReads(),
       },
     });
   };
   // Every check run clones the caches it needs below the task base, on the volume of the real caches.
   const clonesRoot = join(taskBaseDir(), 'review-check-caches', profile.id);
   const checkoutRoot = join(taskBaseDir(), 'review-checks', profile.id);
-  const clones = new CheckClones({ root: clonesRoot });
+  const clones = new CheckClones({ root: clonesRoot, readPolicy: () => {
+    const writable = deps.writable.directories();
+    return {
+      denied: deniedReads(),
+      writable,
+      complete: deps.writable.complete(),
+    };
+  } });
   const processes = new CheckProcessSweep({ table: systemProcessTable({ roots: [checkoutRoot, clonesRoot] }) });
   // What a killed app left (processes, checkouts, settings files, clones) goes before the first run starts.
   const ready = sweepCheckLeftovers({ processes, checkoutRoot, settingsDir: join(ctx.dataDir, 'isolation', 'srt-checks'), clones }).catch((error: unknown) => console.warn('review: check leftovers', error));

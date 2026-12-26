@@ -471,3 +471,26 @@ it('excludes import fields from public commands and events', async () => {
     expect(session, 'public event omits the import job').not.toHaveProperty('importId');
   }
 });
+
+it.runIf(process.getuid!() !== 0)('starts although a session without a leaf cannot be closed, and closes it at the first start that can', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const { handle, tree } = await start();
+  const { id: folderId } = tree.createFolder({ title: 'Project' });
+  handle.service.adopt({ id: 'alone', folderId, cwd: work, title: 'No leaf' });
+  const locked = join(dir, 'session-events', 'alone', 'locked');
+  mkdirSync(locked, { recursive: true });
+  writeFileSync(join(locked, 'file'), '');
+  chmodSync(locked, 0o000);
+  try {
+    await close?.();
+    for (const attempt of ['first', 'second']) {
+      const again = await start();
+      expect(again.handle.service.get('alone'), `the ${attempt} start keeps the session that it cannot close`).toBeDefined();
+      expect(errors, `the ${attempt} start logs the error`).toHaveBeenCalled();
+      errors.mockClear();
+      await close?.();
+    }
+  } finally { chmodSync(locked, 0o700); }
+  const last = await start();
+  expect(last.handle.service.get('alone'), 'the session goes once its inbox can be removed').toBeUndefined();
+});

@@ -1,12 +1,12 @@
 import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { CommandError } from '../commands/types';
 import type { AppEventBus } from '../events/index';
 import type { InboxService } from '../inbox/types';
-import type { ProfileService } from '../profile/index';
+import { claudeConfigDirOf, type ProfileService } from '../profile/index';
 import type { SessionService } from '../session/index';
-import type { Database } from '../store/index';
+import { databaseFile, type Database } from '../store/index';
 import type { TreeService } from '../tree/index';
 import { ClaudeSessionSummarizer, SummaryError, type SummaryOutcome } from './ClaudeSessionSummarizer';
 import { SummaryStore } from './SummaryStore';
@@ -48,10 +48,10 @@ function transcriptSize(path: unknown): number | undefined {
   }
 }
 
-/** The directory of the profile's Claude login: the one of its settings, or the CLI's default. */
-function claudeConfigDir(profile: ProfileService): string {
-  const location = profile.settings().claudeConfig;
-  return location.mode === 'directory' ? location.path : join(process.env['HOME'] || homedir(), '.claude');
+/** The Claude directory that the profile's provider gives its sessions. The database of the profile lies in its data directory. */
+function claudeConfigDir({ profile, db }: SummaryHandlerDeps): string | undefined {
+  const { claudeConfig, isolation } = profile.settings();
+  return claudeConfigDirOf({ ok: true, claudeConfig, provider: isolation.provider }, { home: process.env['HOME'] || homedir(), profileData: dirname(databaseFile(db) ?? '') });
 }
 
 /**
@@ -87,10 +87,11 @@ export function createSummaryHandlers(deps: SummaryHandlerDeps, options: Summary
     async summarize(input, ctx): Promise<SessionSummaryView> {
       if (ctx.caller.kind !== 'ui') throw new CommandError('refused', 'Only the user starts a session summary.');
       if (deps.sessions.get(input.sessionId) === undefined) throw new CommandError('not_found', 'The session does not exist.');
-      const transcriptPath = locateTranscript(claudeConfigDir(deps.profile), input.sessionId);
-      if (transcriptPath === undefined) throw new CommandError('not_found', 'The session has no transcript yet.');
+      const claudeDir = claudeConfigDir(deps);
+      const transcriptPath = claudeDir === undefined ? undefined : locateTranscript(claudeDir, input.sessionId);
+      if (claudeDir === undefined || transcriptPath === undefined) throw new CommandError('not_found', 'The session has no transcript yet.');
       try {
-        const outcome = await summarizer.summarize({ sessionId: input.sessionId, transcriptPath });
+        const outcome = await summarizer.summarize({ sessionId: input.sessionId, transcriptPath, transcriptRoot: join(claudeDir, 'projects') });
         // A session closed during the run is forgotten with its summary; a row saved now would stay for good.
         if (deps.sessions.get(input.sessionId) === undefined) throw new CommandError('not_found', 'The session was closed while its summary ran.');
         const view = store.save(input.sessionId, outcome.summary, outcome.model, outcome.generatedAt, outcome.transcriptBytes);

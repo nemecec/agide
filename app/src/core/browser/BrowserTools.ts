@@ -50,11 +50,16 @@ export interface BrowserToolsDeps {
   readonly approve: (request: ApprovalRequest) => Promise<ApprovalAnswer>;
   /** Whether the session's network allowlist already covers the origin. */
   readonly allowlisted: (sessionId: string, origin: string) => boolean;
+  /** Whether the denied hosts of the profile cover the origin. No question and no grant opens such an origin for an agent. */
+  readonly denied: (origin: string) => boolean;
   readonly blocked: () => readonly BlockedPattern[];
   readonly open: (input: { readonly folderId: string; readonly url: string; readonly createdBy: string }) => Promise<{ readonly leafId: string }>;
 }
 
 const BLANK_ORIGIN = 'http://blank.invalid';
+
+/** What an agent reads when it asks for an origin that the denied hosts of the profile cover. */
+export const deniedOriginText = (origin: string): string => `agents cannot open ${origin}: the list "Denied hosts" in the Permissions settings of this profile covers it, and only the user can change the list`;
 
 /** A call as the credential gate sees it. */
 type GateCall = Parameters<typeof gateFor>[0];
@@ -387,6 +392,10 @@ export class BrowserTools {
 
     if (caller.kind === 'mcp' && url !== 'about:blank') {
       const origin = originOf(url) ?? '';
+      if (this.deps.denied(origin)) {
+        if (record !== undefined) this.log(caller, record, 'navigate', 'refused_site');
+        throw new CommandError('failed', deniedOriginText(origin));
+      }
       const decision = this.deps.grants.navigationDecision({ sessionId: caller.sessionId, origin, allowlisted: this.deps.allowlisted(caller.sessionId, origin) });
       if (decision === 'ask') {
         if (record === undefined) {

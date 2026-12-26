@@ -147,6 +147,14 @@ const FILE_EVENTS_UNDER_HTTP: ReadonlySet<string> = new Set(['SessionStart', 'Se
 const DEFAULT_COLS = 120;
 const DEFAULT_ROWS = 32;
 
+/** A launch from its reservation until its caller has an answer. */
+interface PendingLaunch {
+  readonly kind: 'create' | 'resume';
+  readonly abort: AbortController;
+  /** Settles when a process runs or the preparation has failed. */
+  completion: Promise<void>;
+}
+
 interface Entry {
   info: SessionRecord;
   transcriptExists?: ((id: SessionId) => boolean) | undefined;
@@ -181,7 +189,10 @@ interface Entry {
   readonly statusWaiters: Set<() => void>;
   /** The agent ids of the subagents of the current process that run (`subagentsAfterHook`). */
   subagents: ReadonlySet<string>;
-  closing?: Promise<void>;
+  closing?: Promise<void> | undefined;
+  pendingLaunch?: PendingLaunch | undefined;
+  shutdownCompletion?: Promise<void> | undefined;
+  releasing?: Promise<void> | undefined;
 }
 
 function persistedOf(info: SessionRecord): PersistedSession {
@@ -208,17 +219,24 @@ function newEntry(info: SessionRecord, input?: SessionCreateInput): Entry {
   };
 }
 
+const newLaunch = (kind: PendingLaunch['kind']): PendingLaunch => ({ kind, abort: new AbortController(), completion: Promise.resolve() });
+
 const SENT: TextDelivery = { sent: true };
 const EARLIER_TEXT = 'earlier text of the session is still on its way; send again once the session took it';
 const typingFailed = (typed: boolean, error: unknown): TextDelivery => ({ sent: false, typed, reason: `the typing failed: ${error instanceof Error ? error.message : String(error)}` });
 
 /** Runs the interactive `claude` CLI in a PTY per session (0004). */
 export class PtySessionService implements SessionService {
+  private shuttingDown = false;
+  private readonly closingSessionIds = new Set<SessionId>();
   private readonly entries = new Map<SessionId, Entry>();
   private readonly events = new EventBus<SessionEvent>();
   private readonly store: SessionStore;
   private readonly provider: IsolationProvider;
+  /** The environments that hold session files, for the quit. */
   private readonly environments = new Set<AgentEnvironment>();
+  /** The environments whose launch has ended. */
+  private readonly released = new WeakSet<AgentEnvironment>();
   private readonly profileId: ProfileId;
   private readonly defaultPermissionMode: PermissionMode;
   private readonly submitDelayMs: number;
@@ -262,6 +280,7 @@ export class PtySessionService implements SessionService {
   }
 
   async create(input: SessionCreateInput): Promise<SessionRecord> {
+    if (this.shuttingDown) throw closedError();
     const id = createSessionId(input.id, this.newId);
     const info: SessionRecord = {
       id,
@@ -276,21 +295,22 @@ export class PtySessionService implements SessionService {
     this.reserve(info, input.id === undefined ? 'launch_failed' : 'invalid_input');
     const entry = newEntry(info, input);
     this.entries.set(info.id, entry);
+    const launch = (entry.pendingLaunch = newLaunch('create'));
     try {
-      await this.launch(entry, false);
+      await this.launch(entry, launch);
+      this.assertLaunchOpen(entry);
+      this.emit({ type: 'session.created', session: entry.info });
+      this.assertLaunchOpen(entry);
+      return entry.info;
     } catch (error) {
-      this.store.remove(info.id);
-      this.entries.delete(info.id);
-      rmSync(this.inboxDir(info.id), { recursive: true, force: true });
-      throw error;
-    }
-    this.emit({ type: 'session.created', session: entry.info });
-    return entry.info;
+      return await this.failLaunch(entry, launch, error, () => this.discard(entry));
+    } finally { this.endLaunch(entry, launch); }
   }
 
   async resume(id: SessionId): Promise<SessionRecord> {
     const entry = this.require(id);
-    if (entry.info.status !== 'exited') throw new SessionError('already_running', `session ${id} runs`);
+    this.assertLaunchOpen(entry);
+    if (entry.pendingLaunch !== undefined || entry.info.status !== 'exited') throw new SessionError('already_running', `session ${id} runs`);
     const { exitCode: _exit, ...info } = entry.info;
     if (!validAdoptionIds(info.id, info.forkFrom) || this.hasCaseAlias(id)) {
       entry.info = info;
@@ -305,25 +325,38 @@ export class PtySessionService implements SessionService {
     // Background tasks die with their process: a new process starts with an unknown count.
     const { backgroundTasks: _tasks, ...running } = info;
     this.setInfo(entry, () => ({ ...running, status: 'starting' }));
+    const launch = (entry.pendingLaunch = newLaunch('resume'));
     try {
-      await this.launch(entry, true);
+      await this.launch(entry, launch);
+      this.assertLaunchOpen(entry);
+      return entry.info;
     } catch (error) {
-      this.setInfo(entry, (info) => ({ ...info, status: 'exited' }));
-      throw error;
-    }
-    return entry.info;
+      return await this.failLaunch(entry, launch, error, () => this.markExited(entry));
+    } finally { this.endLaunch(entry, launch); }
   }
 
   async close(id: SessionId): Promise<void> {
     const entry = this.require(id);
-    entry.closing ??= this.shutdownEntry(entry).then(() => {
-      this.options.hookEndpoint?.revoke(id);
-      this.options.gates?.forget(id);
-      const removeInbox = validId(id) && !this.hasCaseAlias(id);
-      this.store.remove(id);
-      if (removeInbox) rmSync(this.inboxDir(id), { recursive: true, force: true });
+    entry.pendingLaunch?.abort.abort();
+    entry.closing ??= Promise.resolve().then(async () => {
+      await this.shutdownEntry(entry);
+      const { environment } = entry;
+      // The release at the end of the launch can have failed.
+      if (environment !== undefined && this.environments.has(environment)) await this.release(id, environment);
+      this.own(entry, () => this.options.hookEndpoint?.revoke(id));
+      this.own(entry, () => this.options.gates?.forget(id));
+      this.own(entry, () => this.removeInbox(id));
+      // The row goes last: until then the session can be resumed and closed again.
+      this.own(entry, () => this.store.remove(id));
+      this.closingSessionIds.add(id);
       this.entries.delete(id);
-      this.emit({ type: 'session.closed', sessionId: id });
+      try { this.emit({ type: 'session.closed', sessionId: id }); }
+      finally { this.closingSessionIds.delete(id); }
+    }).catch((error: unknown) => {
+      entry.closing = undefined;
+      entry.pendingLaunch = undefined;
+      if (!entry.process && !entry.stream) this.markExited(entry);
+      throw error;
     });
     await entry.closing;
   }
@@ -341,9 +374,13 @@ export class PtySessionService implements SessionService {
 
   /** Ends every process and keeps the sessions, so the next start lists them as exited. For app quit. */
   async shutdown(): Promise<void> {
-    await Promise.all([...this.entries.values()].map((entry) => this.shutdownEntry(entry)));
-    await Promise.all([...this.environments].map((environment) => environment.dispose()));
+    this.shuttingDown = true;
+    for (const entry of this.entries.values()) entry.pendingLaunch?.abort.abort();
+    const stopped = await Promise.allSettled([...this.entries.values()].map((entry) => entry.closing !== undefined || entry.pendingLaunch?.kind === 'create' ? this.close(entry.info.id) : (entry.shutdownCompletion = this.shutdownEntry(entry))));
+    const disposed = await Promise.allSettled([...this.environments].map((environment) => environment.dispose()));
     this.offHooks?.();
+    const failures = [...stopped, ...disposed].filter((result) => result.status === 'rejected').map((result) => result.reason);
+    if (failures.length > 0) throw new AggregateError(failures, 'Could not release sessions');
   }
 
   sendText(id: SessionId, text: string, guard?: TypingGuard): Promise<TextDelivery> {
@@ -467,12 +504,50 @@ export class PtySessionService implements SessionService {
     return this.events.onAny(listener);
   }
 
-  private async launch(entry: Entry, resume: boolean): Promise<void> {
+  private async launch(entry: Entry, launch: PendingLaunch): Promise<void> {
+    this.assertLaunchOpen(entry);
     const started: (() => void)[] = [];
-    await this.prepareAndSpawn(entry, resume, started);
+    launch.completion = Promise.resolve().then(() => this.prepareAndSpawn(entry, launch.kind === 'resume', started));
+    await launch.completion;
     for (const notify of started) {
+      this.assertLaunchOpen(entry);
       try { notify(); } catch { console.warn('Could not notify a session launch contributor.'); }
     }
+  }
+
+  /**
+   * Answers the caller of a launch that threw. When a close or a quit cancelled the launch, that one ends the process and
+   * reports its own failures, and this caller gets "session was closed" afterwards. `failed` runs for every other failure.
+   */
+  private async failLaunch(entry: Entry, launch: PendingLaunch, error: unknown, failed: () => void): Promise<never> {
+    if (!launch.abort.signal.aborted) {
+      failed();
+      throw error;
+    }
+    await entry.closing?.catch(() => undefined);
+    await entry.shutdownCompletion?.catch(() => undefined);
+    throw closedError();
+  }
+
+  /** A failed close has let go of the launch already, and another launch can own the entry since. */
+  private endLaunch(entry: Entry, launch: PendingLaunch): void {
+    if (entry.pendingLaunch === launch) entry.pendingLaunch = undefined;
+  }
+
+  private assertLaunchOpen(entry: Entry): void {
+    if (this.shuttingDown || entry.closing !== undefined || entry.pendingLaunch?.abort.signal.aborted || this.entries.get(entry.info.id) !== entry) throw closedError();
+  }
+
+  private async contribution<T>(entry: Entry, value: T | Promise<T>): Promise<T> {
+    this.assertLaunchOpen(entry);
+    const { signal } = entry.pendingLaunch!.abort;
+    let abort = (): void => undefined;
+    const cancelled = new Promise<never>((_, reject) => {
+      abort = () => reject(closedError());
+      signal.addEventListener('abort', abort, { once: true });
+    });
+    try { return await Promise.race([value, cancelled]); }
+    finally { signal.removeEventListener('abort', abort); }
   }
 
   /** Throws when no session may run in the directory of the session (`sessionDirectoryRefusal`). */
@@ -511,13 +586,15 @@ export class PtySessionService implements SessionService {
         appEndpoint: { port: this.options.appPort?.() ?? 0 },
       });
       environment = prepared;
+      entry.environment = prepared;
       this.environments.add(prepared);
+      this.assertLaunchOpen(entry);
       const endpoint = prepared.mcpEndpoint(info.id);
       const userSandbox = this.options.userSandbox?.(profile);
       const hookSettings = profileHooks ?? this.options.hookSettings?.() ?? DEFAULT_HOOK_SETTINGS;
       const delivery = this.hookDelivery(info, prepared, provider.capabilities, inboxDir, endpoint, hookSettings, userSandbox !== undefined);
       entry.hookTransport = delivery.kind;
-      const config = (await this.options.mcpConfig?.(info, endpoint)) as { mcpServers?: Record<string, object> } | undefined;
+      const config = (await this.contribution(entry, this.options.mcpConfig?.(info, endpoint))) as { mcpServers?: Record<string, object> } | undefined;
       const contributions = [];
       for (const contributor of this.options.contributors?.() ?? []) {
         const context: HookLaunchContext = {
@@ -531,11 +608,13 @@ export class PtySessionService implements SessionService {
           toEnv: (hostPath) => prepared.paths.toEnv(hostPath),
           mcpUrl: endpoint.url,
           writeSessionFile: (name, content) => {
+            this.assertLaunchOpen(entry);
+            if (this.released.has(prepared)) throw new SessionError('not_running', `the launch of session ${info.id} has ended`);
             if (name === 'gate.json') this.options.gates?.set(info.id, parseJson(content));
             return prepared.writeSessionFile(info.id, name, content);
           },
         };
-        const contribution = await contributor.contribute(context);
+        const contribution = await this.contribution(entry, contributor.contribute(context));
         contributions.push({ id: contributor.id, contribution });
         if (contribution.onStarted) started.push(contribution.onStarted);
       }
@@ -553,7 +632,7 @@ export class PtySessionService implements SessionService {
         denyPaths: this.options.denyPaths ?? [],
         settings: merged.settings,
         replacesBaseHooks: merged.replacesBaseHooks,
-        extraArgs: [...merged.args, ...((await this.options.extraArgs?.(info)) ?? [])],
+        extraArgs: [...merged.args, ...((await this.contribution(entry, this.options.extraArgs?.(info))) ?? [])],
         cliCrossSession: cliCrossSession ?? this.options.cliCrossSession?.() ?? false,
         ...(delivery.kind === 'http'
           ? {
@@ -577,6 +656,7 @@ export class PtySessionService implements SessionService {
       let proc: nodePty.IPty;
       try {
         requireAbsoluteFile(command);
+        this.assertLaunchOpen(entry);
         proc = nodePty.spawn(command.file, [...command.args], {
           name: 'xterm-256color',
           cols: entry.cols,
@@ -592,7 +672,6 @@ export class PtySessionService implements SessionService {
       entry.started = new Promise<void>((resolve) => (entry.markStarted = resolve));
       entry.inbox = inbox;
       entry.process = proc;
-      entry.environment = environment;
       entry.ended = new Promise<void>((resolve) => {
         proc.onExit(({ exitCode, signal }) => {
           if (entry.process === proc) this.onExit(entry, exitCode, signalName(signal));
@@ -605,13 +684,10 @@ export class PtySessionService implements SessionService {
         this.emit({ type: 'session.output', sessionId: info.id, data });
       });
     } catch (error) {
-      await environment?.releaseSession(info.id).catch(() => undefined);
-      this.options.hookEndpoint?.revoke(info.id);
-      try {
-        this.options.onLaunchFailed?.(info);
-      } catch (callbackError) {
-        console.error(callbackError);
-      }
+      if (environment !== undefined && this.entries.get(info.id) === entry) await this.release(info.id, environment).catch(logCleanup);
+      this.cleanUp(() => this.own(entry, () => this.options.hookEndpoint?.revoke(info.id)));
+      this.cleanUp(() => this.own(entry, () => this.options.gates?.forget(info.id)));
+      this.cleanUp(() => this.options.onLaunchFailed?.(info));
       throw launchFailure(error);
     }
   }
@@ -621,7 +697,8 @@ export class PtySessionService implements SessionService {
     const inbox = new HookInbox(inboxDir, (record) => this.onFileHook(entry, record));
     let stream: StreamProcess;
     try {
-      stream = await this.options.streamSpawner.spawn({ session: entry.info, resume, environment, args, env });
+      this.assertLaunchOpen(entry);
+      stream = await this.options.streamSpawner.spawn({ session: entry.info, resume, environment, args, env, beforeSpawn: () => this.assertLaunchOpen(entry) });
     } catch (error) {
       inbox.dispose();
       throw error;
@@ -630,7 +707,6 @@ export class PtySessionService implements SessionService {
     entry.started = new Promise<void>((resolve) => (entry.markStarted = resolve));
     entry.inbox = inbox;
     entry.stream = stream;
-    entry.environment = environment;
     entry.ended = new Promise<void>((resolve) => {
       stream.onExit((exitCode, signal) => {
         if (entry.stream === stream) this.onExit(entry, exitCode ?? -1, signal);
@@ -722,28 +798,50 @@ export class PtySessionService implements SessionService {
   }
 
   private onExit(entry: Entry, exitCode: number, signal: string | null): void {
+    if (this.entries.get(entry.info.id) !== entry) return;
     this.options.hookEndpoint?.revoke(entry.info.id);
     entry.inbox?.stop();
     entry.inbox = undefined;
     entry.process = undefined;
     entry.stream = undefined;
     entry.subagents = new Set();
-    void entry.environment?.releaseSession(entry.info.id).catch(() => undefined);
+    entry.releasing = entry.environment && this.release(entry.info.id, entry.environment).catch(() => undefined);
+    // A text that waits for the start gets its answer, also when the exit is not announced.
+    entry.markStarted?.();
+    entry.markStarted = undefined;
+    if (entry.pendingLaunch?.abort.signal.aborted) return;
     const session = this.setInfo(entry, ({ backgroundTasks: _tasks, ...info }) => ({ ...info, status: 'exited', exitCode }));
     this.emit({ type: 'session.exited', session, exitCode, signal });
   }
 
   private async shutdownEntry(entry: Entry): Promise<void> {
+    await entry.pendingLaunch?.completion.catch(() => undefined);
+    if (this.entries.get(entry.info.id) !== entry) return;
     const { environment } = entry;
-    if ((!entry.process && !entry.stream) || !environment) return;
+    if ((!entry.process && !entry.stream) || !environment) { await entry.releasing; return; }
     const sessionId = entry.info.id;
     await environment.terminate(sessionId, 'SIGTERM');
     const killer = setTimeout(() => void environment.terminate(sessionId, 'SIGKILL').catch(() => undefined), this.killTimeoutMs);
     try {
       await entry.ended;
+      await entry.releasing;
     } finally {
       clearTimeout(killer);
     }
+  }
+
+  /**
+   * Removes the session files of a launch that has ended and refuses the later writes of its contributors. An environment
+   * whose removal fails stays listed for the next try, at the close or at the quit.
+   */
+  private async release(id: SessionId, environment: AgentEnvironment): Promise<void> {
+    this.released.add(environment);
+    await environment.releaseSession(id);
+    this.environments.delete(environment);
+  }
+
+  private markExited(entry: Entry): void {
+    this.setInfo(entry, (info) => ({ ...info, status: 'exited' }));
   }
 
   /** Replaces the info and emits a status change when the status differs. */
@@ -779,9 +877,36 @@ export class PtySessionService implements SessionService {
   }
 
   private reserve(info: SessionRecord, code: 'invalid_input' | 'launch_failed' = 'invalid_input'): void {
-    if (this.entries.has(info.id) || hasCaseAlias(info.id, this.entries.keys()) || !this.store.insert(persistedOf(info))) {
+    if (this.entries.has(info.id) || this.closingSessionIds.has(info.id) || hasCaseAlias(info.id, [...this.entries.keys(), ...this.closingSessionIds]) || !this.store.insert(persistedOf(info))) {
       throw new SessionError(code, `session id ${info.id} is in use`);
     }
+  }
+
+  private own(entry: Entry, action: () => unknown): void {
+    if (this.entries.get(entry.info.id) === entry) action();
+  }
+
+  /** Removes a session whose create failed. One whose row stays keeps its entry, so that a close can remove it. */
+  private discard(entry: Entry): void {
+    const { id } = entry.info;
+    this.cleanUp(() => this.removeInbox(id));
+    if (this.cleanUp(() => this.store.remove(id))) this.entries.delete(id);
+    else this.markExited(entry);
+  }
+
+  /** Runs one step after a failed launch. The caller of the launch gets the cause, so an error of the step is logged; false when there was one. */
+  private cleanUp(step: () => void): boolean {
+    try {
+      step();
+      return true;
+    } catch (error) {
+      logCleanup(error);
+      return false;
+    }
+  }
+
+  private removeInbox(id: SessionId): void {
+    if (validId(id) && !this.hasCaseAlias(id)) rmSync(this.inboxDir(id), { recursive: true, force: true });
   }
 
   private hasCaseAlias(id: SessionId): boolean {
@@ -823,6 +948,10 @@ function isDirectory(path: string): boolean {
     return false;
   }
 }
+
+const closedError = (): SessionError => new SessionError('launch_failed', 'session was closed');
+
+const logCleanup = (error: unknown): void => console.error('cleanup after a failed session launch failed', error);
 
 const launchFailure = (error: unknown): SessionError =>
   error instanceof SessionError ? error : new SessionError('launch_failed', `cannot start claude: ${error instanceof Error ? error.message : String(error)}`);

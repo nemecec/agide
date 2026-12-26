@@ -124,6 +124,7 @@ export interface GateFile {
   readonly table: ActionClassTable;
   readonly outward: Readonly<Partial<Record<ActionClassId, OutwardMode>>>;
   readonly allowedHosts: readonly string[];
+  readonly deniedHosts?: readonly string[];
   readonly ownBranch?: string;
   /** Where the inspector writes the payload with its decision, as the plain hook command does. */
   readonly inboxDir: string;
