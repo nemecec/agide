@@ -1,6 +1,7 @@
-import { readFileSync } from 'node:fs';
+import { closeSync, constants, openSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { readRegularDescriptor } from '../profile/fsio';
 import { approvalEntryTimeoutSeconds, type HookSettings } from './hookSettings';
 import type { LoopbackEntryForm } from './hookSettingsView';
 import { HTTP_HOOK_EVENTS, type HookEventName, type HookGrant } from './types';
@@ -80,15 +81,28 @@ export function loopbackEntry(hookUrl: string, form: LoopbackEntryForm = LOOPBAC
   return form === 'port' ? `${url.hostname}:${url.port}` : url.hostname;
 }
 
+/** Far above any settings file: the launch reads it on the main thread. */
+export const USER_SETTINGS_MAX_BYTES = 4 * 1024 * 1024;
+
+/** Follows a link, since the file often lies among other dotfiles, and does not wait for a pipe that nobody writes to. */
+function readSettings(path: string): unknown {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    return JSON.parse(readRegularDescriptor(fd, USER_SETTINGS_MAX_BYTES).bytes.toString('utf8'));
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /**
  * The `sandbox` object of the user's own settings when it turns the Bash sandbox on, else undefined. Every launch
  * loads the user settings (`--setting-sources user`): `settings.json` in the profile's Claude directory, or in
- * `~/.claude` when the profile names none. A file that is missing or not JSON reads as no sandbox.
+ * `~/.claude` when the profile names none. A file that is missing, not JSON or above the size limit reads as no sandbox.
  */
 export function readUserSandbox(claudeConfigDir: string | undefined, home: string = homedir()): Readonly<Record<string, unknown>> | undefined {
   let settings: unknown;
   try {
-    settings = JSON.parse(readFileSync(join(claudeConfigDir ?? join(home, '.claude'), 'settings.json'), 'utf8'));
+    settings = readSettings(join(claudeConfigDir ?? join(home, '.claude'), 'settings.json'));
   } catch {
     return undefined;
   }

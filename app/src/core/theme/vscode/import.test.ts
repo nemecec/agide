@@ -103,6 +103,7 @@ describe('license and names', () => {
     expect(guessSpdx('Apache License\nVersion 2.0, January 2004'), 'Apache').toBe('Apache-2.0');
     expect(guessSpdx('free text', 'CC0-1.0'), 'manifest id when the text is unknown').toBe('CC0-1.0');
     expect(guessSpdx('free text'), 'unknown').toBe('LicenseRef-unknown');
+    for (const id of ['SEE LICENSE IN LICENSE.txt', 'MIT\nextra', '*']) expect(guessSpdx('free text', id), `not an id: ${JSON.stringify(id)}`).toBe('LicenseRef-unknown');
   });
 
   it('makes ids of 3 to 48 lower case characters', () => {
@@ -124,4 +125,9 @@ it('refuses a file above the size limit even when it holds a valid theme', () =>
   bytes.write(JSON.stringify({ colors: { 'editor.background': '#101010', foreground: '#eeeeee' } }));
   const outcome = importVsCodeTheme(request({ bytes, fileName: 'large.json', license: { spdx: 'MIT', copyright: 'c', text: MIT } }));
   expect(outcome, 'one byte too many').toMatchObject({ ok: false, issues: [{ code: 'invalid_value' }] });
+});
+
+it.each(['null', '[]', '7', '"text"'])('reports a package whose package.json is %s as invalid JSON', (data) => {
+  const bytes = buildZip([{ name: 'extension/package.json', data }]);
+  expect(importVsCodeTheme(request({ bytes, fileName: 'sample.vsix' })), 'a refusal with its code, not an exception').toMatchObject({ ok: false, issues: [{ code: 'invalid_json' }] });
 });

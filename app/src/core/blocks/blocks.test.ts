@@ -95,7 +95,9 @@ describe('version ranges', () => {
     expect(satisfiesRange('1.2.0', '^1.3'), 'lower minor').toBe(false);
     expect(satisfiesRange('1.3.1', '^1.3.2'), 'lower patch').toBe(false);
     expect(satisfiesRange('1.4.0', '^1.3.2'), 'higher minor').toBe(true);
+    expect(satisfiesRange('1.3.2', '^1.3.2'), 'the patch that the range names').toBe(true);
     expect(satisfiesRange('1.0.0', '1.0.0'), 'exact').toBe(true);
+    expect(satisfiesRange('1.0.1', '1.0.0'), 'exact, another patch').toBe(false);
     expect(satisfiesRange('0.1.0', '*'), 'any').toBe(true);
     expect(satisfiesRange('1.0.0', '>=1'), 'unsupported syntax').toBe(false);
   });

@@ -39,6 +39,37 @@ export function describeClaudeFsContract(name: string, make: () => Rig): void {
       expect(fs.lstatFull(p)!.mode & 0o777).toBe(0o600);
     });
 
+    it('refuses JSON that is not an object', () => {
+      const { fs, root } = make();
+      const path = join(root, 'account.json');
+      for (const text of ['[]', 'null', '42']) {
+        fs.writeReplace(path, Buffer.from(text), 0o600);
+        expect(fs.readJsonObjectNoFollow(path, 100), text).toEqual({ kind: 'unreadable' });
+      }
+    });
+
+    it('refuses JSON that grows past the cap between inspection and reading', () => {
+      const { fs, root } = make();
+      const path = join(root, 'account.json');
+      fs.writeNew(path, Buffer.from('{}'), 0o600);
+      const read = fs.readRange.bind(fs);
+      const spy = vi.spyOn(fs, 'readRange').mockImplementationOnce((name, offset, length) => {
+        fs.writeReplace(path, Buffer.from('{} '), 0o600);
+        return read(name, offset, length);
+      });
+      try { expect(fs.readJsonObjectNoFollow(path, 2)).toEqual({ kind: 'unreadable' }); }
+      finally { spy.mockRestore(); }
+    });
+
+    it('leaves a directory of another user as it is', () => {
+      const { fs, foreign, root } = make();
+      const path = join(root, 'private');
+      fs.ensureDir(path);
+      const before = fs.lstatFull(path);
+      expect(() => foreign.ensureDir(path)).toThrow('Directory unavailable.');
+      expect(fs.lstatFull(path), 'its mode and owner').toEqual(before);
+    });
+
     it('refuses linked files and directories on read and copy routes', async () => {
       const { root, fs, link } = make();
       const dir = join(root, 'directory');

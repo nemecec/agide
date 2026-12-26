@@ -19,7 +19,7 @@ const launch = (id: string, mode: PermissionMode) => {
 };
 
 beforeEach(() => {
-  endpoint = new InMemoryHookEndpoint();
+  endpoint = new InMemoryHookEndpoint({ now: () => AT });
   stored = new Map();
   sessionListeners = [];
   emitted = [];
@@ -30,7 +30,7 @@ beforeEach(() => {
       setPermissionMode: (id, mode) => void stored.set(id, mode),
       subscribe: (listener) => {
         sessionListeners.push(listener);
-        return () => undefined;
+        return () => { sessionListeners = sessionListeners.filter((item) => item !== listener); };
       },
     },
     emit: (event) => emitted.push(event),
@@ -129,4 +129,26 @@ describe('the report on the session', () => {
     sessionEvent({ type: 'session.status_changed', session: info('s1'), previous: 'exited' });
     expect(source.withReport(info('s1')).reportedMode, 'a resumed process has not reported yet').toBeUndefined();
   });
+});
+
+it('keeps the launch mode and the report when the status of a running process changes', async () => {
+  launch('s1', 'auto');
+  await hook('plan');
+  sessionEvent({ type: 'session.status_changed', session: info('s1'), previous: 'busy' });
+  expect(source.launchMode('s1'), 'the mode of the launch').toBe('auto');
+  expect(source.reported('s1')?.mode, 'the report').toBe('plan');
+  await hook('acceptEdits');
+  expect(stored.get('s1'), 'a mode below the launch mode is stored, though it is above the last report').toBe('acceptEdits');
+});
+
+it('listens to neither the sessions nor the hooks after the dispose', async () => {
+  launch('s1', 'auto');
+  await hook('plan');
+  const before = [...emitted];
+  source.dispose();
+  sessionEvent({ type: 'session.status_changed', session: info('s1'), previous: 'exited' });
+  expect(source.launchMode('s1'), 'a resume is not seen').toBe('auto');
+  await hook('acceptEdits');
+  expect(stored.get('s1'), 'a report is not stored').toBe('plan');
+  expect(emitted, 'and not put on the bus').toEqual(before);
 });

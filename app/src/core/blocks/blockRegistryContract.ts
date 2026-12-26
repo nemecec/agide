@@ -47,6 +47,18 @@ export function describeBlockRegistryContract(name: string, create: () => BlockR
       expect(registry.list(), 'nothing registered').toEqual([]);
     });
 
+    it('refuses a manifest that lists a pane type twice, and takes the corrected one', () => {
+      const registry = create();
+      const pane = thirdParty().panes[0]!;
+      const twice = thirdParty({ panes: [pane, { ...pane, title: 'Other board' }] });
+      expect(() => registry.register(twice, 'plugin'), 'the second one is named').toThrow(
+        expect.objectContaining({ code: 'invalid', issues: expect.arrayContaining([expect.objectContaining({ path: '/panes/1/type' })]) }),
+      );
+      expect(registry.list(), 'nothing registered').toEqual([]);
+      registry.register(thirdParty(), 'plugin');
+      expect(registry.resolve({ type: pane.type, version: '^0.3' }).status, 'the pane type is free').toBe('ok');
+    });
+
     it('refuses a permission outside the closed set', () => {
       const registry = create();
       expect(codeOf(() => registry.register(thirdParty({ permissions: ['fs.read:/'] }), 'plugin')), 'unknown permission').toBe('invalid');

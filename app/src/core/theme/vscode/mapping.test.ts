@@ -193,3 +193,15 @@ describe('refusals', () => {
     expect(noText.ok ? undefined : noText.issues[0]?.path, 'missing foreground').toBe('/colors/foreground');
   });
 });
+
+it.each(['#12345', '#123456suffix', '#zzzzzz', 'rgb(0,0,0)', ''])('counts an editor background of %j as missing', (color) => {
+  const result = mapVsCodeTheme({ file: minimal({ 'editor.background': color }) });
+  expect(result, 'only hex colours are read').toMatchObject({ ok: false, issues: [{ code: 'missing_token', path: '/colors/editor.background' }] });
+});
+
+it('keeps a text colour with a warning when no lighter shade reaches the contrast on every surface', () => {
+  const theme = mapped(minimal({ 'editor.background': '#000000', 'sideBar.background': '#ffffff', foreground: '#777777' }, { type: 'dark' }));
+  expect(theme.tokens['text.primary'], 'the colour of the theme').toBe('#777777');
+  expect(theme.adjustments.map((adjustment) => adjustment.token), 'no adjustment is listed for it').not.toContain('text.primary');
+  expect(theme.warnings, 'the warning names it').toEqual(expect.arrayContaining([expect.objectContaining({ code: 'contrast_below_target', path: '/tokens/text.primary' })]));
+});

@@ -15,6 +15,18 @@ describe('parseJsonc', () => {
     expect(stripJsonComments('{"q": "say \\"hi\\" // not a comment"}'), 'escaped quote does not end the string').toBe('{"q": "say \\"hi\\" // not a comment"}');
   });
 
+  it('ends a line comment at each line ending, also at a carriage return alone', () => {
+    for (const end of ['\n', '\r\n', '\r']) expect(parseJsonc(`{${end}// comment${end}"a": 1${end}}`), JSON.stringify(end)).toEqual({ a: 1 });
+  });
+
+  it('keeps the two sides of a block comment apart', () => {
+    expect(() => parseJsonc('{"a": 1/* x */2}'), 'two numbers, not 12').toThrow();
+  });
+
+  it('reads a complete document with an unfinished comment after it', () => {
+    expect(parseJsonc('{"a": 1} /* the end'), 'parsed value').toEqual({ a: 1 });
+  });
+
   it('throws on text that is not JSON', () => {
     expect(() => parseJsonc('{not json'), 'invalid input').toThrow();
   });

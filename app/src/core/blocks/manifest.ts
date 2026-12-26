@@ -91,7 +91,10 @@ export const blockManifestSchema = z
   })
   .strict()
   .superRefine((manifest, ctx) => {
+    const paneTypes = new Set<string>();
     manifest.panes.forEach((pane, index) => {
+      if (paneTypes.has(pane.type)) ctx.addIssue({ code: 'custom', path: ['panes', index, 'type'], message: 'pane type is repeated' });
+      paneTypes.add(pane.type);
       if (!pane.type.startsWith(`${manifest.id}/`)) {
         ctx.addIssue({ code: 'custom', path: ['panes', index, 'type'], message: `pane type must start with ${manifest.id}/` });
       }

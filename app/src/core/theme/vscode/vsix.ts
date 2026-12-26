@@ -46,7 +46,9 @@ export function readVsix(bytes: Buffer): VsixPackage {
   if (!zip.has('extension/package.json')) throw new ZipError('the package has no extension/package.json');
   let manifest: Record<string, unknown>;
   try {
-    manifest = parseJsonc(zip.read('extension/package.json').toString('utf8')) as Record<string, unknown>;
+    const parsed: unknown = parseJsonc(zip.read('extension/package.json').toString('utf8'));
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new ZipError('extension/package.json must be an object');
+    manifest = parsed as Record<string, unknown>;
   } catch (error) {
     throw error instanceof ZipError ? error : new ZipError('extension/package.json is not valid JSON');
   }

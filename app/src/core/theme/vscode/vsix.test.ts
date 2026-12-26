@@ -46,3 +46,26 @@ it('offers no theme whose path leaves the extension, even when the archive holds
   ]);
   expect(readVsix(bytes).themes, 'the themes').toEqual([]);
 });
+
+it('opens at most forty of the themes that a package lists', () => {
+  const themes = Array.from({ length: 41 }, (_, index) => ({ label: `Theme ${String(index)}`, path: `themes/${String(index)}.json` }));
+  const bytes = buildZip([
+    { name: 'extension/package.json', data: manifest(themes) },
+    ...themes.map((theme, index) => ({ name: `extension/${theme.path}`, data: '{}', badCrc: index === 40 })),
+  ]);
+  expect(readVsix(bytes).themes.map((theme) => theme.label), 'the damaged entry after them is not opened').toEqual(themes.slice(0, 40).map((theme) => theme.label));
+});
+
+it('leaves out a license file above its size limit', () => {
+  const pack = (data: string): Buffer => buildZip([{ name: 'extension/package.json', data: manifest([]) }, { name: 'extension/LICENSE', data }]);
+  expect(readVsix(pack('x'.repeat(64 * 1024))).license?.file, 'at the limit').toBe('LICENSE');
+  expect(readVsix(pack('x'.repeat(64 * 1024 + 1))).license, 'above the limit').toBeUndefined();
+});
+
+it.each(['themes/dark.json', '/themes/dark.json', './/themes/./dark.json', '\\themes\\dark.json'])('takes the path %s from the folder of the extension, as VS Code does', (path) => {
+  const bytes = buildZip([
+    { name: 'extension/package.json', data: manifest([{ label: 'Dark', path }]) },
+    { name: 'extension/themes/dark.json', data: '{}' },
+  ]);
+  expect(readVsix(bytes).themes.map((theme) => theme.label), 'the theme is offered').toEqual(['Dark']);
+});

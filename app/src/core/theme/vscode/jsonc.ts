@@ -11,9 +11,10 @@ export function stripJsonComments(text: string): string {
       out += text.slice(index, end + 1);
       index = end + 1;
     } else if (char === '/' && next === '/') {
-      while (index < text.length && text.charAt(index) !== '\n') index++;
+      while (index < text.length && text.charAt(index) !== '\n' && text.charAt(index) !== '\r') index++;
     } else if (char === '/' && next === '*') {
       const end = text.indexOf('*/', index + 2);
+      out += ' ';
       index = end === -1 ? text.length : end + 2;
     } else {
       out += char;
