@@ -9,7 +9,7 @@ import { StreamChannel } from './StreamChannel';
 import { logDropped, requireAbsoluteFile } from '../../isolation/hostTools';
 import { signalProcessGroup } from '../../isolation/safeSignal';
 import { normalizeMessage } from './normalize';
-import { streamContribution } from './streamLaunch';
+import { streamContribution, validateLaunchValues } from './streamLaunch';
 import { RuntimeError, type AgentLaunchSpec, type AgentRuntime, type PermissionAnswer, type RuntimeEvent } from './types';
 
 export interface StreamAgentRuntimeOptions {
@@ -100,6 +100,7 @@ export class StreamAgentRuntime implements AgentRuntime, StreamSpawner {
   };
 
   async launch(spec: AgentLaunchSpec): Promise<void> {
+    validateLaunchValues(spec);
     this.lock(spec.sessionId);
     try {
       this.specs.set(spec.sessionId, spec);
@@ -123,6 +124,7 @@ export class StreamAgentRuntime implements AgentRuntime, StreamSpawner {
   }
 
   async resume(spec: AgentLaunchSpec): Promise<void> {
+    validateLaunchValues(spec);
     this.lock(spec.sessionId);
     try {
       const info = this.options.sessions.get(spec.sessionId);

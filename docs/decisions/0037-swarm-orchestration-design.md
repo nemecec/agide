@@ -41,6 +41,7 @@ A swarm is a JSON document validated by one zod schema (`core/swarm/definition.t
 const tier = z.enum(['strong', 'mid', 'small']);
 const mode = z.enum(['plan', 'default', 'acceptEdits', 'auto']);   // bypass only through the dialog, section 7
 const name = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
+const cliValue = z.string().min(1);                    // refused with a leading dash or a control character, so no value reads as an option
 
 const agentSpec = z.object({
   name,
@@ -53,7 +54,7 @@ const agentSpec = z.object({
   workspace: z.enum(['worktree', 'readonly', 'scratch']).default('worktree'),
   owns: z.array(z.string().min(1).max(200)).max(32).default([]),  // globs relative to the repository root
   tools: z.object({
-    available: z.array(z.string().max(64)).max(64).optional(),   // becomes --tools; absent keeps the CLI default set
+    available: z.array(cliValue.max(64)).max(64).optional(),     // becomes --tools; absent keeps the CLI default set
     deny: z.array(z.string().max(200)).max(64).default([]),      // becomes permissions.deny entries
   }).strict().default({ deny: [] }),                   // zod 4 returns a default without parsing it
   permissionMode: mode.optional(),                     // capped, section 7
@@ -68,7 +69,7 @@ const agentSpec = z.object({
 export const swarmDefinition = z.object({
   version: z.literal(1),
   goal: z.string().min(1).max(2_000),
-  repository: z.object({ path: z.string().min(1), base: z.string().min(1).max(200).optional() }).strict().optional(),
+  repository: z.object({ path: cliValue, base: z.string().min(1).max(200).optional() }).strict().optional(),
   permissionMode: mode.default('auto'),
   maxTier: tier.default('strong'),
   failurePolicy: z.enum(['continue', 'stop-dependents', 'stop-swarm']).default('stop-dependents'),

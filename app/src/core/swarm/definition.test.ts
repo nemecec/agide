@@ -36,6 +36,10 @@ describe('swarm purpose', () => {
 });
 
 describe('swarm definition schema', () => {
+  it.each([[], ['Read', 'Bash(git *)', 'mcp__app__swarm_status']])('keeps the tool names %j', (...available) => {
+    expect(swarmDefinitionSchema.parse({ ...example, agents: [{ ...example.agents[0], tools: { available } }] }).agents[0]?.tools.available).toEqual(available);
+  });
+
   it('accepts the example of 0037 and fills the defaults', () => {
     const parsed = swarmDefinitionSchema.parse(example);
     expect(parsed, 'swarm defaults').toMatchObject({
@@ -134,4 +138,16 @@ describe('swarm settings', () => {
     expect(resolveSwarmSettings(parsed).tiers, 'one row replaced').toEqual({ ...DEFAULT_TIERS, strong: { model: 'opus', effort: 'xhigh' } });
     expect(swarmSettingsSchema.safeParse({ maxSpawnDepth: 3 }).success, 'depth above 2').toBe(false);
   });
+});
+
+it.each(['--help', '-', 'model\nnext', 'model\n', 'path\r', 'path\tname', 'path\0name', 'path\x7fname', 'path\x85name'])('refuses CLI-shaped model, repository, effort and tool values %j at admission', (value) => {
+  expect(swarmSettingsSchema.safeParse({ tiers: { strong: { model: value, effort: 'high' } } }).success).toBe(false);
+  expect(swarmDefinitionSchema.safeParse({ ...example, repository: { path: value } }).success).toBe(false);
+  expect(swarmDefinitionSchema.safeParse({ ...example, agents: [{ ...example.agents[0], effort: value }] }).success).toBe(false);
+  expect(swarmDefinitionSchema.safeParse({ ...example, agents: [{ ...example.agents[0], tools: { available: ['Read', value] } }] }).success).toBe(false);
+});
+
+it.each(['sonnet', 'claude-sonnet-4-5', 'custom/model', './-checkout', '/work/my project'])('preserves ordinary CLI values %j', (value) => {
+  expect(swarmSettingsSchema.parse({ tiers: { strong: { model: value, effort: 'high' } } }).tiers?.strong?.model).toBe(value);
+  expect(swarmDefinitionSchema.parse({ ...example, repository: { path: value } }).repository?.path).toBe(value);
 });

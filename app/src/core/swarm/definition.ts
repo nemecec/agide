@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+// CLI values cannot introduce an option or contain control characters.
+export const cliValueSchema = z.string().min(1).refine((value) => !value.startsWith('-') && !/[\x00-\x1f\x7f-\x9f]/.test(value), 'a value without a leading dash or control characters');
+
 /** Tier names of 0037 section 5, from strongest to smallest. */
 export const TIERS = ['strong', 'mid', 'small'] as const;
 export const tierSchema = z.enum(TIERS);
@@ -27,7 +30,7 @@ export const agentSpecSchema = z
     tools: z
       .object({
         /** Becomes `--tools`; absent keeps the CLI's default set. */
-        available: z.array(z.string().max(64)).max(64).optional(),
+        available: z.array(cliValueSchema.max(64)).max(64).optional(),
         /** Becomes `permissions.deny` entries. */
         deny: z.array(z.string().max(200)).max(64).default([]),
       })
@@ -60,7 +63,7 @@ export const swarmDefinitionSchema = z
     goal: z.string().min(1).max(2_000),
     purpose: swarmPurposeSchema.optional(),
     repository: z
-      .object({ path: z.string().min(1), base: z.string().min(1).max(200).optional() })
+      .object({ path: cliValueSchema, base: z.string().min(1).max(200).optional() })
       .strict()
       .optional(),
     permissionMode: swarmModeSchema.default('auto'),

@@ -1,8 +1,8 @@
 import { z } from 'zod';
-import type { Effort } from './definition';
+import { cliValueSchema, type Effort } from './definition';
 import { DEFAULT_TIERS, type TierTable } from './tiers';
 
-const tierRow = z.object({ model: z.string().min(1).max(100), effort: z.enum(['low', 'medium', 'high', 'xhigh']) }).strict();
+const tierRow = z.object({ model: cliValueSchema.max(100), effort: z.enum(['low', 'medium', 'high', 'xhigh']) }).strict();
 
 /** Profile settings of the swarm module (0037). Every key is optional; absent keys read as the defaults. */
 export const swarmSettingsSchema = z

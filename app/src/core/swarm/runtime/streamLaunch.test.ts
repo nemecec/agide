@@ -70,3 +70,10 @@ describe('streamContribution', () => {
     expect(streamContribution(SPEC, mapped).args, 'no flag without allowed tools').not.toContain('--allowedTools');
   });
 });
+
+it.each(['--help', 'bad\nvalue', 'bad\n', 'bad\0value', 'bad\x7fvalue'])('refuses unsafe launch values %j', (value) => {
+  for (const spec of [{ ...SPEC, model: value }, { ...SPEC, effort: value as AgentLaunchSpec['effort'] }, { ...SPEC, cwd: value }, { ...SPEC, addDirs: [value] }, { ...SPEC, tools: [value] }, { ...SPEC, allowedTools: [value] }]) {
+    expect(() => streamContribution(spec, mapped)).toThrow();
+  }
+  expect(() => streamContribution({ ...SPEC, addDirs: ['/inputs'] }, () => value)).toThrow();
+});

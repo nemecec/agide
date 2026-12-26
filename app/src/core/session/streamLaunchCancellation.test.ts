@@ -19,5 +19,9 @@ it('stream runtime checks cancellation after command preparation before spawning
 
 it('swarm launch passes a cancelled session error to its caller', async () => {
   const runtime = new StreamAgentRuntime({ sessions: { create: async () => { throw new Error('session was closed'); } } as never });
-  await expect(runtime.launch({ sessionId: 'alpha', folderId: 'folder', cwd: '/work', permissionMode: 'default' } as AgentLaunchSpec), 'swarm caller receives cancellation').rejects.toThrow('session was closed');
+  const spec: AgentLaunchSpec = {
+    sessionId: 'alpha', folderId: 'folder', title: 'Alpha', cwd: '/work', model: 'sonnet', effort: 'medium', permissionMode: 'default',
+    maxBudgetUsd: 1, maxTurnsPerMessage: 1, connectors: false, denyRules: [], addDirs: [], firstMessage: 'Start.',
+  };
+  await expect(runtime.launch(spec), 'swarm caller receives cancellation').rejects.toThrow('session was closed');
 });
