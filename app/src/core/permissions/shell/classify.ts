@@ -13,8 +13,8 @@ export interface ClassHit {
 
 const OPAQUE: ClassHit = { classId: 'shell.opaque', reason: 'command the gate cannot read' };
 const MAX_DEPTH = 4;
-/** A nested command line can be read in several ways, each of which holds the next one. All readings of one call together take this many times its length. */
-const READ_FACTOR = 20;
+/** A nested command line can be read in several ways, each of which holds the next one. This many characters are read of all of them together, beside the command itself. */
+const NESTED_LENGTH = 20 * MAX_LENGTH;
 let room = 0;
 /** How many texts of this call the parser stopped in. */
 let unread = 0;
@@ -68,7 +68,7 @@ function isLongOption(text: string, options: readonly string[]): boolean {
 
 /** The classes of every command of a Bash input. A command the parser cannot read is `shell.opaque`, beside the classes that a partial reading finds in it. */
 export function classifyBash(command: string): ClassHit[] {
-  room = READ_FACTOR * Math.max(command.length, MAX_LENGTH);
+  room = command.length + NESTED_LENGTH;
   try {
     const hits = classifySource(command, 0);
     return room < 0 && !hits.includes(OPAQUE) ? [OPAQUE, ...hits] : hits;
@@ -94,7 +94,7 @@ function classifySource(source: string, depth: number): ClassHit[] {
   for (const simple of commands) for (const hit of classifySimple(simple.words, depth)) hits.push(hit);
   if (readable && !/[\[\]()]|<</.test(source)) return hits;
   // A parser that stopped can have taken commands for the body of a here-document, so then nothing is left out.
-  if (readable) for (const [from, to] of bodies.sort((a, b) => b[0] - a[0])) source = source.slice(0, from) + source.slice(to);
+  if (readable) source = withoutBodies(source, bodies);
   // The plain reading knows no compound forms. A failed fragment is harmless only without a listed program word.
   try {
     for (const words of splitPlain(source)) {
@@ -112,6 +112,17 @@ function classifySource(source: string, depth: number): ClassHit[] {
     const key = JSON.stringify([hit.classId, hit.hard, hit.classId === 'shell.opaque' ? undefined : hit.audience]);
     return !seen.has(key) && seen.add(key);
   });
+}
+
+/** Joined once, so that a text with many here-documents takes linear time. */
+function withoutBodies(source: string, bodies: readonly Body[]): string {
+  const kept: string[] = [];
+  let at = 0;
+  for (const [from, to] of [...bodies].sort((a, b) => a[0] - b[0])) {
+    kept.push(source.slice(at, from));
+    at = Math.max(at, to);
+  }
+  return kept.join('') + source.slice(at);
 }
 
 function hasListedProgram(source: string): boolean {
@@ -406,8 +417,9 @@ function classifyGit(args: readonly ShellWord[], depth: number): ClassHit[] {
       const hits: ClassHit[] = [];
       for (let at = 0; at < rest.length; at++) {
         const arg = rest[at]!;
-        if (/^-[a-zA-Z]*x$/.test(arg.text) || arg.text === '--exec') hits.push(...classifyCarried(rest.slice(at + 1, at + 2), depth));
-        else if (arg.text.startsWith('--exec=') || /^-[a-zA-Z]*x./.test(arg.text)) {
+        if (/^-[a-zA-Z]*x$/.test(arg.text) || arg.text === '--exec') {
+          for (const hit of classifyCarried(rest.slice(at + 1, at + 2), depth)) hits.push(hit);
+        } else if (arg.text.startsWith('--exec=') || /^-[a-zA-Z]*x./.test(arg.text)) {
           for (const hit of classifyCarried([{ ...arg, text: arg.text.replace(/^(--exec=|-[a-zA-Z]*?x)/, '') }], depth)) hits.push(hit);
         }
       }

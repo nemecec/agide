@@ -687,15 +687,17 @@ describe('shell classifier: words that not every shell reads the same way', () =
     expect(performance.now() - start, 'milliseconds for all').toBeLessThan(2_000);
   });
 
-  it('reads command lines nested in package runners within a multiple of the length', () => {
+  it('reads command lines nested in package runners up to a fixed length', () => {
     const quoted = (line: string): string => `"${line.replace(/[\\"$`]/g, '\\$&')}"`;
     const nest = (inner: string, levels: number, wrap: (line: string) => string): string => Array.from({ length: levels }).reduce<string>((line) => wrap(quoted(line)), inner);
     const start = performance.now();
     expect(classes(nest(`${'git push;'.repeat(30)}ls; arr=(a b)`, 5, (line) => `npm exec --foo ${line} ${line} -- ${line}; arr=(a b)`)), 'unreadable at each level').toEqual(OPAQUE);
     expect(classes(nest(`${'git push;'.repeat(300)}ls; echo '`, 5, (line) => `npm exec --foo ${line} -- ${line}; echo '`)), 'unclosed quote at each level').toEqual(['shell.opaque', 'git.push']);
     expect(performance.now() - start, 'milliseconds for both').toBeLessThan(2_000);
+    expect(classes(`${nest('echo a;'.repeat(9_000), 3, (line) => `npm exec --foo ${line} -- ${line}`)}; sh -c 'ssh a'`), 'a long command has no more room for nested lines').toEqual(OPAQUE);
     expect(new Set(classes(nest(`ssh ${'a'.repeat(11_000)}`, 3, (line) => `npm exec --foo ${line} -- ${line}`))), 'a part that is not read asks').toEqual(new Set(['shell.opaque', 'remote.shell']));
     expect(new Set(classes(nest('ssh a;'.repeat(1_800), 2, (line) => `npm exec --foo ${line} ${line} -- ${line}`))), 'more actions than a call takes arguments').toEqual(new Set(['remote.shell']));
+    expect(new Set(classes(`git rebase -x ${quoted(nest('ssh a;'.repeat(1_500), 2, (line) => `npm exec --foo ${line} ${line} -- ${line}`))}`)), 'the same behind a rebase').toEqual(new Set(['remote.shell']));
     expect(new Set(classes(nest('git push', 4, (line) => `npm exec --foo ${line} ${line} -- ${line}`))), 'a short line is read whole').toEqual(new Set(PUSH));
   });
 
