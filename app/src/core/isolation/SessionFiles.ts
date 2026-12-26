@@ -30,8 +30,14 @@ export class SessionFiles {
     chmodSync(dir, 0o700);
     const path = join(dir, fileName);
     const temporary = `${path}.${randomBytes(6).toString('hex')}.tmp`;
-    writeFileSync(temporary, content, { mode: 0o600, flag: 'wx' });
-    renameSync(temporary, path);
+    try {
+      writeFileSync(temporary, content, { mode: 0o600, flag: 'wx' });
+      renameSync(temporary, path);
+    } catch (error) {
+      // The content can hold a token, and a full disk leaves a part of it.
+      rmSync(temporary, { force: true });
+      throw error;
+    }
     return path;
   }
 

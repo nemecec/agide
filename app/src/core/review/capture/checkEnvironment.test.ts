@@ -94,3 +94,14 @@ describe('resolveCheckEnvironment', () => {
     expect(resolveCheckEnvironment(input({ provider: 'container' })).kind, 'not connected').toBe('unavailable');
   });
 });
+
+it.each([{ provider: 'srt' }, { provider: 'local', bashSandbox: true }])('refuses invalid options without paths in the review reason and accepts their correction: %j', async (choice) => {
+  const srt = { binary: fakeSrt(), settingsDir: tempDir('options-check'), appState, extraDenyRead: ['/private/first'] };
+  const invalid = resolveCheckEnvironment(input({ ...choice, srt: { ...srt, invalidOptions: ['extraDenyRead: "~/private"'] } }));
+  expect(invalid).toEqual({ kind: 'unavailable', why: 'the isolation options of the profile hold an entry that is not valid, so a denial could be missing; the status of the sandbox runtime in the isolation settings names it' });
+  const corrected = resolveCheckEnvironment(input({ ...choice, srt }));
+  expect(corrected.kind).toBe('ready');
+  if (corrected.kind !== 'ready') throw new Error('expected ready environment');
+  const command = await corrected.environment.toolCommand({ key: 'corrected', cwd: '/w', argv: ['true'], env: {}, network: 'none', writeDirs: [] });
+  expect(JSON.parse(readFileSync(command.args[1]!, 'utf8')).filesystem.denyRead).toContain('/private/first');
+});

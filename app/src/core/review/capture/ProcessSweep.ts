@@ -165,7 +165,7 @@ export interface SweepOptions {
   readonly isAlive?: (pid: number) => boolean;
   /** Waits between rounds; a round finds what the previous kills left or what a dying process forked. */
   readonly settle?: (milliseconds: number) => Promise<void>;
-  /** The app's own pid and process group, which are never killed. */
+  /** The app's own pid and process group, which are never killed. A `pgid` of 0 is an unknown group. */
   readonly own?: { readonly pid: number; readonly pgid: number };
   readonly rounds?: number;
   /** The time one sweep may take; the run holds the check slot meanwhile. */
@@ -190,7 +190,7 @@ export class CheckProcessSweep implements CheckProcesses {
   private readonly killGroup: (pgid: number) => void;
   private readonly isAlive: (pid: number) => boolean;
   private readonly settle: (milliseconds: number) => Promise<void>;
-  private readonly own: { readonly pid: number; readonly pgid: number };
+  private own: { readonly pid: number; readonly pgid: number };
   private readonly rounds: number;
   private readonly budget: number;
   private readonly now: () => number;
@@ -215,6 +215,7 @@ export class CheckProcessSweep implements CheckProcesses {
   }
 
   private async end(select: (entry: CheckProcess) => boolean): Promise<SweepOutcome> {
+    if (this.own.pgid === 0) this.own = { ...this.own, pgid: safePgid() };
     const found = new Map<number, string>();
     const expires = this.now() + this.budget;
     for (let round = 0; round < this.rounds; round++) {
@@ -240,6 +241,8 @@ export class CheckProcessSweep implements CheckProcesses {
   private terminate(entry: CheckProcess): void {
     if (entry.pid <= 1 || entry.pid === this.own.pid) return;
     signal(() => this.kill(entry.pid));
+    // Any group could be the app's own while that one is unknown.
+    if (this.own.pgid === 0) return;
     if (entry.pgid > 1 && entry.pgid !== this.own.pgid) signal(() => this.killGroup(entry.pgid));
   }
 }
@@ -255,7 +258,7 @@ function signalZero(pid: number): boolean {
   }
 }
 
-/** Node has no `getpgid`; 0 (no group is spared) when `ps` cannot say. */
+/** Node has no `getpgid`; 0 (no group is signalled) when `ps` cannot say. */
 function safePgid(): number {
   try {
     return Number(systemExecFileSync('ps', ['-o', 'pgid=', '-p', String(process.pid)]).trim()) || 0;

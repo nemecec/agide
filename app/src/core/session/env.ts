@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { homedir } from 'node:os';
 import type { PermissionMode } from './types';
@@ -53,7 +53,9 @@ export function resolveClaudeBinary(env: NodeJS.ProcessEnv = process.env): strin
     '/usr/local/bin/claude',
     ...(env['PATH'] ?? '').split(delimiter).filter(isAbsolute).map((dir) => join(dir, 'claude')),
   ];
-  return candidates.find((path) => existsSync(path)) ?? 'claude';
+  return candidates.find((path) => {
+    try { return statSync(path).isFile(); } catch { return false; }
+  }) ?? 'claude';
 }
 
 /** Modes `AGIDE_PERMISSION_MODE` may name. `bypassPermissions` needs a per-session confirmation, so it is not among them. */

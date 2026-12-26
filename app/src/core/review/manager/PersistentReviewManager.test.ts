@@ -146,6 +146,26 @@ describe('persistent review manager across a restart', () => {
     ]);
   });
 
+  it.each([
+    ['ends the reviewer process that outlived the crash', { alive: true, named: true }, 1],
+    ['leaves a process alone whose command line does not name the session, as after a reused pid', { alive: true, named: false }, 0],
+    ['signals nothing for a reviewer process that is gone', { alive: false, named: true }, 0],
+  ])('%s', async (_what, { alive, named }, signals) => {
+    const db = database();
+    const crashed = open(db);
+    const unit = leave(crashed, 'crash-orphan', 'in_review');
+    const run = { ...runRow(unit.id, 1, 'running'), pid: 4242 };
+    crashed.store.putRun(run);
+    await end(crashed, 'crash');
+
+    const restarted = open(db);
+    restarted.setReviewer((request: ReviewRunRequest) => reportStep(request.changesetId));
+    const terminated: number[] = [];
+    await restarted.manager.recover({ alive: () => alive, commandLine: () => (named ? `claude -p --session-id ${run.sessionId}` : 'vim notes.txt'), terminate: (pid) => terminated.push(pid) });
+    expect(terminated, 'the processes that got a signal').toEqual(Array(signals).fill(4242));
+    await reach(restarted, unit.id, 'accepted');
+  });
+
   it('applies a report the crash stored before the changeset moved', async () => {
     const db = database();
     const crashed = open(db);

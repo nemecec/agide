@@ -48,6 +48,17 @@ describe('buildDockerRunArgs', () => {
     expect(() => mountSpec({ hostPath: '/link', source: '/a,b', readOnly: false }), 'a comma where the link leads').toThrow('comma or a line break');
   });
 
+  it('refuses the other characters at which a mount value ends or loses a part', () => {
+    for (const path of ['/work\r', '/a\rb', '/a\0b']) {
+      expect(() => mountSpec({ hostPath: path, readOnly: true }), `the path ${JSON.stringify(path)}`).toThrow('comma or a line break');
+      expect(() => mountSpec({ hostPath: '/link', source: path, readOnly: false }), `the end ${JSON.stringify(path)} of a link`).toThrow('comma or a line break');
+    }
+  });
+
+  it('refuses an image name that docker would read as an option, with the next word as the image', () => {
+    for (const image of ['--privileged', '-v/:/host']) expect(() => buildDockerRunArgs({ ...input, image }), `the image ${image}`).toThrow('cannot start with a dash');
+  });
+
   it('passes variables by name so no value is an argument', () => {
     const args = buildDockerRunArgs(input);
     expect(args, 'name only').toEqual(expect.arrayContaining(['-e', 'CLAUDE_CONFIG_DIR']));
@@ -69,6 +80,12 @@ describe('containerEnvNames', () => {
     expect(names, 'entering variables').toEqual(expect.arrayContaining(['TERM', 'COLORTERM', 'CLAUDE_CONFIG_DIR', 'GH_CONFIG_DIR', 'GIT_AUTHOR_NAME', 'GIT_CONFIG_GLOBAL', 'LAUNCH']));
     expect(names, 'host variables stay out').not.toEqual(expect.arrayContaining(['PATH']));
     expect(names.includes('HOME') || names.includes('AWS_SECRET'), 'neither HOME nor an unlisted credential variable enters').toBe(false);
+  });
+
+  it('keeps HOME and PATH out also when the profile or the launch names them: docker would take the value of the host', () => {
+    const entering = (extraEnv: Record<string, string>, launch: Record<string, string>): string[] => containerEnvNames({ ...profile, extraEnv }, launch, available).filter((name) => name === 'HOME' || name === 'PATH');
+    expect(entering({ HOME: '/Users/x', PATH: '/opt/x/bin' }, {}), 'named by the profile').toEqual([]);
+    expect(entering({}, { HOME: '/Users/x', PATH: '/opt/x/bin' }), 'named by the launch').toEqual([]);
   });
 
   it('refuses a name that is not a variable name', () => {

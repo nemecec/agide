@@ -92,10 +92,10 @@ export abstract class HostEnvironment implements AgentEnvironment {
     this.pids.set(sessionId, pid);
   }
 
-  terminate(sessionId: SessionId, signal: 'SIGTERM' | 'SIGKILL'): Promise<void> {
+  /** Rejects when the system refuses the signal and never throws: the caller of a timer catches the promise only. */
+  async terminate(sessionId: SessionId, signal: 'SIGTERM' | 'SIGKILL'): Promise<void> {
     const pid = this.pids.get(sessionId);
     if (pid !== undefined) signalProcess(pid, signal);
-    return Promise.resolve();
   }
 
   async readFile(envPath: string): Promise<Uint8Array> {

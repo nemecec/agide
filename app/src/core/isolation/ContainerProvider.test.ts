@@ -263,6 +263,19 @@ describe('ContainerProvider command', () => {
     expect(existsSync(toolFile), 'the file path stays as the host has it').toBe(false);
   });
 
+  it('makes the directories of a launch for the user alone: the Claude directory holds the login', async () => {
+    const environment = await fakeProvider().prepare(spec);
+    environment.hookDelivery('s1', { inboxHostDir: join(dir, 'inbox'), httpPath: '/h', token: 't' });
+    await environment.ptyCommand({ sessionId: 's1', cwd: join(dir, 'work'), args: [], cols: 80, rows: 24 });
+    const modes = [join(dir, 'claude'), join(dir, 'inbox'), join(dir, 'sessions', 's1')].map((path) => statSync(path).mode & 0o777);
+    expect(modes, 'the Claude directory, the hook inbox and the session files').toEqual([0o700, 0o700, 0o700]);
+  });
+
+  it('refuses a clone workspace, which has no directory to mount', async () => {
+    const environment = await fakeProvider().prepare({ ...spec, workspace: { mode: 'clone', remoteUrl: 'u', ref: 'r' } });
+    await expect(environment.ptyCommand({ sessionId: 's1', cwd: dir, args: [], cols: 80, rows: 24 }), 'a clone workspace').rejects.toMatchObject({ code: 'unsupported' });
+  });
+
   it('says that the inspector hook cannot run in the image, so the permission module leaves it out', () => {
     expect(provider().capabilities.inspectorHook, 'inspector unavailable').toBe('unavailable');
   });

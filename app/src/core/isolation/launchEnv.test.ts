@@ -26,7 +26,13 @@ describe('launch environment of a profile', () => {
     expect(env['EXTRA'], 'plain variables are not mapped').toBe('x');
   });
 
-  it('leaves the Claude directory unset for the CLI default and drops an inherited value', () => {
+  it('takes a variable of the launch over one of the profile, but no login, credential or git file that the launch names', () => {
+    const env = launchEnv(profile, (path) => path, { KEEP: 'launch', CLAUDE_CONFIG_DIR: '/other/claude', GH_CONFIG_DIR: '/other/gh', GIT_CONFIG_GLOBAL: '/other/gitconfig' });
+    expect(env['KEEP'], 'the launch over the profile').toBe('launch');
+    expect([env['CLAUDE_CONFIG_DIR'], env['GH_CONFIG_DIR'], env['GIT_CONFIG_GLOBAL']], 'the directories and the tool file of the profile').toEqual(['/p/claude', '/p/gh', '/p/gitconfig']);
+  });
+
+  it('leaves the Claude directory unset for the CLI default', () => {
     const env = launchEnv({ claudeConfigDir: undefined, env: { PATH: '/bin' }, toolFiles: [] }, (path) => path);
     expect(env['CLAUDE_CONFIG_DIR'], 'no Claude directory').toBeUndefined();
   });

@@ -1,4 +1,4 @@
-import type { ProfileLaunchSpec } from './types';
+import { IsolationError, type ProfileLaunchSpec } from './types';
 
 /** Docker flags every session container gets, with the probe finding behind each (`notes/probes-m3-isolation.md`). */
 export const CONTAINER_RUN_FLAGS = {
@@ -47,6 +47,12 @@ export interface DockerRunInput {
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
+ * True for a variable that may enter the container by its name. HOME has a fixed value there, and the PATH in the
+ * environment of the docker client is the one of the host, whose directories the image does not have.
+ */
+export const entersContainer = (name: string): boolean => ENV_NAME.test(name) && name !== 'HOME' && name !== 'PATH';
+
+/**
  * The names of the variables of a launch that enter the container: the profile's extra variables, the launch's,
  * the tool-file variables, the configuration directories and the terminal type. The host's own environment
  * (PATH, HOME, credentials) stays outside.
@@ -56,7 +62,7 @@ export function containerEnvNames(profile: ProfileLaunchSpec, launchEnv: Readonl
   for (const key of ['LANG', 'LC_ALL']) if (key in available) names.add(key);
   for (const key of [...Object.keys(profile.extraEnv ?? {}), ...Object.keys(launchEnv ?? {}), ...profile.toolFiles.map((file) => file.envVar)]) names.add(key);
   if (profile.ghConfigDir !== undefined) names.add('GH_CONFIG_DIR');
-  return [...names].filter((name) => ENV_NAME.test(name) && name !== 'HOME' && name in available);
+  return [...names].filter((name) => entersContainer(name) && name in available);
 }
 
 /** `--mount` value of a bind mount at the same absolute path. A path with a comma or a line break would add or end an option. */
@@ -66,8 +72,9 @@ export function mountSpec(mount: Mount): string {
   return `type=bind,src=${source},dst=${hostPath}${mount.readOnly ? ',readonly' : ''}`;
 }
 
-/** Arguments of `docker run` for one launch (0029, container table). */
+/** Arguments of `docker run` for one launch (0029, container table). An image name that starts with a dash is refused: docker would read it as an option of its own, such as `--privileged`, and the next word as the image. */
 export function buildDockerRunArgs(input: DockerRunInput): string[] {
+  if (input.image.startsWith('-')) throw new IsolationError('invalid', 'the name of the container image cannot start with a dash', input.image);
   const args: string[] = ['run', input.tty === false ? '-i' : '-it', CONTAINER_RUN_FLAGS.remove, CONTAINER_RUN_FLAGS.init];
   args.push('--label', `${CONTAINER_RUN_FLAGS.label}=${input.sessionId}`);
   if (input.ownerId !== undefined) args.push('--label', `${CONTAINER_RUN_FLAGS.ownerLabel}=${input.ownerId}`);

@@ -55,6 +55,11 @@ describe('systemExecFile', () => {
     expect(existsSync(marker), 'the planted df did not run').toBe(false);
   });
 
+  it('gives the synchronous form the same environment and the same directory', () => {
+    expect(systemExecFileSync('env', []).trim().split('\n').sort(), 'exactly these variables and no variable of the app').toEqual(['LC_ALL=C', `PATH=${SYSTEM_DIRECTORIES.join(':')}`]);
+    expect(realpathSync(systemExecFileSync('env', ['pwd']).trim()), 'the working directory is the empty one').toBe(realpathSync(hostDirectory()));
+  });
+
   it('reads the process table synchronously through the fixed path', () => {
     expect(systemExecFileSync('ps', ['-o', 'pid=', '-p', String(process.pid)]).trim(), 'the pid of this process').toBe(String(process.pid));
   });
@@ -230,6 +235,21 @@ describe('HostTools: where the code of a program lives', () => {
     expect(() => tools.refuseHidden('node', [], 'the program that runs the sandbox runtime'), 'the shell of the shim would take the link first').toThrow('runs code that lies in one');
     const refusal = (() => { try { tools.refuseHidden('node'); } catch (error) { return error as IsolationError; } return undefined; })();
     expect(refusal?.detail, 'the detail is the link').toBe(join(dir, 'safe', 'node'));
+  });
+});
+
+describe('HostTools and a directory with the name of a program', () => {
+  it('takes it for no program, as a shell does, and judges the file that a shell finds after it on the PATH', () => {
+    const directory = join(dir, 'first', 'node');
+    mkdirSync(directory, { recursive: true });
+    const planted = program(join(dir, 'agent'), 'node');
+    mkdirSync(join(dir, 'safe'));
+    symlinkSync(planted, join(dir, 'safe', 'node'));
+    const tools = new HostTools({ appPath: `${join(dir, 'first')}:${join(dir, 'safe')}`, excluded: () => [join(dir, 'agent')], fixedDirectories: [] });
+    expect([tools.find('node'), tools.find(directory)], 'the directory by its name and by its path').toEqual([undefined, undefined]);
+    expect(() => tools.refuseHidden('node', [], 'the program that runs the sandbox runtime'), 'a shim would start the link after the directory').toThrow('runs code that lies in one');
+    const trusted = program(join(dir, 'later'), 'node');
+    expect(new HostTools({ appPath: `${join(dir, 'first')}:${join(dir, 'later')}`, excluded: () => [], fixedDirectories: [] }).find('node'), 'a trusted file after the directory').toBe(trusted);
   });
 });
 

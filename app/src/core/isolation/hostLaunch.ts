@@ -1,4 +1,4 @@
-import { accessSync, constants, realpathSync } from 'node:fs';
+import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 /**
@@ -10,10 +10,11 @@ import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'no
  * directory of the program holds its files.
  */
 
-function executable(path: string): boolean {
+/** True for a file that the user may execute. A directory passes the access check as well, and a shell skips it on the PATH, so it is no program here either. */
+export function executable(path: string): boolean {
   try {
     accessSync(path, constants.X_OK);
-    return true;
+    return statSync(path).isFile();
   } catch {
     return false;
   }

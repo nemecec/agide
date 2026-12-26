@@ -10,7 +10,7 @@ import { describeProvider } from './capabilityStatement';
 import { resolveClaudeBinary } from '../session/env';
 import { ContainerProvider, ownerIdOf } from './ContainerProvider';
 import type { ProfileHostTools } from './profileHostTools';
-import { readIsolationOptions, type IsolationOptions } from './providerOptions';
+import { parseIsolationOptions, readIsolationOptions, type IsolationOptions } from './providerOptions';
 import type { IsolationStatus, ProviderRow } from './statusTypes';
 import { IsolationProviders } from './providerRegistry';
 import { SrtProvider } from './SrtProvider';
@@ -55,8 +55,9 @@ function configuredPrograms(setup: ProviderSetup): string[] {
 /** The providers a profile can choose. `fake`, `openshell` and `ssh` are not offered. */
 export const CHOOSABLE_PROVIDERS: readonly ProviderId[] = ['local', 'srt', 'container'];
 
-/** Builds the srt or container provider of a profile process for the given options. */
-export function buildIsolatingProvider(id: ProviderId, setup: ProviderSetup, options: IsolationOptions): IsolationProvider {
+/** Builds the srt or container provider of a profile process for a stored value of `isolation.options`. */
+export function buildIsolatingProvider(id: ProviderId, setup: ProviderSetup, stored: unknown): IsolationProvider {
+  const { options, invalid } = parseIsolationOptions(stored);
   if (id === 'srt') {
     return new SrtProvider({
       sessionFilesDir: setup.sessionFilesDir,
@@ -65,6 +66,7 @@ export function buildIsolatingProvider(id: ProviderId, setup: ProviderSetup, opt
       appState: setup.appState,
       ...hostToolOptions(setup),
       hostPrograms: () => configuredPrograms(setup),
+      ...(invalid.length === 0 ? {} : { invalidOptions: invalid }),
       ...(options.extraWritePaths === undefined ? {} : { extraWritePaths: options.extraWritePaths }),
       // The settings of every session name its directories and hosts. srt reads its own before the sandbox starts, so no agent needs the directory.
       extraDenyRead: [...(options.extraDenyRead ?? []), ...spellings(setup.dataDir).map((data) => join(data, 'isolation', 'srt'))],
@@ -90,6 +92,8 @@ export function buildIsolatingProvider(id: ProviderId, setup: ProviderSetup, opt
 
 /** The providers of a profile process, with the setup they are built from, so the commands can try options that are not saved yet. */
 class ConfiguredProviders extends IsolationProviders {
+  private readonly builtFrom = new Map<ProviderId, string>();
+
   constructor(readonly setup: ProviderSetup) {
     super({
       sessionFilesDir: setup.sessionFilesDir,
@@ -98,16 +102,22 @@ class ConfiguredProviders extends IsolationProviders {
       hostPrograms: () => configuredPrograms(setup),
     });
   }
+
+  /** Built anew after a change of the stored options, so a denial that the user adds or corrects by hand holds from the next launch. */
+  override get(id: ProviderId): IsolationProvider {
+    const options = id === 'local' ? '' : JSON.stringify(this.setup.options() ?? null);
+    if (this.builtFrom.get(id) !== options) this.reset(id);
+    const provider = super.get(id);
+    this.builtFrom.set(id, options);
+    return provider;
+  }
 }
 
 /** The providers a profile process offers: `local`, plus `srt` and `container` built from the profile's options on first use. */
 export function createIsolationProviders(setup: ProviderSetup): IsolationProviders {
   const providers = new ConfiguredProviders(setup);
-  providers.register('srt', () => buildIsolatingProvider('srt', setup, readIsolationOptions(setup.options())));
-  providers.register('container', () => {
-    const provider = buildIsolatingProvider('container', setup, readIsolationOptions(setup.options())) as ContainerProvider;
-    return provider;
-  });
+  providers.register('srt', () => buildIsolatingProvider('srt', setup, setup.options()));
+  providers.register('container', () => buildIsolatingProvider('container', setup, setup.options()));
   return providers;
 }
 
@@ -138,14 +148,17 @@ export interface IsolationCommandDeps {
  * its check. Not tools: an agent does not choose its own isolation. Returns the functions that unregister them.
  */
 export function registerIsolationCommands(commands: CommandRegistry, deps: IsolationCommandDeps): (() => void)[] {
-  const saved = (): { provider: ProviderId; options: IsolationOptions } => {
-    const { isolation } = deps.profile.settings();
-    return { provider: isolation.provider, options: readIsolationOptions(isolation.options) };
+  /** The stored options with `tried` over them. An entry that is not valid stays in them: it is the user's to correct, and a choice of a provider does not remove it. */
+  const withStored = (tried: IsolationOptions): unknown => {
+    const { options } = deps.profile.settings().isolation;
+    if (Object.keys(tried).length === 0) return options;
+    if (options != null && (typeof options !== 'object' || Array.isArray(options))) throw new CommandError('failed', 'Correct isolation.options in the settings.json of the profile: it must be an object.');
+    return { ...options, ...tried };
   };
   const candidate = (id: ProviderId, tried: IsolationOptions): IsolationProvider => {
     const setup = deps.providers instanceof ConfiguredProviders ? deps.providers.setup : undefined;
     if (id === 'local' || setup === undefined || Object.keys(tried).length === 0) return deps.providers.get(id);
-    return buildIsolatingProvider(id, setup, { ...saved().options, ...tried });
+    return buildIsolatingProvider(id, setup, withStored(tried));
   };
 
   return [
@@ -157,11 +170,11 @@ export function registerIsolationCommands(commands: CommandRegistry, deps: Isola
       ui: false,
       mcp: false,
       run: async (input): Promise<IsolationStatus> => {
-        const { provider: selected, options } = saved();
+        const { provider: selected, options } = deps.profile.settings().isolation;
         const providers = await Promise.all(CHOOSABLE_PROVIDERS.map((id) => rowOf(id, candidate(id, input))));
         const network = permissionSettingsOf(deps.profile.settings(), { isDefaultProfile: deps.profile.id === 'default' }).network;
         const notices = [srtHostNotice(network.deny, true), srtHostNotice(network.allow, false)].filter((notice): notice is string => notice !== undefined);
-        return { selected, options: { ...options, ...input }, providers: providers.map((row) => row.id === 'srt' ? { ...row, statement: { ...row.statement, notes: [...row.statement.notes, ...notices] } } : row) };
+        return { selected, options: { ...readIsolationOptions(options), ...input }, providers: providers.map((row) => row.id === 'srt' ? { ...row, statement: { ...row.statement, notes: [...row.statement.notes, ...notices] } } : row) };
       },
     }),
     commands.register({
@@ -178,9 +191,7 @@ export function registerIsolationCommands(commands: CommandRegistry, deps: Isola
           const fix = row.check.ok ? '' : (row.check.fix ?? '');
           throw new CommandError('failed', [row.selectableReason ?? 'The provider is not available.', fix].filter(Boolean).join(' '));
         }
-        const options: IsolationOptions = { ...saved().options, ...tried };
-        deps.profile.store.updateSettings(deps.profile.id, { isolation: { provider: id, options } });
-        if (id !== 'local') deps.providers.reset(id);
+        deps.profile.store.updateSettings(deps.profile.id, { isolation: { provider: id, options: withStored(tried) } });
         return { provider: id };
       },
     }),

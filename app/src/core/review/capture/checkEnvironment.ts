@@ -1,4 +1,4 @@
-import { hostTools, INCOMPLETE_CAUSE, launcherArgv, srtToolEnvironment, type AppStatePaths, type HostTools } from '../../isolation/index';
+import { hostTools, INCOMPLETE_CAUSE, INVALID_OPTIONS, launcherArgv, srtToolEnvironment, type AppStatePaths, type HostTools } from '../../isolation/index';
 import type { PtyCommand } from '../../isolation/types';
 import type { CheckEnvironment } from './ProcessCheckExecutor';
 
@@ -14,6 +14,8 @@ export interface CheckEnvironmentInput {
     /** Where the state of the app lies, which no check may write. */
     readonly appState: AppStatePaths;
     readonly extraDenyRead?: readonly string[] | undefined;
+    /** The entries of the isolation options that are not valid: no check runs while there is one, since a denial could be missing. */
+    readonly invalidOptions?: readonly string[];
     /** Finds `srt` and `node` outside the directories the profile's agents may write. Defaults to the shared instance of the app. */
     readonly hostTools?: HostTools | undefined;
   };
@@ -29,6 +31,7 @@ export function resolveCheckEnvironment(input: CheckEnvironmentInput): CheckEnvi
   const { provider, bashSandbox, profileEnv, srt } = input;
   if (provider === 'container') return { kind: 'unavailable', why: 'checks under the container provider are not connected in this build' };
   if (provider === 'srt' || bashSandbox) {
+    if ((srt.invalidOptions ?? []).length > 0) return { kind: 'unavailable', why: `${INVALID_OPTIONS}; the status of the sandbox runtime in the isolation settings names it` };
     const tools = srt.hostTools ?? hostTools();
     if (tools.find(srt.binary) === undefined) return { kind: 'unavailable', why: unavailable(tools, srt.binary) };
     return {

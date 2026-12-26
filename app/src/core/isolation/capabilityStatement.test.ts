@@ -33,6 +33,17 @@ describe('describeProvider', () => {
     expect(statement.bypass.allowed, 'bypass refused').toBe(false);
   });
 
+  it('names among what stays open each thing that the capabilities of the provider leave open', () => {
+    for (const { id, capabilities } of [local, srt, container]) {
+      const open = describeProvider(id, capabilities).notIsolated;
+      const about = (topic: string): string => open.filter((line) => line.startsWith(`${topic}:`)).join(' ');
+      if (capabilities.filesystem === 'host-user') expect(about('Files'), `${id}: files`).toContain('read and write whatever your user can');
+      if (capabilities.network === 'none') expect(about('Network'), `${id}: network`).toContain('no limit');
+      if (capabilities.login !== 'held-outside') expect(about('Login'), `${id}: login`).toContain('the agent can read');
+      if (capabilities.inspectorHook === 'unavailable') expect(about('Tool-call check'), `${id}: the check of every tool call`).toContain('cannot run');
+    }
+  });
+
   it('describes an id without text from its capabilities alone', () => {
     const statement = describeProvider('openshell', container.capabilities);
     expect(statement.label, 'label falls back to the id').toBe('openshell');

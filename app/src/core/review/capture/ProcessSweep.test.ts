@@ -1,11 +1,12 @@
 import { execFile, spawn } from 'node:child_process';
 import { mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import * as hostTools from '../../isolation/hostTools';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CheckProcessSweep, environmentListing, parseMarkedProcesses, parseWorkingDirectories, runOfPath, sweepNote, systemProcessTable, type CheckProcess, type ProcessTable } from './ProcessSweep';
 import { removeTempDirs, tempDir } from './gitFixtures';
 
-afterEach(() => removeTempDirs());
+afterEach(() => { vi.restoreAllMocks(); removeTempDirs(); });
 
 const RUN = 'chk_0123456789abcdef';
 const OTHER = 'chk_fedcba9876543210';
@@ -148,6 +149,16 @@ describe('ending the processes of a run', () => {
     await sweep.endRun(RUN);
     expect(killed, 'only the process that is not the app').toEqual([80]);
     expect(groups, 'the group of the app is spared').toEqual([]);
+  });
+
+  it('signals no group while the group of the app is unknown, since the app could be in any of them', async () => {
+    vi.spyOn(hostTools, 'systemExecFileSync').mockImplementation(() => { throw new Error('ps unavailable'); });
+    const fake = fakeTable([{ pid: 85, pgid: 1000, runId: RUN, owner: undefined }, { pid: 86, pgid: 86, runId: RUN, owner: 1000 }]);
+    const killed: number[] = [];
+    const groups: number[] = [];
+    const sweep = new CheckProcessSweep({ table: fake.table, kill: (pid) => killed.push(pid), killGroup: (pgid) => groups.push(pgid), settle: async () => undefined, own: { pid: 1000, pgid: 0 }, rounds: 1 });
+    await sweep.endRun(RUN);
+    expect([killed, groups], 'the processes of the run, and no group').toEqual([[85, 86], []]);
   });
 
   it('looks again after the kills and ends a process that was forked in between', async () => {
@@ -409,4 +420,15 @@ describe('real processes', () => {
     expect(found, `the process of the gone app was found${diagnosis}`).toBe(1);
     expect([await gone(ofGoneApp.pid!), alive(ofLiveApp.pid!), alive(standIn.pid!)], 'it is dead; the process of an app that lives and the stand-in app are untouched').toEqual([true, true, true]);
   }, 20_000);
+});
+
+it('retries an unknown app group at the next sweep and protects the recovered group', async () => {
+  const lookup = vi.spyOn(hostTools, 'systemExecFileSync').mockImplementationOnce(() => { throw new Error('ps unavailable'); }).mockReturnValue('1000');
+  const fake = fakeTable([{ pid: 85, pgid: 1000, runId: RUN, owner: undefined }, { pid: 86, pgid: 86, runId: RUN, owner: undefined }]);
+  const groups: number[] = [];
+  const sweep = new CheckProcessSweep({ table: fake.table, kill: () => undefined, killGroup: (pgid) => groups.push(pgid), settle: async () => undefined, rounds: 1 });
+  await sweep.endRun(RUN);
+  expect(groups).toEqual([86]);
+  await sweep.endRun(RUN);
+  expect(lookup).toHaveBeenCalledTimes(2);
 });

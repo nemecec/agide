@@ -79,6 +79,46 @@ describe('buildSrtSettings', () => {
     expect(settingsFor(base).filesystem.denyRead, 'no deny-read by default').toEqual([]);
   });
 
+  it('denies the reads of the user where each denial leads as well: a link, a path behind a link that does not exist yet, and a pattern behind a link', () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'srt-user-denials-')));
+    try {
+      const vault = join(dir, 'vault');
+      const link = join(dir, 'link');
+      mkdirSync(vault);
+      symlinkSync(vault, link);
+      const extraDenyRead = [link, join(link, 'later'), `${link}/*.pem`];
+      const both = [link, vault, join(link, 'later'), join(vault, 'later'), `${link}/*.pem`, `${vault}/*.pem`];
+      expect(settingsFor({ ...base, extraDenyRead }).filesystem.denyRead, 'a session').toEqual(both);
+      const check = buildToolSrtSettings({ appState, directories: checkDirectories(['/work']), network: 'none', loopback: false, extraDenyRead });
+      expect(check.filesystem.denyRead, 'a check').toEqual(both);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('protects the names of a Claude directory with a wildcard character in its own name as literal paths, which srt would read as patterns for other places', () => {
+    const claudeConfigDir = '/data/[work] claude';
+    const { denyWrite } = settingsFor({ ...base, claudeConfigDir }).filesystem;
+    expect(denyWrite, 'the settings, the instructions and the hooks').toEqual(expect.arrayContaining(['settings.json', 'CLAUDE.md', 'hooks'].map((name) => ({ path: join(claudeConfigDir, name), literal: true }))));
+    expect(denyWrite.filter((entry) => typeof entry === 'string'), 'entries that srt reads as a pattern').toEqual([]);
+  });
+
+  it('protects a settings file of the Claude directory that is a link where the link leads as well, in a directory that the session writes', () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'srt-linked-settings-')));
+    try {
+      const claudeConfigDir = join(dir, 'claude');
+      mkdirSync(claudeConfigDir);
+      mkdirSync(join(dir, 'dotfiles'));
+      writeFileSync(join(dir, 'dotfiles', 'claude.json'), '{}');
+      symlinkSync(join(dir, 'dotfiles', 'claude.json'), join(claudeConfigDir, 'settings.json'));
+      const { allowWrite, denyWrite } = settingsFor({ ...base, claudeConfigDir, extraWritePaths: [join(dir, 'dotfiles')] }).filesystem;
+      expect(allowWrite, 'the directory of the file is writable').toContain(join(dir, 'dotfiles'));
+      expect(denyWrite, 'the file is not, by either name').toEqual(expect.arrayContaining([join(claudeConfigDir, 'settings.json'), join(dir, 'dotfiles', 'claude.json')]));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('denies reading the profile database and its journal files, in both spellings of their directory, and nothing else of the data directory', () => {
     const dir = mkdtempSync(join(tmpdir(), 'srt-database-'));
     try {
@@ -521,4 +561,36 @@ it('emits supported saved denials and preserves rejected allowances for runtime 
   const settings = settingsFor({ ...base, network: { mode: 'allowlist', allow: [{ host: 'internal' }, { host: '*.com' }, { host: 'EXAMPLE.COM.' }], deny: ['internal', '*.com', 'PRIVATE.EXAMPLE.COM.', 'invalid.example.com..'] } });
   expect(settings.network.deniedDomains).toEqual(['private.example.com']);
   expect(settings.network.allowedDomains).toEqual(expect.arrayContaining(['internal', '*.com', 'example.com']));
+});
+
+it('denies a directory whose own name holds a bracket, and keeps the entry as a pattern too', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'bracket-denial-')));
+  try {
+    const named = join(dir, '[WIP] secrets');
+    mkdirSync(named);
+    expect(settingsFor({ ...base, extraDenyRead: [named] }).filesystem.denyRead).toEqual([named, join(dir, '[[]WIP] secrets')]);
+    const absent = join(dir, '[a]*.pem');
+    expect(settingsFor({ ...base, extraDenyRead: [absent] }).filesystem.denyRead, 'a pattern that names no existing place').toEqual([absent]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('denies a literal link target whose name contains wildcard characters for sessions and checks', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'literal-denial-')));
+  try {
+    const target = join(dir, 'vault*[?]');
+    const link = join(dir, 'link');
+    mkdirSync(target);
+    symlinkSync(target, link);
+    const escaped = join(dir, 'vault[*][[][?]]');
+    const ownProfile = settingsFor({ ...base, extraDenyRead: [link], profilesDirectory: dir, profileDirectory: target });
+    expect(ownProfile.filesystem.allowRead).toEqual([]);
+    const beside = join(dir, 'vault-beside');
+    expect(settingsFor({ ...base, extraDenyRead: [link], profilesDirectory: dir, profileDirectory: beside }).filesystem.allowRead, 'a profile that only the pattern reading of the name covers').toEqual([beside]);
+    const session = settingsFor({ ...base, extraDenyRead: [link] });
+    const check = buildToolSrtSettings({ appState, directories: checkDirectories(['/work']), network: 'none', loopback: false, extraDenyRead: [link] });
+    for (const settings of [session, check]) {
+      expect(settings.filesystem.denyRead).toEqual([link, escaped]);
+      expect(settings.filesystem.denyRead).not.toContain(target);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

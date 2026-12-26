@@ -46,6 +46,8 @@ export interface SrtProviderOptions {
   readonly extraWritePaths?: readonly string[];
   /** Paths the agent may not read, for example the directories of other credentials. */
   readonly extraDenyRead?: readonly string[];
+  /** The entries of the stored options that are not valid (`parseIsolationOptions`): the provider starts nothing while there is one. */
+  readonly invalidOptions?: readonly string[];
   /** The profile database (`<data>/app.db`): a session may not read it or its journal files. */
   readonly profileDatabase?: string;
   /** The `profiles` directory of the app root: a session may not read the database of any profile below it either. */
@@ -67,6 +69,11 @@ export const NODE_INSTALL_FIX = 'Install Node.js in a directory that no agent ma
 
 /** Where a user finds `extraWritePaths`, which no screen of the app shows. */
 const EXTRA_WRITE_SETTING = '`isolation.options.extraWritePaths` in the `settings.json` of the profile';
+
+/** The reason of a session and of a check while an entry of the options is not valid. */
+export const INVALID_OPTIONS = 'the isolation options of the profile hold an entry that is not valid, so a denial could be missing';
+
+const invalidOptionsFix = (entry: string): string => `Correct ${entry} in \`isolation.options\` in the \`settings.json\` of the profile.`;
 
 const sentence = (text: string): string => `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
 
@@ -93,12 +100,12 @@ export class SrtProvider implements IsolationProvider {
     transcripts: 'host-files',
   };
   private readonly environments = new Map<string, HostEnvironmentState>();
-  private readonly claudeBinary: string;
+  /** Looked up for each provider check and environment preparation. A prepared environment keeps its CLI. */
+  private get claudeBinary(): string { return this.options.claudeBinary ?? resolveClaudeBinary(process.env); }
   private readonly writable: AgentWritableRegistry;
   private readonly tools: HostTools;
 
   constructor(readonly options: SrtProviderOptions) {
-    this.claudeBinary = options.claudeBinary ?? resolveClaudeBinary(process.env);
     this.writable = options.writable ?? new AgentWritableRegistry(() => ({ claudeConfigDir: undefined, extraWritePaths: options.extraWritePaths }));
     // The provider keeps the entries it was built with for every session it starts, also after the profile no longer names them.
     this.writable.add((options.extraWritePaths ?? []).map(directoryOf));
@@ -106,6 +113,8 @@ export class SrtProvider implements IsolationProvider {
   }
 
   check(): Promise<ProviderCheck> {
+    const [invalid] = this.options.invalidOptions ?? [];
+    if (invalid !== undefined) return Promise.resolve({ ok: false, reason: sentence(INVALID_OPTIONS), fix: invalidOptionsFix(invalid) });
     const refused = this.refusedExtraWritePath();
     if (refused !== undefined) return Promise.resolve(refused);
     const file = this.tools.find(this.options.srtBinary);
@@ -240,9 +249,15 @@ class SrtEnvironment extends HostEnvironment {
     return this.processCommand(launch);
   }
 
+  private refuseInvalidOptions(): void {
+    const invalid = this.options.invalidOptions?.[0];
+    if (invalid !== undefined) throw new IsolationError('failed', `${sentence(INVALID_OPTIONS)}. ${invalidOptionsFix(invalid)}`, invalid);
+  }
+
   async processCommand(launch: ProcessLaunch): Promise<PtyCommand> {
     const { workspace, profile } = this.spec;
     if (workspace.mode !== 'bind') throw new IsolationError('unsupported', 'srt runs in a host directory only');
+    this.refuseInvalidOptions();
     const { home, uid, platform, extraWritePaths } = this.options;
     const directories = sessionDirectories({ writeDirs: [workspace.hostPath, launch.cwd], inbox: this.inboxes.get(launch.sessionId), claudeConfigDir: profile.claudeConfigDir, extraWritePaths, home, uid, platform });
     // Built first, so a launch that could write the state of the app is refused for that before anything else.
@@ -281,6 +296,7 @@ class SrtEnvironment extends HostEnvironment {
   }
 
   override async toolCommand(launch: ToolLaunch): Promise<PtyCommand> {
+    this.refuseInvalidOptions();
     const command = srtToolCommand(this.options, this.tools, this.settings, launch, this.writable);
     this.sessions.add(launch.key);
     return command;
@@ -288,19 +304,27 @@ class SrtEnvironment extends HostEnvironment {
 
   /**
    * SIGTERM to srt reaches `claude` (probed). SIGKILL of srt alone leaves `claude` running, so it goes to the
-   * process group the PTY child leads, then to the process itself.
+   * process group the PTY child leads, then to the process itself, also when the system refuses the group.
    */
-  override terminate(sessionId: SessionId, signal: 'SIGTERM' | 'SIGKILL'): Promise<void> {
+  override async terminate(sessionId: SessionId, signal: 'SIGTERM' | 'SIGKILL'): Promise<void> {
     const pid = this.pids.get(sessionId);
-    if (pid !== undefined) {
+    if (pid === undefined) return;
+    try {
       if (signal === 'SIGKILL') signalProcessGroup(pid, signal);
+    } finally {
       signalProcess(pid, signal);
     }
-    return Promise.resolve();
   }
 
   override async releaseSession(sessionId: SessionId): Promise<void> {
-    this.settings.remove(sessionId);
+    try {
+      this.settings.remove(sessionId);
+    } catch (error) {
+      // The session files hold the tokens of the session, so they go all the same. The session stays known, so `dispose` tries the settings again.
+      await super.releaseSession(sessionId);
+      this.sessions.add(sessionId);
+      throw error;
+    }
     await super.releaseSession(sessionId);
   }
 }

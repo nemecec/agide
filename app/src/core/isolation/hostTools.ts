@@ -1,9 +1,9 @@
 import { execFile, execFileSync, type ChildProcess, type ExecFileException } from 'node:child_process';
-import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { agentWritableDirectories, UNREADABLE_CAUSE, UNREADABLE_HINT } from './agentWritable';
-import { isWithinAny, trustedPath } from './hostLaunch';
+import { executable, isWithinAny, trustedPath } from './hostLaunch';
 import { IsolationError } from './types';
 
 /**
@@ -42,15 +42,6 @@ const EMPTY_DIRECTORY = '/var/empty';
 /** A working directory that holds nothing: `/var/empty` is owned by root; a system without it gets the temporary directory, which no lookup uses. */
 export function hostDirectory(system: string = EMPTY_DIRECTORY): string {
   return existsSync(system) ? system : tmpdir();
-}
-
-function executable(path: string): boolean {
-  try {
-    accessSync(path, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export interface HostExecOptions {

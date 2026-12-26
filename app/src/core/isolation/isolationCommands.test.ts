@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommandRegistry } from '../commands/CommandRegistry';
 import type { ProfileService, ProfileSettings } from '../profile/types';
 import { buildIsolatingProvider, createIsolationProviders, registerIsolationCommands } from './defaultProviders';
+import { HostTools } from './hostTools';
 import { createProfileHostTools } from './profileHostTools';
 import type { ContainerProvider } from './ContainerProvider';
 import type { SrtProvider } from './SrtProvider';
@@ -38,6 +39,7 @@ const executable = (name: string): string => {
 };
 
 beforeEach(() => {
+  vi.spyOn(HostTools.prototype, 'run').mockResolvedValue({ stdout: '', stderr: '' });
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'isolation-commands-')));
   vi.stubEnv('AGIDE_CLAUDE_BIN', executable('claude'));
   settings = { schema: 1, claudeConfig: { mode: 'cli-default' }, tools: { mode: 'inherit' }, isolation: { provider: 'local' }, showBadge: true, shareUnread: true };
@@ -45,7 +47,7 @@ beforeEach(() => {
   const providers = createIsolationProviders({ sessionFilesDir: join(dir, 'sessions'), dataDir: dir, options: () => settings.isolation.options, appState });
   registerIsolationCommands(registry, { providers, profile: profile() });
 });
-afterEach(() => { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); });
 
 describe('isolation_status', () => {
   it('refuses local when its CLI is absent and gives the installation step', async () => {
@@ -110,6 +112,39 @@ describe('isolation_set_provider', () => {
     expect(settings.isolation.provider, 'choice unchanged').toBe('local');
   });
 
+  it('refuses the container provider also when docker answers and has the image, as long as no real claude has run in it', async () => {
+    const result = await invoke('isolation_set_provider', { provider: 'container', dockerBinary: executable('docker') });
+    expect(result, 'refused for the missing proof and not for docker').toMatchObject({ ok: false, error: { message: 'No real claude has run in it yet.' } });
+    expect(settings.isolation.provider, 'choice unchanged').toBe('local');
+  });
+
+  it('keeps the denials and the other saved options when it saves a path, and builds the next provider from all of them', async () => {
+    settings = { ...settings, isolation: { provider: 'local', options: { extraDenyRead: ['/secrets'] } } };
+    const providers = createIsolationProviders({ sessionFilesDir: join(dir, 'sessions'), dataDir: dir, options: () => settings.isolation.options, appState });
+    const commands = new CommandRegistry();
+    registerIsolationCommands(commands, { providers, profile: profile() });
+    expect((providers.get('srt') as SrtProvider).options.srtBinary, 'the provider before the choice').not.toBe(join(dir, 'srt'));
+    const result = await commands.invoke('isolation_set_provider', { provider: 'srt', srtBinary: executable('srt') }, { kind: 'ui' });
+    expect(result.ok, 'choice accepted').toBe(true);
+    expect(settings.isolation.options, 'the saved options').toEqual({ extraDenyRead: ['/secrets'], srtBinary: join(dir, 'srt') });
+    const { options } = providers.get('srt') as SrtProvider;
+    expect([options.srtBinary, options.extraDenyRead?.includes('/secrets')], 'the provider of the next launch').toEqual([join(dir, 'srt'), true]);
+  });
+
+  it('refuses srt for an entry of the options that is not valid and names it, keeps what the user wrote with another choice, and offers srt once the entry is corrected', async () => {
+    const stored = { srtBinary: executable('srt'), extraDenyRead: ['/secrets', '~/.kube'] };
+    settings = { ...settings, isolation: { provider: 'local', options: stored } };
+    expect(await invoke('isolation_set_provider', { provider: 'srt' }), 'the entry is named').toMatchObject({ ok: false, error: { message: expect.stringContaining('extraDenyRead: "~/.kube"') } });
+    expect(await invoke('isolation_set_provider', { provider: 'local' }), 'local has no use for the entry').toMatchObject({ ok: true });
+    expect(settings.isolation.options, 'the stored options').toEqual(stored);
+    settings = { ...settings, isolation: { provider: 'local', options: { ...stored, extraDenyRead: ['/secrets', '/home/u/.kube'] } } };
+    expect(await invoke('isolation_set_provider', { provider: 'srt' }), 'without a restart').toMatchObject({ ok: true });
+  });
+
+  it('is no tool of an agent, which does not choose its own isolation', () => {
+    for (const id of ['isolation_set_provider', 'isolation_status']) expect(registry.get(id), `${id} for the window only`).toMatchObject({ ui: false, mcp: false });
+  });
+
   it('returns to local and refuses an unknown provider', async () => {
     expect(await invoke('isolation_set_provider', { provider: 'local' }), 'local accepted').toEqual({ ok: true, value: { provider: 'local' } });
     expect((await invoke('isolation_set_provider', { provider: 'openshell' })).ok, 'openshell is not offered').toBe(false);
@@ -134,6 +169,21 @@ describe('buildIsolatingProvider', () => {
     for (const id of ['srt', 'container'] as const) {
       const provider = buildIsolatingProvider(id, { sessionFilesDir: join(dir, 'sessions'), dataDir: dir, options: () => undefined, appState }, {}) as SrtProvider | ContainerProvider;
       expect(provider.options.appState, `${id} gets the app root and the Claude directory of the profile`).toEqual(appState);
+    }
+  });
+
+  it('runs containers as the user of the app and labels them with the data directory of the profile, so a profile removes only its own', () => {
+    const uid = vi.spyOn(process, 'getuid').mockReturnValue(1501);
+    const gid = vi.spyOn(process, 'getgid').mockReturnValue(1520);
+    try {
+      const built = (dataDir: string) => (buildIsolatingProvider('container', { sessionFilesDir: join(dir, 'sessions'), dataDir, options: () => undefined, appState }, {}) as ContainerProvider).options;
+      const [first, again, other] = [built(join(dir, 'a')), built(join(dir, 'a')), built(join(dir, 'b'))];
+      expect(first.user, 'the user and the group of the app').toBe('1501:1520');
+      expect(first.ownerId, 'the label of the profile').toMatch(/^[0-9a-f]+$/);
+      expect([again.ownerId === first.ownerId, other.ownerId === first.ownerId], 'the same profile, another profile').toEqual([true, false]);
+    } finally {
+      uid.mockRestore();
+      gid.mockRestore();
     }
   });
 
@@ -177,4 +227,16 @@ it('names unsupported saved host entries in the srt status', async () => {
   expect(notes).toContain('srt cannot enforce these denied entries for the process: *.com');
   expect(notes).toContain('srt rejects these allowed entries: internal');
   expect(notes).not.toContain('PRIVATE.EXAMPLE.COM.');
+});
+
+it.each(['invalid options', ['/private'], { typo: 'keep this text', extraDenyRead: ['/private'] }])('preserves a hand-written stored value on a local choice: %j', async (options) => {
+  settings = { ...settings, isolation: { provider: 'local', options } };
+  expect(await invoke('isolation_set_provider', { provider: 'local' })).toMatchObject({ ok: true });
+  expect(settings.isolation.options).toEqual(options);
+});
+
+it.each(['local', 'srt'])('refuses to merge a path into a stored non-object without losing its text when choosing %s', async (provider) => {
+  settings = { ...settings, isolation: { provider: 'local', options: 'keep this text' } };
+  expect(await invoke('isolation_set_provider', { provider, srtBinary: executable('srt') })).toMatchObject({ ok: false });
+  expect(settings.isolation.options).toBe('keep this text');
 });

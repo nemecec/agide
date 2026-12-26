@@ -130,6 +130,13 @@ describe('srt', () => {
     expect([command.file, command.env['PATH']], 'the link to the checkout is dropped').toEqual([join(binDir(), 'srt'), hostPath(binDir())]);
   });
 
+  it('refuses a launch without a command and writes no settings for it', async () => {
+    const settingsDir = join(dir, 'srt');
+    const environment = srtToolEnvironment({ srtBinary: 'srt', settingsDir, appState: { root: '/nonexistent/app' }, hostTools: new HostTools({ excluded: () => [], appPath: join(dir, 'bin') }) });
+    await expect(environment.toolCommand(launch({ argv: [] })), 'an empty argv').rejects.toMatchObject({ code: 'invalid' });
+    expect(existsSync(settingsDir), 'a settings directory was made').toBe(false);
+  });
+
   it('allows the development hosts when the launch asks for them', async () => {
     const environment = await provider().prepare(spec);
     await environment.toolCommand(launch({ network: 'development' }));
@@ -254,6 +261,16 @@ describe('container', () => {
     expect(command.args.join(' ').includes('value-that-must-not-be-an-argument'), 'no value is an argument').toBe(false);
     expect(command.args, 'the variable enters by name').toContain('TOKEN_FOR_CHECK');
     expect(command.env['TOKEN_FOR_CHECK'], 'and its value is in the environment of the docker client').toBe('value-that-must-not-be-an-argument');
+  });
+
+  it('refuses a launch without a command', async () => {
+    const environment = await provider().prepare(spec);
+    await expect(environment.toolCommand(launch({ argv: [] })), 'an empty argv').rejects.toMatchObject({ code: 'invalid' });
+  });
+
+  it('gives the program neither the HOME nor the PATH of the host, and no name that holds a value', async () => {
+    const { args } = await (await provider().prepare(spec)).toolCommand(launch({ env: { PATH: '/usr/bin', HOME: '/Users/host', CI: '1', 'A=B': '1' } }));
+    expect(args.filter((_word, index) => args[index - 1] === '-e'), 'the variables that enter').toEqual(['CI', 'HOME=/tmp']);
   });
 
   it('leaves the default network when the launch asks for the development hosts', async () => {

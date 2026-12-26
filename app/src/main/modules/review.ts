@@ -16,7 +16,7 @@ import { SqliteBaseChecks } from '../../core/review/base/SqliteBaseChecks';
 import type { BaseChangedEvent, BaseChecks, BaseJobRecord, BaseVerdict } from '../../core/review/base/types';
 import { repoDifferenceHash } from '../../core/review/capture/GitCaptureService';
 import { permissionSettingsOf } from '../../core/permissions/index';
-import { readIsolationOptions } from '../../core/isolation/providerOptions';
+import { parseIsolationOptions, readIsolationOptions } from '../../core/isolation/providerOptions';
 import { atEveryLocalMidnight, dailyLimitUsd, localDay } from '../../core/review/budgetDay';
 import { reviewCallerOf } from '../../core/review/reviewCaller';
 import { computeBaseline } from '../../core/review/reports/baseline';
@@ -410,10 +410,8 @@ function pipelineServices(
   const paths = profilePaths(appRoot, profile.id);
   const launch = () => profileLaunchSpec(profile.settings(), paths, process.env);
   const claudeDir = () => launch().claudeConfigDir ?? join(homedir(), '.claude');
-  const deniedReads = () => {
-    const options = readIsolationOptions(profile.settings().isolation.options);
-    return checkDenyRead({ agent: options.extraDenyRead, appRoot, appDirs: ctx.protectedReadDirs ?? [], claude: claudeConfigPaths({ configured: launch().claudeConfigDir, home: homedir() }), home: homedir() });
-  };
+  const deniedReads = (options = readIsolationOptions(profile.settings().isolation.options)) =>
+    checkDenyRead({ agent: options.extraDenyRead, appRoot, appDirs: ctx.protectedReadDirs ?? [], claude: claudeConfigPaths({ configured: launch().claudeConfigDir, home: homedir() }), home: homedir() });
   const capture = new GitCaptureService({
     facts: parts.facts,
     store: parts.store,
@@ -425,7 +423,7 @@ function pipelineServices(
   });
   const environment = async (): Promise<CheckEnvironment> => {
     const settings = profile.settings();
-    const options = readIsolationOptions(settings.isolation.options);
+    const { options, invalid } = parseIsolationOptions(settings.isolation.options);
     return resolveCheckEnvironment({
       provider: settings.isolation.provider,
       bashSandbox: permissionSettingsOf(settings, { isDefaultProfile: profile.id === DEFAULT_PROFILE_ID }).network.bashSandbox,
@@ -434,7 +432,8 @@ function pipelineServices(
         binary: options.srtBinary ?? process.env['AGIDE_SRT_BIN'] ?? 'srt',
         settingsDir: join(ctx.dataDir, 'isolation', 'srt-checks'),
         appState: { root: appRoot },
-        extraDenyRead: deniedReads(),
+        extraDenyRead: deniedReads(options),
+        invalidOptions: invalid,
       },
     });
   };

@@ -1,8 +1,14 @@
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
 import { claudeArgsFromEnv, claudeEnv, defaultPermissionModeFromEnv, defaultSessionCwd, resolveClaudeBinary } from './env';
+
+vi.mock('node:fs', async (original) => {
+  const actual = await original<typeof import('node:fs')>();
+  return { ...actual, statSync: vi.fn(actual.statSync) };
+});
 
 describe('resolveClaudeBinary', () => {
   it('takes AGIDE_CLAUDE_BIN as it is and finds claude on the absolute entries of PATH only, never through a relative or an empty one', () => {
@@ -57,4 +63,14 @@ describe('launch environment', () => {
     expect(() => defaultPermissionModeFromEnv({ AGIDE_PERMISSION_MODE: 'autoo' }), 'typo').toThrow('AGIDE_PERMISSION_MODE');
     expect(() => defaultPermissionModeFromEnv({ AGIDE_PERMISSION_MODE: 'bypassPermissions' }), 'bypass needs confirmation per session').toThrow();
   });
+});
+
+it('skips a directory named claude and takes the file later on PATH', () => {
+  const stat = vi.spyOn(fs, 'statSync').mockImplementation((path) => {
+    if (String(path) === '/candidate/claude') return { isFile: () => false } as ReturnType<typeof fs.statSync>;
+    if (String(path) === '/program/claude') return { isFile: () => true } as ReturnType<typeof fs.statSync>;
+    throw new Error('absent');
+  });
+  try { expect(resolveClaudeBinary({ PATH: '/candidate:/program' })).toBe('/program/claude'); }
+  finally { stat.mockRestore(); }
 });

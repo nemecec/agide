@@ -7,7 +7,7 @@ export { AgentWritableRegistry, agentWritableDirectories, sessionWriteAllowances
 export { AgentWritableStore } from './agentWritableStore';
 export { HostTools, hostDirectory, hostTools, INCOMPLETE_CAUSE, setHostTools, systemExecFile, systemExecFileSync, systemTool, type HostExecOptions, type SystemToolName } from './hostTools';
 export { createProfileHostTools, type ProfileHostTools } from './profileHostTools';
-export { SrtProvider, findExecutable, srtToolEnvironment, type SrtProviderOptions } from './SrtProvider';
+export { INVALID_OPTIONS, SrtProvider, findExecutable, srtToolEnvironment, type SrtProviderOptions } from './SrtProvider';
 export { buildSrtSettings, type SrtSettings } from './srtSettings';
 export { ContainerProvider, ownerIdOf, type ContainerProviderOptions } from './ContainerProvider';
 export { buildDockerRunArgs, containerName, CONTAINER_RUN_FLAGS } from './dockerArgs';

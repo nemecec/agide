@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { AgentWritableRegistry, workAndInbox } from './agentWritable';
 import { refuseAppState, type AppStatePaths } from './appState';
-import { buildDockerRunArgs, containerEnvNames, containerName, CONTAINER_RUN_FLAGS, type Mount } from './dockerArgs';
+import { buildDockerRunArgs, containerEnvNames, containerName, CONTAINER_RUN_FLAGS, entersContainer, type Mount } from './dockerArgs';
 import { cleanSessionDirectory, HostEnvironment, HostEnvironmentState } from './HostEnvironment';
 import { signalProcess } from './safeSignal';
 import { HOST_PROGRAMS, hostDirectory, HostTools, INCOMPLETE_CAUSE } from './hostTools';
@@ -236,7 +236,7 @@ class ContainerEnvironment extends HostEnvironment {
     refuseReplaced(directories);
     refuseAppState({ appRoot: this.options.appState.root, directories, own: [], suspectLink: (directory) => this.writable.suspectLink(directory) });
     const mounts: Mount[] = directories.map(writableMount);
-    const envNames = Object.keys(launch.env).filter((name) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && name !== 'HOME');
+    const envNames = Object.keys(launch.env).filter(entersContainer);
     const args = buildDockerRunArgs({
       sessionId: launch.key,
       ownerId: this.options.ownerId,

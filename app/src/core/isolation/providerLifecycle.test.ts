@@ -69,6 +69,22 @@ it('local finds a CLI installed after construction at check and command time', a
   expect(command.file, 'launch finds the installed CLI').toBe(binary);
 });
 
+it('srt finds a CLI installed after construction at check and command time', async () => {
+  const home = join(dir, 'home'); mkdirSync(home);
+  vi.stubEnv('HOME', home); vi.stubEnv('PATH', '/usr/bin:/bin'); vi.stubEnv('AGIDE_CLAUDE_BIN', join(dir, 'absent', 'claude'));
+  const srt = join(dir, 'srt'); writeFileSync(srt, '#!/bin/sh\n'); chmodSync(srt, 0o755);
+  const tools = new HostTools({ appPath: '/usr/bin:/bin', fixedDirectories: [], excluded: () => [] });
+  const provider = new SrtProvider({ sessionFilesDir: join(dir, 'sessions'), settingsDir: join(dir, 'srt-settings'), srtBinary: srt, hostTools: tools, home, appState: { root: '/nonexistent/app' } });
+  expect(await provider.check(), 'CLI is absent').toMatchObject({ ok: false, reason: 'The Claude CLI is not executable at the configured path' });
+  vi.stubEnv('AGIDE_CLAUDE_BIN', '');
+  const binary = join(home, '.local', 'bin', 'claude'); mkdirSync(join(home, '.local', 'bin'), { recursive: true });
+  writeFileSync(binary, '#!/bin/sh\n'); chmodSync(binary, 0o755);
+  expect(await provider.check(), 'installed CLI is found').toEqual({ ok: true });
+  const environment = await provider.prepare({ ...spec(), workspace: { mode: 'bind', hostPath: join(dir, 'work') } });
+  const command = await environment.processCommand({ sessionId: 'alpha', cwd: join(dir, 'work'), args: ['--last'] });
+  expect(command.args.slice(-2), 'the launch names the installed CLI').toEqual([binary, '--last']);
+});
+
 it('srt status construction preserves settings and cleanup runs only before the first launch', async () => {
   const settingsDir = join(dir, 'srt');
   const options = { settingsDir, sessionFilesDir: join(dir, 'sessions'), srtBinary: '/absent/srt', appState: { root: '/nonexistent/app' } };
@@ -80,6 +96,37 @@ it('srt status construction preserves settings and cleanup runs only before the 
   const live = files.writePrivate('live', 'srt.json', '{}');
   const reset = new SrtProvider(options); await reset.check(); await reset.prepare(spec());
   expect(existsSync(live), 'provider reset preserves active settings').toBe(true);
+});
+
+it.each(['srt', 'container'] as const)('%s preparation removes the session files that a crash left, and keeps those of a running session', async (id) => {
+  const shared = { sessionFilesDir: join(dir, 'sessions'), appState: { root: '/nonexistent/app' } };
+  const create = () => id === 'srt'
+    ? new SrtProvider({ ...shared, settingsDir: join(dir, 'srt'), srtBinary: '/absent/srt' })
+    : new ContainerProvider({ ...shared, dockerBinary: '/absent/docker', image: 'image', claudeConfigDir: join(dir, 'claude'), user: '1:1' });
+  const stale = new SessionFiles(join(dir, 'sessions')).write('stale', 'mcp.json', '{}');
+  const environment = await create().prepare(spec());
+  expect(existsSync(stale), 'the leftover with the token of its session').toBe(false);
+  const live = await environment.writeSessionFile('live', 'mcp.json', '{}');
+  await create().prepare(spec());
+  expect(existsSync(live), 'the file of a running session').toBe(true);
+});
+
+it('srt release removes the session files also when the settings cannot be removed, and dispose tries the settings again', async () => {
+  const settingsDir = join(dir, 'srt');
+  const provider = new SrtProvider({ settingsDir, sessionFilesDir: join(dir, 'sessions'), srtBinary: '/absent/srt', appState: { root: '/nonexistent/app' } });
+  const environment = await provider.prepare(spec());
+  const token = await environment.writeSessionFile('alpha', 'mcp.json', '{}');
+  const settings = new SessionFiles(settingsDir).writePrivate('alpha', 'srt.json', '{}');
+  const remove = SessionFiles.prototype.remove;
+  const mocked = vi.spyOn(SessionFiles.prototype, 'remove').mockImplementation(function (this: SessionFiles, id) {
+    if (this.root === settingsDir) throw new Error('settings are busy');
+    remove.call(this, id);
+  });
+  await expect(environment.releaseSession('alpha'), 'the failure reaches the caller').rejects.toThrow('settings are busy');
+  expect(existsSync(token), 'the file with the token').toBe(false);
+  mocked.mockRestore();
+  await environment.dispose();
+  expect(existsSync(settings), 'the settings after the next try').toBe(false);
 });
 
 it('container cleanup is awaited and shared across provider resets', async () => {

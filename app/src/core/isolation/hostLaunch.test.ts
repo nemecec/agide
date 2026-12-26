@@ -96,6 +96,11 @@ describe('the variables of the host-side process of srt', () => {
     expect(kept.map(isHostSideVariable), 'each of these stays on the host side').toEqual(kept.map(() => true));
   });
 
+  it('keeps what srt extends for the program, since a value that arrives inside takes the place of the one that srt composed: the certificate files, the ssh command of git and the proxies', () => {
+    const extended = ['SSL_CERT_FILE', 'CURL_CA_BUNDLE', 'REQUESTS_CA_BUNDLE', 'PIP_CERT', 'GIT_SSL_CAINFO', 'AWS_CA_BUNDLE', 'CARGO_HTTP_CAINFO', 'DENO_CERT', 'NIX_SSL_CERT_FILE', 'GIT_SSH_COMMAND', 'GIT_CONFIG_PARAMETERS', 'ALL_PROXY', 'all_proxy', 'no_proxy'];
+    expect(Object.keys(splitHostVariables(Object.fromEntries(extended.map((name) => [name, 'v']))).inside), 'what goes inside').toEqual([]);
+  });
+
   it('does not keep a variable that makes a shell or Node run code before or while the program starts, or any name it does not know', () => {
     const inside = ['BASH_FUNC_uname%%', 'BASH_FUNC_x%%', 'SHELLOPTS', 'BASHOPTS', 'PS4', 'ENV', 'BASH_ENV', 'CDPATH', 'IFS', 'PROMPT_COMMAND', 'NODE_OPTIONS', 'NODE_PATH', 'DYLD_INSERT_LIBRARIES', 'LD_PRELOAD', 'GIT_EXEC_PATH', 'ANYTHING_ELSE', 'LDFLAGS'];
     expect(inside.map(isHostSideVariable), 'each of these goes inside the sandbox').toEqual(inside.map(() => false));
@@ -114,6 +119,14 @@ describe('insideRoute', () => {
     expect(route.carriers, 'the values under the prefix, nothing else').toEqual({ [`${INSIDE_PREFIX}PATH`]: 'a::b:.', [`${INSIDE_PREFIX}NODE_OPTIONS`]: '--a b', [`${INSIDE_PREFIX}lower_case`]: 'v' });
     expect(route.names, 'the names the launcher sets').toEqual(['PATH', 'NODE_OPTIONS', 'lower_case']);
     expect(route.dropped, 'an exported function, a read-only name of bash, a name bash sets, a name with a dash and the names of the route itself').toEqual(['BASH_FUNC_f%%', 'SHELLOPTS', '_', 'A-B', 'AGIDE_INSIDE_NAMES', 'AGIDE_INSIDE']);
+  });
+
+  it('drops every name that the launcher shell refuses to set because it is read-only, and every name that the shell computes', () => {
+    const readOnly = ['BASHOPTS', 'BASH_VERSINFO', 'EUID', 'PPID', 'SHELLOPTS', 'UID'];
+    const computed = ['BASHPID', 'BASH_COMMAND', 'BASH_SUBSHELL', 'DIRSTACK', 'FUNCNAME', 'GROUPS', 'HISTCMD', 'LINENO', 'OPTIND', 'RANDOM', 'SECONDS', 'SHLVL'];
+    const route = insideRoute(Object.fromEntries([...readOnly, ...computed, 'GID'].map((name) => [name, '1'])));
+    expect([...route.dropped].sort(), 'the names of the shell').toEqual([...readOnly, ...computed].sort());
+    expect([route.names, Object.keys(route.carriers)], 'a name that means nothing to the shell').toEqual([['GID'], [`${INSIDE_PREFIX}GID`]]);
   });
 
   it('drops the DYLD_ names on macOS, which the protected programs of the route remove, and carries them elsewhere', () => {

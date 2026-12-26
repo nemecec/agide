@@ -110,6 +110,13 @@ export function spellings(path: string): string[] {
 }
 
 /**
+ * The read denials of the user, as given and in every spelling of the place that each leads to: Seatbelt compares resolved
+ * paths, so the denial of a link alone leaves its end readable. A pattern is resolved up to its deepest existing directory.
+ * An entry with a wildcard character that names an existing place counts as that place and as a pattern.
+ */
+const userDenials = (entries: readonly string[] = []): string[] => [...new Set(entries.flatMap((entry) => [entry, ...(WILDCARD.test(entry) ? spellings(entry) : []), ...(WILDCARD.test(entry) && !existsSync(entry) ? [] : spellings(entry).map(asPattern))]))];
+
+/**
  * The most runs of `*` in a pattern that is matched. A regular expression with many of them takes time that grows
  * with the power of their number on a path that does not match (four runs take seconds on a path of a few hundred
  * characters), so a pattern with more counts as covering without being matched.
@@ -173,7 +180,7 @@ export function denies(entry: string, directory: readonly string[]): boolean {
 function otherProfiles(profilesDirectory: string | undefined, profileDirectory: string | undefined, extraDenyRead: readonly string[]): { readonly deny: string[]; readonly allow: string[] } {
   if (profilesDirectory === undefined || profileDirectory === undefined) return { deny: [], allow: [] };
   const own = spellings(profileDirectory);
-  const covered = extraDenyRead.flatMap(spellings).some((entry) => denies(entry, own));
+  const covered = userDenials(extraDenyRead).some((entry) => denies(entry, own));
   return { deny: spellings(profilesDirectory), allow: covered ? [] : spellings(profileDirectory) };
 }
 
@@ -270,7 +277,7 @@ export function buildSrtSettings(input: SrtSettingsInput): SrtSettings {
     network: { allowedDomains: srtAllowedDomains(input.network), deniedDomains: input.network.mode === 'allowlist' ? (input.network.deny ?? []).map(canonicalHostEntry).filter((entry) => srtHostSupported(entry, true)) : [], allowLocalBinding: true },
     filesystem: {
       denyRead: [
-        ...(input.extraDenyRead ?? []),
+        ...userDenials(input.extraDenyRead),
         ...databaseFiles(input.profileDatabase),
         ...profileDatabaseFiles(input.profilesDirectory, input.profileDatabase),
         ...sharedDirectory(input.machineLockDirectory),
@@ -280,7 +287,7 @@ export function buildSrtSettings(input: SrtSettingsInput): SrtSettings {
       ],
       // Read after the denials above: the own profile's directory is readable again, while its database files stay denied; none while a denial of the user covers it.
       allowRead: [...profiles.allow, ...sessions.flatMap(({ allow }) => allow)],
-      denyWrite: [...new Set([...protectedPaths.flatMap(withResolved), ...imports]), ...unprotectedDirectories(directories, input.cwd, configDir).flatMap((path) => protectedEntries(path, directories.some((directory) => directory.real.includes(path) && input.suspectLink?.(directory) !== undefined))),
+      denyWrite: [...[...new Set([...protectedPaths.flatMap(withResolved), ...imports])].map(pathEntry), ...unprotectedDirectories(directories, input.cwd, configDir).flatMap((path) => protectedEntries(path, directories.some((directory) => directory.real.includes(path) && input.suspectLink?.(directory) !== undefined))),
         ...configDirs.flatMap((directory) => ['hooks', 'config'].map((name) => join(directory, '.git', name)).filter(existsSync).map(pathEntry))],
       allowWrite,
     },
@@ -306,6 +313,6 @@ export function buildToolSrtSettings(input: ToolSrtSettingsInput): SrtSettings {
   return {
     allowPty: true,
     network: { allowedDomains: input.network === 'development' ? [...DEVELOPMENT_HOSTS] : [], deniedDomains: [], allowLocalBinding: input.loopback },
-    filesystem: { denyRead: [...new Set((input.extraDenyRead ?? []).flatMap(withResolved))], allowRead: [], denyWrite: [], allowWrite },
+    filesystem: { denyRead: userDenials(input.extraDenyRead), allowRead: [], denyWrite: [], allowWrite },
   };
 }
