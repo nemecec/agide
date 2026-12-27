@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { BaseFixDraft, BaseVerdictResult } from '../../../core/review/base/types';
 import { modeLabel } from '../../../core/permissions/modes';
 import type { SwarmDefinitionInput } from '../../../core/swarm/definition';
@@ -72,6 +72,8 @@ export function StartSwarmDialog({ parentFolderId, onClose, draft }: { readonly 
   const [previewOpen, setPreviewOpen] = useState(false);
   const [failure, setFailure] = useState<{ readonly message: string; readonly issues: readonly FormIssue[] } | undefined>();
   const [busy, setBusy] = useState(false);
+  const draftSource = useRef({ form, tab, jsonText });
+  draftSource.current = { form, tab, jsonText };
   const set = <K extends keyof SwarmForm>(key: K, value: SwarmForm[K]): void => setForm((current) => ({ ...current, [key]: value }));
 
   useEffect(() => {
@@ -133,12 +135,14 @@ export function StartSwarmDialog({ parentFolderId, onClose, draft }: { readonly 
   };
 
   const fixBaseFirst = async (red: RedBase): Promise<void> => {
+    const source = draftSource.current;
     setDrafting(true);
     setDraftError(undefined);
     const result = await api().invoke<BaseFixDraft>('review_base_fix_draft', { swarmId: red.swarmId, commitId: red.commitId, policyHash: red.policyHash });
     setDrafting(false);
     if (!result.ok) setDraftError(result.error.message);
     else if (result.value?.definition === undefined) setDraftError('The app returned no draft for the fix.');
+    else if (draftSource.current.form !== source.form || draftSource.current.tab !== source.tab || draftSource.current.jsonText !== source.jsonText) setDraftError('The form changed while the draft was loading. Request the draft again to replace it.');
     else {
       setForm(definitionToForm(result.value.definition));
       setOtherRepo(false);

@@ -104,7 +104,7 @@ export function useMountFile(mountId: string, path: string, writable: boolean): 
     // The file changed since it was read: its text goes into the banner, or into the buffer when it is the text the user holds.
     const disk = await readMounted(mountId, path);
     if (!disk.ok || disk.value.sha256 === current.version) dispatch({ type: 'save_failed', message: result.message });
-    else if (disk.value.text === text) dispatch({ type: 'remote', text, version: disk.value.sha256, by: 'disk' });
+    else if (disk.value.text === text) dispatch({ type: 'saved', text, version: disk.value.sha256 });
     else dispatch({ type: 'conflict', theirs: disk.value.text, version: disk.value.sha256, by: 'disk' });
   }, [mountId, path]);
 

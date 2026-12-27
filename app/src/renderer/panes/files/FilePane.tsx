@@ -6,8 +6,9 @@ import { Banner } from '../../ui/Banner';
 import { MOUNT_ENTRY_ICONS } from '../../ui/icons';
 import { plainText } from '../review/plainText';
 import { getEditorSettings } from '../review/reviewApi';
+import { changeLayout } from '../../layout/changeLayout';
 import type { PaneProps } from '../paneTypes';
-import { readFilePaneConfig } from './fileConfig';
+import { readFilePaneConfig, type FilePaneConfig } from './fileConfig';
 import { FileBrowser } from './FileBrowser';
 import { baseNameOf, directoryOf, entryOfPath, rootLabel } from './filePaneModel';
 import { OpenFile } from './OpenFile';
@@ -20,22 +21,35 @@ import './filePane.css';
  * browser of the root. A file with unsaved changes is not left without asking; names and paths are agent text and show escaped.
  */
 export function FilePane({ instanceId, config }: PaneProps) {
-  const { root, path: configured } = readFilePaneConfig(config);
+  const requested = readFilePaneConfig(config);
+  const { path: configured } = requested;
+  const [root, setRoot] = useState(requested.root);
   const [path, setPath] = useState<string | undefined>(configured);
   const [directory, setDirectory] = useState(configured === undefined ? '' : directoryOf(configured));
   const [showHidden, setShowHidden] = useState(false);
   const [browserShown, setBrowserShown] = useState(true);
-  const [pending, setPending] = useState<string | undefined>(undefined);
+  const [pending, setPending] = useState<FilePaneConfig | undefined>(undefined);
   const [wordWrap, setWordWrap] = useState<'on' | 'off'>('off');
   const dirty = useRef(false);
   const rootKey = root === undefined ? '' : JSON.stringify(root);
+  const requestedRootKey = requested.root === undefined ? '' : JSON.stringify(requested.root);
 
-  // A layout patch that points the pane at another file or root (`refreshConfig`) replaces the state.
+  // A layout patch that points the pane at another file or root asks like a file picked in the browser. A patch back to the file
+  // that is open takes the question away.
   useEffect(() => {
+    if (rootKey === requestedRootKey && configured === path) {
+      setPending(undefined);
+      return;
+    }
+    if (dirty.current) {
+      setPending(requested);
+      return;
+    }
+    setRoot(requested.root);
     setPath(configured);
     setDirectory(configured === undefined ? '' : directoryOf(configured));
     setPending(undefined);
-  }, [rootKey, configured]);
+  }, [requestedRootKey, configured]);
 
   useEffect(() => {
     let live = true;
@@ -55,13 +69,13 @@ export function FilePane({ instanceId, config }: PaneProps) {
   const openFile = useCallback(
     (next: string) => {
       if (next === path) return;
-      if (dirty.current) setPending(next);
+      if (dirty.current) setPending({ ...(root === undefined ? {} : { root }), path: next });
       else {
         setPath(next);
         setDirectory(directoryOf(next));
       }
     },
-    [path],
+    [rootKey, path],
   );
 
   const shell = (children: ReactNode) => (
@@ -71,11 +85,18 @@ export function FilePane({ instanceId, config }: PaneProps) {
   );
   if (root === undefined) return shell(<EmptyState icon={MOUNT_ENTRY_ICONS.directory.icon} title="No folder selected" help="Open files from an agent's menu in the tree." />);
 
-  const leave = (next: string): void => {
+  const stay = (): void => {
+    setPending(undefined);
+    if (rootKey === requestedRootKey && configured === path) return;
+    // The layout names the file that stays open, so the next request for the other file is a change again and asks again.
+    void changeLayout(() => [{ op: 'replace', path: `/instances/${instanceId}/config`, value: { root, path } }], '');
+  };
+  const leave = (next: FilePaneConfig): void => {
     dirty.current = false;
     setPending(undefined);
-    setPath(next);
-    setDirectory(directoryOf(next));
+    setRoot(next.root);
+    setPath(next.path);
+    setDirectory(next.path === undefined ? '' : directoryOf(next.path));
   };
 
   return shell(
@@ -97,10 +118,10 @@ export function FilePane({ instanceId, config }: PaneProps) {
         <Banner
           tone="warning"
           data-testid="file-leave"
-          message={`You have unsaved changes in ${plainText(baseNameOf(path ?? ''))}. Open ${plainText(baseNameOf(pending))} and lose them?`}
+          message={`You have unsaved changes in ${plainText(baseNameOf(path ?? ''))}. Open ${pending.path === undefined ? 'the file browser' : plainText(baseNameOf(pending.path))} and lose them?`}
           actions={
             <>
-              <Button size="sm" onClick={() => setPending(undefined)} data-testid="file-leave-keep">
+              <Button size="sm" onClick={stay} data-testid="file-leave-keep">
                 Keep editing
               </Button>
               <Button size="sm" variant="danger" onClick={() => leave(pending)} data-testid="file-leave-discard">

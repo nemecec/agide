@@ -1,7 +1,7 @@
-import { useState } from 'react';
 import { Button } from '../../ui/Button';
 import { Dialog } from '../../ui/Dialog';
 import { Notice } from '../../ui/Notice';
+import { useDialogAction } from './useDialogAction';
 
 export interface ConfirmDeleteProps {
   /** `task` or `reminder`, for the words of the dialog. */
@@ -14,15 +14,7 @@ export interface ConfirmDeleteProps {
 
 /** The question before a delete. The title is a React text node. */
 export function ConfirmDelete({ kind, title, onConfirm, onClose }: ConfirmDeleteProps) {
-  const [failure, setFailure] = useState<string | undefined>(undefined);
-  const [busy, setBusy] = useState(false);
-  const confirm = async (): Promise<void> => {
-    setBusy(true);
-    const result = await onConfirm();
-    setBusy(false);
-    if (result === undefined) onClose();
-    else setFailure(result);
-  };
+  const { running, failure, run } = useDialogAction(onClose);
   return (
     <Dialog
       open
@@ -36,7 +28,7 @@ export function ConfirmDelete({ kind, title, onConfirm, onClose }: ConfirmDelete
           <Button variant="quiet" onClick={onClose} data-autofocus data-testid="confirm-cancel">
             Cancel
           </Button>
-          <Button variant="danger" loading={busy} onClick={() => void confirm()} data-testid="confirm-delete-yes">
+          <Button variant="danger" loading={running} onClick={() => void run(onConfirm)} data-testid="confirm-delete-yes">
             Delete
           </Button>
         </>

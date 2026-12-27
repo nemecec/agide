@@ -344,6 +344,18 @@ describe('StartSwarmDialog on a red base', () => {
     expect(byId('swarm-red-base'), 'the answer for the earlier base shows nothing').toBeNull();
   });
 
+  it('keeps form edits made while the fix draft is loading', async () => {
+    let answer!: (value: unknown) => void;
+    await mount({ review_base_verdict: redVerdict, review_base_fix_draft: () => new Promise((resolve) => { answer = resolve; }) });
+    await chooseBase(COMMIT);
+    await click(byId('swarm-fix-base')!);
+    await setValue(area('swarm-goal-input'), 'My latest goal');
+    await act(async () => answer({ definition: FIX_DRAFT }));
+    expect(area('swarm-goal-input').value).toBe('My latest goal');
+    expect(byId('swarm-base-error')?.textContent).toContain('changed');
+    expect(byId('swarm-purpose')).toBeNull();
+  });
+
   it('loads the draft of the fix into the dialog, keeps its purpose and says what it is', async () => {
     await mount({ review_base_verdict: redVerdict, review_base_fix_draft: { definition: FIX_DRAFT } });
     await chooseBase(COMMIT);

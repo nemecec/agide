@@ -551,3 +551,67 @@ describe('FilePane', () => {
     });
   });
 });
+
+it('keeps unsaved text when a layout patch requests another file', async () => {
+  install(FILES, { layout_get: { ok: false, error: { code: 'failed', message: 'no layout' } } });
+  await open({ root: WORKTREE, path: 'src/a.ts' });
+  await type('my unsaved text');
+  await rendered!.rerender(pane({ root: WORKTREE, path: 'src/b.ts' }));
+  await flush();
+  expect(editor().value).toBe('my unsaved text');
+  expect(byId('file-leave')).not.toBeNull();
+  await click(byId('file-leave-keep')!);
+  expect(editor().value).toBe('my unsaved text');
+});
+
+it('keeps the original root while a dirty file waits for a root-change decision', async () => {
+  const disk = install(FILES);
+  await open({ root: WORKTREE, path: 'src/a.ts' });
+  await type('my unsaved text');
+  const nextRoot = { kind: 'mount', mountId: 'other' };
+  await rendered!.rerender(pane({ root: nextRoot, path: 'src/b.ts' }));
+  await flush();
+  expect(editor().value).toBe('my unsaved text');
+  await click(byId('file-save')!);
+  expect(disk.calls('file_write').at(-1)).toMatchObject({ root: WORKTREE, path: 'src/a.ts', text: 'my unsaved text' });
+  await click(byId('file-leave-discard')!);
+  await flush();
+  expect(editor().value).toBe(FILES['src/b.ts']);
+  expect(disk.calls('file_read').at(-1)).toMatchObject({ root: nextRoot, path: 'src/b.ts' });
+});
+
+it('gives the layout the file that stays open, so the same request asks again', async () => {
+  const applied: unknown[] = [];
+  install(FILES, {
+    layout_get: { layoutId: 'work', revision: 4, layout: { instances: {}, arrangement: { tabs: { panes: ['p1'], active: 'p1' } } } },
+    layout_apply: (input: unknown) => {
+      applied.push(input);
+      return { changed: true, revision: 5 };
+    },
+  });
+  await open({ root: WORKTREE, path: 'src/a.ts' });
+  await type('my unsaved text');
+  await rendered!.rerender(pane({ root: WORKTREE, path: 'src/b.ts' }));
+  await click(byId('file-leave-keep')!);
+  await flush();
+  expect(applied, 'the layout names the open file').toEqual([
+    { layoutId: 'work', expectedRevision: 4, patch: [{ op: 'replace', path: '/instances/p1/config', value: { root: WORKTREE, path: 'src/a.ts' } }] },
+  ]);
+  await rendered!.rerender(pane({ root: WORKTREE, path: 'src/a.ts' }));
+  expect(byId('file-leave'), 'the answer of the layout asks nothing').toBeNull();
+  await rendered!.rerender(pane({ root: WORKTREE, path: 'src/b.ts' }));
+  expect(byId('file-leave'), 'the second request asks again').not.toBeNull();
+  await click(byId('file-leave-discard')!);
+  expect(applied, 'a file that the user opens is the one in the layout').toHaveLength(1);
+});
+
+it('takes the question away when the layout names the open file again', async () => {
+  install(FILES);
+  await open({ root: WORKTREE, path: 'src/a.ts' });
+  await type('my unsaved text');
+  await rendered!.rerender(pane({ root: WORKTREE, path: 'src/b.ts' }));
+  expect(byId('file-leave')).not.toBeNull();
+  await rendered!.rerender(pane({ root: WORKTREE, path: 'src/a.ts' }));
+  expect(byId('file-leave')).toBeNull();
+  expect(editor().value).toBe('my unsaved text');
+});

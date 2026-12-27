@@ -29,6 +29,7 @@ export function useTasks(ready: boolean, folderId: string | undefined): TasksDat
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   /** Number of the newest request; an older response is dropped, and so is any response after unmount. */
   const latest = useRef(0);
+  const generation = useRef(0);
 
   const load = useCallback(async () => {
     const mine = ++latest.current;
@@ -63,6 +64,7 @@ export function useTasks(ready: boolean, folderId: string | undefined): TasksDat
       if (event.type === 'tasks.changed' || event.type === 'inbox.item_changed') refresh();
     });
     return () => {
+      generation.current += 1;
       latest.current += 1;
       clearTimeout(timer.current);
       off();
@@ -71,10 +73,11 @@ export function useTasks(ready: boolean, folderId: string | undefined): TasksDat
 
   const change = useCallback(
     async (commandId: string, input: Record<string, unknown>): Promise<string | undefined> => {
+      const mine = generation.current;
       try {
         const result = await api().invoke(commandId, input);
         if (!result.ok) return result.error.message;
-        void load();
+        if (mine === generation.current) void load();
         return undefined;
       } catch (failure) {
         return messageOf(failure);

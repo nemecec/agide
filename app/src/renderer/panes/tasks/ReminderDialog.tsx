@@ -8,6 +8,7 @@ import { Notice } from '../../ui/Notice';
 import { RadioGroup, RadioItem } from '../../ui/RadioGroup';
 import { Select } from '../../ui/Select';
 import { blankForm, CATCH_UP_LABELS, checkForm, checkTiming, formFromSchedule, previewLine, REPEAT_LABELS, titleProblem, zoneOptions, type ReminderForm, type ReminderValues, type RepeatPreset } from './reminderModel';
+import { useDialogAction } from './useDialogAction';
 
 export interface ReminderDialogProps {
   /** The reminder to change; absent for a new one. */
@@ -24,15 +25,14 @@ export interface ReminderDialogProps {
  */
 export function ReminderDialog({ reminder, onSave, onDelete, onClose }: ReminderDialogProps) {
   const [form, setForm] = useState<ReminderForm>(() => (reminder === undefined ? blankForm(Date.now()) : formFromSchedule(reminder)));
-  const [failure, setFailure] = useState<string | undefined>(undefined);
-  const [saving, setSaving] = useState(false);
+  const { running: saving, failure, clearFailure, run } = useDialogAction(onClose);
   const [touched, setTouched] = useState(false);
   const timing = useMemo(() => checkTiming(form, Date.now(), reminder), [form, reminder]);
   const titleError = touched ? titleProblem(form.title) : undefined;
   const zones = useMemo(() => zoneOptions(form.tzid), [form.tzid]);
   const set = (patch: Partial<ReminderForm>): void => {
     setForm({ ...form, ...patch });
-    setFailure(undefined);
+    clearFailure();
   };
   const timingError = (field: 'start' | 'zone' | 'rule'): string | undefined => {
     if (timing.ok || timing.field !== field) return undefined;
@@ -44,11 +44,7 @@ export function ReminderDialog({ reminder, onSave, onDelete, onClose }: Reminder
     setTouched(true);
     const check = checkForm(form, Date.now(), reminder);
     if (!check.ok || saving) return;
-    setSaving(true);
-    const result = await onSave(check.values);
-    setSaving(false);
-    if (result === undefined) onClose();
-    else setFailure(result);
+    await run(() => onSave(check.values));
   };
 
   return (
@@ -75,50 +71,52 @@ export function ReminderDialog({ reminder, onSave, onDelete, onClose }: Reminder
         </>
       }
     >
-      <TextField label="Title" value={form.title} onChange={(event) => set({ title: event.target.value })} error={titleError} data-autofocus data-testid="reminder-title-input" />
-      <TextArea label="Details" rows={3} value={form.details} onChange={(event) => set({ details: event.target.value })} data-testid="reminder-details-input" />
-      <TextField label="Start" type="datetime-local" value={form.start} onChange={(event) => set({ start: event.target.value })} error={timingError('start')} data-testid="reminder-start-input" />
-      <Field label="Zone" error={timingError('zone')}>
-        {(control) => <Select {...control} value={form.tzid} onValueChange={(tzid) => set({ tzid })} options={zones.map((zone) => ({ value: zone, label: zone }))} data-testid="reminder-zone-input" />}
-      </Field>
-      <Field label="Repeat">
-        {(control) => (
-          <Select
-            {...control}
-            value={form.preset}
-            onValueChange={(preset) => set({ preset: preset as RepeatPreset })}
-            options={(Object.keys(REPEAT_LABELS) as RepeatPreset[]).map((preset) => ({ value: preset, label: REPEAT_LABELS[preset] }))}
-            data-testid="reminder-repeat-input"
+      <fieldset disabled={saving} style={{ display: 'contents' }}>
+        <TextField label="Title" value={form.title} onChange={(event) => set({ title: event.target.value })} error={titleError} data-autofocus data-testid="reminder-title-input" />
+        <TextArea label="Details" rows={3} value={form.details} onChange={(event) => set({ details: event.target.value })} data-testid="reminder-details-input" />
+        <TextField label="Start" type="datetime-local" value={form.start} onChange={(event) => set({ start: event.target.value })} error={timingError('start')} data-testid="reminder-start-input" />
+        <Field label="Zone" error={timingError('zone')}>
+          {(control) => <Select {...control} value={form.tzid} onValueChange={(tzid) => set({ tzid })} options={zones.map((zone) => ({ value: zone, label: zone }))} data-testid="reminder-zone-input" />}
+        </Field>
+        <Field label="Repeat">
+          {(control) => (
+            <Select
+              {...control}
+              value={form.preset}
+              onValueChange={(preset) => set({ preset: preset as RepeatPreset })}
+              options={(Object.keys(REPEAT_LABELS) as RepeatPreset[]).map((preset) => ({ value: preset, label: REPEAT_LABELS[preset] }))}
+              data-testid="reminder-repeat-input"
+            />
+          )}
+        </Field>
+        {form.preset === 'custom' && (
+          <TextField
+            label="Rule"
+            mono
+            placeholder="FREQ=WEEKLY;BYDAY=MO,WE"
+            value={form.custom}
+            onChange={(event) => set({ custom: event.target.value })}
+            help="FREQ with INTERVAL, BYDAY, BYMONTHDAY, BYHOUR, BYMINUTE, COUNT or UNTIL."
+            error={timingError('rule')}
+            data-testid="reminder-rule-input"
           />
         )}
-      </Field>
-      {form.preset === 'custom' && (
-        <TextField
-          label="Rule"
-          mono
-          placeholder="FREQ=WEEKLY;BYDAY=MO,WE"
-          value={form.custom}
-          onChange={(event) => set({ custom: event.target.value })}
-          help="FREQ with INTERVAL, BYDAY, BYMONTHDAY, BYHOUR, BYMINUTE, COUNT or UNTIL."
-          error={timingError('rule')}
-          data-testid="reminder-rule-input"
-        />
-      )}
-      {timing.ok && timing.next.length > 0 && <Hint data-testid="reminder-preview">{previewLine(timing.next, form.tzid)}</Hint>}
-      <Field label="Missed times">
-        {() => (
-          <RadioGroup aria-label="Missed times" value={form.catchUp} onValueChange={(catchUp) => set({ catchUp: catchUp as ReminderForm['catchUp'] })}>
-            {(Object.keys(CATCH_UP_LABELS) as ReminderForm['catchUp'][]).map((value) => (
-              <RadioItem key={value} value={value} label={CATCH_UP_LABELS[value]} data-testid={`reminder-catchup-${value}`} />
-            ))}
-          </RadioGroup>
+        {timing.ok && timing.next.length > 0 && <Hint data-testid="reminder-preview">{previewLine(timing.next, form.tzid)}</Hint>}
+        <Field label="Missed times">
+          {() => (
+            <RadioGroup aria-label="Missed times" value={form.catchUp} onValueChange={(catchUp) => set({ catchUp: catchUp as ReminderForm['catchUp'] })}>
+              {(Object.keys(CATCH_UP_LABELS) as ReminderForm['catchUp'][]).map((value) => (
+                <RadioItem key={value} value={value} label={CATCH_UP_LABELS[value]} data-testid={`reminder-catchup-${value}`} />
+              ))}
+            </RadioGroup>
+          )}
+        </Field>
+        {failure !== undefined && (
+          <Notice tone="danger" data-testid="reminder-error">
+            {failure}
+          </Notice>
         )}
-      </Field>
-      {failure !== undefined && (
-        <Notice tone="danger" data-testid="reminder-error">
-          {failure}
-        </Notice>
-      )}
+      </fieldset>
     </Dialog>
   );
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import type { Note, NoteProposal } from '../../../core/notes/types';
 import { api } from '../../api';
 import { callCommand } from './commandCall';
-import { dirtyOf, initialDocument, reduceDocument, type DocumentState, type Writer } from './documentBuffer';
+import { dirtyOf, initialDocument, reduceDocument, type DocumentAction, type DocumentState, type Writer } from './documentBuffer';
 import { getNote, listProposals, readNote, saveNote } from './noteApi';
 
 /** The delay between the last keystroke and the save (0044 section 4.11). */
@@ -29,11 +29,14 @@ export interface NoteDocument {
  * kept current from the note events. A change by another writer goes through the buffer's rebase rule, so unsaved edits are never lost.
  */
 export function useNote(noteId: string): NoteDocument {
-  const [state, dispatch] = useReducer(reduceDocument, initialDocument);
+  const [state, renderAction] = useReducer(reduceDocument, initialDocument);
   const [note, setNote] = useState<Note>();
   const [proposals, setProposals] = useState<readonly NoteProposal[]>([]);
   const latest = useRef(state);
-  latest.current = state;
+  const dispatch = useCallback((action: DocumentAction): void => {
+    latest.current = reduceDocument(latest.current, action);
+    renderAction(action);
+  }, []);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const closed = useRef(false);
 
@@ -56,13 +59,19 @@ export function useNote(noteId: string): NoteDocument {
     if (result.ok && result.value.status === 'saved') {
       setNote(result.value.note);
       dispatch({ type: 'saved', text, version: result.value.note.revision });
+      if (dirtyOf(latest.current)) {
+        if (closed.current) return saveNow();
+        if (timer.current === undefined) timer.current = setTimeout(() => void saveNow(), AUTOSAVE_MS);
+      }
       return result.value.note.revision;
     }
     if (result.ok || result.code === 'refused' || result.code === 'conflict') {
-      const stored = await settleConflict(noteId, dispatch);
+      const settled = await settleConflict(noteId, dispatch);
+      const moved = settled !== undefined && (settled.revision !== current.version || settled.fileTaken);
+      if (settled !== undefined && !moved) dispatch({ type: 'save_failed', message: result.ok ? 'The note could not be saved.' : result.message });
       // A merged buffer still holds edits on top of the newer stored text; they go out on the next save. The same revision again
       // would only repeat the refusal, so it does not retry.
-      if (stored !== undefined && stored !== current.version && !closed.current && timer.current === undefined) timer.current = setTimeout(() => void saveNow(), AUTOSAVE_MS);
+      if (moved && !closed.current && timer.current === undefined) timer.current = setTimeout(() => void saveNow(), AUTOSAVE_MS);
     } else dispatch({ type: 'save_failed', message: result.message });
     return undefined;
   }, [noteId]);
@@ -91,8 +100,9 @@ export function useNote(noteId: string): NoteDocument {
         // The echo of the pane's own save has the revision it already holds.
         if (event.by === 'user' && event.revision <= (latest.current.version as number) && latest.current.status === 'ready') return;
         chain = chain.then(async () => {
+          if (closed.current) return;
           const [body] = await Promise.all([readNote(noteId), loadMeta()]);
-          if (body.ok) dispatch({ type: 'remote', text: body.value.text, version: body.value.revision, by: event.by });
+          if (!closed.current && body.ok && body.value.revision > (latest.current.version as number)) dispatch({ type: 'remote', text: body.value.text, version: body.value.revision, by: event.by });
         });
       } else if (event.type === 'note.meta_changed' || event.type === 'note.proposal_changed' || event.type === 'note.file_state') {
         void loadMeta();
@@ -116,8 +126,6 @@ export function useNote(noteId: string): NoteDocument {
     if (latest.current.conflict === undefined) return;
     const action = { type: 'keep_mine' } as const;
     dispatch(action);
-    // The save reads the state of the last render; the choice must be in it already.
-    latest.current = reduceDocument(latest.current, action);
     void saveNow();
   }, [saveNow]);
   const seen = useCallback((): void => dispatch({ type: 'seen' }), []);
@@ -127,12 +135,13 @@ export function useNote(noteId: string): NoteDocument {
 /**
  * A save found the stored text changed. The stored text goes through the buffer's rule for a change by another writer: it merges
  * when it touches no line the user changed, it is the text the buffer holds, or it shows the conflict banner. The pane's own
- * save in flight is no reason for a banner: only the stored text and the buffer decide.
+ * save in flight is no reason for a banner: only the stored text and the buffer decide. Answers the stored revision and whether the
+ * note took its file again: a file that was written again with the same text makes no revision, and the next save goes through.
  */
-async function settleConflict(noteId: string, dispatch: (action: Parameters<typeof reduceDocument>[1]) => void): Promise<number | undefined> {
+async function settleConflict(noteId: string, dispatch: (action: DocumentAction) => void): Promise<{ readonly revision: number; readonly fileTaken: boolean } | undefined> {
   const meta = await getNote(noteId);
   // A file note whose file changed has not taken the file's text yet; the reload does, as a revision by `disk`.
-  if (meta.ok && meta.value.storage === 'file' && meta.value.file?.state === 'changed') await callCommand('note_reload_from_disk', { noteId });
+  const fileTaken = meta.ok && meta.value.storage === 'file' && meta.value.file?.state === 'changed' && (await callCommand('note_reload_from_disk', { noteId })).ok;
   const body = await readNote(noteId);
   if (!body.ok) {
     dispatch({ type: 'save_failed', message: body.message });
@@ -141,5 +150,5 @@ async function settleConflict(noteId: string, dispatch: (action: Parameters<type
   const by: Writer = meta.ok && meta.value.storage === 'file' ? 'disk' : 'user';
   dispatch({ type: 'save_ended' });
   dispatch({ type: 'remote', text: body.value.text, version: body.value.revision, by });
-  return body.value.revision;
+  return { revision: body.value.revision, fileTaken };
 }

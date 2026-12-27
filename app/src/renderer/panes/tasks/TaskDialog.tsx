@@ -10,6 +10,7 @@ import { Select } from '../../ui/Select';
 import { TaskNoteLinks } from './TaskNoteLinks';
 import { blankTaskForm, checkTaskForm, formFromTask, STATE_LABELS, type TaskForm } from './taskForm';
 import { ALL_STATES } from './taskModel';
+import { useDialogAction } from './useDialogAction';
 
 export interface TaskDialogProps {
   /** The task to change; absent for a new task. */
@@ -28,25 +29,20 @@ export interface TaskDialogProps {
  */
 export function TaskDialog({ task, onSave, onOpenUrl, canOpenUrl, onClose }: TaskDialogProps) {
   const [form, setForm] = useState<TaskForm>(() => (task === undefined ? blankTaskForm : formFromTask(task)));
-  const [failure, setFailure] = useState<string | undefined>(undefined);
-  const [saving, setSaving] = useState(false);
+  const { running: saving, failure, clearFailure, run } = useDialogAction(onClose);
   const [touched, setTouched] = useState(false);
   const check = checkTaskForm(form);
   const shown = touched && !check.ok ? check : undefined;
   const set = (patch: Partial<TaskForm>): void => {
     setForm({ ...form, ...patch });
-    setFailure(undefined);
+    clearFailure();
   };
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
     setTouched(true);
     if (!check.ok || saving) return;
-    setSaving(true);
-    const result = await onSave(form);
-    setSaving(false);
-    if (result === undefined) onClose();
-    else setFailure(result);
+    await run(() => onSave(form));
   };
 
   return (
@@ -68,51 +64,53 @@ export function TaskDialog({ task, onSave, onOpenUrl, canOpenUrl, onClose }: Tas
         </>
       }
     >
-      <TextField label="Title" value={form.title} onChange={(event) => set({ title: event.target.value })} error={shown?.field === 'title' ? shown.message : undefined} data-autofocus data-testid="task-title-input" />
-      <TextArea label="Notes" rows={4} value={form.notes} onChange={(event) => set({ notes: event.target.value })} data-testid="task-notes-input" />
-      <TextField
-        label="Due"
-        type="datetime-local"
-        value={form.due}
-        onChange={(event) => set({ due: event.target.value })}
-        help="A due time gives the task a reminder in your inbox. Leave it empty for none."
-        error={shown?.field === 'due' ? shown.message : undefined}
-        data-testid="task-due-input"
-      />
-      <TextField
-        label="Web address"
-        value={form.externalUrl}
-        onChange={(event) => set({ externalUrl: event.target.value })}
-        placeholder="https://"
-        mono
-        error={shown?.field === 'url' ? shown.message : undefined}
-        data-testid="task-url-input"
-      />
-      {task?.externalUrl !== undefined && form.externalUrl.trim() === task.externalUrl && (
-        <div className="task-dialog-url">
-          <span className="task-dialog-url-text" data-testid="task-url-text">
-            {task.externalUrl}
-          </span>
-          {canOpenUrl ? (
-            <Button size="sm" onClick={() => onOpenUrl(task.externalUrl as string)} data-testid="task-url-open">
-              Open in a browser tab
-            </Button>
-          ) : (
-            <Hint>Move the task into a folder to open its address in a tab.</Hint>
-          )}
-        </div>
-      )}
-      {task !== undefined && (
-        <Field label="State">
-          {(control) => <Select {...control} value={form.state} onValueChange={(value) => set({ state: value as TaskForm['state'] })} options={ALL_STATES.map((state) => ({ value: state, label: STATE_LABELS[state] }))} data-testid="task-state-input" />}
-        </Field>
-      )}
-      {task !== undefined && <TaskNoteLinks task={task} />}
-      {failure !== undefined && (
-        <Notice tone="danger" data-testid="task-error">
-          {failure}
-        </Notice>
-      )}
+      <fieldset disabled={saving} style={{ display: 'contents' }}>
+        <TextField label="Title" value={form.title} onChange={(event) => set({ title: event.target.value })} error={shown?.field === 'title' ? shown.message : undefined} data-autofocus data-testid="task-title-input" />
+        <TextArea label="Notes" rows={4} value={form.notes} onChange={(event) => set({ notes: event.target.value })} data-testid="task-notes-input" />
+        <TextField
+          label="Due"
+          type="datetime-local"
+          value={form.due}
+          onChange={(event) => set({ due: event.target.value })}
+          help="A due time gives the task a reminder in your inbox. Leave it empty for none."
+          error={shown?.field === 'due' ? shown.message : undefined}
+          data-testid="task-due-input"
+        />
+        <TextField
+          label="Web address"
+          value={form.externalUrl}
+          onChange={(event) => set({ externalUrl: event.target.value })}
+          placeholder="https://"
+          mono
+          error={shown?.field === 'url' ? shown.message : undefined}
+          data-testid="task-url-input"
+        />
+        {task?.externalUrl !== undefined && form.externalUrl.trim() === task.externalUrl && (
+          <div className="task-dialog-url">
+            <span className="task-dialog-url-text" data-testid="task-url-text">
+              {task.externalUrl}
+            </span>
+            {canOpenUrl ? (
+              <Button size="sm" onClick={() => onOpenUrl(task.externalUrl as string)} data-testid="task-url-open">
+                Open in a browser tab
+              </Button>
+            ) : (
+              <Hint>Move the task into a folder to open its address in a tab.</Hint>
+            )}
+          </div>
+        )}
+        {task !== undefined && (
+          <Field label="State">
+            {(control) => <Select {...control} value={form.state} onValueChange={(value) => set({ state: value as TaskForm['state'] })} options={ALL_STATES.map((state) => ({ value: state, label: STATE_LABELS[state] }))} data-testid="task-state-input" />}
+          </Field>
+        )}
+        {task !== undefined && <TaskNoteLinks task={task} />}
+        {failure !== undefined && (
+          <Notice tone="danger" data-testid="task-error">
+            {failure}
+          </Notice>
+        )}
+      </fieldset>
     </Dialog>
   );
 }
