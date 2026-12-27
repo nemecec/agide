@@ -41,6 +41,54 @@ describe('parseRaw', () => {
 });
 
 describe('parseDiff', () => {
+  it.each([
+    ['a cut replacement', '@@ -1 +1 @@', ['-old']],
+    ['a cut context', '@@ -1,3 +1,3 @@', [' keep', '-old', '+new']],
+    ['too many old lines', '@@ -1 +1,2 @@', ['-old', '-extra', '+new', '+next']],
+    ['too many new lines', '@@ -1,2 +1 @@', ['+new', '+extra', '-old', '-next']],
+    ['an invalid hunk header', '@@ -one +1 @@', ['-old', '+new']],
+  ])('refuses %s instead of showing an incomplete change', (_label, header, lines) => {
+    expect(
+      () => parseDiff(raw(modified('x.txt')), patch(block('a/x.txt b/x.txt', [], [hunk(header, ...lines)]))),
+      'a hunk must have a valid header and exactly its declared old and new lines',
+    ).toThrow(expect.objectContaining({ kind: 'malformed' }));
+  });
+
+  it('reads a hunk whose heading holds a carriage return', () => {
+    const result = parseDiff(raw(modified('x.txt')), patch(block('a/x.txt b/x.txt', [], [hunk('@@ -9 +9 @@ first\rsecond', '-nine', '+NINE')])));
+    expect(result.hunks.map(({ section, body }) => [section, body]), 'the heading and the change').toEqual([['first\rsecond', '-nine\n+NINE']]);
+  });
+
+  it('reads an empty context line that has no space, and the lines after it', () => {
+    const change = (blank: string) => parseDiff(raw(modified('x.txt')), patch(block('a/x.txt b/x.txt', [], [hunk('@@ -1,3 +1,3 @@', '-one', '+ONE', blank, '-two', '+TWO'), hunk('@@ -9 +9 @@', '-nine', '+NINE')])));
+    expect(change('').hunks.map(({ body }) => body), 'every line of both hunks').toEqual(['-one\n+ONE\n \n-two\n+TWO', '-nine\n+NINE']);
+    expect(change(''), 'the same change as with the space').toEqual(change(' '));
+  });
+
+  it('refuses a cut hunk before the next file header', () => {
+    expect(
+      () => parseDiff(raw(modified('x.txt'), modified('y.txt')), patch(
+        block('a/x.txt b/x.txt', [], [hunk('@@ -1 +1 @@', '-old')]),
+        block('a/y.txt b/y.txt', [], [hunk('@@ -1 +1 @@', '-before', '+after')]),
+      )),
+      'the following file cannot make an incomplete hunk valid',
+    ).toThrow(expect.objectContaining({ kind: 'malformed' }));
+  });
+
+  it('keeps zero-count insertions and deletions, CRLF content and quoted rename names', () => {
+    const result = parseDiff(
+      raw({ meta: `:100644 100755 ${OLD} ${NEW} R090`, paths: ['old name', 'new name'] }),
+      patch(block('"a/old name" "b/new name"', ['old mode 100644', 'new mode 100755', 'rename from old name', 'rename to new name'], [
+        hunk('@@ -0,0 +1 @@', '+first\r'),
+        hunk('@@ -5 +5,0 @@', '-last\r', '\\ No newline at end of file'),
+      ])),
+    );
+    expect(result.files[0], 'raw names and modes describe the renamed executable').toMatchObject({ oldPath: 'old name', newPath: 'new name', oldMode: '100644', newMode: '100755', similarity: 90, added: 1, removed: 1 });
+    expect(result.hunks.map(({ oldLines, newLines, body }) => [oldLines, newLines, body]), 'empty sides stay empty and carriage returns remain content').toEqual([
+      [0, 1, '+first\r'], [1, 0, '-last\r\n\\ No newline at end of file'],
+    ]);
+  });
+
   it('follows the hunk counts, so lines that look like headers stay content', () => {
     const body = [' ok', '+diff --git a/fake b/fake', '+@@ -1,1 +1,1 @@', '+++ b/phantom', '-old'];
     const result = parseDiff(raw(modified('x.txt')), patch(block('a/x.txt b/x.txt', ['index 1..2 100644', '--- a/x.txt', '+++ b/x.txt'], [hunk('@@ -1,2 +1,4 @@', ...body)])));

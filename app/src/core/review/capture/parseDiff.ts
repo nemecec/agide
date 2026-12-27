@@ -116,7 +116,7 @@ interface BlockHunk {
   readonly lines: string[];
 }
 
-const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: ?(.*))?$/;
+const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: ?([^]*))?$/;
 
 /** Walks the unified diff and returns one block per `diff --git` header, in order. Stops after `maxBlocks`. */
 function readBlocks(patch: string, maxBlocks: number, deadline: number, clock: () => number): Block[] {
@@ -150,7 +150,7 @@ function readBlocks(patch: string, maxBlocks: number, deadline: number, clock: (
     const hunks: BlockHunk[] = [];
     while (i < lines.length && lines[i]!.startsWith('@@ ')) {
       const header = HUNK_HEADER.exec(lines[i]!);
-      if (header === null) break;
+      if (header === null) throw new DiffParseError('a hunk header does not parse', 'malformed');
       const oldLines = header[2] === undefined ? 1 : Number(header[2]);
       const newLines = header[4] === undefined ? 1 : Number(header[4]);
       const hunk: BlockHunk = { oldStart: Number(header[1]), oldLines, newStart: Number(header[3]), newLines, section: header[5] === undefined || header[5] === '' ? null : header[5], lines: [] };
@@ -169,15 +169,18 @@ function readBlocks(patch: string, maxBlocks: number, deadline: number, clock: (
         } else if (mark === '-') {
           oldLeft--;
           hunk.lines.push(line);
-        } else if (mark === ' ') {
+        } else if (mark === ' ' || (line === '' && i < lines.length - 1)) {
+          // Git leaves the space of an empty context line out when `diff.suppressBlankEmpty` is set, also by the repository itself.
+          // The empty text after the last line break is no line.
           oldLeft--;
           newLeft--;
-          hunk.lines.push(line);
+          hunk.lines.push(line === '' ? ' ' : line);
         } else {
           break;
         }
         i++;
       }
+      if (oldLeft !== 0 || newLeft !== 0) throw new DiffParseError('a hunk body does not match its line counts', 'malformed');
       hunks.push(hunk);
     }
     blocks.push({ marker, binary, hunks });

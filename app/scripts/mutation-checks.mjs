@@ -12263,6 +12263,12 @@ mutations.push(
   {"name": "usage: replacement exit cost retains a stale startup boundary", "file": "src/core/usage/SessionWatcher.ts", "from": "    if (path === this.transcriptPath) this.exitOffset = 0;", "to": "", "tests": ["src/core/usage/SessionWatcher.test.ts"]},
   {"name": "usage: the checkpoint takes the room of the longest line", "file": "src/core/usage/SessionWatcher.ts", "from": "CHECKPOINT_BYTES + MAX_LINE_BYTES + 1", "to": "MAX_LINE_BYTES + 1", "tests": ["src/core/usage/SessionWatcher.test.ts"]},
   {"name": "usage: a comparison that takes a whole pass ends the last reads", "file": "src/core/usage/SessionWatcher.ts", "from": "    this.bytesRead += before - budget.remaining;\n    if (read.status !== 'ok') return [];", "to": "    if (read.status !== 'ok') return [];\n    this.bytesRead += before - budget.remaining;", "tests": ["src/core/usage/SessionWatcher.test.ts"]},
+  {"name": "rules: incomplete hunk bodies are accepted", "file": "src/core/review/capture/parseDiff.ts", "from": "      if (oldLeft !== 0 || newLeft !== 0) throw new DiffParseError('a hunk body does not match its line counts', 'malformed');\n", "to": "", "tests": ["src/core/review/capture/parseDiff.test.ts"]},
+  {"name": "rules: malformed hunk headers are accepted", "file": "src/core/review/capture/parseDiff.ts", "from": "if (header === null) throw new DiffParseError('a hunk header does not parse', 'malformed');", "to": "if (header === null) break;", "tests": ["src/core/review/capture/parseDiff.test.ts"]},
+  {"name": "rules: an empty context line without a space ends the hunk", "file": "src/core/review/capture/parseDiff.ts", "from": "mark === ' ' || (line === '' && i < lines.length - 1)", "to": "mark === ' '", "tests": ["src/core/review/capture/parseDiff.test.ts"]},
+  {"name": "rules: an empty context line reaches the review without its mark", "file": "src/core/review/capture/parseDiff.ts", "from": "line === '' ? ' ' : line", "to": "line", "tests": ["src/core/review/capture/parseDiff.test.ts"]},
+  {"name": "rules: the end of a cut diff counts as a context line", "file": "src/core/review/capture/parseDiff.ts", "from": "(line === '' && i < lines.length - 1)", "to": "line === ''", "tests": ["src/core/review/capture/parseDiff.test.ts"]},
+  {"name": "rules: a carriage return in the heading of a hunk refuses the change", "file": "src/core/review/capture/parseDiff.ts", "from": "@@(?: ?([^]*))?$/;", "to": "@@(?: ?(.*))?$/;", "tests": ["src/core/review/capture/parseDiff.test.ts"]},
 );
 
 const filter = process.argv[2];
