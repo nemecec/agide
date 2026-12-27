@@ -1,4 +1,5 @@
 import { basename, dirname, join, normalize, resolve } from 'node:path';
+import type { ReadJsonOptions } from './claudeJson';
 import type { FsKind } from './fsPort';
 import { parseOwnedJson } from './ownedJson';
 import type { ClaudeFs } from './types';
@@ -124,7 +125,7 @@ export class MemoryClaudeFs implements ClaudeFs {
     if (stat?.kind !== 'file' || stat.uid !== this.currentUid) return undefined;
     return Buffer.from(this.nodes.get(path)!.data!.subarray(offset, offset + length));
   }
-  readJsonObjectNoFollow(path: string, cap: number) { return parseOwnedJson(this, path, cap); }
+  readJsonObjectNoFollow(path: string, cap: number, options?: ReadJsonOptions) { return parseOwnedJson(this, path, cap, options); }
 
   private copy(from: string, to: string, cap: number, replace: boolean): void {
     const target = this.lstatFull(to);

@@ -43,6 +43,18 @@ describe('login trust entries', () => {
   });
 });
 
+it('reads the trusted folders of a file with a malformed byte and trusts no path that holds one', () => {
+  const folder = join(root, 'caf\uFFFD');
+  const other = join(root, 'plain');
+  mkdirSync(folder);
+  mkdirSync(other);
+  const file = join(root, 'claude.json');
+  const trusted = '{"hasTrustDialogAccepted":true}';
+  writeFileSync(file, Buffer.concat([Buffer.from(`{"tip":"`), Buffer.from([0xff]), Buffer.from(`","projects":{${JSON.stringify(other)}:${trusted},"${root}/caf`), Buffer.from([0xe9]), Buffer.from(`":${trusted}}}`)]));
+  expect(isFolderTrusted(other, file), 'an intact path').toBe(true);
+  expect(isFolderTrusted(folder, file), 'a path that only looks the same').toBe(false);
+});
+
 it('refuses linked, oversized and directory trust files', () => {
   const file = config(root);
   const link = join(root, 'linked.json');

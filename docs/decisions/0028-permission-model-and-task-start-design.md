@@ -253,7 +253,7 @@ Worktree steps, run by the app with `execFile`, the profile's git configuration 
 The app creates the directory of every task, so the dialog is expected: a fresh `~/Agide/<folder id>` has no trusted ancestor unless the user trusted `~/Agide`, and a new worktree is its own git root, which bounds the ancestor walk (P24).
 
 - The profile setting `trustAppCreatedFolders` (setup pane, asked once with Yes proposed) lets the app answer for directories it created in this start. It never answers for a directory the user picked.
-- Before launch the app reads the login's `.claude.json` (read only) for a trust entry of the directory or an allowed ancestor and skips detection when one exists.
+- Before launch the app reads the login's `.claude.json` (read only) for a trust entry of the directory or an allowed ancestor and skips detection when one exists. A malformed byte in the file reads as U+FFFD, and a path that holds U+FFFD is never trusted.
 - After launch, while no `SessionStart` has arrived, the session service watches the PTY output with spaces removed for `Quicksafetycheck`. On a match it reads the latest screen frame, sends Down, waits for a frame that highlights `Yes, I trust this folder`, then sends Enter, and expects `SessionStart` within 3 s. A frame that still highlights `No, exit` gets no Enter (0024: the selection moved back once). Any mismatch stops the automation and shows "Claude asks whether to trust this folder; answer in the terminal" on the session and as an `input` item.
 - With the setting off, the same banner and item appear and the user answers in the terminal.
 - `CLAUDE_CODE_SANDBOXED=1` is not used: it is undocumented and P24 read in the binary that it skips more than the dialog. A probe of its other effects can reopen this.

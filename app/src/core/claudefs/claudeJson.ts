@@ -28,6 +28,14 @@ export function claudeJsonPath(fs: CopyFs, home: string, folder: string, options
 
 export type ReadJson = { readonly kind: 'missing' } | { readonly kind: 'unreadable' } | { readonly kind: 'ok'; readonly value: Json };
 
+export interface ReadJsonOptions {
+  /**
+   * A malformed byte reads as U+FFFD. Without this the file is unreadable. Only for a caller that writes nothing back
+   * and does not use a value that holds U+FFFD.
+   */
+  readonly replaceMalformed?: boolean;
+}
+
 /** Reads and parses a JSON object file within the size limit. */
 export function readJsonObject(fs: CopyFs, path: string, maxBytes: number): ReadJson {
   const info = fs.stat(path);
@@ -44,7 +52,7 @@ export function readJsonObject(fs: CopyFs, path: string, maxBytes: number): Read
 }
 
 /** Reads the profile's own file through its resolved configuration directory. */
-export function readOwnJsonObject(path: string, maxBytes: number): ReadJson {
+export function readOwnJsonObject(path: string, maxBytes: number, options: ReadJsonOptions = {}): ReadJson {
   let directory;
   try {
     directory = openDirectory(realpathSync(dirname(path)));
@@ -52,7 +60,7 @@ export function readOwnJsonObject(path: string, maxBytes: number): ReadJson {
     try { lstatSync(child); } catch (error) {
       return { kind: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable' };
     }
-    const text = readOwnRegularFile(child, { maxBytes });
+    const text = readOwnRegularFile(child, { maxBytes, replaceMalformed: options.replaceMalformed === true });
     if (text === undefined) return { kind: 'unreadable' };
     const value: unknown = JSON.parse(text);
     return isObject(value) ? { kind: 'ok', value } : { kind: 'unreadable' };

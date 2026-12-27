@@ -158,7 +158,7 @@ export function createNodeClaudeFs(uid: () => number): ClaudeFs {
         return undefined;
       }
     },
-    readJsonObjectNoFollow(path, maxBytes) { return parseOwnedJson(this, path, maxBytes); },
+    readJsonObjectNoFollow(path, maxBytes, options) { return parseOwnedJson(this, path, maxBytes, options); },
     copyExclusive: (from, to, cap) => copy(from, to, cap, uid(), false),
     replaceExclusive: (from, to, cap) => copy(from, to, cap, uid(), true),
   };

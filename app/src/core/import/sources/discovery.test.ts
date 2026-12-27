@@ -94,6 +94,22 @@ describe('source discovery', () => {
     expect((await read())[0]?.account).toBeUndefined();
   });
 
+  it('shows the account of a file with a malformed byte in another value', async () => {
+    const f = fixture();
+    f.transcript(f.cli, []);
+    const file = join(f.home, '.claude.json');
+    const store = createImportPlacesStore(f.deps);
+    const finder = createSourceFinder(f.deps);
+    const accountIn = async (value: object) => {
+      f.fs.writeReplace(file, Buffer.from(JSON.stringify(value).replace('BROKEN', '\xff'), 'latin1'), 0o600);
+      return (await finder.find(store.list(), signal))[0]?.account;
+    };
+    f.put(file, '{}');
+    expect(await accountIn({ tip: 'BROKEN', oauthAccount: f.account }), 'a value that is not used').toEqual({ email: f.email, organization: 'group', accountUuid: f.accountUuid });
+    expect(await accountIn({ oauthAccount: { ...f.account, emailAddress: `BROKEN${f.email}` } }), 'the e-mail').toBeUndefined();
+    expect(await accountIn({ oauthAccount: { ...f.account, organizationName: 'BROKEN' } }), 'the organisation').toBeUndefined();
+  });
+
   it('stops consuming a large parent at the entry budget', async () => {
     const f = fixture();
     for (let i = 0; i < PARENT_ENTRIES; i++) f.put(join(f.swap, String(i)), '');

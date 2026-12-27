@@ -36,6 +36,8 @@ export function writeFileAtomic(path: string, content: string): void {
 
 export interface ReadLimits {
   readonly maxBytes: number;
+  /** A malformed byte reads as U+FFFD. Without this the file is unreadable. */
+  readonly replaceMalformed?: boolean;
 }
 
 function readOwnRegularBytes(path: string, maxBytes: number): Buffer | undefined {
@@ -61,7 +63,7 @@ export function readOwnRegularFile(path: string, limits: ReadLimits & { reportIn
   }
   if (bytes === undefined) return undefined;
   try {
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    return new TextDecoder('utf-8', { fatal: limits.replaceMalformed !== true, ignoreBOM: true }).decode(bytes);
   } catch {
     return limits.reportInvalidEncoding ? null : undefined;
   }

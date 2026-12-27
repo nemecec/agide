@@ -41,6 +41,13 @@ it('opens a simulated special file without waiting and refuses its descriptor', 
   expect((await readProjectFacts(root, [])).gradleDistribution).toBeUndefined();
 });
 
+it('refuses its own file with a malformed byte unless the caller accepts a replacement', () => {
+  const path = join(fs.realpathSync(tempDir('own-json-malformed')), '.claude.json');
+  fs.writeFileSync(path, Buffer.from('{"a":"\xff"}', 'latin1'));
+  expect(readOwnJsonObject(path, 1024), 'a file that is written back').toEqual({ kind: 'unreadable' });
+  expect(readOwnJsonObject(path, 1024, { replaceMalformed: true }), 'a file that is only read').toEqual({ kind: 'ok', value: { a: '\uFFFD' } });
+});
+
 it.each(['profile', 'Library/Mobile Documents/profile', 'network/profile'])('reads owned profile JSON in %s with hard links', (folder) => {
   const root = fs.realpathSync(tempDir('own-json-location'));
   const directory = join(root, folder);

@@ -39,6 +39,14 @@ export function describeClaudeFsContract(name: string, make: () => Rig): void {
       expect(fs.lstatFull(p)!.mode & 0o777).toBe(0o600);
     });
 
+    it('reads a malformed byte only for a caller that asks for it', () => {
+      const { fs, root } = make();
+      const path = join(root, 'account.json');
+      fs.writeNew(path, Buffer.from('{"a":"x\xff","b":1}', 'latin1'), 0o600);
+      expect(fs.readJsonObjectNoFollow(path, 100), 'without the option').toEqual({ kind: 'unreadable' });
+      expect(fs.readJsonObjectNoFollow(path, 100, { replaceMalformed: true }), 'with it').toEqual({ kind: 'ok', value: { a: 'x\uFFFD', b: 1 } });
+    });
+
     it('refuses JSON that is not an object', () => {
       const { fs, root } = make();
       const path = join(root, 'account.json');

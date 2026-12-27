@@ -11,10 +11,11 @@ export function claudeJsonPath(env: NodeJS.ProcessEnv): string {
 
 function trustedProjects(file: string): ReadonlySet<string> {
   try {
-    const read = readOwnJsonObject(file, CLAUDE_JSON_MAX_BYTES);
+    const read = readOwnJsonObject(file, CLAUDE_JSON_MAX_BYTES, { replaceMalformed: true });
     if (read.kind !== 'ok') return new Set();
     const parsed = read.value as { projects?: Record<string, { hasTrustDialogAccepted?: unknown }> };
-    return new Set(Object.entries(parsed.projects ?? {}).filter(([, entry]) => entry.hasTrustDialogAccepted === true).map(([path]) => path));
+    // A path with U+FFFD can stand for a malformed one, which names another folder.
+    return new Set(Object.entries(parsed.projects ?? {}).filter(([path, entry]) => entry.hasTrustDialogAccepted === true && !path.includes('\uFFFD')).map(([path]) => path));
   } catch {
     return new Set();
   }

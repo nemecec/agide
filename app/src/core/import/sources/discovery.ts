@@ -8,13 +8,15 @@ import { largerFile, transcriptFile, type FileEntry } from './transcriptFile';
 import type { SourceHandlerDeps } from './types';
 
 const uuid = z.string().uuid();
+/** Without U+FFFD, which can stand for a malformed byte of the file. */
+const intact = z.string().max(4096).refine((text) => !text.includes('\uFFFD'));
 const accountFields = z.object({
-  emailAddress: z.string().min(1).max(4096), organizationName: z.string().max(4096).optional(), accountUuid: uuid,
+  emailAddress: intact.min(1), organizationName: intact.optional(), accountUuid: uuid,
 });
 
 function sourceLogin(fs: ClaudeFs, home: string, folder: string): Pick<ImportSource, 'account' | 'accountNote'> {
   const path = claudeJsonPath(fs, fs.realpath(home) ?? home, folder, { noFollow: true });
-  const json = fs.readJsonObjectNoFollow(path, CLAUDE_JSON_MAX_BYTES);
+  const json = fs.readJsonObjectNoFollow(path, CLAUDE_JSON_MAX_BYTES, { replaceMalformed: true });
   if (json.kind === 'link') return { accountNote: 'link' };
   if (json.kind !== 'ok') return {};
   const parsed = accountFields.safeParse(json.value['oauthAccount']);
