@@ -276,6 +276,7 @@ describe('configuration reasons', () => {
     ['a requirements file', touch('requirements-dev.txt'), true],
     ['a dependency in package.json', one({ path: 'package.json', bodies: [' {\n   "devDependencies": {\n+    "vitest": "5.1.0",\n   }'] }), true],
     ['a dependency line in package.json without the block', one({ path: 'package.json', bodies: ['+    "left-pad": "^1.3.0",'] }), true],
+    ['a nested dependency override', one({ path: 'package.json', bodies: ['   "overrides": {\n     "parent": {\n-      "child": "1.0.0"\n+      "child": "2.0.0"\n     }\n   }'] }), true],
     ['the name in package.json', one({ path: 'package.json', bodies: ['-  "name": "old",\n+  "name": "new",'] }), false],
     ['a source file', touch('src/a.ts'), false],
   ]);

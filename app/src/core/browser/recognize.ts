@@ -42,7 +42,7 @@ function decodeSegment(segment: string): string {
 }
 
 function jira(url: URL, segments: readonly string[]): ServiceObject | undefined {
-  const site = url.hostname.toLowerCase();
+  const site = url.hostname.toLowerCase().replace(/\.$/, '');
   if (segments[0] === 'browse' && segments.length === 2 && JIRA_KEY.test(segments[1] ?? '')) return { service: 'jira', kind: 'issue', id: segments[1] ?? '', site };
   const selected = url.searchParams.get('selectedIssue');
   if (selected !== null && JIRA_KEY.test(selected)) return { service: 'jira', kind: 'issue', id: selected, site };
@@ -66,7 +66,7 @@ const SLACK_ID = /^[A-Z][A-Z0-9]{6,}$/;
 
 /** Slack patterns of the survey, unverified against real URLs. */
 function slack(url: URL, segments: readonly string[]): ServiceObject | undefined {
-  const host = url.hostname.toLowerCase();
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
   if (host === 'app.slack.com' && segments[0] === 'client' && SLACK_ID.test(segments[1] ?? '') && SLACK_ID.test(segments[2] ?? '')) {
     const [, team, channel, marker, threadRef] = segments;
     if (marker === 'thread' && threadRef !== undefined) {

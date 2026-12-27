@@ -117,7 +117,7 @@ export function packageJsonChange(hunkBodies: readonly string[]): PackageJsonCha
       if (entry === null) continue;
       const section = stack.at(-1)?.name;
       if (section === 'scripts') scripts = true;
-      else if (section !== undefined && DEPENDENCY_SECTIONS.has(section)) dependencies = true;
+      else if (stack.some((parent) => DEPENDENCY_SECTIONS.has(parent.name))) dependencies = true;
       else if (section === undefined && !TOP_LEVEL_FIELDS.has(entry[2]!)) {
         // The hunk does not show which block the entry is in, so it may be either.
         scripts = true;

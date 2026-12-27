@@ -26,3 +26,13 @@ describe('Slack and Notion recognizer', () => {
     expect(recognize(url), url).toBeUndefined();
   });
 });
+
+describe('service links with a DNS root dot', () => {
+  it.each([
+    ['https://app.slack.com./client/T0123ABC/C0456DEF', { service: 'slack', kind: 'channel', id: 'C0456DEF', site: 'T0123ABC' }],
+    ['https://acme.slack.com./archives/C0456DEF/p1731840000000100', { service: 'slack', kind: 'message', id: 'C0456DEF/1731840000.000100', site: 'acme.slack.com' }],
+    ['https://acme.atlassian.net./browse/APP-12', { service: 'jira', kind: 'issue', id: 'APP-12', site: 'acme.atlassian.net' }],
+  ])('keeps the object identity for %s', (url, expected) => {
+    expect(recognize(url), 'the DNS root dot does not change the service object').toEqual(expected);
+  });
+});

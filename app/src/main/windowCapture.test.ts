@@ -205,6 +205,16 @@ describe('captureAppWindow', () => {
     expect([...(seen[0] ?? [])].sort(), 'leaves of the masked pane').toEqual(['leaf-tree-a', 'leaf-tree-b']);
   });
 
+  it('removes pane masks and overlays when taking the pixels fails', async () => {
+    const scene = fakeElectron(() => { throw new Error('capture failed'); });
+    const module = await load();
+    module.setCaptureOverlay(async () => ({ apply: 'overlay-apply', remove: 'overlay-remove' }));
+    await expect(module.captureAppWindow({ masked: () => ['main'], inScope: () => true }), 'capture failure reaches the caller').rejects.toThrow('capture failed');
+    expect(masked(), 'failed captures leave panes visible to the user').toEqual([]);
+    expect(scopedFilled(), 'failed captures restore the unread badge').toEqual([]);
+    expect(scene.overlay.removed, 'failed captures remove their overlay').toBe(1);
+  });
+
   it('fails with a message when the app has no window', async () => {
     vi.doMock('electron', () => ({ BrowserWindow: { getAllWindows: () => [] } }));
     const module = await load();
