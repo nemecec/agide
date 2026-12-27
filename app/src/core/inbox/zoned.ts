@@ -8,6 +8,9 @@ export interface Wall {
   readonly mi: number;
 }
 
+/** The end of the year 9999. The ISO text of a later instant has a sign and six digits, which do not sort with the rest. */
+export const LAST_INSTANT = Date.UTC(9999, 11, 31, 23, 59, 59, 999);
+
 const formats = new Map<string, Intl.DateTimeFormat>();
 function formatFor(tzid: string): Intl.DateTimeFormat {
   let format = formats.get(tzid);

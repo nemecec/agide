@@ -90,6 +90,7 @@ describe('checkForm', () => {
     expect(failure({ tzid: 'Mars/Olympus' })?.field, 'zone').toBe('zone');
     expect(failure({ start: '' })?.field, 'empty start').toBe('start');
     expect(failure({ start: '2026-11-10T09:00' }), 'one-off in the past').toEqual({ field: 'start', message: 'The start is in the past' });
+    expect(failure({ start: '9999-12-31T23:30', tzid: 'America/New_York' }), 'the year 10000 in UTC').toEqual({ field: 'start', message: 'The start is after the year 9999' });
     expect(failure({ preset: 'custom', custom: 'FREQ=DAILY;COUNT=1', start: '2026-11-10T09:00' }), 'rule that ended').toEqual({ field: 'rule', message: 'The rule has no occurrence from now on' });
   });
 });

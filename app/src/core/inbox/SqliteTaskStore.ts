@@ -8,7 +8,7 @@ import { bareRule, occurrences, parseRRule, parseStoredRRule, type RuleSpec } fr
 import { TaskError, type NewReminder, type NewTask, type ReminderPatch, type TaskPatch, type TaskService } from './taskService';
 import { cleanLine, cleanText, cutAtCharacter } from './text';
 import type { Schedule, Task, TaskState } from './types';
-import { formatWall, isValidZone, parseWall, utcToWall } from './zoned';
+import { formatWall, isValidZone, LAST_INSTANT, parseWall, utcToWall } from './zoned';
 
 interface TaskRow {
   id: string;
@@ -125,7 +125,8 @@ export function nextOccurrenceAfter(schedule: Pick<Schedule, 'dtstart' | 'tzid' 
   return undefined;
 }
 
-const noOccurrence = (rule: RuleSpec | undefined): string => (rule ? 'the rule has no occurrence from now on' : 'the reminder time is in the past');
+const noOccurrence = (rule: RuleSpec | undefined, dtstart: string): string =>
+  rule ? 'the rule has no occurrence from now on' : `the reminder time is ${dtstart.startsWith('9999') ? 'after the year 9999' : 'in the past'}`;
 
 /** Tasks and schedules in the app database. Reminders created here fire through the `Scheduler`. */
 export class SqliteTaskStore implements TaskService {
@@ -153,26 +154,28 @@ export class SqliteTaskStore implements TaskService {
     const time = this.now().toISOString();
     const position = (this.db.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS p FROM tasks WHERE folder_id IS ?').get(input.folderId) as { p: number }).p;
     const id = this.newId();
-    this.db
-      .prepare(
-        `INSERT INTO tasks (id, folder_id, link_node_id, title, notes, owner, owner_session_id, external_url, due_at, position, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        id,
-        input.folderId,
-        input.linkNodeId ?? null,
-        title,
-        input.notes === undefined ? null : cleanText(input.notes),
-        owner.kind,
-        owner.kind === 'agent' ? owner.sessionId : null,
-        input.externalUrl ?? null,
-        this.instant(input.dueAt),
-        position,
-        time,
-        time,
-      );
-    if (input.dueAt !== undefined) this.attachReminder(this.requireTask(id));
+    this.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO tasks (id, folder_id, link_node_id, title, notes, owner, owner_session_id, external_url, due_at, position, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          input.folderId,
+          input.linkNodeId ?? null,
+          title,
+          input.notes === undefined ? null : cleanText(input.notes),
+          owner.kind,
+          owner.kind === 'agent' ? owner.sessionId : null,
+          input.externalUrl ?? null,
+          this.instant(input.dueAt),
+          position,
+          time,
+          time,
+        );
+      if (input.dueAt !== undefined) this.attachReminder(this.requireTask(id));
+    });
     return this.requireTask(id);
   }
 
@@ -203,14 +206,7 @@ export class SqliteTaskStore implements TaskService {
     const state = patch.state ?? task.state;
     const finished = state === 'done' || state === 'cancelled';
     const dueAt = patch.dueAt === undefined ? (task.dueAt ?? null) : this.instant(patch.dueAt ?? undefined);
-    this.db.exec('BEGIN');
-    try {
-      this.writeTask(task, patch, state, finished, dueAt, time);
-      this.db.exec('COMMIT');
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+    this.transaction(() => this.writeTask(task, patch, state, finished, dueAt, time));
     return this.requireTask(id);
   }
 
@@ -249,7 +245,7 @@ export class SqliteTaskStore implements TaskService {
     const rule = this.timing(input.dtstart, tzid, input.rrule);
     const draft = { dtstart: input.dtstart, tzid, ...(input.rrule === undefined ? {} : { rrule: input.rrule }) };
     const next = nextOccurrenceAfter(draft, this.now().getTime() - 1);
-    if (next === undefined) throw new TaskError('invalid', noOccurrence(rule));
+    if (next === undefined) throw new TaskError('invalid', noOccurrence(rule, input.dtstart));
     return this.insertSchedule({ ...input, title, tzid, nextDueAt: new Date(next).toISOString(), taskId: undefined });
   }
 
@@ -285,17 +281,12 @@ export class SqliteTaskStore implements TaskService {
     if (before && before.folderId !== target) throw new TaskError('invalid', `task ${before.id} is not in the folder the task moves to`);
     const order = this.folderTaskIds(target).filter((other) => other !== id);
     order.splice(before ? order.indexOf(before.id) : order.length, 0, id);
-    this.db.exec('BEGIN');
-    try {
+    this.transaction(() => {
       this.db.prepare('UPDATE tasks SET folder_id = ?, updated_at = ? WHERE id = ?').run(target, this.now().toISOString(), id);
       this.db.prepare('UPDATE schedules SET folder_id = ? WHERE task_id = ?').run(target, id);
       this.writePositions(order);
       if (target !== task.folderId) this.writePositions(this.folderTaskIds(task.folderId));
-      this.db.exec('COMMIT');
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+    });
     return this.requireTask(id);
   }
 
@@ -312,7 +303,7 @@ export class SqliteTaskStore implements TaskService {
     let next = schedule.nextDueAt ?? null;
     if (dtstart !== schedule.dtstart || tzid !== schedule.tzid || rrule !== schedule.rrule) {
       const found = nextOccurrenceAfter({ dtstart, tzid, ...(rrule === undefined ? {} : { rrule }) }, this.now().getTime() - 1);
-      if (found === undefined && schedule.enabled) throw new TaskError('invalid', noOccurrence(rule));
+      if (found === undefined && schedule.enabled) throw new TaskError('invalid', noOccurrence(rule, dtstart));
       next = found === undefined ? null : new Date(found).toISOString();
     }
     this.db
@@ -352,6 +343,18 @@ export class SqliteTaskStore implements TaskService {
     return undefined;
   }
 
+  /** Runs the work in one transaction. On a full disk or a read error SQLite ends it itself, and the caller gets that error. */
+  private transaction(work: () => void): void {
+    this.db.exec('BEGIN');
+    try {
+      work();
+      this.db.exec('COMMIT');
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   private readTask(row: TaskRow): Task | undefined {
     const task = toTask(row);
     if (task === undefined) this.damagedTasks.name(row.id);
@@ -370,7 +373,8 @@ export class SqliteTaskStore implements TaskService {
 
   private attachReminder(task: Task): void {
     if (task.dueAt === undefined) return;
-    if (Date.parse(task.dueAt) < this.now().getTime()) return;
+    // Older versions stored due times after the year 9999, which no reminder can have.
+    if (Date.parse(task.dueAt) < this.now().getTime() || Date.parse(task.dueAt) > LAST_INSTANT) return;
     const due = Math.floor(Date.parse(task.dueAt) / 60_000) * 60_000;
     this.insertSchedule({
       folderId: task.folderId,
@@ -439,7 +443,10 @@ export class SqliteTaskStore implements TaskService {
   private instant(value: string | undefined): string | null {
     if (value === undefined) return null;
     if (Number.isNaN(Date.parse(value))) throw new TaskError('invalid', `${value} is not a date`);
-    return new Date(value).toISOString();
+    const iso = new Date(value).toISOString();
+    // Other years get a sign and six digits, which neither sort with the rest nor make a wall time.
+    if (!/^\d{4}-/.test(iso)) throw new TaskError('invalid', `${value} is not a date of the years 0 to 9999`);
+    return iso;
   }
 
   private requireNodes(...ids: (NodeId | null | undefined)[]): void {

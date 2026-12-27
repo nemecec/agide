@@ -11067,6 +11067,13 @@ mutations.push(
   {"name":"inbox: the reminders of an earlier window count against the limit","file":"src/core/inbox/InboxNotifier.ts","from":"this.reminders = this.reminders.filter(inWindow);","to":"","tests":["src/core/inbox/InboxNotifier.test.ts"]},
   {"name":"inbox: the limit of the reminders holds for the items of sessions","file":"src/core/inbox/InboxNotifier.ts","from":"      if (item.source === 'scheduler') {\n","to":"      if (true) {\n","tests":["src/core/inbox/InboxNotifier.test.ts"]},
   {"name":"inbox: a clock that goes back silences the notifications","file":"src/core/inbox/InboxNotifier.ts","from":"at <= now && now - at <","to":"now - at <","tests":["src/core/inbox/InboxNotifier.test.ts"]},
+  {"name":"inbox: a due time after the year 9999 is stored","file":"src/core/inbox/SqliteTaskStore.ts","from":"if (!/^\\d{4}-/.test(iso))","to":"if (false)","tests":["src/core/inbox/SqliteTaskStore.test.ts"]},
+  {"name":"inbox: a reminder after the year 9999 is stored","file":"src/core/inbox/rrule.ts","from":"if (instant <= LAST_INSTANT) yield instant;","to":"yield instant;","tests":["src/core/inbox/SqliteTaskStore.test.ts"]},
+  {"name":"inbox: a repeat goes on after the year 9999","file":"src/core/inbox/rrule.ts","from":"instant > (rule.until ?? LAST_INSTANT)","to":"instant > (rule.until ?? Infinity)","tests":["src/core/inbox/SqliteTaskStore.test.ts"]},
+  {"name":"inbox: an old task with a far due time cannot be renamed","file":"src/core/inbox/SqliteTaskStore.ts","from":" || Date.parse(task.dueAt) > LAST_INSTANT) return;","to":") return;","tests":["src/core/inbox/SqliteTaskStore.test.ts"]},
+  {"name":"inbox: a task stays without its reminder after a failure","file":"src/core/inbox/SqliteTaskStore.ts","from":"      if (this.db.isTransaction) this.db.exec('ROLLBACK');\n","to":"      if (this.db.isTransaction) this.db.exec('COMMIT');\n","tests":["src/core/inbox/SqliteTaskStore.test.ts"]},
+  {"name":"inbox: a failed task change reports the rollback","file":"src/core/inbox/SqliteTaskStore.ts","from":"      if (this.db.isTransaction) this.db.exec('ROLLBACK');\n","to":"      this.db.exec('ROLLBACK');\n","tests":["src/core/inbox/SqliteTaskStore.test.ts"]},
+  {"name":"inbox: the reminder form calls a far start past","file":"src/renderer/panes/tasks/reminderModel.ts","from":"wall.y === 9999 ? 'The start is after the year 9999' : 'The start is in the past'","to":"'The start is in the past'","tests":["src/renderer/panes/tasks/reminderModel.test.ts"]},
 );
 
 const filter = process.argv[2];

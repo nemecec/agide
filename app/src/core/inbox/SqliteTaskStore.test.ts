@@ -61,6 +61,36 @@ describe('deleteTask', () => {
 });
 
 describe('the reminder of a task', () => {
+  it('refuses a due time after the year 9999, on a new task and on a change, and stores nothing', () => {
+    for (const dueAt of ['20265-01-01', '+020265-01-01T09:00:00.000Z']) {
+      expect(codeOf(() => store.createTask({ folderId: folderA, title: 'Far', dueAt })), dueAt).toBe('invalid');
+    }
+    expect(store.listTasks(), 'no task is left behind').toEqual([]);
+    const task = store.createTask({ folderId: folderA, title: 'Near', dueAt: new Date(START + 3_600_000).toISOString() });
+    expect(codeOf(() => store.updateTask(task.id, { dueAt: '20265-01-01' })), 'a change').toBe('invalid');
+    expect(store.getTask(task.id), 'the task is unchanged').toEqual(task);
+  });
+
+  it('leaves a stored task with a due time after the year 9999 open to a rename, without a reminder', () => {
+    const task = store.createTask({ folderId: folderA, title: 'Far' });
+    db.prepare("UPDATE tasks SET due_at = '+020265-01-01T00:00:00.000Z' WHERE id = ?").run(task.id);
+    expect(store.updateTask(task.id, { title: 'Renamed' }), 'renamed').toMatchObject({ title: 'Renamed', dueAt: '+020265-01-01T00:00:00.000Z' });
+    expect(store.listSchedules(), 'no reminder').toEqual([]);
+  });
+
+  it('is stored together with the task or not at all, and the error names the cause', () => {
+    const kept = store.createTask({ folderId: folderA, title: 'Kept' });
+    db.exec("CREATE TRIGGER full BEFORE INSERT ON schedules BEGIN SELECT RAISE(ROLLBACK, 'disk is full'); END");
+    const dueAt = new Date(START + 3_600_000).toISOString();
+    expect(() => store.createTask({ folderId: folderA, title: 'Lost', dueAt }), 'a new task').toThrow('disk is full');
+    expect(() => store.updateTask(kept.id, { title: 'Changed', dueAt }), 'an edit').toThrow('disk is full');
+    expect(store.listTasks({ folderId: folderA }), 'the tasks of before').toEqual([kept]);
+    db.exec('DROP TRIGGER full');
+    db.exec("CREATE TRIGGER refused BEFORE INSERT ON schedules BEGIN SELECT RAISE(ABORT, 'refused'); END");
+    expect(() => store.createTask({ folderId: folderA, title: 'Lost', dueAt }), 'a failure that leaves the transaction open').toThrow('refused');
+    expect([store.listTasks({ folderId: folderA }), db.isTransaction], 'rolled back').toEqual([[kept], false]);
+  });
+
   it('has the title of the task, cut to its limit at a whole character, also after a rename', () => {
     const dueAt = new Date(START + 3_600_000).toISOString();
     const task = store.createTask({ folderId: folderA, title: `a${'🚀'.repeat(90)}`, dueAt });
@@ -145,6 +175,17 @@ describe('moveTask', () => {
     expect(codeOf(() => store.moveTask(a!.id, { beforeTaskId: a!.id })), 'itself').toBe('invalid');
     expect(titles(folderA), 'A is unchanged').toEqual(['a', 'b']);
     expect(titles(folderB), 'B is unchanged').toEqual(['x']);
+  });
+});
+
+describe('a reminder whose time is after the year 9999 in UTC', () => {
+  it('is refused on creation and on a change, and the last time of 9999 is taken', () => {
+    const far = { dtstart: '9999-12-31T23:30', tzid: 'America/New_York' };
+    expect(() => store.createReminder({ folderId: null, title: 'Far', ...far }), 'a new one').toThrow('the reminder time is after the year 9999');
+    expect(() => store.createReminder({ folderId: null, title: 'Far', ...far, rrule: 'FREQ=DAILY' }), 'a repeat').toThrow('the rule has no occurrence from now on');
+    const last = store.createReminder({ folderId: null, title: 'Last', dtstart: '9999-12-31T23:59', tzid: 'UTC' });
+    expect(last.nextDueAt, 'in UTC').toBe('9999-12-31T23:59:00.000Z');
+    expect(() => store.updateReminder(last.id, far), 'a change').toThrow('the reminder time is after the year 9999');
   });
 });
 

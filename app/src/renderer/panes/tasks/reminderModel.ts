@@ -163,7 +163,7 @@ export function checkTiming(form: Pick<ReminderForm, 'start' | 'tzid' | 'preset'
   }
   const next = upcoming(wall, form.tzid, rule, nowMs, 2);
   if (next.length > 0 || keepsTiming(stored, form.start, form.tzid, rrule)) return { ok: true, rrule, next };
-  return rrule === null ? { ok: false, field: 'start', message: 'The start is in the past' } : { ok: false, field: 'rule', message: 'The rule has no occurrence from now on' };
+  return rrule === null ? { ok: false, field: 'start', message: wall.y === 9999 ? 'The start is after the year 9999' : 'The start is in the past' } : { ok: false, field: 'rule', message: 'The rule has no occurrence from now on' };
 }
 
 /** The title, then the timing; the first problem wins. */

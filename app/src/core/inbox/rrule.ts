@@ -1,4 +1,4 @@
-import { wallToUtc, type Wall } from './zoned';
+import { LAST_INSTANT, wallToUtc, type Wall } from './zoned';
 
 /**
  * The RFC 5545 subset of 0021 section 7: FREQ (DAILY, WEEKLY, MONTHLY, YEARLY), INTERVAL, BYDAY (weekdays without
@@ -163,11 +163,13 @@ function firstPeriod(rule: RuleSpec, start: Wall, from: number | undefined): num
 /**
  * Occurrence instants in ascending order, from `dtstart` (local wall time in `tzid`). Without a rule there is one.
  * The generator ends at COUNT, at UNTIL, or after a bounded number of periods without a result. With `from` and no
- * COUNT, periods that end well before `from` are skipped; instants before `from` can still appear.
+ * COUNT, periods that end well before `from` are skipped; instants before `from` can still appear. Nothing follows the
+ * year 9999 in UTC.
  */
 export function* occurrences(dtstart: Wall, tzid: string, rule?: RuleSpec, from?: number): Generator<number> {
   if (!rule) {
-    yield wallToUtc(dtstart, tzid);
+    const instant = wallToUtc(dtstart, tzid);
+    if (instant <= LAST_INSTANT) yield instant;
     return;
   }
   const hours = rule.byHour ?? [dtstart.h];
@@ -188,7 +190,7 @@ export function* occurrences(dtstart: Wall, tzid: string, rule?: RuleSpec, from?
     }
     for (const instant of [...new Set(instants)].sort((a, b) => a - b)) {
       if (instant <= last) continue;
-      if (rule.until !== undefined && instant > rule.until) return;
+      if (instant > (rule.until ?? LAST_INSTANT)) return;
       last = instant;
       yield instant;
       if (rule.count !== undefined && ++produced >= rule.count) return;
