@@ -934,6 +934,21 @@ describe('review module in the real module graph', () => {
       expect(store.decisions(unit.id).at(-1), 'the app moved it to the person and said why').toMatchObject({ actor: 'app', action: 'no_new_capture', reason: expect.stringContaining('git could not run') });
     });
 
+    it('tells the user of a capture whose changeset cannot be stored, and moves the sent-back changeset before it to the person', async () => {
+      const { service } = capturing({ captured: (given, call) => ({ kind: 'captured', changeset: captureFixture({ seed: `unstored-${call}`, swarmId: given.swarmId, policyHash: call === 1 ? NO_CHECK.hash : 'f'.repeat(64) }) }) });
+      const running = await connected(service);
+      const started = (await invoke('swarm_start', { definition: definition(repository()) })) as { ok: boolean; value: { swarmId: string } };
+      const { store } = running.services.review;
+      const unit = await until(() => store.list({ swarmId: started.value.swarmId })[0], 'the first capture');
+      const waiting = await until(() => (['awaiting_human', 'queued_for_budget'].includes(store.get(unit.id)!.state) ? store.get(unit.id) : undefined), 'the changeset to wait for a person');
+      expect(running.services.inbox.list({ kinds: ['failure'] }), 'a stored capture gives no failure').toEqual([]);
+      await invoke('review_send_back', { changesetId: unit.id, expectedHash: waiting.contentHash, message: 'again' });
+      const item = await until(() => running.services.inbox.list({ kinds: ['failure'] })[0], 'the failure item');
+      expect([item.dedupeKey, item.message], 'the item names the agent and the cause').toEqual([`review:capture:${started.value.swarmId}:worker`, expect.stringContaining('the changeset could not be stored: no policy')]);
+      await until(() => (store.get(unit.id)?.state === 'awaiting_human' ? true : undefined), 'the first changeset to go back to the person');
+      expect(store.decisions(unit.id).at(-1), 'the app says why').toMatchObject({ actor: 'app', action: 'no_new_capture', reason: expect.stringContaining('could not be stored') });
+    });
+
     it('moves a sent-back changeset to the person when the agent ends again without changing its work tree', async () => {
       const { service, calls } = capturing({ captured: (given, call) => (call === 1 ? { kind: 'captured', changeset: captureFixture({ seed: 'rework', swarmId: given.swarmId, policyHash: NO_CHECK.hash }) } : { kind: 'no-change' }) });
       const running = await connected(service);

@@ -31,6 +31,7 @@ import {
   registerReviewCommands,
   resolveReviewSettings,
   ReviewError,
+  type CapturedChangeset,
   type CaptureResult,
   type CaptureService,
   type ChangesetStore,
@@ -310,6 +311,20 @@ export function init(
     if (repo !== undefined) await repositoryAlert(swarmId, repo);
     else inbox.captureFailed(swarmId, result.subject.agent, result.error);
   };
+  /** The merge gate reads stored changesets only, so the user hears of work that could not be stored. */
+  const submitOrTell = async (changeset: CapturedChangeset): Promise<void> => {
+    try {
+      await manager.submit(changeset);
+    } catch (error) {
+      const { swarmId, agent } = changeset.subject;
+      if (store.get(changeset.id) === undefined) {
+        const why = `the changeset could not be stored: ${error instanceof Error ? error.message : String(error)}`;
+        inbox.captureFailed(swarmId, agent, why);
+        await manager.noNewCapture(swarmId, agent, why);
+      }
+      throw error;
+    }
+  };
   // Recovery and the queued-review timer wait for the pipeline: run before it, they would spend reviewer attempts on
   // the unconnected slots.
   let recovered = false;
@@ -349,7 +364,7 @@ export function init(
     ingest: async (results) => {
       for (const result of results) {
         if (result.kind === 'captured') {
-          await manager.submit(result.changeset);
+          await submitOrTell(result.changeset);
           const open = result.changeset.reasons.find((reason) => isRepoReason(reason) && (reason.evidence as { accepted?: unknown }).accepted !== true);
           if (open !== undefined) await repositoryAlert(result.changeset.subject.swarmId, open);
         } else if (result.kind === 'failed') {

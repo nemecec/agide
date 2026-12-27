@@ -997,7 +997,7 @@ Errors use the existing `CommandErrorCode` values. The parity check holds: every
 | `sent_back` could not be delivered | `review` | `normal` | same key | "<agent>: the send-back could not reach the agent (<why>)" | Open |
 | policy malformed | `alert` | `normal` | `review:policy:<repo>:<base>` | "The review policy of <repo> is not valid; the default policy applies" | Open policy view |
 | `repo.armed` or `repo.ref_moved` | `alert` | `high` | `review:repo:<swarm>` | "An agent of <swarm> changed <what> in the repository outside its worktree" | Open |
-| a capture failed | `failure` | `normal` | `review:capture:<swarm>:<agent>` | "Agide could not capture the work of <agent>: <first line>" | Retry, Open |
+| a capture failed, or its changeset could not be stored | `failure` | `normal` | `review:capture:<swarm>:<agent>` | "Agide could not capture the work of <agent>: <first line>" | Retry, Open |
 | a base job ends red and an undecided changeset of a swarm stands on its pair | `alert` | `high` | `review:base:<swarm>:<commit>:<policy hash>` | "The check fails on the base commit, also on a second run: <command>" | Run base again, Fix with an agent (opens the start dialog with the draft of `review_base_fix_draft`; absent for a swarm that fixes a base), Open log (the end of the output of the run that decided the base) |
 | a base job ends with the baseline `no_tests` (its first run read fewer than `check.minTests` tests) while an undecided changeset of the swarm stands on the pair | `alert` | `normal` | `review:base_no_tests:<swarm>:<commit>:<policy hash>` | "The check runs no tests on the base commit: <command>. Changesets cannot be accepted at rung A." | Run base again |
 
