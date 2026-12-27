@@ -21,9 +21,9 @@ interface DayRow {
 
 /**
  * The review budget (0040 section 16): the swarm's review pot and the day's allowance. The pot is read from the
- * reviewer runs the store holds, so it survives a restart: a running or queued run counts its reservation, an ended
- * one its reported cost, and a run that ended with the app keeps its reservation. The day's totals are in
- * `review_spend`, with the reservation of every run that has not settled.
+ * reviewer runs the store holds, so it survives a restart: a run counts its reservation until it settles, also after
+ * its report, and its reported cost from then on. A run that ended with the app, or that reported and has no cost,
+ * keeps its reservation. The day's totals are in `review_spend`, with the reservation of every run that has not settled.
  */
 export class SqliteReviewBudget implements ReviewBudget {
   private readonly open = new Map<string, { readonly day: string; readonly usd: number }>();
@@ -53,13 +53,13 @@ export class SqliteReviewBudget implements ReviewBudget {
 
   /** What the swarm's runs hold of its pot. */
   potSpent(swarmId: SwarmId): number {
-    const row = this.options.db
+    const rows = this.options.db
       .prepare(
-        `SELECT COALESCE(SUM(CASE WHEN r.state IN ('queued', 'running') OR (r.failure = 'app-exit' AND r.reported_usd = 0) THEN r.reserved_usd ELSE r.reported_usd END), 0) AS spent
+        `SELECT r.id, r.reserved_usd AS reserved, CASE WHEN r.state IN ('queued', 'running') OR (r.reported_usd = 0 AND (r.failure = 'app-exit' OR r.state = 'reported')) THEN r.reserved_usd ELSE r.reported_usd END AS spent
          FROM review_runs r JOIN review_changesets c ON c.id = r.changeset_id WHERE c.swarm_id = ?`,
       )
-      .get(swarmId) as { spent: number };
-    return Number(row.spent);
+      .all(swarmId) as unknown as readonly { readonly id: string; readonly reserved: number; readonly spent: number }[];
+    return rows.reduce((sum, row) => sum + Number(this.open.has(row.id) ? row.reserved : row.spent), 0);
   }
 
   /** The day's reserved and reported amounts. */

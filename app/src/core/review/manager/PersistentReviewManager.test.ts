@@ -402,7 +402,9 @@ describe('review budget queue', () => {
     expect(rig.store.list({ states: ['queued_for_budget'] }).length, 'both stay queued').toBe(2);
 
     budget.setPot(0.6);
-    expect(await rig.manager.releaseQueued(), 'the pot pays one run of 0.5 and not the second').toBe(1);
+    // The reservation comes back when the process of the first run has ended, which this test leaves open.
+    rig.agents.holdExits = true;
+    expect(await rig.manager.releaseQueued(), 'the first run takes the pot, and nothing is left for the second').toBe(1);
     await reach(rig, first.id, 'awaiting_human');
     expect(rig.store.reports(first.id).length, 'the reviewer reported on the released changeset').toBe(1);
     expect(rig.store.get(first.id)?.rung, 'reviewer.skipped_budget stays among the reasons, so the reviewer does not accept it and the user decides at C').toBe('C');

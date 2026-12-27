@@ -1,6 +1,6 @@
 import { systemProcesses, type ProcessControl } from '../../swarm/manager/PersistentSwarmManager';
 import type { ChangesetRecord, ReviewRunRecord } from '../schemas';
-import type { CheckOutcomeSet } from '../types';
+import type { CheckOutcomeSet, ReviewerEvent } from '../types';
 import { InMemoryReviewManager } from './InMemoryReviewManager';
 
 /**
@@ -45,8 +45,8 @@ export class PersistentReviewManager extends InMemoryReviewManager {
   }
 
   /**
-   * Starts the reviews of `queued_for_budget` changesets, oldest first, while the budget pays: at a new day, after a
-   * raised pot, and at start. A changeset the budget still cannot pay stays queued and the user may decide it.
+   * Starts the reviews of `queued_for_budget` changesets, oldest first, while the budget pays: when a run has settled, at
+   * a new day and at start. A changeset the budget still cannot pay stays queued and the user may decide it.
    */
   releaseQueued(): Promise<number> {
     const run = this.releasing.then(() => this.releaseNow());
@@ -56,6 +56,15 @@ export class PersistentReviewManager extends InMemoryReviewManager {
     );
     this.track(run);
     return run;
+  }
+
+  /** The end of a run gives back what is left of its reservation, so the queue meets the budget again, also when the end could not be stored. */
+  protected override async onReviewer(event: ReviewerEvent): Promise<void> {
+    try {
+      await super.onReviewer(event);
+    } finally {
+      if (event.type === 'ended' && !this.closed) void this.releaseQueued();
+    }
   }
 
   private async releaseNow(): Promise<number> {

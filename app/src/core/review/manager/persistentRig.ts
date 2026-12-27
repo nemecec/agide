@@ -79,10 +79,12 @@ export function persistentRig(
       script = next;
     },
     crash: async () => {
+      agents.holdExits = false;
       await reviewer.dispose();
       await agents.dispose();
     },
     stop: async () => {
+      agents.holdExits = false;
       await manager!.shutdown();
       await reviewer.dispose();
       await agents.dispose();

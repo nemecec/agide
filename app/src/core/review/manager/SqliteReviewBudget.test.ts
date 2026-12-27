@@ -13,7 +13,7 @@ function setup(options: { pot?: number; daily?: number } = {}) {
   store.putPolicy(policy);
   let now = new Date('2026-11-21T10:00:00');
   const budget = new SqliteReviewBudget({ db, potUsd: () => options.pot ?? 2, dailyUsd: () => options.daily ?? 5, dayOf: (at) => at.toLocaleDateString('sv'), now: () => now });
-  const run = (changesetSeed: string, runId: string, state: 'running' | 'failed' | 'reported', usd: { reserved: number; reported: number }, failure: 'app-exit' | null = null) => {
+  const run = (changesetSeed: string, runId: string, state: 'running' | 'failed' | 'reported' | 'cancelled', usd: { reserved: number; reported: number }, failure: 'app-exit' | 'user' | null = null) => {
     const rows = changesetRecord(captureFixture({ seed: changesetSeed, policyHash: policy.hash }), 1);
     if (store.get(rows.changeset.id) === undefined) store.insert(rows.changeset, rows.files, rows.hunks);
     store.putRun({ id: runId, changesetId: rows.changeset.id, attempt: 1, sessionId: runId, model: 'haiku', effort: 'high', promptVersion: null, state, failure, pid: null, reservedUsd: usd.reserved, reportedUsd: usd.reported, rejectedCalls: 0, queuedAt: now.toISOString(), startedAt: null, endedAt: null });
@@ -34,6 +34,20 @@ describe('review budget', () => {
     run('a', 'run-a', 'reported', { reserved: 0.5, reported: 0.1 });
     expect(budget.potSpent('sw1'), 'a reported run holds its cost').toBeCloseTo(0.1);
     expect(budget.reserve('sw1', 'r2', 2), 'the rest of the pot').toEqual({ ok: true, usd: 0.9 });
+  });
+
+  it.each([
+    ['reported', null],
+    ['cancelled', 'user'],
+  ] as const)('holds the reservation of a %s run until the run settles', (state, failure) => {
+    const { budget, run } = setup({ pot: 1 });
+    budget.reserve('sw1', 'run-d', 0.98);
+    run('d', 'run-d', state, { reserved: 0.98, reported: 0 }, failure);
+    expect(budget.potSpent('sw1'), 'the process may spend all of it').toBeCloseTo(0.98);
+    expect(budget.reserve('sw1', 'r2', 1), 'the rest of the pot pays no run').toEqual({ ok: false, why: 'pot' });
+    budget.settle('run-d', 0.1);
+    run('d', 'run-d', state, { reserved: 0.98, reported: 0.1 }, failure);
+    expect(budget.potSpent('sw1'), 'the cost of the run').toBeCloseTo(0.1);
   });
 
   it('refuses when the pot cannot pay the minimum reservation, also when the swarm has no pot', () => {

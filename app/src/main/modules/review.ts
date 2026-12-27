@@ -183,12 +183,9 @@ export function init(
     ctx.events.emit(event);
   };
 
-  // A run that ends frees budget, so queued reviews get their turn at once; a new day does the same.
-  const settled = new Set(['accepted', 'awaiting_human', 'sent_back']);
   cleanups.push(
     manager.subscribe((event) => {
       if (event.type === 'review.changed') releases.onChangeset(event.swarmId);
-      if (event.type === 'review.changed' && settled.has(event.state)) void manager.releaseQueued().catch((error: unknown) => console.warn('review: queued reviews', error));
     }),
   );
   let stopMidnight: (() => void) | undefined;

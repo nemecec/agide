@@ -437,7 +437,7 @@ export class InMemoryReviewManager implements ReviewManager {
     return true;
   }
 
-  private async onReviewer(event: ReviewerEvent): Promise<void> {
+  protected async onReviewer(event: ReviewerEvent): Promise<void> {
     const { store, budget } = this.deps;
     const run = store.run(event.runId);
     if (run === undefined) return;
@@ -445,6 +445,8 @@ export class InMemoryReviewManager implements ReviewManager {
       if (run.state === 'running') store.putRun({ ...run, startedAt: this.clock(), pid: event.pid ?? null, model: event.model || run.model, promptVersion: event.promptVersion ?? null });
       return;
     }
+    // The quit ended the process before its result, so its cost is not known: the reservation stays charged.
+    if (this.closed && event.result === undefined) return;
     budget.settle(run.id, event.costUsd);
     if (run.state !== 'running') {
       store.putRun({ ...run, reportedUsd: event.costUsd });
