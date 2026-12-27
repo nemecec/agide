@@ -11049,6 +11049,9 @@ mutations.push(
   {"name":"inbox: a stored rule of an older version stops its reminder","file":"src/core/inbox/Scheduler.ts","from":"import { occurrences, parseStoredRRule } from './rrule';","to":"import { occurrences, parseRRule as parseStoredRRule } from './rrule';","tests":["src/core/inbox/Scheduler.test.ts"]},
   {"name":"inbox: a stored rule of an older version has no next time","file":"src/core/inbox/SqliteTaskStore.ts","from":"undefined : parseStoredRRule(schedule.rrule), afterMs)","to":"undefined : parseRRule(schedule.rrule), afterMs)","tests":["src/core/inbox/Scheduler.test.ts"]},
   {"name":"inbox: the prefix of a stored rule makes it another one","file":"src/core/inbox/SqliteTaskStore.ts","from":"bareRule(rrule) === bareRule(stored)","to":"rrule === stored","tests":["src/core/inbox/SqliteTaskStore.test.ts"]},
+  {"name":"inbox: a missed reminder makes the one that is on time a missed one","file":"src/core/inbox/Scheduler.ts","from":"outcome: index >= missed ? 'fired' : policy","to":"outcome: missed === 0 ? 'fired' : policy","tests":["src/core/inbox/Scheduler.test.ts"]},
+  {"name":"inbox: a long absence catches up an old time","file":"src/core/inbox/Scheduler.ts","from":"      out.push(instant);\n      if (out.length > MAX_MISSED) out.shift();\n","to":"      if (out.length < MAX_MISSED) out.push(instant);\n","tests":["src/core/inbox/Scheduler.test.ts"]},
+  {"name":"inbox: a missed reminder with long details never fires","file":"src/core/inbox/Scheduler.ts","from":"detailsFrom([missedNote, schedule.details].filter(Boolean).join('\\n\\n'))","to":"[missedNote, schedule.details].filter(Boolean).join('\\n\\n')","tests":["src/core/inbox/Scheduler.test.ts"]},
 );
 
 const filter = process.argv[2];

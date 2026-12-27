@@ -106,6 +106,49 @@ describe('reminders', () => {
 });
 
 describe('catch-up after the app was closed', () => {
+  it('fires the current occurrence when earlier missed occurrences are skipped', () => {
+    store.createReminder({ folderId: null, title: 'Daily', dtstart: '2026-11-18T09:00', tzid: TZ, rrule: 'FREQ=DAILY', catchUp: 'none' });
+    time = at('2026-11-19T07:00:00Z');
+    scheduler.start();
+    expect(errors).toEqual([]);
+    expect(runs().map((run) => [run.due_at, run.outcome])).toEqual([
+      ['2026-11-18T07:00:00.000Z', 'skipped'],
+      ['2026-11-19T07:00:00.000Z', 'fired'],
+    ]);
+    expect(items()).toHaveLength(1);
+    scheduler.tick();
+    expect(items()).toHaveLength(1);
+  });
+
+  it.each([
+    ['latest', ['folded', 'caught_up', 'fired']],
+    ['each', ['caught_up', 'caught_up', 'fired']],
+  ] as const)('%s: the occurrence that is on time fires beside the missed ones, without the missed note', (catchUp, outcomes) => {
+    daily(catchUp);
+    time = at('2026-11-20T07:00:30Z');
+    scheduler.start();
+    expect(runs().map((run) => run.outcome), 'the policy holds for the missed days only').toEqual(outcomes);
+    const today = items().find((item) => (item.payload as { dueAt: string }).dueAt === '2026-11-20T07:00:00.000Z');
+    expect(today?.payload, 'on time').toMatchObject({ missed: false });
+    expect(today?.details, 'no missed note').toBeUndefined();
+  });
+
+  it('catches up the latest occurrence after a long absence with frequent reminders', () => {
+    build('2025-12-31T23:00:00Z');
+    store.createReminder({
+      folderId: null, title: 'Frequent', dtstart: '2026-01-01T00:00', tzid: 'UTC', catchUp: 'latest',
+      rrule: `FREQ=DAILY;BYHOUR=${Array.from({ length: 24 }, (_, hour) => hour).join(',')};BYMINUTE=0,30`,
+    });
+    time = at('2026-05-01T00:10:00Z');
+    scheduler.start();
+    expect(errors).toEqual([]);
+    expect(items()).toHaveLength(1);
+    expect(items()[0]?.payload).toMatchObject({ dueAt: '2026-05-01T00:00:00.000Z', missed: true });
+    expect(store.listSchedules()[0]?.nextDueAt).toBe('2026-05-01T00:30:00.000Z');
+    scheduler.tick();
+    expect(items()).toHaveLength(1);
+  });
+
   const daily = (catchUp: 'latest' | 'each' | 'none', count?: number) =>
     store.createReminder({ folderId: null, title: 'Daily', dtstart: '2026-11-18T09:00', tzid: TZ, rrule: count ? `FREQ=DAILY;COUNT=${count}` : 'FREQ=DAILY', catchUp });
   const afterOutage = () => {
@@ -180,6 +223,17 @@ describe('rules that an older version stored', () => {
     expect(errors, 'no error').toEqual([]);
     expect(runs().map((run) => run.due_at), 'the days of the rule').toEqual(due);
     expect(store.listSchedules().map((schedule) => schedule.rrule), 'the reminder stays in the list').toEqual([rrule]);
+  });
+});
+
+describe('a missed reminder with details of the full length', () => {
+  it('fires, with the note first and the end cut', () => {
+    store.createReminder({ folderId: null, title: 'Long', details: 'd'.repeat(8000), dtstart: '2026-11-17T09:00', tzid: TZ });
+    time = at('2026-11-17T09:00:00Z');
+    scheduler.start();
+    expect(errors, 'no failure').toEqual([]);
+    const details = items()[0]?.details ?? '';
+    expect([details.length, details.startsWith('Missed while Agide was closed'), details.endsWith('d…')], 'the text of the item').toEqual([8000, true, true]);
   });
 });
 

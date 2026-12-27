@@ -3,6 +3,7 @@ import type { TreeService } from '../tree/types';
 import { occurrences, parseStoredRRule } from './rrule';
 import { nextOccurrenceAfter, SqliteTaskStore } from './SqliteTaskStore';
 import type { EventHold } from './SqliteInboxService';
+import { detailsFrom } from './itemText';
 import type { Timers } from './ViewTracker';
 import { parseWall } from './zoned';
 import type { InboxItem, InboxService, Schedule, ScheduleRunOutcome } from './types';
@@ -86,8 +87,7 @@ export class Scheduler {
   private fire(schedule: Schedule, nowMs: number): void {
     const due = this.missed(schedule, nowMs);
     if (due.length === 0) return;
-    const late = nowMs - (due[0] ?? nowMs) >= CATCH_UP_AFTER_MS;
-    const plan = this.plan(schedule, due, late);
+    const plan = this.plan(schedule, due, nowMs);
     const next = nextOccurrenceAfter(schedule, nowMs);
     const { db } = this.options;
     const hold = this.options.inbox.holdEvents?.();
@@ -109,25 +109,28 @@ export class Scheduler {
     hold?.release();
   }
 
-  /** Occurrences from `nextDueAt` up to now. */
+  /** Occurrences from `nextDueAt` up to now, the newest ones when there are more than `MAX_MISSED`. */
   private missed(schedule: Schedule, nowMs: number): number[] {
     const from = Date.parse(schedule.nextDueAt ?? '');
     const rule = schedule.rrule === undefined ? undefined : parseStoredRRule(schedule.rrule);
     const out: number[] = [];
     for (const instant of occurrences(parseWall(schedule.dtstart), schedule.tzid, rule, from)) {
-      if (instant > nowMs || out.length >= MAX_MISSED) break;
-      if (instant >= from) out.push(instant);
+      if (instant > nowMs) break;
+      if (instant < from) continue;
+      out.push(instant);
+      if (out.length > MAX_MISSED) out.shift();
     }
     return out;
   }
 
-  private plan(schedule: Schedule, due: number[], late: boolean): { dueMs: number; outcome: ScheduleRunOutcome }[] {
-    if (!late) return due.map((dueMs) => ({ dueMs, outcome: 'fired' }));
+  /** The policy holds for the missed occurrences only; one that is on time fires whatever was missed before it. */
+  private plan(schedule: Schedule, due: number[], nowMs: number): { dueMs: number; outcome: ScheduleRunOutcome }[] {
+    const missed = due.filter((dueMs) => nowMs - dueMs >= CATCH_UP_AFTER_MS).length;
     const policy = schedule.rrule === undefined && schedule.catchUp === 'none' ? 'latest' : schedule.catchUp;
     const keep = policy === 'latest' ? 1 : policy === 'each' ? EACH_LIMIT : 0;
     return due.map((dueMs, index) => ({
       dueMs,
-      outcome: policy === 'none' ? 'skipped' : index >= due.length - keep ? 'caught_up' : 'folded',
+      outcome: index >= missed ? 'fired' : policy === 'none' ? 'skipped' : index >= missed - keep ? 'caught_up' : 'folded',
     }));
   }
 
@@ -142,7 +145,7 @@ export class Scheduler {
     const linkNodeId = schedule.linkNodeId ?? taskNode ?? undefined;
     const folderId = schedule.folderId !== null && tree.get(schedule.folderId) ? schedule.folderId : null;
     const missedNote = outcome === 'caught_up' ? `Missed while Agide was closed, due ${dueIso}.` : undefined;
-    const details = [missedNote, schedule.details].filter(Boolean).join('\n\n');
+    const details = detailsFrom([missedNote, schedule.details].filter(Boolean).join('\n\n'));
     const { item } = inbox.post({
       folderId,
       kind: 'reminder',
