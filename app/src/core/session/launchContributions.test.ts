@@ -16,6 +16,25 @@ describe('merging launch contributions', () => {
     expect(merged.args, 'arguments in order').toEqual(['--a', '--no-chrome']);
   });
 
+  it('keeps same-event hooks and every permission category in contributor order', () => {
+    const merged = mergeContributions([
+      { id: 'permissions', contribution: { settings: {
+        hooks: { PreToolUse: [hook('inspect'), hook('record')] },
+        permissions: { deny: ['Read(private/**)'], allow: ['Read(public/**)'] },
+      } } },
+      { id: 'tasks', contribution: { settings: {
+        hooks: { PreToolUse: [hook('task-check')] },
+        permissions: { deny: ['Edit(protected/**)'], allow: ['Read(docs/**)'] },
+      } } },
+      { id: 'empty', contribution: {} },
+    ]);
+    expect(merged.settings.hooks?.PreToolUse).toEqual([hook('inspect'), hook('record'), hook('task-check')]);
+    expect(merged.settings.permissions).toEqual({
+      deny: ['Read(private/**)', 'Edit(protected/**)'],
+      allow: ['Read(public/**)', 'Read(docs/**)'],
+    });
+  });
+
   it('refuses a settings key, variable, MCP server or replaced hook that more than one contributor sets', () => {
     const twice = (contribution: object) => () =>
       mergeContributions([

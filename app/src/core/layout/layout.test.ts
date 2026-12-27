@@ -194,8 +194,8 @@ function historyContract(name: string, create: () => LayoutHistory) {
   describe(`${name} history`, () => {
     it('returns a recorded revision, lists newest first and keeps the revision after a re-record', () => {
       const history = create();
-      history.record({ layoutId: 'a', revision: 1, document: SESSION_PRESET, source: 'preset', at: 1 });
-      history.record({ layoutId: 'a', revision: 2, document: { ...SESSION_PRESET, revision: 2 }, source: 'mcp', at: 2 });
+      history.record({ layoutId: 'a', revision: 1, document: { ...SESSION_PRESET, id: 'a' }, source: 'preset', at: 1 });
+      history.record({ layoutId: 'a', revision: 2, document: { ...SESSION_PRESET, id: 'a', revision: 2 }, source: 'mcp', at: 2 });
       expect(history.get('a', 1)?.document.revision, 'revision 1 document').toBe(1);
       expect(history.list('a').map((e) => e.revision), 'newest first').toEqual([2, 1]);
       expect(history.get('b', 1), 'other layout is empty').toBeUndefined();
@@ -203,18 +203,18 @@ function historyContract(name: string, create: () => LayoutHistory) {
 
     it('keeps documents apart from the ones of its callers', () => {
       const history = create();
-      const document = clone(SESSION_PRESET);
+      const document = clone({ ...SESSION_PRESET, id: 'a' });
       history.record({ layoutId: 'a', revision: 1, document, source: 'ui', at: 1 });
       document.instances['main']!.config = { emptyText: 'edit of the recorder' };
-      expect(history.get('a', 1)?.document, 'an edit after the record').toEqual(SESSION_PRESET);
+      expect(history.get('a', 1)?.document, 'an edit after the record').toEqual({ ...SESSION_PRESET, id: 'a' });
       history.get('a', 1)!.document.instances['main']!.config = { emptyText: 'edit of a reader' };
-      expect(history.get('a', 1)?.document, 'an edit after a read').toEqual(SESSION_PRESET);
+      expect(history.get('a', 1)?.document, 'an edit after a read').toEqual({ ...SESSION_PRESET, id: 'a' });
     });
 
     it('replaces a revision that is recorded again, for its own layout only', () => {
       const history = create();
-      for (const layoutId of ['a', 'b']) history.record({ layoutId, revision: 1, document: SESSION_PRESET, source: 'preset', at: 1 });
-      history.record({ layoutId: 'a', revision: 1, document: { ...SESSION_PRESET, title: 'Again' }, source: 'mcp', at: 2 });
+      for (const layoutId of ['a', 'b']) history.record({ layoutId, revision: 1, document: { ...SESSION_PRESET, id: layoutId }, source: 'preset', at: 1 });
+      history.record({ layoutId: 'a', revision: 1, document: { ...SESSION_PRESET, id: 'a', title: 'Again' }, source: 'mcp', at: 2 });
       expect(history.list('a'), 'listed once').toEqual([{ layoutId: 'a', revision: 1, source: 'mcp', at: 2 }]);
       expect([history.get('a', 1)?.document.title, history.get('b', 1)?.document.title], 'the other layout keeps its document').toEqual(['Again', 'Session']);
     });
@@ -222,7 +222,7 @@ function historyContract(name: string, create: () => LayoutHistory) {
     it('bounds the history per layout', () => {
       const history = create();
       for (let revision = 1; revision <= 60; revision += 1) {
-        history.record({ layoutId: 'a', revision, document: { ...SESSION_PRESET, revision }, source: 'ui', at: revision });
+        history.record({ layoutId: 'a', revision, document: { ...SESSION_PRESET, id: 'a', revision }, source: 'ui', at: revision });
       }
       expect(history.get('a', 1), 'oldest revision dropped').toBeUndefined();
       expect(history.get('a', 60), 'newest kept').toBeDefined();

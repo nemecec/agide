@@ -1,6 +1,6 @@
 import type { Database } from '../store/index';
 import { migrate } from '../store/index';
-import type { LayoutDocument } from '../blocks/layout';
+import { validateLayout, type LayoutDocument } from '../blocks/layout';
 
 export type ChangeSource = 'ui' | 'mcp' | 'file' | 'undo' | 'preset';
 
@@ -79,7 +79,9 @@ export class SqliteLayoutHistory implements LayoutHistory {
       | undefined;
     if (!row) return undefined;
     try {
-      return { layoutId, revision, document: JSON.parse(row.document) as LayoutDocument, source: row.source, at: row.at };
+      const checked = validateLayout(JSON.parse(row.document));
+      if (!checked.ok || checked.layout.id !== layoutId || checked.layout.revision !== revision) return undefined;
+      return { layoutId, revision, document: checked.layout, source: row.source, at: row.at };
     } catch {
       return undefined;
     }

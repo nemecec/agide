@@ -282,13 +282,20 @@ export class LayoutManager {
       summary: summary ?? describeDiff(diffLayouts(before, document)),
       at: this.clock(),
     };
-    this.options.history.record({ layoutId, revision: document.revision, document, source, at: this.clock() });
+    this.record(layoutId, document, source);
     this.options.emit({ type: 'layout.applied', layoutId, revision: document.revision });
   }
 
   private ensureBase(layoutId: string, state: State): void {
-    if (!this.options.history.get(layoutId, state.doc.revision)) {
-      this.options.history.record({ layoutId, revision: state.doc.revision, document: state.doc, source: state.origin === 'file' ? 'file' : 'preset', at: this.clock() });
+    if (!this.options.history.get(layoutId, state.doc.revision)) this.record(layoutId, state.doc, state.origin === 'file' ? 'file' : 'preset');
+  }
+
+  /** A history that takes no rows stops no change: the window and the file get it, and only an undo misses the revision. */
+  private record(layoutId: string, document: LayoutDocument, source: ChangeSource): void {
+    try {
+      this.options.history.record({ layoutId, revision: document.revision, document, source, at: this.clock() });
+    } catch (error) {
+      console.warn(`layout ${layoutId}: revision ${document.revision} is not in the history:`, error);
     }
   }
 

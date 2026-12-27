@@ -1,7 +1,7 @@
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FIRST_PARTY_MANIFEST, InMemoryBlockRegistry, PRESETS, SESSION_PRESET } from '../blocks/index';
 import { removeTrees } from '../fixtures/tempTrees';
 import { openStore, type Database } from '../store/index';
@@ -18,13 +18,14 @@ describe('the layout and its file', () => {
   let db: Database;
   let manager: LayoutManager;
   let path: string;
+  let onApplied = () => {};
 
   const open = () => {
     const files = new LayoutFiles(join(dir, 'layouts'), join(dir, 'window.json'));
     path = files.path('session');
     const registry = new InMemoryBlockRegistry();
     registry.register(FIRST_PARTY_MANIFEST, 'first-party');
-    manager = new LayoutManager({ files, presets: PRESETS, registry, history: new SqliteLayoutHistory(db), emit: () => undefined, clock: () => 1000 });
+    manager = new LayoutManager({ files, presets: PRESETS, registry, history: new SqliteLayoutHistory(db), emit: () => onApplied(), clock: () => 1000 });
     manager.start();
   };
   /** Starts again on the same profile, with `text` as the file or without a file. */
@@ -48,11 +49,13 @@ describe('the layout and its file', () => {
   const savedTitle = () => (JSON.parse(content()) as { title: string }).title;
 
   beforeEach(() => {
+    onApplied = () => {};
     dir = mkdtempSync(join(tmpdir(), 'agide-layout-recovery-'));
     db = openStore(':memory:');
     open();
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     try {
       manager.stop();
       db.close();
@@ -217,6 +220,64 @@ describe('the layout and its file', () => {
     retitle('Later');
     manager.undo('session');
     expect(title(), 'the layout from before the change').toBe('Mine');
+  });
+
+  it.each(['file', 'ui'] as const)('publishes the accepted file hash before notifying a %s change', (source) => {
+    const revision = manager.get().revision;
+    let notifications = 0;
+    onApplied = () => {
+      notifications += 1;
+      if (notifications === 1) manager.reloadFromDisk('session');
+    };
+    if (source === 'file') {
+      writeFileSync(path, titled('Next'));
+      manager.reloadFromDisk('session');
+    } else retitle('Next');
+    expect(notifications).toBe(1);
+    expect(manager.get()).toMatchObject({ revision: revision + 1, layout: { title: 'Next' } });
+  });
+
+  it('shows and saves every change while the history takes no rows', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    retitle('Mine');
+    let shown = 0;
+    onApplied = () => (shown += 1);
+    db.exec("CREATE TRIGGER refuse_history BEFORE INSERT ON layout_history BEGIN SELECT RAISE(FAIL, 'history unavailable'); END");
+    for (const next of ['First', 'Second']) {
+      retitle(next);
+      expect([title(), savedTitle()], 'the layout and the file').toEqual([next, next]);
+    }
+    onDisk(titled('By hand'));
+    expect(title(), 'the edit of the file').toBe('By hand');
+    expect(shown, 'the window hears of each change').toBe(3);
+    expect(warn, 'the reason is in the log').toHaveBeenCalledWith(expect.stringContaining('history'), expect.objectContaining({ message: 'history unavailable' }));
+
+    db.exec('DROP TRIGGER refuse_history');
+    retitle('Later');
+    manager.undo('session');
+    expect(title(), 'the next change records the layout that it replaces').toBe('By hand');
+  });
+
+  it.each([
+    ['null', null],
+    ['missing fields', {}],
+    ['missing pane', { ...SESSION_PRESET, arrangement: { tabs: { panes: ['absent'] } } }],
+    ['another layout', { ...SESSION_PRESET, id: 'pair', title: 'Other layout' }],
+    ['another revision', { ...SESSION_PRESET, revision: 99, title: 'Other revision' }],
+  ])('refuses undo to history containing %s without changing the saved layout', (_name, damaged) => {
+    retitle('Mine');
+    const before = manager.get();
+    const saved = content();
+    const target = before.revision - 1;
+    db.prepare('UPDATE layout_history SET document = ? WHERE layout_id = ? AND revision = ?')
+      .run(JSON.stringify(damaged), 'session', target);
+    expect(manager.undoTarget('session', target), 'a damaged entry offers no undo preview').toBeUndefined();
+    expect(() => manager.undo('session', target)).toThrowError(/no revision/);
+    expect(manager.get()).toEqual(before);
+    expect(content()).toBe(saved);
+    retitle('Later');
+    manager.undo('session');
+    expect(title()).toBe('Mine');
   });
 
   it('keeps the revision over a start that changes nothing', () => {
