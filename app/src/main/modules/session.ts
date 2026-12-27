@@ -65,6 +65,8 @@ export interface SessionModuleHandle extends ModuleHandle<SessionService> {
   insideAppData(path: string): boolean;
   /** Why no text but the user's own may be typed into the session now, or `undefined` when it may (`typingRefusal` of `core/session/agentText.ts`). */
   typingRefusal(sessionId: string): string | undefined;
+  /** Whether the prompt of the session can hold input that the user has not submitted (`PtySessionService.inputSincePrompt`). */
+  inputSincePrompt(sessionId: string): boolean;
   /** The folder whose agents reach the session: the folder of its leaf, and none while the leaf lies at the top level or is missing (0054 section 1). */
   folderOf(sessionId: string): NodeId | undefined;
   createSessionWithLeaf(input: SessionWithLeafInput): Promise<{ sessionId: string; leafId: NodeId; status: SessionInfo['status'] }>;
@@ -531,6 +533,7 @@ export async function init(
       assistantResume = resume;
     },
     typingRefusal,
+    inputSincePrompt: (sessionId) => sessions.inputSincePrompt(sessionId),
     dispose: async () => {
       for (const off of [...unregister, ...unsubscribers]) off();
       try { await sessions.shutdown(); }

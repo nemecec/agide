@@ -1,3 +1,4 @@
+import type { AssistantEvents } from './events';
 import { callSummary } from './auditText';
 import type { SqliteAuditStore } from './auditStore';
 import type { Caller } from '../commands/types';
@@ -85,6 +86,16 @@ export const ASSISTANT_COMMANDS = {
     ui: false,
     mcp: true,
     toolSets: ['assistant'],
+  },
+  assistant_events: {
+    title: 'Read events',
+    description: 'Returns what happened in the app since you last asked, oldest first, as kinds, ids, states and times, and marks it read. truncated means that older unread events were dropped. It does not wait.',
+    input: emptyInput, ui: false, mcp: true, toolSets: ['assistant'],
+  },
+  assistant_digest: {
+    title: 'Count the open work',
+    description: 'Returns counts: sessions and open inbox items per folder, sessions by status, open items by kind, pending proposals by kind. The Assistant folder is left out.',
+    input: emptyInput, ui: false, mcp: true, toolSets: ['assistant'],
   },
   assistant_state: {
     title: 'State of the assistant',
@@ -226,6 +237,7 @@ export interface AssistantReads {
   inboxItems(): readonly InboxItem[];
 }
 export interface AssistantHandlerDeps {
+  readonly events: Pick<AssistantEvents, 'read' | 'digest' | 'today' | 'wakeTurn'>;
   readonly launch: (launch: AssistantLaunchInput, caller: Caller, rawInput: unknown, signal?: AbortSignal) => Promise<LaunchResult>;
   readonly organise: ApplyOrganise;
   readonly ask: (text: string) => Promise<AskResult>;
@@ -285,6 +297,7 @@ export function createAssistantHandlers(deps: AssistantHandlerDeps): AssistantCo
     assistant_organise: ({ ops }, ctx) => deps.organise(ops, requireAssistant(ctx.caller, deps.registry)),
     assistant_focus: ({ nodeId }, ctx) => {
       requireAssistant(ctx.caller, deps.registry);
+      if (deps.events.wakeTurn()) throw new CommandError('refused', 'The user did not ask for this turn');
       if (!deps.tree.get(nodeId)) throw new CommandError('not_found', 'The node does not exist');
       deps.focus(nodeId);
       return { focused: true };
@@ -292,7 +305,9 @@ export function createAssistantHandlers(deps: AssistantHandlerDeps): AssistantCo
     assistant_ask: ({ text }) => deps.ask(text),
     assistant_audit_list: input => deps.audit.list(input),
     assistant_audit_undo: ({ auditId }) => deps.audit.undo(auditId),
-    assistant_state: () => deps.lifecycle.view(),
+    assistant_events: (_input, ctx) => { requireAssistant(ctx.caller, deps.registry); return deps.events.read(); },
+    assistant_digest: (_input, ctx) => { requireAssistant(ctx.caller, deps.registry); return deps.events.digest(); },
+    assistant_state: () => ({ ...deps.lifecycle.view(), today: deps.events.today() }),
     assistant_enable: () => deps.lifecycle.enable(),
     assistant_disable: (input) => deps.lifecycle.disable(input.remove ?? false),
     assistant_restart_fresh: () => deps.lifecycle.restart(),

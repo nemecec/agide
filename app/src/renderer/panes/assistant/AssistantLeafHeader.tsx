@@ -27,9 +27,8 @@ export function AssistantLeafHeader({ sessionId, nodeId }: { sessionId: string; 
           actions={view.state.leafId === undefined ? undefined : <Button size="sm" onClick={() => void api().invoke('ui_focus_node', { nodeId: view.state.leafId })}>Show the present leaf</Button>} />
       ) : kind === 'off' ? (
         <Banner tone="info" message="The assistant is off." actions={<Button size="sm" onClick={() => openDialog({ kind: 'settings' })}>Profile settings…</Button>} />
-      ) : kind === 'starting' || kind === 'ready' ? (
-        <Banner tone="info" message={PASTE_WARNING} />
-      ) : <AssistantProblem view={view} focusLeaf />}
+      ) : <>{(kind === 'starting' || kind === 'ready' || kind === 'over_budget') && <Banner tone="info" message={PASTE_WARNING} />}
+        <AssistantProblem view={view} focusLeaf /></>}
       {view.offered && kind !== 'former' && kind !== 'off' && <OpenLaunchBanner sessionId={sessionId} />}
     </div>
   );

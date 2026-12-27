@@ -27,7 +27,7 @@ function rig() {
   const preferences = new TrustedPreferences({ rows, notes, now: () => new Date(), moved: vi.fn() });
   const sessions = new FakeSessionService();
   const store = new MemoryAssistantStateStore();
-  const ports = { offered: true, tree, registry, notes, preferences, sessions, store, directory: '/test/assistant', signedIn: vi.fn(async () => true), prepareDirectory: vi.fn((): AssistantBlocked | undefined => undefined), focus: vi.fn(async (_id: string) => {}), changed: vi.fn(), log: vi.fn() };
+  const ports = { overBudget: () => false, offered: true, tree, registry, notes, preferences, sessions, store, directory: '/test/assistant', signedIn: vi.fn(async () => true), prepareDirectory: vi.fn((): AssistantBlocked | undefined => undefined), focus: vi.fn(async (_id: string) => {}), changed: vi.fn(), log: vi.fn() };
   const lifecycle = new AssistantLifecycle(ports);
   sessions.subscribe((event) => { if (event.type === 'session.exited') lifecycle.sessionEnded(event.session.id); });
   cleanups.push(() => db.close());
@@ -485,4 +485,15 @@ it('keeps starting during its own stop and recovers a failed stop to ready', asy
   await expect(r.lifecycle.restart(), 'failed stop refuses restart').rejects.toMatchObject({ code: 'refused' });
   r.sessions.exit(id);
   expect(r.lifecycle.view(), 'natural exit clears failed stop while enabled').toMatchObject({ status: 'ready', state: { enabled: true } });
+});
+
+it('shows the estimate over ready and refreshes without disturbing lifecycle state', async () => {
+  const r = rig(); await r.lifecycle.enable();
+  r.ports.overBudget = () => true; r.lifecycle.refresh();
+  expect(r.lifecycle.view().status, 'ready exposes daily estimate').toBe('over_budget');
+  expect(r.changed.mock.calls.at(-1)?.[0].status, 'event exposes daily estimate').toBe('over_budget');
+  r.ports.overBudget = () => false; r.lifecycle.refresh();
+  expect(r.lifecycle.view().status, 'raised estimate restores ready').toBe('ready');
+  await r.lifecycle.disable(false); r.ports.overBudget = () => true;
+  expect(r.lifecycle.view().status, 'off status stays off above estimate').toBe('off');
 });

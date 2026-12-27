@@ -148,7 +148,7 @@ async function initServices(ctx: ModuleContext, started: StartedModules): Promis
   const files = keep(filesModule.init(ctx, { profile, swarm, mounts, fs: filesModule.worktreeFs() }));
   review.connectUserEdits(files);
   const setup = keep(setupModule.init(ctx, { tree, inbox, sessions, profile }, ctx.setup));
-  const assistantHandle = await assistantModule.init(ctx, { registry, tree, profile, sessions, session: sessionHandle, mcp, launch, inbox, delivery, notes, tasks, labels: refs.service.store, approvals, setAppLine: inboxHandle.setAppLine, permissions, coord, setup });
+  const assistantHandle = await assistantModule.init(ctx, { agents, registry, tree, profile, sessions, session: sessionHandle, mcp, launch, inbox, delivery, notes, tasks, labels: refs.service.store, approvals, setAppLine: inboxHandle.setAppLine, permissions, coord, setup });
   const assistant = keep(assistantHandle);
   const proposals = keep(proposalsModule.init(ctx, { tree, registry, assistant: assistant.handle, inbox }));
   const readers = keep(readersModule.init(ctx, { tree, registry, assistant: assistant.handle, sessions, profile, browser, proposals }));
@@ -164,6 +164,11 @@ async function initServices(ctx: ModuleContext, started: StartedModules): Promis
   assistantHandle.begin({
     openProposals: () => proposals.list().filter(({ origin, state }) => origin === 'assistant' && (state === 'pending' || state === 'approved')),
     enabledRules: () => janitor.enabledRules(),
+    pendingProposals: () => proposals.list().filter(({ state }) => state === 'pending').map(({ proposalId, kind }) => ({ proposalId, kind })),
+    cleanupCard: (proposalId) => {
+      const card = proposals.list().find((row) => row.proposalId === proposalId);
+      return card?.kind === 'cleanup' ? { subject: card.payload.subject, matches: card.payload.matches.length } : undefined;
+    },
   });
 
   return { profile, tree, mcp, hooks, permissions, sessions, layout, theme, inbox, delivery, ask, access, browser, extensions, agents, tasks, swarm, coord, review, notes, mounts, files, setup, assistant, proposals, readers, janitor };

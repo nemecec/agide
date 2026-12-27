@@ -20,7 +20,7 @@ const listed = (set: ToolSet): string[] => toolsFrom(registry, 'app', set).map((
 
 describe('the commands of the assistant', () => {
   it('gives the assistant exactly its reads and actions', () => {
-    expect(listed('assistant'), 'the tools of the set assistant').toEqual(['assistant_context', 'assistant_focus', 'assistant_inbox', 'assistant_launch', 'assistant_organise', 'assistant_preferences', 'assistant_tree']);
+    expect(listed('assistant'), 'the tools of the set assistant').toEqual(['assistant_context', 'assistant_digest', 'assistant_events', 'assistant_focus', 'assistant_inbox', 'assistant_launch', 'assistant_organise', 'assistant_preferences', 'assistant_tree']);
   });
 
   it('shows no command of the assistant to another tool set', () => {
@@ -77,11 +77,12 @@ function readsRig() {
   const projection = { nodeView: vi.fn((node: { id: string }) => ({ id: node.id }) as import('./types').AssistantNode), inboxSummary: vi.fn(() => ({ open: [], appItems: [], otherItems: [] })) };
   const lifecycle = { view: vi.fn(() => ({ state: {} })), enable: vi.fn(async () => 'enabled'), disable: vi.fn(async () => 'disabled'), restart: vi.fn(async () => ({ leafId: 'new' })), settings: vi.fn(() => ({ model: 'sonnet' })), setSettings: vi.fn((value) => value) };
   const preferences = { answer: vi.fn(() => ({ text: 'trusted' })), confirm: vi.fn(() => true) };
+  const events = { read: vi.fn(() => ({ facts: [], truncated: false })), digest: vi.fn(() => ({ folders: [], truncated: false, sessions: {}, openItems: {}, pendingProposals: { cleanup: 0, rule: 0, suggestion: 0 } })), today: vi.fn(() => ({ costUsd: 0, incomplete: false, wakes: 0 })), wakeTurn: vi.fn(() => false) };
   const actions = { launch: vi.fn(async () => ({ status: 'failed' as const, code: 'not_approved' as const, message: 'Not approved' })), organise: vi.fn(() => ({ status: 'done' as const, results: [] })), ask: vi.fn(async () => ({ sent: true as const })), focus: vi.fn(), audit: { list: vi.fn(() => []), undo: vi.fn(() => ({ status: 'undone' as const })) } };
-  registerAssistantCommands(commands, createAssistantHandlers({ ...actions, tree, registry: own, lifecycle: lifecycle as unknown as AssistantLifecycle, preferences: preferences as unknown as TrustedPreferences, reads: { facts, context, inboxItems: () => [] }, projection }));
+  registerAssistantCommands(commands, createAssistantHandlers({ events, ...actions, tree, registry: own, lifecycle: lifecycle as unknown as AssistantLifecycle, preferences: preferences as unknown as TrustedPreferences, reads: { facts, context, inboxItems: () => [] }, projection }));
   const log = vi.fn(); commands.setAssistantCalls(assistantCalls({ registry: own, tree, audit: new SqliteAuditStore(db), log }));
   const caller: Caller = { kind: 'mcp', sessionId: 'current', folderId: 'assistant-folder', toolSet: 'assistant' };
-  return { actions, tree, own, commands, facts, context, projection, lifecycle, preferences, log, caller, close: () => db.close() };
+  return { events, actions, tree, own, commands, facts, context, projection, lifecycle, preferences, log, caller, close: () => db.close() };
 }
 
 describe('assistant read handlers', () => {
@@ -203,5 +204,19 @@ it('logs failed command errors referenced by Activity', async () => {
     r.commands.register({ id: 'reminder_create', title: 'Reminder', description: 'Reminder', input: z.unknown(), ui: false, mcp: true, toolSets: ['assistant'], run: () => { throw failure; } });
     await r.commands.invoke('reminder_create', {}, r.caller);
     expect(r.log, 'failed command error reaches app log').toHaveBeenCalledWith('reminder_create', failure);
+  } finally { r.close(); }
+});
+
+it('refuses focus in a wake turn and exposes events only to the assistant', async () => {
+  const r = readsRig();
+  try {
+    const node = r.tree.createFolder({ title: 'Folder', titleSource: 'app' }); r.events.wakeTurn.mockReturnValue(true);
+    expect(await r.commands.invoke('assistant_focus', { nodeId: node.id }, r.caller), 'wake turn cannot focus').toMatchObject({ ok: false, error: { code: 'refused' } });
+    expect(r.actions.focus, 'no focus side effect').not.toHaveBeenCalled();
+    for (const command of ['assistant_events', 'assistant_digest']) {
+      expect(await r.commands.invoke(command, {}, r.caller), 'assistant read succeeds').toMatchObject({ ok: true });
+      expect(await r.commands.invoke(command, {}, { ...r.caller, sessionId: 'other' }), 'other session refused').toMatchObject({ ok: false });
+    }
+    expect(await r.commands.invoke('assistant_state', {}, { kind: 'ui' }), 'state includes daily figures').toMatchObject({ value: { today: { costUsd: 0, incomplete: false, wakes: 0 } } });
   } finally { r.close(); }
 });

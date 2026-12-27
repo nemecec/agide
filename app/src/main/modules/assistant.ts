@@ -1,3 +1,5 @@
+import type { AgentsRuntime } from './agents';
+import { AssistantEvents, AssistantSpend, ASSISTANT_EVENT_TYPES, type AssistantEventsDeps } from '../../core/assistant';
 import { appOwnedFolder } from '../../core/assistant/organise';
 import { folderPath } from '../../core/assistant/launch';
 import { knownRef, type AssistantHandle, type HandoverInput } from '../../core/assistant';
@@ -43,11 +45,12 @@ export interface AssistantModuleService {
 }
 
 export interface AssistantModuleHandle extends ModuleHandle<AssistantModuleService> {
-  begin(facts: { openProposals(): HandoverInput['proposals']; enabledRules(): HandoverInput['rules'] }): void;
+  begin(facts: { openProposals(): HandoverInput['proposals']; enabledRules(): HandoverInput['rules']; pendingProposals: AssistantEventsDeps['pendingProposals']; cleanupCard: AssistantEventsDeps['cleanupCard'] }): void;
 }
 
 /** Services for approved launches, tree organisation and the activity audit. */
 export interface AssistantModuleDeps {
+  readonly agents: Pick<AgentsRuntime, 'usage'>;
   /** Card approvals of launches, and whether a dialog of the assistant is open. */
   readonly approvals: HeldApprovalBroker;
   readonly setAppLine: InboxModuleHandle['setAppLine'];
@@ -109,7 +112,10 @@ export async function init(ctx: ModuleContext, deps: AssistantModuleDeps): Promi
     ...swarms.swarms().flatMap(row => row.folder_id === null ? [] : [row.folder_id]),
   ].map(folderId => ({ id: folderId, folderId }));
   const focus = (nodeId: string): void => { ctx.events.emit({ type: 'ui.focus_node', nodeId }); };
-  const lifecycle = new AssistantLifecycle({ offered, registry, tree, sessions, notes, store, preferences, directory, log,
+  const timers: Timers = { setTimeout: (work, ms) => { const timer = setTimeout(work, ms); timer.unref(); return timer; }, clearTimeout: handle => clearTimeout(handle as NodeJS.Timeout) };
+  let facts: Parameters<AssistantModuleHandle['begin']>[0] | undefined;
+  const startedByAssistant = (id: string): boolean => { const starter = deps.tasks.startedBy(id); return starter !== undefined && registry.isAssistantSession(starter); };
+  const lifecycle = new AssistantLifecycle({ offered, registry, tree, sessions, notes, store, preferences, directory, log, overBudget: () => events.overBudget(),
     prepareDirectory: () => prepareWorkingDirectory(directory, { home, insideAppData: (path) => session.insideAppData(path), writableByOthers: (path) => session.writableByOthers(path), log }),
     signedIn: async () => {
       try { return ctx.setup?.runners?.claude ? (await ctx.setup.runners.claude(env())).ok : (await checkClaudeLogin(resolveClaudeBinary(), env())).signedIn; }
@@ -118,18 +124,26 @@ export async function init(ctx: ModuleContext, deps: AssistantModuleDeps): Promi
     focus: async (leafId) => { ctx.events.emit({ type: 'ui.focus_node', nodeId: leafId }); },
     changed: (event) => ctx.events.emit(event),
   });
+  const events = new AssistantEvents({ registry, tree, sessions, inbox: deps.inbox, delivery: deps.delivery,
+    spend: new AssistantSpend(ctx.db), settings: () => lifecycle.settings(), totals: id => deps.agents.usage?.sessionTotals(id),
+    task: id => deps.tasks.startOf(id), startedByAssistant,
+    swarmOfAssistant: id => swarms.swarms().some(row => row.id === id && row.caller_session_id !== null && registry.isAssistantSession(row.caller_session_id)),
+    knownRef: ref => knownRef(ref, deps.tasks.userReferences()),
+    pendingProposals: () => facts?.pendingProposals() ?? [], cleanupCard: id => facts?.cleanupCard(id),
+    inputSincePrompt: id => session.inputSincePrompt(id), statusChanged: () => lifecycle.refresh(), now: () => new Date(), timers, log,
+  });
   const projectionFacts = (urls: ReadonlyMap<string, string>): ProjectionFacts => {
     const items = deps.inbox.list().filter((item) => item.state !== 'done');
     return { now: new Date(), session: (id) => sessions.get(id),
         openItems: (id) => ({ approval: items.filter((item) => item.sessionId === id && item.kind === 'approval').length, input: items.filter((item) => item.sessionId === id && item.kind === 'input').length }),
-        startedByAssistant: (id) => { const starter = deps.tasks.startedBy(id); return starter !== undefined && registry.isAssistantSession(starter); },
+        startedByAssistant,
         task: (id) => deps.tasks.startOf(id), labels: (id) => visibleLabels(deps.labels, id), tabUrl: (id) => urls.get(id),
         isProject: (id) => (ctx.db.prepare('SELECT is_project FROM tree_nodes WHERE id = ?').get(id) as { is_project: number } | undefined)?.is_project === 1,
         userReferences: deps.tasks.userReferences(),
       };
   };
   const launchClass = (): OutwardMode => deps.permissions.settings().outward?.['assistant.launch'] ?? 'approve';
-  const launcher = createAssistantLaunch({ registry, commands: ctx.commands, tree, folders, sessions, approvals: deps.approvals, audit, launchClass,
+  const launcher = createAssistantLaunch({ registry, commands: ctx.commands, tree, folders, sessions, approvals: deps.approvals, audit, launchClass: () => { const mode = launchClass(); return mode !== 'deny' && events.wakeTurn() ? 'approve' : mode; },
     repositories: () => starts.repositories(), tiers: () => resolveSwarmSettings(profile.settings().swarm).tiers, facts: () => projectionFacts(new Map()), log });
   const organiser = createOrganiser({ registry, tree, folders, audit, log, inUse: id => folderInUse(ctx.db, id),
     reach: () => reachOf(tree, [...sessions.list(), ...comingScopes()], deps.coord.resources.list().flatMap(resource => resource.folderId === null ? [] : [resource.folderId])) });
@@ -137,16 +151,15 @@ export async function init(ctx: ModuleContext, deps: AssistantModuleDeps): Promi
   const ask = (text: string) => askAssistant({ offered, current, sessions, typingRefusal: session.typingRefusal, focus }, text);
   const offGuard = addScopeGuard(assistantScopeGuard(registry));
   ctx.commands.setAssistantCalls(assistantCalls({ registry, tree, audit, log: (commandId, error) => log(`${commandId} failed`, error) }));
-  let facts: Parameters<AssistantModuleHandle['begin']>[0] | undefined;
   const offLaunch = deps.launch.register(new AssistantLaunchContributor({ launchClass,
     isAssistantSession: (id) => registry.isAssistantSession(id), current: () => registry.current, model: () => lifecycle.settings().model,
     toolIds: () => ctx.commands.list({ mcp: true }).filter((command) => inToolSet(command, 'assistant')).map((command) => command.id),
-    handover: () => buildHandover({ proposals: facts?.openProposals() ?? [], rules: facts?.enabledRules() ?? [], activity: audit.handoverRows(), folderId: registry.folderId!, preferences: preferences.answer(lifecycle.view().state.preferencesNoteId) }),
+    handover: () => buildHandover({ digest: events.digest(), proposals: facts?.openProposals() ?? [], rules: facts?.enabledRules() ?? [], activity: audit.handoverRows(), folderId: registry.folderId!, preferences: preferences.answer(lifecycle.view().state.preferencesNoteId) }),
     requireGrant: (id) => { void mcp.configFor(id); }, refused: (blocked) => lifecycle.launchRefused(blocked),
   }));
   session.setAssistantResume((id) => lifecycle.resume(id));
   const offCommands = registerAssistantCommands(ctx.commands, createAssistantHandlers({ launch: (launch, caller, rawInput, signal) => launcher.fromCard(launch, caller, rawInput, signal), organise: organiser.apply, ask, focus: nodeId => ctx.events.emit({ type: 'ui.focus_node', nodeId, keepKeyboard: true }),
-    audit: { list: input => audit.list(input), undo: id => organiser.undo(id) }, registry, tree, lifecycle, preferences, reads: {
+    audit: { list: input => audit.list(input), undo: id => organiser.undo(id) }, registry, tree, lifecycle, preferences, events, reads: {
     context: async () => {
       const answer = await ctx.commands.invoke('ui_get_context', {}, { kind: 'ui' });
       const value = answer.ok ? answer.value as Record<string, unknown> : {};
@@ -165,8 +178,13 @@ export async function init(ctx: ModuleContext, deps: AssistantModuleDeps): Promi
       return projectionFacts(urls);
     },
   } }));
-  const timers: Timers = { setTimeout: (work, ms) => { const timer = setTimeout(work, ms); timer.unref(); return timer; }, clearTimeout: handle => clearTimeout(handle as NodeJS.Timeout) };
-  const offs = [offCommands, offGuard, offLaunch,
+  const offs = [offCommands, offGuard, offLaunch, () => events.end(),
+    ...ASSISTANT_EVENT_TYPES.map(type => ctx.events.on(type, event => events.onEvent(event))),
+    // The agents subscription reads the final transcript cost before this subscription.
+    sessions.subscribe((event) => {
+      if (event.type === 'session.exited') events.ended(event.session.id);
+      else if (event.type === 'session.closed') events.ended(event.sessionId);
+    }),
     deps.setAppLine((sessionId, tool, input) => launcher.reason(sessionId, tool, input)),
     startRetention({ inbox: audit, now: () => new Date(), retentionDays: () => resolveInboxSettings(profile.settings().inbox).retentionDays, timers, onError: error => log('Cannot remove old rows', error) }),
     ctx.events.on('session.exited', (event) => lifecycle.sessionEnded(event.session.id)),
@@ -193,6 +211,7 @@ export async function init(ctx: ModuleContext, deps: AssistantModuleDeps): Promi
     knownRef: ref => knownRef(ref, deps.tasks.userReferences()),
     readerSettings: () => lifecycle.settings().readers,
     launchDenied: () => launchClass() === 'deny',
+    overBudget: () => events.overBudget(),
   };
   return { service: { registry, started, handle }, begin: value => {
     if (begun || disposed) return;

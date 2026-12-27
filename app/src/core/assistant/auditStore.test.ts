@@ -214,3 +214,21 @@ it('purges completed old rows through retention and keeps pending rows', () => {
   expect(store.get(pending), 'next retention pass').toBeUndefined();
   stop();
 });
+
+import { AssistantSpend } from './auditStore';
+it('persists estimates, unknown costs and wake reservations across days and restarts', () => {
+  const spend = new AssistantSpend(db);
+  spend.book('2026-12-27', 'one', 0.3); spend.book('2026-12-28', 'one', 0.5);
+  expect(spend.today('2026-12-28').costUsd, 'new day contains only the difference').toBeCloseTo(0.2);
+  spend.book('2026-12-27', 'one', 0.6);
+  expect(spend.today('2026-12-27').costUsd, 'clock reversal subtracts every other day').toBeCloseTo(0.4);
+  spend.book('2026-12-27', 'unknown', undefined);
+  spend.woke('2026-12-27', 'one', '2026-12-27T12:00:00.000Z');
+  spend.woke('2026-12-27', 'one', '2026-12-27T12:15:00.000Z');
+  spend.takeBack('2026-12-27', 'one', '2026-12-27T12:00:00.000Z');
+  const restarted = new AssistantSpend(db);
+  expect(restarted.today('2026-12-27'), 'unknown cost and retained wake survive reopening').toMatchObject({ incomplete: true, wakes: 1 });
+  expect(restarted.lastWake(), 'rollback restores interval').toBe('2026-12-27T12:00:00.000Z');
+  spend.book('2026-12-27', 'unknown', 0);
+  expect(spend.today('2026-12-27').incomplete, 'known zero clears incomplete').toBe(false);
+});

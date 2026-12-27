@@ -1,4 +1,4 @@
-import type { LaunchPath, SessionId, SessionStatus, TextDelivery } from '../../session/types';
+import type { LaunchPath, SessionId, SessionStatus, TextDelivery, TypingGuard } from '../../session/types';
 
 /**
  * The delivery of a decision or an answer to the session that waits for it after its call returned (0043 sections
@@ -31,6 +31,10 @@ export interface Notice {
   readonly contextLine: string;
   /** The planner never types the line; `takeContext` gives its context line with the next prompt. */
   readonly contextOnly?: true;
+  /** A refusal keeps the notice queued; delivery checks again before text and Enter. */
+  readonly guard?: TypingGuard;
+  /** Books the line before typing. A missing booking or a throw keeps it queued. */
+  reserve?(): ((delivery: TextDelivery) => void) | undefined;
   onDelivered(delivery: NoticeDeliveryKind): void;
 }
 
@@ -67,7 +71,7 @@ export interface DeliverySessions {
    * Types the line as a prompt and submits it, unless a permission dialog can show just before the text or just before the Enter.
    * Reports how it ended to `ended`, at once or later; a line that cannot start throws.
    */
-  typeLine(sessionId: SessionId, line: string, ended: (delivery: TextDelivery) => void): void;
+  typeLine(sessionId: SessionId, line: string, ended: (delivery: TextDelivery) => void, guard?: TypingGuard): void;
   /** Writes the line as a user message on the stdin of a stream-json session. */
   writeUserMessage(sessionId: SessionId, line: string): void;
 }

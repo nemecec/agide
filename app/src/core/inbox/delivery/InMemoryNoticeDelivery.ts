@@ -1,3 +1,4 @@
+import { bookLine, lineMayGo } from './noticeGuard';
 import type { SessionId } from '../../session/types';
 import type { DeliverySessions, Notice, NoticeDelivery, NoticeDeliveryKind } from './types';
 
@@ -46,6 +47,9 @@ export class InMemoryNoticeDelivery implements NoticeDelivery {
     const state = this.sessions.state(notice.sessionId);
     if (state?.status !== 'idle') return;
     if (state.dialogPossible === true || this.typing.has(notice.recordId)) return;
+    if (!lineMayGo(notice)) return;
+    const ended = bookLine(notice);
+    if (ended === undefined) return;
     const delivered = (how: NoticeDeliveryKind): void => {
       this.queued.delete(notice.recordId);
       notice.onDelivered(how);
@@ -57,13 +61,18 @@ export class InMemoryNoticeDelivery implements NoticeDelivery {
           this.typing.delete(notice.recordId);
           // A notice that was cancelled, taken as context or replaced by one with another line meanwhile reports nothing.
           if (delivery.sent && this.queued.get(notice.recordId)?.noticeLine === notice.noticeLine) delivered('notice');
-        });
+          ended(delivery);
+        }, notice.guard);
       } else this.sessions.writeUserMessage(notice.sessionId, notice.noticeLine);
     } catch {
+      ended({ sent: false, typed: false, reason: 'the line could not start' });
       this.typing.delete(notice.recordId);
       delivered('failed');
       return;
     }
-    if (state.launchPath !== 'pty') delivered('stdin');
+    if (state.launchPath !== 'pty') {
+      ended({ sent: true });
+      delivered('stdin');
+    }
   }
 }

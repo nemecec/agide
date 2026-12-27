@@ -213,3 +213,20 @@ it.each(['timer', 'enqueue', 'item', 'idle', 'stop'] as const)('keeps the subage
   expect(m.reported).toEqual(['context']);
   expect(m.written()).toBe('');
 });
+
+it('returns a booking when the notice guard refuses between text and Enter', async () => {
+  const m = await idleSession();
+  let refusal: string | undefined;
+  const ended = vi.fn();
+  const reserve = vi.fn(() => ended);
+  m.delivery.enqueue({ recordId: 'guarded', sessionId: SESSION_ID, noticeLine: LINE, contextLine: 'context', guard: () => refusal, reserve, onDelivered: (how) => m.reported.push(how) });
+  await pause();
+  expect(m.written(), 'guard initially permits the text').toBe(LINE);
+  refusal = 'input';
+  await pause(80);
+  expect(m.written(), 'refusing guard prevents Enter').toBe(LINE);
+  expect(m.reported, 'unsent line is not delivered').toEqual([]);
+  expect(m.delivery.queuedFor(SESSION_ID).map(row => row.recordId), 'unsent notice stays queued').toEqual(['guarded']);
+  expect(reserve, 'line books once').toHaveBeenCalledTimes(1);
+  expect(ended, 'booking hears the refusal').toHaveBeenCalledWith({ sent: false, typed: true, reason: 'input' });
+});

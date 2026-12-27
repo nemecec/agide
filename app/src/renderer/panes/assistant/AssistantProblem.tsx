@@ -16,7 +16,7 @@ export function AssistantProblem({ view, onStepShown, focusLeaf = false }: { vie
     setBusy(true);
     setProblem(undefined);
     const result = await callAssistant<AssistantStateView>(view.state.enabled ? 'assistant_enable' : 'assistant_disable');
-    if (result.ok && result.value?.status === 'ready' && focusLeaf && view.state.enabled && result.value?.state.leafId) await openNode(result.value.state.leafId, keyboard);
+    if (result.ok && (result.value?.status === 'ready' || result.value?.status === 'over_budget') && focusLeaf && view.state.enabled && result.value?.state.leafId) await openNode(result.value.state.leafId, keyboard);
     if (!result.ok) setProblem(result.message);
     setBusy(false);
   }

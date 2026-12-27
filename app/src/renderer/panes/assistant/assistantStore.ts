@@ -7,6 +7,7 @@ interface Snapshot { readonly view: AssistantStateView | undefined; readonly pro
 let snapshot: Snapshot = { view: undefined, problem: undefined };
 let ticket = 0;
 let stopEvents: (() => void) | undefined;
+let refreshTimer: ReturnType<typeof setInterval> | undefined;
 const listeners = new Set<() => void>();
 export async function refreshAssistant(): Promise<void> {
   const own = ++ticket;
@@ -24,10 +25,13 @@ const subscribe = (listener: () => void): (() => void) => {
       if (event.type === 'assistant.changed' || (event.type === 'note.changed' && event.noteId === snapshot.view?.state.preferencesNoteId)) void refreshAssistant();
     });
     void refreshAssistant();
+    refreshTimer = setInterval(() => { void refreshAssistant(); }, 60_000);
   }
   return () => {
     listeners.delete(listener);
     if (listeners.size === 0) {
+      clearInterval(refreshTimer);
+      refreshTimer = undefined;
       stopEvents?.();
       stopEvents = undefined;
       ++ticket;

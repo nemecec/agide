@@ -71,3 +71,7 @@ it('directs pasted material to a reader', async () => {
   const { PASTE_WARNING } = await import('./assistantText');
   expect(PASTE_WARNING, 'complete header warning').toBe('Paste nothing you did not write; ask the assistant to have a reader look at it');
 });
+
+it('explains the estimate and the user prompt that remains available', () => {
+  expect(statusText({ offered: true, state: { enabled: true, settings: DEFAULT_ASSISTANT_SETTINGS }, status: 'over_budget', unreadable: false, unretired: [] }), 'estimate explains events, readers and asking directly').toBe("The assistant's estimate for today is used up. Events start no turn and no reader starts until tomorrow or until you raise the estimate; you can still ask it.");
+});

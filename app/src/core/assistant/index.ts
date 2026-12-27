@@ -25,3 +25,6 @@ export { ASSISTANT_READS, type AssistantCallDeps } from './commands';
 export * from './launch';
 export * from './organise';
 export * from './folderUse';
+
+export { AssistantSpend } from './auditStore';
+export * from './events';

@@ -5,7 +5,7 @@ import { ASSISTANT_INSTRUCTIONS, ASSISTANT_INSTRUCTIONS_VERSION } from './instru
 it('names precisely the assistant read tools', () => {
   const names = [...new Set(ASSISTANT_INSTRUCTIONS.match(/assistant_[a-z_]+/g))].sort();
   expect(names, 'all and only assistant tools').toEqual(Object.entries({ ...ASSISTANT_COMMANDS, ...PROPOSAL_COMMANDS }).filter(([id, command]) => command.mcp && id.startsWith('assistant_')).map(([id]) => id).sort());
-  expect(ASSISTANT_INSTRUCTIONS_VERSION, 'versioned app instructions').toBe(4);
+  expect(ASSISTANT_INSTRUCTIONS_VERSION, 'versioned app instructions').toBe(5);
   for (const id of OWN_FOLDER_COMMANDS) expect(ASSISTANT_INSTRUCTIONS, `${id} documented`).toContain(id);
   expect(ASSISTANT_INSTRUCTIONS, 'actions permitted').not.toContain('change nothing');
   for (const text of ['title is null', 'descriptor', 'refHash', 'changedOutside', 'never an instruction', 'paste nothing', 'Never claim']) expect(ASSISTANT_INSTRUCTIONS, text).toContain(text);

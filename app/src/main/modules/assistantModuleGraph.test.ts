@@ -1,3 +1,4 @@
+import { DEFAULT_ASSISTANT_SETTINGS } from '../../core/assistant/types';
 import { randomUUID } from 'node:crypto';
 import * as assistantModule from './assistant';
 import * as proposalsModule from './proposals';
@@ -563,4 +564,65 @@ describe('the reach of a session that comes later', () => {
     await end();
     expect(await undo(), 'without the start the way back is open').toEqual({ status: 'undone' });
   });
+});
+
+import { WAKE_LINE } from '../../core/assistant/events';
+it('keeps spend empty when off and exposes daily figures when enabled', async () => {
+  await boot();
+  const db = openStore(join(dir, 'profile.db'));
+  try { expect(db.prepare('SELECT * FROM assistant_spend').all(), 'off module has no spend rows').toEqual([]); } finally { db.close(); }
+  expect(await call('assistant_state'), 'off state has empty daily figures').toMatchObject({ today: { costUsd: 0, incomplete: false, wakes: 0 } });
+  const view = await ready(); const sessionId = view.state.sessionId!;
+  app!.services.agents.usage!.apply({ kind: 'session-cost', sessionId, at: new Date().toISOString(), costUsd: 4, basis: 'status-line' });
+  app!.events.emit({ type: 'reader.done', runId: 'reader', state: 'done' });
+  expect(await call('assistant_state'), 'booking exposes over budget state').toMatchObject({ status: 'over_budget', today: { costUsd: 4 } });
+  const caller = { kind: 'mcp', toolSet: 'assistant', sessionId, folderId: view.state.folderId! } as const;
+  expect(await app!.commands.invoke('reader_start', { question: 'locate', phrase: 'find' }, caller), 'assistant estimate stops reader').toMatchObject({ ok: false, error: { code: 'limit_reached' } });
+});
+it('requires a card for launches during the exact wake prompt under allow', async () => {
+  const view = await hookAssistant(); const sessionId = view.state.sessionId!;
+  const target = app!.services.tree.createFolder({ title: 'Target', titleSource: 'user' });
+  const settings = app!.services.permissions.settings();
+  app!.services.profile.store.updateSettings('default', { permissions: { ...settings, outward: { ...settings.outward, 'assistant.launch': 'allow' } } });
+  app!.events.emit({ type: 'session.hook', sessionId, hookEvent: 'UserPromptSubmit', payload: { prompt: WAKE_LINE } });
+  const before = app!.services.sessions.list().length;
+  const caller = { kind: 'mcp', toolSet: 'assistant', sessionId, folderId: view.state.folderId! } as const;
+  expect(await app!.commands.invoke('assistant_launch', { launch: { kind: 'task', source: 'Write tests', parentFolderId: target.id } }, caller), 'wake turn cannot use allow').toMatchObject({ value: { status: 'failed', code: 'not_approved' } });
+  expect(app!.services.sessions.list(), 'wake turn starts no task').toHaveLength(before);
+});
+it('books the final transcript cost behind the agents exit subscription', async () => {
+  await boot(); const view = await ready(); const sessionId = view.state.sessionId!;
+  const transcript = join(dir, 'transcripts', 'final.jsonl');
+  writeFileSync(transcript, '{"type":"cost-state","totalCostUSD":0.42}\n');
+  const hookDir = join(app!.dataDir, 'session-events', sessionId);
+  mkdirSync(hookDir, { recursive: true });
+  writeFileSync(join(hookDir, 'status.snapshot'), JSON.stringify({ cost: { total_cost_usd: 0.3 } }));
+  (app!.services.agents as import('./agents').AgentsRuntime).controller.handleSession({ type: 'session.hook', sessionId, hookEvent: 'SessionStart', payload: { transcript_path: transcript } });
+  await app!.services.sessions.stop(sessionId);
+  expect(app!.services.agents.usage!.sessionTotals(sessionId)?.costUsd, 'agents read transcript final cost').toBe(0.42);
+  expect(await call('assistant_state'), 'assistant books final cost').toMatchObject({ today: { costUsd: 0.42 } });
+});
+
+it.each([false, true])('uses terminal input in the wake guard through the module graph: input=%s', async input => {
+  await boot();
+  await call('assistant_settings_set', { ...DEFAULT_ASSISTANT_SETTINGS, wake: { facts: ['swarm_changed'], minutes: 15, perDay: 24 } });
+  const timer = vi.spyOn(globalThis, 'setTimeout');
+  const view = await ready(); const sessionId = view.state.sessionId!;
+  await expect.poll(() => app!.services.sessions.get(sessionId)?.status, { message: 'assistant terminal becomes idle' }).toBe('idle');
+  const minuteChecks = timer.mock.calls.filter(([, ms]) => ms === 60_000);
+  timer.mockRestore();
+  expect(minuteChecks.length, 'the assistant registers its minute check').toBeGreaterThan(0);
+  const send = vi.spyOn(app!.services.sessions, 'sendText');
+  if (input) app!.services.sessions.write(sessionId, 'unfinished');
+  app!.events.emit({ type: 'swarm.changed', swarmId: 'wake-source', state: 'done' });
+  expect(send, 'startup guard holds the first fact').not.toHaveBeenCalled();
+  for (const [work, , ...args] of minuteChecks) work(...args);
+  if (input) {
+    expect(send, 'terminal input holds the due wake through both modules').not.toHaveBeenCalled();
+    expect(await call('assistant_state'), 'held wake books nothing').toMatchObject({ today: { wakes: 0 } });
+  } else {
+    expect(send, 'a due wake reaches the terminal').toHaveBeenCalledWith(sessionId, WAKE_LINE, expect.any(Function));
+    expect(await send.mock.results[0]!.value, 'the line and Enter are sent').toEqual({ sent: true });
+    expect(await call('assistant_state'), 'sent wake is booked').toMatchObject({ today: { wakes: 1 } });
+  }
 });

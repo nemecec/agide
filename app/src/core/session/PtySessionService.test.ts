@@ -383,6 +383,7 @@ describe('guarded text that fails or outlives its process', () => {
       throw new Error('EIO on the Enter');
     });
     expect(await service.sendText(session.id, 'typed', allow), 'the write of the Enter throws').toEqual({ sent: false, typed: true, reason: 'the typing failed: EIO on the Enter' });
+    expect(service.inputSincePrompt(session.id), 'the failed Enter leaves input in the prompt').toBe(true);
     write.mockRestore();
     expect(await service.sendText(session.id, 'typed', allow), 'the same text again').toEqual({ sent: true });
     await until('the text submitted once', () => output(session.id).includes('echo: typed'));

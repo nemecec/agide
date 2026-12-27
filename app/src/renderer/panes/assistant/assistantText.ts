@@ -24,7 +24,7 @@ export function statusText(view: AssistantStateView): string {
     case 'starting': return 'Starting…';
     case 'ready': return 'On. Its leaf is in the Assistant folder at the top of the tree.';
     case 'signed_out': return 'Sign in to Claude to use the assistant';
-    case 'over_budget': return "The assistant's estimate for today is used up.";
+    case 'over_budget': return "The assistant's estimate for today is used up. Events start no turn and no reader starts until tomorrow or until you raise the estimate; you can still ask it.";
     case 'blocked': return blockedText(view.blocked ?? { reason: 'launch_failed' });
   }
 }

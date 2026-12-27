@@ -1,3 +1,4 @@
+import { bookLine, lineMayGo } from './noticeGuard';
 import type { SessionId, TextDelivery } from '../../session/types';
 import type { DeliverySessions, Notice, NoticeDelivery, NoticeSource } from './types';
 
@@ -108,21 +109,27 @@ export class SessionNoticePlanner implements NoticeDelivery {
     if (this.holds.has(sessionId)) return;
     const state = this.sessions.state(sessionId);
     if (state?.status !== 'idle') return;
-    const notice = this.queuedFor(sessionId).find((queued) => queued.contextOnly !== true);
+    const notice = this.queuedFor(sessionId).find((queued) => queued.contextOnly !== true && lineMayGo(queued));
     if (notice === undefined) return;
     if (state.dialogPossible === true) {
       this.hold(sessionId, 'refused');
       return;
     }
+    const ended = bookLine(notice);
+    if (ended === undefined) return;
     try {
       if (state.launchPath === 'pty') {
         this.holds.set(sessionId, { kind: 'typing' });
         this.typing.set(sessionId, notice.noticeLine);
-        this.sessions.typeLine(sessionId, notice.noticeLine, (delivery) => this.typed(sessionId, notice.noticeLine, delivery));
+        this.sessions.typeLine(sessionId, notice.noticeLine, (delivery) => {
+          this.typed(sessionId, notice.noticeLine, delivery);
+          ended(delivery);
+        }, notice.guard);
         return;
       }
       this.sessions.writeUserMessage(sessionId, notice.noticeLine);
     } catch {
+      ended({ sent: false, typed: false, reason: 'the line could not start' });
       this.typing.delete(sessionId);
       this.holds.delete(sessionId);
       this.queued.delete(notice.recordId);
@@ -130,6 +137,7 @@ export class SessionNoticePlanner implements NoticeDelivery {
       this.deliverNext(sessionId);
       return;
     }
+    ended({ sent: true });
     this.hold(sessionId, 'sent');
     this.queued.delete(notice.recordId);
     notice.onDelivered('stdin');

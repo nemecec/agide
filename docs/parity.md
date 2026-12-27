@@ -20,8 +20,10 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `assistant_audit_list` | bound | no | exempt: The user's view of what the assistant did. |
 | `assistant_audit_undo` | bound | no | exempt: Only the user undoes the assistant's work. |
 | `assistant_context` | none | assistant set only | ok |
+| `assistant_digest` | none | assistant set only | ok |
 | `assistant_disable` | bound | no | exempt: The assistant's switch and state are the user's. |
 | `assistant_enable` | bound | no | exempt: The assistant's switch and state are the user's. |
+| `assistant_events` | none | assistant set only | ok |
 | `assistant_focus` | none | assistant set only | ok |
 | `assistant_inbox` | none | assistant set only | ok |
 | `assistant_launch` | none | assistant set only | ok |

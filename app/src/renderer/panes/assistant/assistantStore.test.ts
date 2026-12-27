@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { DEFAULT_ASSISTANT_SETTINGS, type AssistantStateView } from '../../../core/assistant/types';
 import { installFakeApi } from '../../testing/fakeApi';
 import { renderHook } from '../../testing/render';
 import { useAssistant, refreshAssistant, callAssistant } from './assistantStore';
 const view: AssistantStateView = { offered: true, state: { enabled: false, preferencesNoteId: 'prefs', settings: DEFAULT_ASSISTANT_SETTINGS }, status: 'off', unreadable: false, unretired: [] };
 const cleanups: (() => Promise<void>)[] = [];
-afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
+afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); vi.useRealTimers(); });
 async function mount() { const hook = await renderHook(useAssistant); cleanups.push(hook.unmount); return hook; }
 it('shares a subscription and reads only relevant events, then releases it', async () => {
   const fake = installFakeApi({ assistant_state: view });
@@ -58,4 +58,28 @@ it('clears the previous view before a new pending read', async () => {
   fake.respond('assistant_state', () => new Promise(() => {}));
   const hook = await mount();
   expect(hook.current().view, 'pending mount has no previous state').toBeUndefined();
+});
+
+
+it('refreshes each minute with one timer shared by subscribers and stops on the last unsubscribe', async () => {
+  vi.useFakeTimers();
+  const fake = installFakeApi({ assistant_state: view });
+  const a = await mount();
+  const b = await mount();
+  const reads = () => fake.invoke.mock.calls.filter(call => call[0] === 'assistant_state').length;
+  expect(reads(), 'both subscribers share the initial read').toBe(1);
+  expect(vi.getTimerCount(), 'both subscribers share one timer').toBe(1);
+  const next = { ...view, today: { costUsd: 2, wakes: 3, incomplete: true } };
+  fake.respond('assistant_state', next);
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(reads(), 'minute triggers a second reading without a status event').toBe(2);
+  expect(a.current().view?.today, 'first subscriber receives fresh figures').toEqual(next.today);
+  expect(b.current().view?.today, 'second subscriber receives fresh figures').toEqual(next.today);
+  await cleanups.shift()!();
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(reads(), 'remaining subscriber keeps the minute refresh').toBe(3);
+  await cleanups.shift()!();
+  expect(vi.getTimerCount(), 'last unsubscribe removes the timer').toBe(0);
+  await act(async () => vi.advanceTimersByTimeAsync(120_000));
+  expect(reads(), 'no read follows the last unsubscribe').toBe(3);
 });

@@ -1,3 +1,4 @@
+import type { SwarmState } from '../swarm/types';
 import type { z } from 'zod';
 import type { assistantLaunchInputSchema } from './schemas';
 import type { AssistantCaller } from './caller';
@@ -27,11 +28,10 @@ export type AssistantFactKind =
 
 export interface AssistantSettings {
   readonly model: AssistantModel;
-  /** An estimate in US dollars, 0 to 1,000; used from slice 4. */
+  /** An estimate in US dollars, 0 to 1,000. */
   readonly dailyUsd: number;
   /** The model and the daily estimate (0 to 1,000) of the readers. */
   readonly readers: { readonly model: AssistantModel; readonly dailyUsd: number };
-  /** Used from slice 4. */
   readonly wake: {
     /** An empty list means no wake line. */
     readonly facts: readonly Exclude<AssistantFactKind, 'proposal_decided' | 'reader_done'>[];
@@ -62,7 +62,7 @@ export interface AssistantState {
   readonly settings: AssistantSettings;
 }
 
-/** `ready` holds after the process ends by itself too. `over_budget` comes with slice 4. */
+/** `ready` holds after the process ends by itself too. */
 export type AssistantStatus = 'off' | 'starting' | 'ready' | 'signed_out' | 'over_budget' | 'blocked';
 
 /** Why the assistant did not start; `paths` for the three reasons about directories and files. */
@@ -75,6 +75,8 @@ export interface AssistantBlocked {
 
 /** The answer of `assistant_state`, `assistant_enable` and `assistant_disable`. */
 export interface AssistantStateView {
+  /** The local day estimate and turns started by events, supplied by assistant_state. */
+  readonly today?: { readonly costUsd: number; readonly incomplete: boolean; readonly wakes: number };
   readonly offered: boolean;
   readonly state: AssistantState;
   readonly status: AssistantStatus;
@@ -126,6 +128,26 @@ export interface AssistantNode {
 
 /** The subjects of janitor rules (section 3.8), declared here for `KnownOrigin`. */
 export type JanitorSubject = 'ended-session' | 'finished-task' | 'merged-worktree' | 'empty-task-folder' | 'agent-tab';
+
+export type AssistantFact = { readonly at: string } & (
+  | { readonly kind: 'session_ended'; readonly sessionId: SessionId; readonly exitCode: number | null; readonly leafId: NodeId | null }
+  | { readonly kind: 'session_waiting'; readonly itemId: string; readonly itemKind: 'approval' | 'input'; readonly sessionId: SessionId }
+  | { readonly kind: 'task_started'; readonly folderId: NodeId; readonly sourceKind: 'pull-request' | 'jira' | 'prompt'; readonly ref?: KnownRef;
+      readonly startedBy: 'user' | 'agent' | 'assistant' }
+  | { readonly kind: 'swarm_changed'; readonly swarmId: string; readonly state: SwarmState }
+  | { readonly kind: 'review_ready'; readonly changesetId: string; readonly swarmId: string }
+  | { readonly kind: 'janitor_card'; readonly proposalId: string; readonly subject: JanitorSubject; readonly matches: number }
+  | { readonly kind: 'proposal_decided'; readonly proposalId: string; readonly state: 'performed' | 'rejected' | 'expired' | 'skipped' | 'failed' }
+  | { readonly kind: 'reader_done'; readonly runId: string; readonly state: 'done' | 'failed' });
+
+export interface AssistantDigest {
+  // the folder's own sessions and open items, without its subfolders; no folder without either, at most 200
+  readonly folders: readonly { readonly folderId: NodeId; readonly sessions: number; readonly openItems: number }[];
+  readonly truncated: boolean;
+  readonly sessions: Readonly<Partial<Record<SessionStatus, number>>>;
+  readonly openItems: Readonly<Partial<Record<ItemKind, number>>>;
+  readonly pendingProposals: Readonly<Record<'cleanup' | 'rule' | 'suggestion', number>>;
+}
 
 /** One of `KNOWN_ORIGINS` (section 3.3); a stored origin outside the list reaches the assistant as `other`. */
 export type KnownOrigin = (typeof KNOWN_ORIGINS)[number] | `janitor:${JanitorSubject}`;
@@ -252,4 +274,6 @@ export interface AssistantHandle {
   knownRef(ref: string): KnownRef;                // the rule of known references (section 3.3)
   readerSettings(): AssistantSettings['readers'];
   launchDenied(): boolean;
+  /** The assistant's estimate of the local day is above its limit (section 3.10). */
+  overBudget(): boolean;
 }

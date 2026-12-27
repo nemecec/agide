@@ -1,3 +1,7 @@
+import { knownRef } from '../projection';
+import { AssistantEvents } from '../events';
+import { AssistantSpend } from '../auditStore';
+import { ManualTimers } from '../../setup/setupRig';
 import { createAssistantLaunch } from '../launch';
 import { createOrganiser } from '../organise';
 import { resolveSwarmSettings } from '../../swarm/settings';
@@ -187,7 +191,7 @@ export async function taintRig() {
   const trusted = new TrustedPreferences({ rows: new AssistantPreferencesRows(db), notes, now: () => new Date(), moved: () => noticeTexts.push(preferenceNotice!) });
   const store = new MemoryAssistantStateStore();
   store.set({ ...store.get().state, enabled: true, folderId: assistantFolder.id, leafId: assistantLeaf.id, sessionId: 'assistant-session', preferencesNoteId: preferences.id });
-  const lifecycle = new AssistantLifecycle({ offered: true, registry, tree, sessions, notes, store, preferences: trusted, directory: join(dir, 'assistant'), prepareDirectory: () => undefined, signedIn: async () => true, focus: async () => {}, changed: () => {}, log: (_message, error) => errors.push(error) });
+  const lifecycle = new AssistantLifecycle({ overBudget: () => false, offered: true, registry, tree, sessions, notes, store, preferences: trusted, directory: join(dir, 'assistant'), prepareDirectory: () => undefined, signedIn: async () => true, focus: async () => {}, changed: () => {}, log: (_message, error) => errors.push(error) });
   const audit = new SqliteAuditStore(db);
   const views = new ViewTracker(inbox);
   registerInboxCommands(commands, { inbox, tree, views, context: new ItemContext(db, tree, sessions) });
@@ -197,11 +201,21 @@ export async function taintRig() {
   const folders = { task: () => false, swarm: () => undefined, setup: () => undefined };
   const launcher = createAssistantLaunch({ registry, commands, tree, folders, sessions, approvals: { takeCardApproval: () => true }, audit, launchClass: () => 'approve', repositories: () => [], tiers: () => resolveSwarmSettings(undefined).tiers, facts: () => facts, log: (_message, error) => errors.push(error) });
   const organiser = createOrganiser({ registry, tree, folders, audit, reach: () => ({ sessions: [], grantFolders: [] }), inUse: () => false, log: (_message, error) => errors.push(error) });
+  const estimate: { costUsd?: number } = {};
+  const assistantEvents = new AssistantEvents({ registry, tree, sessions, inbox, spend: new AssistantSpend(db),
+    delivery: { enqueue: notice => noticeTexts.push(notice.noticeLine, notice.contextLine), cancel: () => {} },
+    settings: () => ({ ...store.get().state.settings, wake: { facts: ['session_ended', 'task_started'], minutes: 15, perDay: 24 } }),
+    totals: () => estimate.costUsd === undefined ? undefined : { costUsd: estimate.costUsd, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 } }, task: id => facts.task(id), startedByAssistant: () => false, swarmOfAssistant: () => false,
+    knownRef: ref => knownRef(ref, []), pendingProposals: () => [], cleanupCard: () => ({ subject: 'empty-task-folder', matches: 1 }),
+    inputSincePrompt: () => false, statusChanged: () => {}, now: () => new Date(), timers: new ManualTimers(), log: () => {},
+  });
+  const ownSession = sessions.get('assistant-session');
+  if (ownSession) assistantEvents.onEvent({ type: 'session.created', session: ownSession });
   const reads = { context: async () => ({ current: tab.id, secondary: imported.id }), facts: async () => facts, inboxItems: () => inbox.list() };
-  registerAssistantCommands(commands, createAssistantHandlers({ launch: (launch, caller, rawInput) => launcher.fromCard(launch, caller, rawInput), organise: organiser.apply, ask: async () => ({ sent: false, reason: 'Off' }), focus: () => {}, audit: { list: input => audit.list(input), undo: id => organiser.undo(id) }, registry, tree, lifecycle, preferences: trusted, reads }));
+  registerAssistantCommands(commands, createAssistantHandlers({ launch: (launch, caller, rawInput) => launcher.fromCard(launch, caller, rawInput), organise: organiser.apply, ask: async () => ({ sent: false, reason: 'Off' }), focus: () => {}, audit: { list: input => audit.list(input), undo: id => organiser.undo(id) }, registry, tree, lifecycle, preferences: trusted, events: assistantEvents, reads }));
   commands.setAssistantCalls(assistantCalls({ registry, tree, audit, log: (_command, error) => { errors.push(error); } }));
   const assistantCaller = { kind: 'mcp', sessionId: 'assistant-session', folderId: assistantFolder.id, toolSet: 'assistant' } as const;
-  const handover = () => buildHandover({ proposals: [], rules: [], activity: audit.handoverRows(), folderId: assistantFolder.id, preferences: trusted.answer(preferences.id) });
-  return { audit, organiser, launcher, startResult, messages, world, prior, as, failures, registry, trusted, noticeTexts, errors, lifecycle, reads, assistantCaller, handover, db, tree, inbox, sqlInbox, tasks, starts, sessions, commands, files, notes, broker, access, starter, directories, facts, channels, labels, tabUrls, agent, folder, taskFolders, assistantFolder, assistantLeaf, preferences, sealed, dueTask, call,
-    dispose() { views.dispose(); messages.dispose(); access.dispose(); broker.dispose(); notes.dispose(); inbox.dispose(); sqlInbox.dispose(); db.close(); rmSync(dir, { recursive: true, force: true }); } };
+  const handover = () => buildHandover({ digest: assistantEvents.digest(), proposals: [], rules: [], activity: audit.handoverRows(), folderId: assistantFolder.id, preferences: trusted.answer(preferences.id) });
+  return { estimate, events: assistantEvents, audit, organiser, launcher, startResult, messages, world, prior, as, failures, registry, trusted, noticeTexts, errors, lifecycle, reads, assistantCaller, handover, db, tree, inbox, sqlInbox, tasks, starts, sessions, commands, files, notes, broker, access, starter, directories, facts, channels, labels, tabUrls, agent, folder, taskFolders, assistantFolder, assistantLeaf, preferences, sealed, dueTask, call,
+    dispose() { assistantEvents.end(); views.dispose(); messages.dispose(); access.dispose(); broker.dispose(); notes.dispose(); inbox.dispose(); sqlInbox.dispose(); db.close(); rmSync(dir, { recursive: true, force: true }); } };
 }

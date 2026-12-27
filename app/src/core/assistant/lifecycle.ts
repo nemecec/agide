@@ -24,6 +24,7 @@ const REASONS: Record<AssistantBlocked['reason'], string> = {
   launch_failed: 'The app could not start the assistant',
 };
 export interface LifecyclePorts {
+  overBudget(): boolean;
   readonly offered: boolean;
   readonly registry: AssistantRegistry;
   readonly tree: TreeService;
@@ -62,10 +63,12 @@ export class AssistantLifecycle {
     this.chain = result.catch(() => undefined);
     return result;
   }
+  private shown(): AssistantStatus { return this.status === 'ready' && this.ports.overBudget() ? 'over_budget' : this.status; }
+  refresh(): void { this.emit(this.status, this.blocked); }
   private emit(status = this.status, blocked?: AssistantBlocked): void {
     this.status = status;
     this.blocked = blocked;
-    const event = { type: 'assistant.changed' as const, enabled: this.state.enabled, status, ...(blocked ? { blocked } : {}) };
+    const event = { type: 'assistant.changed' as const, enabled: this.state.enabled, status: this.shown(), ...(blocked ? { blocked } : {}) };
     const key = JSON.stringify(event);
     if (key !== this.lastEvent) { this.lastEvent = key; this.ports.changed(event); }
   }
@@ -332,9 +335,9 @@ export class AssistantLifecycle {
     const { preferencesNoteId: _noteId, folderId: _folderId, ...rest } = this.state;
     const folderId = this.folder();
     const state = { ...rest, ...(folderId === undefined ? {} : { folderId }), ...(noteId === undefined ? {} : { preferencesNoteId: noteId }) };
-    return { offered: this.ports.offered, state: structuredClone(state), status: this.status, unreadable: this.unreadable, unretired, ...(this.blocked ? { blocked: this.blocked } : {}), ...(preferences ? { preferences } : {}) };
+    return { offered: this.ports.offered, state: structuredClone(state), status: this.shown(), unreadable: this.unreadable, unretired, ...(this.blocked ? { blocked: this.blocked } : {}), ...(preferences ? { preferences } : {}) };
   }
   settings(): AssistantSettings { return structuredClone(this.state.settings); }
-  setSettings(settings: AssistantSettings): AssistantSettings { this.write({ ...this.state, settings }); return this.settings(); }
+  setSettings(settings: AssistantSettings): AssistantSettings { this.write({ ...this.state, settings }); this.refresh(); return this.settings(); }
   dispose(): Promise<void> { ++this.epoch; this.disposed = true; return this.queue(async () => { await this.endSession(); await this.endSession(this.ports.registry.current); this.emit('off'); }); }
 }

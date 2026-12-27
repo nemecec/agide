@@ -107,3 +107,29 @@ it('keeps outside text out of every own-folder command answer and its handover',
   }
   expect(leaksOf([task, reminder, r.handover(), r.noticeTexts]), 'create results, handover and notices exclude outside text').toEqual([]);
 });
+
+it('keeps marked text out of event facts, digest, handover and wake lines', async () => {
+  const r = await taintRig(); onTestFinished(() => r.dispose());
+  const session = await r.sessions.create({ id: 'assistant-session', folderId: r.assistantFolder.id, cwd: '/test', title: TAINT });
+  r.events.onEvent({ type: 'session.created', session });
+  const other = await r.sessions.create({ folderId: r.folder.id, cwd: '/test', title: TAINT });
+  r.events.onEvent({ type: 'session.exited', session: other, exitCode: 0, signal: null });
+  r.events.onEvent({ type: 'tasks.started', record: { folderId: r.folder.id, sessionId: other.id, sourceKind: 'prompt', sourceRef: TAINT } as never });
+  r.events.onEvent({ type: 'tasks.started', record: { folderId: r.folder.id, sessionId: other.id, sourceKind: 'jira', sourceRef: TAINT } as never });
+  r.events.onEvent({ type: 'swarm.changed', swarmId: 'swarm', state: 'done' });
+  r.events.onEvent({ type: 'review.changed', changesetId: 'change', swarmId: 'swarm', agent: TAINT, state: 'awaiting_human', rung: 1 } as never);
+  r.events.onEvent({ type: 'proposal.changed', proposalId: 'proposal', kind: 'cleanup', origin: 'janitor', state: 'pending' });
+  r.events.onEvent({ type: 'proposal.changed', proposalId: 'suggestion', kind: 'suggestion', origin: 'assistant', state: 'performed' });
+  r.events.onEvent({ type: 'reader.done', runId: 'reader', state: 'done' });
+  for (const command of ['assistant_events', 'assistant_digest']) {
+    const result = await r.commands.invoke(command, {}, r.assistantCaller);
+    expect(result.ok, 'facts read succeeds').toBe(true); expect(leaksOf(result), 'facts contain no marked text').toEqual([]);
+  }
+  expect(leaksOf(r.handover()), 'digest handover contains no marked text').toEqual([]);
+  r.estimate.costUsd = 4; r.events.check();
+  const budgetItems = r.inbox.list().filter(item => item.origin === 'assistant:budget');
+  expect(budgetItems, 'estimate status item exercised').toHaveLength(1);
+  expect(leaksOf(budgetItems), 'estimate status contains no marked text').toEqual([]);
+  expect(r.noticeTexts.length, 'wake lines exercised').toBeGreaterThan(0);
+  expect(leaksOf(r.noticeTexts), 'wake lines contain no marked text').toEqual([]);
+});

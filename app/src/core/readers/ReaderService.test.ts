@@ -25,7 +25,7 @@ beforeEach(() => {
   releaseGates = []; vi.useFakeTimers(); vi.setSystemTime(new Date(2026, 11, 26, 12));
   dir = mkdtempSync(join(tmpdir(), 'reader-service-')); db = openStore(':memory:'); tree = new SqliteTreeService(db); dailyUsd = 1;
   const registry = new AssistantRegistry({ db, tree }); registry.begin('assistant', 'own');
-  const handle = { readerSettings: () => ({ model: 'haiku', dailyUsd }), takesFolder: (id: string) => tree.get(id)?.kind === 'folder', knownRef: () => ({ refHash: 'ref_12345678' }) } as unknown as AssistantHandle;
+  const handle = { overBudget: () => false, readerSettings: () => ({ model: 'haiku', dailyUsd }), takesFolder: (id: string) => tree.get(id)?.kind === 'folder', knownRef: () => ({ refHash: 'ref_12345678' }) } as unknown as AssistantHandle;
   deps = { db, tree, registry, handle, sessions: { get: () => undefined }, fetch: async () => ({ ok: false, code: 'no_material' }), env: () => ({ HOME: dir, CLAUDE_CONFIG_DIR: dir }), run: async () => envelope(), tempRoot: dir, emit: vi.fn() };
 });
 afterEach(async () => { for (const release of releaseGates) release(); await service?.dispose(); db.close(); rmSync(dir, { recursive: true }); vi.useRealTimers(); });
@@ -187,4 +187,16 @@ it.each([false, true])('deduplicates projected page references with known starts
   deps.run = async () => JSON.stringify({ result: JSON.stringify({ refs: ['Sample/Repo#1', 'sample/repo#1', 'sample/repo#2'] }) });
   service = new ReaderService(deps); const id = service.start({ question: 'page_refs', source: { kind: 'tab', leafId: tab.id } }, caller).runId; await flush();
   expect(await service.result(id, 0, undefined), 'canonical references appear once after projection').toMatchObject({ state: 'done', answer: { refs: [knownRef('sample/repo#1', references), knownRef('sample/repo#2', references)] } });
+});
+it('refuses assistant estimate at entry without creating a row', () => {
+  deps.handle.overBudget = () => true; service = new ReaderService(deps);
+  expect(() => service.start(locate, caller), 'assistant estimate refuses entry').toThrow('Reader limit');
+  expect(db.prepare('SELECT * FROM reader_runs').all(), 'refused entry inserts no row').toEqual([]);
+});
+it('refuses a queued reader when the assistant estimate crosses its limit', async () => {
+  const gate = deferred<string>(); const run = vi.fn(() => gate.promise); deps.run = run; service = new ReaderService(deps);
+  service.start(locate, caller); service.start(locate, caller); const queued = service.start(locate, caller).runId;
+  await flush(); deps.handle.overBudget = () => true; gate.resolve(envelope()); await flush();
+  expect(row(queued), 'queued run fails at zero cost').toMatchObject({ state: 'failed', error_code: 'limit_reached', cost_usd: 0 });
+  expect(run, 'queued run never calls reader').toHaveBeenCalledTimes(2);
 });

@@ -78,3 +78,10 @@ it.each(['blocked', 'signed_out'] as const)('does not focus after a retry answer
   await act(async () => [...rendered.container.querySelectorAll('button')].find(b => b.textContent === 'Try again')!.click());
   expect(fake.invoke.mock.calls.filter(c => c[0] === 'ui_focus_node'), 'refused retry leaves focus alone').toEqual([]);
 });
+
+it('opens the returned leaf when a retry answers over_budget', async () => {
+  const fake = installFakeApi({ assistant_enable: { ...view, status: 'over_budget', state: { ...view.state, leafId: 'new-leaf' } } });
+  rendered = await render(createElement(AssistantProblem, { view, focusLeaf: true }));
+  await act(async () => [...rendered.container.querySelectorAll('button')].find(b => b.textContent === 'Try again')!.click());
+  expect(fake.invoke, 'successful retry above the estimate opens its leaf').toHaveBeenCalledWith('ui_focus_node', { nodeId: 'new-leaf' });
+});

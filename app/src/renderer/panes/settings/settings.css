@@ -83,3 +83,20 @@
   border-radius: var(--agide-radius-full);
   background: var(--agide-text-tertiary);
 }
+
+.assistant-wake-facts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--agide-space-2);
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.assistant-wake-facts legend {
+  margin-bottom: var(--agide-space-2);
+}
+.assistant-quiet-times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--agide-space-3);
+}

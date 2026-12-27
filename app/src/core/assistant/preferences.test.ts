@@ -70,7 +70,7 @@ it('gives the assistant a line feed for every kind of line break in the preferen
 });
 it('cleans invisible characters in assistant answers and keeps multiline whitespace', () => {
   const r = rig('one\u200btwo\u202ethree\n\tfour'); r.prefs.begin(r.note.id);
-  expect(buildHandover({ proposals: [], rules: [], activity: [], folderId: 'folder', preferences: r.prefs.answer(r.note.id) }), 'handover has cleaned text').toContain('onetwothree\n\tfour');
+  expect(buildHandover({ digest: { sessions: {}, openItems: {}, pendingProposals: { cleanup: 0, rule: 0, suggestion: 0 } }, proposals: [], rules: [], activity: [], folderId: 'folder', preferences: r.prefs.answer(r.note.id) }), 'handover has cleaned text').toContain('onetwothree\n\tfour');
   expect(r.prefs.answer(r.note.id).text, 'model text contains visible characters and whitespace').toBe('onetwothree\n\tfour');
 });
 it('deletes trusted rows for missing notes on construction', () => {

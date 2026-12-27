@@ -42,6 +42,12 @@ export const assistantMigrations: readonly Migration[] = [
     `,
   },
   { version: 2, sql: 'ALTER TABLE assistant_audit ADD COLUMN undo_claimed_at TEXT;' },
+  { version: 3, sql: `CREATE TABLE assistant_spend (
+    day TEXT NOT NULL, session_id TEXT NOT NULL,
+    cost_usd REAL DEFAULT 0 CHECK (cost_usd >= 0),
+    wakes INTEGER NOT NULL DEFAULT 0 CHECK (wakes >= 0),
+    last_wake_at TEXT, PRIMARY KEY (day, session_id)
+  );` },
 ];
 
 /** A session the assistant module started. The row comes before the session, and the leaf once it exists. */
@@ -231,5 +237,27 @@ export class SqliteAuditStore {
     const rows = this.db.prepare("DELETE FROM assistant_audit WHERE at < ? AND outcome != 'pending' RETURNING id").all(olderThan) as { id: string }[];
     for (const row of rows) this.written(row.id);
     return rows.length;
+  }
+}
+
+/** The local day estimate and durable wake reservations. */
+export class AssistantSpend {
+  constructor(private readonly db: Database) {}
+  today(day: string): { readonly costUsd: number; readonly incomplete: boolean; readonly wakes: number } {
+    const row = this.db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS cost, COALESCE(SUM(cost_usd IS NULL), 0) AS unknown, COALESCE(SUM(wakes), 0) AS wakes FROM assistant_spend WHERE day = ?').get(day) as { cost: number; unknown: number; wakes: number };
+    return { costUsd: row.cost, incomplete: row.unknown > 0, wakes: row.wakes };
+  }
+  lastWake(): string | undefined {
+    return (this.db.prepare('SELECT MAX(last_wake_at) AS at FROM assistant_spend').get() as { at: string | null }).at ?? undefined;
+  }
+  book(day: string, sessionId: SessionId, totalUsd: number | undefined): void {
+    const other = this.db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS cost FROM assistant_spend WHERE session_id = ? AND day <> ?').get(sessionId, day) as { cost: number };
+    this.db.prepare('INSERT INTO assistant_spend (day, session_id, cost_usd) VALUES (?, ?, ?) ON CONFLICT (day, session_id) DO UPDATE SET cost_usd = excluded.cost_usd').run(day, sessionId, totalUsd === undefined ? null : Math.max(0, totalUsd - other.cost));
+  }
+  woke(day: string, sessionId: SessionId, at: string): void {
+    this.db.prepare('INSERT INTO assistant_spend (day, session_id, wakes, last_wake_at) VALUES (?, ?, 1, ?) ON CONFLICT (day, session_id) DO UPDATE SET wakes = wakes + 1, last_wake_at = excluded.last_wake_at').run(day, sessionId, at);
+  }
+  takeBack(day: string, sessionId: SessionId, lastWakeAt: string | null): void {
+    this.db.prepare('UPDATE assistant_spend SET wakes = wakes - 1, last_wake_at = ? WHERE day = ? AND session_id = ?').run(lastWakeAt, day, sessionId);
   }
 }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { InMemoryNoticeDelivery } from './InMemoryNoticeDelivery';
 import { ScriptedDeliverySessions } from './ScriptedDeliverySessions';
 import type { Notice, NoticeDeliveryKind } from './types';
@@ -124,3 +124,81 @@ describe('NoticeDelivery in memory', () => {
     expect(sessions.typed.map(row => row.line), 'the later notice is typed').toEqual(['notice ordinary']);
     expect(delivery.takeContext('s1'), 'the next prompt takes the preferences').toEqual([{ recordId: 'preferences', contextLine: 'context preferences' }]);
   });
+
+ it('passes over a refused guard and takes its context without booking', () => {
+   vi.useFakeTimers();
+   try {
+     const { sessions, delivery, notice } = rig();
+     sessions.set('s1', 'idle');
+     const reserve = vi.fn(() => () => undefined);
+     delivery.enqueue({ ...notice('held'), guard: () => 'input', reserve });
+     expect(sessions.typed, 'refused line is not typed').toEqual([]);
+     expect(vi.getTimerCount(), 'refusal starts no retry timer').toBe(0);
+     delivery.enqueue(notice('later'));
+     expect(sessions.typed.map(row => row.line), 'later notice passes').toEqual(['notice later']);
+     expect(delivery.takeContext('s1'), 'held notice enters context').toEqual([{ recordId: 'held', contextLine: 'context held' }]);
+     expect(reserve, 'context takes no booking').not.toHaveBeenCalled();
+   } finally { vi.useRealTimers(); }
+ });
+ it('retries a guard on flush and passes it through to typing', () => {
+   const { sessions, delivery, notice } = rig();
+   sessions.set('s1', 'idle');
+   let refusal: string | undefined = 'input';
+   const guard = () => refusal;
+   delivery.enqueue({ ...notice('r'), guard });
+   refusal = undefined;
+   delivery.flush('s1');
+   expect(sessions.typed, 'flush types the line once').toHaveLength(1);
+   expect(sessions.guards, 'typing receives the original guard').toEqual([guard]);
+ });
+ it('refuses a guard that throws', () => {
+   const { sessions, delivery, notice } = rig();
+   sessions.set('s1', 'idle');
+   delivery.enqueue({ ...notice('r'), guard: () => { throw new Error('guard'); } });
+   expect(sessions.typed, 'throwing guard types nothing').toEqual([]);
+ });
+ it.each(['missing', 'throw'] as const)('keeps an unbooked line queued: %s', (failure) => {
+   vi.useFakeTimers();
+   try {
+     const { sessions, delivery, notice } = rig();
+     sessions.set('s1', 'idle');
+     let ready = false;
+     delivery.enqueue({ ...notice('r'), reserve: () => {
+       if (ready) return () => undefined;
+       if (failure === 'throw') throw new Error('store');
+       return undefined;
+     } });
+     expect(sessions.typed, 'no booking means no text').toEqual([]);
+     expect(vi.getTimerCount(), 'no booking starts no timer').toBe(0);
+     ready = true;
+     delivery.flush('s1');
+     expect(sessions.typed, 'queued notice can book at flush').toHaveLength(1);
+   } finally { vi.useRealTimers(); }
+ });
+ it.each([true, false])('books once and hears the typed outcome %s after delivery work', (sent) => {
+   const { sessions, delivery, notice, reported } = rig();
+   sessions.set('s1', 'idle');
+   const order: string[] = [];
+   const ended = vi.fn(() => { order.push('ended'); expect(reported.length, 'delivery reported before booking ends').toBe(sent ? 1 : 0); });
+   const reserve = vi.fn(() => { order.push('book'); return ended; });
+   sessions.typing = () => { order.push('type'); return undefined; };
+   const row = { ...notice('r'), guard: () => { order.push('guard'); return undefined; }, reserve };
+   delivery.enqueue(row);
+   delivery.enqueue(row);
+   expect(order, 'guard, booking and typing share one step').toEqual(['guard', 'book', 'type']);
+   const result = sent ? { sent: true } as const : { sent: false, typed: true, reason: 'input' } as const;
+   sessions.end(result);
+   expect(reserve, 'one booking for the replaced notice').toHaveBeenCalledTimes(1);
+   expect(ended.mock.calls.length, 'one outcome').toBe(1);
+   expect(ended, 'booking receives the outcome').toHaveBeenCalledWith(result);
+   expect(sessions.typed, 'one typed line').toHaveLength(1);
+ });
+ it.each(['throw', 'stream'] as const)('settles the booking on %s', (path) => {
+   const { sessions, delivery, notice } = rig();
+   sessions.set('s1', 'idle', path === 'stream' ? 'stream-json' : 'pty');
+   if (path === 'throw') sessions.failWith = new Error('closed');
+   const ended = vi.fn();
+   delivery.enqueue({ ...notice('r'), reserve: () => ended });
+   expect(ended, 'one booking outcome').toHaveBeenCalledTimes(1);
+   expect(ended, 'booking receives send or failure').toHaveBeenCalledWith(path === 'stream' ? { sent: true } : { sent: false, typed: false, reason: 'the line could not start' });
+ });

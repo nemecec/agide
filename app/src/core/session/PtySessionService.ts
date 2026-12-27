@@ -1,4 +1,4 @@
-import { isUserInput } from './terminalInput';
+import { entersOf, isUserInput, promptInput } from './terminalInput';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, statSync } from 'node:fs';
 import { constants as osConstants } from 'node:os';
@@ -156,6 +156,8 @@ const FILE_EVENTS_UNDER_HTTP: ReadonlySet<string> = new Set(['SessionStart', 'Se
  * where a second text would be appended to it.
  */
 interface UnsubmittedText {
+  /** A guard or an error stopped its Enter. */
+  stopped: boolean;
   readonly text: string;
   /** Raw terminal input of the user came after it. */
   touched: boolean;
@@ -180,6 +182,10 @@ interface PendingLaunch {
 }
 
 interface Entry {
+  /** User input after the last prompt taken by the CLI. */
+  promptInput?: { readonly last: string; readonly entered: boolean } | undefined;
+  /** Submitting Enters since the last prompt hook. */
+  enters: number;
   info: SessionRecord;
   transcriptExists?: ((id: SessionId) => boolean) | undefined;
   readonly output: OutputBuffer;
@@ -241,6 +247,7 @@ function newEntry(info: SessionRecord, input?: SessionCreateInput): Entry {
     pendingPrompt: input?.prompt,
     typing: Promise.resolve(),
     textsOnTheirWay: 0,
+    enters: 0,
     statusWaiters: new Set(),
     subagents: new Set(),
     started: Promise.resolve(),
@@ -460,13 +467,29 @@ export class PtySessionService implements SessionService {
     return (this.entries.get(id)?.subagents.size ?? 0) > 0;
   }
 
+  /** Whether the prompt field can hold text that is not submitted: input of the user since the last prompt, or a text whose Enter was stopped (0054 section 3.10). */
+  inputSincePrompt(id: SessionId): boolean {
+    const entry = this.entries.get(id);
+    return entry !== undefined && (entry.promptInput !== undefined || entry.unsubmitted?.stopped === true);
+  }
+
   write(id: SessionId, data: string, source: 'user' | 'app' = 'user'): void {
     const entry = this.requirePty(id);
     if (entry.unsubmitted !== undefined && source === 'user' && isUserInput(data)) {
       entry.unsubmitted.touched = true;
       if (data.includes('\r')) entry.unsubmitted.entered = true;
     }
+    if (source === 'user') this.noteInput(entry, promptInput(data));
     entry.process?.write(data);
+  }
+
+  private noteInput(entry: Entry, input: string): void {
+    if (input === '') return;
+    const { count, last, atEnd } = entersOf(entry.promptInput?.last ?? '', input);
+    // The CLI queues an Enter of a running turn, so that prompt is taken later than the input behind it.
+    const idle = entry.info.status === 'idle';
+    if (idle) entry.enters += count;
+    entry.promptInput = { last, entered: idle && atEnd };
   }
 
   /** A guarded text of a stream-json session goes to the process at once; a guard or a write that throws stops it with the error. */
@@ -501,6 +524,7 @@ export class PtySessionService implements SessionService {
         if (guard === undefined || lies.touched) throw new Error(UNSUBMITTED_TEXT);
         typed = lies.text === text;
         proc?.write('\r');
+        entry.enters += 1;
         entry.unsubmitted = undefined;
         this.emit({ type: 'session.text_submitted', sessionId: entry.info.id, text: lies.text });
         if (typed) return SENT;
@@ -508,7 +532,7 @@ export class PtySessionService implements SessionService {
         return { sent: false, typed: false, reason: SUBMITTED_EARLIER };
       }
       proc?.write(text.includes('\n') ? `\x1b[200~${text}\x1b[201~` : text);
-      const pending: UnsubmittedText = { text, touched: false, entered: false, submitted: false };
+      const pending: UnsubmittedText = { text, touched: false, entered: false, submitted: false, stopped: false };
       entry.unsubmitted = pending;
       typed = true;
       await sleep(this.submitDelayMs, entry.ended);
@@ -516,15 +540,30 @@ export class PtySessionService implements SessionService {
       if (entry.process !== proc || entry.info.status === 'exited') return { sent: false, typed: true, reason: 'the session ended before the Enter' };
       if (entry.unsubmitted !== pending || pending.touched) return { sent: false, typed: true, reason: EDITED_TEXT };
       const beforeEnter = guard?.();
-      if (beforeEnter !== undefined) return { sent: false, typed: true, reason: beforeEnter };
+      if (beforeEnter !== undefined) {
+        pending.stopped = true;
+        return { sent: false, typed: true, reason: beforeEnter };
+      }
       proc?.write('\r');
+      entry.enters += 1;
       entry.unsubmitted = undefined;
       return SENT;
     } catch (error) {
+      if (typed && entry.unsubmitted !== undefined) entry.unsubmitted.stopped = true;
       // A typing failure of a UI text is logged.
       if (guard === undefined) console.error(`typing into session ${entry.info.id} failed`, error);
       return typingFailed(typed, error);
     }
+  }
+
+  /** Only one final Enter at idle can free input when the CLI takes a prompt. */
+  private inputTaken(entry: Entry, hookEvent: string, payload: Readonly<Record<string, unknown>>): void {
+    const cleared = hookEvent === 'SessionStart' && payload['source'] === 'clear';
+    if (hookEvent !== 'UserPromptSubmit' && !cleared) return;
+    const prompt = payload['prompt'];
+    const took = cleared || (typeof prompt === 'string' && !startsWithTaskNotification(prompt));
+    if (took && entry.enters === 1 && entry.promptInput?.entered === true) entry.promptInput = undefined;
+    entry.enters = 0;
   }
 
   /**
@@ -917,6 +956,7 @@ export class PtySessionService implements SessionService {
     const hookEvent = (record as { hook_event_name?: unknown }).hook_event_name;
     if (typeof hookEvent !== 'string') return;
     const payload = record as Readonly<Record<string, unknown>>;
+    this.inputTaken(entry, hookEvent, payload);
     // Before the event: a listener that asks for the running subagents at a `SubagentStop` gets the state after it.
     entry.subagents = subagentsAfterHook(entry.subagents, entry.info.status, hookEvent, payload);
     this.promptTaken(entry, hookEvent, payload);
@@ -972,6 +1012,8 @@ export class PtySessionService implements SessionService {
     entry.process = undefined;
     entry.stream = undefined;
     entry.subagents = new Set();
+    entry.promptInput = undefined;
+    entry.enters = 0;
     entry.releasing = entry.environment && this.release(entry.info.id, entry.environment).catch(() => undefined);
     // A text that waits for the start gets its answer, also when the exit is not announced.
     entry.markStarted?.();

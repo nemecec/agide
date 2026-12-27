@@ -1,8 +1,9 @@
-import type { LaunchPath, SessionId, SessionStatus, TextDelivery } from '../../session/types';
+import type { LaunchPath, SessionId, SessionStatus, TextDelivery, TypingGuard } from '../../session/types';
 import type { DeliverySessions, DeliveryState } from './types';
 
 /** A `DeliverySessions` that tests drive: set a session's status, read what was typed or written. */
 export class ScriptedDeliverySessions implements DeliverySessions {
+  readonly guards: (TypingGuard | undefined)[] = [];
   readonly typed: { sessionId: SessionId; line: string }[] = [];
   readonly written: { sessionId: SessionId; line: string }[] = [];
   /** A thrown error stands for a terminal that no longer takes input. */
@@ -20,7 +21,8 @@ export class ScriptedDeliverySessions implements DeliverySessions {
     return this.known.get(sessionId);
   }
 
-  typeLine(sessionId: SessionId, line: string, ended: (delivery: TextDelivery) => void): void {
+  typeLine(sessionId: SessionId, line: string, ended: (delivery: TextDelivery) => void, guard?: TypingGuard): void {
+    this.guards.push(guard);
     if (this.failWith) throw this.failWith;
     this.typed.push({ sessionId, line });
     const delivery = this.typing();

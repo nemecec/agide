@@ -31,8 +31,8 @@ export function createNoticeDelivery(
       const info = sessions.get(sessionId);
       return info === undefined ? undefined : { status: info.status, launchPath: info.launchPath, dialogPossible: info.launchPath === 'pty' && typingRefusal(sessionId) !== undefined };
     },
-    typeLine: (sessionId, line, ended) => {
-      sessions.sendText(sessionId, line, () => typingRefusal(sessionId)).then(ended).catch((error: unknown) => console.error('the end of a notice was not recorded', error));
+    typeLine: (sessionId, line, ended, guard) => {
+      sessions.sendText(sessionId, line, () => typingRefusal(sessionId) ?? guard?.()).then(ended).catch((error: unknown) => console.error('the end of a notice was not recorded', error));
     },
     writeUserMessage: (sessionId, line) => sessions.sendText(sessionId, line),
   }, accepts);

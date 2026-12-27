@@ -16,7 +16,7 @@ function rig() {
   const organise = vi.fn<AssistantHandle['organise']>(() => ({ status: 'done', results: [{ op: 0, nodeId: 'made', auditId: 'audit' }] }));
   const launch = vi.fn<AssistantHandle['launch']>(async () => ({ status: 'started', folderId: 'task', sessionId: 'task-session', auditId: 'audit' }));
   const handle: AssistantHandle = { present: () => enabled ? { caller: { kind: 'mcp', toolSet: 'assistant', sessionId: session, folderId: 'assistant-folder' }, mode } : undefined,
-    organise, launch, folderPath: () => path, takesFolder: () => available, knownRef: () => ({ refHash: 'ref_hidden' }), readerSettings: () => ({ model: 'haiku', dailyUsd: 1 }), launchDenied: () => false };
+    organise, launch, folderPath: () => path, takesFolder: () => available, knownRef: () => ({ refHash: 'ref_hidden' }), readerSettings: () => ({ model: 'haiku', dailyUsd: 1 }), overBudget: () => false, launchDenied: () => false };
   const store = new ProposalStore({ db, inbox, emit: () => {}, now: () => new Date(), timers: { setTimeout: () => 0, clearTimeout: () => {} }, log: () => {} });
   store.register('suggestion', createSuggestionPerformer(handle));
   disposals.push(() => { store.dispose(); inbox.dispose(); db.close(); });

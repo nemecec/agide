@@ -9,8 +9,9 @@ import { Select } from '../../ui/Select';
 import { Switch } from '../../ui/Switch';
 import { openActivityPane } from '../assistant/openActivityPane';
 import { AssistantProblem } from '../assistant/AssistantProblem';
-import { callAssistant, useAssistant } from '../assistant/assistantStore';
+import { callAssistant, refreshAssistant, useAssistant } from '../assistant/assistantStore';
 import { statusText, UNREADABLE_TEXT, NOT_OFFERED_TEXT } from '../assistant/assistantText';
+import { AssistantWakeSettings } from './AssistantWakeSettings';
 import './settings.css';
 
 /** `onClose` closes the settings that hold the section. */
@@ -18,6 +19,7 @@ export function AssistantSection({ onClose }: { readonly onClose: () => void }) 
   const { view, problem: readProblem } = useAssistant();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
+  useEffect(() => { void refreshAssistant(); }, []);
   const settings = view?.state.settings;
   const [estimate, setEstimate] = useState('');
   useEffect(() => setEstimate(String(settings?.readers.dailyUsd ?? '')), [settings?.readers.dailyUsd]);
@@ -34,6 +36,7 @@ export function AssistantSection({ onClose }: { readonly onClose: () => void }) 
     const result = await callAssistant(command, input);
     if (!result.ok) setProblem(result.message);
     setBusy(false);
+    return result.ok;
   }
   function modelChange(model: AssistantModel) {
     if (settings) void change('assistant_settings_set', { ...settings, model });
@@ -53,6 +56,7 @@ export function AssistantSection({ onClose }: { readonly onClose: () => void }) 
     <Field label="Daily estimate of the readers, in US dollars">{control => <input {...control} type="number" min="0" max="1000" step="0.01" value={estimate} disabled={!settings || busy}
       onChange={event => setEstimate(event.target.value)} onBlur={saveEstimate} onKeyDown={event => { if (event.key === 'Enter') saveEstimate(); }} />}</Field>
     <Hint>A reader is one short run without tools. No reader starts above the daily estimate. Zero turns readers off, including those that wait. A larger model can reach the budget of one run on a long text.</Hint>
+    <AssistantWakeSettings settings={settings} today={view?.today} disabled={!settings || busy} onChange={next => change('assistant_settings_set', { ...next })} />
     <div className="settings-actions"><Button onClick={() => void openActivityPane().then((message) => (message === undefined ? onClose() : setProblem(message)))}>Activity</Button><Button onClick={() => openDialog({ kind: 'assistant-titles' })}>Titles the assistant may read…</Button>
       {view?.state.folderId !== undefined && <Button variant="danger-quiet" onClick={() => openDialog({ kind: 'assistant-remove' })}>Turn off and remove…</Button>}</div>
     {(problem ?? readProblem) && <Notice tone="danger">{problem ?? readProblem}</Notice>}

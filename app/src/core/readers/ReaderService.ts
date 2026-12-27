@@ -66,7 +66,7 @@ export class ReaderService implements Service {
     }
     if (source?.kind === 'tab') { const node = this.deps.tree.get(source.leafId); if (node?.kind !== 'leaf' || node.surfaceType !== 'browser-tab') throw new CommandError('not_found', 'Browser tab not found'); }
     const candidates = readerCandidates(input, this.deps.tree, this.deps.handle);
-    if (this.jobs.size >= 12 || !this.fits(true)) throw new CommandError('limit_reached', 'Reader limit reached');
+    if (this.jobs.size >= 12 || this.deps.handle.overBudget() || !this.fits(true)) throw new CommandError('limit_reached', 'Reader limit reached');
     const id = `read_${randomUUID()}`;
     const ref = source?.kind === 'pull-request' ? normalizedRef(source.ref) : source?.kind === 'tab' ? source.leafId : source?.sessionId;
     this.deps.db.prepare("INSERT INTO reader_runs (id, question, source_kind, source_ref, state, cost_usd, created_at) VALUES (?, ?, ?, ?, 'queued', ?, ?)").run(id, input.question, source?.kind ?? 'nodes', ref ?? '', READER_BUDGET_USD, this.now().toISOString());
@@ -78,7 +78,7 @@ export class ReaderService implements Service {
     while (!this.stopped && this.active.size < 2 && this.pending.length) {
       const job = this.pending.shift()!;
       if (job.ended) { this.jobs.delete(job.id); continue; }
-      if (!this.fits(false)) { this.finish(job, 'limit_reached'); this.jobs.delete(job.id); continue; }
+      if (this.deps.handle.overBudget() || !this.fits(false)) { this.finish(job, 'limit_reached'); this.jobs.delete(job.id); continue; }
       this.deps.db.prepare("UPDATE reader_runs SET state = 'running', started_at = ? WHERE id = ?").run(this.now().toISOString(), job.id);
       const model = this.deps.handle.readerSettings().model;
       const end = this.now().getTime() + READER_TIME_LIMIT_MS;

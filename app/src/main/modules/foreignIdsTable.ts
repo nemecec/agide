@@ -109,6 +109,8 @@ export const TOOLS: Readonly<Record<string, ToolRow>> = {
   assistant_tree: { as: 'assistant', input: () => ({}), ids: { folderId: { kind: 'folder', foreign: 'ok', unknown: 'not_found', sealed: 'ok' } } },
   assistant_inbox: { as: 'assistant', input: () => ({}) },
   assistant_preferences: { as: 'assistant', input: () => ({}) },
+  assistant_events: { as: 'assistant', input: () => ({}) },
+  assistant_digest: { as: 'assistant', input: () => ({}) },
   assistant_launch: {
     as: 'assistant',
     input: (own) => ({ launch: { kind: 'task', source: 'do it', parentFolderId: own.folder } }),

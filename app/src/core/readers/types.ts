@@ -84,6 +84,6 @@ export const READER_FAILURE_TEXT: Readonly<Record<ReaderFailureCode, string>> = 
   bad_output: 'The answer of the reader has another form than the app asked for.',
   cancelled: 'The run ended with the session that started it.',
   interrupted: 'The app quit during the run.',
-  limit_reached: "When the turn of the run came, the user's daily estimate of the readers had no room for it, so it did not start.",
+  limit_reached: "When the turn of the run came, the daily estimate of the readers or of the assistant is used up, so it did not start.",
   failed: 'The reader ended with an error. The user finds the reason in the app log.',
 };
