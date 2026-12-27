@@ -25,3 +25,15 @@ describe('claudeJsonPath', () => {
     expect(claudeJsonPath(fs, '/home', '/home/.claude'), 'other reads look inside the folder').toBe('/home/.claude/.claude.json');
   });
 });
+
+it('refuses JSON that grows beyond the cap after stat', () => {
+  const fs = files();
+  const path = '/home/.claude.json';
+  fs.writeNew(path, Buffer.from('{}'), 0o600);
+  const readFile = fs.readFile.bind(fs);
+  fs.readFile = name => {
+    fs.writeReplace(path, Buffer.from('{"large":"value"}'), 0o600);
+    return readFile(name);
+  };
+  expect(readJsonObject(fs, path, 2), 'the bytes read must also fit the cap').toEqual({ kind: 'unreadable' });
+});

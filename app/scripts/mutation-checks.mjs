@@ -12297,6 +12297,10 @@ mutations.push(
   {"name": "theme files: ignores a cut archive comment", "file": "src/core/theme/vscode/zip.ts", "from": " && at + 22 + bytes.readUInt16LE(at + 20) === bytes.length", "to": "", "tests": ["src/core/theme/vscode/zip.test.ts"]},
   {"name": "theme files: ignores the declared directory size", "file": "src/core/theme/vscode/zip.ts", "from": "const directoryEnd = at + size;", "to": "const directoryEnd = end;", "tests": ["src/core/theme/vscode/zip.test.ts"]},
   {"name": "theme files: two names in an old code page count as one", "file": "src/core/theme/vscode/zip.ts", "from": "isUtf8(nameBytes) ? 'utf8' : 'latin1'", "to": "'utf8'", "tests": ["src/core/theme/vscode/zip.test.ts"]},
+  {"name": "claude files: publishes a short write", "file": "src/core/claudefs/fsPort.ts", "from": "while (offset < data.length) {", "to": "if (offset < data.length) {", "tests": ["src/core/claudefs/fsPort.writes.test.ts"]},
+  {"name": "claude files: accepts a write with no progress", "file": "src/core/claudefs/fsPort.ts", "from": "    if (written === 0) throw new Error('Write made no progress.');", "to": "", "tests": ["src/core/claudefs/fsPort.writes.test.ts"]},
+  {"name": "claude files: leaves a partial new file", "file": "src/core/claudefs/fsPort.ts", "from": "      unlinkSync(path);", "to": "", "tests": ["src/core/claudefs/fsPort.writes.test.ts"]},
+  {"name": "claude files: parses JSON that grows past its limit", "file": "src/core/claudefs/claudeJson.ts", "from": "data === undefined || data.length > maxBytes", "to": "data === undefined", "tests": ["src/core/claudefs/claudeJson.test.ts"]},
 );
 
 const filter = process.argv[2];

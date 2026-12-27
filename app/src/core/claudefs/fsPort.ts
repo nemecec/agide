@@ -33,6 +33,15 @@ export interface CopyFs {
 const kindOf = (stats: Stats): FsKind => (stats.isFile() ? 'file' : stats.isDirectory() ? 'directory' : stats.isSymbolicLink() ? 'symlink' : 'other');
 const toStat = (stats: Stats): FsStat => ({ kind: kindOf(stats), size: stats.size, mode: stats.mode });
 
+function writeAll(fd: number, data: Buffer): void {
+  let offset = 0;
+  while (offset < data.length) {
+    const written = writeSync(fd, data, offset, data.length - offset);
+    if (written === 0) throw new Error('Write made no progress.');
+    offset += written;
+  }
+}
+
 export const nodeCopyFs: CopyFs = {
   lstat(path) {
     try {
@@ -82,7 +91,10 @@ export const nodeCopyFs: CopyFs = {
       throw error;
     }
     try {
-      writeSync(fd, data);
+      writeAll(fd, data);
+    } catch (error) {
+      unlinkSync(path);
+      throw error;
     } finally {
       closeSync(fd);
     }
@@ -93,7 +105,7 @@ export const nodeCopyFs: CopyFs = {
     const tmp = join(dirname(path), `${basename(path)}.${randomBytes(6).toString('hex')}.tmp`);
     const fd = openSync(tmp, 'wx', mode);
     try {
-      writeSync(fd, data);
+      writeAll(fd, data);
       fsyncSync(fd);
     } catch (error) {
       closeSync(fd);

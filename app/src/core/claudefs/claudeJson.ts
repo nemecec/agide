@@ -42,7 +42,7 @@ export function readJsonObject(fs: CopyFs, path: string, maxBytes: number): Read
   if (info === undefined) return { kind: 'missing' };
   if (info.kind !== 'file' || info.size > maxBytes) return { kind: 'unreadable' };
   const data = fs.readFile(path);
-  if (data === undefined) return { kind: 'unreadable' };
+  if (data === undefined || data.length > maxBytes) return { kind: 'unreadable' };
   try {
     const parsed: unknown = JSON.parse(data.toString('utf8'));
     return isObject(parsed) ? { kind: 'ok', value: parsed } : { kind: 'unreadable' };
