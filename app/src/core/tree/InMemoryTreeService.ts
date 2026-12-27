@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { requireOpen, requireMovable, sealedHandle } from './sealed';
-import { checkPlacement, validTitle } from './limits';
+import { checkPlacement } from './limits';
 import { treeOrder } from './traversal';
 import type { Unsubscribe } from '../events/EventBus';
+import { storedTitle } from './title';
 import {
   TreeError,
   type CreateFolderInput,
@@ -50,7 +51,7 @@ export class InMemoryTreeService implements TreeService {
     this.requireFolderParent(parentId);
     requireOpen(this, parentId, through);
     checkPlacement(id => this.get(id), parentId);
-    const node: FolderNode = { kind: 'folder', id: this.newId(), parentId, title: validTitle(input.title), titleSource: input.titleSource, order: 0, ...(input.sealedBy ? { sealedBy: input.sealedBy } : {}) };
+    const node: FolderNode = { kind: 'folder', id: this.newId(), parentId, title: storedTitle(input.title, input.titleSource), titleSource: input.titleSource, order: 0, ...(input.sealedBy ? { sealedBy: input.sealedBy } : {}) };
     return this.insert(node, input.index);
   }
 
@@ -66,7 +67,7 @@ export class InMemoryTreeService implements TreeService {
       kind: 'leaf',
       id: this.newId(),
       parentId: input.parentId,
-      title: validTitle(input.title),
+      title: storedTitle(input.title, input.titleSource),
       titleSource: input.titleSource,
       order: 0,
       surfaceType: input.surfaceType,
@@ -97,7 +98,7 @@ export class InMemoryTreeService implements TreeService {
 
   rename(id: NodeId, title: string, titleSource: TitleSource): TreeNode {
     const node = this.require(id);
-    const renamed: TreeNode = { ...node, title: validTitle(title), titleSource: titleSource };
+    const renamed: TreeNode = { ...node, title: storedTitle(title, titleSource), titleSource: titleSource };
     this.nodes.set(id, renamed);
     this.emit({ type: 'tree.node_renamed', node: renamed, previousTitle: node.title });
     return renamed;

@@ -1,5 +1,6 @@
 import type { NodeId } from '../../../core/tree/types';
 import type { ItemKind, ItemSource, ItemState } from '../../../core/inbox/types';
+import { plainText } from '../review/plainText';
 import { BUILTIN_VIEWS, type InboxView, type InboxViewInput, type ViewSort } from '../../../core/inbox/viewTypes';
 
 /** "just now", "5 min ago", "3 h ago", "2 d ago". */
@@ -31,12 +32,12 @@ export function tomorrowMorning(now: Date = new Date()): Date {
   return next;
 }
 
-/** Raw tool input of an approval item, as plain text. */
+/** Raw tool input of an approval item, with the characters that hide or reorder text as visible escapes. */
 export function payloadText(payload: unknown): string | undefined {
   if (payload === null || typeof payload !== 'object') return undefined;
   const input = (payload as { toolInput?: unknown }).toolInput;
   if (input === undefined) return undefined;
-  return typeof input === 'string' ? input : JSON.stringify(input, null, 2);
+  return plainText(typeof input === 'string' ? input : JSON.stringify(input, null, 2), { multiline: true });
 }
 
 export { needsAnswer, orderItems } from '../../../core/inbox/views/rowOrder';

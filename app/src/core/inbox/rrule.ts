@@ -137,6 +137,11 @@ function daysOfPeriod(rule: RuleSpec, start: Wall, k: number): Day[] {
   }
 }
 
+function withoutCount(rule: RuleSpec): RuleSpec {
+  const { count: _count, ...rest } = rule;
+  return rest;
+}
+
 /** The first period worth enumerating when only instants at or after `from` matter. A rule with COUNT starts at 0. */
 function firstPeriod(rule: RuleSpec, start: Wall, from: number | undefined): number {
   if (from === undefined || rule.count !== undefined) return 0;
@@ -165,8 +170,10 @@ function firstPeriod(rule: RuleSpec, start: Wall, from: number | undefined): num
  * The generator ends at COUNT, at UNTIL, or after a bounded number of periods without a result. With `from` and no
  * COUNT, periods that end well before `from` are skipped; instants before `from` can still appear. Nothing follows the
  * year 9999 in UTC.
+ * With `consumed` (the number of occurrences strictly before `from`), counted rules also skip history and yield
+ * only instants at or after `from`. The checkpoint must belong to this start, zone and rule.
  */
-export function* occurrences(dtstart: Wall, tzid: string, rule?: RuleSpec, from?: number): Generator<number> {
+export function* occurrences(dtstart: Wall, tzid: string, rule?: RuleSpec, from?: number, consumed?: number): Generator<number> {
   if (!rule) {
     const instant = wallToUtc(dtstart, tzid);
     if (instant <= LAST_INSTANT) yield instant;
@@ -175,9 +182,10 @@ export function* occurrences(dtstart: Wall, tzid: string, rule?: RuleSpec, from?
   const hours = rule.byHour ?? [dtstart.h];
   const minutes = rule.byMinute ?? [dtstart.mi];
   const startKey = dayMs(dtstart) + (dtstart.h * 60 + dtstart.mi) * 60_000;
-  let produced = 0;
+  let produced = consumed ?? 0;
+  if (rule.count !== undefined && produced >= rule.count) return;
   let last = Number.NEGATIVE_INFINITY;
-  const first = firstPeriod(rule, dtstart, from);
+  const first = firstPeriod(consumed === undefined ? rule : withoutCount(rule), dtstart, from);
   for (let k = first; k < first + MAX_PERIODS; k++) {
     const instants: number[] = [];
     for (const day of daysOfPeriod(rule, dtstart, k)) {
@@ -189,7 +197,7 @@ export function* occurrences(dtstart: Wall, tzid: string, rule?: RuleSpec, from?
       }
     }
     for (const instant of [...new Set(instants)].sort((a, b) => a - b)) {
-      if (instant <= last) continue;
+      if (instant <= last || (consumed !== undefined && from !== undefined && instant < from)) continue;
       if (instant > (rule.until ?? LAST_INSTANT)) return;
       last = instant;
       yield instant;

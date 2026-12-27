@@ -9,7 +9,12 @@ beforeEach(() => {
   vi.useFakeTimers();
   listeners = new Set();
   broker = new HeldApprovalBroker({ endpoint: { subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; } }, waitMinutes: () => 1 });
-  port = { isPty: () => true, revisionOf: () => undefined, itemFor: () => 'card', resolveItem: vi.fn(), expired: vi.fn(), dialogOpen: () => false };
+  const cards = new Map<string, string>();
+  const itemFor = (_session: string, cardKey: string): string => {
+    if (!cards.has(cardKey)) cards.set(cardKey, cards.size === 0 ? 'card' : `card-${cards.size + 1}`);
+    return cards.get(cardKey)!;
+  };
+  port = { isPty: () => true, revisionOf: () => undefined, itemFor, resolveItem: vi.fn(), expired: vi.fn(), ran: vi.fn(), dialogOpen: () => false };
 });
 afterEach(() => { broker.dispose(); vi.useRealTimers(); });
 const request = (signal = new AbortController().signal): HookRequest => ({ sessionId: 'session', event: 'PermissionRequest', payload: { tool_name: 'Read', tool_input: { path: 'report.txt' } }, receivedAt: new Date().toISOString(), signal });
@@ -31,7 +36,7 @@ it('does not hold a request whose connection ended before reply, and reports it 
 });
 
 it('ends only the card of a closed request while another request of the session waits', async () => {
-  broker.connect({ ...port, itemFor: (_session, tool) => tool });
+  broker.connect(port);
   const dismissed = vi.fn();
   broker.onDismissed(dismissed);
   const hold = (tool: string, sessionId = 'session'): AbortController => {
@@ -46,20 +51,10 @@ it('ends only the card of a closed request while another request of the session 
   first.abort();
   await vi.advanceTimersByTimeAsync(2000);
   expect(dismissed, 'the session goes on waiting').not.toHaveBeenCalled();
-  expect(port.resolveItem, 'the closed request leaves no card').toHaveBeenCalledExactlyOnceWith('Read', 'superseded');
+  expect(port.resolveItem, 'the closed request leaves no card').toHaveBeenCalledExactlyOnceWith('card', 'superseded');
   second.abort();
   await vi.advanceTimersByTimeAsync(2000);
-  expect(dismissed, 'the last request of the session ends the wait').toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ itemId: 'Write' }));
-});
-
-it('answers every connection joined to the same approval card', async () => {
-  broker.connect(port);
-  const replies = [request(), request()].map((req) => { observe(req); return broker.reply(req); });
-  const results: unknown[] = [];
-  for (const reply of replies) void reply?.then((value) => results.push(value));
-  broker.answer('card', { behavior: 'deny' });
-  await Promise.resolve();
-  expect(results).toEqual(Array.from({ length: 2 }, () => ({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny' } } })));
+  expect(dismissed, 'the last request of the session ends the wait').toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ itemId: 'card-2' }));
 });
 
 it('does not hold requests after its port disconnects', () => {
@@ -90,25 +85,25 @@ it('observes no new permission requests after disposal', () => {
   expect(broker.holdsDialog('session')).toBe(false);
 });
 
-it.each([0, 1])('keeps the shared card answerable when connection %s closes', async (index) => {
+it.each([0, 1])('keeps the other of two equal requests answerable when connection %s closes', async (index) => {
   broker.connect(port);
-  const events: string[] = [];
-  broker.subscribe((approval) => events.push(approval.state));
+  const events: [string, string][] = [];
+  broker.subscribe((approval) => events.push([approval.itemId, approval.state]));
   const dismissed = vi.fn();
   broker.onDismissed(dismissed);
+  const cards = ['card', 'card-2'] as const;
   const controllers = [new AbortController(), new AbortController()];
   const replies = controllers.map((controller) => { const req = request(controller.signal); observe(req); return broker.reply(req); });
   controllers[index]!.abort();
   await expect(replies[index]).resolves.toBeUndefined();
   await vi.advanceTimersByTimeAsync(2000);
-  expect(broker.get('card')?.state).toBe('waiting');
-  expect(events).not.toContain('closed');
+  const other = cards[1 - index]!;
+  expect(broker.get(other)?.state).toBe('waiting');
   expect(dismissed).not.toHaveBeenCalled();
-  expect(port.resolveItem).not.toHaveBeenCalled();
-  broker.answer('card', { behavior: 'allow' });
+  expect(port.resolveItem).toHaveBeenCalledExactlyOnceWith(cards[index], 'superseded');
+  broker.answer(other, { behavior: 'allow' });
   await expect(replies[1 - index]).resolves.toMatchObject({ hookSpecificOutput: { decision: { behavior: 'allow' } } });
-  expect(events.at(-1)).toBe('answered');
-  expect(broker.get('card')?.state).toBe('answered');
+  expect(events.slice(2)).toEqual([[cards[index], 'closed'], [other, 'answered']]);
 });
 
 it.each([0, 1])('reports a dismissal once the last connection closes, starting with %s', async (index) => {
@@ -122,23 +117,8 @@ it.each([0, 1])('reports a dismissal once the last connection closes, starting w
   expect(dismissed).not.toHaveBeenCalled();
   controllers[1 - index]!.abort();
   await vi.advanceTimersByTimeAsync(2000);
-  expect(dismissed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ itemId: 'card', state: 'closed' }));
+  expect(dismissed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ itemId: ['card', 'card-2'][1 - index], state: 'closed' }));
   await expect(Promise.all(replies)).resolves.toEqual([undefined, undefined]);
-});
-
-it('keeps an answered replacement card when an earlier close grace expires', async () => {
-  broker.connect(port);
-  const dismissed = vi.fn();
-  broker.onDismissed(dismissed);
-  const controller = new AbortController();
-  const first = request(controller.signal); observe(first); const firstReply = broker.reply(first);
-  controller.abort();
-  const second = request(); observe(second); const secondReply = broker.reply(second);
-  broker.answer('card', { behavior: 'allow' });
-  await vi.advanceTimersByTimeAsync(2000);
-  expect(dismissed).not.toHaveBeenCalled();
-  await expect(firstReply).resolves.toBeUndefined();
-  await expect(secondReply).resolves.toMatchObject({ hookSpecificOutput: { decision: { behavior: 'allow' } } });
 });
 
 it('refuses an observed request when disposal precedes reply', () => {
@@ -160,15 +140,18 @@ it('expires an answer at its wall clock deadline without waiting for its timer',
   expect(port.resolveItem).toHaveBeenCalledExactlyOnceWith('card', 'expired');
 });
 
-it('answers only unexpired connections on a shared card after sleep', async () => {
-  broker.connect(port);
+it('answers only the request whose own time is left after a sleep, with one approval', async () => {
+  broker.connect({ ...port, revisionOf: () => 'shown' });
   const first = request(); observe(first); const firstReply = broker.reply(first);
   vi.setSystemTime(new Date(Date.now() + 10_000));
   const second = request(); observe(second); const secondReply = broker.reply(second);
   vi.setSystemTime(new Date(Date.now() + 50_000));
-  broker.answer('card', { behavior: 'allow' });
+  expect(() => broker.answer('card', { behavior: 'allow' }, 'shown')).toThrow(expect.objectContaining({ code: 'not_waiting' }));
   await expect(firstReply).resolves.toEqual({});
+  broker.answer('card-2', { behavior: 'allow' }, 'shown');
   await expect(secondReply).resolves.toMatchObject({ hookSpecificOutput: { decision: { behavior: 'allow' } } });
+  const take = (): boolean => broker.takeCardApproval('session', 'Read', { path: 'report.txt' }, 'shown');
+  expect([take(), take()]).toEqual([true, false]);
 });
 
 it('closes held requests when their session grant is forgotten', async () => {
@@ -200,18 +183,4 @@ it.each(['forget', 'dispose'] as const)('takes no allow on an app card after %s 
   await expect(reply).resolves.toBeUndefined();
   expect(() => broker.answer('card', { behavior: 'allow' }, 'shown')).toThrow(expect.objectContaining({ code: 'not_waiting' }));
   expect(broker.takeCardApproval('session', 'Read', { path: 'report.txt' }, 'shown')).toBe(false);
-});
-
-it('gives one approval for a shared app card when the time of one request passed during a sleep', async () => {
-  broker.connect({ ...port, revisionOf: () => 'shown' });
-  const first = request(); observe(first); const firstReply = broker.reply(first);
-  vi.setSystemTime(new Date(Date.now() + 10_000));
-  const second = request(); observe(second); const secondReply = broker.reply(second);
-  vi.setSystemTime(new Date(Date.now() + 50_000));
-  broker.answer('card', { behavior: 'allow' }, 'shown');
-  await expect(firstReply).resolves.toEqual({});
-  await expect(secondReply).resolves.toMatchObject({ hookSpecificOutput: { decision: { behavior: 'allow' } } });
-  expect(port.resolveItem).toHaveBeenCalledExactlyOnceWith('card', 'approved');
-  const take = (): boolean => broker.takeCardApproval('session', 'Read', { path: 'report.txt' }, 'shown');
-  expect([take(), take()]).toEqual([true, false]);
 });

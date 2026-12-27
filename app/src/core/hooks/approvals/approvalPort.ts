@@ -1,5 +1,5 @@
 import { cardRevisionOf } from './heldItem';
-import { approvalKey, PERMISSION_ORIGINS } from '../../inbox/HookItemMapper';
+import { PERMISSION_ORIGINS } from '../../inbox/HookItemMapper';
 import { TERMINAL_DIALOG_ORIGIN } from '../../inbox/InboxNotifier';
 import type { InboxService } from '../../inbox/types';
 import type { SessionId, SessionInfo } from '../../session/types';
@@ -14,16 +14,14 @@ export function approvalPort(deps: { inbox: InboxService; sessions: { get(id: Se
   const { inbox } = deps;
   return {
     isPty: (sessionId) => deps.sessions.get(sessionId)?.launchPath === 'pty',
-    itemFor: (sessionId, toolName, input, agentId) => {
-      const key = approvalKey(sessionId, toolName, input, agentId);
-      return inbox.list({ sessionId, states: OPEN, kinds: ['approval'] }).find((item) => item.origin === 'hook:PermissionRequest' && item.dedupeKey === key)?.id;
-    },
+    itemFor: (sessionId, cardKey) => inbox.list({ sessionId, states: OPEN, kinds: ['approval'] }).find((item) => item.origin === 'hook:PermissionRequest' && item.dedupeKey === cardKey)?.id,
     revisionOf: (itemId) => cardRevisionOf(inbox.get(itemId)?.payload),
     resolveItem: (itemId, resolution) => {
       if (inbox.get(itemId)?.state === 'done') return;
       inbox.resolve(itemId, resolution);
     },
     expired: (approval, waitMinutes) => void deps.reminders.post(approval, waitMinutes),
+    ran: (approval) => deps.reminders.ran(approval),
     dialogOpen: (sessionId) => inbox.list({ sessionId, states: OPEN, kinds: ['approval', 'input'] }).some((item) => DIALOG_ORIGINS.has(item.origin)),
   };
 }

@@ -122,7 +122,7 @@ export function ItemCard({ item, canPeek, peeking, onPeek, onLoading, summaryVer
         <dt>Folder</dt>
         <dd>
           <strong data-testid="inbox-project-name">{plainText(context.project?.name ?? 'No project')}</strong>
-          {context.project?.summary !== undefined && <p data-testid="inbox-project-summary">{plainText(context.project.summary)}</p>}
+          {context.project?.summary !== undefined && <p data-testid="inbox-project-summary">{plainText(context.project.summary, { multiline: true })}</p>}
           {context.project !== undefined && <ProjectSummaryEditor project={context.project} />}
         </dd>
         <dt>Session</dt>
@@ -149,7 +149,7 @@ export function ItemCard({ item, canPeek, peeking, onPeek, onLoading, summaryVer
         {raw !== undefined && (
           <Disclosure label={launch ? 'Details, text written by the agent' : 'Details'} className="inbox-raw-block" defaultOpen={details === undefined && !launch}>
             <pre className="inbox-raw" data-testid="inbox-raw">
-              {plainText(raw, { multiline: true })}
+              {raw}
             </pre>
           </Disclosure>
         )}

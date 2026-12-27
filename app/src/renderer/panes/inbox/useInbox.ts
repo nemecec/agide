@@ -17,63 +17,104 @@ export interface InboxListQuery {
   readonly folderId?: string;
 }
 
-/** The items of one query and the unread count, refreshed on every inbox event. */
-export function useInbox(query: InboxListQuery, viewId = ''): { items: ItemRow[]; unread: number; loaded: boolean; settled: boolean; hasMore: boolean; showMore: () => void; refresh: () => void } {
-  const [items, setItems] = useState<ItemRow[]>([]);
+interface InboxPage {
+  readonly items: ItemRow[];
+  readonly unread: number;
+  readonly hasMore?: boolean;
+}
+
+/**
+ * The items of one query and the unread count, refreshed on every inbox event. One load runs at a time: a change
+ * during a load leads to one more after it, so the last change always has a load that began after it. Each page repeats
+ * the items that wait for an answer. Another view begins at its first page, also when it asks the same query.
+ */
+export function useInbox(query: InboxListQuery, viewId = ''): { items: ItemRow[]; unread: number; loaded: boolean; settled: boolean; error: boolean; hasMore: boolean; loadMore: () => void; refresh: () => void } {
+  const filter = JSON.stringify(query);
+  const key = JSON.stringify([viewId, filter]);
+  const [shown, setShown] = useState<{ key: string; items: ItemRow[] }>({ key, items: [] });
+  const [page, setPage] = useState({ key, count: 1 });
+  const [hasMore, setHasMore] = useState(false);
   const [unread, setUnread] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [answered, setAnswered] = useState<string | undefined>(undefined);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  /** Number of the newest request; an older response is dropped, and so is any response after unmount. */
-  const latest = useRef(0);
-  const key = JSON.stringify(query);
-  const identity = JSON.stringify([viewId, key]);
-  const [window, setWindow] = useState({ identity, pages: 1 });
-  if (window.identity !== identity) setWindow({ identity, pages: 1 });
-  const pages = window.identity === identity ? window.pages : 1;
-  const [hasMore, setHasMore] = useState(false);
-  const showMore = (): void => setWindow({ identity, pages: pages + 1 });
+  const [error, setError] = useState(false);
+  /** The pages read since the last change. A change replaces the object, so a load can tell that it was overtaken. */
+  const pages = useRef<{ key: string; rows: ItemRow[][] }>({ key, rows: [] });
+  const changed = useRef<() => void>(() => undefined);
 
-  const load = useCallback(async () => {
-    const mine = ++latest.current;
-    const wanted = JSON.parse(key) as InboxListQuery;
-    const results = await Promise.all(Array.from({ length: pages }, (_, page) =>
-      api().invoke<{ items: ItemRow[]; unread: number; hasMore?: boolean }>('inbox_list', {
-        ...wanted, states: wanted.states ?? [...ITEM_STATES], limit: 200, ...(page === 0 ? {} : { offset: page * 200 }),
-      })));
-    if (mine !== latest.current || results.some(result => !result.ok)) return;
-    const values = results.flatMap(result => result.ok ? [result.value] : []);
-    setItems([...new Map(values.flatMap(value => value.items).map(item => [item.id, item])).values()]);
-    setUnread(values[0]!.unread);
-    setHasMore(values.at(-1)?.hasMore === true);
-    setLoaded(true);
-    setAnswered(identity);
-  }, [key, identity, pages]);
-
-  const refresh = useCallback(() => {
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => void load(), 30);
-  }, [load]);
+  if (page.key !== key) setPage({ key, count: 1 });
+  const count = page.key === key ? page.count : 1;
+  const loadMore = useCallback(() => setPage({ key, count: count + 1 }), [key, count]);
 
   useEffect(() => {
+    const wanted = JSON.parse(filter) as InboxListQuery;
+    let live = true;
+    let running = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (pages.current.key !== key) pages.current = { key, rows: [] };
+    setError(false);
+
+    const load = async (): Promise<void> => {
+      running = true;
+      const mine = pages.current;
+      let result;
+      do {
+        const offset = mine.rows.length * 200;
+        result = await api().invoke<InboxPage>('inbox_list', { ...wanted, states: wanted.states ?? [...ITEM_STATES], limit: 200, ...(offset === 0 ? {} : { offset }) }).catch(() => undefined);
+        if (!live) return;
+        if (!result?.ok) break;
+        mine.rows.push(result.value.items);
+      } while (result.value.hasMore && mine.rows.length < count);
+      running = false;
+      const overtaken = mine !== pages.current;
+      setError(!result?.ok);
+      if (result?.ok) {
+        const read = mine.rows.flat();
+        // Pages read around a change can miss a row that moved between them, so the rows shown before stay until the next load.
+        const partial = overtaken && mine.rows.length > 1;
+        setShown((seen) => ({ key, items: [...new Map([...(partial && seen.key === key ? seen.items : []), ...read].map((item) => [item.id, item])).values()] }));
+        setHasMore(result.value.hasMore === true);
+        setUnread(result.value.unread);
+        setLoaded(true);
+        if (!overtaken) setAnswered(`${key}:${count}`);
+      }
+      if (overtaken) schedule();
+    };
+    const schedule = (): void => {
+      if (running) return;
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        void load();
+      }, 30);
+    };
+    changed.current = () => {
+      pages.current = { key, rows: [] };
+      setAnswered(undefined);
+      schedule();
+    };
+
     void load();
     const off = api().subscribe((event) => {
       // An ask event also changes the item: the ask service copies the delivery into the item's payload.
-      if (event.type === 'inbox.item_changed' || event.type === 'inbox.ask_changed') refresh();
+      if (event.type === 'inbox.item_changed' || event.type === 'inbox.ask_changed') changed.current();
+      // A move or a removal in the tree changes which items a folder holds, and no inbox event reports it.
+      else if (event.type === 'tree.node_moved' || event.type === 'tree.subtree_removed') changed.current();
       else if (event.type === 'inbox.unread_changed') {
-        if (JSON.parse(key).folderId === undefined) setUnread(event.count);
-        else refresh();
+        // The event counts the whole profile, a folder has a count of its own.
+        if (wanted.folderId === undefined) setUnread(event.count);
+        else changed.current();
       }
     });
     return () => {
-      latest.current += 1;
-      clearTimeout(timer.current);
+      live = false;
+      clearTimeout(timer);
       off();
     };
-  }, [load, refresh, key]);
+  }, [key, filter, count]);
 
+  const refresh = useCallback(() => changed.current(), []);
   /** `settled` is true once the items are the answer to the current query, not to the one before it. */
-  return { items, unread, loaded, settled: answered === identity, hasMore, showMore, refresh };
+  return { items: shown.items, unread, loaded, settled: !error && answered === `${key}:${count}`, error, hasMore, loadMore, refresh };
 }
 
 /** The built-in views and the saved ones. The built-in views show at once; the saved ones follow the first answer. */

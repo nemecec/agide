@@ -52,6 +52,21 @@ describe('SwarmApprovalActions', () => {
     expect(byId('swarm-approval-meta')?.nextElementSibling?.textContent, 'the tool name comes with it').toContain('Bash');
   });
 
+  it('shows characters that hide or reorder text as escapes, in the input, the whole request, the names and the goal', async () => {
+    const mark = '\u202E';
+    const request = { ...payload.request, tool_name: `Ba${mark}sh`, input: { command: `ls ${mark}x` } };
+    await mount(item({ payload: { ...payload, agent: `im${mark}pl`, request } }), undefined, { swarm_list: { swarms: [{ id: 's1' }] }, swarm_status: { id: 's1', folderId: 'f1', goal: `Go${mark}al`, agents: [] }, ui_list_tree: { nodes: [] } });
+    const text = byId('swarm-approval')!.textContent ?? '';
+    expect(text, 'no raw character').not.toContain(mark);
+    for (const part of ['Go\\u{202E}al', 'im\\u{202E}pl', 'Ba\\u{202E}sh', 'ls \\u{202E}x']) expect(text, 'the escape').toContain(part);
+    expect(byId('swarm-approval-raw-text')?.textContent, 'the whole request').toContain('ls \\u{202E}x');
+  });
+
+  it('shows a goal of several lines without escapes', async () => {
+    await mount(item(), undefined, { swarm_list: { swarms: [{ id: 's1' }] }, swarm_status: { id: 's1', folderId: 'f1', goal: 'Fix the build\n\nThen push', agents: [] }, ui_list_tree: { nodes: [] } });
+    expect(byId('swarm-approval-meta')?.textContent, 'the line feeds stay').toContain('Swarm Fix the build\n\nThen push, Agent impl');
+  });
+
   it('answers Allow through swarm_approval_answer with the ids of the payload', async () => {
     await mount(item());
     await click(byId('swarm-approval-allow')!);

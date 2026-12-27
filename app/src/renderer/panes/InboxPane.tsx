@@ -15,6 +15,7 @@ import { ageOf, builtinView, emptyTextOf, needsAnswer, visibleViews } from './in
 import { SessionPeek } from './inbox/SessionPeek';
 import { completeOpenRequest, registerInboxPane, requestOpenItem, useInbox, useInboxViews, useOpenRequest, useProjectSummaryVersion } from './inbox/useInbox';
 import type { PaneProps } from './paneTypes';
+import { plainText } from './review/plainText';
 import { useTreeNodes } from './useTreeNodes';
 import './inbox/InboxPane.css';
 import './inbox/InboxViews.css';
@@ -30,13 +31,13 @@ interface CardFocus {
 /** The views an item that a notification opened is looked for in, after the view that is shown. */
 const FALLBACK_VIEWS = ['all', 'done'];
 
-/** The title of the folder a pane is scoped to, as a text node. */
+/** The title of the folder a pane is scoped to, as a text node; hidden characters show as escapes unless the user typed it. */
 function ScopeName({ folderId }: { readonly folderId: string }) {
   const { nodes } = useTreeNodes();
-  const title = nodes.find((node) => node.id === folderId)?.title;
+  const folder = nodes.find((node) => node.id === folderId);
   return (
     <span className="inbox-scope" data-testid="inbox-scope">
-      {title ?? 'Removed folder'}
+      {folder === undefined ? 'Removed folder' : folder.titleSource === 'user' ? folder.title : plainText(folder.title)}
     </span>
   );
 }
@@ -54,7 +55,7 @@ export function InboxPane({ instanceId, config }: PaneProps<{ viewId?: string; f
   useEffect(() => setViewId(config.viewId ?? 'all'), [config.viewId]);
   const view = offered.find((candidate) => candidate.id === viewId) ?? offered[0] ?? builtinView('all');
   const query = useMemo(() => viewQuery(view, paneFolder), [view, paneFolder]);
-  const { items: fetched, unread, loaded, settled, hasMore, showMore } = useInbox(query, view.id);
+  const { items: fetched, unread, loaded, settled, error, hasMore, loadMore, refresh } = useInbox(query, view.id);
   const groups = useMemo(() => sortRows(fetched, view.sort), [fetched, view.sort]);
   const items = useMemo(() => groups.flatMap((group) => group.rows), [groups]);
   const waiting = items.filter(needsAnswer).length;
@@ -142,6 +143,10 @@ export function InboxPane({ instanceId, config }: PaneProps<{ viewId?: string; f
       setWanted(undefined);
       return;
     }
+    if (hasMore) {
+      loadMore();
+      return;
+    }
     const next = FALLBACK_VIEWS.find((id) => !wanted.tried.includes(id) && offered.some((candidate) => candidate.id === id));
     if (next === undefined) {
       setWanted(undefined);
@@ -150,7 +155,7 @@ export function InboxPane({ instanceId, config }: PaneProps<{ viewId?: string; f
     }
     setWanted({ ...wanted, tried: [...wanted.tried, next] });
     setViewId(next);
-  }, [wanted, items, loaded, settled, offered]);
+  }, [wanted, items, loaded, settled, offered, hasMore, loadMore]);
 
   const move = (delta: number): void => {
     if (items.length === 0) return;
@@ -254,7 +259,8 @@ export function InboxPane({ instanceId, config }: PaneProps<{ viewId?: string; f
             ))}
           </ul>
         )}
-        {hasMore && <div data-testid="inbox-more"><p>More items are available.</p><Button onClick={showMore}>Show more</Button></div>}
+        {error && <Button onClick={refresh}>Retry loading items</Button>}
+        {hasMore && <div data-testid="inbox-more"><p>More items are available.</p><Button disabled={!settled} onClick={loadMore}>Show more</Button></div>}
       </div>
       <div className="inbox-detail-column" ref={detail}>
         {selected ? (

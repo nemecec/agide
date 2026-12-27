@@ -668,3 +668,158 @@ it('finds a lost single-file event on focus and on the scheduled walk', async ()
   rig.fs.file(path, 'later'); await settle(live.walkSeconds * 1000);
   expect(rig.of('mount.file_changed'), 'the scheduled walk finds the next change').toHaveLength(2);
 });
+
+it.each(['relink', 'stop'] as const)('drops the comparison of a single file that a %s overtakes', async (action) => {
+  const root = rig.fs.root('single'); const path = `${root}/a.txt`;
+  rig.fs.file(path, 'old'); rig.fs.file(`${root}/b.txt`, 'other');
+  const mount = await rig.open(path);
+  rig.fs.file(path, 'changed');
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const readText = rig.fs.readText.bind(rig.fs);
+  const reading = vi.spyOn(rig.fs, 'readText').mockImplementationOnce(async (...args) => { await held; return readText(...args); });
+  rig.watcher.refresh();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(reading, 'the comparison has begun').toHaveBeenCalledTimes(1);
+  const done = action === 'relink' ? rig.service.relink(mount.id, `${root}/b.txt`) : rig.watcher.stop();
+  await vi.advanceTimersByTimeAsync(0);
+  rig.events.length = 0;
+  release();
+  await done; await rig.watcher.idle(); await vi.advanceTimersByTimeAsync(0);
+  expect(rig.of('mount.file_changed'), 'the old file says nothing about the mount').toEqual([]);
+});
+
+it('compares a single file that comes back with the one that went', async () => {
+  const root = rig.fs.root('single'); const path = `${root}/a.txt`;
+  rig.fs.file(path, 'old'); await rig.open(path); rig.events.length = 0;
+  rig.fs.remove(path); rig.watcher.refresh(); await rig.watcher.idle();
+  rig.fs.file(path, 'other text'); rig.watcher.refresh(); await rig.watcher.idle();
+  expect(rig.of('mount.file_changed'), 'its editor reads the new text').toHaveLength(1);
+});
+
+describe('MountWatcher recovery regressions', () => {
+  it.each(['interval', 'focus', 'failed watch'] as const)('refreshes a single-file editor after a lost event via %s', async (mode) => {
+    if (mode === 'failed watch') {
+      await rig.watcher.stop(); rig.service.dispose(); rig.db.close();
+      rig = build({ failWatch: true });
+    }
+    const root = rig.fs.root('recovery');
+    rig.fs.file(`${root}/a.md`, 'before');
+    const mount = await rig.open(`${root}/a.md`);
+    let editor = 'before';
+    rig.service.subscribe((event) => { if (event.type === 'mount.file_changed' && event.mountId === mount.id) editor = rig.fs.read(`${root}/a.md`) ?? ''; });
+    rig.fs.write(`${root}/a.md`, 'after');
+    if (mode === 'focus') { rig.watcher.refresh(); await rig.watcher.idle(); }
+    else await settle(live.walkSeconds * 1000);
+    expect(editor, 'reconciliation tells the editor to reread the file').toBe('after');
+  });
+
+  it('filters the current filename after a same-directory re-link', async () => {
+    const root = rig.fs.root('relink');
+    rig.fs.file(`${root}/a.md`, 'a'); rig.fs.file(`${root}/b.md`, 'b');
+    const mount = await rig.open(`${root}/a.md`);
+    await rig.service.relink(mount.id, `${root}/b.md`);
+    await settle(0);
+    rig.events.length = 0;
+    rig.watches.at(-1)?.emit('a.md');
+    await settle(relaxed.debounceMs);
+    expect(rig.of('mount.file_changed'), 'the old name is ignored').toEqual([]);
+    rig.fs.write(`${root}/b.md`, 'updated');
+    rig.watches.at(-1)?.emit('b.md');
+    await settle(relaxed.debounceMs);
+    expect(rig.of('mount.file_changed'), 'the new name reaches its editor').toContainEqual({ type: 'mount.file_changed', mountId: mount.id, path: '' });
+  });
+
+  it('delivers overflowing file notifications in bounded later batches', async () => {
+    const root = rig.fs.root('overflow');
+    for (let n = 0; n < 253; n++) rig.fs.file(`${root}/${n}.md`, 'before');
+    const mount = await rig.open(root);
+    await listRoot(mount);
+    const heard = new Set<string>();
+    rig.service.subscribe((event) => { if (event.type === 'mount.file_changed') heard.add(event.path); });
+    for (let n = 0; n < 253; n++) rig.fs.write(`${root}/${n}.md`, 'after');
+    rig.watcher.refresh(); await rig.watcher.idle();
+    expect(heard.size, 'one delivery batch is bounded').toBe(100);
+    await settle(10);
+    expect(heard.size, 'every changed editor eventually hears its file').toBe(253);
+    rig.watcher.refresh(); await rig.watcher.idle();
+    expect(rig.of('mount.file_changed'), 'unchanged listings do not repeat delivered changes').toHaveLength(253);
+  });
+
+  it.each(['relink', 'remove', 'stop'] as const)('discards deferred notifications after %s', async (action) => {
+    const root = rig.fs.root('pending');
+    for (let n = 0; n < 253; n++) rig.fs.file(`${root}/${n}.md`, 'before');
+    const mount = await rig.open(root);
+    await listRoot(mount);
+    for (let n = 0; n < 253; n++) rig.fs.write(`${root}/${n}.md`, 'after');
+    rig.watcher.refresh(); await rig.watcher.idle();
+    expect(rig.of('mount.file_changed'), 'the first batch is delivered').toHaveLength(100);
+    if (action === 'relink') await rig.service.relink(mount.id, rig.fs.root('replacement'));
+    else if (action === 'remove') rig.tree.remove(rig.folderId);
+    else await rig.watcher.stop();
+    await settle(10);
+    expect(rig.of('mount.file_changed'), 'deferred events do not describe an obsolete root').toHaveLength(100);
+    if (action !== 'relink') expect(vi.getTimerCount(), 'removal and stop clear delivery timers').toBe(0);
+  });
+
+  it.each([17, 91, 20261227])('keeps editor observations consistent through shuffled actions (seed %s)', async (seed) => {
+    let state = seed;
+    const random = (n: number): number => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state % n; };
+    const root = rig.fs.root('model');
+    for (let n = 0; n < 137; n++) rig.fs.file(`${root}/${n}.md`, `initial ${n}`);
+    const directory = await rig.open(root);
+    await listRoot(directory);
+    const single = await rig.open(`${root}/0.md`);
+    const editors = new Map<string, string | undefined>();
+    for (let n = 0; n < 137; n++) editors.set(`${n}.md`, rig.fs.read(`${root}/${n}.md`));
+    let fileEditor = rig.fs.read(single.realPath);
+    rig.service.subscribe((event) => {
+      if (event.type !== 'mount.file_changed') return;
+      if (event.mountId === directory.id) editors.set(event.path, rig.fs.read(`${root}/${event.path}`));
+      if (event.mountId === single.id) fileEditor = rig.fs.read(rig.service.get(single.id)!.realPath);
+    });
+    for (let round = 0; round < 8; round++) {
+      const actions = ['relink', 'edit', 'lost', 'bulk', 'refresh'];
+      for (let i = actions.length - 1; i > 0; i--) { const j = random(i + 1); [actions[i], actions[j]] = [actions[j]!, actions[i]!]; }
+      for (const action of actions) {
+        if (action === 'relink') {
+          await rig.service.relink(single.id, `${root}/${random(137)}.md`);
+          await settle(0);
+          fileEditor = rig.fs.read(rig.service.get(single.id)!.realPath);
+        } else if (action === 'refresh') { rig.watcher.refresh(); await rig.watcher.idle(); await settle(10); }
+        else if (action === 'bulk') { for (let n = 0; n < 137; n++) rig.fs.write(`${root}/${n}.md`, `${seed}/${round}/${n}`); }
+        else {
+          const path = rig.service.get(single.id)!.realPath;
+          rig.fs.write(path, `${action}/${seed}/${round}`);
+          if (action === 'edit') {
+            rig.watches.filter((watch) => !watch.closed).forEach((watch) => watch.emit(path.slice(root.length + 1)));
+            await settle(relaxed.debounceMs);
+            expect(fileEditor, 'a delivered event updates the linked editor').toBe(rig.fs.read(path));
+          }
+        }
+      }
+      if (random(2) === 0) { rig.watcher.refresh(); await rig.watcher.idle(); await settle(10); }
+      else await settle(relaxed.reconcileSeconds * 1000 + 10);
+      expect(fileEditor, 'lost events converge for the linked editor').toBe(rig.fs.read(rig.service.get(single.id)!.realPath));
+      for (const [path, text] of editors) expect(text, `directory editor ${path} converges after recovery`).toBe(rig.fs.read(`${root}/${path}`));
+    }
+  });
+});
+
+it('notifies cached descendants of a removed directory through bounded delivery', async () => {
+  const root = rig.fs.root('removed');
+  rig.fs.dir(`${root}/docs`);
+  for (let i = 0; i < 253; i++) rig.fs.file(`${root}/docs/${i}.md`, 'text');
+  const mount = await rig.open(root);
+  await listRoot(mount);
+  await listRoot(mount, 'docs');
+  rig.events.length = 0;
+  rig.fs.remove(`${root}/docs`);
+  rig.watcher.refresh(); await rig.watcher.idle();
+  expect(rig.of('mount.file_changed'), 'the initial delivery respects the batch bound').toHaveLength(100);
+  await settle(10);
+  const paths = rig.of('mount.file_changed').map(event => event.type === 'mount.file_changed' ? event.path : '');
+  expect(new Set(paths).size, 'every removed cached file reaches its editor').toBe(253);
+  rig.watcher.refresh(); await rig.watcher.idle();
+  expect(rig.of('mount.file_changed'), 'discarded caches do not duplicate deletion notifications').toHaveLength(253);
+});

@@ -1,10 +1,11 @@
 import { transaction } from '../store/Store';
 import { randomUUID } from 'node:crypto';
 import { requireOpen, requireMovable, sealedHandle } from './sealed';
-import { checkPlacement, validTitle } from './limits';
+import { checkPlacement } from './limits';
 import { treeOrder } from './traversal';
 import type { Unsubscribe } from '../events/EventBus';
 import { migrate, type Database } from '../store/index';
+import { storedTitle } from './title';
 import { TREE_MODULE, treeMigrations } from './treeMigrations';
 import {
   TreeError,
@@ -69,7 +70,7 @@ export class SqliteTreeService implements TreeService {
   }
 
   private createFolderThrough(input: CreateFolderInput, through?: NodeId): FolderNode {
-    const title = validTitle(input.title);
+    const title = storedTitle(input.title, input.titleSource);
     const parentId = input.parentId ?? null;
     if (input.sealedBy && parentId !== null) throw new TreeError('sealed', 'a sealed folder must be at the top level');
     return this.mutate(() => {
@@ -91,7 +92,7 @@ export class SqliteTreeService implements TreeService {
   }
 
   private createLeafThrough(input: CreateLeafInput, through?: NodeId): LeafNode {
-    const title = validTitle(input.title);
+    const title = storedTitle(input.title, input.titleSource);
     return this.mutate(() => {
       this.requireFolderParent(input.parentId);
       requireOpen(this, input.parentId, through);
@@ -131,7 +132,7 @@ export class SqliteTreeService implements TreeService {
   }
 
   rename(id: NodeId, title: string, titleSource: TitleSource): TreeNode {
-    const next = validTitle(title);
+    const next = storedTitle(title, titleSource);
     return this.mutate(() => {
       const previous = this.require(id);
       this.db.prepare('UPDATE tree_nodes SET title = ?, title_source = ? WHERE id = ?').run(next, titleSource, id);

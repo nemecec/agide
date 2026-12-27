@@ -8,6 +8,9 @@ export function isHeld(payload: unknown): payload is { readonly hold: { readonly
   return hold !== null && typeof hold === 'object' && typeof (hold as { expiresAt?: unknown }).expiresAt === 'string';
 }
 
+/** The dedupe key of an approval item. A held request adds a part of its own, so that its card answers no other request. */
+export const approvalKey = (sessionId: string, requestHash: string, own?: string): string => `perm:${sessionId}:${requestHash}${own === undefined ? '' : `:${own}`}`;
+
 const CLASS_ID = /^[A-Za-z0-9_.:-]{1,80}$/;
 
 /** The action class the app's inspector gave the held call: the record of an ask, else the class the mapper looked up. */

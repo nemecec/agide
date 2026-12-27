@@ -1,17 +1,15 @@
-import { HookItemMapper } from '../../inbox/HookItemMapper';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { InMemoryInboxService } from '../../inbox/InMemoryInboxService';
-import { requestHash } from '../../inbox/itemText';
 import type { SessionInfo } from '../../session/types';
 import { InMemoryTreeService } from '../../tree/InMemoryTreeService';
 import type { HookApproval } from '../types';
 import { approvalPort } from './approvalPort';
 import type { TerminalDialogReminders } from './terminalDialogReminder';
 
-const INPUT = { command: 'make' };
 let inbox: InMemoryInboxService;
 let folderId: string;
 let post: ReturnType<typeof vi.fn>;
+let ran: ReturnType<typeof vi.fn>;
 let port: ReturnType<typeof approvalPort>;
 
 beforeEach(() => {
@@ -19,14 +17,15 @@ beforeEach(() => {
   inbox = new InMemoryInboxService(tree);
   folderId = tree.createFolder({ titleSource: 'user', title: 'P' }).id;
   post = vi.fn();
+  ran = vi.fn();
   const sessions = new Map<string, SessionInfo>([
     ['pty', { id: 'pty', launchPath: 'pty' } as SessionInfo],
     ['sj', { id: 'sj', launchPath: 'stream-json' } as SessionInfo],
   ]);
-  port = approvalPort({ inbox, sessions: { get: (id) => sessions.get(id) }, reminders: { post } as unknown as TerminalDialogReminders });
+  port = approvalPort({ inbox, sessions: { get: (id) => sessions.get(id) }, reminders: { post, ran } as unknown as TerminalDialogReminders });
 });
 
-const approval = (sessionId = 'pty', origin = 'hook:PermissionRequest', key = `perm:${sessionId}:${requestHash('Bash', INPUT)}`) =>
+const approval = (sessionId = 'pty', origin = 'hook:PermissionRequest', key = 'perm:card') =>
   inbox.post({ folderId, kind: 'approval', source: 'hook', origin, sessionId, message: 'Wants to run Bash', textAuthor: 'agent', dedupeKey: key }).item;
 
 describe('the approval port', () => {
@@ -37,10 +36,10 @@ describe('the approval port', () => {
   it('finds the open mapper item of the request and no other', () => {
     approval('pty', 'mcp:inbox_ask', 'other');
     const item = approval();
-    expect(port.itemFor('pty', 'Bash', INPUT), 'the item of the request').toBe(item.id);
-    expect(port.itemFor('pty', 'Bash', { command: 'ls' }), 'another call has no item').toBeUndefined();
+    expect(port.itemFor('pty', 'perm:card'), 'the item of the request').toBe(item.id);
+    expect(port.itemFor('pty', 'perm:another'), 'another request has no item').toBeUndefined();
     inbox.resolve(item.id, 'superseded');
-    expect(port.itemFor('pty', 'Bash', INPUT), 'a done item is no hold').toBeUndefined();
+    expect(port.itemFor('pty', 'perm:card'), 'a done item is no hold').toBeUndefined();
   });
 
   it('resolves an open item and leaves a done one', () => {
@@ -72,10 +71,12 @@ describe('the approval port', () => {
     expect(port.dialogOpen('pty'), 'a snoozed item').toBe(true);
   });
 
-  it('hands the expiry to the reminder', () => {
+  it('hands the expiry and the run of an expired request to the reminder', () => {
     const expired = { itemId: 'x' } as HookApproval;
     port.expired(expired, 4);
     expect(post, 'one reminder with the minutes').toHaveBeenCalledWith(expired, 4);
+    port.ran(expired);
+    expect(ran, 'the run of its call').toHaveBeenCalledWith(expired);
   });
 });
 
@@ -87,16 +88,4 @@ it('reads only a well-formed app card revision from the current item', () => {
     const { item } = inbox.post({ folderId, kind: 'approval', source: 'app', origin: 'test', message: 'Approval', textAuthor: 'app', ...(payload === undefined ? {} : { payload }) });
     expect(port.revisionOf(item.id), 'only valid revision returned').toBe(payload && typeof payload === 'object' && payload.appLine?.revision === revision ? revision : undefined);
   }
-});
-
-it('finds the mapper card for each agent and for an untagged request', () => {
-  const tree = new InMemoryTreeService();
-  const mapper = new HookItemMapper({ inbox, tree, sessions: { get: () => undefined }, now: () => new Date(), isInView: () => false, notifyNow: () => {} });
-  const agents = [undefined, 'a', 'b', 'c'.repeat(101)];
-  for (const agentId of agents) {
-    mapper.handle('pty', 'PermissionRequest', { tool_name: 'Bash', tool_input: INPUT, ...(agentId === undefined ? {} : { agent_id: agentId }) });
-  }
-  const ids = agents.map(agentId => port.itemFor('pty', 'Bash', INPUT, agentId));
-  expect(ids.every(id => id !== undefined), 'each request has a card').toBe(true);
-  expect(new Set(ids).size, 'a card of its own').toBe(agents.length);
 });

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { openStore, type Database } from '../store/index';
 import { SqliteTreeService } from '../tree/SqliteTreeService';
 import { CATCH_UP_AFTER_MS, Scheduler } from './Scheduler';
@@ -55,8 +55,7 @@ describe('reminders', () => {
     scheduler.start();
     expect(errors, 'catch-up succeeds').toEqual([]);
     expect(runs().map((r) => r.outcome), 'the missed run is recorded').toEqual(['caught_up']);
-    expect(Array.from(items()[0]!.details ?? '').length, 'the item fits its schema').toBeLessThanOrEqual(8000);
-    if (length === 8000) expect(Array.from(items()[0]!.details ?? '').length, 'truncation preserves the full code-point allowance').toBe(8000);
+    expect(items()[0]!.details?.length, 'the item fits its schema').toBeLessThanOrEqual(8000);
     expect(store.listSchedules()[0]?.nextDueAt, 'the daily schedule advances').toBe('2026-11-18T07:00:00.000Z');
   });
 
@@ -184,6 +183,7 @@ describe('catch-up after the app was closed', () => {
     });
     time = at('2026-05-01T00:10:00Z');
     scheduler.start();
+    timers[0]?.work();
     expect(errors).toEqual([]);
     expect(items()).toHaveLength(1);
     expect(items()[0]?.payload).toMatchObject({ dueAt: '2026-05-01T00:00:00.000Z', missed: true });
@@ -596,4 +596,102 @@ describe('tasks', () => {
     expect(store.listTasks({ folderId: project.id, states: ['open'] }).map((t) => t.id), 'state filter').toEqual([a.id]);
     expect(() => store.updateTask('missing', {}), 'unknown task').toThrow(TaskError);
   });
+});
+
+it.each([['latest', false], ['each', false], ['none', false], ['latest', true], ['each', true], ['none', true]] as const)('drains a long outage in bounded batches for %s across restarts (counted: %s)', (catchUp, counted) => {
+  build('2026-01-01T00:00:00Z');
+  store.createReminder({ folderId: null, title: 'Often', dtstart: '2026-01-01T00:00', tzid: 'UTC', rrule: 'FREQ=DAILY;BYHOUR=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23;BYMINUTE=0,30' + (counted ? ';COUNT=5761' : ''), catchUp });
+  time = at('2026-05-01T00:05:00Z');
+  scheduler.tick();
+  expect(runs().length, 'one tick bounds stored work').toBeLessThanOrEqual(5000);
+  expect(items(), 'intermediate batches do not notify stale times').toEqual([]);
+  const restarted = new Scheduler({ db, store: new SqliteTaskStore(db, tree, { now }), inbox, tree, now, timers: fakeTimers });
+  restarted.tick();
+  expect(items(), 'only the final tail notifies').toHaveLength(catchUp === 'each' ? 10 : catchUp === 'latest' ? 1 : 0);
+  if (catchUp !== 'none') expect(items().map(i => (i.payload as { dueAt: string }).dueAt), 'latest missed time is included').toContain('2026-05-01T00:00:00.000Z');
+  expect(runs(), 'every occurrence is recorded').toHaveLength(5761);
+  if (counted) expect(store.listSchedules()[0]?.nextDueAt, 'counted catch-up exhausts at the final occurrence').toBeUndefined();
+  restarted.tick();
+  expect(runs(), 'restart and repeat tick do not duplicate runs').toHaveLength(5761);
+});
+
+it('takes the parts of a long outage one second apart, and waits longer again after a failure', () => {
+  build('2026-01-01T00:00:00Z');
+  store.createReminder({ folderId: null, title: 'Often', dtstart: '2026-01-01T00:00', tzid: 'UTC', rrule: 'FREQ=DAILY;BYHOUR=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23;BYMINUTE=0,30' });
+  time = at('2026-12-01T00:05:00Z');
+  const next = (): number => {
+    timers[0]?.work();
+    return timers[0]?.ms ?? 0;
+  };
+  scheduler.start();
+  expect([timers[0]?.ms, next(), next()], 'the pauses while missed times are left').toEqual([1000, 1000, 1000]);
+  expect(items(), 'the parts before the last one post nothing').toEqual([]);
+  const real = inbox.post.bind(inbox);
+  inbox.post = () => {
+    throw new Error('database or disk is full');
+  };
+  expect([next(), next()], 'the pauses after failures').toEqual([2000, 4000]);
+  inbox.post = real;
+  expect([next(), items().length], 'the last part posts the newest time').toEqual([60_000, 1]);
+});
+
+it.each(['INSERT ON schedule_runs', 'INSERT ON inbox_items', 'UPDATE ON schedule_runs', 'UPDATE ON schedules', 'COMMIT'])('retries catch-up after failure at %s and a restart', (write) => {
+  const schedule = store.createReminder({ folderId: null, title: 'Retry', dtstart: '2026-11-17T09:00', tzid: TZ });
+  time = at('2026-11-17T08:00:00Z');
+  const exec = db.exec.bind(db);
+  const fault = write === 'COMMIT' ? vi.spyOn(db, 'exec').mockImplementation((sql) => {
+    if (sql === 'COMMIT') throw new Error('injected commit');
+    return exec(sql);
+  }) : undefined;
+  if (write !== 'COMMIT') db.exec(`CREATE TRIGGER reject_write BEFORE ${write} BEGIN SELECT RAISE(FAIL, 'injected'); END`);
+  scheduler.tick();
+  expect(String(errors[0]), 'the write failed').toContain('injected');
+  expect(runs(), 'no partial run survives').toEqual([]);
+  expect(items(), 'no partial item survives').toEqual([]);
+  expect(store.getSchedule(schedule.id)?.nextDueAt, 'the due time rolls back').toBe(schedule.nextDueAt);
+  fault?.mockRestore();
+  if (write !== 'COMMIT') db.exec('DROP TRIGGER reject_write');
+  const restarted = new Scheduler({ db, store: new SqliteTaskStore(db, tree, { now }), inbox, tree, now, timers: fakeTimers });
+  restarted.tick();
+  restarted.tick();
+  expect(items(), 'retry posts exactly one reminder').toHaveLength(1);
+  expect(runs(), 'retry records exactly one run').toHaveLength(1);
+});
+
+it('persists counted continuations across restart and resets them after rule changes', () => {
+  build('2026-01-01T00:00:00Z');
+  const schedule = store.createReminder({ folderId: null, title: 'Counted', dtstart: '2026-01-01T00:00', tzid: 'UTC', rrule: 'FREQ=DAILY;COUNT=4' });
+  time = at('2026-01-03T00:10:00Z');
+  scheduler.tick();
+  expect(runs(), 'catch-up records the first three occurrences').toHaveLength(3);
+  store = new SqliteTaskStore(db, tree, { now });
+  scheduler = new Scheduler({ db, store, inbox, tree, now, timers: fakeTimers, onError: e => errors.push(e) });
+  time = at('2026-01-04T00:00:00Z');
+  scheduler.tick();
+  expect(store.getSchedule(schedule.id)?.nextDueAt, 'restart preserves exhaustion at COUNT').toBeUndefined();
+  expect(runs(), 'exactly four scheduled runs').toHaveLength(4);
+  store.updateReminder(schedule.id, { rrule: 'FREQ=DAILY;COUNT=6' });
+  time = at('2026-01-06T00:10:00Z');
+  scheduler.tick();
+  expect(runs(), 'changed rule gets its own occurrence count').toHaveLength(6);
+  expect(store.getSchedule(schedule.id)?.nextDueAt, 'changed rule also exhausts').toBeUndefined();
+  expect(errors, 'no checkpoint or transaction errors').toEqual([]);
+});
+
+it('uses a persisted count instead of replaying old dense history at a tick', () => {
+  build('2021-01-01T00:00:00Z');
+  const hours = Array.from({length: 24}, (_, i) => i).join(',');
+  const schedule = store.createReminder({ folderId: null, title: 'Old count', dtstart: '2021-01-01T00:00', tzid: 'UTC', rrule: `FREQ=DAILY;BYHOUR=${hours};BYMINUTE=0,30;COUNT=100000` });
+  const next = at('2026-09-01T00:00:00Z');
+  const consumed = (next - at('2021-01-01T00:00:00Z')) / 1800000;
+  db.prepare('UPDATE schedules SET next_due_at = ? WHERE id = ?').run(new Date(next).toISOString(), schedule.id);
+  store.checkpoint(schedule, next, consumed);
+  store = new SqliteTaskStore(db, tree, { now });
+  scheduler = new Scheduler({ db, store, inbox, tree, now, timers: fakeTimers, onError: e => errors.push(e) });
+  time = next;
+  const start = performance.now();
+  scheduler.tick();
+  expect(performance.now() - start, 'one due occurrence does not replay years of counted history').toBeLessThan(300);
+  expect(runs(), 'the one due occurrence fires').toHaveLength(1);
+  expect(errors, 'checkpoint resumed successfully').toEqual([]);
 });

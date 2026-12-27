@@ -116,9 +116,6 @@ describe('resolving the reminder', () => {
   };
 
   it.each([
-    ['the matching PostToolUse (allowed in the terminal)', 'PostToolUse', { tool_name: 'Bash', tool_input: INPUT }],
-    ['a later PreToolUse', 'PreToolUse', { tool_name: 'Read', tool_input: {} }],
-    ['a later PermissionRequest', 'PermissionRequest', { tool_name: 'Write', tool_input: {} }],
     ['UserPromptSubmit', 'UserPromptSubmit', { prompt: 'go on' }],
     ['Stop', 'Stop', {}],
     ['StopFailure', 'StopFailure', { error: 'server_error' }],
@@ -130,11 +127,24 @@ describe('resolving the reminder', () => {
   });
 
   it.each([
-    ['an unrelated PostToolUse', 'PostToolUse', { tool_name: 'Bash', tool_input: { command: 'ls' } }],
+    ['a later PreToolUse, which can be of a subagent', 'PreToolUse', { tool_name: 'Read', tool_input: {} }],
+    ['a later PermissionRequest, whose dialog waits behind the first', 'PermissionRequest', { tool_name: 'Write', tool_input: {} }],
+    ['the result of a background agent', 'UserPromptSubmit', { prompt: '<task-notification>\n<status>completed</status>' }],
+    ['a PostToolUse, which the broker ties to a request', 'PostToolUse', { tool_name: 'Bash', tool_input: INPUT }],
     ['another notification', 'Notification', { notification_type: 'permission_prompt' }],
     ['a subagent stop', 'SubagentStop', {}],
   ])('stays open on %s', (_name, event, payload) => {
     expect(resolvedBy(event, payload), `${event} leaves the dialog waiting`).toBe(false);
+  });
+
+  it('resolves when the call of the last expired request of its session ran', () => {
+    reminders.post(expired('approval-1'), 15);
+    reminders.post(expired('approval-2'), 15);
+    reminders.ran({ ...expired('approval-2'), sessionId: 's2' });
+    expect(open(), 'the run of another session').toHaveLength(1);
+    reminders.ran(expired('approval-1'));
+    expect(open(), 'no dialog is left, whichever request the reminder names').toEqual([]);
+    expect(inbox.list({ states: ['done'], kinds: ['input'] })[0]?.resolution, 'superseded').toBe('superseded');
   });
 
   it('resolves when the session exits, and leaves the reminders of other sessions', () => {

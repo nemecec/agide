@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { openStore, type Database } from '../store/index';
 import { SqliteTreeService } from '../tree/SqliteTreeService';
 import { SqliteInboxService } from './SqliteInboxService';
@@ -337,4 +337,95 @@ it.each(['update', 'move'])('preserves automatic rollback errors during task %s'
   const task = store.createTask({ folderId: folderA, title: 'work' });
   db.exec("CREATE TRIGGER fail_task BEFORE UPDATE ON tasks BEGIN SELECT RAISE(ROLLBACK, 'disk full'); END");
   expect(() => operation === 'update' ? store.updateTask(task.id, { title: 'next' }) : store.moveTask(task.id, { folderId: folderB }), 'the storage error survives automatic rollback').toThrow('disk full');
+});
+
+it.each(['tasks', 'schedules'])('rolls back task creation when writing %s fails, then restarts', (table) => {
+  db.exec(`CREATE TRIGGER reject_write BEFORE INSERT ON ${table} BEGIN SELECT RAISE(FAIL, 'injected'); END`);
+  expect(() => store.createTask({ folderId: folderA, title: 'Due', dueAt: new Date(START + 60000).toISOString() }), 'the injected write fails').toThrow('injected');
+  db.exec('DROP TRIGGER reject_write');
+  const restarted = new SqliteTaskStore(db, tree);
+  expect(restarted.listTasks(), 'no partial task survives restart').toEqual([]);
+  expect(restarted.listSchedules(), 'no partial reminder survives restart').toEqual([]);
+});
+
+it('repairs missing due schedules at startup, retries failed recovery, and preserves completed schedules', () => {
+  const dueAt = new Date(START - 60000).toISOString();
+  const task = store.createTask({ folderId: folderA, title: 'Due', dueAt });
+  db.prepare('DELETE FROM schedules WHERE task_id = ?').run(task.id);
+  db.exec("CREATE TRIGGER reject_repair BEFORE INSERT ON schedules BEGIN SELECT RAISE(FAIL, 'injected'); END");
+  expect(() => new SqliteTaskStore(db, tree), 'failed repair is reported').toThrow('injected');
+  db.exec('DROP TRIGGER reject_repair');
+  const repaired = new SqliteTaskStore(db, tree);
+  expect(repaired.listSchedules().map(s => s.nextDueAt), 'past due time is preserved for catch-up').toEqual([dueAt]);
+  db.prepare('UPDATE schedules SET next_due_at = NULL').run();
+  const restarted = new SqliteTaskStore(db, tree);
+  expect(restarted.listSchedules(), 'restart does not duplicate a fired schedule').toHaveLength(1);
+  expect(restarted.listSchedules()[0]?.nextDueAt, 'fired schedule remains fired').toBeUndefined();
+});
+
+it('rolls back both task rows if commit fails and retries after restart', () => {
+  const exec = db.exec.bind(db);
+  const fault = vi.spyOn(db, 'exec').mockImplementation((sql) => {
+    if (sql === 'COMMIT') throw new Error('injected commit');
+    return exec(sql);
+  });
+  expect(() => store.createTask({ folderId: folderA, title: 'Due', dueAt: new Date(START + 60000).toISOString() }), 'commit fails').toThrow('injected commit');
+  fault.mockRestore();
+  const restarted = new SqliteTaskStore(db, tree);
+  expect(restarted.listTasks(), 'failed commit leaves no task').toEqual([]);
+  expect(restarted.listSchedules(), 'failed commit leaves no schedule').toEqual([]);
+  restarted.createTask({ folderId: folderA, title: 'Due', dueAt: new Date(START + 60000).toISOString() });
+  expect(restarted.listSchedules(), 'retry creates the schedule').toHaveLength(1);
+});
+
+describe('a store with rows that this build cannot read', () => {
+  const open = () => new SqliteTaskStore(db, tree, { now: () => new Date(time), defaultZone: 'Europe/Tallinn' });
+  const counted = () => (db.prepare('SELECT schedule_id AS id FROM schedule_checkpoints').all() as { id: string }[]).map((row) => row.id);
+  const reminder = (title: string) => store.createReminder({ folderId: folderA, title, dtstart: '2026-11-18T09:00', rrule: 'FREQ=DAILY;COUNT=3' });
+  const dueTask = (title: string) => store.createTask({ folderId: folderA, title, dueAt: new Date(START + 3_600_000).toISOString() });
+  /** A schedule or a task without its reminder, with one value that no path of this build writes. Returns its id. */
+  const damage = (kind: string): string => {
+    if (kind === 'task due time') {
+      const task = dueTask('Damaged');
+      db.prepare('DELETE FROM schedules WHERE task_id = ?').run(task.id);
+      db.prepare("UPDATE tasks SET due_at = 'soon' WHERE id = ?").run(task.id);
+      return task.id;
+    }
+    const { id } = reminder('Damaged');
+    if (kind === 'next due time') db.prepare("UPDATE schedules SET next_due_at = 'soon' WHERE id = ?").run(id);
+    else db.prepare('UPDATE schedules SET rrule = ? WHERE id = ?').run(kind === 'frequency' ? 'FREQ=HOURLY' : 'FREQ=DAILY;COUNT=200000', id);
+    return id;
+  };
+  const KINDS = ['frequency', 'count', 'next due time', 'task due time'];
+  let warn: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    return () => warn.mockRestore();
+  });
+
+  it.each(KINDS)('opens beside a damaged %s, names the row and keeps it', (kind) => {
+    const id = damage(kind);
+    const stored = () => db.prepare(`SELECT * FROM ${kind === 'task due time' ? 'tasks' : 'schedules'} WHERE id = ?`).get(id);
+    const before = stored();
+    const opened = open();
+    expect([opened.listTasks(), opened.listSchedules()], 'the row is left out').toEqual([[], []]);
+    expect(warn.mock.calls.map((call: unknown[]) => call[1]), 'the log names the row').toEqual([id]);
+    expect(stored(), 'the row stays for a repair').toEqual(before);
+  });
+
+  it('gives the good rows beside damaged ones their reminders and counts', () => {
+    const before = [reminder('First').id, dueTask('Task one').id];
+    const damaged = KINDS.map(damage);
+    const after = [reminder('Last').id, dueTask('Task two').id];
+    const tasks = [before[1], after[1]];
+    // As in a database of a build that had no counts, with tasks whose reminder is missing.
+    db.exec('DELETE FROM schedule_checkpoints; DELETE FROM schedules WHERE task_id IS NOT NULL');
+
+    const opened = open();
+
+    expect(warn.mock.calls.map((call: unknown[]) => call[1]).sort(), 'each damaged row is logged once').toEqual([...damaged].sort());
+    const repaired = opened.listSchedules().filter((schedule) => schedule.taskId !== undefined);
+    expect(repaired.map((schedule) => schedule.taskId).sort(), 'the good tasks have their reminders').toEqual([...tasks].sort());
+    expect(counted().sort(), 'the good schedules have their counts').toEqual([before[0], after[0], ...repaired.map((schedule) => schedule.id)].sort());
+  });
 });

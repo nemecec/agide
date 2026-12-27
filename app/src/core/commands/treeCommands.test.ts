@@ -203,6 +203,18 @@ describe('title writers and the sealed folder', () => {
     expect(tree.get(stale.id)?.titleSource, 'stale title retains its source').toBe('agent');
   });
 
+  it('takes hidden characters out of a title that the user confirms and did not type', async () => {
+    const { tree, registry } = setup();
+    const confirm = async (title: string, titleSource: 'external' | 'user') => {
+      const { id } = tree.createFolder({ title, titleSource });
+      const result = await registry.invoke('ui_confirm_titles', { titles: [{ nodeId: id, title }] }, ui);
+      return [result.ok && (result.value as { confirmed: number }).confirmed, tree.get(id)?.title, tree.get(id)?.titleSource];
+    };
+    expect(await confirm('in\u202Evo\u200Bice', 'external'), 'the title of a page').toEqual([1, 'invoice', 'user']);
+    expect(await confirm('\u200B\u3164', 'external'), 'nothing is left to confirm').toEqual([0, '\u200B\u3164', 'external']);
+    expect(await confirm('in\u200Bvoice', 'user'), 'typed by the user').toEqual([1, 'in\u200Bvoice', 'user']);
+  });
+
   it.each(['ui', 'mcp'] as const)('maps sealed changes to refused for %s', async (kind) => {
     const { tree, registry } = setup();
     const root = tree.createFolder({ titleSource: 'user', title: 'root' });

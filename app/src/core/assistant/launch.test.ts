@@ -55,10 +55,12 @@ function rig() {
   const caller = { kind: 'mcp', toolSet: 'assistant', sessionId: 'assistant', folderId: home.id } as const;
   const task = { kind: 'task', source: 'Write tests', parentFolderId: folder.id } as const;
   const swarm = { kind: 'swarm', parentFolderId: folder.id, definition: { version: 1, goal: 'Build it', budget: { usdTotal: 7 }, agents: [{ name: 'worker', prompt: 'Do it', workspace: 'scratch' }] } };
+  const open = () => inbox.list({ kinds: ['approval'], states: ['new', 'seen', 'snoozed'] });
   const post = async (raw: unknown) => {
+    const before = open().map(item => item.id);
     const reply = endpoint.receive({ sessionId: caller.sessionId, token, body: JSON.stringify({ session_id: caller.sessionId, hook_event_name: 'PermissionRequest', tool_name: ASSISTANT_LAUNCH_TOOL, tool_input: raw }) });
     for (let i = 0; i < 10; i++) await Promise.resolve();
-    const item = inbox.list({ kinds: ['approval'], states: ['new', 'seen', 'snoozed'] }).at(-1)!;
+    const item = open().find(({ id }) => !before.includes(id))!;
     return { item, reply };
   };
   const approve = async (raw: unknown) => { const { item, reply } = await post(raw); broker.answer(item.id, { behavior: 'allow' }, cardRevisionOf(item.payload)); await reply; return item; };
@@ -80,7 +82,7 @@ it.each(['task', 'swarm'] as const)('starts %s with the derived caller and retur
   expect(await r.from(raw), 'approval can be used once').toMatchObject({ code: 'not_approved' });
 });
 it('matches the raw instruction with surrounding spaces', async () => { const r = rig(); const raw = { launch: { ...r.task, source: 'AB-2', instruction: '  write it  ' } }; await r.approve(raw); expect(await r.from(raw), 'raw input survives schema trimming').toMatchObject({ status: 'started' }); });
-it('gives two equal held calls one approval', async () => { const r = rig(); const raw = { launch: r.task }; const a = await r.post(raw); const b = await r.post(raw); r.broker.answer(a.item.id, { behavior: 'allow' }, cardRevisionOf(a.item.payload)); await Promise.all([a.reply, b.reply]); const answers = await Promise.all([r.from(raw), r.from(raw)]); expect(answers.map(a => a.status), 'one start per click').toEqual(['started', 'failed']); expect(r.start, 'only one start').toHaveBeenCalledTimes(1); });
+it('gives two equal held calls one approval for each click', async () => { const r = rig(); const raw = { launch: r.task }; const cards = [await r.post(raw), await r.post(raw)]; for (const [index, { item, reply }] of cards.entries()) { r.broker.answer(item.id, { behavior: 'allow' }, cardRevisionOf(item.payload)); await reply; const answers = [await r.from(raw), await r.from(raw)]; expect(answers.map(a => a.status), 'one start per click').toEqual(['started', 'failed']); expect(r.start, 'one start for each allowed card').toHaveBeenCalledTimes(index + 1); } });
 it.each(['rename', 'mode', 'tier', 'input'] as const)('refuses an approval after %s changes', async change => {
   const r = rig(); const raw = { launch: change === 'tier' ? r.swarm : r.task }; await r.approve(raw);
   if (change === 'rename') r.tree.rename(r.folder.id, 'Other', 'user');
@@ -90,11 +92,11 @@ it.each(['rename', 'mode', 'tier', 'input'] as const)('refuses an approval after
   expect(await r.from(next), 'changed approval refuses').toMatchObject({ code: 'not_approved' }); expect(r.start, 'no start').not.toHaveBeenCalled();
 });
 it('accepts a name restored before the call', async () => { const r = rig(); const raw = { launch: r.task }; await r.approve(raw); r.tree.rename(r.folder.id, 'Other', 'user'); r.tree.rename(r.folder.id, 'Work', 'user'); expect(await r.from(raw), 'same card facts').toMatchObject({ status: 'started' }); });
-it('rejects stale clicks on an updated open card', async () => {
+it('starts nothing for a click on a card whose facts changed after it was posted', async () => {
   const r = rig(); const raw = { launch: r.task }; const a = await r.post(raw); const revision = cardRevisionOf(a.item.payload); r.tree.rename(r.folder.id, 'Other', 'user'); const b = await r.post(raw);
-  expect(() => r.broker.answer(a.item.id, { behavior: 'allow' }, revision), 'old click refuses').toThrow(expect.objectContaining({ code: 'superseded' }));
-  expect(r.broker.get(a.item.id)?.state, 'request remains waiting').toBe('waiting'); expect(await r.from(raw), 'no launch before approval').toMatchObject({ code: 'not_approved' });
-  r.broker.answer(b.item.id, { behavior: 'allow' }, cardRevisionOf(b.item.payload)); await Promise.all([a.reply, b.reply]); expect(await r.from(raw), 'fresh click starts').toMatchObject({ status: 'started' });
+  expect(() => r.broker.answer(b.item.id, { behavior: 'allow' }, revision), 'the revision of another card').toThrow(expect.objectContaining({ code: 'superseded' })); expect(r.broker.get(b.item.id)?.state, 'request remains waiting').toBe('waiting');
+  r.broker.answer(a.item.id, { behavior: 'allow' }, revision); await a.reply; expect(await r.from(raw), 'the card shows other facts than the launch').toMatchObject({ code: 'not_approved' });
+  r.broker.answer(b.item.id, { behavior: 'allow' }, cardRevisionOf(b.item.payload)); await b.reply; expect(await r.from(raw), 'fresh click starts').toMatchObject({ status: 'started' });
 });
 it('does not transfer an old approval to a newly posted card', async () => { const r = rig(); const raw = { launch: r.task }; await r.approve(raw); r.tree.rename(r.folder.id, 'Other', 'user'); const next = await r.post(raw); expect(await r.from(raw), 'old approval refuses').toMatchObject({ code: 'not_approved' }); r.broker.answer(next.item.id, { behavior: 'allow' }, cardRevisionOf(next.item.payload)); await next.reply; expect(await r.from(raw), 'new approval starts').toMatchObject({ status: 'started' }); });
 it.each(['allow', 'notify', 'draft', 'approve', 'deny'] as const)('reads class %s at the call', async mode => { const r = rig(); r.settings.class = mode; expect(await r.from({ launch: r.task }), 'class decides whether approval is needed').toMatchObject(mode === 'allow' || mode === 'notify' ? { status: 'started' } : { code: 'not_approved' }); });

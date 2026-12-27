@@ -277,3 +277,12 @@ it('returns every unanswered item and pages other rows with matching scoped coun
   expect(second.items.filter(item => waiting.some(answer => answer.id === item.id))).toHaveLength(205);
   expect(new Set([...first.items, ...second.items].map(item => item.id))).toEqual(new Set([...waiting, ...others].map(item => item.id)));
 });
+
+it('exposes overflow and lets the user retrieve the next page', async () => {
+  for (let i = 0; i < 201; i++) inbox.post({ kind: 'alert', source: 'app', folderId: null, origin: 'test', textAuthor: 'app', message: `Item ${i}` });
+  const first = ok(await call<{ items: ItemRow[]; hasMore: boolean }>('inbox_list', { limit: 200 }, ui));
+  const last = ok(await call<{ items: ItemRow[]; hasMore: boolean }>('inbox_list', { limit: 200, offset: 200 }, ui));
+  expect(first.hasMore, 'overflow is visible').toBe(true);
+  expect(last.hasMore, 'last page is complete').toBe(false);
+  expect(new Set([...first.items, ...last.items].map(i => i.id)).size, 'all entries are accessible').toBe(201);
+});

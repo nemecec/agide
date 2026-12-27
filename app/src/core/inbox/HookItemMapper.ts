@@ -1,6 +1,7 @@
+import { startsWithTaskNotification } from '../agents/normalise/taskNotification';
 import { folderOf } from '../commands/presentCaller';
 import type { AppLine } from './types';
-import { HOOK_APPROVAL_ORIGIN, isHeld } from '../hooks/approvals/heldItem';
+import { approvalKey, HOOK_APPROVAL_ORIGIN, isHeld } from '../hooks/approvals/heldItem';
 import { decideMode } from '../hooks/mode/modeRule';
 import type { GateRecorder } from '../hooks/types';
 import { PERMISSION_REQUEST_CLOSED } from '../session/status';
@@ -24,8 +25,7 @@ const END_REASON = /^[a-z_]{1,40}$/;
 
 /** The broker's view of a permission request it holds for the card (0043 section 4.2). */
 export interface HeldApprovals {
-  get?(itemId: string): { readonly state: string } | undefined;
-  pending(sessionId: SessionId, toolName: string, input: unknown): { readonly openedAt: string; readonly expiresAt: string } | undefined;
+  pending(sessionId: SessionId, toolName: string, input: unknown, agentId?: string): { readonly cardKey: string; readonly expiresAt: string } | undefined;
 }
 
 /** The terminal-dialog reminders of 0043 section 4.2, which resolve on the session's next events. */
@@ -75,8 +75,6 @@ const text = (value: unknown): string | undefined => (typeof value === 'string' 
 
 const agentPart = (id: string | undefined): string => (id === undefined ? '' : `:${id.length <= 100 ? id : `hash:${requestHash('agent', id)}`}`);
 const agentKey = (payload: Payload): string => agentPart(text(payload['agent_id']));
-/** The dedupe key of the approval card for one request of one agent. */
-export const approvalKey = (sessionId: SessionId, tool: string, input: unknown, agentId: string | undefined): string => `perm:${sessionId}:${requestHash(tool, input)}${agentPart(agentId)}`;
 const callKey = (sessionId: SessionId, tool: string, input: unknown): string => `${sessionId}:${requestHash(tool, input)}`;
 
 /**
@@ -192,7 +190,7 @@ export class HookItemMapper {
   }
 
   private promptSubmitted(sessionId: SessionId, payload: Payload): void {
-    if (text(payload['prompt'])?.startsWith('<task-notification>')) return;
+    if (startsWithTaskNotification(text(payload['prompt']) ?? '')) return;
     this.turnStart.set(sessionId, this.deps.now().getTime());
     this.deps.inbox.resolveSessionItems(sessionId, ['status', 'input'], 'viewed', VIEW_ORIGINS);
   }
@@ -278,7 +276,7 @@ export class HookItemMapper {
     const gate = this.gateAsks.get(key);
     this.gateAsks.delete(key);
     const gateTitle = gate === undefined ? undefined : `Approve: ${gate.classId}${gate.audience === undefined ? '' : ` to ${gate.audience}`}`;
-    const hold = this.deps.approvals?.pending(sessionId, tool, input);
+    const hold = this.deps.approvals?.pending(sessionId, tool, input, text(payload['agent_id']));
     const classId = hold === undefined || gate !== undefined ? undefined : this.classOf(sessionId, payload);
     this.post(sessionId, {
       kind: 'approval',
@@ -295,7 +293,7 @@ export class HookItemMapper {
         ...(hold === undefined ? {} : { hold: { expiresAt: hold.expiresAt } }),
         ...(classId === undefined ? {} : { classId }),
       },
-      dedupeKey: approvalKey(sessionId, tool, input, text(payload['agent_id'])),
+      dedupeKey: hold?.cardKey ?? `${approvalKey(sessionId, requestHash(tool, input))}${agentKey(payload)}`,
     });
   }
 
@@ -311,7 +309,6 @@ export class HookItemMapper {
     const itemId = closed !== null && typeof closed === 'object' ? text((closed as Payload)['itemId']) : undefined;
     const item = itemId === undefined ? undefined : this.deps.inbox.get(itemId);
     if (item === undefined || item.sessionId !== sessionId || item.origin !== 'hook:PermissionRequest' || item.state === 'done') return;
-    if (this.deps.approvals?.get?.(item.id)?.state === 'waiting') return;
     this.deps.inbox.resolve(item.id, 'superseded');
   }
 
@@ -378,7 +375,8 @@ export class HookItemMapper {
     const agentId = text(payload['agent_id']);
     const hash = requestHash(tool, payload['tool_input']);
     for (const item of this.deps.inbox.list({ sessionId, states: OPEN, kinds: ['approval'] })) {
-      if (item.origin !== 'hook:PermissionRequest') continue;
+      // The broker ends the card of a request that it holds: it counts the calls of equal ones.
+      if (item.origin !== HOOK_APPROVAL_ORIGIN || isHeld(item.payload)) continue;
       const request = item.payload as Payload | undefined;
       if (request === undefined || request['toolName'] !== tool || requestHash(tool, request['toolInput']) !== hash) continue;
       const requester = text(request['agentId']);
@@ -414,7 +412,8 @@ export class HookItemMapper {
     switch (type) {
       case 'permission_prompt': {
         if (inView) return;
-        const approval = open('approval');
+        const approvals = inbox.list({ sessionId, states: OPEN, kinds: ['approval'] });
+        const approval = approvals.find((item) => item.state === 'new') ?? approvals[0];
         if (approval) return this.deps.notifyNow(approval);
         const item = this.post(sessionId, {
           kind: 'approval',

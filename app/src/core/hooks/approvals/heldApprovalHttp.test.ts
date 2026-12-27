@@ -52,6 +52,7 @@ beforeEach(async () => {
     dialogOpen: () => false,
     resolveItem: (itemId, resolution) => void resolved.push([itemId, resolution]),
     expired: (approval, minutes) => void expired.push([approval, minutes]),
+    ran: () => undefined,
   };
   broker.connect(itemPort);
   view = withLaunchWaits(withCloseSignals(endpoint, broker), broker);

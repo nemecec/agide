@@ -51,7 +51,7 @@ export interface MountWatcherOptions {
   readonly onError?: (error: unknown) => void;
 }
 
-/** Changed files reported in one batch; a larger change is a directory change the editors reload from. */
+/** Changed files reported per turn; remaining notifications wait for a later turn. */
 const FILE_EVENTS_PER_BATCH = 100;
 
 interface Queue {
@@ -66,7 +66,11 @@ const emptyQueue = (): Queue => ({ dirs: new Set(), events: 0, rootNamed: false,
 
 interface Watched {
   readonly id: string;
-  watching: { readonly path: string; readonly handle: WatchHandle } | undefined;
+  watching: { readonly path: string; readonly identity: string; readonly handle: WatchHandle } | undefined;
+  /** Of a mounted file: its size, time and inode at the last walk or reconcile. It stays while the file is missing, so the file that comes back is compared too. */
+  fileStamp: string | undefined;
+  pendingFiles: Map<MountPath, string>;
+  delivery: ReturnType<typeof setTimeout> | undefined;
   queue: Queue;
   debounce: ReturnType<typeof setTimeout> | undefined;
   maxWait: ReturnType<typeof setTimeout> | undefined;
@@ -104,7 +108,6 @@ const sameEntry = (a: MountEntry, b: MountEntry): boolean =>
  * what the watch lost is found. The tier is the service's: the watcher follows its `mount.tier_changed` events.
  */
 export class MountWatcher {
-  private readonly fileStamps = new Map<string, string>();
   private readonly watched = new Map<string, Watched>();
   /** The chains of the mounts that left the map; `stop` waits for them. */
   private readonly leaving = new Set<Promise<void>>();
@@ -124,7 +127,7 @@ export class MountWatcher {
   track(id: string): void {
     this.off ??= this.options.mounts.subscribe((event) => this.onServiceEvent(event));
     if (this.watched.has(id)) return;
-    const watched: Watched = { id, watching: undefined, queue: emptyQueue(), debounce: undefined, maxWait: undefined, reconcile: undefined, walk: undefined, failed: undefined, scheduled: undefined, chain: Promise.resolve() };
+    const watched: Watched = { id, watching: undefined, fileStamp: undefined, pendingFiles: new Map(), delivery: undefined, queue: emptyQueue(), debounce: undefined, maxWait: undefined, reconcile: undefined, walk: undefined, failed: undefined, scheduled: undefined, chain: Promise.resolve() };
     this.watched.set(id, watched);
     this.sync(watched);
     this.enqueue(watched, () => this.walk(watched));
@@ -175,9 +178,10 @@ export class MountWatcher {
     this.closeWatch(watched);
     this.clearQueueTimers(watched);
     this.clearSchedule(watched);
+    if (watched.delivery !== undefined) clearTimeout(watched.delivery);
+    watched.pendingFiles.clear();
     this.options.cache.clear(id);
     this.watched.delete(id);
-    this.fileStamps.delete(id);
     const chain = watched.chain;
     this.leaving.add(chain);
     void chain.then(() => this.leaving.delete(chain));
@@ -197,7 +201,8 @@ export class MountWatcher {
       return;
     }
     const target = mount.kind === 'directory' ? mount.realPath : dirname(mount.realPath);
-    if (watched.watching?.path !== target && watched.failed !== target) {
+    const identity = `${mount.kind}:${mount.realPath}`;
+    if (watched.watching?.identity !== identity && watched.failed !== identity) {
       const reopened = watched.watching === undefined;
       this.closeWatch(watched);
       this.openWatch(watched, mount, target);
@@ -216,10 +221,10 @@ export class MountWatcher {
         (filename) => (recursive ? this.onDirectoryEvent(watched, mount.realPath, filename) : this.onFileEvent(watched, fileName, filename)),
         () => this.onWatchError(watched),
       );
-      watched.watching = { path: target, handle };
+      watched.watching = { path: target, identity: `${mount.kind}:${mount.realPath}`, handle };
       watched.failed = undefined;
     } catch (error) {
-      watched.failed = target;
+      watched.failed = `${mount.kind}:${mount.realPath}`;
       this.options.onError?.(error);
     }
   }
@@ -325,19 +330,30 @@ export class MountWatcher {
   private async relist(watched: Watched, directories: readonly MountPath[], count: boolean): Promise<void> {
     const { mounts, fs, cache } = this.options;
     let mount = mounts.get(watched.id);
-    if (mount?.kind === 'file') {
-      mount = await mounts.checkRoot(watched.id);
-      if (mount.state !== 'ok') { this.fileStamps.delete(watched.id); return; }
-      const info = await (this.options.fileStat ?? stat)(mount.realPath);
-      const stamp = `${info.size}:${info.mtimeMs}:${info.ino}`;
-      const previous = this.fileStamps.get(watched.id);
-      this.fileStamps.set(watched.id, stamp);
+    if (mount === undefined || !this.tracked(watched)) return;
+    if (mount.kind === 'file') {
+      const checked = await mounts.checkRoot(watched.id);
+      if (checked.state !== 'ok') return;
+      const { size, mtimeMs, ino } = await (this.options.fileStat ?? stat)(checked.realPath);
+      if (!this.tracked(watched) || mounts.get(watched.id)?.realPath !== checked.realPath) return;
+      const stamp = `${size}:${mtimeMs}:${ino}`;
+      const previous = watched.fileStamp;
+      watched.fileStamp = stamp;
       if (previous !== undefined && previous !== stamp) mounts.announce({ type: 'mount.file_changed', mountId: watched.id, path: '' });
       return;
     }
-    if (mount === undefined || mount.state !== 'ok') return;
+    if (mount.state !== 'ok') return;
     const changed: MountPath[] = [];
     const files: MountPath[] = [];
+    const drop = (directory: MountPath): void => {
+      for (const cached of cache.directories(watched.id)) {
+        if (directory !== '' && cached !== directory && !cached.startsWith(`${directory}/`)) continue;
+        for (const entry of cache.get(watched.id, cached)?.values() ?? []) {
+          if (entry.type !== 'directory' && (mount?.showHidden || !entry.hidden)) files.push(joinMountPath(cached, entry.name));
+        }
+      }
+      cache.drop(watched.id, directory);
+    };
     let delta = 0;
     for (const directory of directories) {
       const root = mounts.root(watched.id);
@@ -352,7 +368,7 @@ export class MountWatcher {
           if (mount.state !== 'ok') return;
         }
         delta -= this.countable(before.values(), mount.showHidden);
-        cache.drop(watched.id, directory);
+        drop(directory);
         changed.push(directory);
         continue;
       }
@@ -371,7 +387,7 @@ export class MountWatcher {
       for (const [name, entry] of before) {
         if (after.has(name)) continue;
         delta -= this.countable([entry], mount.showHidden);
-        if (entry.type === 'directory') cache.drop(watched.id, joinMountPath(directory, name));
+        if (entry.type === 'directory') drop(joinMountPath(directory, name));
         if (visible(entry)) {
           differs = true;
           if (entry.type !== 'directory') files.push(joinMountPath(directory, name));
@@ -380,9 +396,40 @@ export class MountWatcher {
       cache.set(watched.id, directory, listed.entries);
       if (differs) changed.push(directory);
     }
+    const root = mounts.root(watched.id);
     if (count && delta !== 0) mounts.adjustEntryCount(watched.id, delta);
     if (changed.length > 0) mounts.announce({ type: 'mount.entries_changed', mountId: watched.id, directories: changed });
-    for (const path of files.slice(0, FILE_EVENTS_PER_BATCH)) mounts.announce({ type: 'mount.file_changed', mountId: watched.id, path });
+    if (root !== undefined) {
+      for (const path of files) watched.pendingFiles.set(path, this.rootIdentity(root));
+      if (watched.delivery === undefined) this.deliverFiles(watched);
+    }
+  }
+
+  private rootIdentity(root: MountRoot): string {
+    return JSON.stringify([root.realPath, root.device, root.inode]);
+  }
+
+  private deliverFiles(watched: Watched): void {
+    if (!this.tracked(watched)) return;
+    const { mounts } = this.options;
+    let processed = 0;
+    for (const [path, identity] of watched.pendingFiles) {
+      if (processed >= FILE_EVENTS_PER_BATCH) break;
+      processed += 1;
+      watched.pendingFiles.delete(path);
+      const root = mounts.root(watched.id);
+      if (!this.tracked(watched)) return;
+      if (root !== undefined && mounts.get(watched.id)?.state === 'ok' && this.rootIdentity(root) === identity) {
+        mounts.announce({ type: 'mount.file_changed', mountId: watched.id, path });
+      }
+    }
+    if (watched.pendingFiles.size > 0) {
+      watched.delivery = setTimeout(() => {
+        watched.delivery = undefined;
+        this.deliverFiles(watched);
+      }, 0);
+      unref(watched.delivery);
+    }
   }
 
   /** What the walk counts of these entries: the fixed hidden list is left out while hidden files are off. */

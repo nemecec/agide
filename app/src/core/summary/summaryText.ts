@@ -1,4 +1,4 @@
-import { SUMMARY_MAX_CHARS } from './types';
+import { SUMMARY_MAX_CHARS } from './types.ts';
 
 /** ANSI CSI, OSC and other ESC sequences. */
 const ANSI = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g;

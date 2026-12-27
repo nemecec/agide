@@ -1,7 +1,7 @@
 import type { Database } from '../store/index';
 import type { TreeService } from '../tree/types';
 import { occurrences, parseStoredRRule } from './rrule';
-import { nextOccurrenceAfter, SqliteTaskStore } from './SqliteTaskStore';
+import { SqliteTaskStore } from './SqliteTaskStore';
 import type { EventHold } from './SqliteInboxService';
 import { detailsFrom } from './itemText';
 import type { Timers } from './ViewTracker';
@@ -39,6 +39,8 @@ export class Scheduler {
   private timer: unknown;
   private running = false;
   private pauseMs = 0;
+  /** The last tick left missed times of a long outage for the next one. */
+  private unfinished = false;
 
   constructor(private readonly options: SchedulerOptions) {}
 
@@ -75,7 +77,8 @@ export class Scheduler {
 
   /**
    * The time to the next due time. A time that is due after a tick failed in it, as on a full disk: it is tried again
-   * after a pause that doubles up to a minute, until a tick leaves none. The due times after it are kept.
+   * after a pause that doubles up to a minute, until a tick leaves none. The due times after it are kept. The next part of
+   * a long outage follows after the shortest pause.
    */
   private wait(): number {
     const { store, inbox } = this.options;
@@ -85,7 +88,7 @@ export class Scheduler {
       const wake = inbox.nextWake?.();
       const due = store.earliestDue();
       const failed = (due !== undefined && due <= nowIso) || (wake !== undefined && wake <= nowIso);
-      this.pauseMs = failed ? Math.min(MAX_TIMER_MS, Math.max(MIN_TIMER_MS, this.pauseMs * 2)) : 0;
+      this.pauseMs = failed ? Math.min(MAX_TIMER_MS, Math.max(MIN_TIMER_MS, this.unfinished ? 0 : this.pauseMs * 2)) : 0;
       const next = earlier(store.earliestDue(nowIso), wake !== undefined && wake > nowIso ? wake : undefined);
       return Math.min(failed ? this.pauseMs : MAX_TIMER_MS, next === undefined ? MAX_TIMER_MS : Math.max(MIN_TIMER_MS, Date.parse(next) - now.getTime()));
     } catch (error) {
@@ -95,6 +98,7 @@ export class Scheduler {
   }
 
   private fireDue(): void {
+    this.unfinished = false;
     const nowMs = this.options.now().getTime();
     for (const schedule of this.options.store.dueSchedules(new Date(nowMs).toISOString())) {
       try {
@@ -106,14 +110,20 @@ export class Scheduler {
   }
 
   private fire(schedule: Schedule, nowMs: number): void {
-    const due = this.missed(schedule, nowMs);
+    const consumed = this.options.store.consumedBefore(schedule);
+    const { missed, following } = this.missed(schedule, nowMs, consumed);
+    const continuing = missed.length > MAX_MISSED;
+    // Leave the tail for the final batch, so only the most recent missed times notify.
+    const due = continuing ? missed.slice(0, MAX_MISSED - EACH_LIMIT) : missed;
     if (due.length === 0) return;
-    const plan = this.plan(schedule, due, nowMs);
-    const next = nextOccurrenceAfter(schedule, nowMs);
+    const plan = continuing
+      ? due.map((dueMs) => ({ dueMs, outcome: (schedule.catchUp === 'none' ? 'skipped' : 'folded') as ScheduleRunOutcome }))
+      : this.plan(schedule, due, nowMs);
+    const next = continuing ? missed[due.length] : following;
     const { db } = this.options;
+    db.exec('BEGIN');
     const hold = this.options.inbox.holdEvents?.();
     try {
-      db.exec('BEGIN');
       for (const { dueMs, outcome } of plan) this.record(schedule, dueMs, outcome, nowMs);
       db.prepare('UPDATE schedules SET next_due_at = ?, last_due_at = ?, updated_at = ? WHERE id = ?').run(
         next === undefined ? null : new Date(next).toISOString(),
@@ -121,6 +131,7 @@ export class Scheduler {
         new Date(nowMs).toISOString(),
         schedule.id,
       );
+      this.options.store.checkpoint(schedule, next, consumed + due.length);
       db.exec('COMMIT');
     } catch (error) {
       hold?.discard();
@@ -128,21 +139,20 @@ export class Scheduler {
       if (db.isTransaction) db.exec('ROLLBACK');
       throw error;
     }
+    if (continuing) this.unfinished = true;
     hold?.release();
   }
 
-  /** Occurrences from `nextDueAt` up to now, the newest ones when there are more than `MAX_MISSED`. */
-  private missed(schedule: Schedule, nowMs: number): number[] {
+  /** Occurrences from `nextDueAt` up to now. */
+  private missed(schedule: Schedule, nowMs: number, consumed: number): { missed: number[]; following: number | undefined } {
     const from = Date.parse(schedule.nextDueAt ?? '');
     const rule = schedule.rrule === undefined ? undefined : parseStoredRRule(schedule.rrule);
     const out: number[] = [];
-    for (const instant of occurrences(parseWall(schedule.dtstart), schedule.tzid, rule, from)) {
-      if (instant > nowMs) break;
-      if (instant < from) continue;
-      out.push(instant);
-      if (out.length > MAX_MISSED) out.shift();
+    for (const instant of occurrences(parseWall(schedule.dtstart), schedule.tzid, rule, from, consumed)) {
+      if (instant > nowMs || out.length > MAX_MISSED) return { missed: out, following: instant };
+      if (instant >= from) out.push(instant);
     }
-    return out;
+    return { missed: out, following: undefined };
   }
 
   /** The policy holds for the missed occurrences only; one that is on time fires whatever was missed before it. */

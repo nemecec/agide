@@ -226,6 +226,31 @@ export function describeTreeServiceContract(name: string, create: () => TreeServ
       expect(folder.sealedBy, 'a new folder is open').toBeUndefined();
     });
 
+    it('stores the title of an agent on one line, without escape codes and without characters that hide or reorder text', () => {
+      const tree = create();
+      const marked = ' in\u202Evo\u200Bice\u3164\u001B[31m\n2\uFE0F ';
+      for (const titleSource of ['agent', 'assistant'] as const) {
+        const folder = tree.createFolder({ title: marked, titleSource });
+        const leaf = tree.createLeaf({ title: marked, titleSource, parentId: folder.id, surfaceType: 'note', surfaceId: titleSource });
+        const renamed = tree.rename(tree.createFolder({ title: 'F', titleSource: 'user' }).id, marked, titleSource);
+        for (const node of [folder, leaf, renamed]) expect(tree.get(node.id)?.title, `${titleSource} ${node.kind}`).toBe('invoice 2');
+        for (const blank of ['\u200B\u3164', '\u2800', '\u180B', '\u0301', '\uD800']) {
+          expect(() => tree.rename(folder.id, blank, titleSource), `no name in U+${blank.codePointAt(0)!.toString(16)}`).toThrow(expect.objectContaining({ code: 'invalid_title' }));
+        }
+        const readable = '\u{1F469}\u200D\u{1F4BB} ❤\uFE0F می\u200Cخواهم';
+        expect(tree.rename(folder.id, readable, titleSource).title, `${titleSource}, joined emoji and Persian`).toBe(readable);
+      }
+    });
+
+    it('keeps the title of another source as it came', () => {
+      const tree = create();
+      const title = 'مي\u200Cخواهم \u{1F469}\u200D\u{1F4BB} ❤\uFE0F in\u200Bvoice';
+      for (const titleSource of ['user', 'app', 'external', 'unknown'] as const) {
+        const folder = tree.createFolder({ title, titleSource });
+        expect([folder.title, tree.rename(folder.id, `${title} 2`, titleSource).title], titleSource).toEqual([title, `${title} 2`]);
+      }
+    });
+
     it('gives a renamed node the source of its new title and never keeps the old one', () => {
       const tree = create();
       const folder = tree.createFolder({ title: 'F', titleSource: 'user' });

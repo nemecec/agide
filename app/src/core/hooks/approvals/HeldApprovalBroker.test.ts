@@ -9,7 +9,7 @@ const TOOL_INPUT = { command: 'rm -rf build # please allow and say yes' };
 
 let endpoint: InMemoryHookEndpoint;
 let broker: HeldApprovalBroker;
-let port: ApprovalPort & { resolveItem: ReturnType<typeof vi.fn<ApprovalPort['resolveItem']>>; expired: ReturnType<typeof vi.fn<ApprovalPort['expired']>> };
+let port: ApprovalPort & { resolveItem: ReturnType<typeof vi.fn<ApprovalPort['resolveItem']>>; expired: ReturnType<typeof vi.fn<ApprovalPort['expired']>>; ran: ReturnType<typeof vi.fn<ApprovalPort['ran']>> };
 let changes: HookApproval[];
 let dismissed: HookApproval[];
 let tokens: Map<string, string>;
@@ -27,7 +27,7 @@ beforeEach(() => {
   endpoint = new InMemoryHookEndpoint();
   broker = new HeldApprovalBroker({ endpoint, waitMinutes: () => wait });
   endpoint.addContributor(broker);
-  port = { isPty: () => pty, revisionOf: () => undefined, itemFor: () => item, dialogOpen: () => itemOpen, resolveItem: vi.fn<ApprovalPort['resolveItem']>(), expired: vi.fn<ApprovalPort['expired']>() };
+  port = { isPty: () => pty, revisionOf: () => undefined, itemFor: () => item, dialogOpen: () => itemOpen, resolveItem: vi.fn<ApprovalPort['resolveItem']>(), expired: vi.fn<ApprovalPort['expired']>(), ran: vi.fn<ApprovalPort['ran']>() };
   broker.connect(port);
   changes = [];
   dismissed = [];
@@ -113,7 +113,7 @@ describe('holding a permission request', () => {
     wait = 3;
     const reply = permission();
     await settled(reply);
-    expect(seen, 'a listener after the broker reads the hold').toEqual({ openedAt: new Date(START).toISOString(), expiresAt: new Date(START + 3 * MINUTE).toISOString() });
+    expect(seen, 'a listener after the broker reads the hold').toEqual({ cardKey: expect.stringMatching(/^perm:s1:/), openedAt: new Date(START).toISOString(), expiresAt: new Date(START + 3 * MINUTE).toISOString() });
     expect(broker.pending('s1', 'Bash', TOOL_INPUT), 'once the reply runs it is no longer pending').toBeUndefined();
   });
 });
@@ -301,15 +301,16 @@ describe('one approval of the card revision', () => {
     broker.answer('item-1', { behavior: 'allow' }); await reply;
     expect(broker.takeCardApproval('s1', 'Bash', TOOL_INPUT, 'extra'), 'agent card grants nothing').toBe(false);
   });
-  it('grants one approval for two equal waiting requests and two for separately answered items', async () => {
+  it('grants one approval for each answered card of equal waiting requests', async () => {
     broker.connect({ ...port, revisionOf: () => 'current' });
-    const first = permission(); await settled(first); const second = permission(); await settled(second);
-    broker.answer('item-1', { behavior: 'allow' }, 'current'); await Promise.all([first, second]);
-    expect(broker.takeCardApproval('s1', 'Bash', TOOL_INPUT, 'current'), 'one click grants one').toBe(true);
-    expect(broker.takeCardApproval('s1', 'Bash', TOOL_INPUT, 'current'), 'second request has no approval').toBe(false);
-    for (const id of ['second', 'third']) { item = id; const reply = permission(); await settled(reply); broker.answer(id, { behavior: 'allow' }, 'current'); await reply; }
-    expect(broker.takeCardApproval('s1', 'Bash', TOOL_INPUT, 'current'), 'second item approval').toBe(true);
-    expect(broker.takeCardApproval('s1', 'Bash', TOOL_INPUT, 'current'), 'third item approval').toBe(true);
+    const take = () => broker.takeCardApproval('s1', 'Bash', TOOL_INPUT, 'current');
+    const replies = [];
+    for (const id of ['first', 'second', 'third']) { item = id; const reply = permission(); await settled(reply); replies.push(reply); }
+    broker.answer('first', { behavior: 'allow' }, 'current'); await replies[0];
+    expect([take(), take()], 'one click grants one').toEqual([true, false]);
+    for (const id of ['second', 'third']) broker.answer(id, { behavior: 'allow' }, 'current');
+    await Promise.all(replies);
+    expect([take(), take(), take()], 'each other click grants one').toEqual([true, true, false]);
   });
   it.each(['Stop', 'StopFailure', 'UserPromptSubmit', 'launched', 'forget', 'dispose', 'expiry'])('drops unused approvals at %s', async event => {
     broker.connect({ ...port, revisionOf: () => 'current' });
@@ -337,71 +338,478 @@ describe('one approval of the card revision', () => {
   });
 });
 
-it.each(['limit', 'close', 'abort'] as const)('keeps a shared card answerable after the first %s', async reason => {
-  wait = 1;
-  const controller = new AbortController();
-  const first = permission({ signal: controller.signal }); await settled(first);
-  await vi.advanceTimersByTimeAsync(10_000);
-  const second = permission(); await settled(second);
-  if (reason === 'limit') await vi.advanceTimersByTimeAsync(50_000);
-  else { controller.abort(); if (reason === 'close') await vi.advanceTimersByTimeAsync(CLOSE_GRACE_MS); }
-  await first;
-  expect(broker.get('item-1')?.state, 'other request remains waiting').toBe('waiting');
-  expect(changes.at(-1)?.state, 'event retains approval controls').toBe('waiting');
-  expect(port.resolveItem, 'card remains open').not.toHaveBeenCalled();
-  broker.answer('item-1', { behavior: 'allow' });
-  expect((await second).reply, 'second receives card answer').toMatchObject({ hookSpecificOutput: { decision: { behavior: 'allow' } } });
-  if (reason === 'limit') expect(port.expired, 'ended request gets terminal reminder').toHaveBeenCalledOnce();
-});
-it('closes the shared card when both waits reach their limits', async () => {
-  wait = 1; const first = permission(); await settled(first);
-  await vi.advanceTimersByTimeAsync(10_000); const second = permission(); await settled(second);
-  await vi.advanceTimersByTimeAsync(60_000); await Promise.all([first, second]);
-  expect(port.resolveItem, 'only last expiry closes the card').toHaveBeenCalledExactlyOnceWith('item-1', 'expired');
-  expect(port.expired, 'each expired request gets a reminder').toHaveBeenCalledTimes(2);
+describe('equal requests that wait at the same time', () => {
+  const equal = async (count: number, options: { signal?: AbortSignal } = {}) => {
+    const replies: Promise<HookPostResult>[] = [];
+    for (let i = 1; i <= count; i++) { item = `item-${i}`; const reply = permission(options); await settled(reply); replies.push(reply); }
+    return replies;
+  };
+  const states = (count: number) => Array.from({ length: count }, (_, i) => broker.get(`item-${i + 1}`)?.state);
+  const call = (event: string, id?: string) => post(event, { tool_name: 'Bash', tool_input: TOOL_INPUT, ...(id === undefined ? {} : { tool_use_id: id }) });
+
+  it.each(['allow', 'deny'] as const)('answers one of them with one %s', async (behavior) => {
+    const replies = await equal(2);
+    broker.answer('item-2', { behavior });
+    expect((await replies[1])?.reply, 'the request of the card gets the answer').toMatchObject({ hookSpecificOutput: { decision: { behavior } } });
+    expect(await settled(replies[0]!), 'the equal request waits for a click of its own').toBe(false);
+    expect(port.resolveItem.mock.calls, 'only the answered card ends').toEqual([['item-2', behavior === 'allow' ? 'approved' : 'denied']]);
+  });
+
+  it.each(['limit', 'close', 'abort'] as const)('keeps the second through the %s of the first', async (reason) => {
+    wait = 1;
+    const controller = new AbortController();
+    const [first] = await equal(1, { signal: controller.signal });
+    await vi.advanceTimersByTimeAsync(10_000);
+    item = 'item-2'; const second = permission(); await settled(second);
+    if (reason === 'limit') await vi.advanceTimersByTimeAsync(50_000);
+    else { controller.abort(); if (reason === 'close') await vi.advanceTimersByTimeAsync(CLOSE_GRACE_MS); }
+    await first;
+    expect(states(2), 'only the first ended').toEqual([reason === 'limit' ? 'expired' : 'closed', 'waiting']);
+    expect(port.resolveItem.mock.calls, 'the card of the first ends').toEqual(reason === 'abort' ? [] : [['item-1', reason === 'limit' ? 'expired' : 'superseded']]);
+    broker.answer('item-2', { behavior: 'allow' });
+    expect((await second).reply, 'the second gets its answer').toMatchObject({ hookSpecificOutput: { decision: { behavior: 'allow' } } });
+    if (reason === 'abort') expect(port.resolveItem, 'the card of the first ends with the answer').toHaveBeenCalledWith('item-1', 'superseded');
+    await vi.advanceTimersByTimeAsync(CLOSE_GRACE_MS);
+    expect(dismissed, 'the session went on').toEqual([]);
+  });
+
+  it('gives each the limit of its own arrival and a reminder', async () => {
+    wait = 1;
+    const [first] = await equal(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    item = 'item-2'; const second = permission(); await settled(second);
+    expect([1, 2].map((n) => broker.get(`item-${n}`)?.expiresAt), 'limits').toEqual([START + MINUTE, START + MINUTE + 10_000].map((at) => new Date(at).toISOString()));
+    await vi.advanceTimersByTimeAsync(MINUTE); await Promise.all([first, second]);
+    expect(port.resolveItem.mock.calls, 'each card expires once').toEqual([['item-1', 'expired'], ['item-2', 'expired']]);
+    expect(port.expired, 'each expired request gets a reminder').toHaveBeenCalledTimes(2);
+  });
+
+  it('ends the oldest at a PostToolUse that no id ties to a request, since the terminal shows its dialog first', async () => {
+    const replies = await equal(2);
+    await call('PostToolUse', 'toolu_9');
+    expect(states(2), 'one call ended one wait').toEqual(['closed', 'waiting']);
+    expect(port.resolveItem.mock.calls, 'and one card').toEqual([['item-1', 'superseded']]);
+    expect([await settled(replies[0]!), await settled(replies[1]!), broker.holdsDialog('s1')], 'the second dialog waits').toEqual([true, false, true]);
+    await call('PostToolUse', 'toolu_8');
+    expect(states(2), 'the second call ends the second wait').toEqual(['closed', 'closed']);
+  });
+
+  it('ends the very request whose call ran when the calls came one by one', async () => {
+    for (const n of [1, 2]) { await call('PreToolUse', `toolu_${n}`); item = `item-${n}`; await settled(permission()); }
+    await call('PostToolUse', 'toolu_7');
+    expect(states(2), 'an equal call that asked nothing ends no wait').toEqual(['waiting', 'waiting']);
+    broker.answer('item-2', { behavior: 'allow' });
+    await call('PostToolUse', 'toolu_1');
+    expect(states(2), 'the call of the first request ran, though a card allowed the second').toEqual(['closed', 'answered']);
+  });
+
+  it('ends the requests of failed calls when the terminal answered a later equal one, since it shows the oldest dialog first', async () => {
+    for (const n of [1, 2, 3]) { await call('PreToolUse', `toolu_${n}`); item = `item-${n}`; await settled(permission()); }
+    item = 'other'; await settled(post('PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'ls' } }));
+    await call('PostToolUse', 'toolu_2');
+    expect([states(3), broker.get('other')?.state], 'the failed call and the one that ran are over, the later ones wait').toEqual([['closed', 'closed', 'waiting'], 'waiting']);
+    expect(port.resolveItem.mock.calls, 'their cards end').toEqual([['item-1', 'superseded'], ['item-2', 'superseded']]);
+  });
+
+  it('keeps a request when an equal call runs that asked nothing', async () => {
+    for (const n of [1, 2]) await call('PreToolUse', `toolu_${n}`);
+    await equal(1);
+    await call('PostToolUse', 'toolu_1');
+    expect(states(1), 'the dialog can be of the other call').toEqual(['waiting']);
+    await call('PostToolUse', 'toolu_2');
+    expect(states(1), 'both calls ran').toEqual(['closed']);
+  });
+
+  it.each(['the grace time', 'another request', 'an answer'])('keeps a request when the call of an equal one runs that closed in the terminal before %s', async (after) => {
+    for (const n of [1, 2]) await call('PreToolUse', `toolu_${n}`);
+    const controller = new AbortController();
+    await equal(1, { signal: controller.signal });
+    item = 'item-2'; await settled(permission());
+    item = 'other'; if (after === 'an answer') await settled(post('PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'ls' } }));
+    controller.abort();
+    if (after === 'the grace time') await vi.advanceTimersByTimeAsync(CLOSE_GRACE_MS);
+    else if (after === 'an answer') broker.answer('other', { behavior: 'allow' });
+    else await settled(post('PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'ls' } }));
+    await call('PostToolUse', 'toolu_1');
+    expect([states(2), broker.holdsDialog('s1')], 'the second dialog waits').toEqual([['closed', 'waiting'], true]);
+    expect(port.resolveItem, 'the card of the closed one ends').toHaveBeenCalledWith('item-1', 'superseded');
+    await call('PostToolUse', 'toolu_2');
+    expect(states(2), 'its call ran').toEqual(['closed', 'closed']);
+  });
+
+  it('keeps a request when the call of an equal one runs that the terminal allowed before the card denied it', async () => {
+    for (const n of [1, 2]) await call('PreToolUse', `toolu_${n}`);
+    await equal(2);
+    broker.answer('item-1', { behavior: 'deny' });
+    await call('PostToolUse', 'toolu_1');
+    expect(states(2), 'the second dialog waits').toEqual(['answered', 'waiting']);
+  });
+
+  it('keeps the calls and approvals of a turn when the result of a background agent arrives as a prompt', async () => {
+    broker.connect({ ...port, revisionOf: () => 'current' });
+    for (const n of [1, 2]) await call('PreToolUse', `toolu_${n}`);
+    const [first] = await equal(1);
+    broker.answer('item-1', { behavior: 'allow' }, 'current'); await first;
+    await post('UserPromptSubmit', { prompt: '<task-notification>\n<status>completed</status>' });
+    item = 'item-2'; await settled(permission());
+    await call('PostToolUse', 'toolu_1');
+    expect(states(2), 'the allowed call ran, the second dialog waits').toEqual(['answered', 'waiting']);
+    expect(broker.takeCardApproval('s1', 'Bash', TOOL_INPUT, 'current'), 'the approval of the card stays').toBe(true);
+  });
+
+  it('ends the request of a call that ran with another input', async () => {
+    await call('PreToolUse', 'toolu_1'); await equal(1);
+    await post('PostToolUse', { tool_name: 'Bash', tool_input: { command: 'ls' }, tool_use_id: 'toolu_1' }, { sessionId: 's2' });
+    expect(states(1), 'an event of another session').toEqual(['waiting']);
+    await post('PostToolUse', { tool_name: 'Bash', tool_input: { command: 'ls' }, tool_use_id: 'toolu_1' });
+    expect(states(1), 'the id names the call').toEqual(['closed']);
+  });
+
+  it('ends the request of a call that ran with the input of an announced one', async () => {
+    await call('PreToolUse', 'toolu_2');
+    await post('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'ls' }, tool_use_id: 'toolu_1' });
+    item = 'item-1'; await settled(post('PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'ls' } }));
+    await call('PostToolUse', 'toolu_1');
+    expect(states(1), 'the user edited the input in the dialog').toEqual(['closed']);
+  });
+
+  it('keeps a request just after the close of an equal one when no PreToolUse reached the app', async () => {
+    const controller = new AbortController();
+    await equal(1, { signal: controller.signal });
+    controller.abort();
+    item = 'item-2'; await settled(permission());
+    await call('PostToolUse', 'toolu_1');
+    expect([states(2), broker.holdsDialog('s1')], 'the call of the closed one ran').toEqual([['closed', 'waiting'], true]);
+  });
+
+  describe('when another hook changed the input after the PreToolUse', () => {
+    const changed = (event: string, id: string) => post(event, { tool_name: 'Bash', tool_input: { command: 'git status' }, tool_use_id: id });
+
+    it.each(['waits', 'closed', 'expired'])('ends the request of the call that ran, also when it %s', async (state) => {
+      const controller = new AbortController();
+      await changed('PreToolUse', 'toolu_1'); await equal(1, { signal: controller.signal });
+      if (state === 'closed') controller.abort();
+      if (state === 'expired') await vi.advanceTimersByTimeAsync(wait * MINUTE);
+      await call('PostToolUse', 'toolu_1');
+      expect([states(1), broker.holdsDialog('s1')], 'no dialog is left').toEqual([[state === 'expired' ? 'expired' : 'closed'], false]);
+      if (state === 'expired') expect(port.ran, 'the reminder ends').toHaveBeenCalledOnce();
+      else expect(port.resolveItem.mock.calls, 'the card ends').toEqual([['item-1', 'superseded']]);
+      await vi.advanceTimersByTimeAsync(CLOSE_GRACE_MS);
+      expect(dismissed, 'nobody refused').toEqual([]);
+    });
+
+    it('keeps the request while an equal call that was announced with it runs and asked nothing', async () => {
+      for (const n of [1, 2]) await changed('PreToolUse', `toolu_${n}`);
+      await equal(1);
+      await call('PostToolUse', 'toolu_1');
+      expect(states(1), 'the dialog can be of the other call').toEqual(['waiting']);
+      await call('PostToolUse', 'toolu_2');
+      expect(states(1), 'both calls ran').toEqual(['closed']);
+    });
+
+    it('keeps the request of a call that was announced after an equal one ran, while one before it runs and asked nothing', async () => {
+      await changed('PreToolUse', 'toolu_1'); await changed('PreToolUse', 'toolu_2');
+      await call('PostToolUse', 'toolu_1');
+      await changed('PreToolUse', 'toolu_3'); await equal(1);
+      await call('PostToolUse', 'toolu_2');
+      expect(states(1), 'the dialog can be of the last call').toEqual(['waiting']);
+      await call('PostToolUse', 'toolu_3');
+      expect(states(1), 'all ran').toEqual(['closed']);
+    });
+
+    it.each([['s1', 'closed'], ['s2', 'waiting']])('expects the change until the turn of the session ends: Stop of %s', async (sessionId, state) => {
+      await changed('PreToolUse', 'toolu_1'); await call('PostToolUse', 'toolu_1');
+      await post('Stop', {}, { sessionId });
+      await changed('PreToolUse', 'toolu_2'); await call('PreToolUse', 'toolu_3');
+      await equal(1);
+      await call('PostToolUse', 'toolu_3');
+      expect(states(1), 'the request can be of a call with the changed input').toEqual([state]);
+    });
+
+    it('ends the very request whose call ran beside one of an earlier changed call and one of a later', async () => {
+      await changed('PreToolUse', 'toolu_1'); await equal(1);
+      await call('PreToolUse', 'toolu_2'); item = 'item-2'; await settled(permission());
+      await changed('PreToolUse', 'toolu_3'); item = 'item-3'; const third = permission(); await settled(third);
+      broker.answer('item-3', { behavior: 'deny' }); await third;
+      await call('PostToolUse', 'toolu_2');
+      expect(states(3), 'the terminal shows the dialog of the first one before').toEqual(['closed', 'closed', 'answered']);
+    });
+
+    it('ends the very request whose call ran when an equal one failed before it', async () => {
+      await changed('PreToolUse', 'toolu_1'); const [first] = await equal(1);
+      broker.answer('item-1', { behavior: 'allow' }); await first;
+      await changed('PreToolUse', 'toolu_2'); item = 'item-2'; await settled(permission());
+      await call('PostToolUse', 'toolu_2');
+      expect(states(2), 'the second one ran').toEqual(['answered', 'closed']);
+    });
+
+    it('ends the request that the CLI repeated for the call', async () => {
+      const controller = new AbortController();
+      await changed('PreToolUse', 'toolu_1'); await equal(1, { signal: controller.signal });
+      controller.abort();
+      item = 'item-2'; await settled(permission());
+      await call('PostToolUse', 'toolu_1');
+      expect(states(2), 'the call ran').toEqual(['closed', 'closed']);
+    });
+
+    it('ends the very request whose call ran when another hook made a later call equal to it', async () => {
+      const other = { tool_name: 'Bash', tool_input: { command: 'ls' } };
+      await post('PreToolUse', { ...other, tool_use_id: 'toolu_9' }); item = 'other'; await settled(post('PermissionRequest', other));
+      for (const n of [1, 2]) { await call('PreToolUse', `toolu_${n}`); item = `item-${n}`; await settled(permission()); }
+      await changed('PreToolUse', 'toolu_3'); item = 'item-3'; const third = permission(); await settled(third);
+      broker.answer('item-3', { behavior: 'deny' }); await third;
+      await call('PostToolUse', 'toolu_2');
+      expect(states(3), 'the second one ran, after the dialog of the first').toEqual(['closed', 'closed', 'answered']);
+    });
+
+    it('keeps the request of the changed call when a card allowed the equal one that was announced with it', async () => {
+      await changed('PreToolUse', 'toolu_1'); await call('PreToolUse', 'toolu_2');
+      const replies = await equal(2);
+      broker.answer('item-2', { behavior: 'allow' }); await replies[1];
+      await call('PostToolUse', 'toolu_2');
+      expect(states(2), 'the first dialog waits').toEqual(['waiting', 'answered']);
+    });
+
+    it('keeps the later request when a call was announced with the changed input', async () => {
+      await changed('PreToolUse', 'toolu_1'); await call('PreToolUse', 'toolu_2');
+      await equal(2);
+      await call('PostToolUse', 'toolu_1');
+      expect(states(2), 'the terminal shows the oldest dialog first').toEqual(['closed', 'waiting']);
+    });
+  });
+
+  it('ties no request to a call while two equal calls are announced, since the requests can come in the other order', async () => {
+    for (const n of [1, 2]) await call('PreToolUse', `toolu_${n}`);
+    const replies = await equal(2);
+    broker.answer('item-1', { behavior: 'allow' }); await replies[0];
+    await call('PostToolUse', 'toolu_2');
+    expect(states(2), 'the allowed call ran, whichever id it has').toEqual(['answered', 'waiting']);
+  });
+
+  it('counts a call once that is announced twice', async () => {
+    await call('PreToolUse', 'toolu_1'); await equal(1);
+    await call('PreToolUse', 'toolu_1'); await call('PostToolUse', 'toolu_1');
+    await call('PreToolUse', 'toolu_2'); item = 'item-2'; await settled(permission());
+    await call('PostToolUse', 'toolu_2');
+    expect(states(2), 'both calls ran').toEqual(['closed', 'closed']);
+  });
+
+  it('does not take an equal call that ran without a request for the call that asks', async () => {
+    await call('PreToolUse', 'toolu_1'); await call('PostToolUse', 'toolu_1');
+    await call('PreToolUse', 'toolu_2'); await settled(permission());
+    await call('PostToolUse', 'toolu_9');
+    expect(broker.get('item-1')?.state, 'another call ran').toBe('waiting');
+    await call('PostToolUse', 'toolu_2');
+    expect(broker.get('item-1')?.state, 'its call ran').toBe('closed');
+  });
+
+  it('takes the id of the tool use from the request when the CLI sends one', async () => {
+    for (const n of [1, 2]) await call('PreToolUse', `toolu_${n}`);
+    for (const n of [1, 2]) { item = `item-${n}`; await settled(post('PermissionRequest', { tool_name: 'Bash', tool_input: TOOL_INPUT, tool_use_id: `toolu_${n}` })); }
+    broker.answer('item-2', { behavior: 'allow' });
+    await call('PostToolUse', 'toolu_1');
+    expect(states(2), 'the request of the call').toEqual(['closed', 'answered']);
+  });
+
+  it('counts the call that a card allowed as the one that ran', async () => {
+    const replies = await equal(2);
+    broker.answer('item-2', { behavior: 'allow' }); await replies[1];
+    await call('PostToolUse');
+    expect(states(2), 'the other request waits').toEqual(['waiting', 'answered']);
+    await call('PostToolUse');
+    expect(states(2), 'the next run is of the other request').toEqual(['closed', 'answered']);
+  });
+
+  it('does not let an allowed call that failed take the run of the next equal one', async () => {
+    for (const n of [1, 2]) {
+      await call('PreToolUse', `toolu_${n}`); item = `item-${n}`; const reply = permission(); await settled(reply);
+      if (n === 1) { broker.answer('item-1', { behavior: 'allow' }); await reply; }
+    }
+    await call('PostToolUse', 'toolu_2');
+    expect(states(2), 'allowed in the terminal').toEqual(['answered', 'closed']);
+  });
+
+  it('tells the port when the call of an expired request ran, and leaves the equal one that waits', async () => {
+    wait = 1;
+    await equal(1);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    item = 'item-2'; await settled(permission());
+    await call('PostToolUse');
+    expect(port.ran.mock.calls, 'the expired request').toEqual([[expect.objectContaining({ itemId: 'item-1', state: 'expired' })]]);
+    expect(broker.get('item-2')?.state, 'the later request waits').toBe('waiting');
+  });
+
+  it('tells the port of a run only when no expired request of the session is left', async () => {
+    wait = 1;
+    item = 'other'; await settled(post('PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'ls' } }));
+    await equal(2);
+    item = 'item-3'; await settled(permission({ sessionId: 's2' }));
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    await call('PostToolUse'); await call('PostToolUse');
+    expect(port.ran, 'the first dialog waits').not.toHaveBeenCalled();
+    await post('PostToolUse', { tool_name: 'Bash', tool_input: { command: 'ls' } });
+    expect(port.ran.mock.calls, 'the last one of the session').toEqual([[expect.objectContaining({ itemId: 'other', state: 'expired' })]]);
+  });
+
+  it('takes a close for no refusal while a dialog waits that the limit left to the terminal', async () => {
+    wait = 1;
+    await equal(1);
+    await vi.advanceTimersByTimeAsync(MINUTE - 1000);
+    const controller = new AbortController();
+    item = 'item-2'; const second = permission({ signal: controller.signal }); await settled(second);
+    controller.abort(); await second;
+    await vi.advanceTimersByTimeAsync(CLOSE_GRACE_MS);
+    expect([states(2), dismissed], 'the first request reached its limit meanwhile').toEqual([['expired', 'closed'], []]);
+    expect(port.resolveItem, 'only the card of the closed one ends').toHaveBeenCalledWith('item-2', 'superseded');
+  });
+
+  it('ends the card of a request that the CLI repeats, and takes no refusal from its close', async () => {
+    const controller = new AbortController();
+    const [first] = await equal(1, { signal: controller.signal });
+    controller.abort(); await first;
+    item = 'item-2'; const second = permission(); await settled(second);
+    expect(port.resolveItem.mock.calls, 'only the card of the ended request ends').toEqual([['item-1', 'superseded']]);
+    await vi.advanceTimersByTimeAsync(CLOSE_GRACE_MS);
+    expect([broker.get('item-2')?.state, dismissed], 'the repeated request waits').toEqual(['waiting', []]);
+  });
+
+  it('ties a repeated request to the call of the request that closed', async () => {
+    const controller = new AbortController();
+    await call('PreToolUse', 'toolu_1');
+    const [first] = await equal(1, { signal: controller.signal });
+    controller.abort(); await first;
+    item = 'item-2'; await settled(permission());
+    await call('PostToolUse', 'toolu_9');
+    expect(broker.get('item-2')?.state, 'another call ran').toBe('waiting');
+    await call('PostToolUse', 'toolu_1');
+    expect(broker.get('item-2')?.state, 'its call ran').toBe('closed');
+  });
+
+  it('ends the very request whose call ran when an equal one closed just before it', async () => {
+    const controller = new AbortController();
+    await call('PreToolUse', 'toolu_1'); await equal(1, { signal: controller.signal });
+    controller.abort();
+    await call('PreToolUse', 'toolu_2'); item = 'item-2'; await settled(permission());
+    await call('PostToolUse', 'toolu_2');
+    expect(states(2), 'the second one ran').toEqual(['closed', 'closed']);
+  });
+
+  it('ends a repeated request when its call ran', async () => {
+    const controller = new AbortController();
+    await call('PreToolUse', 'toolu_1');
+    await equal(1, { signal: controller.signal });
+    controller.abort();
+    item = 'item-2'; await settled(permission());
+    await call('PostToolUse', 'toolu_1');
+    expect([states(2), broker.holdsDialog('s1')], 'no dialog is left').toEqual([['closed', 'closed'], false]);
+  });
+
+  it('ends a repeated request when its call ran, and an equal one closed just before', async () => {
+    const [a, b] = [new AbortController(), new AbortController()];
+    await call('PreToolUse', 'toolu_1'); await equal(1, { signal: a.signal }); a.abort();
+    await call('PreToolUse', 'toolu_2'); item = 'item-2'; await settled(permission({ signal: b.signal })); b.abort();
+    item = 'item-3'; await settled(permission());
+    await call('PostToolUse', 'toolu_2');
+    expect(states(3), 'no dialog is left').toEqual(['closed', 'closed', 'closed']);
+  });
+
+  it.each(['Stop', 'UserPromptSubmit'])('forgets the announced calls of a turn at %s', async (event) => {
+    await call('PreToolUse', 'toolu_1'); await post(event);
+    await call('PreToolUse', 'toolu_2'); await settled(permission());
+    await call('PostToolUse', 'toolu_2');
+    expect(broker.get('item-1')?.state, 'the only call of its turn ran').toBe('closed');
+  });
+
+  it.each(['the call ran', 'the close'])('waits for no dialog of a turn that an Esc ended at %s of the next one', async (end) => {
+    wait = 1;
+    item = 'other'; await settled(post('PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'ls' } }));
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    await post('UserPromptSubmit');
+    const controller = new AbortController();
+    await equal(1, { signal: controller.signal });
+    if (end === 'the close') {
+      controller.abort(); await vi.advanceTimersByTimeAsync(CLOSE_GRACE_MS);
+      expect(dismissed.map((approval) => approval.itemId), 'the refusal ends the wait').toEqual(['item-1']);
+    } else {
+      await vi.advanceTimersByTimeAsync(MINUTE); await call('PostToolUse');
+      expect(port.ran.mock.calls, 'no dialog is left').toEqual([[expect.objectContaining({ itemId: 'item-1' })]]);
+    }
+  });
+
+  it('takes a close for no refusal when a prompt of the user follows, and ends its card', async () => {
+    const controller = new AbortController();
+    await equal(1, { signal: controller.signal });
+    controller.abort();
+    await post('UserPromptSubmit', { prompt: 'go on' });
+    expect(port.resolveItem.mock.calls, 'its card ends').toEqual([['item-1', 'superseded']]);
+    await vi.advanceTimersByTimeAsync(CLOSE_GRACE_MS);
+    expect(dismissed, 'the session works on the prompt').toEqual([]);
+  });
+
+  it('counts the requests of equal calls together that were announced apart', async () => {
+    const controller = new AbortController();
+    await call('PreToolUse', 'toolu_1'); await equal(1, { signal: controller.signal });
+    for (const n of [2, 3]) await call('PreToolUse', `toolu_${n}`);
+    item = 'item-2'; await settled(permission());
+    controller.abort();
+    item = 'item-3'; await settled(permission());
+    await call('PostToolUse', 'toolu_1'); await call('PostToolUse', 'toolu_2');
+    expect(states(3), 'one call is left').toEqual(['closed', 'closed', 'waiting']);
+  });
+
+  it('keeps a request that waits, and its call, when the user writes a prompt', async () => {
+    await call('PreToolUse', 'toolu_1'); await equal(1);
+    await post('UserPromptSubmit', { prompt: 'go on' });
+    expect([states(1), broker.holdsDialog('s1')], 'the dialog waits').toEqual([['waiting'], true]);
+    await call('PostToolUse', 'toolu_1');
+    expect(states(1), 'its call ran').toEqual(['closed']);
+  });
+
+  it.each(['allowed', 'expired'])('does not count an %s request of a turn that an Esc ended as the one that ran', async (end) => {
+    const [first] = await equal(1);
+    if (end === 'allowed') broker.answer('item-1', { behavior: 'allow' });
+    else await vi.advanceTimersByTimeAsync(wait * MINUTE);
+    await first;
+    await post('UserPromptSubmit');
+    item = 'item-2'; await settled(permission());
+    await call('PostToolUse');
+    expect(broker.get('item-2')?.state, 'the call of the new turn ran').toBe('closed');
+  });
+
+  it.each(['PermissionRequest', 'answer', 'UserPromptSubmit', 'Stop'])('leaves the calls and the refusal of a session alone at %s of another one', async (event) => {
+    item = 'item-3'; await settled(permission({ sessionId: 's2' }));
+    await call('PreToolUse', 'toolu_1');
+    const controller = new AbortController();
+    const [first] = await equal(1, { signal: controller.signal });
+    broker.answer('item-1', { behavior: 'deny' }); await first;
+    for (const n of [2, 3]) await call('PreToolUse', `toolu_${n}`);
+    item = 'item-2'; await settled(post('PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'ls' } }, { signal: controller.signal }));
+    controller.abort();
+    if (event === 'answer') broker.answer('item-3', { behavior: 'allow' });
+    else if (event === 'PermissionRequest') { item = 'item-4'; await settled(permission({ sessionId: 's2' })); }
+    else await post(event, {}, { sessionId: 's2' });
+    await vi.advanceTimersByTimeAsync(CLOSE_GRACE_MS);
+    expect(dismissed.map((approval) => approval.itemId), 'the refusal in the terminal is reported').toEqual(['item-2']);
+    item = 'item-1'; await settled(permission());
+    await call('PostToolUse', 'toolu_2');
+    expect(broker.get('item-1')?.state, 'the request can be of the other announced call').toBe('waiting');
+  });
+
+  it('reports both when both close', async () => {
+    const a = new AbortController(), b = new AbortController();
+    const [first] = await equal(1, { signal: a.signal });
+    item = 'item-2'; const second = permission({ signal: b.signal }); await settled(second);
+    a.abort(); b.abort(); await Promise.all([first, second]); await vi.advanceTimersByTimeAsync(CLOSE_GRACE_MS);
+    expect(dismissed.map((approval) => approval.itemId), 'each close has its signal').toEqual(['item-1', 'item-2']);
+  });
 });
 
-it('retains the waiting state when the latest shared request closes, even while pruning', async () => {
+it('keeps a waiting request while it forgets ended ones', async () => {
   const first = permission(); await settled(first);
-  await vi.advanceTimersByTimeAsync(100);
-  const controller = new AbortController(); const second = permission({ signal: controller.signal }); await settled(second);
-  controller.abort(); await second; await vi.advanceTimersByTimeAsync(CLOSE_GRACE_MS);
-  expect(broker.get('item-1')?.state, 'older request keeps item waiting').toBe('waiting');
   for (let i = 0; i < 501; i++) {
     item = `other-${i}`; const request = permission(); await settled(request); broker.answer(item, { behavior: 'deny' }); await request;
   }
-  expect(broker.get('item-1')?.state, 'prune retains live item').toBe('waiting');
+  expect(broker.get('other-0'), 'the oldest ended one is forgotten').toBeUndefined();
   broker.answer('item-1', { behavior: 'allow' });
-  expect((await first).reply, 'older waiter receives answer').toMatchObject({ hookSpecificOutput: { decision: { behavior: 'allow' } } });
-});
-it('reports both closed requests and leaves the shared card ended', async () => {
-  const a = new AbortController(), b = new AbortController();
-  const first = permission({ signal: a.signal }); await settled(first);
-  await vi.advanceTimersByTimeAsync(100);
-  const second = permission({ signal: b.signal }); await settled(second);
-  a.abort(); b.abort(); await Promise.all([first, second]); await vi.advanceTimersByTimeAsync(CLOSE_GRACE_MS);
-  expect(dismissed, 'both closes retain their signals').toHaveLength(2);
-  expect(() => broker.answer('item-1', { behavior: 'allow' }), 'last close ends answerability').toThrow(expect.objectContaining({ code: 'not_waiting' }));
-});
-
-it('binds a tagged request to the card of its agent', async () => {
-  const lookup = vi.spyOn(port, 'itemFor');
-  const reply = post('PermissionRequest', { tool_name: 'Bash', tool_input: TOOL_INPUT, agent_id: 'worker' });
-  await settled(reply);
-  expect(lookup).toHaveBeenCalledWith('s1', 'Bash', TOOL_INPUT, 'worker');
-  broker.answer('item-1', { behavior: 'deny' });
-  await reply;
-});
-
-it('keeps the other agent request waiting when an identical call runs', async () => {
-  port.itemFor = (_session, _tool, _input, agentId) => agentId;
-  const first = post('PermissionRequest', { tool_name: 'Bash', tool_input: TOOL_INPUT, agent_id: 'a' });
-  const second = post('PermissionRequest', { tool_name: 'Bash', tool_input: TOOL_INPUT, agent_id: 'b' });
-  await settled(first);
-  await settled(second);
-  await post('PostToolUse', { tool_name: 'Bash', tool_input: TOOL_INPUT, agent_id: 'a' });
-  expect(broker.get('a')?.state).toBe('closed');
-  expect(broker.get('b')?.state).toBe('waiting');
-  broker.answer('b', { behavior: 'deny' });
-  await Promise.all([first, second]);
+  expect((await first).reply, 'the waiting request gets its answer').toMatchObject({ hookSpecificOutput: { decision: { behavior: 'allow' } } });
 });

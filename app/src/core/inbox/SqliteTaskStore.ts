@@ -142,9 +142,21 @@ export class SqliteTaskStore implements TaskService {
     options: SqliteTaskStoreOptions = {},
   ) {
     migrate(db, TASKS_MODULE, taskMigrations);
+    db.exec(`CREATE TABLE IF NOT EXISTS schedule_checkpoints (
+      schedule_id TEXT PRIMARY KEY REFERENCES schedules(id) ON DELETE CASCADE,
+      timing TEXT NOT NULL, next_due_at TEXT NOT NULL, consumed INTEGER NOT NULL
+    )`);
     this.now = options.now ?? (() => new Date());
     this.newId = options.newId ?? randomUUID;
     this.defaultZone = options.defaultZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    this.transaction(() => {
+      const missing = this.db.prepare("SELECT * FROM tasks WHERE due_at IS NOT NULL AND state NOT IN ('done', 'cancelled') AND NOT EXISTS (SELECT 1 FROM schedules WHERE task_id = tasks.id)").all() as unknown as TaskRow[];
+      for (const row of missing) {
+        const task = this.readTask(row);
+        if (task !== undefined) this.attachReminder(task);
+      }
+    });
+    for (const schedule of this.listSchedules()) if (schedule.nextDueAt !== undefined) this.consumedBefore(schedule);
   }
 
   createTask(input: NewTask): Task {
@@ -310,7 +322,9 @@ export class SqliteTaskStore implements TaskService {
     this.db
       .prepare('UPDATE schedules SET title = ?, details = ?, dtstart = ?, tzid = ?, rrule = ?, catch_up = ?, next_due_at = ?, updated_at = ? WHERE id = ?')
       .run(title, details, dtstart, tzid, rrule ?? null, patch.catchUp ?? schedule.catchUp, next, this.now().toISOString(), id);
-    return this.requireSchedule(id);
+    const result = this.requireSchedule(id);
+    if (result.nextDueAt !== undefined) this.consumedBefore(result);
+    return result;
   }
 
   setScheduleEnabled(id: string, enabled: boolean): Schedule {
@@ -321,12 +335,36 @@ export class SqliteTaskStore implements TaskService {
       next = found === undefined ? null : new Date(found).toISOString();
     }
     this.db.prepare('UPDATE schedules SET enabled = ?, next_due_at = ?, updated_at = ? WHERE id = ?').run(enabled ? 1 : 0, next, this.now().toISOString(), id);
-    return this.requireSchedule(id);
+    const result = this.requireSchedule(id);
+    if (result.nextDueAt !== undefined) this.consumedBefore(result);
+    return result;
   }
 
   deleteSchedule(id: string): void {
     this.requireSchedule(id);
     this.db.prepare('DELETE FROM schedules WHERE id = ?').run(id);
+  }
+
+  /** Count before the continuation; a legacy schedule is counted once. */
+  consumedBefore(schedule: Schedule): number {
+    const timing = JSON.stringify([schedule.dtstart, schedule.tzid, schedule.rrule]);
+    const saved = this.db.prepare('SELECT consumed FROM schedule_checkpoints WHERE schedule_id = ? AND timing = ? AND next_due_at = ?').get(schedule.id, timing, schedule.nextDueAt ?? '') as { consumed: number } | undefined;
+    if (saved) return saved.consumed;
+    let consumed = 0;
+    if (schedule.rrule !== undefined && parseStoredRRule(schedule.rrule).count !== undefined) {
+      for (const instant of occurrences(parseWall(schedule.dtstart), schedule.tzid, parseStoredRRule(schedule.rrule))) {
+        if (instant >= Date.parse(schedule.nextDueAt ?? '')) break;
+        consumed++;
+      }
+    }
+    this.checkpoint(schedule, schedule.nextDueAt === undefined ? undefined : Date.parse(schedule.nextDueAt), consumed);
+    return consumed;
+  }
+
+  checkpoint(schedule: Schedule, next: number | undefined, consumed: number): void {
+    this.db.prepare('INSERT OR REPLACE INTO schedule_checkpoints (schedule_id, timing, next_due_at, consumed) VALUES (?, ?, ?, ?)').run(
+      schedule.id, JSON.stringify([schedule.dtstart, schedule.tzid, schedule.rrule]), next === undefined ? '' : new Date(next).toISOString(), consumed,
+    );
   }
 
   /** Enabled schedules whose next occurrence is at or before the instant. */
@@ -375,7 +413,7 @@ export class SqliteTaskStore implements TaskService {
   private attachReminder(task: Task): void {
     if (task.dueAt === undefined) return;
     // Older versions stored due times after the year 9999, which no reminder can have.
-    if (Date.parse(task.dueAt) < this.now().getTime() || Date.parse(task.dueAt) > LAST_INSTANT) return;
+    if (Date.parse(task.dueAt) > LAST_INSTANT) return;
     const due = Math.floor(Date.parse(task.dueAt) / 60_000) * 60_000;
     this.insertSchedule({
       folderId: task.folderId,
@@ -411,7 +449,9 @@ export class SqliteTaskStore implements TaskService {
         time,
         time,
       );
-    return this.requireSchedule(id);
+    const result = this.requireSchedule(id);
+    if (result.nextDueAt !== undefined) this.consumedBefore(result);
+    return result;
   }
 
   /** Checks the start, zone and rule of a reminder and returns the parsed rule. A rule that stays as it is stored passes. Throws `TaskError` with the reason. */

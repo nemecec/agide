@@ -87,7 +87,7 @@ export class SqliteAskService implements AskService {
         this.mirror(row.item_id, 'queued');
       }
       const orphans = options.db.prepare("SELECT id FROM inbox_items WHERE origin = ? AND state <> 'done' AND id NOT IN (SELECT item_id FROM inbox_asks)").all(ASK_ITEM_ORIGIN) as { id: string }[];
-      for (const { id } of orphans) options.inbox.resolve(id, 'superseded');
+      for (const { id } of orphans) if (options.inbox.get(id) !== undefined) options.inbox.resolve(id, 'superseded');
     });
     this.off = options.inbox.subscribe((event) => {
       if (event.type !== 'inbox.item_changed' || event.change !== 'resolved' || event.item.origin !== ASK_ITEM_ORIGIN) return;

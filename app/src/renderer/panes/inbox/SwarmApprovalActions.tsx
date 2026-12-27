@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import type { ItemRow } from '../../../core/inbox/viewTypes';
 import { SWARM_APPROVAL_ORIGIN, type SwarmApprovalPayload } from '../../../core/swarm/types';
-import { plainText } from '../review/plainText';
 import { Button } from '../../ui/Button';
 import { Disclosure } from '../../ui/Disclosure';
 import { Notice } from '../../ui/Notice';
+import { plainText } from '../review/plainText';
 import { answerApproval } from '../swarm/swarmActions';
 import { approvalButtons, expiryText, readApprovalPayload } from '../swarm/swarmModel';
 import { useSwarmById } from '../swarm/useSwarms';
@@ -17,6 +17,8 @@ import '../swarm/swarm.css';
 export const ALWAYS_ANSWER_SUPPORTED = false;
 
 const CLOCK_MS = 30_000;
+
+const jsonText = (value: unknown): string => plainText(JSON.stringify(value, null, 2) ?? '', { multiline: true });
 
 /**
  * The answer buttons of a `swarm:can_use_tool` approval card (0037 section 7.2): Deny and Allow through
@@ -58,18 +60,18 @@ function ApprovalBody({ payload, alwaysSupported }: { readonly payload: SwarmApp
   return (
     <div className="swarm-approval" data-testid="swarm-approval">
       <p className="swarm-approval-meta" data-testid="swarm-approval-meta">
-        {swarm === undefined ? '' : `Swarm ${plainText(swarm.goal)}, `}Agent {plainText(payload.agent)}, mode {plainText(payload.permissionMode)}
+        {swarm === undefined ? '' : `Swarm ${plainText(swarm.goal, { multiline: true })}, `}Agent {plainText(payload.agent)}, mode {plainText(payload.permissionMode)}
         {expiry === '' ? '' : `, ${expiry}`}
       </p>
       <p className="swarm-approval-tool">
         Tool call <code>{plainText(payload.request.tool_name)}</code>
       </p>
       <pre className="inbox-raw" data-testid="swarm-approval-input">
-        {plainText(JSON.stringify(payload.request.input, null, 2), { multiline: true })}
+        {jsonText(payload.request.input)}
       </pre>
       <Disclosure label="Raw request" data-testid="swarm-approval-raw">
         <pre className="inbox-raw" data-testid="swarm-approval-raw-text">
-          {plainText(JSON.stringify(payload.request, null, 2), { multiline: true })}
+          {jsonText(payload.request)}
         </pre>
       </Disclosure>
       {error !== undefined && (

@@ -25,7 +25,7 @@ export interface NodeNoteFilesOptions {
   readonly layout: () => RefusedRootsLayout;
   /** The largest file a note reads, in bytes. */
   readonly maxBytes?: number;
-  /** Test seams: run between the last check and the `rename`. */
+  /** Test seam: run after preparation, before the final target checks. */
   readonly beforeRename?: () => void | Promise<void>;
 }
 
@@ -54,11 +54,29 @@ async function nameOnDisk(directory: string, name: string): Promise<string> {
 }
 
 export class NodeNoteFiles implements NoteFiles {
-  private readonly writes = new Map<string, Promise<unknown>>();
-
   constructor(private readonly options: NodeNoteFilesOptions) {}
 
   async write(path: string, text: string, options: { overwrite: boolean; expected?: NoteFileStamp }): ReturnType<NoteFiles['write']> {
+    if (!isAbsolute(path) || path.includes('\u0000') || path.endsWith('/')) return { ok: false, reason: 'refused' };
+    const directory = await realpath(dirname(path)).catch(() => undefined);
+    if (directory === undefined) return this.writeUnlocked(path, text, options);
+    const key = fold(join(directory, await nameOnDisk(directory, basename(path))));
+    const previous = NodeNoteFiles.writes.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    NodeNoteFiles.writes.set(key, pending);
+    await previous;
+    try {
+      return await this.writeUnlocked(path, text, options);
+    } finally {
+      release();
+      if (NodeNoteFiles.writes.get(key) === pending) NodeNoteFiles.writes.delete(key);
+    }
+  }
+
+  private static readonly writes = new Map<string, Promise<void>>();
+
+  private async writeUnlocked(path: string, text: string, options: { overwrite: boolean; expected?: NoteFileStamp }): ReturnType<NoteFiles['write']> {
     const name = basename(path);
     if (!isAbsolute(path) || path.includes('\u0000') || name === '' || name === '.' || name === '..' || path.endsWith('/')) return { ok: false, reason: 'refused' };
     const directory = dirname(path);
@@ -74,11 +92,7 @@ export class NodeNoteFiles implements NoteFiles {
     const listed = (await lstatOf(join(realDirectory, name))) === undefined ? name : await nameOnDisk(realDirectory, name);
     const target = join(realDirectory, listed);
     if (this.protectedTarget(target)) return refused('protected');
-    const previous = this.writes.get(target) ?? Promise.resolve();
-    const write = previous.catch(() => undefined).then(() => this.replace(target, directory, realDirectory, listed, text, options));
-    this.writes.set(target, write);
-    try { return await write; }
-    finally { if (this.writes.get(target) === write) this.writes.delete(target); }
+    return this.replace(target, directory, realDirectory, listed, text, options);
   }
 
   private async replace(target: string, directory: string, realDirectory: string, listed: string, text: string, options: { overwrite: boolean; expected?: NoteFileStamp }): ReturnType<NoteFiles['write']> {
@@ -116,6 +130,16 @@ export class NodeNoteFiles implements NoteFiles {
         if (!latest || !checked || latest.dev !== checked.dev || latest.ino !== checked.ino || latest.size !== checked.size || latest.mtimeNs !== checked.mtimeNs) {
           await unlink(temporary);
           return { ok: false, reason: latest ? 'conflict' : 'missing' };
+        }
+        // An edit can keep the size and the time.
+        const current = await this.read(target, { trusted: options.expected });
+        if (!current.ok) {
+          await unlink(temporary);
+          return current.refusal === undefined ? { ok: false, reason: current.reason } : { ok: false, reason: current.reason, refusal: current.refusal };
+        }
+        if (current.stamp.sha256 !== options.expected.sha256) {
+          await unlink(temporary);
+          return { ok: false, reason: 'conflict' };
         }
       }
       if (options.overwrite || options.expected !== undefined) await rename(temporary, target);

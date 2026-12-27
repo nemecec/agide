@@ -438,7 +438,7 @@ it('loads more rows without repeating answers and resets pages when the view cha
   const fake = installFakeApi({ inbox_list: (input: { offset?: number }) => ({ items: [item('answer'), item(input.offset ? 'later' : 'first')], unread: 450, hasMore: !input.offset }) });
   const hook = await mount();
   expect(hook.current().hasMore).toBe(true);
-  await act(async () => hook.current().showMore());
+  await act(async () => hook.current().loadMore());
   expect(hook.current().items.map(row => row.id)).toEqual(['answer', 'first', 'later']);
   expect(hook.current().hasMore).toBe(false);
   await hook.rerender(DONE);
@@ -462,11 +462,244 @@ it('starts equal-filter views at their first page', async () => {
   const fake = installFakeApi({ inbox_list: (input: { offset?: number }) => ({ items: [item(input.offset ? 'later' : 'first')], unread: 450, hasMore: !input.offset }) });
   const hook = await renderHook((viewId: string) => useInbox(OPEN, viewId), 'all');
   unmount = hook.unmount;
-  await act(async () => hook.current().showMore());
+  await act(async () => hook.current().loadMore());
   expect(hook.current().items.map(row => row.id)).toEqual(['first', 'later']);
   await hook.rerender('saved');
   expect(hook.current().items.map(row => row.id)).toEqual(['first']);
   expect(fake.invoke).toHaveBeenLastCalledWith('inbox_list', { states: OPEN.states, limit: 200 });
   await hook.rerender('all');
   expect(hook.current().items.map(row => row.id)).toEqual(['first']);
+});
+
+it('loads more entries on request and keeps them through refresh', async () => {
+  let suffix = '';
+  const fake = installFakeApi({ inbox_list: (input: unknown) => {
+    const offset = (input as { offset?: number }).offset ?? 0;
+    return { items: offset === 0 ? [item('first' + suffix)] : [item('last' + suffix)], unread: 2, hasMore: offset === 0 };
+  } });
+  const hook = await mount();
+  expect(hook.current().hasMore, 'overflow is exposed to the pane').toBe(true);
+  await act(async () => hook.current().loadMore());
+  expect(hook.current().items.map(i => i.id), 'the next page is accessible').toEqual(['first', 'last']);
+  expect(hook.current().hasMore, 'the last page removes the control').toBe(false);
+  suffix = '-updated';
+  fake.invoke.mockClear();
+  hook.current().refresh();
+  await settle();
+  expect(hook.current().items.map(i => i.id), 'refresh replaces both loaded pages').toEqual(['first-updated', 'last-updated']);
+  expect(fake.invoke.mock.calls.map(call => (call[1] as {offset?: number}).offset ?? 0), 'refresh requests both offsets').toEqual([0, 200]);
+});
+
+it('invalidates an in-flight collection before a moved target can be declared absent', async () => {
+  let release: (() => void) | undefined;
+  let moved = false;
+  const fake = installFakeApi({ inbox_list: async (input: unknown) => {
+    const offset = (input as { offset?: number }).offset ?? 0;
+    if (offset && !moved) await new Promise<void>(resolve => { release = resolve; });
+    return { items: offset ? [item('duplicate')] : moved ? [item('target')] : [item('duplicate')], unread: 0, hasMore: !offset };
+  } });
+  const hook = await mount();
+  await act(async () => hook.current().loadMore());
+  await act(async () => {
+    moved = true;
+    fake.emit({ type: 'inbox.item_changed', itemId: 'target' } as never);
+    release?.();
+  });
+  expect(hook.current().settled, 'the mixed collection cannot conclude absence').toBe(false);
+  await settle();
+  expect(hook.current().items.map(i => i.id), 'refresh finds the target on its new page').toContain('target');
+});
+
+it('exposes an additional-page failure and retries the requested range', async () => {
+  let fail = true;
+  installFakeApi({ inbox_list: (input: unknown) => {
+    const offset = (input as {offset?: number}).offset ?? 0;
+    if (offset && fail) return { ok: false, error: { code: 'failed', message: 'offline' } };
+    return { items: [item(offset ? 'last' : 'first')], unread: 0, hasMore: !offset };
+  } });
+  const hook = await mount();
+  await act(async () => hook.current().loadMore());
+  expect(hook.current().error, 'failure offers retry instead of an indefinite loading state').toBe(true);
+  fail = false;
+  await act(async () => hook.current().refresh());
+  await settle();
+  expect(hook.current().items.map(i => i.id), 'retry recovers the failed page').toEqual(['first', 'last']);
+  expect(hook.current().settled, 'successful retry settles the query').toBe(true);
+});
+
+describe('useInbox while the inbox changes', () => {
+  const change = (fake: ReturnType<typeof installFakeApi>) => act(async () => fake.emit({ type: 'inbox.item_changed', itemId: 'a' } as never));
+  const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  const offsets = (fake: ReturnType<typeof installFakeApi>) => fake.invoke.mock.calls.map((call) => (call[1] as { offset?: number }).offset ?? 0);
+  const idsOf = (hook: { current: () => { items: ItemRow[] } }) => hook.current().items.map((row) => row.id);
+
+  /** `inbox_list` over `rows`, 200 to a page, with an answer that is computed at once and arrives after `ms`. */
+  function slowInbox(rows: ItemRow[], ms: number) {
+    const state = { rows, running: 0, most: 0 };
+    const fake = installFakeApi({
+      inbox_list: async (input: unknown) => {
+        const offset = (input as { offset?: number }).offset ?? 0;
+        const answer = { items: state.rows.slice(offset, offset + 200), unread: 0, hasMore: offset + 200 < state.rows.length };
+        state.most = Math.max(state.most, (state.running += 1));
+        await new Promise((resolve) => setTimeout(resolve, ms));
+        state.running -= 1;
+        return answer;
+      },
+    });
+    return { fake, state };
+  }
+
+  it('loads for each event of a quiet time after a burst in which every reload was overtaken', async () => {
+    const { fake, state } = slowInbox([item('a')], 20);
+    const hook = await mount();
+    await wait(100);
+    for (let i = 0; i < 12; i += 1) {
+      await change(fake);
+      await wait(40);
+    }
+    await wait(5_000);
+    expect(hook.current(), 'the burst ends with a settled list and no retry button').toMatchObject({ settled: true, error: false });
+    for (let i = 0; i < 5; i += 1) {
+      fake.invoke.mockClear();
+      state.rows = [item('a'), item(`approval-${i}`)];
+      await change(fake);
+      await wait(60_000);
+      expect(fake.invoke, `event ${i} of the quiet time loads once`).toHaveBeenCalledTimes(1);
+      expect(idsOf(hook), `the item of event ${i} shows`).toEqual(['a', `approval-${i}`]);
+    }
+  });
+
+  it.each([5, 40, 70])('runs one load at a time under events every %i ms, follows them, and loads again after the last one', async (every) => {
+    const { fake, state } = slowInbox([item('a')], 100);
+    const hook = await mount();
+    for (let at = 0; at < 2_000; at += every) {
+      state.rows = [item(`at-${at}`)];
+      await change(fake);
+      await wait(every);
+    }
+    expect(state.most, 'no load starts while another one runs').toBe(1);
+    expect(fake.invoke.mock.calls.length, 'the loads follow one after the other during the stream').toBeGreaterThan(10);
+    expect(Number(idsOf(hook)[0]?.slice(3)), 'the list shows a state of the last moments, not the one before the stream').toBeGreaterThan(1_500);
+    expect(hook.current().settled, 'a list that a change overtook cannot establish absence').toBe(false);
+    state.rows = [item('last')];
+    await change(fake);
+    await wait(300);
+    expect(hook.current(), 'the last event gets a load that began after it').toMatchObject({ items: [item('last')], settled: true });
+    fake.invoke.mockClear();
+    await wait(5_000);
+    expect(fake.invoke, 'the loads end with the events').not.toHaveBeenCalled();
+  });
+
+  it('loads at the next event after failures, whatever their number, and offers the retry button until a load succeeds', async () => {
+    const fake = installFakeApi({ inbox_list: () => Promise.reject(new Error('reply was never sent')) });
+    const hook = await mount();
+    expect(hook.current().error, 'a call that is rejected counts as a failed load').toBe(true);
+    fake.respond('inbox_list', { ok: false, error: { code: 'failed', message: 'x' } });
+    for (let i = 0; i < 6; i += 1) {
+      fake.invoke.mockClear();
+      await change(fake);
+      await settle();
+      expect(fake.invoke, `event ${i} loads`).toHaveBeenCalledTimes(1);
+      expect(hook.current().error, `the retry button stays after failure ${i}`).toBe(true);
+    }
+    fake.respond('inbox_list', { items: [item('a')], unread: 0 });
+    await change(fake);
+    await settle();
+    expect(hook.current(), 'the load that succeeds takes the button away').toMatchObject({ items: [item('a')], error: false, settled: true });
+  });
+
+  it('does not show the failure of the query before', async () => {
+    const fake = installFakeApi({ inbox_list: { ok: false, error: { code: 'failed', message: 'x' } } });
+    const hook = await mount(OPEN);
+    expect(hook.current().error, 'the first query failed').toBe(true);
+    fake.respond('inbox_list', () => new Promise(() => undefined));
+    await hook.rerender(DONE);
+    expect(hook.current().error, 'the next query has not failed').toBe(false);
+  });
+
+  it('keeps a shown row that moves between two pages while they are read, and drops it when a whole load does not find it', async () => {
+    const first = Array.from({ length: 200 }, (_, i) => item(`row-${i}`));
+    const { fake, state } = slowInbox([...first, item('moving')], 100);
+    const hook = await mount();
+    await wait(100);
+    await act(async () => hook.current().loadMore());
+    await wait(100);
+    expect(idsOf(hook), 'the second page shows').toContain('moving');
+    await change(fake);
+    await wait(50);
+    state.rows = [item('moving'), ...first];
+    await change(fake);
+    await wait(180);
+    expect(hook.current().settled, 'the pages are from before and after the move').toBe(false);
+    expect(idsOf(hook), 'the row that neither page held stays').toContain('moving');
+    state.rows = first;
+    await change(fake);
+    await wait(1_000);
+    expect(idsOf(hook), 'a load that no change overtook gives the exact list').toEqual(first.map((row) => row.id));
+  });
+
+  it('drops a row that left a list of one page also when a change overtook the load', async () => {
+    const { fake, state } = slowInbox([item('a'), item('resolved')], 100);
+    const hook = await mount();
+    await wait(100);
+    state.rows = [item('a')];
+    await change(fake);
+    await wait(50);
+    await change(fake);
+    await wait(80);
+    expect(hook.current().settled, 'the load was overtaken').toBe(false);
+    expect(idsOf(hook), 'one page is a whole state of the list').toEqual(['a']);
+  });
+
+  it('does not mix rows of another query into pages that a change overtook', async () => {
+    const first = Array.from({ length: 200 }, (_, i) => item(`row-${i}`));
+    const { fake, state } = slowInbox([...first, item('last')], 100);
+    const hook = await mount(OPEN);
+    await wait(100);
+    await act(async () => hook.current().loadMore());
+    await wait(100);
+    state.rows = [item('done-item')];
+    await hook.rerender(DONE);
+    await wait(100);
+    expect(idsOf(hook), 'the other query shows its item').toEqual(['done-item']);
+    state.rows = [...first, item('last')];
+    await hook.rerender(OPEN);
+    await act(async () => hook.current().loadMore());
+    await change(fake);
+    await wait(200);
+    expect(hook.current().settled, 'the load of both pages was overtaken').toBe(false);
+    expect(idsOf(hook), 'the rows are those of the query').toEqual([...first.map((row) => row.id), 'last']);
+  });
+
+  it('reads each page once while nothing changes, and all of them after a change', async () => {
+    const rows = Array.from({ length: 1_900 }, (_, i) => item(`row-${i}`));
+    const { fake, state } = slowInbox(rows, 5);
+    const hook = await mount();
+    await wait(100);
+    for (let page = 2; page <= 10; page += 1) {
+      await act(async () => hook.current().loadMore());
+      await wait(100);
+    }
+    expect(hook.current().hasMore, 'the tenth page is the last one').toBe(false);
+    const pages = Array.from({ length: 10 }, (_, i) => i * 200);
+    expect(offsets(fake), 'one request for each page').toEqual(pages);
+    expect(idsOf(hook), 'all rows show once').toEqual(rows.map((row) => row.id));
+    expect(hook.current().settled, 'the pages together answer the query').toBe(true);
+    fake.invoke.mockClear();
+    state.rows = [item('new'), ...rows];
+    await change(fake);
+    await wait(500);
+    expect(offsets(fake), 'a change makes every page old').toEqual(pages);
+    expect(idsOf(hook), 'the new item and all others show').toEqual(['new', ...rows.map((row) => row.id)]);
+  });
+
+  it.each(['tree.node_moved', 'tree.subtree_removed'] as const)('loads again after %s, which changes the items of a folder', async (type) => {
+    const { fake, state } = slowInbox([item('a'), item('elsewhere')], 5);
+    const hook = await mount({ ...OPEN, folderId: 'f1' });
+    await wait(5);
+    state.rows = [item('a')];
+    await act(async () => fake.emit({ type } as never));
+    await settle();
+    expect(idsOf(hook), 'the item of the subtree that went is not in the list').toEqual(['a']);
+  });
 });

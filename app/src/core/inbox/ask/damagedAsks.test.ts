@@ -74,6 +74,23 @@ it.each(['{ private content', 'null', '{}', '[1]'])('refuses to answer an unread
   } finally { r.service.dispose(); r.db.close(); }
 });
 
+it.each([['payload', '{bad'], ['updated_at', 'soon']])('starts beside a question item that has no question row and a damaged %s', async (column, damage) => {
+  const r = rig();
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    const [damaged, orphan, healthy] = [(await r.ask()).askId, (await r.ask()).askId, (await r.ask()).askId];
+    r.db.prepare('DELETE FROM inbox_asks WHERE item_id IN (?, ?)').run(damaged, orphan);
+    r.db.prepare(`UPDATE inbox_items SET ${column} = ? WHERE id = ?`).run(damage, damaged);
+    const before = r.db.prepare('SELECT * FROM inbox_items WHERE id = ?').get(damaged);
+    r.service.dispose();
+    const restarted = r.create();
+    expect(r.inbox.get(orphan), 'the sound one ends, since nothing can answer it').toMatchObject({ state: 'done', resolution: 'superseded' });
+    expect(restarted.answer(healthy, { choice: 'a' }).answer?.choice, 'the healthy question takes its answer').toBe('a');
+    expect(r.db.prepare('SELECT * FROM inbox_items WHERE id = ?').get(damaged), 'the damaged item stays as it is').toEqual(before);
+    restarted.dispose();
+  } finally { warn.mockRestore(); r.db.close(); }
+});
+
 it.each([['call_state', 'unknown'], ['delivery', 'unknown'], ['timeout_at', 'invalid'], ['allow_free_text', 4], ['answer_choice', 'unknown']])('omits a damaged %s without delivering its answer', async (column, damage) => {
   const r = rig();
   try {

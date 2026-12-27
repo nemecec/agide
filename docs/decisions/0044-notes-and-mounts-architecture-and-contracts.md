@@ -701,7 +701,7 @@ Preferences acceptance reuses `NoteFiles.write` with the stored expected stamp. 
 
 #### 4.8 Mount watcher and listing
 
-An open mounted file refreshes after file or listing changes anywhere in its mount, recovery of the mount, and window focus. Reads coalesce while one is running. A dirty document retains its conflict handling. Single-file mounts compare size, modification time and inode during reconciliation and walks.
+An open mounted file refreshes after file or listing changes anywhere in its mount, recovery of the mount, and window focus. Reads coalesce while one is running. A dirty document retains its conflict handling. Single-file mounts compare size, modification time and inode during reconciliation and walks, also with the file from before a time when it was missing.
 
 
 - Create: main opens the folder or file dialog; the service resolves the real path with `realpathSync.native`, refuses the roots of section 4.9, stores the given and real path with the device and inode, and creates the leaf with the base name as title.
@@ -1121,9 +1121,11 @@ w-notes (the note service, the files, the handlers and the module):
 
 w-mounts (the path guard, the watcher, the mount service and the handlers):
 
+File-note saves run serially by canonical file path. After preparing and syncing the temporary file, an expected-stamp save checks the target identity, size, time and content again before replacement, returning conflict or missing and removing the temporary file if the target changed or disappeared. A small gap remains between the final check and rename: an external writer can change the target during that gap because the replacement is not conditional. A mounted-file watch follows the mount kind and full real path when re-linked. Deferred file notifications retain the directory root identity and are discarded if that root changes or the mount is removed.
+
 | Item | Record | Built | Reason |
 |---|---|---|---|
-| `mount.file_changed` | one event per changed file that an editor has open | one per changed or removed file of a cached directory (at most 100 per batch); for a mount of one file the path is `''` | the watcher has no list of open editors; the view filters |
+| `mount.file_changed` | one event per changed file that an editor has open | one per changed or removed file of a cached directory, including cached descendants collected before a removed directory leaves the cache, delivered in bounded batches until the queue is empty; for a mount of one file the path is `''`, and a walk or a reconcile announces it when the size, the time or the inode of the file differs | the watcher has no list of open editors; the view filters |
 | A mount of one file | held by device and inode | judged by its real path and kind; the stored inode follows the file | every atomic save replaces the file |
 | Root identity in the guard | not stated | a directory root whose device or inode changed answers `changed` | a root replaced since its identity was taken |
 | Text check | NUL byte and UTF-8 in the first 8 KB | the whole file; a byte order mark stays in the text; a write text with a lone surrogate is `binary` | an editable file can be saved unchanged; mixed endings and lone carriage returns open read-only to preserve their bytes |

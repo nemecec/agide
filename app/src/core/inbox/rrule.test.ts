@@ -167,3 +167,18 @@ describe('occurrences', () => {
     expect(take('2026-11-17T12:00', 'FREQ=DAILY;BYHOUR=9,15', 2).map((iso) => local(iso)), 'the 09:00 before the start is dropped').toEqual(['2026-11-17T15:00', '2026-11-18T09:00']);
   });
 });
+
+it('resumes counted random rules with the same tail as plain enumeration', () => {
+  let seed = 7941;
+  const random = (n: number): number => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed % n; };
+  for (let round = 0; round < 40; round++) {
+    const freq = ['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY'][random(4)];
+    const filters = round % 3 === 0 ? ';BYDAY=MO,WE,SU' : round % 3 === 1 ? ';BYMONTHDAY=1,15,28' : '';
+    const rule = parseRRule(`FREQ=${freq};INTERVAL=${1 + random(3)};COUNT=${10 + random(30)};BYHOUR=2,3,9;BYMINUTE=0,30${filters}`);
+    const start = parseWall('2026-03-01T09:00');
+    const zone = ['UTC', 'Europe/Tallinn', 'America/New_York'][random(3)]!;
+    const plain = [...occurrences(start, zone, rule)];
+    const at = random(plain.length);
+    expect([...occurrences(start, zone, rule, plain[at], at)], `random rule ${round} preserves count and DST`).toEqual(plain.slice(at));
+  }
+});

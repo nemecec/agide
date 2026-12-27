@@ -51,6 +51,12 @@ describe('payloadText', () => {
     expect(payloadText({ toolInput: { path: 'a' } }), 'object input').toBe('{\n  "path": "a"\n}');
   });
 
+  it('shows characters that hide or reorder text, and escape codes, as escapes', () => {
+    const text = 'rm x \u202E#\u200B\u001B[2J\n\ty';
+    expect(payloadText({ toolInput: text }), 'string input keeps its lines').toBe('rm x \\u{202E}#\\u{200B}\\u{001B}[2J\n\ty');
+    expect(payloadText({ toolInput: { command: text } }), 'object input').toBe('{\n  "command": "rm x \\u{202E}#\\u{200B}\\u001b[2J\\n\\ty"\n}');
+  });
+
   it('returns nothing for a payload without tool input', () => {
     for (const payload of [undefined, null, 'text', 4, {}]) expect(payloadText(payload), `payload ${JSON.stringify(payload)}`).toBeUndefined();
   });

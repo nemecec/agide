@@ -45,7 +45,7 @@ describe('plainText', () => {
   });
 
   it('leaves ordinary text, including accents and emoji, unchanged', () => {
-    const text = 'Tõnis ärkas — 日本語 🙂';
+    const text = 'Tõnis ärkas — 日本語 🙂 ❤\uFE0F \u{1F469}\u200D\u{1F4BB} می\u200Cخواهم';
     expect(plainText(text), 'readable text is not altered').toBe(text);
     expect(hasHiddenCharacters(text), 'nothing hidden').toBe(false);
     expect(hasHiddenCharacters('x‮y'), 'a hidden character is reported').toBe(true);
@@ -57,7 +57,7 @@ describe('plainText', () => {
   });
 });
 
-it('preserves visible Arabic signs and Mongolian selectors', () => {
-  const text = '\u0600\u0601\u0602\u0603\u0604\u0605\u06DD\u070F\u0890\u0891\u08E2\u{110BD}\u{110CD}\u180B\u180C\u180D\u180F';
+it('preserves visible Arabic signs and the Mongolian selectors behind their letters', () => {
+  const text = '\u0600\u0601\u0602\u0603\u0604\u0605\u06DD\u070F\u0890\u0891\u08E2\u{110BD}\u{110CD}\u1820\u180B\u1820\u180C\u1820\u180D\u1820\u180F';
   expect(plainText(text), 'visible signs retain their rendering').toBe(text);
 });

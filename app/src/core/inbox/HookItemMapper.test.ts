@@ -285,7 +285,7 @@ describe('unknown sessions and events', () => {
 });
 
 describe('held approvals (0043 section 4.2)', () => {
-  const holds = new Map<string, { openedAt: string; expiresAt: string }>();
+  const holds = new Map<string, { cardKey: string; expiresAt: string }>();
   const reminderCalls: string[] = [];
   const held = (overrides: Partial<ConstructorParameters<typeof HookItemMapper>[0]> = {}) => {
     holds.clear();
@@ -304,7 +304,7 @@ describe('held approvals (0043 section 4.2)', () => {
       ...overrides,
     });
   };
-  const hold = (command: string) => holds.set(`${SID}:Bash:${JSON.stringify({ command })}`, { openedAt: 'o', expiresAt: '2026-11-17T12:15:00.000Z' });
+  const hold = (command: string, cardKey = 'perm:held') => holds.set(`${SID}:Bash:${JSON.stringify({ command })}`, { cardKey, expiresAt: '2026-11-17T12:15:00.000Z' });
 
   it('writes the hold and the class of the call into the item of a held request', () => {
     held();
@@ -327,16 +327,24 @@ describe('held approvals (0043 section 4.2)', () => {
     expect(open()[0]?.payload, 'the ask record, the hold, no second class').toEqual({ toolName: 'Bash', toolInput: { command: 'git push' }, gate: { classId: 'net.push', mode: 'approve' }, hold: { expiresAt: '2026-11-17T12:15:00.000Z' } });
   });
 
-  it('keeps a shared card when another held request waits after a close', () => {
-    let waiting = true;
-    held({ approvals: { pending: () => undefined, get: () => ({ state: waiting ? 'waiting' : 'closed' }) } });
-    mapper.handle(SID, 'PermissionRequest', permission('a'));
-    const item = open()[0]!;
-    mapper.handle(SID, PERMISSION_REQUEST_CLOSED, { agide_approval: { itemId: item.id } });
-    expect(open(), 'another waiter keeps the card open').toHaveLength(1);
-    waiting = false;
-    mapper.handle(SID, PERMISSION_REQUEST_CLOSED, { agide_approval: { itemId: item.id } });
-    expect(inbox.get(item.id)?.resolution, 'last close ends the card').toBe('superseded');
+  it('makes a card for each held request, also for equal ones, and leaves their end to the broker', () => {
+    held();
+    for (const key of ['perm:1', 'perm:2']) { hold('a', key); mapper.handle(SID, 'PermissionRequest', permission('a')); }
+    expect(open().map((item) => [item.dedupeKey, item.occurrences]).sort(), 'two cards').toEqual([['perm:1', 1], ['perm:2', 1]]);
+    mapper.handle(SID, 'PostToolUse', permission('a'));
+    expect(open(), 'the mapper does not know which request ran').toHaveLength(2);
+  });
+
+  it('notifies of a held request that the user has not seen when the permission prompt shows', () => {
+    held();
+    for (const key of ['perm:1', 'perm:2']) { time += 1_000; hold('a', key); mapper.handle(SID, 'PermissionRequest', permission('a')); }
+    for (const seen of ['perm:2', 'perm:1']) {
+      const [item, other] = [open().find((each) => each.dedupeKey === seen)!, open().find((each) => each.dedupeKey !== seen)!];
+      inbox.markSeen(item.id);
+      notified = [];
+      mapper.handle(SID, 'Notification', { notification_type: 'permission_prompt' });
+      expect(notified.map((each) => each.id), seen === 'perm:2' ? 'the card that is new' : 'a card also when all are seen').toEqual(seen === 'perm:2' ? [other.id] : [expect.any(String)]);
+    }
   });
 
   it('resolves the held item as superseded on the close signal of the same session only', () => {
@@ -491,7 +499,7 @@ it('posts app facts and whole quotes, and updates the revision when the card cha
   const { cardRevision } = await import('./itemText');
   const { cardRevisionOf } = await import('../hooks/approvals/heldItem');
   let line = { line: 'Start '.repeat(40), facts: [{ label: 'Folder', value: 'Project' }], quotes: [{ label: 'Prompt', text: 'x'.repeat(20_000) }] };
-  const custom = new HookItemMapper({ inbox, tree, sessions: { get: () => undefined }, now: () => new Date(time), isInView: () => false, notifyNow: () => {}, appLine: () => line, approvals: { pending: () => ({ openedAt: 'start', expiresAt: 'end' }) } });
+  const custom = new HookItemMapper({ inbox, tree, sessions: { get: () => undefined }, now: () => new Date(time), isInView: () => false, notifyNow: () => {}, appLine: () => line, approvals: { pending: () => ({ cardKey: 'perm:card', expiresAt: 'end' }) } });
   custom.handle(SID, 'PreToolUse', { ...permission('raw'), agide_gate: { decision: 'ask', classId: 'assistant.launch', mode: 'approve' } });
   custom.handle(SID, 'PermissionRequest', permission('raw'));
   const first = open()[0]!;

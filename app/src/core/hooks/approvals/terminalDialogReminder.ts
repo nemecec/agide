@@ -1,6 +1,7 @@
+import { startsWithTaskNotification } from '../../agents/normalise/taskNotification';
 import { folderOf } from '../../commands/presentCaller';
 import { TERMINAL_DIALOG_ORIGIN } from '../../inbox/InboxNotifier';
-import { messageFrom, requestHash } from '../../inbox/itemText';
+import { messageFrom } from '../../inbox/itemText';
 import type { InboxItem, InboxService } from '../../inbox/types';
 import { MESSAGE_MAX } from '../../inbox/types';
 import type { SessionId, SessionInfo } from '../../session/types';
@@ -34,7 +35,7 @@ export interface TerminalDialogDeps {
 /**
  * The reminder that a permission dialog waits in a session's terminal after the app stopped holding its request
  * (0043 section 4.2): one open `input` item per session, made of app text and the session title (data), which opens
- * the terminal. It resolves when the session goes on.
+ * the terminal. It resolves when no such dialog of the session is left.
  */
 export class TerminalDialogReminders {
   constructor(private readonly deps: TerminalDialogDeps) {}
@@ -70,8 +71,13 @@ export class TerminalDialogReminders {
   handle(sessionId: SessionId, hookEvent: string, payload: Readonly<Record<string, unknown>>): void {
     const reminder = this.open(sessionId);
     if (reminder === undefined) return;
-    if (!this.goesOn(hookEvent, payload, reminder)) return;
+    if (!this.goesOn(hookEvent, payload)) return;
     this.deps.inbox.resolve(reminder.id, 'superseded');
+  }
+
+  /** The call of the last expired request of the session ran. */
+  ran(approval: HookApproval): void {
+    this.sessionExited(approval.sessionId);
   }
 
   /** The session's process ended: no dialog is left. */
@@ -80,15 +86,10 @@ export class TerminalDialogReminders {
     if (reminder !== undefined) this.deps.inbox.resolve(reminder.id, 'superseded');
   }
 
-  private goesOn(hookEvent: string, payload: Readonly<Record<string, unknown>>, reminder: InboxItem): boolean {
+  private goesOn(hookEvent: string, payload: Readonly<Record<string, unknown>>): boolean {
     switch (hookEvent) {
-      case 'PostToolUse': {
-        const tool = typeof payload['tool_name'] === 'string' ? payload['tool_name'] : 'a tool';
-        return requestHash(tool, payload['tool_input']) === (reminder.payload as Partial<TerminalDialogPayload> | undefined)?.requestHash;
-      }
-      case 'PreToolUse':
-      case 'PermissionRequest':
       case 'UserPromptSubmit':
+        return !startsWithTaskNotification(String(payload['prompt'] ?? ''));
       case 'Stop':
       case 'StopFailure':
       case 'SessionEnd':

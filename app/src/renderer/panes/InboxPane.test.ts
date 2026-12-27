@@ -681,3 +681,104 @@ it('starts an equal-filter inbox tab at its first page', async () => {
   await openTab('inbox-view-all');
   expect(rows()).toHaveLength(1);
 });
+
+it.each([['external', 'Bil\\u{202E}ling'], ['user', 'Bil\u202Eling']])('names its folder with escapes unless the user typed the title (%s)', async (titleSource, shown) => {
+  await mount([], 0, { config: { folderId: 'f1' }, tree: [{ kind: 'folder', id: 'f1', parentId: null, title: 'Bil\u202Eling', titleSource, order: 0 }] });
+  expect(root().querySelector('[data-testid="inbox-scope"]')?.textContent, titleSource).toBe(shown);
+});
+
+it.each(['seen', 'done'] as const)('opens a notification beyond the first page in state %s', async (state) => {
+  await mount([], 0, { config: { viewId: 'needs-me' } });
+  fake.respond('inbox_list', (input: unknown) => {
+    const query = input as { states: string[]; kinds?: string[]; offset?: number };
+    if (query.kinds || !query.states.includes(state)) return { items: [], unread: 0, hasMore: false };
+    return { items: query.offset ? [item('target', { state })] : Array.from({ length: 200 }, (_, i) => item(`first-${i}`, { state })), unread: 0, hasMore: !query.offset };
+  });
+  await act(async () => fake.emit({ type: 'ui.inbox_open_item', itemId: 'target' }));
+  expect(root().querySelector('[data-testid="inbox-card"]')?.getAttribute('data-item-id'), 'notification selects an entry beyond the limit').toBe('target');
+});
+
+it('selects a notification target that moves from the second page to the first', async () => {
+  vi.useFakeTimers();
+  const first = Array.from({length: 200}, (_, i) => item(`row-${i}`));
+  await mount(first);
+  let moved = false;
+  let release: (() => void) | undefined;
+  fake.respond('inbox_list', async (input: unknown) => {
+    const query = input as {offset?: number; states?: string[]};
+    if (query.states?.length === 1 && query.states[0] === 'done') return { items: [], unread: 0, hasMore: false };
+    const offset = query.offset ?? 0;
+    if (offset && !moved) await new Promise<void>(resolve => { release = resolve; });
+    const all = moved ? [item('target'), ...first] : [...first, item('target')];
+    return { items: all.slice(offset, offset + 200), unread: 0, hasMore: offset + 200 < all.length };
+  });
+  await act(async () => fake.emit({type: 'inbox.item_changed', itemId: 'target'} as never));
+  await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+  await act(async () => fake.emit({type: 'ui.inbox_open_item', itemId: 'target'}));
+  await act(async () => {
+    moved = true;
+    fake.emit({type: 'inbox.item_changed', itemId: 'target'} as never);
+    release?.();
+  });
+  await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+  expect(root().querySelector('[data-testid="inbox-card"]')?.getAttribute('data-item-id'), 'moving across the page boundary preserves notification selection').toBe('target');
+});
+
+it('shows an approval that comes after a burst in which every reload was overtaken, and opens it from its notification', async () => {
+  vi.useFakeTimers();
+  await mount([item('a')]);
+  let rowsNow = [item('a')];
+  fake.respond('inbox_list', async (input: unknown) => {
+    const query = input as { states?: string[] };
+    const answer = { items: query.states?.includes('new') ? rowsNow : [], unread: 0, hasMore: false };
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return answer;
+  });
+  const change = () => act(async () => fake.emit({ type: 'inbox.item_changed', itemId: 'a' } as never));
+  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  for (let i = 0; i < 6; i++) {
+    await change();
+    await wait(40);
+  }
+  await wait(5_000);
+  rowsNow = [item('a'), item('approval', { kind: 'approval', state: 'new' })];
+  await change();
+  await wait(100);
+  expect(rows().map((row) => row.textContent).join(), 'the approval is in the list').toContain('message approval');
+  expect(button('Retry loading items'), 'a list that follows the inbox offers no retry').toBeUndefined();
+  await act(async () => fake.emit({ type: 'ui.inbox_open_item', itemId: 'approval' }));
+  expect(root().querySelector('[data-testid="inbox-card"]')?.getAttribute('data-item-id'), 'the notification opens the approval').toBe('approval');
+});
+
+it('keeps the retry button and the list until a load succeeds', async () => {
+  vi.useFakeTimers();
+  await mount([item('a')]);
+  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  fake.respond('inbox_list', { ok: false, error: { code: 'failed', message: 'x' } });
+  await act(async () => fake.emit({ type: 'inbox.item_changed', itemId: 'a' } as never));
+  await wait(50);
+  expect(button('Retry loading items'), 'a failed load offers a retry').toBeDefined();
+  expect(rows(), 'the list before stays').toHaveLength(1);
+  fake.respond('inbox_list', { items: [item('a'), item('b')], unread: 0 });
+  await act(async () => button('Retry loading items')?.click());
+  await wait(50);
+  expect(rows(), 'the retry loads').toHaveLength(2);
+  expect(button('Retry loading items'), 'and takes the button away').toBeUndefined();
+});
+
+it('asks once for each page when it looks for the item of a notification', async () => {
+  // One row stands for each page of 200, so the pane has little to render.
+  await mount([]);
+  fake.respond('inbox_list', (input: unknown) => {
+    const offset = (input as { offset?: number }).offset ?? 0;
+    return { items: [item(offset === 800 ? 'target' : `row-${offset}`)], unread: 0, hasMore: offset < 800 };
+  });
+  vi.useFakeTimers();
+  await act(async () => fake.emit({ type: 'inbox.item_changed', itemId: 'target' } as never));
+  await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+  fake.invoke.mockClear();
+  await act(async () => fake.emit({ type: 'ui.inbox_open_item', itemId: 'target' }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+  expect(root().querySelector('[data-testid="inbox-card"]')?.getAttribute('data-item-id'), 'the item of the last page opens').toBe('target');
+  expect(ids('inbox_list').map((input) => (input as { offset?: number }).offset), 'the first page is not asked for again').toEqual([200, 400, 600, 800]);
+});

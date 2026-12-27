@@ -1,6 +1,7 @@
-import type { SessionService } from '../session/types';
+import type { SessionInfo, SessionService } from '../session/types';
 import type { Database } from '../store/index';
-import type { NodeId, TreeService } from '../tree/types';
+import type { NodeId, TitleSource, TreeService } from '../tree/types';
+import { escapeUnseen } from './text';
 import type { InboxItem } from './types';
 import type { ItemContextInfo } from './viewTypes';
 
@@ -9,6 +10,9 @@ interface DescriptionRow {
   description_updated_at: string | null;
   is_project: number;
 }
+
+/** The name of a user or of the app as it is; in any other name, characters that hide or reorder text show as escapes. */
+const shownName = (name: string, source: TitleSource | undefined): string => (source === 'user' || source === 'app' ? name : escapeUnseen(name));
 
 /**
  * Reads the layers of 0021 section 5 for an item: the project (the nearest ancestor folder marked as a
@@ -34,7 +38,7 @@ export class ItemContext {
     const info = within === undefined || (leaf !== undefined && leaf.parentId !== null && this.tree.isWithin(leaf.id, within)) ? session : undefined;
     return {
       ...(project ? { project } : {}),
-      ...(info ? { session: { id: info.id, name: info.title, status: info.status } } : {}),
+      ...(info ? { session: { id: info.id, name: this.sessionName(info), status: info.status } } : {}),
     };
   }
 
@@ -79,11 +83,18 @@ export class ItemContext {
     return this.db.prepare('SELECT description, description_updated_at, is_project FROM tree_nodes WHERE id = ?').get(id) as unknown as DescriptionRow;
   }
 
+  /** The source of a session's title is the one of its leaf, as long as the leaf has that title. */
+  private sessionName({ id, title }: SessionInfo): string {
+    const leaf = this.db.prepare("SELECT title_source FROM tree_nodes WHERE surface_type = 'claude-session' AND surface_id = ? AND title = ?").get(id, title.trim()) as { title_source: TitleSource } | undefined;
+    return shownName(title, leaf?.title_source);
+  }
+
   private projectInfo(id: NodeId): ItemContextInfo['project'] {
     const row = this.describe(id);
+    const node = this.tree.get(id);
     return {
       id,
-      name: this.tree.get(id)?.title ?? id,
+      name: node === undefined ? id : shownName(node.title, node.titleSource),
       ...(row.description === null ? {} : { summary: row.description }),
       ...(row.description_updated_at === null ? {} : { summaryUpdatedAt: row.description_updated_at }),
     };

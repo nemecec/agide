@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { AppEventBus } from '../events/index';
 import { TreeSealedError, TreeError, type NodeId, type TreeNode, type TreeService } from '../tree/types';
 import type { CommandRegistry } from './CommandRegistry';
+import { plainTitle } from '../tree/title';
 import { callerTitleSource } from './titleSource';
 import { AGENT_CREATABLE_SURFACE_TYPES } from '../tree/surfaceCatalog';
 import type { RemovalGuard } from './removalGuard';
@@ -201,11 +202,13 @@ export function registerTreeCommands(registry: CommandRegistry, { tree, events, 
       let confirmed = 0;
       for (const pair of titles) {
         const node = tree.get(pair.nodeId);
-        if (node === undefined || node.title !== pair.title) {
+        // The dialog showed hidden characters as escapes, and a title of the user is shown without them.
+        const title = node === undefined || node.title !== pair.title ? '' : node.titleSource === 'user' ? node.title : plainTitle(node.title);
+        if (node === undefined || title === '') {
           skipped.push(pair.nodeId);
           continue;
         }
-        tree.rename(node.id, node.title, 'user');
+        tree.rename(node.id, title, 'user');
         confirmed += 1;
       }
       return { confirmed, skipped };
