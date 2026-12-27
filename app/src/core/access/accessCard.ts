@@ -48,6 +48,8 @@ export const CALL_ENDED_HINT = "The agent's call ended; it is told when you deci
 export const SESSION_CLOSED_HINT = 'The session was closed. Your decision still applies, but no agent hears of it.';
 export const TARGET_MOVED_TEXT = 'The target changed after this card showed it. Check the new detail and decide again.';
 export const EXPIRED_HINT = 'The time for this request ran out before an answer was complete. An agent that still needs it can ask again.';
+/** The card of a pending request whose action has started, as after a store that refused the outcome or an end of the app meanwhile. */
+export const OUTCOME_UNKNOWN_HINT = 'An earlier Allow started this action, and its outcome is not stored. Look at the target before you answer.';
 export const SESSION_ENDED_TEXT = 'The session has no running process any more, so it takes no session grant. Allow once, always or deny.';
 
 /** Items of access requests, which the access card part answers in the inbox. */

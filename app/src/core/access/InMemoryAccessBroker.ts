@@ -20,10 +20,7 @@ import {
   ACCESS_WITHDRAWN_TEXT,
   AccessError,
   AccessRefusal,
-  accessContextLine,
-  accessExpiredContextLine,
-  accessExpiredNoticeLine,
-  accessNoticeLine,
+  accessEndLines,
   accessOpenLimitText,
   accessPathOf,
   keyedTarget,
@@ -181,17 +178,27 @@ export class InMemoryAccessBroker implements AccessBroker {
       this.handlerOf(row);
       this.expireIfDue(row);
       if (row.state !== 'pending') return this.record(row);
-      const performNow = row.calls.size > 0 || PERFORM_AT_DECISION.includes(row.action);
+      const atDecision = PERFORM_AT_DECISION.includes(row.action);
+      const performNow = row.calls.size > 0 || atDecision;
       row.acting = performNow;
       if (!(performNow ? await this.perform(row, handler, expected ?? {}) : this.passesScope(row))) return this.record(row);
       if (row.state !== 'pending') return this.record(row);
-      if (!this.disposed) {
-        if (scope === 'always') handler.applyAlways?.(row.target);
-        if (scope === 'session' && this.options.isLive(row.sessionId)) this.addGrant(row, 'allow');
+      if (!atDecision && row.calls.size === 0) {
+        // No call takes the content of this read, so it goes: the agent's result reads anew, with the checks of that moment.
+        row.performed = false;
+        row.result = undefined;
       }
       this.finish(row, 'allowed', { scope });
-      this.resolveItem(row, 'approved');
-      this.announce(row, () => row.result);
+      try {
+        if (!this.disposed) {
+          if (scope === 'always') handler.applyAlways?.(row.target);
+          if (scope === 'session' && this.options.isLive(row.sessionId)) this.addGrant(row, 'allow');
+        }
+      } finally {
+        // An "Always" that the owner cannot set fails the decision, and the allow stands.
+        this.resolveItem(row, 'approved');
+        this.announce(row, () => row.result);
+      }
       return this.record(row);
     } finally {
       row.deciding = row.acting = false;
@@ -482,15 +489,15 @@ export class InMemoryAccessBroker implements AccessBroker {
   }
 
   /**
-   * The row leaves `pending` without a decision of the user: expiry, a removed target, a withdrawn action. When its time ran out,
-   * the session is told as of a decision; else the calls that wait get `answer`.
+   * The row leaves `pending` without a decision of the user: expiry, a removed target, a withdrawn action, the end of its session.
+   * The session is told as of a decision, and the calls that wait get `answer`. A session that ended the request by its own exit is told nothing.
    */
   private end(row: Row, state: 'expired' | 'withdrawn', resolution: 'expired' | 'superseded', answer?: unknown): void {
     if (row.state !== 'pending') return;
     this.finish(row, state, {});
     this.resolveItem(row, resolution);
     this.handlerOf(row).ended?.(this.record(row));
-    if (state === 'expired' && resolution === 'expired') this.announce(row, () => this.expiredCall(row));
+    if (state === 'withdrawn' || resolution === 'expired') this.announce(row, () => answer ?? this.expiredCall(row));
     else this.closeCalls(row, answer);
   }
 
@@ -505,7 +512,7 @@ export class InMemoryAccessBroker implements AccessBroker {
     for (const watcher of [...row.watchers]) watcher();
   }
 
-  /** Tells the waiting calls, or announces the decision, or that the time ran out, to the session when no call waits. */
+  /** Tells the end of the request to the waiting calls, or to the session through the notice planner when no call waits. */
   private announce(row: Row, answer: () => unknown): void {
     if (row.calls.size > 0) {
       row.delivery = 'in_call';
@@ -513,14 +520,13 @@ export class InMemoryAccessBroker implements AccessBroker {
       for (const settle of [...row.calls]) settle(value);
       return;
     }
+    row.delivery = 'none';
     this.emit(row);
-    const expired = row.state === 'expired';
     this.options.delivery.enqueue({
       recordId: row.requestId,
       source: 'access',
       sessionId: row.sessionId,
-      noticeLine: expired ? accessExpiredNoticeLine(row.requestId) : accessNoticeLine(row.requestId),
-      contextLine: expired ? accessExpiredContextLine(row.requestId) : accessContextLine(row.requestId),
+      ...accessEndLines(row),
       onDelivered: (delivery: NoticeDeliveryKind) => {
         row.delivery = delivery;
         this.emit(row);

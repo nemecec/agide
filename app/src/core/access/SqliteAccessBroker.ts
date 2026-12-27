@@ -22,12 +22,10 @@ import {
   ACCESS_WITHDRAWN_TEXT,
   AccessError,
   AccessRefusal,
-  accessContextLine,
-  accessExpiredContextLine,
-  accessExpiredNoticeLine,
-  accessNoticeLine,
+  accessEndLines,
   accessOpenLimitText,
   accessPathOf,
+  accessUnstoredText,
   OPEN_AFTER_SESSION_EXIT,
   PERFORM_AT_DECISION,
   QUIET_DENY_ACTIONS,
@@ -85,6 +83,8 @@ interface Live {
   deciding: boolean;
   /** The action of an allow that came in time runs; the clock does not end the request meanwhile. */
   acting: boolean;
+  /** The action of an allow ran. While the request is still open, its outcome could not be stored: the next end of the request, whatever it is, stores the allow. */
+  ran: boolean;
   /** The run of an allowed read after the call ended; concurrent results wait for it. */
   performing: Promise<void> | undefined;
   result: unknown;
@@ -101,7 +101,7 @@ const CLOSED_WITHOUT_DECISION = 'The request was closed without a decision.';
  * The access broker of 0043 section 4.10 over the `access_requests` table: a request is the inbox item that announces it,
  * and the record survives a restart. The calls that wait, the session grants and the quiet denies live in memory and end
  * with the app. At start the calls of open requests count as closed, a read or removal whose session has no process
- * expires, and every other open request keeps its expiry.
+ * expires, every other open request keeps its expiry, and the ends that no session has heard of wait in the planner again.
  */
 export class SqliteAccessBroker implements AccessBroker {
   private readonly store: AccessRequestStore;
@@ -172,7 +172,9 @@ export class SqliteAccessBroker implements AccessBroker {
 
   async decide(requestId: string, decision: AccessDecision, expected?: AccessExpected): Promise<AccessRequestRecord> {
     this.refuseAfterDispose();
-    const record = this.fresh(this.require(requestId)) ?? this.require(requestId);
+    const found = this.require(requestId);
+    // The answer to a request whose action ran stores its own scope.
+    const record = this.lives.get(requestId)?.ran ? found : (this.fresh(found) ?? this.require(requestId));
     if (record.state !== 'pending' || this.lives.get(requestId)?.deciding) throw new AccessError('invalid_state', 'the request is decided already');
     const live = this.live(requestId);
     if ('deny' in decision) {
@@ -186,6 +188,10 @@ export class SqliteAccessBroker implements AccessBroker {
     const handler = this.handlerOf(record);
     live.deciding = true;
     try {
+      if (live.ran) {
+        this.allow(record, scope, true);
+        return this.require(requestId);
+      }
       if (expected !== undefined) await this.checkExpected(record, handler, expected);
       // While the check of the card waits, the app can close, the owner of the action can go and the request can end.
       this.refuseAfterDispose();
@@ -193,17 +199,20 @@ export class SqliteAccessBroker implements AccessBroker {
       this.fresh(this.require(requestId));
       const checked = this.require(requestId);
       if (checked.state !== 'pending') return checked;
-      const performNow = live.calls.size > 0 || PERFORM_AT_DECISION.includes(record.action);
+      const atDecision = PERFORM_AT_DECISION.includes(record.action);
+      const performNow = live.calls.size > 0 || atDecision;
       live.acting = performNow;
       if (!(performNow ? await this.perform(record, handler, expected ?? {}) : this.passesScope(record))) return this.require(requestId);
-      if (!this.finish(record, { state: 'allowed', scope })) return this.require(requestId);
-      if (!this.disposed) {
-        if (scope === 'always') handler.applyAlways?.(record.target);
-        if (scope === 'session') this.grant(record, 'allow');
-      }
-      this.showAllowed(requestId);
-      this.announce(requestId, () => live.result);
+      const taken = live.calls.size > 0;
+      if (atDecision) live.ran = true;
+      // No call takes the content of this read, so it goes: the agent's result reads anew, with the checks of that moment.
+      else if (!taken) live.result = undefined;
+      this.allow(record, scope, atDecision || taken);
       return this.require(requestId);
+    } catch (error) {
+      if (!live.ran || this.store.get(requestId)?.state !== 'pending') throw error;
+      this.emit(requestId);
+      throw new AccessError('invalid_state', accessUnstoredText(error instanceof Error ? error.message : String(error)));
     } finally {
       live.deciding = live.acting = false;
       const closed = live.itemClosed;
@@ -326,8 +335,15 @@ export class SqliteAccessBroker implements AccessBroker {
     return this.lives.size;
   }
 
-  /** At start no call waits; reads and removals of sessions without a process expire; the rest keep their expiry. */
+  /**
+   * At start no call waits; reads and removals of sessions without a process expire; the rest keep their expiry. The planner takes
+   * the end of every request that its session has not heard of and gives it to the session once that runs again. A session that ended
+   * the request by its own exit is told nothing, and a closed session has the delivery `failed`.
+   */
   private restore(): void {
+    for (const record of this.store.undelivered()) {
+      if (record.state !== 'expired' || this.options.inbox.get(record.requestId)?.resolution === 'expired') this.notify(record);
+    }
     for (const record of this.store.pending()) {
       if (record.callState === 'waiting') this.store.setCallState(record.requestId, 'closed');
       const current = this.require(record.requestId);
@@ -337,9 +353,13 @@ export class SqliteAccessBroker implements AccessBroker {
     }
   }
 
-  /** The record, or `undefined` after it expired here because its time had passed while no timer ran (sleep, a restart). */
+  /**
+   * The record, or `undefined` after it ended here: its time had passed while no timer ran (sleep, a restart), or its action ran
+   * and the allow was not stored yet, so no further call joins it.
+   */
   private fresh(record: AccessRequestRecord | undefined): AccessRequestRecord | undefined {
     if (record === undefined || record.state !== 'pending') return record;
+    if (this.storesRun(record)) return undefined;
     if (this.lives.get(record.requestId)?.acting || Date.parse(record.expiresAt) > this.now().getTime()) return record;
     this.end(record, 'expired', 'expired');
     return undefined;
@@ -465,21 +485,31 @@ export class SqliteAccessBroker implements AccessBroker {
     }
     const live = this.live(record.requestId);
     live.performing ??= this.perform(record, this.handlerOf(record), {}, folderId)
-      .then(() => undefined)
+      .then((performed) => {
+        if (performed) this.store.setPerformed(record.requestId, true);
+      })
       .finally(() => {
         live.performing = undefined;
       });
     return live.performing;
   }
 
-  /** Runs the action after the scope check of the broker, in the folder of the item when none is given. Returns false when it refused: the request then ended `denied`. */
+  /**
+   * Runs the action after the scope check of the broker, in the folder of the item when none is given. Returns false when it refused: the
+   * request then ended `denied`. An action that changes something is stored as started before it runs: a store that takes no write then
+   * stops it, and after an end of the app meanwhile the card says that the outcome is unknown. A run that breaks off leaves the mark as it
+   * found it, since the outcome of an earlier run stays unknown.
+   */
   private async perform(record: AccessRequestRecord, handler: AccessActionHandler, expected: AccessExpected, folderId = this.options.inbox.get(record.requestId)?.folderId ?? undefined): Promise<boolean> {
     const live = this.live(record.requestId);
+    const atDecision = PERFORM_AT_DECISION.includes(record.action);
+    if (atDecision) this.store.setPerformed(record.requestId, true);
     try {
       this.checkScope(record, folderId);
       live.result = await handler.perform(record, expected, folderId);
     } catch (error) {
       live.acting = false;
+      if (atDecision) this.store.setPerformed(record.requestId, record.performed);
       this.refuseAfterDispose();
       this.fresh(this.require(record.requestId));
       if (error instanceof AccessError && error.code === 'refused') throw error;
@@ -487,7 +517,28 @@ export class SqliteAccessBroker implements AccessBroker {
       this.deny(record, reason, error instanceof AccessRefusal ? error.message : undefined);
       return false;
     }
-    this.store.setPerformed(record.requestId);
+    return true;
+  }
+
+  /** Ends the request allowed and tells the session. An "Always" that the owner cannot set fails the decision, and the allow stands. */
+  private allow(record: AccessRequestRecord, scope: AccessScope, performed: boolean): void {
+    if (!this.finish(record, { state: 'allowed', scope, performed })) return;
+    try {
+      if (!this.disposed) {
+        if (scope === 'always') this.handlerOf(record).applyAlways?.(record.target);
+        if (scope === 'session') this.grant(record, 'allow');
+      }
+    } finally {
+      this.showAllowed(record.requestId);
+      this.announce(record.requestId, () => this.lives.get(record.requestId)?.result);
+    }
+  }
+
+  /** Whether the request is open although its action ran: the outcome could not be stored, so this end of the request stores the allow. */
+  private storesRun(record: AccessRequestRecord): boolean {
+    if (record.state !== 'pending' || this.lives.get(record.requestId)?.ran !== true) return false;
+    this.allow(record, 'once', true);
+    this.prune(record.requestId);
     return true;
   }
 
@@ -523,6 +574,7 @@ export class SqliteAccessBroker implements AccessBroker {
 
   /** Ends the request denied: a decision of the user, or a refusal of the action (also of a read allowed before). */
   private deny(record: AccessRequestRecord, reason: AccessDenyReason, message: string | undefined): void {
+    if (this.storesRun(record)) return;
     const from = record.state === 'allowed' ? 'allowed' : 'pending';
     if (!this.finish(record, { state: 'denied', reason, ...(message === undefined ? {} : { message }) }, from)) return;
     this.resolveItem(record.requestId, 'denied');
@@ -543,19 +595,19 @@ export class SqliteAccessBroker implements AccessBroker {
 
   /**
    * The request leaves `pending` without a decision of the user: expiry, a removed target, a withdrawn action, the end of its session.
-   * When its time ran out, the session is told as of a decision; else the calls that wait get `answer`.
+   * The session is told as of a decision, and the calls that wait get `answer`. A session that ended the request by its own exit is told nothing.
    */
   private end(record: AccessRequestRecord, state: 'expired' | 'withdrawn', resolution: Resolution, answer?: unknown): void {
+    if (this.storesRun(record)) return;
     if (!this.finish(record, { state })) return;
     this.resolveItem(record.requestId, resolution);
     this.tellEnded(this.require(record.requestId));
-    if (state === 'expired' && resolution === 'expired') this.announce(record.requestId, () => this.expiredAnswer(record.requestId));
-    else if (answer !== undefined) this.closeCalls(record.requestId, answer);
-    else this.emit(record.requestId);
+    if (state === 'withdrawn' || resolution === 'expired') this.announce(record.requestId, () => answer ?? this.expiredAnswer(record.requestId));
+    else this.closeCalls(record.requestId, answer);
     this.prune(record.requestId);
   }
 
-  private finish(record: AccessRequestRecord, fields: { state: 'allowed' | 'denied' | 'expired' | 'withdrawn'; scope?: AccessScope; reason?: AccessDenyReason; message?: string }, from: 'pending' | 'allowed' = 'pending'): boolean {
+  private finish(record: AccessRequestRecord, fields: { state: 'allowed' | 'denied' | 'expired' | 'withdrawn'; scope?: AccessScope; performed?: boolean; reason?: AccessDenyReason; message?: string }, from: 'pending' | 'allowed' = 'pending'): boolean {
     const changed = this.store.finish(record.requestId, { ...fields, decidedAt: this.now().toISOString() }, from);
     if (!changed) return false;
     const live = this.lives.get(record.requestId);
@@ -572,7 +624,7 @@ export class SqliteAccessBroker implements AccessBroker {
     this.grantStore.add({ sessionId: record.sessionId, action: record.action, target: record.target, effect, requestId: record.requestId, createdAt: this.now().toISOString() });
   }
 
-  /** Tells the waiting calls, or announces the decision, or that the time ran out, to the session through the notice planner when no call waits. */
+  /** Tells the end of the request to the waiting calls, or to the session through the notice planner when no call waits. */
   private announce(requestId: string, answer: () => unknown): void {
     const live = this.live(requestId);
     if (live.calls.size > 0) {
@@ -581,16 +633,21 @@ export class SqliteAccessBroker implements AccessBroker {
       for (const settle of [...live.calls]) settle(value);
       return;
     }
+    // An allowed read that ends denied has told its allow already; this end is told anew, also after a restart.
+    if (this.require(requestId).delivery !== 'failed') this.store.setDelivery(requestId, 'none');
     this.emit(requestId);
-    const record = this.require(requestId);
+    this.notify(this.require(requestId));
+  }
+
+  /** Queues the notice of the end of a request, for its session's next idle or prompt. A closed session takes none. */
+  private notify(record: AccessRequestRecord): void {
+    const { requestId } = record;
     if (record.delivery === 'failed') return;
-    const expired = record.state === 'expired';
     this.options.delivery.enqueue({
       recordId: requestId,
       source: 'access',
       sessionId: record.sessionId,
-      noticeLine: expired ? accessExpiredNoticeLine(requestId) : accessNoticeLine(requestId),
-      contextLine: expired ? accessExpiredContextLine(requestId) : accessContextLine(requestId),
+      ...accessEndLines(record),
       onDelivered: (delivery: NoticeDeliveryKind) => {
         if (this.store.get(requestId)?.delivery === 'read') return;
         this.store.setDelivery(requestId, delivery);
@@ -685,7 +742,7 @@ export class SqliteAccessBroker implements AccessBroker {
   private live(requestId: string): Live {
     let live = this.lives.get(requestId);
     if (live === undefined) {
-      live = { calls: new Set(), watchers: new Set(), timer: undefined, deciding: false, acting: false, performing: undefined, result: undefined, readers: 0, itemClosed: undefined };
+      live = { calls: new Set(), watchers: new Set(), timer: undefined, deciding: false, acting: false, ran: false, performing: undefined, result: undefined, readers: 0, itemClosed: undefined };
       this.lives.set(requestId, live);
     }
     return live;

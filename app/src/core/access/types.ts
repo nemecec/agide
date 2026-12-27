@@ -94,7 +94,7 @@ export interface AccessRequestRecord {
   readonly reason?: AccessDenyReason;
   /** The user's text with a deny, at most `ACCESS_MESSAGE_MAX_CHARS` characters. */
   readonly message?: string;
-  /** The action ran after the allow. */
+  /** The action of an allow ran. In a pending request it has started, and its outcome is not stored. */
   readonly performed: boolean;
   readonly callState: AccessCallState;
   readonly delivery: AccessDelivery;
@@ -273,6 +273,23 @@ export const accessContextLine = (requestId: string): string => `Your access req
 /** The same lines for a request whose time ran out after its call ended. */
 export const accessExpiredNoticeLine = (requestId: string): string => `The time for access request ${requestId} ran out. Ask again if you still need it.`;
 export const accessExpiredContextLine = (requestId: string): string => `The time for your access request ${requestId} ran out. Ask again if you still need it.`;
+
+/** The same lines for a request that was withdrawn after its call ended. */
+export const accessWithdrawnNoticeLine = (requestId: string): string => `Access request ${requestId} was withdrawn. No decision follows.`;
+export const accessWithdrawnContextLine = (requestId: string): string => `Your access request ${requestId} was withdrawn. No decision follows.`;
+
+/** Every line that the app types about an access request; the scan of a transcript takes none of them for text of the user. */
+export const ACCESS_NOTICE_LINES: readonly ((requestId: string) => string)[] = [accessNoticeLine, accessExpiredNoticeLine, accessWithdrawnNoticeLine];
+
+/** The lines that tell the session of the end of its request. */
+export function accessEndLines({ requestId, state }: Pick<AccessRequestRecord, 'requestId' | 'state'>): { readonly noticeLine: string; readonly contextLine: string } {
+  if (state === 'expired') return { noticeLine: accessExpiredNoticeLine(requestId), contextLine: accessExpiredContextLine(requestId) };
+  if (state === 'withdrawn') return { noticeLine: accessWithdrawnNoticeLine(requestId), contextLine: accessWithdrawnContextLine(requestId) };
+  return { noticeLine: accessNoticeLine(requestId), contextLine: accessContextLine(requestId) };
+}
+
+/** What the user reads when the action of an allow ran and its outcome could not be stored. */
+export const accessUnstoredText = (reason: string): string => `The action ran, but the app could not store that: ${reason}. It does not run again, and any answer stores that it ran.`;
 
 export type AccessEvent =
   | { readonly type: 'access.request_changed'; readonly requestId: string; readonly state: AccessState; readonly callState: AccessCallState; readonly delivery: AccessDelivery }

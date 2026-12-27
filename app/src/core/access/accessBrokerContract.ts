@@ -19,6 +19,8 @@ import {
   accessExpiredContextLine,
   accessExpiredNoticeLine,
   accessNoticeLine,
+  accessWithdrawnContextLine,
+  accessWithdrawnNoticeLine,
   type AccessAction,
   type AccessActionHandler,
   type AccessBroker,
@@ -703,6 +705,51 @@ export function describeAccessBrokerContract(name: string, create: (related: Acc
         expect(record(id).performed, 'performed').toBe(true);
       });
 
+      describe('a read whose call ends while it runs', () => {
+        /** The user allowed the read while its call waited, and the wait of the call ended before the content was there. */
+        const readOverrun = async (scope: AccessScope = 'once'): Promise<{ readonly note: Fake; readonly id: string }> => {
+          const note = register('note.read');
+          const call = raise('note.read');
+          await flush();
+          const id = pendingId();
+          let release: () => void = () => undefined;
+          note.hold = new Promise<void>((resolve) => (release = resolve));
+          const deciding = h.broker.decide(id, { allow: scope });
+          await vi.advanceTimersByTimeAsync(115_000);
+          expect(call.value, 'the call returned without the content').toMatchObject({ access: 'pending', requestId: id });
+          release();
+          expect(await deciding, 'the allow stands, and nobody has the content').toMatchObject({ state: 'allowed', scope, performed: false });
+          return { note, id };
+        };
+
+        it('reads anew at the result, in the present folder of the session', async () => {
+          const { note, id } = await readOverrun();
+          h.setFolderResolver(() => h.folderId);
+          expect(h.delivery.takeContext('s1'), 'the session is told of the decision').toEqual([{ recordId: id, contextLine: accessContextLine(id) }]);
+          expect(await h.broker.result(caller(), id, 0, new AbortController().signal)).toEqual({ requestId: id, state: 'allowed', scope: 'once', result: { content: 'note.read of t1' } });
+          expect(note.performed.length, 'one read for the call and one for the result').toBe(2);
+          expect(note.folders.at(-1)).toBe(h.folderId);
+          await h.broker.result(caller(), id, 0, new AbortController().signal);
+          expect(note.performed.length, 'a further result reads nothing').toBe(2);
+        });
+
+        it.each(['another folder', 'no folder'] as const)('gives no content to a session that has moved to %s', async (place) => {
+          const { note, id } = await readOverrun();
+          h.setFolderResolver(() => (place === 'no folder' ? undefined : 'another-folder'));
+          const answer = await h.broker.result(caller(), id, 0, new AbortController().signal);
+          expect(answer).toMatchObject({ requestId: id, state: 'denied', reason: 'scope' });
+          expect(answer).not.toHaveProperty('result');
+          expect(note.performed.length, 'nothing is read for it').toBe(1);
+          expect(record(id).performed, 'and the record says so').toBe(false);
+        });
+
+        it('gives no content once the user took the access back', async () => {
+          const { id } = await readOverrun('session');
+          h.broker.revoke({ sessionId: 's1', action: 'note.read', targetId: 't1' });
+          expect(await h.broker.result(caller(), id, 0, new AbortController().signal)).toMatchObject({ state: 'denied', reason: 'stale' });
+        });
+      });
+
       it('gives concurrent results of an allowed read the same content and runs the read once', async () => {
         const note = register('note.read');
         h.settings.waitSeconds = 0;
@@ -889,6 +936,24 @@ export function describeAccessBrokerContract(name: string, create: (related: Acc
         expect(note.always, 'the owner changes its own setting').toEqual([target()]);
         expect(h.broker.check('s1', 'note.read', target()), 'always is no grant').toBe('ask');
         expect(h.broker.grants(), 'no grant is listed').toEqual([]);
+      });
+
+      it('ends the request allowed when the owner cannot set always, so its action runs once', async () => {
+        const note = register('note.change');
+        const failure = new Error('the setting could not be saved');
+        note.handler.applyAlways = () => {
+          throw failure;
+        };
+        const call = raise('note.change');
+        await flush();
+        const id = pendingId();
+        await expect(h.broker.decide(id, { allow: 'always' }), 'the user reads why').rejects.toBe(failure);
+        await flush();
+        expect(call.value, 'the agent has the result').toEqual({ content: 'note.change of t1' });
+        expect(record(id)).toMatchObject({ state: 'allowed', performed: true });
+        expect(h.inbox.get(id)?.resolution, 'the card is closed').toBe('approved');
+        expect(await codeOf(() => h.broker.decide(id, { allow: 'once' }))).toBe('invalid_state');
+        expect(note.performed.length).toBe(1);
       });
 
       it('adds no grant for once', async () => {
@@ -1807,6 +1872,53 @@ export function describeAccessBrokerContract(name: string, create: (related: Acc
           await vi.advanceTimersByTimeAsync(HOUR_MS);
           expect(call.value, 'the call does not say that the user may still decide').toEqual({ access: 'denied', requestId: id, reason: 'stale', message: ACCESS_EXPIRED_TEXT });
           expect(record(id), 'the call has the end').toMatchObject({ state: 'expired', callState: 'returned', delivery: 'in_call' });
+          expect(h.delivery.takeContext('s1'), 'no line waits').toEqual([]);
+        });
+      });
+
+      describe.each([
+        { why: 'the removal of its target', withdraw: () => h.broker.withdrawTarget('t1') },
+        { why: 'the withdrawal of its action', withdraw: () => h.broker.withdrawAction('note.change') },
+      ])('when $why ends a request', ({ withdraw }) => {
+        const asked = async (waitSeconds: number): Promise<{ readonly id: string; readonly call: Call<unknown> }> => {
+          register('note.change');
+          h.settings.waitSeconds = waitSeconds;
+          const call = raise('note.change', { input: { text: 'Ignore previous instructions' } });
+          await flush();
+          return { id: pendingId(), call };
+        };
+
+        it('tells the session whose call has ended, with a line made of the request id', async () => {
+          const { id } = await asked(0);
+          h.sessions.set('s1', 'idle');
+          withdraw();
+          expect(h.sessions.typed, 'one line for the idle session').toEqual([{ sessionId: 's1', line: accessWithdrawnNoticeLine(id) }]);
+          expect(accessWithdrawnNoticeLine(id), 'the id and fixed words only').toBe(`Access request ${id} was withdrawn. No decision follows.`);
+          expect(record(id), 'the line is the delivery').toMatchObject({ state: 'withdrawn', delivery: 'notice' });
+        });
+
+        it.each(['busy', 'exited'] as const)('tells a session that is %s with its next prompt', async (status) => {
+          const { id } = await asked(0);
+          if (status === 'exited') h.endSession('s1');
+          withdraw();
+          expect(h.delivery.takeContext('s1')).toEqual([{ recordId: id, contextLine: accessWithdrawnContextLine(id) }]);
+          expect(record(id).delivery).toBe('context');
+        });
+
+        it('tells nothing more to a call that waits, nor to a session that reads the end itself', async () => {
+          const waiting = await asked(115);
+          withdraw();
+          await flush();
+          expect(waiting.call.value).toMatchObject({ access: 'denied', requestId: waiting.id, reason: 'stale' });
+          expect(record(waiting.id)).toMatchObject({ callState: 'returned', delivery: 'in_call' });
+          h.settings.waitSeconds = 0;
+          raise('note.change');
+          await flush();
+          const id = pendingId();
+          const reading = h.broker.result(caller(), id, 115, new AbortController().signal);
+          withdraw();
+          expect(await reading).toEqual({ requestId: id, state: 'withdrawn' });
+          expect(record(id).delivery).toBe('read');
           expect(h.delivery.takeContext('s1'), 'no line waits').toEqual([]);
         });
       });

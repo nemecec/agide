@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
-import { CALL_ENDED_HINT, CALL_WAITS_HINT, READ_ONLY_WRITE_HINT, SESSION_ENDED_TEXT, TARGET_MOVED_TEXT } from '../../../core/access/accessCard';
+import { CALL_ENDED_HINT, CALL_WAITS_HINT, OUTCOME_UNKNOWN_HINT, READ_ONLY_WRITE_HINT, SESSION_ENDED_TEXT, TARGET_MOVED_TEXT } from '../../../core/access/accessCard';
 import { ACCESS_ITEM_ORIGIN, type AccessDetail, type AccessRequestRecord } from '../../../core/access/types';
 import type { ItemRow } from '../../../core/inbox/viewTypes';
 import { click, setValue } from '../../testing/dom';
@@ -126,6 +126,28 @@ describe('AccessRequestActions', () => {
     expect(byId('access-call')?.textContent, 'the agent is told later').toBe(CALL_ENDED_HINT);
     await act(async () => fake.emit({ type: 'session.status_changed', session: { id: 's1', status: 'idle' } as never, previous: 'exited' }));
     expect(byId('access-allow-session'), 'the session runs again').not.toBeNull();
+  });
+
+  it('says that the outcome is unknown when an earlier allow started the action, and says it for no other request', async () => {
+    await mount(record({ performed: true }), { targetTitle: 'Plan' });
+    expect(byId('access-outcome-unknown')?.textContent).toBe(OUTCOME_UNKNOWN_HINT);
+    expect(byId('access-allow-once'), 'the user can answer').not.toBeNull();
+    await rendered?.unmount();
+    await mount(record(), { targetTitle: 'Plan' });
+    expect(byId('access-outcome-unknown')).toBeNull();
+  });
+
+  it('does not call the allow that runs an earlier one', async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await mount(record(), { targetTitle: 'Plan' }, { decide: () => held.then(() => ({ ok: false, error: { code: 'failed', message: 'The action ran' } })) });
+    fake.respond('access_request_get', { record: record({ performed: true, callState: 'returned' }), detail: { targetTitle: 'Plan' } });
+    await click(byId('access-allow-once')!);
+    await act(async () => fake.emit({ type: 'access.request_changed', requestId: 'r1', state: 'pending', callState: 'returned', delivery: 'none' }));
+    expect(byId('access-call')?.textContent, 'the card has read the request again').toBe(CALL_ENDED_HINT);
+    expect(byId('access-outcome-unknown')).toBeNull();
+    await act(async () => release());
+    expect(byId('access-outcome-unknown'), 'the outcome was not stored').not.toBeNull();
   });
 
   it('shows only the offered scopes and says when a write goes into a read-only mount', async () => {

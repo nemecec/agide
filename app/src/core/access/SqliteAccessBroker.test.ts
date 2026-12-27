@@ -3,13 +3,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InMemoryNoticeDelivery, ScriptedDeliverySessions } from '../inbox/delivery/index';
+import { SessionNoticePlanner } from '../inbox/delivery/SessionNoticePlanner';
 import { SqliteInboxService } from '../inbox/SqliteInboxService';
 import { migrate, openStore, type Database } from '../store/index';
 import { SqliteTreeService } from '../tree/SqliteTreeService';
 import { describeAccessBrokerContract } from './accessBrokerContract';
 import { ACCESS_MODULE, accessMigrations } from './accessMigrations';
 import { SqliteAccessBroker } from './SqliteAccessBroker';
-import { accessExpiredContextLine, AccessRefusal, type AccessAction, type AccessActionHandler, type AccessRelation, type AccessRequestRecord, type AccessTarget } from './types';
+import { accessContextLine, accessExpiredContextLine, accessNoticeLine, accessWithdrawnContextLine, AccessError, AccessRefusal, type AccessAction, type AccessActionHandler, type AccessRelation, type AccessRequestRecord, type AccessTarget } from './types';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -180,6 +181,117 @@ describe('SqliteAccessBroker over a database file', () => {
     expect(later.get(id)?.state, 'a request past its time expires at start').toBe('expired');
     expect(inbox.get(id)?.resolution, 'its item expired').toBe('expired');
     expect(delivery.takeContext('s1'), 'the session is told with its next prompt').toEqual([{ recordId: id, contextLine: accessExpiredContextLine(id) }]);
+  });
+
+  describe('a notice that no session took before the app ended', () => {
+    /** Starts of the app over one database: each has a planner of its own, as the app has. */
+    const app = () => {
+      const file = databaseFile();
+      let clock = new Date('2026-12-01T10:00:00.000Z');
+      const start = () => {
+        const db = file.open();
+        const tree = new SqliteTreeService(db);
+        const inbox = new SqliteInboxService(db, tree);
+        const sessions = new ScriptedDeliverySessions();
+        const delivery = new SessionNoticePlanner(sessions);
+        let exited = false;
+        const broker = new SqliteAccessBroker({ db, inbox, delivery, settings: () => ({ waitSeconds: 0, requestHours: 1 }), sessionTitle: () => 'S', isLive: () => !exited, now: () => clock });
+        const change = owner('note.change');
+        broker.register(change.handler);
+        broker.register(owner('note.read').handler);
+        cleanups.push(() => broker.dispose());
+        const quit = (): void => {
+          broker.dispose();
+          db.close();
+        };
+        const exit = (): void => {
+          exited = true;
+          broker.sessionEnded('s1');
+        };
+        return { tree, inbox, sessions, delivery, broker, change, quit, exit };
+      };
+      const first = start();
+      const folder = first.tree.createFolder({ titleSource: 'user', title: 'P' });
+      const leaf = first.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+      const ask = async (action: AccessAction): Promise<string> =>
+        ((await first.broker.request(mcp('s1', folder.id), action, { kind: 'note', id: 'n1', nodeId: leaf.id }, {}, never())) as { requestId: string }).requestId;
+      const read = (id: string, on: ReturnType<typeof start>) => on.broker.result(mcp('s1', folder.id), id, 0, never());
+      return { first, start, ask, read, passTime: () => void (clock = new Date('2026-12-01T11:00:00.000Z')) };
+    };
+
+    it.each<{ name: string; action: AccessAction; line(id: string): string; end(id: string, a: ReturnType<typeof app>): unknown }>([
+      { name: 'an allow', action: 'note.change', line: accessContextLine, end: (id, a) => a.first.broker.decide(id, { allow: 'once' }) },
+      { name: 'a deny', action: 'note.change', line: accessContextLine, end: (id, a) => a.first.broker.decide(id, { deny: true }) },
+      { name: 'an expiry', action: 'note.change', line: accessExpiredContextLine, end: (_id, a) => (a.passTime(), a.first.broker.openRequestId('s1', 'note.change', 'n1')) },
+      { name: 'a withdrawal', action: 'note.change', line: accessWithdrawnContextLine, end: (_id, a) => a.first.broker.withdrawTarget('n1') },
+      {
+        name: 'an access taken back after the session heard of the allow',
+        action: 'note.read',
+        line: accessContextLine,
+        end: async (id, a) => {
+          await a.first.broker.decide(id, { allow: 'once' });
+          expect(a.first.delivery.takeContext('s1'), 'the session heard of the allow').toHaveLength(1);
+          a.first.broker.invalidateReads('n1');
+        },
+      },
+    ])('gives the session $name with its next prompt, once', async ({ action, line, end }) => {
+      const a = app();
+      const id = await a.ask(action);
+      await end(id, a);
+      expect(a.first.broker.get(id)?.delivery, 'no session took it').toBe('none');
+      a.first.quit();
+      const second = a.start();
+      expect(second.delivery.takeContext('s1')).toEqual([{ recordId: id, contextLine: line(id) }]);
+      expect(second.broker.get(id)?.delivery).toBe('context');
+      second.quit();
+      expect(a.start().delivery.takeContext('s1'), 'the next start brings nothing').toEqual([]);
+    });
+
+    it('types the line once the session runs again and is idle, and the agent reads the decision', async () => {
+      const a = app();
+      const id = await a.ask('note.read');
+      await a.first.broker.decide(id, { allow: 'once' });
+      a.first.quit();
+      const second = a.start();
+      expect(second.sessions.typed, 'the session has no process at the start').toEqual([]);
+      second.sessions.set('s1', 'idle');
+      second.delivery.flush('s1');
+      expect(second.sessions.typed).toEqual([{ sessionId: 's1', line: accessNoticeLine(id) }]);
+      expect(second.broker.get(id)?.delivery).toBe('notice');
+      expect(await a.read(id, second), 'the allow holds after the restart').toMatchObject({ state: 'allowed', result: { done: id } });
+    });
+
+    it.each<{ name: string; action: AccessAction; delivery: string; end(id: string, a: ReturnType<typeof app>): unknown }>([
+      { name: 'read the decision itself', action: 'note.change', delivery: 'read', end: async (id, a) => (await a.first.broker.decide(id, { allow: 'once' }), a.read(id, a.first)) },
+      { name: 'ended the request by its own exit', action: 'note.read', delivery: 'none', end: (_id, a) => a.first.exit() },
+      { name: 'was closed after the decision', action: 'note.change', delivery: 'failed', end: async (id, a) => (await a.first.broker.decide(id, { deny: true }), a.first.broker.sessionClosed('s1')) },
+      { name: 'was closed after the withdrawal', action: 'note.change', delivery: 'failed', end: (_id, a) => (a.first.broker.withdrawTarget('n1'), a.first.broker.sessionClosed('s1')) },
+      { name: 'was closed before the withdrawal', action: 'note.change', delivery: 'failed', end: (_id, a) => (a.first.broker.sessionClosed('s1'), a.first.broker.withdrawTarget('n1')) },
+    ])('tells nothing to a session that $name', async ({ action, delivery, end }) => {
+      const a = app();
+      const id = await a.ask(action);
+      await end(id, a);
+      expect(a.first.broker.get(id)?.delivery).toBe(delivery);
+      a.first.quit();
+      expect(a.start().delivery.queuedFor('s1')).toEqual([]);
+    });
+
+    it('keeps the mark of an action that the end of the app cut off, so the card can say that the outcome is unknown', async () => {
+      const a = app();
+      const id = await a.ask('note.change');
+      a.first.change.hold = new Promise<void>(() => undefined);
+      void a.first.broker.decide(id, { allow: 'once' });
+      await flush();
+      expect(a.first.change.performed, 'the action started').toHaveLength(1);
+      a.first.quit();
+      const second = a.start();
+      expect(second.broker.get(id)).toMatchObject({ state: 'pending', performed: true });
+      expect(second.delivery.queuedFor('s1'), 'the session hears nothing before the user answers').toEqual([]);
+      second.change.failWith = new AccessError('refused', 'the target changed');
+      await expect(second.broker.decide(id, { allow: 'once' })).rejects.toBe(second.change.failWith);
+      expect(second.broker.get(id), 'a second run that is refused tells nothing about the first one').toMatchObject({ state: 'pending', performed: true });
+      expect(await second.broker.decide(id, { deny: true })).toMatchObject({ state: 'denied', reason: 'user' });
+    });
   });
 
   it('expires a request on its next use when its time passed while no timer ran', async () => {
@@ -585,6 +697,25 @@ describe('SqliteAccessBroker over a database file', () => {
     await denied;
     await expect(w.broker.decide(deniedId, { allow: 'once' }), 'a second decision is refused').rejects.toMatchObject({ code: 'invalid_state' });
     expect(w.broker.heldInMemory(), 'nothing is held after a denial, nor after a second decision').toBe(0);
+  });
+
+  it('holds no content of a read whose call ended while it ran', async () => {
+    const w = world(databaseFile().open());
+    const folder = w.tree.createFolder({ titleSource: 'user', title: 'P' });
+    const leaf = w.tree.createLeaf({ titleSource: 'user', title: 'Note', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    const read = owner('note.read');
+    let release: () => void = () => undefined;
+    read.hold = new Promise<void>((resolve) => (release = resolve));
+    w.broker.register(read.handler);
+    const client = new AbortController();
+    const call = w.broker.request(mcp('s1', folder.id), 'note.read', { kind: 'note', id: 'n1', nodeId: leaf.id }, {}, client.signal) as Promise<{ requestId: string }>;
+    await flush();
+    const deciding = w.broker.decide(w.inbox.list({ kinds: ['approval'] })[0]?.id ?? '', { allow: 'once' });
+    client.abort();
+    const { requestId } = await call;
+    release();
+    expect(await deciding).toMatchObject({ requestId, state: 'allowed', performed: false });
+    expect(w.broker.heldInMemory()).toBe(0);
   });
 
   it('holds nothing in memory for the requests of a withdrawn action, and the withdrawal survives a restart', async () => {

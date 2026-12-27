@@ -54,10 +54,12 @@ function asked(storage: 'memory' | 'sqlite', action: AccessAction) {
   const ended = vi.fn();
   const unregister = broker.register({ action, offered: () => ['once', 'session', 'always'], detail: () => detail.promise, perform, applyAlways, ended });
   const client = new AbortController();
-  const call = broker.request({ kind: 'mcp', sessionId: 'session', folderId: folder.id }, action, { kind: 'note', id: 'note', nodeId: leaf.id }, {}, client.signal);
+  const agent = { kind: 'mcp', sessionId: 'session', folderId: folder.id } as const;
+  const target = { kind: 'note', id: 'note', nodeId: leaf.id } as const;
+  const call = broker.request(agent, action, target, {}, client.signal);
   const id = inbox.list({ kinds: ['approval'] })[0]!.id;
   return {
-    broker, inbox, id, call, notices, perform, applyAlways, ended, work, closeDb, unregister,
+    broker, inbox, agent, target, id, call, notices, perform, applyAlways, ended, work, closeDb, unregister,
     leaveCall: () => client.abort(),
     showCard: () => detail.resolve({ targetTitle: 'Note', digest: 'displayed' }),
     exitSession: () => {
@@ -181,34 +183,114 @@ describe.each(['memory', 'sqlite'] as const)('a request whose time passes while 
     expect(w.notices, 'one notice of the end').toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ recordId: w.id, contextLine: accessExpiredContextLine(w.id) }));
   });
 
-  it.each(['before', 'after'] as const)('expires when the outcome of its action could not be kept %s its time', async (when) => {
-    const failure = new Error('the store is full');
-    const stored = vi.spyOn(AccessRequestStore.prototype, 'setPerformed').mockImplementation(() => {
-      throw failure;
-    });
-    cleanups.push(() => stored.mockRestore());
-    const w = decided(storage, 'note.change', 'always');
-    w.applyAlways.mockImplementation(() => {
-      throw failure;
-    });
-    w.showCard();
-    await vi.waitFor(() => expect(w.perform).toHaveBeenCalledTimes(1));
-    if (when === 'after') vi.advanceTimersByTime(HOUR_MS);
-    w.work.resolve('applied');
-    await expect(w.deciding).rejects.toBe(failure);
-    await vi.advanceTimersByTimeAsync(when === 'after' ? 0 : HOUR_MS);
-    expect(w.broker.get(w.id)?.state).toBe('expired');
-    expect(w.inbox.get(w.id)?.resolution, 'its card ends').toBe('expired');
-    await expect(w.call).resolves.toMatchObject(TIME_OVER);
-    expect(w.ended, 'the owner hears of one end').toHaveBeenCalledTimes(1);
-  });
-
   it('takes no decision, and a deny leaves no quiet deny', async () => {
     const w = asked(storage, 'note.read');
     vi.setSystemTime(new Date(Date.now() + HOUR_MS));
     await expect(w.broker.decide(w.id, { deny: true })).rejects.toMatchObject({ code: 'invalid_state' });
     expect(w.broker.get(w.id)?.state).toBe('expired');
     expect(w.broker.grants()).toEqual([]);
+  });
+});
+
+describe('a decision that the store refuses', () => {
+  const full = new Error('the store is full');
+  /** The next write of this kind fails, and the ones after it do not. */
+  const refuseNext = (write: 'setPerformed' | 'finish'): void => {
+    const refused = vi.spyOn(AccessRequestStore.prototype, write).mockImplementationOnce(() => {
+      throw full;
+    });
+    cleanups.push(() => refused.mockRestore());
+  };
+
+  it('runs no action when the store takes no write before it, and a later allow runs it once', async () => {
+    refuseNext('setPerformed');
+    const w = decided('sqlite', 'note.change', 'once');
+    w.showCard();
+    await expect(w.deciding).rejects.toBe(full);
+    expect(w.perform).not.toHaveBeenCalled();
+    expect(w.broker.get(w.id)).toMatchObject({ state: 'pending', performed: false });
+    w.work.resolve('applied');
+    expect(await w.broker.decide(w.id, { allow: 'once' })).toMatchObject({ state: 'allowed', performed: true });
+    expect(w.perform).toHaveBeenCalledTimes(1);
+    expect(await w.call).toBe('applied');
+  });
+
+  /** The action of an allow ran, and the store did not take the end of the request. */
+  const unstored = async () => {
+    const w = decided('sqlite', 'note.change', 'always');
+    w.showCard();
+    await vi.waitFor(() => expect(w.perform).toHaveBeenCalledTimes(1));
+    const heard = vi.fn();
+    w.broker.subscribe(heard);
+    refuseNext('finish');
+    w.work.resolve('applied');
+    await expect(w.deciding, 'the card says that the action ran').rejects.toMatchObject({ code: 'invalid_state', message: expect.stringContaining('The action ran, but the app could not store that: the store is full.') as string });
+    expect(w.broker.get(w.id), 'the request is open, with its action marked').toMatchObject({ state: 'pending', performed: true });
+    expect(heard, 'the card reads the request again').toHaveBeenLastCalledWith(expect.objectContaining({ state: 'pending', performed: true }));
+    return w;
+  };
+
+  it.each<{ name: string; scope: AccessScope; end(w: Decided): unknown }>([
+    { name: 'a second allow, against the target that the action changed', scope: 'always', end: (w) => w.broker.decide(w.id, { allow: 'always' }, { digest: 'changed' }) },
+    { name: 'a deny', scope: 'once', end: (w) => w.broker.decide(w.id, { deny: true }) },
+    { name: 'a dismissal of the card', scope: 'once', end: (w) => w.inbox.resolve(w.id, 'dismissed') },
+    { name: 'its expiry', scope: 'once', end: () => vi.advanceTimersByTimeAsync(HOUR_MS) },
+    { name: 'the removal of its target', scope: 'once', end: (w) => w.broker.withdrawTarget('note') },
+  ])('stores with $name that the action ran, and does not run it again', async ({ scope, end }) => {
+    const w = await unstored();
+    await end(w);
+    expect(w.broker.get(w.id)).toMatchObject({ state: 'allowed', scope, performed: true });
+    expect(w.perform).toHaveBeenCalledTimes(1);
+    expect(w.applyAlways).toHaveBeenCalledTimes(scope === 'always' ? 1 : 0);
+    expect(w.ended, 'the owner drops nothing').not.toHaveBeenCalled();
+    expect(w.inbox.get(w.id)?.resolution).toBe('approved');
+    expect(await w.call, 'the agent gets the result').toBe('applied');
+  });
+
+  it('stores it at once when the time of the request passed while the action ran', async () => {
+    const w = decided('sqlite', 'note.change', 'once');
+    w.showCard();
+    await vi.waitFor(() => expect(w.perform).toHaveBeenCalledTimes(1));
+    vi.advanceTimersByTime(HOUR_MS);
+    refuseNext('finish');
+    w.work.resolve('applied');
+    await expect(w.deciding).rejects.toMatchObject({ code: 'invalid_state' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.broker.get(w.id)).toMatchObject({ state: 'allowed', performed: true });
+    expect(await w.call).toBe('applied');
+  });
+
+  it('gives the agent the result when it asks before the user answers again', async () => {
+    const w = await unstored();
+    expect(await w.broker.result(w.agent, w.id, 0, new AbortController().signal)).toEqual({ requestId: w.id, state: 'allowed', scope: 'once', result: 'applied' });
+    expect(w.inbox.get(w.id)?.resolution, 'the card is closed').toBe('approved');
+    expect(w.perform).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens a request of its own for a later change, which no answer to the first one applies', async () => {
+    const w = await unstored();
+    void w.broker.request(w.agent, 'note.change', w.target, { proposalId: 'second' }, new AbortController().signal);
+    expect(w.broker.get(w.id), 'the first one is stored').toMatchObject({ state: 'allowed', performed: true });
+    const second = w.broker.openRequestId('session', 'note.change', 'note') ?? '';
+    expect(second).not.toBe(w.id);
+    expect(await w.call, 'the first call has its result').toBe('applied');
+    expect(await w.broker.decide(second, { allow: 'once' })).toMatchObject({ state: 'allowed', performed: true });
+    expect(w.perform, 'the second change runs with its own allow').toHaveBeenCalledTimes(2);
+  });
+
+  it('gives the content of a read to the agent although the store refused the first allow and the call has ended since', async () => {
+    const w = decided('sqlite', 'note.read', 'once');
+    w.showCard();
+    await vi.waitFor(() => expect(w.perform).toHaveBeenCalledTimes(1));
+    refuseNext('finish');
+    w.work.resolve('content');
+    await expect(w.deciding).rejects.toBe(full);
+    expect(w.broker.get(w.id), 'nobody has the content').toMatchObject({ state: 'pending', performed: false });
+    w.leaveCall();
+    expect(await w.call).toMatchObject({ access: 'pending' });
+    expect(await w.broker.decide(w.id, { allow: 'once' })).toMatchObject({ state: 'allowed', performed: false });
+    expect(await w.broker.result(w.agent, w.id, 0, new AbortController().signal)).toMatchObject({ state: 'allowed', result: 'content' });
+    expect(w.broker.get(w.id)?.performed).toBe(true);
   });
 });
 

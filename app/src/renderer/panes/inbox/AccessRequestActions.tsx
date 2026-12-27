@@ -9,6 +9,7 @@ import {
   expectedOf,
   isReadOnlyWrite,
   openLabel,
+  OUTCOME_UNKNOWN_HINT,
   READ_ONLY_WRITE_HINT,
   REMOVAL_COPY_HINT,
   SESSION_ENDED_TEXT,
@@ -210,6 +211,7 @@ function AccessCard({ requestId, sessionId, linkNodeId }: { readonly requestId: 
           ))}
         </pre>
       )}
+      {record.performed && !busy && <Hint data-testid="access-outcome-unknown">{OUTCOME_UNKNOWN_HINT}</Hint>}
       {isReadOnlyWrite(record) && <Hint data-testid="access-read-only">{READ_ONLY_WRITE_HINT}</Hint>}
       <Hint data-testid="access-call">{callHint(record)}</Hint>
       {failure !== undefined && (

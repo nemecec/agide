@@ -61,6 +61,8 @@ function toRecord(row: Row): AccessRequestRecord {
 export interface Outcome {
   readonly state: Exclude<AccessState, 'pending'>;
   readonly scope?: AccessScope;
+  /** Whether the action ran; without it the row keeps what it holds. */
+  readonly performed?: boolean;
   readonly reason?: AccessDenyReason;
   readonly message?: string;
   readonly decidedAt: string;
@@ -129,11 +131,11 @@ export class AccessRequestStore {
     return (this.db.prepare("SELECT * FROM access_requests WHERE state = 'allowed' AND performed = 0 AND action IN ('note.read', 'mount.read')").all() as unknown as Row[]).map(toRecord);
   }
 
-  /** Decided and expired requests of the session that it has not heard of: their notices wait in the planner. */
-  undelivered(sessionId: SessionId): AccessRequestRecord[] {
+  /** Ended requests, of one session or of all, that no session has heard of: their notices wait in the planner, or their session ended them itself. */
+  undelivered(sessionId?: SessionId): AccessRequestRecord[] {
     const rows = this.db
-      .prepare("SELECT * FROM access_requests WHERE session_id = ? AND state IN ('allowed', 'denied', 'expired') AND delivery = 'none' ORDER BY created_at")
-      .all(sessionId) as unknown as Row[];
+      .prepare("SELECT * FROM access_requests WHERE state <> 'pending' AND delivery = 'none' AND (?1 IS NULL OR session_id = ?1) ORDER BY decided_at")
+      .all(sessionId ?? null) as unknown as Row[];
     return rows.map(toRecord);
   }
 
@@ -144,8 +146,8 @@ export class AccessRequestStore {
   finish(requestId: string, outcome: Outcome, from: 'pending' | 'allowed' = 'pending'): boolean {
     const message = outcome.message === undefined ? null : [...outcome.message].slice(0, ACCESS_MESSAGE_MAX_CHARS).join('');
     const result = this.db
-      .prepare("UPDATE access_requests SET state = ?, scope = ?, reason = ?, message = ?, decided_at = ? WHERE item_id = ? AND state = ? AND (state = 'pending' OR performed = 0)")
-      .run(outcome.state, outcome.scope ?? null, outcome.reason ?? null, message, outcome.decidedAt, requestId, from);
+      .prepare("UPDATE access_requests SET state = ?, scope = ?, performed = ifnull(?, performed), reason = ?, message = ?, decided_at = ? WHERE item_id = ? AND state = ? AND (state = 'pending' OR performed = 0)")
+      .run(outcome.state, outcome.scope ?? null, outcome.performed === undefined ? null : Number(outcome.performed), outcome.reason ?? null, message, outcome.decidedAt, requestId, from);
     return Number(result.changes) > 0;
   }
 
@@ -157,7 +159,7 @@ export class AccessRequestStore {
     this.db.prepare('UPDATE access_requests SET delivery = ? WHERE item_id = ?').run(delivery, requestId);
   }
 
-  setPerformed(requestId: string): void {
-    this.db.prepare('UPDATE access_requests SET performed = 1 WHERE item_id = ?').run(requestId);
+  setPerformed(requestId: string, performed: boolean): void {
+    this.db.prepare('UPDATE access_requests SET performed = ? WHERE item_id = ?').run(performed ? 1 : 0, requestId);
   }
 }

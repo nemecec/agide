@@ -1,4 +1,4 @@
-import { accessNoticeLine } from '../access/types';
+import { ACCESS_NOTICE_LINES } from '../access/types';
 import { endLines, holdEndLines, MESSAGE_LINES, offerLines, yieldLines } from '../coord/types';
 import { askNoticeLine } from '../inbox/askTypes';
 import type { Label, RefScanEvidence, Relation } from '../import/types';
@@ -19,7 +19,7 @@ export interface ScanContext {
 type Obj = Record<string, unknown>;
 const object = (value: unknown): value is Obj => !!value && typeof value === 'object' && !Array.isArray(value);
 const marker = '<id>';
-const notices = [...[offerLines, endLines, yieldLines, holdEndLines].map(template => template(marker).noticeLine), askNoticeLine(marker), accessNoticeLine(marker)]
+const notices = [...[offerLines, endLines, yieldLines, holdEndLines].map(template => template(marker).noticeLine), askNoticeLine(marker), ...ACCESS_NOTICE_LINES.map(line => line(marker))]
   .map(line => line.split(marker) as [string, string]);
 
 /** True when a line of `text` is a line that the app types into sessions, whatever its id holds, so an id that an agent chose cannot hide it. */
