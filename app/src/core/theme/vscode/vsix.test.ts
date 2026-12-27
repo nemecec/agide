@@ -44,7 +44,7 @@ it('offers no theme whose path leaves the extension, even when the archive holds
     { name: 'extension/package.json', data: manifest([{ label: 'Outside', path: '../outside.json' }]) },
     { name: 'extension/../outside.json', data: '{"colors":{}}' },
   ]);
-  expect(readVsix(bytes).themes, 'the themes').toEqual([]);
+  expect(() => readVsix(bytes), 'the package with an escaping entry is refused').toThrow(ZipError);
 });
 
 it('opens at most forty of the themes that a package lists', () => {

@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { crc32, inflateRawSync } from 'node:zlib';
 
 export const MAX_ARCHIVE_BYTES = 64 * 1024 * 1024;
@@ -61,22 +62,32 @@ export class ZipReader {
     const searchFrom = Math.max(0, bytes.length - 22 - 0xffff);
     let end = -1;
     for (let at = bytes.length - 22; at >= searchFrom; at--) {
-      if (bytes.readUInt32LE(at) === 0x06054b50) {
+      if (bytes.readUInt32LE(at) === 0x06054b50 && at + 22 + bytes.readUInt16LE(at + 20) === bytes.length) {
         end = at;
         break;
       }
     }
     if (end < 0) throw new ZipError('the file is not a zip archive');
     const count = bytes.readUInt16LE(end + 10);
+    if (bytes.readUInt16LE(end + 4) !== 0 || bytes.readUInt16LE(end + 6) !== 0 || bytes.readUInt16LE(end + 8) !== count) throw new ZipError('split archives are not read');
     const size = bytes.readUInt32LE(end + 12);
     let at = bytes.readUInt32LE(end + 16);
     if (count === 0xffff || size === 0xffffffff || at === 0xffffffff) throw new ZipError('zip64 archives are not read');
     if (count > MAX_ENTRIES) throw new ZipError('the archive has too many entries');
+    const directoryEnd = at + size;
+    if (directoryEnd > end) throw new ZipError('the central directory size does not match');
     for (let index = 0; index < count; index++) {
-      if (at + 46 > bytes.length || bytes.readUInt32LE(at) !== 0x02014b50) throw new ZipError('the central directory is damaged');
+      if (at + 46 > directoryEnd || bytes.readUInt32LE(at) !== 0x02014b50) throw new ZipError('the central directory is damaged');
       const flags = bytes.readUInt16LE(at + 8);
       const nameLength = bytes.readUInt16LE(at + 28);
-      const name = bytes.toString('utf8', at + 46, at + 46 + nameLength);
+      const next = at + 46 + nameLength + bytes.readUInt16LE(at + 30) + bytes.readUInt16LE(at + 32);
+      if (next > directoryEnd) throw new ZipError('the central directory is cut short');
+      const nameBytes = bytes.subarray(at + 46, at + 46 + nameLength);
+      // Old tools write names in the code page of their system. One character per byte keeps such names apart.
+      const name = nameBytes.toString(isUtf8(nameBytes) ? 'utf8' : 'latin1');
+      if (!name || name.startsWith('/') || /^[a-z]:/i.test(name) || name.includes('\\') || name.includes('\0') || name.split('/').includes('..')) throw new ZipError('the archive has an unsafe entry name');
+      if (this.entries.has(name)) throw new ZipError('the archive has duplicate entry names');
+      if (bytes.readUInt16LE(at + 34) !== 0) throw new ZipError('split archives are not read');
       const entry: Entry = {
         name,
         method: bytes.readUInt16LE(at + 10),
@@ -89,7 +100,8 @@ export class ZipReader {
       if ((flags & 1) !== 0) throw new ZipError(`entry ${name} is encrypted`);
       if (entry.method !== 0 && entry.method !== 8) throw new ZipError(`entry ${name} uses a compression method the importer does not read`);
       this.entries.set(name, entry);
-      at += 46 + nameLength + bytes.readUInt16LE(at + 30) + bytes.readUInt16LE(at + 32);
+      at = next;
     }
+    if (at !== directoryEnd) throw new ZipError('the central directory entry count does not match');
   }
 }
