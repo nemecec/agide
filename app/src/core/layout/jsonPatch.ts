@@ -1,13 +1,17 @@
 import { z } from 'zod';
+import { isNestedDeeper, NESTED_TOO_DEEP } from '../blocks/layout';
 
 /** JSON Patch (RFC 6902) over plain JSON values, the form in which an agent edits a layout. */
 
 const pointer = z.string().regex(/^(\/[^/]*)*$/, 'a JSON Pointer such as /instances/main/config/emptyText');
 
+/** The depth is checked first, since the schema of a JSON value calls itself at each level; a pipe ends at its first refusal. */
+const json = z.unknown().refine((value) => !isNestedDeeper(value), { error: NESTED_TOO_DEEP }).pipe(z.json());
+
 export const patchOperationSchema = z.discriminatedUnion('op', [
-  z.object({ op: z.literal('add'), path: pointer, value: z.json() }).strict(),
-  z.object({ op: z.literal('replace'), path: pointer, value: z.json() }).strict(),
-  z.object({ op: z.literal('test'), path: pointer, value: z.json() }).strict(),
+  z.object({ op: z.literal('add'), path: pointer, value: json }).strict(),
+  z.object({ op: z.literal('replace'), path: pointer, value: json }).strict(),
+  z.object({ op: z.literal('test'), path: pointer, value: json }).strict(),
   z.object({ op: z.literal('remove'), path: pointer }).strict(),
   z.object({ op: z.literal('move'), from: pointer, path: pointer }).strict(),
   z.object({ op: z.literal('copy'), from: pointer, path: pointer }).strict(),
@@ -105,11 +109,15 @@ function applyOne(root: unknown, op: PatchOperation): unknown {
       return root;
     case 'test': {
       const actual = walk(root, target);
+      if (isNestedDeeper(actual)) throw new PatchFailure(`${op.path} is ${NESTED_TOO_DEEP}`);
       if (!same(actual, op.value)) throw new PatchFailure(`test failed: ${op.path} holds ${JSON.stringify(actual)}, the patch expected ${JSON.stringify(op.value)}`);
       return root;
     }
-    case 'copy':
-      return insert(root, target, structuredClone(walk(root, parsePointer(op.from))), 'add');
+    case 'copy': {
+      const value = walk(root, parsePointer(op.from));
+      if (isNestedDeeper(value)) throw new PatchFailure(`${op.from} is ${NESTED_TOO_DEEP}`);
+      return insert(root, target, structuredClone(value), 'add');
+    }
     case 'move': {
       const from = parsePointer(op.from);
       if (op.path.startsWith(`${op.from}/`)) throw new PatchFailure(`cannot move ${op.from} into itself`);

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FIRST_PARTY_MANIFEST, InMemoryBlockRegistry, PRESETS } from '../blocks/index';
-import type { LayoutDocument } from '../blocks/layout';
+import { LAYOUT_MAX_NESTING, type LayoutDocument } from '../blocks/layout';
 import { CommandRegistry } from '../commands/CommandRegistry';
 import type { Caller } from '../commands/types';
 import { ContextStore } from '../context/index';
@@ -195,6 +195,26 @@ describe('the layout as an agent of one folder reads and changes it', () => {
       expect(await captured(), `the inbox stays hidden after ${type}`).toContain('inbox-1');
     }
     expect((await apply([{ op: 'replace', path: '/instances/inbox-1', value: { type: 'agide/surface-host', version: '^1', configVersion: 1, config: { title: 'Mine' } } }])).isError, 'the pane takes another type with a config of the agent').toBe(false);
+  });
+
+  it('gets a refusal that names the limit for a change nested too deep', async () => {
+    const lists = (levels: number): unknown => JSON.parse('['.repeat(levels) + ']'.repeat(levels));
+    const inConfig = (levels: number) => [{ op: 'add', path: '/instances/main/config/lists', value: lists(levels) }];
+    const refused = { isError: true, text: expect.stringMatching(/^invalid_input: .*nested deeper than/) };
+    const before = stored();
+    expect(await tool('layout_apply', { expectedRevision: revision(), document: { ...before, arrangement: lists(20_000) } }), 'a whole document').toMatchObject(refused);
+    expect(await apply(inConfig(20_000)), 'the value of a patch').toMatchObject(refused);
+    expect(await apply(inConfig(LAYOUT_MAX_NESTING)), 'a value that fits, at a place where it does not').toMatchObject(refused);
+    // Each copy goes into the innermost object, so it doubles the depth.
+    const deep = '/instances/main/config/deep';
+    const copies = [{ op: 'add', path: deep, value: { next: {} } }, ...Array.from({ length: 12 }, (_, step) => ({ op: 'copy', from: deep, path: deep + '/next'.repeat(2 ** (step + 1)) }))];
+    expect(await apply(copies), 'copies into each other').toMatchObject(refused);
+    // Each value fits and goes into the innermost list of the one before.
+    const grown = '/instances/main/config/grown';
+    const adds = Array.from({ length: 300 }, (_, step) => ({ op: 'add', path: grown + '/0'.repeat(99 * step), value: lists(99) }));
+    expect(await apply([...adds, { op: 'test', path: grown, value: 1 }]), 'a test of a value that the patch made too deep').toMatchObject(refused);
+    expect(stored(), 'the layout is as it was').toEqual(before);
+    expect((await apply(inConfig(3))).isError, 'a value of ordinary depth').toBe(false);
   });
 
   it('gets a diff that says which values changed, with only the readable ones quoted', async () => {

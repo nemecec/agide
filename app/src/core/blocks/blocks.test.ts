@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { describeBlockRegistryContract } from './blockRegistryContract';
 import { InMemoryBlockRegistry } from './InMemoryBlockRegistry';
-import { validateLayout } from './layout';
+import { LAYOUT_MAX_NESTING, validateLayout } from './layout';
 import { blockManifestSchema } from './manifest';
 import { PAIR_PRESET, PRESETS, SESSION_PRESET } from './presets';
 import { satisfiesRange } from './versionRange';
@@ -31,6 +31,20 @@ describe('layout documents', () => {
       issues: [{ path: '/arrangement/tabs/panes/0', message: 'no instance constructor' }],
     });
     expect(validateLayout({ ...layout, instances: { constructor: SESSION_PRESET.instances['tree']! } }).ok).toBe(true);
+  });
+
+  it('takes a config nested up to the limit and names the field that is nested deeper', () => {
+    const { tree } = SESSION_PRESET.instances;
+    // The document, `instances`, the instance and its config are the levels around the lists.
+    const withLists = (levels: number) => ({ ...SESSION_PRESET, instances: { ...SESSION_PRESET.instances, tree: { ...tree, config: { lists: JSON.parse('['.repeat(levels) + ']'.repeat(levels)) as unknown } } } });
+    expect(validateLayout(withLists(LAYOUT_MAX_NESTING - 4)).ok, 'a layout at the limit').toBe(true);
+    expect(validateLayout(withLists(LAYOUT_MAX_NESTING - 3)), 'one level more').toEqual({ ok: false, issues: [{ path: '/instances', message: expect.stringContaining('nested deeper than') }] });
+  });
+
+  it('refuses splits nested thousands deep instead of running out of stack', () => {
+    const levels = 20_000;
+    const arrangement = JSON.parse('{"split":"row","children":['.repeat(levels) + JSON.stringify(SESSION_PRESET.arrangement) + ']}'.repeat(levels)) as unknown;
+    expect(validateLayout({ ...SESSION_PRESET, arrangement })).toEqual({ ok: false, issues: [{ path: '/arrangement', message: expect.stringContaining('nested deeper than') }] });
   });
 
   it('reports an arrangement entry without an instance by its JSON Pointer', () => {

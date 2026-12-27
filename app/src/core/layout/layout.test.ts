@@ -412,6 +412,20 @@ describe('LayoutManager', () => {
     expect(() => manager.apply('session', 1, retitle('x')), 'no writes').toThrowError(/read only/);
   });
 
+  it('reports a file with splits nested thousands deep, at the start and while the app runs', () => {
+    const levels = 20_000;
+    const nested = '{"split":"row","children":['.repeat(levels) + JSON.stringify(SESSION_PRESET.arrangement) + ']}'.repeat(levels);
+    const text = JSON.stringify({ ...SESSION_PRESET, arrangement: 'nested' }).replace('"nested"', nested);
+    const problem = [{ path: '/arrangement', message: expect.stringContaining('nested deeper than') }];
+    writeFileSync(files.path('session'), text);
+    manager.reloadFromDisk('session');
+    expect(manager.get(), 'the running layout stays').toMatchObject({ layout: { arrangement: SESSION_PRESET.arrangement }, fileIssues: problem });
+
+    manager.stop();
+    build();
+    expect(manager.get(), 'the app starts on the preset').toMatchObject({ layout: { arrangement: SESSION_PRESET.arrangement }, fileIssues: problem });
+  });
+
   it('keeps the original of a migrated file beside it on the next save', () => {
     manager.stop();
     const original = JSON.stringify({ ...SESSION_PRESET, schemaVersion: 1 });

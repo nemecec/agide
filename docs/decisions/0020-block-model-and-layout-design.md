@@ -141,6 +141,8 @@ Fields:
 | `floating` | optional list of floating groups (waits for the engine spike); withheld from agents and preserved from storage; an agent candidate containing this key is refused |
 | `engineState` | optional cache, never edited by hand or by the agent; withheld from agents and preserved from storage; an agent candidate containing this key is refused |
 
+A layout nested deeper than `LAYOUT_MAX_NESTING` levels of objects and lists is refused, from a file and from `layout_apply`: the code that reads a layout calls itself at each level.
+
 A binding gives a pane input its value: `{ "context": "<key>" }` follows a context key, `{ "value": <json> }` is fixed, `{ "source": "<data source id>", "params": { ... } }` reads a data source. `scope` is a folder id or `all`; a code pane's bridge calls run with that folder (section 8).
 
 Example, the "Session" preset (the milestone 1 arrangement as a layout):

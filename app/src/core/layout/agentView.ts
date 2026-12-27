@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { Binding, LayoutDocument, LayoutIssue, PaneInstance } from '../blocks/layout';
+import { nestingIssues, type Binding, type LayoutDocument, type LayoutIssue, type PaneInstance } from '../blocks/layout';
 import type { LayoutDiff } from './diff';
 
 /** Stands in a layout that an agent reads for a value it may not see. In a change that the agent sends, it means the stored value. */
@@ -55,6 +55,8 @@ const isWithheld = (value: unknown): boolean => value === WITHHELD || isDeepStri
  * lost or brought into a pane type that a capture shows.
  */
 export function restoreWithheld(candidate: unknown, stored: LayoutDocument, seen: LayoutDocument): { readonly value: unknown; readonly issues: readonly LayoutIssue[] } {
+  const nested = nestingIssues(candidate);
+  if (nested.length > 0) return { value: candidate, issues: nested };
   const value = structuredClone(candidate);
   const issues: LayoutIssue[] = [];
   if (!isRecord(value) || !isRecord(value['instances'])) return { value, issues };

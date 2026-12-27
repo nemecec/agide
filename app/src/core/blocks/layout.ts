@@ -105,16 +105,42 @@ export interface LayoutIssue {
   readonly message: string;
 }
 
+/** Levels of objects and lists in a layout. The code that reads one calls itself at each level, and an arrangement that fits a window has few of them. */
+export const LAYOUT_MAX_NESTING = 100;
+
+export const NESTED_TOO_DEEP = `nested deeper than ${LAYOUT_MAX_NESTING} levels of objects and lists`;
+
+/** Whether a JSON value has more than `max` levels of objects and lists. It keeps its own list of open values, so no depth runs it out of stack. */
+export function isNestedDeeper(value: unknown, max: number = LAYOUT_MAX_NESTING): boolean {
+  const open: { readonly value: unknown; readonly level: number }[] = [{ value, level: 1 }];
+  for (let next = open.pop(); next !== undefined; next = open.pop()) {
+    if (typeof next.value !== 'object' || next.value === null) continue;
+    if (next.level > max) return true;
+    for (const child of Object.values(next.value)) open.push({ value: child, level: next.level + 1 });
+  }
+  return false;
+}
+
+/** The top-level fields of a layout document that are nested too deep to read. */
+export function nestingIssues(document: unknown): LayoutIssue[] {
+  if (typeof document !== 'object' || document === null) return [];
+  return Object.entries(document).flatMap(([field, value]) => (isNestedDeeper(value, LAYOUT_MAX_NESTING - 1) ? [{ path: `/${pointerPart(field)}`, message: NESTED_TOO_DEEP }] : []));
+}
+
+const pointerPart = (part: PropertyKey): string => String(part).replaceAll('~', '~0').replaceAll('/', '~1');
+
 export type LayoutValidation = { readonly ok: true; readonly layout: LayoutDocument } | { readonly ok: false; readonly issues: readonly LayoutIssue[] };
 
 /** Validates a layout document and reports every problem with its JSON Pointer. */
 export function validateLayout(value: unknown): LayoutValidation {
+  const nested = nestingIssues(value);
+  if (nested.length > 0) return { ok: false, issues: nested };
   const result = layoutDocumentSchema.safeParse(value);
   if (result.success) return { ok: true, layout: result.data };
   return {
     ok: false,
     issues: result.error.issues.map((issue) => ({
-      path: issue.path.length === 0 ? '' : `/${issue.path.map((part) => String(part).replaceAll('~', '~0').replaceAll('/', '~1')).join('/')}`,
+      path: issue.path.length === 0 ? '' : `/${issue.path.map(pointerPart).join('/')}`,
       message: issue.message,
     })),
   };
