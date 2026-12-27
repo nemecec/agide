@@ -263,6 +263,44 @@ describe('persistence and crashes', () => {
     expect(items(), 'one item').toHaveLength(1);
   });
 
+  it('fires the other reminders and goes on when the firing of one fails', () => {
+    store.createReminder({ folderId: null, title: 'Broken', dtstart: '2026-11-17T09:00', tzid: TZ });
+    store.createReminder({ folderId: null, title: 'Healthy', dtstart: '2026-11-17T09:00', tzid: TZ });
+    time = at('2026-11-17T07:00:10Z');
+    const real = inbox.post.bind(inbox);
+    inbox.post = (item) => {
+      if (item.message === 'Broken') throw new Error('refused');
+      return real(item);
+    };
+    scheduler.start();
+    expect(errors.map(String), 'the failure is reported').toEqual(['Error: refused']);
+    expect(items().map((item) => item.message), 'the other one fired').toEqual(['Healthy']);
+  });
+
+  it('keeps time after a tick that failed as a whole', () => {
+    const real = inbox.wakeDue.bind(inbox);
+    inbox.wakeDue = () => {
+      throw new Error('disk I/O error');
+    };
+    scheduler.start();
+    inbox.wakeDue = real;
+    expect(errors, 'the failure is reported').toHaveLength(1);
+    store.createReminder({ folderId: null, title: 'Later', dtstart: '2026-11-17T09:00', tzid: TZ });
+    time = at('2026-11-17T07:00:10Z');
+    expect(timers, 'a timer waits for the next tick').toHaveLength(1);
+    timers[0]?.work();
+    expect(items().map((item) => item.message), 'the next tick fires').toEqual(['Later']);
+  });
+
+  it('tells about the item of a firing after its commit', () => {
+    store.createReminder({ folderId: null, title: 'Once', dtstart: '2026-11-17T09:00', tzid: TZ });
+    time = at('2026-11-17T07:00:10Z');
+    const seen: [string, boolean][] = [];
+    inbox.subscribe((event) => seen.push([event.type, db.isTransaction]));
+    scheduler.start();
+    expect(seen, 'no event while the transaction runs').toEqual([['inbox.item_changed', false], ['inbox.unread_changed', false]]);
+  });
+
   it('goes on reporting inbox changes after SQLite ended the transaction of a failed firing itself', () => {
     store.createReminder({ folderId: null, title: 'Once', dtstart: '2026-11-17T09:00', tzid: TZ });
     time = at('2026-11-17T07:00:10Z');
@@ -435,6 +473,8 @@ describe('timer and snooze', () => {
     scheduler.start();
     scheduler.stop();
     expect(timers, 'timer cleared').toEqual([]);
+    scheduler.tick();
+    expect(timers, 'a late wake of the Mac arms nothing').toEqual([]);
   });
 
   it('wakes a snoozed item on the tick and reports it', () => {

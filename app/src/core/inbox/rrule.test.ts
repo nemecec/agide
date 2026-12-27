@@ -50,6 +50,7 @@ describe('RRULE parsing', () => {
     ['FREQ=DAILY;BYHOUR=25', 'hour out of range'],
     ['FREQ=DAILY;INTERVAL=0', 'zero interval'],
     ['BYDAY=MO', 'missing FREQ'],
+    ['FREQ=DAILY;COUNT=2;COUNT=5', 'a field given twice'],
   ])('refuses %s (%s)', (rule) => {
     expect(() => parseRRule(rule), `"${rule}" is refused`).toThrow(RRuleError);
   });
@@ -112,6 +113,36 @@ describe('occurrences', () => {
 
   it('counts a moved occurrence towards COUNT', () => {
     expect(take('2026-03-28T03:30', 'FREQ=DAILY;COUNT=2', 10).map((iso) => local(iso)), 'two occurrences, the second moved').toEqual(['2026-03-28T03:30', '2026-03-29T04:00']);
+  });
+
+  it('fires once for two times that fall into the same spring gap, and counts them once', () => {
+    expect(take('2026-03-28T03:15', 'FREQ=DAILY;BYMINUTE=15,45;COUNT=4', 10).map((iso) => local(iso)), 'one occurrence at 04:00 on the change day').toEqual([
+      '2026-03-28T03:15',
+      '2026-03-28T03:45',
+      '2026-03-29T04:00',
+      '2026-03-30T03:15',
+    ]);
+  });
+
+  it.each([
+    'FREQ=DAILY;INTERVAL=3', 'FREQ=DAILY;COUNT=40', 'FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,FR', 'FREQ=MONTHLY;INTERVAL=5;BYMONTHDAY=31',
+    'FREQ=YEARLY;INTERVAL=2', 'FREQ=DAILY;UNTIL=20270301T000000Z',
+  ])('gives the same occurrences of %s when it starts to read later', (text) => {
+    const [start, rule] = [parseWall('2026-10-20T09:00'), parseRRule(text)];
+    const end = Date.parse('2034-01-01T00:00:00Z');
+    const read = (from?: number): number[] => {
+      const out: number[] = [];
+      for (const instant of occurrences(start, TZ, rule, from)) {
+        if (instant > end) break;
+        if (from === undefined || instant >= from) out.push(instant);
+      }
+      return out;
+    };
+    const all = read();
+    for (const day of [1, 20, 39, 41, 200, 800]) {
+      const from = Date.parse('2026-10-20T06:00:00Z') + day * 86_400_000;
+      expect(read(from), `from day ${day}`).toEqual(all.filter((instant) => instant >= from));
+    }
   });
 
   it('includes an occurrence at UNTIL and nothing after', () => {

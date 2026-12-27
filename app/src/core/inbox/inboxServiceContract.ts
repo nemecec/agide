@@ -85,6 +85,16 @@ export function describeInboxServiceContract(name: string, create: (now: () => D
       expect(repeat.item.updatedAt > first.updatedAt, 'updatedAt moved').toBe(true);
     });
 
+    it('keeps the urgency and the payload of an open item when a repeat names none, and ends its snooze', () => {
+      const { inbox } = setup();
+      const first = inbox.post(item(null, { dedupeKey: 'k', urgency: 'high', payload: { hold: 1 } })).item;
+      inbox.snooze(first.id, new Date(time + 3_600_000).toISOString());
+      const repeat = inbox.post(item(null, { dedupeKey: 'k', message: 'Again' })).item;
+      expect(repeat, 'the open item').toMatchObject({ id: first.id, state: 'new', urgency: 'high', payload: { hold: 1 } });
+      expect(repeat.snoozedUntil, 'no snooze').toBeUndefined();
+      expect(inbox.post(item(null, { dedupeKey: 'k', urgency: 'low', payload: { hold: 2 } })).item, 'a repeat that names them').toMatchObject({ urgency: 'low', payload: { hold: 2 } });
+    });
+
     it('frees a dedupe key once its item is done', () => {
       const { inbox } = setup();
       const first = inbox.post(item(null, { dedupeKey: 'k' })).item;
@@ -246,6 +256,16 @@ export function describeInboxServiceContract(name: string, create: (now: () => D
       expect(moved?.folderId, 'moved to the top level').toBeNull();
       expect(moved?.folderRemoved, 'marked as from a removed folder').toBe(true);
       expect(moved?.state, 'still open').toBe('new');
+    });
+
+    it('drops the mark of a removed folder when the session of the item gets another folder', () => {
+      const { inbox, tree } = setup();
+      const gone = tree.createFolder({ titleSource: 'user', title: 'Gone' });
+      const home = tree.createFolder({ titleSource: 'user', title: 'Home' });
+      const { id } = inbox.post(item(gone.id, { sessionId: 's1' })).item;
+      tree.remove(gone.id);
+      inbox.moveSessionItems('s1', home.id);
+      expect(inbox.get(id), 'in the new folder').toMatchObject({ folderId: home.id, folderRemoved: false });
     });
 
     it('moves the open items of a session with it and leaves done items in place', () => {

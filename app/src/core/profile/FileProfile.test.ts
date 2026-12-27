@@ -1,7 +1,7 @@
 import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FileProfileRegistry } from './FileProfileRegistry';
 import { FileProfileStore } from './FileProfileStore';
 import { profilePaths, registryFile, rootPaths } from './paths';
@@ -206,6 +206,20 @@ describe('FileProfileRegistry on disk', () => {
     liveness.time += REGISTRY_STALE_MS + 1;
     expect(b.statuses().find((s) => s.profileId === 'b')?.running, 'old entry').toBe(false);
     expect(readdirSync(rootPaths(root).registry).sort(), 'both files remain').toEqual(['a.json', 'b.json']);
+  });
+
+  it('writes no entry on the heartbeat after it was withdrawn', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const r = new FileProfileRegistry({ root, profileId: 'a', pid: 1, liveness, heartbeatMs: 1000, pollMs: 1000 });
+      open.push(r);
+      r.publish({});
+      r.withdraw();
+      vi.advanceTimersByTime(3000);
+      expect(r.statuses(), 'the profile stays away').toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('writes the own entry again on the heartbeat', async () => {

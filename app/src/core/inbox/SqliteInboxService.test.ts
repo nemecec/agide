@@ -26,6 +26,41 @@ describe('SqliteInboxService storage', () => {
     expect(again.get(item.id)?.linkAnchor, 'anchor round trip').toEqual({ url: 'https://example.org/x' });
   });
 
+  it('reports an item of a removed folder once, also after a restart and further removals', () => {
+    const db = openStore(':memory:');
+    const tree = new SqliteTreeService(db);
+    const folders = ['A', 'B', 'C'].map((title) => tree.createFolder({ titleSource: 'user', title }));
+    const post = (inbox: SqliteInboxService, at: number) =>
+      inbox.post({ folderId: folders[at]!.id, kind: 'status', source: 'agent', origin: 'o', message: 'm', textAuthor: 'agent' }).item.id;
+    const reported: string[] = [];
+    const listen = (inbox: SqliteInboxService) => inbox.subscribe((event) => event.type === 'inbox.item_changed' && reported.push(event.item.id));
+    const first = new SqliteInboxService(db, tree);
+    const ids = [post(first, 0), post(first, 1), post(first, 2)];
+    listen(first);
+    tree.remove(folders[0]!.id);
+    tree.remove(folders[1]!.id);
+    expect(reported, 'each at its own removal').toEqual([ids[0], ids[1]]);
+    first.dispose();
+    reported.length = 0;
+    listen(new SqliteInboxService(db, tree));
+    tree.remove(folders[2]!.id);
+    expect(reported, 'after a restart only the new one').toEqual([ids[2]]);
+  });
+
+  it('tells the other listeners when one of them fails', () => {
+    const db = openStore(':memory:');
+    const failures: unknown[] = [];
+    const inbox = new SqliteInboxService(db, new SqliteTreeService(db), { onListenerError: (error) => failures.push(error) });
+    inbox.subscribe(() => {
+      throw new Error('listener');
+    });
+    const seen: string[] = [];
+    inbox.subscribe((event) => seen.push(event.type));
+    inbox.post({ folderId: null, kind: 'status', source: 'agent', origin: 'o', message: 'm', textAuthor: 'agent' });
+    expect(seen, 'both events').toEqual(['inbox.item_changed', 'inbox.unread_changed']);
+    expect(failures, 'both failures are reported').toHaveLength(2);
+  });
+
   it('opens a database at tree version 1 and migrates it without losing nodes', () => {
     const db = openStore(':memory:');
     migrate(db, 'tree', treeMigrations.slice(0, 1));

@@ -48,6 +48,17 @@ describe('ViewTracker', () => {
     expect(inbox.get(status.id)?.state, 'untouched').toBe('new');
   });
 
+  it('ends the view of a session at once when the user goes to another one', () => {
+    const { inbox, fake, tracker, post } = setup();
+    tracker.set('s1');
+    fake.fire();
+    tracker.set('s2');
+    expect(tracker.isInView('s1'), 'left').toBe(false);
+    const status = post('status', 'hook:Stop');
+    tracker.refresh();
+    expect(inbox.get(status.id)?.state, 'an item that arrives after it waits for the user').toBe('new');
+  });
+
   it('applies the rule again to an item that arrives during the view', () => {
     const { inbox, fake, tracker, post } = setup();
     tracker.set('s1');

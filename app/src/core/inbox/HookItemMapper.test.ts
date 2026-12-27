@@ -179,6 +179,12 @@ describe('Notification', () => {
     expect(notified, 'low urgency does not notify').toEqual([]);
   });
 
+  it('idle_prompt makes no item beside an open question of the session', () => {
+    const question = inbox.post({ folderId, kind: 'input', source: 'agent', origin: 'mcp:inbox_ask', sessionId: SID, message: 'Which file?', textAuthor: 'agent' }).item;
+    note('idle_prompt');
+    expect(open().map((item) => item.id), 'only the question').toEqual([question.id]);
+  });
+
   it('elicitation_dialog makes an input item and elicitation_response resolves it', () => {
     note('elicitation_dialog', { message: 'Pick a colour. Now.' });
     expect(open()[0]?.message, 'first sentence').toBe('Pick a colour.');

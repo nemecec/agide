@@ -182,13 +182,13 @@ describe('UsageEngine plan usage', () => {
 
   it('starts a new series when the window resets', () => {
     const { engine, advance, time } = setup();
-    for (const percent of [10, 20, 30]) {
+    for (const percent of [1, 2, 3]) {
       engine.apply(plan(new Date(time()).toISOString(), percent));
       advance(3 * MIN);
     }
-    engine.apply(plan(new Date(time()).toISOString(), 1, '2026-11-17T20:00:00.000Z'));
-    expect(engine.plan()[0], 'the old slope does not carry over').toMatchObject({ usedPercentage: 1 });
-    expect(engine.plan()[0]?.runsOutInMinutes, 'no forecast from one sample').toBeUndefined();
+    engine.apply(plan(new Date(time()).toISOString(), 4, '2026-11-17T20:00:00.000Z'));
+    expect(engine.plan()[0], 'the report of the new window').toMatchObject({ usedPercentage: 4 });
+    expect(engine.plan()[0]?.runsOutInMinutes, 'no forecast from one sample; the old slope does not carry over').toBeUndefined();
   });
 });
 
