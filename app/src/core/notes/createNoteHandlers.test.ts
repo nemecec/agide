@@ -739,6 +739,23 @@ describe('the commands of the user', () => {
     expect(rig.notes.get(made.noteId)?.title, 'the title of the note').toBe(`a${'🚀'.repeat(39)}`);
   });
 
+  it.each([
+    ['a code span', '`pnpm install --frozen-lockfile`'],
+    ['an autolink', '<https://example.test/a/long/path>'],
+    ['a tag', '<span title="one two three four">'],
+  ])('links a long line in which the title ends inside %s', async (_what, inner) => {
+    const note = make(`- [ ] ${'a'.repeat(189)} ${inner} b\n`);
+    await value('note_make_task', { noteId: note.id, line: 1, expectedRevision: 1 });
+    expect(rig.notes.links(note.id), 'the line is a task line').toMatchObject([{ targetKind: 'task', target: 'task-1', line: 1, taskLine: true }]);
+    expect(textOf(note.id).endsWith(`](agide:task/task-1)${inner.slice(10)} b\n`), 'the rest of the line follows the link').toBe(true);
+  });
+
+  it('keeps the code formatting in the title of a short line', async () => {
+    const note = make('- [ ] run `ls <dir>` first\n');
+    await value('note_make_task', { noteId: note.id, line: 1, expectedRevision: 1 });
+    expect(textOf(note.id), 'the whole line is the title').toBe('- [ ] [run `ls <dir>` first](agide:task/task-1)\n');
+  });
+
   it('captures an inbox item as a note in its folder with the text quoted and a link to the item', async () => {
     const { item } = rig.inbox.post({ folderId: rig.sub, kind: 'status', source: 'app', origin: 'test', message: 'Deploy failed', details: 'line one\n\nline two', textAuthor: 'app' });
     const made = await value<{ noteId: string; node: { parentId: string } }>('note_capture_item', { itemId: item.id });
