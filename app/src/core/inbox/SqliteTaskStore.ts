@@ -342,9 +342,9 @@ export class SqliteTaskStore implements TaskService {
     return this.readSchedules(this.db.prepare('SELECT * FROM schedules WHERE enabled = 1 AND next_due_at <= ? ORDER BY next_due_at').all(untilIso) as unknown as ScheduleRow[]);
   }
 
-  /** The earliest `next_due_at` of an enabled schedule. */
-  earliestDue(): string | undefined {
-    const rows = this.db.prepare('SELECT * FROM schedules WHERE enabled = 1 AND next_due_at IS NOT NULL ORDER BY next_due_at').all() as unknown as ScheduleRow[];
+  /** The earliest `next_due_at` of an enabled schedule, after the instant when one is given. */
+  earliestDue(afterIso = ''): string | undefined {
+    const rows = this.db.prepare('SELECT * FROM schedules WHERE enabled = 1 AND next_due_at > ? ORDER BY next_due_at').all(afterIso) as unknown as ScheduleRow[];
     for (const row of rows) {
       const schedule = this.readSchedule(row);
       if (schedule !== undefined) return schedule.nextDueAt;

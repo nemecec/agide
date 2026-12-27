@@ -263,6 +263,98 @@ describe('persistence and crashes', () => {
     expect(items(), 'one item').toHaveLength(1);
   });
 
+  it('goes on reporting inbox changes after SQLite ended the transaction of a failed firing itself', () => {
+    store.createReminder({ folderId: null, title: 'Once', dtstart: '2026-11-17T09:00', tzid: TZ });
+    time = at('2026-11-17T07:00:10Z');
+    const real = inbox.post.bind(inbox);
+    inbox.post = () => {
+      db.exec('ROLLBACK');
+      throw new Error('database or disk is full');
+    };
+    scheduler.start();
+    inbox.post = real;
+    expect(errors.map(String), 'the cause is reported').toEqual(['Error: database or disk is full']);
+    const seen: string[] = [];
+    inbox.subscribe((event) => seen.push(event.type));
+    inbox.post({ folderId: null, kind: 'status', source: 'agent', origin: 'o', message: 'm', textAuthor: 'agent' });
+    expect(seen, 'the next item reaches the listeners').toEqual(['inbox.item_changed', 'inbox.unread_changed']);
+  });
+
+  it('goes on reporting inbox changes after a firing that could not begin', () => {
+    store.createReminder({ folderId: null, title: 'Once', dtstart: '2026-11-17T09:00', tzid: TZ });
+    time = at('2026-11-17T07:00:10Z');
+    db.exec('BEGIN');
+    scheduler.start();
+    db.exec('ROLLBACK');
+    expect(errors, 'the failure is reported').toHaveLength(1);
+    const seen: string[] = [];
+    inbox.subscribe((event) => seen.push(event.type));
+    inbox.post({ folderId: null, kind: 'status', source: 'agent', origin: 'o', message: 'm', textAuthor: 'agent' });
+    expect(seen, 'the next item reaches the listeners').toEqual(['inbox.item_changed', 'inbox.unread_changed']);
+    scheduler.tick();
+    expect(items().map((item) => item.message), 'the next tick fires').toEqual(['Once']);
+  });
+
+  it('tries a firing that failed again after a pause that grows to a minute, and keeps the time of the others', () => {
+    store.createReminder({ folderId: null, title: 'Broken', dtstart: '2026-11-17T09:00', tzid: TZ });
+    store.createReminder({ folderId: null, title: 'Healthy', dtstart: '2026-11-17T09:03', tzid: TZ });
+    const { item } = inbox.post({ folderId: null, kind: 'status', source: 'agent', origin: 'o', message: 'm', textAuthor: 'agent' });
+    inbox.snooze(item.id, '2026-11-17T07:03:20.000Z');
+    time = at('2026-11-17T07:00:00Z');
+    const real = inbox.post.bind(inbox);
+    inbox.post = (next) => {
+      if (next.message === 'Broken') throw new Error('database or disk is full');
+      return real(next);
+    };
+    const next = (): number => {
+      const [timer] = timers;
+      time += timer?.ms ?? 0;
+      timer?.work();
+      return timers[0]?.ms ?? 0;
+    };
+    scheduler.start();
+    expect([timers[0]?.ms, next(), next(), next(), next(), next(), next(), next()], 'the pauses').toEqual([1000, 2000, 4000, 8000, 16_000, 32_000, 60_000, 57_000]);
+    expect(errors, 'one report for each try').toHaveLength(8);
+    expect([next(), items().map((i) => i.message)], 'the other one fires at its time').toEqual([20_000, ['Healthy']]);
+    expect([next(), inbox.get(item.id)?.state], 'the snooze ends at its time').toEqual([60_000, 'new']);
+    inbox.post = real;
+    expect([next(), items().map((i) => i.message).sort()], 'it fires after recovery').toEqual([60_000, ['Broken', 'Healthy']]);
+    store.createReminder({ folderId: null, title: 'Broken', dtstart: '2026-11-17T09:10', tzid: TZ });
+    time = at('2026-11-17T07:10:00Z');
+    inbox.post = () => {
+      throw new Error('database or disk is full');
+    };
+    scheduler.tick();
+    expect(timers.map((timer) => timer.ms), 'a success ends the pause').toEqual([1000]);
+  });
+
+  it('tries a snooze that could not end again after a growing pause', () => {
+    const { item } = inbox.post({ folderId: null, kind: 'status', source: 'agent', origin: 'o', message: 'm', textAuthor: 'agent' });
+    inbox.snooze(item.id, new Date(time).toISOString());
+    const real = inbox.wakeDue.bind(inbox);
+    inbox.wakeDue = () => {
+      throw new Error('database or disk is full');
+    };
+    scheduler.start();
+    const first = timers[0]?.ms;
+    timers[0]?.work();
+    expect([first, timers[0]?.ms], 'the pauses').toEqual([1000, 2000]);
+    inbox.wakeDue = real;
+    timers[0]?.work();
+    expect([timers[0]?.ms, inbox.get(item.id)?.state], 'it ends after recovery').toEqual([60_000, 'new']);
+  });
+
+  it('looks again after a minute when the next due time cannot be read', () => {
+    const real = store.earliestDue.bind(store);
+    store.earliestDue = () => {
+      throw new Error('disk I/O error');
+    };
+    scheduler.start();
+    store.earliestDue = real;
+    expect(errors.map(String), 'the failure is reported').toEqual(['Error: disk I/O error']);
+    expect(timers.map((timer) => timer.ms), 'a timer waits').toEqual([60_000]);
+  });
+
   it('ignores an occurrence whose run already exists, as after a crash between insert and commit', () => {
     const schedule = store.createReminder({ folderId: null, title: 'Once', dtstart: '2026-11-17T09:00', tzid: TZ });
     db.prepare("INSERT INTO schedule_runs (schedule_id, due_at, fired_at, outcome) VALUES (?, '2026-11-17T07:00:00.000Z', 't', 'fired')").run(schedule.id);

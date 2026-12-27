@@ -11,6 +11,7 @@ import type { InboxItem, InboxService, Schedule, ScheduleRunOutcome } from './ty
 /** An occurrence this late or later is a missed one and follows the schedule's catch-up policy. */
 export const CATCH_UP_AFTER_MS = 5 * 60_000;
 const EACH_LIMIT = 10;
+const MIN_TIMER_MS = 1000;
 const MAX_TIMER_MS = 60_000;
 const MAX_MISSED = 5000;
 
@@ -37,6 +38,7 @@ export interface SchedulerOptions {
 export class Scheduler {
   private timer: unknown;
   private running = false;
+  private pauseMs = 0;
 
   constructor(private readonly options: SchedulerOptions) {}
 
@@ -68,9 +70,28 @@ export class Scheduler {
     if (this.timer !== undefined) this.options.timers.clearTimeout(this.timer);
     this.timer = undefined;
     if (!this.running) return;
-    const earliest = earlier(this.options.store.earliestDue(), this.options.inbox.nextWake?.());
-    const wait = earliest === undefined ? MAX_TIMER_MS : Math.min(MAX_TIMER_MS, Math.max(1000, Date.parse(earliest) - this.options.now().getTime()));
-    this.timer = this.options.timers.setTimeout(() => this.tick(), wait);
+    this.timer = this.options.timers.setTimeout(() => this.tick(), this.wait());
+  }
+
+  /**
+   * The time to the next due time. A time that is due after a tick failed in it, as on a full disk: it is tried again
+   * after a pause that doubles up to a minute, until a tick leaves none. The due times after it are kept.
+   */
+  private wait(): number {
+    const { store, inbox } = this.options;
+    const now = this.options.now();
+    const nowIso = now.toISOString();
+    try {
+      const wake = inbox.nextWake?.();
+      const due = store.earliestDue();
+      const failed = (due !== undefined && due <= nowIso) || (wake !== undefined && wake <= nowIso);
+      this.pauseMs = failed ? Math.min(MAX_TIMER_MS, Math.max(MIN_TIMER_MS, this.pauseMs * 2)) : 0;
+      const next = earlier(store.earliestDue(nowIso), wake !== undefined && wake > nowIso ? wake : undefined);
+      return Math.min(failed ? this.pauseMs : MAX_TIMER_MS, next === undefined ? MAX_TIMER_MS : Math.max(MIN_TIMER_MS, Date.parse(next) - now.getTime()));
+    } catch (error) {
+      this.options.onError?.(error);
+      return MAX_TIMER_MS;
+    }
   }
 
   private fireDue(): void {
@@ -90,8 +111,8 @@ export class Scheduler {
     const plan = this.plan(schedule, due, nowMs);
     const next = nextOccurrenceAfter(schedule, nowMs);
     const { db } = this.options;
-    const hold = this.options.inbox.holdEvents?.();
     db.exec('BEGIN');
+    const hold = this.options.inbox.holdEvents?.();
     try {
       for (const { dueMs, outcome } of plan) this.record(schedule, dueMs, outcome, nowMs);
       db.prepare('UPDATE schedules SET next_due_at = ?, last_due_at = ?, updated_at = ? WHERE id = ?').run(
@@ -102,8 +123,9 @@ export class Scheduler {
       );
       db.exec('COMMIT');
     } catch (error) {
-      db.exec('ROLLBACK');
       hold?.discard();
+      // SQLite ends the transaction itself on a full disk or a read error.
+      if (db.isTransaction) db.exec('ROLLBACK');
       throw error;
     }
     hold?.release();

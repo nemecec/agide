@@ -11052,6 +11052,15 @@ mutations.push(
   {"name":"inbox: a missed reminder makes the one that is on time a missed one","file":"src/core/inbox/Scheduler.ts","from":"outcome: index >= missed ? 'fired' : policy","to":"outcome: missed === 0 ? 'fired' : policy","tests":["src/core/inbox/Scheduler.test.ts"]},
   {"name":"inbox: a long absence catches up an old time","file":"src/core/inbox/Scheduler.ts","from":"      out.push(instant);\n      if (out.length > MAX_MISSED) out.shift();\n","to":"      if (out.length < MAX_MISSED) out.push(instant);\n","tests":["src/core/inbox/Scheduler.test.ts"]},
   {"name":"inbox: a missed reminder with long details never fires","file":"src/core/inbox/Scheduler.ts","from":"detailsFrom([missedNote, schedule.details].filter(Boolean).join('\\n\\n'))","to":"[missedNote, schedule.details].filter(Boolean).join('\\n\\n')","tests":["src/core/inbox/Scheduler.test.ts"]},
+  {"name":"inbox: a transaction that SQLite ended keeps the inbox events back","file":"src/core/inbox/Scheduler.ts","from":"      if (db.isTransaction) db.exec('ROLLBACK');\n","to":"      db.exec('ROLLBACK');\n","tests":["src/core/inbox/Scheduler.test.ts"]},
+  {"name":"inbox: a failed firing keeps the inbox events back","file":"src/core/inbox/Scheduler.ts","from":"      hold?.discard();\n","to":"","tests":["src/core/inbox/Scheduler.test.ts"]},
+  {"name":"inbox: a firing that cannot begin keeps the inbox events back","file":"src/core/inbox/Scheduler.ts","from":"    db.exec('BEGIN');\n    const hold = this.options.inbox.holdEvents?.();\n","to":"    const hold = this.options.inbox.holdEvents?.();\n    db.exec('BEGIN');\n","tests":["src/core/inbox/Scheduler.test.ts"]},
+  {"name":"inbox: a failed firing is tried again every second","file":"src/core/inbox/Scheduler.ts","from":"Math.max(MIN_TIMER_MS, this.pauseMs * 2)","to":"MIN_TIMER_MS","tests":["src/core/inbox/Scheduler.test.ts"]},
+  {"name":"inbox: the pause after a failure outlasts a success","file":"src/core/inbox/Scheduler.ts","from":"this.pauseMs * 2)) : 0;","to":"this.pauseMs * 2)) : this.pauseMs;","tests":["src/core/inbox/Scheduler.test.ts"]},
+  {"name":"inbox: a failed firing holds up the other reminders","file":"src/core/inbox/Scheduler.ts","from":"earlier(store.earliestDue(nowIso), wake","to":"earlier(undefined, wake","tests":["src/core/inbox/Scheduler.test.ts"]},
+  {"name":"inbox: a failed firing holds up the snoozes","file":"src/core/inbox/Scheduler.ts","from":"wake !== undefined && wake > nowIso ? wake : undefined","to":"undefined","tests":["src/core/inbox/Scheduler.test.ts"]},
+  {"name":"inbox: a snooze that could not end is no failure","file":"src/core/inbox/Scheduler.ts","from":" || (wake !== undefined && wake <= nowIso);","to":";","tests":["src/core/inbox/Scheduler.test.ts"]},
+  {"name":"inbox: a due time that cannot be read ends the timer","file":"src/core/inbox/Scheduler.ts","from":"      this.options.onError?.(error);\n      return MAX_TIMER_MS;","to":"      throw error;","tests":["src/core/inbox/Scheduler.test.ts"]},
 );
 
 const filter = process.argv[2];
