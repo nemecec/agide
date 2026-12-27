@@ -202,3 +202,13 @@ it('does not say saved while a save of another form runs', async () => {
   await act(async () => answer({ saved: true }));
   expect(status(), 'the stored settings differ from the form').toBeUndefined();
 });
+
+it('shows a rejected save and permits retry', async () => {
+  const fake = installFakeApi({ permissions_options: permissionOptions(settings, 'local'), permissions_set: () => Promise.reject(new Error('Connection lost')) });
+  rendered = await render(createElement(PermissionsSection));
+  await click(find('permissions-save')!);
+  expect(rendered.container.textContent).toContain('Connection lost');
+  fake.respond('permissions_set', {});
+  await click(find('permissions-save')!);
+  expect(rendered.container.textContent).toContain('Saved.');
+});

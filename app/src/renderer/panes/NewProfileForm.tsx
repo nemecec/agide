@@ -20,6 +20,7 @@ export function NewProfileForm({ palette, onDone }: { palette: readonly string[]
     setBusy(true);
     void api()
       .invoke('profile_create', { name, colour })
+      .catch((failure: unknown) => ({ ok: false as const, error: { message: failure instanceof Error ? failure.message : String(failure) } }))
       .then((result) => {
         if (!live.current) return;
         pending.current = false;

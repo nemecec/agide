@@ -87,7 +87,7 @@ export function NewTaskDialog({ parentFolderId, source, onClose }: { readonly pa
     let current = true;
     const read = (): void => {
       const input = { source: previewSource, ...(previewInstruction.trim() ? { instruction: previewInstruction.trim() } : {}), ...(previewRepo.trim() ? { repoPath: previewRepo.trim() } : {}), ...(previewBase.trim() ? { base: previewBase.trim() } : {}) };
-      const pending = (prKey === undefined ? undefined : reads.current.get(prKey)) ?? api().invoke<Preview>('task_preview', input);
+      const pending = (prKey === undefined ? undefined : reads.current.get(prKey)) ?? api().invoke<Preview>('task_preview', input).catch((failure: unknown): CommandResult<Preview> => ({ ok: false, error: { code: 'failed', message: failure instanceof Error ? failure.message : String(failure) } }));
       if (prKey !== undefined) reads.current.set(prKey, pending);
       void pending.then((result) => {
         if (!current) return;
@@ -115,7 +115,7 @@ export function NewTaskDialog({ parentFolderId, source, onClose }: { readonly pa
     setError(undefined);
     setSignIn(false);
     setSignInProblem(undefined);
-    const result = await api().invoke<TaskStartResult>('task_start', buildStartInput(form));
+    const result = await api().invoke<TaskStartResult>('task_start', buildStartInput(form)).catch((failure: unknown) => ({ ok: false as const, error: { message: failure instanceof Error ? failure.message : String(failure), details: undefined } }));
     pending.current = false;
     setBusy(false);
     if (result.ok) { showSurface(); onClose(); }

@@ -49,7 +49,7 @@ export function NewSessionDialog({ folderId, onClose }: { readonly folderId: str
     pending.current = true;
     if (caller !== undefined) caller.creating = true;
     setBusy(true);
-    void createSession({ folderId, title, cwd, permissionMode: mode, confirmBypassPermissions: confirmed }).then((outcome) => {
+    void createSession({ folderId, title, cwd, permissionMode: mode, confirmBypassPermissions: confirmed }).catch((failure: unknown) => ({ error: failure instanceof Error ? failure.message : String(failure) })).then((outcome) => {
       if (live.current && 'error' in outcome) {
         pending.current = false;
         if (caller !== undefined) caller.creating = false;

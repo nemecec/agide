@@ -192,3 +192,27 @@ describe('ImportThemeDialog', () => {
     });
   });
 });
+
+it('keeps a save exclusive while a choice changes', async () => {
+  let finish!: (value: unknown) => void;
+  const fake = installFakeApi({ theme_import: (input: unknown) => (input as { dryRun: boolean }).dryRun ? result : new Promise(resolve => { finish = resolve; }) });
+  const { onKept } = await open(fake);
+  await choose('plain.json');
+  await act(async () => button('Keep theme')!.click());
+  await act(async () => document.querySelector<HTMLElement>('[data-testid="theme-import-keep-original"]')!.click());
+  expect(button('Keep theme')!.disabled).toBe(true);
+  await act(async () => button('Keep theme')!.click());
+  expect(imports(fake).filter(call => (call[1] as { dryRun: boolean }).dryRun === false)).toHaveLength(1);
+  await act(async () => finish({ ...result, saved: true }));
+  expect(onKept).toHaveBeenCalledTimes(1);
+});
+
+it('starts only one save for two presses in the same event', async () => {
+  let finish!: (value: unknown) => void;
+  const fake = installFakeApi({ theme_import: (input: unknown) => (input as { dryRun: boolean }).dryRun ? result : new Promise(resolve => { finish = resolve; }) });
+  await open(fake);
+  await choose('plain.json');
+  await act(async () => { button('Keep theme')!.click(); button('Keep theme')!.click(); });
+  expect(imports(fake).filter(call => (call[1] as { dryRun: boolean }).dryRun === false)).toHaveLength(1);
+  await act(async () => finish({ ...result, saved: true }));
+});

@@ -88,3 +88,21 @@ it('does not close a replacement popover when an unmounted creation completes', 
   await act(async () => resolve({}));
   expect(onDone).not.toHaveBeenCalled();
 });
+
+it('recovers from a rejected profile creation', async () => {
+  let reject!: (value: unknown) => void;
+  const fake = installFakeApi({ profile_create: () => new Promise((_r, j) => { reject = j; }) });
+  const onDone = vi.fn();
+  rendered = await render(createElement(NewProfileForm, { palette: PALETTE, onDone }));
+  await setValue(nameField(), 'Work');
+  const form = rendered.container.querySelector('form')!;
+  await act(async () => { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+  expect(fake.invoke.mock.calls.filter(c => c[0] === 'profile_create')).toHaveLength(1);
+  await act(async () => reject(new Error('Try again')));
+  expect(nameField().value).toBe('Work');
+  expect(rendered.container.textContent).toContain('Try again');
+  expect(onDone).not.toHaveBeenCalled();
+  fake.respond('profile_create', {});
+  await click(create());
+  expect(onDone).toHaveBeenCalledTimes(1);
+});

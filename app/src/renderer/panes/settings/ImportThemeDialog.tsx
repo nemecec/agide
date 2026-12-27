@@ -94,6 +94,8 @@ export function ImportThemeDialog({ onClose, onKept }: { readonly onClose: () =>
       live.current = false;
     };
   }, []);
+  const keeping = useRef(false);
+  const [saving, setSaving] = useState(false);
   const choice = useRef(0);
   const nextChoice = (): number => (choice.current += 1);
 
@@ -138,15 +140,19 @@ export function ImportThemeDialog({ onClose, onKept }: { readonly onClose: () =>
   };
 
   const keep = async (): Promise<void> => {
-    if (!loaded) return;
+    if (!loaded || keeping.current) return;
+    keeping.current = true;
+    setSaving(true);
     const own = nextChoice();
-    setBusy(true);
     try {
       await importTheme(importInput(loaded.data, loaded.fileName, choices, false));
       onKept();
       if (live.current) onClose();
     } catch (failure) {
       if (own === choice.current) refuse(failure);
+    } finally {
+      keeping.current = false;
+      if (live.current) setSaving(false);
     }
   };
 
@@ -164,7 +170,7 @@ export function ImportThemeDialog({ onClose, onKept }: { readonly onClose: () =>
           <Button data-dialog-cancel onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={busy || step?.kind !== 'ready'} onClick={() => void keep()} data-testid="theme-import-keep">
+          <Button variant="primary" disabled={busy || saving || step?.kind !== 'ready'} onClick={() => void keep()} data-testid="theme-import-keep">
             Keep theme
           </Button>
         </>

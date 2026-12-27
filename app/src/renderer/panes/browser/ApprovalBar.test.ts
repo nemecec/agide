@@ -146,3 +146,14 @@ it('takes the second click of a double click for no answer to the request that c
   await clickAllow(1);
   expect(answers(), 'a click of its own').toEqual(['a1', 'a2']);
 });
+
+it('shows a rejected answer and permits retry', async () => {
+  const { fake, answered } = await mount(approval());
+  fake.respond('browser_answer_approval', () => Promise.reject(new Error('Connection lost')));
+  await press('Allow once');
+  expect(rendered!.container.textContent, 'the failure is visible').toContain('The answer could not be sent. Try again.');
+  fake.respond('browser_answer_approval', {});
+  await act(async () => { vi.advanceTimersByTime(600); });
+  await press('Deny');
+  expect(answered).toHaveBeenCalledTimes(1);
+});

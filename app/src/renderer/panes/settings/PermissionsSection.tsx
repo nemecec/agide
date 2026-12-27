@@ -85,7 +85,7 @@ export function PermissionsSection() {
   };
   const press = (): void => {
     setSaving(true);
-    void save().finally(() => setSaving(false));
+    void save().catch((failure: unknown) => setMessage(failure instanceof Error ? failure.message : String(failure))).finally(() => setSaving(false));
   };
   const status = message ?? (!saving && saved === formText ? 'Saved. New and resumed sessions use it.' : undefined);
   const current = options.modes.find((mode) => mode.id === settings.defaultMode);

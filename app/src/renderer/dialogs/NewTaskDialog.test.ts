@@ -335,3 +335,22 @@ it('offers a repository lookup retry beside its refusal', async () => {
   await click(retry!); await act(async () => vi.advanceTimersByTime(350));
   expect(byId<HTMLButtonElement>('task-start')!.disabled).toBe(false);
 });
+
+it('shows a rejected read of a pull request and permits retry', async () => {
+  await mount({ task_preview: () => Promise.reject(new Error('Connection lost')) }, null, 'example/project#7');
+  expect(document.body.textContent, 'the reason is visible').toContain('Connection lost');
+  fake.respond('task_preview', { commands: [], prompt: '', repoPath: '/repos/one' });
+  await click([...document.querySelectorAll('button')].find((button) => button.textContent === 'Try again')!);
+  await act(async () => vi.advanceTimersByTime(350));
+  expect(byId<HTMLButtonElement>('task-start')!.disabled, 'the next read permits starting').toBe(false);
+});
+
+it('shows a rejected start and permits retry', async () => {
+  await mount({ task_start: () => Promise.reject(new Error('Connection lost')) }, null, 'Fix it');
+  await click(byId('task-start')!);
+  expect(text('task-error')).toContain('Connection lost');
+  expect(byId<HTMLButtonElement>('task-start')!.disabled).toBe(false);
+  fake.respond('task_start', {});
+  await click(byId('task-start')!);
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
