@@ -10,7 +10,7 @@ describe('import steps', () => {
   });
 
   it('asks for a theme when the package holds several, and for a license when the file has none', () => {
-    expect(stepOf(new ThemeCommandError('invalid_input', 'several', { labels: ['A', 'B'] })), 'labels').toEqual({ kind: 'choose-theme', labels: ['A', 'B'] });
+    expect(stepOf(new ThemeCommandError('invalid_input', 'several', { labels: ['A', 'B'], issues: [{ code: 'invalid_value', message: 'The package holds several themes.' }] })), 'labels').toEqual({ kind: 'choose-theme', labels: ['A', 'B'], note: 'The package holds several themes.' });
     expect(stepOf(new ThemeCommandError('invalid_input', 'no license', { issues: [{ code: 'license_missing' }] })), 'license').toEqual({ kind: 'need-license' });
   });
 

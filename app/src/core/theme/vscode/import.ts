@@ -5,7 +5,7 @@ import type { Adjustment } from './clamp';
 import { licenseFromFile, type LicenseInfo } from './license';
 import { parseJsonc } from './jsonc';
 import { mapVsCodeTheme } from './mapping';
-import { readVsix } from './vsix';
+import { MAX_THEMES, readVsix } from './vsix';
 import { ZipError } from './zip';
 
 export const MAX_IMPORT_BYTES = 16 * 1024 * 1024;
@@ -98,6 +98,7 @@ function pick(request: ImportRequest): Picked | ImportOutcome {
   const chosen = request.themeLabel === undefined ? (pkg.themes.length === 1 ? pkg.themes[0] : undefined) : pkg.themes.find((theme) => theme.label === request.themeLabel);
   if (!chosen) {
     const labels = pkg.themes.map((theme) => theme.label);
+    const limit = pkg.listed > MAX_THEMES ? ` It lists ${pkg.listed} themes, and the import reads the first ${MAX_THEMES}.` : '';
     return {
       ok: false,
       choices: labels,
@@ -106,7 +107,7 @@ function pick(request: ImportRequest): Picked | ImportOutcome {
           code: 'invalid_value',
           severity: 'error',
           path: '/themeLabel',
-          message: request.themeLabel === undefined ? 'The package holds several themes.' : `The package has no theme labelled \`${request.themeLabel}\`.`,
+          message: `${request.themeLabel === undefined ? 'The package holds several themes.' : `The package has no theme labelled \`${request.themeLabel}\`.`}${limit}`,
           hint: `Choose one of ${labels.map((label) => `\`${label}\``).join(', ')}.`,
         },
       ],

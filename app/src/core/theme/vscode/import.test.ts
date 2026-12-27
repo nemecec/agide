@@ -77,6 +77,17 @@ describe('importVsCodeTheme', () => {
     expect(chosen.ok ? chosen.theme.name : undefined, 'the chosen label').toBe('Other');
   });
 
+  it('says that a package lists more themes than the import reads', () => {
+    const themes = (count: number) => Array.from({ length: count }, (_, index) => ({ label: `Theme ${String(index)}`, uiTheme: 'vs-dark', text: '{"colors":{}}' }));
+    const message = (count: number, themeLabel?: string): string | undefined => {
+      const outcome = importVsCodeTheme(request({ bytes: pack(themes(count)), fileName: 'sample.vsix', themeLabel }));
+      return outcome.ok ? undefined : outcome.issues[0]?.message;
+    };
+    expect(message(41), 'one above the limit').toBe('The package holds several themes. It lists 41 themes, and the import reads the first 40.');
+    expect(message(41, 'Theme 40'), 'a theme behind the limit').toBe('The package has no theme labelled `Theme 40`. It lists 41 themes, and the import reads the first 40.');
+    expect(message(40), 'at the limit').toBe('The package holds several themes.');
+  });
+
   it('adds increased contrast overrides to a high contrast theme', () => {
     const text = JSON.stringify({ colors: { 'editor.background': '#000000', foreground: '#ffffff' } });
     const outcome = importVsCodeTheme(request({ bytes: pack([{ label: 'HC', uiTheme: 'hc-black', text }]), fileName: 'hc.vsix' }));

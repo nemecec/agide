@@ -10117,7 +10117,7 @@ mutations.push(
   {"name": "tree: a removal in memory leaves a gap in the order of the siblings", "file": "src/core/tree/InMemoryTreeService.ts", "from": "this.renumber(root.parentId);", "to": "void root.parentId;", "tests": ["src/core/tree/InMemoryTreeService.test.ts"]},
   {"name": "claude files: a JSON array is read as an object", "file": "src/core/claudefs/ownedJson.ts", "from": " && !Array.isArray(value)", "to": "", "tests": ["src/core/claudefs/claudeFs.test.ts"]},
   {"name": "claude files: a JSON file that grows past its limit is read", "file": "src/core/claudefs/ownedJson.ts", "from": "if (!bytes || bytes.length > maxBytes)", "to": "if (!bytes)", "tests": ["src/core/claudefs/claudeFs.test.ts"]},
-  {"name": "theme: a package opens any number of themes", "file": "src/core/theme/vscode/vsix.ts", "from": "(contributes['themes'] as unknown[]).slice(0, MAX_THEMES)", "to": "(contributes['themes'] as unknown[])", "tests": ["src/core/theme/vscode/vsix.test.ts"]},
+  {"name": "theme: a package opens any number of themes", "file": "src/core/theme/vscode/vsix.ts", "from": "declared.slice(0, MAX_THEMES)", "to": "declared", "tests": ["src/core/theme/vscode/vsix.test.ts"]},
   {"name": "theme: a license file of any size is taken", "file": "src/core/theme/vscode/vsix.ts", "from": "if (data.length <= MAX_LICENSE_BYTES)", "to": "if (true)", "tests": ["src/core/theme/vscode/vsix.test.ts"]},
   {"name": "theme: a package.json that is no object is read", "file": "src/core/theme/vscode/vsix.ts", "from": "if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed))", "to": "if (false)", "tests": ["src/core/theme/vscode/import.test.ts"]},
   {"name": "theme: a block comment joins the text around it", "file": "src/core/theme/vscode/jsonc.ts", "from": "out += ' ';", "to": "", "tests": ["src/core/theme/vscode/jsonc.test.ts"]},
@@ -10228,6 +10228,10 @@ mutations.push(
   { name: "account-file: a malformed path is trusted", file: "src/core/tasks/claudeTrust.ts", from: " && !path.includes('\\uFFFD')", to: "", tests: ["src/core/tasks/claudeTrust.test.ts"] },
   { name: "account-file: every caller reads a malformed file (port)", file: "src/core/claudefs/ownedJson.ts", from: "fatal: options.replaceMalformed !== true", to: "fatal: false", tests: ["src/core/claudefs/claudeFs.test.ts"] },
   { name: "account-file: a copy rewrites a target with a malformed byte", file: "src/core/setup/copy/CopyEngine.ts", from: "readOwnJsonObject(targetFile, CLAUDE_JSON_MAX_BYTES)", to: "readOwnJsonObject(targetFile, CLAUDE_JSON_MAX_BYTES, { replaceMalformed: true })", tests: ["src/core/setup/copy/CopyEngine.reads.test.ts"] },
+  { name: "theme-import: a package does not say that it lists more themes than are read", file: "src/core/theme/vscode/import.ts", from: "pkg.listed > MAX_THEMES ?", to: "false ?", tests: ["src/core/theme/vscode/import.test.ts"] },
+  { name: "theme-import: a package at the limit says that themes are left out", file: "src/core/theme/vscode/import.ts", from: "pkg.listed > MAX_THEMES", to: "pkg.listed >= MAX_THEMES", tests: ["src/core/theme/vscode/import.test.ts"] },
+  { name: "theme-import: a package counts only the themes that are read", file: "src/core/theme/vscode/vsix.ts", from: "listed: declared.length", to: "listed: themes.length", tests: ["src/core/theme/vscode/vsix.test.ts", "src/core/theme/vscode/import.test.ts"] },
+  { name: "theme-import: the dialog leaves out what the import says about a package", file: "src/renderer/panes/settings/ImportThemeDialog.tsx", from: " help={step.note}", to: "", tests: ["src/renderer/panes/settings/ImportThemeDialog.test.ts"] },
 );
 
 const filter = process.argv[2];

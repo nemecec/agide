@@ -150,7 +150,7 @@ export function ImportThemeDialog({ open, onOpenChange, onKept }: { readonly ope
       </div>
       {step?.kind === 'failed' ? <Notice tone="danger">{step.message}</Notice> : null}
       {step?.kind === 'choose-theme' ? (
-        <Field label="Theme in the package">
+        <Field label="Theme in the package" help={step.note}>
           {(control) => <Select {...control} value={choices.themeLabel ?? ''} placeholder="Choose a theme" options={step.labels.map((label) => ({ value: label, label }))} onValueChange={(themeLabel) => choose({ ...choices, themeLabel })} />}
         </Field>
       ) : null}

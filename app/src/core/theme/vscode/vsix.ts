@@ -16,12 +16,15 @@ export interface VsixPackage {
   readonly version: string | undefined;
   /** The SPDX id the manifest states, if any. */
   readonly manifestLicense: string | undefined;
+  /** The themes that can be read, from the first `MAX_THEMES` that the manifest lists. */
   readonly themes: readonly VsixTheme[];
+  /** How many themes the manifest lists. */
+  readonly listed: number;
   readonly license: { readonly file: string; readonly text: string } | undefined;
 }
 
 const LICENSE_NAMES = ['license', 'license.txt', 'license.md', 'licence', 'licence.txt', 'licence.md', 'copying', 'copying.txt'];
-const MAX_THEMES = 40;
+export const MAX_THEMES = 40;
 const MAX_LICENSE_BYTES = 64 * 1024;
 
 const isUiTheme = (value: unknown): value is UiTheme => value === 'vs' || value === 'vs-dark' || value === 'hc-black' || value === 'hc-light';
@@ -53,9 +56,9 @@ export function readVsix(bytes: Buffer): VsixPackage {
     throw error instanceof ZipError ? error : new ZipError('extension/package.json is not valid JSON');
   }
   const contributes = (manifest['contributes'] ?? {}) as Record<string, unknown>;
-  const declared = Array.isArray(contributes['themes']) ? (contributes['themes'] as unknown[]).slice(0, MAX_THEMES) : [];
+  const declared = Array.isArray(contributes['themes']) ? (contributes['themes'] as unknown[]) : [];
   const themes: VsixTheme[] = [];
-  for (const item of declared) {
+  for (const item of declared.slice(0, MAX_THEMES)) {
     const record = (typeof item === 'object' && item !== null ? item : {}) as Record<string, unknown>;
     const path = typeof record['path'] === 'string' ? insideExtension(record['path']) : undefined;
     if (path === undefined || !zip.has(path) || !/\.jsonc?$/i.test(path)) continue;
@@ -78,6 +81,7 @@ export function readVsix(bytes: Buffer): VsixPackage {
     version: typeof manifest['version'] === 'string' ? manifest['version'] : undefined,
     manifestLicense: typeof manifest['license'] === 'string' ? manifest['license'] : undefined,
     themes,
+    listed: declared.length,
     license,
   };
 }

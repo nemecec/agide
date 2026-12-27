@@ -53,7 +53,9 @@ it('opens at most forty of the themes that a package lists', () => {
     { name: 'extension/package.json', data: manifest(themes) },
     ...themes.map((theme, index) => ({ name: `extension/${theme.path}`, data: '{}', badCrc: index === 40 })),
   ]);
-  expect(readVsix(bytes).themes.map((theme) => theme.label), 'the damaged entry after them is not opened').toEqual(themes.slice(0, 40).map((theme) => theme.label));
+  const pkg = readVsix(bytes);
+  expect(pkg.themes.map((theme) => theme.label), 'the damaged entry after them is not opened').toEqual(themes.slice(0, 40).map((theme) => theme.label));
+  expect(pkg.listed, 'the number that the package lists').toBe(41);
 });
 
 it('leaves out a license file above its size limit', () => {

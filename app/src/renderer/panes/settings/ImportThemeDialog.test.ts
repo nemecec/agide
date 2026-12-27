@@ -58,6 +58,14 @@ describe('ImportThemeDialog', () => {
     expect(onKept, 'the picker refreshes').toHaveBeenCalled();
   });
 
+  it('says below the choice what the import reads of a package with several themes', async () => {
+    const message = 'The package holds several themes. It lists 41 themes, and the import reads the first 40.';
+    const fake = installFakeApi({ theme_import: { ok: false, error: { code: 'invalid_input', message, details: { labels: ['A', 'B'], issues: [{ code: 'invalid_value', message }] } } } });
+    await open(fake);
+    await choose('many.vsix');
+    expect(document.body.textContent, 'the limit is named').toContain(message);
+  });
+
   it('asks for a license when the file has none and offers the unknown license', async () => {
     const fake = installFakeApi({
       theme_import: (input: unknown) => ((input as { license?: unknown }).license ? result : { ok: false, error: { code: 'invalid_input', message: 'license', details: { issues: [{ code: 'license_missing' }] } } }),
