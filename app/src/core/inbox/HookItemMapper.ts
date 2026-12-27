@@ -73,6 +73,12 @@ interface GateInfo {
 }
 const text = (value: unknown): string | undefined => (typeof value === 'string' && value.length > 0 ? value : undefined);
 
+const agentPart = (id: string | undefined): string => (id === undefined ? '' : `:${id.length <= 100 ? id : `hash:${requestHash('agent', id)}`}`);
+const agentKey = (payload: Payload): string => agentPart(text(payload['agent_id']));
+/** The dedupe key of the approval card for one request of one agent. */
+export const approvalKey = (sessionId: SessionId, tool: string, input: unknown, agentId: string | undefined): string => `perm:${sessionId}:${requestHash(tool, input)}${agentPart(agentId)}`;
+const callKey = (sessionId: SessionId, tool: string, input: unknown): string => `${sessionId}:${requestHash(tool, input)}`;
+
 /**
  * Turns the hook payloads of a session into inbox items (0021 section 3). Agent-written text is cleaned at the
  * store; the mapper only shortens it. Hooks of sessions the app does not know still make items at the top level.
@@ -238,7 +244,7 @@ export class HookItemMapper {
     const decision = text(record['decision']);
     const audience = text(record['audience']);
     if (decision === 'ask' && classId !== undefined) {
-      this.gateAsks.set(`${sessionId}:${requestHash(tool, input)}`, { classId, ...(text(record['mode']) === undefined ? {} : { mode: text(record['mode'])! }), ...(audience === undefined ? {} : { audience }) });
+      this.gateAsks.set(`${callKey(sessionId, tool, input)}${agentKey(payload)}`, { classId, ...(text(record['mode']) === undefined ? {} : { mode: text(record['mode'])! }), ...(audience === undefined ? {} : { audience }) });
     } else if (decision === 'deny' && classId !== undefined) {
       const headline = inputHeadline(input);
       this.post(sessionId, {
@@ -268,7 +274,7 @@ export class HookItemMapper {
     const input = payload['tool_input'];
     const line = this.deps.appLine?.(sessionId, tool, input);
     const headline = inputHeadline(input);
-    const key = `${sessionId}:${requestHash(tool, input)}`;
+    const [key = ''] = this.gateKeys(sessionId, tool, input, payload);
     const gate = this.gateAsks.get(key);
     this.gateAsks.delete(key);
     const gateTitle = gate === undefined ? undefined : `Approve: ${gate.classId}${gate.audience === undefined ? '' : ` to ${gate.audience}`}`;
@@ -289,7 +295,7 @@ export class HookItemMapper {
         ...(hold === undefined ? {} : { hold: { expiresAt: hold.expiresAt } }),
         ...(classId === undefined ? {} : { classId }),
       },
-      dedupeKey: `perm:${sessionId}:${requestHash(tool, input)}${text(payload['agent_id']) === undefined ? '' : `:${text(payload['agent_id'])}`}`,
+      dedupeKey: approvalKey(sessionId, tool, input, text(payload['agent_id'])),
     });
   }
 
@@ -327,7 +333,7 @@ export class HookItemMapper {
       ...(last === undefined ? {} : { details: detailsFrom(last) }),
       textAuthor: 'agent',
       payload: { agentId },
-      dedupeKey: `subagent:${sessionId}:${agentId}`,
+      dedupeKey: `subagent:${sessionId}${agentKey(payload)}`,
     });
   }
 
@@ -357,10 +363,17 @@ export class HookItemMapper {
     });
   }
 
+  /** The keys of the gate records of a call, its own first. As for a request, a side without an agent id matches every agent with the same call. */
+  private gateKeys(sessionId: SessionId, tool: string, input: unknown, payload: Payload): string[] {
+    const call = callKey(sessionId, tool, input);
+    const agent = agentKey(payload);
+    return [`${call}${agent}`, ...(agent === '' ? [...this.gateAsks.keys()].filter((key) => key.startsWith(`${call}:`)) : [call])].filter((key) => this.gateAsks.has(key));
+  }
+
   private toolRan(sessionId: SessionId, payload: Payload): void {
     const tool = text(payload['tool_name']);
     if (tool === undefined) return;
-    this.gateAsks.delete(`${sessionId}:${requestHash(tool, payload['tool_input'])}`);
+    for (const key of this.gateKeys(sessionId, tool, payload['tool_input'], payload)) this.gateAsks.delete(key);
     this.sandboxBlocked(sessionId, payload);
     const agentId = text(payload['agent_id']);
     const hash = requestHash(tool, payload['tool_input']);

@@ -198,7 +198,7 @@ export class HookNormaliser {
     const agentId = str(body['agent_id']);
     const exact = agentId !== undefined && state.running.has(agentId);
     const agentKey = exact ? agentId : MAIN_AGENT_KEY;
-    const requestKey = `${agentKey}:${inputHash}`;
+    const requestKey = `${agentId ?? agentKey}:${inputHash}`;
     state.requests.set(requestKey, { agentKey, agentId, toolName, inputHash });
     return [{ kind: 'waiting', ref: ref(sessionId, agentKey), at, requestKey, toolName, attribution: exact ? 'exact' : 'session' }];
   }

@@ -337,3 +337,17 @@ it('cleans descriptions at both hook entry points', () => {
   expect(facts.find(fact => fact.kind === 'started')).toMatchObject({ description: 'readfile carefully' });
   expect(facts.find(fact => fact.kind === 'linked')).toMatchObject({ description: 'linkedtext' });
 });
+
+it.each(['PreToolUse', 'PostToolUse'])('keeps unknown agents separate until their own %s', (event) => {
+  const normaliser = new HookNormaliser();
+  const call = { tool_name: 'Read', tool_input: { file_path: 'readme.md' } };
+  const ask = (id: string) => normaliser.handle(S, 'PermissionRequest', { ...call, agent_id: id }, T)[0];
+  const a = ask('unknown-a');
+  const b = ask('unknown-b');
+  expect(a, 'unknown agents retain session attribution').toMatchObject({ kind: 'waiting', ref: { agentKey: 'main' }, attribution: 'session' });
+  if (a?.kind !== 'waiting' || b?.kind !== 'waiting') throw new Error('expected waiting facts');
+  expect(a.requestKey, 'each agent has its own request').not.toBe(b.requestKey);
+  for (const [id, request] of [['unknown-a', a], ['unknown-b', b]] as const) {
+    expect(normaliser.handle(S, event, { ...call, agent_id: id }, T), 'a run answers only its own request').toEqual([{ kind: 'answered', ref: { sessionId: S, agentKey: 'main' }, at: T, requestKey: request.requestKey }]);
+  }
+});

@@ -92,10 +92,11 @@ it('reads only a well-formed app card revision from the current item', () => {
 it('finds the mapper card for each agent and for an untagged request', () => {
   const tree = new InMemoryTreeService();
   const mapper = new HookItemMapper({ inbox, tree, sessions: { get: () => undefined }, now: () => new Date(), isInView: () => false, notifyNow: () => {} });
-  for (const agentId of [undefined, 'a', 'b']) {
+  const agents = [undefined, 'a', 'b', 'c'.repeat(101)];
+  for (const agentId of agents) {
     mapper.handle('pty', 'PermissionRequest', { tool_name: 'Bash', tool_input: INPUT, ...(agentId === undefined ? {} : { agent_id: agentId }) });
   }
-  const ids = [undefined, 'a', 'b'].map(agentId => port.itemFor('pty', 'Bash', INPUT, agentId));
-  expect(ids.every(id => id !== undefined)).toBe(true);
-  expect(new Set(ids).size).toBe(3);
+  const ids = agents.map(agentId => port.itemFor('pty', 'Bash', INPUT, agentId));
+  expect(ids.every(id => id !== undefined), 'each request has a card').toBe(true);
+  expect(new Set(ids).size, 'a card of its own').toBe(agents.length);
 });

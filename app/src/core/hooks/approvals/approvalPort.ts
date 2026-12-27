@@ -1,7 +1,6 @@
 import { cardRevisionOf } from './heldItem';
-import { PERMISSION_ORIGINS } from '../../inbox/HookItemMapper';
+import { approvalKey, PERMISSION_ORIGINS } from '../../inbox/HookItemMapper';
 import { TERMINAL_DIALOG_ORIGIN } from '../../inbox/InboxNotifier';
-import { requestHash } from '../../inbox/itemText';
 import type { InboxService } from '../../inbox/types';
 import type { SessionId, SessionInfo } from '../../session/types';
 import type { ApprovalPort } from './HeldApprovalBroker';
@@ -16,7 +15,7 @@ export function approvalPort(deps: { inbox: InboxService; sessions: { get(id: Se
   return {
     isPty: (sessionId) => deps.sessions.get(sessionId)?.launchPath === 'pty',
     itemFor: (sessionId, toolName, input, agentId) => {
-      const key = `perm:${sessionId}:${requestHash(toolName, input)}${agentId === undefined ? '' : `:${agentId}`}`;
+      const key = approvalKey(sessionId, toolName, input, agentId);
       return inbox.list({ sessionId, states: OPEN, kinds: ['approval'] }).find((item) => item.origin === 'hook:PermissionRequest' && item.dedupeKey === key)?.id;
     },
     revisionOf: (itemId) => cardRevisionOf(inbox.get(itemId)?.payload),

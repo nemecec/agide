@@ -553,3 +553,22 @@ it('matches a request without an agent id to a tool run with one', () => {
   mapper.handle(SID, 'PostToolUse', { ...permission('pwd'), agent_id: 'a' });
   expect(open()).toHaveLength(0);
 });
+
+it('keeps permission cards for long agent ids distinct and resolvable', () => {
+  const a = 'a'.repeat(250);
+  const b = `${a}b`;
+  for (const agent_id of [a, b, a]) mapper.handle(SID, 'PermissionRequest', { ...permission('pwd'), agent_id });
+  expect(open(), 'long ids create separate cards and repeated requests coalesce').toHaveLength(2);
+  expect(open().every(item => (item.dedupeKey?.length ?? 0) <= 200), 'keys fit the inbox limit').toBe(true);
+  mapper.handle(SID, 'PostToolUse', { ...permission('pwd'), agent_id: a });
+  expect(open().map(item => (item.payload as { agentId: string }).agentId), 'the original id resolves only its own card').toEqual([b]);
+});
+
+it('keeps completion cards for long agent ids', () => {
+  mapper = new HookItemMapper({ inbox, tree, sessions: { get: () => ({ id: SID, folderId }) as SessionInfo }, now: () => new Date(time), isInView: () => false, notifyNow: () => undefined, subagentItems: true });
+  const agent_id = 'worker'.repeat(50);
+  mapper.handle(SID, 'SubagentStart', { agent_id });
+  mapper.handle(SID, 'SubagentStop', { agent_id, last_assistant_message: 'Finished.' });
+  expect(open(), 'a long agent id produces a completion card').toHaveLength(1);
+  expect(open()[0]?.payload, 'the payload retains the original id').toEqual({ agentId: agent_id });
+});

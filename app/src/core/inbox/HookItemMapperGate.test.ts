@@ -57,3 +57,34 @@ describe('inspector records in the inbox', () => {
     expect(open().map((item) => [item.origin, item.message]), 'sandbox block').toEqual([['gate:sandbox', 'Sandbox blocked evil.test']]);
   });
 });
+
+it('keeps each agent gate record with its permission card', () => {
+  for (const agent_id of ['a', 'b']) mapper.handle(SID, 'PreToolUse', { ...gated({ decision: 'ask', classId: 'git.push', audience: agent_id }), agent_id });
+  for (const agent_id of ['b', 'a']) mapper.handle(SID, 'PermissionRequest', { ...push, agent_id });
+  expect(open(), 'each agent has a card').toHaveLength(2);
+  for (const agentId of ['a', 'b']) {
+    expect(open().find(item => (item.payload as { agentId?: string }).agentId === agentId), 'the card retains its own gate title and record').toMatchObject({ message: `Approve: git.push to ${agentId}`, payload: { gate: { classId: 'git.push', audience: agentId } } });
+  }
+});
+
+it.each([['the request', { agent_id: 'a' }, {}], ['the gate record', {}, { agent_id: 'a' }]])('names the class on the card when %s has no agent id', (_side, asked, requested) => {
+  mapper.handle(SID, 'PreToolUse', { ...gated({ decision: 'ask', classId: 'git.push', audience: 'origin main' }), ...asked });
+  mapper.handle(SID, 'PermissionRequest', { ...push, ...requested });
+  expect(open()[0], 'the card of the same call').toMatchObject({ message: 'Approve: git.push to origin main', payload: { gate: { classId: 'git.push' } } });
+});
+
+it('a tool run without an agent id ends the gate records of every agent with that call', () => {
+  for (const agent_id of ['a', 'b']) mapper.handle(SID, 'PreToolUse', { ...gated({ decision: 'ask', classId: 'git.push' }), agent_id });
+  mapper.handle(SID, 'PostToolUse', push);
+  mapper.handle(SID, 'PermissionRequest', { ...push, agent_id: 'b' });
+  expect(open()[0]?.payload, 'the next request of an agent has no record of the earlier call').not.toHaveProperty('gate');
+});
+
+it('a tool run leaves another agent gate record available', () => {
+  for (const agent_id of ['a', 'b']) mapper.handle(SID, 'PreToolUse', { ...gated({ decision: 'ask', classId: 'git.push' }), agent_id });
+  mapper.handle(SID, 'PostToolUse', { ...push, agent_id: 'a' });
+  mapper.handle(SID, 'PermissionRequest', { ...push, agent_id: 'b' });
+  expect(open()[0]?.payload, 'the waiting agent retains its gate').toMatchObject({ gate: { classId: 'git.push' } });
+  mapper.handle(SID, 'PermissionRequest', { ...push, agent_id: 'a' });
+  expect(open().find(item => (item.payload as { agentId?: string }).agentId === 'a')?.payload, 'a completed call leaves no stale gate for its next request').not.toHaveProperty('gate');
+});
