@@ -24,6 +24,10 @@ interface Row {
   result: string | null; state: ProposalState; code: ProposalCode | null; item_id: string | null; created_at: string; ended_at: string | null;
 }
 interface Ending { readonly state: ProposalState; readonly code?: ProposalCode }
+/** The nodes that the matches of a cleanup proposal name, those that go with a match included. */
+const CLEANUP_NODES = `(SELECT json_extract(match.value, '$.nodeId') AS id FROM json_each(proposals.payload, '$.matches') AS match
+  UNION SELECT gone.value FROM json_each(proposals.payload, '$.matches') AS match, json_each(match.value, '$.removes') AS gone)`;
+
 export class ProposalStore implements ProposalService {
   private performers = new Map<ProposalKind, ProposalPerformer<ProposalKind>>();
   private reader: ReaderService['suggestion'] | undefined;
@@ -54,6 +58,10 @@ export class ProposalStore implements ProposalService {
   list(filter?: { readonly state?: ProposalState; readonly kind?: ProposalKind }): readonly ProposalRecord[] {
     return this.rows().filter(row => (!filter?.state || filter.state === row.state) && (!filter?.kind || filter.kind === row.kind)).flatMap(row => { const record = this.read(row); return record ? [record] : []; });
   }
+  hasRejectedCleanup(nodeIds: readonly NodeId[]): boolean {
+    return this.deps.db.prepare(`SELECT 1 FROM proposals WHERE kind = 'cleanup' AND state = 'rejected'
+      AND EXISTS (SELECT 1 FROM ${CLEANUP_NODES} WHERE id IN (SELECT value FROM json_each(?))) LIMIT 1`).get(JSON.stringify(nodeIds)) !== undefined;
+  }
   async create<K extends ProposalKind>(kind: K, origin: 'janitor' | 'assistant', input: ProposalContents[K]['payload'], folderId: NodeId | null): Promise<{ readonly proposalId: string }> {
     try { return await this.createRecord(kind, origin, input, folderId); }
     catch (error) { this.deps.log('Could not create proposal', error); throw error; }
@@ -78,6 +86,30 @@ export class ProposalStore implements ProposalService {
     this.arm();
     return { proposalId };
   }
+  reportCleanup(input: import('./types').CleanupReport): { readonly proposalId: string } {
+    if (this.disposed) throw new Error('Proposal store closed');
+    const { proposalId } = input;
+    if (!/^prop_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(proposalId) || (input.code !== undefined && input.code !== 'interrupted')) throw new Error('Invalid cleanup report');
+    const payload = payloadSchemas.cleanup.parse(input.payload);
+    const capturedPreview = previewSchemas.cleanup.parse(input.preview);
+    const result = resultSchemas.cleanup.parse(input.result);
+    if (!previewFits('cleanup', capturedPreview, payload) || new Set(result.outcomes.map(o => o.nodeId)).size !== result.outcomes.length || result.outcomes.some(o => !payload.matches.some(m => m.nodeId === o.nodeId)) || (input.code !== 'interrupted' && payload.matches.some(m => !result.outcomes.some(o => o.nodeId === m.nodeId)))) throw new Error('Incomplete cleanup report');
+    const state = input.code === 'interrupted' || result.outcomes.some(o => o.outcome === 'failed' || o.branchFailed === true) ? 'failed' : 'skipped';
+    const preview = { ...capturedPreview, line: state === 'failed' ? 'Automatic cleanup needs your attention' : 'This cleanup kept the remaining work' };
+    const existing = this.row(proposalId);
+    if (existing) {
+      if (existing.kind !== 'cleanup' || existing.origin !== 'janitor' || existing.state !== state || existing.code !== (input.code ?? null) || existing.payload !== JSON.stringify(payload) || existing.preview !== JSON.stringify(preview) || existing.result !== JSON.stringify(result)) throw new Error('Conflicting cleanup report');
+      return { proposalId };
+    }
+    this.transaction(() => {
+      const folderId = payload.folderId !== null && this.deps.db.prepare('SELECT id FROM tree_nodes WHERE id = ?').get(payload.folderId) ? payload.folderId : null;
+      const item = this.deps.inbox.post({ kind: 'approval', folderId, message: messageFrom(state === 'failed' ? 'Automatic cleanup needs your attention' : 'This cleanup kept the remaining work'), payload: { proposalId }, textAuthor: 'app', source: 'app', urgency: 'normal', origin: `janitor:${payload.subject}` }).item;
+      const now = this.deps.now().toISOString();
+      this.deps.db.prepare("INSERT INTO proposals (id, kind, origin, payload, preview, result, state, code, item_id, created_at, ended_at) VALUES (?, 'cleanup', 'janitor', ?, ?, ?, ?, ?, ?, ?, ?)").run(proposalId, JSON.stringify(payload), JSON.stringify(preview), JSON.stringify(result), state, input.code ?? null, item.id, now, now);
+    });
+    this.changed(this.row(proposalId)!);
+    return { proposalId };
+  }
   start(): void {
     for (const row of this.rows()) {
       if (row.state === 'approved') this.end(row, 'failed', 'interrupted');
@@ -85,23 +117,27 @@ export class ProposalStore implements ProposalService {
     }
     this.expire();
     this.retention?.();
-    this.retention = startRetention({ inbox: { purgeDone: () => Number(this.deps.db.prepare("DELETE FROM proposals WHERE state NOT IN ('pending', 'approved') AND item_id IS NULL AND ended_at <= ?").run(this.cutoff()).changes) }, now: this.deps.now, retentionDays: () => 7, timers: this.deps.timers, onError: error => this.deps.log('Proposal retention failed', error) });
+    this.retention = startRetention({ inbox: { purgeDone: () => Number(this.deps.db.prepare(`DELETE FROM proposals WHERE state NOT IN ('pending', 'approved') AND item_id IS NULL AND ended_at <= ? AND NOT (kind = 'cleanup' AND state = 'rejected' AND EXISTS (SELECT 1 FROM ${CLEANUP_NODES} WHERE id IN (SELECT id FROM tree_nodes)))`).run(this.cutoff()).changes) }, now: this.deps.now, retentionDays: () => 7, timers: this.deps.timers, onError: error => this.deps.log('Proposal retention failed', error) });
   }
   onInboxEvent(event: InboxEvent): void {
     if (this.disposed || event.type !== 'inbox.item_changed' || event.item.state !== 'done') return;
     const row = this.deps.db.prepare("SELECT * FROM proposals WHERE item_id = ? AND state = 'pending'").get(event.item.id) as Row | undefined;
     if (row) this.end(row, 'rejected');
   }
-  decide(proposalId: string, decision: { readonly kind: 'approve'; readonly revision: string } | { readonly kind: 'reject' } | { readonly kind: 'keep'; readonly nodeIds: readonly NodeId[] }): { readonly state: ProposalState } {
+  decide(proposalId: string, decision: { readonly kind: 'approve' | 'approve_always'; readonly revision: string } | { readonly kind: 'reject' } | { readonly kind: 'keep'; readonly nodeIds: readonly NodeId[] }): { readonly state: ProposalState } {
     const row = this.row(proposalId);
     const record = row && this.read(row);
     if (!row || !record) throw new CommandError('not_found', 'No such proposal.');
     const performer = this.performers.get(row.kind);
-    if (!performer || this.disposed) throw new CommandError('refused', 'This proposal kind is unavailable.');
-    if (decision.kind === 'approve' && decision.revision !== record.revision) throw new CommandError('refused', 'The card changed. Read it again.');
+    const approving = decision.kind === 'approve' || decision.kind === 'approve_always';
+    if (decision.kind === 'approve_always' && record.kind !== 'cleanup') throw new CommandError('invalid_input', 'Standing approval requires cleanup.');
+    if (this.disposed) throw new CommandError('refused', 'This proposal kind is unavailable.');
+    if (approving && decision.revision !== record.revision) throw new CommandError('refused', 'The card changed. Read it again.');
     if (decision.kind === 'keep' && record.kind !== 'cleanup') throw new CommandError('invalid_input', 'Keep requires a cleanup.');
     if (row.state !== 'pending') return { state: row.state };
     if (row.created_at <= this.cutoff()) { this.end(row, 'expired'); return { state: 'expired' }; }
+    if (decision.kind === 'approve_always' && record.kind === 'cleanup' && record.preview.alwaysRule === undefined) throw new CommandError('refused', 'Read the complete rule before choosing automatic cleanup.');
+    if (!performer) throw new CommandError('refused', 'This proposal kind is unavailable.');
     if (decision.kind === 'reject') { this.end(row, 'rejected'); return { state: 'rejected' }; }
     if (decision.kind === 'keep') {
       if (record.kind !== 'cleanup' || !decision.nodeIds.length || decision.nodeIds.some(id => !record.payload.matches.some(match => match.nodeId === id))) throw new CommandError('invalid_input', 'Keep requires matches of this cleanup.');
@@ -118,7 +154,13 @@ export class ProposalStore implements ProposalService {
       this.arm();
       return { state: complete ? 'skipped' : 'pending' };
     }
-    const claimed = this.deps.db.prepare("UPDATE proposals SET state = 'approved', decided_at = ? WHERE id = ? AND state = 'pending' AND created_at > ?").run(this.deps.now().toISOString(), proposalId, this.cutoff()).changes;
+    let claimed = false;
+    this.transaction(() => {
+      claimed = Boolean(this.deps.db.prepare("UPDATE proposals SET state = 'approved', decided_at = ? WHERE id = ? AND state = 'pending' AND created_at > ?").run(this.deps.now().toISOString(), proposalId, this.cutoff()).changes);
+      if (claimed) {
+        if (decision.kind === 'approve_always' && performer.always?.(record.payload) !== true) throw new CommandError('refused', 'The rule changed; look at it again');
+      }
+    });
     if (claimed) {
       this.changed({ ...row, state: 'approved' });
       this.arm();

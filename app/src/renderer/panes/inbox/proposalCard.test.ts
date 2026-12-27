@@ -36,8 +36,24 @@ it('explains the approval check during a launch', () => {
   expect(suggestionOutcomeText({ action: 'rename', outcome: 'failed', code: 'not_approved' }), 'other actions keep the shared meaning').toContain('you did not approve its card');
 });
 
-it('escapes unknown operation codes and cleanup reasons', () => {
+it('escapes unknown operation codes and excludes Git words from outcome text', () => {
   expect(suggestionOutcomeText({ action: 'rename', outcome: 'failed', code: 'odd\u202e' }), 'hidden code is visible').toBe('Title: Failed: odd\\u{202E}');
-  expect(cleanupOutcomeText({ nodeId: 'n', outcome: 'skipped', check: 'quiet', worktree: 'removed', branch: 'stays', reason: 'busy\u202e' }), 'partial cleanup and escaped reason').toBe('Skipped. Check: quiet. Working folder removed. Branch stays. busy\\u{202E}');
-  expect(cleanupOutcomeText({ nodeId: 'n', outcome: 'cleaned', branch: 'deleted' }), 'deleted branch is explicit').toBe('Cleaned. Branch deleted');
+  expect(cleanupOutcomeText({ nodeId: 'n', outcome: 'skipped', check: 'quiet', worktree: 'removed', branch: 'stays', reason: 'busy\u202e' }, { state: 'failed' }), 'partial cleanup uses app words only').toBe('Skipped: something uses it: a session, a swarm, a review, another task or an open card. Working folder removed. Branch stays');
+  expect(cleanupOutcomeText({ nodeId: 'n', outcome: 'cleaned', branch: 'deleted' }, { state: 'performed' }), 'deleted branch is explicit').toBe('Cleaned. Branch deleted');
+});
+
+it('explains journal outcomes without interpreting Git text', () => {
+  const outcome = { nodeId: 'n', outcome: 'failed' as const };
+  expect(cleanupOutcomeText(outcome, { state: 'approved' }), 'active journal').toBe('At work on it');
+  expect(cleanupOutcomeText(outcome, { state: 'failed', code: 'interrupted' }), 'interrupted journal').toBe('The app quit while it worked on this one');
+  expect(cleanupOutcomeText({ ...outcome, reason: 'external words' }, { state: 'failed' }), 'external words stay out of app text').toBe('Failed');
+  expect(cleanupOutcomeText({ nodeId: 'n', outcome: 'skipped' }, { state: 'skipped' }), 'changed match').toBe('Skipped: conditions changed before the next cleanup step');
+});
+
+it('describes a failed working-folder check without assigning a cause', () => {
+  expect(cleanupOutcomeText({ nodeId: 'n', outcome: 'skipped', check: 'clean' }, { state: 'skipped' }), 'all working-folder check failures have accurate text').toBe('Skipped: its working folder could not pass the cleanup checks');
+});
+
+it('names a failed branch operation even after tree cleanup', () => {
+ expect(cleanupOutcomeText({ nodeId: 'n', outcome: 'cleaned', branchFailed: true }, { state: 'failed' }), 'partial success does not hide branch failure').toContain('Branch operation failed');
 });

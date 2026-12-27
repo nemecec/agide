@@ -63,7 +63,13 @@ export interface ProposalPerformer<K extends ProposalKind> {
   keep?(payload: ProposalContents[K]['payload'], nodeIds: readonly NodeId[]): void;
   always?(payload: ProposalContents[K]['payload']): boolean;
 }
+export interface CleanupReport {
+ readonly proposalId: string; readonly payload: CleanupPayload; readonly preview: CleanupPreview; readonly result: CleanupResult; readonly code?: 'interrupted';
+}
 export interface ProposalService {
+  /** Whether a rejected cleanup names one of the nodes, as its match or among what goes with it. */
+  hasRejectedCleanup(nodeIds: readonly NodeId[]): boolean;
+  reportCleanup(input: CleanupReport): { readonly proposalId: string };
   register<K extends ProposalKind>(kind: K, performer: ProposalPerformer<K>): void;
   connectReaders(suggestion: ReaderService['suggestion']): void;
   create<K extends ProposalKind>(kind: K, origin: 'janitor' | 'assistant', payload: ProposalContents[K]['payload'],
@@ -78,6 +84,7 @@ export interface CleanupMatch {
   readonly removes: readonly NodeId[];
   readonly since: string;
   readonly worktree?: {
+    readonly identity: string;
     readonly path: string;
     readonly branch: string;
     readonly deletesBranch: boolean;
@@ -85,6 +92,9 @@ export interface CleanupMatch {
     readonly ignored: readonly string[];
     readonly listedAt: string;
   };
+  readonly reviewReason?: 'ignored' | 'startup' | 'live-view' | 'rejected';
+  readonly startupBacklog?: true;
+  readonly liveViewNodeIds?: readonly NodeId[];
   readonly directoryStays?: string;
 }
 export interface CleanupPayload { readonly ruleId: string; readonly subject: JanitorSubject; readonly folderId: NodeId | null; readonly afterDays: number; readonly matches: readonly CleanupMatch[] }
@@ -94,6 +104,7 @@ export interface CleanupOutcome {
   readonly check?: JanitorCheck;
   readonly worktree?: 'removed';
   readonly branch?: 'deleted' | 'stays';
+  readonly branchFailed?: true;
   readonly reason?: string;
 }
 export interface CleanupResult { readonly outcomes: readonly CleanupOutcome[] }
@@ -101,7 +112,7 @@ export interface CleanupResult { readonly outcomes: readonly CleanupOutcome[] }
 
 export const PENDING_PROPOSALS_MAX = 10;
 export const PROPOSAL_LIFE_MS = 7 * 24 * 60 * 60_000;
-export interface CleanupPreview extends AppLine { readonly matches: readonly (AppLine & { readonly nodeId: NodeId })[] }
+export interface CleanupPreview extends AppLine { readonly alwaysRule?: AppLine; readonly matches: readonly (AppLine & { readonly nodeId: NodeId })[] }
 export function proposalIdOf(item: Pick<InboxItem, 'origin' | 'textAuthor' | 'payload'>): string | undefined {
   if (item.textAuthor !== 'app' || !(item.origin === 'assistant:rule' || item.origin === 'assistant:suggestion' || item.origin.startsWith('janitor:'))) return undefined;
   const id = typeof item.payload === 'object' && item.payload !== null ? Reflect.get(item.payload, 'proposalId') : undefined;

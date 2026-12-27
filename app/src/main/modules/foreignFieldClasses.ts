@@ -121,6 +121,7 @@ export const FIELD_CLASSES: Readonly<Record<string, FieldTable>> = {
   assistant_focus: { nodeId: 'id' },
   assistant_suggestion_apply: { runId: 'id', use: 'value', 'use[]': 'value' },
   proposal_result: { proposalId: 'id', waitSeconds: 'value' },
+  janitor_rule_propose: { subject: 'value', folderId: 'id', afterDays: 'value' },
   reader_start: { question: 'value', source: 'value', 'source.kind': 'value', 'source.ref': 'id', 'source.leafId': 'id', 'source.sessionId': 'id', candidates: 'value', 'candidates[]': 'id', phrase: 'text' },
   reader_result: { runId: 'id', waitSeconds: 'value' },
   session_get: {"sessionId": "id"},

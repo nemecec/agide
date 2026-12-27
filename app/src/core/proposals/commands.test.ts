@@ -25,8 +25,8 @@ it('registers tool sets, exemptions and object input schemas', () => {
 import { proposalDecideInput } from './schemas';
 it('requires the revision only for approve and ids only for keep', () => {
   const revision = 'a'.repeat(64);
-  for (const value of [{ decision: 'approve', revision }, { decision: 'reject' }, { decision: 'keep', nodeIds: ['one'] }]) expect(proposalDecideInput.safeParse({ proposalId: 'id', ...value }).success, 'complete decision').toBe(true);
-  for (const value of [{ decision: 'approve' }, { decision: 'reject', revision }, { decision: 'keep' }, { decision: 'approve', revision, nodeIds: ['one'] }, { decision: 'reject', nodeIds: ['one'] }]) expect(proposalDecideInput.safeParse({ proposalId: 'id', ...value }).success, 'incomplete or extraneous decision').toBe(false);
+  for (const value of [{ decision: 'approve_always', revision }, { decision: 'approve', revision }, { decision: 'reject' }, { decision: 'keep', nodeIds: ['one'] }]) expect(proposalDecideInput.safeParse({ proposalId: 'id', ...value }).success, 'complete decision').toBe(true);
+  for (const value of [{ decision: 'approve_always' }, { decision: 'approve' }, { decision: 'reject', revision }, { decision: 'keep' }, { decision: 'approve', revision, nodeIds: ['one'] }, { decision: 'reject', nodeIds: ['one'] }]) expect(proposalDecideInput.safeParse({ proposalId: 'id', ...value }).success, 'incomplete or extraneous decision').toBe(false);
 });
 
 import { createProposalHandlers } from './commands';

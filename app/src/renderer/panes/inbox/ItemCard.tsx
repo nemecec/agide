@@ -1,3 +1,5 @@
+import { automaticStatusOf } from '../../../core/janitor/automaticStatus';
+import { JanitorStatus } from './JanitorStatus';
 import { useEffect, useState } from 'react';
 import { accessDismissTitle, EXPIRED_HINT, isAccessRequestOrigin } from '../../../core/access/accessCard';
 import { HOOK_APPROVAL_ORIGIN, isHeld } from '../../../core/hooks/approvals/heldItem';
@@ -66,6 +68,7 @@ export function ItemCard({ item, canPeek, peeking, onPeek, onLoading }: { item: 
     return () => clearTimeout(timer);
   }, [item.id, item.state, item.updatedAt]);
 
+  const status = automaticStatusOf(item);
   const details = proposal === undefined ? item.details : undefined;
   const structured = details !== undefined && isStructuredText(details);
   const long = details !== undefined && (details.length > COLLAPSED_CHARS || details.split('\n').length > 4);
@@ -155,6 +158,7 @@ export function ItemCard({ item, canPeek, peeking, onPeek, onLoading }: { item: 
         {item.snoozedUntil !== undefined && <Hint>Snoozed until {new Date(item.snoozedUntil).toLocaleString()}</Hint>}
       </div>
 
+      {status !== undefined && <JanitorStatus status={status} />}
       <footer className="inbox-actions" data-testid="inbox-actions" aria-busy={loading || undefined}>
         <AskCardActions item={item} />
         {item.state === 'done' ? (

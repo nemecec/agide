@@ -271,3 +271,15 @@ it('projects only app authored proposal links with valid ids', () => {
   expect(APP_LINE_TEMPLATES['assistant:suggestion']?.({ ...app, textAuthor: 'agent' }), 'agent cannot name a proposal').toBeUndefined();
   expect(APP_LINE_TEMPLATES['assistant:suggestion']?.({ ...app, payload: { proposalId: 'prop_invented' } }), 'invented proposal id').toBeUndefined();
 });
+
+it('projects rule and cleanup cards only with app authored proposal links', () => {
+  const proposalId = `prop_${crypto.randomUUID()}`;
+  for (const subject of ['ended-session', 'finished-task', 'merged-worktree', 'empty-task-folder', 'agent-tab'] as const) {
+    const origin = `janitor:${subject}` as const;
+    const app = item({ origin, payload: { proposalId } });
+    expect(APP_LINE_TEMPLATES[origin]?.(app), 'cleanup template').toBe(`Card of a cleanup, subject ${subject}; only the user decides it`);
+    expect(APP_LINE_TEMPLATES[origin]?.({ ...app, payload: {} }), 'payload required').toBeUndefined();
+    expect(APP_LINE_TEMPLATES[origin]?.({ ...app, textAuthor: 'agent' }), 'app author required').toBeUndefined();
+  }
+  expect(APP_LINE_TEMPLATES['assistant:rule']?.(item({ origin: 'assistant:rule', payload: { proposalId } })), 'rule proposal read').toBe(`Card of the proposal ${proposalId}; proposal_result gives its state`);
+});

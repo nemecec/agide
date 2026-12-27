@@ -95,6 +95,12 @@ const payloadOf = (item: InboxItem): Record<string, unknown> | undefined =>
 
 export const APP_LINE_TEMPLATES: Readonly<Partial<Record<KnownOrigin, (item: InboxItem) => string | undefined>>> = {
   'assistant:suggestion': item => { const id = proposalIdOf(item); return id === undefined ? undefined : `Card of the proposal ${id}; proposal_result gives its state`; },
+  'assistant:rule': item => { const id = proposalIdOf(item); return id === undefined ? undefined : `Card of the proposal ${id}; proposal_result gives its state`; },
+  'janitor:ended-session': item => proposalIdOf(item) === undefined ? undefined : 'Card of a cleanup, subject ended-session; only the user decides it',
+  'janitor:finished-task': item => proposalIdOf(item) === undefined ? undefined : 'Card of a cleanup, subject finished-task; only the user decides it',
+  'janitor:merged-worktree': item => proposalIdOf(item) === undefined ? undefined : 'Card of a cleanup, subject merged-worktree; only the user decides it',
+  'janitor:empty-task-folder': item => proposalIdOf(item) === undefined ? undefined : 'Card of a cleanup, subject empty-task-folder; only the user decides it',
+  'janitor:agent-tab': item => proposalIdOf(item) === undefined ? undefined : 'Card of a cleanup, subject agent-tab; only the user decides it',
   setup: (item) => {
     const step = STEP_TABLE.find((entry) => entry.id === payloadOf(item)?.step);
     return step === undefined ? undefined : `Setup step open: ${step.title}`;

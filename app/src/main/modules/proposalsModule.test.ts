@@ -111,7 +111,6 @@ it('enforces proposal capacity and hides cleanup results from the assistant', as
   expect(denied, 'extra proposal refused').toMatchObject({ ok: false, error: { code: 'limit_reached' } });
   expect(app!.services.proposals.list(), 'capacity refusal adds no row').toHaveLength(10);
   expect(app!.services.inbox.list().filter(item => item.origin === 'assistant:suggestion'), 'capacity refusal adds no item').toHaveLength(10);
-  app!.services.proposals.register('cleanup', { preview: async () => ({ line: 'Clean up', facts: [], quotes: [], matches: [{ nodeId: 'match', line: 'Remove folder', facts: [], quotes: [] }] }), perform: async () => {} });
   const cleanup = await app!.services.proposals.create('cleanup', 'janitor', { ruleId: 'rule', subject: 'agent-tab', folderId: null, afterDays: 7, matches: [{ nodeId: 'match', removes: [], since: '' }] }, null);
   const hidden = await app!.commands.invoke('proposal_result', { proposalId: cleanup.proposalId, waitSeconds: 0 }, caller);
   expect(hidden, 'cleanup result hidden').toMatchObject({ ok: false, error: { code: 'not_found' } });

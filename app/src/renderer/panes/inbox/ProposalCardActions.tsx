@@ -25,15 +25,15 @@ function LoadedProposal({ record, reload, loadFailure }: { readonly record: Prop
   const changed = read !== record.revision;
   const pending = record.state === 'pending';
 
-  const decide = async (decision: 'approve' | 'reject' | 'keep', nodeId?: string): Promise<void> => {
-    if (deciding.current || !pending || (decision === 'approve' && changed)) return;
+  const decide = async (decision: 'approve' | 'approve_always' | 'reject' | 'keep', nodeId?: string): Promise<void> => {
+    if (deciding.current || !pending || ((decision === 'approve' || decision === 'approve_always') && changed)) return;
     deciding.current = true;
     setBusy(true);
     setFailure(undefined);
     try {
       const result = await api().invoke('proposal_decide', {
         proposalId: record.proposalId, decision,
-        ...(decision === 'approve' ? { revision: record.revision } : {}),
+        ...((decision === 'approve' || decision === 'approve_always') ? { revision: record.revision } : {}),
         ...(decision === 'keep' ? { nodeIds: [nodeId] } : {}),
       });
       if (!result.ok) setFailure(result.error.message);
@@ -59,8 +59,9 @@ function LoadedProposal({ record, reload, loadFailure }: { readonly record: Prop
         return <li key={match.nodeId} data-testid="proposal-match">
           <p>{plainText(match.line)}</p>
           <CardFacts line={match} />
-          {outcome !== undefined ? <p data-testid="proposal-match-outcome">{cleanupOutcomeText(outcome)}</p>
-            : pending && <Button disabled={busy} onClick={() => void decide('keep', match.nodeId)}>Keep</Button>}
+          {outcome !== undefined ? <><p data-testid="proposal-match-outcome">{cleanupOutcomeText(outcome, record)}</p>{outcome.reason !== undefined && <CardFacts line={{ facts: [], quotes: [{ label: 'Git said', text: outcome.reason }] }} />}</>
+            : pending ? <Button disabled={busy} onClick={() => void decide('keep', match.nodeId)}>Keep</Button> : record.code === 'interrupted' && <p>Cleanup end was not recorded for this match.</p>}
+          {record.code === 'interrupted' && outcome?.branch === undefined && record.payload.matches.find(value => value.nodeId === match.nodeId)?.worktree?.deletesBranch && <p>Branch operation: unknown end</p>}
         </li>;
       })}
     </ul>}
@@ -75,6 +76,10 @@ function LoadedProposal({ record, reload, loadFailure }: { readonly record: Prop
       {changed && <Notice tone="warning" data-testid="proposal-changed">The card changed while it was open. Read it again before you allow it.
         <Button onClick={() => setRead(record.revision)}>I read it again</Button>
       </Notice>}
+      {record.kind === 'cleanup' && record.preview.alwaysRule !== undefined && <div>
+        <p>{plainText(record.preview.alwaysRule.line)}</p><CardFacts line={record.preview.alwaysRule} />
+        <Button disabled={busy || changed} onClick={() => void decide('approve_always')}>Always clean up</Button>
+      </div>}
       <Button variant="primary" disabled={busy || changed} onClick={() => void decide('approve')} data-testid="proposal-approve">{record.kind === 'cleanup' ? 'Clean up' : 'Approve'}</Button>
       <Button disabled={busy} onClick={() => void decide('reject')} data-testid="proposal-reject">Reject</Button>
     </> : <p data-testid="proposal-state">{proposalStateText(record)}</p>}

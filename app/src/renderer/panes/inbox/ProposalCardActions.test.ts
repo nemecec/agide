@@ -259,3 +259,33 @@ it('handles a failed decision transport and releases its busy state', async () =
   expect(listCalls(fake).length, 'transport failure refreshes the state').toBe(2);
   expect(button('proposal-reject').disabled, 'busy state ends after the failure').toBe(false);
 });
+
+it('quotes Git words separately from the cleanup outcome', async () => {
+  const record: ProposalRecord = {
+    proposalId: id(), kind: 'cleanup', origin: 'janitor', state: 'failed', revision: revision(), createdAt,
+    payload: { ruleId: 'r', subject: 'ended-session', folderId: null, afterDays: 7, matches: [{ nodeId: 'n', removes: ['n'], since: createdAt }] },
+    preview: { line: 'Clean up an ended session', facts: [], quotes: [], matches: [{ nodeId: 'n', line: 'Remove an ended session', facts: [], quotes: [] }] },
+    result: { outcomes: [{ nodeId: 'n', outcome: 'failed', reason: 'Git external words' }] },
+  };
+  await show(record, { origin: 'janitor:ended-session' });
+  expect(byId('proposal-match-outcome')?.textContent, 'outcome holds app words only').toBe('Failed');
+  expect(document.querySelector('pre[aria-label="Git said"]')?.textContent, 'Git words are quoted').toBe('Git external words');
+});
+it('offers standing cleanup only beside complete disclosure and sends its revision once', async () => {
+ const line = { line: 'Use this rule for future automatic cleanup', facts: [{ label: 'After', value: '7 days' }, { label: 'Folder id', value: 'full-id' }], quotes: [{ label: 'Complete folder path', text: 'Root / Full scope' }] };
+ const record: Extract<ProposalRecord, { kind: 'cleanup' }> = { proposalId: id(), kind: 'cleanup', origin: 'janitor', state: 'pending', revision: revision(), createdAt,
+ payload: { ruleId: 'r', subject: 'agent-tab', folderId: null, afterDays: 7, matches: [{ nodeId: 'n', removes: ['n'], since: createdAt }] }, preview: { line: 'Close tab', facts: [], quotes: [], alwaysRule: line, matches: [{ nodeId: 'n', line: 'Close', facts: [], quotes: [] }] } };
+ const fake = await show(record, { origin: 'janitor:agent-tab' });
+ const standing = [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Always clean up')!;
+ expect(document.body.textContent, 'complete scope shown next to grant').toContain('Root / Full scope');
+ await act(async () => { standing.click(); standing.click(); });
+ expect(decisions(fake), 'one standing decision with displayed revision').toEqual([['proposal_decide', { proposalId: record.proposalId, decision: 'approve_always', revision: record.revision }]]);
+});
+
+it('shows the rejection reason from the cleanup preview', async () => {
+  const { cleanupPreview } = await import('../../../core/janitor/preview');
+  const record = cleanup();
+  const payload = { ...record.payload, matches: record.payload.matches.map(match => ({ ...match, reviewReason: 'rejected' as const })) };
+  await show({ ...record, payload, preview: cleanupPreview(payload, { get: () => undefined }) }, { origin: 'janitor:finished-task' });
+  expect(byId('proposal-card')?.textContent, 'rejected work asks for approval').toContain('You rejected cleanup of this work. Read it before approving cleanup.');
+});

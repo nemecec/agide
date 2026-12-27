@@ -1,9 +1,11 @@
+// Runs in the Linux container: the module graph starts processes.
 import { DEFAULT_ASSISTANT_SETTINGS } from '../../core/assistant/types';
 import { randomUUID } from 'node:crypto';
 import * as assistantModule from './assistant';
 import * as proposalsModule from './proposals';
 import * as janitorModule from './janitor';
 import { PROPOSAL_COMMANDS, type ProposalRecord } from '../../core/proposals';
+import { JANITOR_COMMANDS } from '../../core/janitor/commands';
 import { READER_COMMANDS } from '../../core/readers';
 import { HttpAppMcpServer } from '../../core/mcp';
 import { AssistantLifecycle } from '../../core/assistant/lifecycle';
@@ -282,7 +284,7 @@ it('cleans a contributor refusal before any spawn', async () => {
   }
 });
 
-const ASSISTANT_TOOLS = [...Object.entries({ ...ASSISTANT_COMMANDS, ...PROPOSAL_COMMANDS, ...READER_COMMANDS }).filter(([, command]) => command.mcp).map(([id]) => id), ...OWN_FOLDER_COMMANDS, 'message_send', 'note_append', 'note_edit'].sort();
+const ASSISTANT_TOOLS = [...Object.entries({ ...ASSISTANT_COMMANDS, ...PROPOSAL_COMMANDS, ...READER_COMMANDS, ...JANITOR_COMMANDS }).filter(([, command]) => command.mcp).map(([id]) => id), ...OWN_FOLDER_COMMANDS, 'message_send', 'note_append', 'note_edit'].sort();
 
 import * as inboxModule from './inbox';
 import * as sessionModule from './session';

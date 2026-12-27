@@ -100,3 +100,6 @@
   flex-wrap: wrap;
   gap: var(--agide-space-3);
 }
+.settings-janitor fieldset { display: grid; gap: 8px; }
+.settings-janitor label { display: flex; justify-content: space-between; gap: 12px; }
+.settings-janitor li { margin-block: 8px; overflow-wrap: anywhere; }

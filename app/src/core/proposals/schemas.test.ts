@@ -6,7 +6,7 @@ import { PROPOSALS_MODULE, proposalMigrations } from './proposalMigrations';
 import { payloadSchemas, previewSchemas, resultSchemas, previewFits, proposalRevision } from './schemas';
 import type { CleanupPayload, CleanupPreview } from './types';
 const line = { line: 'Card', facts: [{ label: 'Folder', value: 'Work' }], quotes: [{ label: 'Reader', text: 'Title' }] };
-const cleanup: CleanupPayload = { ruleId: 'rule', subject: 'ended-session', folderId: null, afterDays: 7, matches: [{ nodeId: 'one', removes: ['one'], since: 'date', worktree: { path: '/work', branch: 'task', deletesBranch: true, mergedAt: 'date', ignored: ['file'], listedAt: 'date' }, directoryStays: '/work' }] };
+const cleanup: CleanupPayload = { ruleId: 'rule', subject: 'ended-session', folderId: null, afterDays: 7, matches: [{ nodeId: 'one', removes: ['one'], since: 'date', worktree: { identity: '1:2', path: '/work', branch: 'task', deletesBranch: true, mergedAt: 'date', ignored: ['file'], listedAt: 'date' }, directoryStays: '/work' }] };
 const preview: CleanupPreview = { ...line, matches: [{ ...line, nodeId: 'one' }] };
 const suggestion = { runId: 'run', readFrom: 'tab', parentId: 'folder', newFolderTitle: 'Title', launch: { source: 'APP-2', site: 'team.atlassian.net' }, taskTitle: 'Task' };
 it('parses every whole payload, preview and result and refuses extra keys', () => {

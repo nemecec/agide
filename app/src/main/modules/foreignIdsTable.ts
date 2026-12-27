@@ -150,6 +150,13 @@ export const TOOLS: Readonly<Record<string, ToolRow>> = {
     ids: { runId: { kind: 'run', foreign: 'ok', unknown: 'invalid_input' } },
   },
   proposal_result: { as: 'assistant', input: async (_own, make) => ({ proposalId: await make.proposal() }), ids: { proposalId: same('cleanup', 'not_found') } },
+  // A rule only makes a card: the user decides on it, and nothing in the folder changes.
+  janitor_rule_propose: {
+    as: 'assistant',
+    input: (own) => ({ subject: 'empty-task-folder', folderId: own.folder, afterDays: 7 }),
+    ids: { folderId: { kind: 'folder', foreign: 'ok', unknown: 'not_found', sealed: 'refused' } },
+  },
+  janitor_rules: { as: 'assistant', input: () => ({}) },
 
   // Sessions.
   session_get: { input: (own) => ({ sessionId: own.session }), ids: { sessionId: scoped('session') } },

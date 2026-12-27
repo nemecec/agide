@@ -1,6 +1,5 @@
-import type { CleanupOutcome, ProposalRecord, SuggestionOutcome } from '../../../core/proposals/types';
+import type { CleanupOutcome, JanitorCheck, ProposalRecord, SuggestionOutcome } from '../../../core/proposals/types';
 import { resultText } from '../assistant/assistantText';
-import { plainText } from '../review/plainText';
 
 export function proposalStateText(record: Pick<ProposalRecord, 'state' | 'code' | 'kind'>): string {
   switch (record.state) {
@@ -30,12 +29,28 @@ export function suggestionOutcomeText(outcome: SuggestionOutcome): string {
   return `${action}: ${reason}`;
 }
 
-export function cleanupOutcomeText(outcome: CleanupOutcome): string {
-  return [
-    { cleaned: 'Cleaned', kept: 'Kept', skipped: 'Skipped', failed: 'Failed' }[outcome.outcome],
-    outcome.check === undefined ? undefined : `Check: ${outcome.check}`,
-    outcome.worktree === 'removed' ? 'Working folder removed' : undefined,
-    outcome.branch === undefined ? undefined : outcome.branch === 'deleted' ? 'Branch deleted' : 'Branch stays',
-    outcome.reason === undefined ? undefined : plainText(outcome.reason),
-  ].filter(text => text !== undefined).join('. ');
+export const CHECK_TEXT: Readonly<Record<JanitorCheck, string>> = {
+  clean: 'its working folder could not pass the cleanup checks',
+  branch: 'it is on no branch, is locked, or is in the middle of a Git operation',
+  pushed: 'it has commits that no remote holds',
+  merged: 'its pull request is not merged long enough, or GitHub gave no answer',
+  quiet: 'something uses it: a session, a swarm, a review, another task or an open card',
+  content: 'its folder holds other content, or the card cannot name every node that would go',
+  protected: 'it is marked "Keep", holds a project, or lies in a folder of the app',
+};
+
+export function cleanupOutcomeText(outcome: CleanupOutcome, record: Pick<ProposalRecord, 'state' | 'code'>): string {
+  const parts = [
+    outcome.outcome === 'cleaned' ? 'Cleaned'
+      : outcome.outcome === 'kept' ? 'Kept'
+      : outcome.outcome === 'skipped' ? `Skipped: ${outcome.check === undefined ? 'conditions changed before the next cleanup step' : CHECK_TEXT[outcome.check]}`
+      : outcome.reason !== undefined ? 'Failed'
+      : record.state === 'approved' ? 'At work on it'
+      : record.code === 'interrupted' ? 'The app quit while it worked on this one'
+      : 'Failed. The reason is in the app log',
+    ...(outcome.branchFailed ? ['Branch operation failed'] : []),
+    ...(outcome.worktree === 'removed' ? ['Working folder removed'] : []),
+    ...(outcome.branch === undefined ? [] : [outcome.branch === 'deleted' ? 'Branch deleted' : 'Branch stays']),
+  ];
+  return parts.join('. ');
 }

@@ -18,6 +18,19 @@ const ghPullRequest = z.object({
   files: z.array(z.object({ path: z.string() })).optional(),
 });
 
+/** The state needed for cleanup, without text from the pull request author (0054 section 3.8). */
+export interface PullRequestState {
+  readonly state: string;
+  readonly mergedAt?: string;
+  readonly headRefOid: string;
+}
+
+const ghPullRequestState = z.object({
+  state: z.string(),
+  mergedAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  headRefOid: z.string().regex(/^[0-9a-f]{40,64}$/),
+});
+
 /**
  * Reads a pull request with `gh pr view` (0028 section 9). Owner, repository and number come from the parsed
  * source and are passed as separate arguments; the raw input never reaches `gh`.
@@ -28,16 +41,7 @@ export class GhPullRequestReader implements PullRequestReader {
   ) {}
 
   async read(source: Extract<TaskSource, { kind: 'pull-request' }>): Promise<PullRequestInfo> {
-    const run = this.options.exec ?? execFileNoShell;
-    let stdout: string;
-    try {
-      ({ stdout } = await run(this.options.executable ?? 'gh', ['pr', 'view', String(source.number), `--repo=${source.owner}/${source.repo}`, '--json', FIELDS], {
-        env: this.options.env(),
-        timeoutMs: GH_TIMEOUT_MS,
-      }));
-    } catch (error) {
-      throw ghFailure(error);
-    }
+    const stdout = await this.run(['pr', 'view', String(source.number), `--repo=${source.owner}/${source.repo}`, '--json', FIELDS]);
     const parsed = ghPullRequest.safeParse(safeJson(stdout));
     if (!parsed.success) throw new TaskStartError('gh_failed', 'gh returned a pull request in a form Agide does not read');
     const pr = parsed.data;
@@ -53,6 +57,27 @@ export class GhPullRequestReader implements PullRequestReader {
       body: pr.body ?? '',
       files: (pr.files ?? []).map((file) => file.path),
     };
+  }
+
+  async readState(source: Extract<TaskSource, { kind: 'pull-request' }>): Promise<PullRequestState> {
+    const stdout = await this.run(['pr', 'view', String(source.number), `--repo=github.com/${source.owner}/${source.repo}`, '--json', 'state,mergedAt,headRefOid']);
+    const parsed = ghPullRequestState.safeParse(safeJson(stdout));
+    if (!parsed.success) throw new TaskStartError('gh_failed', 'gh returned a pull request in a form Agide does not read');
+    const { state, mergedAt, headRefOid } = parsed.data;
+    return { state, headRefOid, ...(mergedAt == null ? {} : { mergedAt }) };
+  }
+
+  private async run(args: readonly string[]): Promise<string> {
+    const run = this.options.exec ?? execFileNoShell;
+    try {
+      const { stdout } = await run(this.options.executable ?? 'gh', args, {
+        env: this.options.env(),
+        timeoutMs: GH_TIMEOUT_MS,
+      });
+      return stdout;
+    } catch (error) {
+      throw ghFailure(error);
+    }
   }
 }
 

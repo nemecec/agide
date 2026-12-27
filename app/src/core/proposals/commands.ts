@@ -34,7 +34,7 @@ export function createProposalHandlers({ store, registry, handle }: { readonly s
       if (!record || record.origin === 'janitor' || record.kind === 'cleanup') throw new CommandError('not_found', 'No such proposal.');
       return { proposalId: record.proposalId, kind: record.kind, state: record.state, ...(record.code === undefined ? {} : { code: record.code }), outcomes: record.result?.outcomes ?? [] };
     },
-    proposal_decide: input => store.decide(input.proposalId, input.decision === 'approve' ? { kind: 'approve', revision: input.revision! } : input.decision === 'keep' ? { kind: 'keep', nodeIds: input.nodeIds! } : { kind: 'reject' }),
+    proposal_decide: input => store.decide(input.proposalId, (input.decision === 'approve' || input.decision === 'approve_always') ? { kind: input.decision, revision: input.revision! } : input.decision === 'keep' ? { kind: 'keep', nodeIds: input.nodeIds! } : { kind: 'reject' }),
     proposal_list: input => store.list().filter(record => input.proposalId === undefined || record.proposalId === input.proposalId),
   };
 }

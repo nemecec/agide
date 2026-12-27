@@ -1,3 +1,4 @@
+import { JanitorSection } from '../panes/settings/JanitorSection';
 import { AssistantSection } from '../panes/settings/AssistantSection';
 import { ExtensionsSection } from '../panes/settings/ExtensionsSection';
 import { IsolationSection } from '../panes/settings/IsolationSection';
@@ -38,6 +39,7 @@ export function SettingsPanel({ onClose }: { readonly onClose: () => void }) {
       <ResourcesSection />
       <QuickbarSection />
       <AssistantSection onClose={onClose} />
+      <JanitorSection />
       <Hint>Agents run as your user on this computer unless the profile uses an isolating provider.</Hint>
     </DialogContent>
   );

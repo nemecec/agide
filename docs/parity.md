@@ -125,6 +125,15 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `inbox_views_list` | bound | no | exempt: Views arrange the user's own screen. |
 | `isolation_set_provider` | none | no | ok |
 | `isolation_status` | none | no | ok |
+| `janitor_preview` | bound | no | exempt: Only the user decides what the janitor may clean. |
+| `janitor_rule_define` | bound | no | exempt: Only the user decides what the janitor may clean. |
+| `janitor_rule_delete` | bound | no | exempt: Only the user decides what the janitor may clean. |
+| `janitor_rule_propose` | none | assistant set only | ok |
+| `janitor_rule_set_enabled` | bound | no | exempt: Only the user decides what the janitor may clean. |
+| `janitor_rule_update` | bound | no | exempt: Only the user decides what the janitor may clean. |
+| `janitor_rules` | bound | assistant set only | exempt: Only the user and the personal assistant read the cleanup rules. |
+| `janitor_sweep` | bound | no | exempt: Only the user decides what the janitor may clean. |
+| `janitor_unkeep` | bound | no | exempt: Only the user decides what the janitor may clean. |
 | `layout_apply` | none | yes | ok |
 | `layout_get` | none | yes | ok |
 | `layout_switch` | menu app | yes | ok |

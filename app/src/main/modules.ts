@@ -1,3 +1,5 @@
+import { migrate } from '../core/store';
+import { PROPOSALS_MODULE, proposalMigrations } from '../core/proposals';
 import * as proposalsModule from './modules/proposals';
 import * as readersModule from './modules/readers';
 import * as janitorModule from './modules/janitor';
@@ -150,9 +152,10 @@ async function initServices(ctx: ModuleContext, started: StartedModules): Promis
   const setup = keep(setupModule.init(ctx, { tree, inbox, sessions, profile }, ctx.setup));
   const assistantHandle = await assistantModule.init(ctx, { agents, registry, tree, profile, sessions, session: sessionHandle, mcp, launch, inbox, delivery, notes, tasks, labels: refs.service.store, approvals, setAppLine: inboxHandle.setAppLine, permissions, coord, setup });
   const assistant = keep(assistantHandle);
+  migrate(ctx.db, PROPOSALS_MODULE, proposalMigrations);
   const proposals = keep(proposalsModule.init(ctx, { tree, registry, assistant: assistant.handle, inbox }));
   const readers = keep(readersModule.init(ctx, { tree, registry, assistant: assistant.handle, sessions, profile, browser, proposals }));
-  const janitor = keep(janitorModule.init(ctx, { tree, registry, assistant: assistant.handle, sessions, launch, profile, inbox, browser, proposals }));
+  const janitor = keep(janitorModule.init(ctx, { tree, registry, assistant: assistant.handle, sessions, launch, profile, inbox, browser, proposals, setup }));
   keep(quickbarModule.init(ctx, { tree, profile, layout }));
   const imports = importsModule.init(ctx, { profile, tree, sessions, refs: refs.service, createSessionWithLeaf: sessionHandle.createSessionWithLeaf, registry });
   keep({ service: undefined, dispose: async () => {

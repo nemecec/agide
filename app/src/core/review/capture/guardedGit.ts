@@ -45,10 +45,10 @@ export interface GitCallResult {
 }
 
 /** Runs `git` without a shell. A test double can record calls or replace the program. */
-export type GitExec = (args: readonly string[], options: { readonly env: NodeJS.ProcessEnv; readonly timeoutMs: number; readonly cwd?: string }) => Promise<GitCallResult>;
+export type GitExec = (args: readonly string[], options: { readonly env: NodeJS.ProcessEnv; readonly timeoutMs: number; readonly cwd?: string; readonly confirm?: () => void }) => Promise<GitCallResult>;
 
-export const execGit: GitExec = (args, { env, timeoutMs, cwd }) =>
-  hostGit(args, { env, timeout: timeoutMs, maxBuffer: GIT_MAX_OUTPUT_BYTES, ...(cwd === undefined ? {} : { cwd }) }).catch((error: Error & { stderr?: Buffer; code?: unknown; killed?: boolean; signal?: string }) => {
+export const execGit: GitExec = (args, { env, timeoutMs, cwd, confirm }) =>
+  hostGit(args, { env, timeout: timeoutMs, maxBuffer: GIT_MAX_OUTPUT_BYTES, confirm, ...(cwd === undefined ? {} : { cwd }) }).catch((error: Error & { stderr?: Buffer; code?: unknown; killed?: boolean; signal?: string }) => {
     const stderr = error.stderr?.toString() ?? '';
     if (error.killed === true && error.signal === 'SIGTERM') throw new ReviewGitError('Git did not answer in time.', stderr);
     throw new ReviewGitError(stderr.split('\n').find((line) => line.trim() !== '')?.trim() ?? error.message, stderr, typeof error.code === 'number' ? error.code : undefined);
@@ -57,6 +57,8 @@ export const execGit: GitExec = (args, { env, timeoutMs, cwd }) =>
 export interface GitCallOptions {
   readonly env?: Readonly<Record<string, string>>;
   readonly identity?: boolean;
+  /** Runs right before the command itself, after the calls that prepare it; when it throws, the command does not start. */
+  readonly confirm?: () => void;
 }
 
 /** One git directory, optionally with a work tree. */
@@ -101,7 +103,7 @@ export class GuardedGit {
   }
 
   private async runRaw(args: readonly string[], options: GitCallOptions): Promise<Buffer> {
-    return (await this.exec([...this.baseArgs(), ...args], { env: this.environment(options), timeoutMs: this.timeoutMs })).stdout;
+    return (await this.exec([...this.baseArgs(), ...args], { env: this.environment(options), timeoutMs: this.timeoutMs, ...(options.confirm === undefined ? {} : { confirm: options.confirm }) })).stdout;
   }
 
   /** stdout as bytes. */

@@ -7,6 +7,8 @@ export interface FakeGhPullRequest {
   readonly title: string;
   readonly url: string;
   readonly state: string;
+  readonly mergedAt?: string | null;
+  readonly headRefOid?: string;
   readonly author: { readonly login: string };
   readonly headRefName: string;
   readonly baseRefName: string;

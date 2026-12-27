@@ -315,3 +315,90 @@ it('spaces retries of a lasting timer expiry error by a minute', async () => {
   expect(r.store.list()[0]?.state, 'the row awaits a successful write').toBe('pending');
   expect(vi.getTimerCount(), 'a lasting error retains one retry timer').toBe(1);
 });
+it.each(['approve', 'approve_always'] as const)('claims %s once and grants only on standing approval', async kind => {
+ const r = storeRig();
+ const payload: CleanupPayload = { ruleId: 'r', subject: 'ended-session', folderId: null, afterDays: 1, matches: [{ nodeId: 'n', removes: ['n'], since: '2026-01-01' }] };
+ const always = vi.fn(() => true), perform = vi.fn(async () => undefined);
+ r.store.register('cleanup', { preview: async () => ({ ...r.preview, alwaysRule: r.preview, matches: [{ ...r.preview, nodeId: 'n' }] }), always, perform });
+ const { proposalId } = await r.store.create('cleanup', 'janitor', payload, null);
+ const revision = r.store.list()[0]!.revision;
+ expect(() => r.store.decide(proposalId, { kind, revision: 'stale' }), 'stale decision grants nothing').toThrow();
+ expect(always, 'no stale grant').not.toHaveBeenCalled();
+ r.store.decide(proposalId, { kind, revision }); r.store.decide(proposalId, { kind, revision }); await r.settled();
+ expect(perform, 'both decisions share single claim').toHaveBeenCalledOnce();
+ expect(always, 'ordinary approve does not change rule').toHaveBeenCalledTimes(kind === 'approve_always' ? 1 : 0);
+});
+it('rolls back both rule writes and claim when standing callback throws', async () => {
+ const r = storeRig();
+ const { JANITOR_MODULE, janitorMigrations } = await import('../janitor/janitorMigrations');
+ migrate(r.db, JANITOR_MODULE, janitorMigrations);
+ r.db.prepare("INSERT INTO janitor_rules (id, subject, after_days, created_by, created_at, rank) VALUES ('r', 'ended-session', 1, 'user', '2026-01-01', 0)").run();
+ const payload: CleanupPayload = { ruleId: 'r', subject: 'ended-session', folderId: null, afterDays: 1, matches: [{ nodeId: 'n', removes: ['n'], since: '2026-01-01' }] };
+ const perform = vi.fn(async () => undefined);
+ r.store.register('cleanup', { preview: async () => ({ ...r.preview, alwaysRule: r.preview, matches: [{ ...r.preview, nodeId: 'n' }] }), perform, always: () => { r.db.prepare("UPDATE janitor_rules SET approval = 'always', revision = revision + 1").run(); throw new Error('grant failed'); } });
+ const { proposalId } = await r.store.create('cleanup', 'janitor', payload, null); r.events.mockClear();
+ expect(() => r.store.decide(proposalId, { kind: 'approve_always', revision: r.store.list()[0]!.revision }), 'callback failure aborts claim').toThrow('grant failed');
+ expect(r.db.prepare('SELECT approval, revision FROM janitor_rules').get(), 'actual rule transaction rolled back').toMatchObject({ approval: 'ask', revision: 0 });
+ expect(r.store.list()[0]?.state, 'card stays pending').toBe('pending');
+ expect(r.events, 'rollback emits no approved event').not.toHaveBeenCalled(); await r.settled();
+ expect(perform, 'rollback performs nothing').not.toHaveBeenCalled();
+});
+it.each(['legacy', 'false', 'missing', 'expired', 'commit'] as const)('standing approval refuses %s without granting or performing', async mode => {
+ const r = storeRig();
+ const { JANITOR_MODULE, janitorMigrations } = await import('../janitor/janitorMigrations'); migrate(r.db, JANITOR_MODULE, janitorMigrations);
+ r.db.exec("INSERT INTO janitor_rules (id, subject, after_days, created_by, created_at, rank) VALUES ('r', 'ended-session', 1, 'user', '2026-01-01', 0)");
+ const payload: CleanupPayload = { ruleId: 'r', subject: 'ended-session', folderId: null, afterDays: 1, matches: [{ nodeId: 'n', removes: ['n'], since: '2026-01-01' }] };
+ const perform = vi.fn(async () => undefined), always = vi.fn(() => { if (mode === 'false') return false; r.db.exec("UPDATE janitor_rules SET approval = 'always', revision = revision + 1"); return true; });
+ r.store.register('cleanup', { preview: async () => ({ ...r.preview, ...(mode === 'legacy' ? {} : { alwaysRule: r.preview }), matches: [{ ...r.preview, nodeId: 'n' }] }), perform, ...(mode === 'missing' ? {} : { always }) });
+ const { proposalId } = await r.store.create('cleanup', 'janitor', payload, null); const revision = r.store.list()[0]!.revision; r.events.mockClear();
+ const exec = r.db.exec.bind(r.db);
+ if (mode === 'commit') vi.spyOn(r.db, 'exec').mockImplementation(sql => { if (sql === 'COMMIT') throw Error('commit failed'); return exec(sql); });
+ if (mode === 'expired') { vi.setSystemTime(Date.now() + PROPOSAL_LIFE_MS); expect(r.store.decide(proposalId, { kind: 'approve_always', revision }).state, 'late standing decision expires').toBe('expired'); }
+ else expect(() => r.store.decide(proposalId, { kind: 'approve_always', revision }), 'refused standing claim').toThrow();
+ expect(r.db.prepare('SELECT approval, revision FROM janitor_rules').get(), 'rule unchanged').toEqual({ approval: 'ask', revision: 0 });
+ expect(r.store.list()[0]?.state, 'no approved card').toBe(mode === 'expired' ? 'expired' : 'pending');
+ if (mode !== 'expired') expect(r.events, 'failed claim emits nothing').not.toHaveBeenCalled();
+ if (mode === 'legacy' || mode === 'expired') expect(always, 'invalid card never calls grant').not.toHaveBeenCalled();
+ await r.settled(); expect(perform, 'no performance').not.toHaveBeenCalled();
+});
+it('standing approval passes saved Keep outcomes to performance', async () => {
+ const r = storeRig(); const payload: CleanupPayload = { ruleId: 'r', subject: 'ended-session', folderId: null, afterDays: 1, matches: ['a', 'b'].map(nodeId => ({ nodeId, removes: [nodeId], since: '2026-01-01' })) };
+ const perform = vi.fn(async () => undefined);
+ r.store.register('cleanup', { preview: async () => ({ ...r.preview, alwaysRule: r.preview, matches: payload.matches.map(m => ({ ...r.preview, nodeId: m.nodeId })) }), perform, always: () => true, keep: () => undefined });
+ const { proposalId } = await r.store.create('cleanup', 'janitor', payload, null);
+ r.store.decide(proposalId, { kind: 'keep', nodeIds: ['a'] });
+ r.store.decide(proposalId, { kind: 'approve_always', revision: r.store.list()[0]!.revision }); await r.settled();
+ expect((perform.mock.calls as unknown[][])[0]?.[1], 'Keep survives standing claim').toEqual({ outcomes: [{ nodeId: 'a', outcome: 'kept' }] });
+});
+
+it('finds old rejected cleanup from stored matches without reading previews', async () => {
+  const r = storeRig();
+  r.store.register('cleanup', { preview: async () => ({ ...r.preview, matches: [{ ...r.preview, nodeId: 'a' }] }), perform: async () => {} });
+  const { proposalId } = await r.store.create('cleanup', 'janitor', cleanup(['a']), null);
+  expect(r.store.hasRejectedCleanup(['a']), 'pending work has no rejected evidence').toBe(false);
+  r.store.decide(proposalId, { kind: 'reject' });
+  r.db.prepare("UPDATE proposals SET created_at = '2000-01-01', preview = '{}'").run();
+  expect(r.store.hasRejectedCleanup(['a']), 'old stored rejection survives unreadable preview').toBe(true);
+  expect(r.store.hasRejectedCleanup(['b']), 'another node has no rejected evidence').toBe(false);
+  r.db.prepare("UPDATE proposals SET state = 'failed'").run();
+  expect(r.store.hasRejectedCleanup(['a']), 'failure is not rejection').toBe(false);
+});
+it('finds a rejection of a folder and of what lies in it, in both directions', async () => {
+  const r = storeRig(); const payload = cleanup(['folder']);
+  r.store.register('cleanup', { preview: async () => ({ ...r.preview, matches: [{ ...r.preview, nodeId: 'folder' }] }), perform: async () => {} });
+  const { proposalId } = await r.store.create('cleanup', 'janitor', { ...payload, matches: [{ ...payload.matches[0]!, removes: ['folder', 'tab'] }] }, null);
+  r.store.decide(proposalId, { kind: 'reject' });
+  expect(r.store.hasRejectedCleanup(['tab']), 'a tab of the rejected folder counts').toBe(true);
+  expect(r.store.hasRejectedCleanup(['parent', 'folder']), 'a match that takes the rejected folder along counts').toBe(true);
+  expect(r.store.hasRejectedCleanup(['parent', 'other']), 'other nodes do not count').toBe(false);
+});
+it('keeps a rejected cleanup while one of its nodes is in the tree', async () => {
+  const r = storeRig(); const { id } = r.tree.createFolder({ title: 'Work', titleSource: 'user' });
+  r.store.register('cleanup', { preview: async (given) => ({ ...r.preview, matches: given.matches.map(({ nodeId }) => ({ ...r.preview, nodeId })) }), perform: async () => {} });
+  for (const node of [id, 'gone']) r.store.decide((await r.store.create('cleanup', 'janitor', cleanup([node]), null)).proposalId, { kind: 'reject' });
+  r.inbox.purgeDone(new Date(Date.now() + 1).toISOString()); vi.setSystemTime(Date.now() + 2 * PROPOSAL_LIFE_MS); r.store.start();
+  expect(r.store.hasRejectedCleanup([id]), 'the rejection of a present node stays').toBe(true);
+  expect(r.store.hasRejectedCleanup(['gone']), 'the rejection of a node that is gone is removed').toBe(false);
+  r.tree.remove(id); r.store.start();
+  expect(r.store.list(), 'the row goes after its node').toEqual([]);
+});
