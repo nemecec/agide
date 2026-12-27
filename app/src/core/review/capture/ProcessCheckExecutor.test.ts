@@ -186,6 +186,11 @@ const alive = (pid: number): boolean => {
     return false;
   }
 };
+/** Whether the process ends within five seconds: a killed process stays in the table until its parent or init collects it. */
+const ends = async (pid: number): Promise<boolean> => {
+  for (let i = 0; i < 100 && alive(pid); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  return !alive(pid);
+};
 const worktrees = (r: Repo): number => sh(r.main, ['worktree', 'list', '--porcelain']).split('\n').filter((line) => line.startsWith('worktree ')).length;
 
 describe('running the check', () => {
@@ -800,7 +805,7 @@ describe('limits', () => {
     expect(result.checkpoint.outcome, 'timed out').toBe('timed_out');
     expect(Date.now() - started, 'ended near the limit, not after the sleep').toBeLessThan(10_000);
     const pid = Number(readFileSync(pidFile, 'utf8').trim());
-    expect(alive(pid), 'the sleeping child of the check is gone').toBe(false);
+    expect(await ends(pid), 'the sleeping child of the check is gone').toBe(true);
     expect(result.base?.id, 'a timeout does not touch the stored base result').toBe(GREEN_ID);
   }, 20_000);
 
@@ -963,7 +968,7 @@ describe('cancel and queue', () => {
     await s.executor.cancel('cs_aaaaaaaaaaaaaaaa');
     const result = await running;
     expect([result.checkpoint.outcome, result.checkpoint.notRunReason], 'cancelled checks end not_run').toEqual(['not_run', 'the check was cancelled']);
-    expect(alive(Number(readFileSync(pidFile, 'utf8').trim())), 'the child is gone').toBe(false);
+    expect(await ends(Number(readFileSync(pidFile, 'utf8').trim())), 'the child is gone').toBe(true);
   }, 20_000);
 
   it('does not start the checkpoint run when the check is cancelled while it waits for the base job, which goes on for the swarm', async () => {
@@ -978,7 +983,7 @@ describe('cancel and queue', () => {
     const pid = Number(readFileSync(pidFile, 'utf8').trim());
     expect(alive(pid), 'the base job belongs to the swarm and is not stopped by the cancel of one check').toBe(true);
     await Promise.all(bases.splice(0).map((job) => job.shutdown()));
-    expect(alive(pid), 'it ends with the base checks').toBe(false);
+    expect(await ends(pid), 'it ends with the base checks').toBe(true);
   }, 20_000);
 
   it('queues checks beyond the limit and lets a cancel drop one that never started', async () => {

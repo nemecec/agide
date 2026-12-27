@@ -12,8 +12,8 @@ export const GROWTH_SIZE_FACTOR = 8;
  * slows the larger text more (its garbage collection takes longer); a quadratic shape gives the square of the size factor.
  */
 export const GROWTH_TIME_LIMIT = 24;
-/** Below this time of the larger text, the ratio is noise of short runs and does not count. */
-export const GROWTH_FLOOR_MS = 50;
+/** Below this time of the larger text, the smaller one takes a few milliseconds: the ratio is noise of short runs and does not count. */
+export const GROWTH_FLOOR_MS = 200;
 /** No text of a check takes longer than this, on any machine. */
 export const TIME_CEILING_MS = 5_000;
 export const GROWTH_RUNS = 5;
