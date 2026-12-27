@@ -37,7 +37,7 @@ export function SettingsPanel({ onClose }: { readonly onClose: () => void }) {
       <ExtensionsSection />
       <ResourcesSection />
       <QuickbarSection />
-      <AssistantSection />
+      <AssistantSection onClose={onClose} />
       <Hint>Agents run as your user on this computer unless the profile uses an isolating provider.</Hint>
     </DialogContent>
   );

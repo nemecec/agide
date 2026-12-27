@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Button } from '../../ui/Button';
 import { Dialog } from '../../ui/Dialog';
 import { TextArea } from '../../ui/Field';
@@ -9,46 +9,55 @@ import { closeSwarmDialog, useSwarmDialog, type SwarmDialogRequest } from './swa
 import { useSwarmById } from './useSwarms';
 import './swarm.css';
 
+const requestNumbers = new WeakMap<object, number>();
+let lastRequestNumber = 0;
+
 /** Renders the open swarm dialog above the layout; mounted once by the app. */
 export function SwarmActionDialogs() {
   const request = useSwarmDialog();
   if (request === null) return null;
-  return <Body key={`${request.kind}:${request.swarmId}:${'agent' in request ? request.agent : ''}`} request={request} />;
+  if (!requestNumbers.has(request)) requestNumbers.set(request, ++lastRequestNumber);
+  return <Body key={requestNumbers.get(request)} request={request} />;
 }
 
 function Body({ request }: { readonly request: SwarmDialogRequest }) {
+  const onClose = (): void => closeSwarmDialog(request);
   switch (request.kind) {
     case 'stop-swarm':
-      return <StopDialog swarmId={request.swarmId} />;
+      return <StopDialog onClose={onClose} swarmId={request.swarmId} />;
     case 'stop-agent':
-      return <StopDialog swarmId={request.swarmId} agent={request.agent} />;
+      return <StopDialog onClose={onClose} swarmId={request.swarmId} agent={request.agent} />;
     case 'send':
-      return <SendDialog swarmId={request.swarmId} agent={request.agent} />;
+      return <SendDialog onClose={onClose} swarmId={request.swarmId} agent={request.agent} />;
     case 'definition':
-      return <DefinitionDialog swarmId={request.swarmId} />;
+      return <DefinitionDialog onClose={onClose} swarmId={request.swarmId} />;
   }
 }
 
-function StopDialog({ swarmId, agent }: { readonly swarmId: string; readonly agent?: string }) {
+function StopDialog({ swarmId, agent, onClose }: { readonly swarmId: string; readonly agent?: string; readonly onClose: () => void }) {
   const [error, setError] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
   const confirm = async (): Promise<void> => {
+    if (pending.current) return;
+    pending.current = true;
     setBusy(true);
     const failure = await (agent === undefined ? stopSwarm(swarmId) : stopAgent(swarmId, agent));
+    pending.current = false;
     setBusy(false);
-    if (failure === undefined) closeSwarmDialog();
+    if (failure === undefined) onClose();
     else setError(failure);
   };
   return (
     <Dialog
       open
-      onOpenChange={(open) => !open && closeSwarmDialog()}
+      onOpenChange={(open) => !open && onClose()}
       title={agent === undefined ? 'Stop the swarm?' : `Stop ${agent}?`}
       size={400}
       data-testid="swarm-stop-dialog"
       footer={
         <>
-          <Button data-dialog-cancel onClick={closeSwarmDialog}>
+          <Button data-dialog-cancel onClick={onClose}>
             Cancel
           </Button>
           <Button variant="danger" data-autofocus data-testid="swarm-stop-confirm" loading={busy} onClick={() => void confirm()}>
@@ -67,22 +76,26 @@ function StopDialog({ swarmId, agent }: { readonly swarmId: string; readonly age
   );
 }
 
-function SendDialog({ swarmId, agent }: { readonly swarmId: string; readonly agent: string }) {
+function SendDialog({ swarmId, agent, onClose }: { readonly swarmId: string; readonly agent: string; readonly onClose: () => void }) {
   const [message, setMessage] = useState('');
   const [now, setNow] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
   const send = async (): Promise<void> => {
+    if (pending.current) return;
+    pending.current = true;
     setBusy(true);
     const failure = await sendToAgent(swarmId, agent, message.trim(), now);
+    pending.current = false;
     setBusy(false);
-    if (failure === undefined) closeSwarmDialog();
+    if (failure === undefined) onClose();
     else setError(failure);
   };
   return (
     <Dialog
       open
-      onOpenChange={(open) => !open && closeSwarmDialog()}
+      onOpenChange={(open) => !open && onClose()}
       title={`Message to ${agent}`}
       size={480}
       data-testid="swarm-send-dialog"
@@ -92,7 +105,7 @@ function SendDialog({ swarmId, agent }: { readonly swarmId: string; readonly age
       }}
       footer={
         <>
-          <Button data-dialog-cancel onClick={closeSwarmDialog}>
+          <Button data-dialog-cancel onClick={onClose}>
             Cancel
           </Button>
           <Button type="submit" variant="primary" data-testid="swarm-send-confirm" disabled={message.trim() === ''} loading={busy}>
@@ -114,17 +127,17 @@ function SendDialog({ swarmId, agent }: { readonly swarmId: string; readonly age
   );
 }
 
-function DefinitionDialog({ swarmId }: { readonly swarmId: string }) {
+function DefinitionDialog({ swarmId, onClose }: { readonly swarmId: string; readonly onClose: () => void }) {
   const { swarm } = useSwarmById(swarmId);
   return (
     <Dialog
       open
-      onOpenChange={(open) => !open && closeSwarmDialog()}
+      onOpenChange={(open) => !open && onClose()}
       title="Swarm definition"
       size={640}
       data-testid="swarm-definition-dialog"
       footer={
-        <Button variant="primary" data-dialog-cancel onClick={closeSwarmDialog}>
+        <Button variant="primary" data-dialog-cancel onClick={onClose}>
           Close
         </Button>
       }

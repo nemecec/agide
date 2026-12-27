@@ -188,3 +188,18 @@ describe('NewTaskDialog', () => {
     expect(byId('task-preview'), 'no preview after a failure').toBeNull();
   });
 });
+
+it('starts one task while pending and keeps its source after refusal for retry', async () => {
+  let resolve!: (value: unknown) => void;
+  await mount({ task_start: () => new Promise(r => { resolve = r; }) }, 'f1', 'Keep my work');
+  const form = document.querySelector('form')!;
+  await act(async () => { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+  expect(fake.invoke.mock.calls.filter(c => c[0] === 'task_start')).toHaveLength(1);
+  await act(async () => resolve({ ok: false, error: { code: 'refused', message: 'Cannot start task' } }));
+  expect(byId<HTMLTextAreaElement>('task-source')?.value).toBe('Keep my work');
+  expect(text('task-error')).toBe('Cannot start task');
+  expect(onClose).not.toHaveBeenCalled();
+  fake.respond('task_start', {});
+  await click(byId('task-start')!);
+  expect(onClose).toHaveBeenCalledTimes(1);
+});

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { TaskStartResult } from '../../core/tasks/types';
 import type { TreeNode } from '../../core/tree/types';
 import type { PermissionOptions } from '../../core/permissions/options';
@@ -44,6 +44,7 @@ export function NewTaskDialog({ parentFolderId, source, onClose }: { readonly pa
   const [signIn, setSignIn] = useState(false);
   const [signInProblem, setSignInProblem] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
   const [profileMode, setProfileMode] = useState<string | undefined>();
   const kind = detectKind(form.source);
   const set = <K extends keyof TaskForm>(key: K, value: TaskForm[K]): void => setForm((current) => ({ ...current, [key]: value }));
@@ -76,11 +77,14 @@ export function NewTaskDialog({ parentFolderId, source, onClose }: { readonly pa
   }, [previewOpen, form, kind]);
 
   const start = async (): Promise<void> => {
+    if (pending.current) return;
+    pending.current = true;
     setBusy(true);
     setError(undefined);
     setSignIn(false);
     setSignInProblem(undefined);
     const result = await api().invoke<TaskStartResult>('task_start', buildStartInput(form));
+    pending.current = false;
     setBusy(false);
     if (result.ok) onClose();
     else {

@@ -16,8 +16,8 @@ export function openSwarmDialog(request: SwarmDialogRequest): void {
   emit();
 }
 
-export function closeSwarmDialog(): void {
-  if (current === null) return;
+export function closeSwarmDialog(expected?: SwarmDialogRequest): void {
+  if (current === null || (expected !== undefined && current !== expected)) return;
   current = null;
   emit();
 }

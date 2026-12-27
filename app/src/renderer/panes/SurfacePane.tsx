@@ -12,7 +12,7 @@ import { TerminalPane } from './TerminalPane';
 export function SurfacePane({ node }: { node: TreeNode | undefined }) {
   if (node?.kind !== 'leaf') return <EmptyState icon={SURFACE_ICONS.session.icon} title="Select a surface in the tree" />;
   if (node.surfaceType === SURFACE_CLAUDE_SESSION) return <TerminalPane sessionId={node.surfaceId} nodeId={node.id} />;
-  if (node.surfaceType === SURFACE_BROWSER_TAB) return <BrowserPane node={node} />;
+  if (node.surfaceType === SURFACE_BROWSER_TAB) return <BrowserPane key={node.id} node={node} />;
   if (node.surfaceType === SURFACE_NOTE) return <NotePane node={node} mode="edit" />;
   if (node.surfaceType === SURFACE_MOUNT) return <MountFileView node={node} />;
   if (node.surfaceType === SURFACE_PROFILE_SETUP) return <SetupStepView node={node} />;

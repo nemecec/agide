@@ -1,9 +1,17 @@
 import { api } from '../api';
-import { openDialog } from './dialogStore';
+import { openDialog, whenDialogEnds } from './dialogStore';
 
 type Outcome = { readonly leafId: string } | { readonly error: string };
 
-let pending: ((outcome: Outcome) => void) | undefined;
+/** Who waits for the outcome of the new-session dialog. */
+export interface NewSessionCaller {
+  /** Only the first answer counts. */
+  readonly answer: (outcome: Outcome) => void;
+  /** The app creates the session, so the caller gets its outcome, also when another dialog takes the place of this one. */
+  creating: boolean;
+}
+
+let caller: NewSessionCaller | undefined;
 let defaultTitle = 'Claude session';
 
 /** The title the dialog starts with. */
@@ -11,24 +19,32 @@ export function newSessionTitle(): string {
   return defaultTitle;
 }
 
+/** The caller of the dialog that opens at this moment. */
+export function newSessionCaller(): NewSessionCaller | undefined {
+  return caller;
+}
+
 /**
  * What the tree's "New Claude session" does: opens the new-session dialog and resolves when the dialog creates the
- * session (the leaf id) or is cancelled (an empty error, which the tree shows as nothing).
+ * session (the leaf id), when the app refuses it after the dialog has gone (the reason), or when the dialog is cancelled or
+ * replaced (an empty error, which the tree shows as nothing).
  */
 export function startNewSession(folderId: string, title: string): Promise<Outcome> {
-  pending?.({ error: '' });
   defaultTitle = title;
   return new Promise((resolve) => {
-    pending = resolve;
-    openDialog({ kind: 'new-session', folderId });
+    const own: NewSessionCaller = { answer: resolve, creating: false };
+    const request = { kind: 'new-session', folderId } as const;
+    caller = own;
+    openDialog(request);
+    whenDialogEnds(request, () => {
+      if (!own.creating) resolve({ error: '' });
+    });
   });
 }
 
-/** Called by the dialog when it ends. */
+/** Answers the caller of the dialog that opened last. */
 export function finishNewSession(outcome: Outcome): void {
-  const resolve = pending;
-  pending = undefined;
-  resolve?.(outcome);
+  caller?.answer(outcome);
 }
 
 export interface NewSessionRequest {

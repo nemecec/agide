@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api';
 import type { BrowserTabView } from './model';
 
@@ -15,18 +15,30 @@ export function useBrowserTab(key: { readonly leafId?: string; readonly surfaceI
   const leaf = useRef<string | undefined>(key.leafId);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const { leafId, surfaceId } = key;
+  const target = useMemo(() => ({ active: false }), [leafId, surfaceId]);
+  const generation = useRef(0);
+  const issued = useRef(0);
+  const applied = useRef(0);
 
   const refresh = useCallback(() => {
+    if (!target.active) return;
+    const owner = generation.current;
+    const sequence = ++issued.current;
     void api()
       .invoke<BrowserTabView>('browser_tab_state', { ...(leafId === undefined ? {} : { leafId }), ...(surfaceId === undefined ? {} : { surfaceId }) })
       .then((result) => {
-        if (!result.ok) return;
+        if (owner !== generation.current || sequence < applied.current || !result.ok) return;
+        applied.current = sequence;
         if (result.value.known) leaf.current = result.value.leafId;
         setState((current) => (JSON.stringify(current) === JSON.stringify(result.value) ? current : result.value));
       });
-  }, [leafId, surfaceId]);
+  }, [leafId, surfaceId, target]);
 
   useEffect(() => {
+    target.active = true;
+    leaf.current = leafId;
+    setState(undefined);
+    setReading(false);
     refresh();
     const interval = options.poll === false ? undefined : setInterval(refresh, POLL_MS);
     const stop = api().subscribe((event) => {
@@ -40,11 +52,13 @@ export function useBrowserTab(key: { readonly leafId?: string; readonly surfaceI
       } else if (event.type === 'browser.observation_changed') refresh();
     });
     return () => {
+      target.active = false;
+      generation.current += 1;
       if (interval) clearInterval(interval);
       clearTimeout(timer.current);
       stop();
     };
-  }, [refresh, options.poll]);
+  }, [refresh, options.poll, leafId, target]);
 
   return { state, reading, refresh };
 }

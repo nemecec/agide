@@ -1,3 +1,5 @@
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { Notice } from '../../ui/Notice';
 import { api } from '../../api';
 import { Banner } from '../../ui/Banner';
 import { Button } from '../../ui/Button';
@@ -12,10 +14,33 @@ import type { BrowserApproval } from './model';
  * pass for the app's. A request that keeps no grant offers only deny and allow once.
  */
 export function ApprovalBar({ approval, onAnswered }: { readonly approval: BrowserApproval; readonly onAnswered: () => void }) {
+  return <ApprovalRequest key={approval.id} approval={approval} onAnswered={onAnswered} />;
+}
+
+function ApprovalRequest({ approval, onAnswered }: { readonly approval: BrowserApproval; readonly onAnswered: () => void }) {
+  const pending = useRef(false);
+  const live = useRef(true);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   const answer = (value: 'deny' | 'once' | 'session' | 'always'): void => {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setProblem(undefined);
     void api()
       .invoke('browser_answer_approval', { id: approval.id, answer: value })
-      .then(onAnswered);
+      .then((result) => {
+        if (!live.current) return;
+        pending.current = false;
+        setBusy(false);
+        if (result.ok) onAnswered();
+        else setProblem(result.error.message);
+      });
+  };
+  /** The next request takes the place of an answered one at once, so the second click of a double click answers nothing. */
+  const press = (value: 'deny' | 'once') => (event: MouseEvent): void => {
+    if (event.detail <= 1) answer(value);
   };
   const who = approval.sessionTitle ? (
     <>
@@ -41,6 +66,7 @@ export function ApprovalBar({ approval, onAnswered }: { readonly approval: Brows
               <strong data-testid="approval-app-note">{approval.appNote}</strong>{' '}
             </>
           )}
+          {problem !== undefined && <Notice tone="danger" role="alert">{problem}</Notice>}
           {who} asks to {approval.kind === 'navigate' ? 'open' : 'act on'}{' '}
           <code>{approval.origin}</code>
           {approval.object !== undefined && <> ({approval.object})</>}
@@ -53,13 +79,13 @@ export function ApprovalBar({ approval, onAnswered }: { readonly approval: Brows
       }
       actions={
         <>
-          <Button size="sm" onClick={() => answer('deny')}>
+          <Button disabled={busy} size="sm" onClick={press('deny')}>
             Deny
           </Button>
-          <Button size="sm" variant="primary" onClick={() => answer('once')}>
+          <Button disabled={busy} size="sm" variant="primary" onClick={press('once')}>
             Allow once
           </Button>
-          {approval.grantable && <Menu align="end" entries={more} trigger={<Button size="sm" chevron aria-label="More answers">More</Button>} />}
+          {approval.grantable && <Menu align="end" entries={more} trigger={<Button disabled={busy} size="sm" chevron aria-label="More answers">More</Button>} />}
         </>
       }
     />

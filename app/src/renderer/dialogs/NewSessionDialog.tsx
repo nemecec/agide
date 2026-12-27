@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { PermissionOptions } from '../../core/permissions/options';
 import { api } from '../api';
 import { Button } from '../ui/Button';
@@ -8,13 +8,14 @@ import { Field, TextField } from '../ui/Field';
 import { Hint } from '../ui/Hint';
 import { Notice } from '../ui/Notice';
 import { Select } from '../ui/Select';
-import { createSession, finishNewSession, newSessionTitle } from './newSession';
+import { createSession, newSessionCaller, newSessionTitle } from './newSession';
 
 /**
  * The new-session dialog of 0028 section 1: title, working directory and permission mode. The mode starts at the
  * profile default; Bypass appears only for a provider that isolates, with its confirmation.
  */
 export function NewSessionDialog({ folderId, onClose }: { readonly folderId: string; readonly onClose: () => void }) {
+  const [caller] = useState(newSessionCaller);
   const [options, setOptions] = useState<PermissionOptions | undefined>(undefined);
   const [title, setTitle] = useState(newSessionTitle());
   const [cwd, setCwd] = useState('');
@@ -22,10 +23,16 @@ export function NewSessionDialog({ folderId, onClose }: { readonly folderId: str
   const [confirmed, setConfirmed] = useState(false);
   const [problem, setProblem] = useState<string | undefined>(undefined);
 
+  const live = useRef(true);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  const pending = useRef(false);
+  const [busy, setBusy] = useState(false);
+
   useEffect(() => {
     void api()
       .invoke<PermissionOptions>('permissions_options', {})
       .then((result) => {
+        if (!live.current) return;
         if (!result.ok) return setProblem(result.error.message);
         setOptions(result.value);
         setMode(result.value.settings.defaultMode);
@@ -33,14 +40,23 @@ export function NewSessionDialog({ folderId, onClose }: { readonly folderId: str
   }, []);
 
   const cancel = (): void => {
-    finishNewSession({ error: '' });
+    caller?.answer({ error: '' });
     onClose();
   };
   const submit = (event: React.FormEvent): void => {
     event.preventDefault();
+    if (pending.current || options === undefined || (mode === 'bypassPermissions' && !confirmed)) return;
+    pending.current = true;
+    if (caller !== undefined) caller.creating = true;
+    setBusy(true);
     void createSession({ folderId, title, cwd, permissionMode: mode, confirmBypassPermissions: confirmed }).then((outcome) => {
-      if ('error' in outcome) return setProblem(outcome.error);
-      finishNewSession(outcome);
+      if (live.current && 'error' in outcome) {
+        pending.current = false;
+        if (caller !== undefined) caller.creating = false;
+        setBusy(false);
+        return setProblem(outcome.error);
+      }
+      caller?.answer(outcome);
       onClose();
     });
   };
@@ -57,7 +73,7 @@ export function NewSessionDialog({ folderId, onClose }: { readonly folderId: str
           <Button data-dialog-cancel onClick={cancel}>
             Cancel
           </Button>
-          <Button type="submit" variant="primary" data-testid="new-session-start" disabled={options === undefined || (mode === 'bypassPermissions' && !confirmed)}>
+          <Button type="submit" variant="primary" loading={busy} data-testid="new-session-start" disabled={options === undefined || (mode === 'bypassPermissions' && !confirmed)}>
             Start
           </Button>
         </>

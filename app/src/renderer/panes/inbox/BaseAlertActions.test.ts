@@ -3,7 +3,7 @@ import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ItemRow } from '../../../core/inbox/viewTypes';
 import { BASE_ALERT_ORIGIN, BASE_NO_TESTS_ALERT_ORIGIN } from '../../../core/review/types';
-import { closeDialog, currentDialog } from '../../dialogs/dialogStore';
+import { closeDialog, currentDialog, openDialog } from '../../dialogs/dialogStore';
 import { click } from '../../testing/dom';
 import { installFakeApi, type FakeApi } from '../../testing/fakeApi';
 import { flush, render, type Rendered } from '../../testing/render';
@@ -89,6 +89,22 @@ describe('the actions of the red base alert', () => {
     await click(byId('review-base-fix')!);
     expect(fake.invoke, 'the draft of the pair').toHaveBeenCalledWith('review_base_fix_draft', { swarmId: 'sw1', commitId: COMMIT, policyHash: POLICY });
     expect(currentDialog(), 'the start dialog opens on the definition of the draft').toEqual({ kind: 'new-swarm', parentFolderId: null, draft: DEFINITION });
+  });
+
+  it('leaves a dialog alone that the user opened while the draft was made, and offers the draft again', async () => {
+    let answer!: (value: unknown) => void;
+    await mount(alert(), { review_base_fix_draft: () => new Promise((resolve) => { answer = resolve; }) });
+    await click(byId('review-base-fix')!);
+    const task = { kind: 'new-task', parentFolderId: null } as const;
+    await act(async () => openDialog(task));
+    await act(async () => answer({ definition: DEFINITION }));
+    expect(currentDialog(), 'the form that the user types in').toBe(task);
+    expect(byId('review-base-error')?.textContent, 'why no draft opened').toContain('Another dialog is open');
+    await act(async () => closeDialog());
+    fake.respond('review_base_fix_draft', { definition: DEFINITION });
+    await click(byId('review-base-fix')!);
+    expect(currentDialog(), 'the draft at the next press').toEqual({ kind: 'new-swarm', parentFolderId: null, draft: DEFINITION });
+    expect(byId('review-base-error'), 'no message').toBeNull();
   });
 
   it('opens no dialog and shows the message when the draft cannot be made', async () => {

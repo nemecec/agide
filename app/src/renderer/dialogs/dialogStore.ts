@@ -36,6 +36,15 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
+/** Calls `then` once, when the request is not the open dialog any more: it was closed, or another one took its place. */
+export function whenDialogEnds(request: DialogRequest, then: () => void): void {
+  const stop = subscribe(() => {
+    if (current === request) return;
+    stop();
+    then();
+  });
+}
+
 export function useDialog(): DialogRequest | null {
   return useSyncExternalStore(subscribe, currentDialog);
 }

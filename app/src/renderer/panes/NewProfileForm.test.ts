@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { createElement } from 'react';
+import { act, createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { click, setValue } from '../testing/dom';
 import { installFakeApi } from '../testing/fakeApi';
@@ -56,4 +56,35 @@ describe('NewProfileForm', () => {
     expect(onDone, 'closed').toHaveBeenCalledTimes(1);
     expect(fake.invoke, 'nothing created').not.toHaveBeenCalledWith('profile_create', expect.anything());
   });
+});
+
+it('allows one creation at a time and retries with the preserved name after refusal', async () => {
+  let resolve!: (value: unknown) => void;
+  const fake = installFakeApi({ profile_create: () => new Promise(r => { resolve = r; }) });
+  const onDone = vi.fn();
+  rendered = await render(createElement(NewProfileForm, { palette: PALETTE, onDone }));
+  await setValue(nameField(), 'Work');
+  const form = rendered.container.querySelector('form')!;
+  await act(async () => { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+  expect(fake.invoke.mock.calls.filter(c => c[0] === 'profile_create')).toHaveLength(1);
+  await act(async () => resolve({ ok: false, error: { code: 'refused', message: 'Try again' } }));
+  expect(nameField().value).toBe('Work');
+  expect(rendered.container.textContent).toContain('Try again');
+  expect(onDone).not.toHaveBeenCalled();
+  fake.respond('profile_create', {});
+  await click(create());
+  expect(onDone).toHaveBeenCalledTimes(1);
+});
+
+it('does not close a replacement popover when an unmounted creation completes', async () => {
+  let resolve!: (value: unknown) => void;
+  installFakeApi({ profile_create: () => new Promise(r => { resolve = r; }) });
+  const onDone = vi.fn();
+  rendered = await render(createElement(NewProfileForm, { palette: PALETTE, onDone }));
+  await setValue(nameField(), 'Work');
+  await click(create());
+  await rendered.unmount();
+  rendered = undefined;
+  await act(async () => resolve({}));
+  expect(onDone).not.toHaveBeenCalled();
 });

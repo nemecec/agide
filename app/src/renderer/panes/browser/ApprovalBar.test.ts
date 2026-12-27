@@ -99,3 +99,39 @@ describe('ApprovalBar', () => {
     expect(rendered!.container.querySelector('[data-testid="approval-app-note"]'), 'no note').toBeNull();
   });
 });
+
+it('keeps a refused approval visible with its error and allows retry', async () => {
+  const { fake, answered } = await mount(approval());
+  fake.respond('browser_answer_approval', { ok: false, error: { code: 'refused', message: 'Approval unavailable' } });
+  await press('Allow once');
+  expect(answered).not.toHaveBeenCalled();
+  expect(rendered!.container.textContent).toContain('Approval unavailable');
+  fake.respond('browser_answer_approval', {});
+  await press('Deny');
+  expect(answered).toHaveBeenCalledTimes(1);
+});
+it('answers once while pending and ignores completion after the displayed request changes', async () => {
+  const { fake, answered } = await mount(approval());
+  let resolve!: (value: unknown) => void;
+  fake.respond('browser_answer_approval', () => new Promise(r => { resolve = r; }));
+  await act(async () => { buttons().find(b => b.textContent === 'Allow once')!.click(); buttons().find(b => b.textContent === 'Deny')!.click(); });
+  expect(fake.invoke.mock.calls.filter(c => c[0] === 'browser_answer_approval')).toHaveLength(1);
+  await rendered!.rerender(createElement(ApprovalBar, { approval: approval({ id: 'a2' }), onAnswered: answered }));
+  await act(async () => resolve({}));
+  expect(answered).not.toHaveBeenCalled();
+  fake.respond('browser_answer_approval', {});
+  await press('Deny');
+  expect(fake.invoke).toHaveBeenLastCalledWith('browser_answer_approval', { id: 'a2', answer: 'deny' });
+  expect(answered).toHaveBeenCalledTimes(1);
+});
+it('takes the second click of a double click for no answer to the request that came to its place', async () => {
+  const { fake } = await mount(approval());
+  const clickAllow = (detail: number) => act(async () => void buttons().find((button) => button.textContent === 'Allow once')!.dispatchEvent(new MouseEvent('click', { bubbles: true, detail })));
+  await clickAllow(1);
+  await rendered!.rerender(createElement(ApprovalBar, { approval: approval({ id: 'a2' }), onAnswered: () => {} }));
+  await clickAllow(2);
+  const answers = () => fake.invoke.mock.calls.filter((call) => call[0] === 'browser_answer_approval').map((call) => (call[1] as { id: string }).id);
+  expect(answers(), 'only the request that the user saw').toEqual(['a1']);
+  await clickAllow(1);
+  expect(answers(), 'a click of its own').toEqual(['a1', 'a2']);
+});

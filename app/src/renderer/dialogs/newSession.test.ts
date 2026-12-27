@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { installFakeApi } from '../testing/fakeApi';
 import { closeDialog, currentDialog } from './dialogStore';
-import { createSession, finishNewSession, newSessionTitle, startNewSession } from './newSession';
+import { createSession, finishNewSession, newSessionCaller, newSessionTitle, startNewSession } from './newSession';
 
 afterEach(() => {
   finishNewSession({ error: '' });
@@ -25,6 +25,23 @@ describe('new session dialog flow', () => {
     finishNewSession({ leafId: 'leaf2' });
     expect(await second, 'newer request').toEqual({ leafId: 'leaf2' });
     expect(newSessionTitle(), 'latest title').toBe('Two');
+  });
+
+  it('gives the session to the request that creates it, also when a newer request opened its dialog meanwhile', async () => {
+    const first = startNewSession('f1', 'One');
+    const creating = newSessionCaller()!;
+    creating.creating = true;
+    const second = startNewSession('f2', 'Two');
+    creating.answer({ leafId: 'leaf1' });
+    expect(await first, 'the session of the first request').toEqual({ leafId: 'leaf1' });
+    closeDialog();
+    expect(await second, 'the newer request').toEqual({ error: '' });
+  });
+
+  it('resolves a request whose dialog closes as cancelled', async () => {
+    const outcome = startNewSession('f1', 'One');
+    closeDialog();
+    expect(await outcome, 'closed dialog').toEqual({ error: '' });
   });
 
   it('ignores a finish without a waiting request', () => {

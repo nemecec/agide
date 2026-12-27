@@ -89,3 +89,84 @@ for (const kind of ['assistant-titles', 'assistant-remove'] as const) it(`opens 
   await act(async () => openDialog({ kind }));
   expect(document.querySelector(`[data-testid="${kind}"]`), 'requested assistant dialog shown').not.toBeNull();
 });
+
+it('keeps a replacement open when an earlier assistant removal succeeds', async () => {
+  await mount();
+  let resolve!: (value: unknown) => void;
+  fake.respond('assistant_disable', () => new Promise(r => { resolve = r; }));
+  await act(async () => openDialog({ kind: 'assistant-remove' }));
+  await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent === 'Turn off and remove')!.click());
+  await act(async () => openDialog({ kind: 'new-task', parentFolderId: 'f1', source: 'keep this draft' }));
+  await act(async () => resolve({}));
+  expect(source()?.value).toBe('keep this draft');
+});
+it('uses the source of each new task request even when its kind is unchanged', async () => {
+  await mount();
+  await act(async () => openDialog({ kind: 'new-task', parentFolderId: 'f1', source: 'first' }));
+  await act(async () => openDialog({ kind: 'new-task', parentFolderId: 'f2', source: 'second' }));
+  expect(source()?.value).toBe('second');
+});
+
+it('does not resolve a replacement session request with the earlier creation', async () => {
+  const { startNewSession } = await import('./newSession');
+  await mount();
+  fake.respond('permissions_options', { modes: [{ id: 'auto', label: 'Auto', sentence: 'Ask' }], settings: { defaultMode: 'auto' } });
+  let resolve!: (value: unknown) => void;
+  fake.respond('session_create', () => new Promise(r => { resolve = r; }));
+  let first!: ReturnType<typeof startNewSession>;
+  await act(async () => { first = startNewSession('f1', 'First'); });
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="new-session-start"]')!.click());
+  let outcome: unknown;
+  await act(async () => { void startNewSession('f2', 'Second').then(value => { outcome = value; }); });
+  await act(async () => resolve({ leafId: 'old-leaf' }));
+  expect(outcome, 'the replacement request has no answer').toBeUndefined();
+  expect(await first, 'the earlier request gets the session that it created').toEqual({ leafId: 'old-leaf' });
+  expect(document.querySelector<HTMLInputElement>('[aria-label="Session title"]')?.value).toBe('Second');
+});
+
+describe('the caller of a new session whose dialog another dialog replaces', () => {
+  const start = async (): Promise<{ outcome: () => unknown; answer: (value: unknown) => Promise<void> }> => {
+    const { startNewSession } = await import('./newSession');
+    await mount();
+    fake.respond('permissions_options', { modes: [{ id: 'auto', label: 'Auto', sentence: 'Ask' }], settings: { defaultMode: 'auto' } });
+    let resolve!: (value: unknown) => void;
+    fake.respond('session_create', () => new Promise((settle) => { resolve = settle; }));
+    let outcome: unknown;
+    await act(async () => void startNewSession('f1', 'First').then((value) => { outcome = value; }));
+    return { outcome: () => outcome, answer: (value) => act(async () => resolve(value)) };
+  };
+  const press = () => act(async () => document.querySelector<HTMLButtonElement>('[data-testid="new-session-start"]')!.click());
+  const replace = () => act(async () => openDialog({ kind: 'new-task', parentFolderId: null, source: 'keep this draft' }));
+
+  it('learns that nothing was started', async () => {
+    const { outcome } = await start();
+    await replace();
+    expect(outcome(), 'as after Cancel').toEqual({ error: '' });
+  });
+
+  it('gets the session that the app was creating, and the other dialog stays', async () => {
+    const { outcome, answer } = await start();
+    await press();
+    await replace();
+    expect(outcome(), 'no answer while the app creates it').toBeUndefined();
+    await answer({ leafId: 'leaf1' });
+    expect(outcome(), 'the created session').toEqual({ leafId: 'leaf1' });
+    expect(source()?.value, 'the other dialog').toBe('keep this draft');
+  });
+
+  it('gets the reason when the app refuses the session', async () => {
+    const { outcome, answer } = await start();
+    await press();
+    await replace();
+    await answer({ ok: false, error: { code: 'refused', message: 'Cannot start' } });
+    expect(outcome(), 'the refusal').toEqual({ error: 'Cannot start' });
+  });
+
+  it('learns nothing about a session after Cancel', async () => {
+    const { outcome, answer } = await start();
+    await press();
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-dialog-cancel]')!.click());
+    await answer({ leafId: 'leaf1' });
+    expect(outcome(), 'cancelled').toEqual({ error: '' });
+  });
+});

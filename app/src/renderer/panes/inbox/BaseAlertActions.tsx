@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { BaseFixDraft, BaseStatusResult, BaseVerdictResult } from '../../../core/review/base/types';
-import { openDialog } from '../../dialogs/dialogStore';
+import { currentDialog, openDialog } from '../../dialogs/dialogStore';
 import { Button } from '../../ui/Button';
 import { Notice } from '../../ui/Notice';
 import { plainText } from '../review/plainText';
@@ -89,9 +89,11 @@ function Actions({ swarmId, commitId, policyHash, postedState, fix, log }: Actio
   const draft = async (): Promise<void> => {
     setBusy(true);
     setError(undefined);
+    const before = currentDialog();
     const result = await run<BaseFixDraft>('review_base_fix_draft', pair);
     if (!result.ok) setError(result.failure.message);
     else if (result.value?.definition === undefined) setError('The app returned no draft for the fix.');
+    else if (currentDialog() !== before) setError('Another dialog is open. Close it and press "Fix with an agent" again.');
     else openDialog({ kind: 'new-swarm', parentFolderId: null, draft: result.value.definition });
     setBusy(false);
   };

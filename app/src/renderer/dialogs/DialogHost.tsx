@@ -7,18 +7,15 @@ import { NewTaskDialog } from './NewTaskDialog';
 import { SettingsPanel } from './SettingsPanel';
 import { StartSwarmDialog } from './swarm/StartSwarmDialog';
 import { useViewSuspension } from '../panes/browser/suspension';
-import { closeDialog, useDialog } from './dialogStore';
+import { closeDialog, currentDialog, useDialog } from './dialogStore';
 import { DialogFrame } from './DialogFrame';
 
-const draftNumbers = new WeakMap<object, number>();
-let lastDraftNumber = 0;
+const requestNumbers = new WeakMap<object, number>();
+let lastRequestNumber = 0;
 
-/** A draft gets its own frame, so a draft that arrives while a plain dialog is open replaces it, and the next plain request opens empty. */
-function frameKey(dialog: NonNullable<ReturnType<typeof useDialog>>): string {
-  if (dialog.kind === 'session-labels') return dialog.kind + dialog.sessionId;
-  if (dialog.kind !== 'new-swarm' || dialog.draft === undefined) return dialog.kind;
-  if (!draftNumbers.has(dialog.draft)) draftNumbers.set(dialog.draft, (lastDraftNumber += 1));
-  return `${dialog.kind}:draft:${String(draftNumbers.get(dialog.draft))}`;
+function frameKey(dialog: NonNullable<ReturnType<typeof useDialog>>): number {
+  if (!requestNumbers.has(dialog)) requestNumbers.set(dialog, ++lastRequestNumber);
+  return requestNumbers.get(dialog)!;
 }
 
 /** Renders the open dialog above the layout. Each dialog body belongs to one builder (0029 ownership). */
@@ -26,30 +23,31 @@ export function DialogHost() {
   const dialog = useDialog();
   useViewSuspension(dialog !== null);
   if (dialog === null) return null;
+  const onClose = (): void => { if (currentDialog() === dialog) closeDialog(); };
   return (
-    <DialogFrame key={frameKey(dialog)} onClose={closeDialog}>
-      {body(dialog)}
+    <DialogFrame key={frameKey(dialog)} onClose={onClose}>
+      {body(dialog, onClose)}
     </DialogFrame>
   );
 }
 
-function body(dialog: NonNullable<ReturnType<typeof useDialog>>) {
+function body(dialog: NonNullable<ReturnType<typeof useDialog>>, onClose: () => void) {
   switch (dialog.kind) {
     case 'session-labels':
-      return <LabelsDialog sessionId={dialog.sessionId} title={dialog.title} onClose={closeDialog} />;
+      return <LabelsDialog sessionId={dialog.sessionId} title={dialog.title} onClose={onClose} />;
     case 'import-sessions':
-      return <ImportDialog onClose={closeDialog} />;
+      return <ImportDialog onClose={onClose} />;
     case 'new-session':
-      return <NewSessionDialog folderId={dialog.folderId} onClose={closeDialog} />;
+      return <NewSessionDialog folderId={dialog.folderId} onClose={onClose} />;
     case 'new-task':
-      return <NewTaskDialog parentFolderId={dialog.parentFolderId} {...(dialog.source === undefined ? {} : { source: dialog.source })} onClose={closeDialog} />;
+      return <NewTaskDialog parentFolderId={dialog.parentFolderId} {...(dialog.source === undefined ? {} : { source: dialog.source })} onClose={onClose} />;
     case 'new-swarm':
-      return <StartSwarmDialog parentFolderId={dialog.parentFolderId} onClose={closeDialog} {...(dialog.draft === undefined ? {} : { draft: dialog.draft })} />;
+      return <StartSwarmDialog parentFolderId={dialog.parentFolderId} onClose={onClose} {...(dialog.draft === undefined ? {} : { draft: dialog.draft })} />;
     case 'assistant-titles':
-      return <TitlesDialog onClose={closeDialog} />;
+      return <TitlesDialog onClose={onClose} />;
     case 'assistant-remove':
-      return <RemoveAssistantDialog onClose={closeDialog} />;
+      return <RemoveAssistantDialog onClose={onClose} />;
     case 'settings':
-      return <SettingsPanel onClose={closeDialog} />;
+      return <SettingsPanel onClose={onClose} />;
   }
 }

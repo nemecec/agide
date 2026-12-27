@@ -119,3 +119,63 @@ describe('useBrowserTab', () => {
     expect(fake.subscriberCount(), 'unsubscribed on unmount').toBe(0);
   });
 });
+
+it('keeps the newest tab response when an earlier refresh completes later', async () => {
+  let resolve!: (value: unknown) => void;
+  const fake = installFakeApi({ browser_tab_state: () => new Promise(r => { resolve = r; }) });
+  const hook = await mount({ leafId: 'leaf1' }, { poll: false });
+  fake.respond('browser_tab_state', view({ url: 'https://new.test/', title: 'New page', mode: 'off' }));
+  await act(async () => hook.current().refresh());
+  await act(async () => resolve(view({ title: 'Old page' })));
+  expect(hook.current().state).toMatchObject({ title: 'New page', mode: 'off' });
+});
+it('clears the previous tab and reading flag while a replacement tab loads', async () => {
+  const fake = installFakeApi({ browser_tab_state: view() });
+  const hook = await renderHook((key: { leafId: string }) => useBrowserTab(key, { poll: false }), { leafId: 'leaf1' });
+  unmount = hook.unmount;
+  await act(async () => fake.emit(accessed()));
+  expect(hook.current().reading).toBe(true);
+  let resolve!: (value: unknown) => void;
+  fake.respond('browser_tab_state', () => new Promise(r => { resolve = r; }));
+  await hook.rerender({ leafId: 'leaf2' });
+  expect(hook.current().state).toBeUndefined();
+  expect(hook.current().reading).toBe(false);
+  await act(async () => resolve(view({ leafId: 'leaf2', title: 'Second tab' })));
+  await act(async () => fake.emit(accessed({ nodeId: 'leaf1' })));
+  expect(hook.current().reading).toBe(false);
+});
+
+it('ignores a previous tab response while the selected tab is pending', async () => {
+  const replies: ((value: unknown) => void)[] = [];
+  installFakeApi({ browser_tab_state: () => new Promise(resolve => { replies.push(resolve); }) });
+  const hook = await renderHook((key: { leafId: string }) => useBrowserTab(key, { poll: false }), { leafId: 'leaf1' });
+  unmount = hook.unmount;
+  await hook.rerender({ leafId: 'leaf2' });
+  await act(async () => replies[0]!(view({ title: 'Previous tab' })));
+  expect(hook.current().state).toBeUndefined();
+  await act(async () => replies[1]!(view({ leafId: 'leaf2', title: 'Selected tab' })));
+  expect(hook.current().state).toMatchObject({ leafId: 'leaf2', title: 'Selected tab' });
+});
+it('shows a completed poll while a newer poll is pending', async () => {
+  const replies: ((value: unknown) => void)[] = [];
+  installFakeApi({ browser_tab_state: () => new Promise(resolve => { replies.push(resolve); }) });
+  const hook = await mount({ leafId: 'leaf1' });
+  await settle(700);
+  expect(replies).toHaveLength(2);
+  await act(async () => replies[0]!(view({ title: 'Loaded page' })));
+  expect(hook.current().state).toMatchObject({ title: 'Loaded page' });
+  await act(async () => replies[1]!(view({ title: 'Updated page' })));
+  expect(hook.current().state).toMatchObject({ title: 'Updated page' });
+});
+
+it('ignores a saved refresh callback after its tab is replaced', async () => {
+  const fake = installFakeApi({ browser_tab_state: (input: unknown) => view({ leafId: (input as { leafId: string }).leafId }) });
+  const hook = await renderHook((key: { leafId: string }) => useBrowserTab(key, { poll: false }), { leafId: 'leaf1' });
+  unmount = hook.unmount;
+  const oldRefresh = hook.current().refresh;
+  await hook.rerender({ leafId: 'leaf2' });
+  const calls = fake.invoke.mock.calls.length;
+  await act(async () => oldRefresh());
+  expect(fake.invoke.mock.calls).toHaveLength(calls);
+  expect(hook.current().state).toMatchObject({ leafId: 'leaf2' });
+});

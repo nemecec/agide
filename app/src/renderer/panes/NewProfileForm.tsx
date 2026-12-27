@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { api } from '../api';
 import { Button, TextField } from '../ui/index';
 
@@ -8,12 +8,22 @@ export function NewProfileForm({ palette, onDone }: { palette: readonly string[]
   const [colour, setColour] = useState<string | undefined>(palette[0]);
   const [problem, setProblem] = useState<string | undefined>(undefined);
 
+  const live = useRef(true);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  const pending = useRef(false);
+  const [busy, setBusy] = useState(false);
+
   const submit = (event: React.FormEvent): void => {
     event.preventDefault();
-    if (colour === undefined) return;
+    if (pending.current || colour === undefined || name.trim() === '') return;
+    pending.current = true;
+    setBusy(true);
     void api()
       .invoke('profile_create', { name, colour })
       .then((result) => {
+        if (!live.current) return;
+        pending.current = false;
+        setBusy(false);
         if (result.ok) onDone();
         else setProblem(result.error.message);
       });
@@ -40,7 +50,7 @@ export function NewProfileForm({ palette, onDone }: { palette: readonly string[]
         <Button type="button" variant="quiet" onClick={onDone}>
           Cancel
         </Button>
-        <Button type="submit" variant="primary" disabled={name.trim() === '' || colour === undefined}>
+        <Button type="submit" variant="primary" loading={busy} disabled={name.trim() === '' || colour === undefined}>
           Create
         </Button>
       </div>

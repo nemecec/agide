@@ -13,14 +13,14 @@ afterEach(async () => { await rendered?.unmount(); closeDialog(); });
 const toggle = () => document.querySelector<HTMLButtonElement>('[data-testid="assistant-switch"]')!;
 const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === text)!;
 it('is off and disabled without state, with no remove button or enable command', async () => {
-  const fake = installFakeApi(); rendered = await render(createElement(AssistantSection));
+  const fake = installFakeApi(); rendered = await render(createElement(AssistantSection, { onClose: closeDialog }));
   expect(toggle().disabled, 'unknown state disables switch').toBe(true);
   expect(toggle().getAttribute('aria-checked'), 'unknown state is off').toBe('false');
   expect(button('Turn off and remove…'), 'no folder to remove').toBeUndefined();
   expect(fake.invoke.mock.calls.filter(c => c[0] === 'assistant_enable'), 'mount never enables').toHaveLength(0);
 });
 it('toggles through commands and preserves the switch on refusal', async () => {
-  const fake = installFakeApi({ assistant_state: view }); rendered = await render(createElement(AssistantSection));
+  const fake = installFakeApi({ assistant_state: view }); rendered = await render(createElement(AssistantSection, { onClose: closeDialog }));
   await act(async () => toggle().click());
   expect(fake.invoke, 'enable on click').toHaveBeenCalledWith('assistant_enable', {});
   fake.respond('assistant_state', { ...view, state: { ...view.state, enabled: true }, status: 'ready' });
@@ -32,7 +32,7 @@ it('toggles through commands and preserves the switch on refusal', async () => {
   expect(document.body.textContent, 'refusal visible').toContain('Cannot stop');
 });
 it('preserves every setting on model change, names an unreadable file and opens dialogs', async () => {
-  const fake = installFakeApi({ assistant_state: { ...view, unreadable: true, state: { ...view.state, folderId: 'folder' } } }); rendered = await render(createElement(AssistantSection));
+  const fake = installFakeApi({ assistant_state: { ...view, unreadable: true, state: { ...view.state, folderId: 'folder' } } }); rendered = await render(createElement(AssistantSection, { onClose: closeDialog }));
   await act(async () => document.querySelector<HTMLButtonElement>('[data-testid=model]')!.click());
   expect(fake.invoke, 'whole settings object retained').toHaveBeenCalledWith('assistant_settings_set', { ...view.state.settings, model: 'opus' });
   expect(document.body.textContent, 'unreadable file explained').toContain('could not read this profile');
@@ -44,7 +44,7 @@ it('preserves every setting on model change, names an unreadable file and opens 
 
 it('disables Turn on while a turn off needs retrying', async () => {
   const fake = installFakeApi({ assistant_state: { ...view, status: 'blocked', blocked: { reason: 'stop_failed' } } });
-  rendered = await render(createElement(AssistantSection));
+  rendered = await render(createElement(AssistantSection, { onClose: closeDialog }));
   expect(toggle().disabled, 'blocked off switch cannot start').toBe(true);
   await act(async () => button('Try again').click());
   expect(fake.invoke, 'settings retry stops').toHaveBeenCalledWith('assistant_disable', {});
@@ -52,7 +52,7 @@ it('disables Turn on while a turn off needs retrying', async () => {
 
 it.each([true, false])('explains pending terminal checks when not offered and lets the switch turn off only: enabled=%s', async (enabled) => {
   const fake = installFakeApi({ assistant_state: { ...view, offered: false, state: { ...view.state, enabled, folderId: 'folder' } } });
-  rendered = await render(createElement(AssistantSection));
+  rendered = await render(createElement(AssistantSection, { onClose: closeDialog }));
   expect(toggle().disabled, 'the switch works in the direction off').toBe(!enabled);
   if (enabled) {
     await act(async () => toggle().click());
@@ -66,7 +66,7 @@ it.each([true, false])('explains pending terminal checks when not offered and le
 
 it('offers another try of a failed stop while the assistant is not offered', async () => {
   const fake = installFakeApi({ assistant_state: { ...view, offered: false, status: 'blocked', blocked: { reason: 'stop_failed' }, state: { ...view.state, enabled: false } } });
-  rendered = await render(createElement(AssistantSection));
+  rendered = await render(createElement(AssistantSection, { onClose: closeDialog }));
   await act(async () => button('Try again')!.click());
   expect(fake.invoke, 'the retry stops').toHaveBeenCalledWith('assistant_disable', {});
 });
@@ -74,7 +74,7 @@ it('offers another try of a failed stop while the assistant is not offered', asy
 it('opens Activity while off and closes settings only on success', async () => {
   const layout = { schemaVersion: 1, revision: 1, id: 'default', title: 'Default', instances: { main: { type: 'agide/surface-host', version: '^1', configVersion: 1, config: {} } }, arrangement: { tabs: { panes: ['main'], active: 'main' } } };
   const fake = installFakeApi({ assistant_state: view, layout_get: { layout, layoutId: 'default', revision: 1 }, layout_apply: {} });
-  rendered = await render(createElement(AssistantSection));
+  rendered = await render(createElement(AssistantSection, { onClose: closeDialog }));
   await act(async () => button('Titles the assistant may read…').click());
   await act(async () => button('Activity').click());
   expect(fake.invoke, 'Activity layout change').toHaveBeenCalledWith('layout_apply', expect.objectContaining({ expectedRevision: 1 }));
