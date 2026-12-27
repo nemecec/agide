@@ -596,6 +596,7 @@ function skipBalanced(src: string, open: number, pair: Pair): number {
 function skipParameterExpansion(state: State, insideDoubleQuotes: boolean): void {
   const { src } = state;
   let depth = 0;
+  let braces = 0;
   for (let i = state.pos; i < src.length; i++) {
     const ch = src[i]!;
     if (ch === '\\') i++;
@@ -613,8 +614,10 @@ function skipParameterExpansion(state: State, insideDoubleQuotes: boolean): void
       i = inner.pos - 1;
     } else if (ch === '}' && --depth === 0) {
       state.pos = i + 1;
+      if (hidesLaterEnd(src, state.pos, braces)) throw new ShellDisputeError('brace without its pair in a parameter expansion');
       return;
-    } else if (ch === "'") {
+    } else if (ch === '{' && !insideDoubleQuotes) braces++;
+    else if (ch === "'") {
       const end = src.indexOf("'", i + 1);
       if (insideDoubleQuotes) {
         if (end >= 0 && (src.slice(i + 1, end).split('}')[0]!.includes('"') || (/[#%]/.test(src.slice(state.pos, i)) && src.slice(i + 1, end).includes('"')))) throw new ShellParseError('ambiguous quote in parameter expansion');
@@ -625,4 +628,14 @@ function skipParameterExpansion(state: State, insideDoubleQuotes: boolean): void
     }
   }
   throw new ShellParseError('unterminated parameter expansion');
+}
+
+/**
+ * Outside double quotes zsh counts a `{` in `${...}`, so the expansion that ends at `end` goes on up to a later `}`.
+ * True when that one can stand in a comment or a here-document, where nothing else finds the commands behind it.
+ */
+function hidesLaterEnd(src: string, end: number, braces: number): boolean {
+  if (src.startsWith('}'.repeat(braces), end)) return false;
+  const rest = src.slice(end, Math.max(end, src.lastIndexOf('}')));
+  return rest !== '' && (rest.includes('#') || src.includes('<<'));
 }

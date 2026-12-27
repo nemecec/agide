@@ -795,7 +795,7 @@ describe('shell classifier: a substitution that starts with two parentheses', ()
   each('names the push on the line that bash can run', ['shell.opaque', 'git.push'], ['echo $((ls) | cat <<E\n); git push origin main\nE\n)', 'echo $((ls) && cat <<E\n)\ngit push origin main\nE\n)']);
   it.each([
     'echo $((1 + ${x#))} # )); git push origin main', 'echo $((${x:)))} # )); git push origin main', 'echo $((1 + ${x#\\}))} # )); git push origin main',
-    'echo $(( ( ${x#)} )) # )); git push origin main', 'echo $((1 + ${x#$(echo }) ))} # )); git push origin main', '((1 + ${x#))} # )); git push origin main',
+    'echo $(( ( ${x#)} )) # )); git push origin main', 'echo $((1 + ${x#$(echo }) ))} # )); git push origin main', 'echo ${x%%{*} # }; git push origin main', '((1 + ${x#))} # )); git push origin main',
     'echo $[1 + ${x#]} # ]; git push origin main', 'echo "$[1 + ${x#]} # ]"', 'echo $[1 + $(ls # [\n) # ]; git push origin main # ]', 'echo $[1 + `ls # [` # ]; git push origin main # ]',
     'echo ${y:-$[ } # ]}; git push origin main', 'echo "$[1 + " # ]"; git push origin main', 'echo "$["\n>f git push origin main', '((echo ${x%(}) | cat)\n# ; git push origin main',
   ])('asks for an expansion that shells end in different places, whatever the profile says of unreadable commands: %j', (command) => {
@@ -804,6 +804,7 @@ describe('shell classifier: a substitution that starts with two parentheses', ()
   it('leaves the answer for a quote in nested subshells to the mode of unreadable commands', () => {
     expect(classifyBash('((echo "a"); ls)')).toEqual([{ classId: 'shell.opaque', reason: 'command the gate cannot read' }]);
   });
+  each('leaves a parameter expansion with a brace quiet when every shell ends it there', [], ['echo ${x%%{*}', 'echo ${x%%{*} # name', 'echo ${x:-{}} # {}', 'echo "${x%%{*}" # {}', 'echo x.test/${x:-{a,b}} # }']);
   each('leaves bracket arithmetic with whole expansions quiet', [], ['echo $[ ${JOBS:-$(nproc)} / 2 ]', 'echo "$[ ${#arr[@]} - 1 ]" # last', 'echo $[ ${x//[^0-9]/} + 1 ]', 'echo ${x:$[n + 1]:2} # part', 'echo "\\$[ "']);
   each('leaves arithmetic with a whole parameter expansion quiet', [], ['echo $(( ${JOBS:-$(nproc)} / 2 ))', 'echo $(( ${#a} + ${b:-1} ))', 'echo $(( ${a:-${b}} + (1) ))', 'echo "$(( ${a:-(1)} ))"']);
   each('leaves arithmetic and other nested subshells quiet', [], [

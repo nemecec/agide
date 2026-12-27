@@ -193,6 +193,17 @@ describe('shell parser: words, separators and nesting', () => {
     expect(texts('echo $[ $(b c\\"d) ]')[0], 'an escaped quote in another substitution').toEqual(['b', 'c"d']);
   });
 
+  it('refuses a parameter expansion with a brace without its pair when a comment or a here-document can hold the end that zsh finds', () => {
+    for (const source of ['a ${x%%{*} # }; b', 'a ${x:-${y#{}} # }; b', 'a ${x:-{{}} # }; b', 'a ${x%%{*} {} # }; b', 'a "$(a ${x#{} # }; b\n)"', 'cat <<E ${x%%{*}\n}; b\nE']) {
+      expect(() => parseShell(source), source).toThrow(ShellDisputeError);
+    }
+    expect(texts('a ${x:-{}} # }'), 'the end stands behind it').toEqual([['a', '$}']]);
+    expect(texts('a "${x%%{*}" ${x#\\{} ${x#\'{\'} # }'), 'a quoted brace').toEqual([['a', '$', '$', '$']]);
+    expect(texts('a ${x%%{*} } b'), 'no comment').toEqual([['a', '$', '}', 'b']]);
+    expect(texts('a ${x%%{*} # b'), 'no end').toEqual([['a', '$']]);
+    expect(texts('} # a\nb ${x%%{*}'), 'an end in front of it').toEqual([['}'], ['b', '$']]);
+  });
+
   it('reads an escaped quote in backticks as a quote only inside double quotes', () => {
     expect(texts('a "`b \\"c d\\"`"')[0], 'inside double quotes').toEqual(['b', 'c d']);
     expect(texts('a "${x:-`b \\"c d\\"`}"')[0], 'inside a quoted parameter expansion').toEqual(['b', 'c d']);
