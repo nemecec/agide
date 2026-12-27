@@ -16,7 +16,7 @@ Facts on the GitHub API come from 0033 or from memory; no probe ran for this rec
 What the code has (paths relative to `app/src`):
 
 - **Inbox.** `post` coalesces text, payload and urgency, sets `new` and keeps kind, folder and link (`core/inbox/SqliteInboxService.ts`). Only session items can move together. `inbox_list` returns whole items within the agent's folder scope; top-level items are outside it (`inboxCommands.ts`, `core/commands/scope.ts`).
-- **Notifications.** Low items are silent; `status` notifies only at `high`. Sessionless items share a minute throttle (`InboxNotifier.ts`). "Needs me" includes `input`, `approval`, `review` (`viewTypes.ts`).
+- **Notifications.** Low items are silent; `status` notifies only at `high`. Sessionless items share a minute throttle, except reminders, which have one per schedule and a limit for all of them (`InboxNotifier.ts`). "Needs me" includes `input`, `approval`, `review` (`viewTypes.ts`).
 - **References.** `task_starts` keeps typed PR references; `session_refs` keeps lower-case labels, relations and authors. `tasks.started` carries each start (`core/tasks`, `core/sessionrefs`, `core/import/types.ts`).
 - **gh.** Task reads and setup use the profile environment; isolated profiles set `GH_CONFIG_DIR`. `hostTools().run` retains failure output (`core/tasks/GhPullRequestReader.ts`, `core/setup/runners.ts`, `core/profile/profileEnv.ts`, `core/isolation/hostTools.ts`).
 - **Absent.** No main-process HTTP client, safe storage, utility process or app framework exists. 0054 has accepted contracts and `tree_nodes.title_source`; its projection is unbuilt and task starts name no title source (`core/assistant`, `TaskStartService.ts`).

@@ -71,6 +71,45 @@ describe('InboxNotifier', () => {
     expect(shown, 'after the window').toHaveLength(3);
   });
 
+  describe('reminders, which belong to no session', () => {
+    const reminder = (scheduleId: string, message: string): InboxItem => {
+      const { sessionId: _none, ...rest } = item({ kind: 'reminder', source: 'scheduler', origin: 'reminder', textAuthor: 'user', message, payload: { scheduleId } });
+      return rest;
+    };
+
+    it('notifies for each of two reminders that are due at the same time, also right after an alert of the app', () => {
+      const { sessionId: _none, ...alert } = item({ kind: 'alert', source: 'app', origin: 'usage', message: 'Alert' });
+      created(alert);
+      created(reminder('a', 'Standup'));
+      created(reminder('b', 'Call the vendor'));
+      expect(shown.map((n) => n.body), 'none swallows another').toEqual(['Alert', 'Standup', 'Call the vendor']);
+    });
+
+    it('notifies once for the missed times of one reminder that are caught up together', () => {
+      created(reminder('a', 'Standup'));
+      created(reminder('a', 'Standup'));
+      expect(shown, 'one notification').toHaveLength(1);
+    });
+
+    it('stops at a limit when many are due at once, and goes on in the next window', () => {
+      for (let i = 0; i < 40; i++) created(reminder(`due ${i}`, `Due ${i}`));
+      expect(shown.map((n) => n.body), 'the first ones').toEqual(['Due 0', 'Due 1', 'Due 2', 'Due 3', 'Due 4']);
+      created(item());
+      expect(shown, 'a session has its own window').toHaveLength(6);
+      time += 60_000;
+      created(reminder('later', 'Later'));
+      expect(shown.at(-1)?.body, 'after the window').toBe('Later');
+    });
+  });
+
+  it('notifies again after the clock went back', () => {
+    time = 86_400_000;
+    created(item());
+    time = 0;
+    created(item());
+    expect(shown, 'both').toHaveLength(2);
+  });
+
   it('shows only the title when the body is hidden', () => {
     notifier = new InboxNotifier({ sink: { notify: (n) => shown.push(n) }, now: () => new Date(time), titleFor: () => 'T', showBody: false });
     created(item());

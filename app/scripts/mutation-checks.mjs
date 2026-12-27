@@ -11061,6 +11061,12 @@ mutations.push(
   {"name":"inbox: a failed firing holds up the snoozes","file":"src/core/inbox/Scheduler.ts","from":"wake !== undefined && wake > nowIso ? wake : undefined","to":"undefined","tests":["src/core/inbox/Scheduler.test.ts"]},
   {"name":"inbox: a snooze that could not end is no failure","file":"src/core/inbox/Scheduler.ts","from":" || (wake !== undefined && wake <= nowIso);","to":";","tests":["src/core/inbox/Scheduler.test.ts"]},
   {"name":"inbox: a due time that cannot be read ends the timer","file":"src/core/inbox/Scheduler.ts","from":"      this.options.onError?.(error);\n      return MAX_TIMER_MS;","to":"      throw error;","tests":["src/core/inbox/Scheduler.test.ts"]},
+  {"name":"inbox: a reminder waits for the notification of another one","file":"src/core/inbox/InboxNotifier.ts","from":"  if (item.source === 'scheduler') return","to":"  if (false) return","tests":["src/core/inbox/InboxNotifier.test.ts"]},
+  {"name":"inbox: each missed time of a reminder notifies","file":"src/core/inbox/InboxNotifier.ts","from":"(item.payload as { scheduleId?: string } | undefined)?.scheduleId ?? item.id","to":"item.id","tests":["src/core/inbox/InboxNotifier.test.ts"]},
+  {"name":"inbox: every reminder that is due after an absence notifies","file":"src/core/inbox/InboxNotifier.ts","from":"if (this.reminders.length >= REMINDER_LIMIT) return;","to":"","tests":["src/core/inbox/InboxNotifier.test.ts"]},
+  {"name":"inbox: the reminders of an earlier window count against the limit","file":"src/core/inbox/InboxNotifier.ts","from":"this.reminders = this.reminders.filter(inWindow);","to":"","tests":["src/core/inbox/InboxNotifier.test.ts"]},
+  {"name":"inbox: the limit of the reminders holds for the items of sessions","file":"src/core/inbox/InboxNotifier.ts","from":"      if (item.source === 'scheduler') {\n","to":"      if (true) {\n","tests":["src/core/inbox/InboxNotifier.test.ts"]},
+  {"name":"inbox: a clock that goes back silences the notifications","file":"src/core/inbox/InboxNotifier.ts","from":"at <= now && now - at <","to":"now - at <","tests":["src/core/inbox/InboxNotifier.test.ts"]},
 );
 
 const filter = process.argv[2];

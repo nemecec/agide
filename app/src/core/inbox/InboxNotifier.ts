@@ -20,15 +20,26 @@ export interface InboxNotifierOptions {
 }
 
 const THROTTLE_MS = 60_000;
+/** Reminders that notify in one window, whatever their schedules. Many can be due at once, as after a long absence. */
+const REMINDER_LIMIT = 5;
+
+/** What shares one throttle window: a session, the runs of one schedule, or everything else without a session. */
+function throttleKey(item: InboxItem): string {
+  if (item.sessionId !== undefined) return `session:${item.sessionId}`;
+  if (item.source === 'scheduler') return `schedule:${(item.payload as { scheduleId?: string } | undefined)?.scheduleId ?? item.id}`;
+  return '';
+}
 
 /**
  * Decides which items raise a macOS notification (0021 sections 8 and 10). Items from agents, the app and the
  * scheduler notify when created. Hook items notify only on request, after the prompt signal that shows the
  * user has not answered, except failures and alerts. Low urgency never notifies, and `status` items only at high.
- * One notification per session per throttle window; the terminal-dialog reminder is exempt and does not use the window up.
+ * One notification per session per throttle window, and one per schedule for reminders, which belong to no session, up to
+ * a limit for all of them; the terminal-dialog reminder is exempt and does not use the window up.
  */
 export class InboxNotifier {
-  private readonly lastBySession = new Map<string, number>();
+  private readonly lastByKey = new Map<string, number>();
+  private reminders: number[] = [];
 
   constructor(private readonly options: InboxNotifierOptions) {}
 
@@ -43,11 +54,18 @@ export class InboxNotifier {
     if (item.urgency === 'low' || item.state !== 'new') return;
     if (item.kind === 'status' && item.urgency !== 'high' && item.origin !== 'hook:Stop') return;
     if (item.origin !== TERMINAL_DIALOG_ORIGIN) {
-      const key = item.sessionId ?? '';
+      const key = throttleKey(item);
       const now = this.options.now().getTime();
-      const last = this.lastBySession.get(key);
-      if (last !== undefined && now - last < (this.options.throttleMs ?? THROTTLE_MS)) return;
-      this.lastBySession.set(key, now);
+      const last = this.lastByKey.get(key);
+      // A clock that goes back ends the window.
+      const inWindow = (at: number): boolean => at <= now && now - at < (this.options.throttleMs ?? THROTTLE_MS);
+      if (last !== undefined && inWindow(last)) return;
+      if (item.source === 'scheduler') {
+        this.reminders = this.reminders.filter(inWindow);
+        if (this.reminders.length >= REMINDER_LIMIT) return;
+        this.reminders.push(now);
+      }
+      this.lastByKey.set(key, now);
     }
     const { onOpen } = this.options;
     this.options.sink.notify({
