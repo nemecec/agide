@@ -4,8 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EditorHostState } from '../../editor/editorHost';
 import { fakeMonacoRig, type FakeEditor, type FakeMonacoRig } from '../../editor/fakeMonaco.setup';
 import { click, setValue } from '../../testing/dom';
-import { flush, render, type Rendered } from '../../testing/render';
+import { flush, render, renderHook, type Rendered } from '../../testing/render';
 import type { DiffFileViewProps } from './DiffFileView';
+import { dismissUnstored, useUnstoredComments } from './unstoredComments';
 import { agentMessage, CHANGESET, changesetRecord, detailFixture, fileRecord, hex, hunkRecord, reportRecord, snapshotRecord, threadRecord } from './reviewFixtures';
 import { installReviewApi, type ReviewServer } from './reviewTestApi.setup';
 
@@ -143,6 +144,15 @@ describe('the texts', () => {
     expect(server.calls('review_seen'), 'a hunk can still be marked').toEqual([{ changesetId: CHANGESET, level: 'hunk', how: 'marked', file: 0, hunk: 0 }]);
   });
 
+  it('marks the stored hunk that holds the focus on M, and no hunk when none does', async () => {
+    await mount({ cursor: 0 }, { responders: { review_file_text: { ok: false, error: { code: 'refused', message: 'the file is larger than the limit' } } } });
+    const press = (target: Element) => act(async () => void target.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true, cancelable: true })));
+    await press(byId('review-file')!);
+    expect(server.calls('review_seen'), 'the stored hunks show no current hunk').toEqual([]);
+    await press(document.querySelectorAll('[data-testid="review-stored-hunk"] pre')[1]!);
+    expect(server.calls('review_seen')).toEqual([{ changesetId: CHANGESET, level: 'hunk', how: 'marked', file: 0, hunk: 1 }]);
+  });
+
   it('shows a loading state until the first texts arrive, and keeps the old file on screen while the next one loads', async () => {
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => void (release = resolve));
@@ -160,6 +170,58 @@ describe('the texts', () => {
     await flush();
     expect(diff().models?.modified.uri, 'the second file replaced it').toContain('/new/1');
     expect(byId('review-file-loading'), 'the overlay is gone').toBeNull();
+  });
+
+  it('ignores line actions while the editor displays the previous file', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const mounted = await mount();
+    server.fake.respond('review_file_text', async () => {
+      await gate;
+      return { text: 'next file', blobId: hex(12), bytes: 9 };
+    });
+    await update(mounted, { file: fileRecord(1, 'src/rules.ts'), hunks: [hunkRecord(1, 0, ' a\n+b')] });
+    diff().modified.selection = { startLineNumber: 11, startColumn: 1, endLineNumber: 11, endColumn: 1 };
+    await keyFromEditor('m');
+    await keyFromEditor('c');
+    await keyFromEditor('Enter');
+    await keyFromEditor('F7');
+    expect(server.calls('review_seen'), 'the selected file has not appeared').toEqual([]);
+    expect(diff().accessibleViewerOpened, 'the accessible diff would read the previous file').toBe(0);
+    await act(async () => release());
+    expect(inZone('review-thread-composer'), 'keys over the earlier text create no comment on the next file').toBeNull();
+    await keyFromEditor('m');
+    expect(server.calls('review_seen')).toEqual([{ changesetId: CHANGESET, level: 'hunk', how: 'marked', file: 1, hunk: 0 }]);
+  });
+
+  it('keeps the newest file after an earlier file read finishes late', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const mounted = await mount();
+    server.fake.respond('review_file_text', async (input: unknown) => {
+      const idx = (input as { file: number }).file;
+      if (idx === 1) await gate;
+      return { text: `file ${idx}`, blobId: hex(12), bytes: 6 };
+    });
+    await update(mounted, { file: fileRecord(1, 'src/slow.ts') });
+    await update(mounted, { file: fileRecord(2, 'src/fast.ts') });
+    expect(diff().models?.modified.getValue()).toBe('file 2');
+    await act(async () => release());
+    expect(diff().models?.modified.getValue()).toBe('file 2');
+    expect(byId('review-file-loading')).toBeNull();
+  });
+
+  it('does not mark unseen fallback hunks using the visible ranges of a previous file', async () => {
+    vi.useFakeTimers();
+    const mounted = await mount();
+    diff().modified.visible = [{ startLineNumber: 1, endLineNumber: 80 }];
+    diff().original.visible = [{ startLineNumber: 1, endLineNumber: 80 }];
+    await act(async () => void diff().modified.fire('scroll'));
+    server.fake.respond('review_file_text', { ok: false, error: { code: 'refused', message: 'File unavailable' } });
+    await update(mounted, { file: fileRecord(1, 'src/rules.ts'), hunks: [hunkRecord(1, 0, ' a\n+b')] });
+    expect(byId('review-text-error')).not.toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    expect(server.calls('review_seen')).toEqual([]);
   });
 
   it('shows the loading state before any text has arrived', async () => {
@@ -484,6 +546,31 @@ describe('keys', () => {
     expect(onNavigate, 'neither a text area or the context of a thread in a zone nor a button takes a review key').not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['the diff turns inline', { sideBySide: false }, { sideBySide: true }],
+    ['the diff shows the changes since the previous changeset', { sincePrevious: true }, { sincePrevious: false }],
+  ])('stores the text of a comment on an old line when %s, and opens no empty composer for it later', async (_case, change, back) => {
+    const mounted = await mount();
+    diff().original.selection = { startLineNumber: 11, startColumn: 1, endLineNumber: 11, endColumn: 1 };
+    await keyFromEditor('c', {}, 'original');
+    const box = inZone('review-thread-text', diff().original) as HTMLTextAreaElement;
+    await setValue(box, 'On the old line');
+    await update(mounted, change);
+    expect(server.calls('review_thread'), 'the text is stored').toEqual([{ action: 'create', changesetId: CHANGESET, anchor: { level: 'line', file: 0, side: 'old', startLine: 11, endLine: 11 }, body: 'On the old line' }]);
+    const composers = () => [inZone('review-thread-composer', diff().original), inZone('review-thread-composer')];
+    expect(composers()).toEqual([null, null]);
+    await update(mounted, back);
+    expect(composers()).toEqual([null, null]);
+  });
+
+  it('brings the focus to the frame of a file without a diff when its composer closes', async () => {
+    await mount({ file: fileRecord(0, 'logo.png', { kind: 'binary' }), hunks: [] });
+    await click(byId('review-comment-file')!);
+    await act(async () => void byId('review-thread-text')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+    expect(byId('review-thread-composer')).toBeNull();
+    expect(document.activeElement, 'the review keys work from the frame').toBe(byId('review-file'));
+  });
+
   it('brings the focus back to the diff on Escape from a button in a thread', async () => {
     await mount();
     const wrapper = byId('review-file')!;
@@ -519,6 +606,46 @@ describe('moving the current hunk and the focus', () => {
     const before = diff().modified.focused;
     await update(mounted, { focusNonce: 1 });
     expect(diff().modified.focused, 'one focus call').toBe(before + 1);
+  });
+
+  it('leaves the focus where the user puts it while the file loads, also when the file is there later', async () => {
+    let answer!: () => void;
+    const mounted = await mount();
+    const elsewhere = document.createElement('textarea');
+    document.body.append(elsewhere);
+    try {
+      const open = async (idx: number, nonce: number): Promise<void> => {
+        const texts = new Promise<void>((resolve) => void (answer = resolve));
+        server.fake.respond('review_file_text', async () => {
+          await texts;
+          return { text: 'line', blobId: 'b', bytes: 4 };
+        });
+        await update(mounted, { file: fileRecord(idx, `src/${String(idx)}.ts`), focusNonce: nonce });
+      };
+      const loaded = async (): Promise<void> => {
+        await act(async () => answer());
+        await flush();
+      };
+      const before = diff().modified.focused;
+      await open(1, 1);
+      elsewhere.focus();
+      await loaded();
+      expect(diff().modified.focused, 'the user types in the text box').toBe(before);
+      elsewhere.blur();
+      await open(0, 1);
+      await loaded();
+      expect(diff().modified.focused, 'the request is over').toBe(before);
+      elsewhere.focus();
+      await open(2, 2);
+      await loaded();
+      expect(diff().modified.focused, 'the focus did not move after the request').toBe(before + 1);
+      await open(3, 3);
+      elsewhere.blur();
+      await loaded();
+      expect(diff().modified.focused, 'the element that had the focus is gone').toBe(before + 2);
+    } finally {
+      elsewhere.remove();
+    }
   });
 
   it('focuses the frame of a file without hunks, so the keys work there', async () => {
@@ -597,6 +724,32 @@ describe('seen by dwell', () => {
 });
 
 describe('a file without hunks', () => {
+  it('names the file and the agent of a comment that is refused after the user left the file', async () => {
+    const mounted = await mount({ file: fileRecord(0, 'first.png', { kind: 'binary' }), hunks: [] }, { responders: { review_thread: { ok: false, error: { code: 'refused', message: 'the changeset was superseded' } } } });
+    await click(byId('review-comment-file')!);
+    await setValue(byId('review-thread-text') as HTMLTextAreaElement, 'For the first image');
+    await update(mounted, { file: fileRecord(1, 'second.png', { kind: 'binary' }), hunks: [] });
+    const kept = await renderHook(useUnstoredComments);
+    try {
+      expect(kept.current().map(({ place }) => place)).toEqual(['first.png in the work of worker']);
+    } finally {
+      await act(async () => kept.current().forEach((comment) => dismissUnstored(comment.id)));
+      await kept.unmount();
+    }
+  });
+
+  it('stores a pending file comment against the file on which it opens', async () => {
+    vi.useFakeTimers();
+    const mounted = await mount({ file: fileRecord(0, 'first.png', { kind: 'binary' }), hunks: [] });
+    await click(byId('review-comment-file')!);
+    await setValue(byId('review-thread-text') as HTMLTextAreaElement, 'For the first image');
+    await update(mounted, { file: fileRecord(1, 'second.png', { kind: 'binary' }), hunks: [] });
+    expect(server.calls('review_thread')).toEqual([{
+      action: 'create', changesetId: CHANGESET, anchor: { level: 'file', file: 0 }, body: 'For the first image',
+    }]);
+    expect(byId('review-thread-text')).toBeNull();
+  });
+
   it('says why, is seen by its own mark and takes comments on the file', async () => {
     const { onChanged } = await mount({ file: fileRecord(0, 'logo.png', { kind: 'binary' }), hunks: [], threads: [threadRecord({ level: 'file' })] });
     expect(byId('review-hunkless')!.textContent, 'the notice for a binary file').toContain('Binary file');

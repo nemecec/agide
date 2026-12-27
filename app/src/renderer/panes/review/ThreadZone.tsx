@@ -7,7 +7,7 @@ import { Disclosure } from '../../ui/Disclosure';
 import { ACTION_ICONS } from '../../ui/icons';
 import { Notice } from '../../ui/Notice';
 import { plainText } from './plainText';
-import { threadPlace } from './reviewModel';
+import { placeInWork, threadPlace } from './reviewModel';
 import { ThreadComposer } from './ThreadComposer';
 import { ANCHOR_CHIPS, MESSAGE_STATE_WORDS, MOVED_NOTICE, OUTDATED_NOTICE, REPLY_CHIPS, THREAD_STATE_CHIPS, isAnchorSnapshot, lastAgentReply, lastDraft, neverSent, snapshotRows, symbolText } from './threadModel';
 
@@ -96,6 +96,8 @@ export function ThreadZone({ thread, interactive, agent, showPlace = false, onAc
   const latest = useRef(shown);
   latest.current = shown;
   const chain = useRef<Promise<unknown>>(Promise.resolve());
+  /** What Delete took last: the text that a composer holds as it goes away with the deleted draft is not stored again. */
+  const deleted = useRef<'thread' | 'message' | undefined>(undefined);
   const root = useRef<HTMLElement>(null);
 
   useEffect(() => setOverride(undefined), [thread]);
@@ -109,6 +111,7 @@ export function ThreadZone({ thread, interactive, agent, showPlace = false, onAc
       if (action === undefined) return undefined;
       const result = await onAction(action);
       if (result.ok) {
+        deleted.current = action.action === 'delete' ? 'thread' : action.action === 'delete_message' ? 'message' : undefined;
         setFailure(undefined);
         if (result.thread !== undefined) {
           latest.current = result.thread;
@@ -128,11 +131,18 @@ export function ThreadZone({ thread, interactive, agent, showPlace = false, onAc
   const composing = interactive && !resolved && (draft !== undefined || replying);
   const state = THREAD_STATE_CHIPS[shown.state];
 
-  const writeDraft = (text: string): Promise<ActionResult | undefined> =>
-    perform((current) => {
+  const writeDraft = async (text: string): Promise<string | undefined> => {
+    const result = await perform((current) => {
       const existing = lastDraft(current);
+      if (deleted.current === 'thread' || (deleted.current === 'message' && existing === undefined)) return undefined;
       return existing === undefined ? { action: 'reply', threadId: current.id, body: text } : { action: 'edit', threadId: current.id, messageId: existing.id, body: text };
     });
+    return result?.ok === false ? result.message : undefined;
+  };
+  const startReply = (): void => {
+    deleted.current = undefined;
+    setReplying(true);
+  };
   const remove = (): void => {
     void perform((current) => {
       if (neverSent(current)) return { action: 'delete', threadId: current.id };
@@ -164,19 +174,17 @@ export function ThreadZone({ thread, interactive, agent, showPlace = false, onAc
       {composing ? (
         <ThreadComposer
           label={draft === undefined ? 'Your reply' : 'Your message'}
+          place={placeInWork(threadPlace(shown), agent)}
           initialText={draft?.body ?? ''}
           autoFocus={draft === undefined}
           error={failure}
-          onChange={(text) => void writeDraft(text)}
-          onSave={(text) => void writeDraft(text).then((result) => result?.ok === true && setReplying(false))}
+          onStore={writeDraft}
           onCancel={() => {
             setReplying(false);
             onLeave?.();
           }}
-          onLeave={() => {
-            setReplying(false);
-            onLeave?.();
-          }}
+          onLeave={() => onLeave?.()}
+          onDone={() => setReplying(false)}
         />
       ) : failure !== undefined ? (
         <Notice tone="danger" data-testid="review-thread-error">
@@ -192,7 +200,7 @@ export function ThreadZone({ thread, interactive, agent, showPlace = false, onAc
           ) : (
             <>
               {!composing ? (
-                <Button size="sm" icon={ACTION_ICONS.comment.icon} data-testid="review-thread-reply" onClick={() => setReplying(true)}>
+                <Button size="sm" icon={ACTION_ICONS.comment.icon} data-testid="review-thread-reply" onClick={startReply}>
                   Reply
                 </Button>
               ) : null}

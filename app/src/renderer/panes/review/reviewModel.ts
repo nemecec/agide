@@ -227,6 +227,9 @@ export function threadPlace(thread: Pick<ThreadRecord, 'anchor'>): string {
   return anchor.startLine === anchor.endLine ? `${path}:${anchor.startLine}` : `${path}:${anchor.startLine}-${anchor.endLine}`;
 }
 
+/** A place of a comment with the agent whose work it is in, for a notice that shows beside the work of other agents. */
+export const placeInWork = (place: string, agent: string): string => `${place} in the work of ${plainText(agent)}`;
+
 /** The entries of a send-back preview that name a thread by id, with the place of the thread (`path:lines`) in front of what was cut; an id that matches no listed thread stays as it is. */
 export function trimmedByPlace(trimmed: readonly string[], threads: readonly ThreadRecord[]): string[] {
   return trimmed.map((entry) => {

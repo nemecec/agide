@@ -10,13 +10,13 @@ import { Chip } from '../../ui/Chip';
 import { EmptyState } from '../../ui/EmptyState';
 import { ACTION_ICONS, PANE_ICONS, TONE_ICONS } from '../../ui/icons';
 import { Notice } from '../../ui/Notice';
-import { hunkAtLine, hunkGeometry, hunkNearLine, lineLabel, lineTarget, markDecorations, placeLine, placeThreads, zoneInView, type HunkGeometry } from './diffModel';
+import { hunkAtLine, hunkGeometry, hunkNearLine, lineLabel, lineTarget, markDecorations, placeLine, placeThreads, zoneInView, type HunkGeometry, type Placement } from './diffModel';
 import { FindingZone } from './FindingZone';
 import { HunkHeaderZone } from './HunkHeaderZone';
 import { NewThreadCard } from './NewThreadCard';
 import { createThread, markSeen, threadAction } from './reviewApi';
 import { matchReviewKey, type ReviewAction } from './reviewKeymap';
-import { fileLabel, fileSeen, findingsOfFile, hunklessNotice, lineCountsText, statusWord } from './reviewModel';
+import { fileLabel, fileSeen, findingsOfFile, hunklessNotice, lineCountsText, placeInWork, statusWord } from './reviewModel';
 import { StoredHunks } from './StoredHunks';
 import { ThreadZone, type ActionResult, type ThreadAction } from './ThreadZone';
 import { useFileTexts, type PreviousFile } from './useFileTexts';
@@ -56,13 +56,16 @@ export interface DiffFileViewProps {
   onChanged(): void | Promise<void>;
 }
 
-type PendingInput = { readonly kind: 'line'; readonly side: 'new' | 'old'; readonly startLine: number; readonly endLine: number } | { readonly kind: 'file' };
-type Pending = { readonly key: number } & PendingInput;
+/** `editor` is the side of the diff that holds the composer; an old line has its place in the other editor when the diff turns inline. */
+type PendingInput = { readonly kind: 'line'; readonly side: 'new' | 'old'; readonly startLine: number; readonly endLine: number; readonly editor: Placement['editor'] } | { readonly kind: 'file' };
+/** An open composer of a thread that does not exist yet; it belongs to one file, and `threadId` is the thread once a store has created it. */
+type Pending = { readonly key: number; readonly fileIdx: number; readonly threadId?: string } & PendingInput;
 
 const SIDE_BY_SIDE_MIN_WIDTH = 900;
 const ZONE_HEIGHT = { header: 30, finding: 110, thread: 170, composer: 150, file: 170 } as const;
 
 const ZONE_SELECTOR = '.agide-zone';
+const STORED_HUNK_SELECTOR = '.review-stored-hunk';
 const FIELD_SELECTOR = 'button, a, input, textarea, select, [contenteditable="true"]';
 /** What takes the keys of a focused Monaco editor: its edit context, or the text areas it falls back to. */
 const EDITOR_INPUT_SELECTOR = '.native-edit-context, textarea.inputarea, textarea.ime-text-area';
@@ -106,7 +109,7 @@ export function DiffFileView(props: DiffFileViewProps) {
   const showsText = file.kind === 'large' || (hunks.length > 0 && file.kind === 'text');
   const texts = useFileTexts({ changesetId, file, sincePrevious, previous, wanted: showsText });
   const shown = texts.shown;
-  const current = shown !== undefined && !texts.loading;
+  const current = shown !== undefined && !texts.loading && texts.error === undefined;
 
   const [bodyNode, setBodyNode] = useState<HTMLDivElement | null>(null);
   const wrapper = useRef<HTMLDivElement>(null);
@@ -115,24 +118,30 @@ export function DiffFileView(props: DiffFileViewProps) {
 
   const handle = useRef<DiffViewHandle | undefined>(undefined);
   const [handleReady, setHandleReady] = useState(false);
-  const focused = useRef(0);
+  const focusAsked = useRef<{ readonly nonce: number; readonly from: Element | null; readonly done: boolean }>({ nonce: 0, from: null, done: true });
   const [visible, setVisible] = useState<VisibleRanges | undefined>();
-  const [pending, setPending] = useState<readonly Pending[]>([]);
+  const [composers, setComposers] = useState<readonly Pending[]>([]);
   const [notice, setNotice] = useState<string | undefined>();
   const [focusThread, setFocusThread] = useState<{ readonly id: string; readonly token: number }>({ id: '', token: 0 });
   const nextKey = useRef(1);
-  const [stored, setStored] = useState<ReadonlyMap<number, string>>(new Map());
 
   const geometries = useMemo<HunkGeometry[]>(() => hunks.map(hunkGeometry), [hunks]);
   const seenSet = useMemo(() => new Set(detail.seen.hunks), [detail.seen.hunks]);
   const findings = useMemo(() => findingsOfFile(report, file), [report, file]);
   const seenFile = fileSeen(detail, file.idx);
+  // A composer goes away with its file and with the editor that holds it; the text it holds is stored as a draft thread then.
+  const pending = useMemo(
+    () => composers.filter((entry) => entry.fileIdx === file.idx && (entry.kind === 'file' || placeLine(entry.side, entry.endLine, geometries, effectiveSideBySide)?.editor === entry.editor)),
+    [composers, file.idx, geometries, effectiveSideBySide],
+  );
+  useEffect(() => {
+    if (pending.length !== composers.length) setComposers(pending);
+  }, [pending, composers]);
 
   useEffect(() => {
-    setPending([]);
+    setComposers([]);
     setNotice(undefined);
-    setStored(new Map());
-  }, [file.idx, changesetId]);
+  }, [file.idx, changesetId, sincePrevious]);
 
   const changed = useCallback(async (): Promise<void> => void (await latest.current.onChanged()), []);
 
@@ -168,13 +177,19 @@ export function DiffFileView(props: DiffFileViewProps) {
     if (!current || !handleReady || geometry === undefined) return;
     handle.current?.revealLine('modified', geometry.newRange?.startLine ?? Math.max(1, geometry.headerAfter), 'centre');
   }, [cursor, revealNonce, current, geometries, handleReady]);
-  // Monaco loads when the first diff opens, so the focus waits for the editor and is taken once for each request.
+  // Monaco loads when the first diff opens, so the focus waits for the editor and is taken once for each request. A request ends
+  // without it when the user has put the focus on another element meanwhile; falling to the body does not count.
   useEffect(() => {
-    if (focusNonce === 0 || focusNonce === focused.current) return;
-    if (current && handleReady) handle.current?.focus();
-    else if (!showsText) wrapper.current?.focus();
-    else return;
-    focused.current = focusNonce;
+    const now = document.activeElement;
+    if (focusNonce !== focusAsked.current.nonce) focusAsked.current = { nonce: focusNonce, from: now, done: focusNonce === 0 };
+    const { from, done } = focusAsked.current;
+    if (done) return;
+    if (now === from || now === null || now === document.body) {
+      if (current && handleReady) handle.current?.focus();
+      else if (!showsText) wrapper.current?.focus();
+      else return;
+    }
+    focusAsked.current = { ...focusAsked.current, done: true };
   }, [focusNonce, current, showsText, handleReady]);
   useEffect(() => {
     if (!showsText || texts.error !== undefined) setHandleReady(false);
@@ -195,17 +210,14 @@ export function DiffFileView(props: DiffFileViewProps) {
     await changed();
     return { ok: true as const, thread: result.value };
   };
-  const leave = useCallback(() => handle.current?.focus(), []);
-  const addPending = (entry: PendingInput): void => setPending((previousEntries) => [...previousEntries, { ...entry, key: nextKey.current++ }]);
-  const closePending = (key: number): void => {
-    setPending((entries) => entries.filter((entry) => entry.key !== key));
-    setStored((known) => {
-      const rest = new Map(known);
-      rest.delete(key);
-      return rest;
-    });
-    leave();
-  };
+  const editorShows = useRef(false);
+  editorShows.current = current;
+  const leave = useCallback(() => {
+    if (editorShows.current) handle.current?.focus();
+    else wrapper.current?.focus();
+  }, []);
+  const addPending = (entry: PendingInput): void => setComposers((entries) => [...entries, { ...entry, key: nextKey.current++, fileIdx: file.idx }]);
+  const closePending = (key: number): void => setComposers((entries) => entries.filter((entry) => entry.key !== key));
 
   const comment = (side: 'new' | 'old'): void => {
     setNotice(undefined);
@@ -215,12 +227,13 @@ export function DiffFileView(props: DiffFileViewProps) {
     if (startLine === undefined) return setNotice('Put the cursor on a line, or select the lines to comment on.');
     const check = lineTarget({ side, startLine, endLine: selection?.endLine ?? startLine, geometries, file, sincePrevious });
     if (!check.ok) return setNotice(check.reason);
-    addPending({ kind: 'line', side: check.side, startLine: check.startLine, endLine: check.endLine });
+    const place = placeLine(check.side, check.endLine, geometries, effectiveSideBySide);
+    if (place === undefined) return;
+    addPending({ kind: 'line', side: check.side, startLine: check.startLine, endLine: check.endLine, editor: place.editor });
     // The composer can take the focus only once Monaco shows its zone, which it does in the viewport only: lines out of view come
     // to the middle first.
-    const place = placeLine(check.side, check.endLine, geometries, effectiveSideBySide);
     const editor = handle.current;
-    if (place !== undefined && editor && !zoneInView(place, editor.visibleRanges())) editor.revealLine(place.editor, place.afterLine, 'centre');
+    if (editor && !zoneInView(place, editor.visibleRanges())) editor.revealLine(place.editor, place.afterLine, 'centre');
   };
 
   const hunkIndexAt = (side: 'new' | 'old'): number => {
@@ -231,7 +244,15 @@ export function DiffFileView(props: DiffFileViewProps) {
     return inside >= 0 ? inside : hunkNearLine(geometries, line);
   };
 
-  const run = (action: ReviewAction, side: 'new' | 'old'): boolean => {
+  /** The hunk that M marks: the current one of the diff, or the one that holds the focus in the stored hunks; none while the diff shows another file. */
+  const hunkToMark = (target: EventTarget | null, side: 'new' | 'old'): Hunk | undefined => {
+    if (current) return geometries[hunkIndexAt(side)]?.hunk;
+    const stored = target instanceof HTMLElement ? target.closest(STORED_HUNK_SELECTOR)?.getAttribute('data-hunk') : undefined;
+    return hunks.find((hunk) => String(hunk.idx) === stored);
+  };
+
+  const run = (action: ReviewAction, target: EventTarget | null): boolean => {
+    const side = sideOf(target);
     switch (action) {
       case 'next-hunk':
       case 'previous-hunk':
@@ -241,10 +262,10 @@ export function DiffFileView(props: DiffFileViewProps) {
         onNavigate(action);
         return true;
       case 'comment':
-        if (interactive) comment(side);
+        if (interactive && current) comment(side);
         return true;
       case 'mark-seen': {
-        const hunk = geometries[hunkIndexAt(side)]?.hunk;
+        const hunk = hunkToMark(target, side);
         if (interactive && hunk !== undefined && !seenSet.has(hunk.hunkHash)) void mark(hunk, 'marked');
         return true;
       }
@@ -258,6 +279,7 @@ export function DiffFileView(props: DiffFileViewProps) {
         onToggle('collapse');
         return true;
       case 'open-thread': {
+        if (!current) return true;
         const line = handle.current?.selection(side === 'old' ? 'original' : 'modified')?.startLine;
         const there = line === undefined ? undefined : threads.find((entry) => entry.anchor.level === 'line' && entry.anchor.side === side && line >= entry.anchor.startLine && line <= entry.anchor.endLine);
         if (there === undefined) {
@@ -266,7 +288,7 @@ export function DiffFileView(props: DiffFileViewProps) {
         return true;
       }
       case 'accessible-diff':
-        handle.current?.openAccessibleDiff();
+        if (current) handle.current?.openAccessibleDiff();
         return true;
       case 'leave-thread':
       case 'previous-difference':
@@ -279,7 +301,7 @@ export function DiffFileView(props: DiffFileViewProps) {
     if (!comesFromEditor(event.target)) return;
     const action = matchReviewKey(event, { inComposer: false });
     if (action === undefined) return;
-    if (run(action, sideOf(event.target))) {
+    if (run(action, event.target)) {
       event.preventDefault();
       event.stopPropagation();
     }
@@ -301,16 +323,18 @@ export function DiffFileView(props: DiffFileViewProps) {
       <NewThreadCard
         key={entry.key}
         label={entry.kind === 'file' ? 'Comment on the file' : `Comment on ${lineLabel(entry.side, entry.startLine, entry.endLine)}`}
+        place={placeInWork(entry.kind === 'file' ? fileLabel(file) : `${lineLabel(entry.side, entry.startLine, entry.endLine)} of ${fileLabel(file)}`, agent)}
         onCreate={create(anchor)}
         onAction={act}
-        onStored={(id) => setStored((known) => new Map(known).set(entry.key, id))}
+        onStored={(threadId) => setComposers((entries) => entries.map((known) => (known.key === entry.key ? { ...known, threadId } : known)))}
         onClose={() => closePending(entry.key)}
+        onLeave={leave}
       />
     );
   };
 
   const placed = placeThreads(threads, geometries, effectiveSideBySide, sincePrevious);
-  const hidden = new Set([...stored.values()]);
+  const hidden = new Set(pending.map((entry) => entry.threadId));
   const zones = useMemo<ZoneSpec[]>(() => {
     if (!current) return [];
     const out: ZoneSpec[] = [];
@@ -355,7 +379,7 @@ export function DiffFileView(props: DiffFileViewProps) {
       out.push({ id: `pending-${String(entry.key)}`, afterLine: place.afterLine, side: place.editor, heightHint: ZONE_HEIGHT.composer, children: composerOf(entry) });
     }
     return out;
-  }, [current, geometries, seenSet, findings, threads, pending, stored, interactive, agent, effectiveSideBySide, sincePrevious, cursor, focusThread, file.idx, shown?.key]);
+  }, [current, geometries, seenSet, findings, threads, pending, interactive, agent, effectiveSideBySide, sincePrevious, cursor, focusThread, file.idx, shown?.key]);
 
   const marks = useMemo(
     () => markDecorations({ geometries, seen: seenSet, findings, threads, sideBySide: effectiveSideBySide, sincePrevious, focusHash: walk ? geometries[cursor]?.hunk.hunkHash : undefined }),
@@ -386,7 +410,7 @@ export function DiffFileView(props: DiffFileViewProps) {
       {threads
         .filter((entry) => !hidden.has(entry.id))
         .map((entry) => (
-          <ThreadZone key={entry.id} thread={entry} interactive={interactive} agent={agent} showPlace onAction={act} />
+          <ThreadZone key={entry.id} thread={entry} interactive={interactive} agent={agent} showPlace onAction={act} onLeave={leave} />
         ))}
       {extra}
     </div>

@@ -11,17 +11,18 @@ const onCreate = vi.fn(async (_body: string) => ({ ok: true as const, thread: th
 const onAction = vi.fn(async () => ({ ok: true as const, thread: undefined }));
 const onStored = vi.fn();
 const onClose = vi.fn();
+const onLeave = vi.fn();
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(async () => {
   await rendered?.unmount();
   rendered = undefined;
   vi.useRealTimers();
-  for (const mock of [onCreate, onAction, onStored, onClose]) mock.mockClear();
+  for (const mock of [onCreate, onAction, onStored, onClose, onLeave]) mock.mockClear();
 });
 
 const mount = async () => {
-  rendered = await render(createElement(NewThreadCard, { label: 'Comment on lines 40 to 43', onCreate, onAction, onStored, onClose }));
+  rendered = await render(createElement(NewThreadCard, { label: 'Comment on lines 40 to 43', place: 'lines 40 to 43 of src/form.ts', onCreate, onAction, onStored, onClose, onLeave }));
 };
 const box = () => document.querySelector<HTMLTextAreaElement>('[data-testid="review-thread-text"]')!;
 const tick = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
@@ -86,6 +87,64 @@ describe('NewThreadCard', () => {
     await tick(0);
     expect(rendered!.container.textContent, 'the refusal shows').toContain('A comment on the old side needs a line of a hunk');
     expect([onStored.mock.calls.length, onClose.mock.calls.length], 'nothing stored, still open').toEqual([0, 0]);
+  });
+
+  it('stays open with the text when Escape cannot store the draft, and closes when a later save stores it', async () => {
+    onCreate.mockResolvedValueOnce({ ok: false, message: 'The store is unavailable' });
+    await mount();
+    await setValue(box(), 'Keep my comment');
+    await act(async () => void box().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+    expect(onLeave, 'the focus goes back to the diff in any case').toHaveBeenCalled();
+    expect(onClose, 'a refusal leaves the draft editable').not.toHaveBeenCalled();
+    expect(box().value).toBe('Keep my comment');
+    expect(rendered!.container.textContent).toContain('The store is unavailable');
+    await click(document.querySelector('[data-testid="review-thread-save"]')!);
+    expect(onCreate.mock.calls).toEqual([['Keep my comment'], ['Keep my comment']]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the focus where the user has put it when a slow save closes the card', async () => {
+    let answer!: (result: Awaited<ReturnType<typeof onCreate>>) => void;
+    onCreate.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    await mount();
+    const elsewhere = document.createElement('input');
+    document.body.append(elsewhere);
+    try {
+      await setValue(box(), 'Slow to store');
+      await click(document.querySelector('[data-testid="review-thread-save"]')!);
+      elsewhere.focus();
+      await act(async () => answer({ ok: true, thread: threadRecord() }));
+      expect([onClose.mock.calls.length, onLeave.mock.calls.length], 'the card closes and moves no focus').toEqual([1, 0]);
+    } finally {
+      elsewhere.remove();
+    }
+  });
+
+  it('edits the created message after a slow creation finishes', async () => {
+    let answer!: (result: Awaited<ReturnType<typeof onCreate>>) => void;
+    onCreate.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    await mount();
+    await setValue(box(), 'First');
+    await tick(1_100);
+    await setValue(box(), 'First with details');
+    await tick(1_100);
+    expect(onCreate).toHaveBeenCalledTimes(1);
+    expect(onAction).not.toHaveBeenCalled();
+    await act(async () => answer({ ok: true, thread: threadRecord() }));
+    expect(onAction).toHaveBeenCalledWith({ action: 'edit', threadId: 'th_000000000001', messageId: 'tm_000000000001', body: 'First with details' });
+  });
+
+  it('finishes storing after unmount without changing the owner of a later composer', async () => {
+    let answer!: (result: Awaited<ReturnType<typeof onCreate>>) => void;
+    onCreate.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    await mount();
+    await setValue(box(), 'Saved before leaving');
+    await click(document.querySelector('[data-testid="review-thread-save"]')!);
+    await rendered!.unmount();
+    rendered = undefined;
+    await act(async () => answer({ ok: true, thread: threadRecord() }));
+    expect(onStored).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('shows the failure of an edit', async () => {

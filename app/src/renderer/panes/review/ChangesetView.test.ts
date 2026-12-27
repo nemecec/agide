@@ -5,7 +5,7 @@ import { fakeMonacoRig, type FakeMonacoRig } from '../../editor/fakeMonaco.setup
 import type { EditorHostState } from '../../editor/editorHost';
 import { chooseOption, click, openMenu as openMenuOf, setValue } from '../../testing/dom';
 import { flush, render, type Rendered } from '../../testing/render';
-import { baseEntry, CHANGESET, changesetRecord, checkRecord, detailFixture, failureSets, fileRecord, hex, hunkRecord, reasonRecord, reportRecord, runRecord, summaryRecord, testRef, testSummary, threadRecord } from './reviewFixtures';
+import { baseEntry, CHANGESET, changesetRecord, checkRecord, detailFixture, failureSets, fileRecord, hex, hunkRecord, reasonRecord, reportRecord, runRecord, summaryRecord, testRef, testSummary, threadRecord, userMessage } from './reviewFixtures';
 import { installReviewApi, type ReviewServer } from './reviewTestApi.setup';
 
 const hostState = vi.hoisted(() => ({ current: { host: undefined, error: undefined } as { host: unknown; error: string | undefined } }));
@@ -205,6 +205,59 @@ describe('ChangesetView decisions', () => {
     expect(onOpenChangeset, 'the newest changeset of the same agent').toHaveBeenCalledWith('cs_0000000000000002');
   });
 
+  it('leaves navigation alone when the newest-changeset lookup finishes after the view closes', async () => {
+    let release!: (value: unknown) => void;
+    const pending = new Promise((resolve) => { release = resolve; });
+    await mount({ changeset: changesetRecord({ state: 'superseded' }) }, { review_list: () => pending });
+    await click(byId('review-open-newest')!);
+    await rendered!.unmount();
+    rendered = undefined;
+    await act(async () => release({ changesets: [summaryRecord({ id: 'cs_0000000000000002', seq: 2 })] }));
+    expect(onOpenChangeset, 'a late lookup cannot reopen a view the user leaves').not.toHaveBeenCalled();
+  });
+
+  it('keeps a later dialog and its text when a cancelled dialog finishes submitting', async () => {
+    vi.useFakeTimers();
+    let release!: (value: unknown) => void;
+    const pending = new Promise((resolve) => { release = resolve; });
+    await mount({}, { review_reject: () => pending });
+    await click(byId('review-reject')!);
+    await setValue(byId('review-reject-reason') as HTMLTextAreaElement, 'A reason');
+    await click(byId('review-reject-dialog-confirm')!);
+    await click(document.querySelector('[data-dialog-cancel]')!);
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    await click(byId('review-send-back')!);
+    await setValue(byId('review-send-back-message') as HTMLTextAreaElement, 'Keep this later message');
+    await act(async () => release({ changeset: server.detail.changeset }));
+    expect((byId('review-send-back-message') as HTMLTextAreaElement | null)?.value).toBe('Keep this later message');
+  });
+
+  it('reloads the view when a rejection goes through after its dialog was cancelled', async () => {
+    let release!: (value: unknown) => void;
+    const pending = new Promise((resolve) => { release = resolve; });
+    await mount({}, { review_reject: () => pending });
+    await click(byId('review-reject')!);
+    await setValue(byId('review-reject-reason') as HTMLTextAreaElement, 'A reason');
+    await click(byId('review-reject-dialog-confirm')!);
+    await click(document.querySelector('[data-dialog-cancel]')!);
+    server.detail = { ...server.detail, changeset: changesetRecord({ state: 'rejected' }) };
+    await act(async () => release({ changeset: server.detail.changeset }));
+    expect(byId('review-rejected'), 'the decision shows').not.toBeNull();
+  });
+
+  it('prepares the send-back again when a draft comment is stored while the dialog is open', async () => {
+    vi.useFakeTimers();
+    await mount();
+    await click(byId('review-send-back')!);
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(text('review-send-back-text'), 'the message without the comment').toContain('Agide review of your work');
+    server.detail = { ...server.detail, threads: [threadRecord({ messages: [userMessage({ body: 'Typed just before' })] })] };
+    server.fake.emit({ type: 'review.thread', changesetId: CHANGESET } as never);
+    await act(async () => vi.advanceTimersByTimeAsync(100));
+    await act(async () => vi.advanceTimersByTimeAsync(400));
+    expect(text('review-send-back-text'), 'the message holds the comment that goes with it').toContain('Typed just before');
+  });
+
   it('rejects only with a reason and sends the hash it shows', async () => {
     await mount();
     await click(byId('review-reject')!);
@@ -339,6 +392,26 @@ describe('ChangesetView seen marks and drafts', () => {
     await act(async () => observe(0.7));
     await act(async () => void vi.advanceTimersByTime(1_600));
     expect(server.calls('review_seen'), 'a dwell mark at the summary level').toEqual([{ changesetId: CHANGESET, level: 'summary', how: 'dwell' }]);
+  });
+
+  it('starts the dwell time again when the rung or the reasons in view change', async () => {
+    vi.useFakeTimers();
+    (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = class {
+      constructor(private readonly callback: (entries: Partial<IntersectionObserverEntry>[]) => void) {}
+      observe(): void {
+        this.callback([{ isIntersecting: true, intersectionRatio: 0.7 }]);
+      }
+      disconnect(): void {}
+    };
+    await mount();
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    server.detail = { ...server.detail, reasons: [reasonRecord('path.protected')], seen: { ...server.detail.seen, summaryHash: hex(8) } };
+    server.fake.emit({ type: 'review.changed', changesetId: CHANGESET } as never);
+    await act(async () => vi.advanceTimersByTimeAsync(100));
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(server.calls('review_seen'), 'the new reasons have been in view for less than the dwell time').toEqual([]);
+    await act(async () => vi.advanceTimersByTimeAsync(600));
+    expect(server.calls('review_seen')).toEqual([{ changesetId: CHANGESET, level: 'summary', how: 'dwell' }]);
   });
 
   it('lists the draft threads as one batch, marks one whose code is gone and deletes on request', async () => {
@@ -632,6 +705,32 @@ describe('ChangesetView edits in the worktree', () => {
     expect(document.querySelector('b'), 'no element came from the path').toBeNull();
     await click(byId('review-accept-edits-dialog-confirm')!);
     expect(server.calls('review_accept'), 'accepted after the confirmation').toHaveLength(1);
+  });
+
+  it('asks also about a file that was saved after the view opened', async () => {
+    server = installReviewApi({ detail: detailFixture({ report: reportRecord({ verdict: 'accept', findings: [] }) }), hunks: FILE_ZERO });
+    rendered = await render(createElement(ChangesetView, { changesetId: CHANGESET, onBack, onOpenChangeset }));
+    await flush();
+    expect(byId('review-user-edits')).toBeNull();
+    server.edits = [edit('src/form.ts', '2026-11-21T11:00:00.000Z')];
+    await click(byId('review-accept')!);
+    expect(server.calls('review_accept'), 'nothing is accepted before the answer').toEqual([]);
+    expect(text('review-accept-edits-files')).toContain('src/form.ts');
+  });
+
+  it('asks about the files that it knows when they cannot be read again', async () => {
+    server = installReviewApi({ detail: detailFixture({ report: reportRecord({ verdict: 'accept', findings: [] }) }), hunks: FILE_ZERO });
+    server.edits.push(edit('src/form.ts', '2026-11-21T11:00:00.000Z'));
+    rendered = await render(createElement(ChangesetView, { changesetId: CHANGESET, onBack, onOpenChangeset }));
+    await flush();
+    server.fake.respond('file_user_edits', { ok: false, error: { code: 'failed', message: 'the database is busy' } });
+    server.detail = { ...server.detail, changeset: { ...server.detail.changeset, updatedAt: '2026-11-21T12:00:00.000Z' } };
+    server.fake.emit({ type: 'review.changed', changesetId: CHANGESET, swarmId: 'sw1', agent: 'worker', state: 'awaiting_human', rung: 'C' });
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 80)));
+    expect(server.calls('file_user_edits'), 'read again for the changed changeset').toHaveLength(2);
+    await click(byId('review-accept')!);
+    expect(server.calls('review_accept'), 'nothing is accepted before the answer').toEqual([]);
+    expect(text('review-accept-edits-files')).toContain('src/form.ts');
   });
 
   it('shows the paths of the edits as text with the hidden characters escaped, in the notice and in the question before Accept', async () => {

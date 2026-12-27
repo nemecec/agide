@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { agentMessage, baseEntry, changesetRecord, detailFixture, fileRecord, hex, reasonRecord, reportRecord, summaryRecord, threadRecord } from './reviewFixtures';
-import { acceptBlock, actionState, cardButtons, changesetLevelThreads, evidenceItems, findingId, fileLabel, highestFileRung, hunklessNotice, isFlagged, openThreadCount, readReviewPayload, reasonIdsText, reasonsOfFile, sortReasons, splitDraftThreads, splitLatest, threadPlace, threadsOfFile, trimmedByPlace, waitsForBase } from './reviewModel';
+import { acceptBlock, actionState, cardButtons, changesetLevelThreads, evidenceItems, findingId, fileLabel, highestFileRung, hunklessNotice, isFlagged, openThreadCount, placeInWork, readReviewPayload, reasonIdsText, reasonsOfFile, sortReasons, splitDraftThreads, splitLatest, threadPlace, threadsOfFile, trimmedByPlace, waitsForBase } from './reviewModel';
 
 describe('accepting at rung D and E', () => {
   const seenFiles = (seen: boolean[]) => seen.map((value, idx) => ({ idx, seen: value, unseenHunks: value ? 0 : 1 }));
@@ -120,6 +120,10 @@ describe('reasons and files', () => {
     expect(threadPlace(threadRecord({ level: 'file' })), 'a file').toBe('src/form.ts');
     expect(threadPlace(threadRecord({ level: 'changeset' })), 'the whole changeset').toBe('the changeset');
     expect(threadPlace({ anchor: { level: 'file', filePath: 'a\u202Eb', fileIdx: 0 } }), 'an override character shows as an escape').toBe('a\\u{202E}b');
+  });
+
+  it('names the agent beside a place, and escapes its name', () => {
+    expect(placeInWork('src/form.ts:11', 'wor\u202Eker')).toBe('src/form.ts:11 in the work of wor\\u{202E}ker');
   });
 
   it('puts the place of a thread in front of what was cut, and leaves other entries alone', () => {

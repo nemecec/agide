@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { ThreadRecord } from '../../../core/review/schemas';
 import { Button } from '../../ui/Button';
 import { ACTION_ICONS } from '../../ui/icons';
+import { placeInWork } from './reviewModel';
 import { NewThreadCard, type NewThreadCardProps } from './NewThreadCard';
 import { ThreadZone, type ThreadAction, type ActionResult } from './ThreadZone';
 
@@ -30,7 +31,7 @@ export function ChangesetThreads({ threads, interactive, agent, onAction, onCrea
       {listed.map((thread) => (
         <ThreadZone key={thread.id} thread={thread} interactive={interactive} agent={agent} showPlace onAction={onAction} />
       ))}
-      {composing ? <NewThreadCard label="Comment on the changeset" onCreate={onCreate} onAction={onAction} onStored={setStored} onClose={close} /> : null}
+      {composing ? <NewThreadCard label="Comment on the changeset" place={placeInWork('the changeset', agent)} onCreate={onCreate} onAction={onAction} onStored={setStored} onClose={close} /> : null}
       {interactive && !composing ? (
         <div className="review-row">
           <Button size="sm" icon={ACTION_ICONS.comment.icon} data-testid="review-comment-changeset" onClick={() => setComposing(true)}>

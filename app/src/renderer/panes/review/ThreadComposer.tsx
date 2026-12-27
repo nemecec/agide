@@ -3,6 +3,7 @@ import { EDITOR_LIMITS } from '../../../core/editor/limits';
 import { Button } from '../../ui/Button';
 import { TextArea } from '../../ui/Field';
 import { matchReviewKey } from './reviewKeymap';
+import { keepUnstored } from './unstoredComments';
 
 /** Quiet time after the last keystroke before the text is stored (0047 section 5.8). */
 export const STORE_DELAY_MS = 1_000;
@@ -15,30 +16,40 @@ const MODIFIER_KEYS: ReadonlySet<string> = new Set(['Shift', 'Control', 'Alt', '
 
 export interface ThreadComposerProps {
   readonly label: string;
+  /** Where the comment belongs, for the notice about a text that could not be stored after its composer went away. */
+  readonly place: string;
+  /** The stored text; a later one replaces what the text area shows while everything typed is stored. */
   readonly initialText: string;
   readonly autoFocus?: boolean;
   /** A failure of the last store, shown under the text. */
   readonly error?: string | undefined;
-  /** The text, one second after the last keystroke and only when it holds more than blanks and differs from the last stored text. */
-  onChange(text: string): void;
-  /** Cmd+Enter or "Save draft": the text now. */
-  onSave(text: string): void;
+  /**
+   * Stores the text: a second after the last keystroke, on Escape and when the composer or its window goes away, only when it holds more than
+   * blanks and differs from the last stored text, and always on Cmd+Enter and "Save draft". Resolves with the reason of a refusal,
+   * or undefined once the text is stored.
+   */
+  onStore(text: string): Promise<string | undefined>;
   /** "Cancel": the text typed since the last store is dropped and the text area shows the stored text again. */
   onCancel(): void;
-  /** Escape: the pending text was stored first, and the focus goes back to the diff. */
+  /** Escape: the focus goes back to the diff at once, also while the text is being stored. */
   onLeave(): void;
+  /** After Escape, Cmd+Enter or "Save draft", once everything typed is stored. */
+  onDone(): void;
 }
 
 /**
  * The text area of a draft message (0047 section 5.8). Typing stores the text a second later, Cmd+Enter and the button store it at
- * once, Escape stores the pending text and leaves for the diff, and a composer that goes away with text typed in the last second
- * stores it first. Cancel is the one way to drop typed text. The keys typed here stay here: the zone that holds the composer stops
- * them before the editor sees them.
+ * once, Escape stores the pending text and leaves for the diff, and a composer that goes away with text that is not stored, also with
+ * its window, stores it first; when that is refused the pane shows the text in a notice. Cancel is the one way to drop typed text. The keys typed here
+ * stay here: the zone that holds the composer stops them before the editor sees them.
  */
-export function ThreadComposer({ label, initialText, autoFocus = false, error, onChange, onSave, onCancel, onLeave }: ThreadComposerProps) {
+export function ThreadComposer({ label, place, initialText, autoFocus = false, error, onStore, onCancel, onLeave, onDone }: ThreadComposerProps) {
   const [text, setText] = useState(initialText);
-  const latest = useRef({ text: initialText, stored: initialText, onChange });
-  latest.current.onChange = onChange;
+  // `handed` is the text of the last store that was not refused, answered or not; `stored` is the last text whose store succeeded.
+  const state = useRef({ text: initialText, handed: initialText, stored: initialText, dropped: false, gone: false });
+  const props = useRef({ place, onStore, onDone });
+  props.current = { place, onStore, onDone };
+  const lastStore = useRef<Promise<void>>(Promise.resolve());
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const area = useRef<HTMLTextAreaElement>(null);
 
@@ -87,51 +98,72 @@ export function ThreadComposer({ label, initialText, autoFocus = false, error, o
     return stop;
   }, [autoFocus]);
 
-  const stop = (): void => {
+  const store = (value: string): Promise<void> => {
     clearTimeout(timer.current);
-    timer.current = undefined;
+    const now = state.current;
+    now.handed = value;
+    lastStore.current = props.current.onStore(value).then((refusal) => {
+      if (refusal === undefined) now.stored = value;
+      else if (now.handed === value) {
+        now.handed = now.stored;
+        if (now.gone && !now.dropped) keepUnstored({ place: props.current.place, text: value, reason: refusal });
+      }
+    });
+    return lastStore.current;
   };
-  const storeChange = (value: string): void => {
-    stop();
-    if (value.trim() === '' || value === latest.current.stored) return;
-    latest.current.stored = value;
-    latest.current.onChange(value);
+  /** Hands over what is typed and not handed over yet; resolves once the last store has its answer. */
+  const storePending = (): Promise<void> => {
+    const { text: typed, handed } = state.current;
+    return typed === handed || typed.trim() === '' ? lastStore.current : store(typed);
+  };
+  const finish = (answered: Promise<void>): void => {
+    void answered.then(() => {
+      const now = state.current;
+      if (!now.gone && now.text === now.stored) props.current.onDone();
+    });
+  };
+  const showHanded = (): void => {
+    state.current.text = state.current.handed;
+    setText(state.current.handed);
   };
   const save = (): void => {
-    stop();
-    if (text.trim() === '') return;
-    latest.current.stored = text;
-    onSave(text);
+    if (text.trim() !== '') finish(store(text));
   };
 
-  useEffect(
-    () => () => {
-      if (timer.current === undefined) return;
-      clearTimeout(timer.current);
-      const value = latest.current.text;
-      if (value.trim() !== '' && value !== latest.current.stored) latest.current.onChange(value);
-    },
-    [],
-  );
+  useEffect(() => {
+    const onWindowGone = (): void => void storePending();
+    state.current.gone = false;
+    window.addEventListener('pagehide', onWindowGone);
+    return () => {
+      window.removeEventListener('pagehide', onWindowGone);
+      state.current.gone = true;
+      void storePending();
+    };
+  }, []);
+
+  // The stored text can change elsewhere: another pane edits the message, or the composer before this one stored its text on the way out.
+  useEffect(() => {
+    const now = state.current;
+    if (now.text !== now.handed || now.handed !== now.stored) return;
+    now.text = now.handed = now.stored = initialText;
+    setText(initialText);
+  }, [initialText]);
 
   const change = (value: string): void => {
     setText(value);
-    latest.current.text = value;
+    state.current.text = value;
+    state.current.dropped = false;
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => storeChange(value), STORE_DELAY_MS);
+    timer.current = setTimeout(() => void storePending(), STORE_DELAY_MS);
   };
   const cancel = (): void => {
-    stop();
-    latest.current.text = latest.current.stored;
-    setText(latest.current.stored);
+    state.current.dropped = true;
+    showHanded();
     onCancel();
   };
   const leave = (): void => {
-    storeChange(latest.current.text);
-    if (latest.current.text.trim() === '') {
-      latest.current.text = latest.current.stored;
-      setText(latest.current.stored);
-    }
+    if (state.current.text.trim() === '') showHanded();
+    finish(storePending());
     onLeave();
   };
   const onKeyDown = (event: KeyboardEvent<HTMLElement>): void => {

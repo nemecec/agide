@@ -36,7 +36,7 @@ export interface ChangesetViewProps {
  * One changeset (0040 section 13, 0047 section 5.7): the rung with every reason, its source and evidence, the check result, the
  * reviewer's report with its author, the working agent's claim marked as not verified, the comments on the whole changeset, the
  * file list beside the diff of the selected file, the batch of draft comments and the decisions. The summary counts as seen after
- * the dwell time in view, or by "Mark read"; the mark binds to the content, rung and reasons, so a change lets it lapse.
+ * the dwell time in view, or by "Mark read"; the mark binds to the content, rung and reasons, so a change lets it lapse and starts the dwell time again.
  */
 export function ChangesetView({ changesetId, onBack, onOpenChangeset, dwellMs }: ChangesetViewProps) {
   const query = useReviewQuery(changesetId, () => getChangeset(changesetId));
@@ -88,21 +88,32 @@ function useReviewSettings(): { readonly sideBySide: boolean; readonly collapse:
   };
 }
 
-/** The files the user saved in the agent's worktree; empty until they are read. */
-function useUserEdits(swarmId: string, agent: string, stamp: string): readonly UserEdit[] {
+/** The files the user saved in the agent's worktree, empty until they are read, and a function that reads them again; a failed read keeps what is known. */
+function useUserEdits(swarmId: string, agent: string, stamp: string): { readonly edits: readonly UserEdit[]; readonly readEdits: () => Promise<readonly UserEdit[]> } {
   const [edits, setEdits] = useState<readonly UserEdit[]>([]);
   useEffect(() => {
     let live = true;
-    void getUserEdits(swarmId, agent).then((result) => live && setEdits(result.ok ? result.value : []));
+    void getUserEdits(swarmId, agent).then((result) => live && result.ok && setEdits(result.value));
     return () => {
       live = false;
     };
   }, [swarmId, agent, stamp]);
-  return edits;
+  const readEdits = async (): Promise<readonly UserEdit[]> => {
+    const result = await getUserEdits(swarmId, agent);
+    if (!result.ok) return edits;
+    setEdits(result.value);
+    return result.value;
+  };
+  return { edits, readEdits };
 }
 
 function Body({ detail, reload, onBack, onOpenChangeset, dwellMs }: BodyProps) {
   const { changeset } = detail;
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => { live.current = false; };
+  }, []);
   const interactive = changeset.state !== 'superseded' && changeset.state !== 'rejected' && changeset.mergedCommit === null;
   const summary = useRef<HTMLDivElement>(null);
   const [failure, setFailure] = useState<string | undefined>();
@@ -124,7 +135,7 @@ function Body({ detail, reload, onBack, onOpenChangeset, dwellMs }: BodyProps) {
   const hunks = useMemo(() => (allHunks.status === 'ready' ? (allHunks.value.hunks ?? []) : []), [allHunks]);
   const previousId = changeset.supersedes;
   const previousDetail = useReviewQuery(sincePrevious && previousId !== null ? previousId : null, () => getChangeset(previousId ?? ''));
-  const edits = useUserEdits(changeset.swarmId, changeset.agent, changeset.updatedAt);
+  const { edits, readEdits } = useUserEdits(changeset.swarmId, changeset.agent, changeset.updatedAt);
 
   const reloadAll = useCallback(async (): Promise<void> => {
     await Promise.all([reload(), allHunks.reload()]);
@@ -135,7 +146,7 @@ function Body({ detail, reload, onBack, onOpenChangeset, dwellMs }: BodyProps) {
     if (result.ok) void reload();
     else if (how === 'marked') setFailure(result.failure.message);
   };
-  useDwell(summary, { enabled: interactive && !detail.seen.summary, ratio: 0.5, ...(dwellMs === undefined ? {} : { ms: dwellMs }), onSeen: () => void markSummary('dwell') });
+  useDwell(summary, { enabled: interactive && !detail.seen.summary, ratio: 0.5, content: detail.seen.summaryHash, ...(dwellMs === undefined ? {} : { ms: dwellMs }), onSeen: () => void markSummary('dwell') });
 
   const sideBySide = sideBySideChoice ?? defaults.sideBySide;
   const collapse = walk ? true : (collapseChoice ?? defaults.collapse);
@@ -205,9 +216,11 @@ function Body({ detail, reload, onBack, onOpenChangeset, dwellMs }: BodyProps) {
   const stateChip = STATE_CHIPS[changeset.state];
   const checkpoint = detail.checks.filter((check) => check.target === 'checkpoint').at(-1);
   const unseen = unseenTotal(detail);
-  const unmerged = interactive && changeset.state !== 'accepted' ? [...new Set(edits.filter((edit) => edit.createdAt > changeset.createdAt).map((edit) => edit.path))] : [];
+  const unmergedOf = (saved: readonly UserEdit[]): string[] => (interactive && changeset.state !== 'accepted' ? [...new Set(saved.filter((edit) => edit.createdAt > changeset.createdAt).map((edit) => edit.path))] : []);
+  const unmerged = unmergedOf(edits);
   const newest = async (): Promise<void> => {
     const listed = await listChangesets(changeset.swarmId);
+    if (!live.current) return;
     if (!listed.ok) return setFailure(listed.failure.message);
     const latest = listed.value.filter((item) => item.agent === changeset.agent).sort((a, b) => b.seq - a.seq)[0];
     if (latest === undefined || latest.id === changeset.id) setFailure('No newer changeset was found.');
@@ -269,7 +282,7 @@ function Body({ detail, reload, onBack, onOpenChangeset, dwellMs }: BodyProps) {
         </Notice>
       )}
 
-      <ActionBar detail={detail} drafts={drafts.live} outdated={drafts.outdated} unmerged={unmerged} onDecided={() => void reload()} />
+      <ActionBar detail={detail} drafts={drafts.live} outdated={drafts.outdated} unmerged={unmerged} readUnmerged={async () => unmergedOf(await readEdits())} onDecided={() => void reload()} />
 
       <div ref={summary} className="review-block" data-testid="review-summary" data-seen={detail.seen.summary ? 'true' : 'false'}>
         <Heading title="Why this rung">

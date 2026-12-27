@@ -60,6 +60,18 @@ function Shell({ title, testId, confirmLabel, confirmVariant = 'primary', canCon
   );
 }
 
+/** Closes the dialog that asks for it, and nothing once that dialog is gone: another one may be open in its place. */
+function useOwnClose(onClose: () => void): () => void {
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => void (open.current = false);
+  }, []);
+  return () => {
+    if (open.current) onClose();
+  };
+}
+
 /** Runs a command, closes on success and shows the failure otherwise. */
 function useSubmit(onDone: () => void): { readonly busy: boolean; readonly error: string | undefined; readonly submit: <T>(call: () => Promise<Outcome<T>>) => Promise<Outcome<T>> } {
   const [busy, setBusy] = useState(false);
@@ -85,9 +97,10 @@ export interface DialogProps {
 
 export function RejectDialog({ detail, onClose, onDone }: DialogProps) {
   const [reason, setReason] = useState('');
+  const close = useOwnClose(onClose);
   const { busy, error, submit } = useSubmit(() => {
     onDone();
-    onClose();
+    close();
   });
   return (
     <Shell
@@ -111,11 +124,12 @@ const PREVIEW_DELAY_MS = 300;
 
 type Preview = { readonly status: 'loading' } | { readonly status: 'ready'; readonly text: string; readonly trimmed: readonly string[]; readonly threads: number } | { readonly status: 'error'; readonly message: string };
 
-/** The message the send-back would deliver and what it cut, asked again a moment after the message or the chosen findings change; nothing is sent. */
-function usePreview(detail: ChangesetDetail, message: string, chosen: ReadonlySet<string>): Preview {
+/** The message the send-back would deliver and what it cut, asked again a moment after the message, the chosen findings or the draft comments change; nothing is sent. */
+function usePreview(detail: ChangesetDetail, message: string, chosen: ReadonlySet<string>, drafts: readonly ThreadRecord[]): Preview {
   const [preview, setPreview] = useState<Preview>({ status: 'loading' });
   const first = useRef(true);
   const ids = [...chosen].sort().join(',');
+  const draftTexts = JSON.stringify(drafts.map((entry) => [entry.id, lastDraft(entry)?.body]));
   useEffect(() => {
     setPreview({ status: 'loading' });
     let live = true;
@@ -132,18 +146,19 @@ function usePreview(detail: ChangesetDetail, message: string, chosen: ReadonlySe
       live = false;
       clearTimeout(timer);
     };
-  }, [detail.changeset.id, detail.changeset.contentHash, detail.changeset.rung, message, ids]);
+  }, [detail.changeset.id, detail.changeset.contentHash, detail.changeset.rung, message, ids, draftTexts]);
   return preview;
 }
 
 export function SendBackDialog({ detail, drafts, outdated, onClose, onDone }: DialogProps & { readonly drafts: readonly ThreadRecord[]; readonly outdated: readonly ThreadRecord[] }) {
   const [message, setMessage] = useState('');
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
+  const close = useOwnClose(onClose);
   const { busy, error, submit } = useSubmit(() => {
     onDone();
-    onClose();
+    close();
   });
-  const preview = usePreview(detail, message, chosen);
+  const preview = usePreview(detail, message, chosen, drafts);
   const report = detail.report;
   const toggle = (id: string, on: boolean): void => setChosen((previous) => new Set(on ? [...previous, id] : [...previous].filter((known) => known !== id)));
   return (
@@ -224,9 +239,10 @@ export function EscalateDialog({ detail, onClose, onDone }: DialogProps) {
   const higher = RUNGS.filter((rung) => rungIndex(rung) > rungIndex(detail.changeset.rung));
   const [to, setTo] = useState<Rung>(higher[0] ?? 'E');
   const [reason, setReason] = useState('');
+  const close = useOwnClose(onClose);
   const { busy, error, submit } = useSubmit(() => {
     onDone();
-    onClose();
+    close();
   });
   return (
     <Shell
@@ -259,6 +275,7 @@ export function DemoteDialog({ detail, onClose, onDone }: DialogProps) {
   const [to, setTo] = useState<Rung>(lower[lower.length - 1] ?? 'A');
   const [reason, setReason] = useState('');
   const [token, setToken] = useState<string | undefined>();
+  const close = useOwnClose(onClose);
   const { busy, error, submit } = useSubmit(() => undefined);
   const hardBlockers = sortReasons(detail.reasons).filter((reason) => reason.hard && rungIndex(reason.minRung) > rungIndex(to));
   const run = async (): Promise<void> => {
@@ -266,7 +283,7 @@ export function DemoteDialog({ detail, onClose, onDone }: DialogProps) {
     if (!result.ok) return;
     if (result.value.committed) {
       onDone();
-      onClose();
+      close();
     } else setToken(result.value.confirmToken);
   };
   return (

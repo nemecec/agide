@@ -8,16 +8,18 @@ export interface DwellOptions {
   readonly enabled: boolean;
   /** The share of the element that must be in view. */
   readonly ratio: number;
+  /** Names what the element shows; the count starts again when it changes. */
+  readonly content: string;
   readonly ms?: number;
   readonly onSeen: () => void;
 }
 
 /**
  * Calls `onSeen` once the element has been at least `ratio` in view for `ms` while the window has focus. Leaving
- * the view or losing focus restarts the count. Without IntersectionObserver nothing is recorded, and the explicit
+ * the view, losing focus or a change of the content restarts the count. Without IntersectionObserver nothing is recorded, and the explicit
  * "Mark seen" buttons remain.
  */
-export function useDwell(element: RefObject<Element | null>, { enabled, ratio, ms = DEFAULT_DWELL_MS, onSeen }: DwellOptions): void {
+export function useDwell(element: RefObject<Element | null>, { enabled, ratio, content, ms = DEFAULT_DWELL_MS, onSeen }: DwellOptions): void {
   const callback = useRef(onSeen);
   callback.current = onSeen;
   useEffect(() => {
@@ -55,5 +57,5 @@ export function useDwell(element: RefObject<Element | null>, { enabled, ratio, m
       window.removeEventListener('focus', start);
       window.removeEventListener('blur', stop);
     };
-  }, [element, enabled, ratio, ms]);
+  }, [element, enabled, ratio, content, ms]);
 }

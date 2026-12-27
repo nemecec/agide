@@ -2,8 +2,9 @@
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { click, setValue } from '../../testing/dom';
-import { flush, render, type Rendered } from '../../testing/render';
+import { flush, render, renderHook, type Rendered } from '../../testing/render';
 import { agentMessage, snapshotRecord, threadRecord, userMessage } from './reviewFixtures';
+import { dismissUnstored, useUnstoredComments } from './unstoredComments';
 import { ThreadZone, type ActionResult, type ThreadAction, type ThreadZoneProps } from './ThreadZone';
 
 let rendered: Rendered | undefined;
@@ -29,6 +30,24 @@ const text = (id: string) => byId(id)?.textContent ?? '';
 const box = () => byId('review-thread-text') as HTMLTextAreaElement | null;
 const tick = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
 const sent = threadRecord({ state: 'sent' }).messages[0]!;
+
+describe('a message that is refused after the zone is gone', () => {
+  it('names the lines and the agent for the notice of the pane', async () => {
+    await mount();
+    await setValue(box()!, 'A late thought');
+    results.push({ ok: false, message: 'the message was sent already' });
+    await rendered!.unmount();
+    rendered = undefined;
+    await flush();
+    const kept = await renderHook(useUnstoredComments);
+    try {
+      expect(kept.current().map(({ place, text: body }) => [place, body])).toEqual([['src/form.ts:11 in the work of worker', 'A late thought']]);
+    } finally {
+      await act(async () => kept.current().forEach((comment) => dismissUnstored(comment.id)));
+      await kept.unmount();
+    }
+  });
+});
 
 describe('the messages', () => {
   it('shows each message with its author line, the chip of an agent reply and the state of a message of the user', async () => {
@@ -139,6 +158,49 @@ describe('the draft message', () => {
     expect(onLeave, 'the focus goes back to the diff').toHaveBeenCalledTimes(1);
   });
 
+  it('keeps an unsaved reply editable when Escape receives a refusal', async () => {
+    await mount(threadRecord({ state: 'sent', messages: [sent, agentMessage()] }));
+    await click(byId('review-thread-reply')!);
+    await setValue(box()!, 'Keep this reply');
+    results.push({ ok: false, message: 'The store is unavailable' });
+    await act(async () => void box()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+    expect(box()?.value).toBe('Keep this reply');
+    expect(onLeave, 'the focus goes back to the diff in any case').toHaveBeenCalledTimes(1);
+    expect(rendered!.container.textContent).toContain('The store is unavailable');
+  });
+
+  it('closes an empty reply on Escape also when the last action of the thread was refused', async () => {
+    results.push({ ok: false, message: 'The store is unavailable' });
+    await mount(threadRecord({ state: 'sent', messages: [sent, agentMessage()] }));
+    await click(byId('review-thread-resolve')!);
+    await click(byId('review-thread-reply')!);
+    await act(async () => void box()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+    expect(box()).toBeNull();
+  });
+
+  it('does not bring back a reply that Delete took while its composer held unsaved text', async () => {
+    const reply = userMessage({ id: 'tm_00000000000a', body: 'Thanks' });
+    results.push({ ok: true, thread: threadRecord({ state: 'sent', messages: [sent, agentMessage()] }) });
+    await mount(threadRecord({ messages: [sent, agentMessage(), reply] }));
+    await setValue(box()!, 'Thanks, but');
+    await click(byId('review-thread-delete')!);
+    await tick(2_000);
+    expect(onAction.mock.calls.map(([action]) => action.action), 'the text typed before Delete is not stored after it').toEqual(['delete_message']);
+    await click(byId('review-thread-reply')!);
+    await setValue(box()!, 'A new reply');
+    await tick(1_100);
+    expect(onAction.mock.calls.at(-1)![0], 'a new reply is stored').toEqual({ action: 'reply', threadId: 'th_000000000001', body: 'A new reply' });
+  });
+
+  it('sends nothing for a thread that Delete took whole', async () => {
+    await mount();
+    await setValue(box()!, 'Typed just before Delete');
+    await click(byId('review-thread-delete')!);
+    await rendered!.unmount();
+    rendered = undefined;
+    expect(onAction.mock.calls.map(([action]) => action.action)).toEqual(['delete']);
+  });
+
   it('hands the focus back to the diff on Escape', async () => {
     await mount();
     await act(async () => void box()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
@@ -153,6 +215,16 @@ describe('the draft message', () => {
     expect(onAction.mock.calls.map(([action]) => (action as { body?: string }).body), 'one edit with the whole text').toEqual(['Typed just before Escape']);
     expect(box()!.value, 'the text area shows what was stored').toBe('Typed just before Escape');
     expect(onLeave, 'and the focus goes back').toHaveBeenCalledTimes(1);
+  });
+
+  it('follows a text that is stored elsewhere, and keeps what the user has typed over it', async () => {
+    const draft = (body: string) => createElement(ThreadZone, { thread: threadRecord({ messages: [userMessage({ body })] }), interactive: true, agent: 'worker', onAction, onLeave });
+    rendered = await render(draft('One'));
+    await rendered.rerender(draft('One, two'));
+    expect(box()!.value, 'the text area shows what is stored').toBe('One, two');
+    await setValue(box()!, 'Mine');
+    await rendered.rerender(draft('One, two, three'));
+    expect(box()!.value, 'typed text is not replaced').toBe('Mine');
   });
 
   it('drops the text typed since the last store on Cancel and shows the stored text', async () => {

@@ -18,7 +18,9 @@ export interface ActionBarProps {
   readonly drafts: readonly ThreadRecord[];
   readonly outdated: readonly ThreadRecord[];
   /** Files the user saved in the worktree after the capture; they are not in the changeset, and Accept says so. */
-  readonly unmerged?: readonly string[];
+  readonly unmerged: readonly string[];
+  /** Reads those files again when Accept is pressed: a save in an editor pane sends no event to the review. */
+  readonly readUnmerged: () => Promise<readonly string[]>;
   /** Called after a decision went through, so the view reloads. */
   readonly onDecided: () => void;
 }
@@ -40,7 +42,7 @@ function hint(detail: ChangesetDetail): string | undefined {
  * content hash and rung that the view shows, so content that changed in the meantime is refused and the view says
  * so. Rung B and above without a reviewer report needs the "without the reviewer" tick.
  */
-export function ActionBar({ detail, drafts, outdated, unmerged = [], onDecided }: ActionBarProps) {
+export function ActionBar({ detail, drafts, outdated, unmerged, readUnmerged, onDecided }: ActionBarProps) {
   const [open, setOpen] = useState<Open>(null);
   const [withoutReviewer, setWithoutReviewer] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -58,13 +60,20 @@ export function ActionBar({ detail, drafts, outdated, unmerged = [], onDecided }
     if (result.ok) onDecided();
     else setError(result.failure.message);
   };
+  const askAccept = async (): Promise<void> => {
+    setBusy(true);
+    const paths = await readUnmerged();
+    setBusy(false);
+    if (paths.length > 0) setOpen('accept-edits');
+    else await doAccept();
+  };
   const dialog = { detail, onClose: close, onDone: onDecided };
 
   return (
     <div className="review-actions" data-testid="review-actions">
       <Toolbar aria-label="Decisions" className="review-toolbar">
         <ToolbarItem asChild>
-          <Button variant="primary" icon={TONE_ICONS.success.icon} loading={busy} disabled={!allowed.accept || (allowed.needsWithoutReviewer && !withoutReviewer)} data-testid="review-accept" onClick={() => (unmerged.length > 0 ? setOpen('accept-edits') : void doAccept())}>
+          <Button variant="primary" icon={TONE_ICONS.success.icon} loading={busy} disabled={!allowed.accept || (allowed.needsWithoutReviewer && !withoutReviewer)} data-testid="review-accept" onClick={() => void askAccept()}>
             Accept
           </Button>
         </ToolbarItem>
