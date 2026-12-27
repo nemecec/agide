@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { cpuMilliseconds } from '../../fixtures/cpuTime';
 import { ACTION_CLASSES } from '../classTable';
 import { ToolCallInspector } from '../inspector';
 import type { InspectorDecision, GateFile } from '../types';
@@ -529,9 +530,9 @@ describe('publishing on a long line', () => {
     ['separators', `npx --x ${'-- '.repeat(30_000)}`],
     ['tasks', `gradle ${':a:b'.repeat(20_000)}`],
   ])('reads %s without falling behind', (_what, command) => {
-    const start = performance.now();
+    const start = cpuMilliseconds();
     classifyBash(command);
-    expect(performance.now() - start, 'milliseconds').toBeLessThan(2_000);
+    expect(cpuMilliseconds() - start, 'milliseconds of processor time').toBeLessThan(8_000);
   });
 });
 

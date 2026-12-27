@@ -200,7 +200,7 @@ function processNames(source: string): string[] {
  */
 const PROCESS_MEMBERS: ReadonlySet<string> = new Set([
   'argv', 'execArgv', 'execPath', 'env', 'cwd', 'platform', 'arch', 'version', 'versions', 'defaultApp', 'pid', 'ppid', 'getuid', 'getgid', 'geteuid',
-  'stdin', 'stdout', 'stderr', 'exit', 'exitCode', 'on', 'once', 'off', 'send', 'nextTick', 'kill', 'uptime', 'hrtime', 'memoryUsage', 'emitWarning',
+  'stdin', 'stdout', 'stderr', 'exit', 'exitCode', 'on', 'once', 'off', 'send', 'nextTick', 'kill', 'uptime', 'hrtime', 'memoryUsage', 'cpuUsage', 'emitWarning',
 ]);
 
 /** The rule that a use of `process` outside `process.<member>` with a member of the list breaks. */

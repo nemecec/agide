@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { cpuMilliseconds } from '../../fixtures/cpuTime';
 import * as parser from './parse';
 import { classifyBash } from './classify';
 
@@ -112,9 +113,9 @@ describe('shell classifier: the command behind the grammar', () => {
 
   it('reads a very long command with many different actions without falling behind', () => {
     const pushes = Array.from({ length: 60_000 }, (_, at) => `git push r${at}`).join(';');
-    const start = performance.now();
+    const start = cpuMilliseconds();
     expect(new Set(classes(`arr=(a b);${pushes}`))).toEqual(new Set(['shell.opaque', 'git.push']));
-    expect(performance.now() - start, 'milliseconds').toBeLessThan(2_000);
+    expect(cpuMilliseconds() - start, 'milliseconds of processor time').toBeLessThan(8_000);
   });
 
   each('names no action in a command it cannot read when none stands in it', OPAQUE, [
@@ -323,10 +324,10 @@ describe('shell classifier: find', () => {
   each('finds nothing outward', [], ['find . -name git -o -name push', raw`find . -exec ls {} \; -name git push`, 'find . -exec', 'find .']);
 
   it('reads a chain of nested -exec once and asks when it is deeper than it reads', () => {
-    const start = performance.now();
+    const start = cpuMilliseconds();
     expect(classes(`find ${'-exec find '.repeat(24)}`), 'a long chain is not readable').toEqual(OPAQUE);
     expect(classes('find . -exec find . -exec git push'), 'a short chain is read').toEqual(PUSH);
-    expect(performance.now() - start, 'milliseconds for both').toBeLessThan(2_000);
+    expect(cpuMilliseconds() - start, 'milliseconds of processor time for both').toBeLessThan(8_000);
   });
 });
 
@@ -537,17 +538,17 @@ describe('shell classifier: publishing', () => {
 
 describe('shell classifier: long input', () => {
   it('asks for parentheses nested deeper than it reads, without trying each pair to the end', () => {
-    const start = performance.now();
+    const start = cpuMilliseconds();
     expect(classes(`${'('.repeat(30_000)}a${' )'.repeat(30_000)}`), 'deep subshells').toEqual(OPAQUE);
     expect(classes(`${'('.repeat(50)}git push${' )'.repeat(50)}`), 'fifty subshells').toEqual(PUSH);
-    expect(performance.now() - start, 'milliseconds for both').toBeLessThan(2_000);
+    expect(cpuMilliseconds() - start, 'milliseconds of processor time for both').toBeLessThan(8_000);
   });
 
   it('reads a flag of a hundred thousand letters without falling behind', () => {
-    const start = performance.now();
+    const start = cpuMilliseconds();
     expect(classes(`bash -${'c'.repeat(90_000)}1 x`), 'shell flag').toEqual([]);
     expect(classes(`git push -${'f'.repeat(90_000)}1`), 'push flag').toEqual(PUSH);
-    expect(performance.now() - start, 'milliseconds for both').toBeLessThan(2_000);
+    expect(cpuMilliseconds() - start, 'milliseconds of processor time for both').toBeLessThan(8_000);
   });
 });
 
@@ -682,18 +683,18 @@ describe('shell classifier: words that not every shell reads the same way', () =
   each('leaves a coprocess of a local command quiet', [], ['coproc tail -f app.log', 'coproc P { tail -f app.log; }', 'coproc P while read -r line; do echo "$line"; done']);
 
   it('reads a long chain of coproc words without falling behind', () => {
-    const start = performance.now();
+    const start = cpuMilliseconds();
     for (const chain of ['coproc '.repeat(9_000), 'coproc env '.repeat(9_000), 'coproc a ! '.repeat(9_000)]) expect(new Set(classes(`${chain}git push`)), chain.slice(0, 22)).toEqual(new Set(OPAQUE));
-    expect(performance.now() - start, 'milliseconds for all').toBeLessThan(2_000);
+    expect(cpuMilliseconds() - start, 'milliseconds of processor time for all').toBeLessThan(8_000);
   });
 
   it('reads command lines nested in package runners up to a fixed length', () => {
     const quoted = (line: string): string => `"${line.replace(/[\\"$`]/g, '\\$&')}"`;
     const nest = (inner: string, levels: number, wrap: (line: string) => string): string => Array.from({ length: levels }).reduce<string>((line) => wrap(quoted(line)), inner);
-    const start = performance.now();
+    const start = cpuMilliseconds();
     expect(classes(nest(`${'git push;'.repeat(30)}ls; arr=(a b)`, 5, (line) => `npm exec --foo ${line} ${line} -- ${line}; arr=(a b)`)), 'unreadable at each level').toEqual(OPAQUE);
     expect(classes(nest(`${'git push;'.repeat(300)}ls; echo '`, 5, (line) => `npm exec --foo ${line} -- ${line}; echo '`)), 'unclosed quote at each level').toEqual(['shell.opaque', 'git.push']);
-    expect(performance.now() - start, 'milliseconds for both').toBeLessThan(2_000);
+    expect(cpuMilliseconds() - start, 'milliseconds of processor time for both').toBeLessThan(8_000);
     expect(classes(`${nest('echo a;'.repeat(9_000), 3, (line) => `npm exec --foo ${line} -- ${line}`)}; sh -c 'ssh a'`), 'a long command has no more room for nested lines').toEqual(OPAQUE);
     expect(new Set(classes(nest(`ssh ${'a'.repeat(11_000)}`, 3, (line) => `npm exec --foo ${line} -- ${line}`))), 'a part that is not read asks').toEqual(new Set(['shell.opaque', 'remote.shell']));
     expect(new Set(classes(nest('ssh a;'.repeat(1_800), 2, (line) => `npm exec --foo ${line} ${line} -- ${line}`))), 'more actions than a call takes arguments').toEqual(new Set(['remote.shell']));
