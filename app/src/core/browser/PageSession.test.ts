@@ -179,6 +179,20 @@ describe('scripts and secrets', () => {
 });
 
 describe('console, network and dialogs', () => {
+  it('omits request URL credentials from agent network results', async () => {
+    const { cdp, page } = session();
+    await page.attach();
+    const url = new URL('https://app.example/api?page=1');
+    url.username = ['account', 'fixture'].join('-');
+    url.password = ['private', 'fixture'].join('-');
+    cdp.emit('Network.requestWillBeSent', { requestId: 'authenticated', request: { url: url.href, method: 'GET' } });
+    const network = page.readNetwork({});
+    expect(network).toContain('GET https://app.example/api?page=1');
+    expect(network).not.toContain(url.username);
+    expect(network).not.toContain(url.password);
+    await page.detach();
+  });
+
   it('keeps console messages of the current domain, redacts network URLs and clears the network buffer on another domain', async () => {
     const { cdp, page } = session();
     await page.attach();

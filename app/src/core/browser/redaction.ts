@@ -61,15 +61,23 @@ export function stripQuery(raw: string): string {
   }
 }
 
-/** Network results: values of sensitive query keys become `REDACTED`. */
+/** The user name and password of a URL inside a longer text, plain or percent-encoded: `https://user:word@` up to the host. */
+const USERINFO = /((?::|%3a)(?:\/|%2f){2})(?:(?!%2f|%3f|%23|%26)[^/?#&\s])*(?:@|%40)/gi;
+
+/**
+ * A URL for an agent: without its user name and password, also those of a URL that its path or query holds, and with the values of
+ * sensitive query keys as `REDACTED`. A text that does not parse as a URL loses its query and fragment too.
+ */
 export function redactNetworkUrl(raw: string): string {
   try {
     const url = new URL(raw);
+    url.username = '';
+    url.password = '';
     for (const key of [...url.searchParams.keys()]) if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) url.searchParams.set(key, REDACTED);
     if (url.hash !== '' && /(^|[#&])(access_token|id_token|token|code|state|jwt|session)=/i.test(url.hash)) url.hash = REDACTED;
-    return url.href;
+    return url.href.replace(USERINFO, '$1');
   } catch {
-    return raw;
+    return raw.replace(/[?#].*$/s, '').replace(USERINFO, '$1');
   }
 }
 

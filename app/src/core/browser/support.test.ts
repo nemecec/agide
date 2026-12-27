@@ -5,6 +5,20 @@ import { SiteGrants, defaultSiteDecision } from './siteTable';
 import { RefTable, StaleRefError, TabTable } from './tables';
 
 describe('tab numbers', () => {
+  it('removes both routes for a closed leaf and gives a reopened leaf a fresh number', () => {
+    const table = new TabTable();
+    const closed = table.allocate('closed');
+    const other = table.allocate('other');
+    table.release('closed');
+    table.release('missing');
+    expect(table.leafOf(closed)).toBeUndefined();
+    expect(table.numberOf('closed')).toBeUndefined();
+    expect(table.leafOf(other)).toBe('other');
+    const reopened = table.allocate('closed');
+    expect(reopened).toBeGreaterThan(other);
+    expect(table.leafOf(reopened)).toBe('closed');
+  });
+
   it('never reuse a number, also after a release or a restart', () => {
     const table = new TabTable();
     expect([table.allocate('a'), table.allocate('b')], 'first numbers').toEqual([1, 2]);

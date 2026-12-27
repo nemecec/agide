@@ -17,6 +17,46 @@ describe('URL redaction', () => {
     expect(redactNetworkUrl('https://a.example/#access_token=zzz'), 'token in fragment').toContain('REDACTED');
   });
 
+  it('removes URL credentials while retaining the request destination', () => {
+    const url = new URL('https://api.example/items?page=2#section');
+    url.username = ['account', 'fixture'].join('-');
+    url.password = ['private', 'fixture'].join('-');
+    expect(redactNetworkUrl(url.href)).toBe('https://api.example/items?page=2#section');
+    url.password = '';
+    expect(redactNetworkUrl(url.href)).toBe('https://api.example/items?page=2#section');
+  });
+
+  describe('with credentials that the parser of URLs does not find', () => {
+    const word = createHash('sha256').update('url-word').digest('hex').slice(0, 10);
+    const user = `account:${word}@`;
+    it.each([
+      ['a web socket', `wss://${user}live.example/feed`, 'wss://live.example/feed'],
+      ['a percent-encoded name and word', `https://acc%6Funt:${word}%21@api.example/`, 'https://api.example/'],
+      ['an encoded slash in the name and the word', `https://acc%2Fount:${word}%2F1@api.example/`, 'https://api.example/'],
+      ['a URL in the path, as a proxy takes it', `https://proxy.example/https://${user}api.example/x`, 'https://proxy.example/https://api.example/x'],
+      ['a URL in the query', `https://proxy.example/?to=https://${user}api.example/x&page=2`, 'https://proxy.example/?to=https://api.example/x&page=2'],
+      ['an encoded URL in the query', `https://proxy.example/?to=${encodeURIComponent(`https://${user}api.example/x`)}&page=2`, 'https://proxy.example/?to=https%3A%2F%2Fapi.example%2Fx&page=2'],
+      ['a blob address', `blob:https://${user}api.example/1-2`, 'blob:https://api.example/1-2'],
+      ['a port that no URL can have', `https://${user}api.example:99999/x?token=${word}#${word}`, 'https://api.example:99999/x'],
+      ['an at sign in the word and a broken host', `https://account:${word}@${word}@api example/x`, 'https://api example/x'],
+    ])('removes them from %s', (_name, raw, expected) => {
+      expect(redactNetworkUrl(raw)).toBe(expected);
+    });
+
+    it.each([
+      'https://medium.example/@writer/post?mail=a@b.example',
+      'https://cdn.example/npm/@scope/pkg@2.0.0/index.js',
+      'https://go.example/?to=https%3A%2F%2Fmedium.example%2F%40writer',
+      'https://go.example/?to=https://medium.example&mail=a@b.example',
+      'https://maps.example/x/@59.4,24.7,12z',
+      'data:text/plain,a@b.example',
+      'about:blank',
+      '',
+    ])('keeps %s, whose at sign names no user', (raw) => {
+      expect(redactNetworkUrl(raw)).toBe(raw);
+    });
+  });
+
   it('masks authorization and cookie headers whatever their case', () => {
     expect(redactHeaders({ Authorization: 'Bearer x', cookie: 'a=b', 'Set-Cookie': 'c=d', 'Proxy-Authorization': 'p', Accept: 'text/html' }), 'headers').toEqual({
       Authorization: 'REDACTED',

@@ -36,6 +36,9 @@ describe('tab catalog on SQLite', () => {
     const catalog = new TabCatalog(new SqliteTabStore(db));
     const a = catalog.add({ leafId: 'l1', surfaceId: 's1', service: 'web', url: 'https://a.example/', title: 'A', observe: 'on-demand', createdBy: 'user' });
     const b = catalog.add({ leafId: 'l2', surfaceId: 's2', service: 'github', url: 'https://github.com/', title: 'B', observe: 'on-demand', createdBy: 'sess' });
+    expect(catalog.bySurface('s1')?.leafId).toBe('l1');
+    expect(catalog.bySurface('s2')?.leafId).toBe('l2');
+    expect(catalog.bySurface('missing')).toBeUndefined();
     catalog.update('l1', { url: 'https://a.example/next', title: 'A2' });
     catalog.remove('l2');
     const restarted = new TabCatalog(new SqliteTabStore(db));

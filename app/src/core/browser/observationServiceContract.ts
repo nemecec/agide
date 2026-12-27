@@ -54,6 +54,57 @@ export function describeObservationServiceContract(name: string, create: (now: (
       expect(() => service.mode('gh'), 'forgotten surface').toThrow(expect.objectContaining({ code: 'not_found' }));
     });
 
+    it('keeps a user choice when the surface registers again and forgets it on removal', () => {
+      const service = create(now);
+      service.register('surface', 'github');
+      service.setMode('surface', 'off', ui);
+      service.register('surface', 'github');
+      expect(service.mode('surface')).toBe('off');
+      service.forget('surface');
+      service.register('surface', 'github');
+      expect(service.mode('surface')).toBe('on-demand');
+    });
+
+    it('unsubscribes one observer without disconnecting the others', () => {
+      const service = create(now);
+      const retired: BrowserEvent[] = [];
+      const active: BrowserEvent[] = [];
+      const unsubscribe = service.subscribe((event) => retired.push(event));
+      service.subscribe((event) => active.push(event));
+      service.register('surface', 'github');
+      unsubscribe();
+      unsubscribe();
+      service.setMode('surface', 'off', ui);
+      const stored = service.record(entry());
+      expect(retired).toEqual([]);
+      expect(active).toEqual([
+        { type: 'browser.observation_changed', surfaceId: 'surface', mode: 'off' },
+        { type: 'browser.accessed', entry: stored },
+      ]);
+    });
+
+    it('refuses invalid byte sizes without recording or announcing access', () => {
+      const service = create(now);
+      const events: BrowserEvent[] = [];
+      service.subscribe((event) => events.push(event));
+      for (const bytes of [-1, 0.5, NaN, Infinity]) {
+        expect(() => service.record(entry({ bytes }))).toThrow(expect.objectContaining({ code: 'invalid' }));
+      }
+      expect(service.log()).toEqual([]);
+      expect(events).toEqual([]);
+      expect(service.record(entry({ bytes: 0 })).bytes).toBe(0);
+    });
+
+    it('retains access entries exactly at the retention cutoff', () => {
+      let at = new Date('2026-11-17T10:00:00Z');
+      const service = create(() => at);
+      service.record(entry({ nodeId: 'older' }));
+      at = new Date('2026-11-17T11:00:00Z');
+      const retained = service.record(entry({ nodeId: 'boundary' }));
+      expect(service.prune(at)).toBe(1);
+      expect(service.log()).toEqual([retained]);
+    });
+
     it('keeps the origin only in the access log', () => {
       const service = create(now);
       for (const origin of ['https://github.com/acme/app/pull/1', 'https://github.com?token=x', 'https://github.com#a', 'not a url', 'about:blank']) {
