@@ -41,7 +41,12 @@ export class GitMerger implements Merger {
 
   async merge(input: Parameters<Merger['merge']>[0]): Promise<MergeOutcome> {
     const { commonDir, target, goal, steps, dryRun } = input;
-    const env = await this.guardedEnv(commonDir);
+    const base = this.env();
+    const drivers = await runGit([`--git-dir=${commonDir}`, ...DRIVER_LISTING], base);
+    // `config --get-regexp` exits with 1 when nothing matches. Without the list no driver can be switched off by its name.
+    if (drivers.code > 1) return { ok: false, from: '', why: `the filter and merge drivers of the repository could not be listed: ${cleanLine(firstLine(drivers.stderr))}` };
+    // An empty value for every filter and merge driver that the effective configuration names.
+    const env = { ...base, ...blankingEnv(driverSettings(drivers.stdout)) };
     const git = (args: readonly string[], extra: NodeJS.ProcessEnv = {}) => runGit([`--git-dir=${commonDir}`, `--attr-source=${EMPTY_TREE}`, ...GUARD_CONFIG.flatMap((setting) => ['-c', setting]), ...args], { ...env, ...extra });
 
     const ref = `refs/heads/${target}`;
@@ -86,13 +91,6 @@ export class GitMerger implements Merger {
     input.confirm?.();
     const forwarded = await runGit([...where, 'merge', '--ff-only', current], env);
     return forwarded.code === 0 ? { ok: true, from, to: current, commits } : { ok: false, from, why: `${target} moved meanwhile: ${cleanLine(firstLine(forwarded.stderr))}` };
-  }
-
-  /** The base environment with an empty value for every filter and merge driver the effective configuration names. */
-  private async guardedEnv(commonDir: string): Promise<NodeJS.ProcessEnv> {
-    const base = this.env();
-    const listed = await runGit([`--git-dir=${commonDir}`, ...DRIVER_LISTING], base);
-    return { ...base, ...blankingEnv(driverSettings(listed.stdout)) };
   }
 
   /**

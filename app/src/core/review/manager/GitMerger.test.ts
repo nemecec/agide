@@ -150,6 +150,26 @@ describe('git merger', () => {
     expect(outcome, 'the second step conflicts although the file is marked for a union merge').toMatchObject({ ok: false, conflicts: [{ agents: ['two'], files: ['a.txt'] }] });
   });
 
+  it('refuses the merge when git cannot list the filter and merge drivers, since none can be switched off then', async () => {
+    const steps = [stepOf('one', { 'c.txt': 'c\n' })];
+    const host = hostTools();
+    const execute = host.execFile.bind(host);
+    const calls: string[] = [];
+    const spy = vi.spyOn(host, 'execFile').mockImplementation((binary, args, options, callback) => {
+      if (!args.includes('--get-regexp')) {
+        calls.push(args.join(' '));
+        return execute(binary, args, options, callback);
+      }
+      callback(Object.assign(new Error('git failed'), { code: 128 }), '', 'fatal: bad config line 3 in file config\n');
+      return undefined as unknown as ReturnType<typeof execute>;
+    });
+    const outcome = await new GitMerger().merge({ repoPath: repo, commonDir: commonDir(), target: 'main', goal: 'g', steps, dryRun: false });
+    spy.mockRestore();
+    expect(outcome, 'the reason names the listing and what git said').toEqual({ ok: false, from: '', why: 'the filter and merge drivers of the repository could not be listed: fatal: bad config line 3 in file config' });
+    expect(calls, 'no other git step runs').toEqual([]);
+    expect(git(repo, 'rev-parse', 'main'), 'the branch is unchanged').toBe(base);
+  });
+
   it('refuses a name that is not a local branch', async () => {
     for (const target of ['nope', '-x', 'a..b']) {
       const outcome = await new GitMerger().merge({ repoPath: repo, commonDir: commonDir(), target, goal: 'g', steps: [stepOf(`s${target.length}`, { 'c.txt': 'c\n' })], dryRun: false });
