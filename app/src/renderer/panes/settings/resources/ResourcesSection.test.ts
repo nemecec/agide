@@ -373,3 +373,92 @@ describe('the coordination settings Dialog', () => {
     expect(byId('resources-problem')?.textContent, 'an empty answer').toBe('Agide answered no settings.');
   });
 });
+
+describe('an answer that comes after its Dialog has closed', () => {
+  const refusal = { ok: false, error: { code: 'refused', message: 'no' } };
+  /** The next call of the command waits for the returned answer. */
+  const hold = (command: string): ((value: unknown) => Promise<void>) => {
+    let settle!: (value: unknown) => void;
+    installed.api.respond(command, () => new Promise((resolve) => { settle = resolve; }));
+    return async (value) => {
+      await act(async () => settle(value));
+      await flush();
+    };
+  };
+  const typeNewResource = async (): Promise<void> => {
+    await press(byId('resources-new'));
+    await type('coord-field-title', 'My text');
+  };
+  const typed = (): string | undefined => (byId('coord-field-title') as HTMLInputElement | null)?.value;
+
+  it('leaves the form open that the user types in when an earlier removal is done', async () => {
+    await mount();
+    const answer = hold('resource_delete');
+    await press(inRow('e2e-desktop', 'resources-remove'));
+    await press(byId('coord-remove-confirm'));
+    await press(byId('coord-remove-cancel'));
+    await typeNewResource();
+    await answer({});
+    expect(typed(), 'the form with its text').toBe('My text');
+  });
+
+  it('says nothing about an earlier removal in the Dialog of another resource, which can run its own', async () => {
+    await mount();
+    const answer = hold('resource_delete');
+    await press(inRow('e2e-desktop', 'resources-remove'));
+    await press(byId('coord-remove-confirm'));
+    await press(byId('coord-remove-cancel'));
+    await press(inRow('disk-home', 'resources-builtin'));
+    expect(byId('coord-remove-confirm')?.getAttribute('aria-busy'), 'the new question waits for nothing').toBeNull();
+    await answer(refusal);
+    expect(byId('coord-remove-dialog')?.textContent, 'the new question').toContain('Switch off Free disk');
+    expect(byId('coord-remove-problem'), 'no refusal of the other resource').toBeNull();
+  });
+
+  it('leaves the form open when an earlier switch-on is done', async () => {
+    await mount();
+    const answer = hold('resource_set_builtin');
+    await press(inRow('docker-disk', 'resources-builtin'));
+    await press(byId('coord-builtin-on-confirm'));
+    await press(byId('coord-builtin-on-cancel'));
+    await typeNewResource();
+    await answer({});
+    expect(typed(), 'the form with its text').toBe('My text');
+  });
+
+  it('leaves a second form open when the save of the first is done', async () => {
+    await mount();
+    const answer = hold('resource_update');
+    await press(inRow('disk-home', 'resources-edit'));
+    await type('coord-field-floor', '4096');
+    await press(byId('coord-resource-save'));
+    expect(byId('coord-field-floor')?.matches(':disabled'), 'no text that the save would lose').toBe(true);
+    await press(byId('coord-resource-cancel'));
+    await typeNewResource();
+    await answer({});
+    expect(typed(), 'the form with its text').toBe('My text');
+  });
+
+  it('leaves the form open when an earlier save of the coordination settings is done', async () => {
+    await mount();
+    await press(byId('resources-settings'));
+    await type('coord-setting-waitSeconds', '60');
+    const answer = hold('coord_settings_set');
+    await press(byId('coord-settings-save'));
+    await press(byId('coord-settings-cancel'));
+    await typeNewResource();
+    await answer({});
+    expect(typed(), 'the form with its text').toBe('My text');
+  });
+
+  it('opens no settings over a Dialog that the user opened while they were read', async () => {
+    await mount();
+    const settings = await installed.coord.invoke('coord_settings', {});
+    const answer = hold('coord_settings');
+    await press(byId('resources-settings'));
+    await typeNewResource();
+    await answer(settings);
+    expect(typed(), 'the form with its text').toBe('My text');
+    expect(byId('coord-settings-dialog'), 'no settings').toBeNull();
+  });
+});

@@ -42,14 +42,14 @@ function switchLabel(title: string, on: boolean) {
  * The profile settings section of shared resources (0050 sections 5.2, 5.10 and 5.11; R4: the user defines them). It lists the
  * definitions in their order with Move up and Move down, changes and removes the user's own ones, switches the built-ins on and off
  * (they are never removed), defines new ones in a Dialog, and opens the coordination settings in a Dialog. A removal and a switch
- * either way ask first, in a Dialog that shows a refusal.
+ * either way ask first, in a Dialog that shows a refusal. Each Dialog runs its own change through `useDialogAction`, so an answer
+ * that comes after its Dialog has closed touches no other Dialog.
  */
 export function ResourcesSection() {
   const { resources, error } = useCoordResources();
   const { folders, senders } = useTreeChoices();
   const [open, setOpen] = useState<Open | undefined>(undefined);
   const [problem, setProblem] = useState<string | undefined>(undefined);
-  const [dialogProblem, setDialogProblem] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const definitions = sortResources(resources).map((view) => view.definition);
   const ids = definitions.map((definition) => definition.id);
@@ -70,21 +70,20 @@ export function ResourcesSection() {
     const row = rows[Math.min(openedAt.current, rows.length - 1)];
     return row?.querySelector<HTMLElement>('button:not(:disabled)') ?? section.current?.querySelector<HTMLElement>('[data-testid="resources-new"]') ?? null;
   };
+  /** Counts the Dialogs asked for, so the settings that are read for one do not take the place of a later one. */
+  const asked = useRef(0);
   const show = (next: Open | undefined): void => {
+    asked.current += 1;
     const resourceId = next?.kind === 'on' ? next.resourceId : next?.kind === 'remove' || next?.kind === 'edit' ? next.definition.id : undefined;
     if (resourceId !== undefined) openedAt.current = Math.max(0, [...ids, ...off].indexOf(resourceId as BuiltinResourceId));
-    setDialogProblem(undefined);
     setOpen(next);
   };
 
-  /** Runs a change asked in a Dialog: the Dialog closes when it is done and shows the refusal when it is not. */
-  const runInDialog = async (call: Promise<Outcome<unknown>>): Promise<void> => {
-    setBusy(true);
+  /** A change that a Dialog asks for, with the list read again after it; resolves with the refusal in words. */
+  const change = async (call: Promise<Outcome<unknown>>): Promise<string | undefined> => {
     const outcome = await call;
     await reloadCoordResources();
-    setBusy(false);
-    if (outcome.ok) show(undefined);
-    else setDialogProblem(failureText(outcome));
+    return outcome.ok ? undefined : failureText(outcome);
   };
 
   const run = async (call: Promise<Outcome<unknown>>): Promise<boolean> => {
@@ -97,7 +96,9 @@ export function ResourcesSection() {
   };
 
   const openSettings = async (): Promise<void> => {
+    const own = (asked.current += 1);
     const outcome = await coordCall('coord_settings');
+    if (own !== asked.current) return;
     const settings = outcome.ok ? readSettings(outcome.value) : undefined;
     if (!outcome.ok || settings === undefined) {
       setProblem(outcome.ok ? 'Agide answered no settings.' : failureText(outcome));
@@ -108,7 +109,7 @@ export function ResourcesSection() {
   };
 
   const saved = (): void => {
-    setOpen(undefined);
+    show(undefined);
     setProblem(undefined);
     void reloadCoordResources();
   };
@@ -209,23 +210,21 @@ export function ResourcesSection() {
           {problem}
         </Notice>
       )}
-      {open?.kind === 'define' ? <ResourceDialog folders={folders} onSaved={saved} onClose={() => setOpen(undefined)} /> : null}
-      {open?.kind === 'edit' ? <ResourceDialog editing={open.definition} folders={folders} onSaved={saved} onClose={() => setOpen(undefined)} /> : null}
-      {open?.kind === 'settings' ? <CoordSettingsDialog settings={open.settings} senders={senders} onSaved={saved} onClose={() => setOpen(undefined)} /> : null}
+      {open?.kind === 'define' ? <ResourceDialog folders={folders} onSaved={saved} onClose={() => show(undefined)} /> : null}
+      {open?.kind === 'edit' ? <ResourceDialog editing={open.definition} folders={folders} onSaved={saved} onClose={() => show(undefined)} /> : null}
+      {open?.kind === 'settings' ? <CoordSettingsDialog settings={open.settings} senders={senders} onSaved={saved} onClose={() => show(undefined)} /> : null}
       {open?.kind === 'remove' ? (
         <RemoveResourceDialog
           title={plainText(open.definition.title)}
           builtin={open.definition.builtin}
           ending={ending(open.definition.id)}
-          busy={busy}
-          problem={dialogProblem}
           fallbackFocus={focusAfter}
-          onRemove={() => void runInDialog(coordCall('resource_delete', { resourceId: open.definition.id }))}
+          onRemove={() => change(coordCall('resource_delete', { resourceId: open.definition.id }))}
           onClose={() => show(undefined)}
         />
       ) : null}
       {open?.kind === 'on' ? (
-        <BuiltinOnDialog title={open.title} busy={busy} problem={dialogProblem} fallbackFocus={focusAfter} onSwitchOn={() => void runInDialog(coordCall('resource_set_builtin', { resourceId: open.resourceId, on: true }))} onClose={() => show(undefined)} />
+        <BuiltinOnDialog title={open.title} fallbackFocus={focusAfter} onSwitchOn={() => change(coordCall('resource_set_builtin', { resourceId: open.resourceId, on: true }))} onClose={() => show(undefined)} />
       ) : null}
     </section>
   );

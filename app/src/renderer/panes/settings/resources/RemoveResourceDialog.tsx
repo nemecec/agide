@@ -2,6 +2,7 @@ import { Button } from '../../../ui/Button';
 import { Dialog } from '../../../ui/Dialog';
 import { Notice } from '../../../ui/Notice';
 import { useViewSuspension } from '../../browser/suspension';
+import { useDialogAction } from '../../tasks/useDialogAction';
 
 /** A lease that a removal or a switch-off ends: the holder in words, whether it is the user's, and its other resources. */
 export interface LeaseToEnd {
@@ -48,8 +49,6 @@ export function RemoveResourceDialog({
   title,
   builtin,
   ending,
-  busy,
-  problem,
   fallbackFocus,
   onRemove,
   onClose,
@@ -57,14 +56,14 @@ export function RemoveResourceDialog({
   readonly title: string;
   readonly builtin: boolean;
   readonly ending: LeasesToEnd;
-  readonly busy: boolean;
-  readonly problem: string | undefined;
   /** Where focus goes when the row that opened the Dialog has left the table. */
   readonly fallbackFocus: () => HTMLElement | null;
-  readonly onRemove: () => void;
+  /** Removes it; resolves with the refusal in words, or `undefined` when the Dialog may close. */
+  readonly onRemove: () => Promise<string | undefined>;
   readonly onClose: () => void;
 }) {
   useViewSuspension(true);
+  const { running, failure, run } = useDialogAction(onClose);
   return (
     <Dialog
       open
@@ -81,7 +80,7 @@ export function RemoveResourceDialog({
           <Button data-dialog-cancel onClick={onClose} data-testid="coord-remove-cancel">
             Keep it
           </Button>
-          <Button variant="danger" loading={busy} onClick={onRemove} data-testid="coord-remove-confirm">
+          <Button variant="danger" loading={running} onClick={() => void run(onRemove)} data-testid="coord-remove-confirm">
             {builtin ? 'Switch off' : 'Remove'}
           </Button>
         </>
@@ -89,9 +88,9 @@ export function RemoveResourceDialog({
     >
       <p className="coord-dialog-text" data-testid="coord-remove-ending">{endingWords(ending)}</p>
       <p className="coord-quiet">Agents that use the id afterwards are told that no such resource exists.</p>
-      {problem === undefined ? null : (
+      {failure === undefined ? null : (
         <Notice tone="danger" data-testid="coord-remove-problem">
-          {problem}
+          {failure}
         </Notice>
       )}
     </Dialog>

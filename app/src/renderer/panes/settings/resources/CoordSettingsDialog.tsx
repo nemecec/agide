@@ -10,6 +10,7 @@ import { Select } from '../../../ui/Select';
 import { Switch } from '../../../ui/Switch';
 import { useViewSuspension } from '../../browser/suspension';
 import { failureText, setCoordSettings } from '../../coord/coordCommands';
+import { useDialogAction } from '../../tasks/useDialogAction';
 import { changedSettings, settingsFormOf, settingsInputOf, type NumberField, type SettingsErrors, type SettingsForm } from './settingsModel';
 
 export interface SenderChoice {
@@ -42,8 +43,7 @@ export function CoordSettingsDialog({ settings, senders, onSaved, onClose }: { r
   useViewSuspension(true);
   const [form, setForm] = useState<SettingsForm>(() => settingsFormOf(settings));
   const [errors, setErrors] = useState<SettingsErrors>({});
-  const [problem, setProblem] = useState<string | undefined>(undefined);
-  const [saving, setSaving] = useState(false);
+  const { running: saving, failure, run } = useDialogAction(onSaved);
   const [adding, setAdding] = useState('');
   const titleOf = (leafId: string): string => senders.find((sender) => sender.leafId === leafId)?.title ?? 'A session that is gone';
   const addable = senders.filter((sender) => !form.trustedSenders.includes(sender.leafId));
@@ -65,14 +65,10 @@ export function CoordSettingsDialog({ settings, senders, onSaved, onClose }: { r
       onSaved();
       return;
     }
-    setSaving(true);
-    const outcome = await setCoordSettings(changes);
-    setSaving(false);
-    if (!outcome.ok) {
-      setProblem(failureText(outcome));
-      return;
-    }
-    onSaved();
+    await run(async () => {
+      const outcome = await setCoordSettings(changes);
+      return outcome.ok ? undefined : failureText(outcome);
+    });
   };
 
   return (
@@ -99,87 +95,89 @@ export function CoordSettingsDialog({ settings, senders, onSaved, onClose }: { r
         </>
       }
     >
-      <div className="coord-form">
-        {NUMBERS.map(({ field, label, help }, index) => (
-          <TextField
-            key={field}
-            label={label}
-            help={help}
-            inputMode="numeric"
-            value={form.numbers[field]}
-            error={errors[field]}
-            onChange={(event) => setNumber(field, event.target.value)}
-            {...(index === 0 ? { 'data-autofocus': true } : {})}
-            data-testid={`coord-setting-${field}`}
-          />
-        ))}
-        <Switch checked={form.messagesEnabled} onCheckedChange={(value) => setForm((current) => ({ ...current, messagesEnabled: value }))} label="Agent sessions may message each other" data-testid="coord-setting-messages" />
-        <Field
-          label="Swarm agents and the task sessions they started"
-          help="For a swarm agent that wants to message a task session it started. Ask me first: the message waits on a card until you allow it. Allow without asking: the message goes through. Never allow: the agent cannot reach that session."
-        >
-          {(control) => (
-            <Select
-              {...control}
-              value={form.swarmMayMessageStartedTasks}
-              onValueChange={(value) => setForm((current) => ({ ...current, swarmMayMessageStartedTasks: value as StartedTaskReach }))}
-              options={SWARM_TASK_REACH}
-              data-testid="coord-setting-swarm-task-reach"
+      <fieldset disabled={saving} style={{ display: 'contents' }}>
+        <div className="coord-form">
+          {NUMBERS.map(({ field, label, help }, index) => (
+            <TextField
+              key={field}
+              label={label}
+              help={help}
+              inputMode="numeric"
+              value={form.numbers[field]}
+              error={errors[field]}
+              onChange={(event) => setNumber(field, event.target.value)}
+              {...(index === 0 ? { 'data-autofocus': true } : {})}
+              data-testid={`coord-setting-${field}`}
             />
-          )}
-        </Field>
-        <Field label="Trusted senders" help="A message from a trusted sender tells its recipient that you trust the sender. It is still data and never approves anything." error={errors.trustedSenders}>
-          {() => (
-            <div className="coord-trusted" data-testid="coord-setting-trusted">
-              {form.trustedSenders.length === 0 ? <p className="coord-quiet">No trusted senders.</p> : null}
-              <ul className="coord-trusted-list">
-                {form.trustedSenders.map((leafId) => (
-                  <li key={leafId} data-testid="coord-trusted-sender">
-                    <span>{titleOf(leafId)}</span>
-                    <IconButton
-                      label={`Stop trusting ${titleOf(leafId)}`}
-                      icon={ACTION_ICONS.remove.icon}
+          ))}
+          <Switch checked={form.messagesEnabled} onCheckedChange={(value) => setForm((current) => ({ ...current, messagesEnabled: value }))} label="Agent sessions may message each other" data-testid="coord-setting-messages" />
+          <Field
+            label="Swarm agents and the task sessions they started"
+            help="For a swarm agent that wants to message a task session it started. Ask me first: the message waits on a card until you allow it. Allow without asking: the message goes through. Never allow: the agent cannot reach that session."
+          >
+            {(control) => (
+              <Select
+                {...control}
+                value={form.swarmMayMessageStartedTasks}
+                onValueChange={(value) => setForm((current) => ({ ...current, swarmMayMessageStartedTasks: value as StartedTaskReach }))}
+                options={SWARM_TASK_REACH}
+                data-testid="coord-setting-swarm-task-reach"
+              />
+            )}
+          </Field>
+          <Field label="Trusted senders" help="A message from a trusted sender tells its recipient that you trust the sender. It is still data and never approves anything." error={errors.trustedSenders}>
+            {() => (
+              <div className="coord-trusted" data-testid="coord-setting-trusted">
+                {form.trustedSenders.length === 0 ? <p className="coord-quiet">No trusted senders.</p> : null}
+                <ul className="coord-trusted-list">
+                  {form.trustedSenders.map((leafId) => (
+                    <li key={leafId} data-testid="coord-trusted-sender">
+                      <span>{titleOf(leafId)}</span>
+                      <IconButton
+                        label={`Stop trusting ${titleOf(leafId)}`}
+                        icon={ACTION_ICONS.remove.icon}
+                        size="sm"
+                        onClick={() => setForm((current) => ({ ...current, trustedSenders: current.trustedSenders.filter((id) => id !== leafId) }))}
+                        data-testid="coord-trusted-remove"
+                      />
+                    </li>
+                  ))}
+                </ul>
+                {addable.length === 0 ? null : (
+                  <div className="coord-form-row">
+                    <Select aria-label="Session to trust" value={adding} placeholder="Choose a session" onValueChange={setAdding} options={addable.map((sender) => ({ value: sender.leafId, label: sender.title }))} data-testid="coord-trusted-choose" />
+                    <Button
                       size="sm"
-                      onClick={() => setForm((current) => ({ ...current, trustedSenders: current.trustedSenders.filter((id) => id !== leafId) }))}
-                      data-testid="coord-trusted-remove"
-                    />
-                  </li>
-                ))}
-              </ul>
-              {addable.length === 0 ? null : (
-                <div className="coord-form-row">
-                  <Select aria-label="Session to trust" value={adding} placeholder="Choose a session" onValueChange={setAdding} options={addable.map((sender) => ({ value: sender.leafId, label: sender.title }))} data-testid="coord-trusted-choose" />
-                  <Button
-                    size="sm"
-                    disabled={adding === ''}
-                    onClick={() => {
-                      setForm((current) => ({ ...current, trustedSenders: [...current.trustedSenders, adding] }));
-                      setAdding('');
-                    }}
-                    data-testid="coord-trusted-add"
-                  >
-                    Trust
-                  </Button>
-                </div>
-              )}
-            </div>
+                      disabled={adding === ''}
+                      onClick={() => {
+                        setForm((current) => ({ ...current, trustedSenders: [...current.trustedSenders, adding] }));
+                        setAdding('');
+                      }}
+                      data-testid="coord-trusted-add"
+                    >
+                      Trust
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+          </Field>
+          <Switch
+            checked={form.cliCrossSession}
+            onCheckedChange={(value) => setForm((current) => ({ ...current, cliCrossSession: value }))}
+            label="Keep the CLI’s own messaging between sessions"
+            data-testid="coord-setting-cli"
+          />
+          <p className="coord-quiet" data-testid="coord-setting-cli-help">
+            Off by default: sessions that Agide starts after the change refuse the Claude CLI’s own cross-session messages and cannot list your other sessions. They can still send to a session whose name they know. On, the CLI&apos;s own messaging works in them again, outside the folder scope and the profile, and Agide does not check it.
+          </p>
+          {failure === undefined ? null : (
+            <Notice tone="danger" data-testid="coord-settings-problem">
+              {failure}
+            </Notice>
           )}
-        </Field>
-        <Switch
-          checked={form.cliCrossSession}
-          onCheckedChange={(value) => setForm((current) => ({ ...current, cliCrossSession: value }))}
-          label="Keep the CLI’s own messaging between sessions"
-          data-testid="coord-setting-cli"
-        />
-        <p className="coord-quiet" data-testid="coord-setting-cli-help">
-          Off by default: sessions that Agide starts after the change refuse the Claude CLI’s own cross-session messages and cannot list your other sessions. They can still send to a session whose name they know. On, the CLI&apos;s own messaging works in them again, outside the folder scope and the profile, and Agide does not check it.
-        </p>
-        {problem === undefined ? null : (
-          <Notice tone="danger" data-testid="coord-settings-problem">
-            {problem}
-          </Notice>
-        )}
-      </div>
+        </div>
+      </fieldset>
     </Dialog>
   );
 }
