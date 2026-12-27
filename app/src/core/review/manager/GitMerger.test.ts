@@ -170,6 +170,22 @@ describe('git merger', () => {
     expect(git(repo, 'rev-parse', 'main'), 'the branch is unchanged').toBe(base);
   });
 
+  it('refuses the merge when git cannot list the checkouts, since one of them can have the target', async () => {
+    const steps = [stepOf('one', { 'c.txt': 'c\n' })];
+    const host = hostTools();
+    const execute = host.execFile.bind(host);
+    const spy = vi.spyOn(host, 'execFile').mockImplementation((binary, args, options, callback) => {
+      if (!(args.includes('worktree') && args.includes('list'))) return execute(binary, args, options, callback);
+      callback(Object.assign(new Error('git failed'), { code: 128 }), '', 'fatal: unable to read the worktrees\n');
+      return undefined as unknown as ReturnType<typeof execute>;
+    });
+    const outcome = await new GitMerger().merge({ repoPath: repo, commonDir: commonDir(), target: 'main', goal: 'g', steps, dryRun: false });
+    spy.mockRestore();
+    expect(outcome, 'the reason has the words of git').toEqual({ ok: false, from: base, why: 'git could not say where main is checked out: fatal: unable to read the worktrees' });
+    expect(git(repo, 'rev-parse', 'main'), 'the branch is unchanged').toBe(base);
+    expect(existsSync(join(repo, 'c.txt')), 'and so are the files of its checkout').toBe(false);
+  });
+
   it('refuses a name that is not a local branch', async () => {
     for (const target of ['nope', '-x', 'a..b']) {
       const outcome = await new GitMerger().merge({ repoPath: repo, commonDir: commonDir(), target, goal: 'g', steps: [stepOf(`s${target.length}`, { 'c.txt': 'c\n' })], dryRun: false });

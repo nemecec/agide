@@ -10423,6 +10423,7 @@ mutations.push(
   { name: "review-money: the driver waits for a start that hangs", file: "src/core/review/reviewer/ReviewRunDriver.ts", from: "void runtime.start(request).then(", to: "await runtime.start(request).then(", tests: ["src/core/review/reviewer/ReviewRunDriver.test.ts"] },
   { name: "review-money: the driver waits for a cancel that hangs", file: "src/core/review/reviewer/ReviewRunDriver.ts", from: "        timer = setTimeout(giveUp, graceMs);\n", to: "", tests: ["src/core/review/reviewer/ReviewRunDriver.test.ts"] },
   { name: "review-money: a late start leaves a run behind", file: "src/core/review/reviewer/ReviewRunDriver.ts", from: "() => (late ? cancel() : undefined)", to: "() => undefined", tests: ["src/core/review/reviewer/ReviewRunDriver.test.ts"] },
+  { name: "review-money: a merge moves a branch that git cannot place", file: "src/core/review/manager/GitMerger.ts", from: "    if (listed.code !== 0) return { kind: 'unknown', why: cleanLine(firstLine(listed.stderr)) };\n", to: "", tests: MERGER },
 );
 
 const filter = process.argv[2];

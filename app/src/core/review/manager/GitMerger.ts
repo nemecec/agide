@@ -79,6 +79,7 @@ export class GitMerger implements Merger {
 
     await this.beforeMove();
     const checkout = await this.checkoutOf(commonDir, ref, env);
+    if (checkout.kind === 'unknown') return { ok: false, from, why: `git could not say where ${target} is checked out: ${checkout.why}` };
     if (checkout.kind === 'untrusted') return { ok: false, from, why: `${target} is checked out in ${checkout.path}, which is not the main checkout of the repository; merge there by hand` };
     if (checkout.kind === 'none') {
       input.confirm?.();
@@ -97,8 +98,10 @@ export class GitMerger implements Merger {
    * The checkout that has `ref` checked out, with its git directory: only the main checkout, whose `.git` directory is
    * the common directory, is trusted.
    */
-  private async checkoutOf(commonDir: string, ref: string, env: NodeJS.ProcessEnv): Promise<{ readonly kind: 'none' } | { readonly kind: 'untrusted'; readonly path: string } | { readonly kind: 'trusted'; readonly path: string; readonly gitDir: string }> {
+  private async checkoutOf(commonDir: string, ref: string, env: NodeJS.ProcessEnv): Promise<{ readonly kind: 'none' } | { readonly kind: 'unknown'; readonly why: string } | { readonly kind: 'untrusted'; readonly path: string } | { readonly kind: 'trusted'; readonly path: string; readonly gitDir: string }> {
     const listed = await runGit([`--git-dir=${commonDir}`, 'worktree', 'list', '--porcelain'], env);
+    // Read as an empty list, a failure would move the branch under the checkout that has it.
+    if (listed.code !== 0) return { kind: 'unknown', why: cleanLine(firstLine(listed.stderr)) };
     for (const block of listed.stdout.split('\n\n')) {
       const lines = block.split('\n');
       const path = lines.find((line) => line.startsWith('worktree '))?.slice('worktree '.length);
