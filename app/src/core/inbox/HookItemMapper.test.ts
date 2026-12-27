@@ -535,3 +535,21 @@ it('posts a subagent completion once and only for the session that saw its start
   mapper.handle(SID, 'SubagentStop', { agent_id: 'worker', last_assistant_message: 'Repeated.' });
   expect(open().map((item) => [item.sessionId, item.message, item.occurrences])).toEqual([[SID, 'Finished.', 1]]);
 });
+
+it('keeps identical requests from distinct agents separate', () => {
+  const a = { ...permission('pwd'), agent_id: 'a' };
+  const b = { ...permission('pwd'), agent_id: 'b' };
+  mapper.handle(SID, 'PermissionRequest', a);
+  mapper.handle(SID, 'PermissionRequest', b);
+  expect(open()).toHaveLength(2);
+  mapper.handle(SID, 'PostToolUse', a);
+  expect(open()).toHaveLength(1);
+  expect(open()[0]?.payload).toMatchObject({ agentId: 'b' });
+  mapper.handle(SID, 'PostToolUse', permission('pwd'));
+  expect(open()).toHaveLength(0);
+});
+it('matches a request without an agent id to a tool run with one', () => {
+  mapper.handle(SID, 'PermissionRequest', permission('pwd'));
+  mapper.handle(SID, 'PostToolUse', { ...permission('pwd'), agent_id: 'a' });
+  expect(open()).toHaveLength(0);
+});

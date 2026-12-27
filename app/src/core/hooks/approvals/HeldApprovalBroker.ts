@@ -28,7 +28,7 @@ export interface ApprovalPort {
   /** The app holds the permission requests of PTY sessions only; stream-json sessions answer through `can_use_tool` (0037). */
   isPty(sessionId: SessionId): boolean;
   /** The open approval item that the hook mapper posted for this request, if there is one. */
-  itemFor(sessionId: SessionId, toolName: string, input: unknown): string | undefined;
+  itemFor(sessionId: SessionId, toolName: string, input: unknown, agentId?: string): string | undefined;
   /** Ends the approval item; an item that is done already stays as it is. */
   resolveItem(itemId: string, resolution: 'approved' | 'denied' | 'expired' | 'superseded'): void;
   /** The wait ran out and the decision went back to the terminal dialog: the reminder of 0043 section 4.2. */
@@ -47,6 +47,7 @@ export interface HeldApprovalBrokerOptions {
 
 interface Held {
   approval: HookApproval;
+  readonly agentId: string | undefined;
   readonly key: string;
   readonly waitMinutes: number;
   settle?: ((reply: HookReply | undefined) => void) | undefined;
@@ -142,7 +143,7 @@ export class HeldApprovalBroker implements HookApprovalBroker {
     if (held === undefined) return undefined;
     if (held.approval.state !== 'waiting') return undefined;
     this.pendingByKey.delete(held.key);
-    const itemId = this.port?.itemFor(held.approval.sessionId, held.approval.toolName, request.payload['tool_input']);
+    const itemId = this.port?.itemFor(held.approval.sessionId, held.approval.toolName, request.payload['tool_input'], typeof request.payload['agent_id'] === 'string' && request.payload['agent_id'] !== '' ? request.payload['agent_id'] : undefined);
     if (itemId === undefined) return undefined;
     held.approval = { ...held.approval, itemId };
     this.byItem.set(itemId, [...(this.byItem.get(itemId) ?? []), held]);
@@ -231,7 +232,8 @@ export class HeldApprovalBroker implements HookApprovalBroker {
         return this.open(request);
       case 'PostToolUse': {
         const hash = requestHash(toolOf(payload), payload['tool_input']);
-        return this.goneOn(sessionId, (held) => held.key === keyOf(sessionId, hash));
+        const agentId = text(payload['agent_id']);
+        return this.goneOn(sessionId, (held) => held.key === keyOf(sessionId, hash) && (agentId === undefined || held.agentId === undefined || held.agentId === agentId));
       }
       case 'Stop':
       case 'StopFailure':
@@ -261,6 +263,7 @@ export class HeldApprovalBroker implements HookApprovalBroker {
     const waitMinutes = this.launchWaits.get(sessionId) ?? this.options.waitMinutes();
     const opened = this.now();
     const held: Held = {
+      agentId: text(payload['agent_id']),
       key: keyOf(sessionId, hash),
       waitMinutes,
       approval: {

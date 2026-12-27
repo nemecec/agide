@@ -282,13 +282,14 @@ export class HookItemMapper {
       textAuthor: line === undefined ? 'agent' : 'app',
       payload: {
         toolName: tool,
+        ...(text(payload['agent_id']) === undefined ? {} : { agentId: text(payload['agent_id']) }),
         ...(input === undefined ? {} : { toolInput: input }),
         ...(line === undefined ? {} : { appLine: { revision: cardRevision(line), facts: line.facts, quotes: line.quotes } }),
         ...(gate === undefined ? {} : { gate }),
         ...(hold === undefined ? {} : { hold: { expiresAt: hold.expiresAt } }),
         ...(classId === undefined ? {} : { classId }),
       },
-      dedupeKey: `perm:${sessionId}:${requestHash(tool, input)}`,
+      dedupeKey: `perm:${sessionId}:${requestHash(tool, input)}${text(payload['agent_id']) === undefined ? '' : `:${text(payload['agent_id'])}`}`,
     });
   }
 
@@ -361,7 +362,16 @@ export class HookItemMapper {
     if (tool === undefined) return;
     this.gateAsks.delete(`${sessionId}:${requestHash(tool, payload['tool_input'])}`);
     this.sandboxBlocked(sessionId, payload);
-    this.deps.inbox.resolveByDedupeKey(`perm:${sessionId}:${requestHash(tool, payload['tool_input'])}`, 'superseded');
+    const agentId = text(payload['agent_id']);
+    const hash = requestHash(tool, payload['tool_input']);
+    for (const item of this.deps.inbox.list({ sessionId, states: OPEN, kinds: ['approval'] })) {
+      if (item.origin !== 'hook:PermissionRequest') continue;
+      const request = item.payload as Payload | undefined;
+      if (request === undefined || request['toolName'] !== tool || requestHash(tool, request['toolInput']) !== hash) continue;
+      const requester = text(request['agentId']);
+      if (agentId !== undefined && requester !== undefined && requester !== agentId) continue;
+      this.deps.inbox.resolve(item.id, 'superseded');
+    }
   }
 
   /** A sandboxed command that reached a host off the allowlist leaves `<sandbox_violations>` in its result. */

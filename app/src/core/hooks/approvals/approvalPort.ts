@@ -15,8 +15,8 @@ export function approvalPort(deps: { inbox: InboxService; sessions: { get(id: Se
   const { inbox } = deps;
   return {
     isPty: (sessionId) => deps.sessions.get(sessionId)?.launchPath === 'pty',
-    itemFor: (sessionId, toolName, input) => {
-      const key = `perm:${sessionId}:${requestHash(toolName, input)}`;
+    itemFor: (sessionId, toolName, input, agentId) => {
+      const key = `perm:${sessionId}:${requestHash(toolName, input)}${agentId === undefined ? '' : `:${agentId}`}`;
       return inbox.list({ sessionId, states: OPEN, kinds: ['approval'] }).find((item) => item.origin === 'hook:PermissionRequest' && item.dedupeKey === key)?.id;
     },
     revisionOf: (itemId) => cardRevisionOf(inbox.get(itemId)?.payload),

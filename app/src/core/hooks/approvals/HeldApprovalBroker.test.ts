@@ -383,3 +383,25 @@ it('reports both closed requests and leaves the shared card ended', async () => 
   expect(dismissed, 'both closes retain their signals').toHaveLength(2);
   expect(() => broker.answer('item-1', { behavior: 'allow' }), 'last close ends answerability').toThrow(expect.objectContaining({ code: 'not_waiting' }));
 });
+
+it('binds a tagged request to the card of its agent', async () => {
+  const lookup = vi.spyOn(port, 'itemFor');
+  const reply = post('PermissionRequest', { tool_name: 'Bash', tool_input: TOOL_INPUT, agent_id: 'worker' });
+  await settled(reply);
+  expect(lookup).toHaveBeenCalledWith('s1', 'Bash', TOOL_INPUT, 'worker');
+  broker.answer('item-1', { behavior: 'deny' });
+  await reply;
+});
+
+it('keeps the other agent request waiting when an identical call runs', async () => {
+  port.itemFor = (_session, _tool, _input, agentId) => agentId;
+  const first = post('PermissionRequest', { tool_name: 'Bash', tool_input: TOOL_INPUT, agent_id: 'a' });
+  const second = post('PermissionRequest', { tool_name: 'Bash', tool_input: TOOL_INPUT, agent_id: 'b' });
+  await settled(first);
+  await settled(second);
+  await post('PostToolUse', { tool_name: 'Bash', tool_input: TOOL_INPUT, agent_id: 'a' });
+  expect(broker.get('a')?.state).toBe('closed');
+  expect(broker.get('b')?.state).toBe('waiting');
+  broker.answer('b', { behavior: 'deny' });
+  await Promise.all([first, second]);
+});

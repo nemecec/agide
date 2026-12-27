@@ -1,3 +1,4 @@
+import { HookItemMapper } from '../../inbox/HookItemMapper';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { InMemoryInboxService } from '../../inbox/InMemoryInboxService';
 import { requestHash } from '../../inbox/itemText';
@@ -86,4 +87,15 @@ it('reads only a well-formed app card revision from the current item', () => {
     const { item } = inbox.post({ folderId, kind: 'approval', source: 'app', origin: 'test', message: 'Approval', textAuthor: 'app', ...(payload === undefined ? {} : { payload }) });
     expect(port.revisionOf(item.id), 'only valid revision returned').toBe(payload && typeof payload === 'object' && payload.appLine?.revision === revision ? revision : undefined);
   }
+});
+
+it('finds the mapper card for each agent and for an untagged request', () => {
+  const tree = new InMemoryTreeService();
+  const mapper = new HookItemMapper({ inbox, tree, sessions: { get: () => undefined }, now: () => new Date(), isInView: () => false, notifyNow: () => {} });
+  for (const agentId of [undefined, 'a', 'b']) {
+    mapper.handle('pty', 'PermissionRequest', { tool_name: 'Bash', tool_input: INPUT, ...(agentId === undefined ? {} : { agent_id: agentId }) });
+  }
+  const ids = [undefined, 'a', 'b'].map(agentId => port.itemFor('pty', 'Bash', INPUT, agentId));
+  expect(ids.every(id => id !== undefined)).toBe(true);
+  expect(new Set(ids).size).toBe(3);
 });
