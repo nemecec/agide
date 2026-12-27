@@ -1,5 +1,5 @@
 import type { Unsubscribe } from '../events/EventBus';
-import { blockManifestSchema, FIRST_PARTY_BLOCK_ID, type BlockManifest } from './manifest';
+import { BLOCK_API_VERSION, blockManifestSchema, FIRST_PARTY_BLOCK_ID, type BlockManifest } from './manifest';
 import {
   BlockError,
   type BlockOrigin,
@@ -66,6 +66,10 @@ export class InMemoryBlockRegistry implements BlockRegistry {
     const paneType = this.paneType(instance.type);
     if (!paneType) return { status: 'placeholder', reason: 'missing', message: `no block provides ${instance.type}` };
     if (!paneType.enabled) return { status: 'placeholder', reason: 'disabled', message: `block ${paneType.blockId} is disabled` };
+    const apiVersion = this.blocks.get(paneType.blockId)!.manifest.apiVersion;
+    if (Number(apiVersion.split('.')[0]) !== Number(BLOCK_API_VERSION.split('.')[0])) {
+      return { status: 'placeholder', reason: 'version', message: `${instance.type} requires block API ${apiVersion}, this host supports ${BLOCK_API_VERSION}` };
+    }
     if (!isValidRange(instance.version) || !satisfiesRange(paneType.blockVersion, instance.version)) {
       return {
         status: 'placeholder',

@@ -59,6 +59,19 @@ export function describeBlockRegistryContract(name: string, create: () => BlockR
       expect(registry.resolve({ type: pane.type, version: '^0.3' }).status, 'the pane type is free').toBe('ok');
     });
 
+    it('keeps a block for a future major API as a placeholder without losing its definition', () => {
+      const registry = create();
+      registry.register(thirdParty({ apiVersion: '2.0' }), 'plugin');
+      expect(registry.resolve({ type: 'review-board/board', version: '*' }), 'unsupported host API cannot run a pane').toMatchObject({ status: 'placeholder', reason: 'version' });
+      expect(registry.list()[0]?.manifest.apiVersion, 'the definition remains available for a compatible host').toBe('2.0');
+    });
+
+    it('accepts additive minor API versions of the supported major', () => {
+      const registry = create();
+      registry.register(thirdParty({ apiVersion: '1.1' }), 'plugin');
+      expect(registry.resolve({ type: 'review-board/board', version: '*' }).status, 'optional minor additions keep the pane usable').toBe('ok');
+    });
+
     it('refuses a permission outside the closed set', () => {
       const registry = create();
       expect(codeOf(() => registry.register(thirdParty({ permissions: ['fs.read:/'] }), 'plugin')), 'unknown permission').toBe('invalid');

@@ -12301,6 +12301,7 @@ mutations.push(
   {"name": "claude files: accepts a write with no progress", "file": "src/core/claudefs/fsPort.ts", "from": "    if (written === 0) throw new Error('Write made no progress.');", "to": "", "tests": ["src/core/claudefs/fsPort.writes.test.ts"]},
   {"name": "claude files: leaves a partial new file", "file": "src/core/claudefs/fsPort.ts", "from": "      unlinkSync(path);", "to": "", "tests": ["src/core/claudefs/fsPort.writes.test.ts"]},
   {"name": "claude files: parses JSON that grows past its limit", "file": "src/core/claudefs/claudeJson.ts", "from": "data === undefined || data.length > maxBytes", "to": "data === undefined", "tests": ["src/core/claudefs/claudeJson.test.ts"]},
+  {"name": "tree and files: runs a pane for an unsupported block API", "file": "src/core/blocks/InMemoryBlockRegistry.ts", "to": "false", "tests": ["src/core/blocks/blocks.test.ts"], "from": "Number(apiVersion.split('.')[0]) !== Number(BLOCK_API_VERSION.split('.')[0])"},
 );
 
 const filter = process.argv[2];
