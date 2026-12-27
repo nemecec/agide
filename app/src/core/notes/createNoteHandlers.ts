@@ -288,7 +288,7 @@ export function createNoteHandlers(deps: NoteHandlerDeps): NoteCommandHandlers {
         const made = await commands.invoke('task_create', { title, folderId }, { kind: 'ui' });
         if (!made.ok) throw new CommandError(made.error.code, made.error.message);
         const taskId = (made.value as { id: string }).id;
-        parts[(input.line - 1) * 2] = `${prefix}[${title.replace(/([[\]\\])/gu, '\\$1')}](agide:task/${taskId})`;
+        parts[(input.line - 1) * 2] = `${prefix}[${title.replace(/([[\]\\])/gu, '\\$1')}](agide:task/${taskId})${label.slice(title.length)}`;
         const saved = await notes.save(note.id, parts.join(''), input.expectedRevision);
         if (saved.status === 'conflict') throw new CommandError('refused', `the note changed while the task ${taskId} was made; the line is not linked; look at the note again`);
         return { taskId, note: saved.note };

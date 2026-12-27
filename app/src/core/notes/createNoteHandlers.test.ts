@@ -732,7 +732,8 @@ describe('the commands of the user', () => {
   it('cuts the title of a task and of a captured item at a whole character', async () => {
     const note = make(`- [ ] a${'🚀'.repeat(150)}\n`);
     await value('note_make_task', { noteId: note.id, line: 1, expectedRevision: 1 });
-    expect(textOf(note.id), 'the label of the task').toBe(`- [ ] [a${'🚀'.repeat(99)}](agide:task/task-1)\n`);
+    expect(textOf(note.id), 'the title of the task links it, and the rest of the line follows').toBe(`- [ ] [a${'🚀'.repeat(99)}](agide:task/task-1)${'🚀'.repeat(51)}\n`);
+    expect(rig.notes.links(note.id), 'the line is a task line').toMatchObject([{ targetKind: 'task', target: 'task-1', line: 1, taskLine: true }]);
     const { item } = rig.inbox.post({ folderId: rig.sub, kind: 'status', source: 'app', origin: 'test', message: `a${'🚀'.repeat(60)}`, textAuthor: 'app' });
     const made = await value<{ noteId: string }>('note_capture_item', { itemId: item.id });
     expect(rig.notes.get(made.noteId)?.title, 'the title of the note').toBe(`a${'🚀'.repeat(39)}`);

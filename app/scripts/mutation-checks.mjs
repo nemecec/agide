@@ -10533,6 +10533,7 @@ mutations.push(
   {"name": "text-cuts: the folder title of a swarm ends inside a character", "file": "src/core/swarm/manager/callerView.ts", "from": "cutAtCharacter(definition.goal.split('\\n')[0]!, 120)", "to": "definition.goal.split('\\n')[0]!.slice(0, 120)", "tests": ["src/core/textCuts.test.ts"]},
   {"name": "text-cuts: an approval message ends inside a character", "file": "src/core/swarm/manager/ApprovalItems.ts", "from": "cutAtCharacter(message, MESSAGE_MAX - 1)", "to": "message.slice(0, MESSAGE_MAX - 1)", "tests": ["src/core/textCuts.test.ts"]},
   {"name": "text-cuts: a patch preview ends inside a character", "file": "src/core/swarm/workspace/SwarmWorkspaces.ts", "from": "cutAtCharacter(text, PATCH_PREVIEW_MAX_BYTES)", "to": "text.slice(0, PATCH_PREVIEW_MAX_BYTES)", "tests": ["src/core/textCuts.test.ts"]},
+  {"name": "notes: a long line loses its end when it becomes a task", "file": "src/core/notes/createNoteHandlers.ts", "from": "(agide:task/${taskId})${label.slice(title.length)}`;", "to": "(agide:task/${taskId})`;", "tests": ["src/core/notes/createNoteHandlers.test.ts"]},
 );
 
 const filter = process.argv[2];
