@@ -20,9 +20,11 @@ const FAKE_SUMMARY = 'The session fixed the build and wrote its notes.';
 if (args.includes('-p')) {
   let prompt = '';
   for await (const chunk of process.stdin) prompt += chunk;
-  // A transcript line `FAKE_SUMMARY_HANG <file>` makes a run that never answers: it writes its pid to the file and waits.
+  // A transcript line `FAKE_SUMMARY_HANG <file>` makes a run that never answers and ignores SIGTERM: it writes its working directory to `<file>.cwd` and its pid to the file, and waits.
   const hang = /FAKE_SUMMARY_HANG (\S+)/.exec(prompt);
   if (hang) {
+    process.on('SIGTERM', () => undefined);
+    writeFileSync(`${hang[1]}.cwd`, process.cwd());
     writeFileSync(hang[1], String(process.pid));
     setInterval(() => undefined, 60_000);
     await new Promise(() => undefined);

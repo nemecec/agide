@@ -121,6 +121,13 @@ it('answers an unknown parent as not_found', async () => {
   const r = rig('plan');
   await expect(r.service.start({ source: 'task', parentFolderId: 'missing' }, { kind: 'mcp', sessionId: 'caller', folderId: r.mine })).rejects.toMatchObject({ code: 'not_found' });
 });
+it('refuses a leaf as the parent before it counts the agents, so no alert of the cap goes out', async () => {
+  const r = rig('plan');
+  r.lowerCap();
+  const leaf = r.tree.createLeaf({ titleSource: 'user', title: 'note', parentId: r.mine, surfaceType: 'note', surfaceId: 'a-note' }).id;
+  await expect(r.service.start({ source: 'task', parentFolderId: leaf }, { kind: 'mcp', sessionId: 'caller', folderId: r.mine }), 'the refusal names the parent').rejects.toMatchObject({ code: 'invalid_source' });
+  expect(r.inbox.post, 'the alert of the cap').not.toHaveBeenCalled();
+});
 it('refuses a caller without a present folder', async () => {
   const r = rig('plan');
   const start = r.service.start({ source: 'sample/repo#2' }, { kind: 'mcp', sessionId: 'caller', folderId: r.mine });

@@ -29,7 +29,7 @@ export interface SummaryHandlerDeps {
 
 /** What a test replaces: the generator, the environment it starts from and where a transcript is looked for. */
 export interface SummaryHandlerOptions {
-  readonly summarizer?: { summarize(request: SummaryRequest): Promise<SummaryOutcome>; dispose?(): void };
+  readonly summarizer?: { summarize(request: SummaryRequest): Promise<SummaryOutcome>; dispose?(): void | Promise<void> };
   readonly baseEnv?: NodeJS.ProcessEnv;
   /** Replaces the process that starts the CLI, for the generator the handlers build when no `summarizer` is given. */
   readonly run?: SummaryProcess;
@@ -109,7 +109,7 @@ export function createSummaryHandlers(deps: SummaryHandlerDeps, options: Summary
     },
     dispose: () => {
       unsubscribe();
-      summarizer.dispose?.();
+      return summarizer.dispose?.();
     },
   };
 }

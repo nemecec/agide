@@ -6,7 +6,7 @@ import { askTextRefusal } from '../assistant/schemas';
 import { resolveInput } from './schemas';
 import { IsolationError } from '../isolation/types';
 import { summaryArgs } from '../summary/summaryPrompt';
-import type { SummaryCall, SummaryProcess } from '../summary/summaryProcess';
+import { KILL_GRACE_MS, type SummaryCall, type SummaryProcess } from '../summary/summaryProcess';
 import { createQuickbarHandlers } from './commands';
 import { QuickbarResolver, type QuickbarResolverDeps } from './QuickbarResolver';
 import { derivedGithubToken, envelope, fakeCli, modelAnswer, QuickbarWorld, type FakeCli } from './quickbarTestKit';
@@ -277,6 +277,58 @@ describe('QuickbarResolver: one run at a time', () => {
     expect(codeOf(await running), 'the running run').toBe('cancelled');
     expect(codeOf(await full(r, 'another request', 'r2')), 'a resolve after the dispose').toBe('cancelled');
     expect(held.pending.length, 'no second run').toBe(1);
+  });
+});
+
+describe('QuickbarResolver: the promise of a dispose', () => {
+  /** What `promise` came to before the next turn of the event loop. */
+  const atOnce = (promise: Promise<void>): Promise<string> => Promise.race([promise.then(() => 'settled'), new Promise<string>((resolve) => setImmediate(resolve, 'waits'))]);
+  const aborted = () => Object.assign(new Error('aborted'), { code: 'ABORT_ERR' });
+
+  it('removes the prompt files at once and waits for every process that ends late, the one of a cancelled request too', async () => {
+    const held = heldCli({ ignoreAbort: true });
+    const r = rig(held.cli.run);
+    const cancelled = full(r, 'first request', 'r1');
+    await vi.waitFor(() => expect(held.pending.length, 'the first run started').toBe(1));
+    r.resolver.cancel('r1');
+    const running = full(r, 'second request', 'r2');
+    await vi.waitFor(() => expect(held.pending.length, 'the second run started').toBe(2));
+    const disposed = r.resolver.dispose();
+    expect(held.pending.map((run) => run.call.signal?.aborted), 'both processes are told to stop').toEqual([true, true]);
+    held.pending[1]!.reject(aborted());
+    expect(codeOf(await running), 'the running request').toBe('cancelled');
+    expect(await atOnce(disposed), 'the process of the cancelled request goes on').toBe('waits');
+    expect(readdirSync(tempRoot), 'the prompt files are gone before the processes end').toEqual([]);
+    held.pending[0]!.reject(aborted());
+    await disposed;
+    expect(readdirSync(tempRoot), 'nothing of the runs is left when the dispose settles').toEqual([]);
+    expect(codeOf(await cancelled), 'the cancelled request').toBe('cancelled');
+  });
+
+  it('gives up a process that outlives its kill, one second after the grace of the kill', async () => {
+    const held = heldCli({ ignoreAbort: true });
+    const r = rig(held.cli.run);
+    void full(r, 'a request');
+    await vi.waitFor(() => expect(held.pending.length, 'the run started').toBe(1));
+    vi.useFakeTimers();
+    try {
+      let settled = false;
+      void r.resolver.dispose().then(() => (settled = true));
+      expect(readdirSync(tempRoot), 'the prompt file is gone at once').toEqual([]);
+      await vi.advanceTimersByTimeAsync(KILL_GRACE_MS + 999);
+      expect(settled, 'the dispose waits for the process').toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled, 'the dispose waits no longer').toBe(true);
+    } finally {
+      vi.useRealTimers();
+      held.pending[0]!.reject(aborted());
+    }
+  });
+
+  it('settles at once when no run goes on', async () => {
+    const r = rig(answering(modelAnswer(null)).run);
+    expect(codeOf(await full(r, 'a request')), 'the run ended').toBe('no_match');
+    expect(await atOnce(r.resolver.dispose()), 'nothing to wait for').toBe('settled');
   });
 });
 

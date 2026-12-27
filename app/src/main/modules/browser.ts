@@ -789,6 +789,8 @@ export function init(
   );
 
   const service: BrowserModuleService = {
+    hasView: (leafId) => runtime.info(leafId) !== undefined,
+    readerText: (leafId, reader, signal) => tools.readerText(leafId, reader, signal),
     observation,
     surfaces,
     openTab: (input) => openTab(input),

@@ -182,9 +182,19 @@ export class TaskStartService implements TaskStarter {
       });
 
       signal?.throwIfAborted();
+      // From here to `session_create` nothing waits, so what these checks read still holds when the session starts.
       if (caller.kind === 'mcp') {
+        // The starter's own refusal comes first, since it names the reason that the later checks only touch.
+        const finalRefusal = caller.startRefusal?.();
+        if (finalRefusal !== undefined) throw new TaskStartError('not_allowed', finalRefusal);
         agent = this.agentContext(caller, { ...input, parentFolderId: parentId! }, 1);
-        requireInScope(tree, { ...caller, folderId: this.callerFolder(caller) }, folder.id);
+        try { requireInScope(tree, { ...caller, folderId: this.callerFolder(caller) }, folder.id); }
+        catch (error) {
+          if (caller.toolSet === 'assistant' && error instanceof CommandError && (error.code === 'out_of_scope' || error.code === 'not_found')) {
+            throw new TaskStartError('not_approved', 'The task folder is outside the approved parent or is missing.');
+          }
+          throw error;
+        }
       }
       const created = await commands.invoke(
         'session_create',

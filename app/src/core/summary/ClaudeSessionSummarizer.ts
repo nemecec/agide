@@ -1,7 +1,7 @@
 import { IsolationError } from '../isolation/types';
 import { cliResultOf, type CliResult } from './cliResult';
 import { runPrint } from './printRun';
-import type { SummaryProcess } from './summaryProcess';
+import { untilStopped, type SummaryProcess } from './summaryProcess';
 import { SUMMARY_MODEL, summaryArgs, summaryPrompt } from './summaryPrompt';
 import { summaryTextOf } from './summaryText';
 import { readSummaryInput } from './transcriptInput';
@@ -80,9 +80,10 @@ export class ClaudeSessionSummarizer implements SessionSummarizer {
 
   constructor(private readonly options: SummarizerOptions) {}
 
-  /** Stops the runs that go on (the app quits or the module stops); their directories are removed at once. */
-  dispose(): void {
+  /** Stops the run that goes on (the app quits or the module stops); its directory, with the prompt file, goes at once. Settles when its process has ended, or after the limit of `untilStopped`. */
+  async dispose(): Promise<void> {
     this.stopped.abort();
+    await untilStopped([this.queue]);
   }
 
   summarize(request: SummaryRequest): Promise<SummaryOutcome> {
@@ -151,6 +152,7 @@ function failureReason(error: unknown): string {
   if (error instanceof IsolationError) return error.message;
   const code = (error as { code?: unknown } | null)?.code;
   if (code === 'ABORT_ERR') return CANCELLED;
+  if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return 'The summary run wrote more output than the app reads and was stopped.';
   if ((error as { killed?: unknown } | null)?.killed === true) return 'The summary run took too long and was stopped.';
   return typeof code === 'number' ? `The summary run ended with an error (exit status ${code}).` : 'The summary run could not start.';
 }

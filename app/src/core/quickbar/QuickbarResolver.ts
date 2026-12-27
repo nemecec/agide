@@ -2,7 +2,7 @@ import { IsolationError } from '../isolation/types';
 import { detectSecret } from '../review/rules/secrets';
 import { cliResultOf } from '../summary/cliResult';
 import { runPrint } from '../summary/printRun';
-import { hostToolsProcess, type SummaryProcess } from '../summary/summaryProcess';
+import { hostToolsProcess, untilStopped, type SummaryProcess } from '../summary/summaryProcess';
 import { summaryArgs } from '../summary/summaryPrompt';
 import type { QuickbarEntry, QuickbarFacts } from './allowList';
 import { answerError, answerOf, type QuickbarAnswer } from './answer';
@@ -71,6 +71,8 @@ interface Run {
 export class QuickbarResolver {
   private current: Run | undefined;
   private disposed = false;
+  /** The runs of the CLI whose process has not ended; an aborted one stays here until it has. */
+  private readonly prints = new Set<Promise<string>>();
 
   constructor(private readonly deps: QuickbarResolverDeps) {}
 
@@ -87,9 +89,11 @@ export class QuickbarResolver {
     return true;
   }
 
-  dispose(): void {
+  /** Aborts the running full resolve; its directory, with the prompt file, goes at once. Settles when the process of every run has ended, or after the limit of `untilStopped`. */
+  async dispose(): Promise<void> {
     this.disposed = true;
     this.cancel();
+    await untilStopped(this.prints);
   }
 
   private begin(requestId: string): Run {
@@ -130,8 +134,9 @@ export class QuickbarResolver {
 
   private async runModel(text: string, run: Run, context: Parameters<typeof answerOf>[1]): Promise<QuickbarAnswer> {
     let stdout: string;
+    let print: Promise<string> | undefined;
     try {
-      stdout = await runPrint({
+      print = runPrint({
         prompt: quickbarPrompt(catalogueOf(this.deps.facts, this.deps.entries), text),
         args: summaryArgs(),
         env: this.deps.env(),
@@ -142,8 +147,12 @@ export class QuickbarResolver {
         prefix: 'agide-quickbar-',
         ...(this.deps.tempRoot === undefined ? {} : { tempRoot: this.deps.tempRoot }),
       });
+      this.prints.add(print);
+      stdout = await print;
     } catch (error) {
       return this.failure(error, run);
+    } finally {
+      if (print !== undefined) this.prints.delete(print);
     }
     const result = cliResultOf(stdout);
     if (result.kind === 'unreadable') return answerError('bad_output', MESSAGES.badOutput);

@@ -1,9 +1,10 @@
+import { parseTaskSource } from '../tasks/parseSource';
 import type { TreeNode, TreeService } from '../tree/types';
 import { capLine, plainLine } from '../window/plainLine';
 import { cleanAssistantText } from './projection';
 
 export interface AuditSummary { readonly activity: string; readonly handover: string }
-const ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const ID = /^(?:(?:read|prop|jan)_)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export function idText(id: unknown): string {
   return typeof id === 'string' && ID.test(id) ? id : 'an unknown id';
 }
@@ -31,6 +32,38 @@ export function callSummary(commandId: string, input: unknown, tree: Pick<TreeSe
   const state = read('state');
   const validState = typeof state === 'string' && ['open', 'in_progress', 'done', 'cancelled', 'blocked'].includes(state);
   switch (commandId) {
+    case 'reader_start': {
+      const question = read('question');
+      const q = typeof question === 'string' && ['triage', 'locate', 'session_state', 'page_refs'].includes(question) ? question : undefined;
+      const raw = read('source');
+      const source = typeof raw === 'object' && raw !== null ? raw as Record<string, unknown> : {};
+      const kind = source.kind;
+      let detail = 'over nodes of the tree';
+      if (kind === 'pull-request' && typeof source.ref === 'string') {
+        const parsed = parseTaskSource(source.ref);
+        if (parsed.kind === 'pull-request') detail = `for the pull request ${parsed.owner}/${parsed.repo}#${parsed.number}`;
+      } else if (kind === 'tab') detail = `for the tab ${idText(source.leafId)}`;
+      else if (kind === 'session') detail = `for the session ${idText(source.sessionId)}`;
+      const sourceKind = typeof kind === 'string' && ['pull-request', 'tab', 'session'].includes(kind) ? `, ${kind}` : '';
+      return { activity: `Start a reader${q ? ` (${q})` : ''} ${detail}`, handover: `start a reader${q ? `, ${q}` : ''}${sourceKind}` };
+    }
+    case 'assistant_suggestion_apply': {
+      const use = read('use');
+      const fields = ['newFolderTitle', 'launch', 'taskTitle', 'placement'].filter(field => Array.isArray(use) && use.includes(field));
+      const text = `what the reader ${idText(read('runId'))} suggests${fields.length ? `: ${fields.join(', ')}` : ''}`;
+      return { activity: `Propose ${text}`, handover: `propose ${text}` };
+    }
+    case 'janitor_rule_propose': {
+      const subject = read('subject');
+      const valid = typeof subject === 'string' && ['ended-session', 'finished-task', 'merged-worktree', 'empty-task-folder', 'agent-tab'].includes(subject);
+      const folderId = read('folderId');
+      let node: TreeNode | undefined;
+      try { if (typeof folderId === 'string') node = tree.get(folderId); } catch { /* Missing nodes use their id. */ }
+      const days = read('afterDays');
+      const suffix = typeof days === 'number' && Number.isInteger(days) && days >= 1 && days <= 365 ? `, after ${days} days` : '';
+      const rule = `the cleanup rule${valid ? ` ${subject}` : ''}`;
+      return { activity: `Propose ${rule} for ${folderId === null ? 'the whole profile' : activityName(node, folderId)}${suffix}`, handover: `propose ${rule} for ${folderId === null ? 'the whole profile' : idText(folderId)}${suffix}` };
+    }
     case 'assistant_focus': {
       const nodeId = read('nodeId');
       let node: TreeNode | undefined;

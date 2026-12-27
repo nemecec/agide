@@ -1,4 +1,5 @@
 /// <reference types="node" />
+import { proposalIdOf } from '../proposals/types';
 import { createHash } from 'node:crypto';
 import { recognize } from '../browser/recognize';
 import { serviceForHost } from '../browser/services';
@@ -93,6 +94,7 @@ const payloadOf = (item: InboxItem): Record<string, unknown> | undefined =>
   typeof item.payload === 'object' && item.payload !== null && !Array.isArray(item.payload) ? item.payload as Record<string, unknown> : undefined;
 
 export const APP_LINE_TEMPLATES: Readonly<Partial<Record<KnownOrigin, (item: InboxItem) => string | undefined>>> = {
+  'assistant:suggestion': item => { const id = proposalIdOf(item); return id === undefined ? undefined : `Card of the proposal ${id}; proposal_result gives its state`; },
   setup: (item) => {
     const step = STEP_TABLE.find((entry) => entry.id === payloadOf(item)?.step);
     return step === undefined ? undefined : `Setup step open: ${step.title}`;

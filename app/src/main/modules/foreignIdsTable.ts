@@ -3,13 +3,17 @@ import { SHARED_RESOURCE, scratchSwarm, type Side } from './foreignIdsWorld';
 /** Each tool has behavioral inputs here and explicit field classifications in foreignFieldClasses.ts. */
 
 /** What an id field refers to: the property of a `Side` that holds the id of that kind. */
-export type IdKind = 'folder' | 'session' | 'sessionLeaf' | 'note' | 'noteLeaf' | 'tab' | 'tabLeaf' | 'mount' | 'task' | 'reminder' | 'item' | 'ask' | 'request' | 'swarm' | 'changeset' | 'resource' | 'lease' | 'message';
+export type IdKind = 'folder' | 'session' | 'sessionLeaf' | 'note' | 'noteLeaf' | 'tab' | 'tabLeaf' | 'mount' | 'task' | 'reminder' | 'item' | 'ask' | 'request' | 'swarm' | 'changeset' | 'resource' | 'lease' | 'message' | 'run' | 'cleanup';
 
 export interface IdField {
   readonly kind: IdKind;
   /** The code of the answer to an id of the foreign folder and to an id that nothing has. A launch and a batch of the assistant hold it in their result. */
   readonly foreign: string;
   readonly unknown: string;
+  /** The code of the answer to a node or a session of the sealed Assistant folder; for the fields of the assistant's tools. */
+  readonly sealed?: string;
+  /** A valid input with this field, where that of the row does not take it. */
+  readonly input?: ToolRow['input'];
 }
 
 /** Makes things in the caller's folder that a tool may use up. */
@@ -23,6 +27,8 @@ export interface Make {
   session(): Promise<string>;
   /** A tab that the caller's session opened. */
   tab(): Promise<number>;
+  /** A proposal of the assistant; no tool uses it up, so every call names the same one. */
+  proposal(): Promise<string>;
 }
 
 export interface ToolRow {
@@ -100,21 +106,48 @@ export const TOOLS: Readonly<Record<string, ToolRow>> = {
   // The assistant reads projections across folders and puts nodes and work into every folder: its launch waits for the card that the
   // user approves, and a move gives no session a node that it did not reach.
   assistant_context: { as: 'assistant', input: () => ({}) },
-  assistant_tree: { as: 'assistant', input: () => ({}), ids: { folderId: { kind: 'folder', foreign: 'ok', unknown: 'not_found' } } },
+  assistant_tree: { as: 'assistant', input: () => ({}), ids: { folderId: { kind: 'folder', foreign: 'ok', unknown: 'not_found', sealed: 'ok' } } },
   assistant_inbox: { as: 'assistant', input: () => ({}) },
   assistant_preferences: { as: 'assistant', input: () => ({}) },
   assistant_launch: {
     as: 'assistant',
     input: (own) => ({ launch: { kind: 'task', source: 'do it', parentFolderId: own.folder } }),
-    ids: { 'launch.parentFolderId': same('folder', 'not_approved') },
+    ids: { 'launch.parentFolderId': { ...same('folder', 'not_approved'), sealed: 'not_approved' } },
     other: inLaunch({ ...IN_SOURCE, ...IN_DEFINITION }),
   },
   assistant_organise: {
     as: 'assistant',
     input: async (own, make) => ({ ops: [{ op: 'move', nodeId: await make.leaf(), parentId: own.folder, index: 0 }] }),
-    ids: { 'ops[].nodeId': { kind: 'noteLeaf', foreign: 'widens_reach', unknown: 'not_found' }, 'ops[].parentId': { kind: 'folder', foreign: 'widens_reach', unknown: 'not_found' } },
+    ids: {
+      'ops[].nodeId': { kind: 'noteLeaf', foreign: 'widens_reach', unknown: 'not_found', sealed: 'protected' },
+      'ops[].parentId': { kind: 'folder', foreign: 'widens_reach', unknown: 'not_found', sealed: 'protected' },
+    },
   },
-  assistant_focus: { as: 'assistant', input: (own) => ({ nodeId: own.sessionLeaf }), ids: { nodeId: { kind: 'sessionLeaf', foreign: 'ok', unknown: 'not_found' } } },
+  assistant_focus: { as: 'assistant', input: (own) => ({ nodeId: own.sessionLeaf }), ids: { nodeId: { kind: 'sessionLeaf', foreign: 'ok', unknown: 'not_found', sealed: 'ok' } } },
+  // A reader reads things of every folder for the assistant, which gets codes and ids. The runs and the proposals belong to the profile.
+  reader_start: {
+    as: 'assistant',
+    input: (own) => ({ question: 'triage', source: { kind: 'pull-request', ref: 'sample/repo#2' }, candidates: [own.folder] }),
+    ids: {
+      'source.leafId': {
+        kind: 'tabLeaf', foreign: 'ok', unknown: 'not_found', sealed: 'not_found',
+        input: (own) => ({ question: 'page_refs', source: { kind: 'tab', leafId: own.tabLeaf } }),
+      },
+      'source.sessionId': {
+        kind: 'session', foreign: 'ok', unknown: 'not_found', sealed: 'refused',
+        input: (own) => ({ question: 'session_state', source: { kind: 'session', sessionId: own.session } }),
+      },
+      'candidates[]': { kind: 'folder', foreign: 'ok', unknown: 'invalid_input', sealed: 'invalid_input' },
+    },
+    other: { 'source.ref': 'a pull request that the GitHub CLI of the user can read' },
+  },
+  reader_result: { as: 'assistant', input: (own) => ({ runId: own.run }), ids: { runId: { kind: 'run', foreign: 'ok', unknown: 'not_found' } } },
+  assistant_suggestion_apply: {
+    as: 'assistant',
+    input: (own) => ({ runId: own.run, use: ['newFolderTitle', 'placement'] }),
+    ids: { runId: { kind: 'run', foreign: 'ok', unknown: 'invalid_input' } },
+  },
+  proposal_result: { as: 'assistant', input: async (_own, make) => ({ proposalId: await make.proposal() }), ids: { proposalId: same('cleanup', 'not_found') } },
 
   // Sessions.
   session_get: { input: (own) => ({ sessionId: own.session }), ids: { sessionId: scoped('session') } },

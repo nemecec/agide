@@ -5,7 +5,7 @@ import { InMemoryTreeService, type FolderNode } from '../tree/index';
 import { BrowserTools, type ApprovalAnswer, type ApprovalRequest } from './BrowserTools';
 import { FakeCdp, sampleDescribeNode, samplePageTree } from './fakeCdp';
 import { InMemoryObservationService } from './InMemoryObservationService';
-import { PageSession } from './PageSession';
+import { DialogOpenError, PageSession } from './PageSession';
 import type { TabInfo, TabRuntime } from './runtime';
 import { SiteGrants } from './siteTable';
 import { MemoryTabStore, TabCatalog } from './TabCatalog';
@@ -1471,4 +1471,102 @@ it('checks observation at the runtime boundary before an existing tab loads', as
   });
   await expect(w.tools.call('navigate', { tabId: tab.tab, url: 'http://127.0.0.1:2/' }, agent(w.mine))).rejects.toMatchObject({ code: 'failed' });
   expect(w.runtime.loads).toEqual([]);
+});
+
+describe('readerText', () => {
+  function ready() {
+    const tab = w.addTab(w.theirs, 'github', 'https://github.com/acme/repo/pull/1');
+    w.runtime.infos.set(tab.leafId, { ...w.runtime.info(tab.leafId)!, committed: true });
+    return tab.leafId;
+  }
+  const reader = () => ({ sessionId: 's1', folderId: w.mine.id });
+  it('reads across folders and records the reader', async () => {
+    const leaf = ready();
+    expect(await w.tools.readerText(leaf, reader()), 'another folder is readable').toMatchObject({ ok: true, service: 'github' });
+    expect(w.observation.log({ nodeId: leaf }), 'the access names its session').toMatchObject([{ sessionId: 's1', outcome: 'ok' }]);
+  });
+  it.each(['missing', 'loading', 'uncommitted', 'crashed', 'chat', 'blocked', 'sensitive', 'extension'])('refuses %s before content', async kind => {
+    const leaf = ready();
+    if (kind === 'missing') w.runtime.infos.delete(leaf);
+    if (kind === 'loading') w.runtime.infos.set(leaf, { ...w.runtime.info(leaf)!, loading: true });
+    if (kind === 'uncommitted') w.runtime.infos.set(leaf, { ...w.runtime.info(leaf)!, committed: false });
+    if (kind === 'crashed') w.runtime.infos.set(leaf, { ...w.runtime.info(leaf)!, crashed: true });
+    if (kind === 'chat') w.runtime.infos.set(leaf, { ...w.runtime.info(leaf)!, url: 'https://app.slack.com/client' });
+    if (kind === 'blocked') w.blocked.push({ origin: 'https://github.com' });
+    if (kind === 'sensitive') w.runtime.sensitive.add(leaf);
+    if (kind === 'extension') w.runtime.frames.set(leaf, 1);
+    const spy = vi.spyOn(w.runtime, 'page');
+    expect(await w.tools.readerText(leaf, reader()), 'the source gives a fixed refusal').toEqual({ ok: false, code: kind === 'crashed' ? 'source_unreadable' : ['missing', 'loading', 'uncommitted'].includes(kind) ? 'not_loaded' : 'not_observable' });
+    if (['missing', 'loading', 'uncommitted', 'crashed', 'chat', 'blocked'].includes(kind)) expect(spy, 'no page is created').not.toHaveBeenCalled();
+  });
+  it.each(['page', 'credentialFacts', 'pageText', 'maskSecrets'])('ends during %s and drops the late answer', async stage => {
+    const leaf = ready();
+    const page = await w.runtime.page(leaf);
+    let release!: (value: never) => void;
+    const waiting = new Promise<never>(resolve => { release = resolve; });
+    if (stage === 'page') vi.spyOn(w.runtime, 'page').mockReturnValueOnce(waiting);
+    else if (stage === 'credentialFacts') vi.spyOn(w.tools as unknown as { credentialFacts: () => Promise<unknown> }, 'credentialFacts').mockReturnValueOnce(waiting);
+    else vi.spyOn(page, stage as 'pageText' | 'maskSecrets').mockReturnValueOnce(waiting);
+    const text = vi.spyOn(page, 'pageText');
+    const mask = vi.spyOn(page, 'maskSecrets');
+    const log = vi.spyOn(w.observation, 'record');
+    const controller = new AbortController();
+    const result = w.tools.readerText(leaf, reader(), controller.signal);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    controller.abort();
+    expect(await result, 'abort answers without the page').toEqual({ ok: false, code: 'not_observable' });
+    const reads = text.mock.calls.length + mask.mock.calls.length;
+    release((stage === 'page' ? page : stage === 'credentialFacts' ? { sensitiveValue: true, extensionFrames: 1 } : 'late') as never);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(text.mock.calls.length + mask.mock.calls.length, 'no later read starts').toBe(reads);
+    expect(log, 'no late access row').not.toHaveBeenCalled();
+  });
+  it.each(['off', 'blocked', 'chat', 'address', 'fragment'])('checks %s after reading', async change => {
+    const leaf = ready();
+    const page = await w.runtime.page(leaf);
+    vi.spyOn(page, 'pageText').mockImplementation(async () => {
+      if (change === 'off') w.observation.setMode(w.catalog.get(leaf)!.surfaceId, 'off', ui);
+      if (change === 'blocked') w.blocked.push({ origin: 'https://github.com' });
+      if (change === 'chat') w.runtime.infos.set(leaf, { ...w.runtime.info(leaf)!, url: 'https://app.slack.com/client' });
+      if (change === 'address' || change === 'fragment') w.runtime.infos.set(leaf, { ...w.runtime.info(leaf)!, url: w.runtime.info(leaf)!.url + (change === 'fragment' ? '#part' : '/files') });
+      return 'material';
+    });
+    const result = await w.tools.readerText(leaf, reader());
+    expect(result, 'the final state controls delivery').toMatchObject(change === 'fragment' ? { ok: true } : { ok: false, code: change === 'address' ? 'page_changed' : 'not_observable' });
+  });
+});
+
+it('ends a hanging reader when observation goes off', async () => {
+  const { leafId } = w.addTab(w.mine, 'github', 'https://github.com/acme/repo');
+  w.runtime.infos.set(leafId, { ...w.runtime.info(leafId)!, committed: true });
+  const page = await w.runtime.page(leafId);
+  vi.spyOn(page, 'pageText').mockReturnValue(new Promise(() => {}));
+  const work = w.tools.readerText(leafId, { sessionId: 's1', folderId: w.mine.id });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  w.observation.setMode(w.catalog.get(leafId)!.surfaceId, 'off', ui);
+  w.tools.recheckCalls();
+  expect(await work, 'observation ends the pending call').toEqual({ ok: false, code: 'not_observable' });
+});
+it('refuses unknown leaves, chat services and page errors', async () => {
+  const reader = { sessionId: 's1', folderId: w.mine.id };
+  expect(await w.tools.readerText('unknown', reader), 'unknown leaf is not observable').toEqual({ ok: false, code: 'not_observable' });
+  const chat = w.addTab(w.mine, 'slack', 'https://example.com');
+  w.observation.setMode(w.catalog.get(chat.leafId)!.surfaceId, 'on-demand', ui);
+  expect(await w.tools.readerText(chat.leafId, reader), 'chat service refuses even with observation').toEqual({ ok: false, code: 'not_observable' });
+  const tab = w.addTab(w.mine, 'github', 'https://github.com/acme/repo');
+  w.runtime.infos.set(tab.leafId, { ...w.runtime.info(tab.leafId)!, committed: true });
+  const page = await w.runtime.page(tab.leafId);
+  vi.spyOn(page, 'pageText').mockRejectedValue(new DialogOpenError({ type: 'alert', message: 'page dialog text' }));
+  expect(await w.tools.readerText(tab.leafId, reader), 'page error returns only a code').toEqual({ ok: false, code: 'source_unreadable' });
+});
+
+it('delivers only the masked page text and logs its size', async () => {
+  const { leafId } = w.addTab(w.mine, 'github', 'https://github.com/acme/repo');
+  w.runtime.infos.set(leafId, { ...w.runtime.info(leafId)!, committed: true });
+  const page = await w.runtime.page(leafId);
+  vi.spyOn(page, 'pageText').mockResolvedValue('raw page');
+  const mask = vi.spyOn(page, 'maskSecrets').mockResolvedValue('masked');
+  expect(await w.tools.readerText(leafId, { sessionId: 's1', folderId: w.mine.id }), 'reader receives masked content').toMatchObject({ ok: true, text: 'masked' });
+  expect(mask, 'masking receives the raw read').toHaveBeenCalledWith('raw page');
+  expect(w.observation.log({ nodeId: leafId }), 'access row counts delivered text').toMatchObject([{ sessionId: 's1', bytes: 6, outcome: 'ok' }]);
 });

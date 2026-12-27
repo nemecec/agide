@@ -34,7 +34,7 @@ interface Rig {
   readonly inbox: InMemoryInboxService;
   readonly listeners: Set<(event: SessionEvent) => void>;
   readonly transcript: string;
-  readonly unregister: () => void;
+  readonly unregister: () => void | Promise<void>;
   readonly handlers: SummaryCommandHandlers;
   answer: (calls: number) => SummaryOutcome | Error;
   /** A run waits for this before it answers. */
@@ -284,22 +284,29 @@ describe('session_summary_get', () => {
     expect(await call(rigged, 'session_summary_get', { sessionId: SESSION }), 'the summary went with the session').toEqual({ ok: true, value: null });
   });
 
-  it('cancels a run that goes on when the commands are unregistered, and its directory goes', async () => {
+  it('cancels a run that goes on when the commands are unregistered, and says when its process has ended and its directory is gone', async () => {
     let seen: SummaryCall | undefined;
+    let end: () => void = () => undefined;
     const rigged = (current = rig({
       run: (summaryCall) =>
         new Promise((_resolve, reject) => {
           seen = summaryCall;
-          summaryCall.signal?.addEventListener('abort', () => reject(Object.assign(new Error('The operation was aborted'), { code: 'ABORT_ERR' })));
+          end = () => reject(Object.assign(new Error('The operation was aborted'), { code: 'ABORT_ERR' }));
         }),
     }));
     const running = call(rigged, 'session_summarize', { sessionId: SESSION });
     await vi.waitFor(() => expect(seen, 'the run started').toBeDefined());
     expect(seen?.signal?.aborted, 'the run carries a signal that is not aborted yet').toBe(false);
-    rigged.unregister();
+    let ended = false;
+    const unregistered = Promise.resolve(rigged.unregister()).then(() => (ended = true));
+    expect(seen?.signal?.aborted, 'the process of the run is told to stop').toBe(true);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(ended, 'the unregister waits for the process').toBe(false);
+    end();
+    await unregistered;
+    expect(existsSync(join(seen!.cwd, '..')), 'the directory of the run is removed').toBe(false);
     const result = await running;
     expect(result.ok ? 'ok' : [result.error.code, result.error.message], 'the run is cancelled').toEqual(['failed', 'The summary run was cancelled.']);
-    expect(existsSync(join(seen!.cwd, '..')), 'the directory of the run is removed').toBe(false);
   });
 
   it('stops listening to the sessions when the commands are unregistered', () => {

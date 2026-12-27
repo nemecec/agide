@@ -1,3 +1,6 @@
+import { appOwnedFolder } from '../../core/assistant/organise';
+import { folderPath } from '../../core/assistant/launch';
+import { knownRef, type AssistantHandle, type HandoverInput } from '../../core/assistant';
 import { askAssistant, createAssistantLaunch, createOrganiser, folderInUse, reachOf, type AppFolders, type ProjectionFacts } from '../../core/assistant';
 import type { OutwardMode } from '../../core/permissions/types';
 import { TaskStartStore } from '../../core/tasks/TaskStartStore';
@@ -36,6 +39,11 @@ export interface AssistantModuleService {
   /** Which sessions are the assistant's. */
   readonly registry: AssistantRegistry;
   readonly started: Promise<void>;
+  readonly handle: AssistantHandle;
+}
+
+export interface AssistantModuleHandle extends ModuleHandle<AssistantModuleService> {
+  begin(facts: { openProposals(): HandoverInput['proposals']; enabledRules(): HandoverInput['rules'] }): void;
 }
 
 /** Services for approved launches, tree organisation and the activity audit. */
@@ -67,7 +75,7 @@ export interface AssistantModuleDeps {
 }
 
 /** The personal assistant owns its sealed folder, sessions, reads, approved launches, tree organisation and audit. */
-export async function init(ctx: ModuleContext, deps: AssistantModuleDeps): Promise<ModuleHandle<AssistantModuleService>> {
+export async function init(ctx: ModuleContext, deps: AssistantModuleDeps): Promise<AssistantModuleHandle> {
   const { registry, tree, profile, sessions, session, mcp, notes } = deps;
   const log = (message: string, error?: unknown): void => console.warn(`Assistant: ${message}`, error);
   const root = ctx.profile?.root;
@@ -90,10 +98,16 @@ export async function init(ctx: ModuleContext, deps: AssistantModuleDeps): Promi
   try { audit.interrupt(); } catch (error) { log('Cannot interrupt unfinished rows', error); }
   const starts = new TaskStartStore(ctx.db);
   const swarms = new SwarmStore(ctx.db);
+  const goesOn = (swarm: { readonly state: string }): boolean => swarm.state === 'running' || swarm.state === 'paused';
   const folders: AppFolders = {
     setup: () => deps.setup.folder(), task: id => starts.get(id) !== undefined || deps.tasks.isStartingFolder(id),
-    swarm: id => { const rows = swarms.swarms().filter(row => row.folder_id === id); return rows.length === 0 ? undefined : rows.some(row => row.state === 'running' || row.state === 'paused') ? 'running' : 'ended'; },
+    swarm: id => { const rows = swarms.swarms().filter(row => row.folder_id === id); return rows.length === 0 ? undefined : rows.some(goesOn) ? 'running' : 'ended'; },
   };
+  /** The folders whose sessions come later: task starts under way and every swarm. Each counts as the scope of a session, so its reach stays what the card showed (0054 section 3.5). */
+  const comingScopes = (): { id: string; folderId: string }[] => [
+    ...tree.list().filter(node => node.kind === 'folder' && deps.tasks.isStartingFolder(node.id)).map(node => node.id),
+    ...swarms.swarms().flatMap(row => row.folder_id === null ? [] : [row.folder_id]),
+  ].map(folderId => ({ id: folderId, folderId }));
   const focus = (nodeId: string): void => { ctx.events.emit({ type: 'ui.focus_node', nodeId }); };
   const lifecycle = new AssistantLifecycle({ offered, registry, tree, sessions, notes, store, preferences, directory, log,
     prepareDirectory: () => prepareWorkingDirectory(directory, { home, insideAppData: (path) => session.insideAppData(path), writableByOthers: (path) => session.writableByOthers(path), log }),
@@ -118,15 +132,16 @@ export async function init(ctx: ModuleContext, deps: AssistantModuleDeps): Promi
   const launcher = createAssistantLaunch({ registry, commands: ctx.commands, tree, folders, sessions, approvals: deps.approvals, audit, launchClass,
     repositories: () => starts.repositories(), tiers: () => resolveSwarmSettings(profile.settings().swarm).tiers, facts: () => projectionFacts(new Map()), log });
   const organiser = createOrganiser({ registry, tree, folders, audit, log, inUse: id => folderInUse(ctx.db, id),
-    reach: () => reachOf(tree, sessions.list(), deps.coord.resources.list().flatMap(resource => resource.folderId === null ? [] : [resource.folderId])) });
+    reach: () => reachOf(tree, [...sessions.list(), ...comingScopes()], deps.coord.resources.list().flatMap(resource => resource.folderId === null ? [] : [resource.folderId])) });
   const current = () => { const sessionId = registry.current; const leafId = lifecycle.view().state.leafId; return sessionId === undefined ? undefined : { sessionId, ...(leafId === undefined ? {} : { leafId }) }; };
   const ask = (text: string) => askAssistant({ offered, current, sessions, typingRefusal: session.typingRefusal, focus }, text);
   const offGuard = addScopeGuard(assistantScopeGuard(registry));
   ctx.commands.setAssistantCalls(assistantCalls({ registry, tree, audit, log: (commandId, error) => log(`${commandId} failed`, error) }));
+  let facts: Parameters<AssistantModuleHandle['begin']>[0] | undefined;
   const offLaunch = deps.launch.register(new AssistantLaunchContributor({ launchClass,
     isAssistantSession: (id) => registry.isAssistantSession(id), current: () => registry.current, model: () => lifecycle.settings().model,
     toolIds: () => ctx.commands.list({ mcp: true }).filter((command) => inToolSet(command, 'assistant')).map((command) => command.id),
-    handover: () => buildHandover({ activity: audit.handoverRows(), folderId: registry.folderId!, preferences: preferences.answer(lifecycle.view().state.preferencesNoteId) }),
+    handover: () => buildHandover({ proposals: facts?.openProposals() ?? [], rules: facts?.enabledRules() ?? [], activity: audit.handoverRows(), folderId: registry.folderId!, preferences: preferences.answer(lifecycle.view().state.preferencesNoteId) }),
     requireGrant: (id) => { void mcp.configFor(id); }, refused: (blocked) => lifecycle.launchRefused(blocked),
   }));
   session.setAssistantResume((id) => lifecycle.resume(id));
@@ -160,6 +175,29 @@ export async function init(ctx: ModuleContext, deps: AssistantModuleDeps): Promi
     ctx.events.on('note.changed', (event) => { if (event.noteId === lifecycle.preferencesNoteId()) preferences.followSave(event.noteId, event); }),
   ];
   lifecycle.sealAll();
-  const started = lifecycle.startIfEnabled().catch((error) => log('Cannot start assistant', error));
-  return { service: { registry, started }, dispose: async () => { try { await lifecycle.dispose(); } catch (error) { log('Cannot dispose assistant', error); } finally { for (const off of offs) off(); } } };
+  let settle!: () => void;
+  const started = new Promise<void>(resolve => { settle = resolve; });
+  let begun = false;
+  let disposed = false;
+  const handle: AssistantHandle = {
+    present: () => {
+      const sessionId = registry.current;
+      const folderId = registry.folderId;
+      const record = sessionId === undefined ? undefined : sessions.get(sessionId);
+      if (sessionId === undefined || folderId === undefined || record === undefined || record.status === 'exited') return undefined;
+      return { caller: { kind: 'mcp', toolSet: 'assistant', sessionId, folderId }, mode: record.permissionMode ?? 'default' };
+    },
+    launch: launcher.launch, organise: organiser.apply,
+    takesFolder: id => tree.get(id)?.kind === 'folder' && appOwnedFolder(tree, folders, id) === undefined,
+    folderPath: id => folderPath(tree, projectionFacts(new Map()), id),
+    knownRef: ref => knownRef(ref, deps.tasks.userReferences()),
+    readerSettings: () => lifecycle.settings().readers,
+    launchDenied: () => launchClass() === 'deny',
+  };
+  return { service: { registry, started, handle }, begin: value => {
+    if (begun || disposed) return;
+    begun = true;
+    facts = value;
+    void lifecycle.startIfEnabled().catch((error) => log('Cannot start assistant', error)).finally(settle);
+  }, dispose: async () => { disposed = true; settle(); try { await lifecycle.dispose(); } catch (error) { log('Cannot dispose assistant', error); } finally { for (const off of offs) off(); } } };
 }

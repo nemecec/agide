@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { CommandRegistry } from '../commands/CommandRegistry';
@@ -13,6 +16,10 @@ import type { OutwardMode } from '../permissions/types';
 import type { PermissionMode, SessionInfo } from '../session/types';
 import { openStore } from '../store';
 import { DEFAULT_TIERS } from '../swarm/tiers';
+import type { GitWorkingDirectoryManager } from '../tasks/GitWorkingDirectoryManager';
+import { TaskStartService } from '../tasks/TaskStartService';
+import { TaskStartStore } from '../tasks/TaskStartStore';
+import { TaskStartError, type TaskStartInput } from '../tasks/types';
 import { SqliteTreeService } from '../tree/SqliteTreeService';
 import { SqliteAuditStore } from './auditStore';
 import { createAssistantLaunch, folderPath, launchFailureOf, launchReason, LAUNCH_FAILURE_TEXT, ASSISTANT_LAUNCH_TOOL, UNREADABLE_LAUNCH } from './launch';
@@ -175,7 +182,7 @@ it('keeps task references out of the handover summary and permits known reposito
 });
 
 for (const kind of ['task', 'swarm'] as const) {
-  it.each(['assistant_off', 'parent_refused', 'not_approved'] as const)(`refuses ${kind} after its command waits: %s`, async code => {
+  it.each(['assistant_off', 'parent_refused', 'not_approved', 'deny'] as const)(`refuses ${kind} after its command waits: %s`, async code => {
     const r = rig(); const raw = { launch: r[kind] }; await r.approve(raw);
     let release!: () => void;
     let entered!: () => void;
@@ -198,11 +205,13 @@ for (const kind of ['task', 'swarm'] as const) {
       r.settings.task = owned.id;
       r.tree.move(r.folder.id, { parentId: owned.id });
     }
+    if (code === 'deny') r.settings.class = 'deny';
+    const expectedCode = code === 'deny' ? 'not_approved' : code;
     if (code === 'not_approved') r.tree.rename(r.folder.id, 'Other', 'user');
     release();
-    expect(await pending, 'refusal keeps its code and fixed text').toMatchObject({ status: 'failed', code, message: LAUNCH_FAILURE_TEXT[code] });
+    expect(await pending, 'refusal keeps its code and fixed text').toMatchObject({ status: 'failed', code: expectedCode, message: LAUNCH_FAILURE_TEXT[expectedCode] });
     expect(created, 'refusal creates nothing').not.toHaveBeenCalled();
-    expect(r.audit.list({ limit: 1 })[0], 'audit keeps the refusal code').toMatchObject({ outcome: 'refused', code });
+    expect(r.audit.list({ limit: 1 })[0], 'audit keeps the refusal code').toMatchObject({ outcome: 'refused', code: expectedCode });
   });
 }
 
@@ -254,4 +263,80 @@ it.each(['task', 'swarm'] as const)('reports a %s start that its cancelled call 
   r.commands.register({ id, title: id, description: id, input: z.unknown(), ui: false, mcp: true, run: (_input, ctx) => { controller.abort(); ctx.signal?.throwIfAborted(); return { folderId: 'made', swarmId: 'swarm' }; } });
   expect(await r.launcher.fromCard(parse(raw.launch), r.caller, raw, controller.signal), 'the start sees the end of its call').toMatchObject({ status: 'failed', code: 'cancelled' });
   expect(r.audit.list({ limit: 1 })[0], 'the row of the cancelled launch').toMatchObject({ outcome: 'refused', code: 'cancelled' });
+});
+
+it('refuses a direct launch while the launch class denies it', async () => {
+  const r = rig(); r.settings.class = 'deny';
+  expect(await r.launcher.launch(r.task, r.caller), 'direct launch observes deny').toMatchObject({ status: 'failed', code: 'not_approved' });
+  expect(r.start, 'no task start').not.toHaveBeenCalled();
+});
+it.each(['unchanged', 'deny', 'approve'] as const)('checks a direct launch after a wait: %s', async change => {
+  const r = rig(); r.offStarts.forEach(off => off());
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  let unchanged = true;
+  const check = vi.fn(() => unchanged);
+  const made = vi.fn();
+  r.commands.register({ id: 'task_start', title: 'start', description: 'start', input: z.unknown(), ui: false, mcp: true, run: async (_input, ctx) => {
+    await wait;
+    const refusal = ctx.caller.kind === 'mcp' ? ctx.caller.startRefusal?.() : undefined;
+    if (refusal) throw new CommandError('refused', refusal);
+    made(); return { folderId: 'made', sessionId: 'session', leafId: 'leaf' };
+  } });
+  const result = r.launcher.launch(r.task, r.caller, check);
+  await Promise.resolve();
+  if (change === 'unchanged') unchanged = false;
+  if (change === 'deny') r.settings.class = 'deny';
+  release();
+  expect(await result, 'post-wait decision').toMatchObject(change === 'approve' ? { status: 'started' } : { status: 'failed', code: 'not_approved' });
+  expect(made, 'only approved unchanged work starts').toHaveBeenCalledTimes(change === 'approve' ? 1 : 0);
+  if (change !== 'deny') expect(check, 'check runs after the wait').toHaveReturnedWith(change === 'approve');
+});
+
+it.each(['assistant_off', 'mode_above_cap', 'parent_refused', 'moved_out', 'removed', 'moved_inside'] as const)('keeps the launch result when its context changes during worktree creation: %s', async code => {
+  const r = rig(); const directory = mkdtempSync(join(tmpdir(), 'launch-start-')); cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
+  let status = 'busy'; let release!: () => void; let entered!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const removeWorktree = vi.fn(async () => undefined);
+  const invoke = vi.fn(async (_id: string) => ({ ok: true, value: { sessionId: 'started', leafId: 'leaf' } }));
+  const starter = new TaskStartService({
+    tree: r.tree, inbox: r.inbox, store: new TaskStartStore(r.db), commands: { invoke } as unknown as CommandRegistry, emit: () => {}, sourceDir: () => join(directory, 'source'),
+    sessions: { get: id => ({ ...r.deps.sessions.get(id), title: 'Assistant', status } as SessionInfo), list: () => [], close: async () => undefined },
+    browser: { openTab: async () => ({ leafId: 'tab' }) },
+    reader: { read: async source => ({ ...source, url: '', title: 'Sample', author: 'author', state: 'open', headRefName: 'topic', baseRefName: 'main', isCrossRepository: false, body: '', files: [] }) },
+    directories: { findRepository: async () => ({ repoPath: '/repo', remote: 'origin' }), defaultDir: () => directory, readFileAtRevision: async () => undefined, removeWorktree,
+      createWorktree: async () => { entered(); await gate; return { path: '/worktree', branch: 'task', base: 'main' }; } } as unknown as GitWorkingDirectoryManager,
+  });
+  r.offStarts.forEach(off => off());
+  r.commands.register({ id: 'task_start', title: 'Start', description: 'Start', input: z.unknown(), ui: false, mcp: true,
+    run: async (input, { caller }) => {
+      try { return await starter.start(input as TaskStartInput, caller); }
+      catch (error) { if (error instanceof TaskStartError) throw new CommandError('invalid_input', error.message, { code: error.code }); throw error; }
+    },
+  });
+  const pending = r.launcher.launch({ kind: 'task', source: 'sample/repo#2', parentFolderId: r.folder.id, permissionMode: 'default' }, r.caller);
+  await waiting;
+  if (code === 'assistant_off') { r.registry.clear('assistant'); status = 'exited'; }
+  if (code === 'mode_above_cap') r.settings.mode = 'plan';
+  if (code === 'parent_refused') r.tree.remove(r.folder.id);
+  const task = r.tree.children(r.folder.id)[0];
+  if (code === 'moved_out') r.tree.move(task!.id, { parentId: r.tree.createFolder({ title: 'Elsewhere', titleSource: 'user' }).id });
+  if (code === 'removed') r.tree.remove(task!.id);
+  const inside = code === 'moved_inside' ? r.tree.createFolder({ title: 'Inside', titleSource: 'user', parentId: r.folder.id }) : undefined;
+  if (inside) r.tree.move(task!.id, { parentId: inside.id });
+  release();
+  if (code === 'moved_inside') {
+    expect(await pending, 'a task moved inside the approved parent starts').toMatchObject({ status: 'started', folderId: task!.id, sessionId: 'started' });
+    expect(r.tree.get(task!.id)?.parentId, 'the task keeps its new place inside the parent').toBe(inside!.id);
+    expect(invoke.mock.calls.filter(([id]) => id === 'session_create'), 'the allowed move starts one session').toHaveLength(1);
+    expect(removeWorktree, 'the started task keeps its working copy').not.toHaveBeenCalled();
+    return;
+  }
+  const expectedCode = code === 'moved_out' || code === 'removed' ? 'not_approved' : code;
+  expect(await pending, 'the launch names the real reason').toMatchObject({ status: 'failed', code: expectedCode, message: LAUNCH_FAILURE_TEXT[expectedCode] });
+  expect(r.audit.list({ limit: 1 })[0], 'Activity shows a refusal').toMatchObject({ outcome: 'refused', code: expectedCode });
+  if (task) expect(r.tree.get(task.id), 'the refused start leaves no task folder').toBeUndefined();
+  expect(invoke, 'no session starts').not.toHaveBeenCalled();
+  expect(removeWorktree, 'the working copy goes').toHaveBeenCalledTimes(1);
 });

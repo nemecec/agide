@@ -52,3 +52,8 @@ it('does not follow shared parts of composite keys or observations owned by anot
   ];
   expect(relatedRows(tables, ['second'])).toHaveLength(2);
 });
+
+it('takes a run and a proposal that are seeds, and none that only names a thing of the folder', () => {
+  const rows = (table: string) => relatedRows([{ name: table, primary: ['id'], rows: [{ id: 'in-it', names: 'elsewhere' }, { id: 'over-it', names: 'second' }] }], ['second', 'in-it']);
+  for (const table of ['reader_runs', 'proposals']) expect(rows(table), table).toEqual([`${table} {"id":"in-it","names":"elsewhere"}`]);
+});

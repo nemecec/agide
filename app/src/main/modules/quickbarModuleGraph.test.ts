@@ -44,6 +44,7 @@ beforeEach(() => {
       `printf '%s\\n' "$@" > '${out}/args'`,
       `printf '%s' "$input" > '${out}/input'`,
       `case "$input" in *hold-the-run*) : > '${out}/held'; exec /bin/sleep 30;; esac`,
+      `case "$input" in *ignore-the-stop*) trap '' TERM; pwd > '${out}/cwd'; echo $$ > '${out}/pid'; : > '${out}/held'; n=0; while [ $n -lt 200 ]; do n=$((n+1)); /bin/sleep 0.1; done;; esac`,
       `case "$input" in *fail-the-run*) exit 3;; esac`,
       `cat '${out}/answer.json'`,
       '',
@@ -187,6 +188,21 @@ describe('a resolve in the real module graph', () => {
     await vi.waitFor(() => expect(existsSync(join(out, 'held')), 'the stand-in holds the run').toBe(true), { timeout: 10_000 });
     await running.close();
     app = undefined;
+    expect(await pending, 'the run is cancelled').toMatchObject({ status: 'error', code: 'cancelled' });
+  });
+
+  it('has ended a run and removed its prompt file when the modules are disposed, also for a CLI that ignores SIGTERM', async () => {
+    const { running } = await boot();
+    const pending = resolve(running, 'please ignore-the-stop now', 'full');
+    await vi.waitFor(() => expect(existsSync(join(out, 'held')), 'the stand-in holds the run').toBe(true), { timeout: 10_000 });
+    const promptFile = join(readFileSync(join(out, 'cwd'), 'utf8').trim(), '..', 'prompt.txt');
+    const pid = Number(readFileSync(join(out, 'pid'), 'utf8'));
+    expect(pid, 'the stand-in wrote its process id').toBeGreaterThan(1);
+    expect(existsSync(promptFile), 'the prompt file is there while the run goes on').toBe(true);
+    app = undefined;
+    await running.close();
+    expect(() => process.kill(pid, 0), 'the CLI process has ended before the app exits').toThrow();
+    expect(existsSync(promptFile), 'the prompt file is gone before the app exits').toBe(false);
     expect(await pending, 'the run is cancelled').toMatchObject({ status: 'error', code: 'cancelled' });
   });
 });

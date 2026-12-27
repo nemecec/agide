@@ -109,6 +109,11 @@ export interface BrowserTabOpener {
 }
 
 /** What the browser module gives the other modules. */
+export type ReaderTextResult =
+  | { readonly ok: true; readonly service: ServiceId; readonly url: string; readonly text: string }
+  | { readonly ok: false; readonly code: 'not_observable' | 'not_loaded' | 'page_changed' | 'source_unreadable' };
 export interface BrowserService extends BrowserTabOpener {
+  hasView(leafId: NodeId): boolean;
+  readerText(leafId: NodeId, reader: { readonly sessionId: SessionId; readonly folderId: NodeId }, signal?: AbortSignal): Promise<ReaderTextResult>;
   readonly observation: ObservationService;
 }

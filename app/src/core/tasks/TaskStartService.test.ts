@@ -151,3 +151,62 @@ it.each([false, true])('tracks folders during a pending start, failure %s', asyn
   release(); await result;
   expect(service.isStartingFolder(folder.id), 'finished start releases pending membership').toBe(false);
 });
+
+it.each(['move', 'deny', 'mode'])('checks the start gate after worktree creation: %s', async change => {
+  const r = rig(); const folderId = r.tree.createFolder({ title: 'Target', titleSource: 'user' }).id;
+  await r.sessions.create({ id: 'assistant', folderId, cwd: '/tmp' });
+  let release!: () => void; let entered!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  vi.mocked(r.directories.createWorktree).mockImplementation(async () => { entered(); await gate; return { path: '/worktree', branch: 'task', base: 'main' }; });
+  let reason: string | undefined; const startRefusal = vi.fn(() => reason);
+  const pending = r.service.start({ source: 'sample/repo#2' }, { kind: 'mcp', sessionId: 'assistant', folderId, toolSet: 'assistant', startRefusal });
+  await waiting;
+  expect(startRefusal, 'gate checked before folder creation').toHaveBeenCalledTimes(1);
+  reason = change; release();
+  await expect(pending, 'changed gate refuses session start').rejects.toMatchObject({ code: 'not_allowed', message: change });
+  expect(startRefusal, 'gate checked again after worktree wait').toHaveBeenCalledTimes(2);
+  expect(r.commands.invoke, 'refusal starts no session').not.toHaveBeenCalled();
+  expect(r.tree.children(folderId), 'refusal removes the task folder').toEqual([]);
+  expect(r.directories.removeWorktree, 'refusal removes the working copy').toHaveBeenCalledWith(expect.objectContaining({ path: '/worktree' }), { force: true, deleteBranch: true });
+});
+
+it('asks the starter for its refusal before the other checks after the worktree wait, and starts the session without a wait', async () => {
+  const r = rig(); const folderId = r.tree.createFolder({ title: 'Target', titleSource: 'user' }).id;
+  await r.sessions.create({ id: 'assistant', folderId, cwd: '/tmp' });
+  let reason: string | undefined; const startRefusal = vi.fn(() => reason);
+  vi.mocked(r.directories.readFileAtRevision).mockImplementation(async () => { reason = 'The starter is gone'; await r.sessions.close('assistant'); return undefined; });
+  const caller = { kind: 'mcp', sessionId: 'assistant', folderId, toolSet: 'assistant', startRefusal } as const;
+  await expect(r.service.start({ source: 'sample/repo#2' }, caller), 'the reason of the starter, not the ended session').rejects.toMatchObject({ code: 'not_allowed', message: 'The starter is gone' });
+  expect(r.commands.invoke, 'no session').not.toHaveBeenCalled();
+
+  const other = rig(); const target = other.tree.createFolder({ title: 'Target', titleSource: 'user' }).id;
+  await other.sessions.create({ id: 'assistant', folderId: target, cwd: '/tmp' });
+  let waited = false; let created = false; let asked = 0;
+  const last = vi.fn(() => { if (++asked === 2) void Promise.resolve().then(() => { waited = !created; }); return undefined; });
+  vi.mocked(other.commands.invoke).mockImplementation(async id => { if (id === 'session_create') created = true; return { ok: true, value: { sessionId: 'started', leafId: 'leaf' } }; });
+  await other.service.start({ source: 'sample/repo#2' }, { ...caller, folderId: target, startRefusal: last });
+  expect([asked, created, waited], 'the session is asked for in the turn of the last check').toEqual([2, true, false]);
+});
+
+it.each(['ui', 'agent'] as const)('keeps the existing result when a task folder is moved outside its parent for %s', async kind => {
+  const r = rig(); const parent = r.tree.createFolder({ title: 'Target', titleSource: 'user' });
+  const outside = r.tree.createFolder({ title: 'Outside', titleSource: 'user' });
+  await r.sessions.create({ id: 'starter', folderId: parent.id, cwd: '/tmp' });
+  r.tree.createLeaf({ title: 'Starter', titleSource: 'user', parentId: parent.id, surfaceType: 'claude-session', surfaceId: 'starter' });
+  vi.mocked(r.directories.createWorktree).mockImplementation(async ({ folderId }) => {
+    r.tree.move(folderId, { parentId: outside.id });
+    return { path: '/worktree', branch: 'task', base: 'main' };
+  });
+  const caller = kind === 'ui' ? { kind: 'ui' } as const : { kind: 'mcp', sessionId: 'starter', folderId: parent.id } as const;
+  const pending = r.service.start({ source: 'sample/repo#2', parentFolderId: parent.id }, caller);
+  if (kind === 'ui') {
+    const result = await pending;
+    expect(r.tree.get(result.folderId)?.parentId, 'a user start follows the moved folder').toBe(outside.id);
+    expect(r.directories.removeWorktree, 'the user start keeps its working copy').not.toHaveBeenCalled();
+  } else {
+    await expect(pending, 'an ordinary agent keeps the scope error').rejects.toMatchObject({ code: 'out_of_scope' });
+    expect(r.commands.invoke, 'an ordinary agent starts no session outside its scope').not.toHaveBeenCalled();
+    expect(r.directories.removeWorktree, 'the refused agent start removes its working copy').toHaveBeenCalledTimes(1);
+  }
+});

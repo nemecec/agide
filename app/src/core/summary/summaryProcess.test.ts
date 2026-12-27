@@ -1,10 +1,10 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { HostTools, setHostTools } from '../isolation/hostTools';
 import { IsolationError } from '../isolation/types';
-import { hostToolsProcess } from './summaryProcess';
+import { hostToolsProcess, KILL_GRACE_MS } from './summaryProcess';
 
 /** The process of a summary run, against stand-in programs that record how they were started. */
 let root: string;
@@ -150,4 +150,74 @@ it('escalates output overflow even when TERM is ignored', async () => {
   const started = Date.now();
   await expect(hostToolsProcess(() => child)(call(inputFile, { outputLimit: 2 })), 'overflow retains its error through escalation').rejects.toMatchObject({ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' });
   expect(Date.now() - started, 'overflow has the same termination bound').toBeLessThan(5000);
+});
+
+it('hands the signal of the call to the program, and settles when a program that ignores SIGTERM has ended', async () => {
+  const pidFile = join(root, 'pid-of-the-call');
+  const stubborn = standIn('claude-stubborn', `trap '' TERM\necho $$ > '${pidFile}.new' && mv '${pidFile}.new' '${pidFile}'\nwhile :; do :; done`);
+  const inputFile = join(root, 'p7.txt');
+  writeFileSync(inputFile, 'x');
+  const controller = new AbortController();
+  // The time limit ends the program too when the signal does not reach it.
+  const work = hostToolsProcess(() => stubborn)(call(inputFile, { signal: controller.signal, timeoutMs: 6_000 })).catch((reason: unknown) => reason);
+  while (!existsSync(pidFile)) await new Promise((resolve) => setTimeout(resolve, 10));
+  const pid = Number(readFileSync(pidFile, 'utf8'));
+  const aborted = Date.now();
+  controller.abort();
+  const error = await work;
+  expect(error, 'the run ends as cancelled').toMatchObject({ code: 'ABORT_ERR' });
+  expect(Date.now() - aborted, 'the wait is the grace before the kill and little more').toBeLessThan(KILL_GRACE_MS + 2_000);
+  expect(() => process.kill(pid, 0), 'the program has ended when the run settles').toThrow();
+}, 15_000);
+
+it.each(['timeout', 'abort', 'output'])('ends a TERM-ignoring process before settling: %s', async kind => {
+  const { runUntilEnded } = await import('./summaryProcess');
+  const pidFile = join(root, `pid-${kind}`);
+  const program = standIn(`ignore-${kind}`, `trap '' TERM\necho $$ > '${pidFile}'\n${kind === 'output' ? "printf '%02048d' 0\nwhile :; do :; done" : 'while :; do :; done'}`);
+  const controller = new AbortController();
+  const ready = () => existsSync(pidFile) && readFileSync(pidFile, 'utf8') !== '';
+  // On a busy machine a short limit can end the program before it ignores TERM; it then starts again with a longer one.
+  let work!: Promise<unknown>;
+  for (let timeout = 100; !ready(); timeout *= 4) {
+    let settled = false;
+    work = runUntilEnded(program, [], { env: {}, maxBuffer: 1024, ...(kind === 'timeout' ? { timeout } : {}), signal: controller.signal }).catch(error => error);
+    void work.then(() => { settled = true; });
+    while (!ready() && !settled) await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  if (kind === 'abort') controller.abort();
+  const pid = Number(readFileSync(pidFile, 'utf8'));
+  let rescued = false;
+  const rescue = setTimeout(() => { rescued = true; try { process.kill(pid, 'SIGKILL'); } catch {} }, 4000);
+  const error = await work;
+  clearTimeout(rescue);
+  let alive = false;
+  try { process.kill(pid, 0); alive = true; process.kill(pid, 'SIGKILL'); } catch {}
+  expect(alive, 'the process ends without test cleanup').toBe(false);
+  expect(rescued, 'the process ends within its grace').toBe(false);
+  expect(() => process.kill(pid, 0), 'the started process has ended before settlement').toThrow();
+  expect(error, 'ending preserves its error form').toMatchObject(kind === 'abort' ? { code: 'ABORT_ERR' } : kind === 'output' ? { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' } : { killed: true });
+}, 30_000);
+
+it('closes inherited output streams at the grace limit', async () => {
+  const { runUntilEnded, KILL_GRACE_MS } = await import('./summaryProcess');
+  const program = standIn('held-output', 'sleep 3 &\nexit 0');
+  const start = Date.now();
+  await runUntilEnded(program, [], { env: {}, maxBuffer: 1024, timeout: 50 }).catch(() => undefined);
+  expect(Date.now() - start, 'open output cannot extend the grace').toBeLessThan(KILL_GRACE_MS + 800);
+  await new Promise(resolve => setTimeout(resolve, 1100));
+}, 6000);
+
+it('starts nothing for an aborted signal', async () => {
+  const { runUntilEnded } = await import('./summaryProcess');
+  const marker = join(root, 'pre-abort'); const executable = standIn('pre-aborted', `echo started > '${marker}'`);
+  const controller = new AbortController(); controller.abort();
+  await expect(runUntilEnded(executable, [], { env: {}, maxBuffer: 1024, signal: controller.signal }), 'abort keeps its code and output').rejects.toMatchObject({ code: 'ABORT_ERR', stdout: '', stderr: '' });
+  expect(existsSync(marker), 'no program starts').toBe(false);
+});
+it('keeps a TERM envelope and the timeout error after status zero', async () => {
+  const { runUntilEnded } = await import('./summaryProcess');
+  const executable = standIn('term-envelope', `trap 'printf envelope; exit 0' TERM\nwhile :; do :; done`);
+  const started = Date.now();
+  await expect(runUntilEnded(executable, [], { env: {}, maxBuffer: 1024, timeout: 100 }), 'timeout wins a clean exit and retains stdout').rejects.toMatchObject({ killed: true, stdout: 'envelope' });
+  expect(Date.now() - started, 'cooperative process ends before the kill grace').toBeLessThan(1500);
 });

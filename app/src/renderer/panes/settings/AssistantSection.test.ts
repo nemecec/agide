@@ -83,3 +83,34 @@ it('opens Activity while off and closes settings only on success', async () => {
   await act(async () => button('Activity').click());
   expect(rendered.container.textContent, 'layout refusal visible').toContain('Layout changed');
 });
+
+it('changes only the reader model', async () => {
+  const fake = installFakeApi({ assistant_state: view }); rendered = await render(createElement(AssistantSection));
+  await act(async () => document.querySelectorAll<HTMLButtonElement>('[data-testid=model]')[1]!.click());
+  expect(fake.invoke, 'reader model preserves the assistant model').toHaveBeenCalledWith('assistant_settings_set', { ...view.state.settings, readers: { ...view.state.settings.readers, model: 'opus' } });
+});
+it.each(['0', '1000', '-1', '1001', ''])('validates the daily estimate on blur: %s', async text => {
+  const fake = installFakeApi({ assistant_state: view }); rendered = await render(createElement(AssistantSection));
+  const input = document.querySelector<HTMLInputElement>('input[type=number]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => input.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+  if (text === '0' || text === '1000') expect(fake.invoke, 'valid estimate is sent with whole settings').toHaveBeenCalledWith('assistant_settings_set', { ...view.state.settings, readers: { ...view.state.settings.readers, dailyUsd: Number(text) } });
+  else {
+    expect(fake.invoke.mock.calls.filter(call => call[0] === 'assistant_settings_set'), 'invalid estimate sends nothing').toHaveLength(0);
+    expect(input.value, 'invalid estimate restores stored value').toBe(String(view.state.settings.readers.dailyUsd));
+  }
+});
+
+it('sends an estimate on Enter', async () => {
+  const fake = installFakeApi({ assistant_state: view }); rendered = await render(createElement(AssistantSection));
+  const input = document.querySelector<HTMLInputElement>('input[type=number]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '0.30');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' })));
+  expect(fake.invoke, 'Enter sends the parsed estimate and retains settings').toHaveBeenCalledWith('assistant_settings_set', { ...view.state.settings, readers: { ...view.state.settings.readers, dailyUsd: 0.3 } });
+});

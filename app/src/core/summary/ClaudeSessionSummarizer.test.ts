@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { IsolationError } from '../isolation/types';
 import { ClaudeSessionSummarizer, SummaryError, capReason } from './ClaudeSessionSummarizer';
-import type { SummaryCall, SummaryProcess } from './summaryProcess';
+import { KILL_GRACE_MS, type SummaryCall, type SummaryProcess } from './summaryProcess';
 import { SUMMARY_DAILY_CAP, SUMMARY_MAX_CHARS } from './types';
 
 let root: string;
@@ -258,6 +258,7 @@ describe('ClaudeSessionSummarizer', () => {
       expect((await reasonOf(new IsolationError('failed', 'the Claude CLI (claude) was not found', '/secret/path'))).message, 'the text of the refusal, not its detail').toBe('the Claude CLI (claude) was not found');
       expect((await reasonOf(Object.assign(new Error('boom /home/u/secret'), { code: 2 }))).message, 'the exit status only').toBe('The summary run ended with an error (exit status 2).');
       expect((await reasonOf(Object.assign(new Error('x'), { killed: true }))).message, 'a run that took too long').toBe('The summary run took too long and was stopped.');
+      expect((await reasonOf(Object.assign(new Error('x'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', killed: true }))).message, 'a run that wrote too much, which is killed too').toBe('The summary run wrote more output than the app reads and was stopped.');
       expect((await reasonOf(Object.assign(new Error('x'), { code: 'ABORT_ERR' }))).message, 'a cancelled run').toBe('The summary run was cancelled.');
       expect((await reasonOf(new Error('boom'))).message, 'any other failure').toBe('The summary run could not start.');
     });
@@ -298,6 +299,55 @@ describe('ClaudeSessionSummarizer', () => {
     await expect(running, 'the run is cancelled').rejects.toMatchObject({ code: 'failed', message: 'The summary run was cancelled.' });
     await expect(summarizer.summarize(request('s2')), 'no run starts after the dispose').rejects.toMatchObject({ code: 'failed' });
     expect(rec.calls, 'only the first run reached the process').toHaveLength(1);
+  });
+
+  describe('the promise of a dispose', () => {
+    /** What `promise` came to before the next turn of the event loop. */
+    const atOnce = (promise: Promise<void>): Promise<string> => Promise.race([promise.then(() => 'settled'), new Promise<string>((resolve) => setImmediate(resolve, 'waits'))]);
+
+    it('removes the prompt file at once and waits for a process that ends late, and a run that waits its turn never starts', async () => {
+      let end: () => void = () => undefined;
+      const rec = recorder((call) => new Promise((_resolve, reject) => (end = () => reject(Object.assign(new Error('aborted'), { code: 'ABORT_ERR', aborted: call.signal?.aborted })))));
+      const summarizer = make(rec.run);
+      const running = summarizer.summarize(request('a')).catch((error: unknown) => error);
+      const waiting = summarizer.summarize(request('b')).catch((error: unknown) => error);
+      await vi.waitFor(() => expect(rec.seen, 'the first run started').toHaveLength(1));
+      const disposed = summarizer.dispose();
+      expect(rec.calls[0]?.signal?.aborted, 'the process is told to stop at once').toBe(true);
+      expect(await atOnce(disposed), 'the process goes on, so the dispose does').toBe('waits');
+      expect(existsSync(rec.calls[0]!.inputFile), 'the prompt file is gone before the process ends').toBe(false);
+      end();
+      await disposed;
+      expect(existsSync(rec.seen[0]!.directory), 'nothing of the run is left when the dispose settles').toBe(false);
+      expect(await Promise.all([running, waiting]), 'both requests are cancelled').toMatchObject([{ code: 'failed', message: 'The summary run was cancelled.' }, { code: 'failed', message: 'The summary run was cancelled.' }]);
+      expect(rec.calls, 'the second run reached no process').toHaveLength(1);
+    });
+
+    it('gives up a process that outlives its kill, one second after the grace of the kill', async () => {
+      const rec = recorder(() => new Promise(() => undefined));
+      const summarizer = make(rec.run);
+      void summarizer.summarize(request()).catch(() => undefined);
+      await vi.waitFor(() => expect(rec.seen, 'the run started').toHaveLength(1));
+      vi.useFakeTimers();
+      try {
+        let settled = false;
+        void summarizer.dispose().then(() => (settled = true));
+        expect(existsSync(rec.seen[0]!.directory), 'the prompt file is gone at once').toBe(false);
+        await vi.advanceTimersByTimeAsync(KILL_GRACE_MS + 999);
+        expect(settled, 'the dispose waits for the process').toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled, 'the dispose waits no longer').toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('settles at once when no run goes on', async () => {
+      expect(await atOnce(make(recorder().run).dispose()), 'no run ever started').toBe('settled');
+      const summarizer = make(recorder().run);
+      await summarizer.summarize(request());
+      expect(await atOnce(summarizer.dispose()), 'the last run has ended').toBe('settled');
+    });
   });
 
   it('passes the timeout of the run on', async () => {

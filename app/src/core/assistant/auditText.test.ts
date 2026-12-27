@@ -56,3 +56,14 @@ it('summarizes message addresses without carrying message text', () => {
   }
   expect(callSummary('message_send', { to: null }, { get: () => undefined }), 'malformed address fixed summary').toEqual({ activity: 'Send a message to an unknown address', handover: 'send a message to an unknown address' });
 });
+
+it('summarises reader questions and suggestions without phrases or unchecked fields', () => {
+  const tree = { get: () => undefined };
+  const runId = `read_${'12345678-1234-1234-1234-123456789abc'}`;
+  expect(callSummary('reader_start', { question: 'triage', source: { kind: 'pull-request', ref: 'https://github.com/sample/repo/pull/1' } }, tree), 'parsed pull request').toEqual({ activity: 'Start a reader (triage) for the pull request sample/repo#1', handover: 'start a reader, triage, pull-request' });
+  const located = callSummary('reader_start', { question: 'locate', phrase: 'untrusted-phrase' }, tree);
+  expect(JSON.stringify(located), 'phrase withheld').not.toContain('untrusted-phrase');
+  expect(callSummary('assistant_suggestion_apply', { runId, use: ['newFolderTitle', 'launch', 'untrusted-field'] }, tree), 'safe suggestion fields').toEqual({ activity: `Propose what the reader ${runId} suggests: newFolderTitle, launch`, handover: `propose what the reader ${runId} suggests: newFolderTitle, launch` });
+  expect(callSummary('assistant_suggestion_apply', { runId: 'read_invented', use: [] }, tree).activity, 'invented prefixed id').toContain('an unknown id');
+  expect(callSummary('janitor_rule_propose', { subject: 'ended-session', folderId: null, afterDays: 7 }, tree), 'profile cleanup rule').toEqual({ activity: 'Propose the cleanup rule ended-session for the whole profile, after 7 days', handover: 'propose the cleanup rule ended-session for the whole profile, after 7 days' });
+});

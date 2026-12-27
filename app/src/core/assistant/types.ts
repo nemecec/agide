@@ -235,9 +235,21 @@ export type LaunchResult =
 export type AssistantLaunchInput = z.output<typeof assistantLaunchInputSchema>['launch'];
 
 /** Starts a task or a swarm for the assistant. It asks for no card approval; the handler of `assistant_launch` does. */
-export type AssistantLaunch = (launch: AssistantLaunchInput, caller: AssistantCaller) => Promise<LaunchResult>;
+export type AssistantLaunch = (launch: AssistantLaunchInput, caller: AssistantCaller, unchanged?: () => boolean) => Promise<LaunchResult>;
 
 /** `external` for a title that came from a reader; the default is `assistant`. */
 export type ApplyOrganise = (ops: readonly OrganiseOp[], caller: AssistantCaller, titleSource?: 'assistant' | 'external') => OrganiseResult;
 
 export const NOT_OFFERED_TEXT = 'Not offered yet: checks of Claude in a terminal are open.';
+
+export interface AssistantHandle {
+  /** The present assistant session and its stored mode; undefined while none runs. */
+  present(): { readonly caller: AssistantCaller; readonly mode: PermissionMode } | undefined;
+  readonly launch: AssistantLaunch;
+  readonly organise: ApplyOrganise;
+  takesFolder(folderId: NodeId): boolean;         // false for a folder in which create_folder is refused (section 3.5)
+  folderPath(folderId: NodeId | null): string;    // the path on a launch card (section 3.4), without a relative time; 'a removed folder' for an unknown id
+  knownRef(ref: string): KnownRef;                // the rule of known references (section 3.3)
+  readerSettings(): AssistantSettings['readers'];
+  launchDenied(): boolean;
+}

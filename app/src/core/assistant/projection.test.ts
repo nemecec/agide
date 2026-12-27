@@ -263,3 +263,11 @@ describe('inbox projection', () => {
     expect(inboxSummary([]), 'empty input').toEqual({ open: [], appItems: [], otherItems: [] });
   });
 });
+
+it('projects only app authored proposal links with valid ids', () => {
+  const proposalId = `prop_${'12345678-1234-1234-1234-123456789abc'}`;
+  const app = item({ origin: 'assistant:suggestion', payload: { proposalId } });
+  expect(APP_LINE_TEMPLATES['assistant:suggestion']?.(app), 'app proposal link').toBe(`Card of the proposal ${proposalId}; proposal_result gives its state`);
+  expect(APP_LINE_TEMPLATES['assistant:suggestion']?.({ ...app, textAuthor: 'agent' }), 'agent cannot name a proposal').toBeUndefined();
+  expect(APP_LINE_TEMPLATES['assistant:suggestion']?.({ ...app, payload: { proposalId: 'prop_invented' } }), 'invented proposal id').toBeUndefined();
+});

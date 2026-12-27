@@ -50,15 +50,16 @@ let own: Side;
 let foreign: Side;
 let make: Make;
 let worker: { session: string; folder: string };
-let assistantFolder: string;
-let assistant: string;
-let formerAssistant: string;
+let assistant: { session: string; folder: string };
+/** The things of the Assistant folder, which is sealed: the folder, the session of the assistant and its leaf. */
+let sealed: Partial<Record<IdKind, string>>;
+let formerAssistant: { session: string; leaf: string };
 /** The answers of the tools that list or search while the foreign folder is empty, and once it is full. */
 const empty = new Map<string, string>();
 const full = new Map<string, string>();
 
 const callers = {
-  assistant: () => ({ session: assistant, folder: assistantFolder, toolSet: 'assistant' }) as const,
+  assistant: () => ({ ...assistant, toolSet: 'assistant' }) as const,
   session: () => ({ session: own.session, folder: own.folder, toolSet: 'default' }) as const,
   reviewer: () => ({ session: 'a-reviewer', folder: own.folder, toolSet: 'reviewer' }) as const,
   worker: () => ({ ...worker, toolSet: 'worker' }) as const,
@@ -101,6 +102,7 @@ const OTHER_KIND: Partial<Record<IdKind, 'sessionLeaf' | 'folder'>> = { folder: 
 const allIdFields = Object.entries(TOOLS).flatMap(([tool, row]) => Object.entries(row.ids ?? {}).map(([field, id]): [string, string, IdField] => [tool, field, id]));
 const idFields = allIdFields.filter(([tool]) => TOOLS[tool]!.as !== 'assistant');
 const assistantIdFields = allIdFields.filter(([tool]) => TOOLS[tool]!.as === 'assistant');
+const SEALED_KINDS: readonly IdKind[] = ['folder', 'session', 'sessionLeaf', 'noteLeaf', 'tabLeaf'];
 /** Tools that list or search, also when they take a folder. */
 const READERS = ['ui_list_tree', 'surfaces_list', 'blocks_list', 'layout_get', 'theme_list', 'session_list', 'inbox_list', 'task_list', 'reminder_list', 'browser_tabs_context_mcp', 'swarm_list', 'review_list', 'message_peers', 'note_search', 'note_list', 'note_backlinks', 'mount_list'];
 
@@ -115,16 +117,26 @@ beforeAll(async () => {
   const ownFolder = await world.folder(OWN, above);
   const foreignFolder = await world.folder(FOREIGN, above);
   own = await world.fill(OWN, ownFolder);
-  assistantFolder = await world.folder({ prefix: NEUTRAL, word: 'Assistant' });
-  const assistantSession = async (): Promise<string> => (await world.session(assistantFolder, 'an assistant', join(world.dir, 'assistant-work'))).sessionId;
+  const assistantFolder = await world.folder({ prefix: NEUTRAL, word: 'Assistant' });
+  const assistantSession = async () => {
+    const { sessionId: session, leafId: leaf } = await world.session(assistantFolder, 'Assistant', join(world.dir, 'assistant-work'));
+    world.services.assistant.registry.begin(session, assistantFolder);
+    return { session, leaf };
+  };
   formerAssistant = await assistantSession();
-  assistant = await assistantSession();
-  for (const id of [formerAssistant, assistant]) world.services.assistant.registry.begin(id, assistantFolder);
+  const { session: sessionId, leaf: leafId } = await assistantSession();
+  assistant = { session: sessionId, folder: assistantFolder };
+  world.services.tree.seal(assistantFolder, 'assistant');
+  sealed = { folder: assistantFolder, session: sessionId, sessionLeaf: leafId, noteLeaf: leafId, tabLeaf: leafId };
 
   const agent = { kind: 'mcp', sessionId: own.session, folderId: own.folder } as const;
   const idFrom = async (id: string, input: object, key: string): Promise<string> => (await world.as<Record<string, string>>(agent, id, input))[key] as string;
   let made = 0;
+  let proposal: Promise<string> | undefined;
+  const suggest = async (): Promise<string> =>
+    (await world.as<{ proposalId: string }>({ kind: 'mcp', toolSet: 'assistant', sessionId, folderId: assistantFolder }, 'assistant_suggestion_apply', { runId: own.run, use: ['newFolderTitle'] })).proposalId;
   make = {
+    proposal: () => (proposal ??= suggest()),
     leaf: () => idFrom('ui_create_leaf', { title: 'a leaf', surfaceType: 'browser-tab', surfaceId: `none-${++made}` }, 'id'),
     task: () => idFrom('task_create', { title: 'a task' }, 'id'),
     reminder: () => idFrom('reminder_create', { title: 'a reminder', dtstart: '2099-01-01T11:00' }, 'id'),
@@ -249,19 +261,56 @@ describe('a folder of another folder for a leaf, or a leaf for a folder', () => 
 describe('the assistant', () => {
   /** The code of a refused call, or the one in the result of a launch or a batch. */
   const codeOf = (answer: ToolAnswer): string => (answer.code === 'ok' ? ((JSON.parse(answer.raw) as { value: { code?: string } }).value.code ?? 'ok') : answer.code);
+  /** Calls the tool; a reader goes on after the answer of its start, so the call waits for the end of the run, which finds no program. */
+  async function callToTheEnd(tool: string, input: object): Promise<ToolAnswer> {
+    const answer = await call(tool, input);
+    if (tool === 'reader_start' && answer.code === 'ok') {
+      const { runId } = (JSON.parse(answer.raw) as { value: { runId: string } }).value;
+      expect((await world.services.readers.result(runId, 10, undefined)).state, 'the run ends without an answer of a model').toBe('failed');
+    }
+    return answer;
+  }
 
-  it.each(assistantIdFields)('names a node of any folder in %s, field %s, and nothing of that folder changes while the user has to decide', async (tool, field, id) => {
-    const input = await TOOLS[tool]!.input(own, make);
+  it.each(assistantIdFields)('names a thing of any folder in %s, field %s, and nothing of that folder changes while the user has to decide', async (tool, field, id) => {
+    const input = await (id.input ?? TOOLS[tool]!.input)(own, make);
     const state = world.stateOf(foreign);
     try {
-      const answer = await call(tool, withField(input, field, foreign[id.kind]));
+      const answer = await callToTheEnd(tool, withField(input, field, foreign[id.kind]));
       expect(codeOf(answer), `the answer: ${answer.raw}`).toBe(id.foreign);
+      if (tool !== 'assistant_tree') expect(answer.raw, 'an answer without a title or a text of the folder').not.toContain(FOREIGN.word);
       expect(world.stateOf(foreign), 'the other folder').toEqual(state);
       const other = await call(tool, withField(input, field, unknownId(id.kind)));
       expect(codeOf(other), `the answer to an unknown id: ${other.raw}`).toBe(id.unknown);
     } finally {
       await world.as(ui, 'ui_focus_node', { nodeId: own.sessionLeaf });
     }
+  });
+
+  it.each(assistantIdFields.filter(([, , id]) => SEALED_KINDS.includes(id.kind)))('names a thing of its own sealed folder in %s, field %s, and nothing there changes', async (tool, field, id) => {
+    const input = await (id.input ?? TOOLS[tool]!.input)(own, make);
+    const { tree, sessions } = world.services;
+    const state = () => ({ nodes: tree.list().filter((node) => tree.isWithin(node.id, assistant.folder)), session: sessions.get(assistant.session) });
+    const before = state();
+    expect(before.nodes.map((node) => node.id), 'the sealed folder holds the leaves of the assistant').toEqual([sealed.folder, formerAssistant.leaf, sealed.sessionLeaf]);
+    try {
+      const answer = await callToTheEnd(tool, withField(input, field, sealed[id.kind]));
+      expect(codeOf(answer), `the answer: ${answer.raw}`).toBe(id.sealed);
+      expect(state(), 'the sealed folder').toEqual(before);
+    } finally {
+      await world.as(ui, 'ui_focus_node', { nodeId: own.sessionLeaf });
+    }
+  });
+
+  it.each(['folder', 'sessionLeaf'] as const)('cannot let a reader look for a phrase in its sealed folder: %s', async (kind) => {
+    const locate = (candidates: string[]) => callToTheEnd('reader_start', { question: 'locate', phrase: 'the note about the build', candidates });
+    const answer = await locate([own.noteLeaf, sealed[kind]!]);
+    expect(answer.code, `the answer: ${answer.raw}`).toBe('invalid_input');
+    expect((await locate([own.noteLeaf, foreign.noteLeaf])).code, 'nodes of other folders').toBe('ok');
+  });
+
+  it('reads which fields a reader filled in, and none of its words', async () => {
+    const { value } = JSON.parse((await call('reader_result', { runId: foreign.run })).raw) as { value: { answer: object } };
+    expect(value.answer, 'the answer of the reader').toEqual({ question: 'triage', work: 'review', urgency: 'normal', placement: foreign.folder, launch: 'none', hasNewFolderTitle: true, hasTaskTitle: true, confidence: 'high' });
   });
 
   it('is told that a leaf is no folder to list', async () => {
@@ -322,7 +371,7 @@ describe('a message of the assistant, which reaches the sessions of every folder
 
   it.each<[string, string, IdKind, () => string, string]>([
     ['to.session', 'a reviewer', 'session', () => reviewers.session, 'out_of_scope'],
-    ['to.session', 'a former assistant session', 'session', () => formerAssistant, 'out_of_scope'],
+    ['to.session', 'a former assistant session', 'session', () => formerAssistant.session, 'out_of_scope'],
     ['to.swarm', 'a swarm of reviewers', 'swarm', () => reviewers.swarm, 'out_of_scope'],
     ['to.replyTo', 'a message to another session', 'message', () => foreign.message, 'not_found'],
   ])('is refused in %s for %s as for an id that nothing has, and is not stored', async (field, _what, kind, idOf, code) => {

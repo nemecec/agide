@@ -77,7 +77,7 @@ export function init(ctx: ModuleContext, deps: QuickbarModuleDeps): ModuleHandle
     service: resolver,
     dispose: () => {
       unregister();
-      resolver.dispose();
+      return resolver.dispose();
     },
   };
 }

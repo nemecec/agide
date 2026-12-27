@@ -9,6 +9,8 @@ import { plainText } from '../review/plainText';
 import { appLineOf, isLaunch } from './appLine';
 import { CardFacts } from './CardFacts';
 import { AccessRequestActions } from './AccessRequestActions';
+import { ProposalCardActions } from './ProposalCardActions';
+import { useProposal } from './useProposal';
 import { AskCardActions } from './AskCardActions';
 import { HookApprovalActions } from './HookApprovalActions';
 import { ItemCardExtras } from './ItemCardExtras';
@@ -37,7 +39,12 @@ const act = (id: string, input: Record<string, unknown>): void => void api().inv
  * The detail card of one item: kind, message and where it comes from, the long description that expands in place,
  * the raw payload of an approval, and the actions. Every string from an agent renders as a text node.
  */
-export function ItemCard({ item, canPeek, peeking, onPeek }: { item: ItemRow; canPeek: boolean; peeking: boolean; onPeek: () => void }) {
+export function ItemCard({ item, canPeek, peeking, onPeek, onLoading }: { item: ItemRow; canPeek: boolean; peeking: boolean; onPeek: () => void; onLoading?: (loading: boolean) => void }) {
+  const proposalCard = useProposal(item);
+  const proposal = proposalCard.proposalId;
+  // The actions of a proposal come with its record or with the reason why it cannot be read.
+  const loading = proposal !== undefined && proposalCard.record === undefined && proposalCard.failure === undefined;
+  useEffect(() => onLoading?.(loading), [loading, onLoading]);
   const [context, setContext] = useState<ItemContextInfo>({});
   const [expanded, setExpanded] = useState(false);
 
@@ -59,10 +66,10 @@ export function ItemCard({ item, canPeek, peeking, onPeek }: { item: ItemRow; ca
     return () => clearTimeout(timer);
   }, [item.id, item.state, item.updatedAt]);
 
-  const details = item.details;
+  const details = proposal === undefined ? item.details : undefined;
   const structured = details !== undefined && isStructuredText(details);
   const long = details !== undefined && (details.length > COLLAPSED_CHARS || details.split('\n').length > 4);
-  const raw = item.kind === 'approval' ? payloadText(item.payload) : undefined;
+  const raw = proposal === undefined && item.kind === 'approval' ? payloadText(item.payload) : undefined;
   const snooze = (until: Date) => act('inbox_snooze', { itemId: item.id, until: until.toISOString() });
   const snoozes: MenuEntry[] = [
     { label: '10 minutes', run: () => snooze(new Date(Date.now() + 10 * 60_000)) },
@@ -92,14 +99,14 @@ export function ItemCard({ item, canPeek, peeking, onPeek }: { item: ItemRow; ca
           {item.occurrences > 1 && <span className="inbox-muted"> repeated {item.occurrences} times</span>}
           {item.folderRemoved && <span className="inbox-muted"> its folder was removed</span>}
         </p>
-        <h2 data-testid="inbox-message">{item.message}</h2>
+        <h2 data-testid="inbox-message">{proposal === undefined ? item.message : plainText(proposalCard.record?.preview.line ?? 'Proposal')}</h2>
         <p className="inbox-card-meta">
           {where !== '' && <span>{where}</span>}
           <time dateTime={item.updatedAt}>{ageOf(item.updatedAt)}</time>
         </p>
       </header>
 
-      {!launch && <dl className="inbox-card-context" data-testid="inbox-card-context">
+      {proposal === undefined && !launch && <dl className="inbox-card-context" data-testid="inbox-card-context">
         <dt>Folder</dt>
         <dd>
           <strong data-testid="inbox-project-name">{context.project?.name ?? 'No project'}</strong>
@@ -133,7 +140,7 @@ export function ItemCard({ item, canPeek, peeking, onPeek }: { item: ItemRow; ca
             </pre>
           </Disclosure>
         )}
-        {needsAnswer(item) && typeof browserApprovalId !== 'string' && item.origin !== SWARM_APPROVAL_ORIGIN && !accessRequest && !heldApproval && (
+        {proposal === undefined && needsAnswer(item) && typeof browserApprovalId !== 'string' && item.origin !== SWARM_APPROVAL_ORIGIN && !accessRequest && !heldApproval && (
           <Notice tone="warning" role="status" data-testid="inbox-answer-note">
             {launch ? 'This card cannot answer the request, and an answer in the terminal starts nothing. Deny the dialog there and ask the assistant again.' : 'The session is waiting for your answer. Allow or deny it in the session; this card cannot answer for it.'}
           </Notice>
@@ -148,10 +155,13 @@ export function ItemCard({ item, canPeek, peeking, onPeek }: { item: ItemRow; ca
         {item.snoozedUntil !== undefined && <Hint>Snoozed until {new Date(item.snoozedUntil).toLocaleString()}</Hint>}
       </div>
 
-      <footer className="inbox-actions" data-testid="inbox-actions">
+      <footer className="inbox-actions" data-testid="inbox-actions" aria-busy={loading || undefined}>
         <AskCardActions item={item} />
         {item.state === 'done' ? (
-          <Button onClick={() => act('inbox_reopen', { itemId: item.id })}>Reopen</Button>
+          <>
+            <ProposalCardActions proposal={proposalCard} />
+            <Button onClick={() => act('inbox_reopen', { itemId: item.id })}>Reopen</Button>
+          </>
         ) : (
           <>
             {typeof browserApprovalId === 'string' && (
@@ -169,7 +179,8 @@ export function ItemCard({ item, canPeek, peeking, onPeek }: { item: ItemRow; ca
             <HookApprovalActions item={item} />
             <TerminalDialogReminder item={item} />
             <AccessRequestActions item={item} />
-            {needsAnswer(item) && !launch && item.linkNodeId !== undefined && typeof browserApprovalId !== 'string' && item.origin !== SWARM_APPROVAL_ORIGIN && !accessRequest && (
+            <ProposalCardActions proposal={proposalCard} />
+            {proposal === undefined && needsAnswer(item) && !launch && item.linkNodeId !== undefined && typeof browserApprovalId !== 'string' && item.origin !== SWARM_APPROVAL_ORIGIN && !accessRequest && (
               <Button {...(heldApproval ? {} : { variant: 'primary' as const })} onClick={openSession} data-testid="inbox-answer-in-session">
                 Open session to answer
               </Button>
@@ -189,7 +200,9 @@ export function ItemCard({ item, canPeek, peeking, onPeek }: { item: ItemRow; ca
                 onClick={() => act('inbox_resolve', { itemId: item.id, resolution: 'dismissed' })}
                 data-testid="inbox-done"
                 title={
-                  item.kind !== 'approval'
+                  proposal !== undefined
+                    ? proposalCard.record?.state === 'pending' ? 'Rejects this proposal and closes the card' : 'Closes this card'
+                    : item.kind !== 'approval'
                     ? undefined
                     : accessRequest
                       ? accessDismissTitle(item.payload)
@@ -199,7 +212,7 @@ export function ItemCard({ item, canPeek, peeking, onPeek }: { item: ItemRow; ca
                         : 'Hides this item. The request stays open in its session.'
                 }
               >
-                {item.kind === 'approval' ? (accessRequest ? 'Dismiss and deny' : 'Dismiss without answering') : item.origin === SETUP_ORIGIN ? 'Dismiss' : 'Done'}
+                {proposal !== undefined ? (proposalCard.record?.state === 'pending' ? 'Dismiss and reject' : 'Dismiss') : item.kind === 'approval' ? (accessRequest ? 'Dismiss and deny' : 'Dismiss without answering') : item.origin === SETUP_ORIGIN ? 'Dismiss' : 'Done'}
               </Button>
             )}
             <Menu align="start" entries={snoozes} trigger={<Button chevron>Snooze</Button>} />

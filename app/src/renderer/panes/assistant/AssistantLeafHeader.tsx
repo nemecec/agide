@@ -3,7 +3,7 @@ import { api } from '../../api';
 import { openDialog } from '../../dialogs/dialogStore';
 import { Banner } from '../../ui/Banner';
 import { Button } from '../../ui/Button';
-import { NOT_OFFERED_TEXT } from './assistantText';
+import { NOT_OFFERED_TEXT, PASTE_WARNING } from './assistantText';
 import { AssistantProblem } from './AssistantProblem';
 import { OpenLaunchBanner } from './OpenLaunchBanner';
 import { useAssistant } from './assistantStore';
@@ -28,7 +28,7 @@ export function AssistantLeafHeader({ sessionId, nodeId }: { sessionId: string; 
       ) : kind === 'off' ? (
         <Banner tone="info" message="The assistant is off." actions={<Button size="sm" onClick={() => openDialog({ kind: 'settings' })}>Profile settings…</Button>} />
       ) : kind === 'starting' || kind === 'ready' ? (
-        <Banner tone="info" message="Paste nothing you did not write" />
+        <Banner tone="info" message={PASTE_WARNING} />
       ) : <AssistantProblem view={view} focusLeaf />}
       {view.offered && kind !== 'former' && kind !== 'off' && <OpenLaunchBanner sessionId={sessionId} />}
     </div>

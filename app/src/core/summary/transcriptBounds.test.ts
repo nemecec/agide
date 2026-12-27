@@ -75,3 +75,16 @@ it('stops when the input is full', () => {
     expect(parse.mock.calls.length, 'older lines than the input holds are not parsed').toBeLessThan(40);
   } finally { parse.mockRestore(); }
 });
+
+it('says that a transcript is cut when the scan ends at its limit before the start of the file', () => {
+  const path = join(root, 'scan-limit.jsonl');
+  const ending = [entry('user', 'CURRENT TASK'), entry('assistant', 'LATEST')];
+  writeFileSync(path, [entry('assistant', 'EARLY ANSWER'), ...Array.from({ length: 60_000 }, () => '{}'), ...ending].join('\n'));
+  const cut = readSummaryInput(path);
+  expect(cut.text, 'the early answer is out of reach').not.toContain('EARLY ANSWER');
+  expect(cut.cut, 'what the scan did not reach is left out').toBe(true);
+  writeFileSync(path, [entry('assistant', 'EARLY ANSWER'), ...Array.from({ length: 100 }, () => '{}'), ...ending].join('\n'));
+  const whole = readSummaryInput(path);
+  expect(whole.text, 'the early answer is in reach').toContain('EARLY ANSWER');
+  expect(whole.cut, 'lines without text leave nothing out').toBe(false);
+});

@@ -201,7 +201,7 @@ export async function taintRig() {
   registerAssistantCommands(commands, createAssistantHandlers({ launch: (launch, caller, rawInput) => launcher.fromCard(launch, caller, rawInput), organise: organiser.apply, ask: async () => ({ sent: false, reason: 'Off' }), focus: () => {}, audit: { list: input => audit.list(input), undo: id => organiser.undo(id) }, registry, tree, lifecycle, preferences: trusted, reads }));
   commands.setAssistantCalls(assistantCalls({ registry, tree, audit, log: (_command, error) => { errors.push(error); } }));
   const assistantCaller = { kind: 'mcp', sessionId: 'assistant-session', folderId: assistantFolder.id, toolSet: 'assistant' } as const;
-  const handover = () => buildHandover({ activity: audit.handoverRows(), folderId: assistantFolder.id, preferences: trusted.answer(preferences.id) });
+  const handover = () => buildHandover({ proposals: [], rules: [], activity: audit.handoverRows(), folderId: assistantFolder.id, preferences: trusted.answer(preferences.id) });
   return { audit, organiser, launcher, startResult, messages, world, prior, as, failures, registry, trusted, noticeTexts, errors, lifecycle, reads, assistantCaller, handover, db, tree, inbox, sqlInbox, tasks, starts, sessions, commands, files, notes, broker, access, starter, directories, facts, channels, labels, tabUrls, agent, folder, taskFolders, assistantFolder, assistantLeaf, preferences, sealed, dueTask, call,
     dispose() { views.dispose(); messages.dispose(); access.dispose(); broker.dispose(); notes.dispose(); inbox.dispose(); sqlInbox.dispose(); db.close(); rmSync(dir, { recursive: true, force: true }); } };
 }

@@ -32,6 +32,7 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `assistant_settings_get` | bound | no | exempt: Only the user sets the assistant's model and budgets. |
 | `assistant_settings_set` | bound | no | exempt: Only the user sets the assistant's model and budgets. |
 | `assistant_state` | bound | no | exempt: The assistant's switch and state are the user's. |
+| `assistant_suggestion_apply` | none | assistant set only | ok |
 | `assistant_tree` | none | assistant set only | ok |
 | `blocks_list` | none | yes | ok |
 | `browser_access_log` | none | no | ok |
@@ -176,11 +177,16 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `profile_list` | none | no | ok |
 | `profile_open` | menu app | no | exempt: Agents do not manage profiles: 0017 allows no action across profiles. |
 | `profile_set_git` | none | no | ok |
+| `proposal_decide` | bound | no | exempt: Only the user decides a proposal. |
+| `proposal_list` | bound | no | exempt: Only the user decides a proposal. |
+| `proposal_result` | none | assistant set only | ok |
 | `quickbar_cancel` | bound | no | exempt: It stops the user's own run. |
 | `quickbar_open` | key CmdOrCtrl+T | no | exempt: It changes the user's screen. |
 | `quickbar_resolve` | bound | no | exempt: It sends the user's typed text to a model run on the user's subscription; agents call the commands themselves. |
 | `quickbar_settings_get` | bound | no | exempt: The settings of the user. |
 | `quickbar_settings_set` | bound | no | exempt: Only the user decides whether typed text goes to a model. |
+| `reader_result` | none | assistant set only | ok |
+| `reader_start` | none | assistant set only | ok |
 | `reminder_create` | bound | yes | ok |
 | `reminder_delete` | bound | yes | ok |
 | `reminder_list` | bound | yes | ok |

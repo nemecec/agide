@@ -137,8 +137,8 @@ export async function init(
     registerInboxCommands(ctx.commands, { inbox, tree, context, views, ...(deps.postRate === undefined ? {} : { rate: deps.postRate }) }),
     registerTaskCommands(ctx.commands, { tasks, tree, events: ctx.events, onScheduleChanged: () => scheduler.tick() }),
     registerViewCommands(ctx.commands, createViewHandlers({ db: ctx.db, events: ctx.events, inbox, tree, sessions, tracker: views })),
-    registerSummaryCommands(ctx.commands, createSummaryHandlers({ db: ctx.db, events: ctx.events, inbox, tree, sessions, profile })),
   ];
+  const endSummaries = registerSummaryCommands(ctx.commands, createSummaryHandlers({ db: ctx.db, events: ctx.events, inbox, tree, sessions, profile }));
 
   ctx.events.emit({ type: 'inbox.unread_changed', count: inbox.unreadCount() });
   scheduler.start();
@@ -159,13 +159,16 @@ export async function init(
         if (appLine === line) appLine = undefined;
       };
     },
-    dispose: () => {
+    dispose: async () => {
       offResume?.();
       stopRetention();
       scheduler.stop();
       views.dispose();
+      const summariesEnded = endSummaries();
       for (const off of [...unregister, ...unsubscribers]) off();
       inbox.dispose();
+      // The app exits after the disposal, and only the app kills a CLI that ignores the stop signal and removes what it writes until then.
+      await summariesEnded;
     },
   };
 }

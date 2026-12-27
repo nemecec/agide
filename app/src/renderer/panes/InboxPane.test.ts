@@ -312,6 +312,138 @@ describe('InboxPane', () => {
       expect(document.activeElement?.closest('[data-testid="inbox-actions"]'), 'focus is in the actions of the card').not.toBeNull();
     });
 
+    describe('on the row of a proposal whose record is on its way', () => {
+      const proposalId = `prop_${crypto.randomUUID()}`;
+      const record = {
+        proposalId, kind: 'suggestion', origin: 'assistant', state: 'pending', revision: 'a'.repeat(64), createdAt: NOW,
+        payload: { runId: 'run', readFrom: 'tab', parentId: null, newFolderTitle: 'Reader title' },
+        preview: { line: 'Make a folder at the top level', facts: [], quotes: [] },
+      };
+      const proposal = (extra: Partial<ItemRow> = {}) => item('p', { kind: 'approval', source: 'app', textAuthor: 'app', origin: 'assistant:suggestion', payload: { proposalId }, ...extra });
+      const card = (testId: string) => root().querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+      const enter = (row: HTMLElement) =>
+        act(async () => {
+          row.focus();
+          row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        });
+
+      /** Presses Enter on the proposal and answers with the function that lets `proposal_list` answer. */
+      async function enterProposal(others: ItemRow[] = []): Promise<{ row: HTMLElement; answer: (value: unknown) => Promise<void> }> {
+        await mount([proposal(), ...others]);
+        let resolve: (value: unknown) => void = () => undefined;
+        const answers = new Promise((done) => (resolve = done));
+        fake.respond('proposal_list', () => answers);
+        const row = rows().find((candidate) => candidate.dataset['itemId'] === 'p') as HTMLElement;
+        await enter(row);
+        expect(card('inbox-card')?.dataset['itemId'], 'the card of the proposal shows').toBe('p');
+        return { row, answer: (value) => act(async () => resolve(value)) };
+      }
+
+      it('keeps the focus on the row until the record is there, and then moves it to the first action of the proposal', async () => {
+        const { row, answer } = await enterProposal();
+        expect(card('inbox-actions')?.getAttribute('aria-busy'), 'the actions are marked as loading').toBe('true');
+        expect(card('inbox-done')?.textContent, 'the dismiss button is there before the record').toBe('Dismiss');
+        expect(document.activeElement, 'the focus does not wait on a button that turns into a rejection').toBe(row);
+        await answer([record]);
+        expect(card('inbox-actions')?.hasAttribute('aria-busy'), 'the loading ended').toBe(false);
+        expect(card('inbox-done')?.textContent, 'the dismiss button rejects').toBe('Dismiss and reject');
+        expect(document.activeElement, 'the first action of the proposal has the focus').toBe(card('proposal-approve'));
+      });
+
+      it('moves the focus to "Try again" when the record cannot be read', async () => {
+        const { answer } = await enterProposal();
+        await answer({ ok: false, error: { code: 'failed', message: 'No proposal.' } });
+        expect(document.activeElement?.textContent, 'the first action of the card without a record').toBe('Try again');
+      });
+
+      it('leaves the focus where the user put it while the record loaded', async () => {
+        const { answer } = await enterProposal();
+        const tab = card('inbox-filter-done')!;
+        await act(async () => tab.focus());
+        await answer([record]);
+        expect(card('proposal-approve'), 'the actions of the proposal show').not.toBeNull();
+        expect(document.activeElement, 'the focus stays on the element that the user reached').toBe(tab);
+      });
+
+      it('leaves the focus alone after a click on a place that takes none', async () => {
+        const { answer } = await enterProposal();
+        await act(async () => (document.activeElement as HTMLElement).blur());
+        await answer([record]);
+        expect(document.activeElement, 'no element of the card takes the focus').toBe(document.body);
+      });
+
+      it.each([
+        ['another element', () => card('inbox-filter-done')!.focus()],
+        ['a place that takes none', () => (document.activeElement as HTMLElement).blur()],
+      ])('gives up the wish when the focus goes to %s and comes back to the row', async (_where, leave) => {
+        const { row, answer } = await enterProposal();
+        await act(async () => leave());
+        expect(document.activeElement, 'the focus left the row').not.toBe(row);
+        await act(async () => row.focus());
+        await answer([record]);
+        expect(card('proposal-approve'), 'the actions of the proposal show').not.toBeNull();
+        expect(document.activeElement, 'the earlier Enter does not move the focus into the card').toBe(row);
+      });
+
+      it('keeps the wish while the window is in the background', async () => {
+        const { row, answer } = await enterProposal();
+        await act(async () => void row.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+        expect(document.activeElement, 'the document keeps the focus on the row').toBe(row);
+        await answer([record]);
+        expect(document.activeElement, 'the first action of the proposal has the focus').toBe(card('proposal-approve'));
+      });
+
+      it('gives up the wish when another item is selected, also after the user comes back', async () => {
+        const { row, answer } = await enterProposal([item('b')]);
+        await act(async () => rows().find((candidate) => candidate.dataset['itemId'] === 'b')?.click());
+        expect(card('inbox-card')?.dataset['itemId'], 'the other card shows').toBe('b');
+        expect(document.activeElement, 'the card of the other item does not take the focus').toBe(row);
+        await act(async () => row.click());
+        await answer([record]);
+        expect(card('proposal-approve'), 'the proposal shows again').not.toBeNull();
+        expect(document.activeElement, 'the earlier Enter does not move the focus into the card').toBe(row);
+      });
+
+      describe('that the list draws anew in another group', () => {
+        /** The row of the proposal leaves the document and its focus goes to the body, with the event that a browser can send for it. */
+        async function enterAndRedraw(): Promise<(value: unknown) => Promise<void>> {
+          const { row, answer } = await enterProposal([item('b', { projectName: 'Alpha' })]);
+          vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+          const moved = proposal({ projectName: 'Beta' });
+          fake.respond('inbox_list', { items: [moved, item('b', { projectName: 'Alpha' })], unread: 0 });
+          await act(async () => {
+            fake.emit({ type: 'inbox.item_changed', item: moved, change: 'updated' });
+            await vi.advanceTimersByTimeAsync(100);
+          });
+          await act(async () => void document.body.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+          expect([row.isConnected, document.activeElement === document.body], 'the list draws a new row, and the focus is on the body').toEqual([false, true]);
+          return answer;
+        }
+
+        it('moves the focus into the card once the record is there', async () => {
+          await (await enterAndRedraw())([record]);
+          expect(document.activeElement, 'the first action of the proposal has the focus').toBe(card('proposal-approve'));
+        });
+
+        it('leaves the focus where the user put it after that', async () => {
+          const answer = await enterAndRedraw();
+          const tab = card('inbox-filter-done')!;
+          await act(async () => tab.focus());
+          await answer([record]);
+          expect(card('proposal-approve'), 'the actions of the proposal show').not.toBeNull();
+          expect(document.activeElement, 'the focus stays on the element that the user reached').toBe(tab);
+        });
+      });
+
+      it('moves into the card of an ordinary item at once, while its context loads', async () => {
+        await mount([item('a')]);
+        fake.respond('inbox_context', () => new Promise(() => undefined));
+        await enter(rows()[0] as HTMLElement);
+        expect(card('inbox-actions')?.hasAttribute('aria-busy'), 'an ordinary card loads no actions').toBe(false);
+        expect(document.activeElement, 'its first enabled button has the focus').toBe(card('inbox-actions')?.querySelector('button:not(:disabled)'));
+      });
+    });
+
     it('lets a button of the card keep its own Enter', async () => {
       await mount([item('a')]);
       await select(0);

@@ -128,6 +128,10 @@ export interface Side {
   readonly resource: string;
   readonly lease: string;
   readonly message: string;
+  /** A finished reader run over the page of the tab, which suggests a new folder here. */
+  readonly run: string;
+  /** A proposal of the janitor to close the tab. */
+  readonly cleanup: string;
 }
 
 /** A resource of the whole profile; the session of the foreign folder holds it. */
@@ -259,8 +263,16 @@ export async function startWorld(setEnv: (name: string, value: string | undefine
         if (!effects.some(({ subject, what }) => subject.includes(peer.sessionId) && what === 'typed \r')) throw new Error('the peer has no notice of its message');
       }, 5000);
 
+      const [run, cleanup, at] = [`read_${nextId()}`, `prop_${nextId()}`, new Date().toISOString()];
+      const answer = { question: 'triage', work: 'review', urgency: 'normal', placement: folder, newFolderTitle: `${word} from a reader`, taskTitle: `${word} task from a reader`, launch: 'none', confidence: 'high' };
+      db.prepare("INSERT INTO reader_runs (id, question, source_kind, source_ref, state, cost_usd, result, created_at, started_at, ended_at) VALUES (?, 'triage', 'tab', ?, 'done', 0, ?, ?, ?, ?)")
+        .run(run, tab.leafId, JSON.stringify({ answer, truncated: false }), at, at, at);
+      const card = { line: `Close a tab of ${word}`, facts: [], quotes: [] };
+      db.prepare("INSERT INTO proposals (id, kind, origin, payload, preview, state, created_at) VALUES (?, 'cleanup', 'janitor', ?, ?, 'pending', ?)")
+        .run(cleanup, JSON.stringify({ ruleId: 'rule', subject: 'agent-tab', folderId: folder, afterDays: 7, matches: [{ nodeId: tab.leafId, removes: [], since: at }] }), JSON.stringify({ ...card, matches: [{ ...card, nodeId: tab.leafId }] }), at);
+
       return {
-        helper: swarm.helper,
+        helper: swarm.helper, run, cleanup,
         word, folder, inner: inner.id, session: own.sessionId, sessionLeaf: own.leafId, peer: peer.sessionId, note: note.noteId, noteLeaf: note.nodeId,
         mount: mount.id, mountLeaf: mount.nodeId, mountRoot, task: task.id, reminder: reminder.id, item: item.itemId, ask: ask.askId, request: request.requestId,
         tab: tabNumber, tabLeaf: tab.leafId, swarm: swarm.swarmId, swarmFolder: swarm.folderId, changeset, resource, lease: lease.leaseId, message: sent.messageId,

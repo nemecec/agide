@@ -128,4 +128,19 @@ describe('the handler factories of the inbox module', () => {
     expect(views?.inbox, 'the views read the inbox').toBe(app.services.inbox);
     expect(views?.tracker, 'the views reach the view tracker').toBeDefined();
   });
+
+  it('holds the end of the app until the summary handlers have settled their dispose', async () => {
+    let settle: () => void = () => undefined;
+    const dispose = vi.fn(() => new Promise<void>((resolve) => (settle = resolve)));
+    vi.mocked(createSummaryHandlers).mockImplementationOnce(() => ({ summarize: async () => { throw new Error('no run in this test'); }, get: () => null, dispose }));
+    const running = await startAppModules({ dataDir: dir });
+    let closed = false;
+    const closing = running.close().then(() => (closed = true));
+    await vi.waitFor(() => expect(dispose, 'the inbox module disposes the handlers').toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    expect(closed, 'the disposal waits for the run of the summary').toBe(false);
+    settle();
+    await closing;
+    expect(closed, 'the disposal ends with the run').toBe(true);
+  });
 });

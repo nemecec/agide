@@ -47,7 +47,7 @@ async function start(options: { readonly dbPath?: string } = {}): Promise<AppMod
 describe('notes and mounts in the real module graph', () => {
   it('provides the services after review, in the order of the record', async () => {
     const running = await start();
-    expect(Object.keys(running.services).slice(-6), 'review, then notes, then mounts, then files, then setup, then assistant').toEqual(['review', 'notes', 'mounts', 'files', 'setup', 'assistant']);
+    expect(Object.keys(running.services).slice(-9), 'review, then notes, then mounts, then files, then setup, then assistant').toEqual(['review', 'notes', 'mounts', 'files', 'setup', 'assistant', 'proposals', 'readers', 'janitor']);
     expect(running.services.notes.list({ folderId: null }, ui), 'no notes yet').toEqual([]);
     expect(running.services.mounts.list({ folderId: null }, ui), 'no mounts yet').toEqual([]);
   });

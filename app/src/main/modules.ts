@@ -1,3 +1,6 @@
+import * as proposalsModule from './modules/proposals';
+import * as readersModule from './modules/readers';
+import * as janitorModule from './modules/janitor';
 import { AssistantRegistry } from '../core/assistant/index';
 import { RemovalGuards } from '../core/commands/index';
 import { registerEditorCommands } from '../core/editor/commands';
@@ -95,6 +98,7 @@ export const initModules = (ctx: ModuleContext): Promise<InitializedModules> => 
  *   running GitHub sign-in end first.
  * - assistant comes after setup and before the quick bar (0054 section 6.2): its dependencies include the registry, approval broker, inbox card line, permissions, lease resources and setup folder; the
  *   login step that its start depends on is the one of setup.
+ * - proposals, readers and janitor follow assistant. Their services supply the handover; assistant begins after the final MCP start.
  * - quickbar comes after setup (0053): it reads the tree, the layouts and the profile, and calls `ui_get_context` and
  *   `browser_tab_state` through the registry. It is a handle without a `Services` entry, as the editor commands are; dispose
  *   aborts a running model run.
@@ -144,7 +148,11 @@ async function initServices(ctx: ModuleContext, started: StartedModules): Promis
   const files = keep(filesModule.init(ctx, { profile, swarm, mounts, fs: filesModule.worktreeFs() }));
   review.connectUserEdits(files);
   const setup = keep(setupModule.init(ctx, { tree, inbox, sessions, profile }, ctx.setup));
-  const assistant = keep(await assistantModule.init(ctx, { registry, tree, profile, sessions, session: sessionHandle, mcp, launch, inbox, delivery, notes, tasks, labels: refs.service.store, approvals, setAppLine: inboxHandle.setAppLine, permissions, coord, setup }));
+  const assistantHandle = await assistantModule.init(ctx, { registry, tree, profile, sessions, session: sessionHandle, mcp, launch, inbox, delivery, notes, tasks, labels: refs.service.store, approvals, setAppLine: inboxHandle.setAppLine, permissions, coord, setup });
+  const assistant = keep(assistantHandle);
+  const proposals = keep(proposalsModule.init(ctx, { tree, registry, assistant: assistant.handle, inbox }));
+  const readers = keep(readersModule.init(ctx, { tree, registry, assistant: assistant.handle, sessions, profile, browser, proposals }));
+  const janitor = keep(janitorModule.init(ctx, { tree, registry, assistant: assistant.handle, sessions, launch, profile, inbox, browser, proposals }));
   keep(quickbarModule.init(ctx, { tree, profile, layout }));
   const imports = importsModule.init(ctx, { profile, tree, sessions, refs: refs.service, createSessionWithLeaf: sessionHandle.createSessionWithLeaf, registry });
   keep({ service: undefined, dispose: async () => {
@@ -153,6 +161,10 @@ async function initServices(ctx: ModuleContext, started: StartedModules): Promis
   } });
   keep({ service: undefined, dispose: registerEditorCommands(ctx.commands, () => profile.settings()) });
   await mcp.start();
+  assistantHandle.begin({
+    openProposals: () => proposals.list().filter(({ origin, state }) => origin === 'assistant' && (state === 'pending' || state === 'approved')),
+    enabledRules: () => janitor.enabledRules(),
+  });
 
-  return { profile, tree, mcp, hooks, permissions, sessions, layout, theme, inbox, delivery, ask, access, browser, extensions, agents, tasks, swarm, coord, review, notes, mounts, files, setup, assistant };
+  return { profile, tree, mcp, hooks, permissions, sessions, layout, theme, inbox, delivery, ask, access, browser, extensions, agents, tasks, swarm, coord, review, notes, mounts, files, setup, assistant, proposals, readers, janitor };
 }

@@ -19,6 +19,12 @@ import './inbox/InboxViews.css';
 
 const resolveItem = (itemId: string): void => void api().invoke('inbox_resolve', { itemId, resolution: 'dismissed' });
 
+/** The wish of Enter on a row: the keyboard goes to the actions of this item's card, from the element that had it. */
+interface CardFocus {
+  readonly itemId: string;
+  readonly from: Element | null;
+}
+
 /** The views an item that a notification opened is looked for in, after the view that is shown. */
 const FALLBACK_VIEWS = ['all', 'done'];
 
@@ -52,7 +58,8 @@ export function InboxPane({ instanceId, config }: PaneProps<{ viewId?: string; f
   const waiting = items.filter(needsAnswer).length;
   const [selectedId, setSelectedId] = useState<string | undefined>(undefined);
   const [peekSession, setPeekSession] = useState<string | undefined>(undefined);
-  const [focusCard, setFocusCard] = useState(false);
+  const [focusCard, setFocusCard] = useState<CardFocus | undefined>(undefined);
+  const [cardLoading, setCardLoading] = useState(false);
   const summaryVersion = useProjectSummaryVersion();
   const detail = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLUListElement>(null);
@@ -68,12 +75,37 @@ export function InboxPane({ instanceId, config }: PaneProps<{ viewId?: string; f
     if (selectedId !== undefined) setPeekSession(undefined);
   }, [selectedId]);
 
-  // Enter on a row moves the keyboard to the actions of its card.
+  // Enter on a row moves the keyboard to the actions of its card. A card that loads them (`aria-busy`) keeps the wish open, since its
+  // buttons change with the answer. Another selection ends the wish.
   useEffect(() => {
-    if (!focusCard || selected === undefined) return;
-    detail.current?.querySelector<HTMLElement>('[data-testid="inbox-actions"] button:not(:disabled)')?.focus();
-    setFocusCard(false);
-  }, [focusCard, selected]);
+    if (focusCard === undefined) return;
+    if (selected?.id === focusCard.itemId) {
+      if (detail.current?.querySelector('[data-testid="inbox-actions"][aria-busy="true"]')) return;
+      detail.current?.querySelector<HTMLElement>('[data-testid="inbox-actions"] button:not(:disabled)')?.focus();
+    }
+    setFocusCard(undefined);
+  }, [focusCard, selected, cardLoading]);
+  // A focus that the user moves ends the wish too, also when it comes back to the row. A row that the list draws anew leaves its focus on
+  // the body, and a window in the background keeps it on the row; neither is a move of the user.
+  useEffect(() => {
+    if (focusCard === undefined) return;
+    const { from } = focusCard;
+    const end = (): void => setFocusCard((wish) => (wish === focusCard ? undefined : wish));
+    const onFocusIn = ({ target }: FocusEvent): void => {
+      if (target !== from) end();
+    };
+    // Whether the row left the document shows only after the change that took its focus.
+    const onFocusOut = (): void =>
+      queueMicrotask(() => {
+        if (from?.isConnected && document.activeElement !== from) end();
+      });
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('focusout', onFocusOut);
+    return () => {
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('focusout', onFocusOut);
+    };
+  }, [focusCard]);
 
   // A notification click or a note link opens an item: the layout host picks the pane, a pane outside a layout follows the event itself.
   const inLayout = useContext(LayoutContext) !== undefined;
@@ -129,7 +161,7 @@ export function InboxPane({ instanceId, config }: PaneProps<{ viewId?: string; f
       const opened = row === null ? selected : items.find((item) => item.id === row.dataset['itemId']);
       if (opened === undefined) return;
       setSelectedId(opened.id);
-      setFocusCard(true);
+      setFocusCard({ itemId: opened.id, from: document.activeElement });
     } else if (event.key === 'ArrowDown') move(1);
     else if (event.key === 'ArrowUp') move(-1);
     else if (event.key === 'e' && selected) resolveItem(selected.id);
@@ -210,7 +242,7 @@ export function InboxPane({ instanceId, config }: PaneProps<{ viewId?: string; f
       </div>
       <div className="inbox-detail-column" ref={detail}>
         {selected ? (
-          <ItemCard key={`${selected.id}:${summaryVersion}`} item={selected} canPeek={selected.sessionId !== undefined} peeking={peekSession !== undefined} onPeek={() => setPeekSession(selected.sessionId)} />
+          <ItemCard key={`${selected.id}:${summaryVersion}`} item={selected} canPeek={selected.sessionId !== undefined} peeking={peekSession !== undefined} onPeek={() => setPeekSession(selected.sessionId)} onLoading={setCardLoading} />
         ) : loaded && items.length === 0 ? null : (
           <EmptyState icon={PANE_ICONS.inbox.icon} title="Select an item" help="Its message and actions show here." />
         )}

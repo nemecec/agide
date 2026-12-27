@@ -66,3 +66,8 @@ it.each([
 ])('explains command result %s', (code, reason) => {
   expect(resultText({ outcome: 'refused', code }), 'readable result').toBe('Refused: ' + reason);
 });
+
+it('directs pasted material to a reader', async () => {
+  const { PASTE_WARNING } = await import('./assistantText');
+  expect(PASTE_WARNING, 'complete header warning').toBe('Paste nothing you did not write; ask the assistant to have a reader look at it');
+});

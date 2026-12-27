@@ -1,3 +1,6 @@
+import type { ProposalService } from '../core/proposals';
+import type { ReaderService } from '../core/readers';
+import type { JanitorModuleService } from './modules/janitor';
 import type { AccessBroker } from '../core/access/index';
 import type { AgentsService } from '../core/agents/index';
 import type { LayoutService } from '../core/blocks/index';
@@ -85,7 +88,7 @@ export interface Desktop {
 /**
  * Services the modules provide, in init order (0029, 0038, 0041, 0043, 0044, 0050): profile, tree, mcp, hooks, permissions, session,
  * layout, theme, inbox, ask, access, browser, extensions, agents, tasks, swarm, coord, review, notes, mounts, files, setup,
- * assistant. `delivery` is shared by `ask`, `access` and `coord`.
+ * assistant, proposals, readers, janitor. `delivery` is shared by `ask`, `access` and `coord`.
  */
 export interface Services {
   readonly profile: ProfileService;
@@ -112,6 +115,9 @@ export interface Services {
   readonly files: FileService;
   readonly setup: SetupService;
   readonly assistant: AssistantModuleService;
+  readonly proposals: ProposalService;
+  readonly readers: ReaderService;
+  readonly janitor: JanitorModuleService;
 }
 
 export interface ModuleHandle<S> {

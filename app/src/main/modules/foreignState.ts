@@ -10,6 +10,9 @@ function strings(value: unknown): string[] {
   return value !== null && typeof value === 'object' ? Object.values(value).flatMap(strings) : [];
 }
 
+/** The records of the assistant, whose rows name things of every folder. A row is part of a folder only when it is one of its seeds. */
+const ASSISTANT_RECORDS: readonly string[] = ['reader_runs', 'proposals'];
+
 /** Follow references to the folder's objects, including references inside stored JSON, across every table. */
 export function relatedRows(tables: readonly StateTable[], seeds: readonly string[]): string[] {
   const ids = new Set(seeds);
@@ -21,6 +24,7 @@ export function relatedRows(tables: readonly StateTable[], seeds: readonly strin
     for (const entry of rows) {
       if (selected.has(entry)) continue;
       const linked = entry.table.foreign?.some((key) => [...selected].some((other) => other.table.name === key.table && entry.row[key.from] !== null && entry.row[key.from] === other.row[key.to]));
+      if (ASSISTANT_RECORDS.includes(entry.table.name) && !seeds.includes(String(entry.row['id']))) continue;
       if (entry.table.name === 'observation_log' ? !seeds.includes(String(entry.row['folder_id'])) : !linked && !entry.values.some((value) => ids.has(value))) continue;
       selected.add(entry);
       for (const key of entry.table.primary.length === 1 ? entry.table.primary : []) {

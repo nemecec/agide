@@ -159,3 +159,24 @@ describe('readSummaryInput', () => {
     expect(took, 'the read did not wait for the writer').toBeLessThan(1_000);
   });
 });
+
+it('reports when text is complete or clipped', () => {
+  const file = join(root, 'cut.jsonl');
+  writeFileSync(file, JSON.stringify({ type: 'user', message: { content: 'short' } }));
+  expect(readSummaryInput(file).cut, 'short transcript is complete').toBe(false);
+  writeFileSync(file, JSON.stringify({ type: 'user', message: { content: 'x'.repeat(5000) } }));
+  expect(readSummaryInput(file).cut, 'clipped entry is reported').toBe(true);
+});
+
+it('compares the chosen entries with every entry of the transcript to say whether something is left out', () => {
+  const cutOf = (lines: readonly string[]) => readSummaryInput(transcript(lines)).cut;
+  const answer = (size: number) => assistant([text('y'.repeat(size))]);
+  expect(cutOf([assistant([text('Welcome back.')]), user('Fix the build'), assistant([text('Done.')])]), 'a complete transcript that starts with an answer').toBe(false);
+  expect(cutOf([assistant([text('Only an answer.')])]), 'a complete transcript without a prompt').toBe(false);
+  expect(cutOf([]), 'a transcript without conversation').toBe(false);
+  expect(cutOf([assistant([text('Welcome back.')]), user('Fix the build'), answer(5_000)]), 'a clipped entry after a first answer').toBe(true);
+  // The first prompt stands in front, so as many entries are chosen as there are, and the oldest answer is still missing.
+  const long = [answer(2_900), user('Fix the build'), ...Array.from({ length: 6 }, () => answer(2_900))];
+  expect(cutOf(long), 'the oldest answer does not fit').toBe(true);
+  expect(cutOf([user('Fix the build'), ...Array.from({ length: 12 }, () => answer(2_900))]), 'the middle does not fit').toBe(true);
+});

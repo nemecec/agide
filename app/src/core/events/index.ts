@@ -1,3 +1,5 @@
+import type { ReaderEvent } from '../readers/types';
+import type { ProposalEvent } from '../proposals/types';
 import type { AgentsEvent } from '../agents/types';
 import type { BlocksEvent } from '../blocks/types';
 import type { BrowserExtensionEvent } from '../browser/extensions/types';
@@ -65,7 +67,11 @@ export type AppEvent =
   /** `quickbar.open` and `quickbar.settings_changed`: the quick command bar opens, or its setting changed (0053). */
   | QuickbarEvent
   /** `assistant.changed` and `assistant.audit_added`: the assistant's switch and state changed, or its audit has a new row, with no agent text (0054). */
-  | AssistantEvent;
+  | AssistantEvent
+  /** A reader run ended with a typed result or a failure code. */
+  | ReaderEvent
+  /** A proposal changed state. */
+  | ProposalEvent;
 
 export type AppEventBus = EventBus<AppEvent>;
 

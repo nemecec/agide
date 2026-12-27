@@ -1,4 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import * as assistantModule from './assistant';
+import * as proposalsModule from './proposals';
+import * as janitorModule from './janitor';
+import { PROPOSAL_COMMANDS, type ProposalRecord } from '../../core/proposals';
+import { READER_COMMANDS } from '../../core/readers';
+import { HttpAppMcpServer } from '../../core/mcp';
 import { AssistantLifecycle } from '../../core/assistant/lifecycle';
 import { LocalProvider } from '../../core/isolation/LocalProvider';
 import { AssistantLaunchContributor, ASSISTANT_DENY_RULES } from '../../core/assistant/launchContribution';
@@ -11,7 +17,9 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { ensureProfilesRoot, profilePaths } from '../../core/profile';
 import { removeTrees } from '../../core/fixtures/tempTrees';
 import { ManualTimers } from '../../core/setup/setupRig';
-import type { AssistantStateView } from '../../core/assistant';
+import type { AssistantStateView, OrganiseResult } from '../../core/assistant';
+import { SwarmStore } from '../../core/swarm/manager/SwarmStore';
+import { GitWorkingDirectoryManager } from '../../core/tasks/GitWorkingDirectoryManager';
 import { leaksOf, TAINT } from '../../core/assistant/testing/taint';
 import { startAppModules, knowSession, type AppModules } from '../appForTests';
 
@@ -271,7 +279,7 @@ it('cleans a contributor refusal before any spawn', async () => {
   }
 });
 
-const ASSISTANT_TOOLS = [...Object.entries(ASSISTANT_COMMANDS).filter(([, command]) => command.mcp).map(([id]) => id), ...OWN_FOLDER_COMMANDS, 'message_send'].sort();
+const ASSISTANT_TOOLS = [...Object.entries({ ...ASSISTANT_COMMANDS, ...PROPOSAL_COMMANDS, ...READER_COMMANDS }).filter(([, command]) => command.mcp).map(([id]) => id), ...OWN_FOLDER_COMMANDS, 'message_send'].sort();
 
 import * as inboxModule from './inbox';
 import * as sessionModule from './session';
@@ -429,4 +437,130 @@ it('names the muted assistant to the user while it is off, removed and after a r
   await call('message_mute_sender', { sessionId: (await list()).mutedAssistant!, muted: false });
   expect(await list(), 'no mute is left').toEqual({ messages: [], muted: [] });
   expect(await send(), 'the later assistant sends').toMatchObject({ ok: true });
+});
+it('begins the assistant after the last MCP start', async () => {
+  const start = vi.spyOn(HttpAppMcpServer.prototype, 'start');
+  const begin = vi.spyOn(AssistantLifecycle.prototype, 'startIfEnabled');
+  await boot();
+  expect(begin.mock.invocationCallOrder[0], 'assistant begins after MCP is ready').toBeGreaterThan(start.mock.invocationCallOrder.at(-1)!);
+});
+it('settles started when disposed before begin', async () => {
+  const init = assistantModule.init;
+  let handle: assistantModule.AssistantModuleHandle | undefined;
+  vi.spyOn(assistantModule, 'init').mockImplementation(async (ctx, deps) => {
+    handle = await init(ctx, deps);
+    return { ...handle, begin: () => undefined };
+  });
+  app = await startAppModules({ dbPath: join(dir, 'profile.db'), dataDir: profilePaths(root, 'default').data, profile: { root, id: 'default' },
+    setup: { home, accountHome: join(dir, 'account'), env: { HOME: home }, runners: { claude: login, gh: async () => ({ ok: true }) }, timers: new ManualTimers() } });
+  await app.close(); app = undefined;
+  await expect(handle!.service.started, 'dispose settles startup').resolves.toBeUndefined();
+});
+it('reads the open assistant proposals and enabled rules at each fresh launch', async () => {
+  const initProposals = proposalsModule.init;
+  const initJanitor = janitorModule.init;
+  let proposalId = 'prop_first';
+  vi.spyOn(proposalsModule, 'init').mockImplementation((ctx, deps) => {
+    const handle = initProposals(ctx, deps);
+    return { ...handle, service: Object.assign(Object.create(handle.service), { list: () => [
+      { proposalId, kind: 'suggestion', origin: 'assistant', state: 'pending' },
+      { proposalId: 'prop_approved', kind: 'rule', origin: 'assistant', state: 'approved' },
+      { proposalId: 'prop_cleanup', kind: 'cleanup', origin: 'janitor', state: 'pending' },
+      { proposalId: 'prop_finished', kind: 'suggestion', origin: 'assistant', state: 'performed' },
+    ] as ProposalRecord[] }) };
+  });
+  vi.spyOn(janitorModule, 'init').mockImplementation((ctx, deps) => ({ ...initJanitor(ctx, deps), service: { enabledRules: () => [{ id: 'jan_rule', subject: 'ended-session', folderId: null, afterDays: 7, approval: 'ask', enabled: true, createdBy: 'user', createdAt: '', rank: 0 }] } }));
+  await boot(); await ready();
+  const handover = () => { const args = launches().at(-1)!.args; return readFileSync(args[args.indexOf('--append-system-prompt-file') + 1]!, 'utf8'); };
+  expect(handover(), 'initial proposal').toContain('prop_first suggestion: pending');
+  proposalId = 'prop_next';
+  const count = launches().length;
+  await call('assistant_restart_fresh');
+  await expect.poll(() => launches().length, { message: 'fresh launch recorded' }).toBeGreaterThan(count);
+  const text = handover();
+  for (const id of ['prop_next', 'prop_approved', 'jan_rule']) expect(text, 'current open facts').toContain(id);
+  for (const id of ['prop_first', 'prop_cleanup', 'prop_finished']) expect(text, 'closed and janitor proposals excluded').not.toContain(id);
+});
+it('exposes the live assistant and the current launch class through its handle', async () => {
+  await boot();
+  const handle = app!.services.assistant.handle;
+  expect(handle.present(), 'off assistant has no caller').toBeUndefined();
+  const view = await ready();
+  expect(handle.present(), 'live assistant caller').toMatchObject({ caller: { sessionId: view.state.sessionId, folderId: view.state.folderId, toolSet: 'assistant' }, mode: 'default' });
+  const settings = app!.services.permissions.settings();
+  app!.services.profile.store.updateSettings('default', { permissions: { ...settings, outward: { ...settings.outward, 'assistant.launch': 'deny' } } });
+  expect(handle.launchDenied(), 'deny setting').toBe(true);
+  app!.services.profile.store.updateSettings('default', { permissions: { ...settings, outward: { ...settings.outward, 'assistant.launch': 'approve' } } });
+  expect(handle.launchDenied(), 'approve setting').toBe(false);
+  await app!.services.sessions.stop(view.state.sessionId!);
+  expect(handle.present(), 'exited assistant has no caller').toBeUndefined();
+});
+
+describe('the reach of a session that comes later', () => {
+  async function organiseRig() {
+    await boot(); const view = await ready(); const { tree, coord } = app!.services;
+    const folder = (title: string, parentId: string | null = null) => tree.createFolder({ title, titleSource: 'user', parentId });
+    const leased = folder('Leased'); const plain = folder('Reviews');
+    coord.resources.define({ id: 'phone', title: 'Phone', kind: 'exclusive', folderId: leased.id });
+    const caller = { kind: 'mcp', toolSet: 'assistant', sessionId: view.state.sessionId!, folderId: view.state.folderId! } as const;
+    const move = async (nodeId: string, parentId: string | null) => {
+      const answer = await app!.commands.invoke('assistant_organise', { ops: [{ op: 'move', nodeId, parentId }] }, caller);
+      if (!answer.ok) throw new Error(answer.error.message);
+      return answer.value as OrganiseResult;
+    };
+    return { tree, folder, leased, plain, move };
+  }
+  /** A task start of the user that waits for its working copy, so its folder has no session yet. */
+  async function heldTask(tree: AppModules['services']['tree'], parentId: string) {
+    let fail!: (error: Error) => void;
+    vi.spyOn(GitWorkingDirectoryManager.prototype, 'repositoryRoot').mockResolvedValue(dir);
+    vi.spyOn(GitWorkingDirectoryManager.prototype, 'createWorktree').mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
+    const start = app!.commands.invoke('task_start', { source: 'Write tests', parentFolderId: parentId, repoPath: dir }, { kind: 'ui' });
+    await expect.poll(() => fail, { message: 'the start waits for its working copy' }).toBeDefined();
+    const task = tree.children(parentId)[0]!;
+    return { task, end: async () => { fail(new Error('stopped by the test')); expect((await start).ok, 'the held start fails').toBe(false); } };
+  }
+
+  it('refuses to move a starting task, or the folder that holds it, under a lease resource, and moves both elsewhere', async () => {
+    const r = await organiseRig(); const parent = r.folder('Parent');
+    const { task, end } = await heldTask(r.tree, parent.id);
+    expect(app!.services.sessions.list().some(session => session.folderId === task.id), 'the task has no session yet').toBe(false);
+    for (const [id, name] of [[task.id, 'the task'], [parent.id, 'its parent']] as const) {
+      expect(await r.move(id, r.leased.id), `${name} would gain the resource`).toMatchObject({ status: 'stopped', code: 'widens_reach' });
+    }
+    expect(r.tree.get(task.id)?.parentId, 'the task stays where the card showed it').toBe(parent.id);
+    expect(await r.move(parent.id, r.plain.id), 'a move that keeps the reach of the task').toMatchObject({ status: 'done' });
+    expect(await r.move(task.id, r.plain.id), 'the task itself goes to a folder without a resource').toMatchObject({ status: 'done' });
+    await end();
+  });
+
+  it('refuses to move the parent of a running, paused or ended swarm without sessions under a lease resource, and moves it elsewhere', async () => {
+    const r = await organiseRig(); const parent = r.folder('Parent'); const swarm = r.folder('Swarm', parent.id);
+    const at = new Date().toISOString();
+    const save = (state: string): void => {
+      const db = openStore(join(dir, 'profile.db'));
+      try {
+        new SwarmStore(db).saveSwarm({ id: 'sw_test', folder_id: swarm.id, caller_session_id: null, depth: 0, definition: '{}', repo_path: null, base_commit: null, state, stop_reason: null, usd_total: 1, wall_clock_ms: 60_000, created_at: at, updated_at: at, ended_at: state === 'done' ? at : null, warnings: '[]' });
+      } finally { db.close(); }
+    };
+    for (const state of ['running', 'paused']) {
+      save(state);
+      expect(await r.move(parent.id, r.leased.id), `the agents of a ${state} swarm would gain the resource`).toMatchObject({ status: 'stopped', code: 'widens_reach' });
+    }
+    expect(await r.move(parent.id, r.plain.id), 'a move that keeps the reach of the swarm').toMatchObject({ status: 'done' });
+    save('done');
+    expect(await r.move(parent.id, r.leased.id), 'an ended swarm can start its agents again').toMatchObject({ status: 'stopped', code: 'widens_reach' });
+  });
+
+  it('skips an Undo that would bring a starting task under a lease resource', async () => {
+    const r = await organiseRig(); const parent = r.folder('Parent', r.leased.id);
+    const moved = await r.move(parent.id, r.plain.id);
+    if (moved.status !== 'done') throw new Error('the move is refused');
+    const { end } = await heldTask(r.tree, parent.id);
+    const undo = () => call<{ status: string; reason?: string }>('assistant_audit_undo', { auditId: moved.results[0]!.auditId });
+    expect(await undo(), 'the way back would widen the reach of the task').toMatchObject({ status: 'skipped', reason: expect.stringContaining('reach more than before') });
+    expect(r.tree.get(parent.id)?.parentId, 'the folder stays').toBe(r.plain.id);
+    await end();
+    expect(await undo(), 'without the start the way back is open').toEqual({ status: 'undone' });
+  });
 });

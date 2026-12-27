@@ -3,7 +3,7 @@ import type { CommandErrorCode } from '../../../core/commands/types';
 import { plainText } from '../review/plainText';
 
 export { NOT_OFFERED_TEXT } from '../../../core/assistant/types';
-export const PASTE_WARNING = 'Paste nothing you did not write';
+export const PASTE_WARNING = 'Paste nothing you did not write; ask the assistant to have a reader look at it';
 export const UNREADABLE_TEXT = "The app could not read this profile's assistant file, so the assistant is off with the default settings.";
 const shownPaths = (paths: readonly string[]): string => paths.map((path) => plainText(path)).join(', ');
 export function blockedText(blocked: AssistantBlocked): string {

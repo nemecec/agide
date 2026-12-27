@@ -63,7 +63,7 @@ export interface UserReference {
   readonly sourceRef: string;
 }
 
-export type TaskStartErrorCode = 'invalid_source' | 'gh_failed' | 'gh_not_signed_in' | 'no_repository' | 'git_failed' | 'at_cap' | 'not_allowed';
+export type TaskStartErrorCode = 'invalid_source' | 'gh_failed' | 'gh_not_signed_in' | 'no_repository' | 'git_failed' | 'at_cap' | 'not_allowed' | 'not_approved';
 
 export class TaskStartError extends Error {
   constructor(

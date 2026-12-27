@@ -15,7 +15,7 @@ import type { SiteGrants } from './siteTable';
 import type { TabCatalog, TabRecord } from './TabCatalog';
 import { BROWSER_TOOL_INPUTS, isActingCall, type BrowserToolName } from './toolSchemas';
 import type { TabRuntime } from './runtime';
-import type { ObservationKind, ObservationOutcome, ObservationService, ServiceId } from './types';
+import type { ReaderTextResult, ObservationKind, ObservationOutcome, ObservationService, ServiceId } from './types';
 import { recognize } from './recognize';
 
 /** `cancelled` when the call ended before an answer came. */
@@ -554,6 +554,57 @@ export class BrowserTools {
     const page = await this.deps.runtime.page(record.leafId);
     this.recheck(call, record, kind);
     return page;
+  }
+
+  async readerText(leafId: string, reader: { readonly sessionId: string; readonly folderId: string }, signal?: AbortSignal): Promise<ReaderTextResult> {
+    const record = this.deps.catalog.get(leafId);
+    if (record === undefined) return { ok: false, code: 'not_observable' };
+    return this.start({ kind: 'mcp', ...reader }, signal, async (call): Promise<ReaderTextResult> => {
+      try {
+        return await call.step(() => this.readForReader(call, record));
+      } catch (error) {
+        return { ok: false, code: error instanceof CommandError || call.signal.aborted ? 'not_observable' : 'source_unreadable' };
+      }
+    });
+  }
+
+  private showsChat(record: TabRecord): boolean {
+    if (isChatService(record.state.service)) return true;
+    try {
+      const service = serviceForHost(new URL(this.deps.runtime.info(record.leafId)?.url ?? record.state.url).hostname);
+      return service !== undefined && isChatService(service);
+    } catch { return false; }
+  }
+
+  private async readForReader(call: BrowserCall, record: TabRecord): Promise<ReaderTextResult> {
+    const { leafId } = record;
+    const refused = (outcome: 'refused_off' | 'refused_credential'): ReaderTextResult => {
+      call.signal.throwIfAborted();
+      this.log(call, record, 'text', outcome);
+      return { ok: false, code: 'not_observable' };
+    };
+    this.recheck(call, record, 'text', true);
+    if (this.showsChat(record)) return refused('refused_off');
+    const before = this.deps.runtime.info(leafId);
+    if (before?.crashed) return { ok: false, code: 'source_unreadable' };
+    if (before === undefined || before.loading || before.committed !== true) return { ok: false, code: 'not_loaded' };
+    const readerPage = await this.deps.runtime.page(leafId);
+    call.signal.throwIfAborted();
+    const facts = await this.credentialFacts(leafId, readerPage);
+    call.signal.throwIfAborted();
+    if (gateFor({ tool: 'get_page_text' }, facts).verdict !== 'pass') return refused('refused_credential');
+    const raw = await readerPage.pageText();
+    call.signal.throwIfAborted();
+    const text = await readerPage.maskSecrets(raw);
+    call.signal.throwIfAborted();
+    this.recheck(call, record, 'text', true);
+    if (this.showsChat(record)) return refused('refused_off');
+    const after = this.deps.runtime.info(leafId);
+    if (after === undefined || after.loading || after.url.split('#')[0] !== before.url.split('#')[0]) return { ok: false, code: 'page_changed' };
+    if (after.crashed) return { ok: false, code: 'source_unreadable' };
+    call.signal.throwIfAborted();
+    this.log(call, record, 'text', 'ok', text.length);
+    return { ok: true, service: record.state.service, url: after.url, text };
   }
 
   private originFor(record: TabRecord): string {

@@ -362,7 +362,7 @@ describe('the approvals, the mode source, the summaries and the post rate of ste
     expect(second.services.inbox.get(plain)?.state, 'an approval without a hold stays open').toBe('new');
   });
 
-  it('ends a summary run that goes on when the inbox module stops', async () => {
+  it('has ended a summary run and removed its prompt file when the modules are disposed, also for a CLI that ignores SIGTERM', async () => {
     process.env['AGIDE_CLAUDE_BIN'] = FAKE_HOOKS_CLAUDE;
     const home = join(dir, 'home');
     process.env['HOME'] = home;
@@ -375,6 +375,7 @@ describe('the approvals, the mode source, the summaries and the post rate of ste
     void running.commands.invoke('session_summarize', { sessionId }, ui).then((result) => (settled = result));
     await vi.waitFor(() => expect(existsSync(marker) && readFileSync(marker, 'utf8') !== '', 'the CLI run of the summary started').toBe(true), { timeout: 10_000 });
     const pid = Number(readFileSync(marker, 'utf8'));
+    const promptFile = join(readFileSync(`${marker}.cwd`, 'utf8'), '..', 'prompt.txt');
     const alive = (): boolean => {
       try {
         return isProcessId(pid) && process.kill(pid, 0);
@@ -383,11 +384,13 @@ describe('the approvals, the mode source, the summaries and the post rate of ste
       }
     };
     try {
+      expect(existsSync(promptFile), 'the prompt file is there while the run goes on').toBe(true);
       app = undefined;
       await running.close();
+      expect(alive(), 'the CLI process has ended before the app exits').toBe(false);
+      expect(existsSync(promptFile), 'the prompt file is gone before the app exits').toBe(false);
       await vi.waitFor(() => expect(settled, 'the summary call ends with the module').toBeDefined(), { timeout: 10_000 });
       expect(settled?.ok, 'the stopped run gives no summary').toBe(false);
-      await vi.waitFor(() => expect(alive(), 'the CLI process of the run ended').toBe(false), { timeout: 10_000 });
     } finally {
       if (alive()) signalProcess(pid, 'SIGKILL');
     }

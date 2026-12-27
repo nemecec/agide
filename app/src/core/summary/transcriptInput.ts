@@ -31,6 +31,8 @@ export interface SummaryInput {
   readonly text: string;
   /** Size of the transcript file when it was read; the staleness counter of the summary. */
   readonly transcriptBytes: number;
+  /** True when text is left out, or when a part of the file is not searched. */
+  readonly cut: boolean;
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -120,12 +122,12 @@ const render = (entries: readonly SummaryEntry[]): string => entries.map((entry)
  */
 const STEP_LIMIT = TAIL_BYTES / 128;
 
-/** The entries of the text one by one, from its start or from its end, so the caller stops when it has enough. */
-function* entriesFrom(text: string, end: 'start' | 'end'): Generator<SummaryEntry> {
+/** The entries of the text one by one, from its start or from its end, so the caller stops when it has enough. Returns whether it looked at the whole text. */
+function* entriesFrom(text: string, end: 'start' | 'end'): Generator<SummaryEntry, boolean> {
   const backwards = end === 'end';
   let edge = backwards ? text.length : 0;
   let steps = 0;
-  while (steps++ < STEP_LIMIT && (backwards ? edge > 0 : edge < text.length)) {
+  while ((backwards ? edge > 0 : edge < text.length) && steps++ < STEP_LIMIT) {
     const separator = backwards ? text.lastIndexOf('\n', edge - 1) : text.indexOf('\n', edge);
     const message = messageOf(backwards ? text.slice(separator + 1, edge) : text.slice(edge, separator < 0 ? text.length : separator));
     const count = message?.blocks.length ?? 0;
@@ -133,9 +135,10 @@ function* entriesFrom(text: string, end: 'start' | 'end'): Generator<SummaryEntr
       const entry = entryOf(message.role, message.blocks[backwards ? count - 1 - i : i]);
       if (entry !== undefined) yield entry;
     }
-    if (separator < 0) return;
+    if (separator < 0) break;
     edge = backwards ? separator : separator + 1;
   }
+  return steps <= STEP_LIMIT;
 }
 
 function firstPrompt(fd: number, size: number): SummaryEntry | undefined {
@@ -145,16 +148,21 @@ function firstPrompt(fd: number, size: number): SummaryEntry | undefined {
   return undefined;
 }
 
-/** The newest entries of the text, oldest first. The search ends with the first entry that does not fit the input, which tells `chooseEntries` that older text is left out. */
-function newestEntries(text: string): SummaryEntry[] {
+/**
+ * The newest entries of the text, oldest first, and whether the search looked at the whole text. It ends with the first entry
+ * that does not fit the input, which tells `chooseEntries` that older text is left out.
+ */
+function newestEntries(text: string): { readonly entries: SummaryEntry[]; readonly complete: boolean } {
   const newest: SummaryEntry[] = [];
+  const search = entriesFrom(text, 'end');
   let size = 0;
-  for (const entry of entriesFrom(text, 'end')) {
-    newest.push(entry);
-    size += cost(clipped(entry, ENTRY_MAX_CHARS));
+  let next = search.next();
+  for (; next.done !== true; next = search.next()) {
+    newest.push(next.value);
+    size += cost(clipped(next.value, ENTRY_MAX_CHARS));
     if (size > SUMMARY_INPUT_MAX_CHARS) break;
   }
-  return newest.reverse();
+  return { entries: newest.reverse(), complete: next.done === true && next.value };
 }
 
 /**
@@ -172,8 +180,12 @@ export function readSummaryInput(path: string, root?: string): SummaryInput {
     const tailStart = Math.max(0, size - TAIL_BYTES);
     const tail = readRange(fd, tailStart, size - tailStart);
     const completeTail = tailStart > 0 ? tail.slice(tail.indexOf('\n') + 1) : tail;
-    const entries = chooseEntries(first, newestEntries(completeTail));
-    return { text: render(entries), transcriptBytes: size };
+    const { entries: all, complete } = newestEntries(completeTail);
+    const entries = chooseEntries(first, all);
+    // The first prompt can stand once more in front of the entries, so the comparison runs from the end.
+    const front = entries.length - all.length;
+    const cut = tailStart > 0 || !complete || front < 0 || all.some((entry, index) => !same(entry, entries[front + index]!));
+    return { text: render(entries), transcriptBytes: size, cut };
   } finally {
     closeSync(fd);
   }

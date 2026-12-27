@@ -46,7 +46,7 @@ export const UNREADABLE_LAUNCH: AppLine = { line: 'The assistant asks to start w
 export function launchFailureOf(kind: AssistantLaunchInput['kind'], error: { readonly code: string; readonly details?: unknown }): LaunchFailureCode {
   if (kind === 'swarm') return 'swarm_refused';
   const code = error.details !== null && typeof error.details === 'object' && 'code' in error.details ? error.details.code : undefined;
-  const codes: Readonly<Record<string, LaunchFailureCode>> = { invalid_source: 'invalid_source', gh_failed: 'source_unreadable', gh_not_signed_in: 'gh_not_signed_in', no_repository: 'no_repository', git_failed: 'worktree_failed', at_cap: 'agent_cap', not_allowed: 'session_failed' };
+  const codes: Readonly<Record<string, LaunchFailureCode>> = { invalid_source: 'invalid_source', gh_failed: 'source_unreadable', gh_not_signed_in: 'gh_not_signed_in', no_repository: 'no_repository', git_failed: 'worktree_failed', at_cap: 'agent_cap', not_allowed: 'session_failed', not_approved: 'not_approved' };
   return typeof code === 'string' && Object.hasOwn(codes, code) ? codes[code]! : 'internal';
 }
 
@@ -164,7 +164,7 @@ export function createAssistantLaunch(deps: AssistantLauncherDeps): AssistantLau
       return launchReason(launch, { folder: folderPath(deps.tree, deps.facts(), launch.parentFolderId), mode: storedMode(sessionId), tiers: deps.tiers(), ...(refusal === undefined ? {} : { refusal }) });
     } catch (error) { deps.log('Could not describe assistant launch', error); return UNREADABLE_LAUNCH; }
   }
-  async function run(launch: AssistantLaunchInput, caller: AssistantCaller, approval?: { rawInput: unknown }, signal?: AbortSignal): Promise<LaunchResult> {
+  async function run(launch: AssistantLaunchInput, caller: AssistantCaller, approval?: { rawInput: unknown }, signal?: AbortSignal, unchanged?: () => boolean): Promise<LaunchResult> {
     let auditId: string;
     const failure = (code: LaunchFailureCode): LaunchResult => ({ status: 'failed', code, message: LAUNCH_FAILURE_TEXT[code], ...(auditId === undefined ? {} : { auditId }) });
     try {
@@ -184,6 +184,7 @@ export function createAssistantLaunch(deps: AssistantLauncherDeps): AssistantLau
     try {
       if (signal?.aborted) return end('cancelled');
       if (caller.sessionId !== deps.registry.current) return end('assistant_off');
+      if (approval === undefined && deps.launchClass() === 'deny') return end('not_approved');
       let line: AppLine | undefined;
       if (approval !== undefined) {
         const mode = deps.launchClass();
@@ -199,7 +200,7 @@ export function createAssistantLaunch(deps: AssistantLauncherDeps): AssistantLau
       const target = { ...derivedCaller(caller, launch.parentFolderId), startRefusal: () => {
         startCode = signal?.aborted ? 'cancelled' : caller.sessionId !== deps.registry.current ? 'assistant_off'
           : launchRefusal(launch, caller.sessionId)
-            ?? (line !== undefined && cardRevision(lineOf(launch, caller.sessionId)) !== cardRevision(line) ? 'not_approved' : undefined);
+            ?? ((line !== undefined && cardRevision(lineOf(launch, caller.sessionId)) !== cardRevision(line)) || (deps.launchClass() === 'deny') || unchanged?.() === false ? 'not_approved' : undefined);
         return startCode === undefined ? undefined : LAUNCH_FAILURE_TEXT[startCode];
       } };
       const { kind, ...input } = launch;
@@ -215,7 +216,7 @@ export function createAssistantLaunch(deps: AssistantLauncherDeps): AssistantLau
     } catch (error) { deps.log('Could not start assistant work', error); return end(startCode ?? 'internal'); }
   }
   return {
-    launch: (launch, caller) => run(launch, caller),
+    launch: (launch, caller, unchanged) => run(launch, caller, undefined, undefined, unchanged),
     fromCard: (launch, caller, rawInput, signal) => {
       if (!isAssistantCaller(caller)) throw new CommandError('refused', NOT_THE_ASSISTANT);
       return run(launch, caller, { rawInput }, signal);

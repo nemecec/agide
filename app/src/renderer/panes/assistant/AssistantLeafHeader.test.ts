@@ -29,7 +29,7 @@ it.each(['starting', 'ready', 'off', 'signed_out', 'blocked', 'over_budget'] as 
   expect(header.dataset['kind'], 'status exposed').toBe(status);
   await act(async () => header.click());
   expect(focus, 'header click stays out of terminal').not.toHaveBeenCalled();
-  if (status === 'starting' || status === 'ready') expect(header.textContent, 'paste instruction').toContain('Paste nothing you did not write');
+  if (status === 'starting' || status === 'ready') expect(header.textContent, 'paste instruction').toContain('Paste nothing you did not write; ask the assistant to have a reader look at it');
   if (status === 'off') {
     await act(async () => header.querySelector('button')!.click());
     expect(currentDialog(), 'settings opened').toEqual({ kind: 'settings' });

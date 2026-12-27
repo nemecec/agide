@@ -1,5 +1,5 @@
 import { EventEmitter, getEventListeners } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -7,7 +7,7 @@ const fake = vi.hoisted(() => ({ kill: vi.fn(), started: true, child: undefined 
 vi.mock('../isolation/hostTools', () => ({ hostTools: () => ({ require: () => '/fake/claude', execFile: (_binary: string, _args: string[], _options: unknown, callback: typeof fake.done) => { fake.done = callback; fake.child = Object.assign(new EventEmitter(), { pid: 123, stdout: Object.assign(new EventEmitter(), { destroy: vi.fn() }), stderr: Object.assign(new EventEmitter(), { destroy: vi.fn() }), kill: fake.kill }); return fake.started ? fake.child : undefined; } }) }));
 vi.mock('../session/env', () => ({ resolveClaudeBinary: () => '/fake/claude' }));
 import { ClaudeSessionSummarizer } from './ClaudeSessionSummarizer';
-import { hostToolsProcess } from './summaryProcess';
+import { hostToolsProcess, KILL_GRACE_MS, runUntilEnded } from './summaryProcess';
 afterEach(() => { vi.useRealTimers(); fake.kill.mockClear(); fake.started = true; });
 it.each(['timeout', 'abort'] as const)('waits for child completion after %s escalation', async reason => {
   vi.useFakeTimers();
@@ -153,4 +153,98 @@ it('starts the next summary of the profile after a process that outlives KILL', 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+it('ends a dispose of the summarizer one second after the grace of the kill, also when the process outlives KILL', async () => {
+  vi.useFakeTimers();
+  const root = mkdtempSync(join(tmpdir(), 'agide-summary-quit-'));
+  try {
+    const transcriptPath = join(root, 'session.jsonl');
+    writeFileSync(transcriptPath, JSON.stringify({ type: 'user', message: { content: 'Fix the build' } }));
+    const runs = mkdtempSync(join(root, 'runs-'));
+    const summarizer = new ClaudeSessionSummarizer({ env: () => ({ HOME: root }), tempRoot: runs });
+    const running = summarizer.summarize({ sessionId: 'one', transcriptPath }).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readdirSync(runs), 'the run has its directory').toHaveLength(1);
+    let disposed = false;
+    void summarizer.dispose().then(() => { disposed = true; });
+    expect(readdirSync(runs), 'the prompt file is gone at once').toEqual([]);
+    await vi.advanceTimersByTimeAsync(KILL_GRACE_MS + 999);
+    expect(fake.kill.mock.calls.flat(), 'the process got both signals').toEqual(['SIGTERM', 'SIGKILL']);
+    expect(disposed, 'the dispose waits for the process').toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(disposed, 'the dispose waits no longer').toBe(true);
+    await vi.advanceTimersByTimeAsync(KILL_GRACE_MS);
+    expect(await running, 'the run ends as cancelled').toMatchObject({ code: 'failed' });
+    expect(vi.getTimerCount(), 'no timer is left').toBe(0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+describe('a run that keeps the late output', () => {
+  const failed = (extra: object): Error => Object.assign(new Error('ended'), extra);
+  const start = (maxBuffer = 100) => {
+    vi.useFakeTimers();
+    const answers: unknown[] = [];
+    const add = (answer: unknown) => { answers.push(answer); };
+    runUntilEnded('/fake/gh', [], { env: {}, timeout: 100, maxBuffer }).then(add, add);
+    return answers;
+  };
+  const answer = (error: Error | null, stdout: string, stderr = ''): void => (fake.done as unknown as (error: Error | null, stdout: string, stderr: string) => void)(error, stdout, stderr);
+
+  it('waits for the output of a program that failed and hands it over with the error', async () => {
+    const answers = start();
+    fake.child.emit('exit', 1, null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.child.stdout.destroy, 'the output stays open after the exit').not.toHaveBeenCalled();
+    expect(answers, 'the run waits for the output').toEqual([]);
+    answer(failed({ code: 1 }), 'envelope', 'reason');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(answers, 'the error carries both outputs').toEqual([expect.objectContaining({ code: 1, stdout: 'envelope', stderr: 'reason' })]);
+    expect(vi.getTimerCount(), 'no timer is left').toBe(0);
+  });
+
+  it('closes the output that a child of a failed program holds, after the grace, also without a time limit', async () => {
+    vi.useFakeTimers();
+    const running = runUntilEnded('/fake/gh', [], { env: {}, maxBuffer: 100 }).catch((error: unknown) => error);
+    fake.child.emit('exit', 1, null);
+    await vi.advanceTimersByTimeAsync(KILL_GRACE_MS - 1);
+    expect(fake.child.stdout.destroy, 'the output has its grace').not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fake.child.stdout.destroy, 'then it is closed').toHaveBeenCalledTimes(1);
+    expect(fake.child.stderr.destroy, 'and the error output too').toHaveBeenCalledTimes(1);
+    answer(failed({ code: 1 }), 'part');
+    expect(await running, 'the exit status stays the reason').toMatchObject({ code: 1, stdout: 'part' });
+    expect(fake.kill, 'a program that has ended gets no signal').not.toHaveBeenCalled();
+  });
+
+  it('ends at two graces after its time limit when a child holds the output for good, and sends no signal to a program that has ended', async () => {
+    const answers = start();
+    fake.child.emit('exit', 0, null);
+    await vi.advanceTimersByTimeAsync(100 + 2 * KILL_GRACE_MS - 1);
+    expect(answers, 'the output has its time to end').toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(answers, 'the run ends with its time limit').toEqual([expect.objectContaining({ killed: true, stdout: '' })]);
+    expect(fake.kill, 'no signal').not.toHaveBeenCalled();
+  });
+
+  it('starts nothing for a signal that is aborted before the start', async () => {
+    fake.child = undefined;
+    const running = runUntilEnded('/fake/gh', [], { env: {}, maxBuffer: 100, signal: AbortSignal.abort() }).catch((error: unknown) => error);
+    expect(fake.child, 'no program').toBeUndefined();
+    expect(await running, 'the run ends as cancelled, with no output').toMatchObject({ code: 'ABORT_ERR', stdout: '', stderr: '' });
+  });
+
+  it('closes the output at once when it passes the limit after the stop', async () => {
+    const answers = start(4);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(fake.child.stdout.destroy, 'the stop alone leaves the output open').not.toHaveBeenCalled();
+    fake.child.stdout.emit('data', 'late output');
+    expect(fake.child.stdout.destroy, 'output above the limit is not read on').toHaveBeenCalled();
+    fake.child.emit('exit', 0, null);
+    answer(null, 'late output');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(answers, 'the time limit stays the reason').toEqual([expect.objectContaining({ killed: true, message: 'the run took too long' })]);
+  });
 });
