@@ -67,6 +67,14 @@ describe('changeset view for a session', () => {
     expect([whole.hunksTruncated, whole.hunks[0]!.truncated], 'a whole hunk is not flagged').toEqual([false, undefined]);
   });
 
+  it('ends a cut hunk and the reason of a decision on a whole character, and shows nothing of the hunks after a cut one', () => {
+    const base = detail(`+${'🚀'.repeat(HUNK_TEXT_MAX)}`);
+    const view = detailForCaller({ ...base, decisions: [{ id: 'd', reason: `a${'🚀'.repeat(200)}` }] as unknown as ChangesetDetail['decisions'] }, SESSION) as { hunks: { body: { untrusted: string } }[]; decisions: { reason: string }[] };
+    expect(view.hunks, 'the hunk that holds the cut').toHaveLength(1);
+    expect(view.hunks[0]!.body.untrusted, 'no half character').not.toMatch(/\p{Cs}/u);
+    expect(view.decisions[0]!.reason, 'the reason up to its limit').toBe(`a${'🚀'.repeat(149)}`);
+  });
+
   it('keeps the sessions, processes and ref tips of other work out, and wraps agent text in reason evidence', () => {
     const base = detail('+x');
     const full: ChangesetDetail = {

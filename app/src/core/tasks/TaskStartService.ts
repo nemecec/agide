@@ -8,7 +8,7 @@ import type { BrowserTabOpener } from '../browser/types';
 import type { CommandRegistry } from '../commands/CommandRegistry';
 import { requireInScope } from '../commands/scope';
 import { CommandError, type Caller } from '../commands/types';
-import { cleanLine } from '../inbox/text';
+import { cleanLine, cutAtCharacter } from '../inbox/text';
 import type { InboxService } from '../inbox/types';
 import type { PermissionMode, SessionService } from '../session/types';
 import type { FolderNode, TreeService } from '../tree/types';
@@ -313,7 +313,7 @@ export class TaskStartService implements TaskStarter {
       if (found === undefined) {
         throw new TaskStartError('no_repository', `no local repository with a remote for ${source.owner}/${source.repo}; choose its path`);
       }
-      return { source, pr, title: cleanLine(`PR #${pr.number} ${pr.title}`).slice(0, TITLE_CAP), repoRoot: found.repoPath, remote: found.remote };
+      return { source, pr, title: cutAtCharacter(cleanLine(`PR #${pr.number} ${pr.title}`), TITLE_CAP), repoRoot: found.repoPath, remote: found.remote };
     }
     const title = cleanLine(sourceTitle(source)) || 'New task';
     if (input.repoPath === undefined) return { source, title, remote: 'origin' };

@@ -1,3 +1,4 @@
+import { cutAtCharacter } from '../inbox/text';
 import { axLines, descendantIds, editableRoots, findInLines, formatAxLine, text as axText, type AxLine, type AxNode } from './axTree';
 import { cdp, type CdpTransport } from './cdp';
 import { isSensitiveField, redactCookieValues, redactFieldValues, redactNetworkUrl, REDACTED, type FieldTraits } from './redaction';
@@ -59,7 +60,7 @@ export class UserMustType extends Error {
 
 export class DialogOpenError extends Error {
   constructor(dialog: DialogInfo) {
-    super(`a ${dialog.type} dialog is open with text ${JSON.stringify(dialog.message.slice(0, 200))}; the user must answer it`);
+    super(`a ${dialog.type} dialog is open with text ${JSON.stringify(cutAtCharacter(dialog.message, 200))}; the user must answer it`);
     this.name = 'DialogOpenError';
   }
 }

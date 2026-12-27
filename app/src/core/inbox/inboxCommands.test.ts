@@ -112,6 +112,8 @@ describe('inbox_post', () => {
     expect(again.itemId, 'one more-updates item').toBe(over.itemId);
     expect(inbox.get(over.itemId)?.urgency, 'low urgency').toBe('low');
     expect(inbox.list({ sessionId: 'sa' }), 'limit plus one item').toHaveLength(POST_LIMIT + 1);
+    ok(await call('inbox_post', { message: 'x', details: '🚀'.repeat(4_000) }, agentA));
+    expect(inbox.get(over.itemId)?.details, 'long details end on a whole character').toBe(`x\n\n${'🚀'.repeat(3_998)}`);
     time += 11 * 60_000;
     expect(ok<{ coalesced: boolean }>(await call('inbox_post', { message: 'later' }, agentA)).coalesced, 'the window passes').toBe(false);
   });

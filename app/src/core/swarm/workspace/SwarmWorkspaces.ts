@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { chmod, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
+import { cutAtCharacter } from '../../inbox/text';
 import type { Workspace } from '../definition';
 import { Git, type Collected, type NumstatRow } from './git';
 
@@ -165,7 +166,7 @@ export class SwarmWorkspaces {
 
   async readPatch(patchFile: string): Promise<{ readonly text: string; readonly truncated: boolean }> {
     const text = await readFile(patchFile, 'utf8');
-    return text.length > PATCH_PREVIEW_MAX_BYTES ? { text: text.slice(0, PATCH_PREVIEW_MAX_BYTES), truncated: true } : { text, truncated: false };
+    return text.length > PATCH_PREVIEW_MAX_BYTES ? { text: cutAtCharacter(text, PATCH_PREVIEW_MAX_BYTES), truncated: true } : { text, truncated: false };
   }
 
   /** The tracked files of the base commit, for the `owns` overlap check. */

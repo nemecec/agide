@@ -193,6 +193,18 @@ export function describeAccessBrokerContract(name: string, create: (related: Acc
       expect(owner.folders, 'the folder of the item, which follows the leaf of the session').toEqual([h.folderId]);
     });
 
+    it('cuts a long session title in the item text at a whole character', async () => {
+      const owner = register('note.read');
+      const wanted = `asks for ${'x'.repeat(90)}`;
+      owner.itemText = () => wanted;
+      h.settings.waitSeconds = 0;
+      for (const session of ['🚀'.repeat(30), `a${'🚀'.repeat(30)}`]) {
+        await h.broker.request(caller(session), 'note.read', target(), {}, new AbortController().signal);
+        const message = h.inbox.list({}).find((item) => item.sessionId === session)?.message;
+        expect(message, 'the start of the title and the text of the action').toMatch(new RegExp(`^Build a?🚀+ ${wanted}$`, 'u'));
+      }
+    });
+
     it('gives a call arriving during a decision its own request', async () => {
       const owner = register('note.change');
       let release!: () => void;

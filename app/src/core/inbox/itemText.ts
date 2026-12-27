@@ -1,18 +1,18 @@
 import type { AppLine } from './types';
 import { createHash } from 'node:crypto';
-import { cleanLine, cleanText } from './text';
+import { cleanLine, cleanText, cutAtCharacter } from './text';
 import { DETAILS_MAX, MESSAGE_MAX } from './types';
 
 /** Cuts a cleaned single line to the message limit, with an ellipsis when it was longer. */
 export function messageFrom(text: string, limit = MESSAGE_MAX): string {
   const line = cleanLine(text);
-  return line.length <= limit ? line : `${line.slice(0, limit - 1).trimEnd()}…`;
+  return line.length <= limit ? line : `${cutAtCharacter(line, limit - 1).trimEnd()}…`;
 }
 
 /** Cleaned long text cut to the details limit. */
 export function detailsFrom(text: string): string {
   const clean = cleanText(text).trim();
-  return clean.length <= DETAILS_MAX ? clean : `${clean.slice(0, DETAILS_MAX - 1)}…`;
+  return clean.length <= DETAILS_MAX ? clean : `${cutAtCharacter(clean, DETAILS_MAX - 1)}…`;
 }
 
 /** The first sentence of a text, or its first line when it has no sentence end. */

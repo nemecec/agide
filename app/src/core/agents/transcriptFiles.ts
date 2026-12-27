@@ -4,6 +4,7 @@ import { closeSync, constants, createReadStream, createWriteStream, fstatSync, l
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { createGzip, gunzipSync } from 'node:zlib';
+import { cutAtCharacter } from '../inbox/text';
 import { contains } from '../isolation/hostLaunch';
 import { openChild, openDirectory, openIn, type HeldDirectory } from '../claudefs/directories';
 import { hostPath, openRegularFile, readRegularDescriptor, readRegularFile, openRegularAt } from '../profile/fsio';
@@ -82,7 +83,7 @@ export interface TranscriptView {
 }
 
 const RAW_LIMIT = 2000;
-const clip = (text: string): string => (text.length > RAW_LIMIT ? `${text.slice(0, RAW_LIMIT)}…` : text);
+const clip = (text: string): string => (text.length > RAW_LIMIT ? `${cutAtCharacter(text, RAW_LIMIT)}…` : text);
 
 function contentText(content: unknown): string {
   if (typeof content === 'string') return content;

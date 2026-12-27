@@ -1,3 +1,4 @@
+import { cutAtCharacter } from '../../inbox/text';
 import type { SessionId } from '../../session/types';
 import { SwarmError, type SwarmCaller, type SwarmId, type SwarmStatus } from '../../swarm/index';
 import type { PersistentSwarmManager } from '../../swarm/manager/PersistentSwarmManager';
@@ -79,7 +80,7 @@ export class SwarmReviewFacts implements ReviewSwarmFacts {
       workspace: found.workspace,
       ...(found.workspace === 'worktree' && found.cwd !== undefined ? { worktreePath: found.cwd } : {}),
       tier: found.tier,
-      ...(inputs.resultText === undefined ? {} : { resultText: inputs.resultText.slice(0, 8_000) }),
+      ...(inputs.resultText === undefined ? {} : { resultText: cutAtCharacter(inputs.resultText, 8_000) }),
       telemetry: {
         endState: found.state === 'done' || found.state === 'failed' || found.state === 'stopped' || found.state === 'interrupted' ? found.state : 'running',
         ...(found.reason === undefined ? {} : { endReason: found.reason }),

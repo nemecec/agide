@@ -64,6 +64,8 @@ describe('importVsCodeTheme', () => {
     expect(outcome.theme.license, 'license from the package').toMatchObject({ spdx: 'MIT', copyright: 'Copyright (c) 2024 Acme' });
     expect(outcome.theme.source, 'extension and version from the manifest').toMatchObject({ extension: 'acme.sample', version: '2.0.0' });
     expect(outcome.theme.name, 'label of the theme in the package').toBe('Mocha');
+    const long = importVsCodeTheme(request({ bytes: pack([{ label: `a${'🚀'.repeat(40)}`, uiTheme: 'vs-dark', text: colours('catppuccin-mocha') }]), fileName: 'sample.vsix' }));
+    expect(long.ok && long.theme.name, 'a long label ends on a whole character').toBe(`a${'🚀'.repeat(31)}`);
   });
 
   it('asks which theme to take from a package with several, and takes the chosen one', () => {

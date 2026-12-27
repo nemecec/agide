@@ -1,3 +1,5 @@
+import { cutAtCharacter } from '../inbox/text';
+
 /**
  * Redaction functions of 0026 section 6. They run in main on the data CDP returns, before a result, the log
  * or the digest; page scripts never redact.
@@ -88,7 +90,7 @@ export function redactHeaders(headers: Readonly<Record<string, string>>): Record
 /** Titles: control and format characters removed, cut to 120 characters, quoted. */
 export function sanitizeTitle(title: string): string {
   const clean = title.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/g, ' ').trim();
-  const cut = clean.length > 120 ? `${clean.slice(0, 119)}…` : clean;
+  const cut = clean.length > 120 ? `${cutAtCharacter(clean, 119)}…` : clean;
   return JSON.stringify(cut);
 }
 

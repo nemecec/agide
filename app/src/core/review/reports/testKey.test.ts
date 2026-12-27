@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { reportLimits } from './limits';
-import { cut, makeCase, plainMessage, plainName, testKey } from './testKey';
+import { makeCase, plainMessage, plainName, testKey } from './testKey';
 import { REPORT_LIMITS } from './types';
 
 const limits = reportLimits();
@@ -30,16 +30,10 @@ describe('the cleaned text of a test', () => {
     expect(plainName('e\u0301'), 'a decomposed letter is composed').toBe('\u00e9');
   });
 
-  it('cuts text at the limit and never inside a surrogate pair', () => {
-    expect(cut('abcdef', 4), 'a plain cut').toBe('abcd');
-    expect(cut('abc', 4), 'short text stays whole').toBe('abc');
-    expect(cut('ab\u{1f600}c', 3), 'the cut would end inside the pair, so it ends before it').toBe('ab');
-    expect(cut('ab\u{1f600}c', 4), 'the cut after a whole pair keeps it').toBe('ab\u{1f600}');
-  });
-
   it('keeps the line feeds of a message, removes control and format characters and cuts it', () => {
     expect(plainMessage('first\nsecond\u0007 \u202eend', 100), 'control and bidi characters are gone, the line feed stays').toBe('first\nsecond end');
     expect(plainMessage('x'.repeat(50), 10), 'cut at the limit').toBe('x'.repeat(10));
+    expect(plainMessage('ab🚀c', 3), 'the cut leaves out a character that it would split').toBe('ab');
     expect(plainMessage(' \n\u0007 ', 10), 'nothing left reads as no message').toBeNull();
   });
 });

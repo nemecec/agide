@@ -1,7 +1,7 @@
 import { lstat, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { hostTools } from '../../isolation/hostTools';
-import { cleanLine } from '../../inbox/text';
+import { cleanLine, cutAtCharacter } from '../../inbox/text';
 import { blankingEnv, COMMIT_IDENTITY, DRIVER_LISTING, driverSettings, EMPTY_TREE, GUARD_CONFIG } from '../../swarm/workspace/git';
 import type { MergeOutcome, Merger } from '../types';
 
@@ -69,7 +69,7 @@ export class GitMerger implements Merger {
       }
       if (merged.code !== 0) return { ok: false, from, why: cleanLine(firstLine(merged.stderr)) };
       const tree = merged.stdout.split('\n')[0]!.trim();
-      const message = `Agide: ${step.agent} (${cleanLine(goal.split('\n')[0] ?? '').slice(0, 100)})`;
+      const message = `Agide: ${step.agent} (${cutAtCharacter(cleanLine(goal.split('\n')[0] ?? ''), 100)})`;
       const commit = await git(['commit-tree', tree, '-p', current, '-m', message], COMMIT_IDENTITY);
       if (commit.code !== 0) return { ok: false, from, why: cleanLine(firstLine(commit.stderr)) };
       current = commit.stdout.trim();

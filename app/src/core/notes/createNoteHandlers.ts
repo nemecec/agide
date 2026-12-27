@@ -1,3 +1,4 @@
+import { cutAtCharacter } from '../inbox/text';
 import { sealedFolderOf } from '../tree/sealed';
 import { TreeSealedError } from '../tree/types';
 import { presentCaller } from '../commands/presentCaller';
@@ -60,7 +61,7 @@ const SAFE_NAME = /[\u0000-\u001f/\\:*?"<>|]+/gu;
 
 /** The file name the save dialog starts with: the title without the characters a file name cannot hold. */
 export function suggestedFileName(note: Pick<Note, 'title' | 'format'>): string {
-  const base = note.title.replace(SAFE_NAME, '-').replace(/^[.\s-]+|[.\s-]+$/gu, '').slice(0, 80);
+  const base = cutAtCharacter(note.title.replace(SAFE_NAME, '-').replace(/^[.\s-]+|[.\s-]+$/gu, ''), 80);
   return `${base === '' ? 'note' : base}${note.format === 'markdown' ? '.md' : '.txt'}`;
 }
 
@@ -280,7 +281,7 @@ export function createNoteHandlers(deps: NoteHandlerDeps): NoteCommandHandlers {
         const prefix = match[1] as string;
         const label = (match[2] as string).replace(/\s+/gu, ' ').trim();
         if (label === '' || label.includes('agide:task/')) throw new CommandError('invalid_input', label === '' ? 'the item has no text' : 'the item is a task already');
-        const title = label.slice(0, 200);
+        const title = cutAtCharacter(label, 200);
         const folderId = tree.get(note.nodeId)?.parentId;
         if (folderId === null || folderId === undefined) throw new CommandError('failed', 'the note has no folder');
         if (sealedFolderOf(tree, note.nodeId) !== undefined) throw new CommandError('refused', new TreeSealedError().message);
@@ -300,7 +301,7 @@ export function createNoteHandlers(deps: NoteHandlerDeps): NoteCommandHandlers {
         if (item.folderId === null) throw new CommandError('invalid_input', 'the item is not in a folder');
         const quote = (text: string): string => text.split('\n').map((line) => (line === '' ? '>' : `> ${line}`)).join('\n');
         const body = `${quote(item.message)}\n${item.details === undefined ? '' : `>\n${quote(item.details)}\n`}\n[Inbox item](agide:item/${item.id})\n`;
-        return created(notes.create({ folderId: item.folderId, title: item.message.slice(0, 80), titleSource: 'external', body }, { kind: 'ui' }));
+        return created(notes.create({ folderId: item.folderId, title: cutAtCharacter(item.message, 80), titleSource: 'external', body }, { kind: 'ui' }));
       }),
 
     note_recovery_list: (input) => guarded(() => ({ copies: notes.recoverable(input.requestId === undefined ? {} : { requestId: input.requestId }) })),

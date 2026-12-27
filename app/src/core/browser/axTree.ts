@@ -1,3 +1,5 @@
+import { cutAtCharacter } from '../inbox/text';
+
 /** Formats `Accessibility.getFullAXTree` nodes as the indented text `read_page` returns. */
 
 export interface AxValue {
@@ -122,7 +124,7 @@ export function axLines(nodes: readonly AxNode[], options: { readonly filter: 'i
 /** One line of output: indentation, role, quoted name, value, state flags and the ref. */
 export function formatAxLine(line: AxLine, ref: string | undefined, value: string): string {
   const parts = [`${'  '.repeat(line.depth)}${line.role}`];
-  if (line.name !== '') parts.push(JSON.stringify(line.name.length > 200 ? `${line.name.slice(0, 199)}…` : line.name));
+  if (line.name !== '') parts.push(JSON.stringify(line.name.length > 200 ? `${cutAtCharacter(line.name, 199)}…` : line.name));
   if (value !== '') parts.push(`value=${JSON.stringify(value)}`);
   if (line.checked !== undefined) parts.push(`checked=${line.checked}`);
   if (line.disabled) parts.push('disabled');

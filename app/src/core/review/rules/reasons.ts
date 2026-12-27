@@ -1,9 +1,10 @@
+import { cutAtCharacter } from '../../inbox/text';
 import { REASON_CATALOGUE, isReasonId, type ReasonId } from '../reasonCatalogue';
 import { maxRung } from '../rungs';
 import type { Reason, Rung } from '../schemas';
 
 /** Agent text inside evidence is marked so views and the reviewer prompt treat it as data (0040 section 7.1). */
-export const untrusted = (text: string, limit = 500): { readonly untrusted: true; readonly text: string } => ({ untrusted: true, text: text.length > limit ? `${text.slice(0, limit)}...` : text });
+export const untrusted = (text: string, limit = 500): { readonly untrusted: true; readonly text: string } => ({ untrusted: true, text: text.length > limit ? `${cutAtCharacter(text, limit)}...` : text });
 
 /**
  * The rung a reason gets (0040 sections 7.2 and 7.4): the default, or the project policy's entry for the id. A hard

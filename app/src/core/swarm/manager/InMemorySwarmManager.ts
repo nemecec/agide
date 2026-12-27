@@ -1,5 +1,5 @@
 import type { TitleSource } from '../../tree/types';
-import { swarmTitleSource } from './callerView';
+import { swarmTitle, swarmTitleSource } from './callerView';
 import { randomUUID } from 'node:crypto';
 import type { Unsubscribe } from '../../events/EventBus';
 import { isLooser, MODE_ORDER } from '../../permissions/modes';
@@ -168,7 +168,7 @@ export class InMemorySwarmManager implements SwarmManager {
     const id = this.newId();
     const refusal = caller.kind === 'session' ? caller.startRefusal?.() : undefined;
     if (refusal !== undefined) throw new SwarmError('refused', refusal);
-    const folderId = this.folders.create(definition.goal.split('\n')[0]!.slice(0, 120), parentId, swarmTitleSource(definition, caller));
+    const folderId = this.folders.create(swarmTitle(definition), parentId, swarmTitleSource(definition, caller));
     const at = this.iso();
     const swarm: SwarmEntry = {
       id,

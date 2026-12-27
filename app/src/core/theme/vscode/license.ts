@@ -1,3 +1,5 @@
+import { cutAtCharacter } from '../../inbox/text';
+
 export interface LicenseInfo {
   readonly spdx: string;
   readonly copyright: string;
@@ -29,7 +31,7 @@ export function guessSpdx(text: string, manifestId?: string): string {
 /** The first copyright line of a license text. */
 export function copyrightLine(text: string, otherwise = 'Copyright holder not stated'): string {
   const line = text.split(/\r?\n/).find((candidate) => /^\s*(?:copyright\b|\(c\)|©)/i.test(candidate));
-  return (line ?? otherwise).trim().slice(0, 200);
+  return cutAtCharacter((line ?? otherwise).trim(), 200);
 }
 
 /** The license of a package: the license file with its guessed id and copyright line, or undefined without a file. */

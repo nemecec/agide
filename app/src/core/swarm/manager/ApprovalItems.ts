@@ -1,5 +1,5 @@
 import type { InboxService, Resolution } from '../../inbox/index';
-import { cleanLine } from '../../inbox/text';
+import { cleanLine, cutAtCharacter } from '../../inbox/text';
 import type { PermissionMode, SessionId } from '../../session/types';
 import type { NodeId } from '../../tree/types';
 import type { CanUseToolRequest } from '../runtime/types';
@@ -68,7 +68,7 @@ export class ApprovalItems {
         origin: SWARM_APPROVAL_ORIGIN,
         sessionId: approval.sessionId,
         ...(approval.linkNodeId === undefined ? {} : { linkNodeId: approval.linkNodeId }),
-        message: message.length > MESSAGE_MAX ? `${message.slice(0, MESSAGE_MAX - 1)}…` : message,
+        message: message.length > MESSAGE_MAX ? `${cutAtCharacter(message, MESSAGE_MAX - 1)}…` : message,
         textAuthor: 'agent',
         payload,
         dedupeKey: approvalDedupeKey(approval.sessionId, approval.requestId),

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { cutAtCharacter } from '../../inbox/text';
 import { isDottedVersion } from './dottedVersion';
 import type { CatalogEntry, ExtensionId, PermissionSummary, WebAccessibleEntry } from './types';
 
@@ -46,16 +47,6 @@ const unique = (values: readonly string[]): string[] => [...new Set(values)];
 const NAME_LIMIT = 80;
 /** Control, format (including bidirectional) and line separator characters. */
 const NOT_PLAIN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
-
-/** At most `units` UTF-16 units of `text`, cut at a character boundary, which is what the record's text limits count. */
-export function cutAtCharacter(text: string, units: number): string {
-  let cut = '';
-  for (const character of text) {
-    if (cut.length + character.length > units) break;
-    cut += character;
-  }
-  return cut;
-}
 
 /** The text without the characters above, trimmed and cut to the length of a name. */
 function plainName(text: string): string {

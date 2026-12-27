@@ -1,4 +1,5 @@
 import { isAbsolute } from 'node:path';
+import { cutAtCharacter } from '../../inbox/text';
 import type { Caller } from '../../commands/index';
 import type { DefaultPermissionMode } from '../../permissions/types';
 import type { SwarmId } from '../../swarm/types';
@@ -89,7 +90,7 @@ export function baseCommandHandlers(deps: BaseCommandDeps): BaseCommandHandlers 
       const checks = bases();
       const resolved = await deps.resolver.resolve(input.repository, text === '' ? 'HEAD' : text);
       if (resolved.kind === 'no_repository') return [];
-      if (resolved.kind === 'no_commit') throw new ReviewError('not_found', `no commit is named ${JSON.stringify(text === '' ? 'HEAD' : text.slice(0, 80))} in this repository`);
+      if (resolved.kind === 'no_commit') throw new ReviewError('not_found', `no commit is named ${JSON.stringify(text === '' ? 'HEAD' : cutAtCharacter(text, 80))} in this repository`);
       return checks.verdictsOfCommit(resolved.commitId);
     },
 

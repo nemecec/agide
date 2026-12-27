@@ -1,3 +1,4 @@
+import { cutAtCharacter } from '../inbox/text';
 import { NOTE_TITLE_MAX, type NoteLink, type NoteLinkKind } from './types';
 
 /**
@@ -55,7 +56,7 @@ export function noteLinkTarget(destination: string): { readonly targetKind: Note
 /** The title a note takes from its text: the first heading, cut to the title limit; `undefined` without a heading. */
 export function titleFromFacts(facts: MarkdownFacts): string | undefined {
   const text = facts.headings.find((heading) => heading.text !== '')?.text;
-  return text === undefined ? undefined : text.slice(0, NOTE_TITLE_MAX);
+  return text === undefined ? undefined : cutAtCharacter(text, NOTE_TITLE_MAX);
 }
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;

@@ -729,6 +729,15 @@ describe('the commands of the user', () => {
     expect(textOf(note.id), 'CRLF stays').toBe('- [ ] [one](agide:task/task-1)\r\n- [ ] two\r\n');
   });
 
+  it('cuts the title of a task and of a captured item at a whole character', async () => {
+    const note = make(`- [ ] a${'🚀'.repeat(150)}\n`);
+    await value('note_make_task', { noteId: note.id, line: 1, expectedRevision: 1 });
+    expect(textOf(note.id), 'the label of the task').toBe(`- [ ] [a${'🚀'.repeat(99)}](agide:task/task-1)\n`);
+    const { item } = rig.inbox.post({ folderId: rig.sub, kind: 'status', source: 'app', origin: 'test', message: `a${'🚀'.repeat(60)}`, textAuthor: 'app' });
+    const made = await value<{ noteId: string }>('note_capture_item', { itemId: item.id });
+    expect(rig.notes.get(made.noteId)?.title, 'the title of the note').toBe(`a${'🚀'.repeat(39)}`);
+  });
+
   it('captures an inbox item as a note in its folder with the text quoted and a link to the item', async () => {
     const { item } = rig.inbox.post({ folderId: rig.sub, kind: 'status', source: 'app', origin: 'test', message: 'Deploy failed', details: 'line one\n\nline two', textAuthor: 'app' });
     const made = await value<{ noteId: string; node: { parentId: string } }>('note_capture_item', { itemId: item.id });

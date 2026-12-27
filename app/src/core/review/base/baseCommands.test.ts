@@ -205,6 +205,11 @@ describe('review_base_verdict', () => {
     await refused(() => s.handlers.review_base_verdict({ repository: '/work/project' }, UI), 'not_found', /no commit is named "HEAD"/);
   });
 
+  it('ends the cut text of the base on a whole character', async () => {
+    const s = setup({ resolve: () => ({ kind: 'no_commit' }) });
+    await refused(() => s.handlers.review_base_verdict({ repository: '/work/project', base: `a${'🚀'.repeat(60)}` }, UI), 'not_found', /^no commit is named "a(?:🚀){39}" in this repository$/u);
+  });
+
   it('shows the text of the base as a quoted line cut to 80 characters in the message', async () => {
     const s = setup({ resolve: () => ({ kind: 'no_commit' }) });
     await refused(() => s.handlers.review_base_verdict({ repository: '/work/project', base: `a\nb${'c'.repeat(150)}` }, UI), 'not_found', /^no commit is named "a\\nb[c]{77}" in this repository$/);

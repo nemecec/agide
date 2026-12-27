@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { cleanLine, cleanText } from '../inbox/text';
+import { cleanLine, cleanText, cutAtCharacter } from '../inbox/text';
 import { UNTRUSTED_DATA_TAG, UNTRUSTED_NONCE_BYTES } from '../session/untrustedDataTag';
 
 /** A new nonce for an untrusted-data block: 12 hex characters that the text inside cannot guess. */
@@ -30,5 +30,5 @@ export function untrustedBlock(name: string, text: string, nonce = newNonce()): 
 
 /** A value an agent chose, such as a path or a commit subject, as one quoted line that cannot start a new line of the document. */
 export function quotedValue(value: string, max = 300): string {
-  return JSON.stringify(cleanLine(value).slice(0, max));
+  return JSON.stringify(cutAtCharacter(cleanLine(value), max));
 }

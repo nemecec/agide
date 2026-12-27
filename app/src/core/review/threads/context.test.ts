@@ -119,6 +119,13 @@ describe('captureContext', () => {
     expect(cutLine('é'.repeat(300)), 'a line of the limit is kept').toHaveLength(300);
   });
 
+  it('halves the lines of a snapshot with a very long header and ends each on a whole character', () => {
+    const wide = hunk(0, 0, 1, 1, `+${'🚀'.repeat(150)}\n+a${'🚀'.repeat(150)}`, 's'.repeat(EDITOR_LIMITS.snapshotMaxChars));
+    const { lines } = captureContext(input({ hunks: [wide], startLine: 1, endLine: 2 }));
+    expect(lines.every((line) => line.text.length <= 20 && line.text.includes('🚀')), 'short lines with their start').toBe(true);
+    expect(lines.map((line) => line.text).join(''), 'no half character').not.toMatch(/\p{Cs}/u);
+  });
+
   it('keeps a snapshot within six thousand characters by taking away the context first and the middle of the selection after', () => {
     const lines = Array.from({ length: 60 }, (_, index) => `+${String(index).padStart(2, '0')}${'w'.repeat(280)}`).join('\n');
     const snapshot = captureContext(input({ hunks: [hunk(0, 0, 1, 1, lines)], startLine: 5, endLine: 50 }));

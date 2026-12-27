@@ -4,7 +4,7 @@ import type { NodeId, TreeService } from '../tree/types';
 import { TASKS_MODULE, taskMigrations } from './inboxMigrations';
 import { occurrences, parseRRule, type RuleSpec } from './rrule';
 import { TaskError, type NewReminder, type NewTask, type ReminderPatch, type TaskPatch, type TaskService } from './taskService';
-import { cleanLine, cleanText } from './text';
+import { cleanLine, cleanText, cutAtCharacter } from './text';
 import type { Schedule, Task, TaskState } from './types';
 import { formatWall, isValidZone, parseWall, utcToWall } from './zoned';
 
@@ -204,7 +204,7 @@ export class SqliteTaskStore implements TaskService {
     if (finished || updated.dueAt === undefined) {
       this.db.prepare('DELETE FROM schedules WHERE task_id = ?').run(id);
     } else if (hasReminder && updated.dueAt === task.dueAt) {
-      this.db.prepare('UPDATE schedules SET title = ?, updated_at = ? WHERE task_id = ?').run(updated.title.slice(0, 140), time, id);
+      this.db.prepare('UPDATE schedules SET title = ?, updated_at = ? WHERE task_id = ?').run(cutAtCharacter(updated.title, 140), time, id);
     } else {
       this.db.prepare('DELETE FROM schedules WHERE task_id = ?').run(id);
       this.attachReminder(updated);
@@ -323,7 +323,7 @@ export class SqliteTaskStore implements TaskService {
     const due = Math.floor(Date.parse(task.dueAt) / 60_000) * 60_000;
     this.insertSchedule({
       folderId: task.folderId,
-      title: task.title.slice(0, 140),
+      title: cutAtCharacter(task.title, 140),
       tzid: 'UTC',
       dtstart: formatWall(utcToWall(due, 'UTC')),
       nextDueAt: new Date(due).toISOString(),

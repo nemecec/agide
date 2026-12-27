@@ -12,7 +12,7 @@ import { DEFAULT_INSTRUCTION } from './promptComposer';
 import { TaskStartService } from './TaskStartService';
 import { TaskStartStore } from './TaskStartStore';
 
-function rig(agentCap?: number) {
+function rig(agentCap?: number, prTitle = 'Sample') {
   const dir = mkdtempSync(join(tmpdir(), 'task-label-'));
   const tree = new InMemoryTreeService();
   const db = openStore(':memory:');
@@ -31,7 +31,7 @@ function rig(agentCap?: number) {
   const service = new TaskStartService({
     tree, commands, directories, inbox, ...(agentCap === undefined ? {} : { agentCap }), store: new TaskStartStore(db), sessions,
     browser: { openTab: async () => ({ leafId: 'browser' }) },
-    reader: { read: async source => ({ ...source, url: '', title: 'Sample', author: 'author', state: 'open',
+    reader: { read: async source => ({ ...source, url: '', title: prTitle, author: 'author', state: 'open',
       headRefName: 'topic', baseRefName: 'main', isCrossRepository: false, body: '', files: [] }) },
     labels: { addTaskStartLabel }, sourceDir: () => dir, emit: () => {},
   });
@@ -51,6 +51,18 @@ it.each([
   const result = await service.start({ source, instruction }, { kind: 'ui' });
   if (relation) expect(addTaskStartLabel).toHaveBeenCalledExactlyOnceWith(result.sessionId, source, relation);
   else expect(addTaskStartLabel).not.toHaveBeenCalled();
+});
+
+it('cuts a long pull request title at a whole character in the folder and in the task', async () => {
+  for (const title of ['🚀'.repeat(200), `a${'🚀'.repeat(200)}`]) {
+    const { service, tree, commands } = rig(undefined, title);
+    const { folderId } = await service.start({ source: 'sample/repo#2' }, { kind: 'ui' });
+    const task = vi.mocked(commands.invoke).mock.calls.find(([id]) => id === 'task_create')?.[1] as { title: string } | undefined;
+    for (const shown of [tree.get(folderId)?.title, task?.title]) {
+      expect(shown, 'the start of the title').toMatch(/^PR #2 a?🚀/u);
+      expect(shown, 'no half character').not.toMatch(/\p{Cs}/u);
+    }
+  }
 });
 
 it('keeps the task session when its label cannot be written', async () => {

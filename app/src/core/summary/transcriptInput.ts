@@ -1,4 +1,5 @@
 import { closeSync, fstatSync, readSync } from 'node:fs';
+import { cutAtCharacter } from '../inbox/text';
 import { openRegularFile } from '../profile/fsio';
 import { openTranscript } from '../agents/transcriptFiles';
 import { isContextRecord, splitInjectedSpans } from '../session/injectedText';
@@ -85,7 +86,7 @@ function readRange(fd: number, start: number, length: number): string {
   return buffer.subarray(0, filled).toString('utf8');
 }
 
-const clip = (text: string, limit: number): string => (text.length > limit ? `${text.slice(0, limit)}…` : text);
+const clip = (text: string, limit: number): string => (text.length > limit ? `${cutAtCharacter(text, limit)}…` : text);
 
 const same = (a: SummaryEntry, b: SummaryEntry): boolean => a.role === b.role && a.text === b.text;
 const clipped = (entry: SummaryEntry, limit: number): SummaryEntry => ({ role: entry.role, text: clip(entry.text, limit) });

@@ -1,3 +1,4 @@
+import { cutAtCharacter } from './text';
 import { ASSISTANT_TOO } from '../commands/types';
 import { z } from 'zod';
 import type { CommandRegistry } from '../commands/CommandRegistry';
@@ -104,7 +105,7 @@ export function registerInboxCommands(registry: CommandRegistry, deps: InboxComm
               kind: 'status',
               urgency: 'low',
               message: 'More updates from this session',
-              details: input.details === undefined ? input.message : `${input.message}\n\n${input.details}`.slice(0, 8000),
+              details: input.details === undefined ? input.message : cutAtCharacter(`${input.message}\n\n${input.details}`, 8000),
               dedupeKey: `more:${caller.sessionId}`,
             }),
           );

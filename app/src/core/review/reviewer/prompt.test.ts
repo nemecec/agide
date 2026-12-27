@@ -41,6 +41,19 @@ describe('review prompt builder', () => {
     expect(prompt.text, 'the claim is introduced as a claim, not a fact').toContain('a claim to verify, not a fact');
   });
 
+  it('cuts the claim, the evidence of a reason and the check output at whole characters', () => {
+    const base = requestWith();
+    for (const text of ['🚀'.repeat(30_000), `a${'🚀'.repeat(30_000)}`]) {
+      const reason = { changesetId: 'c', id: 'agent.requested', subject: '', source: 'agent', evidence: { text }, minRung: 'D', hard: false, createdAt: 't' } as unknown as StoredReason;
+      const check = { outcome: 'failed', notRunReason: null, command: ['pnpm', 'test'], outputTail: `${text}b` } as unknown as CheckRecord;
+      const prompt = buildReviewPrompt({ ...base, claim: { source: 'result', text }, reasons: [reason], check }, { nonce: NONCE });
+      for (const block of ['claim', 'reasons', 'check']) {
+        expect(blockOf(prompt.text, block), `the ${block} block has the text`).toContain('🚀');
+        expect(blockOf(prompt.text, block), `the ${block} block has no half character`).not.toMatch(/\p{Cs}/u);
+      }
+    }
+  });
+
   it('has no transcript of the working agent, only the task, the diff, the check, the reasons and the claim', () => {
     const prompt = buildReviewPrompt(requestWith(), { nonce: NONCE });
     const sources = [...prompt.text.matchAll(/<untrusted-data-[0-9a-f]+ source="([a-z-]+)">/g)].map((match) => match[1]);

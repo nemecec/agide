@@ -1,3 +1,4 @@
+import { cutAtCharacter } from '../inbox/text';
 import type { SealedTree } from '../tree/types';
 import { newNoteTitle } from './noteTitle';
 import type { TitleSource } from '../tree/types';
@@ -1024,7 +1025,7 @@ export class SqliteNoteService implements NoteService {
 
   private followRename(nodeId: NodeId, title: string): void {
     const row = this.get1<NoteRow>(`SELECT ${ROW} FROM notes WHERE node_id = ?`, nodeId);
-    const next = title.slice(0, NOTE_TITLE_MAX);
+    const next = cutAtCharacter(title, NOTE_TITLE_MAX);
     if (!row || row.title === next) return;
     this.transaction(() => {
       this.run('UPDATE notes SET title = ? WHERE id = ?', next, row.id);

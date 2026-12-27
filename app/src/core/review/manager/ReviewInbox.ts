@@ -1,3 +1,4 @@
+import { cutAtCharacter } from '../../inbox/text';
 import { cleanLine, MESSAGE_MAX, type InboxService, type NewItem, type Resolution } from '../../inbox/index';
 import type { SwarmId } from '../../swarm/types';
 import type { BaseChangedEvent, BaseChecks } from '../base/types';
@@ -15,9 +16,10 @@ export const reviewItemKey = (swarmId: SwarmId, agent: string): string => `revie
 const COMMAND_SHOWN = 70;
 /** A changeset in one of these states still has its base in use; a decided one (`accepted` included, which a merge follows with a new base) does not. */
 export const UNDECIDED_STATES = CHANGESET_STATES.filter((state) => state !== 'accepted' && !FINAL_STATES.includes(state));
+const shownCommand = (command: string): string => (command.length > COMMAND_SHOWN ? `${cutAtCharacter(command, COMMAND_SHOWN - 1)}…` : command);
 const capped = (message: string): string => {
   const line = cleanLine(message);
-  return line.length > MESSAGE_MAX ? `${line.slice(0, MESSAGE_MAX - 1)}…` : line;
+  return line.length > MESSAGE_MAX ? `${cutAtCharacter(line, MESSAGE_MAX - 1)}…` : line;
 };
 
 /**
@@ -109,7 +111,7 @@ export class ReviewInbox {
 
   private redBaseAlert(swarmId: SwarmId, baseCommit: string, policyHash: string, key: string, result: BaseResult): void {
     const command = this.commandOf(result, policyHash);
-    const shown = command.length > COMMAND_SHOWN ? `${command.slice(0, COMMAND_SHOWN - 1)}…` : command;
+    const shown = shownCommand(command);
     const failing = failingTests(result.baseline);
     this.item({
       kind: 'alert',
@@ -131,7 +133,7 @@ export class ReviewInbox {
       if (!used.has(key) || this.alerted.has(key)) return;
       this.alerted.add(key);
       const command = this.commandOf(result, policyHash);
-      const shown = command.length > COMMAND_SHOWN ? `${command.slice(0, COMMAND_SHOWN - 1)}…` : command;
+      const shown = shownCommand(command);
       this.item({
         kind: 'alert',
         urgency: 'normal',
@@ -245,7 +247,7 @@ export class ReviewInbox {
   /** A capture failed: Retry and Open on the card. */
   captureFailed(swarmId: SwarmId, agent: string, error: string): void {
     this.safely(() =>
-      this.item({ kind: 'failure', urgency: 'normal', origin: 'review:capture', message: `Agide could not capture the work of ${agent}: ${cleanLine(error).slice(0, 80)}`, dedupeKey: `review:capture:${swarmId}:${agent}`, swarmId }),
+      this.item({ kind: 'failure', urgency: 'normal', origin: 'review:capture', message: `Agide could not capture the work of ${agent}: ${cutAtCharacter(cleanLine(error), 80)}`, dedupeKey: `review:capture:${swarmId}:${agent}`, swarmId }),
     );
   }
 

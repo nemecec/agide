@@ -60,6 +60,17 @@ describe('deleteTask', () => {
   });
 });
 
+describe('the reminder of a task', () => {
+  it('has the title of the task, cut to its limit at a whole character, also after a rename', () => {
+    const dueAt = new Date(START + 3_600_000).toISOString();
+    const task = store.createTask({ folderId: folderA, title: `a${'🚀'.repeat(90)}`, dueAt });
+    const reminder = () => store.listSchedules().map((schedule) => schedule.title);
+    expect(reminder(), 'the reminder of the new task').toEqual([`a${'🚀'.repeat(69)}`]);
+    store.updateTask(task.id, { title: `b${'🚀'.repeat(90)}` });
+    expect(reminder(), 'the reminder of the renamed task').toEqual([`b${'🚀'.repeat(69)}`]);
+  });
+});
+
 describe('moveTask', () => {
   const make = (folderId: string | null, ...names: string[]) => names.map((title) => store.createTask({ folderId, title }));
 

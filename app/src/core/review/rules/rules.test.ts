@@ -191,6 +191,8 @@ describe('file reasons', () => {
     expect(reasonOf(odd, 'file.odd_name')!.subject, 'newline and bidirectional control written out').toBe('bad\\nname\\u202e.txt');
     const link = reasonOf(assess(one({ path: 'link', status: 'A', kind: 'symlink', newMode: '120000', add: ['/etc/passwd'] })), 'file.symlink')!;
     expect(link.evidence['target'], 'the target is agent text').toMatchObject({ untrusted: true, text: '/etc/passwd' });
+    const long = reasonOf(assess(one({ path: 'link', status: 'A', kind: 'symlink', newMode: '120000', add: [`a${'🚀'.repeat(300)}`] })), 'file.symlink')!;
+    expect(long.evidence['target'], 'a long target ends on a whole character').toMatchObject({ text: `a${'🚀'.repeat(249)}` });
   });
 });
 

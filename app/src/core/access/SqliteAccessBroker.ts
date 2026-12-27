@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Caller } from '../commands/types';
 import type { Unsubscribe } from '../events/EventBus';
 import type { NoticeDelivery, NoticeDeliveryKind } from '../inbox/delivery/types';
-import { cleanLine } from '../inbox/text';
+import { cleanLine, cutAtCharacter } from '../inbox/text';
 import { InboxError, MESSAGE_MAX, type InboxService, type Resolution } from '../inbox/types';
 import type { SessionId } from '../session/types';
 import type { Database } from '../store/index';
@@ -412,7 +412,7 @@ export class SqliteAccessBroker implements AccessBroker {
       origin: ACCESS_ITEM_ORIGIN,
       sessionId: caller.sessionId,
       linkNodeId: target.nodeId,
-      message: `${title.slice(0, Math.max(1, MESSAGE_MAX - text.length - 1))} ${text}`,
+      message: `${cutAtCharacter(title, Math.max(1, MESSAGE_MAX - text.length - 1))} ${text}`,
       textAuthor: 'app',
       payload: { action, targetKind: target.kind, targetId: target.id },
       dedupeKey,

@@ -2,7 +2,7 @@ import { callerTitleSource } from '../../commands/titleSource';
 import type { TitleSource } from '../../tree/types';
 import type { SwarmDefinition } from '../definition';
 import type { Caller } from '../../commands/types';
-import { cleanLine } from '../../inbox/text';
+import { cleanLine, cutAtCharacter } from '../../inbox/text';
 import type { PermissionMode, SessionId } from '../../session/types';
 import { SwarmError, type AgentResult, type SwarmCaller, type SwarmStatus } from '../types';
 import { quotedValue, untrustedBlock } from './inputs';
@@ -47,7 +47,7 @@ export function statusForCaller(status: SwarmStatus, caller: Caller): SwarmStatu
       ...rest,
       openApprovals: (openApprovals ?? []).map((open) => ({
         ...open,
-        request: { ...open.request, input: { untrusted: untrustedBlock(rest.name, JSON.stringify(open.request.input).slice(0, 2_000)) } },
+        request: { ...open.request, input: { untrusted: untrustedBlock(rest.name, cutAtCharacter(JSON.stringify(open.request.input), 2_000)) } },
       })),
     })),
   };
@@ -75,6 +75,9 @@ export function resultsForCaller(results: readonly AgentResult[], caller: Caller
 export function assertUser(caller: Caller, refusal: string): void {
   if (caller.kind !== 'ui') throw new SwarmError('refused', refusal);
 }
+
+/** The title of the folder of a swarm: the first line of its goal. */
+export const swarmTitle = (definition: Pick<SwarmDefinition, 'goal'>): string => cutAtCharacter(definition.goal.split('\n')[0]!, 120);
 
 /** A red-base goal quotes the repository check command. */
 export function swarmTitleSource(definition: Pick<SwarmDefinition, 'purpose'>, caller: SwarmCaller): TitleSource {

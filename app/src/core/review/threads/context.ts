@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { cutAtCharacter } from '../../inbox/text';
 import { languageFor } from '../../editor/languages';
 import { EDITOR_LIMITS } from '../../editor/limits';
 import type { AnchorSnapshot, ChangesetId, Hunk, SnapshotLine, SymbolHit } from '../schemas';
@@ -51,7 +52,7 @@ const SECTION_KINDS: readonly (readonly [RegExp, SymbolHit['kind']])[] = [
 export function sectionHit(hunk: Hunk, side: 'new' | 'old'): SymbolHit | undefined {
   const name = hunk.section?.trim();
   if (name === undefined || name === '') return undefined;
-  return { name: cutLine(name).slice(0, 300), kind: SECTION_KINDS.find(([pattern]) => pattern.test(name))?.[1] ?? 'function', line: side === 'new' ? hunk.newStart : hunk.oldStart, how: 'hunk_section' };
+  return { name: cutAtCharacter(cutLine(name), 300), kind: SECTION_KINDS.find(([pattern]) => pattern.test(name))?.[1] ?? 'function', line: side === 'new' ? hunk.newStart : hunk.oldStart, how: 'hunk_section' };
 }
 
 const toSnapshotLine = (line: HunkLine, side: 'new' | 'old', selected: boolean): SnapshotLine => ({ number: numberOn(line, side), mark: line.mark, text: cutLine(line.text), selected });
@@ -123,7 +124,7 @@ function fit(snapshot: AnchorSnapshot): AnchorSnapshot {
       current = { ...current, lines, wholeHunk: false, elided: current.elided + 1 };
       continue;
     }
-    current = { ...current, lines: lines.map((line) => ({ ...line, text: line.text.slice(0, Math.max(20, Math.floor(line.text.length / 2))) })), wholeHunk: false };
+    current = { ...current, lines: lines.map((line) => ({ ...line, text: cutAtCharacter(line.text, Math.max(20, Math.floor(line.text.length / 2))) })), wholeHunk: false };
     if (lines.every((line) => line.text.length <= 20)) break;
   }
   return current;

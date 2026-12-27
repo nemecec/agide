@@ -16,3 +16,17 @@ export function cleanText(text: string): string {
 export function cleanLine(text: string): string {
   return cleanText(text).replace(/\s+/g, ' ').trim();
 }
+
+const PAIR = /^[\ud800-\udbff][\udc00-\udfff]$/;
+const insidePair = (text: string, at: number): boolean => at > 0 && PAIR.test(text.slice(at - 1, at + 1));
+
+/** The first `units` UTF-16 units of the text; a character that the cut would split is left out. */
+export function cutAtCharacter(text: string, units: number): string {
+  return text.slice(0, insidePair(text, units) ? units - 1 : units);
+}
+
+/** The last `units` UTF-16 units of the text; a character that the cut would split is left out. */
+export function tailAtCharacter(text: string, units: number): string {
+  const from = Math.max(0, text.length - units);
+  return text.slice(insidePair(text, from) ? from + 1 : from);
+}

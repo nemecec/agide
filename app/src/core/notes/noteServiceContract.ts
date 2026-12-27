@@ -260,6 +260,8 @@ export function describeNoteServiceContract(name: string, create: () => NoteHarn
         const note = make('x');
         h.tree.rename(note.nodeId, 'y'.repeat(300), 'user');
         expect(h.service.get(note.id)?.title.length, 'a long leaf title').toBe(200);
+        h.tree.rename(note.nodeId, `y${'🚀'.repeat(200)}`, 'user');
+        expect(h.service.get(note.id)?.title, 'a long leaf title that has a character across the limit').toBe(`y${'🚀'.repeat(99)}`);
         expect(events.at(-1), 'a meta event').toEqual({ type: 'note.meta_changed', noteId: note.id });
       });
 

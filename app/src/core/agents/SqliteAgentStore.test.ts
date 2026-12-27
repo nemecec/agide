@@ -30,6 +30,16 @@ describe('SqliteAgentStore persistence', () => {
     return { db, open: () => new SqliteAgentStore(db, context) };
   }
 
+  it('cuts a long description at a whole character', () => {
+    const { open } = twoRuns();
+    const first = open();
+    first.apply({ kind: 'started', ref: ref('a1'), at: T, agentId: 'a1', agentType: 'general-purpose', description: `a${'🚀'.repeat(300)}` });
+    first.dispose();
+    const second = open();
+    expect(second.get(ref('a1'))?.description, 'the restored description').toBe(`a${'🚀'.repeat(199)}`);
+    second.dispose();
+  });
+
   it('writes rows and loads them, with state, outcome, tokens and folder, in a later run', () => {
     const { db, open } = twoRuns();
     const first = open();

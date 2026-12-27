@@ -186,6 +186,18 @@ describe('review items in the inbox', () => {
     expect(inbox.list({ kinds: ['failure'] }).length, 'a repeat coalesces').toBe(1);
   });
 
+  it('ends a cut error and a cut message on a whole character', () => {
+    const { inbox, reviewInbox } = setup();
+    reviewInbox.captureFailed('sw1', 'worker', `a${'🚀'.repeat(80)}`);
+    expect(inbox.list({ kinds: ['failure'] })[0]?.message, 'the error of the capture').toBe(`Agide could not capture the work of worker: a${'🚀'.repeat(39)}`);
+    for (const [key, agent] of [['sw2', '🚀'.repeat(100)], ['sw3', `a${'🚀'.repeat(100)}`]] as const) {
+      reviewInbox.captureFailed(key, agent, 'no');
+      const message = inbox.list({ kinds: ['failure'] }).find((item) => item.dedupeKey?.startsWith(`review:capture:${key}`))?.message;
+      expect(message, 'a cut message').toMatch(/🚀…$/u);
+      expect(message, 'no half character').not.toMatch(/\p{Cs}/u);
+    }
+  });
+
   it('resolves the open item of a key and ignores a key that has none', () => {
     const { inbox, reviewInbox } = setup();
     reviewInbox.repositoryChanged('sw1', 'a branch');
@@ -452,6 +464,14 @@ describe('the alerts that follow the base jobs', () => {
     await made.until(() => made.rig.store.get(unit.id)?.state === 'queued_for_budget', 'the changeset to wait');
     return { ...made, unit };
   }
+
+  it('ends a long command in the alert on a whole character', async () => {
+    const verdicts = new ScriptedVerdicts();
+    const { inbox, reviewInbox } = await waiting(verdicts);
+    verdicts.set(COMMIT, PASSING.hash, verdict('red', { check: checkRow('failed', ['🚀'.repeat(60)]) }));
+    reviewInbox.onEvent(changed('red'));
+    expect(alerts(inbox)[0]?.message, 'the command up to its limit').toBe(`The check fails on the base commit, also on a second run: ${'🚀'.repeat(34)}…`);
+  });
 
   it('posts the alert when the job of the pair ends red, with the text of the record, the count of failing tests and the payload of the job', async () => {
     const verdicts = new ScriptedVerdicts();

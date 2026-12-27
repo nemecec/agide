@@ -1,3 +1,4 @@
+import { cutAtCharacter } from '../inbox/text';
 import type { TaskSource } from './types';
 
 const OWNER = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,38}$/;
@@ -30,7 +31,7 @@ export function parseTaskSource(raw: string): TaskSource {
 export function sourceTitle(source: TaskSource): string {
   switch (source.kind) {
     case 'prompt':
-      return (source.text.split('\n')[0] ?? '').slice(0, 60);
+      return cutAtCharacter(source.text.split('\n')[0] ?? '', 60);
     case 'pull-request':
       return `PR #${source.number}`;
     case 'jira':

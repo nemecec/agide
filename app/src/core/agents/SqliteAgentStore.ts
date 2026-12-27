@@ -1,3 +1,4 @@
+import { cutAtCharacter } from '../inbox/text';
 import type { Unsubscribe } from '../events/EventBus';
 import type { SessionId } from '../session/types';
 import { migrate, type Database } from '../store/Store';
@@ -49,7 +50,7 @@ const COLUMNS = ['id', 'session_id', 'agent_key', 'agent_id', 'parent_agent_id',
   ...['input_tokens', 'output_tokens', 'cache_write_tokens', 'cache_read_tokens'].map(name => `min(${name}, 9007199254740991) AS ${name}`)].join(', ');
 
 const FLUSH_DELAY_MS = 500;
-const cut = (value: string | undefined, max: number): string | null => (value === undefined ? null : value.slice(0, max));
+const cut = (value: string | undefined, max: number): string | null => (value === undefined ? null : cutAtCharacter(value, max));
 
 /**
  * Agent records with write-through to the `agents` table (0027 section 4). The state logic is the in-memory

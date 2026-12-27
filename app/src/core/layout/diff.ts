@@ -1,3 +1,4 @@
+import { cutAtCharacter } from '../inbox/text';
 import type { ArrangementNode, LayoutDocument, PaneInstance } from '../blocks/layout';
 
 export interface InstanceChange {
@@ -101,7 +102,7 @@ export function diffLayouts(before: LayoutDocument, after: LayoutDocument): Layo
 
 const show = (value: unknown): string => {
   const text = JSON.stringify(value);
-  return text.length > 80 ? `${text.slice(0, 77)}...` : text;
+  return text.length > 80 ? `${cutAtCharacter(text, 77)}...` : text;
 };
 
 /** The diff as lines for a person or an agent. */

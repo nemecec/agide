@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { cleanLine, cleanText } from '../inbox/text';
+import { cleanLine, cleanText, cutAtCharacter } from '../inbox/text';
 import type { PullRequestInfo, TaskSource } from './types';
 
 export const DESCRIPTION_CAP = 6_000;
@@ -8,6 +8,7 @@ export const CLAUDE_MD_CAP = 4_000;
 export const PROMPT_CAP = 9_000;
 
 const TAG = 'untrusted-data';
+const TAG_IN_DATA = /untrusted-data/gi;
 
 export const DEFAULT_INSTRUCTION = {
   'pull-request':
@@ -24,18 +25,21 @@ export function newNonce(): string {
 const cutNote = (pr: { owner: string; repo: string; number: number }): string => `Cut by Agide; read the rest with \`gh pr view ${pr.number} --repo=${pr.owner}/${pr.repo}\``;
 
 function capped(text: string, cap: number, note: string): string {
-  return text.length <= cap ? text : `${text.slice(0, cap)}\n${note}`;
+  return text.length <= cap ? text : `${cutAtCharacter(text, cap)}\n${note}`;
 }
 
-/** Untrusted text: cleaned like inbox text, and without the tag name that could close the wrapper. */
+/**
+ * Untrusted text: cleaned like inbox text, and with a space in the tag name that could close the wrapper. A name that is
+ * taken out whole can leave text on its two sides that makes the name again; a space cannot.
+ */
 function untrusted(text: string): string {
-  return cleanText(text).replace(new RegExp(TAG, 'gi'), '');
+  return cleanText(text).replace(TAG_IN_DATA, 'untrusted data');
 }
 
 /**
  * The content of `task-source.md` (0028 section 12): the pull request's own text inside a tag with a random
- * nonce. The data cannot close the tag, because the nonce is unknown to its author and the tag name is removed
- * from it.
+ * nonce. The data cannot close the tag, because the nonce is unknown to its author and the tag name in it
+ * is broken by a space.
  */
 export function composeTaskSourceFile(source: Extract<TaskSource, { kind: 'pull-request' }>, pr: PullRequestInfo, nonce: string): string {
   const note = cutNote(source);
@@ -138,5 +142,5 @@ export function composePrompt(input: PromptInput): string {
   const note = '\nCut by Agide at the prompt limit.';
   const room = Math.max(0, PROMPT_CAP - head.length - note.length);
   const instruction = cleanText(wanted);
-  return head + (instruction.length <= room ? instruction : instruction.slice(0, room) + note);
+  return head + (instruction.length <= room ? instruction : cutAtCharacter(instruction, room) + note);
 }

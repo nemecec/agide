@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { EXTENSION_CATALOG } from './catalog';
 import { REFUSAL_TEXT_LIMIT, manifestProblem } from './schemas';
-import { addedPermissions, compareVersions, cutAtCharacter, isDottedVersion, permissionKey, refusalsOf, summarize } from './manifestRules';
+import { cutAtCharacter } from '../../inbox/text';
+import { addedPermissions, compareVersions, isDottedVersion, permissionKey, refusalsOf, summarize } from './manifestRules';
 import { BROWSER_NAMES, sourceKindOf, type ProfileBrowser } from './profileBrowsers';
 import type { ResolvedExtensionSettings } from './settings';
 import { fileTreeHash, folderTreeHash, isLeftOutOfCopy, isSourceMap, skipsHashCheck } from './treeHash';

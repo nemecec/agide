@@ -1,4 +1,4 @@
-import { cleanLine } from '../../inbox/text';
+import { cleanLine, cutAtCharacter } from '../../inbox/text';
 import { quotedValue, untrustedBlock } from '../../swarm/manager/inputs';
 import type { FailureSets, TestRef } from '../reports/types';
 import type { ChangesetRecord } from '../schemas';
@@ -47,9 +47,9 @@ export function detailForCaller(detail: ChangesetDetail, caller: ReviewCaller): 
   let cut = false;
   const hunks = detail.hunks?.flatMap((hunk) => {
     if (budget <= 0) return [];
-    const body = hunk.body.slice(0, budget);
-    budget -= body.length;
+    const body = cutAtCharacter(hunk.body, budget);
     const truncated = body.length < hunk.body.length;
+    budget = truncated ? 0 : budget - body.length;
     cut ||= truncated;
     return [{ ...hunk, section: hunk.section === null ? null : quotedValue(hunk.section), body: wrap('diff', body), ...(truncated ? { truncated: true, note: 'This hunk was cut at the size cap.' } : {}) }];
   });
@@ -71,7 +71,7 @@ export function detailForCaller(detail: ChangesetDetail, caller: ReviewCaller): 
         }),
     reasons: detail.reasons.map((reason) => ({ ...reason, evidence: evidenceFor(reason.id, reason.evidence) })),
     runs: detail.runs.map((run) => ({ ...run, sessionId: undefined, pid: undefined })),
-    decisions: detail.decisions.map((decision) => ({ ...decision, actorSessionId: undefined, reason: decision.reason === null ? null : cleanLine(decision.reason).slice(0, 300) })),
+    decisions: detail.decisions.map((decision) => ({ ...decision, actorSessionId: undefined, reason: decision.reason === null ? null : cutAtCharacter(cleanLine(decision.reason), 300) })),
     // The user's threads are words to the working agent that it reads through the send-back only; no session caller sees them.
     threads: undefined,
   };

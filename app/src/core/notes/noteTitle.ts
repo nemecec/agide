@@ -1,3 +1,4 @@
+import { cutAtCharacter } from '../inbox/text';
 import type { TitleSource } from '../tree/types';
 import { NOTE_TITLE_MAX, NOTE_UNTITLED, type NoteAuthor } from './types';
 
@@ -8,7 +9,7 @@ export function newNoteTitle(
   author: Pick<NoteAuthor, 'kind'>,
 ): { readonly title: string; readonly titleSource: TitleSource } {
   const given = input.title?.trim();
-  if (given) return { title: given.slice(0, NOTE_TITLE_MAX), titleSource: input.titleSource ?? (author.kind === 'agent' ? 'agent' : 'user') };
-  if (heading) return { title: heading.slice(0, NOTE_TITLE_MAX), titleSource: 'external' };
+  if (given) return { title: cutAtCharacter(given, NOTE_TITLE_MAX), titleSource: input.titleSource ?? (author.kind === 'agent' ? 'agent' : 'user') };
+  if (heading) return { title: cutAtCharacter(heading, NOTE_TITLE_MAX), titleSource: 'external' };
   return { title: NOTE_UNTITLED, titleSource: 'app' };
 }

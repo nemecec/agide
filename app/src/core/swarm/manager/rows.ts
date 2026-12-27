@@ -1,3 +1,4 @@
+import { cutAtCharacter } from '../../inbox/text';
 import type { PermissionMode } from '../../session/types';
 import { defaultAgentBudget } from '../budget';
 import { defaultReviewShare, swarmDefinitionSchema, type AgentSpec, type SwarmDefinition } from '../definition';
@@ -66,7 +67,7 @@ export function agentRow(swarm: SwarmEntry, agent: AgentEntry): AgentRow {
     estimated_usd: spend.estimatedUsd,
     turns: agent.turns,
     retries: agent.retries,
-    result_text: agent.text === undefined ? null : agent.text.slice(0, RESULT_TEXT_MAX),
+    result_text: agent.text === undefined ? null : cutAtCharacter(agent.text, RESULT_TEXT_MAX),
     result_meta: JSON.stringify(agent.meta),
     patch_path: agent.meta.patchStored === true ? `swarms/${swarm.id}/${agent.spec.name}.patch` : null,
     queued_at: agent.queuedAt,

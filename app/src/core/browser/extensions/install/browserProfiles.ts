@@ -1,6 +1,7 @@
 import { lstat, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { compareVersions, cutAtCharacter, isDottedVersion } from '../manifestRules';
+import { cutAtCharacter } from '../../../inbox/text';
+import { compareVersions, isDottedVersion } from '../manifestRules';
 import type { BrowserRoot } from '../profileBrowsers';
 import type { CatalogEntry, ExtensionId, ImportCandidate } from '../types';
 import { compareCandidates } from '../updateOffers';

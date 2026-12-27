@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { cutAtCharacter } from '../../inbox/text';
 import { builtinTheme } from '../builtin/index';
 import { contrastIssues, THEME_SCHEMA_VERSION, validateThemeDocument, type ThemeDocument, type ThemeIssue } from '../schema';
 import type { Adjustment } from './clamp';
@@ -150,7 +151,7 @@ export function importVsCodeTheme(request: ImportRequest): ImportOutcome {
   const document: ThemeDocument = {
     schema: THEME_SCHEMA_VERSION,
     id: request.id ?? freeId(slugify(label), request.existingIds),
-    name: label.slice(0, 64),
+    name: cutAtCharacter(label, 64),
     kind: result.kind,
     extends: `agide-${result.kind}`,
     tokens: keep ? result.original : result.tokens,

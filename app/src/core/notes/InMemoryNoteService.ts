@@ -1,3 +1,4 @@
+import { cutAtCharacter } from '../inbox/text';
 import type { SealedTree } from '../tree/types';
 import { newNoteTitle } from './noteTitle';
 import type { TitleSource } from '../tree/types';
@@ -794,7 +795,7 @@ export class InMemoryNoteService implements NoteService {
 
   private followRename(nodeId: NodeId, title: string): void {
     const row = this.rowOfNode(nodeId);
-    const next = title.slice(0, NOTE_TITLE_MAX);
+    const next = cutAtCharacter(title, NOTE_TITLE_MAX);
     if (!row || row.title === next) return;
     row.title = next;
     this.emit({ type: 'note.meta_changed', noteId: row.id });
@@ -860,7 +861,7 @@ function matchNote(title: string, body: string, words: readonly QueryWord[]): { 
   const first = spans.findIndex((span) => words.some((word) => matches(word, span.folded)));
   const from = Math.max(0, first - 4);
   const window = spans.slice(from, from + 12);
-  if (window.length === 0) return { count, snippet: body.slice(0, 80) };
+  if (window.length === 0) return { count, snippet: cutAtCharacter(body, 80) };
   let snippet = '';
   let at = (window[0] as { start: number }).start;
   for (const span of window) {

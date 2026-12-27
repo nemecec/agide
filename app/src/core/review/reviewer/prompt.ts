@@ -1,5 +1,5 @@
 import { newNonce, untrustedDataBlock } from '../../coord/untrusted';
-import { cleanLine } from '../../inbox/text';
+import { cleanLine, cutAtCharacter, tailAtCharacter } from '../../inbox/text';
 import { failureLines } from '../failureLines';
 import { REPORT_LIMITS, type FailureSets, type TestRef } from '../reports/types';
 import type { ChangesetFile, Claim, Hunk, StoredReason } from '../schemas';
@@ -60,13 +60,13 @@ function fileDiff(file: ChangesetFile, hunks: readonly Hunk[]): string {
 
 function reasonLine(reason: StoredReason): string {
   const evidence = JSON.stringify(reason.evidence);
-  const shown = evidence.length > EVIDENCE_MAX_CHARS ? `${evidence.slice(0, EVIDENCE_MAX_CHARS)}...` : evidence;
+  const shown = evidence.length > EVIDENCE_MAX_CHARS ? `${cutAtCharacter(evidence, EVIDENCE_MAX_CHARS)}...` : evidence;
   return `- ${reason.id}${reason.subject === '' ? '' : ` (${cleanLine(reason.subject)})`}, source ${reason.source}, rung ${reason.minRung}: ${shown}`;
 }
 
 function claimText(claim: Claim | null): string {
   if (claim === null) return 'The working agent gave no claim.';
-  if (claim.source === 'result') return `Final text of the working agent:\n${claim.text.slice(0, CLAIM_TEXT_MAX_CHARS)}`;
+  if (claim.source === 'result') return `Final text of the working agent:\n${cutAtCharacter(claim.text, CLAIM_TEXT_MAX_CHARS)}`;
   const lines = [
     `Summary: ${claim.summary}`,
     `Confidence: ${claim.confidence}`,
@@ -98,7 +98,7 @@ function failureSetsText(sets: FailureSets): string[] {
 function checkText(request: ReviewRunRequest): string {
   const { check } = request;
   if (check === undefined) return 'The app ran no check for this changeset.';
-  const outputTail = check.outputTail === null ? '' : check.outputTail.slice(-CHECK_OUTPUT_TAIL_CHARS);
+  const outputTail = check.outputTail === null ? '' : tailAtCharacter(check.outputTail, CHECK_OUTPUT_TAIL_CHARS);
   const sets = request.failures === undefined ? [] : failureSetsText(request.failures);
   return [`Outcome: ${check.outcome}${check.notRunReason === null ? '' : ` (${check.notRunReason})`}`, `Command: ${check.command.join(' ')}`, ...sets, `Output, last part:\n${outputTail === '' ? '(empty)' : outputTail}`].join('\n');
 }

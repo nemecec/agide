@@ -1,4 +1,4 @@
-import { cutAtCharacter } from '../../../core/browser/extensions/manifestRules';
+import { cutAtCharacter } from '../../../core/inbox/text';
 import { BROWSER_NAMES, browserOfSource } from '../../../core/browser/extensions/profileBrowsers';
 import { isDamaged, type ExtensionId, type ExtensionVersion, type StartChecks, type UpdateOffer } from '../../../core/browser/extensions/types';
 import type { NewItem } from '../../../core/inbox/types';
