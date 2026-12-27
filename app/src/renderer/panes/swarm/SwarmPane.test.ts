@@ -180,3 +180,59 @@ describe('SwarmPane', () => {
     expect(byId('swarm-loading')?.textContent, 'loading').toContain('Loading the swarm');
   });
 });
+
+describe('answers that come late', () => {
+  const pane = (swarmId: string) => createElement(SwarmPane, { instanceId: 'swarm-1', config: { swarmId }, inputs: {} });
+  const failed = (message: string) => ({ ok: false, error: { code: 'failed', message } });
+
+  it('keeps the refusal of an action when an action from before it succeeds, and takes it away when the next one does', async () => {
+    let pauseDone!: (value: unknown) => void;
+    await mount(undefined, { swarmId: 's1' }, { swarm_interrupt: (input: { agent?: string }) => (input.agent === undefined ? new Promise((resolve) => { pauseDone = resolve; }) : failed('impl cannot be interrupted')) });
+    await click(byId('swarm-pause')!);
+    await click(all('swarm-agent-row')[0]!.querySelector('[data-testid="swarm-agent-interrupt"]')!);
+    await act(async () => pauseDone({}));
+    expect(byId('swarm-error')?.textContent, 'the refusal of the later action').toBe('impl cannot be interrupted');
+    fake.respond('swarm_interrupt', {});
+    await click(byId('swarm-pause')!);
+    expect(byId('swarm-error'), 'gone after an action that worked').toBeNull();
+  });
+
+  it('shows the refusal of an action also when a later one worked', async () => {
+    let pauseDone!: (value: unknown) => void;
+    await mount(undefined, { swarmId: 's1' }, { swarm_interrupt: (input: { agent?: string }) => (input.agent === undefined ? new Promise((resolve) => { pauseDone = resolve; }) : {}) });
+    await click(byId('swarm-pause')!);
+    await click(all('swarm-agent-row')[0]!.querySelector('[data-testid="swarm-agent-interrupt"]')!);
+    await act(async () => pauseDone(failed('the manager is busy')));
+    expect(byId('swarm-error')?.textContent, 'the swarm goes on, and the user learns why').toBe('the manager is busy');
+  });
+
+  it('keeps a refusal that came after the start of the action that worked', async () => {
+    const answers: ((value: unknown) => void)[] = [];
+    await mount(undefined, { swarmId: 's1' }, { swarm_interrupt: () => new Promise((resolve) => { answers.push(resolve); }) });
+    await click(all('swarm-agent-row')[0]!.querySelector('[data-testid="swarm-agent-interrupt"]')!);
+    await click(byId('swarm-pause')!);
+    await act(async () => answers[0]!(failed('impl cannot be interrupted')));
+    await act(async () => answers[1]!({}));
+    expect(byId('swarm-error')?.textContent, 'the refusal of the earlier action').toBe('impl cannot be interrupted');
+  });
+
+  it('shows the refusal that comes last, also when another one came after its action started', async () => {
+    const answers: ((value: unknown) => void)[] = [];
+    await mount(undefined, { swarmId: 's1' }, { swarm_interrupt: () => new Promise((resolve) => { answers.push(resolve); }) });
+    await click(all('swarm-agent-row')[0]!.querySelector('[data-testid="swarm-agent-interrupt"]')!);
+    await click(byId('swarm-pause')!);
+    await act(async () => answers[1]!(failed('the manager is busy')));
+    await act(async () => answers[0]!(failed('impl cannot be interrupted')));
+    expect(byId('swarm-error')?.textContent, 'the refusal of the action that was answered last').toBe('impl cannot be interrupted');
+  });
+
+  it('shows no refusal of another swarm when the pane changes to it', async () => {
+    fake = installFakeApi({ ...swarmAnswers([swarmStatus('s1', [agentStatus('impl')]), swarmStatus('s2', [agentStatus('impl')])]), agents_list: {}, swarm_interrupt: failed('the manager is busy') });
+    rendered = await render(pane('s1'));
+    await click(byId('swarm-pause')!);
+    expect(byId('swarm-error'), 'the refusal in its own swarm').not.toBeNull();
+    await rendered.rerender(pane('s2'));
+    expect(byId('swarm-pane')?.getAttribute('data-swarm'), 'the other swarm').toBe('s2');
+    expect(byId('swarm-error'), 'no refusal').toBeNull();
+  });
+});

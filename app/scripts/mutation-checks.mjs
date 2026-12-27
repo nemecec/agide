@@ -11015,6 +11015,9 @@ mutations.push(
   {"name": "dialogs: a late save of the coordination settings closes the next form", "file": "src/renderer/panes/settings/resources/CoordSettingsDialog.tsx", "from": "useDialogAction(onSaved);", "to": "{ ...useDialogAction(onSaved), run: async (action: () => Promise<string | undefined>) => { if ((await action()) === undefined) onSaved(); } };", "tests": ["src/renderer/panes/settings/resources/ResourcesSection.test.ts"]},
   {"name": "dialogs: the settings open over a form that the user opened after them", "file": "src/renderer/panes/settings/ResourcesSection.tsx", "from": "    if (own !== asked.current) return;\n", "to": "", "tests": ["src/renderer/panes/settings/resources/ResourcesSection.test.ts"]},
   {"name": "dialogs: a form takes text that its running save loses", "file": "src/renderer/panes/settings/resources/ResourceDialog.tsx", "from": "<fieldset disabled={saving}", "to": "<fieldset disabled={false}", "tests": ["src/renderer/panes/settings/resources/ResourcesSection.test.ts"]},
+  {"name": "dialogs: a swarm action from before hides the refusal of a later one", "file": "src/renderer/panes/swarm/SwarmPane.tsx", "from": "(current === failure ? undefined : current)", "to": "undefined", "tests": ["src/renderer/panes/swarm/SwarmPane.test.ts"]},
+  {"name": "dialogs: a swarm action that is refused late says nothing", "file": "src/renderer/panes/swarm/SwarmPane.tsx", "from": "if (refusal !== undefined) setFailure({ text: refusal });", "to": "if (refusal !== undefined) setFailure((current) => (current === failure ? { text: refusal } : current));", "tests": ["src/renderer/panes/swarm/SwarmPane.test.ts"]},
+  {"name": "dialogs: a swarm shows the refusal of another swarm", "file": "src/renderer/panes/swarm/SwarmPane.tsx", "from": "<SwarmView key={swarm.id}", "to": "<SwarmView", "tests": ["src/renderer/panes/swarm/SwarmPane.test.ts"]},
 );
 
 const filter = process.argv[2];

@@ -42,7 +42,7 @@ export function SwarmPane({ instanceId, config }: PaneProps) {
       ),
     );
   }
-  return shell(<SwarmView swarm={swarm} />);
+  return shell(<SwarmView key={swarm.id} swarm={swarm} />);
 }
 
 function SwarmView({ swarm }: { readonly swarm: SwarmStatus }) {
@@ -50,8 +50,13 @@ function SwarmView({ swarm }: { readonly swarm: SwarmStatus }) {
   const counts = tally(swarm.agents);
   const minutes = Math.floor(swarm.budget.wallClockMs / 60_000);
   const limit = Math.round(swarm.budget.wallClockLimitMs / 60_000);
-  const [failure, setFailure] = useState<string | undefined>();
-  const run = async (action: Promise<string | undefined>): Promise<void> => setFailure(await action);
+  const [failure, setFailure] = useState<{ readonly text: string } | undefined>();
+  /** Shows the refusal of an action. An action that worked takes away only the refusal that was on screen when it started. */
+  const run = async (action: Promise<string | undefined>): Promise<void> => {
+    const refusal = await action;
+    if (refusal !== undefined) setFailure({ text: refusal });
+    else setFailure((current) => (current === failure ? undefined : current));
+  };
   return (
     <>
       <header className="swarm-header">
@@ -116,7 +121,7 @@ function SwarmView({ swarm }: { readonly swarm: SwarmStatus }) {
       ))}
       {failure !== undefined && (
         <Notice tone="danger" data-testid="swarm-error">
-          {failure}
+          {failure.text}
         </Notice>
       )}
       <Tabs defaultValue="agents">
@@ -138,7 +143,7 @@ function SwarmView({ swarm }: { readonly swarm: SwarmStatus }) {
           <Results swarm={swarm} />
         </TabPanel>
         <TabPanel value="review">
-          <ChangesetList swarmId={swarm.id} onOpen={(changesetId) => void openReviewPane(swarm.id, changesetId).then(setFailure)} />
+          <ChangesetList swarmId={swarm.id} onOpen={(changesetId) => void run(openReviewPane(swarm.id, changesetId))} />
         </TabPanel>
       </Tabs>
     </>
