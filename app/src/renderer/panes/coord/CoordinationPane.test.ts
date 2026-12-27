@@ -3,6 +3,7 @@ import { DEFAULT_ASSISTANT_SETTINGS } from '../../../core/assistant/types';
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ASSISTANT_SENDER_REASON } from '../../../core/coord/settings';
 import type { Lease, MessageRecord } from '../../../core/coord/types';
 import { click, setValue } from '../../testing/dom';
 import { flush, render, type Rendered } from '../../testing/render';
@@ -467,6 +468,20 @@ describe('the Messages tab', () => {
     expect(byId('coord-assistant-muted'), 'no notice without a muted assistant').toBeNull();
   });
 
+  it('takes the mute of a sender without a message on the list back, and shows a listed sender and the assistant no second time', async () => {
+    const leaves = [sessionLeaf('leaf-1', 's1', 'Builder'), sessionLeaf('leaf-2', 's2', 'Tester'), sessionLeaf('leaf-3', 's3', 'Present'), sessionLeaf('leaf-4', 's4', 'Former')];
+    await mount({ ...busyWorld(), messages: [message()], assistants: ['s3', 's4'], muted: ['s1', 's2', 's3', 'no-leaf'] }, leaves);
+    const notices = (): (string | null)[] => allById('coord-sender-muted').map((notice) => notice.textContent);
+    await openTab('coord-tab-messages');
+    expect(notices(), 'the muted assistant has its own notice, also before its state is read').not.toContain('Present is muted. No message of it is listed. Allow messages');
+    installed.api.respond('assistant_state', { offered: true, state: { enabled: true, leafId: 'leaf-3', sessionId: 's3', settings: DEFAULT_ASSISTANT_SETTINGS }, status: 'ready', unreadable: false, unretired: ['leaf-4'] });
+    await act(async () => refreshAssistant());
+    expect(notices(), 'the muted sender that no row names').toEqual(['Tester is muted. No message of it is listed. Allow messages']);
+    await press(byId('coord-sender-allow'));
+    expect(installed.coord.callsOf('message_mute_sender'), 'the mute of that sender ends').toEqual([{ sessionId: 's2', muted: false }]);
+    await vi.waitFor(() => expect(byId('coord-sender-muted'), 'the notice goes').toBeNull());
+  });
+
   it('mutes a sender and marks one as trusted through its menu', async () => {
     await mount({ ...busyWorld(), messages: [message()] });
     await openTab('coord-tab-messages');
@@ -501,6 +516,16 @@ describe('the Messages tab', () => {
     await key('ArrowDown');
     await press(menuItems().find((item) => item.textContent === 'Trust this sender'));
     await vi.waitFor(() => expect(installed.coord.callsOf('coord_settings_set'), 'both leaves').toEqual([{ trustedSenders: ['leaf-2', 'leaf-1'] }]));
+  });
+
+  it('says that a stored leaf of the assistant stops the trust in another sender', async () => {
+    await mount({ ...busyWorld(), messages: [message()], settings: { trustedSenders: ['leaf-3'] } });
+    await openTab('coord-tab-messages');
+    installed.api.respond('coord_settings_set', { ok: false, error: { code: 'refused', message: 'refused', details: { reason: ASSISTANT_SENDER_REASON } } });
+    byId('coord-message-menu')?.focus();
+    await key('ArrowDown');
+    await press(menuItems().find((item) => item.textContent === 'Trust this sender'));
+    await vi.waitFor(() => expect(textOf('coord-problem'), 'the refusal says what to do').toBe('The assistant cannot be a trusted sender. Remove it from the trusted senders in the coordination settings.'));
   });
 
   it('reads the settings again when another view of the window saves them', async () => {

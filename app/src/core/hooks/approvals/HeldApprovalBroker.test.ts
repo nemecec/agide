@@ -526,6 +526,32 @@ describe('equal requests that wait at the same time', () => {
       expect(states(1), 'the request can be of a call with the changed input').toEqual([state]);
     });
 
+    it('expects no change in the turn after an Esc, which ends a turn without Stop', async () => {
+      await changed('PreToolUse', 'toolu_1'); await call('PostToolUse', 'toolu_1');
+      await post('UserPromptSubmit', { prompt: 'go on' });
+      await changed('PreToolUse', 'toolu_2'); await call('PreToolUse', 'toolu_3');
+      await equal(1);
+      await call('PostToolUse', 'toolu_3');
+      expect(states(1), 'the request is of the call that is announced with its input').toEqual(['closed']);
+    });
+
+    it('ends both requests when the hook changed one of two equal calls only', async () => {
+      for (const n of [1, 2]) await changed('PreToolUse', `toolu_${n}`);
+      await equal(1);
+      item = 'item-2'; await settled(changed('PermissionRequest', ''));
+      await call('PostToolUse', 'toolu_1');
+      expect(states(2), 'the changed call ran').toEqual(['closed', 'waiting']);
+      await changed('PostToolUse', 'toolu_2');
+      expect([states(2), broker.holdsDialog('s1')], 'both calls ran').toEqual([['closed', 'closed'], false]);
+    });
+
+    it('ends the request of the call itself when its input changed after the request, beside one with the input that ran', async () => {
+      await changed('PreToolUse', 'toolu_1'); await settled(changed('PermissionRequest', ''));
+      item = 'item-2'; await settled(permission());
+      await call('PostToolUse', 'toolu_1');
+      expect(states(2), 'the other dialog waits').toEqual(['closed', 'waiting']);
+    });
+
     it('ends the very request whose call ran beside one of an earlier changed call and one of a later', async () => {
       await changed('PreToolUse', 'toolu_1'); await equal(1);
       await call('PreToolUse', 'toolu_2'); item = 'item-2'; await settled(permission());

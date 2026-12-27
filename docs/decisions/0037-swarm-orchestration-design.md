@@ -197,6 +197,7 @@ One live process per session (P33): the manager holds a lock per session id and 
   | `ended` | the turn ended well, or the text that waits goes on with what the turn left | the text that waits, alone |
 
   After a restart an agent with `ended` and no waiting text is `done`. A row without `turn`, which an earlier build wrote, counts as `ended` when a text waits and as `cut` otherwise. The session never gets its prompt a second time.
+- A stored swarm whose definition cannot be read is on no list, and the app starts without it; its rows stay. The manager keeps the sessions of its agents, and the assistant does not message them, since one of them can be a reviewer (0054).
 - Restart: nothing resumes by itself, since each resume costs money. A paused swarm shows a Banner on its node and pane: "Paused when Agide closed. Resume", and `swarm_send` without an agent resumes it (section 8). A resumed agent whose last turn ended inside a tool call gets this first message: "Agide was closed during your last turn. Check the state of your working directory before you continue." (P33: the agent cannot know the command's outcome). `CLAUDE_CODE_RESUME_INTERRUPTED_TURN` is not used until probed.
 - Wall clock: the swarm's clock pauses while the swarm is `paused`.
 

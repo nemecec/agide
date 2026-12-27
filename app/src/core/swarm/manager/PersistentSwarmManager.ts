@@ -157,6 +157,8 @@ export interface RemovalReport {
 export class PersistentSwarmManager implements SwarmManager {
   private readonly swarms = new Map<SwarmId, SwarmEntry>();
   private readonly bySession = new Map<SessionId, { swarm: SwarmEntry; agent: AgentEntry }>();
+  /** The sessions of stored agents that no swarm in memory holds, since the row of the swarm or of the agent cannot be read. */
+  private readonly unreadSessions = new Set<SessionId>();
   private readonly listeners = new Set<(event: SwarmEvent) => void>();
   private readonly clock: Timers;
   private readonly unsubscribe: Unsubscribe;
@@ -363,6 +365,10 @@ export class PersistentSwarmManager implements SwarmManager {
       });
     }
     return { swarmId, agents: out };
+  }
+
+  isUnreadAgent(sessionId: SessionId): boolean {
+    return this.unreadSessions.has(sessionId);
   }
 
   /** The agent a session belongs to, for the caller of a command (spawn depth and `mayStartSwarms`). */
@@ -1590,7 +1596,10 @@ export class PersistentSwarmManager implements SwarmManager {
   private hydrate(): void {
     const tiers = this.settings().tiers;
     for (const row of this.deps.store.swarms()) {
-      const swarm = entryFromRows(row, this.deps.store.agents(row.id), tiers, ++this.seq);
+      const agentRows = this.deps.store.agents(row.id);
+      const swarm = entryFromRows(row, agentRows, tiers, ++this.seq);
+      const read = new Set(swarm?.agents.map((agent) => agent.sessionId));
+      for (const { session_id: sessionId } of agentRows) if (sessionId !== null && !read.has(sessionId)) this.unreadSessions.add(sessionId);
       if (swarm === undefined) continue;
       this.swarms.set(swarm.id, swarm);
       for (const agent of swarm.agents) if (agent.sessionId !== undefined) this.bySession.set(agent.sessionId, { swarm, agent });

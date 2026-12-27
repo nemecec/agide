@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { TreeNode } from '../../../../core/tree/types';
 import { SURFACE_CLAUDE_SESSION } from '../../../../core/surfaces/types';
-import { useAssistant } from '../../assistant/assistantStore';
+import { isAssistantLeaf, useAssistant } from '../../assistant/assistantStore';
 import { api } from '../../../api';
 import { unwrapList } from '../../notes/commandCall';
 import { treeChoiceLabel } from '../../treeChoiceLabel';
@@ -35,7 +35,7 @@ export function useTreeChoices(): { readonly folders: readonly FolderChoice[]; r
   return useMemo(
     () => ({
       folders: nodes.filter((node) => node.kind === 'folder').map((node) => ({ id: node.id, title: treeChoiceLabel(node, nodes) })),
-      senders: nodes.filter((node) => node.kind === 'leaf' && node.surfaceType === SURFACE_CLAUDE_SESSION && node.id !== assistant?.state.leafId && assistant?.unretired.includes(node.id) !== true).map((node) => ({ leafId: node.id, title: treeChoiceLabel(node, nodes) })),
+      senders: nodes.filter((node) => node.kind === 'leaf' && node.surfaceType === SURFACE_CLAUDE_SESSION && !isAssistantLeaf(assistant, node.id)).map((node) => ({ leafId: node.id, title: treeChoiceLabel(node, nodes) })),
     }),
     [nodes, assistant],
   );

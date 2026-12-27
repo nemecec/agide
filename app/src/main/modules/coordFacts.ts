@@ -38,7 +38,8 @@ interface Snapshot {
  * session's existence, title and status come from the session service on every call, so a session closed while a snapshot is
  * held answers as unknown; its leaf and its swarm come from the snapshot, and the task start that names its parent is one
  * indexed read per call. A known and an unknown session cost the same. A failed read of a service answers `refused`. A listed
- * swarm whose status cannot be read is left out, and every session without a known swarm says so (`swarmUnread`).
+ * swarm whose status cannot be read is left out, and every session without a known swarm says so (`swarmUnread`). A session
+ * that the manager knows as an agent of a stored swarm it cannot read says so too.
  */
 export function messageFactsOf(deps: {
   readonly sessions: SessionService;
@@ -79,7 +80,7 @@ export function messageFactsOf(deps: {
         status: session.status,
         ...(leafId === undefined ? {} : { leafId }),
         ...(parent === undefined ? {} : { parentSessionId: parent }),
-        ...(member === undefined && swarmUnread ? { swarmUnread: true as const } : {}),
+        ...(member === undefined && (swarmUnread || deps.swarm.manager.isUnreadAgent(sessionId)) ? { swarmUnread: true as const } : {}),
         ...(member === undefined ? {} : { swarm: { swarmId: member.swarm.swarmId, agent: member.agent.name, role: member.agent.role } }),
       };
     },

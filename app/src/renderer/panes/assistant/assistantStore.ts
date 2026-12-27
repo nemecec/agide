@@ -40,6 +40,8 @@ const subscribe = (listener: () => void): (() => void) => {
   };
 };
 export function useAssistant(): Snapshot { return useSyncExternalStore(subscribe, () => snapshot); }
+/** Whether the leaf belongs to the session of the assistant or to a former one whose leaf is left. */
+export const isAssistantLeaf = (view: AssistantStateView | undefined, leafId: string): boolean => view !== undefined && (view.state.leafId === leafId || view.unretired.includes(leafId));
 export async function callAssistant<T = unknown>(command: string, input?: Record<string, unknown>): Promise<Outcome<T>> {
   const result = await callCommand<T>(command, input);
   await refreshAssistant();

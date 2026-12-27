@@ -3,7 +3,7 @@ import type { NodeId } from '../../tree/types';
 import { builtinDefinition } from '../builtins';
 import { toCommandError, type LeaseCommandHandlers } from '../commands';
 import type { ResourceDefinitionInput } from '../schemas';
-import { pruneTrustedSenders, resolveCoordSettings, type CoordSettings, type CoordSettingsInput } from '../settings';
+import { ASSISTANT_SENDER_REASON, pruneTrustedSenders, resolveCoordSettings, type CoordSettings, type CoordSettingsInput } from '../settings';
 import type { BuiltinResourceId, CoordEvent, LeaseService, LeaseSummary, ResourceDefinition, ResourceId, ResourceView } from '../types';
 import type { QueueEntryView } from './SessionLeaseService';
 import type { ResourceStore } from './SqliteResourceStore';
@@ -113,7 +113,7 @@ export function createLeaseHandlers(deps: LeaseHandlerDeps): LeaseCommandHandler
  * resolved value changed.
  */
 export function writeCoordSettings(deps: Pick<LeaseHandlerDeps, 'profileSettings' | 'leafExists' | 'isAssistantLeaf' | 'emit'>, input: CoordSettingsInput): CoordSettings {
-  if (input.trustedSenders?.some(deps.isAssistantLeaf)) throw new CommandError('refused', 'The assistant cannot be a trusted sender');
+  if (input.trustedSenders?.some(deps.isAssistantLeaf)) throw new CommandError('refused', 'The assistant cannot be a trusted sender', { reason: ASSISTANT_SENDER_REASON });
   const stored = deps.profileSettings.stored() ?? {};
   const messages = input.messages === undefined ? stored.messages : { ...stored.messages, ...input.messages };
   const merged: CoordSettingsInput = { ...stored, ...input, ...(messages === undefined ? {} : { messages }) };

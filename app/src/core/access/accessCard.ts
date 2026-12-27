@@ -1,3 +1,4 @@
+import { cutAtCharacter } from '../inbox/text';
 import { ACCESS_ITEM_ORIGIN, QUIET_DENY_ACTIONS, type AccessAction, type AccessDetail, type AccessGrant, type AccessRequestRecord, type AccessScope, type AccessTargetKind } from './types';
 
 /**
@@ -177,8 +178,9 @@ export function accessDiffPreview(before: string, after: string) {
   const lines = [...selected].sort((a, b) => a - b).map((index): DiffLine => {
     const line = all[index]!;
     if (line.text.length <= perLine) return line;
-    omittedCharacters += line.text.length - perLine + 1;
-    return { kind: line.kind, text: line.text.slice(0, perLine - 1) + '…' };
+    const shown = cutAtCharacter(line.text, perLine - 1);
+    omittedCharacters += line.text.length - shown.length;
+    return { kind: line.kind, text: shown + '…' };
   });
   const drawnChanges = lines.filter((line) => line.kind !== 'same').length;
   return { lines, compared, identical, omittedChanged: changed.length - drawnChanges, omittedEqual: all.length - changed.length - (lines.length - drawnChanges), omittedCharacters };

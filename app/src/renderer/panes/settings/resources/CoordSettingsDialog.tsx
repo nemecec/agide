@@ -8,6 +8,7 @@ import { ACTION_ICONS } from '../../../ui/icons';
 import { Notice } from '../../../ui/Notice';
 import { Select } from '../../../ui/Select';
 import { Switch } from '../../../ui/Switch';
+import { isAssistantLeaf, useAssistant } from '../../assistant/assistantStore';
 import { useViewSuspension } from '../../browser/suspension';
 import { failureText, setCoordSettings } from '../../coord/coordCommands';
 import { useDialogAction } from '../../tasks/useDialogAction';
@@ -45,7 +46,8 @@ export function CoordSettingsDialog({ settings, senders, onSaved, onClose }: { r
   const [errors, setErrors] = useState<SettingsErrors>({});
   const { running: saving, failure, run } = useDialogAction(onSaved);
   const [adding, setAdding] = useState('');
-  const titleOf = (leafId: string): string => senders.find((sender) => sender.leafId === leafId)?.title ?? 'A session that is gone';
+  const { view: assistant } = useAssistant();
+  const titleOf = (leafId: string): string => senders.find((sender) => sender.leafId === leafId)?.title ?? (isAssistantLeaf(assistant, leafId) ? 'Assistant' : 'A session that is gone');
   const addable = senders.filter((sender) => !form.trustedSenders.includes(sender.leafId));
 
   const setNumber = (field: NumberField, value: string): void => {

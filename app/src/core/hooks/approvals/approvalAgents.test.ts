@@ -95,14 +95,17 @@ it('learns anew with each process of a session whether its requests name the age
   expect(cards(), 'the only request is of the call that ran').toEqual([]);
 });
 
+/** A request of the agent whose client can close it, as the CLI does at an Esc. */
+const ask = (agent: string, command?: string): AbortController => {
+  const client = new AbortController();
+  const sent = { ...request('PermissionRequest', agent, undefined, command), signal: client.signal };
+  hear(sent);
+  mapper.handle('s', 'PermissionRequest', sent.payload);
+  void broker.reply(sent);
+  return client;
+};
+
 it('a request that an agent repeats takes the place of its own closed one and not of the one of another agent', async () => {
-  const ask = (agent: string, client = new AbortController()): AbortController => {
-    const sent = { ...request('PermissionRequest', agent), signal: client.signal };
-    hear(sent);
-    mapper.handle('s', 'PermissionRequest', sent.payload);
-    void broker.reply(sent);
-    return client;
-  };
   for (const agent of ['a', 'b']) post('PreToolUse', agent, `call-${agent}`);
   ask('b');
   ask('a').abort();
@@ -111,4 +114,26 @@ it('a request that an agent repeats takes the place of its own closed one and no
   expect(cards(), 'the closed request left no card').toEqual(['a', 'b']);
   post('PostToolUse', 'a', 'call-a');
   expect(cards(), 'the repeated request is over with its call').toEqual(['b']);
+});
+
+it('an equal request of another agent right after a close makes the closed one no repeated one', async () => {
+  post('PreToolUse', 'b', 'call-b');
+  ask('b').abort();
+  ask('a');
+  await vi.advanceTimersByTimeAsync(2000);
+  ask('b');
+  post('PostToolUse', 'b', 'call-b');
+  expect(cards(), 'the run is of the first request of the agent, so its second one waits').toEqual(['a', 'b']);
+});
+
+it('the announced call of another agent leaves the order of the requests of an agent known', () => {
+  hear(request('PreToolUse', 'b', 'call-b', 'git status'));
+  post('PreToolUse', 'a', 'call-a');
+  ask('a');
+  const first = cardOf('a');
+  ask('a');
+  const second = inbox.list({ sessionId: 's', states: OPEN, kinds: ['approval'] }).find((item) => item.id !== first)!.id;
+  broker.answer(second, { behavior: 'allow' });
+  post('PostToolUse', 'a', 'call-a');
+  expect(cards(), 'the request that the call came with is over').toEqual([]);
 });

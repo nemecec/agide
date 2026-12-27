@@ -57,7 +57,7 @@ async function rig() {
     mcp: {} as AppMcpServer,
     delivery: new InMemoryNoticeDelivery(new ScriptedDeliverySessions()),
     agents: { store: { list: () => [] } } as unknown as AgentsService,
-    swarm: { runtime: { subscribe: () => () => undefined }, manager: { list: () => [], status: () => undefined } } as unknown as SwarmModuleService,
+    swarm: { runtime: { subscribe: () => () => undefined }, manager: { list: () => [], isUnreadAgent: () => false, status: () => undefined } } as unknown as SwarmModuleService,
     tasks: { startedBy: () => undefined } as unknown as TasksService,
     launch: new LaunchContributors(),
     access: { register: () => () => undefined, withdrawTarget: () => undefined, withdrawAction: () => undefined, check: () => 'ask', openRequestId: () => undefined } as unknown as AccessBroker,

@@ -1,5 +1,5 @@
 import type { Lease, MessageRecord } from '../../../core/coord/types';
-import type { CoordSettings, CoordSettingsInput } from '../../../core/coord/settings';
+import { ASSISTANT_SENDER_REASON, type CoordSettings, type CoordSettingsInput } from '../../../core/coord/settings';
 import { callCommand, unwrap, unwrapList, type Outcome } from '../notes/commandCall';
 import type { PaneResourceView } from './coordModel';
 
@@ -45,12 +45,19 @@ const CODE_WORDS: Readonly<Record<string, string>> = {
   failed: 'Agide could not do this. Try again; the app log has the details.',
 };
 
+/** The words of a refusal whose reason names what the user can do; they take the place of the words of its code. */
+const REASON_WORDS: Readonly<Record<string, string>> = {
+  [ASSISTANT_SENDER_REASON]: 'The assistant cannot be a trusted sender. Remove it from the trusted senders in the coordination settings.',
+};
+
 /**
- * The words for a failed call, by its code. `notFound` replaces the words of a missing lease or resource where the view knows what
+ * The words for a failed call, by its reason when that has words, else by its code. `notFound` replaces the words of a missing lease or resource where the view knows what
  * is missing.
  */
 export function failureText(outcome: Extract<Outcome<unknown>, { ok: false }>, notFound?: string): string {
   if (outcome.code === 'not_found' && notFound !== undefined) return notFound;
+  const words = REASON_WORDS[outcome.reason ?? ''];
+  if (words !== undefined) return words;
   return CODE_WORDS[outcome.code] ?? CODE_WORDS.failed!;
 }
 

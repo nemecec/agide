@@ -145,7 +145,6 @@ export class HeldApprovalBroker implements HookApprovalBroker {
    */
   launched(sessionId: SessionId): void {
     this.dropCardApprovals(sessionId);
-    this.named.delete(sessionId);
     this.launchWaits.set(sessionId, this.options.waitMinutes());
   }
 
@@ -389,7 +388,7 @@ export class HeldApprovalBroker implements HookApprovalBroker {
    */
   private ran(sessionId: SessionId, key: string, callId: string | undefined, agentId: string | undefined): void {
     const call = callId === undefined ? undefined : this.announced(sessionId, callId);
-    if (call !== undefined && call.key !== key && !this.asksWith(call.key)) this.askedWith(call.key, key);
+    if (call !== undefined && call.key !== key) this.askedWith(call, key);
     const equal = this.groupOf(call ?? { sessionId, agentId, key });
     this.forgetRepeated(equal);
     // A run that names no announced call is of a request without one.
@@ -426,20 +425,28 @@ export class HeldApprovalBroker implements HookApprovalBroker {
     }
   }
 
-  private asksWith(key: string): boolean {
-    return this.told.some((each) => each.key === key && each.request !== undefined);
-  }
-
   /** The calls before the request whose input another hook can have changed to that of the request: those of which none asked with the announced one. */
   private changeable(request: Told): Told[] {
     const earlier = this.told.slice(0, this.told.indexOf(request));
-    return earlier.filter((each) => each.sessionId === request.sessionId && this.groupOf({ ...each, key: request.key }) === this.groupOf(request) && each.callId !== undefined && each.key !== request.key && !this.asksWith(each.key));
+    const asked = new Set(this.told.filter((each) => each.request !== undefined).map((each) => each.key));
+    return earlier.filter((each) => each.sessionId === request.sessionId && this.groupOf({ ...each, key: request.key }) === this.groupOf(request) && each.callId !== undefined && each.key !== request.key && !asked.has(each.key));
   }
 
-  /** Another hook changed the input of a call after its `PreToolUse`, so all calls of the turn that are announced with that input ask with the changed one. */
-  private askedWith(announced: string, changed: string): void {
-    this.changed.set(announced, changed);
-    for (const each of this.told) if (each.key === announced) each.key = changed;
+  /**
+   * Another hook changed the input of a call after its `PreToolUse`. Where no request has the announced input, all calls of the turn
+   * that are announced with it ask with the changed one. Where fewer requests than calls have it, the hook left other calls alone.
+   */
+  private askedWith(call: Told, changed: string): void {
+    const equal = this.told.filter((each) => each.key === call.key);
+    const requests = equal.filter((each) => each.request !== undefined).length;
+    if (requests === 0) {
+      this.changed.set(call.key, changed);
+      for (const each of equal) each.key = changed;
+    } else if (equal.length - requests > requests) call.key = changed;
+  }
+
+  private forgetChanges(sessionId: SessionId): void {
+    for (const key of this.changed.keys()) if (key.startsWith(keyOf(sessionId, ''))) this.changed.delete(key);
   }
 
   /** The user answered the dialog in the terminal. One reminder stands for all dialogs that the limit left there. */
@@ -453,6 +460,7 @@ export class HeldApprovalBroker implements HookApprovalBroker {
   /** An Esc ends a turn without a `Stop`, so what the turn before announced, was allowed or left to the terminal does not run. A request that waits keeps its calls. */
   private turnBegan(sessionId: SessionId): void {
     this.goesOn(sessionId);
+    this.forgetChanges(sessionId);
     const waiting = this.told.filter((each) => each.request?.approval.state === 'waiting').map((each) => each.key);
     this.told = this.told.filter((each) => each.sessionId !== sessionId || waiting.includes(each.key));
     for (const held of this.live) if (held.approval.sessionId === sessionId && held.approval.state !== 'waiting') this.live.delete(held);
@@ -461,7 +469,7 @@ export class HeldApprovalBroker implements HookApprovalBroker {
   /** The turn or the process ended: no request of the session waits and none of its calls runs. */
   private turnEnded(sessionId: SessionId): void {
     this.told = this.told.filter((each) => each.sessionId !== sessionId);
-    for (const key of this.changed.keys()) if (key.startsWith(keyOf(sessionId, ''))) this.changed.delete(key);
+    this.forgetChanges(sessionId);
     for (const held of [...this.live]) if (held.approval.sessionId === sessionId) this.release(held);
   }
 

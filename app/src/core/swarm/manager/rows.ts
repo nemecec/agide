@@ -86,9 +86,22 @@ function parseMeta(text: string | null): ResultMeta {
   }
 }
 
-/** A swarm and its agents from the rows; the tier is resolved again from the definition and the current table. */
+function parseStored(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function storedWarnings(text: string): string[] {
+  const stored = parseStored(text);
+  return Array.isArray(stored) ? (stored as string[]) : [];
+}
+
+/** A swarm and its agents from the rows, `undefined` when its definition cannot be read; the tier is resolved again from the definition and the current table. */
 export function entryFromRows(row: SwarmRow, agentRows: readonly AgentRow[], tiers: TierTable, seq: number): SwarmEntry | undefined {
-  const parsed = swarmDefinitionSchema.safeParse(JSON.parse(row.definition));
+  const parsed = swarmDefinitionSchema.safeParse(parseStored(row.definition));
   if (!parsed.success) return undefined;
   const definition = parsed.data;
   const ledger = ledgerFor(definition);
@@ -136,7 +149,7 @@ export function entryFromRows(row: SwarmRow, agentRows: readonly AgentRow[], tie
     repoRoot: row.repo_path ?? undefined,
     baseCommit: row.base_commit ?? undefined,
     agents,
-    warnings: JSON.parse(row.warnings) as string[],
+    warnings: storedWarnings(row.warnings),
     createdAt: row.created_at,
     ledger,
     state: row.state as SwarmState,

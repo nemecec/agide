@@ -257,6 +257,10 @@ export class InMemorySwarmManager implements SwarmManager {
     };
   }
 
+  isUnreadAgent(): boolean {
+    return false;
+  }
+
   async send(swarmId: SwarmId, input: { readonly agent?: string; readonly message?: string; readonly now?: boolean }, caller: SwarmCaller): Promise<void> {
     const swarm = this.steerable(swarmId, caller);
     const text = this.messageText(input.message ?? 'Continue where you stopped.', caller);

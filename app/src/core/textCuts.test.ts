@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { accessDiffPreview } from './access/accessCard';
 import { entriesOfLine } from './agents/transcriptFiles';
 import { formatAxLine } from './browser/axTree';
 import { sanitizeTitle } from './browser/redaction';
@@ -78,6 +79,7 @@ const CUTS: readonly (readonly [string, (text: string) => string])[] = [
   ['the result of an agent for its review', resultForReview],
   ['the name of a page element', (text) => formatAxLine({ depth: 0, role: 'button', name: text, value: '', backendNodeId: 1, protected: false, disabled: false, checked: undefined }, undefined, '')],
   ['the title of a page', sanitizeTitle],
+  ['a changed line of an access card', (text) => accessDiffPreview('', `${text}\n${text}`).lines[0]!.text],
   ['page content without a line break', (text) => truncateAtLine(text, 101).text],
   ['the copyright line of a theme', (text) => copyrightLine(`Copyright ${text}`)],
   ['the title of the folder of a swarm', (goal) => swarmTitle({ goal })],

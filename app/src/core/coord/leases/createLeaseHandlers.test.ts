@@ -5,7 +5,7 @@ import { InMemoryNoticeDelivery } from '../../inbox/delivery/InMemoryNoticeDeliv
 import { SqliteTreeService } from '../../tree/SqliteTreeService';
 import { registerCoordCommands } from '../commands';
 import { FakeClock, FakeCoordWorld, FakeMeasurer, settle } from '../fakes';
-import { DEFAULT_COORD_SETTINGS, resolveCoordSettings, type CoordSettings, type CoordSettingsInput } from '../settings';
+import { ASSISTANT_SENDER_REASON, DEFAULT_COORD_SETTINGS, resolveCoordSettings, type CoordSettings, type CoordSettingsInput } from '../settings';
 import { LEASE_COMMANDS } from '../commands';
 import { builtinDefinition } from '../builtins';
 import { DISK_HOME_FLOOR_MIB, DOCKER_DISK_LIMIT_MIB, QUEUED_NOTE, noReadingNote, type AcquireResult, type CoordEvent, type Lease, type ResourceDefinition } from '../types';
@@ -332,7 +332,7 @@ it('refuses submitted assistant trust atomically before pruning, including delet
   const h = setup();
   for (const leaf of ['live-assistant', 'former-assistant', 'deleted-assistant']) {
     if (leaf !== 'deleted-assistant') h.leaves.add(leaf);
-    expect(await h.invoke('coord_settings_set', { trustedSenders: ['leaf-a', leaf, 'absent'] }), `${leaf} refused`).toMatchObject({ ok: false, error: { code: 'refused' } });
+    expect(await h.invoke('coord_settings_set', { trustedSenders: ['leaf-a', leaf, 'absent'] }), `${leaf} refused with the reason that the views word`).toMatchObject({ ok: false, error: { code: 'refused', details: { reason: ASSISTANT_SENDER_REASON } } });
     expect(h.profile.writes, 'no partial write').toEqual([]);
     expect(h.events, 'no settings event').toEqual([]);
   }

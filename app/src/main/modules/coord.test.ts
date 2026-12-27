@@ -126,6 +126,7 @@ function start(
     runtime: { subscribe: (listener: (event: RuntimeEvent) => void) => (runtimeListeners.add(listener), () => runtimeListeners.delete(listener)) },
     manager: {
       list: () => swarms.map((entry) => ({ id: entry.id })),
+      isUnreadAgent: () => false,
       status: (id: string) => {
         const found = swarms.find((entry) => entry.id === id);
         if (found === undefined) throw new Error('no swarm');

@@ -5,6 +5,9 @@ import { WAIT_SECONDS_MAX } from './types';
 /** The most leaf ids `coord.trustedSenders` holds. */
 export const TRUSTED_SENDERS_MAX = 200;
 
+/** The `reason` in the details of the refusal of a change that names a leaf of the assistant as a trusted sender. */
+export const ASSISTANT_SENDER_REASON = 'assistant_sender';
+
 /**
  * What a swarm agent may do about a task session it started (0051 section 9.2): `ask` sends nothing until the user allows the
  * pair, `allow` lets it message the task session as any session messages the sessions it started, `never` keeps it out of scope.

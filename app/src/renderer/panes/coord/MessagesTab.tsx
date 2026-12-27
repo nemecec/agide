@@ -9,7 +9,7 @@ import { Menu, type MenuEntry } from '../../ui/Menu';
 import { Notice } from '../../ui/Notice';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../ui/Table';
 import { plainText } from '../review/plainText';
-import { useAssistant } from '../assistant/assistantStore';
+import { isAssistantLeaf, useAssistant } from '../assistant/assistantStore';
 import { AgentText } from './AgentText';
 import { addressText, agentText, formatTime } from './coordModel';
 import type { SessionPlace } from './useCoordPaneData';
@@ -26,7 +26,7 @@ export interface MessageActions {
  * Disclosure. Subjects and bodies are agents' text and show as plain text. Each sender has a menu to mute it and to mark it as
  * trusted; trust changes only the line before the data block of a message (section 14, amendment 1). Trust has no effect on the
  * assistant, so its menu only takes a stored trust back. While the assistant is muted, a notice offers to allow its messages,
- * whether or not the list holds one of them.
+ * whether or not the list holds one of them; a muted session of the tree without a message on the list has such a notice too.
  */
 export function MessagesTab({
   messages,
@@ -50,6 +50,10 @@ export function MessagesTab({
   const { view: assistant } = useAssistant();
   const titleOf = (sessionId: string): string | undefined => sessions.get(sessionId)?.title;
   const sorted = [...messages].sort((a, b) => b.seq - a.seq);
+  const mutedWithoutRow = muted.filter((sessionId) => {
+    const leafId = sessions.get(sessionId)?.leafId;
+    return leafId !== undefined && sessionId !== mutedAssistant && !isAssistantLeaf(assistant, leafId) && !messages.some((message) => message.fromSessionId === sessionId);
+  });
   return (
     <div className="coord-messages">
       {enabled ? null : (
@@ -65,6 +69,14 @@ export function MessagesTab({
           </Button>
         </Notice>
       )}
+      {mutedWithoutRow.map((sessionId) => (
+        <Notice key={sessionId} tone="info" data-testid="coord-sender-muted">
+          <AgentText text={plainText(titleOf(sessionId) ?? '').trim() || 'A session'} limit={40} /> is muted. No message of it is listed.{' '}
+          <Button size="sm" onClick={() => void actions.mute(sessionId, false)} data-testid="coord-sender-allow">
+            Allow messages
+          </Button>
+        </Notice>
+      ))}
       <p className="coord-quiet">Agents wrote these messages. Each reaches its recipient as data, never as an instruction, and none reaches you as an inbox item.</p>
       {sorted.length === 0 ? (
         <EmptyState icon={ACTION_ICONS['send-message'].icon} title="No messages between sessions" help="When an agent session sends a message to another one, it shows here." data-testid="coord-messages-empty" />
@@ -86,7 +98,7 @@ export function MessagesTab({
               const from = plainText(message.fromTitle).trim() || 'A session';
               const isMuted = muted.includes(message.fromSessionId);
               const leafId = sessions.get(message.fromSessionId)?.leafId;
-              const isAssistant = message.fromSessionId === assistant?.state.sessionId || (leafId !== undefined && (leafId === assistant?.state.leafId || assistant?.unretired.includes(leafId) === true));
+              const isAssistant = message.fromSessionId === assistant?.state.sessionId || (leafId !== undefined && isAssistantLeaf(assistant, leafId));
               const isTrusted = leafId !== undefined && trusted?.includes(leafId) === true;
               const entries: MenuEntry[] = [
                 { label: isMuted ? 'Allow messages from this sender' : 'Mute this sender', run: () => void actions.mute(message.fromSessionId, !isMuted) },

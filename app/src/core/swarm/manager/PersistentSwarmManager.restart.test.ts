@@ -277,3 +277,41 @@ describe('swarms whose tree folder is gone', () => {
     expect(restarted.status(swarm.swarmId, UI).state, 'the user sees the swarm').toBe('done');
   });
 });
+
+describe('stored swarms that cannot be read', () => {
+  /** A finished swarm with one reviewer. */
+  const finished = async (): Promise<{ swarmId: string; sessionId: string }> => {
+    const { swarmId } = await rig.manager.start({ definition: scratchSwarm([{ name: 'review', role: 'reviewer', prompt: '/text done' }]) }, UI);
+    const status = await until(rig.manager, swarmId, (s) => s.state === 'done', 'done');
+    return { swarmId, sessionId: status.agents[0]!.sessionId! };
+  };
+
+  it.each([
+    ['a definition of another shape', "UPDATE swarms SET definition = '{\"goal\":\"old\"}' WHERE id = ?", 0],
+    ['a definition that is no JSON', "UPDATE swarms SET definition = 'not json' WHERE id = ?", 0],
+    ['an agent that the definition does not name', "UPDATE swarm_agents SET name = 'other' WHERE swarm_id = ?", 1],
+  ])('names the sessions of the agents after a restart: %s', async (_what, damage, listed) => {
+    rig = createRig();
+    const damaged = await finished();
+    const kept = await finished();
+    expect(rig.manager.isUnreadAgent(damaged.sessionId), 'while the swarm is read').toBe(false);
+    await rig.manager.shutdown();
+    rig.db.prepare(damage).run(damaged.swarmId);
+    const restarted = rig.restart();
+    expect(restarted.list({}, UI).filter((swarm) => swarm.id === damaged.swarmId), 'the damaged swarm on the list').toHaveLength(listed);
+    expect(restarted.agentOf(damaged.sessionId), 'its session is no known agent').toBeUndefined();
+    expect(restarted.isUnreadAgent(damaged.sessionId), 'and says that it was one').toBe(true);
+    expect(restarted.status(kept.swarmId, UI).state, 'the other swarm is read').toBe('done');
+    expect([restarted.isUnreadAgent(kept.sessionId), restarted.isUnreadAgent('someone-else')], 'its agent and a session that is no agent').toEqual([false, false]);
+  });
+
+  it.each(['not json', 'null', '{}', '3', '"x"'])('reads a swarm whose warnings are damaged, without them: %s', async (warnings) => {
+    rig = createRig();
+    const { swarmId } = await finished();
+    await rig.manager.shutdown();
+    rig.db.prepare('UPDATE swarms SET warnings = ? WHERE id = ?').run(warnings, swarmId);
+    const restarted = rig.restart();
+    expect(restarted.status(swarmId, UI), 'the swarm').toMatchObject({ state: 'done', warnings: [] });
+    expect(restarted.list({}, UI).map((swarm) => swarm.id), 'the list').toEqual([swarmId]);
+  });
+});

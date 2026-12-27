@@ -32,6 +32,7 @@ function facts(
     readonly swarms?: readonly FakeSwarm[];
     readonly vanished?: readonly string[];
     readonly brokenSwarms?: readonly string[];
+    readonly unreadAgents?: readonly string[];
     readonly otherNodes?: readonly object[];
     readonly brokenTree?: boolean;
     readonly moreSessions?: readonly string[];
@@ -70,6 +71,7 @@ function facts(
         reads.swarmLists += 1;
         return [...(options.vanished ?? []).map((id) => ({ id })), ...swarms.slice(0, filter.limit ?? 20).map((entry) => ({ id: entry.id }))];
       },
+      isUnreadAgent: (sessionId: string) => options.unreadAgents?.includes(sessionId) === true,
       status: (swarmId: string, caller: SwarmCaller): SwarmStatus => {
         callers.push(caller);
         reads.statuses += 1;
@@ -169,6 +171,15 @@ describe('messageFactsOf', () => {
     expect(messageRelation(fromAssistant, 'b', 'team', 'o1', 'ask'), 'the assistant to a known worker').toBe('scope');
     expect(messageRelation(f, 'a', 'team', 'b', 'ask'), 'an ordinary sender within its folder').toBe('scope');
     expect(facts({ vanished: ['gone'] }).facts.session('a')?.swarmUnread, 'a swarm that is gone leaves nothing unread').toBeUndefined();
+  });
+
+  it('keeps the assistant away from the agents of a stored swarm that no list shows, and from no other session', () => {
+    const { facts: f } = facts({ swarms: [], unreadAgents: ['r1'] });
+    const fromAssistant: MessageFacts = { ...f, isAssistant: (id) => id === 'b' };
+    expect(f.session('r1'), 'an agent of the swarm that the manager cannot read').toEqual({ title: 'Session r1', status: 'busy', leafId: 'leaf-r1', swarmUnread: true });
+    expect(messageRelation(fromAssistant, 'b', 'team', 'r1', 'ask'), 'the assistant to a possible reviewer').toBeUndefined();
+    expect(f.session('a')?.swarmUnread, 'a session outside the swarm').toBeUndefined();
+    expect(messageRelation(fromAssistant, 'b', 'team', 'a', 'ask'), 'the assistant to that session').toBe('scope');
   });
 
   it('takes the leaf of a session only from a Claude session leaf with a surface', () => {

@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_ASSISTANT_SETTINGS } from '../../../../core/assistant/types';
 import { builtinDefinition } from '../../../../core/coord/builtins';
+import { ASSISTANT_SENDER_REASON } from '../../../../core/coord/settings';
 import { chooseOption, click, setValue } from '../../../testing/dom';
 import { flush, render, type Rendered } from '../../../testing/render';
 import { definition, heldLease, type FakeCoordInitial } from '../../coord/testing/fakeCoordBackend';
 import { folderNode, installCoord, sessionLeaf, type InstalledCoord } from '../../coord/testing/installCoord';
+import { refreshAssistant } from '../../assistant/assistantStore';
 import { ResourcesSection } from '../ResourcesSection';
 import { endingWords } from './RemoveResourceDialog';
 
@@ -359,6 +362,19 @@ describe('the coordination settings Dialog', () => {
     installed.coord.failNext('coord_settings_set', 'failed', 'the profile could not be written');
     await press(byId('coord-settings-save'));
     expect(byId('coord-settings-problem')?.textContent, 'the refusal in words').toBe('Agide could not do this. Try again; the app log has the details.');
+  });
+
+  it('names a stored leaf of the assistant, and says after a refused change that it must go', async () => {
+    await mount({ ...world(), settings: { trustedSenders: ['present', 'former', 'gone'] } });
+    installed.api.respond('assistant_state', { offered: true, state: { enabled: true, leafId: 'present', settings: DEFAULT_ASSISTANT_SETTINGS }, status: 'ready', unreadable: false, unretired: ['former'] });
+    await act(async () => refreshAssistant());
+    await press(byId('resources-settings'));
+    expect(allById('coord-trusted-sender').map((one) => one.textContent), 'the present and the former assistant, and a session without a leaf').toEqual(['Assistant', 'Assistant', 'A session that is gone']);
+    await chooseOption(byId('coord-trusted-choose')!, 'Tester');
+    await press(byId('coord-trusted-add'));
+    installed.api.respond('coord_settings_set', { ok: false, error: { code: 'refused', message: 'refused', details: { reason: ASSISTANT_SENDER_REASON } } });
+    await press(byId('coord-settings-save'));
+    expect(byId('coord-settings-problem')?.textContent, 'the refusal says what to do').toBe('The assistant cannot be a trusted sender. Remove it from the trusted senders in the coordination settings.');
   });
 
   it('says so when the app cannot read the settings', async () => {

@@ -176,6 +176,8 @@ export interface SwarmManager {
   start(request: SwarmStartRequest, caller: SwarmCaller): Promise<SwarmStartResult>;
   list(filter: { readonly states?: readonly SwarmState[]; readonly limit?: number }, caller: SwarmCaller): SwarmSummary[];
   status(swarmId: SwarmId, caller: SwarmCaller): SwarmStatus;
+  /** Whether the session belongs to an agent of a stored swarm that cannot be read, which no list shows. */
+  isUnreadAgent(sessionId: SessionId): boolean;
   /** Without `agent`: unpause the swarm and continue every interrupted agent (0037 section 8). */
   send(swarmId: SwarmId, input: { readonly agent?: string; readonly message?: string; readonly now?: boolean }, caller: SwarmCaller): Promise<void>;
   /** Without `agent`: pause the swarm. */

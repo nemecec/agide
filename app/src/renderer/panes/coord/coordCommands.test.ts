@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { coordCall, failureText, readLeases, readMessages, readMuted, readMutedAssistant, readResources, readSettings } from './coordCommands';
 import { installCoord } from './testing/installCoord';
+import { ASSISTANT_SENDER_REASON } from '../../../core/coord/settings';
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -35,6 +36,8 @@ describe('the answers of the commands', () => {
     expect(failureText(failed('limit_reached', 'x')), 'a limit').toBe('Agide has reached a limit for this. End a lease or remove a resource first.');
     expect(failureText(failed('failed', 'SQLITE_BUSY')), 'failed').toBe('Agide could not do this. Try again; the app log has the details.');
     expect(failureText(failed('something new', 'x')), 'an unknown code').toBe('Agide could not do this. Try again; the app log has the details.');
+    expect(failureText({ ...failed('refused', 'x'), reason: ASSISTANT_SENDER_REASON }), 'a refusal with a reason of its own').toBe('The assistant cannot be a trusted sender. Remove it from the trusted senders in the coordination settings.');
+    expect(failureText({ ...failed('refused', 'x'), reason: 'conflict' }), 'a reason without words').toBe('The lease or resource may have changed since you opened it. Read its current state before deciding.');
     const installed = installCoord();
     installed.api.respond('unknown_command', () => installed.coord.invoke('unknown_command', {}));
     expect(await coordCall('unknown_command'), 'a failure passes through').toMatchObject({ ok: false, code: 'not_found', message: 'no command unknown_command' });
