@@ -313,6 +313,23 @@ describe('the layout and its file', () => {
     expect(title()).toBe('Mine');
   });
 
+  it('skips damaged history for the default undo and its preview', () => {
+    retitle('Readable');
+    retitle('Damaged');
+    retitle('Current');
+    db.exec("UPDATE layout_history SET document = '{broken' WHERE revision = 3");
+    expect(manager.undoTarget('session')?.title, 'preview selects the newest readable revision').toBe('Readable');
+    manager.undo('session');
+    expect([title(), savedTitle()], 'undo restores the readable revision in memory and on disk').toEqual(['Readable', 'Readable']);
+  });
+
+  it('offers only readable revisions when undo is unavailable', () => {
+    retitle('Damaged');
+    retitle('Current');
+    db.exec("UPDATE layout_history SET document = '{broken' WHERE revision = 2");
+    expect(() => manager.undo('session', 2), 'the damaged revision is absent from the offered choices').toThrow(/available: 3, 1$/);
+  });
+
   it('keeps the revision over a start that changes nothing', () => {
     retitle('Mine');
     const { revision } = manager.get();

@@ -209,9 +209,9 @@ describe('the layout as an agent of one folder reads and changes it', () => {
     const deep = '/instances/main/config/deep';
     const copies = [{ op: 'add', path: deep, value: { next: {} } }, ...Array.from({ length: 12 }, (_, step) => ({ op: 'copy', from: deep, path: deep + '/next'.repeat(2 ** (step + 1)) }))];
     expect(await apply(copies), 'copies into each other').toMatchObject(refused);
-    // Each value fits and goes into the innermost list of the one before.
+    // Each value fits and goes into the innermost list of the one before. With the test they are as many operations as a patch may have.
     const grown = '/instances/main/config/grown';
-    const adds = Array.from({ length: 300 }, (_, step) => ({ op: 'add', path: grown + '/0'.repeat(99 * step), value: lists(99) }));
+    const adds = Array.from({ length: 199 }, (_, step) => ({ op: 'add', path: grown + '/0'.repeat(99 * step), value: lists(99) }));
     expect(await apply([...adds, { op: 'test', path: grown, value: 1 }]), 'a test of a value that the patch made too deep').toMatchObject(refused);
     expect(stored(), 'the layout is as it was').toEqual(before);
     expect((await apply(inConfig(3))).isError, 'a value of ordinary depth').toBe(false);

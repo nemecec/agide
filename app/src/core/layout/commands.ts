@@ -54,6 +54,7 @@ const layoutId = z.string().min(1).optional().describe('Layout id; defaults to t
 const document = z.record(z.string(), z.unknown()).optional().describe('The whole layout document (see layout_get for the shape)');
 const patch = z
   .array(patchOperationSchema)
+  .max(200, 'a layout patch has at most 200 operations')
   .optional()
   .describe('JSON Patch operations (add, replace, remove, move, copy, test) against the layout returned by layout_get');
 

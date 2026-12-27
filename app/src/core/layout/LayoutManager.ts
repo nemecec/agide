@@ -170,7 +170,7 @@ export class LayoutManager {
     return this.commit(layoutId, state, report.layout, source, report.warnings, lens, candidate.written);
   }
 
-  /** Applies an earlier revision as a new one, so an undo can itself be undone. Default: the newest recorded revision before the current one. */
+  /** Applies an earlier revision as a new one, so an undo can itself be undone. Default: the newest readable revision before the current one. */
   undo(layoutId: string, toRevision?: number, lens?: LayoutLens): ApplyResult {
     const state = this.stateOrUndefined(layoutId);
     if (!state) throw this.notFound(layoutId);
@@ -178,7 +178,7 @@ export class LayoutManager {
     this.ensureBase(layoutId, state);
     const entry = this.options.history.get(layoutId, target);
     if (!entry) {
-      const known = this.options.history.list(layoutId).map((e) => e.revision);
+      const known = this.options.history.list(layoutId).filter((entry) => this.options.history.get(layoutId, entry.revision) !== undefined).map((e) => e.revision);
       throw new LayoutError('undo_unavailable', `no revision ${target} of layout ${layoutId} in the history; available: ${known.join(', ') || 'none'}`);
     }
     if (state.readOnly) throw new LayoutError('read_only', `layout ${layoutId} is open read only`);
@@ -195,7 +195,7 @@ export class LayoutManager {
   /** The revision an undo without a number goes to. A file can raise the revision by more than one, so the number before the current one may never have existed. */
   private revisionBefore(layoutId: string, state: State): number {
     const { revision } = state.doc;
-    return this.options.history.list(layoutId).find((entry) => entry.revision < revision)?.revision ?? revision - 1;
+    return this.options.history.list(layoutId).find((entry) => entry.revision < revision && this.options.history.get(layoutId, entry.revision) !== undefined)?.revision ?? revision - 1;
   }
 
   /** Takes over the file of a layout when its content is not the one that the app last read or wrote. */

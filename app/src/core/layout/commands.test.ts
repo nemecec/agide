@@ -50,6 +50,15 @@ describe('layout_apply', () => {
     }
   });
 
+  it('bounds patch operations before applying a layout', async () => {
+    const operation = { op: 'replace', path: '/title', value: 'Bounded' };
+    const before = manager.get();
+    const refused = await commands.invoke('layout_apply', { expectedRevision: 1, patch: Array(201).fill(operation) }, { kind: 'ui' });
+    expect(refused, 'oversized patches have an actionable refusal').toMatchObject({ ok: false, error: { code: 'invalid_input', message: expect.stringContaining('200') } });
+    expect(manager.get(), 'refusal leaves the layout unchanged').toEqual(before);
+    expect(await commands.invoke('layout_apply', { expectedRevision: 1, patch: Array(200).fill(operation) }, { kind: 'ui' }), 'the boundary is accepted').toMatchObject({ ok: true, value: { changed: true } });
+  });
+
   it('replies before it answers the read of the layout that its event makes the window send', async () => {
     const order: string[] = [];
     let read: Promise<unknown> = Promise.resolve();
