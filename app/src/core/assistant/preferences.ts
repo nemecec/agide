@@ -11,8 +11,14 @@ export interface PreferencesDeps {
   readonly moved: () => void;
 }
 export class TrustedPreferences {
-  constructor(private readonly deps: PreferencesDeps) {
-    for (const id of deps.rows.noteIds()) if (!deps.notes.get(id)) deps.rows.delete(id);
+  constructor(private readonly deps: PreferencesDeps) {}
+  noteIds(): readonly string[] { return this.deps.rows.noteIds(); }
+  pendingRecovery() { return this.deps.rows.pendingRecovery(); }
+  finishRecovery(noteId: string): void { this.deps.rows.finishRecovery(noteId); }
+  replaceForRecovery(oldNoteId: string | undefined, noteId: string, folderId: string): void {
+    const value = this.read(noteId);
+    if (!value || value.text !== PREFERENCES_STARTER || value.note.revision !== this.deps.notes.get(noteId)?.revision) throw new Error('The starter changed before preferences recovery');
+    this.deps.rows.replaceForRecovery(oldNoteId, { noteId, revision: value.note.revision, body: PREFERENCES_STARTER, trustedAt: this.deps.now().toISOString() }, folderId);
   }
   private read(noteId: string): NoteText | undefined {
     try {
@@ -27,14 +33,15 @@ export class TrustedPreferences {
   begin(noteId: string): void {
     if (this.deps.rows.get(noteId) !== undefined) return;
     const value = this.read(noteId);
-    if (value) this.store(noteId, value);
+    if (value?.text === PREFERENCES_STARTER) this.store(noteId, value);
   }
-  followSave(noteId: string, event: { readonly revision: number; readonly by: 'user' | 'agent' | 'disk' }): void {
+  followSave(noteId: string, event: { readonly revision: number; readonly by: 'user' | 'agent' | 'disk'; readonly acceptedBy?: 'user' }): void {
+    if (this.deps.rows.pendingRecovery()?.noteId === noteId) return;
     const row = this.deps.rows.get(noteId);
     const value = this.read(noteId);
     if (!value) return;
     const note = value.note;
-    if (event.by !== 'user' || row === undefined || row.revision !== event.revision - 1 || note.revision !== event.revision) return;
+    if ((event.by !== 'user' && event.acceptedBy !== 'user') || row === undefined || row.revision !== event.revision - 1 || note.revision !== event.revision) return;
     this.store(noteId, value);
     this.deps.moved();
   }
@@ -52,6 +59,7 @@ export class TrustedPreferences {
     let end = PREFERENCES_MAX_CHARS;
     if (text.length > end && /[\uD800-\uDBFF]/.test(text.charAt(end - 1)) && /[\uDC00-\uDFFF]/.test(text.charAt(end))) end--;
     return {
+      ...(noteId === undefined ? {} : { noteId }),
       revision: row?.revision ?? 0,
       text: text.slice(0, end),
       truncated: text.length > PREFERENCES_MAX_CHARS,

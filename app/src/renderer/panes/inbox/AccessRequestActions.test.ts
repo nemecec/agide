@@ -312,3 +312,39 @@ describe('AccessRequestActions', () => {
     expect(byId('access-unreadable')?.textContent, 'the failure is shown').toContain('no access request r1');
   });
 });
+
+it('shows assistant identity and standing-instruction warning and requires a full preferences preview', async () => {
+  await mount(record(), { targetTitle: 'Preferences', preferences: { sessionId: 's\u202e1' }, digest: 'selection' });
+  expect(rendered!.container.textContent, 'fixed assistant proposer and escaped id').toContain('Proposed by Assistant · s\\u{202E}1');
+  expect(rendered!.container.textContent, 'standing instruction warning').toContain('Accepting makes these words standing instructions for the assistant. Check any words copied from a reader or page.');
+  expect((byId('access-allow-once') as HTMLButtonElement).disabled, 'missing diff disables acceptance').toBe(true);
+  expect(byId('access-allow-session'), 'preferences offer no session scope').toBeNull();
+  expect((byId('access-deny') as HTMLButtonElement).disabled, 'denial remains available').toBe(false);
+});
+it('ignores obsolete preference detail responses and accepts only the fresh complete preview', async () => {
+  await mount(record(), { targetTitle: 'Preferences', preferences: { sessionId: 's1' }, diff: { before: 'a', after: 'b', revision: 1 }, digest: 'old' });
+  const replies: ((value: unknown) => void)[] = [];
+  fake.respond('access_request_get', () => new Promise(resolve => { replies.push(resolve); }));
+  await act(async () => fake.emit({ type: 'access.request_changed', requestId: 'r1', state: 'pending', callState: 'waiting', delivery: 'none' }));
+  expect((byId('access-allow-once') as HTMLButtonElement).disabled, 'refresh disables old preview').toBe(true);
+  await act(async () => fake.emit({ type: 'access.request_changed', requestId: 'r1', state: 'pending', callState: 'waiting', delivery: 'none' }));
+  await act(async () => replies[1]!({ record: record(), detail: { targetTitle: 'Preferences', preferences: { sessionId: 's1' }, diff: { before: 'a', after: 'fresh\u200b', revision: 2 }, digest: 'fresh' } }));
+  await act(async () => replies[0]!({ record: record(), detail: { targetTitle: 'Preferences', preferences: { sessionId: 's1' }, diff: { before: 'a', after: 'obsolete', revision: 1 }, digest: 'old' } }));
+  expect(byId('access-diff')?.textContent, 'fresh escaped text remains displayed').toContain('fresh\\u{200B}');
+  await click(byId('access-allow-once')!);
+  expect(decideCalls(), 'decision carries fresh revision and ids token').toEqual([{ requestId: 'r1', decision: 'once', expectedRevision: 2, expectedDigest: 'fresh' }]);
+});
+
+it.each([
+  ['conflict', 'These changes conflict. Decide the changes one by one in the note.'],
+  ['session_ended', 'The assistant that proposed this has ended. Ask the current assistant to propose this change again.'],
+  [undefined, 'The preview cannot be read. Try again.'],
+] as const)('explains preferences refusal %s and permits denial', async (refusal, sentence) => {
+  await mount(record({ callState: 'returned', delivery: refusal === 'session_ended' ? 'failed' : 'none' }), { targetTitle: 'Preferences', preferences: { sessionId: 's1', ...(refusal ? { refusal } : {}) } });
+  expect(byId('access-preferences-refusal')?.textContent, 'the refusal has its specific explanation').toBe(sentence);
+  expect((byId('access-allow-once') as HTMLButtonElement).disabled, 'unavailable preview cannot be accepted').toBe(true);
+  expect((byId('access-deny') as HTMLButtonElement).disabled, 'denial is enabled in every refusal state').toBe(false);
+  expect(byId('access-call')?.textContent, 'an ended preferences session makes no promise of applying a decision').toBe(refusal === 'session_ended' ? undefined : CALL_ENDED_HINT);
+  await click(byId('access-deny')!);
+  expect(decideCalls(), 'denial works without preview tokens').toEqual([{ requestId: 'r1', decision: 'deny' }]);
+});

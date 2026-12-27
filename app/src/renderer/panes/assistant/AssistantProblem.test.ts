@@ -85,3 +85,15 @@ it('opens the returned leaf when a retry answers over_budget', async () => {
   await act(async () => [...rendered.container.querySelectorAll('button')].find(b => b.textContent === 'Try again')!.click());
   expect(fake.invoke, 'successful retry above the estimate opens its leaf').toHaveBeenCalledWith('ui_focus_node', { nodeId: 'new-leaf' });
 });
+
+it('offers preferences recovery with shared busy and error handling', async () => {
+  let finish!: (value: unknown) => void;
+  const fake = installFakeApi({ assistant_preferences_make: () => new Promise(resolve => { finish = resolve; }) });
+  rendered = await render(createElement(AssistantProblem, { view: { ...view, status: 'blocked', blocked: { reason: 'preferences_leaf' } } }));
+  const recovery = [...rendered.container.querySelectorAll('button')].find(b => b.textContent === 'Make a new preferences note')!;
+  await act(async () => { recovery.click(); recovery.click(); });
+  expect(recovery.disabled, 'pending recovery disables action').toBe(true);
+  expect(fake.invoke.mock.calls.filter(c => c[0] === 'assistant_preferences_make'), 'recovery invoked once').toHaveLength(1);
+  await act(async () => finish({ ok: false, error: { code: 'refused', message: 'Original identity restored' } }));
+  expect(rendered.container.textContent, 'recovery refusal visible').toContain('Original identity restored');
+});

@@ -1,3 +1,6 @@
+import { preferencesPolicySlot } from './preferencesPolicy';
+import { proposalDigest, sameProposalIds } from './preferencesPreview';
+import type { PreferencesNotePolicy } from './types';
 import { cutAtCharacter } from '../inbox/text';
 import type { SealedTree } from '../tree/types';
 import { newNoteTitle } from './noteTitle';
@@ -131,6 +134,9 @@ interface InsertInput {
  * `notesMigrations`; `noteServiceContract` holds both to them.
  */
 export class InMemoryNoteService implements NoteService {
+  private readonly policySlot;
+  readonly preferencesPolicy: PreferencesNotePolicy;
+  setPreferencesPolicy(policy: PreferencesNotePolicy): () => void { return this.policySlot.set(policy); }
   private readonly tree: TreeService;
   private readonly files: NoteFiles;
   private readonly extract: ExtractMarkdownFacts;
@@ -147,6 +153,8 @@ export class InMemoryNoteService implements NoteService {
 
   constructor(private readonly options: InMemoryNoteServiceOptions) {
     this.tree = options.tree;
+    this.policySlot = preferencesPolicySlot(this.tree, this);
+    this.preferencesPolicy = this.policySlot.facade;
     this.files = options.files ?? new InMemoryNoteFiles();
     this.extract = options.extract ?? scanMarkdown;
     this.now = options.now ?? (() => new Date());
@@ -206,6 +214,9 @@ export class InMemoryNoteService implements NoteService {
   // The user's writes
 
   async save(id: string, text: string, expectedRevision: number): Promise<SaveResult> {
+    return this.locked(id, () => this.saveInQueue(id, text, expectedRevision));
+  }
+  private async saveInQueue(id: string, text: string, expectedRevision: number): Promise<SaveResult> {
     const row = this.require(id);
     if (text.length > NOTE_BODY_MAX) throw new NoteError('invalid_input', `a note has at most ${String(NOTE_BODY_MAX)} characters`);
     if (row.revision !== expectedRevision) return { status: 'conflict', current: this.view(row) };
@@ -233,14 +244,17 @@ export class InMemoryNoteService implements NoteService {
   async change(id: string, change: NoteChange, caller: AgentCaller, how: 'apply' | 'propose' | (() => 'apply' | 'propose'), options: { readGranted?: boolean | (() => boolean) } = {}): Promise<ChangeResult> {
     return this.locked(id, async () => {
       const row = this.require(id);
+      const assistant = this.preferencesPolicy.isAssistantSession(caller.sessionId);
+      if (assistant || this.preferencesPolicy.isProtected(id)) this.preferencesPolicy.requireProposal(id, caller);
       this.requireInFolder(row.nodeId, { ...caller, folderId: folderOf(this.tree, caller.sessionId) ?? '' }, `note ${row.id}`);
       if (row.agentWrites === 'none') throw new NoteError('refused', NOTE_AGENT_WRITES_OFF_TEXT);
       this.requireReadableFile(row);
-      if (change.kind === 'edit' && row.observe === 'off' && (typeof options.readGranted === 'function' ? options.readGranted() : options.readGranted) !== true && !this.readAccess.has(this.accessKey(caller.sessionId, id))) throw new NoteError('refused', NOTE_EDIT_NEEDS_READ_TEXT);
-      how = typeof how === 'function' ? how() : how;
-      this.checkLimits(row, caller, how);
+      if (!assistant && change.kind === 'edit' && row.observe === 'off' && (typeof options.readGranted === 'function' ? options.readGranted() : options.readGranted) !== true && !this.readAccess.has(this.accessKey(caller.sessionId, id))) throw new NoteError('refused', NOTE_EDIT_NEEDS_READ_TEXT);
+      const requested = typeof how === 'function' ? how() : how;
+      const decision = assistant ? 'propose' : requested;
+      this.checkLimits(row, caller, decision);
       const baseRevision = this.validate(row, change);
-      if (how === 'propose') {
+      if (decision === 'propose') {
         this.recordRate(this.changes, caller.sessionId);
         const proposal = this.addProposal(row, change, baseRevision, caller.sessionId);
         this.emit({ type: 'note.proposal_changed', noteId: row.id, proposalId: proposal.id, state: 'pending' });
@@ -258,6 +272,14 @@ export class InMemoryNoteService implements NoteService {
 
   preview(proposalIds: readonly string[]): NotePreview {
     const proposals = this.pendingOfOneNote(proposalIds);
+    if (this.strict(proposals)) this.preferencesPolicy.requireAcceptance(proposals[0]!.noteId, proposals.map(p => p.sessionId));
+    const simulated = this.simulate(proposals);
+    if (!this.strict(proposals)) return simulated;
+    this.requireCompletePreferencesPreview(simulated);
+    return { ...simulated, preferences: true, digest: proposalDigest(proposalIds) };
+  }
+
+  private simulate(proposals: readonly Proposal[]): NotePreview {
     const row = this.require(proposals[0]?.noteId ?? '');
     let text = row.text;
     let revision = row.revision;
@@ -272,25 +294,83 @@ export class InMemoryNoteService implements NoteService {
     return { revision: row.revision, before: row.text, after: text, proposals: results };
   }
 
+  private strict(proposals: readonly Proposal[]): boolean {
+    return proposals.some(p => this.preferencesPolicy.isProtected(p.noteId) || this.preferencesPolicy.isAssistantSession(p.sessionId));
+  }
+
+  private proposalView(proposal: Proposal): NoteProposal {
+    return { ...proposalView(proposal), ...(this.strict([proposal]) ? { preferences: true as const } : {}) };
+  }
+
+  private requireCompletePreferencesPreview(value: NotePreview): void {
+    if (value.proposals.some(p => !p.result.ok) || value.after.length > NOTE_BODY_MAX) throw new NoteError('refused', 'The complete preferences change cannot be applied; refresh the preview');
+  }
+
+  private async acceptPreferences(proposals: readonly Proposal[], expectedRevision: number, expected?: { readonly digest?: string | undefined; readonly requestId?: string }): Promise<Note> {
+    const id = proposals[0]!.noteId;
+    const ids = proposals.map(p => p.id);
+    const row = this.require(id);
+    this.preferencesPolicy.requireAcceptance(id, proposals.map(p => p.sessionId));
+    this.requireReadableFile(row);
+    const leafBefore = this.tree.get(row.nodeId);
+    const titleBefore = row.title;
+    const check = (): void => {
+      if (this.require(id).revision !== expectedRevision || expected?.digest !== proposalDigest(ids)) throw new NoteError('conflict', 'The preferences preview changed; refresh it');
+      this.pendingOfOneNote(ids);
+      const leaf = this.tree.get(row.nodeId);
+      if (leaf?.parentId !== leafBefore?.parentId || leaf?.kind !== 'leaf' || leafBefore?.kind !== 'leaf' || leaf.surfaceId !== leafBefore.surfaceId) throw new NoteError('conflict', 'The preferences location changed');
+      if (expected?.requestId !== undefined) {
+        const pending = this.proposals(id).filter(p => p.requestId === expected.requestId && p.state === 'pending').map(p => p.id);
+        if (!sameProposalIds(ids, pending)) throw new NoteError('conflict', 'The proposal list changed; refresh the complete preview');
+      }
+    };
+    check();
+    const preview = this.simulate(proposals);
+    this.requireCompletePreferencesPreview(preview);
+    let file = row.file;
+    if (file) {
+      const written = await this.files.write(file.path, preview.after, { overwrite: true, expected: file.stamp });
+      if (!written.ok) {
+        this.setFileState(row, written.reason === 'conflict' ? 'changed' : written.reason === 'missing' ? 'missing' : 'refused');
+        throw new NoteError('conflict', 'The preferences file changed or cannot be written');
+      }
+      file = { path: file.path, stamp: written.stamp, state: 'ok' };
+      this.preferencesPolicy.requireIdentity?.(id);
+      check();
+    }
+    this.ensureRevision(row);
+    if (file) row.file = file;
+    this.setText(row, preview.after, row.title !== titleBefore);
+    const first = proposals[0]!;
+    const at = this.now().toISOString();
+    row.revisions.set(row.revision, { revision: row.revision, text: row.text, author: { kind: 'agent', sessionId: first.sessionId }, proposalId: first.id, createdAt: at });
+    for (const proposal of proposals) { proposal.appliedRevision = row.revision; proposal.state = 'accepted'; proposal.decidedAt = at; }
+    for (const proposal of proposals) this.emit({ type: 'note.proposal_changed', noteId: id, proposalId: proposal.id, state: 'accepted' });
+    this.emit({ type: 'note.changed', noteId: id, revision: row.revision, by: 'agent', acceptedBy: 'user' });
+    this.emit({ type: 'note.meta_changed', noteId: id });
+    return this.view(row);
+  }
+
   proposals(noteId: string): NoteProposal[] {
     this.require(noteId);
-    return this.proposalList.filter((proposal) => proposal.noteId === noteId).map(proposalView);
+    return this.proposalList.filter((proposal) => proposal.noteId === noteId).map(p => this.proposalView(p));
   }
 
   proposal(proposalId: string): NoteProposal | undefined {
     const proposal = this.proposalList.find((entry) => entry.id === proposalId);
-    return proposal && proposalView(proposal);
+    return proposal && this.proposalView(proposal);
   }
 
   attachRequest(proposalIds: readonly string[], requestId: string): void {
     for (const proposal of this.pendingOfOneNote(proposalIds)) proposal.requestId = requestId;
   }
 
-  async decide(proposalIds: readonly string[], decision: 'accept' | 'reject', expectedRevision: number): Promise<Note> {
+  async decide(proposalIds: readonly string[], decision: 'accept' | 'reject', expectedRevision: number, expected?: { readonly digest?: string | undefined; readonly requestId?: string }): Promise<Note> {
     const noteId = this.pendingOfOneNote(proposalIds)[0]?.noteId ?? '';
     return this.locked(noteId, async () => {
       const proposals = this.pendingOfOneNote(proposalIds);
       const row = this.require(proposals[0]?.noteId ?? '');
+      if (decision === 'accept' && this.strict(proposals)) return this.acceptPreferences(proposals, expectedRevision, expected);
       if (decision === 'accept' && row.revision !== expectedRevision) throw new NoteError('conflict', `the note is at revision ${String(row.revision)}, not ${String(expectedRevision)}; look at the diff again`);
       for (const proposal of proposals) {
         if (decision === 'reject') {
@@ -298,7 +378,7 @@ export class InMemoryNoteService implements NoteService {
           continue;
         }
         const applied = applyNoteChange(row.text, proposal.change, row.revision);
-        if (applied.ok) await this.applyProposal(row, proposal, applied);
+        if (applied.ok) await this.applyProposal(row, proposal, applied, 'user');
         else this.finish(proposal, 'stale');
       }
       this.emit({ type: 'note.meta_changed', noteId: row.id });
@@ -682,7 +762,7 @@ export class InMemoryNoteService implements NoteService {
   }
 
   /** Applies an accepted proposal that fits: keeps the text it replaces first, writes the file of a file note, then the revision. */
-  private async applyProposal(row: Row, proposal: Proposal, applied: Extract<RebaseResult, { ok: true }>): Promise<void> {
+  private async applyProposal(row: Row, proposal: Proposal, applied: Extract<RebaseResult, { ok: true }>, acceptedBy?: 'user'): Promise<void> {
     this.ensureRevision(row);
     if (row.file) {
       const written = await this.files.write(row.file.path, applied.text, { overwrite: true, expected: row.file.stamp });
@@ -698,7 +778,7 @@ export class InMemoryNoteService implements NoteService {
     row.revisions.set(row.revision, { revision: row.revision, text: row.text, author: { kind: 'agent', sessionId: proposal.sessionId }, proposalId: proposal.id, createdAt: at });
     proposal.appliedRevision = row.revision;
     this.finish(proposal, 'accepted');
-    this.emit({ type: 'note.changed', noteId: row.id, revision: row.revision, by: 'agent' });
+    this.emit({ type: 'note.changed', noteId: row.id, revision: row.revision, by: 'agent', ...(acceptedBy === undefined ? {} : { acceptedBy }) });
   }
 
   private finish(proposal: Proposal, state: ProposalState): void {
@@ -735,13 +815,13 @@ export class InMemoryNoteService implements NoteService {
   }
 
   /** The text changed: a new revision number, the title from a changed first heading, the suggestion to save to a file. */
-  private setText(row: Row, text: string): void {
+  private setText(row: Row, text: string, preserveTitle = false): void {
     const before = row.format === 'markdown' ? titleFromFacts(this.extract(row.text)) : undefined;
     row.text = text;
     row.revision += 1;
     this.touch(row);
     const after = row.format === 'markdown' ? titleFromFacts(this.extract(text)) : undefined;
-    if (after !== undefined && after !== before && after !== row.title) {
+    if (!preserveTitle && after !== undefined && after !== before && after !== row.title) {
       row.title = after;
       this.tree.rename(row.nodeId, after, 'external');
     }

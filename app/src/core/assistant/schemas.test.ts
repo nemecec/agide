@@ -154,3 +154,7 @@ it.each([
 it.each(['see 10:30', 'why?', 'hello :s', ':smile:', 'a\\b'])('allows ordinary punctuation in %j', text => {
   expect(askTextRefusal(text), 'plain prompt').toBeUndefined();
 });
+
+it.each(['preferences_missing', 'preferences_moved', 'preferences_leaf', 'preferences_setup'])('accepts the preferences recovery reason %s', reason => {
+  expect(assistantBlockedSchema.safeParse({ reason }).success, 'preferences recovery reason validates').toBe(true);
+});

@@ -1022,14 +1022,14 @@ it('guards merge settlement against a proposal arriving after the empty list che
   const note = make('base');
   const first = await value<{ requestId: string }>('note_append', { noteId: note.id, text: 'one' }, agent());
   const proposal = rig.notes.proposals(note.id)[0]!;
-  const decide = rig.broker.decide.bind(rig.broker);
-  rig.broker.decide = async (...args) => {
+  const settle = rig.broker.settle.bind(rig.broker);
+  rig.broker.settle = async (...args) => {
     await call('note_append', { noteId: note.id, text: 'two' }, agent());
-    return decide(...args);
+    return settle(...args);
   };
   await value('note_decide_proposal', { proposalIds: [proposal.id], decision: 'accept', expectedRevision: 1 });
-  expect(textOf(note.id)).toBe('base\none');
-  expect(rig.broker.get(first.requestId)?.state).toBe('pending');
+  expect(textOf(note.id), 'late proposal is not applied').toBe('base\none');
+  expect(rig.broker.get(first.requestId)?.state, 'late proposal keeps the request pending').toBe('pending');
 });
 
 

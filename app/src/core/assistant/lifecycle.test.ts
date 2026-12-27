@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { SqliteTreeService } from '../tree/SqliteTreeService';
 import { SqliteNoteService } from '../notes/SqliteNoteService';
 import { InMemoryNoteFiles } from '../notes/InMemoryNoteFiles';
@@ -12,8 +15,8 @@ import { INBOX_MODULE, inboxMigrations } from '../inbox/inboxMigrations';
 import { SURFACE_CLAUDE_SESSION, SURFACE_NOTE } from '../surfaces/types';
 import { AssistantRegistry } from './registry';
 import { AssistantPreferencesRows } from './auditStore';
-import { TrustedPreferences } from './preferences';
-import { MemoryAssistantStateStore } from './stateStore';
+import { TrustedPreferences, PREFERENCES_STARTER } from './preferences';
+import { MemoryAssistantStateStore, FileAssistantStateStore } from './stateStore';
 import { AssistantLifecycle, ASSISTANT_OFF_TEXT, PRESENT_LEAF_TEXT } from './lifecycle';
 import type { AssistantBlocked } from './types';
 const cleanups: (() => void)[] = [];
@@ -33,6 +36,11 @@ function rig() {
   cleanups.push(() => db.close());
   return { ...ports, ports, lifecycle, rows, db };
 }
+function moveFixture(r: ReturnType<typeof rig>, folderId: string, nodeId: string, parentId: string): void {
+  r.tree.seal(folderId, 'assistant').unseal();
+  r.tree.move(nodeId, { parentId, index: 0 });
+  r.tree.seal(folderId, 'assistant');
+}
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((r) => { resolve = r; }); return { promise, resolve }; }
 
 describe('assistant lifecycle', () => {
@@ -44,7 +52,7 @@ describe('assistant lifecycle', () => {
     expect(view.status, 'start completed').toBe('ready');
     expect(r.tree.children(null)[0], 'assistant is first and sealed').toMatchObject({ id: view.state.folderId, titleSource: 'app', sealedBy: 'assistant' });
     expect(r.tree.children(view.state.folderId!).map((node) => node.titleSource), 'both titles are app text').toEqual(['app', 'app']);
-    expect(r.notes.get(view.state.preferencesNoteId!)?.agentWrites, 'agents cannot write preferences').toBe('none');
+    expect(r.notes.get(view.state.preferencesNoteId!)?.agentWrites, 'assistant proposes preferences for review').toBe('review');
     expect(r.sessions.get(view.state.sessionId!), 'launch uses the allocated id and mode').toMatchObject({ permissionMode: 'default', launchPath: 'pty', cwd: '/test/assistant' });
     expect(r.changed.mock.calls.map(([event]) => event.status), 'state transitions').toEqual(['starting', 'ready']);
     await r.lifecycle.enable();
@@ -152,14 +160,16 @@ describe('assistant lifecycle', () => {
     expect(r.tree.get(foreign.id), 'foreign session retained').toBeDefined();
     expect(life.view().unretired, 'failed close remains listed').toContain(first.state.leafId);
   });
-  it('recreates a missing note inside a sealed folder and restores the seal on failure', async () => {
+  it('blocks a missing preferences identity and creates a starter only through recovery', async () => {
     const r = rig(); const first = await r.lifecycle.enable(); await r.lifecycle.disable(false);
-    const noteLeaf = r.tree.children(first.state.folderId!).find(n => n.kind === 'leaf' && n.surfaceType === SURFACE_NOTE)!;
-    r.tree.seal(first.state.folderId!, 'assistant').remove(noteLeaf.id);
-    vi.spyOn(r.notes, 'create').mockImplementationOnce(() => { throw new Error('note failure'); });
-    await expect(r.lifecycle.enable(), 'creation failed').rejects.toMatchObject({ code: 'failed' });
-    expect(r.tree.get(first.state.folderId!)?.sealedBy, 'seal restored').toBe('assistant');
-    expect((await r.lifecycle.enable()).state.preferencesNoteId, 'replacement note').not.toBe(first.state.preferencesNoteId);
+    const noteLeaf = r.notes.get(first.state.preferencesNoteId!)!.nodeId;
+    r.tree.seal(first.state.folderId!, 'assistant').remove(noteLeaf);
+    expect((await r.lifecycle.enable()).blocked?.reason, 'missing identity blocks startup').toBe('preferences_missing');
+    expect(r.rows.get(first.state.preferencesNoteId!), 'old trust remains available for restoration').toBeDefined();
+    const recovered = await r.lifecycle.makePreferences();
+    expect(recovered.status, 'recovery resumes enabled assistant').toBe('ready');
+    expect(recovered.state.preferencesNoteId, 'recovery records a new identity').not.toBe(first.state.preferencesNoteId);
+    expect(r.rows.get(first.state.preferencesNoteId!), 'recovery removes old trusted row').toBeUndefined();
   });
   it('cancels an enable that has not entered the queue yet', async () => {
     const r = rig(); const enabling = r.lifecycle.enable(); const disabling = r.lifecycle.disable(false);
@@ -267,13 +277,14 @@ describe('assistant lifecycle', () => {
     const r = rig(); const first = await r.lifecycle.enable();
     const other = r.tree.createFolder({ title: 'User', titleSource: 'user' });
     const note = r.notes.create({ folderId: other.id, title: 'Private', body: 'Outside text', titleSource: 'user' }, { kind: 'ui' });
-    r.preferences.begin(note.id);
+    r.rows.put({ noteId: note.id, revision: note.revision, body: 'Outside text', trustedAt: new Date().toISOString() });
+    expect(r.rows.get(note.id)?.body, 'foreign trusted row exists before disabling').toBe('Outside text');
     r.store.set({ ...first.state, preferencesNoteId: note.id });
     const life = new AssistantLifecycle(r.ports);
-    expect(life.view().state.preferencesNoteId, 'foreign note cannot be confirmed through assistant commands').toBe(first.state.preferencesNoteId);
-    expect(life.view().preferences?.text, 'foreign preferences are not exposed').not.toContain('Outside text');
+    expect(life.view().state.preferencesNoteId, 'foreign note cannot be confirmed through assistant commands').toBeUndefined();
+    expect(life.view().preferences, 'foreign preferences are not exposed').toBeUndefined();
     await life.disable(true);
-    expect(r.rows.get(note.id), 'foreign trusted row is untouched').toBeDefined();
+    expect(r.rows.get(note.id), 'recorded row is removed on explicit folder removal').toBeUndefined();
     expect(r.rows.get(first.state.preferencesNoteId!), 'actual preferences row is removed').toBeUndefined();
     expect(r.tree.get(note.nodeId), 'foreign note stays').toBeDefined();
   });
@@ -312,7 +323,7 @@ it.each(['begin', 'prepare', 'note', 'preferences'] as const)('finalizes startup
   if (step === 'begin') vi.spyOn(r.registry, 'begin').mockImplementationOnce(fail);
   if (step === 'prepare') r.prepareDirectory.mockImplementationOnce(fail);
   if (step === 'note') vi.spyOn(r.notes, 'create').mockImplementationOnce(fail);
-  if (step === 'preferences') vi.spyOn(r.preferences, 'begin').mockImplementationOnce(fail);
+  if (step === 'preferences') vi.spyOn(r.preferences, 'replaceForRecovery').mockImplementationOnce(fail);
   await r.lifecycle.enable().catch(() => undefined);
   expect(r.lifecycle.view().status, 'failed startup has a final status').toBe('blocked');
   const life = new AssistantLifecycle(r.ports); await life.enable();
@@ -348,7 +359,7 @@ it.each(['folder', 'seal', 'note-leaf', 'note', 'rights', 'trust', 'state'] as c
   if (step === 'note-leaf') { const original = ports.tree.seal.bind(ports.tree); vi.spyOn(ports.tree, 'seal').mockImplementation((id, owner) => { const handle = original(id, owner); return { ...handle, createLeaf: input => { handle.createLeaf(input); return crash(); } }; }); }
   if (step === 'note') { const original = ports.notes.create.bind(ports.notes); vi.spyOn(ports.notes, 'create').mockImplementationOnce((input, caller, handle) => { original(input, caller, handle); return crash(); }); }
   if (step === 'rights') { const original = ports.notes.setAgentWrites.bind(ports.notes); vi.spyOn(ports.notes, 'setAgentWrites').mockImplementationOnce((id, mode) => { original(id, mode); return crash(); }); }
-  if (step === 'trust') vi.spyOn(ports.preferences, 'begin').mockImplementationOnce(crash);
+  if (step === 'trust') vi.spyOn(ports.preferences, 'replaceForRecovery').mockImplementationOnce(crash);
   if (step === 'state') { const original = ports.store.set.bind(ports.store); vi.spyOn(ports.store, 'set').mockImplementation(state => { if (state.folderId) return crash(); original(state); }); }
   const life = new AssistantLifecycle(ports); await life.enable().catch(() => undefined);
   expect(life.view().status, 'crashed startup finalized').not.toBe('starting');
@@ -358,7 +369,7 @@ it.each(['folder', 'seal', 'note-leaf', 'note', 'rights', 'trust', 'state'] as c
   await restarted.enable();
   expect(restarted.view().status, 'restart succeeds').toBe('ready');
   expect(restartedPorts.tree.children(null), 'same database has one folder').toHaveLength(1);
-  expect(restartedPorts.tree.children(restarted.view().state.folderId!).filter(n => n.kind === 'leaf' && n.surfaceType === SURFACE_NOTE), 'same database has one note leaf').toHaveLength(1);
+  expect(restartedPorts.tree.children(restarted.view().state.folderId!).filter(n => n.kind === 'leaf' && n.surfaceType === SURFACE_NOTE), 'orphan initial leaf is preserved').toHaveLength(step === 'note-leaf' ? 2 : 1);
 });
 it('retries Turn off after a stop rejection', async () => {
   const r = rig(); const first = await r.lifecycle.enable();
@@ -496,4 +507,145 @@ it('shows the estimate over ready and refreshes without disturbing lifecycle sta
   expect(r.lifecycle.view().status, 'raised estimate restores ready').toBe('ready');
   await r.lifecycle.disable(false); r.ports.overBudget = () => true;
   expect(r.lifecycle.view().status, 'off status stays off above estimate').toBe('off');
+});
+
+it.each([false, true])('continues only a byte-equal interrupted starter, changed=%s', async changed => {
+  const r = rig();
+  const folder = r.tree.createFolder({ title: 'Assistant', titleSource: 'app', sealedBy: 'assistant' });
+  const sealed = r.tree.seal(folder.id, 'assistant');
+  const text = changed ? PREFERENCES_STARTER + 'outside words' : PREFERENCES_STARTER;
+  const note = r.notes.create({ folderId: folder.id, title: 'Unrelated title', titleSource: 'app', body: text }, { kind: 'ui' }, sealed);
+  const ready = await r.lifecycle.enable();
+  expect(ready.status, 'interrupted first setup can continue').toBe('ready');
+  expect(ready.state.preferencesNoteId === note.id, 'only byte-equal initial text reuses identity').toBe(!changed);
+  expect(r.notes.read(note.id, {}, { kind: 'ui' }).text, 'old text stays unchanged').toBe(text);
+  expect(r.tree.get(note.nodeId)?.parentId, 'old placement stays unchanged').toBe(folder.id);
+  expect(r.rows.get(ready.state.preferencesNoteId!)?.body, 'only starter trusted').toBe(PREFERENCES_STARTER);
+});
+it('preserves an orphan first-setup leaf and blocks ambiguous contents', async () => {
+  const r = rig();
+  const folder = r.tree.createFolder({ title: 'Assistant', titleSource: 'app', sealedBy: 'assistant' });
+  const sealed = r.tree.seal(folder.id, 'assistant');
+  const orphan = sealed.createLeaf({ title: 'Preferences', titleSource: 'app', parentId: folder.id, surfaceType: SURFACE_NOTE, surfaceId: 'missing' });
+  expect((await r.lifecycle.enable()).status, 'orphan setup can continue with a new starter').toBe('ready');
+  expect(r.tree.get(orphan.id), 'orphan is preserved').toMatchObject({ id: orphan.id, parentId: orphan.parentId, surfaceId: 'missing' });
+  await r.lifecycle.disable(false);
+  r.store.set({ enabled: true, settings: r.store.get().state.settings, folderId: folder.id });
+  const life = new AssistantLifecycle(r.ports);
+  expect((await life.enable()).blocked?.reason, 'missing recorded identity with trusted rows blocks selection').toBe('preferences_setup');
+  expect((await life.makePreferences()).status, 'ambiguous setup offers explicit recovery').toBe('ready');
+  expect(r.tree.get(orphan.id), 'explicit recovery preserves orphan too').toMatchObject({ id: orphan.id, parentId: orphan.parentId, surfaceId: 'missing' });
+});
+it('blocks moved preferences before the running fast path and preserves old text during recovery', async () => {
+  const r = rig(); const first = await r.lifecycle.enable();
+  const note = r.notes.get(first.state.preferencesNoteId!)!;
+  await r.notes.save(note.id, 'trusted words', note.revision);
+  const outside = r.tree.createFolder({ title: 'Outside', titleSource: 'user' });
+  moveFixture(r, first.state.folderId!, note.nodeId, outside.id);
+  expect((await r.lifecycle.enable()).blocked?.reason, 'invalid running identity is blocked').toBe('preferences_moved');
+  expect(r.sessions.get(first.state.sessionId!)?.status, 'invalid assistant ended').toBe('exited');
+  const recovered = await r.lifecycle.makePreferences();
+  expect(recovered.state.preferencesNoteId, 'new identity recorded').not.toBe(note.id);
+  expect(r.notes.read(note.id, {}, { kind: 'ui' }).text, 'old text remains ordinary').toBe('trusted words');
+  expect(r.tree.get(note.nodeId)?.parentId, 'old placement preserved').toBe(outside.id);
+  expect(r.rows.get(note.id), 'old trusted row removed').toBeUndefined();
+  await expect(r.lifecycle.makePreferences(), 'stale recovery button cannot replace valid identity').rejects.toMatchObject({ code: 'refused' });
+});
+it('restores only the exact original identity and refuses a stale recovery button', async () => {
+  const r = rig(); const first = await r.lifecycle.enable(); await r.lifecycle.disable(false);
+  const note = r.notes.get(first.state.preferencesNoteId!)!;
+  const outside = r.tree.createFolder({ title: 'Outside', titleSource: 'user' });
+  const sealed = r.tree.seal(first.state.folderId!, 'assistant');
+  moveFixture(r, first.state.folderId!, note.nodeId, outside.id);
+  const copy = r.notes.create({ folderId: first.state.folderId!, title: 'Preferences', body: PREFERENCES_STARTER }, { kind: 'ui' }, sealed);
+  expect((await r.lifecycle.enable()).blocked?.reason, 'copy with new id cannot replace original').toBe('preferences_moved');
+  moveFixture(r, first.state.folderId!, note.nodeId, first.state.folderId!);
+  expect((await r.lifecycle.enable()).state.preferencesNoteId, 'exact identity restored').toBe(note.id);
+  expect(r.rows.get(note.id)?.revision, 'restoration preserves trusted history').toBe(1);
+  await expect(r.lifecycle.makePreferences(), 'stale recovery refuses restored original').rejects.toMatchObject({ code: 'refused' });
+  expect(r.notes.read(copy.id, {}, { kind: 'ui' }).text, 'unrelated copy preserved').toBe(PREFERENCES_STARTER);
+});
+it.each(['missing', 'surface'] as const)('blocks a %s preferences leaf without fallback', async damage => {
+  const r = rig(); const first = await r.lifecycle.enable();
+  const note = r.notes.get(first.state.preferencesNoteId!)!; const get = r.tree.get.bind(r.tree);
+  vi.spyOn(r.tree, 'get').mockImplementation(id => { const node = get(id); if (id !== note.nodeId) return node; return damage === 'missing' ? undefined : node?.kind === 'leaf' ? { ...node, surfaceId: 'other' } : node; });
+  expect(r.lifecycle.preferencesNoteId(), 'invalid leaf exposes no preferences id').toBeUndefined();
+  expect((await r.lifecycle.enable()).blocked?.reason, 'invalid leaf names specific reason').toBe('preferences_leaf');
+});
+it.each(['transaction', 'state', 'finish'] as const)('replays a recovery interrupted at %s without trusting later text', async boundary => {
+  const r = rig(); const first = await r.lifecycle.enable(); await r.lifecycle.disable(false);
+  const note = r.notes.get(first.state.preferencesNoteId!)!;
+  const outside = r.tree.createFolder({ title: 'Outside', titleSource: 'user' });
+  moveFixture(r, first.state.folderId!, note.nodeId, outside.id);
+  const fail = () => { throw new Error('interrupted handoff'); };
+  if (boundary === 'transaction') vi.spyOn(r.rows, 'replaceForRecovery').mockImplementationOnce(fail);
+  if (boundary === 'state') vi.spyOn(r.store, 'set').mockImplementationOnce(fail);
+  if (boundary === 'finish') vi.spyOn(r.rows, 'finishRecovery').mockImplementationOnce(fail);
+  await expect(r.lifecycle.makePreferences(), 'handoff interruption reports blocked recovery').rejects.toMatchObject({ code: 'refused' });
+  const pending = r.rows.pendingRecovery();
+  if (boundary === 'transaction') {
+    expect(r.rows.get(note.id), 'pretransaction crash retains old trust').toBeDefined();
+    const orphanIds = r.tree.children(first.state.folderId!).map(n => n.id);
+    await r.lifecycle.makePreferences();
+    expect(orphanIds.every(id => r.tree.get(id)), 'retry preserves untrusted created starter').toBe(true);
+  } else {
+    expect(pending, 'committed identity stays retryable').toBeDefined();
+    expect(r.rows.get(note.id), 'committed recovery removes old trust').toBeUndefined();
+    await r.notes.save(pending!.noteId, 'later words', 1);
+    const life = new AssistantLifecycle(r.ports); const count = r.tree.children(first.state.folderId!).length;
+    await life.enable();
+    expect(life.preferencesNoteId(), 'replay uses exact journal target').toBe(pending!.noteId);
+    expect(r.tree.children(first.state.folderId!).filter(n => n.kind === 'leaf' && n.surfaceType === SURFACE_NOTE).length, 'replay makes no second starter').toBe(count - 1);
+    expect(r.rows.get(pending!.noteId)?.body, 'replay trusts only committed starter').toBe(PREFERENCES_STARTER);
+    expect(r.rows.pendingRecovery(), 'successful replay clears journal').toBeUndefined();
+  }
+  expect(r.notes.read(note.id, {}, { kind: 'ui' }).text, 'every interrupted recovery preserves old text').toBe(PREFERENCES_STARTER);
+});
+
+it('reopens database and state file to finish a committed identity handoff exactly once', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'preferences-replay-'));
+  const database = join(directory, 'profile.db'); const statePath = join(directory, 'assistant.json');
+  const sessions = new FakeSessionService();
+  const build = () => {
+    const db = openStore(database); const tree = new SqliteTreeService(db);
+    migrate(db, INBOX_MODULE, inboxMigrations);
+    const notes = new SqliteNoteService({ db, tree, settings: () => DEFAULT_NOTES_SETTINGS, files: new InMemoryNoteFiles(), extract: extractMdastFacts });
+    const registry = new AssistantRegistry({ db, tree }); const rows = new AssistantPreferencesRows(db);
+    const store = new FileAssistantStateStore(statePath);
+    const preferences = new TrustedPreferences({ rows, notes, now: () => new Date(), moved: () => undefined });
+    const life = new AssistantLifecycle({ offered: true, overBudget: () => false, registry, tree, notes, preferences, sessions, store, directory: '/test/assistant', prepareDirectory: () => undefined, signedIn: async () => true, focus: async () => undefined, changed: () => undefined, log: () => undefined });
+    cleanups.push(() => { notes.dispose(); if (db.isOpen) db.close(); });
+    return { db, tree, notes, registry, rows, store, life };
+  };
+  const first = build(); const initial = await first.life.enable(); await first.life.disable(false);
+  const old = first.notes.get(initial.state.preferencesNoteId!)!;
+  first.tree.seal(initial.state.folderId!, 'assistant').remove(old.nodeId);
+  const set = vi.spyOn(first.store, 'set').mockImplementationOnce(() => { throw new Error('state file interrupted'); });
+  await expect(first.life.makePreferences(), 'state write fails after database commit').rejects.toMatchObject({ code: 'refused' });
+  const pending = first.rows.pendingRecovery()!;
+  expect(first.rows.get(old.id), 'journal commit removes old row').toBeUndefined();
+  set.mockRestore();
+  await first.notes.save(pending.noteId, 'later disk-independent text', 1);
+  first.notes.dispose(); first.db.close();
+  const reopened = build(); cleanups.push(() => rmSync(directory, { recursive: true })); const recovered = await reopened.life.enable();
+  expect(recovered.state.preferencesNoteId, 'reopened journal completes same identity').toBe(pending.noteId);
+  expect(new FileAssistantStateStore(statePath).get().state.preferencesNoteId, 'state file handoff persisted').toBe(pending.noteId);
+  expect(reopened.rows.pendingRecovery(), 'journal cleared after file persistence').toBeUndefined();
+  expect(reopened.rows.get(pending.noteId)?.body, 'later stored text is not adopted as trusted').toBe(PREFERENCES_STARTER);
+  expect(reopened.tree.children(pending.folderId).filter(n => n.kind === 'leaf' && n.surfaceType === SURFACE_NOTE), 'replay creates no second starter').toHaveLength(1);
+});
+
+it('reconciles an interrupted identity handoff at disabled startup without launching', async () => {
+  const r = rig(); const first = await r.lifecycle.enable(); await r.lifecycle.disable(false);
+  r.tree.seal(first.state.folderId!, 'assistant').remove(r.notes.get(first.state.preferencesNoteId!)!.nodeId);
+  vi.spyOn(r.store, 'set').mockImplementationOnce(() => { throw new Error('state handoff'); });
+  await expect(r.lifecycle.makePreferences(), 'state handoff remains pending').rejects.toMatchObject({ code: 'refused' });
+  const pending = r.rows.pendingRecovery()!;
+  const life = new AssistantLifecycle(r.ports);
+  const create = vi.spyOn(r.sessions, 'create');
+  await life.startIfEnabled();
+  expect(r.store.get().state.preferencesNoteId, 'off startup completes identity persistence').toBe(pending.noteId);
+  expect(r.rows.pendingRecovery(), 'off startup clears completed journal').toBeUndefined();
+  expect(r.store.get().state.enabled, 'off startup preserves disabled setting').toBe(false);
+  expect(create, 'off startup launches no session').not.toHaveBeenCalled();
 });

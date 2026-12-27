@@ -30,6 +30,7 @@ A command with a UI binding must be an MCP tool unless it declares `mcpExempt` w
 | `assistant_organise` | none | assistant set only | ok |
 | `assistant_preferences` | none | assistant set only | ok |
 | `assistant_preferences_confirm` | bound | no | exempt: Only the user says which preferences the assistant reads. |
+| `assistant_preferences_make` | bound | no | exempt: Only the user replaces the preferences identity. |
 | `assistant_restart_fresh` | menu tree-node | no | exempt: Only the user starts the assistant afresh. |
 | `assistant_settings_get` | bound | no | exempt: Only the user sets the assistant's model and budgets. |
 | `assistant_settings_set` | bound | no | exempt: Only the user sets the assistant's model and budgets. |

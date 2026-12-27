@@ -224,3 +224,10 @@ it.each([
     await rendered.unmount();
   }
 });
+
+it('offers recovery from the settings preferences problem', async () => {
+  const fake = installFakeApi({ assistant_state: { ...view, status: 'blocked', blocked: { reason: 'preferences_missing' } }, assistant_preferences_make: view });
+  rendered = await render(createElement(AssistantSection));
+  await act(async () => button('Make a new preferences note').click());
+  expect(fake.invoke, 'settings recovery calls UI recovery command').toHaveBeenCalledWith('assistant_preferences_make', {});
+});

@@ -48,6 +48,7 @@ export const assistantMigrations: readonly Migration[] = [
     wakes INTEGER NOT NULL DEFAULT 0 CHECK (wakes >= 0),
     last_wake_at TEXT, PRIMARY KEY (day, session_id)
   );` },
+  { version: 4, sql: `CREATE TABLE assistant_preferences_recovery (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), old_note_id TEXT, note_id TEXT NOT NULL, folder_id TEXT NOT NULL);` },
 ];
 
 /** A session the assistant module started. The row comes before the session, and the leaf once it exists. */
@@ -134,6 +135,23 @@ export class AssistantPreferencesRows {
 
   noteIds(): readonly string[] {
     return (this.db.prepare('SELECT note_id FROM assistant_preferences').all() as { note_id: string }[]).map(row => row.note_id);
+  }
+
+  replaceForRecovery(oldNoteId: string | undefined, row: AssistantPreferencesRow, folderId: string): void {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (oldNoteId !== undefined) this.delete(oldNoteId);
+      this.put(row);
+      this.db.prepare('INSERT OR REPLACE INTO assistant_preferences_recovery (singleton, old_note_id, note_id, folder_id) VALUES (1, ?, ?, ?)').run(oldNoteId ?? null, row.noteId, folderId);
+      this.db.exec('COMMIT');
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+  pendingRecovery(): { readonly oldNoteId?: string; readonly noteId: string; readonly folderId: string } | undefined {
+    const row = this.db.prepare('SELECT * FROM assistant_preferences_recovery WHERE singleton = 1').get() as { old_note_id: string | null; note_id: string; folder_id: string } | undefined;
+    return row && { ...(row.old_note_id === null ? {} : { oldNoteId: row.old_note_id }), noteId: row.note_id, folderId: row.folder_id };
+  }
+  finishRecovery(noteId: string): void {
+    this.db.prepare('DELETE FROM assistant_preferences_recovery WHERE singleton = 1 AND note_id = ?').run(noteId);
   }
 
   delete(noteId: string): void {

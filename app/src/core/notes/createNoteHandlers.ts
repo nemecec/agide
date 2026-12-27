@@ -125,11 +125,13 @@ export function createNoteHandlers(deps: NoteHandlerDeps): NoteCommandHandlers {
    * carries it. A proposal joins the session's open request for the note.
    */
   const changeAsAgent = async (noteId: string, change: NoteChange, ctx: CommandContext, caller: McpCaller): Promise<unknown> => {
+    const assistant = caller.toolSet === 'assistant' || notes.preferencesPolicy.isAssistantSession(caller.sessionId);
+    if (assistant || notes.preferencesPolicy.isProtected(noteId)) notes.preferencesPolicy.requireProposal(noteId, noteCaller(caller) as AgentCaller);
     const note = scoped(caller, noteId);
     const agent = noteCaller(caller) as AgentCaller;
     const target = targetOf(note);
-    const how = (): 'apply' | 'propose' => notes.get(note.id)?.agentWrites === 'apply' || broker.check(caller.sessionId, 'note.change', target) === 'allow' ? 'apply' : 'propose';
-    const readGranted = (): boolean => broker.check(caller.sessionId, 'note.read', target) === 'allow';
+    const how = (): 'apply' | 'propose' => { if (assistant) { notes.preferencesPolicy.requireProposal(note.id, agent); return 'propose'; } return notes.get(note.id)?.agentWrites === 'apply' || broker.check(caller.sessionId, 'note.change', target) === 'allow' ? 'apply' : 'propose'; };
+    const readGranted = (): boolean => { if (assistant) { notes.preferencesPolicy.requireProposal(note.id, agent); return true; } return broker.check(caller.sessionId, 'note.read', target) === 'allow'; };
     const result = await notes.change(note.id, change, agent, how, { readGranted });
     // An applied change is answered as applied, also when the caller moved meanwhile: a refusal would have the agent repeat it.
     if (result.status === 'applied') {
@@ -139,6 +141,7 @@ export function createNoteHandlers(deps: NoteHandlerDeps): NoteCommandHandlers {
     try {
       caller = presentCaller(tree, caller) as McpCaller;
       scoped(caller, note.id);
+      if (assistant) notes.preferencesPolicy.requireProposal(note.id, noteCaller(caller) as AgentCaller);
       outcome = await broker.request<AppliedResult>(caller, 'note.change', target, { noteId: note.id, proposalId: result.proposalId }, ctx.signal ?? new AbortController().signal);
     } catch (error) {
       // No request carries the proposal, so nobody could decide on it: it must not stay pending.
@@ -216,7 +219,7 @@ export function createNoteHandlers(deps: NoteHandlerDeps): NoteCommandHandlers {
         const settle = (): Promise<void> => access.settleRequests(input.proposalIds.flatMap((id) => notes.proposal(id)?.requestId ?? []));
         let decided: Note;
         try {
-          decided = await notes.decide(input.proposalIds, input.decision, input.expectedRevision);
+          decided = await notes.decide(input.proposalIds, input.decision, input.expectedRevision, { digest: input.expectedDigest });
         } catch (error) {
           // The changes before the one that failed are decided, and so is that one.
           await settle().catch(() => undefined);

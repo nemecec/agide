@@ -1,11 +1,10 @@
-import { useCallback, useEffect, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import {
   ACCESS_CARD_TITLE,
   ALWAYS_HINT,
   alwaysLabel,
   callHint,
   cardScopes,
-  diffLines,
   expectedOf,
   isReadOnlyWrite,
   openLabel,
@@ -24,6 +23,7 @@ import { api } from '../../api';
 import { Button } from '../../ui/Button';
 import { Disclosure } from '../../ui/Disclosure';
 import { TextArea } from '../../ui/Field';
+import { LineDiff } from '../../ui/LineDiff';
 import { Hint } from '../../ui/Hint';
 import { Notice } from '../../ui/Notice';
 import { plainText } from '../review/plainText';
@@ -37,22 +37,6 @@ const STYLE = {
   body: { display: 'flex', flexDirection: 'column', gap: 'var(--agide-space-2)', flexBasis: '100%' },
   title: { margin: 0, fontSize: 'var(--agide-type-body-size)', lineHeight: 'var(--agide-type-body-line)' },
   detail: { margin: 0, fontSize: 'var(--agide-type-small-size)', lineHeight: 'var(--agide-type-small-line)', overflowWrap: 'anywhere' },
-  diff: {
-    margin: 0,
-    maxHeight: '24em',
-    overflow: 'auto',
-    padding: 'var(--agide-space-2)',
-    borderRadius: 'var(--agide-radius-md)',
-    background: 'var(--agide-surface-inset)',
-    fontFamily: 'var(--agide-font-mono)',
-    fontSize: 'var(--agide-type-mono-size)',
-    lineHeight: 'var(--agide-type-mono-line)',
-    whiteSpace: 'pre-wrap',
-    overflowWrap: 'anywhere',
-  },
-  added: { display: 'block', background: 'var(--agide-success-bg)' },
-  removed: { display: 'block', background: 'var(--agide-danger-bg)' },
-  same: { display: 'block' },
   buttons: { display: 'flex', flexWrap: 'wrap', gap: 'var(--agide-space-2)', alignItems: 'center' },
   message: {
     display: 'flex',
@@ -75,8 +59,6 @@ const STYLE = {
   list: { margin: 0, paddingLeft: 'var(--agide-space-4)', fontSize: 'var(--agide-type-small-size)', lineHeight: 'var(--agide-type-small-line)' },
 } satisfies Record<string, CSSProperties>;
 
-const MARK = { same: ' ', added: '+', removed: '-' } as const;
-
 /**
  * The detail and the buttons of an access request card (0043 sections 4.9 and 4.10), for items of origin `access:request`.
  * The title line is app text; the target's title, the path, the proposed label, the removal list and the diff come from the
@@ -95,10 +77,19 @@ function AccessCard({ requestId, sessionId, linkNodeId }: { readonly requestId: 
   const [sessionRuns, setSessionRuns] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const generation = useRef(0);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const deciding = useRef(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async () => {
+    const current = ++generation.current;
+    setRefreshing(true);
     const result = await api().invoke<Loaded>('access_request_get', { requestId });
-    if (result.ok) setLoaded(result.value);
+    if (current !== generation.current) return;
+    setRefreshing(false);
+    setLoadFailed(!result.ok);
+    if (result.ok) { setLoaded(result.value); setFailure(undefined); }
     else setFailure(result.error.message);
   }, [requestId]);
 
@@ -134,12 +125,15 @@ function AccessCard({ requestId, sessionId, linkNodeId }: { readonly requestId: 
   if (record.state !== 'pending') return null;
 
   const decide = async (decision: AccessScope | 'deny'): Promise<void> => {
+    if (deciding.current) return;
+    deciding.current = true;
     setBusy(true);
     setFailure(undefined);
     const text = message.trim();
     const input = decision === 'deny' ? { requestId, decision, ...(text === '' ? {} : { message: text }) } : { requestId, decision, ...expectedOf(detail) };
     const result = await api().invoke('access_decide', input);
     setBusy(false);
+    deciding.current = false;
     if (result.ok) return;
     if (result.error.code === 'refused') {
       void load();
@@ -150,8 +144,12 @@ function AccessCard({ requestId, sessionId, linkNodeId }: { readonly requestId: 
     setFailure(result.error.message);
   };
 
-  const scopes = cardScopes(record, sessionRuns);
-  const lines = detail.diff === undefined ? undefined : diffLines(detail.diff.before, detail.diff.after);
+  const scopes = detail.preferences ? ['once'] as const : cardScopes(record, sessionRuns);
+  const allowDisabled = busy || (!!detail.preferences && (refreshing || loadFailed || detail.preferences.refusal !== undefined || !detail.diff || detail.diff.revision === undefined || !detail.digest));
+  const preferencesHint = !detail.preferences ? undefined
+    : detail.preferences.refusal === 'session_ended' ? 'The assistant that proposed this has ended. Ask the current assistant to propose this change again.'
+    : detail.preferences.refusal === 'conflict' ? 'These changes conflict. Decide the changes one by one in the note.'
+    : !detail.diff ? 'The preview cannot be read. Try again.' : undefined;
   return (
     <div style={STYLE.body} data-testid="access-request" data-action={record.action}>
       <p style={STYLE.title} data-testid="access-title">
@@ -160,6 +158,10 @@ function AccessCard({ requestId, sessionId, linkNodeId }: { readonly requestId: 
       <p style={STYLE.detail} data-testid="access-target">
         {plainText(detail.targetTitle)}
       </p>
+      {detail.preferences && <>
+        <p style={STYLE.detail}>Proposed by Assistant · {plainText(detail.preferences.sessionId)}</p>
+        <Hint>Accepting makes these words standing instructions for the assistant. Check any words copied from a reader or page.</Hint>
+      </>}
       {detail.path !== undefined && (
         <p style={STYLE.detail} data-testid="access-path">
           <code>{plainText(detail.path)}</code>
@@ -202,18 +204,11 @@ function AccessCard({ requestId, sessionId, linkNodeId }: { readonly requestId: 
         </ul>
       )}
       {record.action === 'note.remove' && <Hint>{REMOVAL_COPY_HINT}</Hint>}
-      {lines !== undefined && (
-        <pre style={STYLE.diff} data-testid="access-diff" aria-label="Changes">
-          {lines.map((line, index) => (
-            <span key={index} style={STYLE[line.kind]} data-line={line.kind}>
-              {`${MARK[line.kind]} ${plainText(line.text, { multiline: true })}`}
-            </span>
-          ))}
-        </pre>
-      )}
+      {detail.diff !== undefined && <LineDiff before={detail.diff.before} after={detail.diff.after} testId="access-diff" />}
+      {preferencesHint && <Hint data-testid="access-preferences-refusal">{preferencesHint}</Hint>}
       {record.performed && !busy && <Hint data-testid="access-outcome-unknown">{OUTCOME_UNKNOWN_HINT}</Hint>}
       {isReadOnlyWrite(record) && <Hint data-testid="access-read-only">{READ_ONLY_WRITE_HINT}</Hint>}
-      <Hint data-testid="access-call">{callHint(record)}</Hint>
+      {detail.preferences?.refusal !== 'session_ended' && <Hint data-testid="access-call">{callHint(record)}</Hint>}
       {failure !== undefined && (
         <Notice tone="warning" data-testid="access-failure">
           {failure}
@@ -221,17 +216,17 @@ function AccessCard({ requestId, sessionId, linkNodeId }: { readonly requestId: 
       )}
       <div style={STYLE.buttons}>
         {scopes.includes('once') && (
-          <Button variant="primary" disabled={busy} onClick={() => void decide('once')} data-testid="access-allow-once">
+          <Button variant="primary" disabled={allowDisabled} onClick={() => void decide('once')} data-testid="access-allow-once">
             Allow once
           </Button>
         )}
         {scopes.includes('session') && (
-          <Button disabled={busy} onClick={() => void decide('session')} data-testid="access-allow-session" title={SESSION_HINT[record.action]}>
+          <Button disabled={allowDisabled} onClick={() => void decide('session')} data-testid="access-allow-session" title={SESSION_HINT[record.action]}>
             Allow for this session
           </Button>
         )}
         {scopes.includes('always') && (
-          <Button disabled={busy} onClick={() => void decide('always')} data-testid="access-allow-always" title={ALWAYS_HINT[record.action]}>
+          <Button disabled={allowDisabled} onClick={() => void decide('always')} data-testid="access-allow-always" title={ALWAYS_HINT[record.action]}>
             {alwaysLabel(record)}
           </Button>
         )}

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { proposalDigest } from './preferencesPreview';
 import {
   ACCESS_QUIET_DENY_TEXT,
   AccessError,
@@ -77,8 +77,6 @@ export interface RemovedResult {
 
 export const targetOf = (note: Pick<Note, 'id' | 'nodeId'>): AccessTarget => ({ kind: 'note', id: note.id, nodeId: note.nodeId });
 
-const proposalDigest = (ids: readonly string[]): string => createHash('sha256').update(JSON.stringify(ids)).digest('hex');
-
 export interface NoteAccess {
   /** After the user decided on proposals in the merge view: a request whose proposals are all decided ends with the outcome. */
   settleRequests(requestIds: readonly string[]): Promise<void>;
@@ -93,6 +91,11 @@ export interface NoteAccess {
 export function registerNoteAccess(deps: NoteAccessDeps): NoteAccess {
   const { broker, notes, tree, inbox, log } = deps;
   const removing = new Set<NodeId>();
+  const protectedTargetOrAssistant = (target: AccessTarget, sessionId: string): boolean => notes.preferencesPolicy.isProtected(target.id) || notes.preferencesPolicy.isAssistantSession(sessionId);
+  const requireCurrent = (request: AccessRequestRecord): void => {
+    try { notes.preferencesPolicy.requireAcceptance(request.target.id, [request.sessionId]); }
+    catch { throw new AccessRefusal('stale', 'Ask the current assistant to propose this change again'); }
+  };
 
   const agentOf = (request: AccessRequestRecord): AgentCaller => {
     const folderId = inbox.get(request.requestId)?.folderId;
@@ -136,31 +139,44 @@ export function registerNoteAccess(deps: NoteAccessDeps): NoteAccess {
 
   const change: AccessActionHandler<AppliedResult> = {
     action: 'note.change',
-    offered: () => ['once', 'session', 'always'],
+    validate: request => { if (protectedTargetOrAssistant(request.target, request.sessionId)) requireCurrent(request); },
+    offered: (target, sessionId) => protectedTargetOrAssistant(target, sessionId) ? ['once'] : ['once', 'session', 'always'],
     asked: (request, input) => {
       const proposal = notes.proposal(String(input['proposalId']));
       if (proposal?.state === 'pending') notes.attachRequest([proposal.id], request.requestId);
     },
     detail: (request): Promise<AccessDetail> => {
+      const strict = protectedTargetOrAssistant(request.target, request.sessionId);
+      const preferences: Pick<AccessDetail, 'preferences'> = strict ? { preferences: { sessionId: request.sessionId } } : {};
+      if (strict && notes.preferencesPolicy.isCurrentSession?.(request.sessionId) === false) {
+        return Promise.resolve({ targetTitle: notes.get(request.target.id)?.title ?? '', preferences: { sessionId: request.sessionId, refusal: 'session_ended' } });
+      }
       const note = notes.get(request.target.id);
-      if (!note) return Promise.resolve({ targetTitle: '' });
+      if (!note) return Promise.resolve({ targetTitle: '', ...preferences });
       const ids = pendingOf(request);
       const digest = proposalDigest(ids);
       try {
+        if (strict) { requireCurrent(request); if (ids.length === 0) throw new AccessError('refused', 'No pending preferences change'); }
         if (ids.length === 0) {
           const text = notes.read(note.id, { maxChars: note.chars }, { kind: 'ui' }).text;
-          return Promise.resolve({ targetTitle: note.title, digest, diff: { before: text, after: text, revision: note.revision } });
+          return Promise.resolve({ targetTitle: note.title, ...preferences, digest, diff: { before: text, after: text, revision: note.revision } });
         }
         const preview = notes.preview(ids);
-        return Promise.resolve({ targetTitle: note.title, digest, diff: { before: preview.before, after: preview.after, revision: preview.revision } });
-      } catch {
-        return Promise.resolve({ targetTitle: note.title, digest });
+        return Promise.resolve({ targetTitle: note.title, ...preferences, digest, diff: { before: preview.before, after: preview.after, revision: preview.revision } });
+      } catch (error) {
+        if (strict && error instanceof NoteError && error.code === 'refused') return Promise.resolve({ targetTitle: note.title, digest, preferences: { sessionId: request.sessionId, refusal: 'conflict' } });
+        return Promise.resolve({ targetTitle: note.title, ...preferences, digest });
       }
     },
-    perform: async (request, expected) => {
+    perform: async (request, expected, folderId) => {
       const note = notes.get(request.target.id);
       if (!note) throw new AccessRefusal('scope', 'the note is gone');
-      const agent = agentOf(request);
+      const strict = protectedTargetOrAssistant(request.target, request.sessionId);
+      if (strict) {
+        requireCurrent(request);
+        if (expected.digest === undefined || expected.revision === undefined) throw new AccessError('refused', 'Read the complete preferences preview first');
+      }
+      const agent = folderId === undefined ? agentOf(request) : { kind: 'agent' as const, sessionId: request.sessionId, folderId };
       if (!inScope(note.nodeId, agent)) throw new AccessRefusal('scope', 'the note is no longer in the folder of the session');
       const pending = pendingOf(request);
       if (expected.digest !== undefined && proposalDigest(pending) !== expected.digest) throw new AccessError('refused', 'the proposal list changed after the card showed it');
@@ -169,8 +185,9 @@ export function registerNoteAccess(deps: NoteAccessDeps): NoteAccess {
       if (pending.length > 0) {
         try {
           rebased = notes.preview(pending).proposals.some((entry) => entry.result.ok && entry.result.rebased);
-          await notes.decide(pending, 'accept', expected.revision ?? note.revision);
+          await notes.decide(pending, 'accept', expected.revision ?? note.revision, { digest: expected.digest, requestId: request.requestId });
         } catch (error) {
+          if (strict) requireCurrent(request);
           if (!(error instanceof NoteError) || notes.get(note.id) === undefined) throw refusal(error);
           // The merge view decided one of the changes, or the revision moved, while the allow waited: the card shows what is left.
           // A file that refused the first write ends the request with all of its changes.
@@ -200,7 +217,24 @@ export function registerNoteAccess(deps: NoteAccessDeps): NoteAccess {
         ...(stale.length === 0 ? {} : { staleProposalIds: stale }),
       };
     },
-    applyAlways: (target) => void notes.setAgentWrites(target.id, 'apply'),
+    applyAlways: (target) => {
+      if (notes.preferencesPolicy.isProtected(target.id)) throw new AccessError('refused', 'Preferences changes need approval each time');
+      notes.setAgentWrites(target.id, 'apply');
+    },
+    settled: request => {
+      const proposals = proposalsOf(request);
+      if (proposals.some(p => p.state === 'pending')) return undefined;
+      const accepted = proposals.filter(p => p.state === 'accepted');
+      const last = accepted.reduce<NoteProposal | undefined>((latest, proposal) => (proposal.appliedRevision ?? 0) >= (latest?.appliedRevision ?? 0) ? proposal : latest, undefined);
+      if (!last) {
+        if (proposals.every(proposal => proposal.state === 'rejected')) return { decision: 'deny' };
+        const note = notes.get(request.target.id);
+        const conflict = note?.file !== undefined && note.file.state !== 'ok';
+        return { decision: 'deny', reason: conflict ? 'conflict' : 'stale', message: conflict ? 'The file of the note changed or is gone' : 'The change cannot be applied to the current note' };
+      }
+      const stale = proposals.filter(p => p.state === 'stale').map(p => p.id);
+      return { decision: 'allow', result: { status: 'applied', revision: last.appliedRevision, proposalId: last.id, proposalIds: accepted.map(p => p.id), rebased: accepted.some(p => p.change.kind === 'edit' && p.baseRevision !== (p.appliedRevision ?? 0) - 1), ...(stale.length ? { staleProposalIds: stale } : {}) } };
+    },
     ended: (request) => {
       void notes.rejectRequest(request.target.id, request.requestId).catch(() => {
         console.error('Failed to reject proposals for an ended access request', request.requestId);
@@ -284,9 +318,7 @@ export function registerNoteAccess(deps: NoteAccessDeps): NoteAccess {
         if (request?.state !== 'pending') continue;
         broker.refresh(requestId);
         if (pendingOf(request).length > 0) continue;
-        // An allow answers with what was applied, or with the reason why nothing was.
-        const rejected = proposalsOf(request).every((proposal) => proposal.state === 'rejected');
-        await broker.decide(requestId, rejected ? { deny: true } : { allow: 'once' }, { digest: proposalDigest([]) }).catch((error: unknown) => { if (!(error instanceof AccessError) || error.code !== 'refused' && error.code !== 'invalid_state') throw error; });
+        await broker.settle(requestId).catch((error: unknown) => { if (!(error instanceof AccessError) || error.code !== 'refused' && error.code !== 'invalid_state') throw error; });
       }
     },
     dispose: () => {

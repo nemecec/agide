@@ -55,7 +55,7 @@ export const ASSISTANT_COMMANDS = {
   assistant_preferences: {
     title: 'Preferences of the user',
     description:
-      'Returns the text of the user\'s preferences note that the app trusts, with its revision. truncated true means that the note holds more text than the answer. changedOutside true means that the note changed and the user has not confirmed the change; the text is then the last confirmed one.',
+      'Returns the text of the user\'s preferences note that the app trusts, with its revision and optional validated noteId. Propose corrections only on that noteId with note_append or note_edit, and wait for user approval of the complete change. Ask for Confirm when changedOutside is true; do not replace unseen truncated text. truncated true means that the note holds more text than the answer. changedOutside true means that the note changed and the user has not confirmed the change; the text is then the last confirmed one.',
     input: emptyInput,
     ui: false,
     mcp: true,
@@ -120,6 +120,14 @@ export const ASSISTANT_COMMANDS = {
     ui: {},
     mcp: false,
     mcpExempt: SWITCH_EXEMPT,
+  },
+  assistant_preferences_make: {
+    title: 'Make a new preferences note',
+    description: 'Creates a starter after invalid preferences identity, preserving old notes and text. Returns the assistant state.',
+    input: emptyInput,
+    ui: {},
+    mcp: false,
+    mcpExempt: 'Only the user replaces the preferences identity.',
   },
   assistant_preferences_confirm: {
     title: 'Confirm the preferences',
@@ -292,7 +300,7 @@ export function createAssistantHandlers(deps: AssistantHandlerDeps): AssistantCo
       return { nodes: shown.flatMap((id) => { const node = project(id, facts); return node === undefined ? [] : [node]; }), truncated };
     },
     assistant_inbox: (_input, ctx) => { requireAssistant(ctx.caller, deps.registry); return projection.inboxSummary(deps.reads.inboxItems().filter((item) => item.state !== 'done')); },
-    assistant_preferences: (_input, ctx) => { requireAssistant(ctx.caller, deps.registry); return deps.preferences.answer(deps.lifecycle.view().state.preferencesNoteId); },
+    assistant_preferences: (_input, ctx) => { requireAssistant(ctx.caller, deps.registry); return deps.preferences.answer(deps.lifecycle.preferencesNoteId()); },
     assistant_launch: ({ launch }, ctx) => deps.launch(launch, ctx.caller, ctx.rawInput, ctx.signal),
     assistant_organise: ({ ops }, ctx) => deps.organise(ops, requireAssistant(ctx.caller, deps.registry)),
     assistant_focus: ({ nodeId }, ctx) => {
@@ -313,6 +321,7 @@ export function createAssistantHandlers(deps: AssistantHandlerDeps): AssistantCo
     assistant_restart_fresh: () => deps.lifecycle.restart(),
     assistant_settings_get: () => deps.lifecycle.settings(),
     assistant_settings_set: (input) => deps.lifecycle.setSettings(input),
+    assistant_preferences_make: () => deps.lifecycle.makePreferences(),
     assistant_preferences_confirm: ({ revision }) => {
       const id = deps.lifecycle.view().state.preferencesNoteId;
       return { confirmed: id === undefined ? false : deps.preferences.confirm(id, revision) };

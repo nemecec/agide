@@ -1,3 +1,5 @@
+import { createPreferencesNotePolicy } from '../../core/assistant/preferencesPolicy';
+import { folderOf } from '../../core/commands/presentCaller';
 import type { AgentsRuntime } from './agents';
 import { AssistantEvents, AssistantSpend, ASSISTANT_EVENT_TYPES, type AssistantEventsDeps } from '../../core/assistant';
 import { appOwnedFolder } from '../../core/assistant/organise';
@@ -89,7 +91,8 @@ export async function init(ctx: ModuleContext, deps: AssistantModuleDeps): Promi
     const location = profile.settings().claudeConfig;
     return summaryEnv(process.env, location.mode === 'directory' ? location.path : undefined);
   };
-  const preferences = new TrustedPreferences({ rows: new AssistantPreferencesRows(ctx.db), notes, now: () => new Date(), moved: () => {
+  const preferencesRows = new AssistantPreferencesRows(ctx.db);
+  const preferences = new TrustedPreferences({ rows: preferencesRows, notes, now: () => new Date(), moved: () => {
     const sessionId = registry.current;
     if (sessionId === undefined) return;
     const text = 'Your preferences changed. Read them with assistant_preferences.';
@@ -124,6 +127,10 @@ export async function init(ctx: ModuleContext, deps: AssistantModuleDeps): Promi
     focus: async (leafId) => { ctx.events.emit({ type: 'ui.focus_node', nodeId: leafId }); },
     changed: (event) => ctx.events.emit(event),
   });
+  const offPreferencesPolicy = notes.setPreferencesPolicy(createPreferencesNotePolicy({ registry, tree, notes, rows: preferencesRows,
+    preferencesNoteId: () => lifecycle.preferencesNoteId(),
+    isLive: id => sessions.get(id) !== undefined && sessions.get(id)?.status !== 'exited' && folderOf(tree, id) === registry.folderId,
+  }));
   const events = new AssistantEvents({ registry, tree, sessions, inbox: deps.inbox, delivery: deps.delivery,
     spend: new AssistantSpend(ctx.db), settings: () => lifecycle.settings(), totals: id => deps.agents.usage?.sessionTotals(id),
     task: id => deps.tasks.startOf(id), startedByAssistant,
@@ -178,7 +185,7 @@ export async function init(ctx: ModuleContext, deps: AssistantModuleDeps): Promi
       return projectionFacts(urls);
     },
   } }));
-  const offs = [offCommands, offGuard, offLaunch, () => events.end(),
+  const offs = [offCommands, offGuard, offLaunch, offPreferencesPolicy, tree.subscribe(() => { void lifecycle.checkPreferences().catch(error => log('Cannot stop invalid preferences session', error)); }), () => events.end(),
     ...ASSISTANT_EVENT_TYPES.map(type => ctx.events.on(type, event => events.onEvent(event))),
     // The agents subscription reads the final transcript cost before this subscription.
     sessions.subscribe((event) => {

@@ -82,6 +82,7 @@ interface Row {
   message: string | undefined;
   performed: boolean;
   deciding: boolean;
+  settlementRequested?: boolean;
   /** The action of an allow that came in time runs; the clock does not end the request meanwhile. */
   acting: boolean;
   /** The run of an allowed read after the call ended; concurrent results wait for it. */
@@ -156,6 +157,32 @@ export class InMemoryAccessBroker implements AccessBroker {
     return this.wait<R>(row, signal);
   }
 
+  private scopeOffered(handler: AccessActionHandler, target: AccessTarget, sessionId: string, scope: AccessScope): boolean {
+    return handler.offered(target, sessionId).includes(scope);
+  }
+
+  async settle(requestId: string): Promise<void> {
+    this.refuseAfterDispose();
+    const row = this.require(requestId);
+    this.expireIfDue(row);
+    if (row.state !== 'pending') throw new AccessError('invalid_state', 'The request is decided already');
+    if (row.deciding) { row.settlementRequested = true; return; }
+    row.deciding = true;
+    try {
+      const outcome = this.handlerOf(row).settled?.(this.record(row));
+      if (!outcome) throw new AccessError('refused', 'The request has unfinished proposals');
+      if (outcome.decision === 'deny') {
+        this.finishDenied(row, outcome.reason ?? 'user', outcome.message);
+        return;
+      }
+      row.result = outcome.result;
+      row.performed = true;
+      this.finish(row, 'allowed', { scope: 'once' });
+      this.resolveItem(row, 'approved');
+      this.announce(row, () => row.result);
+    } finally { row.deciding = false; }
+  }
+
   async decide(requestId: string, decision: AccessDecision, expected?: AccessExpected): Promise<AccessRequestRecord> {
     this.refuseAfterDispose();
     const row = this.require(requestId);
@@ -166,18 +193,20 @@ export class InMemoryAccessBroker implements AccessBroker {
       this.deny(row, 'user', decision.message);
       return this.record(row);
     }
-    const scope = decision.allow;
-    if (!row.offered.includes(scope)) throw new AccessError('invalid', `${scope} is not offered for ${row.action}`);
-    if (scope === 'session' && !this.options.isLive(row.sessionId)) throw new AccessError('refused', 'a session without a running process takes no session grant');
     const handler = this.handlerOf(row);
+    const scope = decision.allow;
+    if (!row.offered.includes(scope) || !this.scopeOffered(handler, row.target, row.sessionId, scope)) throw new AccessError('invalid', `${scope} is not offered for ${row.action}`);
+    if (scope === 'session' && !this.options.isLive(row.sessionId)) throw new AccessError('refused', 'a session without a running process takes no session grant');
     row.deciding = true;
     try {
+      handler.validate?.(this.record(row));
       if (expected !== undefined) await this.checkExpected(row, handler, expected);
       // While the check of the card waits, the app can close, the owner of the action can go and the request can end.
       this.refuseAfterDispose();
       this.handlerOf(row);
       this.expireIfDue(row);
       if (row.state !== 'pending') return this.record(row);
+      if (!this.scopeOffered(handler, row.target, row.sessionId, scope)) throw new AccessError('refused', 'This scope is not offered for the current target');
       const atDecision = PERFORM_AT_DECISION.includes(row.action);
       const performNow = row.calls.size > 0 || atDecision;
       row.acting = performNow;
@@ -190,7 +219,7 @@ export class InMemoryAccessBroker implements AccessBroker {
       }
       this.finish(row, 'allowed', { scope });
       try {
-        if (!this.disposed) {
+        if (!this.disposed && this.scopeOffered(handler, row.target, row.sessionId, scope)) {
           if (scope === 'always') handler.applyAlways?.(row.target);
           if (scope === 'session' && this.options.isLive(row.sessionId)) this.addGrant(row, 'allow');
         }
@@ -200,8 +229,17 @@ export class InMemoryAccessBroker implements AccessBroker {
         this.announce(row, () => row.result);
       }
       return this.record(row);
+    } catch (error) {
+      if (!(error instanceof AccessRefusal)) throw error;
+      this.deny(row, error.reason, error.message);
+      return this.record(row);
     } finally {
       row.deciding = row.acting = false;
+      const settle = row.settlementRequested;
+      row.settlementRequested = false;
+      if (settle && !this.disposed && row.state === 'pending') {
+        void this.settle(requestId).catch(() => undefined);
+      }
       // The timer can have passed while the action ran, so a request that is still open gets a new one.
       if (!this.disposed && row.state === 'pending') this.armExpiry(row);
     }
@@ -406,6 +444,7 @@ export class InMemoryAccessBroker implements AccessBroker {
 
   private async checkExpected(row: Row, handler: AccessActionHandler, expected: AccessExpected): Promise<void> {
     const detail = await handler.detail(this.record(row));
+    handler.validate?.(this.record(row));
     const moved =
       (expected.revision !== undefined && detail.diff?.revision !== expected.revision) ||
       (expected.sha256 !== undefined && detail.diff?.sha256 !== expected.sha256) ||

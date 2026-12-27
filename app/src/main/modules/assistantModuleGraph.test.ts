@@ -7,6 +7,7 @@ import { PROPOSAL_COMMANDS, type ProposalRecord } from '../../core/proposals';
 import { READER_COMMANDS } from '../../core/readers';
 import { HttpAppMcpServer } from '../../core/mcp';
 import { AssistantLifecycle } from '../../core/assistant/lifecycle';
+import { PREFERENCES_STARTER } from '../../core/assistant/preferences';
 import { LocalProvider } from '../../core/isolation/LocalProvider';
 import { AssistantLaunchContributor, ASSISTANT_DENY_RULES } from '../../core/assistant/launchContribution';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
@@ -130,7 +131,7 @@ describe('assistant module graph', () => {
       await client.connect(new StreamableHTTPClientTransport(new URL(grant.url), { requestInit: { headers: { Authorization: `Bearer ${grant.token}` } } }));
       const tools = (await client.listTools()).tools.map(tool => tool.name).sort();
       expect(tools, 'the tools of the assistant').toEqual(ASSISTANT_TOOLS);
-      for (const id of ['message_read', 'message_peers', 'resource_list', 'resource_acquire', 'session_label_add', 'session_send_text', 'swarm_send']) expect(tools, `${id} absent`).not.toContain(id);
+      for (const id of ['assistant_preferences_make', 'note_read', 'note_create', 'note_list', 'note_search', 'note_backlinks', 'message_read', 'message_peers', 'resource_list', 'resource_acquire', 'session_label_add', 'session_send_text', 'swarm_send']) expect(tools, `${id} absent`).not.toContain(id);
       for (const name of ['assistant_context', 'assistant_tree', 'assistant_inbox']) {
         const answer = await client.callTool({ name, arguments: {} });
         expect(answer.isError, `${name} reads while current`).not.toBe(true);
@@ -280,7 +281,7 @@ it('cleans a contributor refusal before any spawn', async () => {
   }
 });
 
-const ASSISTANT_TOOLS = [...Object.entries({ ...ASSISTANT_COMMANDS, ...PROPOSAL_COMMANDS, ...READER_COMMANDS }).filter(([, command]) => command.mcp).map(([id]) => id), ...OWN_FOLDER_COMMANDS, 'message_send'].sort();
+const ASSISTANT_TOOLS = [...Object.entries({ ...ASSISTANT_COMMANDS, ...PROPOSAL_COMMANDS, ...READER_COMMANDS }).filter(([, command]) => command.mcp).map(([id]) => id), ...OWN_FOLDER_COMMANDS, 'message_send', 'note_append', 'note_edit'].sort();
 
 import * as inboxModule from './inbox';
 import * as sessionModule from './session';
@@ -625,4 +626,46 @@ it.each([false, true])('uses terminal input in the wake guard through the module
     expect(await send.mock.results[0]!.value, 'the line and Enter are sent').toEqual({ sent: true });
     expect(await call('assistant_state'), 'sent wake is booked').toMatchObject({ today: { wakes: 1 } });
   }
+});
+
+it('installs preferences policy before startup and forwards accepted events to trusted context', async () => {
+  await boot(); const view = await ready();
+  const notes = app!.services.notes;
+  const noteId = view.state.preferencesNoteId!;
+  const caller = { kind: 'mcp', sessionId: view.state.sessionId!, folderId: view.state.folderId!, toolSet: 'assistant' } as const;
+  const before = notes.read(noteId, {}, { kind: 'ui' }).text;
+  notes.setAgentWrites(noteId, 'apply'); notes.setObserve(noteId, 'off');
+  const change = await notes.change(noteId, { kind: 'append', text: 'Keep answers brief.' }, { kind: 'agent', sessionId: caller.sessionId, folderId: caller.folderId }, 'apply');
+  expect(change.status, 'installed policy forces proposals despite Apply').toBe('proposed');
+  const preview = await call<{ revision: number; digest: string; after: string }>('note_proposal_preview', { proposalIds: [change.proposalId] });
+  const enqueue = vi.spyOn(app!.services.delivery, 'enqueue');
+  await call('note_decide_proposal', { proposalIds: [change.proposalId], decision: 'accept', expectedRevision: preview.revision, expectedDigest: preview.digest });
+  expect(notes.read(noteId, {}, { kind: 'ui' }).text, 'real handler stores displayed text').toBe(preview.after);
+  expect((await call<AssistantStateView>('assistant_state')).preferences?.text, 'accepted event reaches trusted preferences').toBe(preview.after);
+  expect(enqueue, 'accepted event queues fixed context-only notice').toHaveBeenCalledWith(expect.objectContaining({ recordId: 'assistant-prefs', contextOnly: true, noticeLine: 'Your preferences changed. Read them with assistant_preferences.' }));
+  expect(preview.after, 'accepted correction extends previous text').toContain(before);
+  await call('assistant_restart_fresh');
+  expect((await app!.commands.invoke('note_append', { noteId, text: 'old session' }, { ...caller, toolSet: 'default' })).ok, 'old assistant cannot use default grants').toBe(false);
+  expect((await call<AssistantStateView>('assistant_state')).preferences?.text, 'restart preserves accepted trust').toBe(preview.after);
+});
+
+it('recovers a moved preferences note through the user command and preserves its text', async () => {
+  await boot(); const view = await ready();
+  await call('assistant_disable');
+  const notes = app!.services.notes;
+  const old = notes.get(view.state.preferencesNoteId!)!;
+  await notes.save(old.id, 'Keep this previous preference text.', old.revision);
+  const tree = app!.services.tree;
+  const destination = tree.createFolder({ title: 'Other', titleSource: 'user' });
+  tree.seal(view.state.folderId!, 'assistant').unseal();
+  tree.move(old.nodeId, { parentId: destination.id });
+  tree.seal(view.state.folderId!, 'assistant');
+  expect(await enable(), 'moved identity blocks startup').toMatchObject({ status: 'blocked', blocked: { reason: 'preferences_moved' } });
+  const recovered = await call<AssistantStateView>('assistant_preferences_make');
+  expect(recovered.status, 'recovery resumes enabled assistant').toBe('ready');
+  expect(recovered.state.preferencesNoteId, 'recovery records a new identity').not.toBe(old.id);
+  expect(recovered.preferences?.text, 'only starter text becomes trusted').toBe(PREFERENCES_STARTER);
+  expect(notes.read(old.id, {}, { kind: 'ui' }).text, 'old note text survives recovery').toBe('Keep this previous preference text.');
+  expect(tree.get(old.nodeId)?.parentId, 'old note placement survives recovery').toBe(destination.id);
+  expect(await app!.commands.invoke('assistant_preferences_make', {}, { kind: 'ui' }), 'stale recovery command cannot replace valid identity').toMatchObject({ ok: false, error: { code: 'refused' } });
 });

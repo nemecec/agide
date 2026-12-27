@@ -81,6 +81,7 @@ interface Live {
   readonly watchers: Set<() => void>;
   timer: ReturnType<typeof setTimeout> | undefined;
   deciding: boolean;
+  settlementRequested?: boolean;
   /** The action of an allow that came in time runs; the clock does not end the request meanwhile. */
   acting: boolean;
   /** The action of an allow ran. While the request is still open, its outcome could not be stored: the next end of the request, whatever it is, stores the allow. */
@@ -172,6 +173,38 @@ export class SqliteAccessBroker implements AccessBroker {
     return this.wait<R>(record, signal);
   }
 
+  private scopeOffered(handler: AccessActionHandler, target: AccessTarget, sessionId: string, scope: AccessScope): boolean {
+    return handler.offered(target, sessionId).includes(scope);
+  }
+
+  async settle(requestId: string): Promise<void> {
+    this.refuseAfterDispose();
+    const record = this.fresh(this.require(requestId)) ?? this.require(requestId);
+    const live = this.live(requestId);
+    if (record.state !== 'pending') throw new AccessError('invalid_state', 'The request is decided already');
+    if (live.deciding) { live.settlementRequested = true; return; }
+    live.deciding = true;
+    try {
+      const outcome = this.handlerOf(record).settled?.(record);
+      if (!outcome) throw new AccessError('refused', 'The request has unfinished proposals');
+      if (outcome.decision === 'deny') {
+        if (!this.finish(record, { state: 'denied', reason: outcome.reason ?? 'user', ...(outcome.message === undefined ? {} : { message: outcome.message }) })) return;
+        this.resolveItem(requestId, 'denied');
+        this.tellEnded(this.require(requestId));
+        this.announce(requestId, () => this.deniedAnswer(requestId));
+        return;
+      }
+      live.result = outcome.result;
+      live.ran = true;
+      if (!this.finish(record, { state: 'allowed', scope: 'once', performed: true })) return;
+      this.showAllowed(requestId);
+      this.announce(requestId, () => live.result);
+    } finally {
+      live.deciding = false;
+      this.prune(requestId);
+    }
+  }
+
   async decide(requestId: string, decision: AccessDecision, expected?: AccessExpected): Promise<AccessRequestRecord> {
     this.refuseAfterDispose();
     const found = this.require(requestId);
@@ -184,16 +217,17 @@ export class SqliteAccessBroker implements AccessBroker {
       this.deny(record, 'user', decision.message);
       return this.require(requestId);
     }
-    const scope = decision.allow;
-    if (!record.offered.includes(scope)) throw new AccessError('invalid', `${scope} is not offered for ${record.action}`);
-    if (scope === 'session' && !this.options.isLive(record.sessionId)) throw new AccessError('refused', 'a session without a running process takes no session grant');
     const handler = this.handlerOf(record);
+    const scope = decision.allow;
+    if (!record.offered.includes(scope) || !this.scopeOffered(handler, record.target, record.sessionId, scope)) throw new AccessError('invalid', `${scope} is not offered for ${record.action}`);
+    if (scope === 'session' && !this.options.isLive(record.sessionId)) throw new AccessError('refused', 'a session without a running process takes no session grant');
     live.deciding = true;
     try {
       if (live.ran) {
         this.allow(record, scope, true);
         return this.require(requestId);
       }
+      handler.validate?.(record);
       if (expected !== undefined) await this.checkExpected(record, handler, expected);
       // While the check of the card waits, the app can close, the owner of the action can go and the request can end.
       this.refuseAfterDispose();
@@ -201,6 +235,7 @@ export class SqliteAccessBroker implements AccessBroker {
       this.fresh(this.require(requestId));
       const checked = this.require(requestId);
       if (checked.state !== 'pending') return checked;
+      if (!this.scopeOffered(handler, record.target, record.sessionId, scope)) throw new AccessError('refused', 'This scope is not offered for the current target');
       const atDecision = PERFORM_AT_DECISION.includes(record.action);
       const performNow = live.calls.size > 0 || atDecision;
       live.acting = performNow;
@@ -212,11 +247,17 @@ export class SqliteAccessBroker implements AccessBroker {
       this.allow(record, scope, atDecision || taken);
       return this.require(requestId);
     } catch (error) {
+      if (error instanceof AccessRefusal && !live.ran) { this.deny(record, error.reason, error.message); return this.require(requestId); }
       if (!live.ran || this.store.get(requestId)?.state !== 'pending') throw error;
       this.emit(requestId);
       throw new AccessError('invalid_state', accessUnstoredText(error instanceof Error ? error.message : String(error)));
     } finally {
       live.deciding = live.acting = false;
+      const settle = live.settlementRequested;
+      live.settlementRequested = false;
+      if (settle && !this.disposed && this.store.get(requestId)?.state === 'pending') {
+        void this.settle(requestId).catch(() => undefined);
+      }
       const closed = live.itemClosed;
       live.itemClosed = undefined;
       const current = closed === undefined ? undefined : this.store.get(requestId);
@@ -471,6 +512,7 @@ export class SqliteAccessBroker implements AccessBroker {
 
   private async checkExpected(record: AccessRequestRecord, handler: AccessActionHandler, expected: AccessExpected): Promise<void> {
     const detail = await handler.detail(record);
+    handler.validate?.(record);
     const moved =
       (expected.revision !== undefined && detail.diff?.revision !== expected.revision) ||
       (expected.sha256 !== undefined && detail.diff?.sha256 !== expected.sha256) ||
@@ -526,7 +568,7 @@ export class SqliteAccessBroker implements AccessBroker {
   private allow(record: AccessRequestRecord, scope: AccessScope, performed: boolean): void {
     if (!this.finish(record, { state: 'allowed', scope, performed })) return;
     try {
-      if (!this.disposed) {
+      if (!this.disposed && this.scopeOffered(this.handlerOf(record), record.target, record.sessionId, scope)) {
         if (scope === 'always') this.handlerOf(record).applyAlways?.(record.target);
         if (scope === 'session') this.grant(record, 'allow');
       }

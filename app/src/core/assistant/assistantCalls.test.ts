@@ -128,3 +128,18 @@ it('audits real registered sends and stops delivery when audit begin fails', asy
     expect(r.audit.list({ limit: 100 }), 'ordinary sender adds no assistant row').toHaveLength(before);
   } finally { r.close(); }
 });
+
+it.each(['note_append', 'note_edit'])('audits %s before the proposal without retaining note payload in handover', async command => {
+  const r = rig(); const marker = `private-${randomUUID()}`;
+  try {
+    const run = vi.fn(async () => ({ access: 'pending' }));
+    const input = { noteId: randomUUID(), text: marker, body: marker, changes: [{ oldText: marker, newText: marker }] };
+    await r.wrapper(command, input, r.caller, run);
+    expect(run, 'audited proposal runs').toHaveBeenCalledOnce();
+    expect(r.audit.list({ limit: 1 })[0]?.outcome, 'pending proposal is a successful audited call').toBe('ok');
+    expect(JSON.stringify(r.audit.handoverRows()), 'note payload absent from handover').not.toContain(marker);
+    vi.spyOn(r.audit, 'begin').mockImplementationOnce(() => { throw new Error('audit unavailable'); });
+    await expect(r.wrapper(command, input, r.caller, run), 'audit failure prevents proposal').rejects.toMatchObject({ code: 'failed' });
+    expect(run, 'audit failure performs no second proposal').toHaveBeenCalledOnce();
+  } finally { r.close(); }
+});

@@ -59,6 +59,7 @@ export interface AccessDetailItem {
 
 /** What the card shows. Everything but the action comes from the agent, a note or a file: plain text only. */
 export interface AccessDetail {
+  readonly preferences?: { readonly sessionId: string; readonly refusal?: 'conflict' | 'session_ended' };
   readonly targetTitle: string;
   /** A mount path, relative to the root. */
   readonly path?: string;
@@ -121,6 +122,8 @@ export function requireRelatedSession(related: AccessRelation | undefined, reque
 
 /** Registered once per action by the module that owns the target. */
 export interface AccessActionHandler<R = unknown> {
+  validate?(request: AccessRequestRecord): void;
+  settled?(request: AccessRequestRecord): { readonly decision: 'allow'; readonly result: unknown } | { readonly decision: 'deny'; readonly reason?: AccessDenyReason; readonly message?: string } | undefined;
   readonly action: AccessAction;
   /** The scopes the card offers for this target now. */
   offered(target: AccessTarget, sessionId: SessionId): readonly AccessScope[];
@@ -179,6 +182,7 @@ export class AccessError extends Error {
 }
 
 export interface AccessBroker {
+  settle(requestId: string): Promise<void>;
   register(handler: AccessActionHandler): Unsubscribe;
   /** A session grant allows; a quiet deny refuses without an item; else the owner raises a request. */
   check(sessionId: SessionId, action: AccessAction, target: AccessTarget): AccessCheck;

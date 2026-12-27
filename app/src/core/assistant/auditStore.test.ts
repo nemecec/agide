@@ -232,3 +232,21 @@ it('persists estimates, unknown costs and wake reservations across days and rest
   spend.book('2026-12-27', 'unknown', 0);
   expect(spend.today('2026-12-27').incomplete, 'known zero clears incomplete').toBe(false);
 });
+
+it('replaces recovery trust and journal together and rolls back an interrupted transaction', () => {
+  const rows = new AssistantPreferencesRows(db);
+  const old = { noteId: 'old', revision: 3, body: 'old trusted', trustedAt: new Date().toISOString() };
+  const next = { ...old, noteId: 'new', revision: 1, body: 'starter' };
+  rows.put(old);
+  const put = vi.spyOn(rows, 'put').mockImplementationOnce(() => { throw new Error('write failed'); });
+  expect(() => rows.replaceForRecovery('old', next, 'folder'), 'failed new row aborts handoff').toThrow();
+  expect(rows.get('old'), 'rollback retains old trusted row').toEqual(old);
+  expect(rows.pendingRecovery(), 'rollback creates no journal').toBeUndefined();
+  put.mockRestore(); rows.replaceForRecovery('old', next, 'folder');
+  expect(rows.get('old'), 'committed handoff removes old row').toBeUndefined();
+  expect(new AssistantPreferencesRows(db).pendingRecovery(), 'new row facade reads durable journal').toEqual({ oldNoteId: 'old', noteId: 'new', folderId: 'folder' });
+  rows.finishRecovery('unrelated');
+  expect(rows.pendingRecovery()?.noteId, 'wrong identity cannot clear journal').toBe('new');
+  rows.finishRecovery('new');
+  expect(rows.pendingRecovery(), 'completed identity clears journal').toBeUndefined();
+});

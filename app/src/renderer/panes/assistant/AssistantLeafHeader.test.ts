@@ -84,3 +84,10 @@ it('clears the estimate warning after midnight without a status event', async ()
   expect(rendered.container.querySelector<HTMLElement>('[data-testid="assistant-header"]')?.dataset['kind'], 'minute read clears the warning for the new day').toBe('ready');
   expect(rendered.container.textContent, 'previous day estimate warning disappears').not.toContain('until tomorrow');
 });
+
+it('offers preferences recovery in the assistant header', async () => {
+  const fake = installFakeApi({ assistant_state: { ...view, status: 'blocked', blocked: { reason: 'preferences_moved' } }, assistant_preferences_make: view });
+  rendered = await render(createElement(AssistantLeafHeader, { sessionId: 's' }));
+  await act(async () => [...rendered!.container.querySelectorAll('button')].find(b => b.textContent === 'Make a new preferences note')!.click());
+  expect(fake.invoke, 'header recovery calls UI command').toHaveBeenCalledWith('assistant_preferences_make', {});
+});

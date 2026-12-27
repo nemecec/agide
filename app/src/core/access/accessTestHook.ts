@@ -52,6 +52,7 @@ export function createAccessTestHook(broker: AccessBroker): { readonly broker: A
     check: (...args) => broker.check(...args),
     request: (...args) => broker.request(...args),
     decide: (...args) => broker.decide(...args),
+    settle: requestId => broker.settle(requestId),
     result: (...args) => broker.result(...args),
     detail: (requestId) => broker.detail(requestId),
     grants: (sessionId) => broker.grants(sessionId),

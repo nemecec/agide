@@ -19,6 +19,7 @@ function rig(body = PREFERENCES_STARTER) {
   const notes = new InMemoryNoteService({ tree, files, settings: () => DEFAULT_NOTES_SETTINGS });
   const note = notes.create({ folderId: folder.id, title: PREFERENCES_TITLE, body }, { kind: 'ui' });
   const rows = new AssistantPreferencesRows(db); const moved = vi.fn();
+  if (body !== PREFERENCES_STARTER) rows.put({ noteId: note.id, revision: note.revision, body, trustedAt: '2026-01-01T00:00:00.000Z' });
   const deps = { rows, notes, moved, now: () => new Date('2026-01-01') };
   let prefs = new TrustedPreferences(deps);
   notes.subscribe((event) => { if (event.type === 'note.changed') prefs.followSave(note.id, event); });
@@ -73,10 +74,48 @@ it('cleans invisible characters in assistant answers and keeps multiline whitesp
   expect(buildHandover({ digest: { sessions: {}, openItems: {}, pendingProposals: { cleanup: 0, rule: 0, suggestion: 0 } }, proposals: [], rules: [], activity: [], folderId: 'folder', preferences: r.prefs.answer(r.note.id) }), 'handover has cleaned text').toContain('onetwothree\n\tfour');
   expect(r.prefs.answer(r.note.id).text, 'model text contains visible characters and whitespace').toBe('onetwothree\n\tfour');
 });
-it('deletes trusted rows for missing notes on construction', () => {
+it('retains trusted rows for exact identity restoration', () => {
   const r = rig(); r.prefs.begin(r.note.id);
   r.rows.put({ noteId: 'missing', body: 'private', revision: 1, trustedAt: new Date().toISOString() });
   r.reopen();
-  expect(r.rows.get('missing'), 'orphan preferences removed at init').toBeUndefined();
+  expect(r.rows.get('missing')?.body, 'missing identity retains trusted history').toBe('private');
   expect(r.rows.get(r.note.id), 'existing note trust retained').toBeDefined();
+});
+
+it('trusts only explicit consecutive acceptance and refuses gaps or later reads', async () => {
+  const r = rig(); r.prefs.begin(r.note.id);
+  const originalRead = r.notes.read.bind(r.notes);
+  const read = vi.spyOn(r.notes, 'read').mockImplementation((id, range, caller, options) => {
+    const value = originalRead(id, range, caller, options);
+    return { ...value, text: 'accepted words', note: { ...value.note, revision: 2 } };
+  });
+  r.prefs.followSave(r.note.id, { revision: 2, by: 'agent' });
+  expect(r.rows.get(r.note.id)?.revision, 'direct agent event cannot advance trusted row').toBe(1);
+  r.prefs.followSave(r.note.id, { revision: 2, by: 'agent', acceptedBy: 'user' });
+  expect(r.rows.get(r.note.id), 'consecutive accepted agent event advances trust').toMatchObject({ revision: 2, body: 'accepted words' });
+  r.prefs.followSave(r.note.id, { revision: 2, by: 'agent', acceptedBy: 'user' });
+  expect(r.moved, 'duplicate acceptance advances only once').toHaveBeenCalledTimes(1);
+  read.mockImplementation((id, range, caller, options) => { const value = originalRead(id, range, caller, options); return { ...value, text: 'later', note: { ...value.note, revision: 5 } }; });
+  r.prefs.followSave(r.note.id, { revision: 5, by: 'agent', acceptedBy: 'user' });
+  r.prefs.followSave(r.note.id, { revision: 3, by: 'agent', acceptedBy: 'user' });
+  expect(r.rows.get(r.note.id)?.revision, 'gap and later synchronous read cannot advance trust').toBe(2);
+});
+it('does not initialize trust from arbitrary text or reset an existing row', async () => {
+  const r = rig(); await r.notes.save(r.note.id, 'unconfirmed text', 1);
+  r.prefs.begin(r.note.id);
+  expect(r.rows.get(r.note.id), 'changed interrupted text is not initial trust').toBeUndefined();
+  r.rows.put({ noteId: r.note.id, revision: 1, body: PREFERENCES_STARTER, trustedAt: new Date().toISOString() });
+  r.prefs.begin(r.note.id);
+  expect(r.rows.get(r.note.id)?.body, 'begin cannot reset an existing trusted row').toBe(PREFERENCES_STARTER);
+});
+
+it('keeps edits during an unfinished identity handoff untrusted after replay', async () => {
+  const r = rig();
+  r.prefs.replaceForRecovery(undefined, r.note.id, 'assistant-folder');
+  await r.notes.save(r.note.id, 'words entered during interrupted recovery', 1);
+  expect(r.rows.get(r.note.id)?.body, 'pending handoff preserves committed starter trust').toBe(PREFERENCES_STARTER);
+  r.reopen(); r.prefs.finishRecovery(r.note.id);
+  expect(r.prefs.answer(r.note.id), 'journal completion cannot promote intervening text').toMatchObject({ text: PREFERENCES_STARTER, revision: 1, changedOutside: true });
+  expect(r.moved, 'unfinished handoff queues no trusted-change notice').not.toHaveBeenCalled();
+  expect(r.prefs.confirm(r.note.id, 2), 'explicit confirmation can close recovery gap').toBe(true);
 });

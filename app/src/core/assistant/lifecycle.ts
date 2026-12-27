@@ -15,6 +15,10 @@ export const ASSISTANT_OFF_TEXT = 'This is a former assistant session; turn the 
 export const PRESENT_LEAF_TEXT = 'The assistant runs in its present leaf';
 const WRITE_FAILED = "The app could not write the assistant's state";
 const REASONS: Record<AssistantBlocked['reason'], string> = {
+  preferences_missing: 'The recorded preferences note is missing',
+  preferences_moved: 'The preferences note is outside its recorded Assistant folder',
+  preferences_leaf: 'The preferences note has a missing or mismatched leaf',
+  preferences_setup: 'The preferences setup needs recovery',
   hook_transport: "The assistant needs the app's hook connection, which this profile's hook or isolation settings do not give it",
   directory_files: "The assistant's folder on disk holds files the app did not make",
   directory_writable: "Other sessions can write the assistant's folder on disk",
@@ -29,7 +33,7 @@ export interface LifecyclePorts {
   readonly registry: AssistantRegistry;
   readonly tree: TreeService;
   readonly sessions: Pick<SessionService, 'create' | 'get' | 'stop' | 'close'>;
-  readonly notes: Pick<NoteService, 'create' | 'get' | 'setAgentWrites'>;
+  readonly notes: Pick<NoteService, 'create' | 'get' | 'read' | 'setAgentWrites'>;
   readonly store: AssistantStateStore;
   readonly preferences: TrustedPreferences;
   readonly directory: string;
@@ -97,36 +101,97 @@ export class AssistantLifecycle {
   sealAll(): void {
     for (const folderId of new Set([...this.ports.registry.folderIds(), ...this.stateFolder()])) this.sealFolder(folderId);
   }
+  private identityReason(id: string | undefined, folderId: string | undefined): AssistantBlocked['reason'] | undefined {
+    if (id === undefined) return 'preferences_setup';
+    const note = this.ports.notes.get(id);
+    if (!note) return 'preferences_missing';
+    const leaf = this.ports.tree.get(note.nodeId);
+    if (leaf?.kind !== 'leaf' || leaf.surfaceType !== SURFACE_NOTE || leaf.surfaceId !== id) return 'preferences_leaf';
+    const folder = this.ports.tree.get(folderId ?? '');
+    if (leaf.parentId !== folderId || folder?.kind !== 'folder' || folder.parentId !== null || folder.sealedBy !== 'assistant') return 'preferences_moved';
+    return undefined;
+  }
+  private blockPreferences(reason: AssistantBlocked['reason']): never {
+    this.emit('blocked', { reason });
+    throw new CommandError('refused', REASONS[reason]);
+  }
+  private reconcilePreferences(): void {
+    const pending = this.ports.preferences.pendingRecovery();
+    if (!pending) return;
+    const reason = this.identityReason(pending.noteId, pending.folderId);
+    if (reason) this.blockPreferences(reason);
+    try {
+      this.write({ ...this.state, folderId: pending.folderId, preferencesNoteId: pending.noteId });
+      this.ports.preferences.finishRecovery(pending.noteId);
+    } catch { this.blockPreferences('preferences_setup'); }
+  }
+  private handoff(noteId: string, folderId: string, oldNoteId?: string): void {
+    try {
+      this.ports.preferences.replaceForRecovery(oldNoteId, noteId, folderId);
+      this.write({ ...this.state, folderId, preferencesNoteId: noteId });
+      this.ports.preferences.finishRecovery(noteId);
+    } catch { this.blockPreferences('preferences_setup'); }
+  }
   private open(): { folderId: string; sealed: SealedTree } {
+    this.reconcilePreferences();
     const { tree, notes, preferences } = this.ports;
-    const folderId = this.folder() ?? tree.createFolder({ title: ASSISTANT_TITLE, parentId: null, index: 0, titleSource: 'app', sealedBy: 'assistant' }).id;
-    const existing = this.state.preferencesNoteId === undefined ? undefined : notes.get(this.state.preferencesNoteId);
-    const leaf = existing === undefined ? undefined : tree.get(existing.nodeId);
-    let noteId = leaf?.parentId === folderId && leaf.kind === 'leaf' && leaf.surfaceType === SURFACE_NOTE ? existing?.id : undefined;
-    const noteNode = tree.children(folderId).find((node) => node.kind === 'leaf' && node.surfaceType === SURFACE_NOTE);
-    if (noteId === undefined && noteNode?.kind === 'leaf' && notes.get(noteNode.surfaceId)) noteId = noteNode.surfaceId;
-    const sealed = tree.seal(folderId, 'assistant');
-    if (noteId === undefined) {
-      for (const node of tree.children(folderId)) {
-        if (node.kind === 'leaf' && node.surfaceType === SURFACE_NOTE && !notes.get(node.surfaceId)) sealed.remove(node.id);
-      }
-      const note = notes.create({ folderId, title: PREFERENCES_TITLE, body: PREFERENCES_STARTER, titleSource: 'app' }, { kind: 'ui' }, sealed);
-      noteId = note.id;
-      preferences.begin(noteId);
+    if (this.state.preferencesNoteId !== undefined) {
+      const reason = this.identityReason(this.state.preferencesNoteId, this.state.folderId);
+      if (reason) this.blockPreferences(reason);
+      const folderId = this.state.folderId!;
+      notes.setAgentWrites(this.state.preferencesNoteId, 'review');
+      this.write({ ...this.state, folderId });
+      return { folderId, sealed: tree.seal(folderId, 'assistant') };
     }
-    notes.setAgentWrites(noteId, 'none');
-    this.write({ ...this.state, folderId, preferencesNoteId: noteId });
+    const folderId = this.folder() ?? tree.createFolder({ title: ASSISTANT_TITLE, parentId: null, index: 0, titleSource: 'app', sealedBy: 'assistant' }).id;
+    const sealed = tree.seal(folderId, 'assistant');
+    const children = tree.children(folderId);
+    const folder = tree.get(folderId);
+    if (preferences.noteIds().length > 0 || folder?.titleSource !== 'app' || children.length > 1 || children.some(node => node.kind !== 'leaf' || node.surfaceType !== SURFACE_NOTE || node.titleSource !== 'app')) this.blockPreferences('preferences_setup');
+    const leaf = children[0];
+    const candidateNote = leaf?.kind === 'leaf' ? notes.get(leaf.surfaceId) : undefined;
+    if (candidateNote && (candidateNote.nodeId !== leaf?.id || candidateNote.storage !== 'inline' || candidateNote.format !== 'markdown' || candidateNote.createdBy.kind !== 'user')) this.blockPreferences('preferences_setup');
+    const candidate = candidateNote ? notes.read(candidateNote.id, { maxChars: 1_000_000 }, { kind: 'ui' }) : undefined;
+    const reuse = candidate !== undefined && candidate.text === PREFERENCES_STARTER;
+    const note = reuse ? candidate.note : notes.create({ folderId, title: PREFERENCES_TITLE, body: PREFERENCES_STARTER, titleSource: 'app' }, { kind: 'ui' }, sealed);
+    this.handoff(note.id, folderId);
+    notes.setAgentWrites(note.id, 'review');
     return { folderId, sealed };
   }
   preferencesNoteId(): string | undefined {
-    const id = this.state.preferencesNoteId;
-    const note = id === undefined ? undefined : this.ports.notes.get(id);
-    const leaf = note === undefined ? undefined : this.ports.tree.get(note.nodeId);
-    const folderId = this.folder();
-    if (folderId === undefined) return undefined;
-    if (leaf?.kind === 'leaf' && leaf.surfaceType === SURFACE_NOTE && leaf.parentId === folderId) return id;
-    const found = this.ports.tree.children(folderId).find((node) => node.kind === 'leaf' && node.surfaceType === SURFACE_NOTE && this.ports.notes.get(node.surfaceId) !== undefined);
-    return found?.kind === 'leaf' ? found.surfaceId : undefined;
+    const pending = this.ports.preferences.pendingRecovery();
+    const id = pending?.noteId ?? this.state.preferencesNoteId;
+    const folderId = pending?.folderId ?? this.state.folderId;
+    return this.identityReason(id, folderId) === undefined ? id : undefined;
+  }
+  checkPreferences(): Promise<void> {
+    return this.queue(async () => {
+      if (!this.state.enabled || !this.running() || this.preferencesNoteId() !== undefined) return;
+      await this.endSession(this.ports.registry.current);
+      this.emit('blocked', { reason: this.identityReason(this.state.preferencesNoteId, this.state.folderId) ?? 'preferences_setup' });
+    });
+  }
+  makePreferences(): Promise<AssistantStateView> {
+    return this.queue(async () => {
+      this.requireOffered();
+      if (this.disposed) throw new CommandError('refused', 'The assistant is closing');
+      if (this.preferencesNoteId() !== undefined) throw new CommandError('refused', 'The original preferences note is valid; try again');
+      const epoch = ++this.epoch;
+      await this.endSession();
+      await this.endSession(this.ports.registry.current);
+      if (this.disposed || epoch !== this.epoch) throw new CommandError('refused', 'Preferences recovery is cancelled');
+      if (this.preferencesNoteId() !== undefined) throw new CommandError('refused', 'The original preferences note is valid; try again');
+      const { tree, notes, preferences } = this.ports;
+      const oldNoteId = preferences.pendingRecovery()?.noteId ?? this.state.preferencesNoteId;
+      const folderId = this.folder() ?? tree.createFolder({ title: ASSISTANT_TITLE, parentId: null, index: 0, titleSource: 'app', sealedBy: 'assistant' }).id;
+      const sealed = tree.seal(folderId, 'assistant');
+      const note = notes.create({ folderId, title: PREFERENCES_TITLE, body: PREFERENCES_STARTER, titleSource: 'app' }, { kind: 'ui' }, sealed);
+      this.handoff(note.id, folderId, oldNoteId);
+      notes.setAgentWrites(note.id, 'review');
+      if (this.state.enabled) await this.attempt(epoch);
+      else this.emit('off');
+      return this.view();
+    });
   }
   private running() {
     const id = this.ports.registry.current;
@@ -171,7 +236,7 @@ export class AssistantLifecycle {
     this.refused = undefined;
     this.emit('starting');
     let place: ReturnType<AssistantLifecycle['open']>;
-    try { place = this.open(); } catch (error) { this.ports.log('Cannot open the assistant folder', error); this.emit(this.running() ? 'ready' : 'blocked', this.running() ? undefined : { reason: 'launch_failed' }); throw error instanceof CommandError ? error : new CommandError('failed', REASONS.launch_failed); }
+    try { place = this.open(); } catch (error) { if (this.blocked?.reason.startsWith('preferences_')) { await this.endSession(this.ports.registry.current); throw error; } this.ports.log('Cannot open the assistant folder', error); this.emit(this.running() ? 'ready' : 'blocked', this.running() ? undefined : { reason: 'launch_failed' }); throw error instanceof CommandError ? error : new CommandError('failed', REASONS.launch_failed); }
     let signedIn = false;
     try { signedIn = await this.ports.signedIn(); } catch (error) { this.ports.log('Cannot check the assistant login', error); }
     if (!this.active(epoch)) return undefined;
@@ -252,12 +317,18 @@ export class AssistantLifecycle {
   private requireOffered(): void {
     if (!this.ports.offered) throw new CommandError('refused', "The personal assistant is not offered yet: checks of Claude in a terminal are open (record 0054, section 11).");
   }
-  startIfEnabled(): Promise<void> { const epoch = this.epoch; return this.queue(async () => { if (this.ports.offered && this.state.enabled) await this.attempt(epoch); }); }
+  startIfEnabled(): Promise<void> { const epoch = this.epoch; return this.queue(async () => { this.reconcilePreferences(); if (this.ports.offered && this.state.enabled) await this.attempt(epoch); }); }
   enable(): Promise<AssistantStateView> {
     const epoch = this.epoch;
     return this.queue(async () => {
       this.requireOffered();
-      if (this.disposed || (!this.ending && this.running())) return this.view();
+      if (this.disposed) return this.view();
+      this.reconcilePreferences();
+      if (this.running() && this.preferencesNoteId() === undefined) {
+        await this.endSession(this.ports.registry.current);
+        this.emit('blocked', { reason: this.identityReason(this.state.preferencesNoteId, this.state.folderId) ?? 'preferences_setup' });
+      }
+      if (!this.ending && this.running()) return this.view();
       this.write({ ...this.state, enabled: true });
       await this.attempt(epoch);
       return this.view();
@@ -272,20 +343,27 @@ export class AssistantLifecycle {
       await this.endSession();
       await this.endSession(this.ports.registry.current);
       if (writeError) throw writeError;
+      if (!remove) this.reconcilePreferences();
       const folderId = this.folder();
       if (remove && folderId) {
         try {
-          const noteId = this.preferencesNoteId();
+          const noteId = this.ports.preferences.pendingRecovery()?.noteId ?? this.state.preferencesNoteId;
           const sealed = this.ports.tree.seal(folderId, 'assistant');
           for (const node of this.ports.tree.children(folderId)) {
             if (node.kind !== 'leaf' || node.surfaceType !== SURFACE_CLAUDE_SESSION || !this.ports.registry.isAssistantSession(node.surfaceId)) continue;
             if (this.ports.sessions.get(node.surfaceId)) await this.ports.sessions.close(node.surfaceId);
             this.ports.registry.retire(node.surfaceId);
           }
+          const removedIds = this.ports.preferences.noteIds().filter(id => { const note = this.ports.notes.get(id); return note !== undefined && this.ports.tree.isWithin(note.nodeId, folderId); });
           sealed.remove(folderId);
-          if (noteId) this.ports.preferences.forget(noteId);
+          for (const id of removedIds) this.ports.preferences.forget(id);
+          if (noteId) { this.ports.preferences.forget(noteId); this.ports.preferences.finishRecovery(noteId); }
           this.write({ enabled: false, settings: this.state.settings });
         } catch (error) { this.ports.log('Cannot remove the assistant folder', error); if (error instanceof CommandError && error.message === WRITE_FAILED) throw error; throw new CommandError('failed', 'The app could not remove the assistant folder'); }
+      } else if (remove) {
+        const noteId = this.ports.preferences.pendingRecovery()?.noteId ?? this.state.preferencesNoteId;
+        if (noteId) { this.ports.preferences.forget(noteId); this.ports.preferences.finishRecovery(noteId); }
+        this.write({ enabled: false, settings: this.state.settings });
       }
       return this.view();
     });
@@ -308,6 +386,7 @@ export class AssistantLifecycle {
     return this.queue(async () => {
       this.requireOffered();
       if (!this.state.enabled) throw new CommandError('refused', ASSISTANT_OFF_TEXT);
+      if (this.preferencesNoteId() === undefined) { await this.endSession(this.ports.registry.current); this.blockPreferences(this.identityReason(this.state.preferencesNoteId, this.state.folderId) ?? 'preferences_setup'); }
       const running = this.running();
       if (running && this.state.leafId) {
         if (sessionId !== running.id) {

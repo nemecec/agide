@@ -1,3 +1,6 @@
+import { preferencesPolicySlot } from './preferencesPolicy';
+import { proposalDigest, sameProposalIds } from './preferencesPreview';
+import type { PreferencesNotePolicy } from './types';
 import { cutAtCharacter } from '../inbox/text';
 import { z } from 'zod';
 import { storedJson } from '../coord/storedJson';
@@ -182,6 +185,9 @@ interface InsertInput {
  */
 export class SqliteNoteService implements NoteService {
   private readonly db: Database;
+  private readonly policySlot;
+  readonly preferencesPolicy: PreferencesNotePolicy;
+  setPreferencesPolicy(policy: PreferencesNotePolicy): () => void { return this.policySlot.set(policy); }
   private readonly tree: TreeService;
   private readonly files: NoteFiles;
   private readonly extract: ExtractMarkdownFacts;
@@ -204,6 +210,8 @@ export class SqliteNoteService implements NoteService {
   constructor(private readonly options: SqliteNoteServiceOptions) {
     this.db = options.db;
     this.tree = options.tree;
+    this.policySlot = preferencesPolicySlot(this.tree, this);
+    this.preferencesPolicy = this.policySlot.facade;
     this.files = options.files;
     this.extract = options.extract;
     this.now = options.now ?? (() => new Date());
@@ -302,11 +310,14 @@ export class SqliteNoteService implements NoteService {
   change(id: string, change: NoteChange, caller: AgentCaller, how: 'apply' | 'propose' | (() => 'apply' | 'propose'), options: { readGranted?: boolean | (() => boolean) } = {}): Promise<ChangeResult> {
     return this.locked(id, async () => {
       const row = this.require(id);
+      const assistant = this.preferencesPolicy.isAssistantSession(caller.sessionId);
+      if (assistant || this.preferencesPolicy.isProtected(id)) this.preferencesPolicy.requireProposal(id, caller);
       this.requireInFolder(row.node_id, { ...caller, folderId: folderOf(this.tree, caller.sessionId) ?? '' }, `note ${row.id}`);
       if (row.agent_writes === 'none') throw new NoteError('refused', NOTE_AGENT_WRITES_OFF_TEXT);
-      if (change.kind === 'edit' && row.observe === 'off' && (typeof options.readGranted === 'function' ? options.readGranted() : options.readGranted) !== true && !this.readAccess.has(accessKey(caller.sessionId, id))) throw new NoteError('refused', NOTE_EDIT_NEEDS_READ_TEXT);
+      if (!assistant && change.kind === 'edit' && row.observe === 'off' && (typeof options.readGranted === 'function' ? options.readGranted() : options.readGranted) !== true && !this.readAccess.has(accessKey(caller.sessionId, id))) throw new NoteError('refused', NOTE_EDIT_NEEDS_READ_TEXT);
       this.requireReadableFile(row);
-      const decision = typeof how === 'function' ? how() : how;
+      const requested = typeof how === 'function' ? how() : how;
+      const decision = assistant ? 'propose' : requested;
       this.checkLimits(row, caller, decision);
       const baseRevision = this.validate(row, change);
       if (decision === 'propose') {
@@ -327,6 +338,14 @@ export class SqliteNoteService implements NoteService {
 
   preview(proposalIds: readonly string[]): NotePreview {
     const proposals = this.pendingOfOneNote(proposalIds);
+    if (this.strict(proposals)) this.preferencesPolicy.requireAcceptance(proposals[0]!.note_id, proposals.map(p => p.session_id));
+    const simulated = this.simulate(proposals);
+    if (!this.strict(proposals)) return simulated;
+    this.requireCompletePreferencesPreview(simulated);
+    return { ...simulated, preferences: true, digest: proposalDigest(proposalIds) };
+  }
+
+  private simulate(proposals: readonly ProposalRow[]): NotePreview {
     const row = this.require(proposals[0]?.note_id ?? '');
     const before = this.textOf(row);
     let text = before;
@@ -340,6 +359,73 @@ export class SqliteNoteService implements NoteService {
       return { proposalId: proposal.id, result };
     });
     return { revision: row.revision, before, after: text, proposals: results };
+  }
+
+  private strict(proposals: readonly ProposalRow[]): boolean {
+    return proposals.some(p => this.preferencesPolicy.isProtected(p.note_id) || this.preferencesPolicy.isAssistantSession(p.session_id));
+  }
+
+  private requireCompletePreferencesPreview(value: NotePreview): void {
+    if (value.proposals.some(p => !p.result.ok) || value.after.length > NOTE_BODY_MAX) throw new NoteError('refused', 'The complete preferences change cannot be applied; refresh the preview');
+  }
+
+  private async acceptPreferences(proposals: readonly ProposalRow[], expectedRevision: number, expected?: { readonly digest?: string | undefined; readonly requestId?: string }): Promise<Note> {
+    const id = proposals[0]!.note_id;
+    const ids = proposals.map(p => p.id);
+    const row = this.require(id);
+    this.preferencesPolicy.requireAcceptance(id, proposals.map(p => p.session_id));
+    this.requireReadableFile(row);
+    const leafBefore = this.tree.get(row.node_id);
+    const check = (): void => {
+      if (this.require(id).revision !== expectedRevision || expected?.digest !== proposalDigest(ids)) throw new NoteError('conflict', 'The preferences preview changed; refresh it');
+      this.pendingOfOneNote(ids);
+      const leaf = this.tree.get(row.node_id);
+      if (leaf?.parentId !== leafBefore?.parentId || leaf?.kind !== 'leaf' || leafBefore?.kind !== 'leaf' || leaf.surfaceId !== leafBefore.surfaceId) throw new NoteError('conflict', 'The preferences location changed');
+      if (expected?.requestId !== undefined) {
+        const pending = this.proposals(id).filter(p => p.requestId === expected.requestId && p.state === 'pending').map(p => p.id);
+        if (!sameProposalIds(ids, pending)) throw new NoteError('conflict', 'The proposal list changed; refresh the complete preview');
+      }
+    };
+    check();
+    const preview = this.simulate(proposals);
+    this.requireCompletePreferencesPreview(preview);
+    const facts = this.factsOf(row.format, preview.after);
+    let stamp: NoteFileStamp | undefined;
+    if (row.storage === 'file') {
+      const written = await this.files.write(row.file_path as string, preview.after, { overwrite: true, expected: stampOf(row) as NoteFileStamp });
+      if (!written.ok) {
+        this.setFileState(row, written.reason === 'conflict' ? 'changed' : written.reason === 'missing' ? 'missing' : 'refused', written.refusal);
+        throw new NoteError('conflict', 'The preferences file changed or cannot be written');
+      }
+      stamp = written.stamp;
+      this.preferencesPolicy.requireIdentity?.(id);
+      check();
+    }
+    const current = this.require(id);
+    const revision = row.revision + 1;
+    const first = proposals[0]!;
+    const heading = facts === undefined ? undefined : titleFromFacts(facts);
+    const title = current.title === row.title && heading !== undefined && this.headingTitle(current) !== heading ? heading : current.title;
+    try {
+      this.transaction(() => {
+        this.ensureRevision(row);
+        this.run('UPDATE notes SET revision = ?, updated_at = ?, title = ? WHERE id = ?', revision, this.stamp(), title, id);
+        if (row.storage === 'inline') this.run('UPDATE notes SET body = ? WHERE id = ?', preview.after, id);
+        if (stamp) this.run('UPDATE notes SET file_sha256 = ?, file_size = ?, file_mtime_ms = ?, file_dev = ?, file_ino = ?, file_state = ?, file_refusal = NULL WHERE id = ?', stamp.sha256, stamp.size, stamp.mtimeMs, stamp.dev ?? null, stamp.ino ?? null, 'ok', id);
+        this.run('UPDATE notes_fts SET title = ?, body = ? WHERE rowid = ?', title, preview.after, row.rowid);
+        this.replaceLinks(id, facts);
+        this.run("INSERT INTO note_revisions (note_id, revision, body, author, session_id, proposal_id, created_at) VALUES (?, ?, ?, 'agent', ?, ?, ?)", id, revision, preview.after, first.session_id, first.id, this.stamp());
+        for (const proposal of proposals) this.run("UPDATE note_proposals SET state = 'accepted', applied_revision = ?, decided_at = ? WHERE id = ?", revision, this.stamp(), proposal.id);
+      });
+    } catch { throw new NoteError('conflict', 'The preferences metadata could not be committed; inspect the note'); }
+    this.chars.set(id, preview.after.length);
+    this.headings.set(id, heading);
+    for (const proposal of proposals) this.pending.get(id)?.delete(proposal.id);
+    if (title !== current.title) this.tree.rename(row.node_id, title, 'external');
+    for (const proposal of proposals) this.emit({ type: 'note.proposal_changed', noteId: id, proposalId: proposal.id, state: 'accepted' });
+    this.emit({ type: 'note.changed', noteId: id, revision, by: 'agent', acceptedBy: 'user' });
+    this.emit({ type: 'note.meta_changed', noteId: id });
+    return this.view(this.require(id));
   }
 
   proposals(noteId: string): NoteProposal[] {
@@ -359,11 +445,12 @@ export class SqliteNoteService implements NoteService {
     });
   }
 
-  async decide(proposalIds: readonly string[], decision: 'accept' | 'reject', expectedRevision: number): Promise<Note> {
+  async decide(proposalIds: readonly string[], decision: 'accept' | 'reject', expectedRevision: number, expected?: { readonly digest?: string | undefined; readonly requestId?: string }): Promise<Note> {
     const noteId = this.pendingOfOneNote(proposalIds)[0]?.note_id ?? '';
     return this.locked(noteId, async () => {
       const proposals = this.pendingOfOneNote(proposalIds);
       const row = this.require(noteId);
+      if (decision === 'accept' && this.strict(proposals)) return this.acceptPreferences(proposals, expectedRevision, expected);
       if (decision === 'accept' && row.revision !== expectedRevision) throw new NoteError('conflict', `the note is at revision ${String(row.revision)}, not ${String(expectedRevision)}; look at the diff again`);
       for (const proposal of proposals) {
         if (decision === 'reject') {
@@ -372,7 +459,7 @@ export class SqliteNoteService implements NoteService {
         }
         const current = this.require(noteId);
         const applied = applyNoteChange(this.textOf(current), this.changeOf(proposal)!, current.revision);
-        if (applied.ok) await this.applyProposal(current, proposal, applied);
+        if (applied.ok) await this.applyProposal(current, proposal, applied, 'user');
         else this.finish(proposal.id, noteId, 'stale');
       }
       this.emit({ type: 'note.meta_changed', noteId });
@@ -936,7 +1023,7 @@ export class SqliteNoteService implements NoteService {
   }
 
   /** Applies an accepted proposal that fits: keeps the text it replaces first, writes the file of a file note, then the revision. Returns the new revision. */
-  private async applyProposal(row: NoteRow, proposal: { id: string; session_id: string }, applied: Extract<RebaseResult, { ok: true }>): Promise<number> {
+  private async applyProposal(row: NoteRow, proposal: { id: string; session_id: string }, applied: Extract<RebaseResult, { ok: true }>, acceptedBy?: 'user'): Promise<number> {
     const facts = this.factsOf(row.format, applied.text);
     this.ensureRevision(row);
     let stamp: NoteFileStamp | undefined;
@@ -952,7 +1039,7 @@ export class SqliteNoteService implements NoteService {
     const changed = this.setText(this.require(row.id), applied.text, facts, stamp);
     this.run("INSERT INTO note_revisions (note_id, revision, body, author, session_id, proposal_id, created_at) VALUES (?, ?, ?, 'agent', ?, ?, ?)", row.id, changed.revision, applied.text, proposal.session_id, proposal.id, this.stamp());
     this.finish(proposal.id, row.id, 'accepted', changed.revision);
-    this.emit({ type: 'note.changed', noteId: row.id, revision: changed.revision, by: 'agent' });
+    this.emit({ type: 'note.changed', noteId: row.id, revision: changed.revision, by: 'agent', ...(acceptedBy === undefined ? {} : { acceptedBy }) });
     return changed.revision;
   }
 
@@ -971,7 +1058,7 @@ export class SqliteNoteService implements NoteService {
 
   private proposalOf(row: ProposalRow): NoteProposal | undefined {
     const change = this.changeOf(row);
-    return change && proposalView(row, change);
+    return change && { ...proposalView(row, change), ...(this.strict([row]) ? { preferences: true as const } : {}) };
   }
 
   private pendingOfOneNote(proposalIds: readonly string[]): ProposalRow[] {

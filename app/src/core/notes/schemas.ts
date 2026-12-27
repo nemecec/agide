@@ -7,7 +7,7 @@ import { NOTE_AGENT_TEXT_MAX, NOTE_BODY_MAX, NOTE_READ_DEFAULT_CHARS, NOTE_READ_
  */
 
 const id = z.string().min(1).max(64);
-const noteId = id.describe('Id of a note, as returned by note_list or note_create');
+const noteId = id.describe('Id of a note, as returned by note_list, note_create or assistant_preferences');
 const folderId = id.describe('Id of a folder, as returned by ui_list_tree');
 const revision = z.number().int().min(1);
 const format = z.enum(['markdown', 'text']);
@@ -71,7 +71,7 @@ export const noteBacklinksInput = z
 export const noteSaveInput = z.object({ noteId, text: z.string().max(NOTE_BODY_MAX), expectedRevision: revision }).strict();
 
 export const noteDecideProposalInput = z
-  .object({ proposalIds: z.array(id).min(1).max(20), decision: z.enum(['accept', 'reject']), expectedRevision: revision })
+  .object({ proposalIds: z.array(id).min(1).max(20), decision: z.enum(['accept', 'reject']), expectedRevision: revision, expectedDigest: z.string().min(1).max(128).optional() })
   .strict();
 
 export const noteIdInput = z.object({ noteId }).strict();

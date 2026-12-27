@@ -39,6 +39,7 @@ describe('the commands of the assistant', () => {
       'assistant_disable',
       'assistant_enable',
       'assistant_preferences_confirm',
+      'assistant_preferences_make',
       'assistant_restart_fresh',
       'assistant_settings_get',
       'assistant_settings_set',
@@ -75,7 +76,7 @@ function readsRig() {
   const facts = vi.fn(async (_ids: readonly string[]) => ({} as ProjectionFacts));
   const context = vi.fn(async (): Promise<{ current?: string; secondary?: string }> => ({}));
   const projection = { nodeView: vi.fn((node: { id: string }) => ({ id: node.id }) as import('./types').AssistantNode), inboxSummary: vi.fn(() => ({ open: [], appItems: [], otherItems: [] })) };
-  const lifecycle = { view: vi.fn(() => ({ state: {} })), enable: vi.fn(async () => 'enabled'), disable: vi.fn(async () => 'disabled'), restart: vi.fn(async () => ({ leafId: 'new' })), settings: vi.fn(() => ({ model: 'sonnet' })), setSettings: vi.fn((value) => value) };
+  const lifecycle = { preferencesNoteId: vi.fn(() => 'preferences'), makePreferences: vi.fn(async () => 'recovered'), view: vi.fn(() => ({ state: {} })), enable: vi.fn(async () => 'enabled'), disable: vi.fn(async () => 'disabled'), restart: vi.fn(async () => ({ leafId: 'new' })), settings: vi.fn(() => ({ model: 'sonnet' })), setSettings: vi.fn((value) => value) };
   const preferences = { answer: vi.fn(() => ({ text: 'trusted' })), confirm: vi.fn(() => true) };
   const events = { read: vi.fn(() => ({ facts: [], truncated: false })), digest: vi.fn(() => ({ folders: [], truncated: false, sessions: {}, openItems: {}, pendingProposals: { cleanup: 0, rule: 0, suggestion: 0 } })), today: vi.fn(() => ({ costUsd: 0, incomplete: false, wakes: 0 })), wakeTurn: vi.fn(() => false) };
   const actions = { launch: vi.fn(async () => ({ status: 'failed' as const, code: 'not_approved' as const, message: 'Not approved' })), organise: vi.fn(() => ({ status: 'done' as const, results: [] })), ask: vi.fn(async () => ({ sent: true as const })), focus: vi.fn(), audit: { list: vi.fn(() => []), undo: vi.fn(() => ({ status: 'undone' as const })) } };
@@ -140,6 +141,8 @@ describe('assistant read handlers', () => {
       expect(await r.commands.invoke('assistant_disable', { remove: true }, ui), 'disable answer').toEqual({ ok: true, value: 'disabled' });
       expect(r.lifecycle.disable, 'remove option').toHaveBeenCalledWith(true);
       expect(await r.commands.invoke('assistant_restart_fresh', {}, ui), 'restart answer').toMatchObject({ value: { leafId: 'new' } });
+      expect(await r.commands.invoke('assistant_preferences_make', {}, ui), 'recovery answer').toMatchObject({ value: 'recovered' });
+      expect(r.lifecycle.makePreferences, 'recovery command invokes lifecycle').toHaveBeenCalledOnce();
       expect(await r.commands.invoke('assistant_preferences_confirm', { revision: 1 }, ui), 'missing note').toMatchObject({ value: { confirmed: false } });
       expect(await r.commands.invoke('assistant_settings_get', {}, ui), 'settings answer').toMatchObject({ value: { model: 'sonnet' } });
       const settings = { model: 'opus', dailyUsd: 3, readers: { model: 'haiku', dailyUsd: 1 }, wake: { facts: [], minutes: 15, perDay: 24 } };

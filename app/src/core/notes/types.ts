@@ -98,6 +98,7 @@ export type RebaseResult =
 export type ProposalState = 'pending' | 'accepted' | 'rejected' | 'withdrawn' | 'stale';
 
 export interface NoteProposal {
+  readonly preferences?: true;
   readonly id: string;
   readonly noteId: string;
   readonly change: NoteChange;
@@ -112,6 +113,8 @@ export interface NoteProposal {
 }
 
 export interface NotePreview {
+  readonly preferences?: true;
+  readonly digest?: string;
   /** The revision of the current text; `decide` takes it as `expectedRevision`. */
   readonly revision: number;
   readonly before: string;
@@ -245,7 +248,19 @@ export interface RestoredNote {
   readonly placement: 'stored' | 'ancestor' | 'top';
 }
 
+export interface PreferencesNotePolicy {
+  /** Rechecks target identity after an accepted write starts, independently of session exit. */
+  requireIdentity?(noteId: string): void;
+  isAssistantSession(sessionId: string): boolean;
+  isCurrentSession?(sessionId: string): boolean | undefined;
+  isProtected(noteId: string): boolean;
+  requireProposal(noteId: string, caller: AgentCaller): void;
+  requireAcceptance(noteId: string, sessionIds: readonly string[]): void;
+}
+
 export interface NoteService {
+  readonly preferencesPolicy: PreferencesNotePolicy;
+  setPreferencesPolicy(policy: PreferencesNotePolicy): () => void;
   /** A UI caller or an agent in the folder; the note starts inline. Agent callers are limited per session. */
   create(input: CreateNoteInput, caller: NoteCaller, sealed?: SealedTree): Note;
   get(id: string): Note | undefined;
@@ -277,10 +292,11 @@ export interface NoteService {
   /**
    * Accepts or rejects pending proposals of one note (the user in the merge view, or the access broker after the user's
    * decision). `expectedRevision` checks acceptance against the diff revision; rejection is independent of the text revision.
-   * Accepting applies the proposals in order, each rebased onto the text before it; one that does not apply ends `stale`
-   * alone. The text the first accepted proposal replaces is kept as a revision first.
+   * Ordinary acceptance applies proposals in order, each rebased onto the text before it; one that does not apply ends `stale`
+   * alone. Preferences require the displayed ids digest and revision, preflight the complete selection and commit one revision.
+   * The text the first accepted proposal replaces is kept as a revision first.
    */
-  decide(proposalIds: readonly string[], decision: 'accept' | 'reject', expectedRevision: number): Promise<Note>;
+  decide(proposalIds: readonly string[], decision: 'accept' | 'reject', expectedRevision: number, expected?: { readonly digest?: string | undefined; readonly requestId?: string }): Promise<Note>;
   /** Rejects the request's pending proposals inside the note queue, skipping decided proposals; a note that is gone has none. */
   rejectRequest(noteId: string, requestId: string): Promise<void>;
   /**
@@ -331,7 +347,7 @@ export interface NoteService {
 }
 
 export type NoteEvent =
-  | { readonly type: 'note.changed'; readonly noteId: string; readonly revision: number; readonly by: 'user' | 'agent' | 'disk' }
+  | { readonly type: 'note.changed'; readonly noteId: string; readonly revision: number; readonly by: 'user' | 'agent' | 'disk'; readonly acceptedBy?: 'user' }
   | { readonly type: 'note.observe_changed'; readonly noteId: string; readonly mode: NoteObserve }
   | { readonly type: 'note.meta_changed'; readonly noteId: string }
   | { readonly type: 'note.proposal_changed'; readonly noteId: string; readonly proposalId: string; readonly state: ProposalState }

@@ -314,6 +314,15 @@ export function describeNoteServiceContract(name: string, create: () => NoteHarn
     });
 
     describe('agent changes', () => {
+      it.each(['apply', 'review', 'none'] as const)('marks explicit acceptance separately from the author in %s mode', async mode => {
+        const note = make('text');
+        const proposal = await propose(note, append('more'));
+        h.service.setAgentWrites(note.id, mode);
+        await h.service.decide([proposal.proposalId], 'accept', note.revision);
+        expect(events.filter(event => event.type === 'note.changed'), 'explicit user acceptance has its own marker').toEqual([{ type: 'note.changed', noteId: note.id, revision: 2, by: 'agent', acceptedBy: 'user' }]);
+        expect(h.service.revisions(note.id)[0]?.author, 'acceptance keeps the proposing agent as author').toEqual({ kind: 'agent', sessionId: 's1' });
+      });
+
       it('applies an append at once under apply, with a newline between, as a revision by the agent and a proposal that is accepted', async () => {
         const note = make('first line');
         h.service.setAgentWrites(note.id, 'apply');

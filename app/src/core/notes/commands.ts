@@ -50,14 +50,16 @@ export const NOTE_COMMANDS = {
   },
   note_append: {
     title: 'Append to a note',
-    description: `Append text to the end of a note. By default the user decides on the change: it becomes a proposal and an access request with a diff. ${ASKS} Returns { status: "applied", revision, proposalId } when it was applied. A note whose agent changes are off is refused. ${AGENT_FOLDER}`,
+    description: `Append text to the end of a note. The personal assistant uses only the noteId from assistant_preferences; each change needs user review, once only, independent of settings or grants. By default the user decides on the change: it becomes a proposal and an access request with a diff. ${ASKS} Returns { status: "applied", revision, proposalId } when it was applied. A note whose agent changes are off is refused. ${AGENT_FOLDER}`,
+    toolSets: ['default', 'worker', 'assistant'],
     input: noteAppendInput,
     ui: false,
     mcp: true,
   },
   note_edit: {
     title: 'Edit a note',
-    description: `Replace text in a note. baseRevision is the revision you read, and each oldText must occur exactly once in that text; no two changes may overlap. If the note changed since, the edit applies only when each oldText is still unique in the new text, else it is refused and you read the note again. You must have read the note (note_read). The user decides on the change as for note_append. ${ASKS} Returns { status: "applied", revision, proposalId, rebased } when it was applied. ${AGENT_FOLDER}`,
+    description: `Replace text in a note. baseRevision is the revision you read, and each oldText must occur exactly once in that text; no two changes may overlap. If the note changed since, the edit applies only when each oldText is still unique in the new text, else it is refused and you read the note again. Read the note with note_read first. The personal assistant instead uses assistant_preferences and may propose only on its returned noteId; the user reviews every change. Assistant changes are once-only and do not apply through settings or grants. The user decides on the change as for note_append. ${ASKS} Returns { status: "applied", revision, proposalId, rebased } when it was applied. ${AGENT_FOLDER}`,
+    toolSets: ['default', 'worker', 'assistant'],
     input: noteEditInput,
     ui: false,
     mcp: true,

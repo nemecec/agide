@@ -9,6 +9,10 @@ const shownPaths = (paths: readonly string[]): string => paths.map((path) => pla
 export function blockedText(blocked: AssistantBlocked): string {
   const paths = shownPaths(blocked.paths ?? []);
   switch (blocked.reason) {
+    case 'preferences_missing': return 'The recorded preferences note is missing.';
+    case 'preferences_moved': return 'The preferences note is outside its recorded Assistant folder.';
+    case 'preferences_leaf': return 'The preferences note has a missing or mismatched leaf.';
+    case 'preferences_setup': return 'The preferences setup needs recovery. Try again, or make a new preferences note.';
     case 'hook_transport': return "The assistant needs the app's hook connection, which this profile's hook or isolation settings do not give it";
     case 'directory_files': return `The assistant's folder on disk holds files the app did not make: ${paths}. Move them away, then try again.`;
     case 'directory_writable': return `Agents may write to the assistant's folder on disk, or could before: ${paths}.` + (blocked.command === undefined ? '' : ` After checking that no agent wrote in ${paths}, quit the app, run: ${plainText(blocked.command)}, then start the app again.`);

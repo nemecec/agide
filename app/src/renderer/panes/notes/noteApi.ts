@@ -53,8 +53,8 @@ export async function previewProposals(proposalIds: readonly string[]): Promise<
   return typeof preview?.before === 'string' && typeof preview.after === 'string' ? { ok: true, value: preview } : malformed('the preview');
 }
 
-export async function decideProposals(proposalIds: readonly string[], decision: 'accept' | 'reject', expectedRevision: number): Promise<Outcome<unknown>> {
-  return callCommand('note_decide_proposal', { proposalIds, decision, expectedRevision });
+export async function decideProposals(proposalIds: readonly string[], decision: 'accept' | 'reject', expectedRevision: number, expectedDigest?: string): Promise<Outcome<unknown>> {
+  return callCommand('note_decide_proposal', { proposalIds, decision, expectedRevision, ...(expectedDigest === undefined ? {} : { expectedDigest }) });
 }
 
 export async function listRevisions(noteId: string): Promise<Outcome<RevisionInfo[]>> {
