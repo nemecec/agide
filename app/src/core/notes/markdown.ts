@@ -104,8 +104,11 @@ function atxHeading(line: string): { readonly depth: number; readonly text: stri
   return { depth: hashes, text: line.slice(index, end).trim() };
 }
 
-/** The line with every code span replaced by spaces: a run of backticks opens a span that the next run of the same length closes. */
-function blankCodeSpans(line: string): string {
+/**
+ * The line with every code span replaced by spaces: a run of backticks opens a span that the next run of the same length
+ * closes. A backslash before a run takes its first backtick out of an opening; inside a span it is a character like any other.
+ */
+export function blankCodeSpans(line: string): string {
   const runs: { start: number; length: number }[] = [];
   for (let index = 0; index < line.length; ) {
     if (line[index] !== '`') {
@@ -126,8 +129,12 @@ function blankCodeSpans(line: string): string {
   const cursor = new Map<number, number>();
   const spans: { from: number; to: number }[] = [];
   for (let order = 0; order < runs.length; order += 1) {
-    const run = runs[order] as { start: number; length: number };
-    const same = byLength.get(run.length) as number[];
+    const { start, length } = runs[order] as { start: number; length: number };
+    let backslashes = 0;
+    while (line[start - 1 - backslashes] === '\\') backslashes += 1;
+    const escaped = backslashes % 2;
+    const run = { start: start + escaped, length: length - escaped };
+    const same = byLength.get(run.length) ?? [];
     let at = cursor.get(run.length) ?? 0;
     while (at < same.length && (same[at] as number) <= order) at += 1;
     cursor.set(run.length, at);

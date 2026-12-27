@@ -12,6 +12,7 @@ import type { InboxService } from '../inbox/types';
 import type { NodeId, TreeService } from '../tree/types';
 import { isAccessResult, readResult, targetOf, type AppliedResult, type McpCaller, type NoteAccess, type NoteLog, type ReadResult } from './noteAccess';
 import type { NoteCommandHandlers } from './commands';
+import { blankCodeSpans } from './markdown';
 import { NoteError, type AgentCaller, type Note, type NoteCaller, type NoteChange, type NoteService } from './types';
 
 /** The dialogs and Finder that the commands of file notes use; `Desktop` of the main process has these methods. */
@@ -292,8 +293,9 @@ export function createNoteHandlers(deps: NoteHandlerDeps): NoteCommandHandlers {
         if (!made.ok) throw new CommandError(made.error.code, made.error.message);
         const taskId = (made.value as { id: string }).id;
         const rest = label.slice(title.length);
-        // A code span or a tag that starts in the title and ends in the rest would take the end of the link into itself.
-        const special = rest === '' ? /[[\]\\]/gu : /[[\]\\`<]/gu;
+        // A code span or a tag that starts in the title and ends in the rest, or on the next line of the item, would take the end of the link into itself.
+        const open = rest !== '' || /`|<[a-z/!?][^>]*$/iu.test(blankCodeSpans(title));
+        const special = open ? /[[\]\\`<]/gu : /[[\]\\]/gu;
         parts[(input.line - 1) * 2] = `${prefix}[${title.replace(special, '\\$&')}](agide:task/${taskId})${rest}`;
         const saved = await notes.save(note.id, parts.join(''), input.expectedRevision);
         if (saved.status === 'conflict') throw new CommandError('refused', `the note changed while the task ${taskId} was made; the line is not linked; look at the note again`);

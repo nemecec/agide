@@ -18,7 +18,7 @@ import { SqliteTreeService } from '../tree/SqliteTreeService';
 import { registerNoteCommands } from './commands';
 import { createNoteHandlers, suggestedFileName, type NoteDialogs } from './createNoteHandlers';
 import { InMemoryNoteFiles } from './InMemoryNoteFiles';
-import { extractMdastFacts } from './mdastFacts';
+import { extractMdastFacts, extractNoteFacts, MDAST_MAX_CHARS } from './mdastFacts';
 import { registerNoteAccess, type NoteAccess } from './noteAccess';
 import { SqliteNoteService } from './SqliteNoteService';
 import { DEFAULT_NOTES_SETTINGS, type NotesSettings } from './settings';
@@ -750,10 +750,28 @@ describe('the commands of the user', () => {
     expect(textOf(note.id).endsWith(`](agide:task/task-1)${inner.slice(10)} b\n`), 'the rest of the line follows the link').toBe(true);
   });
 
+  it.each([
+    ['a code span', 'run `pnpm', '  install` first'],
+    ['a tag', 'see <span title="one', '  two"> first'],
+  ])('links a line in which %s goes on to the next line of the item', async (_what, first, second) => {
+    const note = make(`- [ ] ${first}\n${second}\n`);
+    await value('note_make_task', { noteId: note.id, line: 1, expectedRevision: 1 });
+    expect(extractMdastFacts(textOf(note.id)).links, 'the line is a task line').toMatchObject([{ targetKind: 'task', target: 'task-1', line: 1, taskLine: true }]);
+  });
+
+  it('links a long line in which the title ends inside a code span, behind the part of a long note that mdast reads', async () => {
+    const note = make(`${'word\n'.repeat(MDAST_MAX_CHARS / 5)}- [ ] ${'a'.repeat(189)} \`pnpm install --frozen-lockfile\` b\n`);
+    await value('note_make_task', { noteId: note.id, line: MDAST_MAX_CHARS / 5 + 1, expectedRevision: 1 });
+    expect(extractNoteFacts(textOf(note.id)).links, 'the line is a task line').toMatchObject([{ targetKind: 'task', target: 'task-1', taskLine: true }]);
+  });
+
   it('keeps the code formatting in the title of a short line', async () => {
     const note = make('- [ ] run `ls <dir>` first\n');
     await value('note_make_task', { noteId: note.id, line: 1, expectedRevision: 1 });
     expect(textOf(note.id), 'the whole line is the title').toBe('- [ ] [run `ls <dir>` first](agide:task/task-1)\n');
+    const compared = make('- [ ] run `ls` when a < b\n');
+    await value('note_make_task', { noteId: compared.id, line: 1, expectedRevision: 1 });
+    expect(textOf(compared.id), 'a comparison opens no tag').toBe('- [ ] [run `ls` when a < b](agide:task/task-1)\n');
   });
 
   it('captures an inbox item as a note in its folder with the text quoted and a link to the item', async () => {
