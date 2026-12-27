@@ -15,6 +15,7 @@ interface Snapshot {
 let snapshot: Snapshot = { status: undefined, github: undefined };
 let stopEvents: (() => void) | undefined;
 let started = false;
+let statusTicket = 0;
 const listeners = new Set<() => void>();
 
 const publish = (next: Partial<Snapshot>): void => {
@@ -24,14 +25,18 @@ const publish = (next: Partial<Snapshot>): void => {
 
 /** Reads the status from the main process and keeps it. Views call it after an action that the status events do not announce. */
 export async function refreshSetup(): Promise<SetupStatus | undefined> {
+  const ticket = ++statusTicket;
   const result = await api().invoke<SetupStatus>('setup_status', {});
   if (!result.ok) return undefined;
-  publish({ status: result.value });
+  if (ticket === statusTicket) publish({ status: result.value });
   return result.value;
 }
 
 /** Takes a status that a command answered, such as the result of a check. */
-export const applySetupStatus = (status: SetupStatus): void => publish({ status });
+export const applySetupStatus = (status: SetupStatus): void => {
+  statusTicket += 1;
+  publish({ status });
+};
 
 /** Takes the progress of the GitHub sign-in that `setup_github_login_start` answered. */
 export const applyGithubProgress = (github: GithubLoginProgress): void => publish({ github });
@@ -44,7 +49,7 @@ export function startSetup(): void {
   if (started) return;
   started = true;
   stopEvents = api().subscribe((event) => {
-    if (event.type === 'setup.changed') publish({ status: event.status });
+    if (event.type === 'setup.changed') applySetupStatus(event.status);
     else if (event.type === 'setup.github_login') {
       const { type: _type, ...progress } = event;
       publish({ github: progress });
@@ -55,6 +60,7 @@ export function startSetup(): void {
 
 /** Forgets everything and stops listening: for tests, which install a new fake API each time. */
 export function resetSetupStore(): void {
+  statusTicket += 1;
   stopEvents?.();
   stopEvents = undefined;
   started = false;

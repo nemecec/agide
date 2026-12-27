@@ -324,3 +324,23 @@ describe('the apply', () => {
     expect(document.querySelector('form'), 'no form').toBeNull();
   });
 });
+
+it.each(['radio', 'path'] as const)('discards a pending preview when the source changes through %s', async (change) => {
+  let resolve!: (value: CopyPreview) => void;
+  const promise = new Promise<CopyPreview>((release) => { resolve = release; });
+  await mount({ setup_copy_preview: () => promise });
+  await preview();
+  if (change === 'radio') await click(document.querySelectorAll<HTMLElement>('[data-testid="setup-copy-source"]')[1]!);
+  else await setValue(document.querySelector<HTMLInputElement>('input.ui-input')!, '/another/claude');
+  await act(async () => {
+    resolve(previewOf());
+    await promise;
+  });
+  expect(byTestId('setup-copy-preview')).toBeNull();
+  expect(calls(fake, 'setup_copy_apply')).toEqual([]);
+  const source = change === 'radio' ? '/p/work/claude' : '/another/claude';
+  fake.respond('setup_copy_preview', previewOf({ source }));
+  await preview();
+  await click(byTestId('setup-copy-apply')!);
+  expect(calls(fake, 'setup_copy_apply')).toEqual([expect.objectContaining({ source })]);
+});

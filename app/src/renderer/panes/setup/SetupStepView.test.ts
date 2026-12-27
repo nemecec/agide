@@ -206,6 +206,19 @@ describe('the login step', () => {
     expect(byTestId('setup-login-running'), 'a session at the top level is not the login terminal').toBeNull();
   });
 
+  it.each([
+    ['closed', { type: 'session.closed', sessionId: 's1' }, 'idle', false],
+    ['exited', { type: 'session.status_changed', session: { id: 's1', status: 'exited' } }, 'idle', false],
+    ['started', { type: 'session.status_changed', session: { id: 's1', status: 'idle' } }, 'exited', true],
+  ] as const)('keeps what an event said about a login session that has %s when the list comes later', async (_name, event, listed, runs) => {
+    const nodes = [{ kind: 'leaf', id: 'leaf-session', parentId: 'folder-setup', title: 'Claude login', order: 1, surfaceType: 'claude-session', surfaceId: 's1' }];
+    let answer!: (list: unknown) => void;
+    await mount('login', setupStatus(), { ui_list_tree: { nodes }, session_list: () => new Promise((resolve) => { answer = resolve; }), layout_get: layoutWith(true) });
+    await act(async () => fake.emit(event as unknown as Parameters<FakeApi['emit']>[0]));
+    await act(async () => answer([{ id: 's1', status: listed }]));
+    expect(byTestId('setup-login-running') !== null).toBe(runs);
+  });
+
   it('shows the permission mode note while the step is open and when it is done', async () => {
     await mount('login', setupStatus());
     expect(byTestId('setup-permission-note')?.textContent, 'open').toContain('New sessions start in auto mode unless you choose another');

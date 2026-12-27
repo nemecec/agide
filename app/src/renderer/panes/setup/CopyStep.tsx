@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CopyListing, CopyPreview, CopyResult, StepStatus } from '../../../core/setup/types';
 import { api } from '../../api';
 import { Button } from '../../ui/Button';
@@ -27,6 +27,7 @@ export function CopyStep({ step }: { readonly step: StepStatus }) {
   const [result, setResult] = useState<CopyResult | undefined>(undefined);
   const [busy, setBusy] = useState<'preview' | 'apply' | undefined>(undefined);
   const [problem, setProblem] = useState<string | undefined>(undefined);
+  const previewTicket = useRef(0);
 
   useEffect(() => {
     let live = true;
@@ -49,6 +50,7 @@ export function CopyStep({ step }: { readonly step: StepStatus }) {
 
   const source = selected === OTHER ? other.trim() : selected;
   const select = (value: string): void => {
+    previewTicket.current += 1;
     setSelected(value);
     setPreview(undefined);
     setProblem(undefined);
@@ -57,10 +59,12 @@ export function CopyStep({ step }: { readonly step: StepStatus }) {
   const showPreview = async (event?: { preventDefault(): void }): Promise<void> => {
     event?.preventDefault();
     if (source === '' || busy !== undefined) return;
+    const ticket = ++previewTicket.current;
     setBusy('preview');
     setProblem(undefined);
     const answer = await api().invoke<CopyPreview>('setup_copy_preview', { source });
     setBusy(undefined);
+    if (ticket !== previewTicket.current) return;
     if (!answer.ok) {
       setPreview(undefined);
       return setProblem(answer.error.message);
@@ -108,7 +112,10 @@ export function CopyStep({ step }: { readonly step: StepStatus }) {
             onChange={(event) => {
               setOther(event.target.value);
               if (selected !== OTHER) select(OTHER);
-              else setPreview(undefined);
+              else {
+                previewTicket.current += 1;
+                setPreview(undefined);
+              }
             }}
           />
         </fieldset>

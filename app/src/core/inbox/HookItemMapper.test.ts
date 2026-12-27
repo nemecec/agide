@@ -518,3 +518,14 @@ it.each(['top', 'missing'])('posts new hook items without a folder for a %s leaf
   expect(open()[0]?.folderId).toBeNull();
   expect(inbox.list({ folderId })).toEqual([]);
 });
+
+it('posts a subagent completion once and only for the session that saw its start', () => {
+  const info = { id: SID, folderId, launchPath: 'stream-json' } as SessionInfo;
+  mapper = new HookItemMapper({ inbox, tree, sessions: { get: () => info }, now: () => new Date(time), isInView: () => false, notifyNow: () => undefined });
+  mapper.handle(SID, 'SubagentStart', { agent_id: 'worker' });
+  mapper.handle('another-session', 'SubagentStop', { agent_id: 'worker' });
+  expect(open()).toEqual([]);
+  mapper.handle(SID, 'SubagentStop', { agent_id: 'worker', last_assistant_message: 'Finished.' });
+  mapper.handle(SID, 'SubagentStop', { agent_id: 'worker', last_assistant_message: 'Repeated.' });
+  expect(open().map((item) => [item.sessionId, item.message, item.occurrences])).toEqual([[SID, 'Finished.', 1]]);
+});

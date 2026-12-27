@@ -6,6 +6,12 @@ import { renderHook } from '../../testing/render';
 import { applyGithubProgress, applySetupStatus, refreshSetup, resetSetupStore, startSetup, useGithubProgress, useSetupStatus } from './setupStore';
 import { setupStatus } from './setupFake.setup';
 
+function pendingStatus() {
+  let resolve!: (status: ReturnType<typeof setupStatus>) => void;
+  const promise = new Promise<ReturnType<typeof setupStatus>>((release) => { resolve = release; });
+  return { promise, resolve };
+}
+
 beforeEach(() => resetSetupStore());
 afterEach(() => {
   resetSetupStore();
@@ -59,4 +65,55 @@ describe('setup store', () => {
     await status.unmount();
     await github.unmount();
   });
+});
+
+describe('setup status response order', () => {
+  it.each(['event', 'command'] as const)('keeps a newer %s status when an earlier read finishes', async (source) => {
+    const pending = pendingStatus();
+    const fake = installFakeApi({ setup_status: () => pending.promise });
+    const hook = await renderHook(useSetupStatus);
+    const latest = setupStatus({ git: { state: 'done' } });
+    await act(async () => {
+      if (source === 'event') fake.emit({ type: 'setup.changed', status: latest });
+      else applySetupStatus(latest);
+      pending.resolve(setupStatus());
+      await pending.promise;
+    });
+    expect(hook.current()).toEqual(latest);
+    await hook.unmount();
+  });
+
+  it('keeps the result of the latest refresh when reads finish in reverse order', async () => {
+    const fake = installFakeApi({ setup_status: setupStatus() });
+    const hook = await renderHook(useSetupStatus);
+    const earlier = pendingStatus();
+    const later = pendingStatus();
+    fake.respond('setup_status', () => earlier.promise);
+    const first = refreshSetup();
+    fake.respond('setup_status', () => later.promise);
+    const second = refreshSetup();
+    const latest = setupStatus({ git: { state: 'done' } });
+    await act(async () => {
+      later.resolve(latest);
+      await second;
+      earlier.resolve(setupStatus());
+      await first;
+    });
+    expect(hook.current()).toEqual(latest);
+    await hook.unmount();
+  });
+});
+
+it('keeps a pending status read when only GitHub progress changes', async () => {
+  const pending = pendingStatus();
+  const fake = installFakeApi({ setup_status: () => pending.promise });
+  const hook = await renderHook(useSetupStatus);
+  const latest = setupStatus({ git: { state: 'done' } });
+  await act(async () => {
+    fake.emit({ type: 'setup.github_login', state: 'cancelled' });
+    pending.resolve(latest);
+    await pending.promise;
+  });
+  expect(hook.current()).toEqual(latest);
+  await hook.unmount();
 });

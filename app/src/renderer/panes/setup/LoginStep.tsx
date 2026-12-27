@@ -11,22 +11,32 @@ import type { LayoutViewState } from '../../layout/useLayoutState';
 import { newestLiveSession, PERMISSION_MODE_NOTE } from './setupModel';
 import { refreshSetup } from './setupStore';
 
-/** The statuses of all sessions: listed once, then kept current by status events. A closed session has none. */
+/**
+ * The statuses of all sessions: listed once, then kept current by status events. A closed session has none. An event that comes
+ * before the list is newer than the list.
+ */
 function useSessionStatuses(): ReadonlyMap<string, SessionStatus> {
   const [statuses, setStatuses] = useState<ReadonlyMap<string, SessionStatus>>(new Map());
   useEffect(() => {
     let live = true;
+    const closed = new Set<string>();
     void api()
       .invoke<SessionInfo[]>('session_list', {})
-      .then((result) => live && result.ok && setStatuses(new Map(result.value.map((session) => [session.id, session.status]))));
+      .then((result) => {
+        if (!live || !result.ok) return;
+        const listed = result.value.filter((session) => !closed.has(session.id)).map((session) => [session.id, session.status] as const);
+        setStatuses((current) => new Map([...listed, ...current]));
+      });
     const stop = api().subscribe((event) => {
       if (event.type === 'session.status_changed') setStatuses((current) => new Map(current).set(event.session.id, event.session.status));
-      else if (event.type === 'session.closed')
+      else if (event.type === 'session.closed') {
+        closed.add(event.sessionId);
         setStatuses((current) => {
           const next = new Map(current);
           next.delete(event.sessionId);
           return next;
         });
+      }
     });
     return () => {
       live = false;

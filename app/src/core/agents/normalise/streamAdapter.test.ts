@@ -177,3 +177,22 @@ it.each([{ utilization: -0.01, resetsAt: 1794913800 }, { utilization: 1e308, res
   const facts = new StreamNormaliser(S).message({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: bad, seven_day: { utilization: 0.19, resetsAt: 1795208400 } } } }, T);
   expect(facts, 'valid sibling survives without invalid percentage or date').toEqual([{ kind: 'plan', at: T, window: 'seven_day', usedPercentage: 19, resetsAt: new Date(1795208400 * 1000).toISOString(), source: 'rate-limit-event' }]);
 });
+
+it('ignores a repeated control response after consuming its request', () => {
+  const n = new StreamNormaliser(S);
+  n.message(started, T);
+  n.message(canUseTool('request', 'a1'), T);
+  expect(n.controlResponse('request', 'deny', T)).toHaveLength(1);
+  expect(n.controlResponse('request', 'allow', T)).toEqual([]);
+  expect(n.message(notification('completed'), T)[0]).toMatchObject({ outcome: 'denied' });
+});
+
+it('adds earlier process cost to each cumulative result after resume', () => {
+  const n = new StreamNormaliser(S, 1.25);
+  expect(n.message({ type: 'result', total_cost_usd: 0.5 }, T)).toEqual([
+    { kind: 'session-cost', sessionId: S, at: T, costUsd: 1.75, basis: 'result' },
+  ]);
+  expect(n.message({ type: 'result', total_cost_usd: 0.75 }, T)).toEqual([
+    { kind: 'session-cost', sessionId: S, at: T, costUsd: 2, basis: 'result' },
+  ]);
+});
