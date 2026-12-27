@@ -1,4 +1,4 @@
-import { appendFileSync, mkdtempSync, realpathSync, renameSync, utimesSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, utimesSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -277,4 +277,23 @@ it('retains a PR link after replacement and reconciles it with a later create ca
   appendFileSync(path, createPr);
   await run();
   expect(store.labelsOf('s')).toMatchObject([{ refKey: pr, relation: 'created', addedBy: 'pr_link' }]);
+});
+
+
+it('keeps a scan inside its supplied folder and preserves labels on an outside path', async () => {
+  const anchor = join(dir, 'allowed');
+  const sibling = join(dir, 'allowed-sibling');
+  mkdirSync(anchor);
+  mkdirSync(sibling);
+  const inside = join(anchor, 'session.jsonl');
+  const outside = join(sibling, 'session.jsonl');
+  writeFileSync(inside, user(ticket));
+  writeFileSync(outside, user(pr));
+  expect(await run({ path: inside, anchor }), 'the session transcript inside the folder is indexed').toEqual({ status: 'ok' });
+  const checkpoint = store.offsetOf('s');
+  expect(await run({ path: outside, anchor }), 'a shared path prefix is not containment').toEqual({ status: 'unreadable' });
+  symlinkSync(sibling, join(anchor, 'alias'));
+  expect(await run({ path: join(anchor, 'alias', 'session.jsonl'), anchor }), 'a directory link cannot import outside text').toEqual({ status: 'linked' });
+  expect(store.labelsOf('s').map(row => row.refKey), 'outside text supplies no references or user evidence').toEqual([ticket]);
+  expect(store.offsetOf('s'), 'a refused scan preserves the accepted checkpoint').toEqual(checkpoint);
 });

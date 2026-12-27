@@ -27,6 +27,7 @@ class FakeDirectoryWatcher implements DirectoryWatcher {
 }
 
 interface Rig {
+  readonly fs: InMemoryMountFs;
   readonly harness: FileHarness;
   readonly watcher: FakeDirectoryWatcher;
   readonly worktrees: InMemoryWorktreeFacts;
@@ -90,7 +91,7 @@ function rig(edits: UserEditStore, prepare: (swarmId: string) => void = () => un
     removeWorktree: (root) => fs.remove(dirOf(root)),
     close: () => mounts.dispose(),
   };
-  return { harness, watcher, worktrees, dirOf };
+  return { fs, harness, watcher, worktrees, dirOf };
 }
 
 describeFileServiceContract('NodeFileService with edits in memory', () => rig(new InMemoryUserEdits()).harness);
@@ -186,6 +187,45 @@ describe('NodeFileService beyond the contract', () => {
     expect({ writable: big.writable, reason: big.readOnlyReason }, 'a cut text is not editable').toEqual({ writable: false, reason: 'too_large_to_edit' });
     const small = await current.harness.service.read(mounted, 'small.txt');
     expect({ writable: small.writable, reason: small.readOnlyReason }, 'a whole text is').toEqual({ writable: true, reason: undefined });
+  });
+
+  it('keeps a competing write made after the initial read and reports a conflict without recording an edit', async () => {
+    const opened = await current.harness.service.read(root, 'src/a.ts');
+    const original = current.fs.writeText.bind(current.fs);
+    vi.spyOn(current.fs, 'writeText').mockImplementationOnce((...args) => {
+      current.harness.changeOnDisk(root, 'src/a.ts', 'another writer\n');
+      return original(...args);
+    });
+    const result = await current.harness.service.write(root, 'src/a.ts', 'mine\n', opened.sha256);
+    const actual = await current.harness.service.read(root, 'src/a.ts');
+    expect(result, 'the checked write reports the competing version').toEqual({ status: 'conflict', current: { sha256: actual.sha256, mtimeMs: actual.mtimeMs } });
+    expect(actual.text, 'the competing writer keeps its text').toBe('another writer\n');
+    expect(edits.list('sw1', 'worker'), 'a conflict records no user edit').toEqual([]);
+    expect(events.filter(event => event.type === 'file.changed'), 'a refused save announces no saved file').toEqual([]);
+  });
+
+  it('refuses a file that vanishes between resolving the root and reading its text', async () => {
+    const original = current.fs.readText.bind(current.fs);
+    vi.spyOn(current.fs, 'readText').mockImplementationOnce((...args) => {
+      current.fs.remove(`${current.dirOf(root)}/src/a.ts`);
+      return original(...args);
+    });
+    await expect(current.harness.service.read(root, 'src/a.ts'), 'the vanished file is not opened as an empty editable buffer').rejects.toMatchObject({ code: 'not_found', reason: 'missing' });
+  });
+
+  it('round trips unusual file names and exact text through worktree and mount roots', async () => {
+    const files = { 'space and # percent %.ts': 'const café = "🌲";\r\n', 'λ.txt': 'first\nlast' };
+    const roots = [current.harness.worktree('odd', 'worker', files, 'done'), await current.harness.mount(files, 'read_write')];
+    for (const ref of roots) {
+      const listing = await current.harness.service.listDir(ref, '', { showHidden: true });
+      expect(listing.entries.map(entry => entry.path).sort(), 'names are not interpreted as URLs').toEqual(Object.keys(files).sort());
+      for (const [path, text] of Object.entries(files)) {
+        const opened = await current.harness.service.read(ref, path);
+        expect(opened.text, 'reading preserves Unicode and line endings').toBe(text);
+        expect(await current.harness.service.write(ref, path, text + ' added', opened.sha256), 'saving uses the exact listed name').toMatchObject({ status: 'saved' });
+        expect(current.harness.onDisk(ref, path), 'the intended file receives all text').toBe(text + ' added');
+      }
+    }
   });
 
   it('names the agent as the reason when the agent works and the file is a hard link too', async () => {

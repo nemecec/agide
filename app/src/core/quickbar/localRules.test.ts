@@ -1,3 +1,4 @@
+import { QUICKBAR_ALLOW_LIST } from './allowList';
 import { describe, expect, it } from 'vitest';
 import type { QuickbarAnswer } from './answer';
 import { askTextRefusal } from '../assistant/schemas';
@@ -53,6 +54,20 @@ describe('localProposal', () => {
     w.current = undefined;
     const top = await local(w, 'Start a task');
     expect(top?.status === 'proposal' ? top.proposal.preview : top, 'nothing is current').toBe('New task in the top level (opens the dialog)');
+  });
+
+  it('ranks an exact title ahead of an exact id in either entry order', async () => {
+    const w = world();
+    const facts = { ...w.facts, command: (id: string) => {
+      const command = w.facts.command(id);
+      return id === 'task_start' && command ? { ...command, title: 'setup_open' } : command;
+    } };
+    for (const entries of [QUICKBAR_ALLOW_LIST, [...QUICKBAR_ALLOW_LIST].reverse()]) {
+      const result = await localProposal('SETUP_OPEN', { facts, entries });
+      expect(summary(result), 'the named title opens its own task dialog, independent of registration order').toMatchObject({
+        command: 'task_start', rule: 'command-title', action: { kind: 'dialog', dialog: { kind: 'new-task', parentFolderId: 'f1' } },
+      });
+    }
   });
 
   it('matches the id of a command of the list', async () => {

@@ -63,7 +63,7 @@ export default defineConfig({
         'src/core/browser/extensions/{extensionStoreContract,extensionInstallerContract}.ts',
         'src/core/browser/extensions/install/{browserFolderFixture,verifiedContentsFixture}.ts',
         'src/core/agents/agentStoreContract.ts',
-        'src/core/coord/{leaseServiceContract,leaseStressContract,messageServiceContract,machineLocksContract,fakes}.ts',
+        'src/core/coord/{leaseServiceContract,leaseStressContract,messageServiceContract,messageWalkContract,machineLocksContract,fakes}.ts',
         // Test support of the lease service and the lock directory.
         'src/core/coord/{leases/testing,lockdir/lockdirTestKit}.ts',
         // Test doubles, contracts and fixtures of the review ladder.

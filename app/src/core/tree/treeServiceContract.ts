@@ -139,6 +139,24 @@ export function describeTreeServiceContract(name: string, create: () => TreeServ
       expect(tree.children(null).map((n) => n.id), 'top level is as before').toEqual([folder.id, leaf.id]);
     });
 
+    it('refuses creation and a move under a removed folder without losing the source leaf', () => {
+      const tree = create();
+      const gone = tree.createFolder({ title: 'gone', titleSource: 'user' });
+      const leaf = tree.createLeaf({ title: 'kept', titleSource: 'user', parentId: null, surfaceType: 'note', surfaceId: 'n' });
+      tree.remove(gone.id);
+      const before = tree.list();
+      const events: TreeEvent[] = [];
+      tree.subscribe(event => events.push(event));
+      for (const attempt of [
+        () => tree.createLeaf({ title: 'new', titleSource: 'user', parentId: gone.id, surfaceType: 'note', surfaceId: 'new' }),
+        () => tree.move(leaf.id, { parentId: gone.id }),
+      ]) {
+        expect(attempt, 'a stale destination is refused').toThrow(expect.objectContaining({ code: 'not_found' }));
+        expect(tree.list(), 'the existing leaf keeps its position and surface').toEqual(before);
+        expect(events, 'no successful change is announced').toEqual([]);
+      }
+    });
+
     it('throws not_found for an unknown node', () => {
       const tree = create();
       expect(() => tree.rename('missing', 'x', 'user'), 'rename of an unknown id').toThrow(expect.objectContaining({ code: 'not_found' }));

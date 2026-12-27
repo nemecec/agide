@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Caller } from '../commands/types';
 import type { NoticeDelivery } from '../inbox/delivery/types';
+import { describeMessageWalk } from './messageWalkContract';
 import type { SessionStatus } from '../session/types';
 import type { FakeClock, FakeCoordWorld, FakeReachGrants } from './fakes';
 import { renderMessageRead } from './rules';
@@ -28,6 +29,7 @@ const MINUTE = 60_000;
  * and a swarm `sw` started by `a` with the agents `w1`, `w2` (workers) and `r1` (a reviewer).
  */
 export function describeMessageServiceContract(name: string, create: () => MessageHarness): void {
+  describeMessageWalk(name, create);
   describe(`${name} (MessageService contract)`, () => {
     const folderOf: Record<string, string> = { a: 'team', b: 'team', out: 'other', child: 'team', w1: 'swarm-folder', w2: 'swarm-folder', r1: 'swarm-folder', w3: 'swarm-folder' };
     const as = (sessionId: string): Caller & { kind: 'mcp' } => ({ kind: 'mcp', sessionId, folderId: folderOf[sessionId] ?? 'root' });
