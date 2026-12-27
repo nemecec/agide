@@ -1,5 +1,5 @@
 import type { ActionClassId } from '../types';
-import { MAX_LENGTH, parseShell, RESERVED_WORDS, startsAlwaysBlock, type Body, type ShellWord, type SimpleCommand } from './parse';
+import { MAX_LENGTH, parseShell, RESERVED_WORDS, ShellParseError, startsAlwaysBlock, type Body, type ShellWord, type SimpleCommand } from './parse';
 
 /** One class a command line falls into. A command line can have several, one per simple command. */
 export interface ClassHit {
@@ -12,10 +12,16 @@ export interface ClassHit {
 }
 
 const OPAQUE: ClassHit = { classId: 'shell.opaque', reason: 'command the gate cannot read' };
+/** The gate stopped at a limit, so an action can stand in the rest. This asks also when the profile allows unreadable commands. */
+const UNFINISHED: ClassHit = { classId: 'shell.opaque', reason: 'command too long or nested too deeply for the gate to read to its end', hard: true };
 const MAX_DEPTH = 4;
 /** A nested command line can be read in several ways, each of which holds the next one. This many characters are read of all of them together, beside the command itself. */
 const NESTED_LENGTH = 20 * MAX_LENGTH;
 let room = 0;
+/** A limit or an unexpected error ended a reading of this call. */
+let unfinished = false;
+/** The texts that this call has read, with their depth. A package runner names the same line in several readings. */
+const known = new Map<string, ClassHit[]>();
 /** How many texts of this call the parser stopped in. */
 let unread = 0;
 
@@ -69,24 +75,42 @@ function isLongOption(text: string, options: readonly string[]): boolean {
 /** The classes of every command of a Bash input. A command the parser cannot read is `shell.opaque`, beside the classes that a partial reading finds in it. */
 export function classifyBash(command: string): ClassHit[] {
   room = command.length + NESTED_LENGTH;
+  unfinished = false;
+  known.clear();
   try {
     const hits = classifySource(command, 0);
-    return room < 0 && !hits.includes(OPAQUE) ? [OPAQUE, ...hits] : hits;
+    return unfinished ? [UNFINISHED, ...hits.filter((hit) => hit !== OPAQUE)] : hits;
   } catch {
-    return [OPAQUE];
+    return [UNFINISHED];
   }
 }
 
+/** A text that the shell grammar does not explain is unreadable. Every other error means that the reading did not reach the end. */
+function noteStop(error: unknown): void {
+  if (!(error instanceof ShellParseError)) unfinished = true;
+}
+
 function classifySource(source: string, depth: number): ClassHit[] {
+  const key = `${depth} ${source}`;
+  const hits = known.get(key) ?? readSource(source, depth);
+  known.set(key, hits);
+  return hits;
+}
+
+function readSource(source: string, depth: number): ClassHit[] {
   const commands: SimpleCommand[] = [];
   const bodies: Body[] = [];
   const hits: ClassHit[] = [];
   room -= source.length;
-  if (room < 0) return [];
+  if (room < 0) {
+    unfinished = true;
+    return [];
+  }
   let readable = true;
   try {
     parseShell(source, bodies, commands);
-  } catch {
+  } catch (error) {
+    noteStop(error);
     readable = false;
     hits.push(OPAQUE);
     unread += 1;
@@ -103,7 +127,8 @@ function classifySource(source: string, depth: number): ClassHit[] {
         if ((hit.classId !== 'read' || !readable) && (hit.classId !== 'shell.opaque' || (listed ??= hasListedProgram(words.map((word) => word.text).join(' '))))) hits.push(hit);
       }
     }
-  } catch {
+  } catch (error) {
+    noteStop(error);
     if (hasListedProgram(source)) hits.push(OPAQUE);
   }
   // A set, so that a long command with many classes is read before the hook times out.
@@ -164,7 +189,7 @@ function* splitPlain(source: string): Generator<ShellWord[]> {
         }
         if (source[i] !== undefined) text += source[i];
       }
-      if (i >= source.length) throw new Error('unclosed plain quote');
+      if (i >= source.length) throw new ShellParseError('unclosed plain quote');
     } else if (/[;&|()<>\n]/.test(ch)) {
       endWord(); yield words; words = [];
     } else if (/[ \t\r]/.test(ch)) endWord();
@@ -177,7 +202,10 @@ function* splitPlain(source: string): Generator<ShellWord[]> {
 }
 
 function classifySimple(words: readonly ShellWord[], depth: number): ClassHit[] {
-  if (depth > MAX_DEPTH) return [OPAQUE];
+  if (depth > MAX_DEPTH && words.length > 0) {
+    unfinished = true;
+    return [];
+  }
   let i = 0;
   let wrapped = false;
   for (;;) {

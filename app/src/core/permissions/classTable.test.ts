@@ -28,7 +28,7 @@ const TABLE: readonly [ActionClassId, OutwardMode, NetworkCoverage, OutwardMode?
   ['remote.shell', 'approve', 'bash-allowlist'],
   ['http.write', 'approve', 'bash-allowlist'],
   ['web.fetch', 'approve', 'not-covered'],
-  ['shell.opaque', 'approve', 'bash-allowlist'],
+  ['shell.opaque', 'approve', 'bash-allowlist', 'approve'],
   ['app.agent_start', 'approve', 'not-applicable'],
   ['assistant.launch', 'approve', 'not-applicable'],
   ['app.merge', 'approve', 'not-applicable', 'approve'],

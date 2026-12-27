@@ -136,6 +136,21 @@ describe('an outward action in a command the gate cannot read', () => {
 });
 
 describe('hard floors', () => {
+  const deep = (command: string): string => Array.from({ length: 6 }).reduce<string>((line) => `sh -c "${line.replace(/[\\"$`]/g, '\\$&')}"`, command);
+
+  it.each(['allow', 'notify', 'draft', 'approve'] as const)('asks for a command that is not read to its end when unreadable commands are on %s', (mode) => {
+    const modes = { 'shell.opaque': mode, 'git.push': 'allow' } as const;
+    const reason = 'command too long or nested too deeply for the gate to read to its end';
+    expect(bash(deep('git push'), modes), 'nothing is known of the rest').toEqual({ decision: 'ask', classId: 'shell.opaque', mode: 'approve', reason: `Needs approval: ${reason} (shell.opaque, approve)` });
+    expect(bash(`git push origin main; ${deep('ls')}`, modes), 'with an action that the profile allows').toMatchObject({ decision: 'ask', reason: `Needs approval: ${reason}, with git push (shell.opaque, approve)` });
+    expect(bash(`eval "$x"; ${deep('ls')}`, modes), 'the limit is the reason beside eval').toMatchObject({ reason: `Needs approval: ${reason} (shell.opaque, approve)` });
+    expect(bash(deep('ls'), modes, 'bypassPermissions'), 'under bypass').toMatchObject({ decision: 'deny' });
+  });
+
+  it('refuses a command that is not read to its end when unreadable commands are denied', () => {
+    expect(bash(deep('ls'), { 'shell.opaque': 'deny' })).toMatchObject({ decision: 'deny', classId: 'shell.opaque', mode: 'deny' });
+  });
+
   it.each(['allow', 'notify', 'draft'] as const)('asks for a merge of agent work when the profile says %s', (mode) => {
     expect(decide('mcp__app__swarm_merge', {}, { 'app.merge': mode }), 'the merge asks').toMatchObject({ decision: 'ask', mode: 'approve', classId: 'app.merge' });
   });

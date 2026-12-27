@@ -3,7 +3,8 @@
  * commands at `;`, `&&`, `||`, `|`, `&`, newlines and parentheses, removes quotes and escapes, finds the
  * commands inside `$(...)`, backticks, process substitutions and heredoc bodies, and drops redirections.
  * A word that depends on a variable, a substitution, a glob or a brace expansion is marked `dynamic`: its
- * value is not known before the shell runs. Anything it cannot read throws `ShellParseError`.
+ * value is not known before the shell runs. Anything it cannot read throws `ShellParseError`, and a command above
+ * one of its limits throws `ShellLimitError`.
  */
 
 export interface ShellWord {
@@ -22,6 +23,14 @@ export class ShellParseError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'ShellParseError';
+  }
+}
+
+/** The command is longer or nested deeper than the parser reads, so nothing is known about the rest of it. */
+export class ShellLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ShellLimitError';
   }
 }
 
@@ -67,15 +76,15 @@ interface Heredoc {
 
 /** Every simple command of `source`, nested ones included, in reading order. When it throws, `out` holds the commands before that place. */
 export function parseShell(source: string, bodies: Body[] = [], out: SimpleCommand[] = []): SimpleCommand[] {
+  if (source.length > MAX_LENGTH) throw new ShellLimitError('command is too long to read');
   if (source.includes('\r')) throw new ShellParseError('carriage return requires approval');
-  if (source.length > MAX_LENGTH) throw new ShellParseError('command is too long to read');
   parseList({ src: source, pos: 0, out, depth: 0, bodies }, false);
   return out;
 }
 
 /** A cursor over `src` one level deeper. */
 function nested(state: State, src: string, pos: number): State {
-  if (state.depth >= MAX_DEPTH) throw new ShellParseError('commands are nested too deeply');
+  if (state.depth >= MAX_DEPTH) throw new ShellLimitError('commands are nested too deeply');
   return { src, pos, out: state.out, depth: state.depth + 1, ...(src === state.src && state.bodies ? { bodies: state.bodies } : {}) };
 }
 
@@ -193,7 +202,7 @@ function parseList(state: State, insideSubstitution: boolean): void {
         (word === null || words.length === 0 || (words.length === 1 && words[0]?.text === 'function'));
       if ((word !== null || !atCommandStart) && !definition) throw new ShellParseError('array or glob requires approval');
       endCommand();
-      if (open.length >= MAX_OPEN) throw new ShellParseError('commands are nested too deeply');
+      if (open.length >= MAX_OPEN) throw new ShellLimitError('commands are nested too deeply');
       if (!skipArithmetic(state, state.pos)) {
         open.push('(');
         state.pos++;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseShell, ShellParseError } from './parse';
+import { parseShell, ShellLimitError, ShellParseError } from './parse';
 
 const texts = (source: string): string[][] => parseShell(source).map((command) => command.words.map((word) => word.text));
 
@@ -87,6 +87,7 @@ describe('shell parser: quoting and expansion', () => {
   it('refuses a command that is too long or nested too deeply to read', () => {
     expect(() => parseShell('a'.repeat(100_001)), 'too long').toThrow(/too long/);
     expect(() => parseShell(`${'echo $('.repeat(20)}x${')'.repeat(20)}`), 'too deep').toThrow(/nested too deeply/);
+    for (const source of ['a'.repeat(100_001), '\r'.repeat(100_001), `${'echo $('.repeat(20)}x${')'.repeat(20)}`, `${'( '.repeat(101)}x${')'.repeat(101)}`]) expect(() => parseShell(source), `a limit: ${JSON.stringify(source.slice(0, 20))}`).toThrow(ShellLimitError);
   });
 });
 

@@ -178,7 +178,7 @@ export const ACTION_CLASSES: ActionClassTable = [
   row('remote.shell', 'ssh, scp, sftp and rsync', 'approve', bashRules(REMOTE_SHELL_PROGRAMS), 'bash-allowlist'),
   row('http.write', 'HTTP writes from the shell', 'approve', [], 'bash-allowlist'),
   row('web.fetch', 'Web fetch', 'approve', [], 'not-covered'),
-  row('shell.opaque', 'Commands the gate cannot read', 'approve', [], 'bash-allowlist'),
+  row('shell.opaque', 'Commands the gate cannot read', 'approve', [], 'bash-allowlist', 'approve'),
   row('app.agent_start', 'Starting agents', 'approve', [...AGENT_START_TOOLS], 'not-applicable'),
   row('assistant.launch', 'The assistant starting work', 'approve', [...ASSISTANT_LAUNCH_TOOLS], 'not-applicable'),
   row('app.merge', 'Merging agent work into your branches', 'approve', [...MERGE_TOOLS], 'not-applicable', 'approve'),

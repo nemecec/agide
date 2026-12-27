@@ -553,11 +553,14 @@ describe('shell classifier: long input', () => {
 });
 
 
+/** Asks also in a profile that allows unreadable commands. */
+const UNFINISHED = { classId: 'shell.opaque', reason: 'command too long or nested too deeply for the gate to read to its end', hard: true };
+
 describe('shell classifier: unexpected parser errors', () => {
   it('returns an opaque command when parsing throws an ordinary error', () => {
     const spy = vi.spyOn(parser, 'parseShell').mockImplementationOnce(() => { throw new Error('parser failed'); });
     try {
-      expect(classifyBash('git status')).toEqual([{ classId: 'shell.opaque', reason: 'command the gate cannot read' }]);
+      expect(classifyBash('git status')).toEqual([UNFINISHED]);
     } finally {
       spy.mockRestore();
     }
@@ -567,7 +570,7 @@ describe('shell classifier: unexpected parser errors', () => {
   it('returns an opaque command when the classes throw an ordinary error', () => {
     const spy = vi.spyOn(parser, 'startsAlwaysBlock').mockImplementation(() => { throw new Error('classifier failed'); });
     try {
-      expect(classifyBash('git status')).toEqual([{ classId: 'shell.opaque', reason: 'command the gate cannot read' }]);
+      expect(classifyBash('git status')).toEqual([UNFINISHED]);
     } finally {
       spy.mockRestore();
     }
@@ -651,6 +654,55 @@ it('leaves a bash script syntax check quiet', () => {
   expect(classifyBash('bash -n x.sh')).toEqual([]);
 });
 
+describe('shell classifier: a command that is not read to its end', () => {
+  const quoted = (line: string): string => `"${line.replace(/[\\"$`]/g, '\\$&')}"`;
+  const nest = (inner: string, levels: number, wrap: (line: string) => string): string => Array.from({ length: levels }).reduce<string>((line) => wrap(quoted(line)), inner);
+  const shell = (line: string): string => `sh -c ${line}`;
+
+  it.each([
+    ['longer than the parser reads', `echo ${'a '.repeat(50_000)}; echo "$(git push)"`],
+    ['more shells in each other', nest('git push', 6, shell)],
+    ['more wrappers in each other', `${'xargs '.repeat(6)}git push`],
+    ['a guessed line with more shells in each other', `npx --foo pkg ${quoted(nest('git push', 5, shell))}`],
+    ['more substitutions in each other', `${'echo "$('.repeat(13)}git push${')"'.repeat(13)}`],
+    ['more nested lines than a call has room for', `${nest('echo a;'.repeat(800), 4, (line) => `npm exec --foo ${line} -- ${line}`)}; sh -c 'git push'`],
+  ])('asks with the limit as the reason: %s', (_, command) => {
+    expect(classifyBash(command)).toEqual([UNFINISHED]);
+  });
+
+  it('names the actions around the limit and no second unreadable command', () => {
+    expect(classifyBash(`ssh a; ${nest('git push', 6, shell)}; arr=(a b); npm publish`)).toEqual([UNFINISHED, { classId: 'remote.shell', audience: 'a' }, { classId: 'package.publish' }]);
+  });
+
+  it('reads a line that stands too deep in one place where it stands higher', () => {
+    expect(classes(`${nest('git push', 5, shell)}; sh -c "git push"`)).toEqual(['shell.opaque', 'git.push']);
+  });
+
+  it('keeps the limit of one call out of the next', () => {
+    classifyBash(nest('git push', 6, shell));
+    expect(classifyBash('git status'), 'a readable command').toEqual([]);
+    expect(classifyBash('arr=(a b)'), 'an unreadable command').toEqual([{ classId: 'shell.opaque', reason: 'command the gate cannot read' }]);
+  });
+
+  it('asks when the independent reading stops with an error', () => {
+    const parse = vi.spyOn(parser, 'parseShell').mockReturnValue([]);
+    const block = vi.spyOn(parser, 'startsAlwaysBlock').mockImplementation(() => { throw new RangeError('too many'); });
+    try {
+      expect(classifyBash('(ls)')).toEqual([UNFINISHED]);
+    } finally {
+      parse.mockRestore();
+      block.mockRestore();
+    }
+  });
+
+  it('reads a line once that a package runner names several times', () => {
+    const line = `${'echo a;'.repeat(800)}arr=(a b)`;
+    const command = nest(line, 4, (inner) => `npm exec --foo ${inner} -- ${inner}; arr=(a b)`);
+    expect(new Set(classifyBash(`${command}; sh -c 'git push'`).map((hit) => hit.classId)), 'the push behind it is found').toEqual(new Set(['shell.opaque', 'git.push']));
+    expect(classifyBash(`${command}; sh -c 'git push'`), 'no limit is reached').not.toContainEqual(UNFINISHED);
+  });
+});
+
 each('refuses compound syntax it cannot place', OPAQUE, [
   'echo "$(case a in (a) true;; b) git push;; esac)"',
   'echo "$( (case a in a) true;; esac); git push )"',
@@ -704,6 +756,7 @@ describe('shell classifier: words that not every shell reads the same way', () =
 
   each('asks for a guessed command line of a package runner that the parser stops in', OPAQUE, ["npx --foo pkg 'arr=(a b); >f git push'", "npx --foo pkg 'a (b)'"]);
   each('leaves a guessed command with an unknown word quiet', [], ['npx --foo pkg "$x y"', 'npx --foo pkg $x']);
+  each('leaves a place without a command below the deepest level quiet', [], ['git bisect run npx --foo npx npx --foo pkg python -m']);
 
   each('asks for a program called always in front of a compound command', OPAQUE, [
     'always [[ a || >f git push origin main || echo ]]', 'always (( a || >f git push origin main || echo ))', 'always ! [[ a || >f git push origin main || echo ]]',
