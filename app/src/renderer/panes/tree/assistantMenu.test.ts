@@ -4,17 +4,25 @@ import { assistantMenuEntries } from './assistantMenu';
 
 it.each([true, false])('offers the actions with enabled=%s', (enabled) => {
   const actions = { activity: vi.fn(), startFresh: vi.fn(), turnOn: vi.fn(), turnOff: vi.fn(), remove: vi.fn() };
-  const view: AssistantStateView | undefined = enabled === undefined ? undefined : { offered: true, status: enabled ? 'ready' : 'off', state: { enabled, settings: DEFAULT_ASSISTANT_SETTINGS }, unreadable: false, unretired: [] };
+  const view: AssistantStateView = { offered: true, status: enabled ? 'ready' : 'off', state: { enabled, settings: DEFAULT_ASSISTANT_SETTINGS }, unreadable: false, unretired: [] };
   const entries = assistantMenuEntries(view, actions);
-  expect(entries.map(e => e.label), 'menu labels').toEqual(['Activity', 'Start fresh', enabled === false ? 'Turn on' : 'Turn off', 'Turn off and remove…']);
+  expect(entries.map(e => e.label), 'menu labels').toEqual(['Activity', 'Start fresh', enabled ? 'Turn off' : 'Turn on', 'Turn off and remove…']);
   expect(entries[0], 'Activity stands apart').toMatchObject({ separated: true });
-  expect(entries[1], 'fresh disabled while off').toMatchObject({ disabled: enabled === false });
+  expect(entries[1], 'fresh disabled while off').toMatchObject({ disabled: !enabled });
   expect(actions.activity, 'Activity can be opened while off').not.toHaveBeenCalled();
   expect(entries[3], 'removal marked dangerous').toMatchObject({ danger: true });
   entries.forEach(e => e.run());
   expect(actions.startFresh, 'fresh action').toHaveBeenCalledOnce();
-  expect(enabled === false ? actions.turnOn : actions.turnOff, 'toggle action').toHaveBeenCalledOnce();
+  expect(enabled ? actions.turnOff : actions.turnOn, 'toggle action').toHaveBeenCalledOnce();
   expect(actions.remove, 'remove action').toHaveBeenCalledOnce();
+});
+
+it('offers every way off and no start while the state of the assistant is not known', () => {
+  const actions = { activity: vi.fn(), startFresh: vi.fn(), turnOn: vi.fn(), turnOff: vi.fn(), remove: vi.fn() };
+  const entries = assistantMenuEntries(undefined, actions);
+  expect(entries.map(e => e.label), 'menu labels').toEqual(['Activity', 'Turn off', 'Turn off and remove…']);
+  entries[1]!.run();
+  expect(actions.turnOff, 'the second entry turns off').toHaveBeenCalledOnce();
 });
 
 it('offers a stop retry when off and blocked', () => {

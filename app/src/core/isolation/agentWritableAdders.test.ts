@@ -206,6 +206,22 @@ it('judges what was added while the table could not be read once it is read, and
   ]));
 });
 
+it('keeps every stored session at the end of a link that only the rows read later make suspect', () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const { project, outside, link } = planted();
+  store.record([project], [{ path: project, adder: 'other' }]);
+  const load = store.load.bind(store);
+  let now = 1000;
+  const unread = vi.spyOn(store, 'load').mockImplementation(() => { throw new Error('unreadable'); });
+  const registry = new AgentWritableRegistry(source, store, () => now);
+  registry.addStored([{ path: link, adder: 'first' }, { path: link, adder: 'second' }]);
+  unread.mockImplementation(load);
+  now += MEMORY_RETRY_MS;
+  registry.directories();
+  expect(registry.written(), 'everything is written after the retry').toBe(true);
+  expect(store.adders().filter(({ path }) => path === outside).map(({ adder }) => adder).sort(), 'the sessions that worked at the end of the link').toEqual(['first', 'second']);
+});
+
 it.each(['srt', 'container'])('refuses a worktree linked into assistant-only storage under %s', async kind => {
   const trusted = join(dir, 'trusted'); mkdirSync(trusted);
   for (const name of ['srt', 'docker', 'claude', 'node', 'git', 'gh']) {

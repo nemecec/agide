@@ -152,3 +152,10 @@ describe('text that the user gives up during a save', () => {
     expect([state.buffer, state.discarded], 'the loaded text, with nothing to wait for').toEqual(['base', undefined]);
   });
 });
+
+
+it('stores the dispatched save text across a later key', () => {
+  const saving = reduceDocument({ ...initialDocument, status: 'ready', buffer: 'sent' }, { type: 'saving', text: 'sent' });
+  const typed = reduceDocument(saving, { type: 'edit', text: 'sent plus key' });
+  expect(typed.sent, 'the request text stays separate from the buffer').toBe('sent');
+});

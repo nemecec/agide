@@ -43,7 +43,7 @@ export const applyGithubProgress = (github: GithubLoginProgress): void => publis
 
 /**
  * The one early read of the window: it subscribes to the setup events and calls `setup_status` once. The first call after the
- * main process seeded the setup makes it focus the first open step. Calling it again does nothing.
+ * main process seeded the setup makes it focus the first open step, unless a node got the focus before. Calling it again does nothing.
  */
 export function startSetup(): void {
   if (started) return;

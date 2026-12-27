@@ -27,6 +27,7 @@ export interface DocumentState {
   readonly saving: boolean;
   /** The user gave up the edits while a save was under way: the buffer takes the text that the save leaves stored. */
   readonly discarded?: boolean;
+  readonly sent?: string;
   readonly conflict?: DocumentConflict;
   /** Lines an agent changed that the user has not looked at yet. */
   readonly marks: readonly AgentMark[];
@@ -38,7 +39,7 @@ export type DocumentAction =
   | { readonly type: 'loaded'; readonly text: string; readonly version: DocumentVersion }
   | { readonly type: 'failed'; readonly message: string }
   | { readonly type: 'edit'; readonly text: string }
-  | { readonly type: 'saving' }
+  | { readonly type: 'saving'; readonly text?: string }
   | { readonly type: 'saved'; readonly text: string; readonly version: DocumentVersion }
   | { readonly type: 'save_failed'; readonly message: string }
   /** A save that found the stored text changed ended without storing anything; the stored text follows as a `remote` action. */
@@ -89,7 +90,7 @@ export function reduceDocument(state: DocumentState, action: DocumentAction): Do
       return { ...rest, ...(conflict === undefined ? {} : { conflict }), buffer: action.text, marks: [] };
     }
     case 'saving':
-      return { ...state, saving: true };
+      return { ...state, saving: true, ...(action.text === undefined ? {} : { sent: action.text }) };
     case 'saved': {
       const { message: _message, ...rest } = kept(state);
       return { ...rest, saving: false, base: action.text, version: action.version, buffer: state.discarded ? action.text : state.buffer };

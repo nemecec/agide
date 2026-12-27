@@ -18,8 +18,8 @@ export function PreferencesBanner({ note, state }: { note: Note; state: Document
   const [comparing, setComparing] = useState(true);
   const previous = useRef({ noteId: note.id, version: state.version, saving: state.saving });
   useEffect(() => {
-    // The end of an own save brings its revision; a revision from outside can arrive while the save runs.
-    const ownSave = previous.current.saving && !state.saving;
+    // An own save stores the text it sent, and its revision can come before its answer. A save that is refused brings a revision with other text.
+    const ownSave = (state.saving || previous.current.saving) && state.base === state.sent;
     if (previous.current.noteId !== note.id || (previous.current.version !== state.version && !ownSave)) setComparing(true);
     previous.current = { noteId: note.id, version: state.version, saving: state.saving };
   }, [note.id, state.version, state.saving]);

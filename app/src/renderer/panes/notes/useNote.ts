@@ -62,7 +62,7 @@ export function useNote(noteId: string): NoteDocument {
     if (current.saving) return undefined;
     if (!dirtyOf(current)) return current.version as number;
     const text = current.buffer;
-    dispatch({ type: 'saving' });
+    dispatch({ type: 'saving', text });
     const result = await saveNote(noteId, text, current.version as number);
     if (result.ok && result.value.status === 'saved') {
       setNote(result.value.note);

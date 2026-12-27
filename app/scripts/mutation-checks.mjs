@@ -9690,6 +9690,8 @@ const mutations = [
   {"name": "typed comment: the send-back ends the busy state of an accept", "file": "src/renderer/panes/review/ActionBar.tsx", "from": "    setStoring(false);\n", "to": "    setStoring(false);\n    setBusy(false);\n", "tests": ["src/renderer/panes/review/ChangesetView.test.ts"]},
   {"name": "typed comment: Accept works while the send-back stores the comments", "file": "src/renderer/panes/review/ActionBar.tsx", "from": "disabled={storing || !allowed.accept", "to": "disabled={!allowed.accept", "tests": ["src/renderer/panes/review/ChangesetView.test.ts"]},
   {"name": "typed comment: the send-back shows no wait", "file": "src/renderer/panes/review/ActionBar.tsx", "from": "<Button loading={storing}", "to": "<Button", "tests": ["src/renderer/panes/review/ChangesetView.test.ts"]},
+  { name: "quit: every request to quit adds a listener", file: "src/main/closingErrors.ts", from: "    uncaught.remove(log);\n    uncaught.add(log);", to: "    uncaught.add(log);", tests: ["src/main/closingErrors.test.ts"] },
+  { name: "quit: an error opens no box after the user kept the app open", file: "src/main/closingErrors.ts", from: "if (event.defaultPrevented) uncaught.remove(log);", to: "", tests: ["src/main/closingErrors.test.ts"] },
 ];
 
 mutations.push(

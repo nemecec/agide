@@ -168,7 +168,8 @@ function setup(overrides: Partial<HostDeps> = {}) {
         webContents: Object.assign(new EventEmitter(), { id: 900 + windows.length, setWindowOpenHandler: () => undefined, loadURL: async () => undefined, isDestroyed: () => false }),
         closed: false,
         isDestroyed: () => window.closed,
-        close: () => {
+        close: () => window.destroy(),
+        destroy: () => {
           window.closed = true;
           window.emit('closed');
         },

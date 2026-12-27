@@ -484,6 +484,20 @@ describe('ElectronViews: limits and removal', () => {
     expect(views.every((view) => view.webContents.destroyed), 'all closed').toBe(true);
     expect(parking().destroyed, 'parking window destroyed').toBe(true);
   });
+
+  it('destroys the other views and the parking window when a view fails to end', () => {
+    electronViews.ensure('a', state());
+    electronViews.ensure('b', state());
+    views[0]!.webContents.close.mockImplementation(() => {
+      throw new Error('gone');
+    });
+    const report = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    electronViews.dispose();
+    expect(report.mock.calls.map(([text]) => text), 'the failure is reported with its leaf').toEqual(['could not end the view of a:']);
+    report.mockRestore();
+    expect(views[1]!.webContents.destroyed, 'the other view closed').toBe(true);
+    expect(parking().destroyed, 'parking window destroyed').toBe(true);
+  });
 });
 
 describe('ElectronViews: navigation and events', () => {

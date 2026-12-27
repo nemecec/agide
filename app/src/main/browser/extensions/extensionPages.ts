@@ -24,7 +24,10 @@ export interface WindowLike {
   on(event: string, listener: (...args: any[]) => void): unknown;
   once(event: string, listener: (...args: any[]) => void): unknown;
   isDestroyed(): boolean;
+  /** Asks the page first, and a page with a `beforeunload` handler can refuse. */
   close(): void;
+  /** Ends the window without asking the page. */
+  destroy(): void;
 }
 
 const ownPrefix = (extensionId: ExtensionId): string => `chrome-extension://${extensionId}/`;
@@ -127,17 +130,24 @@ export class ExtensionWindows {
 
   /** `chrome.windows.remove` and the library's `removeWindow`: only a window this host opened. */
   remove(window: object): void {
-    if (!this.owns(window)) throw new Error('the extension did not open this window');
+    if (!this.owns(window)) {
+      if ((window as Partial<WindowLike>).isDestroyed?.() === true) return;
+      throw new Error('the extension did not open this window');
+    }
     const own = window as WindowLike;
-    this.windows.delete(own);
     if (!own.isDestroyed()) own.close();
   }
 
+  /** Ends every window: one that stays keeps the app alive after its own window closed. */
   dispose(): void {
     for (const window of [...this.windows.keys()]) {
-      this.windows.delete(window);
-      if (!window.isDestroyed()) window.close();
+      try {
+        if (!window.isDestroyed()) window.destroy();
+      } catch (error) {
+        console.error('error closing extension window:', error);
+      }
     }
+    this.windows.clear();
   }
 }
 

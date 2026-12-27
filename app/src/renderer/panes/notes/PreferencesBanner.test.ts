@@ -111,14 +111,42 @@ it('reopens a hidden comparison for a new stored revision and excludes unsaved e
 
 it('keeps a hidden comparison closed after the user saves', async () => {
   await mount(); await click('Hide comparison');
-  await rendered!.rerender(createElement(PreferencesBanner, { note: makeNote(), state: { ...state, saving: true } }));
-  await rendered!.rerender(createElement(PreferencesBanner, { note: makeNote(), state: { ...state, version: 3, saving: false } }));
+  await rendered!.rerender(createElement(PreferencesBanner, { note: makeNote(), state: { ...state, sent: state.buffer, saving: true } }));
+  await rendered!.rerender(createElement(PreferencesBanner, { note: makeNote(), state: { ...state, sent: state.buffer, version: 3, saving: false } }));
   expect(byId('assistant-prefs-compare'), 'own save keeps comparison hidden').toBeNull();
 });
 
 it('reopens a hidden comparison for an outside revision that arrives while the user saves', async () => {
   await mount(); await click('Hide comparison');
-  await rendered!.rerender(createElement(PreferencesBanner, { note: makeNote(), state: { ...state, saving: true } }));
+  await rendered!.rerender(createElement(PreferencesBanner, { note: makeNote(), state: { ...state, sent: state.buffer, saving: true } }));
   await rendered!.rerender(createElement(PreferencesBanner, { note: makeNote(), state: { ...state, version: 3, base: 'outside', saving: true } }));
   expect(byId('diff-view')?.dataset['modified'], 'the outside text is compared').toBe('outside');
+});
+
+it('reopens a hidden comparison when a save is refused for an outside revision', async () => {
+  await mount(); await click('Hide comparison');
+  await rendered!.rerender(createElement(PreferencesBanner, { note: makeNote(), state: { ...state, sent: 'own text', buffer: 'own text', saving: true } }));
+  await rendered!.rerender(createElement(PreferencesBanner, { note: makeNote(), state: { ...state, sent: 'own text', buffer: 'own text', version: 3, base: 'outside', saving: false } }));
+  expect(byId('diff-view')?.dataset['modified'], 'the outside text is compared').toBe('outside');
+});
+
+it('keeps a hidden comparison closed when the revision of an own save comes before its answer, and reopens it for that text from outside later', async () => {
+  await mount(); await click('Hide comparison');
+  const show = (patch: Partial<DocumentState>) => rendered!.rerender(createElement(PreferencesBanner, { note: makeNote(), state: { ...state, sent: 'own text', buffer: 'own text', ...patch } }));
+  await show({ saving: true });
+  await show({ version: 3, base: 'own text', saving: true });
+  expect(byId('assistant-prefs-compare'), 'the own revision keeps the comparison hidden').toBeNull();
+  await show({ version: 3, base: 'own text', saving: false });
+  expect(byId('assistant-prefs-compare'), 'the end of the save keeps the comparison hidden').toBeNull();
+  await show({ version: 4, base: 'own text' });
+  expect(byId('assistant-prefs-compare'), 'a revision after the save reopens the comparison').not.toBeNull();
+});
+
+
+it('keeps comparison hidden when a key arrives between saving and rendering', async () => {
+  await mount(); await click('Hide comparison');
+  const show = (patch: Partial<DocumentState>) => rendered!.rerender(createElement(PreferencesBanner, { note: makeNote(), state: { ...state, sent: 'sent text', buffer: 'sent text plus key', ...patch } }));
+  await show({ saving: true });
+  await show({ saving: false, base: 'sent text', version: 3 });
+  expect(byId('assistant-prefs-compare'), 'the saved text comes from the action, not the later buffer').toBeNull();
 });

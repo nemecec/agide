@@ -663,7 +663,14 @@ export class ElectronViews implements BrowserViews {
   }
 
   dispose(): void {
-    for (const leafId of [...this.entries.keys()]) this.destroy(leafId);
+    for (const leafId of [...this.entries.keys()]) {
+      // A parking window that stays keeps the process alive, so an error at one view stops nothing.
+      try {
+        this.destroy(leafId);
+      } catch (error) {
+        console.error(`could not end the view of ${leafId}:`, error);
+      }
+    }
     this.parking?.destroy();
     this.parking = undefined;
   }

@@ -215,6 +215,7 @@ export class AgentWritableRegistry {
   /** The directories in memory: none lies within another, apart from one in a protected place. */
   private rows: string[] = [];
   private readonly excluded = new Set<string>();
+  /** The directories of stored sessions that were added while the memory could not be read, by path and adder. */
   private readonly storedPending = new Map<string, AddedDirectory>();
   /** Directories of `rows` that the memory does not hold yet. */
   private readonly unwritten = new Set<string>();
@@ -255,7 +256,7 @@ export class AgentWritableRegistry {
       const directory = followPath(path);
       return directory === undefined ? [] : [{ ...directory, adder }];
     });
-    if (this.memory !== undefined && !this.loaded) for (const directory of followed) this.storedPending.set(directory.path, directory);
+    if (this.memory !== undefined && !this.loaded) for (const directory of followed) this.storedPending.set(adderKey(directory), directory);
     this.excludeSuspects(followed);
     this.insertPaths(stored);
   }

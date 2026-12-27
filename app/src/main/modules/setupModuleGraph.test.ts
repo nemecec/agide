@@ -129,6 +129,16 @@ describe('seeding in the real module graph', () => {
     expect(events.filter((event) => event.type === 'ui.focus_node').map((event) => (event as { nodeId: string }).nodeId), 'the login leaf is focused once').toEqual([status.steps[0]?.leafId]);
   });
 
+  it('leaves the focus on a node that got it before the window asked for the status', async () => {
+    const events: AppEvent[] = [];
+    const { app: running } = await boot({ events });
+    const folder = running.services.tree.createFolder({ title: 'Own work', titleSource: 'user' });
+    await call(running, 'ui_focus_node', { nodeId: folder.id });
+    await call<SetupStatus>(running, 'setup_status');
+    await flush();
+    expect(events.filter((event) => event.type === 'ui.focus_node'), 'the one focus is the one that was asked for').toEqual([{ type: 'ui.focus_node', nodeId: folder.id }]);
+  });
+
   it('seeds nothing at a second start with the marker, and the checks still resolve what is done', async () => {
     const first = await boot();
     const before = first.app.services.tree.list().length;

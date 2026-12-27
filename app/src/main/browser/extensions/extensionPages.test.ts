@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { adoptPopup, attachExtensionPageGuards, ExtensionWindows, windowSize, type PageContents, type PopupLike, type WindowLike } from './extensionPages';
 
 const ID = 'a'.repeat(32);
@@ -28,10 +28,15 @@ class FakeWindow extends EventEmitter implements WindowLike {
   readonly id = (nextWindowId += 1);
   readonly webContents = new FakeContents();
   closed = false;
+  /** The page refuses to close, as one with a `beforeunload` handler does. */
+  refuses = false;
   isDestroyed(): boolean {
     return this.closed;
   }
   close(): void {
+    if (!this.refuses) this.destroy();
+  }
+  destroy(): void {
     this.closed = true;
     this.emit('closed');
   }
@@ -106,6 +111,30 @@ describe('extension windows', () => {
     return { windows, made, adopted, registered, session, library };
   }
 
+
+  it('accepts the library removal after closed and before contents destruction', async () => {
+    const { windows, made, session } = setup();
+    let removed: Promise<void> | undefined;
+    await windows.open({ session, extensionId: ID, url: `chrome-extension://${ID}/page.html`, library: { addTab: (_tab, window) => {
+      (window as FakeWindow).on('closed', () => { removed = Promise.resolve().then(() => windows.remove(window)); });
+    } } });
+    windows.dispose();
+    await expect(removed, 'library callback resolves after host forgets the window').resolves.toBeUndefined();
+    expect(made[0]!.window.webContents.isDestroyed(), 'contents destruction has not happened yet').toBe(false);
+    expect(() => windows.remove(new FakeWindow()), 'a live foreign window remains refused').toThrow('did not open');
+  });
+
+  it('ends the other extension windows after one destroy throws', async () => {
+    const { windows, made, session, library } = setup();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      for (let i = 0; i < 2; i++) await windows.open({ session, library, extensionId: ID, url: `chrome-extension://${ID}/page.html` });
+      made[0]!.window.on('closed', () => { throw new Error('listener failed'); });
+      windows.dispose();
+      expect(made[1]!.window.closed, 'the remaining window ends').toBe(true);
+      expect(log, 'the failure is logged').toHaveBeenCalledOnce();
+    } finally { log.mockRestore(); }
+  });
   it('opens the extension\'s own page in a sandboxed window of the session, registered as a tab and adopted', async () => {
     const { windows, made, adopted, registered, session, library } = setup();
     const { window } = await windows.open({ session, library, extensionId: ID, url: `chrome-extension://${ID}/popup.html`, width: 2000 });
@@ -179,6 +208,17 @@ describe('extension windows', () => {
     const second = await windows.open({ session, library, extensionId: ID, url: `chrome-extension://${ID}/b.html` });
     windows.dispose();
     expect([(first.window as FakeWindow).closed, (second.window as FakeWindow).closed], 'both closed').toEqual([true, true]);
+  });
+
+  it('keeps a window whose page refuses to close, and ends it on dispose', async () => {
+    const { windows, session, library } = setup();
+    const { window } = await windows.open({ session, library, extensionId: ID, url: `chrome-extension://${ID}/a.html` });
+    (window as FakeWindow).refuses = true;
+    windows.remove(window);
+    expect((window as FakeWindow).closed, 'the page refused').toBe(false);
+    expect(windows.owns(window), 'an open window stays the extension\'s').toBe(true);
+    windows.dispose();
+    expect((window as FakeWindow).closed, 'ended without asking the page').toBe(true);
   });
 });
 

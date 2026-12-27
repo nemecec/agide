@@ -7,6 +7,7 @@ import { openStore } from '../core/store/index';
 import { ElectronViews } from './browser/ElectronViews';
 import { wireAppearance, type AppearanceTestHook, type AppearanceWiring } from './appearanceIpc';
 import { disableFeatures } from './chromiumFeatures';
+import { logErrorsOfClosing } from './closingErrors';
 import { createDesktop } from './desktop';
 import { isFocusRequest } from './focusRequest';
 import { registerIpc } from './ipc';
@@ -148,6 +149,7 @@ async function disposeApp(): Promise<void> {
 }
 
 app.on('window-all-closed', () => app.quit());
+logErrorsOfClosing(app, { add: (log) => process.on('uncaughtException', log), remove: (log) => process.off('uncaughtException', log) });
 
 // Backstop for every webContents that is neither the app window nor one the browser module built (0026 section
 // 5). Electron emits the event while a view is still being constructed, before the module can record it, so the
