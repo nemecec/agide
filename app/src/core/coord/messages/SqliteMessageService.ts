@@ -1,3 +1,4 @@
+import { transaction } from '../../store/Store';
 import { messageRelation } from '../rules';
 import { randomUUID } from 'node:crypto';
 import type { Caller } from '../../commands/types';
@@ -326,8 +327,7 @@ export class SqliteMessageService implements MessageService {
    * when retention emptied the table in an earlier run does the order start again at 1.
    */
   private nextSeq(): number {
-    this.lastSeq += 1;
-    return this.lastSeq;
+    return this.lastSeq + 1;
   }
 
   private storedSeq(): number {
@@ -342,6 +342,7 @@ export class SqliteMessageService implements MessageService {
         .run(record.messageId, record.seq, record.fromSessionId, record.fromTitle, JSON.stringify(record.to), record.subject, record.body, record.replyTo ?? null, record.sentAt);
       for (const result of results) insertRecipient.run(record.messageId, result.sessionId, result.outcome === 'delivered' ? 'unread' : 'dropped');
     });
+    this.lastSeq = record.seq;
   }
 
   /** Messages older than `coord.messages.retentionDays` go, with their recipient rows; a reply keeps its text and loses the reference. */
@@ -381,14 +382,7 @@ export class SqliteMessageService implements MessageService {
   }
 
   private transaction(work: () => void): void {
-    this.db.exec('BEGIN');
-    try {
-      work();
-      this.db.exec('COMMIT');
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+    return transaction(this.db, work, 'deferred');
   }
 
   private emit(event: CoordEvent): void {

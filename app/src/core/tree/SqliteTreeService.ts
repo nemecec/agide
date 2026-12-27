@@ -1,3 +1,4 @@
+import { transaction } from '../store/Store';
 import { randomUUID } from 'node:crypto';
 import { requireOpen, requireMovable, sealedHandle } from './sealed';
 import type { Unsubscribe } from '../events/EventBus';
@@ -200,15 +201,7 @@ export class SqliteTreeService implements TreeService {
 
   /** Runs `work` in a transaction. A throw rolls everything back and emits nothing. */
   private mutate<R>(work: () => { result: R; events: TreeEvent[] }): R {
-    this.db.exec('BEGIN IMMEDIATE');
-    let outcome: { result: R; events: TreeEvent[] };
-    try {
-      outcome = work();
-      this.db.exec('COMMIT');
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+    const outcome = transaction(this.db, work);
     for (const event of outcome.events) {
       for (const listener of this.listeners) {
         try {

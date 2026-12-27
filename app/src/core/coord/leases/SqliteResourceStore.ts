@@ -1,3 +1,4 @@
+import { transaction } from '../../store/Store';
 import type { Database } from '../../store/Store';
 import { migrate } from '../../store/Store';
 import { DEFAULT_BUILTINS, builtinDefinition } from '../builtins';
@@ -223,17 +224,12 @@ export class SqliteResourceStore implements ResourceStore {
   }
 
   private seedBuiltins(): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    transaction(this.db, () => {
       if (this.db.prepare('SELECT 1 FROM coord_meta WHERE key = ?').get(BUILTINS_MARKER) === undefined) {
         DEFAULT_BUILTINS.forEach((id, rank) => this.insert(builtinDefinition(id, this.options.homeDir, rank), 'app'));
         this.db.prepare("INSERT INTO coord_meta (key, value) VALUES (?, '1')").run(BUILTINS_MARKER);
       }
-      this.db.exec('COMMIT');
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+    });
   }
 
   private checkFolder(folderId: string | null): void {
@@ -281,14 +277,7 @@ export class SqliteResourceStore implements ResourceStore {
   }
 
   private transaction(work: () => void): void {
-    this.db.exec('BEGIN');
-    try {
-      work();
-      this.db.exec('COMMIT');
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+    return transaction(this.db, work, 'deferred');
   }
 
   private nextRank(): number {

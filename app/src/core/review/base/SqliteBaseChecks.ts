@@ -1,3 +1,4 @@
+import { transaction } from '../../store/Store';
 import { randomBytes } from 'node:crypto';
 import type { StatementSync } from 'node:sqlite';
 import { EventBus, type Unsubscribe } from '../../events/EventBus';
@@ -239,15 +240,7 @@ export class SqliteBaseChecks implements BaseChecks, DecidedBase {
   }
 
   private immediate<T>(work: () => T): T {
-    this.deps.db.exec('BEGIN IMMEDIATE');
-    try {
-      const result = work();
-      this.deps.db.exec('COMMIT');
-      return result;
-    } catch (error) {
-      this.deps.db.exec('ROLLBACK');
-      throw error;
-    }
+    return transaction(this.deps.db, work);
   }
 
   private record(id: string): BaseJobRecord {

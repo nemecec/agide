@@ -1,3 +1,4 @@
+import { transaction } from '../../../store/Store';
 import { migrate, type Database } from '../../../store/Store';
 import type { ServiceId } from '../../types';
 import { EXTENSIONS_MODULE, extensionsMigrations } from '../extensionsMigrations';
@@ -326,14 +327,12 @@ export class SqliteExtensionStore implements ExtensionStore {
   }
 
   private transaction<T>(work: () => T): T {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const result = work();
-      this.db.exec('COMMIT');
-      return result;
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw asExtensionError(error);
-    }
+    return transaction(this.db, () => {
+      try {
+        return work();
+      } catch (error) {
+        throw asExtensionError(error);
+      }
+    });
   }
 }

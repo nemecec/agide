@@ -2,6 +2,19 @@ import { DatabaseSync } from 'node:sqlite';
 
 export type Database = DatabaseSync;
 
+/** Runs synchronous work in its own transaction. Nested calls fail at BEGIN. */
+export function transaction<T>(db: Database, work: () => T, mode: 'deferred' | 'immediate' = 'immediate'): T {
+  db.exec(mode === 'immediate' ? 'BEGIN IMMEDIATE' : 'BEGIN');
+  try {
+    const result = work();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
 /** One schema step of a module. Versions of a module start at 1 and increase by 1. */
 export interface Migration {
   readonly version: number;
@@ -44,17 +57,12 @@ export function migrate(db: Database, module: string, migrations: readonly Migra
     if (migration.version !== current + 1) {
       throw new Error(`${module}: migration ${migration.version} follows ${current}; versions must be consecutive`);
     }
-    db.exec('BEGIN');
-    try {
+    transaction(db, () => {
       db.exec(migration.sql);
       db.prepare(
         'INSERT INTO schema_versions (module, version) VALUES (?, ?) ON CONFLICT(module) DO UPDATE SET version = excluded.version',
       ).run(module, migration.version);
-      db.exec('COMMIT');
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
-    }
+    }, 'deferred');
     current = migration.version;
   }
   return current;

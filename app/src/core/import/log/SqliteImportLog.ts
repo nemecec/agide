@@ -2,17 +2,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { PAGE, type ImportLog, type ImportRow, type NewImportRow } from '../types';
 import { history, page, pendingBatch, type Outcome } from './rows';
 
-export function immediate<T>(db: DatabaseSync, run: () => T): T {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = run();
-    db.exec('COMMIT');
-    return result;
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
-}
+import { transaction as immediate } from '../../store/Store';
+export { immediate };
 
 const columns = `import_id AS importId, source_session_id AS sourceSessionId, source_folder AS sourceFolder,
   source_email AS sourceEmail, source_org AS sourceOrg, source_cwd AS sourceCwd, source_title AS sourceTitle,

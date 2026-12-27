@@ -1,6 +1,7 @@
 import { preferencesPolicySlot } from './preferencesPolicy';
 import { proposalDigest, sameProposalIds } from './preferencesPreview';
 import type { PreferencesNotePolicy } from './types';
+import { transaction } from '../store/Store';
 import { cutAtCharacter } from '../inbox/text';
 import { z } from 'zod';
 import { storedJson } from '../coord/storedJson';
@@ -251,7 +252,9 @@ export class SqliteNoteService implements NoteService {
       this.checkRate(this.creates, caller.sessionId, NOTE_CREATES_PER_WINDOW, 'new notes');
     }
     const fields = { parentId: input.folderId, title: input.title, titleSource: input.titleSource, format: input.format, body: input.body, index: input.index };
-    return this.view(this.insert(fields, caller.kind === 'agent' ? { kind: 'agent', sessionId: caller.sessionId } : { kind: 'user' }, sealed));
+    const note = this.view(this.insert(fields, caller.kind === 'agent' ? { kind: 'agent', sessionId: caller.sessionId } : { kind: 'user' }, sealed));
+    if (caller.kind === 'agent') this.recordRate(this.creates, caller.sessionId);
+    return note;
   }
 
   get(id: string): Note | undefined {
@@ -321,16 +324,16 @@ export class SqliteNoteService implements NoteService {
       this.checkLimits(row, caller, decision);
       const baseRevision = this.validate(row, change);
       if (decision === 'propose') {
-        this.recordRate(this.changes, caller.sessionId);
         const proposal = this.addProposal(row, change, baseRevision, caller.sessionId);
+        this.recordRate(this.changes, caller.sessionId);
         this.emit({ type: 'note.proposal_changed', noteId: id, proposalId: proposal.id, state: 'pending' });
         this.emit({ type: 'note.meta_changed', noteId: id });
         return { status: 'proposed', proposalId: proposal.id };
       }
       const applied = applyNoteChange(this.textOf(row), change, row.revision);
       if (!applied.ok) throw new NoteError('refused', `the note changed since revision ${String(baseRevision)} and the edit no longer applies (${describeEditFailure(applied)}); the current revision is ${String(row.revision)}; read the note again`);
-      this.recordRate(this.changes, caller.sessionId);
       const proposal = this.addProposal(row, change, baseRevision, caller.sessionId);
+      this.recordRate(this.changes, caller.sessionId);
       const revision = await this.applyProposal(row, proposal, applied);
       return { status: 'applied', revision, proposalId: proposal.id, rebased: applied.rebased };
     });
@@ -740,15 +743,7 @@ export class SqliteNoteService implements NoteService {
   }
 
   private transaction<T>(work: () => T): T {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const result = work();
-      this.db.exec('COMMIT');
-      return result;
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+    return transaction(this.db, work);
   }
 
   /** Runs `work` after the earlier operation on the same note ended, so awaits on a file never interleave two changes of one note. */
@@ -863,7 +858,6 @@ export class SqliteNoteService implements NoteService {
   private checkRate(map: Map<string, number[]>, sessionId: string, limit: number, what: string): void {
     const recent = this.window(map, sessionId);
     if (recent.length >= limit) throw new NoteError('limit_reached', `at most ${String(limit)} ${what} in ten minutes; wait and try again`);
-    recent.push(this.now().getTime());
   }
 
   private recordRate(map: Map<string, number[]>, sessionId: string): void {

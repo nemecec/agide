@@ -1,3 +1,4 @@
+import { transaction } from '../../store/Store';
 import type { StatementSync } from 'node:sqlite';
 import { z } from 'zod';
 import type { SessionId } from '../../session/types';
@@ -957,15 +958,7 @@ export class SqliteChangesetStore implements ChangesetStore, TestRunStore {
   }
 
   private transaction<T>(work: () => T): T {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const result = work();
-      this.db.exec('COMMIT');
-      return result;
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+    return transaction(this.db, work);
   }
 }
 
