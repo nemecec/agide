@@ -12,7 +12,7 @@ import { callCommand } from './commandCall';
  * dialog) and "Make inline from last text". A refused file names the reason the app stored with it. It shows nothing for a file in
  * good state.
  */
-export function FileStateBanner({ note }: { readonly note: Note }) {
+export function FileStateBanner({ note, textShown }: { readonly note: Note; readonly textShown: boolean }) {
   const [failure, setFailure] = useState<string>();
   const state = note.file?.state;
   if (note.storage !== 'file' || (state !== 'missing' && state !== 'refused')) return null;
@@ -30,7 +30,7 @@ export function FileStateBanner({ note }: { readonly note: Note }) {
       message={
         <>
           {headline(state, note.file?.refusal)}
-          {where}. The note shows its last text.{failure === undefined ? '' : ` ${failure}`}
+          {where}.{textShown ? ' The note shows its last text.' : ''}{failure === undefined ? '' : ` ${failure}`}
         </>
       }
       actions={

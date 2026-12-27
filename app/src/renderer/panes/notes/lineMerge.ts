@@ -78,19 +78,35 @@ function appendedTo(base: string, theirs: string): string | undefined {
   return added.startsWith('\n') ? added.slice(1) : undefined;
 }
 
+/** Whether `text` begins with the whole lines of `lines`. */
+const beginsWithLines = (text: string, lines: string): boolean => text.startsWith(lines) && (lines.endsWith('\n') || text.length === lines.length || text[lines.length] === '\n');
+
+const endsWithLines = (text: string, lines: string): boolean => text === lines || text.endsWith(`\n${lines}`);
+
+const sameHunk = (a: Hunk, b: Hunk): boolean => a.start === b.start && a.end === b.end && a.lines.join('\n') === b.lines.join('\n') && a.lines.length === b.lines.length;
+
 /**
  * Merges the user's text `mine` and the remote text `theirs`, both changed from `base`. A remote change that appends text at a line
- * boundary after the end of `base` applies after the user's text; otherwise the line regions that each side changed must not meet.
+ * boundary after the end of `base` applies after the user's text. When both sides appended and all of one addition begins the other, its
+ * lines are taken once; additions that are only partly equal stand one after the other, so a line can double and none is lost. Otherwise
+ * the line regions that each side changed must not meet. Two panes of one text share the editor, so `mine` can have the remote change
+ * from the pane that merged it first: an addition that ends `mine` and a region that is the same on both sides are taken once.
  */
 export function mergeRemote(base: string, mine: string, theirs: string): MergeResult {
   if (mine === base) return { ok: true, text: theirs };
   if (theirs === base) return { ok: true, text: mine };
   const appended = appendedTo(base, theirs);
-  if (appended !== undefined) return { ok: true, text: appendAfter(mine, appended) };
+  if (appended !== undefined) {
+    const own = appendedTo(base, mine);
+    if (own !== undefined && beginsWithLines(appended, own)) return { ok: true, text: theirs };
+    if (own !== undefined && beginsWithLines(own, appended)) return { ok: true, text: mine };
+    if (endsWithLines(mine, appended) && !endsWithLines(base, appended)) return { ok: true, text: mine };
+    return { ok: true, text: appendAfter(mine, appended) };
+  }
 
   const baseLines = base.split('\n');
   const mineHunks = hunksOf(baseLines, mine.split('\n'));
-  const theirHunks = hunksOf(baseLines, theirs.split('\n'));
+  const theirHunks = hunksOf(baseLines, theirs.split('\n')).filter((other) => !mineHunks.some((own) => sameHunk(own, other)));
   if (mineHunks.some((own) => theirHunks.some((other) => conflicts(own, other)))) return { ok: false };
 
   const all = [...mineHunks, ...theirHunks].sort((x, y) => x.start - y.start || x.end - y.end);

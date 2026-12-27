@@ -67,8 +67,13 @@ function OpenNote({ noteId, folderId, mode }: { readonly noteId: string; readonl
     await run('note_make_task', { line, expectedRevision: revision });
   };
 
-  if (state.status === 'failed' && note === undefined)
-    return <EmptyState data-testid="note-failed" icon={SURFACE_ICONS.note.icon} title="This note cannot be shown" help={plainText(state.message ?? '')} />;
+  if (state.status === 'failed')
+    return (
+      <div className="note-pane">
+        {note === undefined ? null : <FileStateBanner note={note} textShown={false} />}
+        <EmptyState data-testid="note-failed" icon={SURFACE_ICONS.note.icon} title="This note cannot be shown" help={plainText(state.message ?? '')} />
+      </div>
+    );
   if (state.status !== 'ready' || note === undefined)
     return (
       <p className="note-muted note-pad" role="status" data-testid="note-loading">
@@ -153,7 +158,7 @@ function OpenNote({ noteId, folderId, mode }: { readonly noteId: string; readonl
         <Menu trigger={<ToolbarItem asChild><IconButton label="More note actions" icon={ACTION_ICONS.more.icon} data-testid="note-menu" /></ToolbarItem>} entries={entries} />
       </Toolbar>
       {state.conflict === undefined ? null : <ConflictBanner note={note} theirs={state.conflict.theirs} mine={state.buffer} onReload={doc.reload} onKeepMine={doc.keepMine} />}
-      <FileStateBanner note={note} />
+      <FileStateBanner note={note} textShown />
       <PreferencesBanner note={note} state={state} />
       {note.suggestFile === 'shown' && note.storage === 'inline' ? <SuggestFileBanner noteId={noteId} /> : null}
       {state.message === undefined && message === undefined ? null : (

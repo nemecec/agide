@@ -56,6 +56,14 @@ describe('document buffer', () => {
     expect(state.marks, 'the merged line of the agent is marked').toEqual([{ startLine: 1, endLine: 1 }]);
   });
 
+  it('keeps the conflict while the user types on, and ends it when the buffer becomes the other text', () => {
+    const conflicted = run([{ type: 'edit', text: 'mine' }, { type: 'remote', text: 'theirs', version: 2, by: 'agent' }], loaded('a'));
+    expect(run([{ type: 'edit', text: 'mine and more' }], conflicted)).toMatchObject({ base: 'a', buffer: 'mine and more', version: 1, conflict: { theirs: 'theirs', version: 2 } });
+    const reloaded = run([{ type: 'edit', text: 'theirs' }], conflicted);
+    expect(reloaded, 'the other text of the conflict is the stored one').toMatchObject({ base: 'theirs', buffer: 'theirs', version: 2 });
+    expect(reloaded.conflict).toBeUndefined();
+  });
+
   it('shows a conflict when the remote change touches a line the user changed, and keeps both texts', () => {
     const state = run([{ type: 'edit', text: 'mine' }, { type: 'remote', text: 'theirs', version: 2, by: 'disk' }], loaded('a'));
     expect(state.conflict, 'the other text waits in the banner').toEqual({ theirs: 'theirs', version: 2, by: 'disk' });

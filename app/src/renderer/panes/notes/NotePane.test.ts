@@ -11,6 +11,7 @@ import { installNoteServer, makeProposal, type NoteServer } from './noteFake.set
 import { NotePane } from './NotePane';
 import { installRealNoteApi } from './realNoteApi.setup';
 import type { NotePaneMode } from './types';
+import { resetUnsavedNotes } from './useNote';
 
 vi.mock('../../editor', async () => (await import('./editorMock.setup')).editorMock());
 
@@ -23,6 +24,7 @@ afterEach(async () => {
   vi.useRealTimers();
   await rendered?.unmount();
   rendered = undefined;
+  resetUnsavedNotes();
   document.body.replaceChildren();
 });
 
@@ -462,6 +464,15 @@ describe('NotePane: views', () => {
     editorProbe.line = 2;
     await act(async () => void editor().dispatchEvent(new Event('pointerup', { bubbles: true })));
     expect(current(), 'a click in the source moves the mark back').toEqual(['location', null]);
+  });
+
+  it('offers Locate when the note opens while its file is missing', async () => {
+    const file = { path: '/n/a.md', sha256: 'a'.repeat(64), size: 1, mtimeMs: 1, state: 'missing' } as const;
+    await open('x', { note: { storage: 'file', file }, responders: { note_read: { ok: false, error: { code: 'failed', message: 'the file of the note is missing' } } } });
+    expect(byId('note-loading'), 'no endless wait').toBeNull();
+    expect(byId('note-locate')).not.toBeNull();
+    expect(must('note-file-state').textContent, 'no text is shown').not.toContain('shows its last text');
+    expect(must('note-failed').textContent).toContain('the file of the note is missing');
   });
 
   it('says that a note cannot be shown when it cannot be read', async () => {

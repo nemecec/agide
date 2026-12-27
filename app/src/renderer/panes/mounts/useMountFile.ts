@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
-import { dirtyOf, initialDocument, reduceDocument, type DocumentState } from '../notes/documentBuffer';
+import { bringsConflict, dirtyOf, initialDocument, reduceDocument, takeEdits, unsavedEditsOf, type DocumentState, type UnsavedEdits } from '../notes/documentBuffer';
+import { createUnsavedTexts, useUnsavedState } from '../unsavedText';
 import { readMounted, writeMounted } from './mountApi';
 
 export interface MountFile {
@@ -13,14 +14,8 @@ export interface MountFile {
   keepMine(): void;
 }
 
-interface Unsaved {
-  readonly base: string;
-  readonly text: string;
-  readonly version: string;
-}
-
-/** The edits of files that were left without being stored (a conflict, a read-only mount, a failed write), by mount and path. */
-const unsaved = new Map<string, Unsaved>();
+/** The unsaved edits by mount and path. */
+const unsaved = createUnsavedTexts<UnsavedEdits>();
 const keyOf = (mountId: string, path: string): string => `${mountId}\u0000${path}`;
 
 /** Forgets the kept edits; for tests. */
@@ -36,10 +31,8 @@ export function resetUnsavedMountText(): void {
  * the file, merged with the text on disk or behind the conflict banner. The parent keys the component by mount and path.
  */
 export function useMountFile(mountId: string, path: string, writable: boolean): MountFile {
-  const [state, dispatch] = useReducer(reduceDocument, initialDocument);
+  const { state, latest, dispatch } = useUnsavedState(unsaved, keyOf(mountId, path), reduceDocument, initialDocument, unsavedEditsOf);
   const [refusal, setRefusal] = useState<MountFile['refusal']>();
-  const latest = useRef(state);
-  latest.current = state;
   const writableNow = useRef(writable);
   writableNow.current = writable;
 
@@ -47,17 +40,13 @@ export function useMountFile(mountId: string, path: string, writable: boolean): 
     let live = true;
     void readMounted(mountId, path).then((result) => {
       if (!live) return;
-      if (result.ok) {
-        const kept = unsaved.get(keyOf(mountId, path));
-        unsaved.delete(keyOf(mountId, path));
-        if (kept === undefined) dispatch({ type: 'loaded', text: result.value.text, version: result.value.sha256 });
-        else {
-          // The kept edits are the buffer over the text they started from; the text on disk now meets them as another writer's change.
-          dispatch({ type: 'loaded', text: kept.base, version: kept.version });
-          dispatch({ type: 'edit', text: kept.text });
-          dispatch({ type: 'remote', text: result.value.text, version: result.value.sha256, by: 'disk' });
-        }
-      } else {
+      const kept = unsaved.of(keyOf(mountId, path));
+      if (kept !== undefined) {
+        // The kept edits meet the text on disk; when the file is gone or cannot be read, they show with the reason.
+        takeEdits(kept, result.ok ? { text: result.value.text, version: result.value.sha256 } : { text: kept.base, version: kept.version }, 'disk').forEach(dispatch);
+        if (!result.ok) dispatch({ type: 'save_failed', message: result.message });
+      } else if (result.ok) dispatch({ type: 'loaded', text: result.value.text, version: result.value.sha256 });
+      else {
         setRefusal({ reason: result.reason, message: result.message });
         dispatch({ type: 'failed', message: result.message });
       }
@@ -70,20 +59,11 @@ export function useMountFile(mountId: string, path: string, writable: boolean): 
         if (live && result.ok) dispatch({ type: 'remote', text: result.value.text, version: result.value.sha256, by: 'disk' });
       });
     });
-    /** Stores the buffer on the way out when the mount allows it, else keeps it for the next time the file opens. */
-    const leave = async (current: DocumentState): Promise<void> => {
-      if (!dirtyOf(current)) return;
-      // Kept first, so that a file opened again before the write ends finds the text; a stored text takes the entry away again.
-      const key = keyOf(mountId, path);
-      const kept: Unsaved = { base: current.base, text: current.buffer, version: current.version as string };
-      unsaved.set(key, kept);
-      const mayWrite = writableNow.current && current.conflict === undefined && !current.saving;
-      if (mayWrite && (await writeMounted(mountId, path, current.buffer, current.version as string)).ok && unsaved.get(key) === kept) unsaved.delete(key);
-    };
     return () => {
       live = false;
       off();
-      void leave(latest.current);
+      // The buffer is stored on the way out.
+      void save();
     };
   }, [mountId, path]);
 
@@ -95,6 +75,7 @@ export function useMountFile(mountId: string, path: string, writable: boolean): 
     const result = await writeMounted(mountId, path, text, current.version as string);
     if (result.ok) {
       dispatch({ type: 'saved', text, version: result.value.sha256 });
+      unsaved.stored(keyOf(mountId, path), text);
       return;
     }
     if (result.code !== 'conflict' && result.code !== 'refused') {
@@ -108,17 +89,19 @@ export function useMountFile(mountId: string, path: string, writable: boolean): 
     else dispatch({ type: 'conflict', theirs: disk.value.text, version: disk.value.sha256, by: 'disk' });
   }, [mountId, path]);
 
-  const edit = useCallback((text: string): void => dispatch({ type: 'edit', text }), []);
+  const edit = useCallback((text: string): void => {
+    const { base, version } = latest.current;
+    const edits = unsaved.of(keyOf(mountId, path));
+    if (bringsConflict(latest.current, text, edits)) takeEdits(edits, { text: base, version }, 'disk').forEach(dispatch);
+    else dispatch({ type: 'edit', text });
+  }, [mountId, path]);
   const reload = useCallback((): void => {
     const conflict = latest.current.conflict;
     if (conflict !== undefined) dispatch({ type: 'loaded', text: conflict.theirs, version: conflict.version });
   }, []);
   const keepMine = useCallback((): void => {
     if (latest.current.conflict === undefined) return;
-    const action = { type: 'keep_mine' } as const;
-    dispatch(action);
-    // The save reads the state of the last render; the choice must be in it already.
-    latest.current = reduceDocument(latest.current, action);
+    dispatch({ type: 'keep_mine' });
     void save();
   }, [save]);
   return { state, refusal, edit, save, reload, keepMine };

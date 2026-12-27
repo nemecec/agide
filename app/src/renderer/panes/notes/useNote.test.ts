@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flush, renderHook, type HookRender } from '../../testing/render';
 import { installNoteServer, makeNote } from './noteFake.setup';
-import { useNote, type NoteDocument } from './useNote';
+import { resetUnsavedNotes, useNote, type NoteDocument } from './useNote';
 
 const fileIn = (state: 'ok' | 'changed') => ({ path: '/notes/plan.md', sha256: 'sha', size: 4, mtimeMs: 1, state });
 
@@ -11,6 +11,7 @@ let hook: HookRender<NoteDocument> | undefined;
 afterEach(async () => {
   await hook?.unmount();
   hook = undefined;
+  resetUnsavedNotes();
   vi.useRealTimers();
 });
 
@@ -125,4 +126,183 @@ it('keeps the newest state of the note when an earlier read answers late', async
   await act(async () => answers[1]!(makeNote({ observe: 'off' })));
   await act(async () => answers[0]!(makeNote({ observe: 'on-demand' })));
   expect(hook.current().note?.observe).toBe('off');
+});
+
+describe('edits that a closing pane could not store', () => {
+  const close = async () => {
+    await hook!.unmount();
+    await flush();
+  };
+  const reopen = async () => {
+    await close();
+    hook = await renderHook(() => useNote('n1'));
+  };
+
+  it('come back with the conflict and are stored by "Keep mine"', async () => {
+    const server = installNoteServer({ text: 'base' });
+    hook = await renderHook(() => useNote('n1'));
+    await act(async () => hook!.current().edit('mine'));
+    await act(async () => server.change('theirs', 'agent'));
+    await reopen();
+    expect(server.text, 'closing stores nothing over the other text').toBe('theirs');
+    expect(hook.current().state).toMatchObject({ buffer: 'mine', conflict: { theirs: 'theirs', version: 2 } });
+    await act(async () => hook!.current().keepMine());
+    expect(server.text).toBe('mine');
+    await reopen();
+    expect(hook.current().state, 'a stored text is not kept').toMatchObject({ buffer: 'mine', base: 'mine' });
+    expect(hook.current().state.conflict).toBeUndefined();
+  });
+
+  it('merge with a change to other lines and are saved', async () => {
+    vi.useFakeTimers();
+    const server = installNoteServer({ text: 'one\ntwo\nthree' });
+    hook = await renderHook(() => useNote('n1'));
+    await act(async () => hook!.current().edit('ONE\ntwo\nthree'));
+    server.text = 'one\ntwo\nTHREE';
+    server.note = { ...server.note, revision: 2 };
+    await reopen();
+    expect(hook.current().state).toMatchObject({ buffer: 'ONE\ntwo\nTHREE', base: 'one\ntwo\nTHREE' });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(server.text).toBe('ONE\ntwo\nTHREE');
+  });
+
+  it('do not come back once the way out stored them', async () => {
+    const server = installNoteServer({ text: 'base' });
+    hook = await renderHook(() => useNote('n1'));
+    await act(async () => hook!.current().edit('mine'));
+    await close();
+    expect(server.text).toBe('mine');
+    server.change('theirs', 'agent');
+    hook = await renderHook(() => useNote('n1'));
+    expect(hook.current().state).toMatchObject({ buffer: 'theirs', base: 'theirs' });
+    expect(hook.current().state.conflict).toBeUndefined();
+  });
+
+  it('come back when the file of the note is there again', async () => {
+    const gone = { ok: false, error: { code: 'failed', message: 'the file of the note is missing' } };
+    const server = installNoteServer({ text: 'base', note: { storage: 'file', file: fileIn('ok') } });
+    const readNote = () => ({ text: server.text, revision: server.note.revision });
+    hook = await renderHook(() => useNote('n1'));
+    server.fake.respond('note_save', gone);
+    server.fake.respond('note_read', gone);
+    await act(async () => hook!.current().edit('mine'));
+    await reopen();
+    expect(hook.current().state).toMatchObject({ status: 'failed', message: 'the file of the note is missing' });
+    server.fake.respond('note_read', readNote);
+    await act(async () => server.fake.emit({ type: 'note.meta_changed', noteId: 'n1' }));
+    await flush();
+    expect(hook.current().state).toMatchObject({ status: 'ready', buffer: 'mine', base: 'base' });
+  });
+
+  it('shows the newest text when the note changes while a failed read is repeated', async () => {
+    const server = installNoteServer({ text: 'one', responders: { note_read: { ok: false, error: { code: 'failed', message: 'the file of the note is missing' } } } });
+    hook = await renderHook(() => useNote('n1'));
+    let finish!: (value: unknown) => void;
+    server.fake.respond('note_read', () => new Promise((resolve) => { finish = resolve; }));
+    await act(async () => server.fake.emit({ type: 'note.file_state', noteId: 'n1', state: 'ok' }));
+    const repeated = finish;
+    await act(async () => server.change('two', 'disk'));
+    await act(async () => repeated({ text: 'one', revision: 1 }));
+    await act(async () => finish({ text: 'two', revision: 2 }));
+    expect(hook.current().state).toMatchObject({ status: 'ready', buffer: 'two', version: 2 });
+  });
+
+  it('start from the text that a save in flight stored', async () => {
+    const server = installNoteServer({ text: 'base' });
+    hook = await renderHook(() => useNote('n1'));
+    let release!: () => void;
+    server.saveGate = new Promise<void>((resolve) => { release = resolve; });
+    await act(async () => hook!.current().edit('first'));
+    await act(async () => { void hook!.current().saveNow(); });
+    await act(async () => hook!.current().edit('latest'));
+    await hook.unmount();
+    server.fake.respond('note_save', { ok: false, error: { code: 'refused', message: 'File is read-only' } });
+    await act(async () => release());
+    await flush();
+    hook = await renderHook(() => useNote('n1'));
+    expect(hook.current().state).toMatchObject({ buffer: 'latest', base: 'first', version: 2 });
+    expect(hook.current().state.conflict).toBeUndefined();
+  });
+
+  it('come back in each of two panes, and "Keep mine" in one ends the conflict of both', async () => {
+    const server = installNoteServer({ text: 'base' });
+    const before = [await renderHook(() => useNote('n1')), await renderHook(() => useNote('n1'))];
+    await act(async () => before.forEach((each) => each.current().edit('mine')));
+    await act(async () => server.change('theirs', 'agent'));
+    for (const each of before) await each.unmount();
+    hook = await renderHook(() => useNote('n1'));
+    const other = await renderHook(() => useNote('n1'));
+    for (const each of [hook, other]) expect(each.current().state).toMatchObject({ buffer: 'mine', conflict: { theirs: 'theirs' } });
+    await act(async () => hook!.current().keepMine());
+    await flush();
+    expect(server.text).toBe('mine');
+    for (const each of [hook, other]) {
+      expect(each.current().state).toMatchObject({ buffer: 'mine', base: 'mine', version: 3 });
+      expect(each.current().state.conflict).toBeUndefined();
+    }
+    await other.unmount();
+  });
+
+  it('end when the way out finds them stored already', async () => {
+    const server = installNoteServer({ text: 'base' });
+    hook = await renderHook(() => useNote('n1'));
+    await act(async () => hook!.current().edit('mine'));
+    server.text = 'mine';
+    server.note = { ...server.note, revision: 2 };
+    await close();
+    server.change('theirs', 'agent');
+    hook = await renderHook(() => useNote('n1'));
+    expect(hook.current().state).toMatchObject({ buffer: 'theirs', base: 'theirs' });
+    expect(hook.current().state.conflict).toBeUndefined();
+  });
+
+  it('end when another pane stored the same text on its way out', async () => {
+    const server = installNoteServer({ text: 'base' });
+    const panes = [await renderHook(() => useNote('n1')), await renderHook(() => useNote('n1'))];
+    await act(async () => panes.forEach((each) => each.current().edit('mine')));
+    const saves: ((value: unknown) => void)[] = [];
+    server.fake.respond('note_save', () => new Promise((resolve) => saves.push(resolve)));
+    for (const each of panes) await each.unmount();
+    await act(async () => saves[1]!({ ok: false, error: { code: 'failed', message: 'The disk is full' } }));
+    await act(async () => saves[0]!({ status: 'saved', note: { ...server.note, revision: 2 } }));
+    server.note = { ...server.note, revision: 2 };
+    server.change('theirs', 'agent');
+    hook = await renderHook(() => useNote('n1'));
+    expect(hook.current().state).toMatchObject({ buffer: 'theirs', base: 'theirs' });
+    expect(hook.current().state.conflict).toBeUndefined();
+  });
+
+  it('come back after another pane, which showed the stored text, stored its own', async () => {
+    const server = installNoteServer({ text: 'base' });
+    hook = await renderHook(() => useNote('n1'));
+    const other = await renderHook(() => useNote('n1'));
+    await act(async () => hook!.current().edit('mine'));
+    await act(async () => server.change('theirs', 'agent'));
+    await close();
+    await act(async () => other.current().edit('theirs\nmore'));
+    await act(async () => void other.current().saveNow());
+    expect(server.text).toBe('theirs\nmore');
+    await other.unmount();
+    hook = await renderHook(() => useNote('n1'));
+    expect(hook.current().state).toMatchObject({ buffer: 'mine', conflict: { theirs: 'theirs\nmore' } });
+  });
+
+  it('stay in conflict while the user types in two panes, until "Keep mine" in one of them', async () => {
+    const server = installNoteServer({ text: 'base' });
+    hook = await renderHook(() => useNote('n1'));
+    const other = await renderHook(() => useNote('n1'));
+    const type = (text: string) => act(async () => [other, hook!].forEach((each) => each.current().edit(text)));
+    await type('mine');
+    await act(async () => server.change('theirs', 'agent'));
+    await type('mine and more');
+    for (const each of [hook, other]) expect(each.current().state).toMatchObject({ buffer: 'mine and more', base: 'base', conflict: { theirs: 'theirs' } });
+    let release!: () => void;
+    server.saveGate = new Promise<void>((resolve) => { release = resolve; });
+    await act(async () => hook!.current().keepMine());
+    await type('mine and still more');
+    expect(hook.current().state, 'the question is answered').toMatchObject({ buffer: 'mine and still more', saving: true });
+    expect(hook.current().state.conflict).toBeUndefined();
+    await act(async () => release());
+    await other.unmount();
+  });
 });

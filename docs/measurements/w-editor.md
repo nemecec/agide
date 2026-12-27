@@ -220,7 +220,7 @@ The prefix of the names is `w-editor fix `. The rows of the review's mutations r
 
 ### Open questions and what stays
 
-- A note whose pane closes while the conflict banner shows, or while the stored text moved on, loses the unsaved text on the way out (`useNote` stores only a clean path; the mounted file keeps such text by mount and path). The notes have revisions, so the loss is smaller; the same keeping could be added for notes if the owner of the record wants it.
+- Settled later: a note whose pane closes while the conflict banner shows, or while the stored text moved on, keeps the unsaved text by note for the life of the window, as the mounted file does by mount and path.
 - Settled in the second round: `RestoreRemovedNotes` says where `note_restore` put the note.
 - `CodeEditor` has no cursor event, so the outline follows the cursor from the focus, key up and pointer up events of the source. A cursor event in `renderer/editor` would be exact.
 - Settled in the second round: `FileStateBanner` names the stored refusal.
@@ -289,7 +289,7 @@ Not covered by a mutation run: the `import.meta.glob` of `realNoteApi.setup.ts` 
 ### Open questions
 
 - `realNoteApi.setup.ts` types the core services by hand (`CoreModules`); if the owner of the tsconfigs adds a Node-typed project for tests that use the core services, the file could import them directly again.
-- The same keeping of unsaved text for a closed note pane that the mounted file has (first round, open questions) is still open.
+- Settled later: the keeping of unsaved text for a closed note pane (first round, open questions).
 
 ### Cleanup
 

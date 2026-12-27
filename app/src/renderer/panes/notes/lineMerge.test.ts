@@ -20,6 +20,14 @@ describe('mergeRemote', () => {
     expect(mergeRemote('a', 'a typed', 'a\nagent'), 'both appended').toEqual({ ok: true, text: 'a typed\nagent' });
   });
 
+  it('takes lines once that both sides appended', () => {
+    expect(mergeRemote('a', 'a\nmine', 'a\nmine\nagent'), 'the other text goes on').toEqual({ ok: true, text: 'a\nmine\nagent' });
+    expect(mergeRemote('a\n', 'a\nmine\nmore', 'a\nmine\n'), 'the user goes on').toEqual({ ok: true, text: 'a\nmine\nmore' });
+    expect(mergeRemote('', 'mine', 'mine\nagent'), 'an empty start').toEqual({ ok: true, text: 'mine\nagent' });
+    expect(mergeRemote('a', 'a\nmine', 'a\nminefield'), 'another line with the same start').toEqual({ ok: true, text: 'a\nmine\nminefield' });
+    expect(mergeRemote('a', 'a\n', 'a\nagent'), 'only a line break typed').toEqual({ ok: true, text: 'a\nagent' });
+  });
+
   it('separates an append to an empty note from the typed text with a line break', () => {
     expect(mergeRemote('', 'typed', 'agent'), 'an empty base').toEqual({ ok: true, text: 'typed\nagent' });
   });
@@ -64,6 +72,15 @@ describe('mergeRemote', () => {
     expect(mergeRemote(base, lines('a', 'x', 'b', 'c'), lines('a', 'y', 'b', 'c')), 'two insertions at one place').toEqual({ ok: false });
     expect(mergeRemote(base, lines('a', 'B1', 'B2', 'c'), lines('a', 'b', 'c', 'd2')), 'an append is not a conflict').toEqual({ ok: true, text: lines('a', 'B1', 'B2', 'c', 'd2') });
     expect(mergeRemote(lines('a', 'b', 'c', 'd'), lines('a', 'X', 'Y', 'd'), lines('a', 'b', 'mid', 'c', 'd')), 'an insertion between two lines the user replaced').toEqual({ ok: false });
+  });
+
+  it('takes a remote change once that the text of the user has already', () => {
+    const base = lines('a', 'b', 'c');
+    expect(mergeRemote(base, lines('a', 'b', 'C', 'd'), lines('a', 'b', 'c', 'd')), 'an addition').toEqual({ ok: true, text: lines('a', 'b', 'C', 'd') });
+    expect(mergeRemote(base, lines('a', 'b', 'C', 'c'), lines('a', 'b', 'c', 'c')), 'a second line like the last one is no addition of the user').toEqual({ ok: true, text: lines('a', 'b', 'C', 'c', 'c') });
+    expect(mergeRemote(base, lines('A', 'b', 'C'), lines('A', 'b', 'c')), 'a changed line').toEqual({ ok: true, text: lines('A', 'b', 'C') });
+    expect(mergeRemote(base, lines('A', 'b', 'c'), lines('A', 'b', 'C')), 'a changed line beside another remote change').toEqual({ ok: true, text: lines('A', 'b', 'C') });
+    expect(mergeRemote(base, lines('b', 'c'), lines('', 'b', 'c')), 'a removed line is no emptied line').toEqual({ ok: false });
   });
 
   it('accepts regions that only touch', () => {

@@ -49,8 +49,12 @@ export const dirtyOf = (state: DocumentState): boolean => state.status === 'read
 
 function afterRemote(state: DocumentState, text: string, version: DocumentVersion, by: Writer): DocumentState {
   if (text === state.base) return { ...state, version };
-  // The echo of the user's own save can arrive before the answer to it: the stored text is then what the buffer holds.
-  if (text === state.buffer) return { ...state, base: text, version };
+  // The stored text is what the buffer holds: the echo of the user's own save that arrives before the answer to it, or "Keep mine" in
+  // another pane with the same text, which ends the conflict here too.
+  if (text === state.buffer) {
+    const { conflict: _conflict, ...rest } = state;
+    return { ...rest, base: text, version };
+  }
   if (state.buffer === state.base) {
     const range = by === 'agent' ? changedLines(state.buffer, text) : undefined;
     return { ...state, base: text, buffer: text, version, marks: range === undefined ? state.marks : [...state.marks, range] };
@@ -68,8 +72,10 @@ export function reduceDocument(state: DocumentState, action: DocumentAction): Do
     case 'failed':
       return { ...state, status: 'failed', message: action.message };
     case 'edit': {
-      const { message: _message, ...rest } = state;
-      return { ...rest, buffer: action.text, marks: [] };
+      const { message: _message, conflict, ...rest } = state;
+      // The other text of the conflict arrives through the shared editor when the user reloads it in another pane.
+      if (conflict?.theirs === action.text) return { ...rest, base: action.text, version: conflict.version, buffer: action.text, marks: [] };
+      return { ...rest, ...(conflict === undefined ? {} : { conflict }), buffer: action.text, marks: [] };
     }
     case 'saving':
       return { ...state, saving: true };
@@ -94,3 +100,29 @@ export function reduceDocument(state: DocumentState, action: DocumentAction): Do
       return state.marks.length === 0 ? state : { ...state, marks: [] };
   }
 }
+
+/** The unsaved edits of a pane, with the stored text and the version that they started from. */
+export interface UnsavedEdits {
+  readonly base: string;
+  readonly text: string;
+  readonly version: DocumentVersion;
+  /** The conflict banner asks about them. */
+  readonly conflict: boolean;
+}
+export const unsavedEditsOf = (state: DocumentState): UnsavedEdits | undefined =>
+  dirtyOf(state) ? { base: state.base, text: state.buffer, version: state.version, conflict: state.conflict !== undefined } : undefined;
+
+/**
+ * Whether `text`, which the shared editor brings into a pane, is the text of another pane under a conflict that this pane does not show.
+ * As plain typing here it would go over the text of the other writer without a question. A pane with unsaved text and no conflict has the
+ * answer of the user.
+ */
+export const bringsConflict = (state: DocumentState, text: string, edits: UnsavedEdits | undefined): edits is UnsavedEdits =>
+  edits?.conflict === true && edits.text === text && state.conflict === undefined && !dirtyOf(state);
+
+/** A pane takes unsaved edits: they are the buffer over the text they started from, and the stored text meets them as another writer's change. */
+export const takeEdits = (edits: UnsavedEdits, stored: { readonly text: string; readonly version: DocumentVersion }, by: Writer): readonly DocumentAction[] => [
+  { type: 'loaded', text: edits.base, version: edits.version },
+  { type: 'edit', text: edits.text },
+  { type: 'remote', ...stored, by },
+];
