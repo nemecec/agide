@@ -2,8 +2,10 @@ import type { Caller } from '../commands/types';
 import type { Unsubscribe } from '../events/EventBus';
 import type { ObserveMode } from '../surfaces/types';
 import { migrate, type Database, type Migration } from '../store/index';
+import { storedJson } from '../coord/storedJson';
 import { isLogOrigin } from './origin';
 import { OBSERVATION_DEFAULT } from './services';
+import { tabStateSchema } from './surfaceType';
 import type { TabStore } from './TabCatalog';
 import {
   ObservationError,
@@ -138,7 +140,13 @@ export class SqliteObservationService implements ObservationService {
   }
 }
 
-/** Tab states and the number counter in the profile database. */
+/** A stored tab: a history that this version cannot read is left out, since the tab works without it. */
+const storedTabSchema = tabStateSchema.extend({ history: tabStateSchema.shape.history.catch(undefined) });
+
+/**
+ * Tab states and the number counter in the profile database. A row that cannot be read stays stored and is left out with a warning,
+ * so the app starts with the other tabs.
+ */
 export class SqliteTabStore implements TabStore {
   constructor(private readonly db: Database) {
     migrate(db, BROWSER_MODULE, browserMigrations);
@@ -146,7 +154,12 @@ export class SqliteTabStore implements TabStore {
 
   load() {
     const rows = this.db.prepare('SELECT leaf_id, surface_id, state FROM browser_tabs').all() as unknown as { leaf_id: string; surface_id: string; state: string }[];
-    return rows.map((row) => ({ leafId: row.leaf_id, surfaceId: row.surface_id, state: JSON.parse(row.state) as BrowserTabState }));
+    return rows.flatMap((row) => {
+      const state = storedJson(storedTabSchema, row.state) as BrowserTabState | undefined;
+      if (state !== undefined) return [{ leafId: row.leaf_id, surfaceId: row.surface_id, state }];
+      console.warn('Ignoring a browser tab whose stored state cannot be read', row.leaf_id);
+      return [];
+    });
   }
 
   save(leafId: string, surfaceId: string, state: BrowserTabState): void {
@@ -159,9 +172,14 @@ export class SqliteTabStore implements TabStore {
     this.db.prepare('DELETE FROM browser_tabs WHERE leaf_id = ?').run(leafId);
   }
 
+  /** The next number to hand out; without a counter that can be read the numbers of the stored tabs decide. */
   counter(): number {
     const row = this.db.prepare("SELECT value FROM browser_meta WHERE key = 'next_tab'").get() as { value: string } | undefined;
-    return row === undefined ? 1 : Number(row.value);
+    if (row === undefined) return 1;
+    const next = Number(row.value);
+    if (Number.isSafeInteger(next) && next > 0) return next;
+    console.warn('Ignoring the stored counter of the browser tabs, which cannot be read');
+    return 1;
   }
 
   setCounter(next: number): void {

@@ -4,7 +4,8 @@ import { checkUrl, normalizeAddress } from './addressPolicy';
 import { OBSERVATION_DEFAULT, serviceForHost } from './services';
 import type { BrowserTabState } from './types';
 
-const stateSchema = z.object({
+/** The state of a tab as the app writes it. */
+export const tabStateSchema = z.object({
   url: z.string(),
   title: z.string(),
   service: z.enum(['jira', 'github', 'notion', 'slack', 'discord', 'web']),
@@ -43,7 +44,7 @@ export function browserSurfaceType(id: typeof SURFACE_BROWSER_TAB | typeof SURFA
     title: (state) => state.title,
     serialize: (state) => state,
     restore(saved) {
-      const parsed = stateSchema.parse(saved);
+      const parsed = tabStateSchema.parse(saved);
       return { ...parsed, createdBy: parsed.createdBy } as BrowserTabState;
     },
     mount(host) {
