@@ -13,30 +13,46 @@ import { FileBrowser } from './FileBrowser';
 import { baseNameOf, directoryOf, entryOfPath, rootLabel } from './filePaneModel';
 import { OpenFile } from './OpenFile';
 import { useDirectory } from './useDirectory';
+import { forgetUnsavedFile, leftPanes, type LeftPane } from './useOpenFile';
 import './filePane.css';
 
 /**
  * The `agide/file` pane (0047 section 5.1): the file browser of a root and the editor of one file on `CodeEditor`, with the
  * banners of `FileBanners`. Its config is read with `readFilePaneConfig`. The pane opens on the file of its config, or on the
- * browser of the root. A file with unsaved changes is not left without asking; names and paths are agent text and show escaped.
+ * browser of the root. A file with unsaved changes is not left without asking, and its text outlives the pane, which opens on it when it is mounted again; names and paths are agent text and show escaped.
  */
 export function FilePane({ instanceId, config }: PaneProps) {
   const requested = readFilePaneConfig(config);
   const { path: configured } = requested;
-  const [root, setRoot] = useState(requested.root);
-  const [path, setPath] = useState<string | undefined>(configured);
-  const [directory, setDirectory] = useState(configured === undefined ? '' : directoryOf(configured));
+  const request = JSON.stringify(requested);
+  const [left] = useState(() => leftPanes.get(instanceId));
+  const [root, setRoot] = useState(left?.root ?? requested.root);
+  const [path, setPath] = useState<string | undefined>(left?.path ?? configured);
+  const [directory, setDirectory] = useState(path === undefined ? '' : directoryOf(path));
   const [showHidden, setShowHidden] = useState(false);
   const [browserShown, setBrowserShown] = useState(true);
-  const [pending, setPending] = useState<FilePaneConfig | undefined>(undefined);
+  const [pending, setPending] = useState<FilePaneConfig | undefined>(left?.pending);
   const [wordWrap, setWordWrap] = useState<'on' | 'off'>('off');
-  const dirty = useRef(false);
+  const dirty = useRef(left !== undefined);
   const rootKey = root === undefined ? '' : JSON.stringify(root);
   const requestedRootKey = requested.root === undefined ? '' : JSON.stringify(requested.root);
+  const shown = useRef<LeftPane | undefined>(undefined);
+  // The config that the pane follows or asks about; the dock can mount the next pane before this one shows its question.
+  const [answered, setAnswered] = useState(left?.request ?? request);
+  shown.current = root === undefined || path === undefined ? undefined : { request: answered, root, path, pending };
+
+  // The dock can mount the new pane before it unmounts the old one, so what the pane shows is noted while it has unsaved text.
+  const note = useCallback(() => {
+    if (dirty.current && shown.current !== undefined) leftPanes.set(instanceId, shown.current);
+    else leftPanes.delete(instanceId);
+  }, [instanceId]);
+  useEffect(note, [note, answered, rootKey, path, pending]);
 
   // A layout patch that points the pane at another file or root asks like a file picked in the browser. A patch back to the file
   // that is open takes the question away.
   useEffect(() => {
+    if (answered === request) return;
+    setAnswered(request);
     if (rootKey === requestedRootKey && configured === path) {
       setPending(undefined);
       return;
@@ -64,7 +80,8 @@ export function FilePane({ instanceId, config }: PaneProps) {
   const listing = useDirectory(root, directory, showHidden);
   const onDirtyChange = useCallback((value: boolean) => {
     dirty.current = value;
-  }, []);
+    note();
+  }, [note]);
 
   const openFile = useCallback(
     (next: string) => {
@@ -93,6 +110,7 @@ export function FilePane({ instanceId, config }: PaneProps) {
   };
   const leave = (next: FilePaneConfig): void => {
     dirty.current = false;
+    if (path !== undefined) forgetUnsavedFile(root, path);
     setPending(undefined);
     setRoot(next.root);
     setPath(next.path);

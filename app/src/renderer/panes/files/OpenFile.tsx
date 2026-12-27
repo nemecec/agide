@@ -26,12 +26,16 @@ export function OpenFile({ root, path, entry, wordWrap, onDirtyChange }: OpenFil
   const { session, edit, save, reload, keepMine, discard } = useOpenFile(root, path);
   const [comparing, setComparing] = useState(false);
   const dirty = dirtyOf(session);
-  useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
+  const loading = session.status === 'loading' || session.status === 'idle';
+  useEffect(() => {
+    // Whether the file has unsaved text is known once it is read.
+    if (!loading) onDirtyChange(dirty);
+  }, [loading, dirty, onDirtyChange]);
   useEffect(() => {
     if (!session.conflict) setComparing(false);
   }, [session.conflict]);
 
-  if (session.status === 'loading' || session.status === 'idle')
+  if (loading)
     return (
       <p className="file-muted file-pad" role="status" data-testid="file-loading">
         Loading…

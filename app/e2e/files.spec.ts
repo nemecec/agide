@@ -154,3 +154,33 @@ test('opens read-only while the agent works and writable after it stops', async 
   files.setRunState('done');
   await expect(page.locator('[data-testid="file-banner"]'), 'no banner after the agent stopped').toHaveCount(0);
 });
+
+test('keeps unsaved text when a change of the layout mounts the pane again', async () => {
+  const files = await start();
+  await entry('src').click();
+  await entry('src/a.ts').click();
+  await expect(id('file-open')).toBeVisible();
+  await typeAtEnd('// mine\n');
+  await expect(id('file-dirty')).toBeVisible();
+  await id('file-open').evaluate((element) => element.setAttribute('data-before', ''));
+  const applied = await page.evaluate(async () => {
+    const { api } = globalThis as unknown as { api: RendererApi };
+    const view = await api.invoke<{ layoutId: string; revision: number }>('layout_get', {});
+    if (!view.ok) return view;
+    return api.invoke('layout_apply', {
+      layoutId: view.value.layoutId,
+      expectedRevision: view.value.revision,
+      patch: [
+        { op: 'add', path: '/instances/tasks', value: { type: 'agide/tasks', version: '^1', configVersion: 1, config: {} } },
+        { op: 'replace', path: '/arrangement/children/1/tabs', value: { panes: ['files', 'tasks'], active: 'files' } },
+      ],
+    });
+  });
+  expect(applied, 'another pane joins the layout').toMatchObject({ ok: true });
+  await expect(page.locator('[data-testid="file-open"][data-before]'), 'the pane is mounted again').toHaveCount(0);
+  await expect(id('file-open'), 'on the file that it showed').toHaveAttribute('data-path', 'src/a.ts');
+  await expect(id('file-dirty'), 'the text is there and unsaved').toBeVisible();
+  await id('file-save').click();
+  await expect(id('file-dirty')).toHaveCount(0);
+  expect(files.onDisk('src/a.ts')).toBe('export const a = 1;\n// mine\n');
+});

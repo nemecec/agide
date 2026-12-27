@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { createElement } from 'react';
+import { createElement, useEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FileEntry, FileRootRef, FileText } from '../../../core/files/types';
 import { click, setValue } from '../../testing/dom';
@@ -7,6 +7,7 @@ import { installFakeApi, type FakeApi } from '../../testing/fakeApi';
 import { flush, render, type Rendered } from '../../testing/render';
 import { PANE_COMPONENTS } from '../paneComponents';
 import { FilePane } from './FilePane';
+import { resetUnsavedFiles } from './useOpenFile';
 
 vi.mock('../../editor', async () => {
   const { createElement: h } = await import('react');
@@ -131,6 +132,7 @@ beforeEach(() => {
 afterEach(async () => {
   await rendered?.unmount();
   rendered = undefined;
+  resetUnsavedFiles();
 });
 
 const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
@@ -614,4 +616,169 @@ it('takes the question away when the layout names the open file again', async ()
   await rendered!.rerender(pane({ root: WORKTREE, path: 'src/a.ts' }));
   expect(byId('file-leave')).toBeNull();
   expect(editor().value).toBe('my unsaved text');
+});
+
+describe('unsaved text of a pane that is mounted again', () => {
+  it('comes back unsaved and is saved over the text it started from', async () => {
+    const disk = install(FILES);
+    await open({ root: WORKTREE, path: 'src/a.ts' });
+    await type('my unsaved text');
+    await rendered!.unmount();
+    await open({ root: WORKTREE, path: 'src/a.ts' });
+    expect(editor().value).toBe('my unsaved text');
+    expect(byId('file-dirty')).not.toBeNull();
+    expect(byId('file-banner')).toBeNull();
+    await click(byId('file-save')!);
+    await flush();
+    expect(disk.files.get('src/a.ts')).toBe('my unsaved text');
+    await rendered!.unmount();
+    disk.files.set('src/a.ts', 'theirs');
+    await open({ root: WORKTREE, path: 'src/a.ts' });
+    expect(editor().value, 'a saved text does not come back').toBe('theirs');
+    expect(byId('file-banner')).toBeNull();
+  });
+
+  it('comes back with the conflict when the file changed in between', async () => {
+    const disk = install(FILES);
+    await open({ root: WORKTREE, path: 'src/a.ts' });
+    await type('my unsaved text');
+    await rendered!.unmount();
+    disk.files.set('src/a.ts', 'theirs');
+    await open({ root: WORKTREE, path: 'src/a.ts' });
+    expect(editor().value).toBe('my unsaved text');
+    expect(byId('file-banner')?.dataset['kind']).toBe('conflict');
+  });
+
+  /** The dock mounts the new pane before it unmounts the old one. */
+  const remount = async (config: Record<string, unknown>): Promise<void> => {
+    const before = rendered!;
+    await open(config);
+    await before.unmount();
+    await flush();
+  };
+
+  it('comes back in the pane when the file was picked in the list', async () => {
+    install(FILES);
+    await open({ root: WORKTREE });
+    await click(entry('src'));
+    await flush();
+    await click(entry('src/a.ts'));
+    await flush();
+    await type('my unsaved text');
+    await remount({ root: WORKTREE });
+    expect(editor().value).toBe('my unsaved text');
+    expect(byId('file-dirty')).not.toBeNull();
+    expect(byId('file-leave'), 'nothing asks to leave the file').toBeNull();
+    await click(byId('file-save')!);
+    await flush();
+    await remount({ root: WORKTREE });
+    expect(byId('code-editor'), 'without unsaved text the pane starts at its folder').toBeNull();
+  });
+
+  it('comes back with the question about the file that the layout names', async () => {
+    install(FILES);
+    await open({ root: WORKTREE, path: 'src/a.ts' });
+    await type('my unsaved text');
+    await rendered!.rerender(pane({ root: WORKTREE, path: 'src/b.ts' }));
+    await flush();
+    await remount({ root: WORKTREE, path: 'src/b.ts' });
+    expect(editor().value).toBe('my unsaved text');
+    await click(byId('file-leave-discard')!);
+    await flush();
+    expect(editor().value).toBe(FILES['src/b.ts']);
+    await remount({ root: WORKTREE, path: 'src/b.ts' });
+    expect(editor().value, 'the text that was given up stays away').toBe(FILES['src/b.ts']);
+  });
+
+  it('comes back with a question when the same change of the layout names another file', async () => {
+    install(FILES);
+    await open({ root: WORKTREE, path: 'src/a.ts' });
+    await type('my unsaved text');
+    await remount({ root: WORKTREE, path: 'src/b.ts' });
+    expect(editor().value).toBe('my unsaved text');
+    expect(byId('file-leave')?.textContent).toContain('Open b.ts');
+  });
+
+  it('comes back when the pane is mounted again before the file is read', async () => {
+    const disk = install(FILES);
+    await open({ root: WORKTREE });
+    await click(entry('src'));
+    await flush();
+    await click(entry('src/a.ts'));
+    await flush();
+    await type('my unsaved text');
+    let answer!: (value: unknown) => void;
+    const read = new Promise((resolve) => { answer = resolve; });
+    disk.fake.respond('file_read', () => read);
+    await remount({ root: WORKTREE });
+    expect(byId('file-loading')).not.toBeNull();
+    const before = rendered!;
+    rendered = await render(pane({ root: WORKTREE }));
+    await before.unmount();
+    answer({ ok: false, error: { code: 'failed', message: 'The file is gone' } });
+    await flush();
+    await flush();
+    expect(editor().value).toBe('my unsaved text');
+  });
+
+  it('stays away after "Discard and open"', async () => {
+    install(FILES);
+    await open({ root: WORKTREE, path: 'src/a.ts' });
+    await type('my unsaved text');
+    await click(entry('src/b.ts'));
+    await click(byId('file-leave-discard')!);
+    await flush();
+    await click(entry('src/a.ts'));
+    await flush();
+    await flush();
+    expect(editor().value).toBe(FILES['src/a.ts']);
+  });
+
+  it('comes back with a question when the pane has the new config before the dock mounts the next one', async () => {
+    install(FILES);
+    /** Gives the shown pane the new config and mounts the next one from its own effect, as the dock does for a new layout. */
+    const Dock = ({ config }: { config: Record<string, unknown> }) => {
+      const [built, setBuilt] = useState(config);
+      const [round, setRound] = useState(0);
+      useEffect(() => {
+        if (built === config) return;
+        setBuilt(config);
+        setRound((before) => before + 1);
+      }, [built, config]);
+      return createElement(FilePane, { key: round, instanceId: 'p1', config, inputs: {} });
+    };
+    rendered = await render(createElement(Dock, { config: { root: WORKTREE } }));
+    await flush();
+    await click(entry('src'));
+    await flush();
+    await click(entry('src/a.ts'));
+    await flush();
+    await type('my unsaved text');
+    const first = byId('file-pane');
+    await rendered.rerender(createElement(Dock, { config: { root: WORKTREE, path: 'src/b.ts' } }));
+    await flush();
+    expect(byId('file-pane'), 'the dock mounted the next pane').not.toBe(first);
+    expect(editor().value).toBe('my unsaved text');
+    expect(byId('file-leave')?.textContent).toContain('Open b.ts');
+  });
+
+  it('stays with another pane that shows it after "Discard and open"', async () => {
+    install(FILES);
+    const other = await render(createElement(FilePane, { instanceId: 'p2', config: { root: WORKTREE, path: 'src/a.ts' }, inputs: {} }));
+    await flush();
+    await open({ root: WORKTREE, path: 'src/a.ts' });
+    for (const each of allById('code-editor')) await setValue(each as HTMLTextAreaElement, 'my unsaved text');
+    const own = <T extends HTMLElement>(id: string) => rendered!.container.querySelector<T>(`[data-testid="${id}"]`)!;
+    await click(own('file-pane').querySelector<HTMLElement>('[data-testid="file-entry"][data-path="src/b.ts"]')!);
+    await click(own('file-leave-discard'));
+    await flush();
+    expect(own<HTMLTextAreaElement>('code-editor').value).toBe(FILES['src/b.ts']);
+    await other.unmount();
+    await rendered!.unmount();
+    rendered = await render(createElement(FilePane, { instanceId: 'p2', config: { root: WORKTREE, path: 'src/a.ts' }, inputs: {} }));
+    await flush();
+    await flush();
+    expect(editor().value).toBe('my unsaved text');
+    expect(byId('file-dirty')).not.toBeNull();
+  });
 });

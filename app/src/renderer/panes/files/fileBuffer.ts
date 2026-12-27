@@ -51,8 +51,13 @@ export function reduceSession(state: FileSession, action: FileAction): FileSessi
       return ready(action.file);
     case 'failed':
       return { ...initialSession, status: action.code === 'refused' ? 'refused' : 'failed', message: action.message, ...(action.reason === undefined ? {} : { reason: action.reason }) };
-    case 'edit':
-      return state.status === 'ready' ? { ...state, buffer: action.text } : state;
+    case 'edit': {
+      if (state.status !== 'ready') return state;
+      const { disk, diskSha256: _diskSha256, ...rest } = state;
+      // The text on disk arrives through the shared editor when the user reloads it in another pane, which ends the conflict here too.
+      if (state.conflict && disk?.text === action.text) return { ...rest, conflict: false, base: disk.sha256, file: disk, buffer: action.text };
+      return { ...state, buffer: action.text };
+    }
     case 'saving':
       return { ...state, saving: true };
     case 'saved': {
