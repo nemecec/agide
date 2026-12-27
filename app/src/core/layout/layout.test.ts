@@ -174,6 +174,14 @@ describe('layout diff', () => {
     expect(isEmptyDiff(diffLayouts(PAIR_PRESET, clone(PAIR_PRESET))), 'same layout').toBe(true);
   });
 
+  it.each(['constructor', 'toString', 'hasOwnProperty'])('names an added and a removed instance with the id %s', (id) => {
+    const { side, ...others } = PAIR_PRESET.instances;
+    const named: LayoutDocument = { ...PAIR_PRESET, instances: { ...others, [id]: side! }, arrangement: JSON.parse(JSON.stringify(PAIR_PRESET.arrangement).replaceAll('"side"', JSON.stringify(id))) as LayoutDocument['arrangement'] };
+    const type = 'agide/surface-host';
+    expect(diffLayouts(PAIR_PRESET, named), 'the new id').toMatchObject({ added: [{ instanceId: id, type }], removed: [{ instanceId: 'side', type }], changed: [] });
+    expect(diffLayouts(named, PAIR_PRESET), 'the way back').toMatchObject({ added: [{ instanceId: 'side', type }], removed: [{ instanceId: id, type }], changed: [] });
+  });
+
   it('sees another active tab as a change that moves no pane', () => {
     const active = (id: string): LayoutDocument => ({ ...SESSION_PRESET, arrangement: { tabs: { panes: ['main', 'inbox'], active: id } } });
     const diff = diffLayouts(active('main'), active('inbox'));

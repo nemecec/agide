@@ -11128,6 +11128,10 @@ mutations.push(
   {"name": "commands: a highlight that was drawn while its call ended stays on the page", "file": "src/core/browser/BrowserTools.ts", "from": " clear();\n          call.signal", "to": "\n          call.signal", "tests": ["src/core/browser/BrowserTools.test.ts"]},
   {"name": "commands: a highlight of a closed tab is cleared", "file": "src/core/browser/BrowserTools.ts", "from": "!this.disposed && this.deps.tree.get(record.leafId) !== undefined", "to": "!this.disposed", "tests": ["src/core/browser/BrowserTools.test.ts"]},
   {"name": "commands: a highlight is cleared after the browser closed", "file": "src/core/browser/BrowserTools.ts", "from": "!this.disposed && this.deps.tree.get(record.leafId) !== undefined", "to": "this.deps.tree.get(record.leafId) !== undefined", "tests": ["src/core/browser/BrowserTools.test.ts"]},
+  {"name": "commands: an added pane with an inherited id counts as present", "file": "src/core/layout/diff.ts", "from": "!Object.hasOwn(before.instances, id)", "to": "!(id in before.instances)", "tests": ["src/core/layout/layout.test.ts"]},
+  {"name": "commands: a removed pane with an inherited id is not named", "file": "src/core/layout/diff.ts", "from": "!Object.hasOwn(after.instances, id)", "to": "!(id in after.instances)", "tests": ["src/core/layout/layout.test.ts"]},
+  {"name": "commands: a new pane with an inherited id counts as changed", "file": "src/core/layout/diff.ts", "from": "filter((id) => Object.hasOwn(before.instances, id))", "to": "filter((id) => id in before.instances)", "tests": ["src/core/layout/layout.test.ts"]},
+  {"name": "commands: an extension name comes from an inherited property", "file": "src/core/browser/extensions/manifestRules.ts", "from": "Object.hasOwn(messages, wanted) ? messages[wanted] :", "to": "messages[wanted] ??", "tests": ["src/core/browser/extensions/manifestRules.test.ts"]},
 );
 
 const filter = process.argv[2];

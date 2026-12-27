@@ -68,7 +68,7 @@ function resolveName(raw: unknown, options: SummarizeOptions): string {
   const messages = options.messages;
   if (!isObject(messages)) return fallback;
   const wanted = reference[1]!;
-  const found = messages[wanted] ?? Object.entries(messages).find(([name]) => name.toLowerCase() === wanted.toLowerCase())?.[1];
+  const found = Object.hasOwn(messages, wanted) ? messages[wanted] : Object.entries(messages).find(([name]) => name.toLowerCase() === wanted.toLowerCase())?.[1];
   const text = isObject(found) && typeof found['message'] === 'string' ? found['message'] : '';
   return plainName(text) || fallback;
 }

@@ -111,6 +111,7 @@ describe('summarize', () => {
     expect(summarize(manifest({ name: '__MSG_EXTNAME__' }), { messages: { extName: { message: 'Found by another case' } } }).name, 'a reference in upper case').toBe('Found by another case');
     const both = { extname: { message: 'Lower' }, extName: { message: 'Exact' } };
     expect(summarize(manifest({ name: '__MSG_extName__' }), { messages: both }).name, 'the exact spelling first').toBe('Exact');
+    expect(summarize(manifest({ name: '__MSG_toString__' }), { messages: { tostring: { message: 'Found by another case' } } }).name, 'a reference that every object answers').toBe('Found by another case');
     expect(summarize(manifest({ name: '__MSG_extName__' }), { messages: 'text', fallbackName: 'From the catalog' }).name, 'a catalog that is not an object').toBe('From the catalog');
   });
 

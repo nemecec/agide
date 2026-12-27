@@ -74,9 +74,9 @@ export function diffLayouts(before: LayoutDocument, after: LayoutDocument): Layo
   placements(after.arrangement, '', newPlace);
 
   const ids = (layout: LayoutDocument) => Object.keys(layout.instances);
-  const added = ids(after).filter((id) => !(id in before.instances)).map((id) => ({ instanceId: id, type: after.instances[id]?.type ?? '' }));
-  const removed = ids(before).filter((id) => !(id in after.instances)).map((id) => ({ instanceId: id, type: before.instances[id]?.type ?? '' }));
-  const kept = ids(after).filter((id) => id in before.instances);
+  const added = ids(after).filter((id) => !Object.hasOwn(before.instances, id)).map((id) => ({ instanceId: id, type: after.instances[id]?.type ?? '' }));
+  const removed = ids(before).filter((id) => !Object.hasOwn(after.instances, id)).map((id) => ({ instanceId: id, type: before.instances[id]?.type ?? '' }));
+  const kept = ids(after).filter((id) => Object.hasOwn(before.instances, id));
 
   const moved = kept.filter((id) => {
     const from = oldPlace.get(id);
