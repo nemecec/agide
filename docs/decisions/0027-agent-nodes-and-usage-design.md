@@ -66,7 +66,7 @@ Hook adapter (PTY):
 | `PreToolUse` of `Agent` | no fact; the adapter queues `tool_input.description` and `tool_use_id` per session for the next `SubagentStart` (ambiguous for parallel starts, so the match is marked tentative until `linked` arrives) |
 | `PostToolUse` of `Agent` with `tool_response.agentId` | `linked` with `agentId`, `tool_use_id`, the description from the queued input; a background launch reports it at launch (`status` `async_launched`, P5, P13), a foreground launch at completion (`status` `completed`, hooks docs, not probed) |
 | `PermissionRequest` | `waiting` on the agent named by `agent_id` when the payload has one and the agent is running (`attribution: 'exact'`), otherwise on `main` with `attribution: 'session'`; `requestKey` is the hash of tool name and input that 0021 uses for its dedupe key |
-| `PreToolUse`, `PostToolUse` with the same tool name and input as an open request | `answered` for that request |
+| `PreToolUse`, `PostToolUse` with the same tool name and input as an open request | `answered` for that request, unless both payloads have an `agent_id` and the two differ |
 | `Stop`, an interrupt line in the transcript, `SessionEnd` | `answered` for every open request of the session |
 | `SubagentStop` for an id seen at `SubagentStart` | `answered` for the open requests attributed to that agent; `ended`, outcome `completed`, basis `derived`, `last_assistant_message` as summary, `agent_transcript_path`; the outcome check below may change it |
 | `PreToolUse` of `SubagentHandback` with an `agent_id` | no fact; the adapter keeps `tool_input.message` as that agent's summary, because the hooks docs say `last_assistant_message` then holds the closing text and not the report (2.1.271 and later, not probed) |

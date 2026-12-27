@@ -132,6 +132,31 @@ describe('HookNormaliser: approvals', () => {
     expect(run(normaliser, [['PostToolUse', { ...base, tool_name: 'Bash', tool_input: { command: 'pwd' } }]]), 'a different input answers nothing').toEqual([]);
   });
 
+  it('answers only the request of the agent whose call runs when two agents ask for the same call', () => {
+    const normaliser = new HookNormaliser();
+    const answeredBy = (hookEvent: string, extra: object = {}): string[] =>
+      run(normaliser, [[hookEvent, perm(extra)]]).flatMap((fact) => (fact.kind === 'answered' ? [fact.ref.agentKey] : []));
+    run(normaliser, [
+      ['SubagentStart', subagentStart('a1')],
+      ['SubagentStart', subagentStart('a2')],
+      ['PermissionRequest', perm({ agent_id: 'a1' })],
+    ]);
+    expect(answeredBy('PreToolUse', { agent_id: 'a2' }), 'the second agent starts the same call').toEqual([]);
+    run(normaliser, [['PermissionRequest', perm({ agent_id: 'a2' })]]);
+    expect(answeredBy('PostToolUse', { agent_id: 'a2' }), 'the call of the second agent has run').toEqual(['a2']);
+    expect(answeredBy('PostToolUse', { agent_id: 'a1' }), 'the first agent waited until its own call ran').toEqual(['a1']);
+  });
+
+  it('matches by the call alone when the request or the call names no agent', () => {
+    const answered = (request: object, call: object): string[] => {
+      const normaliser = new HookNormaliser();
+      run(normaliser, [['SubagentStart', subagentStart('a1')], ['PermissionRequest', perm(request)]]);
+      return run(normaliser, [['PostToolUse', perm(call)]]).flatMap((fact) => (fact.kind === 'answered' ? [fact.ref.agentKey] : []));
+    };
+    expect(answered({ agent_id: 'a1' }, {}), 'a call without an agent id').toEqual(['a1']);
+    expect(answered({}, { agent_id: 'a1' }), 'a request without an agent id').toEqual(['main']);
+  });
+
   it('answers every open request on Stop and on the end of a subagent for its own requests', () => {
     const normaliser = new HookNormaliser();
     run(normaliser, [

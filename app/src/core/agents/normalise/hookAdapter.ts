@@ -8,6 +8,8 @@ import { asRecord, defined, endOutcome, str } from './payload';
 
 interface OpenRequest {
   readonly agentKey: string;
+  /** The agent id of the payload, also when no agent of that id runs. */
+  readonly agentId: string | undefined;
   readonly toolName: string;
   readonly inputHash: string;
 }
@@ -197,7 +199,7 @@ export class HookNormaliser {
     const exact = agentId !== undefined && state.running.has(agentId);
     const agentKey = exact ? agentId : MAIN_AGENT_KEY;
     const requestKey = `${agentKey}:${inputHash}`;
-    state.requests.set(requestKey, { agentKey, toolName, inputHash });
+    state.requests.set(requestKey, { agentKey, agentId, toolName, inputHash });
     return [{ kind: 'waiting', ref: ref(sessionId, agentKey), at, requestKey, toolName, attribution: exact ? 'exact' : 'session' }];
   }
 
@@ -222,13 +224,16 @@ export class HookNormaliser {
     ];
   }
 
+  /** The same call of another agent answers nothing. A payload without an agent id can come from any agent, so it matches by the call alone. */
   private answerMatching(sessionId: SessionId, state: SessionState, body: Record<string, unknown>, at: string): AgentFact[] {
     const tool = str(body['tool_name']);
     if (tool === undefined) return [];
     const hash = requestHash(tool, body['tool_input']);
+    const agentId = str(body['agent_id']);
     const facts: AgentFact[] = [];
     for (const [key, request] of state.requests) {
       if (request.toolName !== tool || request.inputHash !== hash) continue;
+      if (agentId !== undefined && request.agentId !== undefined && request.agentId !== agentId) continue;
       state.requests.delete(key);
       facts.push({ kind: 'answered', ref: ref(sessionId, request.agentKey), at, requestKey: key });
     }
