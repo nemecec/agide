@@ -383,7 +383,30 @@ describe('persistent review manager while the app quits', () => {
     await shutdown;
     expect(rig.store.get(unit.id)?.mergedCommit, 'the changeset is stored as merged').toEqual(expect.any(String));
     await merging;
+    const read = vi.spyOn(rig.store, 'latest');
     await expect(rig.manager.merge(request, UI), 'a merge after the shutdown').rejects.toThrow('the app is closing');
+    expect(read, 'it reads nothing, since the app closes the database').not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('waits at the shutdown for no comparison of the repository before a merge, and refuses that merge when the comparison ends (dry run: %s)', async (dryRun) => {
+    let compared!: () => void;
+    const comparing = new Promise<void>((resolve) => (compared = resolve));
+    const rig = rigWithRepo({ compareRepo: async () => (await comparing, []), refreshRef: async () => true });
+    const unit = captureFixture({ seed: 'quit-comparison', policyHash: WITH_CHECK.hash });
+    await rig.manager.submit(unit);
+    await reach(rig, unit.id, 'accepted');
+    const merger = vi.spyOn(rig.merger, 'merge');
+    const merging = rig.manager.merge({ swarmId: 'sw1', exclude: [], dryRun }, UI).catch((error: Error) => error.message);
+    let ended = false;
+    const shutdown = rig.manager.shutdown().then(() => (ended = true));
+    try {
+      await vi.waitFor(() => expect(ended, 'the shutdown ends while the comparison runs').toBe(true));
+    } finally {
+      compared();
+      await shutdown;
+    }
+    expect(await merging, 'the merge says why').toBe('the app is closing');
+    expect(merger, 'no git step runs').not.toHaveBeenCalled();
   });
 });
 

@@ -135,6 +135,8 @@ export class InMemoryReviewManager implements ReviewManager {
   private readonly pending = new Set<Promise<void>>();
   /** Swarms whose merge runs, with its end: decisions on their changesets wait or are refused meanwhile. */
   private readonly merging = new Map<SwarmId, Promise<unknown>>();
+  /** The git steps of the merges that run, until their changesets are stored as merged. */
+  private readonly moving = new Set<Promise<unknown>>();
   private readonly off: Unsubscribe;
   protected closed = false;
   private readonly checkDecision: CheckDecisionSeam;
@@ -930,6 +932,8 @@ export class InMemoryReviewManager implements ReviewManager {
     try {
       const gate = this.mergeGate(input.swarmId, input.exclude);
       const repoReasons = ((await this.deps.repo?.compareRepo(input.swarmId)) ?? []).filter((reason) => REPO_REASONS.has(reason.id));
+      // The shutdown does not wait for the comparison, whose file reads have no limit.
+      if (this.closed) throw new ReviewError('refused', 'the app is closing');
       if (caller.kind === 'session') {
         const folderId = this.deps.facts.sessionFolderOf?.(caller.sessionId);
         if (folderId === undefined || !this.actsForSwarm(input.swarmId, { ...caller, folderId }))
@@ -942,7 +946,9 @@ export class InMemoryReviewManager implements ReviewManager {
         ];
         throw new ReviewError('refused', 'the merge gate is closed', { refused });
       }
-      return await this.mergeSteps(input, swarm, target, caller);
+      const steps = this.mergeSteps(input, swarm, target, caller);
+      if (!input.dryRun) this.moving.add(steps);
+      return await steps.finally(() => this.moving.delete(steps));
     } finally {
       if (!input.dryRun) {
         this.merging.delete(input.swarmId);
@@ -993,7 +999,7 @@ export class InMemoryReviewManager implements ReviewManager {
     this.closed = true;
     for (const changeset of this.deps.store.list({ states: ['checking', 'in_review'] })) await this.stopWork(changeset.id, 'app-exit');
     // A merge moves the target branch before its changesets are stored as merged.
-    await Promise.allSettled([...this.merging.values(), ...this.pending]);
+    await Promise.allSettled([...this.moving, ...this.pending]);
     this.off();
   }
 
