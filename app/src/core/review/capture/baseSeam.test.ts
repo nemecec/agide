@@ -585,6 +585,21 @@ describe('the base run of a job', () => {
     expect(finished, 'and it starts after').toBe(true);
   }, 20_000);
 
+  it.each(['checkpoint', 'base'] as const)('ends a %s run that is cancelled while the work before every run goes on', async (target) => {
+    const s = rig({ ready: new Promise<void>(() => undefined) });
+    const request = s.request(['sh', '-c', 'true']);
+    const controller = new AbortController();
+    const running =
+      target === 'base'
+        ? s.executor.runBase({ swarmId: 'sw1', commonDir: s.repo.commonDir, commitId: s.repo.base, policyHash: POLICY_HASH, policy: request.policy }, controller.signal).then((run) => run.check)
+        : s.executor.run(request).then((outcome) => outcome.checkpoint);
+    if (target === 'base') controller.abort();
+    else await s.executor.cancel(request.changesetId);
+    const ended = await Promise.race([running, wait(2_000)]);
+    expect(ended, 'the cancel ends the wait').toMatchObject({ outcome: 'not_run', notRunReason: 'the check was cancelled' });
+    expect(s.launches.length, 'nothing started').toBe(0);
+  }, 20_000);
+
   it('ends not_run for a policy without a check command', async () => {
     const s = rig();
     const ended = await s.executor.runBase({ swarmId: 'sw1', commonDir: s.repo.commonDir, commitId: s.repo.base, policyHash: POLICY_HASH, policy: DEFAULT_REVIEW_POLICY }, new AbortController().signal);

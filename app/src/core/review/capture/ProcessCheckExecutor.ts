@@ -156,7 +156,7 @@ export class ProcessCheckExecutor implements CheckExecutor, BaseRunner {
     this.active.set(request.changesetId, state);
     const cancelled = (why: string): CheckOutcomeSet => ({ checkpoint: this.notRun(request, 'checkpoint', request.checkpointCommit, request.changesetId, why) });
     try {
-      await this.deps.ready?.catch(() => undefined);
+      await this.readyFor(state);
       if (request.policy.check === undefined) return cancelled('the policy has no check command');
       if (state.cancelled) return cancelled('the check was cancelled');
       // The wait for the base job comes before the slot: a check that held a slot while it waited would keep the job from running when there is one slot.
@@ -184,7 +184,7 @@ export class ProcessCheckExecutor implements CheckExecutor, BaseRunner {
     else signal.addEventListener('abort', stop, { once: true });
     const notRun = (why: string): BaseRun => ({ check: this.notRun(request, 'base', request.commitId, null, why) });
     try {
-      await this.deps.ready?.catch(() => undefined);
+      await this.readyFor(state);
       if (state.cancelled) return notRun('the check was cancelled');
       const run = await this.inSlot(null, state, signal, () => this.runTarget(request, 'base', request.commitId, null, state));
       if (typeof run === 'string') return notRun(run);
@@ -192,6 +192,14 @@ export class ProcessCheckExecutor implements CheckExecutor, BaseRunner {
     } finally {
       signal.removeEventListener('abort', stop);
     }
+  }
+
+  /** Resolves when the work before every run is done, whether or not it failed, or when this run is cancelled. */
+  private async readyFor(state: Active): Promise<void> {
+    const { signal } = state.abort;
+    if (this.deps.ready === undefined || signal.aborted) return;
+    const cancelled = new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+    await Promise.race([this.deps.ready.catch(() => undefined), cancelled]);
   }
 
   /** Runs `work` with a check slot and the booking of its disk; the reason when the check is cancelled before it has both. */
