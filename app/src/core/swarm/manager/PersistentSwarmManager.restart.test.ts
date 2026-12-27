@@ -228,7 +228,7 @@ describe('persistence and restart', () => {
     emit({ status: 'allowed' });
     expect(rig.manager.status(swarm.swarmId, UI).state, 'an allowed status changes nothing').toBe('running');
     emit({ status: 'allowed_warning', rateLimitType: 'seven_day', resetsAt: 1_800_000_000 });
-    expect(rig.manager.status(swarm.swarmId, UI).state, 'a warning that still allows requests does not pause').toBe('running');
+    expect(rig.manager.status(swarm.swarmId, UI).state, 'a warning that allows requests does not pause').toBe('running');
     expect(rig.inbox.list({ kinds: ['alert'] }).map((item) => [item.dedupeKey, item.message]), 'the warning is an alert that says nothing paused').toEqual([['swarm:rate:seven_day:1800000000', 'The plan reports allowed_warning for the seven_day window; swarms keep running']]);
     emit({ status: 'rejected', rateLimitType: 'five_hour', resetsAt: 1_900_000_000 });
     await until(rig.manager, swarm.swarmId, (s) => s.state === 'paused' && s.agents[0]!.state === 'interrupted', 'paused');
@@ -274,6 +274,6 @@ describe('swarms whose tree folder is gone', () => {
     const restarted = rig.restart();
     expect(() => restarted.status(swarm.swarmId, caller), 'a session finds nothing without a folder to be inside of').toThrowError(expect.objectContaining({ code: 'not_found' }));
     expect(restarted.list({ limit: 10 }, caller), 'the session list is empty').toEqual([]);
-    expect(restarted.status(swarm.swarmId, UI).state, 'the user still sees the swarm').toBe('done');
+    expect(restarted.status(swarm.swarmId, UI).state, 'the user sees the swarm').toBe('done');
   });
 });

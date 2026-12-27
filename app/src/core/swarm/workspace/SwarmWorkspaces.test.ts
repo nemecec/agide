@@ -29,6 +29,39 @@ describe('swarm workspaces over a temporary repository', () => {
     baseCommit: repo.commit,
   });
 
+  for (const kind of ['text', 'binary', 'deleted'])
+    it(`restores a readonly patch across replacement and recollection: ${kind}`, async () => {
+      const first = await workspaces.prepare(request('reader', 'readonly'));
+      const contents = kind === 'binary' ? Buffer.from([0, 255, 1, 0, 128]) : Buffer.from('first run\n');
+      writeFileSync(join(first.cwd, 'report'), contents);
+      const stored = await workspaces.collect('abcdef123456', 'reader', first.cwd, repo.commit);
+      await workspaces.removeReadonly(repo.dir, first.cwd);
+      const second = await workspaces.prepare({ ...request('reader', 'readonly'), ownPatch: stored.patchFile });
+      expect(readFileSync(join(second.cwd, 'report')), 'replacement contains the first run bytes').toEqual(contents);
+      if (kind === 'deleted') rmSync(join(second.cwd, 'report'));
+      const next = await workspaces.collect('abcdef123456', 'reader', second.cwd, second.base!);
+      expect(next.numstat.map((row) => row.path), 'collection reflects the cumulative final files').toEqual(kind === 'deleted' ? [] : ['report']);
+      expect(next.patch.length > 0, 'patch follows the final directory state').toBe(kind !== 'deleted');
+    });
+
+  it('archives an own patch that conflicts with the replacement preview', async () => {
+    const first = await workspaces.prepare(request('reader', 'readonly'));
+    writeFileSync(join(first.cwd, 'src/a.ts'), 'reader change\n');
+    const stored = await workspaces.collect('abcdef123456', 'reader', first.cwd, repo.commit);
+    const bytes = readFileSync(stored.patchFile);
+    await workspaces.removeReadonly(repo.dir, first.cwd);
+    const writer = await workspaces.prepare(request('writer'));
+    writeFileSync(join(writer.cwd, 'src/a.ts'), 'writer change\n');
+    const dependency = await workspaces.collect('abcdef123456', 'writer', writer.cwd, repo.commit);
+    const second = await workspaces.prepare({ ...request('reader', 'readonly'), ownPatch: stored.patchFile }, [{ agent: 'writer', patchFile: dependency.patchFile }]);
+    expect(second.conflicts, 'own conflict is reported').toContainEqual({ agent: 'reader', files: ['src/a.ts'] });
+    expect(readFileSync(join(second.inputsDir, 'reader.earlier.patch')), 'agent receives the earlier patch').toEqual(bytes);
+    await workspaces.collect('abcdef123456', 'reader', second.cwd, second.base!);
+    await workspaces.removeScratchAndInputs('abcdef123456');
+    expect(readFileSync(second.archivedPatch!), 'earlier bytes survive recollection and input removal').toEqual(bytes);
+    expect(statSync(second.archivedPatch!).mode & 0o777, 'archive is private').toBe(0o600);
+  });
+
   it('creates a worktree on a swarm branch from the base commit and never reuses a path or a branch', async () => {
     const first = await workspaces.prepare(request('impl'));
     expect(first.branch, 'branch named by swarm and agent').toBe('agide/swarm-abcdef12/impl');
@@ -141,7 +174,7 @@ describe('swarm workspaces over a temporary repository', () => {
       deleteBranch: false,
     });
     expect(kept, 'an unmerged branch stays').toMatchObject({ removed: true, branchDeleted: false });
-    expect(repo.git('branch', '--list', work.branch!), 'the branch is still there').toContain('agide/swarm-abcdef12/work');
+    expect(repo.git('branch', '--list', work.branch!), 'the branch is there').toContain('agide/swarm-abcdef12/work');
   });
 
   it('keeps a worktree with changes when its stored patch does not apply to the base', async () => {
@@ -156,7 +189,7 @@ describe('swarm workspaces over a temporary repository', () => {
     const removal = await strict.removeWorktree({ swarmId: 'abcdef123456', agent: 'edited', repo: repo.dir, cwd: work.cwd, branch: work.branch, base: repo.commit, deleteBranch: false });
     expect(removal, 'the removal is refused with a note').toMatchObject({ removed: false, forced: false });
     expect(removal.note, 'the note says the worktree is kept').toMatch(/^kept:/);
-    expect(existsSync(work.cwd), 'the worktree is still on disk').toBe(true);
+    expect(existsSync(work.cwd), 'the worktree is on disk').toBe(true);
   });
 
   it('runs worktree remove without --force for a clean worktree and with it only for one with changes', async () => {
@@ -214,7 +247,7 @@ describe('swarm workspaces over a temporary repository', () => {
       deleteBranch: false,
     });
     expect(refused.removed, 'no patch, no removal').toBe(false);
-    expect(readFileSync(join(blocked.cwd, 'precious.txt'), 'utf8'), 'the file is still in the worktree').toBe('still here\n');
+    expect(readFileSync(join(blocked.cwd, 'precious.txt'), 'utf8'), 'the file is in the worktree').toBe('still here\n');
   });
 
   it('keeps scratch directories private and removes them with the inputs', async () => {

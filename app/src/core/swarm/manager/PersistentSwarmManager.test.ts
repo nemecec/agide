@@ -584,7 +584,7 @@ describe('approvals', () => {
     const swarm = await rig.manager.start({ definition: scratchSwarm([{ name: 'w', prompt: '/tool Write {"file_path":"a.txt"}\n/text after' }], long) }, UI);
     await until(rig.manager, swarm.swarmId, (s) => stateOf(s, 'w') === 'waiting', 'waiting');
     rig.clock.advance(59 * 60_000);
-    expect(stateOf(rig.manager.status(swarm.swarmId, UI), 'w'), 'still waiting one minute before').toBe('waiting');
+    expect(stateOf(rig.manager.status(swarm.swarmId, UI), 'w'), 'waiting one minute before').toBe('waiting');
     rig.clock.advance(61_000);
     await until(rig.manager, swarm.swarmId, (s) => s.state === 'done', 'done');
     expect(approvalItems()[0], 'expired').toMatchObject({ state: 'done', resolution: 'expired' });
@@ -768,7 +768,7 @@ describe('agent budget during a turn', () => {
     const script = `${Array.from({ length: 90 }, () => '/text step').join('\n')}\n/sleep 60000`;
     const swarm = await rig.manager.start({ definition: scratchSwarm([{ name: 'a', prompt: script }], { budget: { usdTotal: 5, usdPerAgent: 0.05 } }) }, UI);
     const status = await until(rig.manager, swarm.swarmId, (s) => s.state === 'failed', 'agent stopped at its budget');
-    expect(spec(status, 'a'), 'ended at its budget while the long step was still running').toMatchObject({ state: 'failed', reason: 'agent-budget' });
+    expect(spec(status, 'a'), 'ended at its budget while the long step was running').toMatchObject({ state: 'failed', reason: 'agent-budget' });
   });
 });
 

@@ -126,7 +126,8 @@ describe('launch through a provider', () => {
     });
     const session = await service.create({ folderId: FOLDER, cwd: workdir });
     await until('launch record', () => launches().length > 0);
-    expect(provider.calls.map((call) => call.step), 'provider steps').toEqual(['check', 'prepare', 'writeSessionFile', 'ptyCommand', 'attach']);
+    await until('session file removed by SessionStart', () => provider.calls.some((call) => call.step === 'removeSessionFile'));
+    expect(provider.calls.filter((call) => call.step !== 'removeSessionFile').map((call) => call.step), 'launch provider steps in order').toEqual(['check', 'prepare', 'writeSessionFile', 'ptyCommand', 'attach']);
     expect(provider.calls.find((call) => call.step === 'prepare')?.detail, 'profile key').toEqual({ profileId: 'work' });
     await service.close(session.id);
     expect(provider.calls.map((call) => call.step), 'terminate and release on close').toEqual(expect.arrayContaining(['terminate', 'releaseSession']));

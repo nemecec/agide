@@ -35,7 +35,7 @@ it('keeps a readonly directory whose changes it could not read until the swarm i
   expect(existsSync(cwd!), 'the directory with the changes stays').toBe(true);
   p.plain.removeReadonly.mockRejectedValueOnce(new Error('the directory is in use'));
   expect(await p.manager.remove(swarmId, {}, UI), 'the user hears why the swarm stays').toMatchObject({ removed: false, worktrees: [{ agent: 'a', path: cwd, removed: false, note: 'kept: the directory is in use' }] });
-  expect(p.row('a').cwd, 'the row still names the directory').toBe(cwd);
+  expect(p.row('a').cwd, 'the row names the directory').toBe(cwd);
   expect(await p.manager.remove(swarmId, {}, UI), 'the second try removes the swarm').toMatchObject({ removed: true, worktrees: [{ agent: 'a', removed: true }] });
   expect(existsSync(cwd!), 'and the directory').toBe(false);
 });

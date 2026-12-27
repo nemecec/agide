@@ -564,7 +564,7 @@ describe('a group resume without a message', () => {
     expect(firstLines(log)).toEqual([`start ${FIRST}`]);
     expect(agentOf(r).state).toBe('running');
   });
-  it.each(['before', 'after'] as const)('gives the text of the app to an agent that was paused during its start only when the pause ended a turn, paused %s the process exists', async at => {
+  it.each(['before', 'after'] as const)('leaves the turn of an agent whole that was paused and resumed during its start, paused %s the process exists', async at => {
     const r = rig(), log = deliveries(r), launch = r.runtime.launch.bind(r.runtime), created = gate(), returned = gate(), launching = gate(), live = gate();
     vi.spyOn(r.runtime, 'launch').mockImplementationOnce(async spec => { launching.open(); await created.wait; await launch(spec); live.open(); await returned.wait; });
     const start = r.manager.start({ definition: definition() }, UI);
@@ -575,8 +575,8 @@ describe('a group resume without a message', () => {
     if (at === 'after') await r.manager.interrupt(id, {}, UI);
     const resume = r.manager.send(id, {}, UI);
     returned.open(); await Promise.all([start, resume]);
-    expect(firstLines(log)).toEqual(at === 'before' ? [`start ${FIRST}`] : [`start ${FIRST}`, `send ${CONTINUE}`]);
-    expect(agentOf(r).state, 'the prompt runs, or the text of the app is answered').toBe(at === 'before' ? 'running' : 'done');
+    expect(firstLines(log), 'no text of the app').toEqual([`start ${FIRST}`]);
+    expect(agentOf(r).state, 'the prompt runs').toBe('running');
   });
   it.each(['before', 'after'] as const)('adds the text of the app to a text that waits when the start ends paused, paused %s the process exists', async at => {
     const r = rig(), launch = r.runtime.launch.bind(r.runtime), created = gate(), returned = gate(), launching = gate(), live = gate();

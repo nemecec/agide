@@ -76,7 +76,7 @@ it('starts nothing when the swarm is stopped during the preparation, and its rem
   await p.manager.stop(id, {}, UI);
   const removing = p.manager.remove(id, {}, UI);
   await settled();
-  expect(p.manager.list({}, UI), 'the review still reads the swarm').toHaveLength(1);
+  expect(p.manager.list({}, UI), 'the review reads the swarm').toHaveLength(1);
   step.release();
   await Promise.all([starting, removing]);
   p.clock.advance(5_000);

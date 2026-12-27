@@ -74,7 +74,7 @@ it('counts an agent that was stopped during its start until its late process has
   expect(p.manager.slotsHeld(), 'the start holds a slot').toBe(1);
   const id = p.manager.list({}, UI)[0]!.id;
   await p.manager.stop(id, {}, UI);
-  expect(p.manager.slotsHeld(), 'no process runs').toBe(0);
+  expect(p.manager.slotsHeld(), 'the pending launch holds its slot').toBe(1);
   p.runtime.holdExits = true;
   step.release();
   await settled();

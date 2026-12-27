@@ -1,6 +1,8 @@
 import { swarmTitle, swarmTitleSource } from './callerView';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { copyFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import type { Unsubscribe } from '../../events/EventBus';
 import type { InboxService } from '../../inbox/index';
 import { cleanLine, cleanText, cutAtCharacter } from '../../inbox/text';
@@ -40,7 +42,7 @@ import {
 import type { PreviewInput, WorktreeRemoval } from '../workspace/SwarmWorkspaces';
 import type { SwarmWorkspaces } from '../workspace/SwarmWorkspaces';
 import { ApprovalItems } from './ApprovalItems';
-import { emptyMeta, followedBy, needsNoPreparation, RETRY_MESSAGE, uncollected, type AgentEntry, type AgentPause, type AgentStart, type SwarmEntry } from './entries';
+import { emptyMeta, followedBy, needsNoPreparation, RETRY_MESSAGE, uncollected, type AgentEntry, type AgentStart, type SwarmEntry } from './entries';
 import { writeInputs, type DependencyInput } from './inputs';
 import { agentRow, entryFromRows, ledgerFor, swarmRow } from './rows';
 import { SwarmAlerts } from './SwarmAlerts';
@@ -50,6 +52,7 @@ import { systemTimers, type Timers } from './timers';
 import { globToRegExp, validateDefinition } from './validate';
 
 const READONLY_RULES = ['Edit(**)', 'Write(**)', 'NotebookEdit(**)'] as const;
+const CONTINUE_MESSAGE = 'Continue where you stopped.';
 const CRASH_NOTE = 'Agide was closed during your last turn. Check the state of your working directory before you continue.';
 const DEFAULT_RETRY_DELAY_MS = 30_000;
 const CAP_WAIT_ALERT_MS = 5 * 60_000;
@@ -165,6 +168,7 @@ export class PersistentSwarmManager implements SwarmManager {
   private scheduling = 0;
   private seq = 0;
   private closed = false;
+  private shutdownFinished = false;
   private lastPersist = 0;
   private models: readonly string[] | undefined;
   private tools: readonly string[] | undefined;
@@ -386,17 +390,16 @@ export class PersistentSwarmManager implements SwarmManager {
     const swarm = this.steerable(swarmId, caller);
     if (this.closed) throw new SwarmError('refused', 'the app is closing');
     this.requireNotRemoving(swarm);
-    const text = this.messageText(input.message ?? 'Continue where you stopped.', caller);
+    const text = this.messageText(input.message ?? CONTINUE_MESSAGE, caller);
     if (input.agent === undefined) {
       if (swarm.state === 'paused') this.setSwarm(swarm, 'running');
       // An agent that is ending as stopped or failed is left out: the refusal of one agent does not end the group resume. One that has
-      // finished its task goes on for a message alone.
+      // finished its task goes on for a message alone, of this resume or one that waits.
       const resumable = (entry: AgentEntry): boolean =>
-        entry.state === 'interrupted' && (entry.ending === undefined || (entry.ending.state === 'done' && input.message !== undefined));
+        entry.state === 'interrupted' && (entry.ending === undefined || (entry.ending.state === 'done' && (input.message !== undefined || entry.resumeWith !== undefined)));
       for (const agent of swarm.agents.filter(resumable)) {
         // The text of the app continues a turn that a pause ended: an agent that had none goes on without it.
-        const cut = agent.pause?.live === true || (agent.start === undefined && agent.sessionId !== undefined && agent.resumeWith === undefined);
-        this.continueAgent(swarm, agent, input.message !== undefined || cut ? text : undefined, false);
+        this.continueAgent(swarm, agent, input.message !== undefined || this.wasCut(agent) ? text : undefined, false);
       }
       await this.launchReady(swarm);
       return;
@@ -513,6 +516,7 @@ export class PersistentSwarmManager implements SwarmManager {
     this.approvals.expireAll();
     this.unsubscribe();
     await this.withinWait(Promise.allSettled([...this.background]).then(() => undefined));
+    this.shutdownFinished = true;
   }
 
   private track(work: Promise<void>): Promise<void> {
@@ -546,9 +550,9 @@ export class PersistentSwarmManager implements SwarmManager {
     const entries: RemovalPlanEntry[] = [];
     for (const agent of swarm.agents) {
       if (agent.meta.planned !== undefined) entries.push({ agent: agent.spec.name, workspace: agent.spec.workspace, path: agent.meta.planned.path, branch: agent.meta.planned.branch, state: existsSync(agent.meta.planned.path) ? 'changes' : 'missing' });
-      if (agent.spec.workspace === 'scratch' || agent.cwd === undefined || agent.cwd === agent.meta.planned?.path) continue;
+      if (agent.cwd === undefined || agent.cwd === agent.meta.planned?.path) continue;
       if (agent.spec.workspace === 'readonly' && !existsSync(agent.cwd)) continue;
-      const state = !existsSync(agent.cwd) ? 'missing' : agent.spec.workspace === 'readonly' ? 'changes' : (await this.deps.workspaces.hasChanges(swarm.id, agent.spec.name, agent.cwd, agent.meta.workspaceBase ?? swarm.baseCommit ?? 'HEAD', swarm.repoRoot).catch(() => true)) ? 'changes' : 'clean';
+      const state = !existsSync(agent.cwd) ? 'missing' : agent.spec.workspace !== 'worktree' ? 'changes' : (await this.deps.workspaces.hasChanges(swarm.id, agent.spec.name, agent.cwd, agent.meta.workspaceBase ?? swarm.baseCommit ?? 'HEAD', swarm.repoRoot).catch(() => true)) ? 'changes' : 'clean';
       entries.push({ agent: agent.spec.name, workspace: agent.spec.workspace, path: agent.cwd, branch: agent.branch, state });
     }
     return entries;
@@ -724,7 +728,7 @@ export class PersistentSwarmManager implements SwarmManager {
 
   /** An agent in any state keeps its slot until its process has exited. */
   private holdsSlot(agent: AgentEntry): boolean {
-    return agent.state === 'running' || agent.state === 'waiting' || this.processLives(agent);
+    return (agent.sessionId !== undefined && this.launching.has(agent.sessionId)) || agent.state === 'running' || agent.state === 'waiting' || this.processLives(agent);
   }
 
   private queuedFor(swarm: SwarmEntry, agent: AgentEntry): QueueReason | undefined {
@@ -746,7 +750,7 @@ export class PersistentSwarmManager implements SwarmManager {
     const fresh = agent.sessionId === undefined;
     const sessionId = agent.sessionId ?? this.newId();
     // A fresh session starts with its prompt, and the waiting text follows it.
-    const start: AgentStart = { message: fresh ? undefined : agent.resumeWith, now: false };
+    const start: AgentStart = { message: fresh ? undefined : (agent.resumeWith ?? CONTINUE_MESSAGE), now: false };
     if (!fresh) agent.resumeWith = undefined;
     agent.start = start;
     agent.sessionId = sessionId;
@@ -756,17 +760,17 @@ export class PersistentSwarmManager implements SwarmManager {
     agent.reason = undefined;
     agent.endedAt = undefined;
     agent.startedAt ??= this.iso();
+    agent.meta.turn = 'pending';
     this.bySession.set(sessionId, { swarm, agent });
     this.setAgent(swarm, agent, 'running');
     /** The runtime has not taken the message: it waits again, before the text that arrived since. */
     const takeBack = () => {
       swarm.ledger.release(agent.spec.name);
       agent.start = undefined;
+      // No turn began: what waits holds the text of the app when an earlier turn was cut.
+      agent.meta.turn = 'ended';
       agent.resumeWith = followedBy(start.message, agent.resumeWith);
-      if (!agent.started) {
-        this.bySession.delete(sessionId);
-        agent.sessionId = undefined;
-      }
+      this.forgetSilentSession(agent);
     };
     const outdated = () => this.closed || agent.start !== start || agent.state === 'interrupted';
     const leave = () => {
@@ -791,11 +795,14 @@ export class PersistentSwarmManager implements SwarmManager {
       } finally {
         this.launching.delete(sessionId);
       }
+      // The process has its message, also when it has written nothing within the start timeout.
+      if (agent.meta.turn === 'pending') agent.meta.turn = 'open';
     } catch (error) {
       // A stop of a process that ends before it reports anything brings no exit event: this error ends the agent.
       const { ending } = agent;
       if (ending === undefined && outdated()) {
         leave();
+        if (ENDED_RUN_STATES.includes(agent.state) && uncollected(agent)) this.startCollection(swarm, agent);
         return;
       }
       takeBack();
@@ -811,6 +818,14 @@ export class PersistentSwarmManager implements SwarmManager {
     }
     this.afterStart(swarm, agent, sessionId, start.now);
     this.learnModels(sessionId);
+  }
+
+  /** A session counts from the first output of its process: without one the next start makes another session and gives it the prompt. */
+  private forgetSilentSession(agent: AgentEntry): void {
+    if (agent.started || agent.sessionId === undefined) return;
+    this.bySession.delete(agent.sessionId);
+    agent.sessionId = undefined;
+    agent.meta.turn = 'ended';
   }
 
   /** A quit during preparation keeps the session and its waiting message resumable. */
@@ -841,7 +856,6 @@ export class PersistentSwarmManager implements SwarmManager {
       if (!this.deps.runtime.isLive(sessionId)) return;
       const { pause } = agent;
       const paused = () => agent.pause === pause;
-      if (pause !== undefined) pause.live = true;
       void this.track(
         this.deps.runtime
           .interrupt(sessionId)
@@ -870,6 +884,7 @@ export class PersistentSwarmManager implements SwarmManager {
       this.setAgent(swarm, agent, 'interrupted');
     } else if (this.closed) this.persistAgent(swarm, agent);
     await stopped;
+    if (uncollected(agent)) this.startCollection(swarm, agent);
   }
 
   private async launchSpec(swarm: SwarmEntry, agent: AgentEntry, sessionId: SessionId, fresh: boolean, message: string | undefined, reservedUsd: number): Promise<AgentLaunchSpec> {
@@ -899,6 +914,7 @@ export class PersistentSwarmManager implements SwarmManager {
     }
     // A fresh launch with no message gets the reports line; a message, also the user's at a continue, stays as it is.
     if (fresh && message === undefined) firstMessage = withReportsLine(firstMessage);
+    if ((agent.meta.archivedPatches?.length ?? 0) > 0) firstMessage += `\n\nEarlier changes could not be applied. Archived patches: ${agent.meta.archivedPatches!.join(', ')}. Copies are in your inputs directory ${agent.meta.inputsDir}.`;
     const base = spec.workspace === 'readonly' ? READONLY_RULES : [];
     return {
       sessionId,
@@ -926,7 +942,7 @@ export class PersistentSwarmManager implements SwarmManager {
     const { spec, meta } = agent;
     await this.discardPlanned(swarm, agent);
     const prepared = await this.deps.workspaces.prepare(
-      { swarmId: swarm.id, name: spec.name, workspace: spec.workspace, repoPath: swarm.repoRoot, baseCommit: swarm.baseCommit },
+      { swarmId: swarm.id, name: spec.name, workspace: spec.workspace, repoPath: swarm.repoRoot, baseCommit: swarm.baseCommit, ...(meta.readonlyChanged === true ? { ownPatch: this.deps.workspaces.patchPath(swarm.id, spec.name) } : {}) },
       spec.workspace === 'readonly' ? this.previewInputs(swarm, dependencies) : [],
       (planned) => {
         meta.planned = planned;
@@ -937,11 +953,15 @@ export class PersistentSwarmManager implements SwarmManager {
     agent.cwd = prepared.cwd;
     agent.branch = prepared.branch;
     meta.inputsDir = prepared.inputsDir;
+    const archives = [...(meta.archivedPatches ?? []), ...(prepared.archivedPatch === undefined ? [] : [prepared.archivedPatch])].filter((patch) => existsSync(patch));
+    if (archives.length === 0) delete meta.archivedPatches;
+    else meta.archivedPatches = archives;
+    for (const patch of archives) await copyFile(patch, join(prepared.inputsDir, basename(patch)));
     if (prepared.base !== undefined) meta.workspaceBase = prepared.base;
     const conflict = prepared.conflicts.map((entry) => `${entry.agent}: ${entry.files.join(', ') || 'files unknown'}`).join('; ');
     if (conflict === '') delete meta.conflict;
     else meta.conflict = `the patch of ${conflict} does not apply to the merge preview`;
-    this.setWarning(swarm, `merge preview conflict for ${spec.name}: `, conflict === '' ? undefined : conflict);
+    this.setWarning(swarm, `merge preview conflict for ${spec.name}: `, conflict === '' ? undefined : `${conflict}${prepared.archivedPatch === undefined ? '' : `; archived patch: ${prepared.archivedPatch}`}`);
     this.persistAgent(swarm, agent);
     this.persistSwarm(swarm);
   }
@@ -1073,35 +1093,47 @@ export class PersistentSwarmManager implements SwarmManager {
       const tool = (denial as { tool_name?: unknown } | null)?.tool_name;
       if (typeof tool === 'string' && !agent.deniedTools.includes(tool) && agent.deniedTools.length < 50) agent.deniedTools.push(cutAtCharacter(tool, 200));
     }
+    const paused = agent.state === 'interrupted';
+    const busy = this.deps.runtime.isBusy(sessionId);
+    const messageFollows = busy || (agent.resumeWith !== undefined && (agent.start !== undefined || paused));
+    if (result.interrupted) {
+      // A text that follows in a running agent takes the place of the turn.
+      if (paused || !messageFollows) agent.meta.turn = 'cut';
+    } else if (!result.isError && agent.ending === undefined && !busy && agent.meta.turn !== 'cut') agent.meta.turn = 'ended';
     this.persistAgent(swarm, agent);
     // The ending is recorded first and the process is told afterwards: the swarm budget check in between may
     // stop the other agents, and ending a process can finish the swarm.
     let act: (() => void) | undefined;
-    if (result.interrupted && agent.pause !== undefined) agent.pause.cut = true;
-    if (!result.interrupted) {
-      if (!result.isError) {
-        // A turn that a pause met at its end is finished as well.
-        const paused = agent.state === 'interrupted';
-        const messageFollows = agent.resumeWith !== undefined && (agent.start !== undefined || paused);
-        if ((agent.state === 'running' || paused) && agent.ending === undefined && !messageFollows && !(paused && agent.pause?.cut === true) && !this.deps.runtime.isBusy(sessionId)) {
-          agent.ending = { state: 'done' };
-          act = () => void this.deps.runtime.end(sessionId).catch(() => undefined);
-        }
-      } else if (agent.ending === undefined) {
+    if (result.isError && !result.interrupted) {
+      if (agent.ending === undefined) {
         const reason: EndReason = result.subtype === 'error_max_budget_usd' ? 'agent-budget' : result.subtype === 'error_max_turns' ? 'turns' : 'error-result';
         agent.ending = { state: 'failed', reason };
         if (reason !== 'error-result') this.alerts.agentLimit(swarm.id, swarm.folderId, agent.spec.name, reason);
         act = () => void this.deps.runtime.stop(sessionId).catch(() => undefined);
       }
+    } else if (agent.ending === undefined && !messageFollows) {
+      // A turn that a pause met at its end is finished as well.
+      if (agent.meta.turn === 'ended' && (agent.state === 'running' || paused)) {
+        agent.ending = { state: 'done' };
+        act = () => void this.deps.runtime.end(sessionId).catch(() => undefined);
+      } else if (agent.meta.turn === 'cut' && agent.state === 'running') act = () => this.goOnAfterCut(swarm, agent, sessionId);
     }
     this.checkSwarmBudget(swarm);
     act?.();
+  }
+
+  /** An interrupt that was given up as failed ended the turn after all: the agent goes on, or the pause of its swarm holds it. */
+  private goOnAfterCut(swarm: SwarmEntry, agent: AgentEntry, sessionId: SessionId): void {
+    if (agent.ending !== undefined) return;
+    if (swarm.state === 'paused') void this.interruptAgent(swarm, agent, 'pause').catch(() => undefined);
+    else this.handOver(swarm, agent, sessionId, followedBy(agent.resumeWith, CONTINUE_MESSAGE)!, false);
   }
 
   private onExited(swarm: SwarmEntry, agent: AgentEntry, sessionId: SessionId): void {
     for (const requestId of agent.approvals.keys()) this.approvals.close(sessionId, requestId, 'superseded');
     agent.approvals.clear();
     agent.pid = undefined;
+    this.forgetSilentSession(agent);
     swarm.ledger.release(agent.spec.name);
     if (ENDED_RUN_STATES.includes(agent.state)) {
       this.persistAgent(swarm, agent);
@@ -1117,6 +1149,8 @@ export class PersistentSwarmManager implements SwarmManager {
       void this.schedule();
       return;
     }
+    // A pause or a quit came after the last turn, and a text waits: the agent goes on with it.
+    if (agent.state === 'interrupted' && agent.resumeWith !== undefined && !this.isEnding(agent)) agent.ending = undefined;
     const ending = agent.ending ?? (agent.state === 'interrupted' ? undefined : { state: 'failed' as const, reason: 'exit' as const });
     if (ending === undefined) {
       this.persistAgent(swarm, agent);
@@ -1236,11 +1270,17 @@ export class PersistentSwarmManager implements SwarmManager {
    */
   private handOver(swarm: SwarmEntry, agent: AgentEntry, sessionId: SessionId, text: string, now: boolean): void {
     agent.ending = undefined;
+    agent.meta.turn = 'open';
     if (agent.state === 'interrupted') this.setAgent(swarm, agent, 'running');
     // Cleared first: the process may end and queue the agent again while it takes the text.
     agent.resumeWith = undefined;
     if (this.sendToLive(sessionId, text, now)) this.persistAgent(swarm, agent);
     else this.queueWith(swarm, agent, text);
+  }
+
+  /** The last turn of a paused agent has not ended well, and no text goes on with it. A pause during a start cuts nothing before the start returns. */
+  private wasCut(agent: AgentEntry): boolean {
+    return agent.meta.turn === 'cut' || (agent.meta.turn === 'open' && agent.start === undefined);
   }
 
   /** The next start carries the text. */
@@ -1286,11 +1326,12 @@ export class PersistentSwarmManager implements SwarmManager {
   private async interruptAgent(swarm: SwarmEntry, agent: AgentEntry, by: InterruptedBy): Promise<void> {
     const { sessionId } = agent;
     const live = sessionId !== undefined && this.deps.runtime.isLive(sessionId);
-    const pause: AgentPause = { live };
+    const pause = Symbol('pause');
     agent.pause = pause;
     agent.interruptedBy = by;
     this.setAgent(swarm, agent, 'interrupted');
-    if (!live) return;
+    // A process that starts is interrupted when its start returns, so a resume before that leaves its turn whole.
+    if (!live || agent.start !== undefined) return;
     const paused = () => agent.pause === pause;
     try {
       await this.deps.runtime.interrupt(sessionId);
@@ -1360,10 +1401,6 @@ export class PersistentSwarmManager implements SwarmManager {
     agent.endedAt = undefined;
     agent.resumeWith ??= agent.started ? RETRY_MESSAGE : undefined;
     agent.retryAt = this.nowMs() + delay;
-    if (!agent.started) {
-      if (agent.sessionId !== undefined) this.bySession.delete(agent.sessionId);
-      agent.sessionId = undefined;
-    }
     this.setAgent(swarm, agent, 'queued');
     agent.retryTimer = this.clock.setTimeout(() => {
       agent.retryTimer = undefined;
@@ -1486,7 +1523,8 @@ export class PersistentSwarmManager implements SwarmManager {
    */
   private async collect(swarm: SwarmEntry, agent: AgentEntry, earlier: Promise<void> | undefined): Promise<void> {
     const { spec, meta } = agent;
-    const { runs = 0 } = meta;
+    // A process that has shown no turn can write after this collection.
+    const runs = (meta.runs ?? 0) - (meta.turn === 'pending' && agent.sessionId !== undefined && this.launching.has(agent.sessionId) ? 1 : 0);
     // The collection of an earlier run writes the same patch file and result.
     await earlier;
     try {
@@ -1498,7 +1536,7 @@ export class PersistentSwarmManager implements SwarmManager {
       meta.patchStored = true;
       const { owns } = spec;
       meta.outsideOwns = owns.length === 0 ? [] : stored.numstat.map((row) => row.path).filter((path) => !owns.some((glob) => matchesOwns(glob, path)));
-      meta.readonlyChanged = spec.workspace === 'readonly' && stored.numstat.length > 0;
+      meta.readonlyChanged = spec.workspace === 'readonly' && (stored.numstat.length > 0 || (meta.archivedPatches?.length ?? 0) > 0);
       delete meta.collectError;
       if (stored.notCollected.length > 0) meta.collectError = cleanLine(notCollectedText(stored.notCollected, agent.cwd));
     } catch (error) {
@@ -1506,13 +1544,12 @@ export class PersistentSwarmManager implements SwarmManager {
       meta.numstat = [];
       meta.patchStored = false;
       meta.outsideOwns = [];
-      meta.readonlyChanged = false;
       meta.collectError = (error as Error).message;
     }
-    if (this.closed) return;
+    if (this.shutdownFinished) return;
     meta.collectedRuns = runs;
     this.setWarning(swarm, `the changes of ${spec.name} could not be collected: `, meta.collectError === undefined ? undefined : spec.workspace !== 'readonly' || meta.patchStored === true || agent.cwd === undefined ? meta.collectError : `${meta.collectError}; worktree ${JSON.stringify(agent.cwd)} kept`);
-    this.setWarning(swarm, `${spec.name} changed files in a readonly workspace; `, meta.readonlyChanged ? 'the changes are in its stored patch' : undefined);
+    this.setWarning(swarm, `${spec.name} changed files in a readonly workspace; `, meta.readonlyChanged ? `the changes are in its stored patch${(meta.archivedPatches?.length ?? 0) > 0 ? `; archived patches: ${meta.archivedPatches!.join(', ')}` : ''}` : undefined);
     this.persistAgent(swarm, agent);
     this.persistSwarm(swarm);
   }
@@ -1554,9 +1591,19 @@ export class PersistentSwarmManager implements SwarmManager {
         agent.interruptedBy = undefined;
         agent.resumeWith = undefined;
         agent.endedAt = this.iso();
-      } else if (agent.state === 'running' || agent.state === 'waiting') {
-        agent.state = 'interrupted';
-        agent.interruptedBy = 'crash';
+      } else if (agent.state === 'running' || agent.state === 'waiting' || agent.state === 'interrupted') {
+        const waits = agent.resumeWith !== undefined;
+        // The message of a start waits again. A row of an earlier build names no turn: a text that waits goes on alone, as it did there.
+        if (agent.meta.turn === undefined || agent.meta.turn === 'pending') agent.meta.turn = waits ? 'ended' : 'cut';
+        if (agent.meta.turn === 'ended' && !waits) {
+          // The app went before the exit of the process.
+          agent.state = 'done';
+          agent.interruptedBy = undefined;
+          agent.endedAt = this.iso();
+        } else {
+          if (agent.state !== 'interrupted') agent.interruptedBy = 'crash';
+          agent.state = 'interrupted';
+        }
       }
       agent.pid = undefined;
       agent.retryAt = undefined;

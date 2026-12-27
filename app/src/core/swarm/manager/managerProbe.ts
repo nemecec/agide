@@ -65,6 +65,7 @@ export interface ManagerProbe extends ManagerRig {
   readonly plain: ReturnType<typeof plainWorkspaces>;
   /** The app dies: its manager hears and writes nothing more, and every process ends. */
   crash(): Promise<void>;
+  killRows(): void;
   /** The next run of the app. */
   next(overrides?: Partial<PersistentSwarmManagerDeps>): PersistentSwarmManager;
   /** The state of every agent, with its reason, its cause and what it waits for. */
@@ -100,6 +101,14 @@ export function probe(overrides: Partial<PersistentSwarmManagerDeps> = {}): Mana
       dead.unsubscribe();
       rig.clock.clearInterval(dead.tick);
       await rig.runtime.dispose();
+    },
+    killRows: () => {
+      store.live = false;
+      const dead = manager as unknown as { closed: boolean; shutdownFinished: boolean; tick: unknown; unsubscribe: () => void };
+      dead.closed = true;
+      dead.shutdownFinished = true;
+      dead.unsubscribe();
+      rig.clock.clearInterval(dead.tick);
     },
     next: (more: Partial<PersistentSwarmManagerDeps> = {}) => {
       store = new LiveStore(rig.db);

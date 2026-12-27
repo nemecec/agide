@@ -152,3 +152,36 @@ it('shows the conflict of the last merge preview only', async () => {
   expect(conflicts(), 'the third has none').toEqual([]);
   expect((await p.manager.results(swarmId, { agent: 'review' }, UI)).agents[0], 'nor has the result').not.toHaveProperty('conflict');
 });
+
+it('covers with a collection the start that failed after its agent was stopped', async () => {
+  const p = probe(), step = hold();
+  vi.spyOn(p.runtime, 'launch').mockImplementationOnce(async () => (await step.arrive(), Promise.reject(new Error('no process'))));
+  const starting = p.manager.start({ definition: swarmOf([{ ...review, stage: 0 }]) }, UI);
+  await step.reached;
+  const id = p.manager.list({}, UI)[0]!.id;
+  await p.manager.stop(id, {}, UI);
+  step.release();
+  await starting;
+  await settled();
+  expect(p.meta('review')['collectedRuns'], 'the row counts the start as collected').toBe(p.meta('review')['runs']);
+  await p.crash();
+  const next = p.next();
+  await settled();
+  expect(next.status(id, UI).warnings.filter((warning) => warning.includes('could not be collected')), 'the next run of the app looks for no workspace that has gone').toEqual([]);
+});
+
+it('keeps the workspace of a readonly agent until the collection of its last run has read it', async () => {
+  const p = probe(), step = hold();
+  const { swarmId } = await p.manager.start({ definition: swarmOf([long, { ...review, stage: 0 }]) }, UI);
+  await settled();
+  const collect = p.plain.collect.getMockImplementation()!;
+  p.plain.collect.mockImplementation(async (...args) => (args[1] === 'review' ? (await step.arrive(), collect(...args)) : collect(...args)));
+  await p.manager.send(swarmId, { agent: 'review', message: '/text second' }, UI);
+  await step.reached;
+  allow(p, swarmId, 'long');
+  await ended(p.manager, swarmId);
+  await settled();
+  expect(p.plain.removeReadonly, 'the second collection still reads the workspace').not.toHaveBeenCalled();
+  step.release();
+  await vi.waitFor(() => expect(p.plain.removeReadonly, 'then the workspace goes').toHaveBeenCalledOnce());
+});

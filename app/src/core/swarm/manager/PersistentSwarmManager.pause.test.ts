@@ -158,7 +158,7 @@ describe('an agent that finishes while it is paused', () => {
     const p = probe(), { id } = await almostDone(p);
     vi.spyOn(p.runtime, 'interrupt').mockRejectedValueOnce(new Error('the CLI did not answer'));
     await expect(p.manager.interrupt(id, {}, UI), 'the caller hears of it').rejects.toThrow('did not answer');
-    expect(p.view(id), 'the agent still waits for the user').toEqual({ a: 'waiting' });
+    expect(p.view(id), 'the agent waits for the user').toEqual({ a: 'waiting' });
   });
 
   it('waits with its text when one came during the pause', async () => {

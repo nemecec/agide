@@ -55,7 +55,7 @@ describe('a stand-in that its parent leaves behind', () => {
     const child = spawnStandIn({ maxLifetimeMs: 3 * STAND_IN_POLL_MS });
     onTestFinished(() => void child.kill('SIGKILL'));
     await new Promise((resolve) => setTimeout(resolve, 2 * STAND_IN_POLL_MS));
-    expect(child.exitCode, 'still running after more than one poll while its parent is alive').toBeNull();
+    expect(child.exitCode, 'running after more than one poll while its parent is alive').toBeNull();
     await eventually(() => child.exitCode !== null, 'the stand-in ends at its lifetime cap');
     expect(child.exitCode, 'the cap ends it with code 0').toBe(0);
   });

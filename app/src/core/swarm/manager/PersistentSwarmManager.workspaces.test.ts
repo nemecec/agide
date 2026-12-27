@@ -106,7 +106,7 @@ describe('worktrees of editing agents', () => {
     const cwd = cwdOf(rig.manager.status(swarm.swarmId, UI), 'one');
     writeFileSync(join(cwd, 'work.txt'), 'unsaved work\n');
     await rig.manager.stop(swarm.swarmId, {}, UI);
-    expect(readFileSync(join(cwd, 'work.txt'), 'utf8'), 'the file is still in the worktree after the stop').toBe('unsaved work\n');
+    expect(readFileSync(join(cwd, 'work.txt'), 'utf8'), 'the file is in the worktree after the stop').toBe('unsaved work\n');
     const [one] = (await rig.manager.results(swarm.swarmId, { patch: true }, UI)).agents;
     expect(one!.patch, 'and in the stored patch').toContain('+unsaved work');
     expect(one!.state, 'the agent is stopped').toBe('stopped');
@@ -335,8 +335,8 @@ describe('removing a swarm', () => {
     mkdirSync(join(rig.root, 'data', 'swarms', swarm.swarmId, 'one-removal.patch'), { recursive: true });
     const report = await rig.manager.remove(swarm.swarmId, {}, UI);
     expect(report.removed, 'nothing removed without a stored patch').toBe(false);
-    expect(readFileSync(join(cwd, 'precious.txt'), 'utf8'), 'the work is still there').toBe('keep me\n');
-    expect(rig.manager.status(swarm.swarmId, UI).state, 'the swarm is still listed').toBe('stopped');
+    expect(readFileSync(join(cwd, 'precious.txt'), 'utf8'), 'the work is there').toBe('keep me\n');
+    expect(rig.manager.status(swarm.swarmId, UI).state, 'the swarm is listed').toBe('stopped');
   });
 
   it('deletes a merged branch, keeps an unmerged one, and deletes it when the user ticks it', async () => {
@@ -359,7 +359,7 @@ describe('removing a swarm', () => {
     const ticked = await make('keepme', true);
     expect((await rig.manager.remove(merged.swarm.swarmId, {}, UI)).worktrees[0], 'a branch with nothing new is merged').toMatchObject({ branchDeleted: true });
     expect((await rig.manager.remove(unmerged.swarm.swarmId, {}, UI)).worktrees[0], 'an unmerged branch stays').toMatchObject({ branchDeleted: false });
-    expect(repo.git('branch', '--list', unmerged.branch), 'it is still a branch').toContain('work');
+    expect(repo.git('branch', '--list', unmerged.branch), 'it is a branch').toContain('work');
     expect((await rig.manager.remove(ticked.swarm.swarmId, { deleteBranches: [ticked.branch] }, UI)).worktrees[0], 'a ticked branch goes').toMatchObject({ branchDeleted: true });
     expect(repo.git('branch', '--list', ticked.branch), 'it is gone').toBe('');
   });

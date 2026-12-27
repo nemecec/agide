@@ -17,6 +17,8 @@ export interface ResultMeta {
   workspaceBase?: string;
   /** A readonly agent changed files; the changes are in its stored patch. */
   readonlyChanged?: boolean;
+  /** Earlier changes that could not be applied to a replacement workspace. */
+  archivedPatches?: string[];
   /** Why the changes of the last run could not be read; there is no patch and no list of files then. */
   collectError?: string;
   /** The agent's patch is in the swarm's patch directory. */
@@ -25,9 +27,18 @@ export interface ResultMeta {
   /** How many processes were started in the workspace, and how many of them the last collection covers. */
   runs?: number;
   collectedRuns?: number;
+  /** How far the last turn of the agent got. A pause or a quit changes the state of the agent and not this. */
+  turn?: AgentTurn;
   /** The worktree that is being made; a start that finds one removes it and makes another. */
   planned?: PlannedWorktree;
 }
+
+/**
+ * `pending`: a start is in progress, nothing shows that its process has the message, and the row holds it. `open`: a process has the message,
+ * and the turn has not ended well. `cut`: an interrupt ended the turn, and no text has told the agent to go on. `ended`: the turn ended
+ * well, or the text that waits goes on with what it left.
+ */
+export type AgentTurn = 'pending' | 'open' | 'cut' | 'ended';
 
 export const emptyMeta = (): ResultMeta => ({ commits: [], numstat: [], outsideOwns: [], editedInputs: false });
 
@@ -46,14 +57,6 @@ export interface AgentStart {
   now: boolean;
 }
 
-/** One pause of an agent. Its interrupt changes nothing once the agent went on, also when another pause came since. */
-export interface AgentPause {
-  /** The agent had a process, or got it while it was paused, so the pause ended a turn. */
-  live: boolean;
-  /** The interrupted turn has given its result. */
-  cut?: boolean;
-}
-
 export interface AgentEntry {
   readonly spec: AgentSpec;
   readonly position: number;
@@ -62,8 +65,8 @@ export interface AgentEntry {
   state: AgentRunState;
   reason?: EndReason | undefined;
   interruptedBy?: InterruptedBy | undefined;
-  /** Set while a pause of this run of the app lasts. */
-  pause?: AgentPause | undefined;
+  /** One pause of this run of the app. Its interrupt changes nothing once the agent went on, also when another pause came since. */
+  pause?: symbol | undefined;
   sessionId?: SessionId | undefined;
   /** How the agent ends when its process exits. */
   ending?: { state: AgentRunState; reason?: EndReason | undefined } | undefined;

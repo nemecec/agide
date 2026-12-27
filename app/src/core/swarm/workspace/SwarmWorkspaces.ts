@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { chmod, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { cutAtCharacter } from '../../inbox/text';
 import { notCollectedText, type NestedWork } from '../../isolation/hostGit';
@@ -30,6 +30,8 @@ export interface WorkspaceRequest {
   readonly workspace: Workspace;
   readonly repoPath?: string | undefined;
   readonly baseCommit?: string | undefined;
+  /** The stored changes of the agent itself, for a readonly workspace that is made again. */
+  readonly ownPatch?: string | undefined;
 }
 
 export interface PreviewConflict {
@@ -45,6 +47,7 @@ export interface PreparedWorkspace {
   readonly base?: string;
   readonly inputsDir: string;
   readonly conflicts: readonly PreviewConflict[];
+  readonly archivedPatch?: string;
 }
 
 /** The worktree `prepare` is about to make. */
@@ -143,8 +146,20 @@ export class SwarmWorkspaces {
     planned({ path });
     await this.options.git.addWorktree(repoPath, path, baseCommit);
     await this.saveDirectory(request.swarmId, request.name, path);
-    if (previews.length === 0) return { kind: 'readonly', cwd: path, base: baseCommit, inputsDir, conflicts: [] };
-    return this.applyPreview(path, baseCommit, inputsDir, previews);
+    const prepared: PreparedWorkspace = previews.length === 0 ? { kind: 'readonly', cwd: path, base: baseCommit, inputsDir, conflicts: [] } : await this.applyPreview(path, baseCommit, inputsDir, previews);
+    // Not committed: the next collection writes the patch file again and finds these changes with the new ones.
+    // git takes an empty patch for a broken one.
+    if (request.ownPatch !== undefined && (await stat(request.ownPatch).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return { size: 0 }; throw error; })).size > 0 && !(await this.options.git.applyPatch(path, request.ownPatch))) {
+      const archiveDir = join(this.swarmDir(request.swarmId), 'archives');
+      await mkdir(archiveDir, { recursive: true });
+      // An agent name has no dot, so the copy beside the patches of the dependencies never takes the place of one.
+      const archivedPatch = await this.freePath(join(archiveDir, `${request.name}.earlier.patch`), 'saved');
+      await copyFile(request.ownPatch, archivedPatch);
+      await chmod(archivedPatch, 0o600);
+      await copyFile(archivedPatch, join(inputsDir, basename(archivedPatch)));
+      return { ...prepared, archivedPatch, conflicts: [...prepared.conflicts, { agent: request.name, files: await this.options.git.patchPaths(path, archivedPatch).catch(() => []) }] };
+    }
+    return prepared;
   }
 
   /** Applies the earlier agents' patches in order; a patch that does not apply is named and handed over as a file. */

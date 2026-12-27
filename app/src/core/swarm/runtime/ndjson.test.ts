@@ -7,7 +7,7 @@ describe('NdjsonReader', () => {
   it('joins a line that arrives in several chunks and keeps the lines around it apart', () => {
     const reader = new NdjsonReader();
     expect(reader.push('{"a":1}\n{"b"'), 'only the complete line is returned').toEqual([{ kind: 'message', value: { a: 1 } }]);
-    expect(reader.push(':2}'), 'the rest of the line is still held').toEqual([]);
+    expect(reader.push(':2}'), 'the rest of the line is held').toEqual([]);
     expect(messages(reader.push('\n{"c":3}\n')), 'the held line completes, the next one follows').toEqual([{ b: 2 }, { c: 3 }]);
   });
 
@@ -42,8 +42,8 @@ describe('NdjsonReader', () => {
 
   it('drops a line over the limit, also when it arrives in pieces, and reads the next line', () => {
     const reader = new NdjsonReader(16);
-    expect(reader.push('{"long":"0123'), 'still within the limit').toEqual([]);
-    expect(reader.push('456789012345"'), 'over the limit now').toEqual([]);
+    expect(reader.push('{"long":"0123'), 'within the limit').toEqual([]);
+    expect(reader.push('456789012345"'), 'over the limit').toEqual([]);
     const items = reader.push('}\n{"after":1}\n');
     expect(items[0], 'the long line is reported with its size').toMatchObject({
       kind: 'dropped',

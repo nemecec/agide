@@ -554,7 +554,7 @@ describe('a stream the reader must tolerate', () => {
         await h.runtime.launch(spec);
         await waitFor(spec.sessionId, 'exited');
         const order = events.filter((event) => event.sessionId === spec.sessionId).map((event) => event.type);
-        expect(order.indexOf('result'), 'the last line without a newline is still read').toBeGreaterThan(-1);
+        expect(order.indexOf('result'), 'the last line without a newline is read').toBeGreaterThan(-1);
         expect(order.indexOf('result'), 'and before the exit').toBeLessThan(order.indexOf('exited'));
         expect(of(spec.sessionId, 'exited')[0], 'exit code').toMatchObject({
           code: 4,
