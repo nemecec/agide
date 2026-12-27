@@ -158,7 +158,8 @@ function DockEngine({ view, titled, dock }: { view: LayoutViewState; titled: Lay
 }
 
 function Notices({ view }: { view: LayoutViewState }) {
-  const [dismissed, setDismissed] = useState(0);
+  /** The newest dismissed change of each layout: revisions count per layout. */
+  const [dismissed, setDismissed] = useState<Readonly<Record<string, number>>>({});
   const [errorHidden, setErrorHidden] = useState(false);
   const [refusedUndo, setRefusedUndo] = useState<{ readonly layoutId: string; readonly revision: number; readonly reason: string } | undefined>();
   const issueKey = JSON.stringify(view.fileIssues);
@@ -169,7 +170,7 @@ function Notices({ view }: { view: LayoutViewState }) {
     const result = await api().invoke('layout_undo', { layoutId });
     setRefusedUndo(result.ok ? undefined : { layoutId, revision, reason: result.error.message });
   };
-  const showChange = change !== undefined && (change.source === 'mcp' || change.source === 'file') && change.revision > dismissed;
+  const showChange = change !== undefined && (change.source === 'mcp' || change.source === 'file') && change.revision > (dismissed[view.layoutId] ?? 0);
   return (
     <>
       <LockdirBanner />
@@ -226,7 +227,7 @@ function Notices({ view }: { view: LayoutViewState }) {
               <Button size="sm" data-testid="layout-change-undo" onClick={() => void undo(change.revision)}>
                 Undo
               </Button>
-              <Button size="sm" variant="quiet" onClick={() => setDismissed(change.revision)}>
+              <Button size="sm" variant="quiet" onClick={() => setDismissed((earlier) => ({ ...earlier, [view.layoutId]: change.revision }))}>
                 Dismiss
               </Button>
             </>

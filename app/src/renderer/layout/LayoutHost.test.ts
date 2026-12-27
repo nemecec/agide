@@ -181,6 +181,26 @@ describe('LayoutHost notices', () => {
     expect(byId('layout-undo-refused'), 'its undo is open').toBeNull();
   });
 
+  it('keeps a dismissed change hidden for its own layout only', async () => {
+    const show = async (layoutId: string, revision: number): Promise<void> => {
+      fake.respond('layout_get', { ...view('Inbox: Billing'), layoutId, revision, lastChange: { revision, source: 'file', summary: ['Pane added'], at: 1 } } as unknown as LayoutViewState);
+      await act(async () => fake.emit({ type: 'layout.applied', layoutId, revision } as never));
+      await settle();
+    };
+    const dismiss = () => act(async () => [...(byId('layout-change')?.querySelectorAll('button') ?? [])].find((button) => button.textContent === 'Dismiss')?.click());
+    rendered = await render(createElement(LayoutHost));
+    await show('main', 40);
+    await dismiss();
+    expect(byId('layout-change'), 'the dismissed change').toBeNull();
+    await show('pair', 5);
+    expect(byId('layout-change'), 'a change of another layout with a lower revision').not.toBeNull();
+    await dismiss();
+    await show('main', 40);
+    expect(byId('layout-change'), 'the first change stays dismissed').toBeNull();
+    await show('main', 41);
+    expect(byId('layout-change'), 'the next change of that layout').not.toBeNull();
+  });
+
   it('shows no banner of the lock directory while the locks work', async () => {
     fake.respond('coord_lockdir_state', { available: true, localLeases: false });
     rendered = await render(createElement(LayoutHost));
