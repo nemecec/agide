@@ -11,12 +11,17 @@ const quoted = (title: string): string => `"${plainText(title)}"`;
 /** The titles of the note leaves at and below a node, in tree order. */
 export function notesBelow(index: TreeIndex, nodeId: NodeId): string[] {
   const titles: string[] = [];
-  const walk = (id: NodeId): void => {
+  const pending = [nodeId];
+  const seen = new Set<NodeId>();
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (seen.has(id)) continue;
+    seen.add(id);
     const node = index.byId.get(id);
     if (node?.kind === 'leaf' && node.surfaceType === SURFACE_NOTE) titles.push(node.title);
-    for (const child of index.childIds.get(id) ?? []) walk(child);
-  };
-  walk(nodeId);
+    const children = index.childIds.get(id) ?? [];
+    for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]!);
+  }
   return titles;
 }
 

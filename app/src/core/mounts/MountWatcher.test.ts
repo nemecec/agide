@@ -65,7 +65,13 @@ function build(options: { failWatch?: boolean } = {}): Rig {
     watches.push(entry);
     return { close: () => void (entry.closed = true) };
   };
-  const watcher = new MountWatcher({ mounts: service, fs: counting, cache, settings: () => settings, watch, onError: (error) => void errors.push(error) });
+  const watcher = new MountWatcher({ fileStat: async path => {
+    const identity = await fs.identity(path);
+    if (!identity) throw new Error('missing');
+    const read = await fs.readText({ ...identity, showHidden: true }, '', 1000000);
+    if (!read.ok) throw new Error(read.reason);
+    return { size: read.size, mtimeMs: read.mtimeMs, ino: identity.inode };
+  }, mounts: service, fs: counting, cache, settings: () => settings, watch, onError: (error) => void errors.push(error) });
   const events: MountEvent[] = [];
   service.subscribe((event) => events.push(event));
   return {
@@ -650,4 +656,15 @@ describe('MountWatcher start and stop', () => {
     await settle(0);
     expect(rig.watches, 'nothing changed').toHaveLength(1);
   });
+});
+
+it('finds a lost single-file event on focus and on the scheduled walk', async () => {
+  const root = rig.fs.root('single'); const path = `${root}/a.txt`;
+  rig.fs.file(path, 'old'); await rig.open(path); rig.events.length = 0;
+  rig.fs.file(path, 'changed'); rig.watcher.refresh(); await rig.watcher.idle();
+  expect(rig.of('mount.file_changed'), 'focus finds the changed file').toHaveLength(1);
+  rig.watcher.refresh(); await rig.watcher.idle();
+  expect(rig.of('mount.file_changed'), 'an unchanged file is quiet').toHaveLength(1);
+  rig.fs.file(path, 'later'); await settle(live.walkSeconds * 1000);
+  expect(rig.of('mount.file_changed'), 'the scheduled walk finds the next change').toHaveLength(2);
 });

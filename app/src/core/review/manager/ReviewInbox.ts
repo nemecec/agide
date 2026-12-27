@@ -1,5 +1,5 @@
 import { cutAtCharacter } from '../../inbox/text';
-import { cleanLine, DETAILS_MAX, MESSAGE_MAX, type InboxItem, type InboxService, type NewItem, type Resolution } from '../../inbox/index';
+import { InboxError, cleanLine, DETAILS_MAX, MESSAGE_MAX, type InboxItem, type InboxService, type NewItem, type Resolution } from '../../inbox/index';
 import type { SwarmId } from '../../swarm/types';
 import type { BaseChangedEvent, BaseChecks } from '../base/types';
 import type { Baseline } from '../reports/types';
@@ -34,6 +34,7 @@ const changedText = (swarmId: SwarmId): string => `The repository of ${swarmId} 
 export class ReviewInbox {
   /** The bases whose alert is open or was dismissed by the user, so a base that stays red does not post again, not even after a dismissal or a restart. An alert the app resolved leaves the set: the same base in use again posts again. */
   private readonly alerted = new Set<string>();
+  private readonly pendingFailures = new Map<string, { swarmId: SwarmId; agent: string; error: string }>();
 
   /**
    * `bases` gives the verdict of each base job: the newest job of a pair that ended `green` or `red` decides, and one
@@ -248,6 +249,11 @@ export class ReviewInbox {
     });
   }
 
+  pipelineFailed(swarmId: SwarmId, agent: string, error: string): void {
+    this.pendingFailures.set(`review:pipeline:${swarmId}:${agent}`, { swarmId, agent, error });
+    this.safely(() => undefined);
+  }
+
   /** A capture failed: Retry and Open on the card. */
   captureFailed(swarmId: SwarmId, agent: string, error: string): void {
     this.safely(() =>
@@ -312,18 +318,34 @@ export class ReviewInbox {
 
   private item(input: Omit<NewItem, 'folderId' | 'source' | 'textAuthor'> & { readonly swarmId: SwarmId | undefined }): void {
     const { swarmId, ...rest } = input;
-    this.inbox.post({ ...rest, folderId: (swarmId === undefined ? undefined : this.facts.folderOf(swarmId)) ?? null, source: SOURCE, textAuthor: 'app', message: capped(input.message) });
+    const folderId = (swarmId === undefined ? undefined : this.facts.folderOf(swarmId)) ?? null;
+    const item: NewItem = { ...rest, folderId, source: SOURCE, textAuthor: 'app', message: capped(input.message) };
+    try { this.inbox.post(item); }
+    catch (error) {
+      // The folder can be gone. An item that is invalid for another reason is refused at the top as well.
+      if (!(error instanceof InboxError) || error.code !== 'invalid' || folderId === null) throw error;
+      this.inbox.post({ ...item, folderId: null });
+    }
   }
 
   /** An item that cannot be posted must not stop the review. */
   private safely(work: () => unknown): boolean {
+    let done = true;
     try {
       work();
-      return true;
     } catch (error) {
-      console.warn('review: inbox item failed', error);
-      return false;
+      console.warn('review: inbox operation failed', error);
+      done = false;
     }
+    for (const [dedupeKey, { swarmId, agent, error }] of this.pendingFailures) {
+      try {
+        this.item({ kind: 'failure', urgency: 'normal', origin: 'review:pipeline', message: `Review processing failed for ${agent}: ${cleanLine(error).slice(0, 80)}`, dedupeKey, swarmId });
+        this.pendingFailures.delete(dedupeKey);
+      } catch (error) {
+        console.warn('review: inbox item failed', error);
+      }
+    }
+    return done;
   }
 }
 

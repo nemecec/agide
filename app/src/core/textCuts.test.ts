@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { entriesOfLine } from './agents/transcriptFiles';
 import { formatAxLine } from './browser/axTree';
-import { DialogOpenError } from './browser/PageSession';
 import { sanitizeTitle } from './browser/redaction';
 import { truncateAtLine } from './browser/results';
 import { quotedValue } from './coord/untrusted';
@@ -79,7 +78,6 @@ const CUTS: readonly (readonly [string, (text: string) => string])[] = [
   ['the result of an agent for its review', resultForReview],
   ['the name of a page element', (text) => formatAxLine({ depth: 0, role: 'button', name: text, value: '', backendNodeId: 1, protected: false, disabled: false, checked: undefined }, undefined, '')],
   ['the title of a page', sanitizeTitle],
-  ['the text of a page dialog', (text) => new DialogOpenError({ type: 'alert', message: text }).message],
   ['page content without a line break', (text) => truncateAtLine(text, 101).text],
   ['the copyright line of a theme', (text) => copyrightLine(`Copyright ${text}`)],
   ['the title of the folder of a swarm', (goal) => swarmTitle({ goal })],

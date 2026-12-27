@@ -221,6 +221,14 @@ export class ThreadDesk {
 
   // The send-back and the agent
 
+  markUnsent(scope: string, decisionId: string): void {
+    for (const thread of this.deps.store.threads(scope)) {
+      if (!thread.messages.some((message) => message.sentIn === decisionId)) continue;
+      const messages = thread.messages.map((message) => message.sentIn === decisionId ? { ...message, state: 'draft' as const, sentIn: null } : message);
+      this.save({ ...thread, messages, state: thread.state === 'open' && messages.every((message) => message.state === 'draft') ? 'draft' : thread.state });
+    }
+  }
+
   /** Marks the draft messages of the threads sent in the decision, and opens the threads that were drafts. */
   markSent(threads: readonly ThreadRecord[], decisionId: string): void {
     for (const thread of threads) {

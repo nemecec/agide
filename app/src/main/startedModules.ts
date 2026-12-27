@@ -1,35 +1,24 @@
 import type { ModuleHandle } from './context';
+import { disposeAll, type DisposalHandle } from './disposeAll';
 
 /** The modules that have started and are not disposed, in start order. */
 export class StartedModules {
-  private readonly handles: ModuleHandle<unknown>[] = [];
+  private readonly handles: DisposalHandle[] = [];
   private disposing: Promise<void> | undefined;
 
-  /** Adds a module that has started and returns its service. */
-  keep<S>(handle: ModuleHandle<S>): S {
-    this.handles.push(handle);
+  /** Adds a module that has started and returns its service. `limit` names the module and says how long its disposal may take. */
+  keep<S>(handle: ModuleHandle<S>, limit: Omit<DisposalHandle, 'dispose'> = {}): S {
+    this.handles.push({ ...limit, dispose: () => handle.dispose?.() });
     return handle.service;
   }
 
   /**
-   * Disposes the modules one after the other in reverse start order. A module that fails does not hold back the ones before it;
-   * the failures come together in one `AggregateError` at the end. A second call waits for the first and gets its outcome.
+   * Disposes the modules one after the other in reverse start order. A module that fails or takes too long does not hold back the ones
+   * before it; the failures come together in one `AggregateError` at the end. A second call waits for the first and gets its outcome.
    */
   dispose(): Promise<void> {
-    this.disposing ??= this.disposeAll();
+    this.disposing ??= disposeAll(this.handles);
     return this.disposing;
-  }
-
-  private async disposeAll(): Promise<void> {
-    const failures: unknown[] = [];
-    for (const handle of this.handles.splice(0).reverse()) {
-      try {
-        await handle.dispose?.();
-      } catch (error) {
-        failures.push(error);
-      }
-    }
-    if (failures.length > 0) throw new AggregateError(failures, `${failures.length} of the modules failed to dispose`);
   }
 }
 

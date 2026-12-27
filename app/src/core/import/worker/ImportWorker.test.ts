@@ -1,4 +1,6 @@
 /// <reference lib="es2024.promise" />
+import { JobError } from './transcript';
+import { TreeError } from '../../tree/types';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, utimesSync } from 'node:fs';
 import { nodeClaudeFs, type ClaudeFs } from '../../claudefs';
@@ -447,4 +449,32 @@ it.each(['fork', 'in-place', 'ordinary'] as const)('checks the assistant identit
       expect(f.createSessionWithLeaf.mock.calls[0]?.[0].titleSource, 'imported title is external').toBe('external');
     }
   } finally { await worker.dispose(); }
+});
+
+it('checks the destination before copying and records a depth refusal', async () => {
+  const f = rig();
+  f.deps.selectFolder.mockImplementation(() => { throw new JobError('folder_depth_limit'); });
+  expect(await f.run({ targetFolderId: 'chosen' }), 'the destination failure has its own code').toMatchObject({ state: 'failed', error: 'folder_depth_limit' });
+  expect(f.fs.copyExclusive, 'a refused destination leaves no copy').not.toHaveBeenCalled();
+});
+
+it('makes no new destination when nothing is copied', async () => {
+  const f = rig();
+  vi.mocked(f.fs.copyExclusive).mockRejectedValueOnce(new Error('disk full'));
+  expect(await f.run(), 'the copy fails').toMatchObject({ state: 'failed', error: 'copy_failed' });
+  expect(f.deps.selectFolder, 'no folder is made for a refused copy').not.toHaveBeenCalled();
+});
+
+it('names a destination that is removed during the copy', async () => {
+  const f = rig();
+  f.deps.selectFolder.mockReturnValueOnce('chosen').mockImplementation(() => { throw new JobError('folder_gone'); });
+  expect(await f.run({ targetFolderId: 'chosen' }), 'the removed folder is the reason').toMatchObject({ state: 'failed', error: 'folder_gone' });
+  expect(f.fs.copyExclusive, 'the folder is there when the copy starts').toHaveBeenCalledOnce();
+  expect(f.createSessionWithLeaf, 'no session is adopted').not.toHaveBeenCalled();
+});
+
+it('records a depth refusal if the destination moves during the copy', async () => {
+  const f = rig();
+  f.createSessionWithLeaf.mockRejectedValueOnce(new TreeError('depth_limit', 'Move the folder closer to the top level.'));
+  expect(await f.run(), 'a late placement failure is not a copy failure').toMatchObject({ state: 'failed', error: 'folder_depth_limit' });
 });

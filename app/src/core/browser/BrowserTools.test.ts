@@ -3,9 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Caller } from '../commands/types';
 import { InMemoryTreeService, type FolderNode } from '../tree/index';
 import { BrowserTools, type ApprovalAnswer, type ApprovalRequest } from './BrowserTools';
-import { FakeCdp, sampleDescribeNode, samplePageTree } from './fakeCdp';
+import { FakeCdp, PATTERN_WORKER, sampleDescribeNode, samplePageTree } from './fakeCdp';
 import { InMemoryObservationService } from './InMemoryObservationService';
 import { DialogOpenError, PageSession } from './PageSession';
+import { NotMasked } from './patternMatch';
 import type { TabInfo, TabRuntime } from './runtime';
 import { SiteGrants } from './siteTable';
 import { MemoryTabStore, TabCatalog } from './TabCatalog';
@@ -40,9 +41,8 @@ class FakeRuntime implements TabRuntime {
         .on('Page.createIsolatedWorld', { executionContextId: ISOLATED_WORLD })
         .on('Runtime.evaluate', (params: Record<string, unknown>) => {
           const expression = String(params['expression']);
-          if (params['contextId'] === ISOLATED_WORLD) return { result: { type: 'boolean', value: this.sensitive.has(leafId) } };
+          if (params['contextId'] === ISOLATED_WORLD) return { result: { value: expression.includes('[...found]') ? '[]' : this.sensitive.has(leafId) } };
           if (expression === 'location.href') return { result: { value: this.infos.get(leafId)?.url ?? 'about:blank' } };
-          if (expression.includes('querySelectorAll')) return { result: { value: '[]' } };
           if (expression.includes('JSON.stringify({type')) return { result: { value: JSON.stringify({ type: 'text', value: '', editable: true }) } };
           return { result: { value: 'script result' } };
         })
@@ -51,7 +51,7 @@ class FakeRuntime implements TabRuntime {
         .on('DOM.getContentQuads', { quads: [[0, 0, 10, 0, 10, 10, 0, 10]] })
         .on('Page.getLayoutMetrics', { cssVisualViewport: { clientWidth: 800, clientHeight: 600 } })
         .on('Page.captureScreenshot', { data: 'cG5n' });
-      entry = { cdp, page: new PageSession({ transport: cdp }) };
+      entry = { cdp, page: new PageSession({ transport: cdp, patternWorker: PATTERN_WORKER }) };
       this.pages.set(leafId, entry);
       await entry.page.attach();
     }
@@ -537,6 +537,57 @@ describe('highlight', () => {
 describe('tools that are not hosted', () => {
   it('answers that Agide does not have them yet', async () => {
     await expect(w.tools.call('gif_creator', { action: 'clear', tabId: 1 }, agent(w.mine)), 'later tool').rejects.toThrow('not available in Agide yet');
+  });
+});
+
+describe('text of a page that cannot be masked', () => {
+  const page = async (failure: NotMasked) => {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    const session = await w.runtime.page(tab.leafId);
+    for (const method of ['readPage', 'find', 'pageText', 'evaluate', 'readConsole'] as const) vi.spyOn(session, method).mockRejectedValue(failure);
+    return tab;
+  };
+  type Run = (tab: { tab: number; leafId: string }) => Promise<unknown>;
+  const tool = (name: string, input: Record<string, unknown> = {}): Run => (tab) => w.tools.call(name as never, { tabId: tab.tab, ...input }, agent(w.mine));
+  const script = { action: 'javascript_exec', text: '1' };
+  const runs: readonly (readonly [string, Run, string])[] = [
+    ['read_page', tool('read_page'), 'too long; ask for a smaller depth or for one ref_id'],
+    ['find', tool('find', { query: 'x' }), 'too long; use read_page with a smaller depth or with a ref_id'],
+    ['get_page_text', tool('get_page_text'), 'too long; use read_page with a smaller depth or with a ref_id'],
+    ['read_console_messages', tool('read_console_messages'), 'too long; ask for fewer messages with limit and without a pattern'],
+    ['javascript_tool', tool('javascript_tool', script), 'too long; let the script return less; the script has run already'],
+    ['surfaces_observe text', (tab) => w.tools.observe({ nodeId: tab.leafId, kind: 'text' }, agent(w.mine)), 'too long; use the browser tool read_page with a smaller depth or with a ref_id'],
+    ['surfaces_observe tree', (tab) => w.tools.observe({ nodeId: tab.leafId, kind: 'tree' }, agent(w.mine)), 'too long; use the browser tool read_page with a smaller depth or with a ref_id'],
+  ];
+
+  it.each(runs)('says how the agent asks for less with %s, where less helps', async (label, run, words) => {
+    await expect(run(await page(new NotMasked('it is too long', true))), 'too much text').rejects.toThrow(new RegExp(`is ${words}$`));
+    const other = run(await page(new NotMasked('the search failed')));
+    await expect(other, 'another cause').rejects.toThrow(label === 'javascript_tool' ? /the search failed; the script has run already$/ : /the search failed$/);
+  });
+
+  it('says it for an action of a batch too', async () => {
+    const tab = await page(new NotMasked('it is too long', true));
+    await expect(w.tools.call('browser_batch', { actions: [{ name: 'find', input: { tabId: tab.tab, query: 'x' } }] }, agent(w.mine)), 'the action').rejects.toThrow('1. find failed: the text of the page is not given, because it is too long; use read_page');
+  });
+
+  it('keeps the console messages of a read that does not reach the agent', async () => {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    const surface = w.catalog.get(tab.leafId)!.surfaceId;
+    const session = await w.runtime.page(tab.leafId);
+    const { cdp } = w.runtime.pages.get(tab.leafId)!;
+    cdp.emit('Runtime.executionContextCreated', { context: { id: 1, auxData: { isDefault: true } } });
+    cdp.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: 'a line of the page' }], executionContextId: 1 });
+    const read = session.readConsole.bind(session);
+    const switched = vi.spyOn(session, 'readConsole').mockImplementation(async (input, give) => read(input, (answer) => {
+      w.observation.setMode(surface, 'off', ui);
+      return give === undefined ? answer : give(answer);
+    }));
+    await expect(tool('read_console_messages', { clear: true })(tab), 'observation goes off while the page is read').rejects.toThrow('observation is off');
+    switched.mockRestore();
+    w.observation.setMode(surface, 'on-demand', ui);
+    expect(await text(tool('read_console_messages', { clear: true })(tab) as Promise<unknown>), 'the next read').toMatch(/^Untrusted page content from http:\/\/127\.0\.0\.1:1 [^]*\[log\] a line of the page$/);
+    expect(await text(tool('read_console_messages')(tab) as Promise<unknown>), 'after a read that reached the agent').not.toContain('a line of the page');
   });
 });
 
@@ -1556,7 +1607,7 @@ it('refuses unknown leaves, chat services and page errors', async () => {
   const tab = w.addTab(w.mine, 'github', 'https://github.com/acme/repo');
   w.runtime.infos.set(tab.leafId, { ...w.runtime.info(tab.leafId)!, committed: true });
   const page = await w.runtime.page(tab.leafId);
-  vi.spyOn(page, 'pageText').mockRejectedValue(new DialogOpenError({ type: 'alert', message: 'page dialog text' }));
+  vi.spyOn(page, 'pageText').mockRejectedValue(new DialogOpenError({ type: 'alert' }));
   expect(await w.tools.readerText(tab.leafId, reader), 'page error returns only a code').toEqual({ ok: false, code: 'source_unreadable' });
 });
 

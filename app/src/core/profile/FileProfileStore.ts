@@ -1,9 +1,12 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { processLiveness } from './registryStatus';
+import { randomUUID } from 'node:crypto';
+import { dirname, join, relative } from 'node:path';
+import { existsSync, lstatSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { z } from 'zod';
 import { ensureDir, readOwnRegularFile, writeFileAtomic } from './fsio';
 import { profilePaths, rootPaths } from './paths';
 import { defaultSettings, profileDefinitionSchema, profileIdFromName, profileIdSchema, profileSettingsReadSchema, profileSettingsSchema } from './schemas';
-import { writeToolFiles } from './toolFiles';
+import { renderGitConfig, renderSshConfig, writeToolFiles } from './toolFiles';
 import {
   DEFAULT_PROFILE_ID,
   ProfileError,
@@ -80,18 +83,40 @@ export class FileProfileStore implements ProfileStore {
     // Validate everything before the claim, so a refused input leaves no directory behind.
     const preview = this.build(base, input);
     ensureDir(this.profilesDir);
-    const id = input.id === undefined ? this.claimUnique(base) : this.claim(base);
-    const paths = profilePaths(this.options.root, id);
-    try {
-      for (const dir of [paths.data, paths.claude, paths.tools.gh]) ensureDir(dir);
-      const { definition, settings } = this.build(id, input, preview.definition.createdAt);
-      writeFileAtomic(paths.settings, settingsJson(settings));
-      writeToolFiles(settings, paths);
-      writeFileAtomic(paths.definition, json(definition));
-      return definition;
-    } catch (error) {
-      rmSync(paths.dir, { recursive: true, force: true });
-      throw error;
+    for (const name of readdirSync(this.profilesDir)) {
+      const owner = /^\.creating-(\d+)-/.exec(name)?.[1];
+      if (owner && Number(owner) !== process.pid && !processLiveness.isAlive(Number(owner))) rmSync(join(this.profilesDir, name), { recursive: true, force: true });
+    }
+    for (let n = 1; ; n++) {
+      const id = input.id ?? (n === 1 ? base : `${base}-${n}`);
+      const paths = profilePaths(this.options.root, id);
+      if (existsSync(paths.dir)) {
+        if (input.id) throw new ProfileError('exists', `profile ${id} exists`);
+        continue;
+      }
+      const stage = join(this.profilesDir, `.creating-${process.pid}-${randomUUID()}`);
+      const staged = (path: string): string => join(stage, relative(paths.dir, path));
+      try {
+        for (const dir of [paths.data, paths.claude, paths.tools.gh]) ensureDir(staged(dir));
+        const { definition, settings } = this.build(id, input, preview.definition.createdAt);
+        writeFileAtomic(staged(paths.settings), settingsJson(settings));
+        if (settings.tools.mode === 'isolated') {
+          for (const dir of [dirname(paths.tools.gitconfig), paths.tools.docker, dirname(paths.tools.awsConfig)]) ensureDir(staged(dir));
+          writeFileAtomic(staged(paths.tools.gitconfig), renderGitConfig(settings, paths));
+          writeFileAtomic(staged(paths.tools.sshConfig), renderSshConfig(settings, paths));
+        }
+        writeFileAtomic(staged(paths.definition), json(definition));
+        renameSync(stage, paths.dir);
+        return definition;
+      } catch (error) {
+        if (['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+          if (input.id !== undefined) throw new ProfileError('exists', `profile ${id} exists`);
+          continue;
+        }
+        throw error;
+      } finally {
+        rmSync(stage, { recursive: true, force: true });
+      }
     }
   }
 
@@ -131,30 +156,6 @@ export class FileProfileStore implements ProfileStore {
     const base = defaultSettings({ isDefaultProfile: id === DEFAULT_PROFILE_ID, claudeConfigDir: profilePaths(this.options.root, id).claude });
     const settings = parse<ProfileSettings>(profileSettingsSchema, { ...base, ...input.settings, schema: 1 });
     return { definition, settings };
-  }
-
-  /** `mkdir` is the claim: it fails when the id exists, also when another process creates it at the same moment. */
-  private claim(id: ProfileId): ProfileId {
-    try {
-      mkdirSync(profilePaths(this.options.root, id).dir, { mode: 0o700 });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new ProfileError('exists', `profile ${id} exists`);
-      throw error;
-    }
-    chmodSync(profilePaths(this.options.root, id).dir, 0o700);
-    return id;
-  }
-
-  private claimUnique(base: string): ProfileId {
-    for (let n = 1; ; n++) {
-      const candidate = n === 1 ? base : `${base}-${n}`;
-      if (!profileIdSchema.safeParse(candidate).success) throw new ProfileError('invalid', `profile id ${candidate} is not valid`);
-      try {
-        return this.claim(candidate);
-      } catch (error) {
-        if (!(error instanceof ProfileError && error.code === 'exists')) throw error;
-      }
-    }
   }
 
   private requireOwner(id: ProfileId): void {

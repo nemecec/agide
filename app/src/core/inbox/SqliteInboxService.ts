@@ -419,6 +419,27 @@ export class SqliteInboxService implements InboxService {
     };
   }
 
+  /** Runs the work as one transaction; its events are reported after the commit and dropped with a rollback. */
+  atomically<T>(work: () => T): T {
+    if (this.db.isTransaction || this.held !== undefined) throw new Error('inbox transaction already active');
+    const hold = this.holdEvents();
+    let result: T;
+    try {
+      this.db.exec('BEGIN');
+      result = work();
+      this.db.exec('COMMIT');
+    } catch (error) {
+      try {
+        if (this.db.isTransaction) this.db.exec('ROLLBACK');
+      } finally {
+        hold.discard();
+      }
+      throw error;
+    }
+    hold.release();
+    return result;
+  }
+
   private changed(item: InboxItem, change: ItemChange): void {
     this.emit({ type: 'inbox.item_changed', item, change });
     if (this.held === undefined) this.reportUnread();

@@ -124,6 +124,7 @@ export type InboxEvent =
  * removed from the tree, its items move to the top level with `folderRemoved` set.
  */
 export interface InboxService {
+  atomically<T>(work: () => T): T;
   /** Creates an item, or coalesces into the open item with the same `dedupeKey` and returns it to `new`. */
   post(input: NewItem): { readonly item: InboxItem; readonly coalesced: boolean };
   get(id: string): InboxItem | undefined;

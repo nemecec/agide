@@ -186,7 +186,7 @@ export class InMemoryLeaseService implements LeaseService {
       return { status: 'refused', reason: 'limit', message: 'You already wait for a lease. Release that request or wait for it.' };
     }
     const entry = this.create(holder, input.parts, cleanLine(input.reason), input.minutes);
-    if (this.tryGrantNow(entry)) return { status: 'granted', lease: this.snapshot(entry) };
+    if (this.grantOrForget(entry)) return { status: 'granted', lease: this.snapshot(entry) };
     if (mine.length > 0) {
       this.entries.delete(entry.lease.leaseId);
       const held = [...new Set(mine.flatMap((other) => other.lease.parts.map((part) => part.resourceId)))];
@@ -207,7 +207,7 @@ export class InMemoryLeaseService implements LeaseService {
     const archived = this.ownArchived(caller, leaseId, true);
     if (archived !== undefined) return archived;
     const entry = this.own(caller, leaseId, true);
-    if (!this.endIfOrphaned(entry)) this.endIfOutOfScope(entry);
+    if (!this.endIfOrphaned(entry) && !this.endIfOutOfScope(entry)) this.guarded(() => void this.endIfOverdue(entry, this.deps.clock.now().getTime()));
     if (caller.kind === 'mcp' && entry.lease.state === 'offered') this.claim(entry);
     return this.snapshot(entry);
   }
@@ -217,6 +217,7 @@ export class InMemoryLeaseService implements LeaseService {
     const entry = this.own(caller, leaseId);
     const gone = entry.lease.parts.find((part) => this.definition(part.resourceId) === undefined);
     if (this.endIfOrphaned(entry) && gone !== undefined) throw new CoordError('not_found', `no resource ${gone.resourceId}; lease ${leaseId} ended with it`);
+    this.endIfOverdue(entry, this.deps.clock.now().getTime());
     if (entry.lease.state !== 'held') throw new CoordError('refused', `lease ${leaseId} is ${entry.lease.state}; only a held lease can be renewed`);
     const now = this.deps.clock.now();
     let next: Lease = entry.lease;
@@ -381,7 +382,7 @@ export class InMemoryLeaseService implements LeaseService {
     }
     const entry = this.create(holder, parts, label, undefined);
     // No waiting while holding applies to the app's runs too: a run that holds may add only what is granted at once.
-    if (mine.length > 0 && !this.tryGrantNow(entry)) {
+    if (mine.length > 0 && !this.grantOrForget(entry)) {
       this.entries.delete(entry.lease.leaseId);
       const held = [...new Set(mine.flatMap((other) => other.lease.parts.map((part) => part.resourceId)))];
       return Promise.reject(new CoordError('refused', heldRefusalMessage(held, parts.map((part) => part.resourceId))));
@@ -397,7 +398,12 @@ export class InMemoryLeaseService implements LeaseService {
       },
     };
     signal.addEventListener('abort', onAbort, { once: true });
-    if (entry.lease.state === 'held' || this.tryGrantNow(entry)) return Promise.resolve(handle);
+    try {
+      if (entry.lease.state === 'held' || this.grantOrForget(entry)) return Promise.resolve(handle);
+    } catch (error) {
+      detach();
+      return Promise.reject(error);
+    }
     this.enqueue(entry);
     return new Promise((resolve, reject) => {
       entry.waiter = () => {
@@ -440,6 +446,15 @@ export class InMemoryLeaseService implements LeaseService {
     return entry;
   }
 
+  private grantOrForget(entry: Entry): boolean {
+    try {
+      return this.tryGrantNow(entry);
+    } catch (error) {
+      this.entries.delete(entry.lease.leaseId);
+      throw error;
+    }
+  }
+
   /**
    * Granted at once when no request of this or another profile waits for any of its resources, none is paused and every part
    * fits. A local request that is held back waits for nothing that could be granted, so it does not count.
@@ -465,7 +480,7 @@ export class InMemoryLeaseService implements LeaseService {
       if (other.queueTime > entry.queueTime) entry.queueTime = other.queueTime;
     }
     this.queue.push(entry.lease.leaseId);
-    this.refreshMarks(entry);
+    this.guarded(() => this.refreshMarks(entry));
     this.ensureSweep();
     this.changed(entry);
   }
@@ -504,20 +519,25 @@ export class InMemoryLeaseService implements LeaseService {
     const now = this.deps.clock.now();
     const expiresAt = state === 'held' ? this.expiryOf(entry, now) : undefined;
     const bookings: MachineBooking[] = [];
-    for (const part of entry.lease.parts) {
-      const definition = this.definition(part.resourceId);
-      if (definition === undefined) break;
-      const booking =
-        definition.kind === 'exclusive'
-          ? this.machine.tryLock(part.resourceId, expiresAt)
-          : this.machine.tryBook(
-              part.resourceId,
-              part.amount,
-              (others) => (availableAmount(definition, this.deps.measurer.figure(definition), this.books(part.resourceId), others) ?? -1) >= part.amount,
-              expiresAt,
-            );
-      if (booking === undefined) break;
-      bookings.push(booking);
+    try {
+      for (const part of entry.lease.parts) {
+        const definition = this.definition(part.resourceId);
+        if (definition === undefined) break;
+        const booking =
+          definition.kind === 'exclusive'
+            ? this.machine.tryLock(part.resourceId, expiresAt)
+            : this.machine.tryBook(
+                part.resourceId,
+                part.amount,
+                (others) => (availableAmount(definition, this.deps.measurer.figure(definition), this.books(part.resourceId), others) ?? -1) >= part.amount,
+                expiresAt,
+              );
+        if (booking === undefined) break;
+        bookings.push(booking);
+      }
+    } catch (error) {
+      for (const booking of bookings) booking.release();
+      throw error;
     }
     if (bookings.length !== entry.lease.parts.length) {
       for (const booking of bookings) booking.release();
@@ -560,11 +580,13 @@ export class InMemoryLeaseService implements LeaseService {
         }
         if (this.heldBack(entry)) continue;
         const ids = entry.lease.parts.map((part) => part.resourceId);
-        const free = ids.every((id) => !blocked.has(id)) && !this.waitsElsewhere(entry) && this.fits(entry);
-        for (const id of ids) blocked.add(id);
-        if (!free) continue;
         const direct = entry.lease.holder.kind !== 'session' || entry.waiter !== undefined;
-        if (!this.take(entry, direct ? 'held' : 'offered')) continue;
+        let taken = false;
+        this.guarded(() => {
+          taken = ids.every((id) => !blocked.has(id)) && !this.waitsElsewhere(entry) && this.fits(entry) && this.take(entry, direct ? 'held' : 'offered');
+        });
+        for (const id of ids) blocked.add(id);
+        if (!taken) continue;
         if (direct) entry.waiter?.();
         else this.sendOffer(entry);
         moved = true;
@@ -596,7 +618,14 @@ export class InMemoryLeaseService implements LeaseService {
       this.clearMarks(entry);
       return;
     }
-    if (entry.waitMarks.length === 0) entry.waitMarks = entry.lease.parts.map((part) => this.machine.markWaiting(part.resourceId, entry.queueTime));
+    if (entry.waitMarks.length === 0) {
+      try {
+        for (const part of entry.lease.parts) entry.waitMarks.push(this.machine.markWaiting(part.resourceId, entry.queueTime));
+      } catch (error) {
+        this.clearMarks(entry);
+        throw error;
+      }
+    }
   }
 
   /**
@@ -694,7 +723,7 @@ export class InMemoryLeaseService implements LeaseService {
     if (this.stopSweep !== undefined || this.disposed) return;
     this.stopSweep = this.deps.clock.setTimer(SWEEP_MS, () => {
       this.stopSweep = undefined;
-      this.sweep();
+      this.guarded(() => this.sweep());
       if ([...this.entries.values()].some((entry) => LIVE.has(entry.lease.state))) this.ensureSweep();
     });
   }
@@ -702,37 +731,68 @@ export class InMemoryLeaseService implements LeaseService {
   private sweep(): void {
     const now = this.deps.clock.now().getTime();
     const settings = this.deps.settings();
-    for (const entry of [...this.entries.values()]) {
-      const lease = entry.lease;
-      if (this.endIfOutOfScope(entry)) continue;
-      if (lease.state === 'queued') {
-        this.refreshMarks(entry);
-        continue;
-      }
-      if (this.endIfOrphaned(entry)) continue;
-      if (lease.state === 'offered') {
-        const outer = Date.parse(lease.offeredAt ?? '') + settings.offerMinutes * MINUTE_MS;
-        if ((lease.claimBy !== undefined && now >= Date.parse(lease.claimBy)) || now >= outer) this.end(entry, 'claim_lapsed');
-        continue;
-      }
-      if (lease.state === 'held' && entry.ledgerStale === true) this.writeRows(entry);
-      if (lease.state !== 'held' || lease.holder.kind !== 'session') continue;
-      if (lease.yieldAskedAt !== undefined && entry.yieldKind === 'waiter' && !this.someoneWaits(entry)) {
-        this.withdrawQuestion(entry);
-        continue;
-      }
-      if (lease.yieldAskedAt !== undefined) {
-        const grace = this.graceOf(lease);
-        if (grace === null || now >= Date.parse(lease.yieldAskedAt) + grace * MINUTE_MS) this.end(entry, entry.yieldReason ?? 'max_hold');
-        continue;
-      }
-      if (lease.expiresAt !== undefined && now >= Date.parse(lease.expiresAt)) {
-        this.askToYield(entry, 'max_hold', this.someoneWaits(entry) ? 'waiter' : 'hold_end');
-        continue;
-      }
-      if (this.idleTooLong(entry, now)) this.askToYield(entry, 'idle', 'waiter');
-    }
+    for (const entry of [...this.entries.values()]) this.guarded(() => this.sweepEntry(entry, now, settings));
     this.pump();
+  }
+
+  /** The deadlines of an offer and of an open question. True when the lease ended by one. */
+  private endIfOverdue(entry: Entry, now: number): boolean {
+    if (this.disposed) return false;
+    const lease = entry.lease;
+    if (lease.state === 'offered') {
+      const outer = Date.parse(lease.offeredAt ?? '') + this.deps.settings().offerMinutes * MINUTE_MS;
+      if ((lease.claimBy === undefined || now < Date.parse(lease.claimBy)) && now < outer) return false;
+      this.end(entry, 'claim_lapsed');
+      return true;
+    }
+    if (lease.state !== 'held' || lease.yieldAskedAt === undefined) return false;
+    if (entry.yieldKind === 'waiter' && !this.someoneWaits(entry)) {
+      if (entry.yieldReason === 'idle') {
+        this.withdrawQuestion(entry);
+        return false;
+      }
+      // The hold has ended whoever waits: the question stays open with its deadline and only loses the words about a waiter.
+      entry.yieldKind = 'hold_end';
+      const holder = lease.holder;
+      if (holder.kind === 'session') this.deps.delivery.enqueue({ recordId: yieldRecordId(lease.leaseId), source: 'coord', sessionId: holder.sessionId, ...holdEndLines(lease.leaseId), onDelivered: () => undefined });
+    }
+    const grace = this.graceOf(lease);
+    if (grace !== null && now < Date.parse(lease.yieldAskedAt) + grace * MINUTE_MS) return false;
+    this.end(entry, entry.yieldReason ?? 'max_hold');
+    return true;
+  }
+
+  private readonly warned = new Set<string>();
+
+  private guarded(work: () => void): void {
+    try {
+      work();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!this.warned.has(message)) {
+        this.warned.add(message);
+        console.warn(`coord: ${message}`);
+      }
+    }
+  }
+
+  private sweepEntry(entry: Entry, now: number, settings: CoordSettings): void {
+    const lease = entry.lease;
+    if (this.endIfOutOfScope(entry)) return;
+    if (lease.state === 'queued') {
+      this.refreshMarks(entry);
+      return;
+    }
+    if (this.endIfOrphaned(entry)) return;
+    if (this.endIfOverdue(entry, now) || lease.state === 'offered') return;
+    if (lease.state === 'held' && entry.ledgerStale === true) this.writeRows(entry);
+    if (lease.state !== 'held' || lease.holder.kind !== 'session') return;
+    if (lease.yieldAskedAt !== undefined) return;
+    if (lease.expiresAt !== undefined && now >= Date.parse(lease.expiresAt)) {
+      this.askToYield(entry, 'max_hold', this.someoneWaits(entry) ? 'waiter' : 'hold_end');
+      return;
+    }
+    if (this.idleTooLong(entry, now)) this.askToYield(entry, 'idle', 'waiter');
   }
 
   /** The idle rule: a request waits for one of the lease's resources and the session has been idle, with no background task, for the resource's minutes. */

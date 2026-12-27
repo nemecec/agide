@@ -34,6 +34,8 @@ export type BrowserTabView =
       readonly canGoForward: boolean;
       readonly crashed: boolean;
       readonly dialog: boolean;
+      /** Tabs and windows that the page asked for above the limit and did not get. */
+      readonly blockedOpens?: number | undefined;
       readonly mode: ObserveMode;
       readonly blocked: boolean;
       readonly acting: boolean;

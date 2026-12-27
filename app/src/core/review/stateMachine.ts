@@ -24,7 +24,7 @@ export const TRANSITIONS: readonly TransitionRule[] = [
   { action: 'start_review', actors: ['app'], from: ['assessed', 'queued_for_budget'], to: ['in_review'] },
   { action: 'queue_budget', actors: ['app'], from: ['assessed', 'in_review'], to: ['queued_for_budget'] },
   { action: 'report', actors: ['reviewer'], from: ['in_review'], to: ['accepted', 'sent_back', 'awaiting_human'] },
-  { action: 'review_failed', actors: ['app'], from: ['in_review'], to: ['awaiting_human'] },
+  { action: 'review_failed', actors: ['app'], from: ['captured', 'checking', 'assessed', 'in_review'], to: ['awaiting_human'] },
   { action: 'accept', actors: ['user'], from: USER_DECIDES, to: ['accepted'] },
   { action: 'reject', actors: ['user'], from: [...USER_DECIDES, 'accepted', 'sent_back'], to: ['rejected'] },
   { action: 'send_back', actors: ['user'], from: [...USER_DECIDES, 'accepted'], to: ['sent_back'] },

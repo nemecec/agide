@@ -33,6 +33,36 @@ describe('the decision of a changeset that was assessed when the app stopped', (
     return built;
   }
 
+  it.each([false, true])('keeps an interrupted check recoverable during repeat=%s', async (repeat) => {
+    const store = new InMemoryChangesetStore();
+    store.putPolicy(POLICY);
+    const facts = new InMemorySwarmFacts();
+    facts.addSwarm('sw1', { folderId: 'folder-user' });
+    facts.addAgent('sw1', { name: 'worker', sessionId: 'session-worker' });
+    const capture = captureFixture({ seed: `quit-${repeat}`, policyHash: POLICY.hash });
+    const checks = new FakeCheckExecutor();
+    const run = checks.run.bind(checks);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    checks.run = async (request) => {
+      if ((request.rerunOf !== undefined) === repeat) { entered(); await held; }
+      return run(request);
+    };
+    checks.cancel = async () => { release(); };
+    const seam: CheckDecisionSeam = { rerun: () => repeat, decide: () => ({ kind: 'accept' }) };
+    const first = manager(store, checks, seam, facts);
+    await first.submit(capture);
+    await started;
+    await first.shutdown();
+    expect(store.get(capture.id)?.state, 'quit preserves the unfinished check step').toBe('checking');
+    const restartedChecks = new FakeCheckExecutor();
+    await manager(store, restartedChecks, seam, facts).recover();
+    expect(restartedChecks.requests.length, 'restart executes the interrupted check').toBeGreaterThan(0);
+    expect(store.get(capture.id)?.state, 'the completed check can accept').toBe('accepted');
+  });
+
   it('gets the stored failure sets and baseline of the pair, as the decision of the first run would', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const store = new InMemoryChangesetStore();

@@ -654,6 +654,8 @@ Address these in your worktree, then finish your turn. Call report_outcome when 
 
 #### 5.13 The agent's answer
 
+A refused or throwing send-back delivery restores the thread messages marked by its decision to drafts. Comments written during delivery keep their own state.
+
 An agent answers threads with `replies` in `report_outcome` (section 5.10): the thread id from the send-back, `done`, `not_done` or `question`, and up to 1,000 characters. The manager stores a reply as a `received` message when the thread belongs to the caller's scope (its swarm and agent) and is `open`; other ids are dropped and the tool result says how many and why ("not one of your open threads"). A reply never changes the thread's state and never resolves it; the thread shows the reply with the agent's name and a `Chip`, and a `done` reply on a thread whose lines changed in the new changeset offers "Resolve". Replies are agent text: plain text with escapes in the view, an untrusted block when they are quoted in a later send-back, and they reach no other agent and no tool result: `review_get` leaves threads out for every session caller, and the claim that the manager keeps from `report_outcome` for the next capture is built without `replies` (`claimSchema` omits the field), because `callerView.ts` hands the claim to session callers as JSON and the reviewer's prompt quotes it. The reviewer agent of rung B neither reads nor answers threads in the slice. No new tool is added.
 
 #### 5.14 The note editor on Monaco (0044, amended)

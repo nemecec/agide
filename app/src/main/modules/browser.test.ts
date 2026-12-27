@@ -4,10 +4,10 @@ import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FakeCdp, sampleDescribeNode, samplePageTree } from '../../core/browser/fakeCdp';
+import { FakeCdp, PATTERN_WORKER, sampleDescribeNode, samplePageTree } from '../../core/browser/fakeCdp';
 import { TabCatalog } from '../../core/browser/TabCatalog';
 import { PageSession } from '../../core/browser/PageSession';
-import type { TabEvent, TabInfo } from '../../core/browser/runtime';
+import { DownloadBlocked, type TabEvent, type TabInfo } from '../../core/browser/runtime';
 import type { BrowserTabState } from '../../core/browser/types';
 import { CommandRegistry } from '../../core/commands/index';
 import { createAppEventBus, type AppEvent } from '../../core/events/index';
@@ -40,6 +40,10 @@ class FakeViews implements BrowserViews {
   /** Extension frames per tab. */
   readonly frames = new Map<string, number>();
   suspended = false;
+  ended = false;
+  closing(): boolean {
+    return this.ended;
+  }
   extensionFrames(leafId: string): number {
     return this.frames.get(leafId) ?? 0;
   }
@@ -61,16 +65,15 @@ class FakeViews implements BrowserViews {
         .on('Page.createIsolatedWorld', { executionContextId: ISOLATED_WORLD })
         .on('Runtime.evaluate', (params: Record<string, unknown>) => {
           const expression = String(params['expression']);
-          if (params['contextId'] === ISOLATED_WORLD) return { result: { type: 'boolean', value: this.sensitive.has(leafId) } };
+          if (params['contextId'] === ISOLATED_WORLD) return { result: { value: expression.includes('[...found]') ? '[]' : this.sensitive.has(leafId) } };
           if (expression === 'location.href') return { result: { value: this.infos.get(leafId)?.url ?? 'about:blank' } };
-          if (expression.includes('querySelectorAll')) return { result: { value: '[]' } };
           return { result: { value: 'Page body text' } };
         })
         .on('Accessibility.getFullAXTree', samplePageTree())
         .on('DOM.describeNode', sampleDescribeNode)
         .on('Page.getLayoutMetrics', { cssVisualViewport: { clientWidth: 800, clientHeight: 600 } })
         .on('Page.captureScreenshot', { data: 'cG5n' });
-      entry = { cdp, page: new PageSession({ transport: cdp }) };
+      entry = { cdp, page: new PageSession({ transport: cdp, patternWorker: PATTERN_WORKER }) };
       this.pages.set(leafId, entry);
       await entry.page.attach();
     }
@@ -99,7 +102,15 @@ class FakeViews implements BrowserViews {
   fire(event: TabEvent): void {
     for (const listener of this.listeners) listener(event);
   }
-  setLive(): void {}
+  readonly live: boolean[] = [];
+  setLive(_leafId: string, live: boolean): void {
+    this.live.push(live);
+  }
+  readonly driven = new Set<string>();
+  setDriven(leafId: string, driven: boolean): void {
+    if (driven) this.driven.add(leafId);
+    else this.driven.delete(leafId);
+  }
   async suspend(): Promise<ViewStill[]> {
     this.suspended = true;
     return [];
@@ -336,6 +347,8 @@ describe('browser module in the real module graph', () => {
     await start();
     const folder = services().tree.createFolder({ titleSource: 'user', title: 'Work' });
     const { leafId } = await services().browser.openTab({ folderId: folder.id, url: 'https://github.com/acme/app', createdBy: 'user' });
+    views.fire({ type: 'title', leafId, title: 'x'.repeat(5000) });
+    expect(services().tree.get(leafId)?.title.length, 'page titles are cut before tree rename').toBe(4096);
     views.fire({ type: 'title', leafId, title: 'Sample dashboard' });
     expect(services().tree.get(leafId)?.title, 'the host title follows the page title').toBe('Sample dashboard');
     expect(services().tree.get(leafId)?.titleSource, 'page title source').toBe('external');
@@ -442,7 +455,7 @@ describe('browser module in the real module graph', () => {
     await start();
     const mine = services().tree.createFolder({ titleSource: 'user', title: 'Mine' });
     const source = await services().browser.openTab({ folderId: mine.id, url: 'https://acme.atlassian.net/browse/ABC-1', createdBy: 'user' });
-    views.fire({ type: 'open_tab', leafId: source.leafId, url: 'https://github.com/acme/app/pull/9' });
+    views.fire({ type: 'open_tab', leafId: source.leafId, url: 'https://github.com/acme/app/pull/9', driven: false });
     await new Promise((resolve) => setTimeout(resolve, 20));
     const children = services().tree.children(mine.id);
     expect(children.length, 'a second tab next to the first').toBe(2);
@@ -1103,8 +1116,52 @@ describe('browser module commands of the tab chrome', () => {
 
   it('opens a tab beside the source when a page asks for one', async () => {
     const { folder, leafId } = await tab();
-    views.fire({ type: 'open_tab', leafId, url: 'https://github.com/acme/app' });
-    await vi.waitFor(() => expect(services().tree.children(folder.id).filter((node) => node.kind === 'leaf' && node.surfaceType === 'browser-tab'), 'second tab').toHaveLength(2));
+    const tabs = () => services().tree.children(folder.id).filter((node) => node.kind === 'leaf' && node.surfaceType === 'browser-tab');
+    views.fire({ type: 'open_tab', leafId, url: 'https://github.com/acme/app', driven: false });
+    await vi.waitFor(() => expect(tabs(), 'second tab').toHaveLength(2));
+    const opened = tabs().find((node) => node.id !== leafId)!.id;
+    expect(views.infos.has(opened), 'it has no page before it is shown').toBe(false);
+    await registry.invoke('browser_view_place', { leafId: opened, bounds: { x: 0, y: 0, width: 10, height: 10 }, visible: true }, ui);
+    expect(views.infos.get(opened)?.url, 'the page when it is shown').toBe('https://github.com/acme/app');
+    expect(views.driven.has(opened), 'a tab of the user').toBe(false);
+    views.fire({ type: 'open_tab', leafId, url: 'https://github.com/acme/other', driven: true });
+    await vi.waitFor(() => expect(tabs(), 'third tab').toHaveLength(3));
+    expect(views.driven.has(tabs().at(-1)!.id), 'the tab that a page opened while an agent drives it').toBe(true);
+  });
+
+  it('shows how many tabs and windows a page did not get', async () => {
+    const { leafId } = await tab();
+    const state = async () => ((await registry.invoke('browser_tab_state', { leafId }, ui)) as { value: { blockedOpens: number } }).value.blockedOpens;
+    expect(await state(), 'none').toBe(0);
+    views.infos.set(leafId, { ...views.infos.get(leafId)!, blockedOpens: 3 });
+    expect(await state(), 'three').toBe(3);
+  });
+
+  it('takes the mark of an agent off a tab that the user reloads or sends to an address', async () => {
+    const { leafId } = await tab();
+    for (const input of [{ action: 'reload' }, { action: 'go', address: 'example.com' }]) {
+      views.setDriven(leafId, true);
+      await registry.invoke('browser_nav', { leafId, ...input }, ui);
+      expect(views.driven.has(leafId), input.action).toBe(false);
+    }
+  });
+
+  it('makes a view with the mode in force: live after a restart, and off on a blocked address, until the tab leaves it', async () => {
+    writeFileSync(join(dir, 'browser-blocked.json'), JSON.stringify([{ origin: 'blocked.example' }]));
+    const { leafId } = await tab();
+    await registry.invoke('ui_set_observation', { nodeId: leafId, mode: 'live' }, ui);
+    expect(views.states(leafId)?.observe, 'the state a new view starts from').toBe('live');
+    expect(views.live, 'the switch').toEqual([true]);
+    views.infos.set(leafId, { ...views.infos.get(leafId)!, url: 'https://blocked.example/x' });
+    views.fire({ type: 'navigated', leafId, url: 'https://blocked.example/x', title: 'X' });
+    expect(views.states(leafId)?.observe, 'on a blocked address').toBe('off');
+    expect(views.live, 'not attached there').toEqual([true]);
+    await registry.invoke('ui_set_observation', { nodeId: leafId, mode: 'on-demand' }, ui);
+    await registry.invoke('ui_set_observation', { nodeId: leafId, mode: 'live' }, ui);
+    expect(views.live, 'the switch on a blocked address').toEqual([true, false, false]);
+    views.infos.set(leafId, { ...views.infos.get(leafId)!, url: 'https://example.org/' });
+    views.fire({ type: 'navigated', leafId, url: 'https://example.org/', title: 'Y' });
+    expect(views.live, 'attached again elsewhere').toEqual([true, false, false, true]);
   });
 });
 
@@ -1132,7 +1189,7 @@ describe('browser calls with direct module dependencies', () => {
       registry: {} as never,
     });
     const caller = { kind: 'mcp', sessionId: 's1', folderId: folder.id } as const;
-    return { tree, folder, other, commands, runtime, posted, resolved, caller, handle,
+    return { tree, folder, other, commands, runtime, posted, resolved, caller, handle, db,
       moveSession: (folderId: string | undefined) => { present = folderId; sessionChanged({ type: 'session.hook', sessionId: 's1', hookEvent: 'UserPromptSubmit', payload: {} } as AppEvent); },
       question: () => new Promise<void>((resolve) => { notify = resolve; }),
       close: async () => { await handle.dispose?.(); db.close(); },
@@ -1154,6 +1211,32 @@ describe('browser calls with direct module dependencies', () => {
       expect(r.resolved).toEqual(['superseded']);
       expect((await call).ok).toBe(false);
     } finally { update?.mockRestore(); await r.close(); }
+  });
+
+  it('cuts oversized page titles before renaming and follows later titles', async () => {
+    const r = rig();
+    try {
+      const { leafId } = await r.handle.service.openTab({ folderId: r.folder.id, url: 'https://example.com/', createdBy: 'user' });
+      r.runtime.fire({ type: 'title', leafId, title: 'x'.repeat(5000) });
+      expect(r.tree.get(leafId)?.title, 'the title reaches the tree within its limit').toBe('x'.repeat(4096));
+      r.runtime.fire({ type: 'title', leafId, title: 'Later page' });
+      expect(r.tree.get(leafId)?.title, 'the app remembers the shortened title').toBe('Later page');
+    } finally { await r.close(); }
+  });
+
+  it('opens no tab after the end of the views, and leaves no leaf and no record', async () => {
+    const r = rig();
+    try {
+      const { leafId } = await r.handle.service.openTab({ folderId: r.folder.id, url: 'https://example.com/', createdBy: 's1' });
+      r.runtime.ended = true;
+      r.runtime.ensure = () => { throw new Error('the app is closing; no browser tab opens'); };
+      const closing = { ok: false, error: { message: 'the app is closing; no browser tab opens' } };
+      expect(await r.commands.invoke('browser_navigate', { url: 'http://127.0.0.1:1/' }, { ...r.caller, sessionId: 's2' }), 'an agent that opens an address').toMatchObject(closing);
+      expect(await r.commands.invoke('browser_tabs_create_mcp', {}, r.caller), 'an agent that opens an empty tab').toMatchObject(closing);
+      await expect(r.handle.service.openTab({ folderId: r.folder.id, url: 'https://example.com/', createdBy: 'user' }), 'the user').rejects.toThrow('the app is closing');
+      expect(r.tree.children(r.folder.id).map((node) => node.id), 'the leaves').toEqual([leafId]);
+      expect(r.db.prepare('SELECT leaf_id FROM browser_tabs').all().map((row) => row['leaf_id']), 'the records').toEqual([leafId]);
+    } finally { await r.close(); }
   });
 
   it.each(['tab', 'session', 'observation'] as const)('cancels the question when %s changes scope', async (change) => {
@@ -1314,6 +1397,33 @@ describe('browser calls with direct module dependencies', () => {
       await settle();
       expect(r.tree.children(r.folder.id), 'the tab stays').toHaveLength(1);
       expect(r.runtime.listeners.size, 'the listener of the load is gone').toBe(listeners);
+    } finally { await r.close(); }
+  });
+
+  it('tells the agent that the address it opened in a new tab is a download, which the tab does not load again', async () => {
+    const r = rig();
+    try {
+      r.runtime.load = async (_leafId, _url, before) => {
+        before?.();
+        throw new DownloadBlocked();
+      };
+      expect(await r.commands.invoke('browser_navigate', { url: 'http://127.0.0.1:1/file.zip' }, r.caller), 'the answer').toMatchObject({ ok: false, error: { message: expect.stringContaining('download blocked') } });
+      const [tab] = r.tree.children(r.folder.id);
+      expect(r.runtime.states(tab!.id)?.url, 'the address that the tab keeps').toBe('about:blank');
+    } finally { await r.close(); }
+  });
+
+  it.each([
+    ['clicks', { name: 'computer', input: { tabId: 1, action: 'left_click', coordinate: [1, 1] } }],
+    ['goes back', { name: 'navigate', input: { tabId: 1, url: 'back' } }],
+  ])('marks a tab as driven by an agent that %s, and not one that it reads', async (_what, action) => {
+    const r = rig();
+    try {
+      const tab = await r.handle.service.openTab({ folderId: r.folder.id, url: 'http://127.0.0.1:1/', createdBy: 'user' });
+      expect((await r.commands.invoke('browser_get_page_text', { tabId: 1 }, r.caller)).ok, 'the read').toBe(true);
+      expect(r.runtime.driven.has(tab.leafId), 'after a read').toBe(false);
+      expect((await r.commands.invoke('browser_browser_batch', { actions: [action] }, r.caller)).ok, 'the action').toBe(true);
+      expect(r.runtime.driven.has(tab.leafId), 'after the action').toBe(true);
     } finally { await r.close(); }
   });
 

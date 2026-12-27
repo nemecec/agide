@@ -40,6 +40,84 @@ describe('SqliteAskService storage', () => {
     vi.useRealTimers();
   });
 
+  it('publishes the delivery on the resolved card event', async () => {
+    const r = rig();
+    const { askId } = await r.service.ask(r.caller(), input({ wait: false }), new AbortController().signal);
+    const seen: unknown[] = [];
+    r.inbox.subscribe((event) => {
+      if (event.type === 'inbox.item_changed' && event.change === 'resolved') seen.push(r.inbox.get(askId)?.payload);
+    });
+    r.service.answer(askId, { choice: 'yes' });
+    expect(seen, 'resolved events expose the committed delivery state').toEqual([expect.objectContaining({ delivery: 'queued' })]);
+    r.service.dispose();
+    r.db.close();
+  });
+
+  it.each(['answer', 'timeout'] as const)('settles the call when storing its %s state fails', async (kind) => {
+    const r = rig();
+    const waiting = r.service.ask(r.caller(), input({ timeoutSeconds: 60 }), new AbortController().signal);
+    let completed: unknown;
+    void waiting.then((result) => { completed = result; });
+    const askId = r.inbox.list({ kinds: ['input'] })[0]!.id;
+    r.db.exec("CREATE TRIGGER fail_call BEFORE UPDATE OF call_state ON inbox_asks BEGIN SELECT RAISE(FAIL, 'disk full'); END");
+    if (kind === 'answer') expect(() => r.service.answer(askId, { choice: 'yes' }), 'a committed answer reaches the caller').not.toThrow();
+    else await vi.advanceTimersByTimeAsync(60_000);
+    await Promise.resolve();
+    expect(completed, 'the call settles despite the failed bookkeeping').toMatchObject({ status: kind === 'answer' ? 'answered' : 'timeout' });
+    r.db.exec('DROP TRIGGER fail_call');
+    r.service.dispose();
+    r.db.close();
+  });
+
+  it('rolls back a failed answer and allows the waiting call to receive a retry', async () => {
+    const r = rig();
+    const waiting = r.service.ask(r.caller(), input(), new AbortController().signal);
+    const askId = r.inbox.list({ kinds: ['input'] })[0]!.id;
+    const resolve = vi.spyOn(r.inbox, 'resolve').mockImplementationOnce(() => { throw new Error('disk full'); });
+    expect(() => r.service.answer(askId, { choice: 'yes' }), 'the failed write is reported').toThrow('disk full');
+    expect(r.service.get(askId)?.answer, 'the answer rolls back with the item').toBeUndefined();
+    resolve.mockRestore();
+    r.service.answer(askId, { choice: 'yes' });
+    expect(await waiting, 'the retry reaches the open call').toMatchObject({ status: 'answered', choice: 'yes' });
+  });
+
+  it.each(['waiting', 'returned'])('recovers an in-call answer with call state %s', async (callState) => {
+    const r = rig();
+    const waiting = r.service.ask(r.caller(), input(), new AbortController().signal);
+    const askId = r.inbox.list({ kinds: ['input'], states: ['new'] })[0]!.id;
+    r.service.answer(askId, { choice: 'yes' });
+    await waiting;
+    expect(r.inbox.get(askId)?.payload, 'the answered call is mirrored before restart').toMatchObject({ delivery: 'in_call' });
+    r.service.dispose();
+    r.db.prepare("UPDATE inbox_asks SET call_state = ?, delivery = 'in_call' WHERE item_id = ?").run(callState, askId);
+    const second = rig(r.db);
+    expect(second.service.get(askId)?.delivery, 'only an interrupted call needs a notice').toBe(callState === 'waiting' ? 'queued' : 'in_call');
+    if (callState === 'waiting') expect(second.inbox.get(askId)?.payload, 'the card mirrors recovery').toMatchObject({ delivery: 'queued' });
+    second.service.deliverPending('s1');
+    expect(second.delivery.queuedFor('s1').map((notice) => notice.recordId), 'only interrupted calls get a recovery notice').toEqual(callState === 'waiting' ? [askId] : []);
+  });
+
+  it('rolls back the card and its events when the ask insert fails', () => {
+    const r = rig();
+    const events: unknown[] = [];
+    r.inbox.subscribe((event) => events.push(event));
+    r.db.exec("CREATE TRIGGER reject_ask BEFORE INSERT ON inbox_asks BEGIN SELECT RAISE(FAIL, 'disk full'); END");
+    expect(() => r.service.ask(r.caller(), input({ wait: false }), new AbortController().signal), 'the insert fails').toThrow('disk full');
+    expect(r.inbox.list({ kinds: ['input'] }), 'no orphan card remains').toEqual([]);
+    expect(events, 'no event escapes the rollback').toEqual([]);
+  });
+
+  it('supersedes orphan question cards and preserves normal open questions', async () => {
+    const r = rig();
+    const orphan = await r.service.ask(r.caller(), input({ wait: false }), new AbortController().signal);
+    const normal = await r.service.ask(r.caller(), input({ wait: false }), new AbortController().signal);
+    r.service.dispose();
+    r.db.prepare('DELETE FROM inbox_asks WHERE item_id = ?').run(orphan.askId);
+    const second = rig(r.db);
+    expect(second.inbox.get(orphan.askId)?.resolution, 'the orphan cannot remain answerable').toBe('superseded');
+    expect(second.inbox.get(normal.askId)?.state, 'the valid question remains open').toBe('new');
+  });
+
   it('keeps a question and its answer across a restart of the app', async () => {
     const db = openStore(':memory:');
     const first = rig(db);

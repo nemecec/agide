@@ -107,7 +107,8 @@ export function createMessageHandlers(deps: MessageHandlerDeps): MessageCommandH
       mapped(async () => {
         const caller = session(ctx);
         const waitSeconds = Math.min(input.waitSeconds, deps.settings().waitSeconds);
-        return renderMessageRead(await messages.read(caller, { limit: input.limit, waitSeconds }, ctx.signal));
+        const batch = await messages.read(caller, { limit: input.limit, waitSeconds }, ctx.signal);
+        return renderMessageRead(batch, undefined, messages.unreadCount(caller.sessionId));
       }),
     message_list: (input, ctx) =>
       userOnly(ctx, 'message_list', () => {

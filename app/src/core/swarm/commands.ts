@@ -98,7 +98,7 @@ export const SWARM_COMMANDS: Readonly<Record<SwarmCommandId, SwarmCommandMeta>> 
   swarm_merge: {
     title: 'Merge accepted work',
     description:
-      'Merges the accepted changesets of a swarm into a local branch of its repository, one squash commit per changeset, after every worktree agent ended and its latest changeset was accepted at its current rung. Never pushes. With dryRun it only reports the conflicts. The user approves each call. Returns the target, the old and new tip, the merged commits, and what refused or conflicted.',
+      'Merges the accepted changesets of a swarm into a local branch of its repository, one squash commit per changeset, after every worktree agent ended and its latest changeset was accepted at its current rung. Never pushes. Use exclude to leave out an agent with rejected work or a failed capture. With dryRun it only reports the conflicts. The user approves each call. Returns the target, the old and new tip, the merged commits, and what refused or conflicted.',
     ui: {},
     mcp: true,
   },

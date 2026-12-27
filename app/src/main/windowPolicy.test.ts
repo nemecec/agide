@@ -1,8 +1,26 @@
 import { describe, expect, it } from 'vitest';
-import { decideWindowOpen, isAppFrameUrl, mainWindowWebPreferences } from './windowPolicy';
+import { decideWindowOpen, findAppWindow, isAppFrameUrl, mainWindowWebPreferences } from './windowPolicy';
 
 const BUILT = { rendererDirUrl: 'file:///opt/agide/out/renderer' };
 const WITH_DEV = { ...BUILT, devServerUrl: 'http://localhost:5173/' };
+
+describe('findAppWindow', () => {
+  const windowAt = (url: string, destroyed = false) => ({ url, isDestroyed: () => destroyed, webContents: { getURL: () => url } });
+  const isAppFrame = (url: string): boolean => isAppFrameUrl(url, BUILT);
+  const app = windowAt('file:///opt/agide/out/renderer/index.html');
+  const signIn = windowAt('https://accounts.google.com/signin');
+  const popup = windowAt('chrome-extension://abc/popup.html');
+
+  it('finds the window of the app page wherever it stands in the list', () => {
+    expect(findAppWindow([signIn, popup, app], isAppFrame), 'the app window is the last one').toBe(app);
+    expect(findAppWindow([app, signIn], isAppFrame), 'the app window is the first one').toBe(app);
+  });
+
+  it('gives no other window in place of the app window, and none that is destroyed', () => {
+    expect(findAppWindow([signIn, popup], isAppFrame), 'only a sign-in window and an extension popup').toBeUndefined();
+    expect(findAppWindow([windowAt(app.url, true), signIn], isAppFrame), 'the app window is destroyed').toBeUndefined();
+  });
+});
 
 describe('isAppFrameUrl', () => {
   it('accepts the built page', () => {

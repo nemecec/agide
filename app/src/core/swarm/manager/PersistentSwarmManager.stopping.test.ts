@@ -1,3 +1,5 @@
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InMemoryAgentRuntime } from '../runtime/InMemoryAgentRuntime';
 import { RuntimeError, type AgentLaunchSpec } from '../runtime/types';
@@ -276,6 +278,80 @@ describe('a quit that cancels the start of an agent', () => {
     const stopping = rig.manager.stop(rig.manager.list({}, UI)[0]!.id, { agent: 'a' }, UI);
     const { status } = await quit(runtime, Promise.all([starting, stopping]));
     expect([status.agents[0]!.state, status.agents[0]!.reason], 'the stop held').toEqual(['stopped', 'user']);
+  });
+});
+
+describe('an agent that ends in a later swarm while the quit ends the first one', () => {
+  /** Two running swarms. `quit` starts a shutdown that waits for the interrupt of the first swarm until the function that it returns is called. */
+  const twoSwarms = async () => {
+    rig = createRig();
+    const { runtime, manager, root } = rig;
+    const first = await manager.start({ definition: scratchSwarm([{ name: 'a', prompt: '/sleep 60000' }]) }, UI);
+    const { swarmId } = await manager.start({ definition: scratchSwarm([{ name: 'b', prompt: `/until ${join(root, 'go')}` }, { name: 'c', prompt: '/sleep 60000' }]) }, UI);
+    const [held, session] = [first.swarmId, swarmId].map((id) => manager.status(id, UI).agents[0]!.sessionId!);
+    const interrupt = runtime.interrupt.bind(runtime);
+    let release: () => void = () => undefined;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    runtime.interrupt = async (sessionId) => {
+      if (sessionId === held) await released;
+      await interrupt(sessionId);
+    };
+    const quit = () => {
+      const closing = manager.shutdown();
+      return async () => {
+        release();
+        await closing;
+      };
+    };
+    return { swarmId, session: session!, quit };
+  };
+  /** The agents that a group resume after the restart starts. */
+  const resumed = async (swarmId: string) => {
+    const next = rig.restart();
+    const launches = rig.runtime.launches.length;
+    await next.send(swarmId, {}, UI);
+    return rig.runtime.launches.slice(launches).map((spec) => spec.title);
+  };
+
+  it('keeps the agent stopped that the user stopped before the quit', async () => {
+    const { swarmId, session, quit } = await twoSwarms();
+    rig.runtime.holdExits = true;
+    const stopping = rig.manager.stop(swarmId, { agent: 'b' }, UI);
+    await vi.waitFor(() => expect(rig.runtime.heldExits(), 'the stopped process is ending').toEqual([session]));
+    const finish = quit();
+    rig.runtime.holdExits = false;
+    rig.runtime.finishExit(session);
+    await stopping;
+    await finish();
+    expect(stateOf('b', swarmId), 'the stop held').toEqual(['stopped', 'user']);
+    expect(await resumed(swarmId), 'the group resume starts the interrupted agent alone').toEqual(['c']);
+  });
+
+  it('keeps the agent done that finishes its task during the quit', async () => {
+    const { swarmId, session, quit } = await twoSwarms();
+    const finish = quit();
+    writeFileSync(join(rig.root, 'go'), '');
+    await vi.waitFor(() => expect(rig.runtime.isLive(session), 'the process has ended').toBe(false));
+    await finish();
+    expect(stateOf('b', swarmId), 'the finished work counts').toEqual(['done', undefined]);
+    expect(await resumed(swarmId), 'the group resume starts the interrupted agent alone').toEqual(['c']);
+  });
+});
+
+describe('an error that the retry has overcome', () => {
+  it.each(['agent-budget', 'mode-mismatch'] as const)('does not explain a later end by the app: %s', async (reason) => {
+    rig = createRig({ timers: 'manual', overrides: { retryDelayMs: 30_000 } });
+    const { runtime } = rig;
+    const { swarmId } = await rig.manager.start({ definition: scratchSwarm([{ name: 'a', prompt: '/fail api_error' }], { budget: { usdTotal: 5, usdPerAgent: 0.05 } }) }, UI);
+    await vi.waitFor(() => expect(stateOf('a', swarmId)[0], 'the agent waits for its retry').toBe('queued'));
+    expect(rig.manager.reviewInputs(swarmId)?.agents.get('a')?.errors, 'the first process ended with an error').toBe(1);
+    if (reason === 'mode-mismatch') runtime.reportMode = () => 'bypassPermissions';
+    const resume = runtime.resume.bind(runtime);
+    runtime.resume = (spec) => resume({ ...spec, firstMessage: `${'/text step\n'.repeat(90)}/sleep 60000` });
+    rig.clock.advance(30_000);
+    await vi.waitFor(() => expect(stateOf('a', swarmId), 'the app ends the second process').toEqual(['failed', reason]));
+    expect(rig.inbox.list({ kinds: ['failure'] }).map((item) => [item.message, item.details]), 'the item has no text of the first process').toEqual([[`a failed: ${reason}`, undefined]]);
+    expect(rig.manager.reviewInputs(swarmId)?.agents.get('a')?.errors, 'the review counts no error').toBe(0);
   });
 });
 

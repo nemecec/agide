@@ -1,6 +1,7 @@
 import { callerTitleSource } from '../commands/titleSource';
 import type { TitleSource } from '../tree/types';
 import { folderOf } from '../commands/presentCaller';
+import { checkPlacement } from '../tree/limits';
 import type { RefWriteResult } from '../import/types';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -131,6 +132,7 @@ export class TaskStartService implements TaskStarter {
     }
     requireInScope(tree, caller, parentId);
 
+    checkPlacement(id => tree.get(id), parentId, [], 1);
     const plan = await this.plan(source, input);
     signal?.throwIfAborted();
     const refusal = caller.kind === 'mcp' ? caller.startRefusal?.() : undefined;

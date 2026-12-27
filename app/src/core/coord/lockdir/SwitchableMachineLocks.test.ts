@@ -15,6 +15,19 @@ const fitsAll = (): boolean => true;
 const T1 = '2026-12-06T11:00:00.000Z';
 
 describe('SwitchableMachineLocks', () => {
+  it('transfers waiting markers with their original queue time', () => {
+    const switchable = new SwitchableMachineLocks(NO_MACHINE_LOCKS, false);
+    const cleared = switchable.markWaiting('gone', T1);
+    const waiting = switchable.markWaiting('printer', T1);
+    cleared.clear();
+    const locks = kit.instance(kit.directory(), { profileId: 'work' });
+    switchable.switchTo(locks);
+    expect(locks.entries().map((entry) => [entry.resourceId, entry.waitingSince]), 'only the live marker transfers at its first time').toEqual([['printer', T1]]);
+    waiting.clear();
+    expect(locks.entries(), 'the original handle clears the transferred marker').toEqual([]);
+    switchable.dispose();
+  });
+
   it('forwards each call to the lock directory it holds', () => {
     const directory = kit.directory();
     const switchable = new SwitchableMachineLocks(kit.instance(directory, { profileId: 'work' }), true);

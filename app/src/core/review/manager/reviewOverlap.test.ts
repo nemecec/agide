@@ -190,14 +190,14 @@ for (const kind of ['memory', 'sqlite'] as const) describe(`overlapping review w
     } finally { logged.mockRestore(); await h.close(); }
   });
 
-  it.each(['captured', 'checking', 'assessed', 'in_review', 'queued_for_budget', 'awaiting_human', 'accepted', 'sent_back', 'rejected', 'superseded'] as const)('settles a persisted reviewer on %s before the first carry read', async (state) => {
+  it.each((['captured', 'checking', 'assessed', 'in_review', 'queued_for_budget', 'awaiting_human', 'accepted', 'sent_back', 'rejected', 'superseded'] as const).flatMap((state) => (['running', 'cancelled', 'reported'] as const).map((runState) => ({ state, runState }))))('settles a persisted $runState reviewer on $state before the first carry read', async ({ state, runState }) => {
     const h = rig();
     try {
       const before = h.insert('cleanup-before', state);
       h.store.putThread(lineThread(before));
       const latest = h.insert('cleanup-latest', 'accepted');
       h.budget.reserve(before.swarmId, 'persisted-run', 2);
-      h.store.putRun(interruptedRun(before));
+      h.store.putRun({ ...interruptedRun(before), state: runState, reportedUsd: 0, settledAt: null });
       const processes = { alive: vi.fn(() => true), commandLine: vi.fn(() => 'reviewer old-session'), terminate: vi.fn(() => {
         expect.soft(h.store.get(before.id)?.state).toBe(state);
         expect.soft(h.store.thread('th_000000000001')?.anchoredIn).toBe(before.id);
@@ -216,7 +216,7 @@ for (const kind of ['memory', 'sqlite'] as const) describe(`overlapping review w
       expect.soft(processes.terminate).toHaveBeenCalledWith(123);
       expect.soft(h.budget.settled.get('persisted-run')).toBe(2);
       expect.soft(h.budget.reservations.size).toBe(0);
-      expect.soft(h.store.runs(before.id)[0]).toMatchObject({ state: 'failed', failure: 'app-exit', reportedUsd: 2 });
+      expect.soft(h.store.runs(before.id)[0]).toMatchObject({ state: runState === 'running' ? 'failed' : runState, reportedUsd: 2, settledAt: expect.any(String) });
       h.read.release(); await recovering;
       expect.soft(h.store.thread('th_000000000001')?.anchoredIn).toBe(latest.id);
       expect.soft(h.store.runs(before.id)).toHaveLength(1);

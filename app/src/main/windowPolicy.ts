@@ -16,6 +16,14 @@ export function isAppFrameUrl(url: string, origins: FrameOrigins): boolean {
   }
 }
 
+/**
+ * The window that shows the app's own page. The windows of a web page's sign-in and of extensions are in the same list, in an
+ * order that Electron does not promise, so no other window may stand in for the app window.
+ */
+export function findAppWindow<W extends { isDestroyed(): boolean; readonly webContents: { getURL(): string } }>(windows: readonly W[], isAppFrame: (url: string) => boolean): W | undefined {
+  return windows.find((window) => !window.isDestroyed() && isAppFrame(window.webContents.getURL()));
+}
+
 export interface WindowOpenDecision {
   readonly action: 'deny';
   /** Set for a web link, which the default browser opens. */

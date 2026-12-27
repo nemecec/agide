@@ -1,4 +1,4 @@
-import { DEFAULT_SENSITIVE_NAMES, PASSWORD_NAMES, SENSITIVE_AUTOCOMPLETE, WHOLE_WORD_NAMES, WORD_BREAKS } from './redaction';
+import { CHOICE_TYPES, DEFAULT_SENSITIVE_NAMES, PASSWORD_NAMES, SENSITIVE_AUTOCOMPLETE, WHOLE_WORD_NAMES, WORD_BREAKS } from './redaction';
 
 const FIELD_SELECTOR = 'input, textarea, [contenteditable], [role="textbox"]';
 const MAX_NESTING = 256;
@@ -7,8 +7,8 @@ const MAX_NESTING = 256;
  * Statements of a page script that collect, in the set `found`, the current non-empty values of the sensitive fields
  * of the document: inputs, text areas, contenteditable regions and role textbox elements, in open shadow roots and in
  * frames the script can read (same origin) as well as in the main document. The rule for a sensitive field is
- * `isSensitiveField` without the accessibility flag, the whole-word names included. An editable region or role
- * textbox element counts with its `textContent` and its `innerText`, which differ when the text spans several lines.
+ * `isSensitiveField` without the accessibility flag, the whole-word names and the types of buttons and choices included. An
+ * editable region or role textbox element counts with its `textContent` and its `innerText`, which differ when the text spans several lines.
  * With `skipHidden`, an `input` of type `hidden` is left out unless its name holds one of `PASSWORD_NAMES` as a whole
  * word. The names go in as data.
  */
@@ -27,9 +27,11 @@ function scanStatements(names: readonly string[], skipHidden = false): string {
   const words = (text) => text.replace(new RegExp(${JSON.stringify(WORD_BREAKS.source)}, 'gu'), ' ').toLowerCase().split(/[^\\p{L}\\p{Nd}]+/u).filter((word) => word !== '');
   const skipHidden = ${skipHidden};
   const passwordNames = ${JSON.stringify(PASSWORD_NAMES)};
+  const choiceTypes = ${JSON.stringify(CHOICE_TYPES)};
   const sensitive = (el) => {
     if (skipHidden && el.localName === 'input' && (el.type || '').toLowerCase() === 'hidden' && !words(raw(el, 'name')).some((word) => passwordNames.includes(word))) return false;
     if (el.localName === 'input' && (el.type || '').toLowerCase() === 'password') return true;
+    if (el.localName === 'input' && choiceTypes.includes((el.type || '').toLowerCase())) return false;
     if (attr(el, 'autocomplete').split(/\\s+/).some((token) => tokens.includes(token))) return true;
     const label = attr(el, 'name') + ' ' + attr(el, 'id');
     const own = new Set([...words(raw(el, 'name')), ...words(raw(el, 'id'))]);

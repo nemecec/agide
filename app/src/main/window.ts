@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, shell } from 'electron';
-import { decideWindowOpen, isAppFrameUrl as isAppFrame, mainWindowWebPreferences } from './windowPolicy';
+import { decideWindowOpen, findAppWindow, isAppFrameUrl as isAppFrame, mainWindowWebPreferences } from './windowPolicy';
 
 export const APP_TITLE = 'Agide';
 
@@ -17,6 +17,9 @@ const RENDERER_DIR_URL = pathToFileURL(join(import.meta.dirname, '../renderer'))
 
 /** True for a frame URL that belongs to the app: its own built page, or the dev server. */
 export const isAppFrameUrl = (url: string): boolean => isAppFrame(url, { rendererDirUrl: RENDERER_DIR_URL, devServerUrl: devServerUrl() });
+
+/** The app window, or undefined when there is none. */
+export const appWindow = (): BrowserWindow | undefined => findAppWindow(BrowserWindow.getAllWindows(), isAppFrameUrl);
 
 export function createMainWindow(options: { show: boolean; title?: string }): BrowserWindow {
   const window = new BrowserWindow({

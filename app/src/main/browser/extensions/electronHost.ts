@@ -8,7 +8,7 @@ import { serviceForHost } from '../../../core/browser/services';
 import type { ServiceId } from '../../../core/browser/types';
 import { partitionName } from '../../../core/profile/partition';
 import { isTrustedSource } from '../../ipcPolicy';
-import { isAppFrameUrl } from '../../windowPolicy';
+import { findAppWindow, isAppFrameUrl } from '../../windowPolicy';
 import type { WindowLike } from './extensionPages';
 import type { HostDeps } from './ExtensionHost';
 import type { FrameEventLike, IpcLike } from './senderBinding';
@@ -87,7 +87,7 @@ export function serviceForUrl(url: string): ServiceId {
 export function electronHostDeps(options: ElectronHostOptions): HostDeps {
   const { electron, isAppFrame } = options;
   let parking: { isDestroyed(): boolean; close(): void } | undefined;
-  const appWindow = (): AppWindowLike | undefined => electron.BrowserWindow.getAllWindows().find((window) => !window.isDestroyed() && isAppFrame(window.webContents.getURL()));
+  const appWindow = (): AppWindowLike | undefined => findAppWindow(electron.BrowserWindow.getAllWindows(), isAppFrame);
   return {
     ...options,
     ipcMain: electron.ipcMain,

@@ -504,3 +504,59 @@ it('refuses a sealed destination before queuing an import', async () => {
     expect(f.deps.createSessionWithLeaf, 'no session created').not.toHaveBeenCalled();
   } finally { await handle.dispose?.(); }
 });
+
+it('refuses a destination at the depth limit before queuing an import', async () => {
+  const f = await rig();
+  let parentId: string | null = null;
+  for (let i = 0; i < 64; i++) parentId = f.deps.tree.createFolder({ title: 'Folder', titleSource: 'user', parentId }).id;
+  const handle = imports.init(f.ctx, f.deps);
+  try {
+    const result = await f.commands.invoke('import_run', { targetProfileId: f.deps.profile.id, mode: 'fork', folderId: parentId, items: [{ sourceId: 'source', sessionId: randomUUID() }] }, ui);
+    expect(result, 'depth refusal explains how to choose a destination').toMatchObject({ ok: false, error: { code: 'invalid_input', details: { reason: 'invalid_folder' }, message: expect.stringContaining('closer to the top level') } });
+    expect(await f.commands.invoke('import_log', {}, ui), 'no import queued').toMatchObject({ ok: true, value: { rows: [] } });
+  } finally { await handle.dispose?.(); }
+});
+
+it('refuses a queued destination moved to the depth limit before copying', async () => {
+  const { ctx, deps, sources, dir } = await rig();
+  const folder = deps.tree.createFolder({ title: 'Destination', titleSource: 'user' });
+  const log = openImportLog(dir);
+  log.enqueue([{ ...sources.row, targetProfile: deps.profile.id, targetFolderId: folder.id }]);
+  let parentId: string | null = null;
+  for (let i = 0; i < 63; i++) parentId = deps.tree.createFolder({ title: 'parent', titleSource: 'user', parentId }).id;
+  deps.tree.move(folder.id, { parentId });
+  const handle = imports.init(ctx, deps);
+  try {
+    await vi.waitFor(() => expect(log.list(deps.profile.id, undefined).rows[0], 'the queued job names the placement failure').toMatchObject({ state: 'failed', error: 'folder_depth_limit' }));
+    expect(sources.fs.copyExclusive, 'the depth check precedes the copy').not.toHaveBeenCalled();
+    expect(deps.createSessionWithLeaf, 'the depth check precedes adoption').not.toHaveBeenCalled();
+  } finally { await handle.dispose?.(); log.close(); }
+});
+
+it('leaves no new folder in the tree when an import copies nothing', async () => {
+  const { ctx, deps, sources, dir } = await rig();
+  vi.mocked(sources.fs.copyExclusive).mockRejectedValue(new Error('disk full'));
+  const log = openImportLog(dir);
+  for (const newSessionId of ['first', 'second']) log.enqueue([{ ...sources.row, newSessionId, targetProfile: deps.profile.id }]);
+  const handle = imports.init(ctx, deps);
+  try {
+    await vi.waitFor(() => expect(log.list(deps.profile.id, undefined).rows.map(row => row.state), 'both tries end').toEqual(['failed', 'failed']));
+    expect(deps.tree.list().map(node => node.title), 'no empty folder for a refused copy').toEqual([]);
+  } finally { await handle.dispose?.(); log.close(); }
+});
+
+it('names a destination that the user removes during the copy', async () => {
+  const { ctx, deps, sources, dir } = await rig();
+  const folder = deps.tree.createFolder({ title: 'Destination', titleSource: 'user' });
+  vi.mocked(sources.fs.copyExclusive).mockImplementationOnce(async (_from, to) => {
+    sources.fs.writeReplace(to, Buffer.from('fixture'), 0o600);
+    deps.tree.remove(folder.id);
+  });
+  const log = openImportLog(dir);
+  log.enqueue([{ ...sources.row, targetProfile: deps.profile.id, targetFolderId: folder.id }]);
+  const handle = imports.init(ctx, deps);
+  try {
+    await vi.waitFor(() => expect(log.list(deps.profile.id, undefined).rows[0], 'the removed folder is the reason').toMatchObject({ state: 'failed', error: 'folder_gone' }));
+    expect(deps.createSessionWithLeaf, 'no session is adopted').not.toHaveBeenCalled();
+  } finally { await handle.dispose?.(); log.close(); }
+});

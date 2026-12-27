@@ -129,6 +129,7 @@ export class SqliteMachineLocks implements MachineLocks {
   private readonly pendingMarkers = new Set<Marker>();
   private readonly pendingDeletes = new Set<number>();
   private stopped = false;
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
 
   static open(options: SqliteMachineLocksOptions): SqliteMachineLocks {
     return new SqliteMachineLocks(options);
@@ -342,7 +343,7 @@ export class SqliteMachineLocks implements MachineLocks {
   private dropLivenessFaultsWithoutRows(idsWithRows: readonly string[]): void {
     let dropped = false;
     for (const id of this.livenessFaults) {
-      if (idsWithRows.includes(id)) continue;
+      if (id === this.identity.instanceId || idsWithRows.includes(id)) continue;
       this.livenessFaults.delete(id);
       dropped = true;
     }
@@ -390,12 +391,25 @@ export class SqliteMachineLocks implements MachineLocks {
     } catch {
       inode = undefined;
     }
-    if (inode === this.liveInode) return;
+    if (inode === this.liveInode) {
+      this.livenessChecked(this.identity.instanceId);
+      return;
+    }
+    let next: DatabaseSync;
+    try {
+      unlinkQuietly(path);
+      next = takeLiveness(path);
+    } catch (error) {
+      // The old connection stays, so the next check tries again and a dispose closes it.
+      this.liveCheckedAt = Number.NEGATIVE_INFINITY;
+      this.livenessFault(this.identity.instanceId, error);
+      throw error;
+    }
     this.report('The liveness file of this instance was gone or replaced; it takes a new one.', 'routine');
     this.live.close();
-    unlinkQuietly(path);
-    this.live = takeLiveness(path);
+    this.live = next;
     this.liveInode = lstatSync(path).ino;
+    this.livenessChecked(this.identity.instanceId);
   }
 
   /** Writes the markers and deletes the rows that earlier calls left, with one try that does not wait. */
@@ -405,12 +419,12 @@ export class SqliteMachineLocks implements MachineLocks {
     try {
       this.ledger.exec('BEGIN IMMEDIATE');
     } catch (error) {
-      if (!isBusy(error)) this.report(`Rows left for a later call stay pending (${messageOf(error)}).`, 'fault');
+      if (!isBusy(error) && !this.faulted) this.report(`Rows left for a later call stay pending (${messageOf(error)}).`, 'fault');
       return;
     }
     try {
-      const remove = this.sql('DELETE FROM machine_entries WHERE row_id = ?');
-      for (const rowId of this.pendingDeletes) remove.run(rowId);
+      const remove = this.sql('DELETE FROM machine_entries WHERE row_id = ? AND instance_id = ?');
+      for (const rowId of this.pendingDeletes) remove.run(rowId, this.identity.instanceId);
       const written = [...this.pendingMarkers].map((marker) => ({ marker, rowId: this.insert(marker.resourceId, 'waiting', 0, null, marker.since) }));
       this.ledger.exec('COMMIT');
       this.pendingDeletes.clear();
@@ -421,7 +435,7 @@ export class SqliteMachineLocks implements MachineLocks {
       this.stallStarted = undefined;
     } catch (error) {
       if (this.ledger.isTransaction) this.ledger.exec('ROLLBACK');
-      if (!isBusy(error)) this.report(`Rows left for a later call stay pending (${messageOf(error)}).`, 'fault');
+      if (!isBusy(error) && !this.faulted) this.report(`Rows left for a later call stay pending (${messageOf(error)}).`, 'fault');
       return;
     }
     this.committed();
@@ -429,13 +443,17 @@ export class SqliteMachineLocks implements MachineLocks {
 
   private closeAll(): void {
     this.stopped = true;
-    for (const lock of this.locks) lock.close();
+    clearTimeout(this.retryTimer);
+    for (const db of [...this.locks, ...[...this.probes.values()].map((probe) => probe.db), this.ledger, this.live]) {
+      try {
+        db.close();
+      } catch (error) {
+        this.report(`A connection could not close (${messageOf(error)}).`, 'fault');
+      }
+    }
     this.locks.clear();
-    for (const probe of this.probes.values()) probe.db.close();
     this.probes.clear();
     this.statements.clear();
-    this.ledger.close();
-    this.live.close();
   }
 
   /** A prepared statement of the ledger, kept for the instance's life. */
@@ -451,8 +469,8 @@ export class SqliteMachineLocks implements MachineLocks {
   private booking(rowId: number, amount: number, afterRelease: () => void): MachineBooking {
     let released = false;
     return {
-      setOutstanding: (outstanding) => this.tryUpdate(released, 'UPDATE machine_entries SET outstanding = ? WHERE row_id = ?', Math.max(0, Math.min(amount, outstanding)), rowId),
-      setExpiry: (at) => this.tryUpdate(released, 'UPDATE machine_entries SET expires_at = ? WHERE row_id = ?', at ?? null, rowId),
+      setOutstanding: (outstanding) => this.tryUpdate(released, 'UPDATE machine_entries SET outstanding = ? WHERE row_id = ? AND instance_id = ?', Math.max(0, Math.min(amount, outstanding)), rowId),
+      setExpiry: (at) => this.tryUpdate(released, 'UPDATE machine_entries SET expires_at = ? WHERE row_id = ? AND instance_id = ?', at ?? null, rowId),
       release: () => {
         if (released) return;
         released = true;
@@ -470,7 +488,7 @@ export class SqliteMachineLocks implements MachineLocks {
     if (released || this.stopped) return WRITTEN;
     this.setTimeout(0);
     try {
-      this.sql(sql).run(value, rowId);
+      this.sql(sql).run(value, rowId, this.identity.instanceId);
     } catch (error) {
       if (isBusy(error)) return BUSY;
       throw error;
@@ -486,6 +504,24 @@ export class SqliteMachineLocks implements MachineLocks {
       this.report(`A waiting marker is left for a later call (${messageOf(error)}).`, 'fault');
     }
     this.pendingMarkers.add(marker);
+    this.retryPending();
+  }
+
+  /** Pending rows are written also when this profile makes no further call: others wait for a row that should be gone. */
+  private retryPending(): void {
+    if (this.stopped || this.retryTimer !== undefined || (this.pendingMarkers.size === 0 && this.pendingDeletes.size === 0)) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      if (this.stopped) return;
+      try {
+        this.flush();
+      } catch (error) {
+        this.report(`Pending rows could not be flushed (${messageOf(error)}).`, 'fault');
+      } finally {
+        this.retryPending();
+      }
+    }, 1_000);
+    this.retryTimer.unref();
   }
 
   private insert(resourceId: ResourceId, kind: MachineEntry['kind'], amount: number, expiresAt: string | null, waitingSince: string | null): number {
@@ -507,11 +543,12 @@ export class SqliteMachineLocks implements MachineLocks {
   /** Deletes a row now, or leaves it for a later call: a row left behind only reserves more than needed. */
   private deleteRow(rowId: number): void {
     try {
-      if (this.write(() => void this.sql('DELETE FROM machine_entries WHERE row_id = ?').run(rowId))) return;
+      if (this.write(() => void this.sql('DELETE FROM machine_entries WHERE row_id = ? AND instance_id = ?').run(rowId, this.identity.instanceId))) return;
     } catch (error) {
       this.report(`A row is left for a later call (${messageOf(error)}).`, 'fault');
     }
     this.pendingDeletes.add(rowId);
+    this.retryPending();
   }
 
   private totals(resourceId: ResourceId): MachineTotals {

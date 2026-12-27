@@ -558,6 +558,7 @@ A preferences acceptance must begin from the current live assistant in its recor
 
 Merge decisions settle ordinary and strict requests through internal metadata-only `settled` and `settle` methods. They require every proposal decided, claim the pending request synchronously and record/announce the existing applied result when any proposal is accepted, otherwise denial. They run no performer, note writer, settings mutation or grant operation and have no UI/MCP command. A settlement that arrives during another decision waits until that decision has ended, and then goes by the recorded outcomes if the request is pending and the broker is not disposed.
 
+Request creation commits the inbox card and request record together, and emits events after commit. Startup supersedes orphan cards. Undelivered allow and deny decisions are announced after restart within the request lifetime measured from the decision; failed deliveries and decisions already received are excluded.
 
 The user's rule (2026-11-26): an agent can ask for permission to read or change notes and files, and the user can give it, in place of a flat refusal. One mechanism serves every such case. It follows the pieces that exist: the browser approvals of 0026 and 0029 (a call that waits for an inbox item with Deny, Allow once, for the session and always, `SiteGrants` in memory, dismissing the item denies, pending requests end when the session exits), the wait and the late delivery of `inbox_ask` (section 4.4), and the folder scope and parity rule of 0029.
 

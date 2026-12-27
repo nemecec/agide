@@ -9,7 +9,7 @@ import { createSourceHandlers } from './handlers';
 const ctx = { caller: { kind: 'ui' } } as const;
 
 it.each(['sources', 'candidates', 'preview'] as const)('bounds directory entries and file inspections for %s', async command => {
-  const f = fixture();
+  const f = fixture(Date.parse('2026-12-01T10:00:00.000Z'));
   f.deps.profileFolders = () => [];
   const handlers = createSourceHandlers(f.deps);
   await handlers.import_sources({}, ctx);

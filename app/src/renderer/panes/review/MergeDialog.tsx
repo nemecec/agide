@@ -38,6 +38,8 @@ export function MergeDialog({ swarmId, agents, onClose, onMerged }: MergeDialogP
   const [target, setTarget] = useState('');
   const [exclude, setExclude] = useState<readonly string[]>([]);
   const [gate, setGate] = useState<Gate>({ status: 'checking' });
+  const [gateAgents, setGateAgents] = useState<readonly string[]>([]);
+  const choices = [...new Set([...agents, ...gateAgents, ...exclude])];
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<SwarmMergeResult | undefined>();
   const [failure, setFailure] = useState<string | undefined>();
@@ -49,7 +51,11 @@ export function MergeDialog({ swarmId, agents, onClose, onMerged }: MergeDialogP
       void merge(swarmId, { target, exclude, dryRun: true }).then((outcome) => {
         if (!current) return;
         if (outcome.ok) setGate({ status: 'ready', result: outcome.value });
-        else if (outcome.failure.code === 'refused') setGate({ status: 'closed', refused: refusalsOf(outcome.failure.details), message: outcome.failure.message });
+        else if (outcome.failure.code === 'refused') {
+          const refused = refusalsOf(outcome.failure.details);
+          setGateAgents((known) => [...new Set([...known, ...refused.flatMap((entry) => entry.agent === undefined ? [] : [entry.agent])])]);
+          setGate({ status: 'closed', refused, message: outcome.failure.message });
+        }
         else setGate({ status: 'failed', message: outcome.failure.message });
       });
     }, 250);
@@ -94,15 +100,16 @@ export function MergeDialog({ swarmId, agents, onClose, onMerged }: MergeDialogP
       {done !== undefined ? (
         <Notice tone="success" data-testid="review-merge-done">
           Merged into {plainText(done.target)}: {done.merged.length === 1 ? '1 commit' : `${done.merged.length} commits`}, one per accepted changeset. Nothing was pushed.
+          {(done.excluded ?? []).length > 0 && <p>Left out: {done.excluded!.map((agent) => plainText(agent)).join(', ')}.</p>}
         </Notice>
       ) : (
         <>
           <p>Each accepted changeset becomes one commit on a local branch. Nothing is pushed. You approve the merge by pressing Merge.</p>
           <TextField label="Target branch" value={target} placeholder="The swarm's base branch" mono data-testid="review-merge-target" onChange={(event) => setTarget(event.target.value)} />
-          {agents.length > 0 && (
+          {choices.length > 0 && (
             <fieldset className="review-fieldset">
-              <legend>Leave out a rejected agent</legend>
-              {agents.map((agent) => (
+              <legend>Leave out an agent with rejected work or a failed capture</legend>
+              {choices.map((agent) => (
                 <Checkbox key={agent} checked={exclude.includes(agent)} onCheckedChange={(on) => setExclude(on ? [...exclude, agent] : exclude.filter((known) => known !== agent))} label={plainText(agent)} data-testid="review-merge-exclude" />
               ))}
             </fieldset>
@@ -140,6 +147,7 @@ function GateView({ gate }: { readonly gate: Gate }) {
   const { result } = gate;
   return (
     <div className="review-section" data-testid="review-merge-preview">
+      {(result.excluded ?? []).length > 0 && <p>Left out: {result.excluded!.map((agent) => plainText(agent)).join(', ')}.</p>}
       {(result.refused ?? []).map((entry, index) => (
         <Notice key={index} tone="warning" data-testid="review-merge-refusal">
           {entry.agent !== undefined ? `${plainText(entry.agent)}: ` : ''}

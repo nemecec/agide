@@ -495,3 +495,9 @@ Waits:
 - Not verified: `StopFailure`, and the Notification subtypes other than `permission_prompt`, `idle_prompt`, `elicitation_dialog` and `elicitation_response`; whether the idle delay of about 60 seconds is fixed and whether `idle_prompt` repeats; a deny chosen in the TUI dialog without a waiting hook, and the transcript line an Esc on the dialog leaves; Electron's dock badge and notification behaviour under Focus modes; `SessionEnd` reasons other than `other` and `prompt_input_exit`.
 
 Task note forms send the notes they opened with as `expectedNotes`. A save is refused when those notes differ from the stored notes, including changes made at the same timestamp. Unsent inbox answers keep their text and selected choice by item within the window; an ended question releases its draft. Answer drafts participate in the shared unsaved-text query.
+
+## Storage and delivery recovery
+
+Question creation and answers commit their inbox changes and question records together. Events leave the transaction after commit; a rollback discards them. An answer interrupted while its call waits is queued for delivery after restart. A returned call keeps its delivery state. Orphan question cards resolve as superseded.
+
+Reminder catch-up text fits the inbox detail limit after the missed-time prefix is added. Stored reminder details remain complete. Failed scheduler transactions release held inbox events even when SQLite ends the transaction itself.

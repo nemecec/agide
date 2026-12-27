@@ -384,6 +384,11 @@ export class SqliteAccessBroker implements AccessBroker {
    * the request by its own exit is told nothing, and a closed session has the delivery `failed`.
    */
   private restore(): void {
+    this.options.inbox.atomically(() => {
+      const orphans = this.options.db.prepare("SELECT id FROM inbox_items WHERE origin = ? AND state <> 'done' AND id NOT IN (SELECT item_id FROM access_requests)").all(ACCESS_ITEM_ORIGIN) as { id: string }[];
+      for (const { id } of orphans) this.options.inbox.resolve(id, 'superseded');
+    });
+    this.store.recoverCalls();
     for (const record of this.store.undelivered()) {
       if (record.state !== 'expired' || this.options.inbox.get(record.requestId)?.resolution === 'expired') this.notify(record);
     }
@@ -415,22 +420,25 @@ export class SqliteAccessBroker implements AccessBroker {
     const since = new Date(created.getTime() - ACCESS_WINDOW_MS).toISOString();
     if (this.store.countSince(sessionId, since) >= ACCESS_REQUESTS_PER_WINDOW) throw new AccessError('limit_reached', 'too many access requests in a short time');
 
-    const itemId = this.postItem(caller, handler, target, input);
-    const record: AccessRequestRecord = {
-      requestId: itemId,
-      sessionId,
-      action: handler.action,
-      target,
-      input,
-      offered: handler.offered(target, sessionId),
-      state: 'pending',
-      performed: false,
-      callState: 'waiting',
-      delivery: 'none',
-      createdAt: created.toISOString(),
-      expiresAt: new Date(created.getTime() + this.options.settings().requestHours * HOUR_MS).toISOString(),
-    };
-    this.store.insert(record);
+    const record = this.options.inbox.atomically(() => {
+      const itemId = this.postItem(caller, handler, target, input);
+      const record: AccessRequestRecord = {
+        requestId: itemId,
+        sessionId,
+        action: handler.action,
+        target,
+        input,
+        offered: handler.offered(target, sessionId),
+        state: 'pending',
+        performed: false,
+        callState: 'waiting',
+        delivery: 'none',
+        createdAt: created.toISOString(),
+        expiresAt: new Date(created.getTime() + this.options.settings().requestHours * HOUR_MS).toISOString(),
+      };
+      this.store.insert(record);
+      return record;
+    });
     this.armExpiry(record);
     return record;
   }

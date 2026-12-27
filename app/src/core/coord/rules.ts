@@ -138,7 +138,7 @@ function swarmAgentRelation(
  * The text of a `message_read` result: the preamble, then each message in its own untrusted-data block, with one new nonce for the
  * result. A message of a trusted sender has the fixed app line before its block, outside it, where the body cannot write.
  */
-export function renderMessageRead(messages: readonly MessageView[], nonce: () => string = newNonce): string {
+export function renderMessageRead(messages: readonly MessageView[], nonce: () => string = newNonce, remaining = 0): string {
   if (messages.length === 0) return NO_MESSAGES;
   const id = nonce();
   const blocks = messages.map((message) => {
@@ -149,5 +149,5 @@ export function renderMessageRead(messages: readonly MessageView[], nonce: () =>
     );
     return message.trusted ? `${trustedSenderLine(message.messageId)}\n${block}` : block;
   });
-  return [MESSAGE_PREAMBLE, ...blocks].join('\n');
+  return [MESSAGE_PREAMBLE, ...(remaining > 0 ? [`${remaining} unread ${remaining === 1 ? 'message remains' : 'messages remain'}. Call message_read to read them.`] : []), ...blocks].join('\n');
 }

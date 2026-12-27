@@ -1,3 +1,4 @@
+import { disposeAll } from '../disposeAll';
 import type { AccessBroker } from '../../core/access/index';
 import type { BrowserService } from '../../core/browser/index';
 import type { AppMcpServer } from '../../core/mcp/index';
@@ -100,10 +101,10 @@ export function init(ctx: ModuleContext, deps: MountsDeps): ModuleHandle<SqliteM
   watcher.start();
   return {
     service,
-    dispose: async () => {
-      for (const off of unsubscribers) off();
-      await watcher.stop();
-      service.dispose();
-    },
+    dispose: () => disposeAll([
+      { dispose: () => service.dispose() },
+      { dispose: () => watcher.stop() },
+      ...[...unsubscribers].reverse().map(dispose => ({ dispose })),
+    ]),
   };
 }

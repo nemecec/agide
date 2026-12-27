@@ -172,6 +172,17 @@ describe('hidden inputs', () => {
   });
 });
 
+describe('buttons and choices', () => {
+  it('neither close the gate nor give their words to the masking, whatever their name', () => {
+    const types = ['submit', 'button', 'reset', 'radio', 'checkbox', 'image'];
+    document.body.innerHTML = types.map((type) => `<input type="${type}" name="card_${type}" value="the words of ${type}">`).join('') + '<input id="n" type="number" name="card_number">';
+    expect((0, eval)(sensitiveValueScript()) as unknown, 'only buttons and choices hold a value').toBe(false);
+    byId(document, 'n').value = '4111';
+    expect(JSON.parse((0, eval)(secretValuesScript()) as string), 'the values for the masking').toEqual(['4111']);
+    expect((0, eval)(sensitiveValueScript()) as unknown, 'a number is typed').toBe(true);
+  });
+});
+
 describe('the page scripts', () => {
   it('apply the same names: the value list and the presence answer agree on the whole-word rule', () => {
     document.body.innerHTML = '<input id="a" name="newPassword"><input id="b" name="passwordless"><input id="c" name="PWDField"><input id="d" name="password2">';

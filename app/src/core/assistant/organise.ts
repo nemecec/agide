@@ -76,6 +76,7 @@ export const ORGANISE_TEXT: Readonly<Record<OrganiseCode, string>> = {
   invalid_title: 'A title has 1 to 60 characters, and none of them is hidden.',
   cycle: 'A folder cannot go into itself or into a folder below it.',
   parent_not_folder: 'The parent is not a folder.',
+  depth_limit: 'The tree would become too deep. Choose a folder closer to the top level.',
   invalid_reference: '$n names the folder that an earlier create_folder of this batch made.',
   failed: 'The app could not do this; the user finds the reason in the app log.',
 };

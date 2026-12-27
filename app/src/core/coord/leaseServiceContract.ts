@@ -53,6 +53,50 @@ export function describeLeaseServiceContract(name: string, create: (options?: Le
       return h;
     }
 
+    it('keeps queued requests usable and clears partial markers after marker failure', async () => {
+      let calls = 0;
+      let markers = 0;
+      const machine: MachineLocks = { ...NO_MACHINE_LOCKS, markWaiting: () => {
+        calls += 1;
+        if (calls === 2) throw new Error('marker failed');
+        markers += 1;
+        return { clear: () => { markers -= 1; } };
+      } };
+      const h = setup({ machine });
+      h.resources.exclusive('a'); h.resources.exclusive('b');
+      await acquire(h, 's1', one('a'));
+      const waiting = await acquire(h, 's2', [...one('a'), ...one('b')]);
+      expect(waiting.status, 'marker errors retain a usable queued request').toBe('queued');
+      expect(markers, 'a partial marker set is cleared').toBe(0);
+      await h.clock.advance(1000);
+      expect(markers, 'the sweep retries all markers').toBe(2);
+      h.service.sessionEnded('s2');
+      expect(markers, 'ending the waiter clears every marker').toBe(0);
+    });
+
+    it('detaches an app abort listener after booking fails', async () => {
+      const h = setup({ machine: { ...NO_MACHINE_LOCKS, tryLock: () => { throw new Error('booking failed'); } } });
+      h.resources.exclusive('a');
+      const controller = new AbortController();
+      await expect(h.app.acquire('review-check', 'run', one('a'), controller.signal), 'the app request reports the failure').rejects.toThrow('booking failed');
+      expect(getEventListeners(controller.signal, 'abort'), 'failed app request leaves no abort listener').toEqual([]);
+    });
+
+    it('keeps the sweep timer alive after its clock read fails', async () => {
+      const h = setup();
+      h.resources.exclusive('a');
+      await acquire(h, 's1', one('a'));
+      const now = h.clock.now.bind(h.clock);
+      h.clock.now = () => { throw new Error('clock failed'); };
+      try {
+        await expect(h.clock.advance(1000), 'timer faults stay inside the callback').resolves.toBeUndefined();
+      } finally {
+        h.clock.now = now;
+      }
+      expect(h.clock.pending, 'the next sweep remains scheduled').toBeGreaterThan(0);
+      await h.clock.advance(1000);
+    });
+
     const acquire = (h: LeaseHarness, sessionId: string, parts: LeasePart[], extra: { minutes?: number; waitSeconds?: number } = {}, signal?: AbortSignal): Promise<AcquireResult> =>
       h.service.acquire(mcp(sessionId), { parts, reason: `work of ${sessionId}`, waitSeconds: 0, ...extra }, signal);
 
@@ -83,6 +127,86 @@ export function describeLeaseServiceContract(name: string, create: (options?: Le
     };
 
     describe('grants and queues', () => {
+      it('releases earlier bookings when a later part throws and permits a retry', async () => {
+        let held = false;
+        let fail = true;
+        const machine: MachineLocks = { ...NO_MACHINE_LOCKS,
+          tryLock: () => { held = true; return { setOutstanding: () => ({ ok: true }), setExpiry: () => ({ ok: true }), release: () => { held = false; } }; },
+          tryBook: () => { if (fail) throw new Error('disk full'); return undefined; },
+        };
+        const h = setup({ machine });
+        h.resources.exclusive('a');
+        h.resources.counted('b', 10);
+        await expect(acquire(h, 's1', [...one('a'), ...one('b')]), 'the booking error is reported').rejects.toThrow('disk full');
+        expect(held, 'the first booking is released').toBe(false);
+        fail = false;
+        expect((await acquire(h, 's1', one('a'))).status, 'the failed request does not block the session').toBe('granted');
+      });
+
+      it('rejects a claim after the offer deadline before the timer runs', async () => {
+        const h = setup();
+        h.resources.exclusive('a');
+        const held = await granted(h, 's1', one('a'));
+        const waiting = await queued(h, 's2', one('a'));
+        const next = await queued(h, 's3', one('a'));
+        h.service.release(mcp('s1'), held.leaseId);
+        h.clock.stepBack(-(h.settings.offerMinutes + 1) * MINUTE);
+        expect(h.service.status(mcp('s2'), waiting.leaseId).endReason, 'an overdue offer cannot be claimed').toBe('claim_lapsed');
+        expect(state(h, 's3', next.leaseId).state, 'the next waiter receives the resource').toBe('offered');
+      });
+
+      it('keeps the first maximum-hold grace when a waiter withdraws', async () => {
+        const h = setup();
+        h.resources.exclusive('a');
+        const held = await granted(h, 's1', one('a'), { minutes: 1 });
+        const waiting = await queued(h, 's2', one('a'));
+        await h.clock.advance(MINUTE + 1000);
+        const asked = state(h, 's1', held.leaseId).yieldAskedAt;
+        h.service.release(mcp('s2'), waiting.leaseId);
+        await h.clock.advance(1000);
+        expect(state(h, 's1', held.leaseId).yieldAskedAt, 'withdrawal preserves the original deadline').toBe(asked);
+        h.clock.stepBack(-10 * MINUTE);
+        expect(() => h.service.renew(mcp('s1'), held.leaseId, {}), 'renew cannot pass the grace deadline').toThrow();
+      });
+
+      it('keeps FIFO and the sweep alive through a failed release pump', async () => {
+        let fail = false;
+        const h = setup({ machine: { ...NO_MACHINE_LOCKS, waitsAhead: () => { if (fail) throw new Error('ledger unavailable'); return false; } } });
+        h.resources.exclusive('a');
+        h.resources.exclusive('b');
+        await granted(h, 's1', one('a'));
+        const other = await granted(h, 's1', one('b'));
+        const first = await queued(h, 's2', one('a'));
+        const second = await queued(h, 's3', one('a'));
+        fail = true;
+        expect(() => h.service.sessionEnded('s1'), 'a pump failure does not interrupt session cleanup').not.toThrow();
+        expect(state(h, 's1', other.leaseId).state, 'every lease of the ended session releases').toBe('ended');
+        await h.clock.advance(2 * MINUTE);
+        expect(state(h, 's2', first.leaseId).state, 'the first waiter keeps its place during the failure').toBe('queued');
+        fail = false;
+        await h.clock.advance(1000);
+        expect(state(h, 's2', first.leaseId).state, 'the timer retries the first waiter after recovery').toBe('offered');
+        expect(state(h, 's3', second.leaseId).state, 'the later waiter cannot overtake').toBe('queued');
+      });
+
+      it('sweeps other holders when one ledger read fails', async () => {
+        let fail = false;
+        const h = setup({ machine: { ...NO_MACHINE_LOCKS, elsewhere: (id) => {
+          if (fail && id === 'a') throw new Error('ledger read failed');
+          return { held: false, waiting: false, amount: 0, outstanding: 0 };
+        } } });
+        h.resources.exclusive('a');
+        h.resources.exclusive('b');
+        const first = await granted(h, 's1', one('a'), { minutes: 1 });
+        const second = await granted(h, 's2', one('b'), { minutes: 1 });
+        fail = true;
+        await h.clock.advance(MINUTE + 1000);
+        fail = false;
+        expect(state(h, 's2', second.leaseId).yieldAskedAt, 'the unaffected holder receives its question').toBeDefined();
+        await h.clock.advance(1000);
+        expect(state(h, 's1', first.leaseId).yieldAskedAt, 'the failed holder is retried by the next timer').toBeDefined();
+      });
+
       it('grants a free exclusive resource and queues a second request, with lease ids of the app', async () => {
         const h = setup();
         h.resources.exclusive('desktop');

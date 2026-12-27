@@ -18,7 +18,7 @@ export type SwarmState = (typeof SWARM_STATES)[number];
 
 /** Why an agent is `failed` or `stopped`, or why a swarm is `stopped`. */
 export type EndReason =
-  'error-result' | 'exit' | 'spawn' | 'mode-mismatch' | 'agent-budget' | 'turns' | 'dependency' | 'user' | 'caller' | 'swarm-budget' | 'wall-clock' | 'policy';
+  'error-result' | 'exit' | 'spawn' | 'folder' | 'mode-mismatch' | 'agent-budget' | 'turns' | 'dependency' | 'user' | 'caller' | 'swarm-budget' | 'wall-clock' | 'policy';
 
 export type InterruptedBy = 'user' | 'caller' | 'pause' | 'quit' | 'crash';
 

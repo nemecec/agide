@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DOWNLOAD_QUIET_MS, isAbortedLoad, isAgentDownload, nativeBounds, pickEvictionVictim } from './viewPlacement';
+import { isAbortedLoad, nativeBounds, pickEvictionVictim } from './viewPlacement';
 
 describe('nativeBounds', () => {
   it('scales by the window zoom and rounds to whole pixels', () => {
@@ -36,15 +36,11 @@ describe('pickEvictionVictim', () => {
   });
 });
 
-describe('isAgentDownload', () => {
-  it('counts a download during an agent call and shortly after one', () => {
-    expect(isAgentDownload({ acting: true, lastActed: 0, now: 1_000_000 }), 'acting').toBe(true);
-    expect(isAgentDownload({ acting: false, lastActed: 1000, now: 1000 + DOWNLOAD_QUIET_MS - 1 }), 'just after').toBe(true);
-  });
-
-  it('leaves a download after the quiet time to the user', () => {
-    expect(isAgentDownload({ acting: false, lastActed: 1000, now: 1000 + DOWNLOAD_QUIET_MS }), 'at the limit').toBe(false);
-    expect(isAgentDownload({ acting: false, lastActed: 0, now: 1_000_000 }), 'never acted').toBe(false);
+describe('pickEvictionVictim with a sign-in window', () => {
+  it('takes a tab with an open sign-in window only when no other parked tab can go', () => {
+    const signingIn = { leafId: 'signing in', placed: false, lastUsed: 1, popup: {} };
+    expect(pickEvictionVictim([signingIn, { leafId: 'later', placed: false, lastUsed: 2 }], 2), 'the other tab goes first').toBe('later');
+    expect(pickEvictionVictim([signingIn, { leafId: 'shown', placed: true, lastUsed: 0 }], 2), 'the last one that can go').toBe('signing in');
   });
 });
 

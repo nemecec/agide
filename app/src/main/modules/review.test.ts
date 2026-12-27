@@ -13,6 +13,7 @@ import { catalogueReason, FakeCheckExecutor, FakeRiskRules } from '../../core/re
 import { captureFixture, policySnapshot } from '../../core/review/fakes/fixtures';
 import type { BaseChecks } from '../../core/review/base/types';
 import { BASE_ALERT_ORIGIN, REVIEW_COMMANDS, ReviewError, reviewPolicySchema, type CaptureResult, type CaptureService, type Reason } from '../../core/review/index';
+import { SqliteCaptureState } from '../../core/review/capture/captureState';
 import { repoDifferenceHash } from '../../core/review/capture/GitCaptureService';
 import type { SqliteChangesetStore } from '../../core/review/store/SqliteChangesetStore';
 import { DEFAULT_PROFILE_ID, FileProfileStore, profilePaths } from '../../core/profile/index';
@@ -620,7 +621,7 @@ describe('review module in the real module graph', () => {
         resumed?: readonly CaptureResult[];
         /** The pending captures are found when this settles. */
         resumeAfter?: Promise<void>;
-        captured?: CaptureResult | ((subject: Extract<Parameters<CaptureService['capture']>[0], { kind: 'swarm-agent' }>, call: number) => CaptureResult);
+        captured?: CaptureResult | ((subject: Extract<Parameters<CaptureService['capture']>[0], { kind: 'swarm-agent' }>, call: number) => CaptureResult | Promise<CaptureResult>);
         prepare?: () => Promise<never>;
         repoReasons?: readonly Reason[];
         /** The accept is refused the way the capture service refuses a change other than the one shown. */
@@ -667,6 +668,92 @@ describe('review module in the real module graph', () => {
       return repo;
     };
     const definition = (repo: string) => ({ version: 1, goal: 'capture wiring', repository: { path: repo, base: 'main' }, budget: { usdTotal: 2 }, agents: [{ name: 'worker', workspace: 'worktree', prompt: '/text done' }] });
+
+    it('ingest retains an unsubmitted job, alerts, and closes the real merge gate', async () => {
+      const running = await connected(capturing().service, { dbPath: join(dir, 'submission.db') });
+      const started = await invoke('swarm_start', { definition: definition(repository()) }) as { value: { swarmId: string } };
+      const swarmId = started.value.swarmId;
+      await until(() => running.services.review.facts.swarm(swarmId)!.agents.every((agent) => agent.state === 'done'), 'ended agent');
+      const unit = captureFixture({ seed: 'unstored-module', swarmId, policyHash: NO_CHECK.hash });
+      const db = openStore(join(dir, 'submission.db'));
+      try {
+        const state = new SqliteCaptureState(db);
+        state.putJob({ id: 'job_unstored', swarmId, agent: 'worker', sessionId: 'session-worker', trigger: 'agent-ended', state: 'pending', changesetId: unit.id, error: null, createdAt: new Date().toISOString(), endedAt: null });
+        const insert = vi.spyOn(running.services.review.store, 'insert').mockImplementationOnce(() => { throw new Error('disk full'); });
+        await expect(running.services.review.ingest([{ kind: 'captured', changeset: unit }]), 'the caller hears of the failed write').rejects.toThrow('disk full');
+        insert.mockRestore();
+        expect(state.job('job_unstored'), 'failed submission remains recoverable with its error').toMatchObject({ state: 'pending', error: 'the changeset could not be stored: disk full' });
+        expect(running.services.inbox.list({ kinds: ['failure'] }).some((item) => item.dedupeKey === `review:capture:${swarmId}:worker`), 'failed submission alerts the user').toBe(true);
+        expect(running.services.review.manager.mergeGate(swarmId).agents.find((agent) => agent.agent === 'worker'), 'module exposes the pending job error to the gate').toMatchObject({ ok: false, why: expect.stringContaining('disk full') });
+      } finally { db.close(); }
+    });
+
+    it('routes resumed no-change to send-back recovery', async () => {
+      const running = await connected(capturing().service);
+      const noNew = vi.spyOn(running.services.review.manager, 'noNewCapture');
+      running.services.review.connect({ capture: capturing({ resumed: [{ kind: 'no-change', subject, reasons: [] }] }).service });
+      await until(() => noNew.mock.calls.length > 0, 'resumed no-change handling');
+      expect(noNew, 'resumption routes the subject to the manager').toHaveBeenCalledWith('sw1', 'worker', 'the agent ended without changing its work tree');
+    });
+
+    it('pipeline exhaustion creates an inbox failure even when reasons cannot be written', async () => {
+      const running = await connected(capturing().service);
+      const store = running.services.review.store;
+      const unit = captureFixture({ seed: 'module-processing', policyHash: NO_CHECK.hash });
+      const add = store.addReasons.bind(store);
+      let calls = 0;
+      vi.spyOn(store, 'addReasons').mockImplementation((...args) => { if (++calls > 1) throw new Error('reason storage full'); return add(...args); });
+      await running.services.review.manager.submit(unit);
+      const item = await until(() => running.services.inbox.list({ kinds: ['failure'] }).find((candidate) => candidate.dedupeKey === 'review:pipeline:sw1:worker'), 'processing alert');
+      expect(item.message, 'the module forwards the processing cause').toContain('reason storage full');
+      vi.restoreAllMocks();
+    });
+
+    it.each([false, true])('waits for capture before merge or disposal, disposing=%s', async (disposing) => {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let entered = false;
+      const capture = capturing({ captured: async () => { entered = true; await held; return { kind: 'no-change', subject, reasons: [] }; } });
+      const running = await connected(capture.service);
+      const started = await invoke('swarm_start', { definition: definition(repository()) }) as { value: { swarmId: string } };
+      await until(() => entered, 'capture to start');
+      const shutdown = vi.spyOn(running.services.review.manager, 'shutdown');
+      const merge = vi.spyOn(running.services.review.manager, 'merge');
+      let finished = false;
+      const work = (disposing ? running.close() : invoke('swarm_merge', { swarmId: started.value.swarmId, dryRun: true })).then(() => { finished = true; });
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(finished, 'capture holds completion').toBe(false);
+        if (disposing) expect(shutdown, 'shutdown closes the manager before waiting for capture').toHaveBeenCalledTimes(1);
+        else expect(merge, 'merge gate waits for submission').not.toHaveBeenCalled();
+      } finally { release(); await work; if (disposing) app = undefined; }
+    });
+
+    it('recovers a pending capture without starting duplicate checks', async () => {
+      const repo = repository();
+      mkdirSync(join(repo, '.agide'));
+      writeFileSync(join(repo, '.agide', 'review-policy.json'), JSON.stringify({ version: 1, check: { command: ['true'] } }));
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, env: { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't.invalid', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't.invalid' } });
+      git('add', '-A'); git('commit', '-q', '-m', 'check policy');
+      const dbPath = join(dir, 'recovery.db');
+      app = await startAppModules({ dataDir: dir, dbPath });
+      const started = (await invoke('swarm_start', { definition: { ...definition(repo), agents: [{ name: 'worker', workspace: 'worktree', prompt: '/sleep 300\n/text done' }] } })) as { value: { swarmId: string } };
+      const swarmId = started.value.swarmId;
+      const cwd = await until(() => app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).agents[0]?.cwd, 'the worktree');
+      await until(() => app!.services.swarm.manager.status(swarmId, { kind: 'ui' }).agents[0]?.state === 'done', 'the agent end');
+      await app.close(); app = undefined;
+      writeFileSync(join(cwd, 'b.ts'), 'export const work = 1;\n');
+      const db = openStore(dbPath);
+      try {
+        const row = db.prepare('SELECT session_id FROM review_capture_jobs WHERE swarm_id = ? LIMIT 1').get(swarmId) as { session_id: string };
+        db.prepare("INSERT INTO review_capture_jobs (id, swarm_id, agent, session_id, trigger, state, changeset_id, error, created_at, ended_at) VALUES ('job_restart', ?, 'worker', ?, 'agent-ended', 'pending', 'cs_00000000000000aa', NULL, ?, NULL)").run(swarmId, row.session_id, new Date().toISOString());
+      } finally { db.close(); }
+      app = await startAppModules({ dataDir: dir, dbPath });
+      const store = app.services.review.store;
+      const unit = await until(() => store.list({ swarmId })[0], 'the resumed changeset');
+      await until(() => !['captured', 'checking', 'assessed'].includes(store.get(unit.id)!.state), 'the resumed pipeline');
+      expect(store.checks(unit.id).filter((check) => check.target === 'checkpoint'), 'startup starts the resumed check only once').toHaveLength(1);
+    }, 60_000);
 
     it('stores the captures left pending, and tells the user of a failed capture and of a changed repository', async () => {
       const unit = captureFixture({ seed: 'pending', policyHash: NO_CHECK.hash });

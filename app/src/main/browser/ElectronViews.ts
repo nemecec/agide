@@ -1,18 +1,29 @@
-import { BaseWindow, BrowserWindow, session as electronSession, shell, WebContentsView, type Input, type InputEvent, type OnBeforeRequestListenerDetails, type Session } from 'electron';
-import { PageSession } from '../../core/browser/PageSession';
-import type { HistoryAction, TabEvent, TabInfo } from '../../core/browser/runtime';
+import { app, BaseWindow, BrowserWindow, session as electronSession, shell, WebContentsView, type BrowserWindowConstructorOptions, type Input, type InputEvent, type OnBeforeRequestListenerDetails, type Session, type WebContents } from 'electron';
+import { DialogOpenError, PageSession, type DialogInfo } from '../../core/browser/PageSession';
+import patternWorker from '../../core/browser/patternWorker?modulePath';
+import { redactNetworkUrl } from '../../core/browser/redaction';
+import { DownloadBlocked, type HistoryAction, type TabEvent, type TabInfo } from '../../core/browser/runtime';
 import type { BrowserTabState, ServiceId } from '../../core/browser/types';
 import { partitionName } from '../../core/profile/partition';
 import type { Bounds } from '../../core/surfaces/types';
 import { debuggerTransport } from './cdpTransport';
 import { NO_EXTENSIONS, type ExtensionRequestFacts, type ExtensionSessionHooks } from './extensions/hooks';
-import { attachGuards, setupPartition } from './guards';
+import { attachGuards, attachPopupGuards, PAGE_PREFERENCES, setupPartition, signInTitle } from './guards';
 import type { BrowserViews, ViewStill } from './views';
-import { isAbortedLoad, isAgentDownload, nativeBounds, PARKED_BOUNDS, pickEvictionVictim } from './viewPlacement';
+import { isAbortedLoad, loadFailure, nativeBounds, PARKED_BOUNDS, pickEvictionVictim } from './viewPlacement';
 
 const MAX_LIVE = 8;
 const IDLE_DETACH_MS = 5 * 60_000;
 const LOAD_TIMEOUT_MS = 30_000;
+/** How long the call that makes a view waits for its first load, so that it does not read an empty page. */
+const FIRST_LOAD_MS = 10_000;
+/** Tabs and windows that a page opens in a minute without a press of the user in it. */
+const OPENS_PER_MINUTE = 10;
+/** How long after the end of a load the download that took its place can start. */
+const DOWNLOAD_NOTICE_MS = 300;
+const ERR_ABORTED = -3;
+/** The world of the script that finds out whether a page runs again. */
+const DIALOG_WATCH_WORLD = 1_001;
 /** How long a service's views wait for the extension host to prepare the session before they go on without extensions. */
 export const PREPARE_TIMEOUT_MS = 10_000;
 /** How long the tab that `focus` named gets the keyboard when a slot shows its view: a change of the layout makes a new slot. */
@@ -100,7 +111,17 @@ interface Entry {
   live: boolean;
   lastUsed: number;
   idleTimer?: ReturnType<typeof setTimeout>;
-  lastActed: number;
+  /** The first load of a view that a call made; the calls wait for it. */
+  firstLoad?: Promise<void> | undefined;
+  /** The dialog of the page that waits for the user. The debugger tells of it, and it stays when the debugger goes. */
+  dialog?: DialogInfo | undefined;
+  /** The open sign-in window of the tab. */
+  popup?: BrowserWindow | undefined;
+  /** When the page opened tabs and windows, without the ones that a press of the user in the page paid for. */
+  opens: number[];
+  pressed: boolean;
+  blockedOpens: number;
+  downloadsStopped: number;
 }
 
 export interface ElectronViewsOptions {
@@ -123,6 +144,8 @@ export class ElectronViews implements BrowserViews {
   private actingProbe: (leafId: string) => boolean = () => false;
   private stateOf: (leafId: string) => BrowserTabState | undefined = () => undefined;
   private readonly owned = new WeakSet<object>();
+  /** The tabs that an agent drives (`setDriven`). By leaf, so that a view made again keeps the mark. */
+  private readonly driven = new Set<string>();
   private requestPolicy: (leafId: string, url: string) => boolean = () => true;
   private hooks: ExtensionSessionHooks = NO_EXTENSIONS;
   /** Per service: the extension host's preparation of the session. */
@@ -132,8 +155,17 @@ export class ElectronViews implements BrowserViews {
   /** The tab that `focus` named, and until when it gets the keyboard. A view loses the keyboard when it moves to another window. */
   private keyboardFor: { readonly leafId: string; readonly until: number } | undefined;
   private watchedWindow: BrowserWindow | undefined;
+  private disposed = false;
 
-  constructor(private readonly options: ElectronViewsOptions) {}
+  constructor(private readonly options: ElectronViewsOptions) {
+    app.on('select-client-certificate', this.refuseCertificate);
+  }
+
+  /** Without an answer Electron sends the first certificate of the user's keychain to any site that asks for one. */
+  private readonly refuseCertificate = (event: { preventDefault(): void }, _contents: unknown, _url: string, _list: unknown, callback: () => void): void => {
+    event.preventDefault();
+    callback();
+  };
 
   setStateSource(source: (leafId: string) => BrowserTabState | undefined): void {
     this.stateOf = source;
@@ -165,6 +197,11 @@ export class ElectronViews implements BrowserViews {
     this.actingProbe = probe;
   }
 
+  setDriven(leafId: string, driven: boolean): void {
+    if (driven) this.driven.add(leafId);
+    else this.driven.delete(leafId);
+  }
+
   setRequestPolicy(policy: (leafId: string, url: string) => boolean): void {
     this.requestPolicy = policy;
   }
@@ -178,23 +215,31 @@ export class ElectronViews implements BrowserViews {
     let existing = this.sessions.get(service);
     if (existing) return existing;
     existing = electronSession.fromPartition(partitionName(service));
-    setupPartition(existing, this.options.dataDir);
+    setupPartition(existing, this.options.dataDir, (contents) => [...this.entries.values()].some((entry) => entry.popup !== undefined && entry.popup.webContents === contents));
     existing.on('will-download', (event, _item, contents) => {
-      const entry = [...this.entries.values()].find((candidate) => candidate.view.webContents === contents);
-      if (entry && isAgentDownload({ acting: this.actingProbe(entry.leafId), lastActed: entry.lastActed, now: Date.now() })) {
+      const entry = this.entryOf(contents);
+      if (entry && (this.actingProbe(entry.leafId) || this.driven.has(entry.leafId))) {
         event.preventDefault();
+        entry.downloadsStopped += 1;
         this.emit({ type: 'download_blocked', leafId: entry.leafId });
       }
     });
     existing.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }, (details, callback) => {
-      const entry = [...this.entries.values()].find((candidate) => candidate.view.webContents.id === details.webContentsId);
-      const verdict = this.extensionVerdict(service, details, entry !== undefined);
+      const from = details.webContentsId;
+      const entry = [...this.entries.values()].find((candidate) => candidate.view.webContents.id === from || (candidate.popup !== undefined && candidate.popup.webContents.id === from));
+      const verdict = this.extensionVerdict(service, details, entry !== undefined && entry.view.webContents.id === from);
       if (verdict !== 'not_extension') callback({ cancel: verdict === 'block' });
       else callback({ cancel: entry !== undefined && !this.requestPolicy(entry.leafId, details.url) });
     });
     this.sessions.set(service, existing);
     this.prepared.set(service, this.prepare(service, existing));
     return existing;
+  }
+
+  /** The tab of these contents: its own or the ones of its sign-in window. */
+  private entryOf(contents: unknown): Entry | undefined {
+    if (contents === undefined || contents === null) return undefined;
+    return [...this.entries.values()].find((entry) => entry.view.webContents === contents || entry.popup?.webContents === contents);
   }
 
   /** What the extension host says about a request; without a host the request is not an extension's and nothing of it is read. */
@@ -243,42 +288,51 @@ export class ElectronViews implements BrowserViews {
   }
 
   ensure(leafId: string, state: BrowserTabState): void {
+    if (this.disposed) throw new Error('the app is closing; no browser tab opens');
     if (this.entries.has(leafId)) return;
     this.evictIfNeeded();
     const service = state.service;
     const view = new WebContentsView({
       webPreferences: {
         session: this.sessionFor(service),
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
+        ...PAGE_PREFERENCES,
         webSecurity: true,
         allowRunningInsecureContent: false,
         backgroundThrottling: false,
       },
     });
-    const entry: Entry = { leafId, service, view, transport: debuggerTransport(view.webContents.debugger), ready: Promise.resolve(), started: false, announced: false, placed: false, suspended: false, crashed: false, live: false, lastUsed: Date.now(), lastActed: 0 };
+    const entry: Entry = { leafId, service, view, transport: debuggerTransport(view.webContents.debugger), ready: Promise.resolve(), started: false, announced: false, placed: false, suspended: false, crashed: false, live: false, lastUsed: Date.now(), opens: [], pressed: false, blockedOpens: 0, downloadsStopped: 0 };
     this.entries.set(leafId, entry);
     const contents = view.webContents;
     this.owned.add(contents);
     attachGuards(contents, service, {
-      openTab: (url) => this.emit({ type: 'open_tab', leafId, url }),
+      openTab: (url) => {
+        if (this.mayOpen(entry)) this.emit({ type: 'open_tab', leafId, url, driven: this.driven.has(leafId) });
+      },
       extensionFrame: (url, redirect) => this.hooks.extensionFrame(service, url, redirect),
+      mayOpenWindow: () => this.mayOpen(entry),
+      signInWindow: (options) => this.signInWindow(entry, options),
     });
-    contents.on('did-create-window', (popup) => {
-      this.owned.add(popup.webContents);
-      attachGuards(popup.webContents, service, { openTab: (url) => this.emit({ type: 'open_tab', leafId, url }) });
-      popup.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-      contents.once('destroyed', () => popup.destroy());
+    contents.once('destroyed', () => entry.popup?.destroy());
+    contents.on('input-event', (_event, input) => this.pressedIn(entry, input));
+    contents.on('did-navigate', () => {
+      this.pageRuns(entry);
+      entry.blockedOpens = 0;
+      this.navigated(entry);
     });
-    contents.on('did-navigate', () => this.navigated(entry));
+    // A load that fails puts an error page into the tab; one that is aborted leaves the page that was there.
+    contents.on('did-fail-load', (_event, code, _description, _url, isMainFrame) => {
+      if (isMainFrame && code !== ERR_ABORTED) this.pageRuns(entry);
+    });
     contents.on('did-navigate-in-page', () => this.navigated(entry));
     contents.on('page-title-updated', (_event, title) => this.emit({ type: 'title', leafId, title }));
     contents.on('render-process-gone', () => {
+      this.pageRuns(entry);
       entry.crashed = true;
       this.emit({ type: 'crashed', leafId });
     });
     contents.on('focus', () => {
+      entry.lastUsed = Date.now();
       this.keyboardMoved(leafId);
       if (entry.announced) this.inHost(() => this.hooks.tabFocused(contents));
       this.emit({ type: 'focus', leafId, focused: true });
@@ -291,6 +345,55 @@ export class ElectronViews implements BrowserViews {
     const preparation = this.prepared.get(service);
     if (preparation === undefined || preparation.settled) this.start(entry, state);
     else entry.ready = preparation.promise.then(() => this.start(entry, state)).catch(() => undefined);
+  }
+
+  /** Whether the page gets one more tab or window: a press of the user in it pays for one, and it has a limit without. */
+  private mayOpen(entry: Entry): boolean {
+    if (entry.pressed) {
+      entry.pressed = false;
+      return true;
+    }
+    const now = Date.now();
+    entry.opens = entry.opens.filter((at) => now - at < 60_000);
+    if (entry.opens.length >= OPENS_PER_MINUTE) {
+      entry.blockedOpens += 1;
+      return false;
+    }
+    entry.opens.push(now);
+    return true;
+  }
+
+  /** A press in the page. The input that an agent sends arrives here as well, so a press while it acts is not the user's. */
+  private pressedIn(entry: Entry, input: InputEvent): void {
+    if (!isPress(input) || this.actingProbe(entry.leafId)) return;
+    entry.lastUsed = Date.now();
+    entry.pressed = true;
+    this.driven.delete(entry.leafId);
+  }
+
+  /**
+   * The window of an allowed sign-in pop-up: the app's own frame with the host of the page in the title, whatever the
+   * page asked for. A tab has one; the next one takes its place.
+   */
+  private signInWindow(entry: Entry, options: { readonly webContents?: unknown }): WebContents {
+    const contents = entry.view.webContents;
+    entry.popup?.destroy();
+    // Electron gives the contents the preferences of the window, also contents that have their own already.
+    const fixed = { width: 520, height: 700, title: signInTitle(contents.getURL()), fullscreenable: false, show: process.env['AGIDE_HIDDEN'] !== '1', webPreferences: { ...PAGE_PREFERENCES }, webContents: options.webContents };
+    const popup = new BrowserWindow(fixed as BrowserWindowConstructorOptions);
+    entry.popup = popup;
+    const page = popup.webContents;
+    this.owned.add(page);
+    attachPopupGuards(page);
+    popup.on('page-title-updated', (event) => event.preventDefault());
+    popup.on('closed', () => {
+      if (entry.popup === popup) entry.popup = undefined;
+    });
+    // `about:blank` shows what the page that opened the window writes into it.
+    page.on('did-navigate', (_event, url) => popup.setTitle(signInTitle(url === 'about:blank' ? contents.getURL() : url)));
+    page.on('content-bounds-updated', (event) => event.preventDefault());
+    page.on('input-event', (_event, input) => this.pressedIn(entry, input));
+    return page;
   }
 
   /**
@@ -331,6 +434,9 @@ export class ElectronViews implements BrowserViews {
     entry.announced = true;
     this.inHost(() => this.hooks.tabCreated(entry.service, entry.leafId, contents));
     const history = state.history;
+    // The commands of the attach go out before the first load, so the buffers start with it. An answer comes only once the
+    // view has loaded, so the load does not wait for one.
+    if (state.observe === 'live') this.setLive(entry.leafId, true);
     if (history && history.entries.length > 0) {
       void contents.navigationHistory.restore({ index: history.index, entries: history.entries.map((e) => ({ url: e.url, title: e.title })) }).catch(() => void contents.loadURL(state.url).catch(() => undefined));
     } else if (state.url !== 'about:blank') {
@@ -344,6 +450,29 @@ export class ElectronViews implements BrowserViews {
     return this.entries.get(entry.leafId) === entry && !entry.view.webContents.isDestroyed();
   }
 
+  /** The page of the tab runs: it did not crash, and no dialog holds it. */
+  private pageRuns(entry: Entry): void {
+    entry.crashed = false;
+    this.setDialog(entry, undefined);
+  }
+
+  private setDialog(entry: Entry, dialog: DialogInfo | undefined): void {
+    const changed = (entry.dialog === undefined) !== (dialog === undefined);
+    entry.dialog = dialog;
+    if (changed) this.emit({ type: 'dialog', leafId: entry.leafId, open: dialog !== undefined });
+  }
+
+  /** Without the debugger nothing tells that the user answered; a script of the app's own world runs as soon as the page does. */
+  private watchDialog(entry: Entry): void {
+    const dialog = entry.dialog;
+    const contents = entry.view.webContents;
+    if (dialog === undefined || contents.isDestroyed()) return;
+    const answered = (): void => {
+      if (entry.dialog === dialog) this.setDialog(entry, undefined);
+    };
+    contents.executeJavaScriptInIsolatedWorld(DIALOG_WATCH_WORLD, [{ code: '0' }]).then(answered, answered);
+  }
+
   private navigated(entry: Entry): void {
     const contents = entry.view.webContents;
     const entries = contents.navigationHistory.getAllEntries().map((e) => ({ url: e.url, title: e.title }));
@@ -352,7 +481,7 @@ export class ElectronViews implements BrowserViews {
 
   private evictIfNeeded(): void {
     const victim = pickEvictionVictim([...this.entries.values()], MAX_LIVE);
-    if (victim !== undefined) this.destroy(victim);
+    if (victim !== undefined) this.close(victim);
   }
 
   info(leafId: string): TabInfo | undefined {
@@ -368,6 +497,7 @@ export class ElectronViews implements BrowserViews {
       crashed: entry.crashed,
       contentsId: contents.id,
       committed: contents.getURL() !== '',
+      blockedOpens: entry.blockedOpens,
     };
   }
 
@@ -392,18 +522,26 @@ export class ElectronViews implements BrowserViews {
   }
 
   async page(leafId: string): Promise<PageSession> {
+    const made = !this.entries.has(leafId);
     const entry = this.require(leafId);
-    entry.lastActed = Date.now();
+    if (made) entry.firstLoad = this.firstLoadOf(entry).finally(() => (entry.firstLoad = undefined));
+    if (entry.firstLoad) {
+      await entry.firstLoad;
+      if (this.entries.get(leafId) !== entry) throw new Error(`no browser tab ${leafId}`);
+    }
     if (!entry.page) {
+      // An attach gets no answer from a page that a dialog holds.
+      if (entry.dialog !== undefined) throw new DialogOpenError(entry.dialog);
       entry.transport.attach();
       const page = new PageSession({
         transport: entry.transport,
+        patternWorker,
         cookies: async () => (await this.sessionFor(entry.service).cookies.get({})).map((cookie) => ({ value: cookie.value })),
       });
       entry.page = page;
-      entry.stopEvents = entry.transport.onEvent((method) => {
-        if (method === 'Page.javascriptDialogOpening') this.emit({ type: 'dialog', leafId, open: true });
-        if (method === 'Page.javascriptDialogClosed') this.emit({ type: 'dialog', leafId, open: false });
+      entry.stopEvents = entry.transport.onEvent((method, params) => {
+        if (method === 'Page.javascriptDialogOpening') this.setDialog(entry, { type: String(params['type'] ?? 'alert') });
+        if (method === 'Page.javascriptDialogClosed') this.setDialog(entry, undefined);
       });
       entry.attaching = page.attach().catch((error: unknown) => {
         this.detach(leafId);
@@ -419,6 +557,21 @@ export class ElectronViews implements BrowserViews {
     if (page === undefined) throw new Error(`the debugger could not attach to ${leafId}`);
     this.armIdle(entry);
     return page;
+  }
+
+  /** The first load of a view that a call made has ended, or took its time. */
+  private async firstLoadOf(entry: Entry): Promise<void> {
+    const contents = entry.view.webContents;
+    let timer: NodeJS.Timeout | undefined;
+    const stopped = new Promise<void>((resolve) => {
+      contents.once('did-stop-loading', () => resolve());
+      contents.once('destroyed', () => resolve());
+      timer = setTimeout(resolve, FIRST_LOAD_MS);
+      timer.unref?.();
+    });
+    await entry.ready;
+    if (this.isCurrent(entry) && contents.isLoading()) await stopped;
+    clearTimeout(timer);
   }
 
   private armIdle(entry: Entry): void {
@@ -442,14 +595,15 @@ export class ElectronViews implements BrowserViews {
     } catch {
       // The debugger detaches itself when the contents are gone.
     }
+    this.watchDialog(entry);
   }
 
   setLive(leafId: string, live: boolean): void {
     const entry = this.entries.get(leafId);
     if (!entry) return;
     entry.live = live;
-    if (live) void this.page(leafId).catch(() => undefined);
-    else this.armIdle(entry);
+    if (!live) this.armIdle(entry);
+    else if (!entry.page) void this.page(leafId).catch(() => undefined);
   }
 
   async load(leafId: string, url: string, beforeLoad?: () => void): Promise<void> {
@@ -459,8 +613,10 @@ export class ElectronViews implements BrowserViews {
       if (!this.isCurrent(entry)) throw new Error(`no browser tab ${leafId}`);
     }
     beforeLoad?.();
+    if (beforeLoad) this.driven.add(leafId);
     entry.crashed = false;
     const contents = entry.view.webContents;
+    const downloads = entry.downloadsStopped;
     let stop = (): void => undefined;
     const stopped = new Promise<void>((resolve) => (stop = resolve));
     contents.on('did-stop-loading', stop);
@@ -474,7 +630,9 @@ export class ElectronViews implements BrowserViews {
         await contents.loadURL(url);
       } catch (error) {
         // A load that fails (certificate, DNS) leaves the error page; the caller reads the state afterwards.
-        if (!isAbortedLoad(error)) throw new Error(`could not load ${url}: ${error instanceof Error ? error.message : String(error)}`);
+        if (beforeLoad) await new Promise((resolve) => setTimeout(resolve, DOWNLOAD_NOTICE_MS));
+        if (beforeLoad && entry.downloadsStopped !== downloads) throw new DownloadBlocked();
+        if (!isAbortedLoad(error)) throw new Error(`could not load ${redactNetworkUrl(url)}: ${loadFailure(error)}`);
       }
       await stopped;
     };
@@ -560,6 +718,7 @@ export class ElectronViews implements BrowserViews {
   private park(entry: Entry): void {
     if (!entry.placed) return;
     entry.placed = false;
+    entry.lastUsed = Date.now();
     entry.view.setVisible(true);
     this.parkingWindow().contentView.addChildView(entry.view);
     entry.view.setBounds(PARKED_BOUNDS);
@@ -647,8 +806,16 @@ export class ElectronViews implements BrowserViews {
   }
 
   destroy(leafId: string): void {
+    this.driven.delete(leafId);
+    this.close(leafId);
+  }
+
+  /** Ends the view of a leaf that can get a new one. */
+  private close(leafId: string): void {
     const entry = this.entries.get(leafId);
     if (!entry) return;
+    this.setDialog(entry, undefined);
+    entry.popup?.destroy();
     this.detach(leafId);
     this.entries.delete(leafId);
     const owner = entry.placed ? this.options.mainWindow() : this.parking;
@@ -662,7 +829,14 @@ export class ElectronViews implements BrowserViews {
     if (!contents.isDestroyed()) contents.close();
   }
 
+  closing(): boolean {
+    return this.disposed;
+  }
+
+  /** The modules end after the views, and a call that comes in between would get a view whose requests for a certificate nobody refuses. */
   dispose(): void {
+    this.disposed = true;
+    app.removeListener('select-client-certificate', this.refuseCertificate);
     for (const leafId of [...this.entries.keys()]) {
       // A parking window that stays keeps the process alive, so an error at one view stops nothing.
       try {

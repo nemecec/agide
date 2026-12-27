@@ -1029,6 +1029,30 @@ export function describeMessageServiceContract(name: string, create: () => Messa
     });
 
     describe('notices', () => {
+      it('retries a failed notice without another message', async () => {
+        const h = setup();
+        h.world.failWith = new Error('input closed');
+        setStatus(h, 'b', 'idle');
+        send(h, 'a', { session: 'b' });
+        h.world.failWith = undefined;
+        await h.clock.advance(4 * MINUTE);
+        expect(h.world.linesOf('b'), 'retry waits for the spacing').toEqual([]);
+        await h.clock.advance(MINUTE);
+        expect(h.world.linesOf('b'), 'the unread message gets another notice').toEqual([MESSAGE_LINES.noticeLine]);
+      });
+
+      it('stops failed-notice retries after retention removes every message', async () => {
+        const h = setup();
+        h.world.failWith = new Error('input closed');
+        setStatus(h, 'b', 'idle');
+        send(h, 'a', { session: 'b' });
+        h.clock.stepBack(-(h.settings.messages.retentionDays + 1) * 24 * 60 * MINUTE);
+        expect(h.service.list({ limit: 10 }), 'retention removes the messages').toEqual([]);
+        h.world.failWith = undefined;
+        await h.clock.advance(6 * MINUTE);
+        expect(h.world.linesOf('b'), 'no retry is delivered for an empty inbox').toEqual([]);
+      });
+
       it('coalesces the notices of a session into one record and types nothing while it is busy', () => {
         const h = setup();
         send(h, 'a', { session: 'b' });
@@ -1036,6 +1060,19 @@ export function describeMessageServiceContract(name: string, create: () => Messa
         expect(h.world.linesOf('b'), 'nothing typed into a busy session').toEqual([]);
         setStatus(h, 'b', 'idle');
         expect(h.world.linesOf('b'), 'one notice line').toEqual([MESSAGE_LINES.noticeLine]);
+      });
+
+      it('keeps a notice for a partial read and cancels it after the rest', async () => {
+        const h = setup();
+        send(h, 'a', { session: 'b' });
+        send(h, 'child', { session: 'b' });
+        const batch = await read(h, 'b', 1);
+        expect(renderMessageRead(batch, () => 'abc123', h.service.unreadCount('b')), 'app text reports the unread remainder').toContain('1 unread message remains.');
+        setStatus(h, 'b', 'idle');
+        expect(h.world.linesOf('b'), 'the unread remainder keeps its notice').toEqual([MESSAGE_LINES.noticeLine]);
+        await read(h, 'b');
+        await h.clock.advance(6 * MINUTE);
+        expect(h.world.linesOf('b'), 'a full read cancels further notices').toHaveLength(1);
       });
 
       it('cancels the queued notice when the session reads', async () => {

@@ -1,4 +1,4 @@
-import type { TitleSource } from '../../tree/types';
+import { TreeError, type TitleSource } from '../../tree/types';
 import type { RefScanContext } from '../../sessionrefs/tailer';
 import { SessionDirectoryError } from '../../session/sessionDirectoryRule';
 import type { SessionAdoptInput } from '../../session/types';
@@ -137,6 +137,8 @@ export class ImportWorker {
     const refusal = directoryRefusal(target.refusesDirectory, candidate.recordedCwd ?? candidate.cwd, cwd);
     if (refusal) throw new JobError(refusal);
     signal.throwIfAborted();
+    // A chosen folder can refuse before the copy. A new one is made after it, so an import that copies nothing leaves no folder.
+    if (row.targetFolderId !== undefined) d.selectFolder(row);
     const prepared = await prepareTranscript(d.fs, row, file, target.folder, d.projectFolderOf(cwd), () => !!storedSession(row.sourceSessionId), !!existing);
     signal.throwIfAborted();
     const folderId = d.selectFolder(row);
@@ -145,6 +147,7 @@ export class ImportWorker {
       cwd, title: candidate.title, titleSource: 'external', ...(row.mode === 'fork' ? { forkFrom: row.sourceSessionId } : {}),
     }).catch((error: unknown) => {
       // The provider of the profile or the directory can change after the question above.
+      if (error instanceof TreeError && error.code === 'depth_limit') throw new JobError('folder_depth_limit');
       throw error instanceof SessionDirectoryError ? new JobError(REFUSAL_CODES[error.refusal.kind]) : error;
     });
     await this.scan(row, prepared);

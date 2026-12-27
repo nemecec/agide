@@ -92,13 +92,14 @@ export function jobsForPage(ids: ReadonlySet<string>, rows: readonly ImportJobSt
 const errors: Record<ImportError, string> = {
   source_changed: 'This session continues in Agide from an earlier import. Import it as a copy, or forget the earlier import first.',
   not_found: 'The source transcript could not be found.',
-  folder_gone: 'The working directory is unavailable.',
+  folder_gone: 'The working directory or the destination folder is unavailable.',
   ...DIRECTORY_REFUSALS,
   already_in_target: 'This session is already in the target profile.',
   too_large: 'The transcript exceeds the copy limit.',
   link_refused: 'The path contains a symbolic link.',
   unavailable_target: 'The target profile cannot receive imports.',
   invalid_id: 'The session identifier is invalid.',
+  folder_depth_limit: 'Move the destination folder closer to the top level so it can receive an imported session.',
   copy_failed: 'The transcript could not be copied.',
 };
 

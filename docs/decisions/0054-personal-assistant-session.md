@@ -212,7 +212,7 @@ No widening: the reach of a session is every node at or below its scope folder (
 - a folder with sessions, or one that is a session's scope folder, moved under a folder with a lease resource: refused;
 - a move between two folders that the same sessions reach: allowed.
 
-Sessions count whether they run or not, since a started session gets a grant for its folder. A session leaf whose session the session service does not know counts with the folder that holds the leaf. The folder of a task start under way and every swarm folder count too, including an ended swarm whose agents can start again after a message, each as the scope folder of a session that comes later, so neither a move nor an Undo gives that session a wider reach than its card shows. The refusal names the reason and says that the user can make the move by hand. The checks run in the order `invalid_reference`, `not_found`, `parent_not_folder`, `cycle`, `protected`, `leaves_scope`, `widens_reach`, and the first refusal counts. Its code is `protected` for the Assistant folder and for a folder the app owns, `leaves_scope` for a session leaf to the top level, and `widens_reach` for a session leaf at the top level and every other widening move; the other codes of `OrganiseCode` (section 6.2) say what they mean.
+Sessions count whether they run or not, since a started session gets a grant for its folder. A session leaf whose session the session service does not know counts with the folder that holds the leaf. The folder of a task start under way and every swarm folder count too, including an ended swarm whose agents can start again after a message, each as the scope folder of a session that comes later, so neither a move nor an Undo gives that session a wider reach than its card shows. The refusal names the reason and says that the user can make the move by hand. The checks run in the order `invalid_reference`, `not_found`, `parent_not_folder`, `cycle`, `protected`, `leaves_scope`, `widens_reach`, and the first refusal counts. After them the tree refuses a place below its deepest level (`depth_limit`, 0013). The code of the refusal is `protected` for the Assistant folder and for a folder the app owns, `leaves_scope` for a session leaf to the top level, and `widens_reach` for a session leaf at the top level and every other widening move; the other codes of `OrganiseCode` (section 6.2) say what they mean.
 
 No removal: the assistant has no removing operation. Cleanup goes through the janitor and the user's approval (slice 3).
 
@@ -739,7 +739,7 @@ export type OrganiseOp =
   | { readonly op: 'rename'; readonly nodeId: OrganiseRef; readonly title: string };
 
 export type OrganiseCode =
-  | 'not_found' | 'protected' | 'widens_reach' | 'leaves_scope' | 'invalid_title' | 'cycle' | 'parent_not_folder' | 'invalid_reference'
+  | 'not_found' | 'protected' | 'widens_reach' | 'leaves_scope' | 'invalid_title' | 'cycle' | 'parent_not_folder' | 'depth_limit' | 'invalid_reference'
   | 'failed';                                     // the audit row could not be written, or the tree failed with another error
 
 export type OrganiseResult =

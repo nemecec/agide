@@ -1,4 +1,5 @@
 import { presentCaller } from './presentCaller';
+import { subtree } from '../tree/traversal';
 import { z } from 'zod';
 import type { AppEventBus } from '../events/index';
 import { TreeSealedError, TreeError, type NodeId, type TreeNode, type TreeService } from '../tree/types';
@@ -143,8 +144,8 @@ export function registerTreeCommands(registry: CommandRegistry, { tree, events, 
         throw new CommandError('out_of_scope', 'the folder of your own session cannot be removed by the session');
       }
       if (caller.kind === 'mcp' && removalGuard !== undefined) {
-        const subtree = tree.list().filter((node) => tree.isWithin(node.id, input.nodeId)).map((node) => node.id);
-        const verdict = await removalGuard(subtree, caller, signal ?? new AbortController().signal);
+        const removedIds = subtree(tree.list(), input.nodeId).map((node) => node.id);
+        const verdict = await removalGuard(removedIds, caller, signal ?? new AbortController().signal);
         if (verdict !== 'proceed') return 'removedIds' in verdict ? { removedIds: [...verdict.removedIds] } : verdict;
         // A guard may have waited; the node can lie elsewhere by then.
         const present = presentCaller(tree, caller);
@@ -214,5 +215,5 @@ export function registerTreeCommands(registry: CommandRegistry, { tree, events, 
 
 export function nodesVisibleTo(tree: TreeService, caller: Caller): TreeNode[] {
   const all = tree.list();
-  return caller.kind === 'ui' ? all : all.filter((node) => tree.isWithin(node.id, caller.folderId));
+  return caller.kind === 'ui' ? all : subtree(all, caller.folderId);
 }

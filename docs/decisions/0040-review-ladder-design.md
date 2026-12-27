@@ -324,6 +324,8 @@ Rungs compare as text (`'A' < 'E'`), which the `rung >= floor` check uses. `file
 
 #### 4.1 Trigger
 
+Capture jobs remain pending until changeset submission succeeds. A shutdown preserves unfinished checks for restart and waits for active merge records even when stopping a check or reviewer fails; the review handle limits that wait. All checks are cancelled before the wait and the base jobs end beside it, so a merge that does not end leaves no check process. Outcome reports persist by agent scope and their consumption shares the changeset insertion transaction. Reviewer runs carry a settlement timestamp independent of cancellation or reporting; recovery settles unfinished lifecycles from the startup snapshot after pending capture ingestion. A failed pipeline read or write gets a delayed retry; repeated failure stores check.not_run with its cause at rung C or above, returns idle work to human decision with the resulting rung, and posts a processing alert. Storage must accept the reason before the transition. When every read fails, the alert names the changeset from the record that the submission or the recovery passed on. An alert that the inbox refuses stays in memory until a later inbox operation stores it. Each pending alert retries independently. An alert whose folder is removed goes to the top of the inbox.
+
 The capture runs for swarm agents with `workspace: 'worktree'`:
 
 | Trigger | When |
@@ -819,6 +821,7 @@ The effective `outward` modes feed the class table of 0028 and do not make a sec
 | `queued_for_budget` | `in_review` | budget became available (the end of a reviewer run or the daily reset) and the user has not decided | app |
 | `in_review` | `accepted` | report: rung B, verdict `accept`, no finding at `major` or above, `claim_check` not `contradicted`, and the check, when the policy has one, `passed` or failed on the base too | reviewer |
 | `in_review` | `sent_back` | report: verdict `revise` and `attempt < retryLimit` | reviewer |
+| `captured`, `checking`, `assessed` | `awaiting_human` | review processing exhausts retries with increasing pauses; `check.not_run` with subject `processing` records the cause at rung C or above and preserves the stored rung and floor; an inbox alert also reports a failure to store the reason | app |
 | `in_review` | `awaiting_human` | report at rung C to E; a report that raises to C or above; `revise` with no attempts left; no report after the second run | reviewer or app |
 | `in_review` | `queued_for_budget` | the second run cannot be reserved | app |
 | `in_review`, `queued_for_budget`, `awaiting_human` | `accepted` | `review_accept` passing the checks of section 11.3 | user |
@@ -1051,13 +1054,14 @@ Address these in your worktree, then finish your turn. Call report_outcome when 
 The app refuses to merge a swarm's work into a user branch while any of these holds:
 
 - an agent with a `worktree` workspace has not ended (`queued`, `running`, `waiting`, `interrupted`);
+- an agent has a pending capture, or a failed capture without explicit exclusion;
 - an agent's latest changeset is not `accepted`, unless that agent is in `exclude` and its latest changeset is `rejected`;
 - an accepted changeset's last accept decision was made at a rung below its current rung, or on another `content_hash`;
 - a `repo.armed` or `repo.ref_moved` reason is open on any changeset of the swarm and was not accepted by the user at E.
 
 Readonly and scratch agents carry no changesets and do not block.
 
-While a merge runs it holds the swarm: captures, `swarm_send`, send-backs and resumes of the swarm's agents wait until it ends, so no changeset is superseded between the gate check and step 5. The gate covers the app's own merge path. Each agent branch (`agide/...`) stays an ordinary branch of the repository, which the user can merge or push by hand without review; an agent that pushes it meets the `git.push` class and the sandbox network allowlist (0028), and an agent that moves or creates a user branch locally gets `repo.ref_moved`.
+The merge waits for captures in flight before acquiring its hold. App ref moves update every snapshot of the same repository that holds the expected prior tip. While a merge runs it holds the swarm: captures, `swarm_send`, send-backs and resumes of the swarm's agents wait until it ends, so no changeset is superseded between the gate check and step 5. The gate covers the app's own merge path. Each agent branch (`agide/...`) stays an ordinary branch of the repository, which the user can merge or push by hand without review; an agent that pushes it meets the `git.push` class and the sandbox network allowlist (0028), and an agent that moves or creates a user branch locally gets `repo.ref_moved`.
 
 #### 15.2 Command
 
@@ -1070,7 +1074,7 @@ swarm_merge: swarmRef.extend({
 // result: { target, from, to?, merged: { agent, changesetId, commit }[], refused?: { agent?, why }[], conflicts?: { agents, files }[] }
 ```
 
-- Outward class: a new row `app.merge`, "Merging agent work into your branches", mode `approve`, `hardFloor: 'approve'`, ask rule `mcp__app__swarm_merge` (0028 amended). A session's call prompts the user like `swarm_start`; a UI call goes through the "Merge accepted work…" Dialog, which shows the gate's state per agent, the target, the dry run's conflicts and a Confirm button.
+- Outward class: a new row `app.merge`, "Merging agent work into your branches", mode `approve`, `hardFloor: 'approve'`, ask rule `mcp__app__swarm_merge` (0028 amended). A session's call prompts the user like `swarm_start`; a UI call goes through the "Merge accepted work…" Dialog, which shows the gate's state per agent, the target, the dry run's conflicts and a Confirm button. Exclusion controls include agents named by gate refusals even when their first capture has no changeset; selected exclusions remain visible after a retry.
 - Scope: the user for every swarm; a session for swarms it started (as steering in 0037 section 9); a swarm agent never, not even for a swarm it started. The parity rule holds without an exemption: the command is an MCP tool and the ask rule makes the user approve each call.
 - Target: `git check-ref-format --branch`; must exist as `refs/heads/<target>`; never an `agide/*` branch.
 
@@ -1082,7 +1086,7 @@ Nothing runs in a worktree an agent could write, and no hook, filter or merge dr
 2. For each accepted changeset in stage and definition order: `git --git-dir=<common dir> --attr-source=<empty tree> -c <guard> merge-tree --write-tree --merge-base=<the changeset's base commit> <current tip> <checkpoint commit>` (git 2.40 and later, as `--attr-source`), with the filter and merge-driver blanking of section 4.2, since a merge driver named in `info/attributes` runs here otherwise. Exit 1 is a conflict: the step stops and reports the agents and files. Otherwise `git commit-tree <tree> -p <current tip> -m "Agide: <agent> (<swarm goal, first line, cleaned>)"`, which becomes the current tip. One squash commit per changeset; the agent's own commits and messages do not reach the user's branch.
 3. With `dryRun` the steps stop here and report.
 4. When git cannot list the worktrees, one of them can have the target, so the merge ends there with that reason. When no worktree has the target checked out: `git update-ref refs/heads/<target> <new tip> <T0>`, which fails when the branch moved meanwhile. When a worktree has it checked out (`git worktree list --porcelain`), that worktree must be clean (`status --porcelain --untracked-files=no` empty) and the app runs `merge --ff-only <new tip>` there; both calls carry the guard (`--attr-source` at the empty tree, the command settings off, the blanking of section 4.2), since a plain call in that checkout would run a filter the agent armed; the merger accepts only the main checkout, whose `.git` directory is the recorded common directory; a dirty worktree refuses with "commit or stash your changes in <path> first". Right before either call the app reads the folder that the calling session has at that moment; when the swarm does not lie in it, or the session has none, the merge answers `out_of_scope` and the target does not move.
-5. Set `merged_commit` on each changeset and write a `merge` decision.
+5. After the branch moves, the manager records each merge decision with its caller session and refreshes matching repository snapshots. A crash between the branch move and the records requires manual reconciliation.
 
 The checkpoint commit id comes from SQLite. When `cat-file -e` finds it missing (an agent deleted the ref and pruned), the app rebuilds it from the stored patch: `read-tree <base>` into a temporary index, `apply --cached` of the patch, `write-tree`; the result is used only when its tree id equals the stored `checkpoint_tree`, otherwise the merge refuses for that agent.
 

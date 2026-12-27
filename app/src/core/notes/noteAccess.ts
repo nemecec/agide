@@ -1,4 +1,5 @@
 import { proposalDigest } from './preferencesPreview';
+import { subtree } from '../tree/traversal';
 import {
   ACCESS_QUIET_DENY_TEXT,
   AccessError,
@@ -242,7 +243,7 @@ export function registerNoteAccess(deps: NoteAccessDeps): NoteAccess {
     },
   };
 
-  const subtreeOf = (rootId: NodeId): NodeId[] => tree.list().filter((node) => tree.isWithin(node.id, rootId)).map((node) => node.id);
+  const subtreeOf = (rootId: NodeId): NodeId[] => subtree(tree.list(), rootId).map((node) => node.id);
   const rootOf = (request: AccessRequestRecord): NodeId | undefined => {
     const id = request.input['rootId'];
     return typeof id === 'string' ? id : undefined;

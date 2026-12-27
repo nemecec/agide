@@ -200,7 +200,7 @@ it('accepts each import mode, state and error', () => {
     const imports = [{ ...candidate.imports[0], state }];
     expect(importCandidateSchema.safeParse({ ...candidate, imports }).success, 'candidate history ' + state).toBe(true);
   }
-  for (const error of ['not_found', 'folder_gone', 'folder_refused', 'folder_in_app_data', 'already_in_target', 'source_changed', 'too_large', 'link_refused', 'unavailable_target', 'invalid_id', 'copy_failed']) {
+  for (const error of ['not_found', 'folder_gone', 'folder_depth_limit', 'folder_refused', 'folder_in_app_data', 'already_in_target', 'source_changed', 'too_large', 'link_refused', 'unavailable_target', 'invalid_id', 'copy_failed']) {
     expect(importRowSchema.safeParse({ ...row, error }).success, 'stored error ' + error).toBe(true);
   }
 });

@@ -70,7 +70,10 @@ describe('ChangesetList', () => {
   it('keeps the list and the target typed in the merge dialog when a reload fails, and reads again on demand', async () => {
     let failing = false;
     const refused = { ok: false, error: { code: 'failed', message: 'the database is busy' } };
-    await mount([], { review_list: () => (failing ? refused : { changesets: server.list }), swarm_merge: { merged: [], conflicts: [], refused: [] } });
+    await mount([], {
+      review_list: () => (failing ? refused : { changesets: server.list }),
+      swarm_merge: { target: 'release', from: hex(2, 40), to: hex(3, 40), merged: [] },
+    });
     server.list = [summaryRecord({ state: 'accepted' })];
     const changed = async (): Promise<void> => {
       server.fake.emit({ type: 'review.changed', changesetId: 'c1', swarmId: 'sw1', agent: 'worker', state: 'accepted', rung: 'C' });
@@ -180,6 +183,18 @@ describe('merge control', () => {
     expect(byId('review-merge-blocked')?.textContent, 'the gate message').toContain('the merge gate is closed');
     expect(all('review-merge-refusal').map((item) => item.textContent), 'the reason per agent').toEqual(['impl: the latest changeset is awaiting_human']);
     expect((byId('review-merge-confirm') as HTMLButtonElement).disabled, 'no merge while the gate is closed').toBe(true);
+  });
+
+  it('offers an agent whose first capture failed and retains its exclusion', async () => {
+    await mount([summaryRecord({ agent: 'impl', state: 'accepted' })], {
+      swarm_merge: (input: unknown) => (input as { exclude: string[] }).exclude.includes('missing') ? dry() : { ok: false, error: { code: 'refused', message: 'the merge gate is closed', details: { refused: [{ agent: 'missing', why: 'capture failed' }] } } },
+    });
+    await click(byId('review-merge')!); await settle();
+    expect(all('review-merge-exclude'), 'the failed first capture has an exclusion control').toHaveLength(2);
+    await click(all('review-merge-exclude')[1]!); await settle();
+    expect(server.calls('swarm_merge').at(-1), 'the retry names the excluded agent').toEqual({ swarmId: 'sw1', exclude: ['missing'], dryRun: true });
+    expect(all('review-merge-exclude'), 'the selected agent remains available after the gate opens').toHaveLength(2);
+    expect((byId('review-merge-confirm') as HTMLButtonElement).disabled, 'other accepted work can merge').toBe(false);
   });
 
   it('shows conflicts and keeps Merge disabled', async () => {

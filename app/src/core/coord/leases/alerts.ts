@@ -79,7 +79,6 @@ export class CoordAlerts {
       if (minutes < threshold || this.waitAlerted.has(resourceId)) continue;
       const definition = this.definition(resourceId);
       if (definition === undefined) continue;
-      this.waitAlerted.add(resourceId);
       const holders = this.holdersOf(resourceId);
       const payload: WaitAlertPayload = { resourceId, holders: holders.flatMap((holder) => (holder.leaseId === undefined ? [] : [{ leaseId: holder.leaseId, holder: holderName(holder) }])) };
       this.deps.inbox.post({
@@ -96,6 +95,7 @@ export class CoordAlerts {
         textAuthor: 'app',
         payload,
       });
+      this.waitAlerted.add(resourceId);
     }
     for (const resourceId of [...this.waitAlerted]) {
       if (oldest.has(resourceId)) continue;
@@ -116,7 +116,6 @@ export class CoordAlerts {
       const was = this.belowFloor.get(definition.id);
       if (figure.value < floor) {
         if (was === true) continue;
-        this.belowFloor.set(definition.id, true);
         const holders = this.holdersOf(definition.id);
         const payload: FloorAlertPayload = { resourceId: definition.id, floorMiB: floor, figureMiB: figure.value };
         this.deps.inbox.post({
@@ -131,10 +130,11 @@ export class CoordAlerts {
           textAuthor: 'app',
           payload,
         });
+        this.belowFloor.set(definition.id, true);
       } else if (figure.value >= floor + FLOOR_RESOLVE_MARGIN_MIB && was !== false) {
         // Also on the first reading of a run: a floor alert of an earlier run resolves once the disk has room again.
-        this.belowFloor.set(definition.id, false);
         this.deps.inbox.resolveByDedupeKey(floorDedupeKey(definition.id), 'superseded');
+        this.belowFloor.set(definition.id, false);
       }
     }
     // A resource that was removed, or whose measure is no longer a disk, has no floor.

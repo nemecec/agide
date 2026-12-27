@@ -111,9 +111,9 @@ export class Scheduler {
     const plan = this.plan(schedule, due, nowMs);
     const next = nextOccurrenceAfter(schedule, nowMs);
     const { db } = this.options;
-    db.exec('BEGIN');
     const hold = this.options.inbox.holdEvents?.();
     try {
+      db.exec('BEGIN');
       for (const { dueMs, outcome } of plan) this.record(schedule, dueMs, outcome, nowMs);
       db.prepare('UPDATE schedules SET next_due_at = ?, last_due_at = ?, updated_at = ? WHERE id = ?').run(
         next === undefined ? null : new Date(next).toISOString(),

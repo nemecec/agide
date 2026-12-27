@@ -407,3 +407,37 @@ it('reuses the stored line-ending check while changing the view', async () => {
     expect(scan.mock.calls.length, 'the stored-text check survives rendering').toBe(calls);
   } finally { scan.mockRestore(); }
 });
+
+it.each(['file', 'entries', 'state', 'focus'])('refreshes an open file on a %s notification', async kind => {
+  await show({ files: { 'a.txt': 'old' } }, 'a.txt');
+  server.files['a.txt'] = 'external';
+  await act(async () => {
+    if (kind === 'file') server.fake.emit({ type: 'mount.file_changed', mountId: 'm1', path: 'different.txt' });
+    else if (kind === 'entries') server.fake.emit({ type: 'mount.entries_changed', mountId: 'm1', directories: [''] });
+    else if (kind === 'state') server.fake.emit({ type: 'mount.state_changed', mountId: 'm1', state: 'ok' });
+    else window.dispatchEvent(new Event('focus'));
+  });
+  await flush();
+  expect(editor().value, 'the open file reflects disk bytes').toBe('external');
+});
+
+it('coalesces events during the initial read and a refresh without losing the latest text', async () => {
+  const pending: ((value: unknown) => void)[] = [];
+  await show({ responders: { mount_read: () => new Promise(resolve => pending.push(resolve)) } }, 'a.txt');
+  const burst = async () => { await act(async () => {
+    for (let n = 0; n < 4; n++) server.fake.emit({ type: 'mount.file_changed', mountId: 'm1', path: 'a.txt' });
+  }); };
+  const finish = async (text: string) => { await act(async () => {
+    pending.shift()!({ path: 'a.txt', text, sha256: text, totalChars: text.length, truncated: false });
+  }); await flush(); };
+  await burst();
+  expect(server.calls('mount_read'), 'events wait for initial read').toHaveLength(1);
+  await finish('initial');
+  expect(server.calls('mount_read'), 'one refresh follows initial loading').toHaveLength(2);
+  await burst();
+  expect(server.calls('mount_read'), 'events wait for the pending refresh').toHaveLength(2);
+  await finish('intermediate');
+  expect(server.calls('mount_read'), 'one trailing refresh covers the burst').toHaveLength(3);
+  await finish('latest');
+  expect(editor().value, 'latest disk text reaches the editor').toBe('latest');
+});

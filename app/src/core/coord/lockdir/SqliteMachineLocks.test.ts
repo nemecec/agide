@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -25,6 +25,48 @@ describeMachineLocksContract('SqliteMachineLocks', () => {
 });
 
 describe('SqliteMachineLocks files', () => {
+  it.each(['lock', 'marker', 'insert'])('retries pending %s work without another call', async (kind) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const directory = kit.directory();
+    const locks = kit.instance(directory, { profileId: 'work' });
+    const booking = kind === 'lock' ? locks.tryLock('desktop')! : undefined;
+    let marker = kind === 'marker' ? locks.markWaiting('desktop', T0) : undefined;
+    const blocker = new DatabaseSync(join(directory, LEDGER_FILE));
+    try {
+      blocker.exec('BEGIN IMMEDIATE');
+      booking?.release();
+      marker?.clear();
+      if (kind === 'insert') marker = locks.markWaiting('desktop', T0);
+      blocker.exec('ROLLBACK');
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(locks.entries().map((entry) => entry.kind), 'pending work is retried while idle').toEqual(kind === 'insert' ? ['waiting'] : []);
+      marker?.clear();
+      locks.dispose();
+      expect(vi.getTimerCount(), 'dispose clears retry timers').toBe(0);
+    } finally {
+      blocker.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps its liveness connection when the directory temporarily disappears', () => {
+    const directory = kit.directory();
+    const locks = kit.instance(directory, { profileId: 'work' });
+    const away = `${directory}-away`;
+    const clock = vi.spyOn(performance, 'now');
+    renameSync(directory, away);
+    try {
+      clock.mockReturnValue(OWN_LIVENESS_CHECK_MS * 10);
+      expect(() => locks.elsewhere('runs'), 'a missing directory refuses calls without closing the old connection').toThrow(/unable to open database file/);
+      clock.mockReturnValue(OWN_LIVENESS_CHECK_MS * 20);
+      expect(() => locks.elsewhere('runs'), 'another failed replacement retains the original error').toThrow(/unable to open database file/);
+    } finally {
+      renameSync(away, directory);
+      clock.mockRestore();
+    }
+    expect(() => locks.dispose(), 'shutdown can close the retained connection').not.toThrow();
+  });
+
   it('creates the lock directory with mode 0700 and its files with mode 0600, and narrows an existing directory to 0700', () => {
     const directory = kit.directory();
     mkdirSync(directory, { mode: 0o755 });

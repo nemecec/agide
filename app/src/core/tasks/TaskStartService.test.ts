@@ -245,3 +245,12 @@ it('starts the task when a warning cannot be shown', async () => {
   await expect(service.start({ source: 'Write tests', repoPath: '/repo' }, { kind: 'ui' })).resolves.toMatchObject({ sessionId: 'started' });
   expect(warn, 'the log says so').toHaveBeenCalledOnce();
 });
+
+it('refuses a task without room for its session before making a worktree', async () => {
+  const { service, tree, directories, commands } = rig();
+  let parentId: string | null = null;
+  for (let i = 0; i < 63; i++) parentId = tree.createFolder({ title: 'parent', titleSource: 'user', parentId }).id;
+  await expect(service.start({ source: 'sample/repo#2', parentFolderId: parentId! }, { kind: 'ui' }), 'task admission reserves its leaf').rejects.toThrow(/top level/);
+  expect(directories.createWorktree, 'refusal precedes worktree creation').not.toHaveBeenCalled();
+  expect(commands.invoke, 'refusal precedes session launch').not.toHaveBeenCalled();
+});

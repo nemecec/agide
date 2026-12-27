@@ -217,3 +217,11 @@ describe('SqliteResourceStore (coordinates: coord_resources of migration 1)', ()
     expect(h.events, 'the cascade of the folder').toEqual([{ type: 'removed', resourceId: 'e2e-desktop' }]);
   });
 });
+
+it.each(['seed', 'reorder'])('preserves automatic rollback errors during %s', (operation) => {
+  const h = setup();
+  if (operation === 'seed') h.db.exec("DELETE FROM coord_meta; DELETE FROM coord_resources; CREATE TRIGGER fail_seed BEFORE INSERT ON coord_resources BEGIN SELECT RAISE(ROLLBACK, 'disk full'); END");
+  else h.db.exec("CREATE TRIGGER fail_reorder BEFORE UPDATE ON coord_resources BEGIN SELECT RAISE(ROLLBACK, 'disk full'); END");
+  expect(() => operation === 'seed' ? h.make() : h.store.reorder([]), 'the storage error survives automatic rollback').toThrow('disk full');
+  h.db.close();
+});

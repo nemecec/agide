@@ -135,3 +135,23 @@ it('refuses cancelling a request after it becomes held', async () => {
   expect(() => (h.service.revoke as (...args: unknown[]) => unknown)(leaseId, undefined, { state: 'queued', resourceIds: ['desktop'] }), 'the service checks the displayed state').toThrow('changed since');
   expect(() => h.service.revoke(leaseId, undefined, { state: 'held', resourceIds: ['phone'] }), 'the service checks the displayed resources').toThrow('changed since');
 });
+
+it('reads a held lease with an open question during a machine ledger fault', async () => {
+  let fault = false;
+  const machine: MachineLocks = { ...NO_MACHINE_LOCKS, elsewhere: () => {
+    if (fault) throw new Error('unable to open database file');
+    return { held: false, waiting: true, amount: 0, outstanding: 0 };
+  } };
+  const h = inMemory({ machine });
+  h.world.add('s1', { status: 'busy' });
+  h.resources.exclusive('desktop');
+  const caller = { kind: 'mcp', sessionId: 's1', folderId: 'root' } as const;
+  const result = await h.service.acquire(caller, { parts: [{ resourceId: 'desktop', amount: 1 }], reason: 'work', waitSeconds: 0, minutes: 1 });
+  if (result.status === 'refused') throw new Error('expected a lease');
+  await h.clock.advance(61_000);
+  expect(h.service.status(caller, result.lease.leaseId).yieldAskedAt, 'the hold has an open question').toBeDefined();
+  fault = true;
+  expect(h.service.status(caller, result.lease.leaseId).state, 'the cached hold remains readable during a ledger fault').toBe('held');
+  fault = false;
+  h.service.dispose();
+});

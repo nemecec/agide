@@ -438,6 +438,7 @@ export interface MessageReachGrants {
 }
 
 export interface MessageService {
+  unreadCount(sessionId: SessionId): number;
   peers(caller: Caller & { kind: 'mcp' }): readonly PeerView[];
   /**
    * Delivers to each recipient that the scope table allows and whose unread messages (inside retention) are below the cap. The

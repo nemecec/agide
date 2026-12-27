@@ -22,6 +22,8 @@ export interface BrowserViews extends TabRuntime {
   place(leafId: string, bounds: Bounds, visible: boolean): void;
   /** Destroys the view and its webContents. */
   destroy(leafId: string): void;
+  /** True from the end of the views on: a tab that opens then would stay in the tree without a page. */
+  closing(): boolean;
   /** Page events of every view. */
   onEvent(listener: (event: TabEvent) => void): () => void;
   /** Keeps the debugger attached from load (`live` mode) or lets it detach after idle time again. */
@@ -47,7 +49,7 @@ export interface BrowserViews extends TabRuntime {
    * else. Another window that the user is in keeps the keyboard.
    */
   focus(leafId: string): void;
-  /** True while an acting call runs or ended less than 2 s ago, so a download that starts is cancelled. */
+  /** True while an acting call runs: a download that starts is cancelled, and a press in the page is the agent's. */
   setActingProbe(probe: (leafId: string) => boolean): void;
   /** Decides whether a request of a tab may leave; a refused request is cancelled. */
   setRequestPolicy(policy: (leafId: string, url: string) => boolean): void;

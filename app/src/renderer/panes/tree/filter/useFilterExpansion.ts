@@ -1,18 +1,32 @@
 import { useMemo, useRef, useState, type SetStateAction } from 'react';
 import { ROOT_ID, type TreeIndex } from '../../treeModel';
 
-export function useFilterExpansion(matches: TreeIndex['childIds'] | null, criteria: string | null) {
+export function useFilterExpansion(matches: TreeIndex['childIds'] | null, criteria: string | null, index: TreeIndex) {
+  const expandable = useMemo(() => {
+    const ids = new Set<string>();
+    let level = [...(index.childIds.get(ROOT_ID) ?? [])];
+    for (let depth = 1; depth <= 128 && level.length; depth++) {
+      const next: string[] = [];
+      for (const id of level) {
+        if (ids.has(id)) continue;
+        ids.add(id);
+        next.push(...(index.childIds.get(id) ?? []));
+      }
+      level = next;
+    }
+    return ids;
+  }, [index]);
   const [preferred, setPreferred] = useState<string[]>([]);
   const [manual, setManual] = useState<{ criteria: string; collapsed: Set<string> }>();
   if (manual && manual.criteria !== criteria) setManual(undefined);
   const expandedItems = useMemo(() => {
-    if (!matches) return preferred;
+    if (!matches) return preferred.filter(id => expandable.has(id));
     const expanded = new Set(preferred);
     for (const id of matches.keys()) {
       if (id !== ROOT_ID && !manual?.collapsed.has(id)) expanded.add(id);
     }
-    return [...expanded];
-  }, [matches, manual, preferred]);
+    return [...expanded].filter(id => expandable.has(id));
+  }, [matches, manual, preferred, expandable]);
   const shown = useRef(expandedItems);
   shown.current = expandedItems;
 

@@ -331,3 +331,15 @@ it('keeps the settled folder collapsed until a replacement search succeeds', asy
     expect(t.titles(), 'accepted replacement').toEqual(['Workspace', 'Willow']);
   } finally { await t.view.unmount(); }
 });
+
+it('keeps a legacy chain usable after a deep focus request and a matching filter', async () => {
+  const nodes = Array.from({ length: 20000 }, (_, i) => folder(String(i), `old ${i}`, i ? String(i - 1) : null));
+  const t = await show(nodes);
+  try {
+    await act(async () => t.api.emit({ type: 'ui.focus_node', nodeId: '19999' }));
+    expect(t.rows().length, 'focus reveals a bounded prefix without exhausting the renderer stack').toBe(129);
+    await type(t.text, 'old');
+    await settle();
+    expect(t.rows().length, 'matching every folder keeps the expansion bounded').toBe(129);
+  } finally { await t.view.unmount(); }
+});

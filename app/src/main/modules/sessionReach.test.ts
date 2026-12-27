@@ -161,3 +161,12 @@ it('names no resume action for a refused new session', async () => {
   expect((error as Error).message).toContain('the session is set to the mode bypassPermissions and does not start');
   expect((error as Error).message).not.toContain('resume');
 });
+
+it('checks leaf placement before starting a session', async () => {
+  const m = await start();
+  let folderId = m.folder.id;
+  for (let i = 1; i < 64; i++) folderId = m.tree.createFolder({ title: 'parent', titleSource: 'user', parentId: folderId }).id;
+  const create = vi.spyOn(m.handle.service, 'create').mockRejectedValue(new Error('launch reached'));
+  await expect(m.handle.createSessionWithLeaf({ kind: 'create', titleSource: 'app', folderId, cwd: '/made-up-session-work' }), 'placement is refused before launch').rejects.toThrow(/top level/);
+  expect(create, 'the session process is never started').not.toHaveBeenCalled();
+});

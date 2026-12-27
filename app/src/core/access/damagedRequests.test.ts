@@ -45,6 +45,29 @@ it.each([
   expect(warning.mock.calls, 'one report for all reads, without text of the request').toEqual([['Ignoring invalid access request', 'bad']]);
 });
 
+it.each([
+  ['input', '[]'], ['offered', '["future"]'], ['scope', null], ['reason', 'future'],
+  ['action', 'future'], ['target_kind', 'future'], ['performed', 2],
+  ['created_at', 'soon'], ['expires_at', 'soon'], ['decided_at', null],
+])('recovers readable interrupted calls without changing a damaged %s', (column, value) => {
+  const { db, store } = fixture();
+  const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  for (const id of ['bad', 'good']) {
+    store.finish(id, { state: 'allowed', scope: 'once', decidedAt: time });
+    store.setCallState(id, 'waiting');
+    store.setDelivery(id, 'in_call');
+  }
+  db.prepare(`UPDATE access_requests SET ${column} = ? WHERE item_id = 'bad'`).run(value);
+  const before = db.prepare("SELECT * FROM access_requests WHERE item_id = 'bad'").get();
+  store.recoverCalls();
+  store.recoverCalls();
+  expect(db.prepare("SELECT * FROM access_requests WHERE item_id = 'bad'").get(), 'every stored field of the damaged row stays intact').toEqual(before);
+  expect(store.get('bad'), 'the damaged request reads as absent').toBeUndefined();
+  expect(store.get('good'), 'the readable call closes and waits for delivery').toMatchObject({ state: 'allowed', callState: 'closed', delivery: 'none' });
+  expect(store.undelivered().map(row => row.requestId), 'only the readable request is offered for delivery').toEqual(['good']);
+  expect(warning.mock.calls, 'recovery reports the damaged id once without its contents').toEqual([['Ignoring invalid access request', 'bad']]);
+});
+
 it('starts the broker with a damaged allowed request without delivering or granting it', () => {
   const { db, inbox, store } = fixture();
   vi.spyOn(console, 'warn').mockImplementation(() => {});

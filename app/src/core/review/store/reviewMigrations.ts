@@ -384,4 +384,10 @@ INSERT INTO review_thread_messages (id, thread_id, author, body, state, sent_in,
 DROP TABLE review_comments;
 `,
   },
+  { version: 4, sql: `CREATE TABLE review_outcomes (scope TEXT PRIMARY KEY, claim TEXT NOT NULL);
+ALTER TABLE review_runs ADD COLUMN settled_at TEXT;
+UPDATE review_runs SET settled_at = coalesce(ended_at, queued_at) WHERE state NOT IN ('queued', 'running');` },
+  { version: 5, sql: `CREATE TRIGGER review_outcomes_remove_swarm AFTER DELETE ON swarms BEGIN
+  DELETE FROM review_outcomes WHERE substr(scope, 1, length(OLD.id) + 1) = OLD.id || '/';
+END;` },
 ];

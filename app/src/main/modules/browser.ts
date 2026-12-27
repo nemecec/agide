@@ -1,3 +1,4 @@
+import { MAX_TREE_TITLE_LENGTH } from '../../core/tree/limits';
 import { randomUUID } from 'node:crypto';
 import { constants, copyFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -29,10 +30,12 @@ import {
   type BlockedPattern,
   type BrowserService,
   type ObservationService,
+  type BrowserTabState,
   type BrowserToolName,
   type DigestTab,
   type ServiceId,
   type TabEvent,
+  type TabRecord,
   type TabRuntime,
 } from '../../core/browser/index';
 import { CommandError, type Caller } from '../../core/commands/index';
@@ -42,6 +45,7 @@ import type { AppMcpServer } from '../../core/mcp/index';
 import { originAllowed, originDenied, originPermitted, type PermissionService } from '../../core/permissions/index';
 import type { ProfileService } from '../../core/profile/index';
 import type { ExtensionStatus } from '../../core/browser/extensions/types';
+import { DownloadBlocked } from '../../core/browser/runtime';
 import { isChatService } from '../../core/browser/services';
 import { parseBlockedPatterns } from '../../core/browser/blocked';
 import { shellQuote } from '../../core/session/hooks';
@@ -222,7 +226,12 @@ export function init(
     open: (input) => openTab({ folderId: input.folderId, url: input.url, createdBy: input.createdBy, onCreated: input.onCreated, beforeLoad: input.beforeLoad }),
   });
   views?.setActingProbe((leafId) => tools.isActing(leafId));
-  views?.setStateSource((leafId) => catalog.get(leafId)?.state);
+  /** The state a view is made from. The mode is the one in force, so a tab on a blocked address does not start as `live`. */
+  const viewState = (record: TabRecord): BrowserTabState => ({ ...record.state, observe: tools.effectiveMode(record) });
+  views?.setStateSource((leafId) => {
+    const record = catalog.get(leafId);
+    return record && viewState(record);
+  });
   // Under a provider that limits the network of the agent process, the tabs an agent opened or drives are held to
   // the same allowlist: a page there must not reach hosts the agent itself could not.
   views?.setRequestPolicy((leafId, url) => {
@@ -237,7 +246,8 @@ export function init(
   });
 
   // ---- opening and recording tabs ---------------------------------------------------------------------
-  async function openTab(input: { readonly folderId: string; readonly url: string; readonly createdBy: string; readonly onCreated?: ((leafId: string) => void) | undefined; readonly beforeLoad?: ((leafId: string) => void) | undefined }): Promise<{ readonly leafId: string }> {
+  async function openTab(input: { readonly folderId: string; readonly url: string; readonly createdBy: string; readonly onCreated?: ((leafId: string) => void) | undefined; readonly beforeLoad?: ((leafId: string) => void) | undefined; readonly fromPage?: { readonly driven: boolean } }): Promise<{ readonly leafId: string }> {
+    if (views?.closing() === true) throw new CommandError('failed', 'the app is closing; no browser tab opens');
     const folder = tree.get(input.folderId);
     if (!folder || folder.kind !== 'folder') throw new CommandError('not_found', `no folder ${input.folderId}`);
     const normalized = normalizeAddress(input.url);
@@ -253,7 +263,9 @@ export function init(
     const record = catalog.add({ leafId: leaf.id, surfaceId, service, url, title: host ?? 'New tab', observe: 'on-demand', createdBy: input.createdBy, ...{} });
     observation.register(surfaceId, service);
     input.onCreated?.(leaf.id);
-    views?.ensure(leaf.id, input.beforeLoad ? { ...record.state, url: 'about:blank' } : record.state);
+    // A tab that a page opens loads when it is shown or called.
+    if (input.fromPage) views?.setDriven?.(leaf.id, input.fromPage.driven);
+    else views?.ensure(leaf.id, input.beforeLoad ? { ...viewState(record), url: 'about:blank' } : viewState(record));
     if (input.beforeLoad && views && url !== 'about:blank') {
       try {
         // The answer comes when the site has taken the tab, so the next call sees its address; how the load ends shows in the page.
@@ -266,10 +278,15 @@ export function init(
             input.beforeLoad?.(leaf.id);
             started = true;
           };
-          void views.load(leaf.id, url, start).then(resolve, (error: unknown) => (started ? resolve() : reject(error))).finally(off);
+          void views.load(leaf.id, url, start).then(resolve, (error: unknown) => (started && !(error instanceof DownloadBlocked) ? resolve() : reject(error))).finally(off);
         });
       } catch (error) {
         // The leaf keeps the address and would load it as soon as the tab is shown.
+        if (error instanceof DownloadBlocked) {
+          // A removal ends the call with an answer of its own, and the agent has to read this one.
+          catalog.update(leaf.id, { url: 'about:blank' });
+          throw error;
+        }
         tree.remove(leaf.id);
         throw error;
       }
@@ -367,18 +384,19 @@ export function init(
   // A leaf keeps the title the app gave it (the host, then the page title) until the user renames it.
   const appTitles = new Map<string, string>();
   const followPageTitle = (leafId: string, pageTitle: string): void => {
-    const title = pageTitle.trim();
+    const title = pageTitle.trim().slice(0, MAX_TREE_TITLE_LENGTH);
     const node = tree.get(leafId);
     if (title === '' || node === undefined || node.title === title) return;
     const record = catalog.get(leafId);
     const known = appTitles.get(leafId) ?? (record === undefined ? undefined : hostOf(record.state.url));
     if (node.title !== known && node.title !== 'New tab') return;
-    tree.rename(leafId, title, 'external');
-    appTitles.set(leafId, title);
+    // The tree trims the cut title, and the database replaces half of a character pair.
+    appTitles.set(leafId, tree.rename(leafId, title, 'external').title);
   };
 
-  const enforceBlocked = (leafId: string, url: string): void => {
-    if (blocked === undefined || matchesBlocked(url, blocked)) runtime.detach(leafId);
+  const enforceBlocked = (record: TabRecord, url: string): void => {
+    if (blocked === undefined || matchesBlocked(url, blocked)) runtime.detach(record.leafId);
+    else if (tools.effectiveMode(record) === 'live') views?.setLive(record.leafId, true);
   };
 
   const unsubscribeViews = views?.onEvent((event: TabEvent) => {
@@ -388,7 +406,7 @@ export function init(
       case 'navigated': {
         catalog.update(event.leafId, { url: originOf(event.url) === undefined && event.url !== 'about:blank' ? record.state.url : event.url, title: event.title || record.state.title, ...(event.history ? { history: event.history } : {}) });
         followPageTitle(event.leafId, event.title);
-        enforceBlocked(event.leafId, event.url);
+        enforceBlocked(record, event.url);
         tools.recheckCalls();
         noteChange(event.leafId, 'navigated');
         break;
@@ -412,7 +430,7 @@ export function init(
         break;
       case 'open_tab': {
         const parent = tree.get(event.leafId)?.parentId;
-        if (parent) void openTab({ folderId: parent, url: event.url, createdBy: record.state.createdBy }).catch((error: unknown) => console.error('could not open tab:', error));
+        if (parent) void openTab({ folderId: parent, url: event.url, createdBy: record.state.createdBy, fromPage: { driven: event.driven } }).catch((error: unknown) => console.error('could not open tab:', error));
         break;
       }
       case 'download_blocked':
@@ -625,6 +643,7 @@ export function init(
         canGoForward: info?.canGoForward ?? false,
         crashed: info?.crashed ?? false,
         dialog: dialogs.has(leafId),
+        blockedOpens: info?.blockedOpens ?? 0,
         mode: tools.effectiveMode(record),
         blocked: blocked === undefined || matchesBlocked(url, blocked),
         acting: tools.isActing(leafId),
@@ -645,7 +664,7 @@ export function init(
     run: (input) => {
       const record = catalog.get(input.leafId);
       if (!record) throw new CommandError('not_found', `${input.leafId} is not a browser tab of this app`);
-      if (input.visible) views?.ensure(input.leafId, record.state);
+      if (input.visible) views?.ensure(input.leafId, viewState(record));
       views?.place(input.leafId, input.bounds, input.visible);
       return { placed: input.visible };
     },
@@ -695,7 +714,8 @@ export function init(
     run: async (input) => {
       const record = catalog.get(input.leafId);
       if (!record) throw new CommandError('not_found', `${input.leafId} is not a browser tab of this app`);
-      views?.ensure(input.leafId, record.state);
+      views?.ensure(input.leafId, viewState(record));
+      views?.setDriven?.(input.leafId, false);
       if (input.action !== 'go') {
         runtime.history(input.leafId, input.action);
         return { ok: true };

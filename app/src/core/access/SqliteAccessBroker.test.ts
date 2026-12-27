@@ -71,6 +71,16 @@ function world(db: Database, options: { readonly ended?: Set<string>; readonly s
   return { db, tree, inbox, sessions, delivery, settings, ended, broker, setFolderResolver: (resolve) => { folderOptions.folderOf = resolve; } };
 }
 
+it('supersedes orphan approval cards at startup', () => {
+  const db = databaseFile().open();
+  const w = world(db);
+  const folder = w.tree.createFolder({ title: 'P', titleSource: 'user' });
+  const { item } = w.inbox.post({ folderId: folder.id, kind: 'approval', urgency: 'high', source: 'app', origin: 'access:request', message: 'orphan', textAuthor: 'app' });
+  w.broker.dispose();
+  const restarted = world(db);
+  expect(restarted.inbox.get(item.id), 'the orphan approval is closed at startup').toMatchObject({ state: 'done', resolution: 'superseded' });
+});
+
 describeAccessBrokerContract('SqliteAccessBroker', (related) => {
   const w = world(databaseFile().open(), { ...(related === undefined ? {} : { related }) });
   const folder = w.tree.createFolder({ titleSource: 'user', title: 'P' });
@@ -120,6 +130,39 @@ const never = (): AbortSignal => new AbortController().signal;
 const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
 describe('SqliteAccessBroker over a database file', () => {
+  it.each(['allow', 'deny', 'read', 'notice', 'failed', 'old', 'interrupted', 'returned'])('recovers the %s decision state after restart', async (decision) => {
+    const file = databaseFile();
+    const first = world(file.open(), { settings: { waitSeconds: 0, requestHours: 24 } });
+    const folder = first.tree.createFolder({ title: 'P', titleSource: 'user' });
+    const leaf = first.tree.createLeaf({ title: 'Note', titleSource: 'user', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    first.broker.register(owner('note.change').handler);
+    const { requestId } = await first.broker.request(mcp('s1', folder.id), 'note.change', { kind: 'note', id: 'n1', nodeId: leaf.id }, {}, never()) as { requestId: string };
+    await first.broker.decide(requestId, decision === 'deny' ? { deny: true } : { allow: 'once' });
+    first.broker.dispose();
+    first.db.close();
+    const stored = file.open();
+    if (['read', 'notice', 'failed'].includes(decision)) stored.prepare('UPDATE access_requests SET delivery = ? WHERE item_id = ?').run(decision, requestId);
+    if (decision === 'old') stored.prepare("UPDATE access_requests SET decided_at = '2000-01-01T00:00:00.000Z' WHERE item_id = ?").run(requestId);
+    if (decision === 'interrupted') stored.prepare("UPDATE access_requests SET delivery = 'in_call', call_state = 'waiting' WHERE item_id = ?").run(requestId);
+    if (decision === 'returned') stored.prepare("UPDATE access_requests SET delivery = 'in_call', call_state = 'returned' WHERE item_id = ?").run(requestId);
+    stored.close();
+    const second = world(file.open());
+    expect(second.delivery.takeContext('s1').map((notice) => notice.recordId), 'the decisions that the session has not heard of').toEqual(['allow', 'deny', 'old', 'interrupted'].includes(decision) ? [requestId] : []);
+  });
+
+  it('rolls back an approval card and events if its request insert fails', async () => {
+    const w = world(databaseFile().open());
+    const folder = w.tree.createFolder({ title: 'P', titleSource: 'user' });
+    const leaf = w.tree.createLeaf({ title: 'Note', titleSource: 'user', parentId: folder.id, surfaceType: 'note', surfaceId: 'n1' });
+    w.broker.register(owner('note.change').handler);
+    const events: unknown[] = [];
+    w.inbox.subscribe((event) => events.push(event));
+    w.db.exec("CREATE TRIGGER reject_access BEFORE INSERT ON access_requests BEGIN SELECT RAISE(FAIL, 'disk full'); END");
+    await expect(w.broker.request(mcp('s1', folder.id), 'note.change', { kind: 'note', id: 'n1', nodeId: leaf.id }, {}, never()), 'the request reports its failed insert').rejects.toThrow('disk full');
+    expect(w.inbox.list(), 'the failed request leaves no approval card').toEqual([]);
+    expect(events, 'the rolled-back card emits no event').toEqual([]);
+  });
+
   it('keeps open requests over a restart: a change stays open and can be taken, a read of a session without a process expires, no call counts as waiting', async () => {
     const file = databaseFile();
     const first = world(file.open(), { settings: { waitSeconds: 0, requestHours: 24 } });

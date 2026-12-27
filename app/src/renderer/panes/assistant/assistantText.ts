@@ -62,6 +62,7 @@ const RESULT_REASONS: Readonly<Record<OrganiseCode | LaunchFailureCode | Command
   invalid_title: 'the title is empty, too long or has hidden characters',
   cycle: 'a folder cannot go into itself',
   parent_not_folder: 'the target is not a folder',
+  depth_limit: 'the tree would become too deep',
   invalid_reference: 'the batch named a folder it had not made',
   invalid_input: 'the input was not valid',
   internal: 'the reason is in the app log',

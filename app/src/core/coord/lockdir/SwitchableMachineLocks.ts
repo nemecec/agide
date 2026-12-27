@@ -4,15 +4,17 @@ import type { ResourceId } from '../types';
 /**
  * The machine locks that the lease service holds while the lock directory may open later (0051 section 9.1). Each call goes to
  * the instance it holds; `switchTo` swaps in the lock directory when it opens. While it is closed the instance is the profile alone
- * (`NO_MACHINE_LOCKS`), whose bookings and waiting markers are no-op handles that the lease keeps, so the lease service needs no
- * flag per lease: their release and updates never reach the ledger. New acquires after the switch go to the ledger; the bookings
- * made before it stay local until they are released, and `localLeases` says whether any is held.
+ * (`NO_MACHINE_LOCKS`), whose bookings stay local until released. Waiting markers transfer their original queue times to the
+ * ledger on the switch, and their clear handles follow them. New acquires after the switch go to the ledger;
+ * `localLeases` says whether any local booking is held.
  */
 export class SwitchableMachineLocks implements MachineLocks {
   private current: MachineLocks;
   private open: boolean;
   /** Bookings made while the directory was closed and not released yet. */
   private closedBookings = 0;
+  /** Waiting markers made while the directory was closed and not cleared yet; the switch writes them to the ledger. */
+  private readonly closedMarkers = new Set<{ readonly resourceId: ResourceId; readonly since: string; inner: MachineWaiting }>();
   private disposed = false;
 
   /**
@@ -43,6 +45,8 @@ export class SwitchableMachineLocks implements MachineLocks {
     this.current = locks;
     this.open = true;
     closed.dispose();
+    for (const marker of this.closedMarkers) marker.inner = locks.markWaiting(marker.resourceId, marker.since);
+    this.closedMarkers.clear();
     if (this.localLeases !== before) this.onLocalLeases();
   }
 
@@ -55,7 +59,15 @@ export class SwitchableMachineLocks implements MachineLocks {
   }
 
   markWaiting(resourceId: ResourceId, since: string): MachineWaiting {
-    return this.current.markWaiting(resourceId, since);
+    if (this.open) return this.current.markWaiting(resourceId, since);
+    const marker = { resourceId, since, inner: this.current.markWaiting(resourceId, since) };
+    this.closedMarkers.add(marker);
+    return {
+      clear: () => {
+        this.closedMarkers.delete(marker);
+        marker.inner.clear();
+      },
+    };
   }
 
   waitsAhead(resourceId: ResourceId, since: string): boolean {

@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { requireOpen, requireMovable, sealedHandle } from './sealed';
+import { checkPlacement, validTitle } from './limits';
+import { treeOrder } from './traversal';
 import type { Unsubscribe } from '../events/EventBus';
 import {
   TreeError,
@@ -27,15 +29,7 @@ export class InMemoryTreeService implements TreeService {
   ) {}
 
   list(): TreeNode[] {
-    const out: TreeNode[] = [];
-    const walk = (parentId: NodeId | null): void => {
-      for (const node of this.children(parentId)) {
-        out.push(node);
-        walk(node.id);
-      }
-    };
-    walk(null);
-    return out;
+    return treeOrder([...this.nodes.values()].sort((a, b) => a.order - b.order));
   }
 
   get(id: NodeId): TreeNode | undefined {
@@ -55,6 +49,7 @@ export class InMemoryTreeService implements TreeService {
     if (input.sealedBy && parentId !== null) throw new TreeError('sealed', 'a sealed folder must be at the top level');
     this.requireFolderParent(parentId);
     requireOpen(this, parentId, through);
+    checkPlacement(id => this.get(id), parentId);
     const node: FolderNode = { kind: 'folder', id: this.newId(), parentId, title: validTitle(input.title), titleSource: input.titleSource, order: 0, ...(input.sealedBy ? { sealedBy: input.sealedBy } : {}) };
     return this.insert(node, input.index);
   }
@@ -66,6 +61,7 @@ export class InMemoryTreeService implements TreeService {
   private createLeafThrough(input: CreateLeafInput, through?: NodeId): LeafNode {
     this.requireFolderParent(input.parentId);
     requireOpen(this, input.parentId, through);
+    checkPlacement(id => this.get(id), input.parentId);
     const node: LeafNode = {
       kind: 'leaf',
       id: this.newId(),
@@ -90,6 +86,7 @@ export class InMemoryTreeService implements TreeService {
     if (to.parentId !== null && this.isWithin(to.parentId, id)) {
       throw new TreeError('cycle', `cannot move ${id} into itself or its descendant ${to.parentId}`);
     }
+    checkPlacement(id => this.get(id), to.parentId, [node, ...this.descendants(id)]);
     const fromParentId = node.parentId;
     this.nodes.delete(id);
     this.renumber(fromParentId);
@@ -162,7 +159,7 @@ export class InMemoryTreeService implements TreeService {
   }
 
   private descendants(id: NodeId): TreeNode[] {
-    return this.children(id).flatMap((child) => [child, ...this.descendants(child.id)]);
+    return treeOrder(this.list(), id);
   }
 
   private require(id: NodeId): TreeNode {
@@ -187,10 +184,4 @@ export class InMemoryTreeService implements TreeService {
       }
     }
   }
-}
-
-function validTitle(title: string): string {
-  const trimmed = title.trim();
-  if (!trimmed) throw new TreeError('invalid_title', 'title must not be empty');
-  return trimmed;
 }

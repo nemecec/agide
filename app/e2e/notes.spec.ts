@@ -1,6 +1,7 @@
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
 import type { CommandResult } from '../src/core/commands/types';
 import type { AgentCaller } from '../src/core/notes/types';
@@ -43,9 +44,21 @@ async function launch(): Promise<void> {
   await attachNotesBackend(page, backend);
 }
 
+/** The app removes a note leaf without a note at its start. The notes of this spec are in the test process, so its database gets a row for each leaf. */
+function storeNoteRows(): void {
+  const db = new DatabaseSync(join(userData, 'app.db'));
+  try {
+    db.exec(`INSERT OR IGNORE INTO notes (id, node_id, title, format, storage, body, observe, created_by, created_at, updated_at)
+      SELECT surface_id, id, title, 'markdown', 'inline', '', 'off', 'user', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z' FROM tree_nodes WHERE surface_type = 'note'`);
+  } finally {
+    db.close();
+  }
+}
+
 async function restart(): Promise<void> {
   await app?.close();
   app = undefined;
+  storeNoteRows();
   await launch();
 }
 

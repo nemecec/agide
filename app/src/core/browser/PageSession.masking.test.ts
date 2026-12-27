@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
-import { FakeCdp } from './fakeCdp';
+import { FakeCdp, PATTERN_WORKER } from './fakeCdp';
 import { PageSession } from './PageSession';
 import { secretValuesScript } from './secretValues';
 
@@ -15,7 +15,7 @@ function pageOnDocument(): { readonly page: PageSession; readonly cdp: FakeCdp }
     if (expression === 'location.href') return { result: { value: 'https://app.example/' } };
     return { result: { value: (0, eval)(expression) as unknown } };
   });
-  return { page: new PageSession({ transport: cdp }), cdp };
+  return { page: new PageSession({ transport: cdp, patternWorker: PATTERN_WORKER }), cdp };
 }
 
 /** The few parts of the DOM the tests touch; the core project compiles without the DOM library. */

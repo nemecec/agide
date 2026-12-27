@@ -5,7 +5,7 @@ import { join, relative } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { vi } from 'vitest';
-import { FakeCdp, sampleDescribeNode, samplePageTree } from '../../core/browser/fakeCdp';
+import { FakeCdp, PATTERN_WORKER, sampleDescribeNode, samplePageTree } from '../../core/browser/fakeCdp';
 import { PageSession } from '../../core/browser/PageSession';
 import type { TabInfo } from '../../core/browser/runtime';
 import type { BrowserTabState } from '../../core/browser/types';
@@ -32,6 +32,9 @@ class RecordingViews implements BrowserViews {
   private readonly infos = new Map<string, TabInfo>();
   private readonly pages = new Map<string, Promise<PageSession>>();
   private readonly used = (leafId: string, what: string): void => void effects.push({ subject: leafId, what });
+  closing(): boolean {
+    return false;
+  }
   ensure(leafId: string, state: BrowserTabState): void {
     if (!this.infos.has(leafId)) this.infos.set(leafId, { url: state.url, title: state.title, loading: false, canGoBack: true, canGoForward: true, crashed: false });
   }
@@ -48,16 +51,15 @@ class RecordingViews implements BrowserViews {
       .on('Page.createIsolatedWorld', { executionContextId: 77 })
       .on('Runtime.evaluate', (params: Record<string, unknown>) => {
         const expression = String(params['expression']);
-        if (params['contextId'] === 77) return { result: { type: 'boolean', value: false } };
+        if (params['contextId'] === 77) return { result: { value: expression.includes('JSON.stringify([...found])') ? '[]' : false } };
         if (expression === 'location.href') return { result: { value: shown?.url } };
-        if (expression.includes('querySelectorAll')) return { result: { value: '[]' } };
         return { result: { value: `Text of ${shown?.title}` } };
       })
       .on('Accessibility.getFullAXTree', samplePageTree())
       .on('DOM.describeNode', sampleDescribeNode)
       .on('Page.getLayoutMetrics', { cssVisualViewport: { clientWidth: 800, clientHeight: 600 } })
       .on('Page.captureScreenshot', { data: 'cG5n' });
-    const page = new PageSession({ transport: cdp });
+    const page = new PageSession({ transport: cdp, patternWorker: PATTERN_WORKER });
     const attached = page.attach().then(() => page);
     this.pages.set(leafId, attached);
     return attached;

@@ -42,18 +42,22 @@ describe('SqliteMachineLocks reports a fault', () => {
     expect(reports(), 'one fault for the lock let go').toEqual([[expect.stringMatching(/lock of desktop was let go/), 'fault']]);
   });
 
-  it('when the row of a release is left for a later call, and again when the later call cannot write it', () => {
+  it('reports a pending release once until its write recovers', () => {
     const directory = kit.directory();
     const work = kit.instance(directory, { profileId: 'work' });
     const booking = work.tryBook('runs', 1, fitsAll);
     const restore = failOn(directory, 'DELETE');
     booking?.release();
-    work.elsewhere('runs');
+    for (let retry = 0; retry < 60; retry++) work.elsewhere('runs');
     restore();
-    expect(reports(), 'the row left and the rows that stay pending are faults').toEqual([
-      [expect.stringMatching(/A row is left for a later call/), 'fault'],
-      [expect.stringMatching(/Rows left for a later call stay pending/), 'fault'],
-    ]);
+    expect(reports(), 'pending retries report the fault once').toEqual([[expect.stringMatching(/A row is left for a later call/), 'fault']]);
+    work.elsewhere('runs');
+    expect(kit.recoveries, 'a successful pending write clears the fault').toBe(1);
+    const next = work.tryBook('runs', 1, fitsAll);
+    const restoreAgain = failOn(directory, 'DELETE');
+    next?.release();
+    restoreAgain();
+    expect(reports(), 'a new failure after recovery is reported').toHaveLength(2);
   });
 
   it('when a waiting marker is left for a later call', () => {

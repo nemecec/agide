@@ -173,6 +173,13 @@ export class AccessRequestStore {
     return this.readable(rows);
   }
 
+  /** An ended request whose call was open when the app stopped: its session did not get the answer, so it counts as undelivered. */
+  recoverCalls(): void {
+    const rows = this.db.prepare("SELECT * FROM access_requests WHERE state <> 'pending' AND delivery = 'in_call' AND call_state = 'waiting'").all() as unknown as Row[];
+    const recover = this.db.prepare("UPDATE access_requests SET delivery = 'none', call_state = 'closed' WHERE item_id = ?");
+    for (const record of this.readable(rows)) recover.run(record.requestId);
+  }
+
   /**
    * Ends a request that is in the state `from`: a pending one, or an allowed read whose run refused. Returns false when the
    * request had left that state, so two ends of one request never both apply.

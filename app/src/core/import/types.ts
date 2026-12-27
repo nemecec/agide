@@ -68,7 +68,7 @@ export const DIRECTORY_REFUSALS = {
 } as const;
 export type DirectoryRefusal = keyof typeof DIRECTORY_REFUSALS;
 
-export type ImportError = 'not_found' | 'folder_gone' | DirectoryRefusal | 'already_in_target' | 'source_changed' | 'too_large' | 'link_refused' | 'unavailable_target' | 'invalid_id' | 'copy_failed';
+export type ImportError = 'not_found' | 'folder_gone' | 'folder_depth_limit' | DirectoryRefusal | 'already_in_target' | 'source_changed' | 'too_large' | 'link_refused' | 'unavailable_target' | 'invalid_id' | 'copy_failed';
 
 export class JobError extends Error {
   constructor(readonly code: ImportError) { super(code); }

@@ -820,12 +820,13 @@ describe('restart', () => {
     const [one] = await resumed(restarted);
     const changeset = captured(one!);
     expect(changeset.id, 'the stored changeset id is reused').toBe('cs_0123456789abcdef');
-    expect(state.job('job_1')?.state, 'the job is done').toBe('done');
+    expect(state.job('job_1')?.state, 'submission must acknowledge the resumed capture').toBe('pending');
     const commit = changeset.checkpointCommit;
 
     state.putJob({ ...state.job('job_1')!, state: 'pending', endedAt: null });
     const [again] = await resumed(restarted);
     expect(captured(again!).checkpointCommit, 'a retry finds the ref with the same tree and reuses its commit').toBe(commit);
+    state.putJob({ ...state.job('job_1')!, state: 'done', endedAt: new Date().toISOString() });
     expect(await resumed(restarted), 'nothing is pending any more').toEqual([]);
   });
 
@@ -836,10 +837,13 @@ describe('restart', () => {
     const job = { swarmId: 'sw1', agent: 'a', sessionId: 'session-a', trigger: 'agent-ended', state: 'pending', error: null, createdAt: '2026-11-21T10:00:00.000Z', endedAt: null } as const;
     state.putJob({ ...job, id: 'job_1', changesetId: 'cs_0123456789abcdef' });
     state.putJob({ ...job, id: 'job_2', changesetId: 'cs_fedcba9876543210' });
-    const next: (string | undefined)[] = [];
-    await s.resumePending(async () => void next.push(state.job('job_2')?.state));
-    expect(next[0], 'the second job waits until the first capture is stored').toBe('pending');
-    expect(next.length, 'both captures are handed over').toBe(2);
+    const trees: string[] = [];
+    await s.resumePending(async (result) => {
+      trees.push(captured(result).checkpointTree);
+      write(join(work, 'src/a.ts'), 'edited again\n');
+    });
+    expect(trees.length, 'both captures are handed over').toBe(2);
+    expect(trees[1], 'the second job runs once the first capture is stored, so it captures the later text').not.toBe(trees[0]);
   });
 
   it('fails a retried job whose ref holds another tree and never overwrites it', async () => {
@@ -868,6 +872,10 @@ describe('sqlite state', () => {
     write(join(work, 'src/a.ts'), 'edited\n');
     const result = captured(await s.capture(SUBJECT, 'quiet-result'));
     expect(state.job(db.prepare('SELECT id FROM review_capture_jobs').get()!['id'] as string)?.changesetId, 'the job names the changeset').toBe(result.id);
+    const submitted = state.pendingJobs().find((job) => job.changesetId === result.id)!;
+    expect(submitted.state, 'capture awaits submission acknowledgement').toBe('pending');
+    state.putJob({ ...submitted, state: 'done', endedAt: new Date().toISOString() });
+    expect(new SqliteCaptureState(db).pendingJobs(), 'acknowledged submission leaves no pending capture').toEqual([]);
     state.putJob({ id: 'job_p', swarmId: 'sw1', agent: 'a', sessionId: 's', trigger: 'removal', state: 'pending', changesetId: 'cs_aaaaaaaaaaaaaaaa', error: null, createdAt: '2026-11-21T10:00:00.000Z', endedAt: null });
     expect(new SqliteCaptureState(db).pendingJobs().map((job) => job.id), 'a new handle over the same database sees the pending job').toEqual(['job_p']);
     const stored = new SqliteCaptureState(db).snapshot('sw1')!;
@@ -878,4 +886,23 @@ describe('sqlite state', () => {
     expect(existsSync(join(dataDir, result.patchPath)), 'the patch is on disk').toBe(true);
     db.close();
   });
+});
+
+it('keeps a captured job pending until submission and refreshes matching repository snapshots', async () => {
+  const capture = service();
+  await capture.prepare('sw1');
+  const first = state.snapshot('sw1')!;
+  state.putSnapshot({ ...first, swarmId: 'sw2' });
+  state.putSnapshot({ ...first, swarmId: 'other-repo', commonDir: '/made-up/other' });
+  const ref = Object.keys(first.refs).find((key) => key.startsWith('refs/heads/'))!;
+  state.putSnapshot({ ...first, swarmId: 'unexpected', refs: { ...first.refs, [ref]: 'foreign' } });
+  await capture.refreshRef('sw1', ref, first.refs[ref]!, 'app-tip');
+  expect(state.snapshot('sw2')?.refs[ref], 'the app move updates another swarm of the repository').toBe('app-tip');
+  expect(state.snapshot('other-repo')?.refs[ref], 'another repository stays untouched').toBe(first.refs[ref]);
+  expect(state.snapshot('unexpected')?.refs[ref], 'an unexpected move stays visible').toBe('foreign');
+  state.putSnapshot(first);
+  write(join(work, 'src/a.ts'), 'changed\n');
+  const result = captured(await capture.capture(SUBJECT, 'agent-ended'));
+  expect(state.latestJob('sw1', 'a')?.state, 'the capture waits for submission').toBe('pending');
+  expect(state.pendingJobs().map((job) => job.changesetId), 'restart can resume the unstored result').toContain(result.id);
 });

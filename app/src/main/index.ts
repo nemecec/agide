@@ -1,3 +1,5 @@
+import { quitGate, relaunchArgs } from './quitGate';
+import { disposeAll, MODULE_DISPOSAL_DEADLINE_MS, QUIT_DEADLINE_MS } from './disposeAll';
 import { join } from 'node:path';
 import { app, BrowserWindow } from 'electron';
 import { CommandRegistry } from '../core/commands/index';
@@ -16,7 +18,7 @@ import { bootProfile, type BootResult } from './profileBoot';
 import { installProfileHost } from './profileHost';
 import { createProfileLauncher } from './profileLauncher';
 import { startOrExit } from './startedModules';
-import { APP_TITLE, createMainWindow } from './window';
+import { APP_TITLE, appWindow, createMainWindow } from './window';
 import { protectUnsavedText } from './unsavedText';
 import { wireWindowTitle } from './windowTitle';
 
@@ -56,7 +58,7 @@ let mainWindow: BrowserWindow | undefined;
 let browserViews: ElectronViews | undefined;
 
 function focusMainWindow(): void {
-  const [window] = BrowserWindow.getAllWindows();
+  const window = appWindow();
   if (!window) return;
   if (window.isMinimized()) window.restore();
   app.focus({ steal: true });
@@ -126,6 +128,7 @@ async function start(): Promise<void> {
   });
 
   app.on('activate', () => {
+    if (shutdown.closing) { reopen = true; return; }
     if (BrowserWindow.getAllWindows().length === 0) {
       mainWindow = createMainWindow({ show: showWindow, title: windowTitle });
       protectUnsavedText(mainWindow, !showWindow);
@@ -133,19 +136,19 @@ async function start(): Promise<void> {
   });
 }
 
-/** Disposes what the start has made, the modules before the views and the database that they use. */
-async function disposeApp(): Promise<void> {
-  const disposing = modules;
-  modules = undefined;
-  disposeIpc?.();
-  appearance?.dispose();
-  disposeWindowTitle?.();
-  try {
-    await disposing?.dispose();
-  } finally {
-    browserViews?.dispose();
-    closeDb?.();
-  }
+let disposing: Promise<void> | undefined;
+
+/** Disposes what the start has made, the modules before the views and the database that they use. A second call waits for the first. */
+function disposeApp(): Promise<void> {
+  disposing ??= disposeAll([
+    { dispose: () => closeDb?.() },
+    { dispose: () => browserViews?.dispose() },
+    { name: 'modules', timeoutMs: MODULE_DISPOSAL_DEADLINE_MS, dispose: () => modules?.dispose() },
+    { dispose: () => disposeWindowTitle?.() },
+    { dispose: () => appearance?.dispose() },
+    { dispose: () => disposeIpc?.() },
+  ]);
+  return disposing;
 }
 
 app.on('window-all-closed', () => app.quit());
@@ -164,17 +167,23 @@ app.on('web-contents-created', (_event, contents) => {
   });
 });
 
-// Disposal is asynchronous, so the first quit is held and the app exits once the modules are disposed.
+let reopen = false;
+// Disposal is asynchronous, so a quit is held and the app exits once the modules are disposed.
 // `app.exit` follows in place of a second `app.quit`: under Playwright a second `app.quit` does not quit.
-app.on('will-quit', (event) => {
-  if (!modules) return;
-  event.preventDefault();
-  void disposeApp()
-    .catch((error: unknown) => console.error(error))
-    .finally(() => app.exit(0));
+const shutdown = quitGate({
+  deadlineMs: QUIT_DEADLINE_MS,
+  report: error => console.error(error),
+  dispose: disposeApp,
+  exit: () => {
+    if (reopen && boot.kind === 'profile') app.relaunch({ args: relaunchArgs(process.defaultApp ? [process.argv.slice(1).find(arg => !arg.startsWith('-')) ?? ''] : [], boot.resolved.id) });
+    else if (reopen) app.relaunch();
+    app.exit(0);
+  },
 });
+app.on('will-quit', event => shutdown.quit(event));
 
 function onSecondInstance(additionalData: unknown): void {
+  if (shutdown.closing) { reopen = true; return; }
   const hooks = (globalThis as Record<string, unknown>)[HOOKS_KEY] as TestHooks | undefined;
   hooks?.focusRequests.push(additionalData);
   focusMainWindow();

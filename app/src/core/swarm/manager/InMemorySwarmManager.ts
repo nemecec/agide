@@ -51,6 +51,8 @@ export interface SwarmFolders {
   create(title: string, parentId: NodeId | null, titleSource: TitleSource): NodeId;
   /** True when `nodeId` is `ancestorId` or below it. */
   isWithin(nodeId: NodeId, ancestorId: NodeId): boolean;
+  /** Throws `TreeError` when the folder cannot take the leaf of one more session. */
+  requireRoom(folderId: NodeId | null): void;
 }
 
 export class InMemorySwarmFolders implements SwarmFolders {
@@ -66,6 +68,8 @@ export class InMemorySwarmFolders implements SwarmFolders {
   create(_title: string, parentId: NodeId | null, _titleSource: TitleSource): NodeId {
     return this.add(`swarm-folder-${this.next++}`, parentId);
   }
+
+  requireRoom(_folderId: NodeId | null): void {}
 
   isWithin(nodeId: NodeId, ancestorId: NodeId): boolean {
     for (let current: NodeId | null | undefined = nodeId; current != null; current = this.parents.get(current)) {

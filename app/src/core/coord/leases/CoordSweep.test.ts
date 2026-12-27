@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { FakeClock } from '../fakes';
 import { DEFAULT_COORD_SETTINGS } from '../settings';
 import { CoordSweep } from './CoordSweep';
@@ -20,6 +20,21 @@ function setup() {
 const count = (calls: string[], name: string): number => calls.filter((call) => call === name).length;
 
 describe('CoordSweep (coordinates: the timer of the coord module)', () => {
+  it('continues independent steps and later ticks after a failed alert', async () => {
+    const clock = new FakeClock();
+    let checks = 0;
+    let forgotten = 0;
+    const sweep = new CoordSweep({ clock, settings: () => DEFAULT_COORD_SETTINGS,
+      measurer: { pollDisks: async () => undefined, pollDocker: async () => undefined, pollAppStarted: () => undefined },
+      alerts: { check: () => { if (++checks === 1) throw new Error('disk full'); } },
+      leases: { forgetOldEnded: () => { forgotten++; } },
+    });
+    sweep.start();
+    await clock.advance(3000);
+    expect([checks, forgotten, clock.pending], 'a failed alert stops neither cleanup nor the timer').toEqual([3, 3, 1]);
+    sweep.stop();
+  });
+
   it('reads the disks every diskPollSeconds, Docker every dockerPollSeconds, and the count and the alerts every second', async () => {
     const h = setup();
     h.sweep.start();
@@ -109,4 +124,20 @@ describe('CoordSweep (coordinates: the timer of the coord module)', () => {
     await clock.advance(5000);
     expect([checks, sweep.running, clock.pending], 'one check, stopped, no timer').toEqual([1, false, 0]);
   });
+});
+
+it.each(['pollDisks', 'pollDocker'] as const)('reports rejected %s polls and continues polling', async method => {
+  const clock = new FakeClock();
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const poll = vi.fn(async () => { throw new Error('poll unavailable'); });
+  const sweep = new CoordSweep({ clock, settings: () => ({ ...DEFAULT_COORD_SETTINGS, diskPollSeconds: 1, dockerPollSeconds: 1 }),
+    measurer: { pollDisks: async () => undefined, pollDocker: async () => undefined, pollAppStarted() {}, [method]: poll },
+    alerts: { check() {} }, leases: { forgetOldEnded() {} },
+  });
+  try {
+    sweep.start();
+    await clock.advance(3000);
+    expect(poll, 'later ticks retry a rejected poll').toHaveBeenCalledTimes(3);
+    expect(warn, 'repeated poll failures are reported once').toHaveBeenCalledExactlyOnceWith('coord: poll unavailable');
+  } finally { sweep.stop(); warn.mockRestore(); }
 });

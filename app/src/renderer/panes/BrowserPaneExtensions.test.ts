@@ -118,3 +118,17 @@ it('keeps the host suffix at the visible end with its text in reading order', as
   } finally { style.remove(); }
   expect(address.querySelector('.address-path')?.textContent, 'path has its own overflow').toBe('/a/long/path');
 });
+
+describe('what the browser pane says about its page', () => {
+  const messages = () => [...document.querySelectorAll('.ui-banner-message')].map((element) => element.textContent);
+
+  it('names the site of an open dialog and of tabs and windows that did not open', async () => {
+    await mount(view({ url: 'https://user.example/agide', dialog: true, blockedOpens: 3 }));
+    expect(messages(), 'the banners').toEqual(['The page of user.example shows a dialog that the user must answer.', 'The page of user.example opens too many tabs and windows; 3 did not open.']);
+  });
+
+  it('says nothing about a page without either', async () => {
+    await mount(view({ blockedOpens: 0 }));
+    expect(messages(), 'the banners').toEqual([]);
+  });
+});

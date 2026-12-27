@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openStore, type Database } from '../store/index';
 import { SqliteTreeService } from '../tree/SqliteTreeService';
+import { MAX_TREE_DEPTH } from '../tree/limits';
 import { TreeError, type TitleSource } from '../tree/types';
 import { SURFACE_CLAUDE_SESSION, SURFACE_PROFILE_SETUP } from '../surfaces/types';
 import { SqliteAuditStore } from './auditStore';
@@ -87,6 +88,15 @@ describe('organise operations', () => {
       [{ op: 'rename', nodeId: child.id, title: '' }, 'invalid_title'],
     ] as const) expect(apply(op), code).toMatchObject({ code, message: ORGANISE_TEXT[code] });
   });
+  it('refuses a folder and a move below the deepest level of the tree', () => {
+    let deepest = folder().id;
+    for (let depth = 1; depth < MAX_TREE_DEPTH; depth++) deepest = folder('Folder', deepest).id;
+    const item = folder('Item');
+    for (const op of [{ op: 'create_folder', parentId: deepest, title: 'Made' }, { op: 'move', nodeId: item.id, parentId: deepest }] as const) {
+      expect(apply(op), op.op).toMatchObject({ code: 'depth_limit', message: ORGANISE_TEXT.depth_limit });
+      expect(audit.get(rowId()), 'the row holds the reason').toMatchObject({ outcome: 'refused', code: 'depth_limit' });
+    }
+  });
   it('writes pending before the tree changes and leaves the answer when finish fails', () => {
     const create = tree.createFolder.bind(tree);
     vi.spyOn(tree, 'createFolder').mockImplementation(input => {
@@ -103,7 +113,7 @@ describe('organise operations', () => {
     for (const title of ['Made', '']) expect(apply({ op: 'create_folder', parentId: null, title }), 'failed begin').toMatchObject({ code: 'failed' });
     expect(tree.list(), 'tree unchanged').toEqual(before);
   });
-  it.each(['not_found', 'cycle', 'parent_not_folder', 'invalid_title', 'sealed', 'other'] as const)('maps tree failure %s to fixed text', code => {
+  it.each(['not_found', 'cycle', 'parent_not_folder', 'invalid_title', 'depth_limit', 'sealed', 'other'] as const)('maps tree failure %s to fixed text', code => {
     vi.spyOn(tree, 'createFolder').mockImplementation(() => { throw code === 'other' ? Error('private marker') : new TreeError(code, 'private marker'); });
     const result = apply({ op: 'create_folder', parentId: null, title: 'Made' });
     expect(result, 'fixed failure code').toMatchObject({ code: code === 'other' ? 'failed' : code === 'sealed' ? 'protected' : code });

@@ -200,7 +200,7 @@ export type OrganiseOp =
 
 /** `failed`: the audit row could not be written, or the tree failed with another error. */
 export type OrganiseCode =
-  | 'not_found' | 'protected' | 'widens_reach' | 'leaves_scope' | 'invalid_title' | 'cycle' | 'parent_not_folder' | 'invalid_reference' | 'failed';
+  | 'not_found' | 'protected' | 'widens_reach' | 'leaves_scope' | 'invalid_title' | 'cycle' | 'parent_not_folder' | 'depth_limit' | 'invalid_reference' | 'failed';
 
 interface OrganiseStep { readonly op: number; readonly nodeId: NodeId; readonly auditId: string }
 

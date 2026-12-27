@@ -49,6 +49,49 @@ function build(start: string): void {
 beforeEach(() => build('2026-11-17T06:00:00Z'));
 
 describe('reminders', () => {
+  it.each([['x', 7938], ['x', 7939], ['x', 8000], ['😀', 8000]] as const)('catches up long reminder details (%s %i)', (character, length) => {
+    store.createReminder({ folderId: null, title: 'Long', details: character.repeat(length), dtstart: '2026-11-17T09:00', tzid: TZ, rrule: 'FREQ=DAILY' });
+    time = at('2026-11-17T08:00:00Z');
+    scheduler.start();
+    expect(errors, 'catch-up succeeds').toEqual([]);
+    expect(runs().map((r) => r.outcome), 'the missed run is recorded').toEqual(['caught_up']);
+    expect(Array.from(items()[0]!.details ?? '').length, 'the item fits its schema').toBeLessThanOrEqual(8000);
+    if (length === 8000) expect(Array.from(items()[0]!.details ?? '').length, 'truncation preserves the full code-point allowance').toBe(8000);
+    expect(store.listSchedules()[0]?.nextDueAt, 'the daily schedule advances').toBe('2026-11-18T07:00:00.000Z');
+  });
+
+  it('discards held events when SQLite has already rolled back a failed firing', () => {
+    const existing = inbox.post({ kind: 'reminder', source: 'app', message: 'Existing', folderId: null, origin: 'test', textAuthor: 'app' }).item;
+    store.createReminder({ folderId: null, title: 'Due', dtstart: '2026-11-17T09:00', tzid: TZ });
+    const post = inbox.post.bind(inbox);
+    inbox.post = () => { db.exec('ROLLBACK'); throw new Error('database or disk is full'); };
+    time = at('2026-11-17T08:00:00Z');
+    scheduler.start();
+    inbox.post = post;
+    const events: unknown[] = [];
+    inbox.subscribe((event) => events.push(event));
+    inbox.resolve(existing.id, 'dismissed');
+    expect(String(errors[0]), 'the original storage error survives').toContain('database or disk is full');
+    expect(events.length, 'later inbox events leave the service').toBeGreaterThan(0);
+  });
+
+  it('keeps inbox events working after real SQLITE_FULL rolls back a firing', () => {
+    store.createReminder({ folderId: null, title: 'Large', details: 'x'.repeat(7000), dtstart: '2026-11-17T09:00', tzid: TZ });
+    const existing = inbox.post({ kind: 'alert', source: 'app', message: 'Existing', folderId: null, origin: 'test', textAuthor: 'app' }).item;
+    const pages = (db.prepare('PRAGMA page_count').get() as { page_count: number }).page_count;
+    db.exec(`PRAGMA max_page_count = ${pages}`);
+    time = at('2026-11-17T07:00:01Z');
+    scheduler.start();
+    expect(String(errors[0]), 'SQLite reports its storage limit').toContain('database or disk is full');
+    const events: unknown[] = [];
+    inbox.subscribe((event) => events.push(event));
+    inbox.resolve(existing.id, 'dismissed');
+    expect(events.length, 'the failed transaction releases its event hold').toBeGreaterThan(0);
+    db.exec('PRAGMA max_page_count = 1000000');
+    scheduler.tick();
+    expect(runs().map((run) => run.outcome), 'the reminder retries after recovery').toEqual(['fired']);
+  });
+
   it('fires a one-off reminder as an inbox item when its time comes and records the run', () => {
     const folder = tree.createFolder({ titleSource: 'user', title: 'P' });
     store.createReminder({ folderId: folder.id, title: 'Call the vendor', details: 'ask about the invoice', dtstart: '2026-11-17T09:00', tzid: TZ });

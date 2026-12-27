@@ -1,6 +1,7 @@
+import { ENDED_RUN_STATES } from '../../swarm/types';
 import { systemProcesses, type ProcessControl } from '../../swarm/manager/PersistentSwarmManager';
 import type { ChangesetRecord, ReviewRunRecord } from '../schemas';
-import type { CheckOutcomeSet, ReviewerEvent } from '../types';
+import type { ReviewerEvent } from '../types';
 import { InMemoryReviewManager } from './InMemoryReviewManager';
 
 /**
@@ -17,26 +18,27 @@ export class PersistentReviewManager extends InMemoryReviewManager {
    * `app-exit` and follow the retry rule, steps that had not finished repeat, and queued reviews meet the budget.
    * Resolves when the work it started has ended.
    */
-  async recover(processes: ProcessControl = systemProcesses): Promise<void> {
+  async recover(processes: ProcessControl = systemProcesses, savedChangesets = this.deps.store.list().sort((a, b) => a.seq - b.seq)): Promise<void> {
     const { store } = this.deps;
     const work: Promise<void>[] = [];
-    const savedChangesets = store.list().sort((a, b) => a.seq - b.seq);
     for (const changeset of savedChangesets) work.push(this.guarded(this.settleInterruptedRuns(changeset, processes)));
     for (const previous of savedChangesets) {
-      const latest = store.latest(previous.swarmId, previous.agent)!;
-      if (previous.id !== latest.id) await this.guarded(this.finishCapture(previous, latest));
+      const latest = store.latest(previous.swarmId, previous.agent);
+      if (latest !== undefined && previous.id !== latest.id) await this.guarded(this.finishCapture(previous, latest));
       if (this.closed) return;
     }
     for (const saved of savedChangesets) {
-      const changeset = this.require(saved.id);
+      const changeset = store.get(saved.id);
+      if (changeset === undefined) continue;
       // Nothing goes on with it, so the user hears of it at the start.
       if (changeset.state === 'awaiting_human' && this.unreadable(changeset.id)) this.emitChanged(changeset);
+      if (changeset.state === 'sent_back' && this.deps.facts.swarm(changeset.swarmId)?.agents.some((agent) => agent.name === changeset.agent && ENDED_RUN_STATES.includes(agent.state))) await this.guarded(this.noNewCapture(changeset.swarmId, changeset.agent, 'the send-back ended before recovery'));
       if (!['captured', 'checking', 'assessed', 'in_review'].includes(changeset.state)) continue;
-      if (changeset.state === 'captured') work.push(this.guarded(this.pipeline(changeset.id)));
+      if (changeset.state === 'captured') work.push(this.guarded(this.pipeline(changeset.id, changeset)));
       else if (changeset.state === 'checking') {
         this.endRunningChecks(changeset);
-        work.push(this.guarded(this.pipeline(changeset.id)));
-      } else if (changeset.state === 'assessed') work.push(this.guarded(this.decide(changeset, this.storedChecks(changeset))));
+        work.push(this.guarded(this.pipeline(changeset.id, changeset)));
+      } else if (changeset.state === 'assessed') work.push(this.guarded(this.pipeline(changeset.id, changeset)));
       else work.push(this.guarded(this.recoverReview(changeset)));
     }
     // The shutdown waits for these, so an alert that they raise is stored before the app ends. It waits for none of the carries above, whose file reads have no limit.
@@ -85,11 +87,13 @@ export class PersistentReviewManager extends InMemoryReviewManager {
   /** Runs without a wait, so every interrupted run is settled before the first carry reads a file. */
   private async settleInterruptedRuns(changeset: ChangesetRecord, processes: ProcessControl): Promise<void> {
     const { store } = this.deps;
-    for (const run of store.runs(changeset.id).filter((candidate) => candidate.state === 'queued' || candidate.state === 'running')) {
+    for (const run of store.runs(changeset.id).filter((candidate) => !this.started.has(candidate.id)).filter((candidate) => candidate.settledAt === null || (candidate.settledAt === undefined && (candidate.state === 'queued' || candidate.state === 'running')))) {
       if (run.pid !== null && run.sessionId !== null && processes.alive(run.pid) && processes.commandLine(run.pid)?.includes(run.sessionId) === true) processes.terminate(run.pid);
       // The process reported nothing, so its reservation is what it may have spent. The run is stored first: a crash before the settle leaves the reservation in the day's total once.
-      store.putRun({ ...run, state: 'failed', failure: 'app-exit', reportedUsd: run.reservedUsd, endedAt: this.clock() });
-      this.deps.budget.settle(run.id, run.reservedUsd);
+      const interrupted = run.state === 'queued' || run.state === 'running';
+      const cost = run.reportedUsd > 0 ? run.reportedUsd : run.reservedUsd;
+      store.putRun({ ...run, ...(interrupted ? { state: 'failed' as const, failure: 'app-exit' as const } : {}), reportedUsd: cost, endedAt: run.endedAt ?? this.clock(), settledAt: this.clock() });
+      this.deps.budget.settle(run.id, cost);
     }
   }
 
@@ -107,16 +111,6 @@ export class PersistentReviewManager extends InMemoryReviewManager {
     for (const check of this.deps.store.checks(changeset.id)) {
       if (check.outcome === 'running') this.deps.store.putCheck({ ...check, outcome: 'not_run', notRunReason: 'Agide was closed', endedAt: this.clock() });
     }
-  }
-
-  private storedChecks(changeset: ChangesetRecord): CheckOutcomeSet | undefined {
-    const { store } = this.deps;
-    const checkpoint = store.checks(changeset.id).findLast((check) => check.target === 'checkpoint');
-    if (checkpoint === undefined) return undefined;
-    const base = this.baseRowOf(changeset);
-    const failures = this.deps.tests?.failureSets(checkpoint.id);
-    const baseline = this.deps.tests?.baseline(changeset.baseCommit, changeset.policyHash);
-    return { checkpoint, ...(base === undefined ? {} : { base }), ...(failures === undefined ? {} : { failures }), ...(baseline === undefined ? {} : { baseline }) };
   }
 
   private guarded(work: Promise<unknown>): Promise<void> {

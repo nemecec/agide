@@ -51,7 +51,8 @@ describe('import choices', () => {
 
   it('explains a changed source and gives a readable reason for each failure', () => {
     expect(errorWords('source_changed')).toContain('continues in Agide');
-    for (const code of ['not_found', 'folder_gone', 'folder_refused', 'folder_in_app_data', 'already_in_target', 'too_large', 'link_refused', 'unavailable_target', 'invalid_id', 'copy_failed'] as const) {
+    expect(errorWords('folder_gone'), 'both folders that can be gone').toMatch(/working directory or the destination folder/);
+    for (const code of ['not_found', 'folder_gone', 'folder_depth_limit', 'folder_refused', 'folder_in_app_data', 'already_in_target', 'too_large', 'link_refused', 'unavailable_target', 'invalid_id', 'copy_failed'] as const) {
       expect(errorWords(code)).toMatch(/^[A-Z][^_]+\.$/);
     }
   });

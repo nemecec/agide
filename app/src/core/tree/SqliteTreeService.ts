@@ -1,6 +1,8 @@
 import { transaction } from '../store/Store';
 import { randomUUID } from 'node:crypto';
 import { requireOpen, requireMovable, sealedHandle } from './sealed';
+import { checkPlacement, validTitle } from './limits';
+import { treeOrder } from './traversal';
 import type { Unsubscribe } from '../events/EventBus';
 import { migrate, type Database } from '../store/index';
 import { TREE_MODULE, treeMigrations } from './treeMigrations';
@@ -47,21 +49,7 @@ export class SqliteTreeService implements TreeService {
 
   list(): TreeNode[] {
     const rows = this.db.prepare(`SELECT ${COLUMNS} FROM tree_nodes ORDER BY position`).all() as unknown as NodeRow[];
-    const byParent = new Map<NodeId | null, TreeNode[]>();
-    for (const row of rows) {
-      const siblings = byParent.get(row.parent_id) ?? [];
-      siblings.push(toNode(row));
-      byParent.set(row.parent_id, siblings);
-    }
-    const out: TreeNode[] = [];
-    const walk = (parentId: NodeId | null): void => {
-      for (const node of byParent.get(parentId) ?? []) {
-        out.push(node);
-        walk(node.id);
-      }
-    };
-    walk(null);
-    return out;
+    return treeOrder(rows.map(toNode));
   }
 
   get(id: NodeId): TreeNode | undefined {
@@ -87,6 +75,7 @@ export class SqliteTreeService implements TreeService {
     return this.mutate(() => {
       this.requireFolderParent(parentId);
       requireOpen(this, parentId, through);
+      checkPlacement(id => this.get(id), parentId);
       const id = this.newId();
       this.db
         .prepare('INSERT INTO tree_nodes (id, parent_id, kind, title, position, title_source, sealed_by) VALUES (?, ?, ?, ?, 0, ?, ?)')
@@ -106,6 +95,7 @@ export class SqliteTreeService implements TreeService {
     return this.mutate(() => {
       this.requireFolderParent(input.parentId);
       requireOpen(this, input.parentId, through);
+      checkPlacement(id => this.get(id), input.parentId);
       const id = this.newId();
       this.db
         .prepare(
@@ -130,6 +120,7 @@ export class SqliteTreeService implements TreeService {
       if (to.parentId !== null && this.isWithin(to.parentId, id)) {
         throw new TreeError('cycle', `cannot move ${id} into itself or its descendant ${to.parentId}`);
       }
+      checkPlacement(id => this.get(id), to.parentId, [node, ...this.descendants(id)]);
       const fromParentId = node.parentId;
       this.db.prepare('UPDATE tree_nodes SET parent_id = ? WHERE id = ?').run(to.parentId, id);
       if (fromParentId !== to.parentId) this.renumber(fromParentId);
@@ -158,7 +149,8 @@ export class SqliteTreeService implements TreeService {
       const root = this.require(id);
       requireOpen(this, id, through);
       const removed = [root, ...this.descendants(id)];
-      this.db.prepare('DELETE FROM tree_nodes WHERE id = ?').run(id);
+      const remove = this.db.prepare('DELETE FROM tree_nodes WHERE id = ?');
+      for (let i = removed.length - 1; i >= 0; i--) remove.run(removed[i]!.id);
       this.renumber(root.parentId);
       return {
         result: removed,
@@ -234,7 +226,7 @@ export class SqliteTreeService implements TreeService {
   }
 
   private descendants(id: NodeId): TreeNode[] {
-    return this.children(id).flatMap((child) => [child, ...this.descendants(child.id)]);
+    return treeOrder(this.list(), id);
   }
 
   private require(id: NodeId): TreeNode {
@@ -262,10 +254,4 @@ function toNode(row: NodeRow): TreeNode {
   };
   if (row.kind === 'folder') return { kind: 'folder', ...base };
   return { kind: 'leaf', ...base, surfaceType: row.surface_type ?? '', surfaceId: row.surface_id ?? '' };
-}
-
-function validTitle(title: string): string {
-  const trimmed = title.trim();
-  if (!trimmed) throw new TreeError('invalid_title', 'title must not be empty');
-  return trimmed;
 }

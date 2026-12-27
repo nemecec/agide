@@ -14,7 +14,7 @@ const SPACING_MS = MESSAGE_NOTICE_MINUTES * 60_000;
  * The notice of unread messages (0050 section 5.6): one record per session, `msgs:<sessionId>` from the source `coord`, with the
  * fixed lines of `MESSAGE_LINES`. A notice that is still queued is replaced, so a flood gives one line. After a delivered notice
  * the next one waits until `MESSAGE_NOTICE_MINUTES` have passed, so senders cannot start turns of an idle session at their own rate.
- * A read cancels the waiting notice, so a notice that goes out at the end of the wait has messages behind it. A failed delivery
+ * Reading all messages cancels the waiting notice, so a notice that goes out at the end of the wait has messages behind it. A failed delivery
  * does not start the spacing.
  */
 export class MessageNotices {
@@ -24,6 +24,7 @@ export class MessageNotices {
     private readonly deps: {
       readonly clock: CoordClock;
       readonly delivery: NoticeDelivery;
+      readonly unreadCount: (sessionId: SessionId) => number;
     },
   ) {}
 
@@ -58,7 +59,8 @@ export class MessageNotices {
   }
 
   dispose(): void {
-    for (const state of this.states.values()) state.cancelDeferred?.();
+    for (const sessionId of this.states.keys()) this.cancel(sessionId);
+    this.states.clear();
   }
 
   private stateOf(sessionId: SessionId): NoticeState {
@@ -70,6 +72,9 @@ export class MessageNotices {
   }
 
   private enqueue(sessionId: SessionId, state: NoticeState): void {
+    state.cancelDeferred?.();
+    delete state.cancelDeferred;
+    if (this.deps.unreadCount(sessionId) === 0) return;
     state.queued = true;
     this.deps.delivery.enqueue({
       recordId: messageRecordId(sessionId),
@@ -79,6 +84,10 @@ export class MessageNotices {
       onDelivered: (kind) => {
         state.queued = false;
         if (kind !== 'failed') state.lastDeliveredAt = this.deps.clock.now().getTime();
+        else state.cancelDeferred ??= this.deps.clock.setTimer(SPACING_MS, () => {
+          delete state.cancelDeferred;
+          this.enqueue(sessionId, state);
+        });
       },
     });
   }

@@ -42,6 +42,23 @@ export function describeInboxServiceContract(name: string, create: (now: () => D
       ...extra,
     });
 
+    it('rolls back atomic work and releases events only after a successful transaction', () => {
+      const { inbox } = setup();
+      const events: unknown[] = [];
+      inbox.subscribe((event) => events.push(event));
+      expect(() => inbox.atomically(() => {
+        inbox.post(item(null));
+        throw new Error('write failed');
+      }), 'the transaction reports its error').toThrow('write failed');
+      expect(inbox.list(), 'the failed transaction leaves no card').toEqual([]);
+      expect(events, 'the failed transaction emits nothing').toEqual([]);
+      inbox.atomically(() => {
+        inbox.post(item(null));
+        expect(events, 'events wait for commit').toEqual([]);
+      });
+      expect(events.length, 'committed events are released').toBeGreaterThan(0);
+    });
+
     it('creates a new item and counts it as unread unless its urgency is low', () => {
       const { inbox, tree } = setup();
       const folder = tree.createFolder({ titleSource: 'user', title: 'P' });

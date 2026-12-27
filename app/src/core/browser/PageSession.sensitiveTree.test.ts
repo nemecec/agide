@@ -1,11 +1,14 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { FakeCdp } from './fakeCdp';
+import { FakeCdp, PATTERN_WORKER } from './fakeCdp';
 import { PageSession } from './PageSession';
 
 const derive = (label: string, length: number): string => createHash('sha256').update(label).digest('hex').slice(0, length);
 
 const node = (nodeId: string, role: string, name: string, extra: Record<string, unknown> = {}) => ({ nodeId, role: { value: role }, name: { value: name }, ...extra });
+
+/** The scripts of the session on a page whose document gives no value of a field. */
+const noFields = (params: Record<string, unknown>): unknown => ({ result: { value: String(params['expression']).includes('querySelectorAll') ? '[]' : 'https://app.example/' } });
 
 interface Fields {
   readonly cardValue: string;
@@ -37,10 +40,10 @@ function pageWith(fields: Fields): PageSession {
     6: ['type', 'search', 'name', 'q'],
   };
   const cdp = new FakeCdp()
-    .on('Runtime.evaluate', () => ({ result: { value: 'https://app.example/' } }))
+    .on('Runtime.evaluate', noFields)
     .on('Accessibility.getFullAXTree', tree)
     .on('DOM.describeNode', (params: Record<string, unknown>) => ({ node: { nodeName: 'INPUT', attributes: attributes[params['backendNodeId'] as number] ?? [] } }));
-  return new PageSession({ transport: cdp });
+  return new PageSession({ transport: cdp, patternWorker: PATTERN_WORKER });
 }
 
 const fields = (label: string, extra: Partial<Fields> = {}): Fields => ({
@@ -138,14 +141,14 @@ function pageWithRegions(region: Region, marked: { sensitive: boolean } = { sens
     ],
   };
   const cdp = new FakeCdp()
-    .on('Runtime.evaluate', () => ({ result: { value: 'https://app.example/' } }))
+    .on('Runtime.evaluate', noFields)
     .on('Accessibility.getFullAXTree', tree)
     .on('DOM.describeNode', (params: Record<string, unknown>) => {
       described.push(params['backendNodeId'] as number);
       const id = params['backendNodeId'] === 3 ? (marked.sensitive ? 'api_token' : 'notes') : 'draft';
       return { node: { nodeName: 'DIV', attributes: ['contenteditable', '', 'id', id] } };
     });
-  return new PageSession({ transport: cdp });
+  return new PageSession({ transport: cdp, patternWorker: PATTERN_WORKER });
 }
 
 const region = (label: string): Region => ({ first: derive(`${label}-first`, 12), second: derive(`${label}-second`, 14), ordinary: 'meeting notes' });
@@ -222,12 +225,12 @@ function pageWithHeadingRegion(text: string, sensitive: boolean): PageSession {
     ],
   };
   const cdp = new FakeCdp()
-    .on('Runtime.evaluate', () => ({ result: { value: 'https://app.example/' } }))
+    .on('Runtime.evaluate', noFields)
     .on('Accessibility.getFullAXTree', tree)
     .on('DOM.describeNode', (params: Record<string, unknown>) => ({
       node: { nodeName: 'H2', attributes: ['contenteditable', '', 'id', params['backendNodeId'] === 2 && sensitive ? 'secret_title' : 'title'] },
     }));
-  return new PageSession({ transport: cdp });
+  return new PageSession({ transport: cdp, patternWorker: PATTERN_WORKER });
 }
 
 describe('a contenteditable region whose role gives it a line of its own', () => {
@@ -258,25 +261,26 @@ function pageWithReflectedText(first: string, second: string): PageSession {
   const editable = { properties: [{ name: 'editable', value: { value: 'richtext' } }] };
   const tree = {
     nodes: [
-      node('1', 'RootWebArea', 'Sample', { childIds: ['2', '3', '4'], backendDOMNodeId: 1 }),
+      node('1', 'RootWebArea', 'Sample', { childIds: ['2', '3', '4', '7'], backendDOMNodeId: 1 }),
       node('2', 'heading', `Title ${first}`, { parentId: '1', backendDOMNodeId: 2 }),
       node('3', 'button', second, { parentId: '1', backendDOMNodeId: 3 }),
       node('4', 'generic', '', { parentId: '1', backendDOMNodeId: 4, childIds: ['5', '6'], value: { value: `${first}\n${second}` }, ...editable }),
       node('5', 'StaticText', first, { parentId: '4', backendDOMNodeId: 5 }),
       node('6', 'StaticText', second, { parentId: '4', backendDOMNodeId: 6 }),
+      node('7', 'searchbox', 'Search', { parentId: '1', backendDOMNodeId: 7, value: { value: `query ${first}` } }),
     ],
   };
   const cdp = new FakeCdp()
-    .on('Runtime.evaluate', () => ({ result: { value: 'https://app.example/' } }))
+    .on('Runtime.evaluate', noFields)
     .on('Accessibility.getFullAXTree', tree)
     .on('DOM.describeNode', (params: Record<string, unknown>) => ({
       node: { nodeName: 'DIV', attributes: ['contenteditable', '', 'id', params['backendNodeId'] === 4 ? 'api_token' : 'plain'] },
     }));
-  return new PageSession({ transport: cdp });
+  return new PageSession({ transport: cdp, patternWorker: PATTERN_WORKER });
 }
 
-describe('the text of a sensitive region in the name of another node', () => {
-  it('is replaced in read_page and cannot be found, in a heading name and in a button label', async () => {
+describe('the text of a sensitive region in another node', () => {
+  it('is replaced in read_page and cannot be found, in a heading name, a button label and the value of a search field', async () => {
     const first = derive('reflected-first', 18);
     const second = derive('reflected-second', 15);
     const page = pageWithReflectedText(first, second);
@@ -285,9 +289,65 @@ describe('the text of a sensitive region in the name of another node', () => {
     expect(shown, 'the first piece in the output of read_page').not.toContain(first);
     expect(shown, 'the second piece in the output of read_page').not.toContain(second);
     expect(shown, 'the rest of the heading name stays').toContain('Title [sensitive field]');
+    expect(shown, 'the rest of the value of the search field stays').toContain('query [sensitive field]');
     for (const query of [first, first.slice(0, 5), second, second.slice(-4)]) {
       expect(await page.find(query), `a query of ${query.length} characters from the text`).toContain('No elements match');
     }
+  });
+});
+
+describe('sensitive fields of other roles than a text field', () => {
+  /** A number field and a date field called `name`, and a number field without a name. The parts of the date are number fields too. */
+  const pageWithNumbers = (name: string): PageSession => {
+    const cdp = new FakeCdp()
+      .on('Runtime.evaluate', noFields)
+      .on('Accessibility.getFullAXTree', {
+        nodes: [
+          node('1', 'RootWebArea', 'Sample', { childIds: ['2', '3', '6'], backendDOMNodeId: 1 }),
+          node('2', 'spinbutton', 'Code', { parentId: '1', backendDOMNodeId: 2, value: { value: 12345 }, properties: [{ name: 'editable', value: { value: 'plaintext' } }] }),
+          node('3', 'Date', 'Expiry', { parentId: '1', backendDOMNodeId: 3, childIds: ['4', '5'], value: { value: '2031-07' } }),
+          node('4', 'spinbutton', 'Month', { parentId: '3', backendDOMNodeId: 4, value: { value: 7 } }),
+          node('5', 'spinbutton', 'Year', { parentId: '3', backendDOMNodeId: 5, value: { value: 2031 } }),
+          node('6', 'spinbutton', 'Guests', { parentId: '1', backendDOMNodeId: 6, value: { value: 42 } }),
+        ],
+      })
+      .on('DOM.describeNode', (params: Record<string, unknown>) => ({ node: { nodeName: 'INPUT', attributes: (params['backendNodeId'] as number) <= 3 ? ['name', name] : [] } }));
+    return new PageSession({ transport: cdp, patternWorker: PATTERN_WORKER });
+  };
+
+  it('show no value in read_page and match on none in find', async () => {
+    const page = pageWithNumbers('card_code');
+    await page.attach();
+    const shown = await page.readPage({});
+    expect(shown, 'the number field and the date field without a value, and nothing below the date').toMatch(/spinbutton "Code" \[ref_\d+\]\n +Date "Expiry" \[ref_\d+\]\n +spinbutton "Guests" value="42"/);
+    expect(await page.readPage({ filter: 'interactive' }), 'a listing that has the parts of a date and not the date').toMatch(/^spinbutton "Code" \[ref_\d+\]\nspinbutton "Guests" value="42" \[ref_\d+\]$/);
+    for (const query of ['12345', '2031', 'Month']) expect(await page.find(query), `a search for ${query}`).toContain('No elements match');
+  });
+
+  it('show nothing for the ref that a part of a date had before the date was filled in', async () => {
+    let day = '';
+    const cdp = new FakeCdp()
+      .on('Runtime.evaluate', noFields)
+      .on('Accessibility.getFullAXTree', () => ({
+        nodes: [
+          node('1', 'RootWebArea', 'Sample', { childIds: ['2'], backendDOMNodeId: 1 }),
+          node('2', 'Date', 'Expiry', { parentId: '1', backendDOMNodeId: 2, childIds: ['3'], value: { value: day } }),
+          node('3', 'spinbutton', 'Month', { parentId: '2', backendDOMNodeId: 3, value: { value: day.slice(5) } }),
+        ],
+      }))
+      .on('DOM.describeNode', (params: Record<string, unknown>) => ({ node: { nodeName: 'INPUT', attributes: params['backendNodeId'] === 2 ? ['autocomplete', 'cc-exp'] : [] } }));
+    const page = new PageSession({ transport: cdp, patternWorker: PATTERN_WORKER });
+    await page.attach();
+    const ref = /"Month" \[(ref_\d+)\]/.exec(await page.readPage({}))?.[1] ?? '';
+    expect(ref, 'the ref of the empty month').not.toBe('');
+    day = '2031-07';
+    expect(await page.readPage({ refId: ref }), 'the month read by its own ref').toBe('');
+  });
+
+  it('show their value under a harmless name', async () => {
+    const page = pageWithNumbers('amount');
+    await page.attach();
+    expect(await page.readPage({}), 'every value').toMatch(/value="12345"[^]*value="2031-07"[^]*value="7"[^]*value="2031"[^]*value="42"/);
   });
 });
 
@@ -295,7 +355,7 @@ describe('fields that the accessibility tree marks protected', () => {
   it('shows no value in read_page and does not match on it in find, whatever the attributes say', async () => {
     const value = derive('protected', 15);
     const cdp = new FakeCdp()
-      .on('Runtime.evaluate', () => ({ result: { value: 'https://app.example/' } }))
+      .on('Runtime.evaluate', noFields)
       .on('Accessibility.getFullAXTree', {
         nodes: [
           node('1', 'RootWebArea', 'Sample', { childIds: ['2'], backendDOMNodeId: 1 }),
@@ -303,7 +363,7 @@ describe('fields that the accessibility tree marks protected', () => {
         ],
       })
       .on('DOM.describeNode', { node: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'pin'] } });
-    const page = new PageSession({ transport: cdp });
+    const page = new PageSession({ transport: cdp, patternWorker: PATTERN_WORKER });
     await page.attach();
     expect(await page.readPage({}), 'read_page').not.toContain(value);
     expect(await page.find(value.slice(0, 5)), 'find on a piece of the value').toContain('No elements match');

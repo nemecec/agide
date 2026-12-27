@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { Database } from '../../store/Store';
 import { CAPTURE_TRIGGERS, type CaptureTrigger, type ChangesetId } from '../schemas';
-import { readStored } from '../store/storedData';
+import { readStored, UNREADABLE } from '../store/storedData';
 import type { RefChange, RepoSnapshot } from './repoSnapshot';
 
 /** The capture jobs and the repository snapshot of a swarm (0040 sections 3.3 and 4.2); the capture service keeps them over the module's database. */
@@ -32,10 +32,14 @@ export interface StoredSnapshot extends RepoSnapshot {
   readonly createdAt: string;
 }
 
+export type LatestCaptureJob = CaptureJob | { readonly state: 'failed'; readonly error: string };
+
 export interface CaptureStateStore {
   putJob(job: CaptureJob): void;
   job(id: string): CaptureJob | undefined;
   pendingJobs(): CaptureJob[];
+  latestJob(swarmId: string, agent: string): LatestCaptureJob | undefined;
+  snapshotsFor(commonDir: string): StoredSnapshot[];
   putSnapshot(snapshot: StoredSnapshot): void;
   /** Undefined for a swarm without a snapshot and for a stored one that cannot be read; `hasSnapshot` tells the two apart. */
   snapshot(swarmId: string): StoredSnapshot | undefined;
@@ -56,6 +60,14 @@ export class InMemoryCaptureState implements CaptureStateStore {
 
   pendingJobs(): CaptureJob[] {
     return [...this.jobs.values()].filter((job) => job.state === 'pending');
+  }
+
+  latestJob(swarmId: string, agent: string): LatestCaptureJob | undefined {
+    return [...this.jobs.values()].reverse().filter((job) => job.swarmId === swarmId && job.agent === agent).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).at(0);
+  }
+
+  snapshotsFor(commonDir: string): StoredSnapshot[] {
+    return [...this.snapshots.values()].filter((snapshot) => snapshot.commonDir === commonDir);
   }
 
   putSnapshot(snapshot: StoredSnapshot): void {
@@ -158,6 +170,15 @@ export class SqliteCaptureState implements CaptureStateStore {
 
   pendingJobs(): CaptureJob[] {
     return (this.db.prepare("SELECT * FROM review_capture_jobs WHERE state = 'pending' ORDER BY created_at, id").all() as unknown as JobRow[]).map(toJob).filter((job): job is CaptureJob => job !== undefined);
+  }
+
+  latestJob(swarmId: string, agent: string): LatestCaptureJob | undefined {
+    const row = this.db.prepare('SELECT * FROM review_capture_jobs WHERE swarm_id = ? AND agent = ? ORDER BY created_at DESC, rowid DESC LIMIT 1').get(swarmId, agent) as JobRow | undefined;
+    return row === undefined ? undefined : toJob(row) ?? { state: 'failed', error: UNREADABLE };
+  }
+
+  snapshotsFor(commonDir: string): StoredSnapshot[] {
+    return (this.db.prepare('SELECT swarm_id FROM review_repo_snapshots WHERE common_dir = ?').all(commonDir) as { swarm_id: string }[]).map((row) => this.snapshot(row.swarm_id)).filter((snapshot): snapshot is StoredSnapshot => snapshot !== undefined);
   }
 
   putSnapshot(snapshot: StoredSnapshot): void {

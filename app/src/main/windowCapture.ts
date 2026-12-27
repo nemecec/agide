@@ -61,7 +61,7 @@ const MASK_ATTEMPTS = 3;
 const sameInstances = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && [...a].sort().join('\n') === [...b].sort().join('\n');
 
 /**
- * PNG of the first app window. Electron is loaded on demand so modules that register the capture command
+ * PNG of the app window, never of another window of the app. Electron is loaded on demand so modules that register the capture command
  * still load in plain Node, where the command fails with a message.
  *
  * The instances to hide are read again after the overlay has waited for the views and again after the pixels
@@ -70,8 +70,10 @@ const sameInstances = (a: readonly string[], b: readonly string[]): boolean => a
  */
 export const captureAppWindow: WindowCapturer = async ({ masked, inScope }) => {
   const electron = (await import('electron')) as { BrowserWindow?: typeof import('electron').BrowserWindow };
-  const window = electron.BrowserWindow?.getAllWindows().find((w) => !w.isDestroyed());
-  if (!window) throw new Error('no app window to capture; the app runs without Electron here');
+  if (electron.BrowserWindow === undefined) throw new Error('no app window to capture; the app runs without Electron here');
+  const { appWindow } = await import('./window');
+  const window = appWindow();
+  if (window === undefined) throw new Error('no app window to capture');
   const { webContents } = window;
   const maskedLeaves = async (ids: readonly string[]): Promise<Set<string>> =>
     new Set(ids.length > 0 ? ((await webContents.executeJavaScript(maskedSlotsScript(ids))) as string[]) : []);

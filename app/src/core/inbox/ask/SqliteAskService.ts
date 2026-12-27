@@ -76,8 +76,19 @@ export class SqliteAskService implements AskService {
 
   constructor(private readonly options: SqliteAskServiceOptions) {
     this.now = options.now ?? (() => new Date());
-    const waiting = options.db.prepare("SELECT * FROM inbox_asks WHERE call_state = 'waiting'").all() as unknown as Row[];
-    for (const row of waiting) if (this.readable(row)) options.db.prepare("UPDATE inbox_asks SET call_state = 'closed' WHERE item_id = ?").run(row.item_id);
+    options.inbox.atomically(() => {
+      // An answer stored as given to a call that was still open when the app stopped did not reach the agent.
+      const waiting = options.db.prepare("SELECT * FROM inbox_asks WHERE call_state = 'waiting'").all() as unknown as Row[];
+      for (const row of waiting) {
+        if (!this.readable(row)) continue;
+        options.db.prepare("UPDATE inbox_asks SET call_state = 'closed' WHERE item_id = ?").run(row.item_id);
+        if (row.delivery !== 'in_call') continue;
+        options.db.prepare("UPDATE inbox_asks SET delivery = 'queued', delivered_at = NULL WHERE item_id = ?").run(row.item_id);
+        this.mirror(row.item_id, 'queued');
+      }
+      const orphans = options.db.prepare("SELECT id FROM inbox_items WHERE origin = ? AND state <> 'done' AND id NOT IN (SELECT item_id FROM inbox_asks)").all(ASK_ITEM_ORIGIN) as { id: string }[];
+      for (const { id } of orphans) options.inbox.resolve(id, 'superseded');
+    });
     this.off = options.inbox.subscribe((event) => {
       if (event.type !== 'inbox.item_changed' || event.change !== 'resolved' || event.item.origin !== ASK_ITEM_ORIGIN) return;
       if (event.item.resolution === 'answered') return;
@@ -98,36 +109,38 @@ export class SqliteAskService implements AskService {
     const options = input.options.map((option) => ({ id: option.id, label: cleanLine(option.label) || option.id }));
     const allowFreeText = input.allowFreeText ?? options.length === 0;
     const timeoutMs = input.timeoutSeconds * 1000;
-    const { item } = this.options.inbox.post({
-      folderId: caller.folderId,
-      kind: 'input',
-      urgency: 'high',
-      source: 'agent',
-      origin: ASK_ITEM_ORIGIN,
-      sessionId: caller.sessionId,
-      message: input.question,
-      ...(input.details === undefined ? {} : { details: input.details }),
-      ...(input.link?.nodeId === undefined ? {} : { linkNodeId: input.link.nodeId }),
-      ...(input.link?.url === undefined ? {} : { linkAnchor: { url: input.link.url } }),
-      textAuthor: 'agent',
-      payload: { options, allowFreeText },
+    const askId = this.options.inbox.atomically(() => {
+      const { item } = this.options.inbox.post({
+        folderId: caller.folderId,
+        kind: 'input',
+        urgency: 'high',
+        source: 'agent',
+        origin: ASK_ITEM_ORIGIN,
+        sessionId: caller.sessionId,
+        message: input.question,
+        ...(input.details === undefined ? {} : { details: input.details }),
+        ...(input.link?.nodeId === undefined ? {} : { linkNodeId: input.link.nodeId }),
+        ...(input.link?.url === undefined ? {} : { linkAnchor: { url: input.link.url } }),
+        textAuthor: 'agent',
+        payload: { options, allowFreeText },
+      });
+      this.options.db
+        .prepare(
+          `INSERT INTO inbox_asks (item_id, session_id, options, allow_free_text, wait, timeout_at, call_state, tool_use_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          item.id,
+          caller.sessionId,
+          JSON.stringify(options),
+          allowFreeText ? 1 : 0,
+          input.wait ? 1 : 0,
+          new Date(this.now().getTime() + timeoutMs).toISOString(),
+          input.wait ? 'waiting' : 'returned',
+          input.toolUseId ?? null,
+        );
+      return item.id;
     });
-    const askId = item.id;
-    this.options.db
-      .prepare(
-        `INSERT INTO inbox_asks (item_id, session_id, options, allow_free_text, wait, timeout_at, call_state, tool_use_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        askId,
-        caller.sessionId,
-        JSON.stringify(options),
-        allowFreeText ? 1 : 0,
-        input.wait ? 1 : 0,
-        new Date(this.now().getTime() + timeoutMs).toISOString(),
-        input.wait ? 'waiting' : 'returned',
-        input.toolUseId ?? null,
-      );
     this.emit(askId);
     if (!input.wait) return Promise.resolve({ status: 'queued', askId, note: QUEUED_NOTE });
     return new Promise((resolve) => {
@@ -135,9 +148,13 @@ export class SqliteAskService implements AskService {
         clearTimeout(timer);
         signal.removeEventListener('abort', onAbort);
         this.waiters.delete(askId);
-        if (this.row(askId) !== undefined) this.options.db.prepare("UPDATE inbox_asks SET call_state = ? WHERE item_id = ? AND call_state = 'waiting'").run(state, askId);
-        this.emit(askId);
         resolve(result);
+        try {
+          if (this.row(askId) !== undefined) this.options.db.prepare("UPDATE inbox_asks SET call_state = ? WHERE item_id = ? AND call_state = 'waiting'").run(state, askId);
+          this.emit(askId);
+        } catch (error) {
+          console.warn('Could not store the question call state.', error);
+        }
       };
       const onAbort = (): void => finish({ status: 'timeout', askId, note: LATER_NOTE }, 'closed');
       const timer = setTimeout(() => finish({ status: 'timeout', askId, note: LATER_NOTE }, 'timed_out'), Math.max(0, timeoutMs - ASK_RETURN_MARGIN_MS));
@@ -159,11 +176,13 @@ export class SqliteAskService implements AskService {
     // The answer and its delivery are one write: no delivery run in between sees an answer of an open call as
     // undelivered. The item carries the delivery before it resolves, so the card of the done item can show it.
     const delivery: AskDelivery = waiter === undefined ? 'queued' : 'in_call';
-    this.options.db
-      .prepare('UPDATE inbox_asks SET answer_choice = ?, answer_text = ?, answered_at = ?, delivery = ?, delivered_at = ? WHERE item_id = ?')
-      .run(answer.choice ?? null, answer.text ?? null, answeredAt, delivery, waiter === undefined ? null : answeredAt, askId);
-    this.mirror(askId, delivery);
-    this.options.inbox.resolve(askId, 'answered');
+    this.options.inbox.atomically(() => {
+      this.options.db
+        .prepare('UPDATE inbox_asks SET answer_choice = ?, answer_text = ?, answered_at = ?, delivery = ?, delivered_at = ? WHERE item_id = ?')
+        .run(answer.choice ?? null, answer.text ?? null, answeredAt, delivery, waiter === undefined ? null : answeredAt, askId);
+      this.mirror(askId, delivery);
+      this.options.inbox.resolve(askId, 'answered');
+    });
     const stored = this.require(askId);
     if (waiter !== undefined) {
       waiter.settle({ status: 'answered', askId, ...answerOf(stored) }, 'returned');

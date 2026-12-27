@@ -1,3 +1,4 @@
+import { disposeAll } from '../disposeAll';
 import { z } from 'zod';
 import { CommandError } from '../../core/commands/index';
 import {
@@ -171,10 +172,10 @@ export async function init(ctx: ModuleContext): Promise<ModuleHandle<ProfileServ
 
   return {
     service,
-    dispose: () => {
-      for (const off of [...unregister, ...unsubscribers]) off();
-      registry.withdraw();
-      registry.dispose();
-    },
+    dispose: () => disposeAll([
+      { dispose: () => registry.dispose() },
+      { dispose: () => registry.withdraw() },
+      ...[...unregister, ...unsubscribers].reverse().map(dispose => ({ dispose })),
+    ]),
   };
 }

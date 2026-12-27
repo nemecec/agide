@@ -42,7 +42,8 @@ const SKIPPED_ROLES = new Set(['none', 'generic', 'InlineTextBox', 'LineBreak', 
 
 export const text = (value: AxValue | undefined): string => (typeof value?.value === 'string' || typeof value?.value === 'number' ? String(value.value) : '');
 
-const TEXT_FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox']);
+/** The roles of fields that the user types into; `spinbutton` is a number field. */
+export const TEXT_FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
 
 const hasProperty = (node: AxNode, name: string): boolean => {
   const value = node.properties?.find((p) => p.name === name)?.value.value;
@@ -61,6 +62,11 @@ export function editableRoots(nodes: readonly AxNode[]): AxNode[] {
     const parent = node.parentId === undefined ? undefined : byId.get(node.parentId);
     return parent === undefined || !hasProperty(parent, 'editable');
   });
+}
+
+/** Nodes that give their value again in parts below them, as a date field does in its month and its year. The parts are fields of their own, and a listing can have them without the date. */
+export function fieldsWithParts(nodes: readonly AxNode[]): AxNode[] {
+  return nodes.filter((node) => node.backendDOMNodeId !== undefined && text(node.value) !== '' && (node.childIds?.length ?? 0) > 0 && !TEXT_FIELD_ROLES.has(text(node.role)));
 }
 
 /** The ids of all nodes below `roots`, not the roots themselves. */

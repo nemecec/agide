@@ -1,11 +1,19 @@
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { CdpTransport } from './cdp';
+
+/** The worker of `patternMatch.ts` from its source, which Node loads as it is. */
+export const PATTERN_WORKER = join(dirname(fileURLToPath(import.meta.url)), 'patternWorker.ts');
 
 type Responder = (params: Record<string, unknown>) => unknown;
 
-/** A recording CDP transport for tests: answers each method from a table and lets a test emit events. */
+/** A recording CDP transport for tests: answers each method from a table and lets a test emit events. Its page has a main frame, and an isolated world in it. */
 export class FakeCdp implements CdpTransport {
   readonly calls: { method: string; params: Record<string, unknown> }[] = [];
-  private readonly handlers = new Map<string, Responder>();
+  private readonly handlers = new Map<string, Responder>([
+    ['Page.getFrameTree', () => ({ frameTree: { frame: { id: 'main' } } })],
+    ['Page.createIsolatedWorld', () => ({ executionContextId: 1001 })],
+  ]);
   private readonly listeners = new Set<(method: string, params: Record<string, unknown>) => void>();
 
   on(method: string, responder: Responder | unknown): this {

@@ -1,10 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import { vi } from 'vitest';
+import { onTestFinished, vi } from 'vitest';
 import { MemoryClaudeFs } from '../../claudefs';
 import type { SourceHandlerDeps } from './types';
 
-export function fixture() {
+export function fixture(now?: number) {
+  if (now !== undefined) {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    onTestFinished(() => clock.mockRestore());
+  }
   const fs = new MemoryClaudeFs();
   const home = '/fixture';
   const cli = join(home, '.claude');

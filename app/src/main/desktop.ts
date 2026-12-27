@@ -1,12 +1,13 @@
-import { app, BrowserWindow, dialog, Notification, powerMonitor, shell } from 'electron';
+import { app, dialog, Notification, powerMonitor, shell, type BrowserWindow } from 'electron';
 import { createDialogMethods, type DialogApi, type DialogMethods } from '../core/mounts/desktopDialogs';
 import type { Desktop, DesktopNotification } from './context';
 import { createQuietDialogs, QUIET_DIALOGS_KEY } from './dialogHook';
+import { appWindow } from './window';
 
 /** Notifications a quiet desktop recorded, read by the end-to-end tests through `app.evaluate`. */
 export const QUIET_NOTIFICATIONS_KEY = '__agideNotifications';
 
-/** The save and open dialogs of Electron, sheets on the window when there is one. */
+/** The save and open dialogs of Electron, sheets on the app window when there is one. */
 const electronDialogs: DialogApi<BrowserWindow> = {
   showSaveDialog: (window, options) => {
     const shaped = { title: options.title, defaultPath: options.defaultPath, buttonLabel: options.buttonLabel, properties: [...options.properties] };
@@ -29,8 +30,6 @@ export const HELD_NOTIFICATION_LIMIT = 50;
 
 export const heldNotificationCount = (): number => held.size;
 
-const focusedWindow = (): BrowserWindow | undefined => BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
-
 /**
  * Electron's notifications, dock badge, wake and focus events, and the dialogs and Finder of notes and mounts. A quiet
  * desktop (hidden end-to-end runs) records notifications in a global list and shows nothing; its dialogs answer what the
@@ -42,7 +41,7 @@ export function createDesktop(options: { readonly quiet: boolean }): Desktop & P
   if (options.quiet) globals[QUIET_NOTIFICATIONS_KEY] = recorded;
   const quietDialogs = options.quiet ? createQuietDialogs() : undefined;
   if (quietDialogs !== undefined) globals[QUIET_DIALOGS_KEY] = quietDialogs.state;
-  const dialogs = quietDialogs?.desktop ?? createDialogMethods(electronDialogs, shell, focusedWindow);
+  const dialogs = quietDialogs?.desktop ?? createDialogMethods(electronDialogs, shell, appWindow);
   return {
     notify(notification) {
       if (options.quiet || !Notification.isSupported()) {
@@ -58,7 +57,7 @@ export function createDesktop(options: { readonly quiet: boolean }): Desktop & P
       shown.on('close', () => held.delete(shown));
       shown.on('click', () => {
         held.delete(shown);
-        const [window] = BrowserWindow.getAllWindows();
+        const window = appWindow();
         if (window?.isMinimized()) window.restore();
         app.focus({ steal: true });
         window?.focus();

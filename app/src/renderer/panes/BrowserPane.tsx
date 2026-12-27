@@ -228,7 +228,8 @@ export function BrowserPane({ node }: { readonly node: TreeNode & { readonly kin
           }
         />
       )}
-      {state.dialog && <Banner tone="warning" message="The page shows a dialog that the user must answer." />}
+      {state.dialog && <Banner tone="warning" message={`The page of ${parts.host} shows a dialog that the user must answer.`} />}
+      {(state.blockedOpens ?? 0) > 0 && <Banner tone="warning" message={`The page of ${parts.host} opens too many tabs and windows; ${state.blockedOpens} did not open.`} />}
       <div className="browser-frame" data-testid="browser-frame" data-agent-driven={state.acting || approval !== undefined || undefined}>
         <div ref={slot} className="browser-slot" data-testid="browser-slot" data-browser-slot={leafId}>
           {ownsView === false && <Hint data-testid="browser-other-host">Shown in another pane.</Hint>}

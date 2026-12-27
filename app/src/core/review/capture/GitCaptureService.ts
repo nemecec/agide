@@ -109,9 +109,10 @@ export class GitCaptureService implements CaptureService {
    */
   async refreshRef(swarmId: string, ref: string, expectedOld: string, newTip: string): Promise<boolean> {
     const stored = this.requireSnapshot(swarmId);
-    if (stored.refs[ref] !== expectedOld) return false;
-    this.state.putSnapshot({ ...stored, refs: { ...stored.refs, [ref]: newTip } });
-    return true;
+    for (const snapshot of this.state.snapshotsFor(stored.commonDir)) {
+      if (snapshot.refs[ref] === expectedOld) this.state.putSnapshot({ ...snapshot, refs: { ...snapshot.refs, [ref]: newTip } });
+    }
+    return stored.refs[ref] === expectedOld;
   }
 
   private requireSnapshot(swarmId: string): StoredSnapshot {
@@ -275,7 +276,6 @@ export class GitCaptureService implements CaptureService {
       hunks: diff.hunks,
       reasons,
     };
-    this.state.putJob({ ...job, state: 'done', changesetId, error: null, endedAt: this.now() });
     return { kind: 'captured', changeset };
   }
 

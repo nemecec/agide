@@ -591,7 +591,9 @@ describe('ui_remove_node by an agent on a subtree with notes', () => {
     const pending = asking('ui_remove_node', { nodeId: folder });
     await tick();
     const requestId = approvals()[0]?.id ?? '';
+    const ancestry = vi.spyOn(rig.tree, 'isWithin');
     const digest = (await rig.broker.detail(requestId)).digest ?? '';
+    expect(ancestry, 'removal cards use a subtree walk').not.toHaveBeenCalled();
     await rig.broker.decide(requestId, { allow: 'once' }, { digest });
     const result = await pending;
     expect(result.ok && (result.value as { removedIds: string[] }).removedIds, 'the folder and the leaf').toEqual(expect.arrayContaining([folder, note.nodeId]));

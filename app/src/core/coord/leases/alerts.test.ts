@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Caller } from '../../commands/types';
 import { InMemoryNoticeDelivery } from '../../inbox/delivery/InMemoryNoticeDelivery';
 import { SqliteInboxService } from '../../inbox/SqliteInboxService';
@@ -29,6 +29,42 @@ function setup() {
 }
 
 describe('CoordAlerts (coordinates: the inbox items of 0050 section 5.10)', () => {
+  it('retries a wait alert after its post fails', async () => {
+    const h = setup();
+    h.resources.exclusive('desktop');
+    const alerts = h.make();
+    for (const id of ['s1', 's2']) await h.leases.acquire(mcp(id), { parts: [{ resourceId: 'desktop', amount: 1 }], reason: 'work', waitSeconds: 0 });
+    await h.clock.advance(h.settings.waitAlertMinutes * MINUTE);
+    vi.spyOn(h.inbox, 'post').mockImplementationOnce(() => { throw new Error('disk full'); });
+    expect(() => alerts.check(), 'failed wait post is reported').toThrow('disk full');
+    alerts.check();
+    expect(h.open(COORD_ORIGINS.wait), 'next check retries the wait alert').toHaveLength(1);
+  });
+
+  it('retries resolving a floor alert after the database refuses it', () => {
+    const h = setup();
+    h.resources.disk('disk-home', 3072);
+    h.measurer.set('disk-home', 100);
+    const alerts = h.make();
+    alerts.check();
+    h.measurer.set('disk-home', 10000);
+    vi.spyOn(h.inbox, 'resolveByDedupeKey').mockImplementationOnce(() => { throw new Error('disk full'); });
+    expect(() => alerts.check(), 'resolution failure reaches the sweep').toThrow('disk full');
+    alerts.check();
+    expect(h.open(COORD_ORIGINS.floor), 'the next check resolves the alert').toEqual([]);
+  });
+
+  it('retries a floor alert after its post fails', () => {
+    const h = setup();
+    h.resources.disk('disk-home', 3072);
+    h.measurer.set('disk-home', 100);
+    const alerts = h.make();
+    vi.spyOn(h.inbox, 'post').mockImplementationOnce(() => { throw new Error('disk full'); });
+    expect(() => alerts.check(), 'the failed post is reported').toThrow('disk full');
+    alerts.check();
+    expect(h.open(COORD_ORIGINS.floor), 'the next check retries the alert').toHaveLength(1);
+  });
+
   it('posts the wait alert once a request has waited waitAlertMinutes, naming the holder, and resolves it when the queue empties', async () => {
     const h = setup();
     h.resources.exclusive('desktop', { title: 'E2E desktop' });

@@ -8,9 +8,10 @@ export const NOTES_MODULE = 'notes';
  * the implicit `rowid` of `notes` and written by the service, since the body of a file note is on disk and a trigger on
  * `notes.body` cannot index it; the delete trigger keeps it free of rows of removed notes. `note_recovery` holds the copy
  * of a note that an agent's allowed removal took (0046 decision 6): it refers to nothing, so it outlives the note and its
- * folder until it expires or is used; `ancestor_ids` is the chain of ancestor folders the note had at the removal, nearest
- * first, that `restore` walks when the stored folder is gone; `observe` and `agent_writes` are the note's settings, which the
- * restored note takes again. A file note's `file_dev` and `file_ino` are the identity of
+ * folder until it expires or is used; `note_recovery_folders` holds each folder above the notes of one removal once, with its
+ * parent, and `restore` walks up through it when the stored folder is gone; the last copy of the removal takes the rows with it.
+ * A copy without a `removal_id` carries its folders in `ancestor_ids`, nearest first; `observe` and `agent_writes` are the
+ * note's settings, which the restored note takes again. A file note's `file_dev` and `file_ino` are the identity of
  * its file at the last save or locate, and `file_refusal` says why a refused file is refused.
  */
 export const notesMigrations: readonly Migration[] = [
@@ -109,6 +110,24 @@ export const notesMigrations: readonly Migration[] = [
       );
       CREATE INDEX note_recovery_by_request ON note_recovery (request_id);
       CREATE INDEX note_recovery_by_expiry ON note_recovery (expires_at);
+    `,
+  },
+  { version: 2, sql: 'ALTER TABLE note_proposals ADD COLUMN write_sha256 TEXT;' },
+  {
+    version: 3,
+    sql: `
+      ALTER TABLE note_recovery ADD COLUMN removal_id TEXT;
+      CREATE INDEX note_recovery_by_removal ON note_recovery (removal_id);
+      CREATE TABLE note_recovery_folders (
+        removal_id TEXT NOT NULL,
+        folder_id TEXT NOT NULL,
+        parent_id TEXT,
+        PRIMARY KEY (removal_id, folder_id)
+      ) WITHOUT ROWID;
+      CREATE TRIGGER note_recovery_folders_delete AFTER DELETE ON note_recovery
+      WHEN OLD.removal_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM note_recovery WHERE removal_id = OLD.removal_id) BEGIN
+        DELETE FROM note_recovery_folders WHERE removal_id = OLD.removal_id;
+      END;
     `,
   },
 ];

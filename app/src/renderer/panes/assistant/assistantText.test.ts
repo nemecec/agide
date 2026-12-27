@@ -47,6 +47,7 @@ it('gives a readable reason for every launch and tree failure code', () => {
     agent_cap: 'too many sessions that agents started', session_failed: 'the session did not start', swarm_refused: 'the swarm did not start', not_found: 'it does not exist',
     protected: 'the app owns this place in the tree', widens_reach: 'a session would reach more than before', leaves_scope: 'the session leaf would lose its folder',
     invalid_title: 'the title is empty, too long or has hidden characters', cycle: 'a folder cannot go into itself', parent_not_folder: 'the target is not a folder',
+    depth_limit: 'the tree would become too deep',
     invalid_reference: 'the batch named a folder it had not made', invalid_input: 'the input was not valid', internal: 'the reason is in the app log', failed: 'the reason is in the app log',
   };
   for (const [code, reason] of Object.entries(reasons)) {

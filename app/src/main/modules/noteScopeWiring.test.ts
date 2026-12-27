@@ -48,9 +48,9 @@ beforeEach(() => {
   home = tree.createFolder({ titleSource: 'user', title: 'Home' }).id;
   other = tree.createFolder({ titleSource: 'user', title: 'Other' }).id;
 });
-afterEach(() => {
-  notes.dispose?.();
-  access.dispose?.();
+afterEach(async () => {
+  await notes.dispose?.();
+  await access.dispose?.();
   db.close();
 });
 
@@ -121,7 +121,7 @@ describe('the notes of a session whose leaf moves or that ends', () => {
     const note = offNote();
     const caller = { kind: 'mcp', sessionId: 's1', folderId: home } as const;
     expect(await removal.run([note.nodeId], caller, new AbortController().signal), 'the guard asks').toMatchObject({ access: 'pending' });
-    notes.dispose?.();
+    await notes.dispose?.();
     expect(await removal.run([note.nodeId], caller, new AbortController().signal), 'no guard is left').toBe('proceed');
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildDigestText, digestHookOutput, DIGEST_MAX_CHARS, type DigestTab } from './digest';
-import { labelled, truncateAtLine, untrustedLabel } from './results';
+import { labelled, truncateAtLine, untrustedLabel, withNewest } from './results';
 import { SiteGrants, defaultSiteDecision } from './siteTable';
 import { RefTable, StaleRefError, TabTable } from './tables';
 
@@ -43,6 +43,14 @@ describe('refs', () => {
     expect(() => refs.resolve(first), 'message').toThrow('ref_1 is stale after navigation; call read_page again');
     expect(refs.assign(10), 'a new ref after invalidation').not.toBe(first);
     expect(() => refs.resolve('ref_99'), 'unknown ref').toThrow('unknown ref');
+  });
+
+  it('give the refs of a page with many nodes in a moment', () => {
+    const refs = new RefTable();
+    const started = performance.now();
+    for (let node = 0; node < 50_000; node++) refs.assign(node);
+    expect(performance.now() - started, 'milliseconds for 50,000 nodes').toBeLessThan(1_000);
+    expect(refs.resolve(refs.assign(49_999)), 'the node of the last ref').toBe(49_999);
   });
 });
 
@@ -137,6 +145,20 @@ describe('labels and truncation', () => {
     expect(cut.text, 'states full size').toContain('of 18 characters');
     expect(truncateAtLine('short', 100), 'short text untouched').toEqual({ text: 'short', truncated: false });
     expect(labelled({ origin: 'https://a.example', tabNumber: 1, content: 'body' }).split('\n')[0], 'first line of a result').toContain('Untrusted page content');
+  });
+
+  it('keeps the newest lines of an answer whole, up to its limit', () => {
+    const line = 'x'.repeat(999);
+    expect(withNewest('Two messages', ['a', 'b']), 'lines that fit').toBe('Two messages.\na\nb');
+    expect(withNewest('No messages', []), 'no lines').toBe('No messages.\n');
+    const answer = withNewest('Many messages', [...Array.from({ length: 80 }, () => line), 'the newest']);
+    expect(answer.startsWith('Many messages, the newest 50 are shown.\nxxx'), 'the number of lines that are shown').toBe(true);
+    expect(answer.endsWith('x\nthe newest'), 'the newest line').toBe(true);
+    for (let last = 49_955; last < 49_970; last++) {
+      const content = withNewest('Two messages', ['a', 'y'.repeat(last)]);
+      expect(content.length, `an answer with a line of ${last} characters`).toBeLessThanOrEqual(50_000);
+      expect(labelled({ origin: 'https://a.example', tabNumber: 1, content }), `the label cuts nothing of a line of ${last} characters`).not.toContain('[truncated');
+    }
   });
 });
 

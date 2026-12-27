@@ -9,7 +9,9 @@ import type { SealedTree } from '../tree/types';
 import { newNoteTitle } from './noteTitle';
 import type { TitleSource } from '../tree/types';
 import { folderOf } from '../commands/presentCaller';
-import { randomUUID } from 'node:crypto';
+import { subtree } from '../tree/traversal';
+import { checkPlacement } from '../tree/limits';
+import { createHash, randomUUID } from 'node:crypto';
 import type { StatementSync } from 'node:sqlite';
 import type { Unsubscribe } from '../events/EventBus';
 import { DamagedRows } from '../store/DamagedRows';
@@ -130,6 +132,7 @@ interface RecoveryRow {
   note_id: string;
   folder_id: string;
   ancestor_ids: string;
+  removal_id: string | null;
   title: string;
   format: NoteFormat;
   body: string;
@@ -153,6 +156,7 @@ interface RevisionRow {
 type Param = string | number | null;
 
 const DAY_MS = 86_400_000;
+const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
 const ROW = 'rowid, *';
 
 const stampOf = (row: NoteRow): NoteFileStamp | undefined =>
@@ -218,11 +222,19 @@ export class SqliteNoteService implements NoteService {
     this.now = options.now ?? (() => new Date());
     this.newId = options.newId ?? randomUUID;
     migrate(this.db, NOTES_MODULE, notesMigrations);
+    // The owner of a sealed folder judges an unfinished leaf in it.
+    this.db.exec(`WITH RECURSIVE sealed(id) AS (SELECT id FROM tree_nodes WHERE sealed_by IS NOT NULL UNION SELECT n.id FROM tree_nodes n JOIN sealed s ON n.parent_id = s.id)
+      DELETE FROM tree_nodes WHERE surface_type = 'note' AND surface_id NOT IN (SELECT id FROM notes) AND id NOT IN (SELECT id FROM sealed)`);
+    this.db.exec('DELETE FROM note_recovery WHERE note_id IN (SELECT id FROM notes)');
     for (const proposal of this.all<ProposalRow>("SELECT * FROM note_proposals WHERE state = 'pending'")) if (this.changeOf(proposal) !== undefined) this.pendingOf(proposal.note_id).add(proposal.id);
     this.off = this.tree.subscribe((event) => {
       if (event.type === 'tree.node_renamed') this.followRename(event.node.id, event.node.title);
       else if (event.type === 'tree.subtree_removed') this.followRemoval(event.removed);
     });
+  }
+
+  async drain(): Promise<void> {
+    await Promise.all([...this.locks.values()]);
   }
 
   dispose(): void {
@@ -332,6 +344,13 @@ export class SqliteNoteService implements NoteService {
       }
       const applied = applyNoteChange(this.textOf(row), change, row.revision);
       if (!applied.ok) throw new NoteError('refused', `the note changed since revision ${String(baseRevision)} and the edit no longer applies (${describeEditFailure(applied)}); the current revision is ${String(row.revision)}; read the note again`);
+      if (row.storage === 'inline') {
+        const proposal = { id: this.newId(), session_id: caller.sessionId };
+        this.ensureRevision(row);
+        const revision = this.commitProposal(row, applied.text, proposal, undefined, () => this.addProposal(row, change, baseRevision, caller.sessionId, proposal.id, false));
+        this.recordRate(this.changes, caller.sessionId);
+        return { status: 'applied', revision, proposalId: proposal.id, rebased: applied.rebased };
+      }
       const proposal = this.addProposal(row, change, baseRevision, caller.sessionId);
       this.recordRate(this.changes, caller.sessionId);
       const revision = await this.applyProposal(row, proposal, applied);
@@ -451,6 +470,11 @@ export class SqliteNoteService implements NoteService {
   async decide(proposalIds: readonly string[], decision: 'accept' | 'reject', expectedRevision: number, expected?: { readonly digest?: string | undefined; readonly requestId?: string }): Promise<Note> {
     const noteId = this.pendingOfOneNote(proposalIds)[0]?.note_id ?? '';
     return this.locked(noteId, async () => {
+      const before = this.require(noteId);
+      if (before.storage === 'file' && this.get1("SELECT id FROM note_proposals WHERE note_id = ? AND state = 'pending' AND write_sha256 IS NOT NULL", noteId)) {
+        await this.takeDisk(before, true);
+        if (proposalIds.every(id => this.proposal(id)?.state === 'accepted')) return this.view(this.require(noteId));
+      }
       const proposals = this.pendingOfOneNote(proposalIds);
       const row = this.require(noteId);
       if (decision === 'accept' && this.strict(proposals)) return this.acceptPreferences(proposals, expectedRevision, expected);
@@ -486,29 +510,41 @@ export class SqliteNoteService implements NoteService {
   }
 
   removeLeaves(nodeIds: readonly NodeId[], caller: AgentCaller, context: { requestId?: string } = {}): readonly NodeId[] {
+    const nodes = this.tree.list();
+    const parents = new Map(nodes.map((node) => [node.id, node.parentId]));
+    const allowed = new Set(subtree(nodes, caller.folderId).map(node => node.id));
     for (const id of nodeIds) {
-      if (!this.tree.get(id)) throw new NoteError('not_found', `no node ${id}`);
-      if (id === caller.folderId || !this.tree.isWithin(id, caller.folderId)) throw new NoteError('out_of_scope', `node ${id} is not in your folder`);
+      if (!parents.has(id)) throw new NoteError('not_found', `no node ${id}`);
+      if (id === caller.folderId || !allowed.has(id)) throw new NoteError('out_of_scope', `node ${id} is not in your folder`);
     }
     const now = this.now();
     const expires = new Date(now.getTime() + this.options.settings().recoveryDays * DAY_MS).toISOString();
     const kept: string[] = [];
+    const removal = this.newId();
+    /** The folders that the copies of this removal share. */
+    const folders = new Set<NodeId>();
     this.transaction(() => {
       for (const note of this.notesUnder(nodeIds)) {
         const row = this.require(note.id);
         if (row.storage === 'file') continue;
         const id = this.newId();
-        const ancestors = this.ancestorsOf(row.node_id);
+        const folderId = parents.get(row.node_id) ?? null;
+        for (let folder = folderId; folder !== null && !folders.has(folder); folder = parents.get(folder) ?? null) {
+          folders.add(folder);
+          this.run('INSERT INTO note_recovery_folders (removal_id, folder_id, parent_id) VALUES (?, ?, ?)', removal, folder, parents.get(folder) ?? null);
+        }
         kept.push(id);
         this.run(
-          'INSERT INTO note_recovery (id, note_id, folder_id, ancestor_ids, title, format, body, observe, agent_writes, created_by, changed_at, removed_by_session_id, request_id, removed_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-          id, row.id, ancestors[0] ?? '', JSON.stringify(ancestors), row.title, row.format, row.body as string, row.observe, row.agent_writes, row.created_by, row.updated_at, caller.sessionId, context.requestId ?? null, now.toISOString(), expires,
+          'INSERT INTO note_recovery (id, note_id, folder_id, removal_id, title, format, body, observe, agent_writes, created_by, changed_at, removed_by_session_id, request_id, removed_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          id, row.id, folderId ?? '', removal, row.title, row.format, row.body as string, row.observe, row.agent_writes, row.created_by, row.updated_at, caller.sessionId, context.requestId ?? null, now.toISOString(), expires,
         );
       }
     });
     const removed: NodeId[] = [];
+    const chosen = new Set(nodeIds);
     try {
-      for (const id of nodeIds) if (this.tree.get(id)) removed.push(...this.tree.remove(id).map((node) => node.id));
+      // Parents come first in the list, and what lies below a removed node is gone at its turn.
+      for (const { id } of nodes) if (chosen.has(id) && this.tree.get(id)) for (const node of this.tree.remove(id)) removed.push(node.id);
     } catch (error) {
       if (removed.length === 0) for (const id of kept) this.run('DELETE FROM note_recovery WHERE id = ?', id);
       throw error;
@@ -540,15 +576,15 @@ export class SqliteNoteService implements NoteService {
   restore(recoveryId: string): RestoredNote {
     const copy = this.get1<RecoveryRow>('SELECT * FROM note_recovery WHERE id = ?', recoveryId);
     if (!copy || copy.expires_at <= this.now().toISOString()) throw new NoteError('not_found', `no recoverable note ${recoveryId}`);
-    // Without readable ancestors the note goes to its own folder, or to the top when that folder is gone.
-    const ancestors = storedJson(ancestorSchema, copy.ancestor_ids);
-    if (ancestors === undefined) console.warn('Ignoring invalid ancestors of a note recovery', copy.id);
-    const stored = ancestors ?? [];
-    const chain = stored.length === 0 && copy.folder_id !== '' ? [copy.folder_id] : stored;
-    const found = chain.findIndex((id) => this.tree.get(id)?.kind === 'folder');
+    const chain = this.foldersOf(copy);
+    const nodes = new Map(this.tree.list().map((node) => [node.id, node]));
+    const found = chain.findIndex((id) => {
+      if (nodes.get(id)?.kind !== 'folder') return false;
+      try { checkPlacement((parent) => nodes.get(parent), id); return true; }
+      catch (error) { if (error instanceof TreeError && error.code === 'depth_limit') return false; throw error; }
+    });
     const folderId = found === -1 ? null : (chain[found] as NodeId);
-    const row = this.insert({ parentId: folderId, title: copy.title, titleSource: 'unknown', format: copy.format, body: copy.body, observe: copy.observe, agentWrites: copy.agent_writes }, { kind: 'user' });
-    this.run('DELETE FROM note_recovery WHERE id = ?', recoveryId);
+    const row = this.insert({ parentId: folderId, title: copy.title, titleSource: 'unknown', format: copy.format, body: copy.body, observe: copy.observe, agentWrites: copy.agent_writes }, { kind: 'user' }, undefined, recoveryId);
     return { note: this.view(row), folderId, placement: found === 0 || chain.length === 0 ? 'stored' : found === -1 ? 'top' : 'ancestor' };
   }
 
@@ -568,7 +604,11 @@ export class SqliteNoteService implements NoteService {
     return this.locked(id, async () => {
       const row = this.require(id);
       if (row.storage === 'file') throw new NoteError('invalid_input', 'the note is a file note already');
-      const written = await this.files.write(path, this.textOf(row), { overwrite });
+      let written = await this.files.write(path, this.textOf(row), { overwrite });
+      if (!written.ok && written.reason === 'exists') {
+        const read = await this.files.read(path);
+        if (read.ok && read.text === this.textOf(row)) written = { ok: true, realPath: read.realPath, stamp: read.stamp };
+      }
       if (!written.ok) throw new NoteError(written.reason === 'exists' ? 'conflict' : 'refused', written.reason === 'exists' ? 'the file exists' : `the file cannot be used: ${written.reason === 'refused' ? describeFileRefusal(written.refusal) : written.reason}`);
       const current = this.require(id);
       this.ensureRevision(current);
@@ -588,10 +628,10 @@ export class SqliteNoteService implements NoteService {
       const read = await this.files.read(path);
       if (!read.ok) throw new NoteError(read.reason === 'refused' ? 'refused' : 'failed', read.reason === 'refused' ? `the file cannot be used: ${describeFileRefusal(read.refusal)}` : 'the file is missing');
       const before = row.file_state;
-      this.setFileFields(id, read.realPath, read.stamp, 'ok');
+      this.takeText(this.require(row.id), read.text, read.stamp, read.realPath);
       this.emit({ type: 'note.meta_changed', noteId: id });
       if (before !== 'ok') this.emit({ type: 'note.file_state', noteId: id, state: 'ok' });
-      this.takeText(this.require(id), read.text);
+
       return this.view(this.require(id));
     });
   }
@@ -889,7 +929,7 @@ export class SqliteNoteService implements NoteService {
 
   // Writes
 
-  private insert(input: InsertInput, author: NoteAuthor, sealed?: SealedTree): NoteRow {
+  private insert(input: InsertInput, author: NoteAuthor, sealed?: SealedTree, recoveryId?: string): NoteRow {
     const body = input.body ?? '';
     if (body.length > NOTE_BODY_MAX) throw new NoteError('invalid_input', `a note has at most ${String(NOTE_BODY_MAX)} characters`);
     const format = input.format ?? 'markdown';
@@ -919,6 +959,7 @@ export class SqliteNoteService implements NoteService {
         this.replaceLinks(id, facts);
         this.run('INSERT INTO note_revisions (note_id, revision, body, author, session_id, created_at) VALUES (?, 1, ?, ?, ?, ?)', id, body, author.kind, author.kind === 'agent' ? author.sessionId : null, at);
         suggested = this.suggestIfLong(this.require(id));
+        if (recoveryId) this.run('DELETE FROM note_recovery WHERE id = ?', recoveryId);
       });
     } catch (error) {
       (sealed ?? this.tree).remove(nodeId);
@@ -944,9 +985,19 @@ export class SqliteNoteService implements NoteService {
     return heading;
   }
 
-  private ancestorsOf(nodeId: NodeId): NodeId[] {
+  /** The folders that were above a removed note, nearest first. */
+  private foldersOf(copy: RecoveryRow): NodeId[] {
+    if (copy.removal_id === null) {
+      // Without readable ancestors the note goes to its own folder, or to the top when that folder is gone.
+      const ancestors = storedJson(ancestorSchema, copy.ancestor_ids);
+      if (ancestors === undefined) console.warn('Ignoring invalid ancestors of a note recovery', copy.id);
+      const stored = ancestors ?? [];
+      return stored.length === 0 && copy.folder_id !== '' ? [copy.folder_id] : stored;
+    }
+    const rows = this.all<{ folder_id: NodeId; parent_id: NodeId | null }>('SELECT folder_id, parent_id FROM note_recovery_folders WHERE removal_id = ?', copy.removal_id);
+    const parents = new Map(rows.map((row) => [row.folder_id, row.parent_id]));
     const chain: NodeId[] = [];
-    for (let parent = this.tree.get(nodeId)?.parentId ?? null; parent !== null; parent = this.tree.get(parent)?.parentId ?? null) chain.push(parent);
+    for (let folder = copy.folder_id === '' ? null : copy.folder_id; folder !== null; folder = parents.get(folder) ?? null) chain.push(folder);
     return chain;
   }
 
@@ -962,7 +1013,7 @@ export class SqliteNoteService implements NoteService {
    * The text changed: a new revision number, the index, the links, the file stamp of a file note, and the title from a changed
    * first heading. `facts` are the facts of `text`, extracted once by the caller before it wrote anything. Returns the note as it is now.
    */
-  private setText(row: NoteRow, text: string, facts: MarkdownFacts | undefined, fileStamp?: NoteFileStamp): NoteRow {
+  private setText(row: NoteRow, text: string, facts: MarkdownFacts | undefined, fileStamp?: NoteFileStamp, commit?: () => void): NoteRow {
     const after = facts === undefined ? undefined : titleFromFacts(facts);
     let title = row.title;
     if (after !== undefined && after !== row.title && this.headingTitle(row) !== after) title = after;
@@ -976,6 +1027,7 @@ export class SqliteNoteService implements NoteService {
       this.run('UPDATE notes_fts SET title = ?, body = ? WHERE rowid = ?', title, text, row.rowid);
       this.replaceLinks(row.id, facts);
       suggested = this.suggestIfLong(this.require(row.id));
+      commit?.();
     });
     this.chars.set(row.id, text.length);
     this.headings.set(row.id, after);
@@ -1010,13 +1062,12 @@ export class SqliteNoteService implements NoteService {
     return this.view(this.require(id));
   }
 
-  private addProposal(row: NoteRow, change: NoteChange, baseRevision: number, sessionId: string): { id: string; session_id: string } {
-    const id = this.newId();
+  private addProposal(row: NoteRow, change: NoteChange, baseRevision: number, sessionId: string, id = this.newId(), track = true): { id: string; session_id: string } {
     this.run(
       'INSERT INTO note_proposals (id, note_id, kind, base_revision, text, changes, session_id, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
       id, row.id, change.kind, baseRevision, change.kind === 'append' ? change.text : null, change.kind === 'edit' ? JSON.stringify(change.changes) : null, sessionId, 'pending', this.stamp(),
     );
-    this.pendingOf(row.id).add(id);
+    if (track) this.pendingOf(row.id).add(id);
     return { id, session_id: sessionId };
   }
 
@@ -1026,6 +1077,7 @@ export class SqliteNoteService implements NoteService {
     this.ensureRevision(row);
     let stamp: NoteFileStamp | undefined;
     if (row.storage === 'file') {
+      this.run('UPDATE note_proposals SET write_sha256 = ? WHERE id = ?', sha256(applied.text), proposal.id);
       const written = await this.files.write(row.file_path as string, applied.text, { overwrite: true, expected: stampOf(row) as NoteFileStamp });
       if (!written.ok) {
         this.setFileState(row, written.reason === 'conflict' ? 'changed' : written.reason === 'missing' ? 'missing' : 'refused', written.refusal);
@@ -1034,9 +1086,17 @@ export class SqliteNoteService implements NoteService {
       }
       stamp = written.stamp;
     }
-    const changed = this.setText(this.require(row.id), applied.text, facts, stamp);
-    this.run("INSERT INTO note_revisions (note_id, revision, body, author, session_id, proposal_id, created_at) VALUES (?, ?, ?, 'agent', ?, ?, ?)", row.id, changed.revision, applied.text, proposal.session_id, proposal.id, this.stamp());
-    this.finish(proposal.id, row.id, 'accepted', changed.revision);
+    return this.commitProposal(row, applied.text, proposal, stamp, undefined, facts, acceptedBy);
+  }
+
+  private commitProposal(row: NoteRow, text: string, proposal: { id: string; session_id: string }, stamp?: NoteFileStamp, create?: () => unknown, facts = this.factsOf(row.format, text), acceptedBy?: 'user'): number {
+    const changed = this.setText(this.require(row.id), text, facts, stamp, () => {
+      create?.();
+      this.run("INSERT INTO note_revisions (note_id, revision, body, author, session_id, proposal_id, created_at) VALUES (?, ?, ?, 'agent', ?, ?, ?)", row.id, row.revision + 1, text, proposal.session_id, proposal.id, this.stamp());
+      this.run("UPDATE note_proposals SET state = 'accepted', applied_revision = ?, decided_at = ? WHERE id = ?", row.revision + 1, this.stamp(), proposal.id);
+    });
+    this.pending.get(row.id)?.delete(proposal.id);
+    this.emit({ type: 'note.proposal_changed', noteId: row.id, proposalId: proposal.id, state: 'accepted' });
     this.emit({ type: 'note.changed', noteId: row.id, revision: changed.revision, by: 'agent', ...(acceptedBy === undefined ? {} : { acceptedBy }) });
     return changed.revision;
   }
@@ -1075,10 +1135,10 @@ export class SqliteNoteService implements NoteService {
 
   // Files
 
-  private setFileFields(id: string, path: string, stamp: NoteFileStamp, state: FileState): void {
+  private setFileFields(id: string, path: string, stamp: NoteFileStamp, state: FileState, updatedAt = this.stamp()): void {
     this.run(
       'UPDATE notes SET file_path = ?, file_sha256 = ?, file_size = ?, file_mtime_ms = ?, file_dev = ?, file_ino = ?, file_state = ?, file_refusal = NULL, updated_at = ? WHERE id = ?',
-      path, stamp.sha256, stamp.size, stamp.mtimeMs, stamp.dev ?? null, stamp.ino ?? null, state, this.stamp(), id,
+      path, stamp.sha256, stamp.size, stamp.mtimeMs, stamp.dev ?? null, stamp.ino ?? null, state, updatedAt, id,
     );
   }
 
@@ -1103,24 +1163,29 @@ export class SqliteNoteService implements NoteService {
       return;
     }
     if (!read.ok) return;
-    this.run(
-      'UPDATE notes SET file_sha256 = ?, file_size = ?, file_mtime_ms = ?, file_dev = ?, file_ino = ?, file_state = ?, file_refusal = NULL WHERE id = ?',
-      read.stamp.sha256, read.stamp.size, read.stamp.mtimeMs, read.stamp.dev ?? null, read.stamp.ino ?? null, 'ok', row.id,
-    );
+    const stored = this.get1<ProposalRow & { write_sha256: string }>("SELECT * FROM note_proposals WHERE note_id = ? AND state = 'pending' AND write_sha256 IS NOT NULL", row.id);
+    const marked = stored && this.changeOf(stored) !== undefined ? stored : undefined;
+    // A byte order mark belongs to the file and not to the text, so the texts are compared and not the files.
+    if (marked && marked.write_sha256 === sha256(read.text)) {
+      this.commitProposal(row, read.text, marked, read.stamp);
+      return;
+    }
+    if (marked) this.run('UPDATE note_proposals SET write_sha256 = NULL WHERE id = ?', marked.id);
+    this.takeText(this.require(row.id), read.text, read.stamp);
     if (row.file_state !== 'ok') this.emit({ type: 'note.file_state', noteId: row.id, state: 'ok' });
-    this.takeText(this.require(row.id), read.text);
   }
 
-  /**
-   * The text read from the file becomes the note's text, as a revision by the disk, when it differs. The text it replaces is
-   * kept as a revision first, so text the user saved since the last typing revision stays recoverable.
-   */
-  private takeText(row: NoteRow, text: string): void {
-    if (text === this.textOf(row)) return;
-    const facts = this.factsOf(row.format, text);
-    this.ensureRevision(row);
-    const changed = this.setText(row, text, facts);
-    this.run("INSERT OR REPLACE INTO note_revisions (note_id, revision, body, author, session_id, created_at) VALUES (?, ?, ?, 'disk', NULL, ?)", row.id, changed.revision, text, changed.updated_at);
+  private takeText(row: NoteRow, text: string, stamp: NoteFileStamp, path = row.file_path as string): void {
+    if (text === this.textOf(row)) {
+      this.setFileFields(row.id, path, stamp, 'ok', path === row.file_path ? row.updated_at : this.stamp());
+      return;
+    }
+    const oldText = this.textOf(row);
+    const changed = this.setText(row, text, this.factsOf(row.format, text), stamp, () => {
+      this.run("INSERT OR IGNORE INTO note_revisions (note_id, revision, body, author, session_id, created_at) VALUES (?, ?, ?, 'user', NULL, ?)", row.id, row.revision, oldText, row.updated_at);
+      this.setFileFields(row.id, path, stamp, 'ok');
+      this.run("INSERT OR REPLACE INTO note_revisions (note_id, revision, body, author, session_id, created_at) VALUES (?, ?, ?, 'disk', NULL, ?)", row.id, row.revision + 1, text, this.stamp());
+    });
     this.emit({ type: 'note.changed', noteId: row.id, revision: changed.revision, by: 'disk' });
   }
 

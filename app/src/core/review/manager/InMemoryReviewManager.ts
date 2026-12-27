@@ -86,7 +86,9 @@ export interface InMemoryReviewManagerDeps {
    * The repository snapshot of the capture service: compared before a reviewer starts and before a merge, and moved
    * for the target after the app's own merge (0040 sections 15.1 and 17). Without it neither check runs.
    */
-  readonly repo?: Pick<CaptureService, 'compareRepo' | 'refreshRef'>;
+  readonly repo?: Pick<CaptureService, 'compareRepo' | 'refreshRef'> & { latestJob?(swarmId: string, agent: string): import('../capture/captureState').LatestCaptureJob | undefined };
+  /** Processing exhausted its retries: the app alerts the user even when storing the reason fails. */
+  readonly pipelineFailed?: (changeset: ChangesetRecord, error: string) => void;
   /** A changed repository or user-level Claude file keeps a reviewer from starting: the app tells the user, who can accept the change, before the changeset goes to a person. It gets what the comparison found and compares nothing again: the shutdown waits for it, and the file reads of a comparison have no limit. */
   readonly repositoryStopped?: (swarmId: SwarmId, found: readonly Reason[]) => Promise<unknown>;
   /** Where the failing cases of a checkpoint run are stored with its record (0045 section 4.4); without it the counts on the record are all that is kept. */
@@ -135,10 +137,9 @@ function monotonicClock(): () => string {
 export class InMemoryReviewManager implements ReviewManager {
   private readonly events = new EventBus<ReviewEvent>();
   protected readonly clock: () => string;
-  /** The claim fields of the latest `report_outcome` of each agent; the replies of a call are stored at once and never kept here. */
-  private readonly outcomes = new Map<string, Omit<ReportOutcomeInput, 'replies'>>();
   private readonly tokens = new Map<string, { changesetId: ChangesetId; toRung: Rung; contentHash: string; expiresAt: number }>();
   private readonly pending = new Set<Promise<void>>();
+  protected readonly started = new Set<string>();
   /** Swarms whose merge runs, with its end: decisions on their changesets wait or are refused meanwhile. */
   private readonly merging = new Map<SwarmId, Promise<unknown>>();
   /** The git steps of the merges that run, until their changesets are stored as merged. */
@@ -166,8 +167,7 @@ export class InMemoryReviewManager implements ReviewManager {
     if (store.policy(capture.policyHash) === undefined) throw new ReviewError('not_found', `no policy ${capture.policyHash}`);
     const previous = store.latest(swarmId, agent);
     const scope = seenScope(swarmId, agent);
-    const outcome = this.outcomes.get(scope);
-    this.outcomes.delete(scope);
+    const outcome = store.outcome(scope);
     const now = this.clock();
     const sentBack = previous !== undefined && store.decisions(previous.id).some((decision) => decision.toState === 'sent_back');
     const requested = outcome?.requestRung === undefined ? [] : [this.agentRequested(outcome.requestRung, 'the agent asked for this rung in report_outcome')];
@@ -217,7 +217,7 @@ export class InMemoryReviewManager implements ReviewManager {
       const current = previous === undefined ? undefined : store.get(previous.id);
       if (current !== undefined && this.supersedable(current)) await this.supersede(current);
     } finally {
-      this.track(this.pipeline(capture.id));
+      this.track(this.pipeline(capture.id, record));
     }
     return record;
   }
@@ -247,7 +247,58 @@ export class InMemoryReviewManager implements ReviewManager {
   }
 
   /** A changeset that is stored after the quit began stays `captured` for the next start. */
-  protected async pipeline(changesetId: ChangesetId): Promise<void> {
+  protected async pipeline(changesetId: ChangesetId, lastKnown?: ChangesetRecord): Promise<void> {
+    for (const pause of [0, 100, 200, 400]) {
+      if (pause > 0) await new Promise((resolve) => setTimeout(resolve, pause));
+      if (this.closed) return;
+      try {
+        const current = this.deps.store.get(changesetId);
+        if (current === undefined || !['captured', 'checking', 'assessed'].includes(current.state)) return;
+        lastKnown = current;
+        await this.continuePipeline(changesetId);
+        return;
+      } catch (error) {
+        if (this.closed) return;
+        if (pause !== 400) continue;
+        let latest = lastKnown;
+        try {
+          latest = this.deps.store.get(changesetId);
+        } catch {
+          // The alert can use the last record even when storage cannot be read.
+        }
+        if (latest === undefined) throw error;
+        if (!['captured', 'checking', 'assessed'].includes(latest.state)) return;
+        const failure = error instanceof Error ? error.message : String(error);
+        let failed = latest;
+        try {
+          const reason = this.reason('check.not_run', { error: failure }, { subject: 'processing' }, latest.policyHash);
+          this.deps.store.addReasons(changesetId, [{ ...reason, minRung: maxRung('C', reason.minRung) }], this.clock());
+          const rungs = this.rungNow(changesetId);
+          failed = this.move(latest, 'review_failed', 'app', 'awaiting_human', { toRung: maxRung(rungs.toRung, latest.rung), floor: maxRung(rungs.floor, latest.floor), reason: `review processing failed: ${failure}` });
+        } finally {
+          this.deps.pipelineFailed?.(failed, failure);
+        }
+      }
+    }
+  }
+
+  private async continuePipeline(changesetId: ChangesetId): Promise<void> {
+    if (this.closed) return;
+    const changeset = this.require(changesetId);
+    if (changeset.state !== 'assessed') return this.pipelineSteps(changesetId);
+    const checkpoint = this.deps.store.checks(changesetId).findLast((check) => check.target === 'checkpoint');
+    const base = this.baseRowOf(changeset);
+    const failures = this.failuresOf(changesetId);
+    const baseline = this.deps.tests?.baseline(changeset.baseCommit, changeset.policyHash);
+    await this.decide(changeset, checkpoint === undefined ? undefined : {
+      checkpoint,
+      ...(base === undefined ? {} : { base }),
+      ...(failures === undefined ? {} : { failures }),
+      ...(baseline === undefined ? {} : { baseline }),
+    });
+  }
+
+  private async pipelineSteps(changesetId: ChangesetId): Promise<void> {
     if (this.closed) return;
     const { store, rules } = this.deps;
     let changeset = this.require(changesetId);
@@ -386,8 +437,10 @@ export class InMemoryReviewManager implements ReviewManager {
       queuedAt: this.clock(),
       startedAt: null,
       endedAt: null,
+      settledAt: null,
     };
     store.putRun(run);
+    this.started.add(runId);
     const swarm = facts.swarm(changeset.swarmId);
     const check = store.checks(changeset.id).at(-1);
     const failures = this.failuresOf(changeset.id);
@@ -464,10 +517,10 @@ export class InMemoryReviewManager implements ReviewManager {
     if (this.closed && event.result === undefined) return;
     budget.settle(run.id, event.costUsd);
     if (run.state !== 'running') {
-      store.putRun({ ...run, reportedUsd: event.costUsd });
+      store.putRun({ ...run, reportedUsd: event.costUsd, settledAt: this.clock() });
       return;
     }
-    store.putRun({ ...run, state: 'failed', failure: event.failure ?? 'no-report', reportedUsd: event.costUsd, endedAt: this.clock() });
+    store.putRun({ ...run, state: 'failed', failure: event.failure ?? 'no-report', reportedUsd: event.costUsd, endedAt: this.clock(), settledAt: this.clock() });
     await this.afterFailedRun(run);
   }
 
@@ -567,7 +620,7 @@ export class InMemoryReviewManager implements ReviewManager {
     const agent = this.deps.facts.agentOf(caller.sessionId);
     if (agent === undefined || agent.workspace !== 'worktree') throw new ReviewError('out_of_scope', 'report_outcome is for swarm agents with a worktree');
     const { replies, ...claim } = input;
-    this.outcomes.set(seenScope(agent.swarmId, agent.agent), claim);
+    this.deps.store.putOutcome(seenScope(agent.swarmId, agent.agent), claim);
     const result: ReportOutcomeResult = { recorded: true, appliesTo: 'the next capture of your work' };
     if (replies.length === 0) return result;
     const { stored, dropped } = this.threadDesk.storeReplies(agent.swarmId, agent.agent, caller.sessionId, replies);
@@ -753,7 +806,7 @@ export class InMemoryReviewManager implements ReviewManager {
     const decision = store.decisions(changeset.id).at(-1)!;
     this.threadDesk.markSent(sending, decision.id);
     if (edits.length > 0) this.deps.userEdits?.markMentioned(edits.map((edit) => edit.id), decision.id);
-    await this.stopWork(changeset.id, 'user');
+    await this.stopWork(changeset.id, 'user').catch((error: unknown) => console.warn('review: stopping send-back work', error));
     return this.sendToAgent(moved, text);
   }
 
@@ -807,6 +860,7 @@ export class InMemoryReviewManager implements ReviewManager {
   async escalate(input: ReviewCommandInput<'review_escalate'>, caller: ReviewCaller): Promise<ChangesetRecord> {
     this.requireUser(caller);
     const changeset = this.require(input.changesetId);
+    if (this.merging.has(changeset.swarmId)) throw new ReviewError('refused', 'a merge of this swarm is running; decide again when it has ended');
     if (rungIndex(input.toRung) <= rungIndex(changeset.rung)) throw new ReviewError('refused', `the changeset is already at rung ${changeset.rung}`);
     this.deps.store.addReasons(changeset.id, [this.reason('user.escalated', input.reason === undefined ? {} : { reason: input.reason }, { minRung: input.toRung, subject: `to:${input.toRung}@${this.clock()}` })], this.clock());
     return this.raiseInPlace(changeset, 'escalate', 'user', input.reason ?? null);
@@ -820,13 +874,13 @@ export class InMemoryReviewManager implements ReviewManager {
     const starter = this.actsForSwarm(changeset.swarmId, caller);
     if (!own && !starter) throw new ReviewError('out_of_scope', 'only the working agent or the session that started the swarm asks for escalation');
     if (!this.supersedable(changeset)) throw new ReviewError('refused', 'the changeset is final');
+    if (this.merging.has(changeset.swarmId)) throw new ReviewError('refused', 'a merge of this swarm is running; decide again when it has ended');
     if (rungIndex(input.toRung) <= rungIndex(changeset.rung)) throw new ReviewError('refused', `the changeset is already at rung ${changeset.rung}`);
-    const added = this.deps.store.addReasons(
+    this.deps.store.addReasons(
       changeset.id,
       [this.agentRequested(input.toRung, input.reason)],
       this.clock(),
     );
-    if (added.length === 0) return changeset;
     return this.raiseInPlace(changeset, 'request_escalation', 'agent', input.reason, caller.sessionId);
   }
 
@@ -905,6 +959,10 @@ export class InMemoryReviewManager implements ReviewManager {
         const latest = store.latest(swarmId, agent.name);
         const base = latest === undefined ? { agent: agent.name } : { agent: agent.name, changesetId: latest.id };
         if (!ENDED_RUN_STATES.includes(agent.state)) return { ...base, ok: false, why: 'the agent has not ended' };
+        const job = this.deps.repo?.latestJob?.(swarmId, agent.name);
+        if (job?.state === 'pending' && job.error === null) return { ...base, ok: false, why: 'the work of this agent is being captured' };
+        if ((job?.state === 'failed' || (job?.state === 'pending' && job.error !== null)) && !exclude.includes(agent.name)) return { ...base, ok: false, why: `the capture of its work failed: ${job.error}` };
+        if ((job?.state === 'failed' || (job?.state === 'pending' && job.error !== null)) && exclude.includes(agent.name)) return { ...base, ok: true };
         if (latest === undefined) return { ...base, ok: true };
         if (this.unreadable(latest.id)) {
           if (latest.mergedCommit !== null || (latest.state === 'rejected' && exclude.includes(agent.name))) return { ...base, ok: true };
@@ -1005,13 +1063,13 @@ export class InMemoryReviewManager implements ReviewManager {
     if (!outcome.ok || input.dryRun) confirm();
     if (!outcome.ok) return { target, from: outcome.from, merged: [], refused: [{ why: outcome.why }], ...(outcome.conflicts === undefined ? {} : { conflicts: outcome.conflicts }) };
     const merged = outcome.commits.map((commit) => ({ agent: steps.find((step) => step.changesetId === commit.changesetId)!.agent, changesetId: commit.changesetId, commit: commit.commit }));
-    if (input.dryRun) return { target, from: outcome.from, to: outcome.to, merged };
+    if (input.dryRun) return { target, from: outcome.from, to: outcome.to, merged, ...(input.exclude.length === 0 ? {} : { excluded: input.exclude }) };
     for (const step of merged) {
       const changeset = this.require(step.changesetId);
       this.move(changeset, 'merge', 'app', 'accepted', { mergedCommit: step.commit, ...(caller.kind === 'session' ? { actorSessionId: caller.sessionId } : {}) });
     }
     await this.deps.repo?.refreshRef(input.swarmId, `refs/heads/${target}`, outcome.from, outcome.to);
-    return { target, from: outcome.from, to: outcome.to, merged };
+    return { target, from: outcome.from, to: outcome.to, merged, ...(input.exclude.length === 0 ? {} : { excluded: input.exclude }) };
   }
 
   // -------------------------------------------------------------------------------------------------------------
@@ -1023,9 +1081,13 @@ export class InMemoryReviewManager implements ReviewManager {
 
   async shutdown(): Promise<void> {
     this.closed = true;
-    // All at once, since a reviewer that hangs is given up only after its grace period.
-    const stopped = await Promise.allSettled(this.deps.store.list({ states: ['checking', 'in_review'] }).map((changeset) => this.stopWork(changeset.id, 'app-exit')));
-    for (const result of stopped) if (result.status === 'rejected') console.warn('review: work that did not stop', result.reason);
+    try {
+      // All at once: no check starts when the base job that it waits for ends, and a reviewer that hangs is given up only after its grace period.
+      const stopped = await Promise.allSettled(this.deps.store.list({ states: ['checking', 'in_review'] }).map((changeset) => this.stopWork(changeset.id, 'app-exit')));
+      for (const result of stopped) if (result.status === 'rejected') console.warn('review: work that did not stop', result.reason);
+    } catch (error) {
+      console.warn('review: work that did not stop', error);
+    }
     // A merge moves the target branch before its changesets are stored as merged.
     await Promise.allSettled([...this.moving, ...this.pending]);
     this.off();
@@ -1103,8 +1165,10 @@ export class InMemoryReviewManager implements ReviewManager {
   }
 
   private async sendToAgent(changeset: ChangesetRecord, message: string): Promise<ChangesetRecord> {
-    const delivery = await this.deps.sendBack.deliver(changeset.swarmId, changeset.agent, message);
+    const decision = this.deps.store.decisions(changeset.id).findLast((candidate) => candidate.toState === 'sent_back');
+    const delivery = await this.deps.sendBack.deliver(changeset.swarmId, changeset.agent, message).catch((error: unknown) => ({ delivered: false as const, why: error instanceof Error ? error.message : String(error) }));
     if (delivery.delivered) return changeset;
+    if (decision !== undefined) this.threadDesk.markUnsent(seenScope(changeset.swarmId, changeset.agent), decision.id);
     const current = this.require(changeset.id);
     if (current.state !== 'sent_back') return current;
     return this.move(current, 'undeliverable', 'app', 'awaiting_human', { reason: delivery.why });

@@ -1,3 +1,5 @@
+import { disposeAll } from '../disposeAll';
+import { every } from '../../core/profile/safeTimer';
 import { join } from 'node:path';
 import type { AccessBroker } from '../../core/access/index';
 import type { BrowserService } from '../../core/browser/index';
@@ -77,8 +79,9 @@ export function init(ctx: ModuleContext, deps: NotesDeps): ModuleHandle<NoteServ
   });
   const watcher = new NoteFileWatcher({ source: notes, onError: (error) => console.error('a file note could not be checked', error) });
   watcher.start();
+  void watcher.checkAll();
   const checkAll = (): void => void watcher.checkAll();
-  const pruneTimer = setInterval(() => notes.prune(), PRUNE_EVERY_MS);
+  const pruneTimer = every(PRUNE_EVERY_MS, () => { notes.prune(); }, error => console.error('note pruning', error));
   pruneTimer.unref();
   const unsubscribers = [
     notes.subscribe((event) => ctx.events.emit(event)),
@@ -91,13 +94,14 @@ export function init(ctx: ModuleContext, deps: NotesDeps): ModuleHandle<NoteServ
   ];
   return {
     service: notes,
-    dispose: () => {
-      clearInterval(pruneTimer);
-      watcher.dispose();
-      for (const off of unsubscribers) off();
-      removalOff();
-      access.dispose();
-      notes.dispose();
-    },
+    dispose: () => disposeAll([
+      { dispose: () => notes.dispose() },
+      { name: 'note writes', timeoutMs: 3_000, dispose: () => notes.drain() },
+      { dispose: () => access.dispose() },
+      { dispose: removalOff },
+      ...[...unsubscribers].reverse().map(dispose => ({ dispose })),
+      { dispose: () => watcher.dispose() },
+      { dispose: () => clearInterval(pruneTimer) },
+    ]),
   };
 }

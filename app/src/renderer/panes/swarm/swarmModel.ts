@@ -55,6 +55,7 @@ const END_REASON_TEXT: Readonly<Record<EndReason, string>> = {
   'error-result': 'the agent ended with an error',
   exit: 'the process exited without a result',
   spawn: 'the process did not start',
+  folder: 'the folder of the swarm is gone or too deep in the tree for a session; choose a place closer to the top level and start the swarm again',
   'mode-mismatch': 'the process reported a looser permission mode than asked',
   'agent-budget': 'the agent spent its budget',
   turns: 'the agent reached its turn limit',

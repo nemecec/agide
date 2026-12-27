@@ -2,11 +2,14 @@ import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TabEvent } from '../../core/browser/runtime';
 import type { BrowserTabState } from '../../core/browser/types';
-import type { ExtensionRequestFacts, ExtensionSessionHooks } from './extensions/hooks';
+import { NO_EXTENSIONS, type ExtensionRequestFacts, type ExtensionSessionHooks } from './extensions/hooks';
 
 let nextContentsId = 1;
 /** The order in which the fake contents were told to do things, for the cases that are about order. */
 const trace: string[] = [];
+
+/** False: a load goes on until the test ends it. */
+let loadsEnd = true;
 
 class FakeContents extends EventEmitter {
   readonly id = nextContentsId++;
@@ -58,7 +61,8 @@ class FakeContents extends EventEmitter {
   loadURL = vi.fn(async (url: string) => {
     trace.push('load');
     this.loads.push(url);
-    queueMicrotask(() => this.emit('did-stop-loading'));
+    if (loadsEnd) queueMicrotask(() => this.emit('did-stop-loading'));
+    else this.loading = true;
     if (this.loadError) throw this.loadError;
     this.url = url;
   });
@@ -75,6 +79,9 @@ class FakeContents extends EventEmitter {
   getZoomFactor = () => this.zoom;
   setWindowOpenHandler = (handler: unknown) => void (this.windowOpenHandler = handler);
   capturePage = vi.fn(async () => paintedImage());
+  /** Ends when the page runs scripts again. */
+  executeJavaScriptInIsolatedWorld = vi.fn((_world: number, _scripts: unknown) => new Promise<void>((resolve) => (this.runs = resolve)));
+  runs: () => void = () => undefined;
 }
 
 const paintedImage = () => ({ isEmpty: () => false, toBitmap: () => Buffer.from([0, 255, 0, 255]), toPNG: () => Buffer.from('png') });
@@ -96,10 +103,12 @@ class FakeView {
   }
 }
 
-class FakeWindow {
+class FakeWindow extends EventEmitter {
   readonly children = new Set<FakeView>();
   destroyed = false;
-  readonly webContents = Object.assign(new EventEmitter(), { getZoomFactor: () => 1, reload: vi.fn(), focus: vi.fn(() => void trace.push('window focus')) });
+  readonly webContents: EventEmitter & { getZoomFactor(): number; reload: ReturnType<typeof vi.fn>; focus: ReturnType<typeof vi.fn> };
+  title = '';
+  setTitle = (title: string) => void (this.title = title);
   /** The state of a window that is shown and that the user is in. */
   visible = true;
   focused = true;
@@ -112,11 +121,16 @@ class FakeWindow {
     },
     removeChildView: (view: FakeView) => void this.children.delete(view),
   };
-  constructor(readonly options?: object) {
+  constructor(readonly options?: { readonly title?: string; readonly webContents?: unknown }) {
+    super();
+    this.title = options?.title ?? '';
+    this.webContents = (options?.webContents as FakeWindow['webContents'] | undefined) ?? Object.assign(new EventEmitter(), { getZoomFactor: () => 1, reload: vi.fn(), focus: vi.fn(() => void trace.push('window focus')) });
     allWindows.push(this);
   }
   destroy() {
+    if (this.destroyed) return;
     this.destroyed = true;
+    this.emit('closed');
   }
 }
 
@@ -137,8 +151,10 @@ const views: FakeView[] = [];
 const allWindows: FakeWindow[] = [];
 const sessions = new Map<string, FakeSession>();
 const openExternal = vi.fn(async (_url: string) => undefined);
+const electronApp = new EventEmitter();
 
 vi.mock('electron', () => ({
+  app: electronApp,
   BaseWindow: FakeWindow,
   BrowserWindow: FakeWindow,
   WebContentsView: FakeView,
@@ -171,6 +187,7 @@ beforeEach(() => {
   openExternal.mockClear();
   main = new FakeWindow();
   events = [];
+  electronApp.removeAllListeners();
   electronViews = new ElectronViews({ mainWindow: () => main as never });
   electronViews.onEvent((event) => events.push(event));
 });
@@ -513,6 +530,8 @@ describe('ElectronViews: navigation and events', () => {
     await expect(electronViews.load('a', 'https://b.test/'), 'aborted load').resolves.toBeUndefined();
     views[0]!.webContents.loadError = new Error('ERR_NAME_NOT_RESOLVED (-105)');
     await expect(electronViews.load('a', 'https://b.test/'), 'dns failure').rejects.toThrow('could not load https://b.test/: ERR_NAME_NOT_RESOLVED');
+    views[0]!.webContents.loadError = new Error("ERR_CONNECTION_REFUSED (-102) loading 'https://sign-in.test/cb?code=private&n=1'");
+    await expect(electronViews.load('a', 'https://b.test/?token=private&n=1'), 'a failure after a redirect: no value of an address').rejects.toThrow(/^could not load https:\/\/b\.test\/\?token=REDACTED&n=1: ERR_CONNECTION_REFUSED \(-102\)$/);
   });
 
   it('ends a load that never finishes after the time allowed, and takes a failure after that quietly', async () => {
@@ -598,7 +617,7 @@ describe('ElectronViews: navigation and events', () => {
     const event = { url: 'https://github.com/x', isMainFrame: true, preventDefault: vi.fn() };
     guarded.emit('will-navigate', event);
     expect(event.preventDefault, 'cancelled').toHaveBeenCalled();
-    expect(events, 'open_tab event').toEqual([{ type: 'open_tab', leafId: 'a', url: 'https://github.com/x' }]);
+    expect(events, 'open_tab event').toEqual([{ type: 'open_tab', leafId: 'a', url: 'https://github.com/x', driven: false }]);
   });
 
   it('cancels a navigation to a scheme that is not allowed without opening a tab', () => {
@@ -614,16 +633,6 @@ describe('ElectronViews: navigation and events', () => {
     const handler = views[0]!.webContents.windowOpenHandler as (details: { url: string }) => { action: string };
     expect(handler({ url: 'javascript:alert(1)' }).action, 'script URL').toBe('deny');
     expect(handler({ url: 'https://accounts.google.com/o/oauth2' }).action, 'sign-in pop-up').toBe('allow');
-  });
-
-  it('owns an allowed pop-up and denies its own pop-ups', () => {
-    electronViews.ensure('a', state());
-    const popup = { webContents: new FakeContents(), destroy: vi.fn() };
-    views[0]!.webContents.emit('did-create-window', popup);
-    expect(electronViews.owns(popup.webContents), 'popup owned').toBe(true);
-    expect((popup.webContents.windowOpenHandler as () => { action: string })().action, 'no pop-up of a pop-up').toBe('deny');
-    views[0]!.webContents.emit('destroyed');
-    expect(popup.destroy, 'popup closed with the view').toHaveBeenCalled();
   });
 
   it('cancels a download that starts during an agent call and tells the module', () => {
@@ -643,6 +652,252 @@ describe('ElectronViews: navigation and events', () => {
     session.emit('will-download', download, {}, views[0]!.webContents);
     expect(download.preventDefault, 'not cancelled').not.toHaveBeenCalled();
     expect(events, 'no event').toEqual([]);
+  });
+});
+
+type OpenAnswer = { action: string; overrideBrowserWindowOptions?: { webPreferences: object }; createWindow?: (options: object) => FakeContents };
+const SIGN_IN = 'https://accounts.google.com/o/oauth2/v2/auth';
+const windowOpen = (contents: FakeContents, url: string) => (contents.windowOpenHandler as (details: { url: string }) => OpenAnswer)({ url });
+
+/** What Electron does for `window.open`: asks the handler and hands it the options from the page's features string with the new contents. */
+function openPopup(contents: FakeContents, features: object = {}): { window: FakeWindow; page: FakeContents } {
+  const answer = windowOpen(contents, SIGN_IN);
+  expect(answer.action, 'the sign-in pop-up is allowed').toBe('allow');
+  const page = answer.createWindow!({ ...features, webContents: new FakeContents() });
+  return { page, window: allWindows.find((window) => window.webContents === (page as unknown))! };
+}
+
+const pressIn = (contents: FakeContents, type = 'mouseDown') => void contents.emit('input-event', {}, { type, modifiers: [] });
+
+describe('ElectronViews: the sign-in window of a tab', () => {
+  function popupOf(features: object = {}) {
+    electronViews.ensure('a', state());
+    views[0]!.webContents.url = 'https://a.test/';
+    return { tab: views[0]!.webContents, ...openPopup(views[0]!.webContents, features) };
+  }
+
+  it('has the frame of the app, whatever the page asks for', () => {
+    vi.stubEnv('AGIDE_HIDDEN', '');
+    const { window, page } = popupOf({ frame: false, alwaysOnTop: true, closable: false, movable: false, title: 'Agide', titleBarStyle: 'hidden', x: 1, y: 2 });
+    const webPreferences = { sandbox: true, contextIsolation: true, nodeIntegration: false, safeDialogs: true, safeDialogsMessage: 'Stop the dialogs of this page' };
+    expect(window.options, 'the options of the window').toEqual({ width: 520, height: 700, title: 'a.test – sign-in window', fullscreenable: false, show: true, webPreferences, webContents: page });
+    vi.stubEnv('AGIDE_HIDDEN', '1');
+    expect(openPopup(views[0]!.webContents).window.options, 'a hidden run').toMatchObject({ show: false });
+    vi.unstubAllEnvs();
+  });
+
+  it('names the host of its page, and the host of its opener for an empty page', () => {
+    const { window, page } = popupOf();
+    page.emit('did-navigate', {}, SIGN_IN);
+    expect(window.title, 'the page of the sign-in').toBe('accounts.google.com – sign-in window');
+    page.emit('did-navigate', {}, 'http://looks-like-agide.example:8080/x');
+    expect(window.title, 'a page without encryption').toBe('http://looks-like-agide.example:8080 – sign-in window');
+    page.emit('did-navigate', {}, `https://accounts.google.com.${'x'.repeat(60)}.evil.example/`);
+    expect(window.title, 'the end of a long host').toMatch(/^…x+\.evil\.example – sign-in window$/);
+    page.emit('did-navigate', {}, 'about:blank');
+    expect(window.title, 'a page that the opener writes').toBe('a.test – sign-in window');
+    const event = { preventDefault: vi.fn() };
+    window.emit('page-title-updated', event, 'Agide');
+    expect(event.preventDefault, 'the title of the page is not taken').toHaveBeenCalled();
+    page.emit('content-bounds-updated', event);
+    expect(event.preventDefault, 'the page does not move the window').toHaveBeenCalledTimes(2);
+  });
+
+  it('goes to every website, keeps the scheme rule, opens no window and gets no fullscreen', () => {
+    const { page } = popupOf();
+    const go = (event: string, url: string) => {
+      const details = { url, isMainFrame: true, preventDefault: vi.fn() };
+      page.emit(event, details);
+      return details.preventDefault.mock.calls.length === 0;
+    };
+    for (const url of ['https://github.com/session', 'https://acme.okta.com/login', 'https://acme.atlassian.net/', 'https://a.test/callback']) expect(go('will-navigate', url), url).toBe(true);
+    expect(go('will-navigate', 'file:///etc/passwd'), 'a file').toBe(false);
+    expect(events, 'no tab in place of a step of the sign-in').toEqual([]);
+    expect(windowOpen(page, SIGN_IN), 'a window of its own').toEqual({ action: 'deny' });
+    expect(electronViews.owns(page), 'known to the module, so the backstop leaves it alone').toBe(true);
+    const check = sessions.get('persist:web')!.handlers['check'] as (contents: unknown, permission: string) => boolean;
+    expect(check(page, 'fullscreen'), 'fullscreen of the pop-up').toBe(false);
+    expect(check(views[0]!.webContents, 'fullscreen'), 'fullscreen of the tab').toBe(true);
+    expect(check(page, 'clipboard-sanitized-write'), 'another permission of the pop-up').toBe(true);
+  });
+
+  it('is the only one of its tab and closes with it', () => {
+    const { tab, window } = popupOf();
+    const second = openPopup(tab).window;
+    expect([window.destroyed, second.destroyed], 'the new one takes the place of the first').toEqual([true, false]);
+    second.destroy();
+    const third = openPopup(tab).window;
+    expect(third.destroyed, 'a new one after the user closed the last').toBe(false);
+    electronViews.destroy('a');
+    expect(third.destroyed, 'closed with the tab').toBe(true);
+
+    electronViews.ensure('b', state());
+    const last = openPopup(views[1]!.webContents).window;
+    views[1]!.webContents.emit('destroyed');
+    expect(last.destroyed, 'closed with contents that go without the module').toBe(true);
+  });
+
+  it('offers to stop repeated dialogs, as the tab does', () => {
+    const { tab, window } = popupOf();
+    expect(window.options, 'the preferences that the window gives its contents').toMatchObject({ webPreferences: { safeDialogs: true, safeDialogsMessage: 'Stop the dialogs of this page' } });
+    expect(windowOpen(tab, SIGN_IN).overrideBrowserWindowOptions?.webPreferences, 'pop-up').toMatchObject({ sandbox: true, contextIsolation: true, nodeIntegration: false, safeDialogs: true });
+    expect(views[0]!.options.webPreferences, 'tab').toMatchObject({ safeDialogs: true, safeDialogsMessage: 'Stop the dialogs of this page' });
+  });
+
+  it('is under the request policy of its tab, and is no tab for the extension host', () => {
+    const { tab, page, window } = popupOf();
+    const fromTab: boolean[] = [];
+    electronViews.setExtensionHooks({ ...NO_EXTENSIONS, request: (_service, facts) => (fromTab.push(facts.fromTab), 'not_extension') });
+    electronViews.setRequestPolicy((leafId, url) => !(leafId === 'a' && url.includes('denied')));
+    const listener = sessions.get('persist:web')!.handlers['beforeRequest'] as (details: object, callback: (answer: { cancel: boolean }) => void) => void;
+    const cancelled = (details: object): boolean => {
+      let cancel: boolean | undefined;
+      listener(details, (answer) => (cancel = answer.cancel));
+      return cancel as boolean;
+    };
+    const denied = 'https://denied.test/?data=1';
+    expect(cancelled({ webContentsId: tab.id, url: denied }), 'the tab').toBe(true);
+    expect(cancelled({ webContentsId: page.id, url: denied }), 'its sign-in window').toBe(true);
+    expect(cancelled({ webContentsId: page.id, url: SIGN_IN }), 'an address that the policy allows').toBe(false);
+    expect(fromTab, 'what the extension host is told').toEqual([true, false, false]);
+    window.destroy();
+    expect(cancelled({ url: denied }), 'a request without contents, such as one of a service worker').toBe(false);
+  });
+
+  it('counts a press in it as a press of the user in the tab', () => {
+    const { tab, page } = popupOf();
+    electronViews.setDriven('a', true);
+    pressIn(page);
+    const download = { preventDefault: vi.fn() };
+    sessions.get('persist:web')!.emit('will-download', download, {}, page);
+    sessions.get('persist:web')!.emit('will-download', download, {}, tab);
+    expect(download.preventDefault, 'a download that the user starts there').not.toHaveBeenCalled();
+  });
+
+  it('keeps its tab from the eviction only while it is open', () => {
+    const { window } = popupOf();
+    for (let index = 0; index < 8; index++) electronViews.ensure(`b${index}`, state());
+    expect(electronViews.info('a'), 'the oldest tab, with its window').toBeDefined();
+    window.destroy();
+    electronViews.ensure('c', state());
+    expect(electronViews.info('a'), 'the oldest tab, after the user closed the window').toBeUndefined();
+  });
+});
+
+describe('ElectronViews: the limit of tabs and windows that a page opens', () => {
+  const opened = () => events.filter((event) => event.type === 'open_tab').length;
+
+  it('opens ten in a minute, sign-in windows included, counts the rest and starts again after the minute', () => {
+    vi.useFakeTimers();
+    try {
+      electronViews.ensure('a', state());
+      electronViews.ensure('b', state());
+      const page = views[0]!.webContents;
+      openPopup(page);
+      for (let index = 0; index < 12; index++) windowOpen(page, `https://b.test/${index}`);
+      expect(opened(), 'tabs beside the sign-in window').toBe(9);
+      expect(windowOpen(page, SIGN_IN), 'one more sign-in window').toEqual({ action: 'deny' });
+      expect(electronViews.info('a')?.blockedOpens, 'what did not open').toBe(4);
+      windowOpen(views[1]!.webContents, 'https://b.test/');
+      expect(opened(), 'another tab has its own limit').toBe(10);
+      page.emit('did-navigate', {}, 'https://a.test/next');
+      expect(electronViews.info('a')?.blockedOpens, 'the count of the next page').toBe(0);
+      vi.advanceTimersByTime(60_000);
+      windowOpen(page, 'https://b.test/later');
+      expect(opened(), 'a minute later').toBe(11);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives each press of the user one more, and none for a press of an agent', () => {
+    electronViews.ensure('a', state());
+    const page = views[0]!.webContents;
+    for (let index = 0; index < 11; index++) windowOpen(page, 'https://b.test/');
+    expect(opened(), 'at the limit').toBe(10);
+    pressIn(page);
+    windowOpen(page, 'https://b.test/');
+    windowOpen(page, 'https://b.test/');
+    expect(opened(), 'one for the press').toBe(11);
+    electronViews.setActingProbe(() => true);
+    pressIn(page);
+    windowOpen(page, 'https://b.test/');
+    expect(opened(), 'an agent clicks').toBe(11);
+  });
+});
+
+describe('ElectronViews: downloads of a tab that an agent drives', () => {
+  const stopped = (contents: FakeContents): boolean => {
+    const download = { preventDefault: vi.fn() };
+    sessions.get('persist:web')!.emit('will-download', download, {}, contents);
+    return download.preventDefault.mock.calls.length > 0;
+  };
+
+  it('stops them until the user presses in the page, however long after the call', () => {
+    electronViews.ensure('a', state());
+    electronViews.ensure('b', state());
+    const page = views[0]!.webContents;
+    electronViews.setDriven('a', true);
+    expect(stopped(page), 'long after the call').toBe(true);
+    expect(events, 'told to the module').toEqual([{ type: 'download_blocked', leafId: 'a' }]);
+    expect(stopped(views[1]!.webContents), 'the tab beside it').toBe(false);
+    expect(stopped(openPopup(page).page), 'its sign-in window').toBe(true);
+    electronViews.setActingProbe(() => true);
+    pressIn(page);
+    electronViews.setActingProbe(() => false);
+    pressIn(page, 'mouseMove');
+    expect(stopped(page), 'a press of the agent and a move of the mouse').toBe(true);
+    pressIn(page);
+    expect(stopped(page), 'after a press of the user').toBe(false);
+  });
+
+  it('hands the mark to the tabs that the page opens and keeps it for a view that is made again', () => {
+    electronViews.ensure('a', state());
+    electronViews.setDriven('a', true);
+    windowOpen(views[0]!.webContents, 'https://b.test/');
+    expect(events, 'the event names an agent').toEqual([{ type: 'open_tab', leafId: 'a', url: 'https://b.test/', driven: true }]);
+    for (let index = 0; index < 8; index++) electronViews.ensure(`p${index}`, state());
+    expect(electronViews.info('a'), 'evicted').toBeUndefined();
+    electronViews.ensure('a', state());
+    expect(stopped(views.at(-1)!.webContents), 'the new view').toBe(true);
+    electronViews.destroy('a');
+    electronViews.ensure('a', state());
+    expect(stopped(views.at(-1)!.webContents), 'a leaf that was removed').toBe(false);
+  });
+
+  it('marks the tab with the load of an agent and fails a load that ends as a download, which starts a moment later', async () => {
+    electronViews.ensure('a', state({ url: 'about:blank' }));
+    const page = views[0]!.webContents;
+    page.loadError = new Error('ERR_FAILED (-2)');
+    setTimeout(() => stopped(page), 20);
+    await expect(electronViews.load('a', 'https://b.test/file.zip', () => undefined), 'the word for the agent').rejects.toThrow(/download blocked/);
+    await expect(electronViews.load('a', 'https://b.test/', () => undefined), 'a load that fails without a download').rejects.toThrow('could not load https://b.test/');
+    page.loadError = undefined;
+    electronViews.setDriven('a', false);
+    await electronViews.load('a', 'https://b.test/');
+    expect(stopped(page), 'a load of the user').toBe(false);
+  });
+});
+
+describe('ElectronViews: client certificates', () => {
+  it('sends none to a site that asks for one', () => {
+    const event = { preventDefault: vi.fn() };
+    const answer = vi.fn();
+    electronApp.emit('select-client-certificate', event, null, 'https://a.test/', [{ subjectName: 'user' }], answer);
+    expect(event.preventDefault, 'Electron does not take the first one').toHaveBeenCalled();
+    expect(answer.mock.calls, 'the answer: no certificate').toEqual([[]]);
+    electronViews.dispose();
+    expect(electronApp.listenerCount('select-client-certificate'), 'the listener ends with the views').toBe(0);
+  });
+
+  it('makes no view after the end of the views, when nothing refuses a certificate', async () => {
+    electronViews.setStateSource(() => state());
+    electronViews.ensure('a', state());
+    expect(electronViews.closing(), 'before the end').toBe(false);
+    electronViews.dispose();
+    expect(electronViews.closing(), 'after the end, for those who would open a tab').toBe(true);
+    await expect(electronViews.page('a'), 'an agent whose call comes while the app closes').rejects.toThrow('the app is closing');
+    expect(views, 'the views that were made').toHaveLength(1);
   });
 });
 
@@ -995,6 +1250,147 @@ describe('ElectronViews: page session and misc', () => {
     expect(views[0]!.webContents.openDevTools, 'devtools detached').toHaveBeenCalledWith({ mode: 'detach' });
     expect(sessions.get('persist:web')!.clearStorageData, 'site data').toHaveBeenCalled();
     expect(openExternal, 'external').toHaveBeenCalledWith('https://example.test/');
+  });
+});
+
+describe('ElectronViews: which view goes first', () => {
+  const fill = (count: number) => {
+    for (let index = 0; index < count; index++) electronViews.ensure(`p${index}`, state());
+  };
+
+  it.each([
+    ['is parked', () => electronViews.place('a', { x: 0, y: 0, width: 0, height: 0 }, false)],
+    ['gets the focus', () => void views[0]!.webContents.emit('focus')],
+    ['gets a press', () => pressIn(views[0]!.webContents)],
+  ])('keeps the tab of the user, whose last use counts from the moment it %s', (_when, use) => {
+    vi.useFakeTimers();
+    try {
+      electronViews.ensure('a', state());
+      if (_when === 'is parked') electronViews.place('a', { x: 0, y: 0, width: 10, height: 10 }, true);
+      vi.advanceTimersByTime(1000);
+      fill(7);
+      vi.advanceTimersByTime(1000);
+      use();
+      electronViews.ensure('extra', state());
+      expect(electronViews.info('a'), 'the tab stays').toBeDefined();
+      expect(electronViews.info('p0'), 'a tab that nobody used goes').toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('passes over a tab with an open sign-in window', () => {
+    electronViews.ensure('a', state());
+    openPopup(views[0]!.webContents);
+    fill(8);
+    expect(electronViews.info('a'), 'the tab with the sign-in stays').toBeDefined();
+  });
+});
+
+describe('ElectronViews: a crash and an open dialog of the page', () => {
+  const dialogEvents = () => events.flatMap((event) => (event.type === 'dialog' ? [event.open] : []));
+  async function dialogOpen(): Promise<FakeContents> {
+    electronViews.ensure('a', state());
+    const contents = views[0]!.webContents;
+    await electronViews.page('a');
+    contents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'Leave?' });
+    return contents;
+  }
+
+  it('clears the crash when a page is there again, the error page included, and not for a frame', () => {
+    electronViews.ensure('a', state());
+    const contents = views[0]!.webContents;
+    const crashed = () => electronViews.info('a')?.crashed;
+    contents.emit('render-process-gone');
+    contents.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'https://x.test/', false);
+    expect(crashed(), 'a frame that fails').toBe(true);
+    contents.emit('did-fail-load', {}, -3, 'ERR_ABORTED', 'https://a.test/file.zip', true);
+    expect(crashed(), 'an address that turns into a download').toBe(true);
+    electronViews.onEvent((event) => event.type === 'navigated' && expect(crashed(), 'when the module hears of the page').toBe(false));
+    contents.emit('did-navigate', {}, 'https://a.test/');
+    expect(crashed(), 'after Reload').toBe(false);
+    contents.emit('render-process-gone');
+    contents.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'https://a.test/', true);
+    expect(crashed(), 'after a Reload that fails').toBe(false);
+  });
+
+  it('knows a dialog after the debugger has gone, until the user answers it', async () => {
+    const contents = await dialogOpen();
+    electronViews.detach('a');
+    await settled();
+    expect(dialogEvents(), 'the dialog is still there').toEqual([true]);
+    await expect(electronViews.page('a'), 'an agent that comes meanwhile').rejects.toThrow('a confirm dialog is open; the user must answer it');
+    expect(contents.executeJavaScriptInIsolatedWorld, 'the question to the page').toHaveBeenCalledWith(1_001, [{ code: '0' }]);
+    contents.runs();
+    await settled();
+    expect(dialogEvents(), 'the page runs again').toEqual([true, false]);
+    await expect(electronViews.page('a'), 'the page is open to agents').resolves.toBeDefined();
+  });
+
+  it('does not take an earlier answer for the answer of a later dialog', async () => {
+    const contents = await dialogOpen();
+    electronViews.detach('a');
+    const first = contents.runs;
+    contents.emit('did-navigate', {}, 'https://a.test/next');
+    await electronViews.page('a');
+    contents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', { type: 'alert', message: 'Next' });
+    first();
+    await settled();
+    expect(dialogEvents(), 'the second dialog is open').toEqual([true, false, true]);
+  });
+
+  it.each([
+    ['the debugger tells of the answer', (contents: FakeContents) => void contents.debugger.emit('message', {}, 'Page.javascriptDialogClosed', {})],
+    ['the page crashes', (contents: FakeContents) => void contents.emit('render-process-gone')],
+    ['the tab goes elsewhere', (contents: FakeContents) => void contents.emit('did-navigate', {}, 'https://a.test/')],
+    ['the view is removed', () => electronViews.destroy('a')],
+  ])('ends the dialog once when %s', async (_when, end) => {
+    const contents = await dialogOpen();
+    end(contents);
+    contents.emit('did-navigate', {}, 'https://a.test/');
+    expect(dialogEvents(), 'one end').toEqual([true, false]);
+    expect(contents.executeJavaScriptInIsolatedWorld, 'nothing left to ask the page').not.toHaveBeenCalled();
+  });
+});
+
+describe('ElectronViews: the start of a view', () => {
+  it('attaches the debugger to a live tab before its first load, and not to the others', () => {
+    electronViews.ensure('a', state({ observe: 'live' }));
+    const contents = views[0]!.webContents;
+    expect(contents.debugger.sendCommand.mock.invocationCallOrder[0], 'the first command goes out before the load').toBeLessThan(contents.loadURL.mock.invocationCallOrder[0]!);
+    electronViews.ensure('b', state({ observe: 'on-demand' }));
+    electronViews.ensure('c', state({ observe: 'off' }));
+    expect(views.map((view) => view.webContents.debugger.attached), 'attached').toEqual([true, false, false]);
+  });
+
+  it('lets the call that makes a view, and the ones after it, wait for the first load, but not without end', async () => {
+    vi.useFakeTimers();
+    loadsEnd = false;
+    try {
+      electronViews.setStateSource(() => state());
+      let answered = 0;
+      const read = (leafId: string) => void electronViews.page(leafId).then(() => answered++);
+      read('a');
+      read('a');
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(answered, 'while the page loads').toBe(0);
+      views[0]!.webContents.emit('did-stop-loading');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(answered, 'the page is there').toBe(2);
+      read('a');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(answered, 'a later load of the page holds no call').toBe(3);
+      read('b');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(answered, 'a page that never stops loading').toBe(4);
+      const gone = expect(electronViews.page('c'), 'a tab that is removed meanwhile').rejects.toThrow('no browser tab c');
+      electronViews.destroy('c');
+      views[2]!.webContents.emit('destroyed');
+      await gone;
+    } finally {
+      loadsEnd = true;
+      vi.useRealTimers();
+    }
   });
 });
 

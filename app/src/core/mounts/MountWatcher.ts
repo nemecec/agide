@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises';
 import { watch as nodeWatch } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import type { Unsubscribe } from '../events/EventBus';
@@ -39,6 +40,7 @@ export interface WatchedMounts {
 }
 
 export interface MountWatcherOptions {
+  readonly fileStat?: (path: string) => Promise<{ size: number; mtimeMs: number; ino: number }>;
   readonly mounts: WatchedMounts;
   /** Lists the directories again; the same file system the service lists through. */
   readonly fs: Pick<MountFs, 'list'>;
@@ -102,6 +104,7 @@ const sameEntry = (a: MountEntry, b: MountEntry): boolean =>
  * what the watch lost is found. The tier is the service's: the watcher follows its `mount.tier_changed` events.
  */
 export class MountWatcher {
+  private readonly fileStamps = new Map<string, string>();
   private readonly watched = new Map<string, Watched>();
   /** The chains of the mounts that left the map; `stop` waits for them. */
   private readonly leaving = new Set<Promise<void>>();
@@ -174,6 +177,7 @@ export class MountWatcher {
     this.clearSchedule(watched);
     this.options.cache.clear(id);
     this.watched.delete(id);
+    this.fileStamps.delete(id);
     const chain = watched.chain;
     this.leaving.add(chain);
     void chain.then(() => this.leaving.delete(chain));
@@ -321,7 +325,17 @@ export class MountWatcher {
   private async relist(watched: Watched, directories: readonly MountPath[], count: boolean): Promise<void> {
     const { mounts, fs, cache } = this.options;
     let mount = mounts.get(watched.id);
-    if (mount === undefined || mount.state !== 'ok' || mount.kind !== 'directory') return;
+    if (mount?.kind === 'file') {
+      mount = await mounts.checkRoot(watched.id);
+      if (mount.state !== 'ok') { this.fileStamps.delete(watched.id); return; }
+      const info = await (this.options.fileStat ?? stat)(mount.realPath);
+      const stamp = `${info.size}:${info.mtimeMs}:${info.ino}`;
+      const previous = this.fileStamps.get(watched.id);
+      this.fileStamps.set(watched.id, stamp);
+      if (previous !== undefined && previous !== stamp) mounts.announce({ type: 'mount.file_changed', mountId: watched.id, path: '' });
+      return;
+    }
+    if (mount === undefined || mount.state !== 'ok') return;
     const changed: MountPath[] = [];
     const files: MountPath[] = [];
     let delta = 0;

@@ -55,6 +55,8 @@ export function useMountFile(mountId: string, path: string, writable: boolean, n
 
   useEffect(() => {
     let live = true;
+    let running = true;
+    let waiting = false;
     void readNewest().then((result) => {
       if (!live) return;
       const kept = unsaved.of(keyOf(mountId, path));
@@ -67,18 +69,28 @@ export function useMountFile(mountId: string, path: string, writable: boolean, n
         setRefusal({ reason: result.reason, message: result.message });
         dispatch({ type: 'failed', message: result.message });
       }
+    }).finally(() => {
+      running = false;
+      if (waiting && live) { waiting = false; refresh(); }
     });
-    let chain: Promise<void> = Promise.resolve();
-    const off = api().subscribe((event) => {
-      if (event.type !== 'mount.file_changed' || event.mountId !== mountId || event.path !== path) return;
-      chain = chain.then(async () => {
-        const result = await readNewest();
+    const refresh = (): void => {
+      if (running) { waiting = true; return; }
+      running = true;
+      void readNewest().then(result => {
         if (live && result.ok) dispatch({ type: 'remote', text: result.value.text, version: result.value.sha256, by: 'disk' });
+      }).finally(() => {
+        running = false;
+        if (waiting && live) { waiting = false; refresh(); }
       });
+    };
+    const off = api().subscribe((event) => {
+      if ((event.type === 'mount.file_changed' || event.type === 'mount.entries_changed' || (event.type === 'mount.state_changed' && event.state === 'ok')) && event.mountId === mountId) refresh();
     });
+    window.addEventListener('focus', refresh);
     return () => {
       live = false;
       off();
+      window.removeEventListener('focus', refresh);
       // The buffer is stored on the way out.
       void save();
     };

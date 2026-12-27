@@ -2,6 +2,7 @@ import type { SessionId } from '../../session/types';
 import type { SwarmId } from '../../swarm/types';
 import { failureSetsSchema, testRunSummarySchema, type Baseline, type FailureSets, type TestFailure, type TestRunSummary } from '../reports/types';
 import type {
+  ReportOutcomeInput,
   ChangesetFile,
   ChangesetId,
   ChangesetRecord,
@@ -42,6 +43,10 @@ export class InMemoryChangesetStore implements ChangesetStore, TestRunStore {
   private readonly testRuns = new Map<string, { summary: TestRunSummary; failures: TestFailure[]; listPath: string | null; sets: FailureSets | null }>();
   private readonly baselines = new Map<string, Baseline>();
 
+  private readonly outcomes = new Map<string, Omit<ReportOutcomeInput, 'replies'>>();
+  putOutcome(scope: string, claim: Omit<ReportOutcomeInput, 'replies'>): void { this.outcomes.set(scope, structuredClone(claim)); }
+  outcome(scope: string): Omit<ReportOutcomeInput, 'replies'> | undefined { return structuredClone(this.outcomes.get(scope)); }
+
   putPolicy(snapshot: PolicySnapshot): void {
     if (!this.policies.has(snapshot.hash)) this.policies.set(snapshot.hash, structuredClone(snapshot));
   }
@@ -64,6 +69,7 @@ export class InMemoryChangesetStore implements ChangesetStore, TestRunStore {
     this.hunkRows.set(changeset.id, structuredClone([...hunks]).sort((a, b) => a.fileIdx - b.fileIdx || a.idx - b.idx));
     this.decisionRows.set(changeset.id, []);
     this.reasonRows.set(changeset.id, []);
+    if (changeset.claim?.source === 'report_outcome') this.outcomes.delete(`${changeset.swarmId}/${changeset.agent}`);
   }
 
   get(id: ChangesetId): ChangesetRecord | undefined {

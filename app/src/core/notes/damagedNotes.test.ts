@@ -70,7 +70,8 @@ describe('damaged note JSON', () => {
       const [here, gone, late] = [r.folder, inner, r.folder].map((folder, index) => r.service.create({ folderId: folder.id, title: `Note ${String(index)}`, body: `body ${String(index)}` }, { kind: 'ui' })) as [Note, Note, Note];
       r.service.removeLeaves([here.nodeId, late.nodeId, inner.id], r.caller);
       r.db.exec('PRAGMA ignore_check_constraints = ON');
-      r.db.prepare('UPDATE note_recovery SET ancestor_ids = ?').run(damage);
+      // Only a copy without the folders of its removal reads this column.
+      r.db.prepare('UPDATE note_recovery SET ancestor_ids = ?, removal_id = NULL').run(damage);
       const copies = r.service.recoverable();
       const copyOf = (note: Note) => copies.find((copy) => copy.noteId === note.id)!.id;
       expect(copies).toHaveLength(3);

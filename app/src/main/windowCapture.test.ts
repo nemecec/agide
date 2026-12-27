@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { overlayScript } from './browser/capture';
 import { maskedSlotsScript, maskScript } from './windowCapture';
@@ -61,6 +63,24 @@ describe('the scripts of the window capture, run against a document', () => {
   });
 });
 
+const APP_PAGE = pathToFileURL(join(import.meta.dirname, '../renderer/index.html')).href;
+
+/** A window of the app that shows no page of the app, such as a sign-in window; `touched` records what is done to its page. */
+function foreignWindow(url: string) {
+  const touched: string[] = [];
+  const webContents = {
+    getURL: () => url,
+    executeJavaScript: async () => void touched.push('script'),
+    capturePage: async () => {
+      touched.push('capture');
+      return { getSize: () => ({ width: 520, height: 668 }), toPNG: () => Buffer.from('foreign') };
+    },
+  };
+  return { touched, window: { isDestroyed: () => false, webContents } };
+}
+
+const electronWith = (windows: () => object[]) => () => ({ app: { isPackaged: true }, shell: {}, BrowserWindow: { getAllWindows: windows } });
+
 interface Scene {
   readonly maskAtCapture: string[][];
   readonly scopedAtCapture: string[][];
@@ -70,9 +90,10 @@ interface Scene {
 }
 
 /** Fake Electron whose window runs scripts in the jsdom document; every capture records which elements are marked. */
-function fakeElectron(onCapture: (attempt: number) => void = () => undefined): Scene {
+function fakeElectron(onCapture: (attempt: number) => void = () => undefined, newerWindows: readonly object[] = []): Scene {
   const scene: Scene = { maskAtCapture: [], scopedAtCapture: [], overlay: { applied: 0, removed: 0 }, drawnUnavailable: [] };
   const webContents = {
+    getURL: () => APP_PAGE,
     executeJavaScript: async (script: string) => {
       if (script === 'overlay-apply') {
         scene.overlay.applied++;
@@ -91,7 +112,7 @@ function fakeElectron(onCapture: (attempt: number) => void = () => undefined): S
       return { getSize: () => ({ width: 2, height: 2 }), toPNG: () => Buffer.from('png') };
     },
   };
-  vi.doMock('electron', () => ({ BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents }] } }));
+  vi.doMock('electron', electronWith(() => [...newerWindows, { isDestroyed: () => false, webContents }]));
   return scene;
 }
 
@@ -215,8 +236,27 @@ describe('captureAppWindow', () => {
     expect(scene.overlay.removed, 'failed captures remove their overlay').toBe(1);
   });
 
+  it('takes the app window when a sign-in window or an extension popup comes first in the list, and runs nothing in those', async () => {
+    const signIn = foreignWindow('https://accounts.google.com/signin');
+    const popup = foreignWindow('chrome-extension://abc/popup.html');
+    const scene = fakeElectron(undefined, [signIn.window, popup.window]);
+    const module = await load();
+    const shot = await module.captureAppWindow({ masked: () => ['tree'], inScope: () => true });
+    expect(shot, 'the pixels are those of the app window').toMatchObject({ data: Buffer.from('png').toString('base64'), width: 2 });
+    expect(scene.maskAtCapture, 'the app page was masked and captured').toEqual([['tab:tree', 'tree']]);
+    expect([signIn.touched, popup.touched], 'no script and no capture in the pages of the other windows').toEqual([[], []]);
+  });
+
+  it('fails when the only window is a sign-in window, and leaves its page alone', async () => {
+    const signIn = foreignWindow('https://accounts.google.com/signin');
+    vi.doMock('electron', electronWith(() => [signIn.window]));
+    const module = await load();
+    await expect(module.captureAppWindow({ masked: () => ['tree'] }), 'no app window').rejects.toThrow('no app window to capture');
+    expect(signIn.touched, 'no script and no capture in the sign-in page').toEqual([]);
+  });
+
   it('fails with a message when the app has no window', async () => {
-    vi.doMock('electron', () => ({ BrowserWindow: { getAllWindows: () => [] } }));
+    vi.doMock('electron', electronWith(() => []));
     const module = await load();
     await expect(module.captureAppWindow({ masked: () => [] }), 'no window').rejects.toThrow('no app window to capture');
   });

@@ -8,7 +8,8 @@ import { catalogueReason } from '../../core/review/fakes/fakes';
 import { captureFixture, policySnapshot } from '../../core/review/fakes/fixtures';
 import { repositoryAlertKey } from '../../core/review/manager/ReviewInbox';
 import { ReviewError, type CaptureResult, type CaptureService, type Reason } from '../../core/review/index';
-import { openStore, type Database } from '../../core/store/index';
+import { sqliteHarness } from '../../core/review/store/sqliteHarness';
+import type { Database } from '../../core/store/index';
 import { SwarmError } from '../../core/swarm/index';
 import { InMemoryTreeService } from '../../core/tree/InMemoryTreeService';
 import { init } from './review';
@@ -28,7 +29,7 @@ let compareRepo: ReturnType<typeof vi.fn<() => Promise<readonly Reason[]>>>;
 
 /** The review module on a store in memory, without the services that start processes. */
 beforeEach(() => {
-  db = openStore(':memory:');
+  ({ db } = sqliteHarness());
   const tree = new InMemoryTreeService();
   // Each change has a time of its own, since the newest item is the one that counts.
   let time = Date.now();

@@ -1,4 +1,4 @@
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname, join, relative } from 'node:path';
 import { ensureDir, sleepSync, writeFileAtomic } from './fsio';
@@ -48,7 +48,7 @@ export function ensureProfilesRoot(options: MigrationOptions): MigrationResult {
   const deadline = Date.now() + (options.waitMs ?? 30_000);
 
   for (;;) {
-    if (profilesExist(paths.profiles)) return { status: 'ready' };
+    if (profilesExist(paths.profiles) && !existsSync(join(paths.profiles, DEFAULT_PROFILE_ID, 'migration-sources.json'))) return { status: 'ready' };
     if (milestoneOneProcessRuns(options.root, pid, isAlive)) return { status: 'busy' };
     try {
       writeFileSync(paths.migrateLock, String(pid), { flag: 'wx', mode: 0o600 });
@@ -64,7 +64,17 @@ export function ensureProfilesRoot(options: MigrationOptions): MigrationResult {
       continue;
     }
     try {
+      for (const name of readdirSync(options.root)) {
+        if (/^profiles\.migrating(?:\.\d+)?$/.test(name)) rmSync(join(options.root, name), { recursive: true, force: true });
+      }
       if (!profilesExist(paths.profiles)) migrate(options);
+      const marker = join(paths.profiles, DEFAULT_PROFILE_ID, 'migration-sources.json');
+      if (existsSync(marker)) {
+        const sources: unknown = JSON.parse(readFileSync(marker, 'utf8'));
+        if (!Array.isArray(sources) || sources.some(name => ![...M1_FILES, ...M1_DIRECTORIES].includes(name))) throw new Error('invalid migration sources');
+        for (const name of sources) rmSync(join(options.root, name), { recursive: true, force: true });
+        unlinkSync(marker);
+      }
     } finally {
       removeQuietly(paths.migrateLock);
     }
@@ -128,6 +138,7 @@ function migrate(options: MigrationOptions): void {
   writeFileAtomic(join(dir, 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
   writeFileAtomic(join(dir, 'profile.json'), `${JSON.stringify(definition, null, 2)}\n`);
 
+  writeFileAtomic(join(dir, 'migration-sources.json'), JSON.stringify(copied.map(source => relative(options.root, source))));
   try {
     renameSync(staging, paths.profiles);
   } catch (error) {

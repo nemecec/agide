@@ -1,3 +1,4 @@
+import { every, guardedWork } from './safeTimer';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, unlinkSync, watch, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
@@ -39,6 +40,7 @@ export class FileProfileRegistry implements ProfileRegistry {
   private debounce: NodeJS.Timeout | undefined;
   private lastUpdate: { readonly unread?: number | undefined } | undefined;
   private lastEmitted = '';
+  private readonly checkSafely = guardedWork(() => this.check(), error => console.error('profile registry check', error));
 
   constructor(private readonly options: FileProfileRegistryOptions) {
     this.ownProfileId = options.profileId;
@@ -48,11 +50,11 @@ export class FileProfileRegistry implements ProfileRegistry {
     ensureDir(this.dir);
     this.watcher = watch(this.dir, () => this.scheduleCheck());
     this.watcher.on('error', () => undefined);
-    this.timers.push(setInterval(() => this.check(), options.pollMs ?? 5000));
+    this.timers.push(every(options.pollMs ?? 5000, () => this.check(), error => console.error('profile registry poll', error)));
     this.timers.push(
-      setInterval(() => {
+      every(options.heartbeatMs ?? 30_000, () => {
         if (this.lastUpdate) this.publish(this.lastUpdate);
-      }, options.heartbeatMs ?? 30_000),
+      }, error => console.error('profile registry heartbeat', error)),
     );
     for (const timer of this.timers) timer.unref();
   }
@@ -122,7 +124,7 @@ export class FileProfileRegistry implements ProfileRegistry {
 
   private scheduleCheck(): void {
     clearTimeout(this.debounce);
-    this.debounce = setTimeout(() => this.check(), DEBOUNCE_MS);
+    this.debounce = setTimeout(this.checkSafely, DEBOUNCE_MS);
     this.debounce.unref();
   }
 

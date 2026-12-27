@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InMemoryInboxService } from '../../inbox/InMemoryInboxService';
+import { InboxError } from '../../inbox/types';
 import { openStore, type Database } from '../../store/Store';
 import { InMemoryTreeService } from '../../tree/InMemoryTreeService';
 import { catalogueReason, FakeReviewBudget } from '../fakes/fakes';
@@ -786,4 +787,53 @@ describe('describeRepoChange', () => {
   it('says that the change could not be read when no reason names one', () => {
     expect(describeRepoChange([]), 'nothing to name').toBe('what changed could not be read');
   });
+});
+
+it('names processing failures separately from capture failures', () => {
+  const { inbox, reviewInbox } = setup();
+  reviewInbox.pipelineFailed('sw1', 'worker', 'check storage full');
+  expect(inbox.list({ kinds: ['failure'] }).map((item) => item.message), 'the alert identifies the failed stage').toEqual(['Review processing failed for worker: check storage full']);
+});
+
+it('posts failures of a removed folder at the top and continues with later swarms', () => {
+  const { tree, folder, inbox, reviewInbox, rig } = setup();
+  const second = tree.createFolder({ title: 'second', titleSource: 'user' });
+  rig.facts.addSwarm('sw2', { folderId: second.id });
+  tree.remove(folder.id);
+  reviewInbox.pipelineFailed('sw1', 'a', 'first');
+  reviewInbox.pipelineFailed('sw2', 'b', 'second');
+  reviewInbox.captureFailed('sw2', 'c', 'third');
+  reviewInbox.captureFailed('sw2', 'd', 'fourth');
+  expect(inbox.list({}).filter(item => item.origin === 'review:pipeline').map(item => [item.dedupeKey, item.folderId]).sort(), 'both processing failures reach their available destinations').toEqual([
+    ['review:pipeline:sw1:a', null], ['review:pipeline:sw2:b', second.id],
+  ]);
+});
+
+it('posts at the top whatever words the inbox refuses the folder with', () => {
+  const { inbox, reviewInbox } = setup();
+  const post = inbox.post.bind(inbox);
+  vi.spyOn(inbox, 'post').mockImplementation((input) => {
+    if (input.folderId !== null) throw new InboxError('invalid', 'the folder went away');
+    return post(input);
+  });
+  reviewInbox.captureFailed('sw1', 'a', 'first');
+  expect(inbox.list({}).map((item) => [item.dedupeKey, item.folderId]), 'the alert has its place').toEqual([['review:capture:sw1:a', null]]);
+});
+
+it('retries each pending processing failure independently', () => {
+  const { inbox, reviewInbox } = setup();
+  const post = inbox.post.bind(inbox);
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const spy = vi.spyOn(inbox, 'post').mockImplementation(input => {
+    if (input.dedupeKey === 'review:pipeline:sw1:a') throw new Error('one item refused');
+    return post(input);
+  });
+  try {
+    reviewInbox.pipelineFailed('sw1', 'a', 'first');
+    reviewInbox.pipelineFailed('sw1', 'b', 'second');
+    expect(inbox.list({}).map(item => item.dedupeKey), 'a refused item does not block the next item').toEqual(['review:pipeline:sw1:b']);
+    spy.mockRestore();
+    reviewInbox.captureFailed('sw1', 'c', 'third');
+    expect(inbox.list({}).filter(item => item.origin === 'review:pipeline'), 'the retained item is retried once').toHaveLength(2);
+  } finally { spy.mockRestore(); warn.mockRestore(); }
 });

@@ -56,8 +56,9 @@ export class SwarmStore {
     migrate(db, SWARM_MODULE, swarmMigrations);
   }
 
+  /** The folder of a swarm stays the one of its first row; when that folder is removed, the database clears the column. */
   saveSwarm(row: SwarmRow): void {
-    this.upsert('swarms', row, ['id']);
+    this.upsert('swarms', row, ['id'], ['folder_id']);
   }
 
   saveAgent(row: AgentRow): void {
@@ -84,9 +85,9 @@ export class SwarmStore {
     return rows.map((row) => row.repo_path);
   }
 
-  private upsert(table: string, row: object, keys: readonly string[]): void {
+  private upsert(table: string, row: object, keys: readonly string[], fixed: readonly string[] = []): void {
     const names = columns(row);
-    const updates = names.filter((name) => !keys.includes(name)).map((name) => `${name} = excluded.${name}`);
+    const updates = names.filter((name) => !keys.includes(name) && !fixed.includes(name)).map((name) => `${name} = excluded.${name}`);
     const sql = `INSERT INTO ${table} (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')}) ON CONFLICT(${keys.join(', ')}) DO UPDATE SET ${updates.join(', ')}`;
     this.db.prepare(sql).run(...(Object.values(row) as (string | number | null)[]));
   }

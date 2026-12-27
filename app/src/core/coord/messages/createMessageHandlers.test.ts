@@ -130,6 +130,13 @@ const nonceOf = (text: string): string => /<untrusted-data-([0-9a-f]+) /.exec(te
 /** The text outside the untrusted-data blocks of the nonce: what the app wrote. */
 const outside = (text: string, nonce: string): string => text.replace(new RegExp(`<untrusted-data-${nonce} [^\\n]*>\\n[\\s\\S]*?\\n</untrusted-data-${nonce}>`, 'g'), '<block>');
 
+it('message_read reports the unread remainder from the service', async () => {
+  await send('a', { session: 'b' });
+  await send('a', { session: 'b' });
+  const text = await readText('b', { limit: 1, waitSeconds: 0 });
+  expect(outside(text, nonceOf(text)), 'the handler includes the remaining count outside message blocks').toContain('1 unread message remains.');
+});
+
 describe('message_send', () => {
   it('answers each recipient in scope with its outcome, and a count of the agents out of scope', async () => {
     const result = valueOf<MessageSendResult>(await send('a', { swarm: 'sw' }));

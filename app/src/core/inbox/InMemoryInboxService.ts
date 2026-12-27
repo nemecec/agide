@@ -40,6 +40,7 @@ export class InMemoryInboxService implements InboxService {
   private readonly newId: () => string;
   private readonly onListenerError: (error: unknown) => void;
   private lastUnread = 0;
+  private heldEvents: InboxEvent[] | undefined;
   private readonly unsubscribeTree: Unsubscribe;
 
   constructor(
@@ -209,6 +210,27 @@ export class InMemoryInboxService implements InboxService {
     return () => this.listeners.delete(listener);
   }
 
+  atomically<T>(work: () => T): T {
+    if (this.heldEvents !== undefined) throw new Error('inbox transaction already active');
+    const items = new Map(this.items);
+    const unread = this.lastUnread;
+    const events: InboxEvent[] = [];
+    this.heldEvents = events;
+    let result: T;
+    try {
+      result = work();
+    } catch (error) {
+      this.items.clear();
+      for (const [id, item] of items) this.items.set(id, item);
+      this.lastUnread = unread;
+      throw error;
+    } finally {
+      this.heldEvents = undefined;
+    }
+    for (const event of events) this.emit(event);
+    return result;
+  }
+
   private inFolder(item: InboxItem, folderId: NodeId | null | undefined): boolean {
     if (folderId === undefined) return true;
     if (folderId === null) return item.folderId === null;
@@ -246,6 +268,10 @@ export class InMemoryInboxService implements InboxService {
   }
 
   private emit(event: InboxEvent): void {
+    if (this.heldEvents !== undefined) {
+      this.heldEvents.push(event);
+      return;
+    }
     for (const listener of this.listeners) {
       try {
         listener(event);

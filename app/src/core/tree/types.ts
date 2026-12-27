@@ -59,7 +59,7 @@ export interface MoveInput {
   index?: number;
 }
 
-export type TreeErrorCode = 'not_found' | 'cycle' | 'parent_not_folder' | 'invalid_title' | 'sealed';
+export type TreeErrorCode = 'not_found' | 'cycle' | 'parent_not_folder' | 'invalid_title' | 'sealed' | 'depth_limit';
 
 export class TreeError extends Error {
   constructor(

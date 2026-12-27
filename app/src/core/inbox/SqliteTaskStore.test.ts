@@ -332,3 +332,9 @@ it('refuses notes edited since the form opened even at the same timestamp', () =
   expect(() => store.updateTask(task.id, { notes: 'User draft', expectedNotes: 'Original' } as Parameters<typeof store.updateTask>[1]), 'the service protects newer notes').toThrow('notes changed');
   expect(store.getTask(task.id)?.notes, 'the agent text survives').toBe('Agent progress');
 });
+
+it.each(['update', 'move'])('preserves automatic rollback errors during task %s', (operation) => {
+  const task = store.createTask({ folderId: folderA, title: 'work' });
+  db.exec("CREATE TRIGGER fail_task BEFORE UPDATE ON tasks BEGIN SELECT RAISE(ROLLBACK, 'disk full'); END");
+  expect(() => operation === 'update' ? store.updateTask(task.id, { title: 'next' }) : store.moveTask(task.id, { folderId: folderB }), 'the storage error survives automatic rollback').toThrow('disk full');
+});

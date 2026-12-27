@@ -1,4 +1,5 @@
 import type { TitleSource } from '../../core/tree/types';
+import { checkPlacement } from '../../core/tree/limits';
 import * as fs from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -324,6 +325,7 @@ export async function init(
 
   async function createSessionWithLeaf(input: SessionWithLeafInput) {
     if (sealedFolderOf(tree, input.folderId) !== undefined) throw new TreeSealedError();
+    checkPlacement(id => tree.get(id), input.folderId);
     const cwd = input.cwd ?? defaultSessionCwd(input.folderId);
     // Every launch passes this rule again in the session service; here it comes before the default directory is made and before a row is adopted, which launches nothing.
     const refusal = sessionDirectoryRefusal(cwd, appRoot, () => providerOf().capabilities);

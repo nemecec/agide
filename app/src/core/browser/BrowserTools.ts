@@ -8,6 +8,7 @@ import { checkUrl, normalizeAddress } from './addressPolicy';
 import { BrowserCall } from './BrowserCall';
 import { gateFor, type CredentialFacts } from './extensions/credentialGate';
 import type { PageSession } from './PageSession';
+import { NotMasked } from './patternMatch';
 import { matchesBlocked, originOf, redactNetworkUrl, sanitizeTitle, type BlockedPattern } from './redaction';
 import { labelled } from './results';
 import { isChatService, serviceForHost } from './services';
@@ -70,6 +71,27 @@ type GateCall = Parameters<typeof gateFor>[0];
 
 /** Facts under which every gated kind of call is refused or asked: a call that passes them needs no facts. */
 const CLOSED_FACTS: CredentialFacts = { sensitiveValue: true, extensionFrames: 1 };
+
+/** How an agent asks for less text of a page, for each tool that gives some. */
+const LESS_TEXT: Partial<Record<BrowserToolName | 'surfaces_observe', string>> = {
+  read_page: 'ask for a smaller depth or for one ref_id',
+  find: 'use read_page with a smaller depth or with a ref_id',
+  get_page_text: 'use read_page with a smaller depth or with a ref_id',
+  surfaces_observe: 'use the browser tool read_page with a smaller depth or with a ref_id',
+  javascript_tool: 'let the script return less',
+  read_console_messages: 'ask for fewer messages with limit and without a pattern',
+};
+
+/** Runs a tool. When the text of the page cannot be masked, the agent reads what helps for this tool. */
+async function withHelp<T>(tool: BrowserToolName | 'surfaces_observe', work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (!(error instanceof NotMasked)) throw error;
+    const help = [error.tooMuch ? LESS_TEXT[tool] : undefined, tool === 'javascript_tool' ? 'the script has run already' : undefined];
+    throw new CommandError('failed', [error.message, ...help.filter((part) => part !== undefined)].join('; '));
+  }
+}
 
 /** How long the window capture waits for the facts of a loaded tab before it masks the tab; it fits the capture's own wait. */
 const CAPTURE_FACTS_MS = 500;
@@ -352,6 +374,7 @@ export class BrowserTools {
     this.assertStillOn(call, record, approvedOrigin);
     call.checks.set(`${record.leafId}:origin`, () => this.assertStillOn(call, record, approvedOrigin));
     call.acting.add(record.leafId);
+    this.deps.runtime.setDriven?.(record.leafId, true);
     call.running = true;
     if (call.caller.kind === 'mcp') {
       const sessions = this.sessionsActing.get(record.leafId) ?? new Set<string>();
@@ -373,7 +396,7 @@ export class BrowserTools {
 
   async call(tool: BrowserToolName, rawInput: unknown, caller: Caller, signal?: AbortSignal): Promise<ToolResult> {
     // The steps of a batch are its actions, so its answer names those that ran when it ends early.
-    return this.start(caller, signal, (call) => (tool === 'browser_batch' ? this.batch(BROWSER_TOOL_INPUTS.browser_batch.parse(rawInput), call) : call.step(() => this.dispatch(tool, rawInput, call))));
+    return this.start(caller, signal, (call) => (tool === 'browser_batch' ? this.batch(BROWSER_TOOL_INPUTS.browser_batch.parse(rawInput), call) : call.step(() => withHelp(tool, () => this.dispatch(tool, rawInput, call)))));
   }
 
   private async dispatch(tool: BrowserToolName, rawInput: unknown, call: BrowserCall): Promise<ToolResult> {
@@ -466,6 +489,7 @@ export class BrowserTools {
     if (input.url === 'back' || input.url === 'forward') {
       if (input.tabId === undefined) throw new CommandError('invalid_input', `${input.url} needs a tabId`);
       const record = this.authorize(call, input.tabId, 'navigate');
+      this.deps.runtime.setDriven?.(record.leafId, true);
       this.deps.runtime.history(record.leafId, input.url);
       this.log(call, record, 'navigate', 'ok');
       return `Went ${input.url} in tab ${input.tabId}`;
@@ -646,7 +670,7 @@ export class BrowserTools {
     const record = this.authorize(call, tabId, kind);
     await this.gate(call, record, gateAs, kind);
     const page = await this.page(call, record, kind);
-    const text = await page.maskSecrets(await page.pageText());
+    const text = await page.pageText();
     if (text.trim() === '' && this.deps.runtime.info(record.leafId)?.loading) throw new CommandError('failed', 'The page is loading. Try reading it again when the load finishes.');
     return this.deliver(call, record, kind, text, { maxChars: 50_000 });
   }
@@ -669,7 +693,7 @@ export class BrowserTools {
     const record = this.authorize(call, input.tabId, 'console');
     await this.gate(call, record, { tool: 'read_console_messages' }, 'console');
     const page = await this.page(call, record, 'console');
-    return this.deliver(call, record, 'console', await page.maskSecrets(page.readConsole(input)));
+    return page.readConsole(input, (answer) => this.deliver(call, record, 'console', answer));
   }
 
   private async network(input: z.output<typeof BROWSER_TOOL_INPUTS.read_network_requests>, call: BrowserCall): Promise<ToolResult> {
@@ -734,7 +758,7 @@ export class BrowserTools {
       // A tab of an earlier action can close, move or go off without an effect on this one.
       call.checks.clear();
       try {
-        const result = await call.step(() => this.dispatch(name, action.input, call));
+        const result = await call.step(() => withHelp(name, () => this.dispatch(name, action.input, call)));
         outputs.push(`${index + 1}. ${name}: ${typeof result === 'string' ? result : `[image ${result.width}x${result.height}]`}`);
       } catch (error) {
         throw new CommandError('failed', `${outputs.join('\n')}\n${index + 1}. ${name} failed: ${mapError(error).message}\nStopped at the first error.`);
@@ -748,7 +772,7 @@ export class BrowserTools {
   /** `surfaces_observe`: a summary line per observable surface of the folder, or one surface's text, tree or screenshot. */
   async observe(input: { readonly nodeId?: string | undefined; readonly kind: 'summary' | 'text' | 'tree' | 'screenshot' }, caller: Caller, signal?: AbortSignal): Promise<ToolResult> {
     return this.start(caller, signal, (call) =>
-      call.step(async () => {
+      call.step(() => withHelp('surfaces_observe', async () => {
         if (input.nodeId === undefined) {
           if (input.kind !== 'summary') throw new CommandError('invalid_input', `${input.kind} needs a nodeId; call surfaces_observe with kind summary first`);
           return this.summary(call);
@@ -762,7 +786,7 @@ export class BrowserTools {
         if (input.kind === 'text') return this.pageText(tabId, call, 'text', gateAs);
         if (input.kind === 'tree') return this.readPage({ tabId, filter: 'interactive' }, call, gateAs);
         return this.computer({ action: 'screenshot', tabId }, call, gateAs);
-      }),
+      })),
     );
   }
 

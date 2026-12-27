@@ -85,7 +85,7 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
   const [filter] = useState(createTreeFilter);
   const { active, leafIds, folderText, resultCriteria } = useSyncExternalStore(filter.subscribe, filter.snapshot);
   const children = useMemo(() => visibleChildren(index, leafIds, folderText), [index, leafIds, folderText]);
-  const expansion = useFilterExpansion(leafIds === null ? null : children, resultCriteria);
+  const expansion = useFilterExpansion(leafIds === null ? null : children, resultCriteria, index);
   useEffect(filter.mount, [filter]);
   useLayoutEffect(() => filter.refresh(), [filter, index]);
   const clearForAction = useCallback(() => {
@@ -196,10 +196,9 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
   );
 
   const expandPath = useCallback((folderId: NodeId | null) => {
-    for (let id = folderId; id !== null; id = indexRef.current.byId.get(id)?.parentId ?? null) {
-      const folder = tree.getItemInstance(id);
-      if (!folder.isExpanded()) folder.expand();
-    }
+    const path: string[] = [];
+    for (let id = folderId; id !== null; id = indexRef.current.byId.get(id)?.parentId ?? null) path.push(id);
+    tree.applySubStateUpdate('expandedItems', previous => [...new Set([...previous, ...path.reverse().slice(0, 128)])]);
   }, [tree]);
 
   /** A node that is asked for shows: the folders above it open. */

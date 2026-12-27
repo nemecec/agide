@@ -54,6 +54,8 @@ async function nameOnDisk(directory: string, name: string): Promise<string> {
 }
 
 export class NodeNoteFiles implements NoteFiles {
+  private readonly writes = new Map<string, Promise<unknown>>();
+
   constructor(private readonly options: NodeNoteFilesOptions) {}
 
   async write(path: string, text: string, options: { overwrite: boolean; expected?: NoteFileStamp }): ReturnType<NoteFiles['write']> {
@@ -72,7 +74,16 @@ export class NodeNoteFiles implements NoteFiles {
     const listed = (await lstatOf(join(realDirectory, name))) === undefined ? name : await nameOnDisk(realDirectory, name);
     const target = join(realDirectory, listed);
     if (this.protectedTarget(target)) return refused('protected');
-    const existing = await lstatOf(target);
+    const previous = this.writes.get(target) ?? Promise.resolve();
+    const write = previous.catch(() => undefined).then(() => this.replace(target, directory, realDirectory, listed, text, options));
+    this.writes.set(target, write);
+    try { return await write; }
+    finally { if (this.writes.get(target) === write) this.writes.delete(target); }
+  }
+
+  private async replace(target: string, directory: string, realDirectory: string, listed: string, text: string, options: { overwrite: boolean; expected?: NoteFileStamp }): ReturnType<NoteFiles['write']> {
+    const existing = await lstat(target).catch((error: unknown) => absent(error) ? undefined : Promise.reject(error));
+    const checked = options.expected === undefined ? undefined : await lstat(target, { bigint: true }).catch((error: unknown) => absent(error) ? undefined : Promise.reject(error));
     if (existing && !existing.isFile() && !existing.isSymbolicLink()) return refused(kindRefusal(existing) ?? 'not_regular');
     let content = text;
     if (options.expected !== undefined) {
@@ -91,6 +102,7 @@ export class NodeNoteFiles implements NoteFiles {
     const handle = await open(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, mode);
     try {
       await handle.writeFile(content, 'utf8');
+      if (existing?.isFile()) await handle.chmod(existing.mode & 0o7777);
       await handle.sync();
       const written = await handle.stat();
       await handle.close();
@@ -98,6 +110,13 @@ export class NodeNoteFiles implements NoteFiles {
       if ((await realpath(directory).catch(() => undefined)) !== realDirectory) {
         await unlink(temporary).catch(() => undefined);
         return refused('unstable');
+      }
+      if (options.expected !== undefined) {
+        const latest = await lstat(target, { bigint: true }).catch((error: unknown) => absent(error) ? undefined : Promise.reject(error));
+        if (!latest || !checked || latest.dev !== checked.dev || latest.ino !== checked.ino || latest.size !== checked.size || latest.mtimeNs !== checked.mtimeNs) {
+          await unlink(temporary);
+          return { ok: false, reason: latest ? 'conflict' : 'missing' };
+        }
       }
       if (options.overwrite || options.expected !== undefined) await rename(temporary, target);
       else {

@@ -50,16 +50,19 @@ export class StaleRefError extends Error {
   }
 }
 
-/** `ref_N` ids of one tab mapped to DOM node ids, cleared on every committed navigation. */
+/** `ref_N` ids of one tab mapped to DOM node ids, cleared on every committed navigation. A page chooses how many nodes it has, so both directions are looked up. */
 export class RefTable {
   private refs = new Map<string, number>();
+  private byNode = new Map<number, string>();
   private counter = 0;
   private generation = 0;
 
   assign(backendNodeId: number): string {
-    for (const [ref, id] of this.refs) if (id === backendNodeId) return ref;
+    const known = this.byNode.get(backendNodeId);
+    if (known !== undefined) return known;
     const ref = `ref_${++this.counter}`;
     this.refs.set(ref, backendNodeId);
+    this.byNode.set(backendNodeId, ref);
     return ref;
   }
 
@@ -75,6 +78,7 @@ export class RefTable {
   /** Called on each committed navigation. Numbers keep counting so an old ref never names a new node. */
   invalidate(): void {
     this.refs = new Map();
+    this.byNode = new Map();
     this.generation += 1;
   }
 

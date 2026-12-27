@@ -1,3 +1,4 @@
+import { parsedUrl } from './redaction';
 import { serviceForHost, SIGN_IN_HOSTS } from './services';
 import type { ServiceId } from './types';
 
@@ -63,19 +64,21 @@ export type TopLevelDecision =
 /**
  * Top-level navigation of a tab of `current` (0026 section 5). Redirects stay in the tab, so callers pass
  * `redirect: true` for them and get `allow` for any http or https target. Sign-in hosts belong to no service
- * and never count as cross-service.
+ * and never count as cross-service. In the middle of a sign-in (`signingIn`, from `SignInTrack`) the page goes on in its
+ * tab: a new tab would get neither the data of the form nor the session of the sign-in.
  */
-export function decideTopLevel(input: { readonly current: ServiceId; readonly url: string; readonly source: NavigationSource; readonly redirect?: boolean }): TopLevelDecision {
+export function decideTopLevel(input: { readonly current: ServiceId; readonly url: string; readonly source: NavigationSource; readonly redirect?: boolean; readonly signingIn?: boolean }): TopLevelDecision {
   const verdict = checkUrl(input.url, input.source);
   if (!verdict.allow) return { action: 'cancel', reason: verdict.reason };
   if (input.redirect === true || verdict.url === 'about:blank') return { action: 'allow' };
+  if (input.source === 'page' && (input.signingIn === true || startsSignIn(new URL(verdict.url)))) return { action: 'allow' };
   const target = serviceForHost(new URL(verdict.url).hostname);
   if (target === undefined || target === input.current) return { action: 'allow' };
   if (input.current === 'web' && target === 'web') return { action: 'allow' };
   return { action: 'open_tab', service: target, url: verdict.url };
 }
 
-/** Sign-in pop-up hosts that keep an opener (0026 section 5). `github.com/login/oauth` and similar match on host and path. */
+/** Sign-in addresses that keep an opener in a pop-up and stay in a tab of any service (0026 section 5). `github.com/login/oauth` and similar match on host and path. */
 const SIGN_IN_POPUPS: readonly { readonly host: string; readonly pathPrefix?: string }[] = [
   { host: 'accounts.google.com' },
   { host: 'login.microsoftonline.com' },
@@ -84,6 +87,60 @@ const SIGN_IN_POPUPS: readonly { readonly host: string; readonly pathPrefix?: st
   { host: 'slack.com', pathPrefix: '/oauth' },
   { host: 'www.notion.so', pathPrefix: '/oauth' },
 ];
+
+const startsSignIn = (url: URL): boolean => SIGN_IN_POPUPS.some((entry) => entry.host === url.hostname.toLowerCase() && (entry.pathPrefix === undefined || url.pathname.startsWith(entry.pathPrefix)));
+
+/**
+ * The paths, with their queries, on which a service itself signs in or hands over to a company's sign-in provider. Slack shows
+ * the form of a workspace on its first page, with the address that the sign-in goes on to in `redir`.
+ */
+const SERVICE_SIGN_IN_PATHS: Readonly<Partial<Record<ServiceId, RegExp>>> = {
+  github: /^\/(login|session|sessions|password_reset|(orgs|enterprises)\/[^/]+\/(sso|saml))([/?]|$)/,
+  slack: /^\/((signin|workspace-signin|sso|oauth|openid)([/?]|$)|\?(.*&)?redir=)/,
+  notion: /^\/(login|sso|oauth)([/?]|$)/,
+};
+
+function isSignInAddress(raw: string): boolean {
+  const url = parsedUrl(raw);
+  if (url === undefined) return false;
+  if (startsSignIn(url)) return true;
+  const service = serviceForHost(url.hostname);
+  return service === undefined ? isSignInHost(url.hostname) : SERVICE_SIGN_IN_PATHS[service]?.test(`${url.pathname}${url.search}`) === true;
+}
+
+/**
+ * Whether a tab of `current` is in the middle of a sign-in. It is on a known sign-in address, and on every other website
+ * that a chain of navigations reached from there, such as the sign-in page of a company. A page of the tab's own service
+ * or of another known service ends it, also a page of the service where it began: the page would otherwise go through all
+ * of that service in this tab, with the session and the observation mode of the tab.
+ */
+export class SignInTrack {
+  private onSignIn = false;
+  private chain = false;
+
+  constructor(private readonly current: ServiceId) {}
+
+  get signingIn(): boolean {
+    return this.onSignIn;
+  }
+
+  /** A main-frame navigation starts. */
+  started(url: string): void {
+    this.chain = this.onSignIn || isSignInAddress(url);
+  }
+
+  /** The server sends the navigation elsewhere. */
+  redirected(url: string): void {
+    this.chain ||= isSignInAddress(url);
+  }
+
+  /** The page of the navigation is in the tab. */
+  committed(url: string): void {
+    const host = parsedUrl(url)?.hostname;
+    const elsewhere = this.current !== 'web' && host !== undefined && serviceForHost(host) === 'web';
+    this.onSignIn = isSignInAddress(url) || (this.chain && elsewhere);
+  }
+}
 
 export type WindowOpenDecision =
   | { readonly action: 'deny'; readonly openTab?: { readonly service: ServiceId; readonly url: string } }
@@ -94,7 +151,7 @@ export function decideWindowOpen(input: { readonly current: ServiceId; readonly 
   const verdict = checkUrl(input.url, 'page');
   if (!verdict.allow || verdict.url === 'about:blank') return { action: 'deny' };
   const url = new URL(verdict.url);
-  const popup = SIGN_IN_POPUPS.some((entry) => entry.host === url.hostname.toLowerCase() && (entry.pathPrefix === undefined || url.pathname.startsWith(entry.pathPrefix)));
+  const popup = startsSignIn(url);
   if (popup) return { action: 'allow-signin-popup' };
   const target = serviceForHost(url.hostname) ?? input.current;
   return { action: 'deny', openTab: { service: target, url: verdict.url } };

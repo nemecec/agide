@@ -73,7 +73,7 @@ export class SqliteMessageService implements MessageService {
 
   constructor(private readonly deps: SqliteMessageServiceDeps) {
     this.db = deps.db;
-    this.notices = new MessageNotices({ clock: deps.clock, delivery: deps.delivery });
+    this.notices = new MessageNotices({ clock: deps.clock, delivery: deps.delivery, unreadCount: (sessionId) => this.unreadCount(sessionId) });
     this.lastSeq = this.storedSeq();
     this.prune();
     const waiting = this.db.prepare("SELECT DISTINCT session_id FROM coord_message_recipients WHERE state = 'unread' ORDER BY session_id").all() as { session_id: string }[];
@@ -161,7 +161,8 @@ export class SqliteMessageService implements MessageService {
     this.transaction(() => {
       for (const row of rows) mark.run(readAt, row.id, caller.sessionId);
     });
-    this.notices.cancel(caller.sessionId);
+    if (this.unreadCount(caller.sessionId) === 0) this.notices.cancel(caller.sessionId);
+    else this.notices.notify(caller.sessionId);
     return rows.map((row) => ({ ...this.stored(row), trusted: trusted.get(row.from_session_id) === true }));
   }
 
@@ -305,7 +306,7 @@ export class SqliteMessageService implements MessageService {
     return row?.from_session_id;
   }
 
-  private unreadCount(sessionId: SessionId): number {
+  unreadCount(sessionId: SessionId): number {
     const row = this.db.prepare("SELECT COUNT(*) AS n FROM coord_message_recipients WHERE session_id = ? AND state = 'unread'").get(sessionId) as { n: number };
     return row.n;
   }

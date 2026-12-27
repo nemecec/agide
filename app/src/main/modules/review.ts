@@ -115,6 +115,7 @@ export function init(
   const { profile, swarm } = deps;
   const settings = () => resolveReviewSettings(profile.settings().review);
   const store = new SqliteChangesetStore(ctx.db);
+  const savedChangesets = store.list().sort((a, b) => a.seq - b.seq);
   const folders = new TreeFolders(deps.tree);
   const facts = new SwarmReviewFacts(swarm.manager, { isWithin: (folderId, scope) => folders.isWithin(folderId, scope), sessionFolderOf: (sessionId) => folderOf(deps.tree, sessionId) });
   const rules = new SwitchableRules();
@@ -150,6 +151,7 @@ export function init(
   // The repository snapshot of the capture service, once it is connected; until then nothing is compared.
   let connectedCapture: CaptureService | undefined;
   const repo = {
+    latestJob: (swarmId: string, agent: string) => captureState.latestJob(swarmId, agent),
     compareRepo: async (swarmId: SwarmId): Promise<readonly Reason[]> => {
       if (connectedCapture === undefined) return [];
       const reasons = await connectedCapture.compareRepo(swarmId);
@@ -174,6 +176,7 @@ export function init(
     sendBack: new SwarmSendBack(swarm.manager),
     merger: new GitMerger(() => process.env),
     repo,
+    pipelineFailed: (changeset, error) => inbox.pipelineFailed(changeset.swarmId, changeset.agent, error),
     repositoryStopped: (swarmId, found) => repositoryAlert(swarmId, true, found),
     userEdits,
     blobs: new GitBlobReader({ repoPathOf: (swarmId) => facts.swarm(swarmId)?.repository?.path }),
@@ -285,6 +288,7 @@ export function init(
   cleanups.push(
     swarm.setMergeHandler(async (input, caller) => {
       try {
+        await Promise.all([...capturing].filter(([key]) => key.startsWith(`${input.swarmId}/`)).map(([, work]) => work));
         return await manager.merge({ swarmId: input.swarmId, ...(input.target === undefined ? {} : { target: input.target }), exclude: input.exclude, dryRun: input.dryRun }, callerOf(caller));
       } catch (error) {
         if (error instanceof ReviewError) throw new CommandError(error.code, error.message, error.details);
@@ -318,17 +322,21 @@ export function init(
     return { what, stored: inbox.repositoryChanged(swarmId, what, difference), armed };
   };
   const isRepoReason = (reason: Reason): boolean => reason.id === 'repo.armed' || reason.id === 'repo.ref_moved';
-  /** The merge gate reads stored changesets only, so the user hears of work that could not be stored. */
+  /** The merge gate reads stored changesets only, so the user hears of work that could not be stored. The job of the capture stays pending until the changeset is stored, so the next start takes the work again. */
   const submitOrTell = async (changeset: CapturedChangeset): Promise<void> => {
+    const { swarmId, agent } = changeset.subject;
+    const job = captureState.pendingJobs().find((candidate) => candidate.changesetId === changeset.id);
     try {
       await manager.submit(changeset);
+      if (job !== undefined) captureState.putJob({ ...job, state: 'done', endedAt: new Date().toISOString() });
     } catch (error) {
-      const { swarmId, agent } = changeset.subject;
-      if (store.get(changeset.id) === undefined) {
-        const why = `the changeset could not be stored: ${error instanceof Error ? error.message : String(error)}`;
-        inbox.captureFailed(swarmId, agent, why);
-        await manager.noNewCapture(swarmId, agent, why);
+      const cause = error instanceof Error ? error.message : String(error);
+      const why = store.get(changeset.id) === undefined ? `the changeset could not be stored: ${cause}` : cause;
+      if (job !== undefined) {
+        try { captureState.putJob({ ...job, error: why }); } catch { /* The pending row retains restart recovery when storage refuses the error. */ }
       }
+      inbox.captureFailed(swarmId, agent, why);
+      await manager.noNewCapture(swarmId, agent, why);
       throw error;
     }
   };
@@ -365,7 +373,7 @@ export function init(
       if (!recovered && rules.connected && checks.connected && reviewer.connected) {
         recovered = true;
         stopMidnight = atEveryLocalMidnight(() => void manager.releaseQueued().catch((error: unknown) => console.warn('review: queued reviews', error)));
-        void manager.recover().catch((error: unknown) => console.warn('review: recovery', error));
+        void resumed.then(() => manager.recover(undefined, savedChangesets)).catch((error: unknown) => console.warn('review: recovery', error));
       }
     },
     ingest: async (results) => {
@@ -383,7 +391,7 @@ export function init(
             return undefined;
           };
           if (result.kind === 'captured') {
-            // The job of the capture is done, so nothing makes the changeset again when the app ends before it is stored. The alert waits for no merge that holds the changeset, and a changeset that cannot be stored hides no alert.
+            // The alert waits for no merge that holds the changeset, and a changeset that cannot be stored hides no alert.
             const [stored] = await Promise.allSettled([submitOrTell(result.changeset), alerted()]);
             if (stored.status === 'rejected') throw stored.reason;
             continue;
@@ -430,11 +438,13 @@ export function init(
     dispose: async () => {
       stopMidnight?.();
       releases.close();
-      await Promise.allSettled([...capturing.values(), storing]);
-      await manager.shutdown();
-      await connectedBases?.shutdown();
+      // The reviews end after the alert of a pending capture. A failure of `storing` is in the log already.
+      const stored = storing.catch(() => undefined);
+      // A merge or a capture can last as long as the limit of this handle. The processes of the base jobs end meanwhile.
+      const ended = await Promise.allSettled([stored.then(() => manager.shutdown()), stored.then(() => connectedBases?.shutdown()), ...capturing.values()]);
       await reviewer.dispose();
       for (const off of cleanups) off();
+      for (const result of ended) if (result.status === 'rejected') throw result.reason;
     },
   };
 }

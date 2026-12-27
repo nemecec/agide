@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 type Listener = () => void;
@@ -15,12 +17,16 @@ class FakeNotification {
   show(): void {}
 }
 
+const windowAt = (url: string) => ({ isDestroyed: () => false, isMinimized: () => true, restore: vi.fn(), focus: vi.fn(), webContents: { getURL: () => url } });
+const windows: ReturnType<typeof windowAt>[] = [];
+const saveDialog = vi.fn(async (..._args: unknown[]) => ({ canceled: true }));
+
 vi.mock('electron', async () => {
   const { EventEmitter } = await import('node:events');
   return {
-    app: Object.assign(new EventEmitter(), { focus: vi.fn(), setBadgeCount: vi.fn() }),
-    BrowserWindow: { getAllWindows: () => [], getFocusedWindow: () => null },
-    dialog: {},
+    app: Object.assign(new EventEmitter(), { isPackaged: true, focus: vi.fn(), setBadgeCount: vi.fn() }),
+    BrowserWindow: { getAllWindows: () => windows, getFocusedWindow: () => windows[0] ?? null },
+    dialog: { showSaveDialog: (...args: unknown[]) => saveDialog(...args) },
     Notification: FakeNotification,
     powerMonitor: new EventEmitter(),
     shell: {},
@@ -31,6 +37,7 @@ const { app, powerMonitor } = await import('electron');
 const { createDesktop, heldNotificationCount, HELD_NOTIFICATION_LIMIT } = await import('./desktop');
 
 afterEach(() => {
+  windows.length = 0;
   for (const notification of shown.splice(0)) notification.listeners.get('close')?.();
 });
 
@@ -61,6 +68,19 @@ describe('the desktop notifications', () => {
     createDesktop({ quiet: false }).notify({ title: 'a', body: 'one', onClick });
     shown[0]?.listeners.get('click')?.();
     expect(onClick, 'the callback ran once').toHaveBeenCalledTimes(1);
+  });
+
+  it('brings the app window forward on a click and attaches a dialog to it, not to a sign-in window that is in front', async () => {
+    const signIn = windowAt('https://accounts.google.com/signin');
+    const app = windowAt(pathToFileURL(join(import.meta.dirname, '../renderer/index.html')).href);
+    windows.push(signIn, app);
+    const desktop = createDesktop({ quiet: false });
+    desktop.notify({ title: 'a', body: 'one' });
+    shown[0]?.listeners.get('click')?.();
+    expect([app.restore.mock.calls.length, app.focus.mock.calls.length], 'the app window is restored and focused').toEqual([1, 1]);
+    expect([signIn.restore.mock.calls.length, signIn.focus.mock.calls.length], 'the sign-in window stays where it is').toEqual([0, 0]);
+    await desktop.chooseSavePath?.('/tmp/made-up', 'note.md');
+    expect(saveDialog.mock.calls[0]?.[0], 'the save dialog belongs to the app window').toBe(app);
   });
 
   it('shows nothing and holds nothing on a quiet desktop', () => {

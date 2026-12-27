@@ -49,6 +49,45 @@ function setup() {
 }
 
 describe('SessionLeaseService history (coordinates: the lease log over the profile database)', () => {
+  it('leaves a hold question untouched when the remote waiter disappears during quit', async () => {
+    const h = setup();
+    let closed = false;
+    const machine: MachineLocks = { ...NO_MACHINE_LOCKS, elsewhere: () => ({ held: false, waiting: !closed, amount: 0, outstanding: 0 }), dispose: () => { closed = true; } };
+    const delivery = new InMemoryNoticeDelivery(h.world);
+    const service = sessionLeaseService({ db: h.db, clock: h.clock, world: h.world, resources: h.resources, measurer: new FakeMeasurer(h.clock), settings: () => DEFAULT_COORD_SETTINGS, delivery, machine });
+    await service.acquire(mcp('s1'), { parts: [{ resourceId: 'desktop', amount: 1 }], reason: 'work', waitSeconds: 0, minutes: 1 });
+    await h.clock.advance(61_000);
+    h.world.setStatus('s1', 'idle');
+    delivery.flush('s1');
+    const before = h.world.typed.length;
+    service.dispose();
+    expect(h.world.typed.slice(before), 'closing the machine during quit does not replace the question').toEqual([]);
+    expect(new SqliteLeaseLog(h.db, () => h.clock.now()).list({ limit: 10 })[0]?.endReason, 'the live hold is logged as stopped').toBe('app_stopped');
+    h.db.close();
+  });
+
+  it('logs overdue offers and questions as app_stopped without typing during quit', async () => {
+    const h = setup();
+    const service = h.make();
+    h.resources.exclusive('other');
+    h.world.add('s3', { status: 'busy' });
+    const ask = (sessionId: string, resourceId: string, minutes?: number) => service.acquire(mcp(sessionId), { parts: [{ resourceId, amount: 1 }], reason: 'work', waitSeconds: 0, ...(minutes === undefined ? {} : { minutes }) });
+    const held = await ask('s1', 'desktop');
+    await ask('s2', 'desktop');
+    service.release(mcp('s1'), (held as { lease: { leaseId: string } }).lease.leaseId);
+    await ask('s3', 'other', 1);
+    await h.clock.advance(61_000);
+    h.clock.stepBack(-60 * 60_000);
+    h.world.setStatus('s2', 'idle');
+    h.world.setStatus('s3', 'idle');
+    const before = h.world.typed.length;
+    service.dispose();
+    const rows = new SqliteLeaseLog(h.db, () => h.clock.now()).list({ limit: 20 });
+    expect(rows.filter((row) => row.endReason === 'app_stopped'), 'both live leases enter history on quit').toHaveLength(2);
+    expect(h.world.typed.slice(before), 'quit starts no session turn').toEqual([]);
+    h.db.close();
+  });
+
   it('writes each ended lease to the log, so the history of the pane outlives the app', async () => {
     const h = setup();
     const first = h.make();

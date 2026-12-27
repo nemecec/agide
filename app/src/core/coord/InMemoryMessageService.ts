@@ -162,7 +162,8 @@ export class InMemoryMessageService implements MessageService {
         delivery.readAt = readAt;
       }
     }
-    this.cancelNotice(caller.sessionId);
+    if (this.unread(caller.sessionId).length === 0) this.cancelNotice(caller.sessionId);
+    else this.notify(caller.sessionId);
     const trusted = new Set(this.deps.settings().trustedSenders);
     return taken.map((record) => {
       const leafId = this.deps.facts.session(record.fromSessionId)?.leafId;
@@ -309,6 +310,10 @@ export class InMemoryMessageService implements MessageService {
     });
   }
 
+  unreadCount(sessionId: SessionId): number {
+    return this.unread(sessionId).length;
+  }
+
   /**
    * One notice record per session: a queued notice is replaced, and after a delivered notice the next waits until
    * `MESSAGE_NOTICE_MINUTES` have passed, so senders cannot start turns of an idle session at their own rate.
@@ -330,6 +335,9 @@ export class InMemoryMessageService implements MessageService {
   }
 
   private enqueueNotice(sessionId: SessionId, state: NoticeState): void {
+    state.cancelDeferred?.();
+    delete state.cancelDeferred;
+    if (this.unreadCount(sessionId) === 0) return;
     state.queued = true;
     this.deps.delivery.enqueue({
       recordId: messageRecordId(sessionId),
@@ -339,6 +347,10 @@ export class InMemoryMessageService implements MessageService {
       onDelivered: (kind) => {
         state.queued = false;
         if (kind !== 'failed') state.lastDeliveredAt = this.deps.clock.now().getTime();
+        else state.cancelDeferred ??= this.deps.clock.setTimer(MESSAGE_NOTICE_MINUTES * MINUTE_MS, () => {
+          delete state.cancelDeferred;
+          this.enqueueNotice(sessionId, state);
+        });
       },
     });
   }

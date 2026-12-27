@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { FakeCdp, sampleDescribeNode, samplePageTree } from './fakeCdp';
+import { FakeCdp, PATTERN_WORKER, sampleDescribeNode, samplePageTree } from './fakeCdp';
 import { PageSession, UserMustType } from './PageSession';
+import { NotMasked } from './patternMatch';
 import { StaleRefError } from './tables';
 
 function session(cdp = new FakeCdp(), cookies: { value: string }[] = []) {
@@ -13,7 +14,7 @@ function session(cdp = new FakeCdp(), cookies: { value: string }[] = []) {
     })
     .on('Accessibility.getFullAXTree', samplePageTree())
     .on('DOM.describeNode', sampleDescribeNode);
-  return { cdp, page: new PageSession({ transport: cdp, cookies: async () => cookies }) };
+  return { cdp, page: new PageSession({ transport: cdp, cookies: async () => cookies, patternWorker: PATTERN_WORKER }) };
 }
 
 describe('read_page', () => {
@@ -94,6 +95,7 @@ describe('input', () => {
     cdp.on('Runtime.evaluate', (params: Record<string, unknown>) => {
       const expression = String(params['expression']);
       if (expression === 'location.href') return { result: { value: 'https://app.example/' } };
+      if (expression.includes('querySelectorAll')) return { result: { value: '[]' } };
       return { result: { value: JSON.stringify({ type: 'password', value: '', editable: true }) } };
     });
     await page.attach();
@@ -101,6 +103,19 @@ describe('input', () => {
     expect(cdp.callsTo('Input.insertText').length, 'nothing was typed').toBe(0);
     const ref = /textbox "Password" \[(ref_\d+)\]/.exec(await page.readPage({}))?.[1] ?? '';
     await expect(page.formInput(ref, 'x'), 'form input on password').rejects.toThrow('the user must type this');
+    cdp.on('DOM.describeNode', () => { throw new Error('Could not find node with given id'); });
+    await expect(page.formInput(ref, 'x'), 'form input on a node that cannot be read').rejects.toThrow('Could not find node');
+    expect(cdp.callsTo('Runtime.callFunctionOn'), 'no field was set').toEqual([]);
+  });
+
+  it('sets a choice whose name holds a sensitive word', async () => {
+    const { cdp, page } = session();
+    await page.attach();
+    const ref = /button "Save" \[(ref_\d+)\]/.exec(await page.readPage({}))?.[1] ?? '';
+    cdp.on('DOM.describeNode', { node: { nodeName: 'INPUT', attributes: ['type', 'radio', 'name', 'card_type'] } }).on('DOM.resolveNode', { object: { objectId: 'o1' } }).on('Runtime.callFunctionOn', { result: { value: 'ok' } });
+    expect(await page.formInput(ref, true), 'a radio button, which holds no secret').toBe(`Set ${ref}`);
+    cdp.on('DOM.describeNode', { node: { nodeName: 'TEXTAREA', attributes: ['type', 'radio', 'name', 'card_note'] } });
+    await expect(page.formInput(ref, 'x'), 'a text area that has the attribute').rejects.toBeInstanceOf(UserMustType);
   });
 
   it('types with insertText and falls back to key events when the field value does not change', async () => {
@@ -137,6 +152,11 @@ describe('screenshot', () => {
 });
 
 describe('scripts and secrets', () => {
+  /** Every script of the page throws; the one that reads the sensitive fields gives a value. */
+  const throwing = (cdp: FakeCdp, description: string) =>
+    cdp.on('Runtime.evaluate', (params: Record<string, unknown>) =>
+      String(params['expression']).includes('querySelectorAll') ? { result: { value: JSON.stringify(['hunter2']) } } : { exceptionDetails: { text: 'boom', exception: { description } } });
+
   it('masks cookie values and the values of sensitive fields in a script result', async () => {
     const { cdp, page } = session(new FakeCdp(), [{ value: 'cookievalue123' }]);
     cdp.on('Runtime.evaluate', (params: Record<string, unknown>) => {
@@ -158,7 +178,7 @@ describe('scripts and secrets', () => {
       if (expression.includes('querySelectorAll')) return { result: { value: JSON.stringify(['s3cret']) } };
       return { result: { value: 'value s3cret' } };
     });
-    const page = new PageSession({ transport: cdp, sensitiveNames: ['Pay/ment', `it's`] });
+    const page = new PageSession({ transport: cdp, patternWorker: PATTERN_WORKER, sensitiveNames: ['Pay/ment', `it's`] });
     await page.attach();
     expect(await page.maskSecrets('value s3cret'), 'field value masked').toBe('value [sensitive field]');
     const lookup = String(cdp.callsTo('Runtime.evaluate').map((call) => (call as { expression: string }).expression).find((expression) => expression.includes('querySelectorAll')));
@@ -169,12 +189,83 @@ describe('scripts and secrets', () => {
   it('runs the script with replMode and surfaces an exception as an error', async () => {
     const { cdp, page } = session();
     await page.attach();
-    cdp.on('Runtime.evaluate', (params: Record<string, unknown>) => {
-      if (String(params['expression']) === 'location.href') return { result: { value: 'https://app.example/' } };
-      return { exceptionDetails: { text: 'boom', exception: { description: 'ReferenceError: x' } } };
-    });
+    throwing(cdp, 'ReferenceError: x');
     await expect(page.evaluate('x'), 'exception').rejects.toThrow('ReferenceError: x');
-    expect(cdp.callsTo('Runtime.evaluate').at(-1), 'replMode and awaitPromise').toMatchObject({ replMode: true, awaitPromise: true, returnByValue: true });
+    expect(cdp.callsTo('Runtime.evaluate').find((params) => params['expression'] === 'x'), 'replMode and awaitPromise').toMatchObject({ replMode: true, awaitPromise: true, returnByValue: true });
+  });
+
+  it('masks and bounds the text of an exception as it masks a result', async () => {
+    const { cdp, page } = session(new FakeCdp(), [{ value: 'cookievalue123' }]);
+    await page.attach();
+    throwing(cdp, `Error: cookie=cookievalue123 password=hunter2\n${'at line '.repeat(5_000)}`);
+    const failure = String(await page.evaluate('throw new Error(document.cookie)').catch((error: unknown) => error));
+    expect(failure, 'the values are masked and the rest is kept').toContain('Error: cookie=[cookie] password=[sensitive field]\nat line');
+    expect(failure.length, 'the length of a long text').toBeLessThan(10_100);
+  });
+
+  it('masks the text of an exception before it cuts it', async () => {
+    const { cdp, page } = session(new FakeCdp(), [{ value: 'private-part<secret-tail' }]);
+    await page.attach();
+    throwing(cdp, `${'x'.repeat(9_980)} private-part<secret-tail ${'tail '.repeat(100)}`);
+    const failure = String(await page.evaluate('throw new Error(document.cookie)').catch((error: unknown) => error));
+    expect(failure, 'the cookie at the cut').toContain('xx [cookie] ');
+    expect(failure, 'the first part of the cookie').not.toContain('private-part');
+  });
+
+  it.each([
+    ['a page that goes away before the masking', () => { throw new Error('Inspected target navigated or closed'); }],
+    ['a page whose script fails', () => ({ exceptionDetails: { text: 'boom' } })],
+  ])('gives no text when the fields cannot be read: %s', async (_label, fields) => {
+    const { cdp, page } = session(new FakeCdp(), [{ value: 'cookievalue123' }]);
+    await page.attach();
+    cdp.on('Runtime.evaluate', (params: Record<string, unknown>) => (String(params['expression']).includes('querySelectorAll') ? fields() : { result: { value: 'password=hunter2' } }));
+    for (const [tool, run] of [['a script', () => page.evaluate('x')], ['the text', () => page.pageText()], ['the tree', () => page.readPage({})], ['a search', () => page.find('save')], ['the console', () => page.readConsole({})]] as const) {
+      const failure = await run().catch((error: unknown) => error);
+      expect(failure, `${tool}: the error`).toBeInstanceOf(NotMasked);
+      expect(String(failure), `${tool}: the words for the agent`).toMatch(/sensitive fields could not be read; ask again when the page has loaded$/);
+    }
+  });
+
+  it('masks cookie values and the values of the fields in the page text, in the tree and in a search', async () => {
+    const { cdp, page } = session(new FakeCdp(), [{ value: 'cookievalue123' }]);
+    await page.attach();
+    cdp.on('Runtime.evaluate', (params: Record<string, unknown>) => ({ result: { value: String(params['expression']).includes('querySelectorAll') ? JSON.stringify(['hunter2']) : 'signed in as cookievalue123 with hunter2' } }));
+    cdp.on('Accessibility.getFullAXTree', {
+      nodes: [
+        { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Sample' }, childIds: ['2', '3'], backendDOMNodeId: 1 },
+        { nodeId: '2', parentId: '1', role: { value: 'heading' }, name: { value: 'Session cookievalue123' }, backendDOMNodeId: 2 },
+        { nodeId: '3', parentId: '1', role: { value: 'textbox' }, name: { value: 'Note' }, value: { value: 'my hunter2' }, backendDOMNodeId: 4 },
+      ],
+    });
+    expect(await page.pageText(), 'the page text').toBe('signed in as [cookie] with [sensitive field]');
+    const tree = await page.readPage({});
+    expect(tree, 'a name in the tree').toContain('heading "Session [cookie]"');
+    expect(tree, 'a value in the tree').toContain('value="my [sensitive field]"');
+    for (const query of ['cookievalue123', 'cookievalue1', 'hunter2', 'hunt']) expect(await page.find(query), `a search for ${query}`).toContain('No elements match');
+    expect(await page.find('session'), 'a search for the words beside a value').toContain('heading "Session [cookie]"');
+  });
+
+  it('reads the fields apart from the scripts of the page, which can change what the scan calls', async () => {
+    const { cdp, page } = session();
+    await page.attach();
+    // The world of the page defines `Array.prototype.toJSON`, as old libraries do: a list comes back as a string in a string.
+    cdp.on('Runtime.evaluate', (params: Record<string, unknown>) => {
+      const list = JSON.stringify(['hunter2']);
+      if (String(params['expression']).includes('querySelectorAll')) return { result: { value: params['contextId'] === undefined ? JSON.stringify(list) : list } };
+      return { result: { value: 'signed in with hunter2' } };
+    });
+    expect(await page.pageText(), 'the page text').toBe('signed in with [sensitive field]');
+    expect(await page.readPage({}), 'the tree').toContain('button "Save"');
+    expect(await page.find('save'), 'a search').toContain('button "Save"');
+  });
+
+  it('shows no value of a field that cannot be read', async () => {
+    const { cdp, page } = session();
+    await page.attach();
+    cdp.on('DOM.describeNode', () => { throw new Error('Could not find node with given id'); });
+    const tree = await page.readPage({});
+    expect(tree, 'the field').toContain('textbox "Name" [');
+    expect(tree, 'its value').not.toContain('Ada');
   });
 });
 
@@ -200,14 +291,36 @@ describe('console, network and dialogs', () => {
     cdp.emit('Runtime.consoleAPICalled', { type: 'error', args: [{ value: 'bad thing' }], timestamp: 1, executionContextId: 1 });
     cdp.emit('Network.requestWillBeSent', { requestId: '1', request: { url: 'https://app.example/api?token=abc&q=1', method: 'GET' } });
     cdp.emit('Network.responseReceived', { requestId: '1', response: { status: 200 } });
-    expect(page.readConsole({}), 'console text').toContain('[error] bad thing');
-    expect(page.readConsole({ onlyErrors: true, pattern: 'nothing' }), 'filter').not.toContain('bad thing');
+    expect(await page.readConsole({}), 'console text').toContain('[error] bad thing');
+    expect(await page.readConsole({ onlyErrors: true, pattern: 'nothing' }), 'filter').not.toContain('bad thing');
     const network = page.readNetwork({});
     expect(network, 'status shown').toContain('GET https://app.example/api?token=REDACTED&q=1 200');
     expect(network, 'secret hidden').not.toContain('abc');
     cdp.emit('Page.frameNavigated', { frame: { url: 'https://other.example/' } });
     expect(page.readNetwork({}), 'cleared after another domain').not.toContain('app.example/api');
-    expect(page.readConsole({}), 'console of the old domain not shown').not.toContain('bad thing');
+    expect(await page.readConsole({}), 'console of the old domain not shown').not.toContain('bad thing');
+  });
+
+  it('bounds what a page puts into a request', async () => {
+    const { cdp, page } = session();
+    await page.attach();
+    cdp.emit('Network.requestWillBeSent', { requestId: '1', request: { url: `https://app.example/a?q=${'x'.repeat(1_000_000)}`, method: 'M'.repeat(1_000_000) } });
+    const network = page.readNetwork({});
+    expect(network, 'the start of the method and of the address').toMatch(/\nM{40} https:\/\/app\.example\/a\?q=x+\[cut\] pending$/);
+    expect(network.length, 'the length of the answer').toBeLessThan(4_500);
+  });
+
+  it('gives the newest requests that fit, and says how many', async () => {
+    const { cdp, page } = session();
+    await page.attach();
+    for (let i = 0; i < 100; i++) cdp.emit('Network.requestWillBeSent', { requestId: `${i}`, request: { url: `https://app.example/${i}?q=${'x'.repeat(1_000)}`, method: 'GET' } });
+    const network = page.readNetwork({ clear: true });
+    expect(network, 'the newest request').toContain('GET https://app.example/99?q=');
+    expect(network, 'an old request').not.toContain('app.example/9?q=');
+    const shown = network.split('\n').length - 1;
+    expect(shown, 'as many as fit into 50,000 characters').toBe(47);
+    expect(network, 'the number of requests that the answer holds').toContain(`, the newest ${shown} are shown.\n`);
+    expect(network.length, 'the length of the answer').toBeLessThanOrEqual(50_000);
   });
 
   it('keeps a ring buffer of 1000 entries', async () => {
@@ -215,9 +328,136 @@ describe('console, network and dialogs', () => {
     await page.attach();
     cdp.emit('Runtime.executionContextCreated', { context: { id: 1, auxData: { isDefault: true, type: 'default', frameId: 'main' } } });
     for (let i = 0; i < 1200; i++) cdp.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: `m${i}` }], executionContextId: 1 });
-    const all = page.readConsole({ limit: 1000 });
+    const all = await page.readConsole({ limit: 1000 });
     expect(all, 'oldest dropped').not.toContain('m0\n');
     expect(all, 'newest kept').toContain('m1199');
+  });
+
+  it('stores five million characters: older messages go first, and a message that is longer than that goes as a whole, without its length', async () => {
+    const { cdp, page } = session();
+    await page.attach();
+    cdp.emit('Runtime.executionContextCreated', { context: { id: 1, auxData: { isDefault: true, type: 'default', frameId: 'main' } } });
+    const log = (value: string) => cdp.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value }], executionContextId: 1 });
+    log('first');
+    log(`second ${'x'.repeat(3_000_000)}`);
+    log('third');
+    expect(await page.readConsole({}), 'below the limit').toMatch(/first[^]*second[^]*third/);
+    log(`fourth ${'y'.repeat(3_000_000)}`);
+    const after = await page.readConsole({});
+    expect(after, 'the newest messages within the limit').toMatch(/third[^]*fourth/);
+    expect(after, 'the oldest messages').not.toMatch(/first|second/);
+    log(`fifth ${'z'.repeat(5_000_000)}`);
+    expect(await page.readConsole({}), 'the others stay, and the long one leaves a note').toMatch(/third[^]*fourth[^]*\[log\] \[left out; the message has more than 5000000 characters\]$/);
+    cdp.emit('Runtime.exceptionThrown', { exceptionDetails: { executionContextId: 1, exception: { description: `sixth ${'e'.repeat(5_000_000)}` } } });
+    expect(await page.readConsole({ onlyErrors: true }), 'a long exception').toMatch(/\[error\] \[left out; the message has more than 5000000 characters\]$/);
+  });
+
+  it('filters by a pattern, clears what it has read and keeps the messages that arrive in the meantime', async () => {
+    const { cdp, page } = session();
+    await page.attach();
+    cdp.emit('Runtime.executionContextCreated', { context: { id: 1, auxData: { isDefault: true, type: 'default', frameId: 'main' } } });
+    const log = (value: string) => cdp.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value }], executionContextId: 1 });
+    log('Request 17 failed');
+    log('request seventeen');
+    const reading = page.readConsole({ pattern: String.raw`request \d+`, clear: true });
+    log('request 18');
+    const shown = await reading;
+    expect(shown, 'the message that matches, in any case').toContain('Request 17 failed');
+    expect(shown, 'the message that does not match').not.toContain('seventeen');
+    const after = await page.readConsole({});
+    expect(after, 'the message that came while the pattern ran').toContain('request 18');
+    expect(after, 'the cleared messages').not.toContain('eventeen');
+  });
+
+  it('matches and counts the masked messages, so that no pattern tells what a masked value holds', async () => {
+    const { cdp, page } = session(new FakeCdp(), [{ value: 'sid-9f8e7d6c' }]);
+    await page.attach();
+    cdp.emit('Runtime.executionContextCreated', { context: { id: 1, auxData: { isDefault: true, type: 'default', frameId: 'main' } } });
+    for (const value of ['login pw=hunter2 session=sid-9f8e7d6c', 'other']) cdp.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value }], executionContextId: 1 });
+    for (const pattern of ['session=s', 'session=[a-z]', 'sid-9f8e7d6c', 'pw=h', '^login pw=.{7} ']) {
+      const answer = await page.readConsole({ pattern });
+      expect(answer, `the count for ${pattern}`).toMatch(/; 0 match\.\n$/);
+    }
+    expect(await page.readConsole({ pattern: 'login' }), 'a pattern for the words beside a value').toMatch(/; 1 match\.\n\[log\] login pw=\[sensitive field\] session=\[cookie\]$/);
+    expect(await page.readConsole({ limit: 1 }), 'the count without a pattern: every message').toMatch(/; 2 match\.\n\[log\] other$/);
+  });
+
+  it('clears what it has read only when the answer has been taken', async () => {
+    const { cdp, page } = session();
+    await page.attach();
+    cdp.emit('Runtime.executionContextCreated', { context: { id: 1, auxData: { isDefault: true, type: 'default', frameId: 'main' } } });
+    cdp.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: 'first' }], executionContextId: 1 });
+    await expect(page.readConsole({ clear: true }, () => { throw new Error('observation is off'); }), 'an answer that nobody takes').rejects.toThrow('observation is off');
+    cdp.on('Runtime.evaluate', { result: { value: null } });
+    await expect(page.readConsole({ clear: true }), 'an answer that cannot be masked').rejects.toThrow(NotMasked);
+    cdp.on('Runtime.evaluate', { result: { value: '[]' } });
+    expect(await page.readConsole({ clear: true }, (answer) => `label ${answer}`), 'the answer as it was taken').toMatch(/^label [^]*first$/);
+    expect(await page.readConsole({}), 'after an answer that was taken').not.toContain('first');
+  });
+
+  it('gives the newest messages that fit and says how many, also when it clears the store', async () => {
+    const { cdp, page } = session();
+    await page.attach();
+    cdp.emit('Runtime.executionContextCreated', { context: { id: 1, auxData: { isDefault: true, type: 'default', frameId: 'main' } } });
+    for (let i = 0; i < 100; i++) cdp.emit('Runtime.consoleAPICalled', { type: i === 99 ? 'error' : 'log', args: [{ value: `message ${i} ${'x'.repeat(1_000)}` }], executionContextId: 1 });
+    const answer = await page.readConsole({ clear: true });
+    expect(answer, 'the newest message, an error').toContain('[error] message 99 ');
+    expect(answer, 'an old message').not.toContain('message 9 ');
+    const shown = answer.split('\n').length - 1;
+    expect(shown, 'as many as fit into 50,000 characters').toBe(48);
+    expect(answer, 'the count, and the number of messages that the answer holds').toContain(`; 100 match, the newest ${shown} are shown.\n`);
+    expect(answer.length, 'the length of the answer').toBeLessThanOrEqual(50_000);
+    expect(await page.readConsole({}), 'the store after the answer').toMatch(/; 0 match\.\n$/);
+  });
+
+  it('masks only the messages that it is asked for, unless a pattern has to look at all', async () => {
+    const counting = new URL(`data:text/javascript,${encodeURIComponent("import { parentPort, workerData } from 'node:worker_threads'; const { kind, texts } = workerData; parentPort.postMessage(texts.map(() => (kind === 'match' ? true : `one of ${texts.length} masked`)));")}`);
+    const cdp = new FakeCdp().on('Runtime.evaluate', { result: { value: JSON.stringify(['hunter2']) } });
+    const page = new PageSession({ transport: cdp, patternWorker: counting });
+    await page.attach();
+    cdp.emit('Runtime.executionContextCreated', { context: { id: 1, auxData: { isDefault: true, type: 'default', frameId: 'main' } } });
+    for (let i = 0; i < 9; i++) cdp.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: `m${i}` }], executionContextId: 1 });
+    expect(await page.readConsole({ limit: 2 }), 'two messages').toMatch(/\n\[log\] one of 2 masked\n\[log\] one of 2 masked$/);
+    expect(await page.readConsole({ limit: 1, pattern: 'm' }), 'one message and a pattern').toMatch(/\n\[log\] one of 9 masked$/);
+  });
+
+  it('refuses a pattern where no worker can run it', async () => {
+    const page = new PageSession({ transport: new FakeCdp() });
+    await expect(page.readConsole({ pattern: 'x' }), 'a pattern without a worker').rejects.toThrow(/leave the pattern out/);
+  });
+
+  it.each(['console', 'exception'])('masks complete values before cutting a long %s message', async (kind) => {
+    const cookie = 'private-part<secret-tail';
+    const field = 'sensitive-part,field-tail';
+    const { cdp, page } = session(new FakeCdp(), [{ value: cookie }]);
+    await page.attach();
+    cdp.on('Runtime.evaluate', { result: { value: JSON.stringify([field]) } });
+    cdp.emit('Runtime.executionContextCreated', { context: { id: 1, auxData: { isDefault: true } } });
+    for (const value of [cookie, field]) {
+      const text = `${'x'.repeat(9980)} ${value} ${'tail '.repeat(100)}`;
+      if (kind === 'console') cdp.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: text }], executionContextId: 1 });
+      else cdp.emit('Runtime.exceptionThrown', { exceptionDetails: { executionContextId: 1, exception: { description: text } } });
+    }
+    const shown = await page.readConsole({});
+    expect(shown, 'complete cookie is masked before the message is cut').toContain('[cookie]');
+    expect(shown, 'complete sensitive field is masked before the message is cut').toContain('[sensitive field]');
+    expect(shown, 'cookie prefix is absent').not.toContain('private-part');
+    expect(shown, 'field prefix is absent').not.toContain('sensitive-part');
+    expect(shown, 'long messages retain a cut notice').toContain('[cut;');
+    expect(shown.length, 'returned messages stay bounded').toBeLessThan(21_000);
+  });
+
+  it('keeps the start of a long message, cut before a value that would be split', async () => {
+    const { cdp, page } = session();
+    await page.attach();
+    cdp.emit('Runtime.executionContextCreated', { context: { id: 1, auxData: { isDefault: true, type: 'default', frameId: 'main' } } });
+    const text = `${'word '.repeat(1998)}token=${'s'.repeat(100)}`;
+    cdp.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: text }], executionContextId: 1 });
+    cdp.emit('Runtime.exceptionThrown', { exceptionDetails: { executionContextId: 1, exception: { description: 'e'.repeat(20_000) } } });
+    const shown = await page.readConsole({});
+    expect(shown, 'the start of the message and its length').toContain(`word word [cut; the message has ${text.length} characters]`);
+    expect(shown, 'the first part of the value at the cut').not.toContain('token=');
+    expect(shown, 'an exception text without a delimiter').toContain('[error] [cut; the message has 20000 characters]');
   });
 
   it('leaves out messages and exceptions of isolated worlds, such as content scripts, and of worlds it was not told about', async () => {
@@ -233,7 +473,7 @@ describe('console, network and dialogs', () => {
     cdp.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: 'line without a world' }] });
     cdp.emit('Runtime.exceptionThrown', { exceptionDetails: { text: 'x', executionContextId: 2, exception: { description: 'content script exception' } } });
     cdp.emit('Runtime.exceptionThrown', { exceptionDetails: { text: 'x', executionContextId: 1, exception: { description: 'page exception' } } });
-    const shown = page.readConsole({});
+    const shown = await page.readConsole({});
     expect(shown, 'the page world line').toContain('page line');
     expect(shown, 'the default world of a frame').toContain('frame line');
     expect(shown, 'the page exception').toContain('page exception');
@@ -242,18 +482,18 @@ describe('console, network and dialogs', () => {
     cdp.emit('Runtime.executionContextDestroyed', { executionContextId: 3 });
     cdp.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: 'after the destroy' }], executionContextId: 3 });
     cdp.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: 'main world still open' }], executionContextId: 1 });
-    expect(page.readConsole({}), 'a world that was destroyed is no longer the page').not.toContain('after the destroy');
-    expect(page.readConsole({}), 'the destroy of one world leaves the others').toContain('main world still open');
+    expect(await page.readConsole({}), 'a world that was destroyed is not the page').not.toContain('after the destroy');
+    expect(await page.readConsole({}), 'the destroy of one world leaves the others').toContain('main world still open');
     cdp.emit('Runtime.executionContextsCleared');
     cdp.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: 'after the clear' }], executionContextId: 1 });
-    expect(page.readConsole({}), 'a world that was cleared is no longer the page').not.toContain('after the clear');
+    expect(await page.readConsole({}), 'a world that was cleared is not the page').not.toContain('after the clear');
   });
 
-  it('refuses tools while a dialog is open and names its text', async () => {
+  it('refuses tools while a dialog is open and keeps its text, which nothing can mask then', async () => {
     const { cdp, page } = session();
     await page.attach();
     cdp.emit('Page.javascriptDialogOpening', { type: 'confirm', message: 'Delete everything?' });
-    await expect(page.pageText(), 'tool during dialog').rejects.toThrow('a confirm dialog is open with text "Delete everything?"; the user must answer it');
+    await expect(page.pageText(), 'tool during dialog').rejects.toThrow(/^a confirm dialog is open; the user must answer it$/);
     cdp.emit('Page.javascriptDialogClosed');
     await expect(page.pageText(), 'after the dialog closed').resolves.toBeDefined();
   });

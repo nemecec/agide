@@ -121,6 +121,43 @@ describe('navigation guards', () => {
     expect(JSON.stringify(popup?.overrideBrowserWindowOptions), 'sandboxed child window').toContain('"sandbox":true');
   });
 
+  it('keeps a sign-in in the tab that started it, through every host, and routes to other services again after it', () => {
+    const { contents, opened } = guarded('jira');
+    const start = (url: string) => void contents.emit('did-start-navigation', { url, isMainFrame: true, isSameDocument: false });
+    start('https://acme.atlassian.net/');
+    expect(contents.navigate('will-redirect', 'https://id.atlassian.com/login'), 'to the sign-in host').toBe(false);
+    expect(contents.navigate('will-redirect', 'https://acme.okta.com/app/saml'), 'to the provider of the company').toBe(false);
+    contents.emit('did-navigate', {}, 'https://acme.okta.com/app/saml');
+    expect(contents.navigate('will-navigate', 'https://acme.okta.com/login'), 'the password form of the provider').toBe(false);
+    contents.emit('did-navigate-in-page', {}, 'https://acme.okta.com/login#code', true);
+    contents.emit('did-navigate-in-page', {}, 'https://acme.atlassian.net/frame', false);
+    start('https://github.com/frame');
+    expect(contents.navigate('will-navigate', 'https://factor.example/check'), 'a second host of the provider').toBe(false);
+    start('https://id.atlassian.com/login/callback');
+    contents.emit('did-navigate', {}, 'https://acme.atlassian.net/jira');
+    expect(opened, 'no tab for a step of the sign-in').toEqual([]);
+    expect(contents.navigate('will-navigate', 'https://acme.okta.com/'), 'a link after the sign-in').toBe(true);
+    expect(opened, 'opens a tab').toEqual(['https://acme.okta.com/']);
+  });
+
+  it('lets a page of any service start a sign-in with another service in its tab', () => {
+    const { contents, opened } = guarded('web');
+    expect(contents.navigate('will-navigate', 'https://github.com/login/oauth/authorize?client_id=x'), 'sign in with GitHub').toBe(false);
+    expect(contents.navigate('will-navigate', 'https://github.com/acme/app'), 'an ordinary link').toBe(true);
+    expect(opened, 'only the link is a tab').toEqual(['https://github.com/acme/app']);
+  });
+
+  it('asks before a sign-in pop-up whether the page gets one more, and builds its window with the hook', () => {
+    const contents = new FakeContents();
+    let more = true;
+    const window = {};
+    attachGuards(contents, 'web', { openTab: () => undefined, mayOpenWindow: () => more, signInWindow: () => window });
+    const allowed = contents.handler?.({ url: 'https://accounts.google.com/o/oauth2/v2/auth' }) as { action: string; createWindow?: (options: object) => unknown };
+    expect(allowed.createWindow?.({}), 'the window of the hook').toBe(window);
+    more = false;
+    expect(contents.handler?.({ url: 'https://accounts.google.com/o/oauth2/v2/auth' }), 'over the limit').toEqual({ action: 'deny' });
+  });
+
   it('prevents webview attachment', () => {
     const { contents } = guarded();
     let prevented = false;

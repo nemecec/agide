@@ -3,6 +3,7 @@ import { PROPOSALS_MODULE, proposalMigrations } from '../core/proposals';
 import * as proposalsModule from './modules/proposals';
 import * as readersModule from './modules/readers';
 import * as janitorModule from './modules/janitor';
+import { MODULE_DISPOSAL, type ModuleName } from './disposeAll';
 import { AssistantRegistry } from '../core/assistant/index';
 import { RemovalGuards } from '../core/commands/index';
 import { registerEditorCommands } from '../core/editor/commands';
@@ -106,63 +107,63 @@ export const initModules = (ctx: ModuleContext): Promise<InitializedModules> => 
  *   aborts a running model run.
  */
 async function initServices(ctx: ModuleContext, started: StartedModules): Promise<Services> {
-  const keep = <S>(handle: ModuleHandle<S>): S => started.keep(handle);
+  const keep = <S>(name: ModuleName, handle: ModuleHandle<S>): S => started.keep(handle, MODULE_DISPOSAL.find((limit) => limit.name === name));
   const launch = new LaunchContributors();
   const streams = new StreamSpawners();
   const removal = new RemovalGuards();
 
-  const profile = keep(await profileModule.init(ctx));
-  const tree = keep(treeModule.init(ctx));
+  const profile = keep('profile', await profileModule.init(ctx));
+  const tree = keep('tree', treeModule.init(ctx));
   const registry = new AssistantRegistry({ db: ctx.db, tree });
-  const mcp = keep(await mcpModule.init(ctx, { tree, removal, registry }));
+  const mcp = keep('mcp', await mcpModule.init(ctx, { tree, removal, registry }));
   const hooksHandle = hooksModule.init(ctx, { mcp, profile });
-  const hooks = keep(hooksHandle);
+  const hooks = keep('hooks', hooksHandle);
   const { approvals, gates } = hooksHandle;
-  const permissions = keep(permissionsModule.init(ctx, { profile, launch }));
+  const permissions = keep('permissions', permissionsModule.init(ctx, { profile, launch }));
   const sessionHandle = await sessionModule.init(ctx, { tree, mcp, hooks, approvals, profile, permissions, launch, streams, registry });
   // The final reference pass reads after session shutdown and before the profile database closes.
   let disposeRefs: ModuleHandle<unknown>['dispose'];
-  keep({ service: undefined, dispose: () => disposeRefs?.() });
-  const sessions = keep(sessionHandle);
-  const layout = keep(await layoutModule.init(ctx, { tree }));
-  const theme = keep(themeModule.init(ctx));
+  keep('session references', { service: undefined, dispose: () => disposeRefs?.() });
+  const sessions = keep('sessions', sessionHandle);
+  const layout = keep('layout', await layoutModule.init(ctx, { tree }));
+  const theme = keep('theme', themeModule.init(ctx));
   const postRate = new PostRate();
   const inboxHandle = await inboxModule.init(ctx, { tree, sessions, hooks, approvals, gates, profile, postRate });
-  const inbox = keep(inboxHandle);
+  const inbox = keep('inbox', inboxHandle);
   const delivery = askModule.createNoticeDelivery(sessions, registry, sessionHandle.typingRefusal);
-  const ask = keep(askModule.init(ctx, { inbox, sessions, hooks, delivery, tree, postRate, registry }));
+  const ask = keep('ask', askModule.init(ctx, { inbox, sessions, hooks, delivery, tree, postRate, registry }));
   // The relation of a message to a task session reads the coordination facts, which exist when coord has started; a request is raised only after init.
-  const access = keep(accessModule.init(ctx, { inbox, sessions, folderOf: sessionHandle.folderOf, profile, delivery, tree, startedTask: (task, requester): boolean => coord.startedTask(task, requester) }));
-  const browser = keep(browserModule.init(ctx, { tree, mcp, sessions, folderOf: sessionHandle.folderOf, profile, permissions, inbox, launch, registry }));
-  const extensions = keep(extensionsModule.init(ctx, { tree, profile, inbox, browser }));
-  const agents = keep(agentsModule.init(ctx, { tree, sessions, folderOf: sessionHandle.folderOf, inbox, profile, launch }));
+  const access = keep('access', accessModule.init(ctx, { inbox, sessions, folderOf: sessionHandle.folderOf, profile, delivery, tree, startedTask: (task, requester): boolean => coord.startedTask(task, requester) }));
+  const browser = keep('browser', browserModule.init(ctx, { tree, mcp, sessions, folderOf: sessionHandle.folderOf, profile, permissions, inbox, launch, registry }));
+  const extensions = keep('extensions', extensionsModule.init(ctx, { tree, profile, inbox, browser }));
+  const agents = keep('agents', agentsModule.init(ctx, { tree, sessions, folderOf: sessionHandle.folderOf, inbox, profile, launch }));
   const refs = sessionRefsModule.init(ctx, {
     sessions, profile, launch, tree, access,
     startedByTask: (id): boolean => tasks.startedBy(id) !== undefined,
   });
   disposeRefs = refs.dispose;
-  const tasks = keep(tasksModule.init(ctx, { tree, sessions, folderOf: sessionHandle.folderOf, profile, permissions, inbox, browser, launch, agents, labels: refs.service }));
-  const swarm = keep(swarmModule.init(ctx, { tree, sessions, folderOf: sessionHandle.folderOf, profile, permissions, inbox, agents, tasks, launch, streams, mcp, registry }));
-  const coord = keep(coordModule.init(ctx, { tree, profile, sessions, folderOf: sessionHandle.folderOf, inbox, mcp, delivery, agents, swarm, tasks, launch, access, registry }));
-  const review = keep(reviewModule.init(ctx, { tree, sessions, profile, inbox, mcp, swarm, coord, writable: sessionHandle.writable }));
-  const notes = keep(notesModule.init(ctx, { tree, profile, inbox, access, mcp, browser, sessions, removal }));
-  const mounts = keep(mountsModule.init(ctx, { tree, profile, access, mcp, browser, sessions }));
-  const files = keep(filesModule.init(ctx, { profile, swarm, mounts, fs: filesModule.worktreeFs() }));
+  const tasks = keep('tasks', tasksModule.init(ctx, { tree, sessions, folderOf: sessionHandle.folderOf, profile, permissions, inbox, browser, launch, agents, labels: refs.service }));
+  const swarm = keep('swarm', swarmModule.init(ctx, { tree, sessions, folderOf: sessionHandle.folderOf, profile, permissions, inbox, agents, tasks, launch, streams, mcp, registry }));
+  const coord = keep('coord', coordModule.init(ctx, { tree, profile, sessions, folderOf: sessionHandle.folderOf, inbox, mcp, delivery, agents, swarm, tasks, launch, access, registry }));
+  const review = keep('review', reviewModule.init(ctx, { tree, sessions, profile, inbox, mcp, swarm, coord, writable: sessionHandle.writable }));
+  const notes = keep('notes', notesModule.init(ctx, { tree, profile, inbox, access, mcp, browser, sessions, removal }));
+  const mounts = keep('mounts', mountsModule.init(ctx, { tree, profile, access, mcp, browser, sessions }));
+  const files = keep('files', filesModule.init(ctx, { profile, swarm, mounts, fs: filesModule.worktreeFs() }));
   review.connectUserEdits(files);
-  const setup = keep(setupModule.init(ctx, { tree, inbox, sessions, profile }, ctx.setup));
+  const setup = keep('setup', setupModule.init(ctx, { tree, inbox, sessions, profile }, ctx.setup));
   const assistantHandle = await assistantModule.init(ctx, { agents, registry, tree, profile, sessions, session: sessionHandle, mcp, launch, inbox, delivery, notes, tasks, labels: refs.service.store, approvals, setAppLine: inboxHandle.setAppLine, permissions, coord, setup });
-  const assistant = keep(assistantHandle);
+  const assistant = keep('assistant', assistantHandle);
   migrate(ctx.db, PROPOSALS_MODULE, proposalMigrations);
-  const proposals = keep(proposalsModule.init(ctx, { tree, registry, assistant: assistant.handle, inbox }));
-  const readers = keep(readersModule.init(ctx, { tree, registry, assistant: assistant.handle, sessions, profile, browser, proposals }));
-  const janitor = keep(janitorModule.init(ctx, { tree, registry, assistant: assistant.handle, sessions, launch, profile, inbox, browser, proposals, setup }));
-  keep(quickbarModule.init(ctx, { tree, profile, layout }));
+  const proposals = keep('proposals', proposalsModule.init(ctx, { tree, registry, assistant: assistant.handle, inbox }));
+  const readers = keep('readers', readersModule.init(ctx, { tree, registry, assistant: assistant.handle, sessions, profile, browser, proposals }));
+  const janitor = keep('janitor', janitorModule.init(ctx, { tree, registry, assistant: assistant.handle, sessions, launch, profile, inbox, browser, proposals, setup }));
+  keep('quickbar', quickbarModule.init(ctx, { tree, profile, layout }));
   const imports = importsModule.init(ctx, { profile, tree, sessions, refs: refs.service, createSessionWithLeaf: sessionHandle.createSessionWithLeaf, registry });
-  keep({ service: undefined, dispose: async () => {
+  keep('imports', { service: undefined, dispose: async () => {
     // The worker can be waiting for a scan when the profile closes.
     await Promise.all([imports.dispose?.(), refs.stopPolling()]);
   } });
-  keep({ service: undefined, dispose: registerEditorCommands(ctx.commands, () => profile.settings()) });
+  keep('editor commands', { service: undefined, dispose: registerEditorCommands(ctx.commands, () => profile.settings()) });
   await mcp.start();
   assistantHandle.begin({
     openProposals: () => proposals.list().filter(({ origin, state }) => origin === 'assistant' && (state === 'pending' || state === 'approved')),

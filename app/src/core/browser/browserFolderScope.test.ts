@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { Caller } from '../commands/types';
 import { InMemoryTreeService, type FolderNode } from '../tree/index';
 import { BrowserTools, type ApprovalAnswer } from './BrowserTools';
-import { FakeCdp, sampleDescribeNode, samplePageTree } from './fakeCdp';
+import { FakeCdp, PATTERN_WORKER, sampleDescribeNode, samplePageTree } from './fakeCdp';
 import { InMemoryObservationService } from './InMemoryObservationService';
 import { PageSession } from './PageSession';
 import type { TabInfo, TabRuntime } from './runtime';
@@ -71,6 +71,7 @@ function world(): World {
         .on('Runtime.evaluate', (params: Record<string, unknown>) => {
           const expression = String(params['expression']);
           if (params['contextId'] === 7) {
+            if (expression.includes('JSON.stringify([...found])')) return { result: { value: '[]' } };
             once('facts');
             return { result: { type: 'boolean', value: false } };
           }
@@ -85,7 +86,7 @@ function world(): World {
         .on('Page.getLayoutMetrics', { cssVisualViewport: { clientWidth: 800, clientHeight: 600 } })
         .on('Page.captureScreenshot', () => { once('shot'); return { data: 'cG5n' }; });
       cdps.push(cdp);
-      const page = new PageSession({ transport: cdp });
+      const page = new PageSession({ transport: cdp, patternWorker: PATTERN_WORKER });
       await page.attach();
       once('page');
       return page;

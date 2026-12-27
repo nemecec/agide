@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ALLOWED_PERMISSIONS, checkUrl, decideTopLevel, decideWindowOpen, isLoopbackHost, isPermissionAllowed, normalizeAddress } from './addressPolicy';
+import { ALLOWED_PERMISSIONS, checkUrl, decideTopLevel, decideWindowOpen, isLoopbackHost, isPermissionAllowed, normalizeAddress, SignInTrack } from './addressPolicy';
 
 describe('address field input', () => {
   it('adds https to a host, keeps a scheme, and refuses anything that is not an address', () => {
@@ -44,6 +44,54 @@ describe('top-level navigation', () => {
 
   it('cancels a scheme outside the allow list even for a redirect', () => {
     expect(decideTopLevel({ current: 'web', url: 'file:///etc/hosts', source: 'page', redirect: true }).action, 'redirect to file').toBe('cancel');
+  });
+});
+
+describe('a sign-in in a tab', () => {
+  /** Whether a tab of the service counts as signing in after each chain of addresses, the last of which is its page. */
+  const track = (service: 'web' | 'jira' | 'github' | 'slack' | 'notion', ...chains: string[][]): boolean => {
+    const state = new SignInTrack(service);
+    for (const [first = '', ...redirects] of chains) {
+      state.started(first);
+      for (const url of redirects) state.redirected(url);
+      state.committed(redirects.at(-1) ?? first);
+    }
+    return state.signingIn;
+  };
+
+  it('starts at a known sign-in address and holds on the websites that follow it', () => {
+    expect(track('jira', ['https://acme.atlassian.net/', 'https://id.atlassian.com/login', 'https://acme.okta.com/']), 'through a sign-in host').toBe(true);
+    expect(track('jira', ['https://id.atlassian.com/login'], ['https://acme.okta.com/'], ['https://acme.okta.com/factor']), 'page by page').toBe(true);
+    for (const url of ['https://github.com/login', 'https://github.com/session', 'https://github.com/sessions/two-factor', 'https://github.com/orgs/acme/sso', 'https://github.com/enterprises/acme/saml/consume']) expect(track('github', [url, 'https://idp.example/']), url).toBe(true);
+    for (const url of ['https://slack.com/signin', 'https://acme.slack.com/sso/saml/start']) expect(track('slack', [url, 'https://idp.example/']), url).toBe(true);
+    expect(track('notion', ['https://www.notion.so/sso/saml', 'https://idp.example/']), 'Notion').toBe(true);
+    expect(track('web', ['https://github.com/login/oauth/authorize', 'https://github.com/login?return_to=x']), 'a web tab at the form of GitHub').toBe(true);
+  });
+
+  it('holds on the pages of a service that belong to its sign-in, and not on its other pages', () => {
+    expect(track('web', ['https://slack.com/oauth/v2/authorize', 'https://slack.com/workspace-signin?redir=%2Foauth']), 'the question for the workspace').toBe(true);
+    expect(track('web', ['https://slack.com/oauth/v2/authorize'], ['https://acme.slack.com/?redir=%2Foauth%2Fv2%2Fauthorize']), 'the form of the workspace').toBe(true);
+    expect(track('web', ['https://slack.com/oauth/v2/authorize'], ['https://acme.slack.com/?n=1&redir=%2Foauth']), 'the form with another key before it').toBe(true);
+    expect(track('web', ['https://github.com/login'], ['https://github.com/password_reset']), 'a password that was forgotten').toBe(true);
+    for (const url of ['https://acme.slack.com/', 'https://acme.slack.com/archives/C0123456789', 'https://app.slack.com/client/T0123456789/C0123456789?redir=x', 'https://acme.slack.com/?q=redir', 'https://acme.slack.com/?noredir=1', 'https://acme.slack.com/?n=1&noredir=1']) expect(track('web', ['https://slack.com/oauth/v2/authorize'], [url]), url).toBe(false);
+    expect(track('web', ['https://github.com/login/oauth/authorize'], ['https://github.com/acme/app']), 'a repository').toBe(false);
+  });
+
+  it('ends on a page of the service of the tab and of another known service, and does not start with other addresses', () => {
+    expect(track('jira', ['https://id.atlassian.com/login', 'https://acme.okta.com/'], ['https://acme.atlassian.net/browse/A-1']), 'back in Jira').toBe(false);
+    expect(track('jira', ['https://id.atlassian.com/login', 'https://acme.okta.com/'], ['https://github.com/acme/app']), 'a page of GitHub').toBe(false);
+    expect(track('jira', ['https://acme.atlassian.net/link', 'https://docs.example/']), 'a redirect without a sign-in').toBe(false);
+    expect(track('jira', ['https://id.atlassian.com/login', 'https://acme.atlassian.net/'], ['https://acme.atlassian.net/link', 'https://docs.example/']), 'a redirect after the sign-in').toBe(false);
+    expect(track('web', ['https://accounts.google.com/', 'https://example.com/']), 'the page of a web tab').toBe(false);
+    for (const url of ['https://github.com/login-help/app', 'https://github.com/acme/login', 'https://acme.atlassian.net/login', 'not a url']) expect(track('github', [url, 'https://docs.example/']), url).toBe(false);
+  });
+
+  it('keeps page navigations in the tab while it lasts, with the scheme rule, and leaves the user and agents their routing', () => {
+    const go = (url: string, source: 'page' | 'user' | 'agent') => decideTopLevel({ current: 'jira', url, source, signingIn: true }).action;
+    expect(go('https://github.com/session', 'page'), 'the page').toBe('allow');
+    expect(go('https://github.com/session', 'user'), 'a typed address').toBe('open_tab');
+    expect(go('https://github.com/session', 'agent'), 'an agent').toBe('open_tab');
+    expect(go('file:///etc/passwd', 'page'), 'a file').toBe('cancel');
   });
 });
 

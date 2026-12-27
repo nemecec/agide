@@ -45,27 +45,39 @@ export class CoordSweep {
 
   private schedule(): void {
     this.cancel = this.deps.clock.setTimer(TICK_MS, () => {
-      this.tick();
+      for (const step of [() => this.poll(), () => this.deps.measurer.pollAppStarted(), () => this.deps.alerts.check(), () => this.deps.leases.forgetOldEnded()]) {
+        try {
+          step();
+        } catch (error) {
+          this.warn(error);
+        }
+      }
       if (this.cancel !== undefined) this.schedule();
     });
   }
 
-  private tick(): void {
+  private readonly warned = new Set<string>();
+
+  private warn(error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    if (this.warned.has(message)) return;
+    this.warned.add(message);
+    console.warn(`coord: ${message}`);
+  }
+
+  private poll(): void {
     const now = this.deps.clock.now().getTime();
     const settings = this.deps.settings();
     const diskMs = settings.diskPollSeconds * 1000;
     const dockerMs = settings.dockerPollSeconds * 1000;
     if (due(now, this.nextDisk, diskMs)) {
       this.nextDisk = now + diskMs;
-      void this.deps.measurer.pollDisks();
+      void this.deps.measurer.pollDisks().catch((error: unknown) => this.warn(error));
     }
     if (due(now, this.nextDocker, dockerMs)) {
       this.nextDocker = now + dockerMs;
-      void this.deps.measurer.pollDocker();
+      void this.deps.measurer.pollDocker().catch((error: unknown) => this.warn(error));
     }
-    this.deps.measurer.pollAppStarted();
-    this.deps.alerts.check();
-    this.deps.leases.forgetOldEnded();
   }
 }
 

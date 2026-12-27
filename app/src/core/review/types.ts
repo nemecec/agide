@@ -10,6 +10,7 @@ import type { BaseChangedEvent } from './base/types';
 import type { ReviewPolicy, UserPolicy } from './policy/schema';
 import type { Baseline, FailureSets, TestFailure, TestRunSummary } from './reports/types';
 import type {
+  ReportOutcomeInput,
   CaptureSubject,
   CaptureTrigger,
   ChangesetFile,
@@ -408,6 +409,8 @@ export interface ChangesetUpdate {
  * `InMemoryChangesetStore` and w-manager's SQLite store; both pass `describeChangesetStoreContract`.
  */
 export interface ChangesetStore {
+  putOutcome(scope: string, claim: Omit<ReportOutcomeInput, 'replies'>): void;
+  outcome(scope: string): Omit<ReportOutcomeInput, 'replies'> | undefined;
   putPolicy(snapshot: PolicySnapshot): void;
   policy(hash: string): PolicySnapshot | undefined;
 
@@ -554,6 +557,7 @@ export interface SwarmMergeInput {
 }
 
 export interface SwarmMergeResult {
+  readonly excluded?: readonly string[];
   readonly target: string;
   readonly from: string;
   readonly to?: string;

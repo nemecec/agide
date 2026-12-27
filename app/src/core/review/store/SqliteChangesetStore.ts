@@ -6,6 +6,7 @@ import { migrate, type Database } from '../../store/Store';
 import type { SwarmId } from '../../swarm/types';
 import { BASELINE_STATES, failureSetsSchema, testRunSummarySchema, type Baseline, type FailureSets, type TestFailure, type TestRunSummary } from '../reports/types';
 import type {
+  ReportOutcomeInput,
   ChangesetFile,
   ChangesetId,
   ChangesetRecord,
@@ -25,6 +26,7 @@ import type {
   ThreadAnchor,
 } from '../schemas';
 import {
+  outcomeClaimSchema,
   anchorSnapshotSchema,
   changesetFileSchema,
   changesetSchema,
@@ -219,6 +221,7 @@ function rawRunOf(row: Row): ReviewRunRecord {
     queuedAt: row['queued_at'] as string,
     startedAt: text(row['started_at']),
     endedAt: text(row['ended_at']),
+    settledAt: text(row['settled_at']),
   };
 }
 
@@ -364,6 +367,14 @@ export class SqliteChangesetStore implements ChangesetStore, TestRunStore {
     migrate(db, REVIEW_MODULE, reviewMigrations);
   }
 
+  putOutcome(scope: string, claim: Omit<ReportOutcomeInput, 'replies'>): void {
+    this.db.prepare('INSERT INTO review_outcomes (scope, claim) VALUES (?, ?) ON CONFLICT(scope) DO UPDATE SET claim = excluded.claim').run(scope, JSON.stringify(claim));
+  }
+  outcome(scope: string): Omit<ReportOutcomeInput, 'replies'> | undefined {
+    const row = this.db.prepare('SELECT claim FROM review_outcomes WHERE scope = ?').get(scope) as { claim: string } | undefined;
+    return row === undefined ? undefined : readStored(outcomeClaimSchema, { scope }, () => JSON.parse(row.claim));
+  }
+
   /** The hash names the content, so a policy that is stored stays as it is. One that cannot be read is written again: its changesets can be read with it. */
   putPolicy(snapshot: PolicySnapshot): void {
     const values = [
@@ -402,6 +413,7 @@ export class SqliteChangesetStore implements ChangesetStore, TestRunStore {
       throw new ReviewError('refused', 'files and hunks belong to the changeset they are inserted with');
     if (hunks.some((hunk) => !files.some((file) => file.idx === hunk.fileIdx))) throw new ReviewError('refused', 'a hunk names a file the changeset does not have');
     this.transaction(() => {
+      if (changeset.claim?.source === 'report_outcome') this.db.prepare('DELETE FROM review_outcomes WHERE scope = ?').run(`${changeset.swarmId}/${changeset.agent}`);
       this.write(
         `INSERT INTO review_changesets (id, swarm_id, agent, session_id, seq, attempt, trigger, repo_path, common_dir, base_commit, head_commit,
            checkpoint_commit, checkpoint_tree, content_hash, policy_hash, patch_path, file_count, added, removed, worker_tier, claim, telemetry,
@@ -673,12 +685,12 @@ export class SqliteChangesetStore implements ChangesetStore, TestRunStore {
   putRun(run: ReviewRunRecord): void {
     this.write(
       `INSERT INTO review_runs (id, changeset_id, attempt, session_id, model, effort, prompt_version, state, failure, pid, reserved_usd,
-         reported_usd, rejected_calls, queued_at, started_at, ended_at)
-       VALUES (${placeholders(16)})
+         reported_usd, rejected_calls, queued_at, started_at, ended_at, settled_at)
+       VALUES (${placeholders(17)})
        ON CONFLICT(id) DO UPDATE SET session_id = excluded.session_id, model = excluded.model, effort = excluded.effort,
          prompt_version = excluded.prompt_version, state = excluded.state, failure = excluded.failure, pid = excluded.pid,
          reserved_usd = excluded.reserved_usd, reported_usd = excluded.reported_usd, rejected_calls = excluded.rejected_calls,
-         queued_at = excluded.queued_at, started_at = excluded.started_at, ended_at = excluded.ended_at`,
+         queued_at = excluded.queued_at, started_at = excluded.started_at, ended_at = excluded.ended_at, settled_at = excluded.settled_at`,
       [
         run.id,
         run.changesetId,
@@ -696,6 +708,7 @@ export class SqliteChangesetStore implements ChangesetStore, TestRunStore {
         run.queuedAt,
         run.startedAt,
         run.endedAt,
+        run.settledAt ?? null,
       ],
     );
   }

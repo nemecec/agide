@@ -259,6 +259,7 @@ export const reviewRunSchema = z
     queuedAt: isoTime,
     startedAt: isoTime.nullable(),
     endedAt: isoTime.nullable(),
+    settledAt: isoTime.nullable().optional(),
   })
   .strict();
 export type ReviewRunRecord = z.output<typeof reviewRunSchema>;

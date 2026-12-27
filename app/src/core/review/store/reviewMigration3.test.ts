@@ -1,10 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { migrate, openStore, type Database } from '../../store/Store';
 import { SWARM_MODULE, swarmMigrations } from '../../swarm/manager/swarmMigrations';
-import { sha256Of } from '../fakes/fixtures';
+import { policySnapshot, sha256Of } from '../fakes/fixtures';
 import { threadSchema } from '../schemas';
 import { REVIEW_MODULE, reviewMigrations } from './reviewMigrations';
 import { SqliteChangesetStore } from './SqliteChangesetStore';
+
+import { FakeCheckExecutor, FakeMerger, FakeReviewBudget, FakeRiskRules, FakeSendBackChannel, InMemorySwarmFacts } from '../fakes/fakes';
+vi.mock('../../swarm/manager/PersistentSwarmManager', () => ({ systemProcesses: { alive: () => false, commandLine: () => undefined, terminate: () => undefined } }));
+import { PersistentReviewManager } from '../manager/PersistentReviewManager';
 
 const T = '2026-11-28T10:00:00.000Z';
 const HASH = sha256Of('hunk');
@@ -50,7 +54,7 @@ describe('review migration 3', () => {
     file(db, 'cs_live', 0, 'src/old.ts', 'src/new.ts');
     comment(db, 'cmt_draft', 'cs_live', 0, 'draft', 'a draft');
     comment(db, 'cmt_sent', 'cs_live', 0, 'sent', 'a sent one');
-    expect(migrate(db, REVIEW_MODULE, reviewMigrations), 'the module moves to version 3').toBe(3);
+    expect(migrate(db, REVIEW_MODULE, reviewMigrations.slice(0, 3)), 'the module moves to version 3').toBe(3);
     expect(() => db.prepare('SELECT * FROM review_comments').all(), 'the old table is gone').toThrow();
     const threads = rows(db, 'SELECT * FROM review_threads ORDER BY snapshot');
     expect(threads.map((row) => [row['level'], row['file_path'], row['file_idx'], row['side'], row['start_line'], row['end_line'], row['hunk_hash'], row['scope'], row['changeset_id'], row['anchored_in'], row['anchor_state']]), 'two line threads with the place of the comment').toEqual([
@@ -153,4 +157,39 @@ describe('review migration 3', () => {
     expect([count(db, 'review_threads'), count(db, 'review_thread_messages')], 'both gone').toEqual([0, 0]);
     db.close();
   });
+});
+
+it.each(['queued', 'running', 'reported'] as const)('migration preserves recovery eligibility for %s reviewers', async (state) => {
+  const db = database(3);
+  try {
+    changeset(db, 'cs_0000000000000001', 1, 'in_review');
+    db.prepare("INSERT INTO review_runs (id, changeset_id, attempt, model, effort, state, reserved_usd, queued_at) VALUES ('upgrade-run', 'cs_0000000000000001', 1, 'test', 'low', ?, 2, 't')").run(state);
+    migrate(db, REVIEW_MODULE, reviewMigrations);
+    expect(rows(db, 'SELECT settled_at FROM review_runs'), 'unfinished reviewers remain eligible for crash recovery').toEqual([{ settled_at: state === 'reported' ? 't' : null }]);
+    if (state !== 'reported') {
+      // The recovery reads the rows, so they hold what a capture stores.
+      const at = '2026-11-17T06:00:00.000Z';
+      const commit = 'a'.repeat(40);
+      const policy = policySnapshot();
+      const telemetry = { endState: 'done', turns: 1, retries: 0, denials: 0, deniedTools: [], toolErrors: 0, spendUsd: 0.01, backgroundStopped: 0 };
+      const store = new SqliteChangesetStore(db);
+      store.putPolicy(policy);
+      db.prepare('UPDATE review_changesets SET base_commit = ?, head_commit = ?, checkpoint_commit = ?, checkpoint_tree = ?, content_hash = ?, policy_hash = ?, telemetry = ?, created_at = ?, updated_at = ?')
+        .run(commit, commit, commit, commit, '0'.repeat(64), policy.hash, JSON.stringify(telemetry), at, at);
+      db.prepare('UPDATE review_runs SET queued_at = ?').run(at);
+      const budget = new FakeReviewBudget(10);
+      budget.reserve('s', 'upgrade-run', 2);
+      const facts = new InMemorySwarmFacts();
+      facts.addSwarm('s', { folderId: 'folder' });
+      facts.addAgent('s', { name: 'a', sessionId: 'x' });
+      const reviewer = { start: vi.fn(async () => undefined), cancel: async () => undefined, subscribe: () => () => undefined, dispose: async () => undefined };
+      const manager = new PersistentReviewManager({ store, budget, facts, reviewer, checks: new FakeCheckExecutor(), rules: new FakeRiskRules(), merger: new FakeMerger(), sendBack: new FakeSendBackChannel() });
+      try {
+        await manager.recover();
+        expect(store.run('upgrade-run'), 'recovery marks the migrated active run interrupted').toMatchObject({ state: 'failed', failure: 'app-exit', reportedUsd: 2 });
+        expect(budget.settled.get('upgrade-run'), 'recovery charges the migrated reservation').toBe(2);
+        expect(reviewer.start, 'recovery starts the retry after migration').toHaveBeenCalledTimes(1);
+      } finally { await manager.shutdown(); }
+    }
+  } finally { db.close(); }
 });

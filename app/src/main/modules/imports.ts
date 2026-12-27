@@ -14,7 +14,8 @@ import { ImportWorker, type ImportWorkerDeps } from '../../core/import/worker/Im
 import { JobError, type ImportSources } from '../../core/import/worker/transcript';
 import { claudeConfigDirOf, profilePaths, readClaudeLocation, type ProfileService } from '../../core/profile/index';
 import { projectFolderOf, type SessionService } from '../../core/session/index';
-import type { TreeService } from '../../core/tree/index';
+import { TreeError, type TreeService } from '../../core/tree/index';
+import { checkPlacement } from '../../core/tree/limits';
 import type { ModuleContext, ModuleHandle } from '../context';
 import type { SessionLabelHandlers } from './sessionLabels';
 import type { SessionModuleHandle } from './session';
@@ -130,6 +131,11 @@ export function init(ctx: ModuleContext, options: ImportsDeps): ModuleHandle<und
       selectFolder: row => {
         const folderId = log.folderFor(row, () => tree.createFolder({ title: row.folderTitle ?? 'Imported', titleSource: 'external' }).id);
         if (tree.get(folderId)?.kind !== 'folder') throw new JobError('folder_gone');
+        try { checkPlacement(id => tree.get(id), folderId); }
+        catch (error) {
+          if (error instanceof TreeError && error.code === 'depth_limit') throw new JobError('folder_depth_limit');
+          throw error;
+        }
         return folderId;
       },
       publish: event => ctx.events.emit(event),
@@ -145,7 +151,13 @@ export function init(ctx: ModuleContext, options: ImportsDeps): ModuleHandle<und
       folderExists: id => {
         const node = tree.get(id);
         if (node?.sealedBy !== undefined) throw new CommandError('invalid_input', 'A sealed folder cannot receive imported sessions. Choose another destination.', { reason: 'invalid_folder' });
-        return node?.kind === 'folder';
+        if (node?.kind !== 'folder') return false;
+        try { checkPlacement(nodeId => tree.get(nodeId), id); }
+        catch (error) {
+          if (error instanceof TreeError) throw new CommandError('invalid_input', error.message, { reason: 'invalid_folder' });
+          throw error;
+        }
+        return true;
       },
       changed: (ids, wake) => {
         worker.changed(ids);

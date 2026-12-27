@@ -9,7 +9,7 @@ import { cleanLine, cleanText, cutAtCharacter } from '../../inbox/text';
 import { isLooser, MODE_ORDER } from '../../permissions/modes';
 import { agentLine } from '../../session/agentText';
 import type { PermissionMode, SessionId } from '../../session/types';
-import type { NodeId } from '../../tree/types';
+import { TreeError, type NodeId } from '../../tree/types';
 import { notCollectedText } from '../../isolation/hostGit';
 import { systemExecFileSync } from '../../isolation/hostTools';
 import { signalProcess, signalProcessGroup } from '../../isolation/safeSignal';
@@ -125,7 +125,7 @@ export interface PersistentSwarmManagerDeps {
   readonly leafOf?: (sessionId: SessionId) => NodeId | undefined;
   /** An approval was answered, by the user or by the timeout; the agents module records the outcome. */
   readonly onAnswered?: (sessionId: SessionId, requestId: string, decision: 'allow' | 'deny') => void;
-  /** A process started or resumed; the swarm module creates the agent's tree leaf. */
+  /** A process started or resumed; the swarm module creates the agent's tree leaf. An error ends the agent. */
   readonly onStarted?: (info: { swarmId: SwarmId; folderId: NodeId | null; agent: string; sessionId: SessionId; resumed: boolean }) => void;
   /**
    * Runs after a swarm with a repository and a worktree agent is stored and before its first agent launches, again after a
@@ -689,6 +689,7 @@ export class PersistentSwarmManager implements SwarmManager {
         if (reservation.reason === 'agent-spent') {
           this.alerts.agentLimit(swarm.id, swarm.folderId, agent.spec.name, 'agent-budget');
           this.finish(swarm, agent, 'failed', 'agent-budget');
+          void this.schedule();
         }
         continue;
       }
@@ -758,6 +759,7 @@ export class PersistentSwarmManager implements SwarmManager {
     agent.slotWaitSince = undefined;
     agent.capAlerted = false;
     agent.reason = undefined;
+    agent.errors = [];
     agent.endedAt = undefined;
     agent.startedAt ??= this.iso();
     agent.meta.turn = 'pending';
@@ -773,12 +775,15 @@ export class PersistentSwarmManager implements SwarmManager {
       this.forgetSilentSession(agent);
     };
     const outdated = () => this.closed || agent.start !== start || agent.state === 'interrupted';
+    /** The folder can move or go while the agent waits and while its workspace is prepared. */
+    const requireRoom = () => { if (this.deps.leafOf?.(sessionId) === undefined) this.deps.folders.requireRoom(swarm.folderId); };
     const leave = () => {
       takeBack();
       if (this.closed && (agent.state === 'running' || agent.state === 'interrupted')) { this.keepForResume(swarm, agent, sessionId); return; }
       this.setAgent(swarm, agent, agent.state === 'running' ? 'queued' : agent.state);
     };
     try {
+      requireRoom();
       const spec = await this.launchSpec(swarm, agent, sessionId, fresh, start.message, reservedUsd);
       if (outdated()) {
         leave();
@@ -788,6 +793,7 @@ export class PersistentSwarmManager implements SwarmManager {
         leave();
         return;
       }
+      requireRoom();
       agent.meta.runs = (agent.meta.runs ?? 0) + 1;
       this.launching.add(sessionId);
       try {
@@ -806,8 +812,9 @@ export class PersistentSwarmManager implements SwarmManager {
         return;
       }
       takeBack();
-      if (ending === undefined) this.finish(swarm, agent, 'failed', 'spawn', [error instanceof Error ? error.message : String(error)]);
+      if (ending === undefined) this.finish(swarm, agent, 'failed', startFailure(error), [error instanceof Error ? error.message : String(error)]);
       else this.finish(swarm, agent, ending.state, ending.reason);
+      void this.schedule();
       return;
     }
     const wanted = agent.start === start;
@@ -1023,7 +1030,14 @@ export class PersistentSwarmManager implements SwarmManager {
         agent.started = true;
         agent.pid = event.pid;
         this.persistAgent(swarm, agent);
-        this.deps.onStarted?.({ swarmId: swarm.id, folderId: swarm.folderId, agent: agent.spec.name, sessionId: event.sessionId, resumed: event.resumed });
+        try {
+          this.deps.onStarted?.({ swarmId: swarm.id, folderId: swarm.folderId, agent: agent.spec.name, sessionId: event.sessionId, resumed: event.resumed });
+        } catch (error) {
+          // No agent runs without its leaf, where the user sees and stops it.
+          agent.ending ??= { state: 'failed', reason: startFailure(error) };
+          agent.errors = [error instanceof Error ? error.message : String(error)];
+          void this.deps.runtime.stop(event.sessionId).catch(() => undefined);
+        }
         break;
       case 'init':
         this.tools ??= event.tools;
@@ -1087,7 +1101,8 @@ export class PersistentSwarmManager implements SwarmManager {
     swarm.ledger.onResult(agent.spec.name, result.totalCostUsd);
     if (result.text !== undefined) agent.text = result.text;
     agent.terminalReason = result.terminalReason;
-    agent.errors = [...result.errors];
+    if (agent.ending === undefined) agent.errors = [...result.errors];
+    else agent.errors = [...new Set([...agent.errors, ...result.errors])];
     agent.denials += result.permissionDenials.length;
     for (const denial of result.permissionDenials) {
       const tool = (denial as { tool_name?: unknown } | null)?.tool_name;
@@ -1124,6 +1139,8 @@ export class PersistentSwarmManager implements SwarmManager {
 
   /** An interrupt that was given up as failed ended the turn after all: the agent goes on, or the pause of its swarm holds it. */
   private goOnAfterCut(swarm: SwarmEntry, agent: AgentEntry, sessionId: SessionId): void {
+    // The quit interrupts every agent that has not ended.
+    if (this.closed) return;
     if (agent.ending !== undefined) return;
     if (swarm.state === 'paused') void this.interruptAgent(swarm, agent, 'pause').catch(() => undefined);
     else this.handOver(swarm, agent, sessionId, followedBy(agent.resumeWith, CONTINUE_MESSAGE)!, false);
@@ -1138,6 +1155,13 @@ export class PersistentSwarmManager implements SwarmManager {
     if (ENDED_RUN_STATES.includes(agent.state)) {
       this.persistAgent(swarm, agent);
       void this.schedule();
+      return;
+    }
+    // An exit during the quit is an interruption, and an agent that is ending already keeps its ending.
+    if (this.closed && agent.ending === undefined && (agent.state === 'running' || agent.state === 'waiting')) {
+      agent.interruptedBy = 'quit';
+      this.setAgent(swarm, agent, 'interrupted');
+      if (swarm.state === 'running') this.setSwarm(swarm, 'paused');
       return;
     }
     // Text that arrived during the start goes to the next process when this one exits before it got the text.
@@ -1752,6 +1776,9 @@ export class PersistentSwarmManager implements SwarmManager {
     for (const listener of [...this.listeners]) listener(event);
   }
 }
+
+/** Why an agent did not start: its folder has no place for the leaf, or the process failed. */
+const startFailure = (error: unknown): EndReason => (error instanceof TreeError ? 'folder' : 'spawn');
 
 const matchers = new Map<string, RegExp>();
 

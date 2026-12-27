@@ -113,6 +113,20 @@ describe('a disposal that hangs after a failed start', () => {
     expect((error as AggregateError).errors, 'the reason, and that the disposal did not end').toEqual([failure, expect.objectContaining(late)]);
   });
 
+  it('gives a module the time of its limit, names it when that runs out, and disposes the one before it', async () => {
+    const { log, module } = standIns();
+    const app = await startModules(async (started) => {
+      started.keep(module('first'));
+      started.keep({ service: undefined, dispose: hangs }, { name: 'slow', timeoutMs: 20_000 });
+    });
+    const ended = caught(app.dispose());
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(log, 'the slow module has its time').toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(((await ended) as AggregateError).errors, 'the module that took too long').toEqual([expect.objectContaining({ message: 'disposal deadline reached: slow' })]);
+    expect(log, 'the module before it').toEqual(['first begins', 'first ends']);
+  });
+
   it('does not keep the app from ending', async () => {
     const failure = new Error('no window');
     const said: unknown[] = [];

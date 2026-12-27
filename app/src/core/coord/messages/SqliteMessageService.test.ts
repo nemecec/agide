@@ -81,6 +81,13 @@ describe('SqliteMessageService', () => {
 
   const count = (db: Database, sql: string): number => (db.prepare(sql).get() as { n: number }).n;
 
+  it('preserves automatic rollback errors while storing messages', () => {
+    const r = rig(databaseFile().open());
+    team(r);
+    r.db.exec("CREATE TRIGGER fail_message BEFORE INSERT ON coord_messages BEGIN SELECT RAISE(ROLLBACK, 'disk full'); END");
+    expect(() => r.service.send(as('a'), { to: { session: 'b' }, subject: 's', body: 'b' }), 'the storage error survives automatic rollback').toThrow('disk full');
+  });
+
   it('is what the factory builds', () => {
     const r = rig(databaseFile().open());
     const built = createMessageService({ db: r.db, clock: r.clock, settings: () => r.settings, facts: r.world, delivery: r.delivery });
