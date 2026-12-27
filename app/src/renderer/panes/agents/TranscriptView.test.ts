@@ -33,4 +33,24 @@ describe('transcript selection', () => {
     expect(rendered.container.textContent).toContain('Available transcript');
     expect(rendered.container.textContent).not.toContain('outside this folder');
   });
+
+  it('refreshes the transcript when agent activity changes', async () => {
+    const fake = installFakeApi({ agents_transcript: { available: false, entries: [], truncated: false } });
+    rendered = await render(createElement(TranscriptView, { sessionId: 's', agentKey: 'a' }));
+    fake.respond('agents_transcript', { available: true, entries: [{ role: 'assistant', text: 'Working' }], truncated: false });
+    await act(async () => fake.emit({ type: 'agents.changed' } as never));
+    expect(rendered.container.textContent, 'agent activity refreshes the transcript').toContain('Working');
+  });
+
+  it('keeps the newest transcript of an agent when an earlier read answers late', async () => {
+    let answer!: (value: unknown) => void;
+    const pending = new Promise((resolve) => { answer = resolve; });
+    const fake = installFakeApi({ agents_transcript: () => pending });
+    rendered = await render(createElement(TranscriptView, { sessionId: 's', agentKey: 'a' }));
+    fake.respond('agents_transcript', transcript('newest answer'));
+    await act(async () => fake.emit({ type: 'agents.changed' } as never));
+    await act(async () => answer(transcript('earlier answer')));
+    expect(rendered.container.textContent, 'the transcript that was asked for last').toContain('newest answer');
+    expect(rendered.container.textContent, 'the late answer').not.toContain('earlier answer');
+  });
 });

@@ -2,6 +2,7 @@ import type { CSSProperties } from 'react';
 import { TERMINAL_DIALOG_ORIGIN } from '../../../core/inbox/InboxNotifier';
 import type { ItemRow } from '../../../core/inbox/viewTypes';
 import { api } from '../../api';
+import { openSurface } from '../openSurface';
 import { Button } from '../../ui/Button';
 import { Hint } from '../../ui/Hint';
 
@@ -15,10 +16,11 @@ const STYLE = {
  */
 export function TerminalDialogReminder({ item }: { readonly item: ItemRow }) {
   if (item.origin !== TERMINAL_DIALOG_ORIGIN || item.state === 'done') return null;
+  const { linkNodeId } = item;
   return (
     <div style={STYLE.body} data-testid="terminal-dialog">
-      {item.linkNodeId !== undefined && (
-        <Button variant="primary" onClick={() => void api().invoke('ui_focus_node', { nodeId: item.linkNodeId })} data-testid="terminal-dialog-open">
+      {linkNodeId !== undefined && (
+        <Button variant="primary" onClick={() => void openSurface(linkNodeId)} data-testid="terminal-dialog-open">
           Open terminal
         </Button>
       )}

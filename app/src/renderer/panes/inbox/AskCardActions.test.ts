@@ -7,6 +7,7 @@ import { click, setValue } from '../../testing/dom';
 import { installFakeApi, type FakeApi } from '../../testing/fakeApi';
 import { render, type Rendered } from '../../testing/render';
 import { AskCardActions, deliveryText, readAskPayload, SESSION_CLOSED_TEXT } from './AskCardActions';
+import { unsavedTexts } from '../unsavedText';
 import { ItemCard } from './ItemCard';
 import { useInbox } from './useInbox';
 
@@ -208,4 +209,28 @@ describe('AskCardActions', () => {
       'Read by the agent',
     ]);
   });
+});
+
+it('keeps the answer and choice when its card is mounted again', async () => {
+  await mount(item());
+  await click(byId('ask-option-yes')!);
+  await setValue(byId('ask-text') as HTMLTextAreaElement, 'typed answer');
+  await rendered!.unmount();
+  rendered = await render(createElement(AskCardActions, { item: item() }));
+  expect((byId('ask-text') as HTMLTextAreaElement).value, 'the answer survives leaving its card').toBe('typed answer');
+  expect(byId('ask-option-yes')?.getAttribute('aria-pressed'), 'the selected option survives').toBe('true');
+});
+
+it('names an answer with its question in the leave query', async () => {
+  await mount(item());
+  await setValue(byId('ask-text') as HTMLTextAreaElement, 'yes');
+  expect(unsavedTexts(), 'the answer names its question').toEqual(['Answer: Ship it?']);
+});
+
+it('clears an unmounted answer when its question ends', async () => {
+  await mount(item());
+  await setValue(byId('ask-text') as HTMLTextAreaElement, 'draft');
+  await rendered!.unmount(); rendered = undefined;
+  await act(async () => fake.emit({ type: 'inbox.item_changed', item: { id: 'ask1', state: 'done' } } as never));
+  expect(unsavedTexts()).not.toContain('Answer: Ship it?');
 });

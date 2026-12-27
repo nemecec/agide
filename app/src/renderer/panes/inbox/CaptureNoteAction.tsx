@@ -1,3 +1,4 @@
+import { openSurface } from '../openSurface';
 import { useState } from 'react';
 import type { ItemRow } from '../../../core/inbox/viewTypes';
 import type { TreeNode } from '../../../core/tree/types';
@@ -21,8 +22,8 @@ export function CaptureNoteAction({ item }: { readonly item: ItemRow }) {
     setState({ kind: 'done', nodeId: node?.node?.id ?? node?.nodeId });
   };
   const open = async (nodeId: string): Promise<void> => {
-    const focused = await callCommand('ui_focus_node', { nodeId });
-    if (!focused.ok) setState({ kind: 'failed', message: focused.message });
+    const focused = await openSurface(nodeId);
+    if (!focused.ok) setState({ kind: 'failed', message: focused.error.message });
   };
   return (
     <span className="note-capture" data-testid="capture-note">

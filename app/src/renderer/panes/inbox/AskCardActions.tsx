@@ -1,6 +1,8 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { ASK_ANSWER_TEXT_MAX, ASK_ITEM_ORIGIN, type AskDelivery, type AskRecord } from '../../../core/inbox/askTypes';
 import type { ItemRow } from '../../../core/inbox/viewTypes';
+import { emptyAnswer, updateAnswer, useAnswer } from './answerDrafts';
+export { hasAnswerDraft } from './answerDrafts';
 import { api } from '../../api';
 import { Button } from '../../ui/Button';
 import { TextArea } from '../../ui/Field';
@@ -84,18 +86,31 @@ export function AskCardActions({ item }: { readonly item: ItemRow }) {
       </Notice>
     );
   }
-  return <AskBody key={item.id} itemId={item.id} open={item.state !== 'done'} payload={payload} />;
+  return <AskBody key={item.id} itemId={item.id} title={item.message} open={item.state !== 'done'} payload={payload} />;
 }
 
-function AskBody({ itemId, open, payload }: { readonly itemId: string; readonly open: boolean; readonly payload: AskPayload }) {
-  const [choice, setChoice] = useState<string | undefined>();
-  const [text, setText] = useState('');
+const watched = new WeakSet<object>();
+function watchAnswers(): void {
+  const bridge = api();
+  if (watched.has(bridge)) return;
+  watched.add(bridge);
+  bridge.subscribe(event => {
+    if (api() === bridge && event.type === 'inbox.item_changed' && event.item.state === 'done') updateAnswer(event.item.id, emptyAnswer);
+  });
+}
+
+function AskBody({ itemId, title, open, payload }: { readonly itemId: string; readonly title: string; readonly open: boolean; readonly payload: AskPayload }) {
+  watchAnswers();
+  const [{ choice, text }, update] = useAnswer(itemId, `Answer: ${title}`);
+  const setChoice = (choice: string | undefined): void => update({ choice });
+  const setText = (text: string): void => update({ text });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [delivery, setDelivery] = useState<SentDelivery | undefined>(payload.delivery);
   const move = (next: AskDelivery): void => setDelivery((current) => later(current, isSent(next) ? next : undefined));
 
   useEffect(() => move(payload.delivery ?? 'none'), [payload.delivery]);
+  useEffect(() => { if (!open || delivery !== undefined) update(emptyAnswer); }, [open, delivery]);
   useEffect(
     () =>
       api().subscribe((event) => {
@@ -111,7 +126,7 @@ function AskBody({ itemId, open, payload }: { readonly itemId: string; readonly 
     setError(undefined);
     const result = await api().invoke<AskRecord>('inbox_answer', { itemId, ...(choice === undefined ? {} : { choice }), ...(payload.allowFreeText && trimmed !== '' ? { text } : {}) });
     setBusy(false);
-    if (result.ok) move(result.value.delivery);
+    if (result.ok) { update(emptyAnswer); move(result.value.delivery); }
     else setError(result.error.message);
   };
   const withdraw = async (): Promise<void> => {
@@ -120,6 +135,7 @@ function AskBody({ itemId, open, payload }: { readonly itemId: string; readonly 
     const result = await api().invoke('inbox_resolve', { itemId, resolution: 'dismissed' });
     setBusy(false);
     if (!result.ok) setError(result.error.message);
+    else update(emptyAnswer);
   };
 
   if (delivery !== undefined) {

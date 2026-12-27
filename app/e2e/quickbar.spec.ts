@@ -1,3 +1,5 @@
+import { quickbarEnvironment } from './fixtures/quickbarEnvironment';
+import { installFakeGh, samplePullRequest } from '../src/core/tasks/fixtures/fakeGh';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -26,6 +28,7 @@ const FAKE = join(import.meta.dirname, 'fixtures', 'fake-claude-quickbar.mjs');
 const KEY_PAGE = `<!doctype html><html><head><title>Key fixture</title></head><body><input id="field" aria-label="Field">
 <script>window.__keys = []; addEventListener('keydown', (event) => window.__keys.push({ key: event.key, meta: event.metaKey, ctrl: event.ctrlKey, shift: event.shiftKey }), true);</script></body></html>`;
 
+let gh: ReturnType<typeof installFakeGh>;
 let root: string;
 let home: string;
 let app: ElectronApplication | undefined;
@@ -35,6 +38,7 @@ let origin: string;
 
 test.beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), 'agide-quickbar-'));
+  gh = installFakeGh({ pr: samplePullRequest() });
   home = join(root, 'home');
   for (const dir of [home, join(root, 'data'), join(root, 'cwd')]) mkdirSync(dir);
   server = createServer((request, response) => {
@@ -52,7 +56,7 @@ test.afterEach(async () => {
     app = undefined;
     await new Promise<void>((resolve) => server.close(() => resolve()));
   } finally {
-    removeTrees(root);
+    removeTrees(root, gh.dir);
   }
 });
 
@@ -61,7 +65,7 @@ async function launch(): Promise<void> {
   delete env['AGIDE_ASSISTANT'];
   app = await electron.launch({
     args: [MAIN],
-    env: { ...env, AGIDE_HIDDEN: '1', AGIDE_USER_DATA: join(root, 'data'), AGIDE_CLAUDE_BIN: FAKE, AGIDE_SESSION_CWD: join(root, 'cwd'), HOME: home, FAKE_CLAUDE_RECORD: join(root, 'launches.jsonl') },
+    env: { ...quickbarEnvironment(env, gh), AGIDE_HIDDEN: '1', AGIDE_USER_DATA: join(root, 'data'), AGIDE_CLAUDE_BIN: FAKE, AGIDE_SESSION_CWD: join(root, 'cwd'), HOME: home, FAKE_CLAUDE_RECORD: join(root, 'launches.jsonl') },
   });
   page = await app.firstWindow();
   await expect(page.getByRole('tree', { name: 'Task tree' }), 'the window rendered').toBeVisible();

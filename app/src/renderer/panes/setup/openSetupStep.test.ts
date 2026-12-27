@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
 import { installFakeApi } from '../../testing/fakeApi';
+import { onShowSurface } from '../../layout/showSurface';
 import { openSetupStep } from './openSetupStep';
 import { setupStatus } from './setupFake.setup';
 import { resetSetupStore } from './setupStore';
@@ -37,4 +38,13 @@ describe('showing the leaf of a setup step', () => {
     expect(await openSetupStep('github'), 'no leaf').toBe('This step is done already.');
     expect(callsOf(fake, 'ui_focus_node'), 'nothing focused').toEqual([]);
   });
+});
+
+it('reveals the setup surface after the service focuses its leaf', async () => {
+  let shown = false;
+  const stop = onShowSurface(() => { shown = true; });
+  installFakeApi({ setup_open: { focusedNodeId: 'leaf-github', status: setupStatus() } });
+  await openSetupStep('github');
+  stop();
+  expect(shown, 'the focused setup surface is visible').toBe(true);
 });

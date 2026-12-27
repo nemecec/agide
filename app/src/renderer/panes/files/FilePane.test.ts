@@ -1,5 +1,9 @@
+import { unsavedTexts } from '../unsavedText';
+import { resetUnsavedMountText } from '../mounts/useMountFile';
+import { requestPaneOpen } from '../paneOpenRequests';
+import * as endings from './textEndings';
 // @vitest-environment jsdom
-import { createElement, useEffect, useState } from 'react';
+import { act, createElement, useEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FileEntry, FileRootRef, FileText } from '../../../core/files/types';
 import { click, setValue } from '../../testing/dom';
@@ -84,6 +88,8 @@ function install(initial: Record<string, string>, extra: Record<string, unknown>
   };
   const failure = (code: string, message: string, reason?: string) => ({ ok: false, error: { code, message, ...(reason === undefined ? {} : { details: { reason } }) } });
   disk.fake = installFakeApi({
+    mount_read: (input: unknown) => textOf((input as { path: string }).path),
+    layout_get: { ok: false, error: { code: 'failed', message: 'No layout' } },
     editor_settings: { editor: { wordWrapCode: 'off' } },
     file_list_dir: (input: unknown) => {
       const { path, showHidden } = input as { path: string; showHidden: boolean };
@@ -133,6 +139,7 @@ afterEach(async () => {
   await rendered?.unmount();
   rendered = undefined;
   resetUnsavedFiles();
+  resetUnsavedMountText();
 });
 
 const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
@@ -721,6 +728,43 @@ describe('unsaved text of a pane that is mounted again', () => {
     expect(editor().value).toBe('my unsaved text');
   });
 
+  it('holds back the next save while a save of the text that the user gave up is under way', async () => {
+    const disk = install(FILES);
+    await open({ root: WORKTREE, path: 'src/a.ts' });
+    const answer = disk.fake.invoke.getMockImplementation() as (id: string, input?: unknown) => Promise<unknown>;
+    let endWrite!: (value: unknown) => void;
+    let endRead!: () => void;
+    const reading = new Promise<void>((resolve) => { endRead = resolve; });
+    disk.fake.respond('file_write', () => new Promise((resolve) => { endWrite = resolve; }));
+    await type('given up');
+    await click(byId('file-save')!);
+    disk.fake.invoke.mockImplementation(async (id: string, input?: unknown) => {
+      if (id === 'file_read' && (input as { path: string }).path === 'src/a.ts') await reading;
+      return answer(id, input);
+    });
+    await remount({ root: WORKTREE, path: 'src/a.ts' });
+    expect(byId('file-loading'), 'the pane that is mounted again waits for the file').not.toBeNull();
+    await click(entry('src/b.ts'));
+    await click(byId('file-leave-discard')!);
+    await flush();
+    expect(unsavedTexts(), 'the question at quit').toEqual([]);
+    endRead();
+    await click(entry('src/a.ts'));
+    await flush();
+    await flush();
+    expect(editor().value, 'the text on disk').toBe(FILES['src/a.ts']);
+    await type('newer');
+    await click(byId('file-save')!);
+    await flush();
+    expect(disk.calls('file_write').map(({ text }) => text), 'writes while the first one is under way').toEqual(['given up']);
+    endWrite({ ok: false, error: { code: 'failed', message: 'The disk is full' } });
+    await flush();
+    expect(editor().value, 'the text after the first write failed').toBe('newer');
+    await click(byId('file-save')!);
+    await flush();
+    expect(disk.calls('file_write').map(({ text }) => text), 'writes after the first one ended').toEqual(['given up', 'newer']);
+  });
+
   it('stays away after "Discard and open"', async () => {
     install(FILES);
     await open({ root: WORKTREE, path: 'src/a.ts' });
@@ -781,4 +825,178 @@ describe('unsaved text of a pane that is mounted again', () => {
     expect(editor().value).toBe('my unsaved text');
     expect(byId('file-dirty')).not.toBeNull();
   });
+});
+
+it('opens mixed line endings read-only with a preservation notice', async () => {
+  install({ 'a.txt': 'one\r\ntwo\n' });
+  await open({ root: WORKTREE, path: 'a.txt' });
+  expect(editor().readOnly, 'editing cannot normalize mixed endings').toBe(true);
+  expect(rendered?.container.textContent, 'the read-only reason is visible').toContain('Mixed line endings');
+});
+
+it('keeps a draft visible when another pane cannot read the file', async () => {
+  const disk = install(FILES);
+  await open({ root: WORKTREE, path: 'src/a.ts' });
+  await type('draft');
+  disk.files.delete('src/a.ts');
+  const second = await render(createElement(FilePane, { instanceId: 'second', config: { root: WORKTREE, path: 'src/a.ts' }, inputs: {} }));
+  await flush();
+  expect(editor().value, 'the first pane retains the draft').toBe('draft');
+  expect(second.container.querySelector<HTMLTextAreaElement>('textarea')?.value, 'the failed read keeps the shared draft visible').toBe('draft');
+  const { unsavedTexts } = await import('../unsavedText');
+  expect(unsavedTexts(), 'the leave question names the file').toContain('src/a.ts');
+  await second.unmount();
+  await rendered!.unmount();
+  await open({ root: WORKTREE, path: 'src/a.ts' });
+  expect(editor().value, 'a failed read on reopening retains the draft').toBe('draft');
+  await rendered!.unmount();
+  disk.files.set('src/a.ts', FILES['src/a.ts']);
+  await open({ root: WORKTREE, path: 'src/a.ts' });
+  expect(editor().value, 'a successful read after the failure retains the draft').toBe('draft');
+});
+
+it('keeps the file after saving a declined navigation', async () => {
+  install(FILES);
+  await open({ root: WORKTREE, path: 'src/a.ts' });
+  await type('draft');
+  await rendered!.rerender(pane({ root: WORKTREE, path: 'src/b.ts' }));
+  await click(byId('file-leave-keep')!);
+  await click(byId('file-save')!);
+  await flush();
+  expect(editor().value, 'saving keeps the edited file open').toBe('draft');
+});
+
+it('names the folder when config navigation has no file path', async () => {
+  install(FILES);
+  await open({ root: WORKTREE, path: 'src/a.ts' });
+  await type('draft');
+  await rendered!.rerender(pane({ root: WORKTREE }));
+  expect(byId('file-leave')?.textContent, 'the banner names the folder').toContain('unsaved changes in a.ts. Open Worktree of ');
+});
+
+it('waits for an explicit file save before the leave query completes', async () => {
+  const disk = install(FILES);
+  let finish!: (value: unknown) => void;
+  disk.fake.respond('file_write', () => new Promise(resolve => { finish = resolve; }));
+  await open({ root: WORKTREE, path: 'src/a.ts' });
+  await type('draft');
+  await click(byId('file-save')!);
+  expect(typeof (window as Window & { __agideFlushText?: unknown }).__agideFlushText, 'the file store installs a leave flush').toBe('function');
+  let done = false;
+  const query = (window as Window & { __agideFlushText?: () => Promise<void> }).__agideFlushText?.().then(() => { done = true; });
+  await flush();
+  expect(done, 'the query waits for the file write').toBe(false);
+  await act(async () => finish({ ok: false, error: { code: 'failed', message: 'disk full' } }));
+  await act(async () => { await query; });
+});
+
+it('checks stored line endings once across draft edits', async () => {
+  const scan = vi.spyOn(endings, 'mixedEndings');
+  try {
+    install(FILES);
+    await open({ root: WORKTREE, path: 'src/a.ts' });
+    const calls = scan.mock.calls.length;
+    await type('draft');
+    await type('more draft');
+    expect(scan.mock.calls.length, 'typing reuses the stored-text check').toBe(calls);
+  } finally { scan.mockRestore(); }
+});
+
+it('asks before a repeated open request leaves an edited file', async () => {
+  install(FILES);
+  await open({ root: WORKTREE, path: 'src/a.ts' });
+  await click(entry('src/b.ts'));
+  await type('Unsaved text');
+  await act(async () => requestPaneOpen('p1', { root: WORKTREE, path: 'src/a.ts' }));
+  expect(byId('file-leave'), 'the request asks before leaving').not.toBeNull();
+  expect(editor().value, 'the draft survives the request').toBe('Unsaved text');
+  await click(byId('file-leave-discard')!);
+  expect(editor().value, 'the requested file opens after confirmation').toBe(FILES['src/a.ts']);
+});
+
+it('uses the requested root and accepts folder requests', async () => {
+  const disk = install(FILES);
+  await open({ root: WORKTREE, path: 'src/a.ts' });
+  await type('draft');
+  const root = { ...WORKTREE, agent: 'other' };
+  await act(async () => requestPaneOpen('p1', { root, path: 'src/b.ts' }));
+  await click(byId('file-leave-discard')!);
+  expect(disk.calls('file_read').at(-1).root).toEqual(root);
+  await type('another draft');
+  await act(async () => requestPaneOpen('p1', { root }));
+  expect(byId('file-leave')).not.toBeNull();
+  await click(byId('file-leave-discard')!);
+  expect(byId('code-editor')).toBeNull();
+});
+
+it('toggles the file browser and retries a failed directory listing', async () => {
+  const disk = install(FILES, { file_list_dir: { ok: false, error: { code: 'failed', message: 'offline' } } });
+  await open({ root: WORKTREE });
+  const retry = byId('file-refresh')!;
+  disk.fake.respond('file_list_dir', { entries: [], truncated: false });
+  await click(retry);
+  expect(rendered!.container.textContent).not.toContain('offline');
+  await click(byId('file-toggle-browser')!);
+  expect(byId('file-toggle-browser')?.getAttribute('aria-pressed')).toBe('false');
+  await click(byId('file-toggle-browser')!);
+  expect(byId('file-toggle-browser')?.getAttribute('aria-pressed')).toBe('true');
+});
+
+const MOUNT = { kind: 'mount', mountId: 'm1' } as const;
+
+it('forgets a mounted draft discarded during the opening read after a refused close save', async () => {
+  const failure = { ok: false, error: { code: 'failed', message: 'Disk full' } };
+  const disk = install(FILES, { file_write: failure, mount_write_file: failure });
+  await open({ root: MOUNT, path: 'src/a.ts' });
+  await type('draft');
+  await rendered!.unmount();
+  expect(unsavedTexts()).toEqual(['src/a.ts']);
+  const answers: ((value: unknown) => void)[] = [];
+  for (const command of ['file_read', 'mount_read']) disk.fake.respond(command, () => new Promise(resolve => answers.push(resolve)));
+  await open({ root: MOUNT, path: 'src/a.ts' });
+  await act(async () => requestPaneOpen('p1', { root: MOUNT, path: 'src/b.ts' }));
+  await click(byId('file-leave-discard')!);
+  expect(unsavedTexts()).toEqual([]);
+  await act(async () => answers.forEach(answer => answer(failure)));
+  await rendered!.unmount();
+  const file = { path: 'src/a.ts', text: FILES['src/a.ts'], sha256: sha(FILES['src/a.ts']), blobId: '', size: 20, mtimeMs: 1, language: 'typescript', writable: true, notices: [] };
+  for (const command of ['file_read', 'mount_read']) disk.fake.respond(command, file);
+  await open({ root: MOUNT, path: 'src/a.ts' });
+  expect(editor().value).toBe(FILES['src/a.ts']);
+  expect(unsavedTexts()).toEqual([]);
+});
+
+it('refreshes a mounted file through its dedicated watch beyond a capped mount batch', async () => {
+  const disk = install(FILES);
+  await open({ root: MOUNT, path: 'src/a.ts' });
+  await act(async () => {
+    for (let index = 0; index < 100; index++) disk.fake.emit({ type: 'mount.file_changed', mountId: 'm1', path: `other-${index}.txt` });
+    disk.externalChange('src/a.ts', 'changed beyond the batch');
+  });
+  await flush();
+  expect(editor().value).toBe('changed beyond the batch');
+  expect(disk.calls('file_watch')).toEqual([{ root: MOUNT, path: 'src/a.ts' }]);
+  expect(editor().dataset['uri']).toBe('agide-file:/mount/m1/src/a.ts?view=files');
+  await rendered!.unmount();
+  expect(disk.calls('file_unwatch')).toEqual([{ token: disk.tokens[0] }]);
+});
+
+it('refreshes mounted write access with the file content', async () => {
+  const disk = install(FILES);
+  let writable = false;
+  const read = () => ({ path: 'src/a.ts', text: disk.files.get('src/a.ts')!, sha256: sha(disk.files.get('src/a.ts')!), blobId: '', size: 20, mtimeMs: 1, language: 'typescript', writable, ...(writable ? {} : { readOnlyReason: 'mount_read_only' }), notices: [] });
+  for (const command of ['file_read', 'mount_read']) disk.fake.respond(command, read);
+  await open({ root: MOUNT, path: 'src/a.ts' });
+  expect(editor().readOnly).toBe(true);
+  writable = true;
+  await act(async () => {
+    disk.fake.emit({ type: 'mount.settings_changed', mountId: 'm1' });
+    disk.externalChange('src/a.ts', 'writable text');
+    disk.fake.emit({ type: 'mount.file_changed', mountId: 'm1', path: 'src/a.ts' });
+  });
+  await flush();
+  expect(editor().readOnly).toBe(false);
+  await type('saved edit');
+  await click(byId('file-save')!);
+  expect(disk.files.get('src/a.ts')).toBe('saved edit');
 });

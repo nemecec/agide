@@ -10,7 +10,7 @@ export interface Still {
 let stills: readonly Still[] = [];
 let dragging = false;
 let holds = 0;
-let applied = false;
+let applied: boolean | undefined;
 let chain: Promise<void> = Promise.resolve();
 const listeners = new Set<() => void>();
 const publish = (next: readonly Still[]): void => {

@@ -15,7 +15,7 @@ import { currentSwarms } from '../swarm/useSwarms';
  * Show definition on a swarm folder; Send message, Interrupt and Stop on an agent leaf. Returns no entries for
  * nodes that belong to no swarm.
  */
-export function swarmMenuEntries(node: TreeNode): MenuEntry[] {
+export function swarmMenuEntries(node: TreeNode, report: (message: string | undefined) => void = () => {}): MenuEntry[] {
   const swarms = currentSwarms();
   if (node.kind === 'folder') {
     const swarm = swarms.find((candidate) => candidate.folderId === node.id);
@@ -24,8 +24,8 @@ export function swarmMenuEntries(node: TreeNode): MenuEntry[] {
     return [
       { label: 'Pause swarm', icon: ACTION_ICONS.pause.icon, disabled: !controls.pause, separated: true, run: () => void pauseSwarm(swarm.id) },
       { label: 'Resume swarm', icon: ACTION_ICONS.resume.icon, disabled: !controls.resume, run: () => void resumeSwarm(swarm.id) },
-      { label: 'Results', icon: ACTION_ICONS.results.icon, run: () => void openSwarmPane(swarm.id) },
-      { label: 'Review work', icon: PANE_ICONS.review.icon, run: () => void openReviewPane(swarm.id) },
+      { label: 'Results', icon: ACTION_ICONS.results.icon, run: () => void openSwarmPane(swarm.id).then(report) },
+      { label: 'Review work', icon: PANE_ICONS.review.icon, run: () => void openReviewPane(swarm.id).then(report) },
       { label: 'Show definition', run: () => openSwarmDialog({ kind: 'definition', swarmId: swarm.id }) },
       { label: 'Stop swarm…', icon: ACTION_ICONS.stop.icon, danger: true, disabled: !controls.stop, run: () => openSwarmDialog({ kind: 'stop-swarm', swarmId: swarm.id }) },
     ];
@@ -38,9 +38,9 @@ export function swarmMenuEntries(node: TreeNode): MenuEntry[] {
   return [
     { label: 'Send message…', icon: ACTION_ICONS['send-message'].icon, disabled: !controls.send, separated: true, run: () => openSwarmDialog({ kind: 'send', swarmId: swarm.id, agent: agent.name }) },
     { label: 'Interrupt', icon: ACTION_ICONS.pause.icon, disabled: !controls.interrupt, run: () => void interruptAgent(swarm.id, agent.name) },
-    { label: 'Open swarm', run: () => void openSwarmPane(swarm.id) },
-    { label: 'Review work', icon: PANE_ICONS.review.icon, disabled: agent.workspace !== 'worktree', run: () => void openReviewPane(swarm.id) },
-    { label: 'Open files', disabled: agent.workspace !== 'worktree', run: () => void openFilePane({ kind: 'worktree', swarmId: swarm.id, agent: agent.name }) },
+    { label: 'Open swarm', run: () => void openSwarmPane(swarm.id).then(report) },
+    { label: 'Review work', icon: PANE_ICONS.review.icon, disabled: agent.workspace !== 'worktree', run: () => void openReviewPane(swarm.id).then(report) },
+    { label: 'Open files', disabled: agent.workspace !== 'worktree', run: () => void openFilePane({ kind: 'worktree', swarmId: swarm.id, agent: agent.name }).then(report) },
     { label: 'Stop agent…', icon: ACTION_ICONS.stop.icon, danger: true, disabled: !controls.stop, run: () => openSwarmDialog({ kind: 'stop-agent', swarmId: swarm.id, agent: agent.name }) },
   ];
 }

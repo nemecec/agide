@@ -217,5 +217,5 @@ export function announceProjectSummarySaved(): void {
   for (const listener of summaryListeners) listener();
 }
 
-/** Changes whenever a project summary was saved; a pane uses it as part of the key of its card. */
+/** Changes whenever a project summary was saved; a pane refreshes its card's context without replacing its editors. */
 export const useProjectSummaryVersion = (): number => useSyncExternalStore(subscribeSummary, () => summaryVersion);

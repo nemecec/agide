@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { mixedEndings, MIXED_ENDINGS_NOTICE } from './textEndings';
+import { useEffect, useMemo, useState } from 'react';
 import type { FileEntry, FileRootRef } from '../../../core/files/types';
 import { fileModelUri } from '../../editor/modelUris';
 import { CodeEditor, DiffView } from '../../editor';
@@ -19,13 +20,16 @@ export interface OpenFileProps {
   readonly entry?: FileEntry | undefined;
   readonly wordWrap: 'on' | 'off';
   onDirtyChange(dirty: boolean): void;
+  onDiscardReady?(discard: () => void): void;
 }
 
 /** One file in the pane: its banners, the editor, and the metadata view for a file that does not open as text. */
-export function OpenFile({ root, path, entry, wordWrap, onDirtyChange }: OpenFileProps) {
+export function OpenFile({ root, path, entry, wordWrap, onDirtyChange, onDiscardReady }: OpenFileProps) {
   const { session, edit, save, reload, keepMine, discard } = useOpenFile(root, path);
+  useEffect(() => onDiscardReady?.(discard), [discard, onDiscardReady]);
   const [comparing, setComparing] = useState(false);
   const dirty = dirtyOf(session);
+  const mixed = useMemo(() => mixedEndings(session.file?.text ?? ''), [session.file?.text]);
   const loading = session.status === 'loading' || session.status === 'idle';
   useEffect(() => {
     // Whether the file has unsaved text is known once it is read.
@@ -56,8 +60,9 @@ export function OpenFile({ root, path, entry, wordWrap, onDirtyChange }: OpenFil
     );
   }
 
+  const uri = fileModelUri(root, path) + (root.kind === 'mount' ? '?view=files' : '');
   const file = session.file;
-  const readOnly = readOnlyOf(session) !== undefined;
+  const readOnly = readOnlyOf(session) !== undefined || mixed;
   const language = editorLanguageOf(file.language);
   const copy = (): void => void navigator.clipboard?.writeText(session.buffer).catch(() => undefined);
   return (
@@ -76,7 +81,8 @@ export function OpenFile({ root, path, entry, wordWrap, onDirtyChange }: OpenFil
           Save
         </Button>
       </div>
-      <FileBanners banners={bannersOf(session)} onReload={() => void reload()} onKeepMine={keepMine} onCompare={() => setComparing(true)} onCopy={copy} onDiscard={discard} />
+      {mixed ? <p role="status">{MIXED_ENDINGS_NOTICE}</p> : null}
+      <FileBanners banners={bannersOf(session).filter(banner => !mixed || banner.kind !== 'notice' || banner.notice !== 'crlf')} onReload={() => void reload()} onKeepMine={keepMine} onCompare={() => setComparing(true)} onCopy={copy} onDiscard={discard} />
       {comparing ? (
         <div className="file-compare" data-testid="file-compare">
           <div className="file-compare-head">
@@ -88,7 +94,7 @@ export function OpenFile({ root, path, entry, wordWrap, onDirtyChange }: OpenFil
           {session.disk === undefined ? null : (
             <DiffView
               original={{ uri: compareModelUri(root, path), text: session.disk.text, language }}
-              modified={{ uri: fileModelUri(root, path), text: session.buffer, language }}
+              modified={{ uri, text: session.buffer, language }}
               renderSideBySide
               collapseUnchanged={false}
               purpose="compare"
@@ -97,7 +103,7 @@ export function OpenFile({ root, path, entry, wordWrap, onDirtyChange }: OpenFil
         </div>
       ) : (
         <div className="file-editor" data-testid="file-editor">
-          <CodeEditor uri={fileModelUri(root, path)} value={session.buffer} language={language} purpose="code" readOnly={readOnly} wordWrap={wordWrap} onChange={edit} onSave={() => void save()} />
+          <CodeEditor uri={uri} value={session.buffer} language={language} purpose="code" readOnly={readOnly} wordWrap={wordWrap} onChange={edit} onSave={() => void save()} />
         </div>
       )}
     </div>

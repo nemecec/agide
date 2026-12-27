@@ -19,11 +19,14 @@ export interface DocumentConflict {
 export interface DocumentState {
   readonly status: 'loading' | 'ready' | 'failed';
   readonly message?: string;
+  readonly saveError?: boolean;
   /** The stored text the buffer started from; the buffer differs from it when there are unsaved edits. */
   readonly base: string;
   readonly buffer: string;
   readonly version: DocumentVersion;
   readonly saving: boolean;
+  /** The user gave up the edits while a save was under way: the buffer takes the text that the save leaves stored. */
+  readonly discarded?: boolean;
   readonly conflict?: DocumentConflict;
   /** Lines an agent changed that the user has not looked at yet. */
   readonly marks: readonly AgentMark[];
@@ -43,12 +46,18 @@ export type DocumentAction =
   | { readonly type: 'remote'; readonly text: string; readonly version: DocumentVersion; readonly by: Writer }
   | { readonly type: 'conflict'; readonly theirs: string; readonly version: DocumentVersion; readonly by: Writer }
   | { readonly type: 'keep_mine' }
+  | { readonly type: 'discard' }
   | { readonly type: 'seen' };
 
 export const dirtyOf = (state: DocumentState): boolean => state.status === 'ready' && state.buffer !== state.base;
 
-function afterRemote(state: DocumentState, text: string, version: DocumentVersion, by: Writer): DocumentState {
-  if (text === state.base) return { ...state, version };
+function afterRemote(previous: DocumentState, text: string, version: DocumentVersion, by: Writer): DocumentState {
+  const { message: _message, ...rest } = previous;
+  const state = dirtyOf(previous) && previous.saveError && previous.message !== undefined ? { ...rest, message: previous.message } : rest;
+  if (text === state.base) {
+    const { conflict: _conflict, ...rest } = state;
+    return { ...rest, version };
+  }
   // The stored text is what the buffer holds: the echo of the user's own save that arrives before the answer to it, or "Keep mine" in
   // another pane with the same text, which ends the conflict here too.
   if (text === state.buffer) {
@@ -65,14 +74,16 @@ function afterRemote(state: DocumentState, text: string, version: DocumentVersio
   return { ...state, base: text, buffer: merged.text, version, marks: range === undefined ? state.marks : [...state.marks, range] };
 }
 
+const kept = ({ discarded: _discarded, ...state }: DocumentState): DocumentState => state;
+
 export function reduceDocument(state: DocumentState, action: DocumentAction): DocumentState {
   switch (action.type) {
     case 'loaded':
-      return { status: 'ready', base: action.text, buffer: action.text, version: action.version, saving: false, marks: [] };
+      return { status: 'ready', base: action.text, buffer: action.text, version: action.version, saving: state.saving, ...(state.saving ? { discarded: true } : {}), marks: [] };
     case 'failed':
-      return { ...state, status: 'failed', message: action.message };
+      return { ...state, status: state.status === 'ready' ? 'ready' : 'failed', message: action.message, saveError: false };
     case 'edit': {
-      const { message: _message, conflict, ...rest } = state;
+      const { message: _message, conflict, ...rest } = kept(state);
       // The other text of the conflict arrives through the shared editor when the user reloads it in another pane.
       if (conflict?.theirs === action.text) return { ...rest, base: action.text, version: conflict.version, buffer: action.text, marks: [] };
       return { ...rest, ...(conflict === undefined ? {} : { conflict }), buffer: action.text, marks: [] };
@@ -80,22 +91,25 @@ export function reduceDocument(state: DocumentState, action: DocumentAction): Do
     case 'saving':
       return { ...state, saving: true };
     case 'saved': {
-      const { message: _message, ...rest } = state;
-      return { ...rest, saving: false, base: action.text, version: action.version };
+      const { message: _message, ...rest } = kept(state);
+      return { ...rest, saving: false, base: action.text, version: action.version, buffer: state.discarded ? action.text : state.buffer };
     }
     case 'save_failed':
-      return { ...state, saving: false, message: action.message };
+      return { ...kept(state), saving: false, saveError: true, message: action.message };
     case 'save_ended':
-      return { ...state, saving: false };
+      return { ...kept(state), saving: false };
     case 'remote':
       return state.status === 'ready' ? afterRemote(state, action.text, action.version, action.by) : state;
     case 'conflict':
+      if (state.discarded) return { ...kept(state), saving: false, base: action.theirs, buffer: action.theirs, version: action.version };
       return { ...state, saving: false, conflict: { theirs: action.theirs, version: action.version, by: action.by } };
     case 'keep_mine': {
       if (state.conflict === undefined) return state;
       const { conflict, ...rest } = state;
       return { ...rest, base: conflict.theirs, version: conflict.version };
     }
+    case 'discard':
+      return { ...state, buffer: state.base, marks: [], ...(state.saving ? { discarded: true } : {}) };
     case 'seen':
       return state.marks.length === 0 ? state : { ...state, marks: [] };
   }

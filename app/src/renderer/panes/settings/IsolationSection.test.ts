@@ -76,3 +76,62 @@ describe('IsolationSection', () => {
     expect(radio('srt').getAttribute('aria-checked'), 'the provider of new sessions').toBe('true');
   });
 });
+
+it('saves options for the provider that is selected', async () => {
+  const fake = installFakeApi({ isolation_status: status([row('srt')], 'srt'), isolation_set_provider: {} });
+  rendered = await render(createElement(IsolationSection));
+  await act(async () => {
+    const input = rendered!.container.querySelector('input')!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '/tools/srt');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const save = [...rendered.container.querySelectorAll('button')].find((button) => button.textContent === 'Save options');
+  expect(save, 'the selected provider offers an explicit save').toBeDefined();
+  await act(async () => save!.click());
+  expect(fake.invoke, 'the chosen path is persisted').toHaveBeenCalledWith('isolation_set_provider', { provider: 'srt', srtBinary: '/tools/srt' });
+});
+
+
+it('explains an empty option without saving the stored path', async () => {
+  const fake = installFakeApi({ isolation_status: { ...status([row('srt')], 'srt'), options: { srtBinary: '/tools/srt' } } });
+  rendered = await render(createElement(IsolationSection));
+  await act(async () => {
+    const input = rendered!.container.querySelector('input')!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, ' ');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => [...rendered!.container.querySelectorAll('button')].find((button) => button.textContent === 'Save options')!.click());
+  expect(fake.invoke.mock.calls.filter(([id]) => id === 'isolation_set_provider'), 'an empty path is not saved').toEqual([]);
+  expect(rendered.container.textContent, 'the field explains the refusal').toContain('Enter a value for srt path');
+});
+
+it('accepts a cleared path when no path is stored', async () => {
+  const { setValue } = await import('../../testing/dom');
+  const fake = installFakeApi({ isolation_status: status([row('local'), row('srt')]), isolation_set_provider: {} });
+  rendered = await render(createElement(IsolationSection));
+  const input = rendered.container.querySelector<HTMLInputElement>('input')!;
+  await setValue(input, '/opt/srt'); await setValue(input, '');
+  await act(async () => rendered?.container.querySelector<HTMLButtonElement>('[data-testid="isolation-srt"] [role="radio"]')?.click());
+  expect(fake.invoke, 'the provider uses its default path').toHaveBeenCalledWith('isolation_set_provider', { provider: 'srt' });
+});
+
+it.each([false, true])('uses the default after a refused path and check again: %s', async check => {
+  const { setValue } = await import('../../testing/dom');
+  const fake = installFakeApi({ isolation_status: (options: Record<string, string>) => ({ ...status([row('local'), row('srt')]), options: { ...options } }), isolation_set_provider: { ok: false, error: { code: 'failed', message: 'refused' } } });
+  rendered = await render(createElement(IsolationSection));
+  const input = rendered.container.querySelector<HTMLInputElement>('input')!;
+  const choose = () => act(async () => rendered!.container.querySelector<HTMLButtonElement>('[data-testid="isolation-srt"] [role="radio"]')!.click());
+  await setValue(input, '/missing/srt'); await choose();
+  if (check) await act(async () => [...rendered!.container.querySelectorAll('button')].find(button => button.textContent === 'Check again')!.click());
+  await setValue(input, ''); await choose();
+  expect(fake.invoke).toHaveBeenLastCalledWith('isolation_status', {});
+  expect(fake.invoke).toHaveBeenCalledWith('isolation_set_provider', { provider: 'srt' });
+});
+it.each(['  ', ' /tools/srt '])('trims an isolation option: %s', async value => {
+  const { setValue } = await import('../../testing/dom');
+  const fake = installFakeApi({ isolation_status: status([row('srt')], 'srt'), isolation_set_provider: {} });
+  rendered = await render(createElement(IsolationSection));
+  await setValue(rendered.container.querySelector<HTMLInputElement>('input')!, value);
+  await act(async () => [...rendered!.container.querySelectorAll('button')].find(button => button.textContent === 'Save options')!.click());
+  expect(fake.invoke).toHaveBeenCalledWith('isolation_set_provider', { provider: 'srt', ...(value.trim() ? { srtBinary: value.trim() } : {}) });
+});

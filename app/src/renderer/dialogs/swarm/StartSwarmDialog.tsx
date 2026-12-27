@@ -1,7 +1,8 @@
+import { canonicalJson } from '../../../core/review/policy/defaults';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { BaseFixDraft, BaseVerdictResult } from '../../../core/review/base/types';
 import { modeLabel } from '../../../core/permissions/modes';
-import type { SwarmDefinitionInput } from '../../../core/swarm/definition';
+import { defaultReviewShare, type SwarmDefinition, type SwarmDefinitionInput } from '../../../core/swarm/definition';
 import type { SwarmStartResult } from '../../../core/swarm/types';
 import { api } from '../../api';
 import { openSwarmPane } from '../../panes/swarm/openSwarmPane';
@@ -28,6 +29,10 @@ const NONE = '';
 export const BASE_LOOKUP_DELAY_MS = 250;
 /** The longest base the definition accepts; a longer one is not asked about. */
 const BASE_REF_MAX = 200;
+
+const runningDefinition = (definition: SwarmDefinition | undefined): unknown => definition === undefined ? undefined : {
+  ...definition, budget: { ...definition.budget, reviewShare: definition.budget.reviewShare ?? defaultReviewShare(definition) },
+};
 
 function parseJson(text: string): { readonly value?: unknown; readonly error?: string } {
   try {
@@ -74,6 +79,8 @@ export function StartSwarmDialog({ parentFolderId, onClose, draft }: { readonly 
   const [busy, setBusy] = useState(false);
   const draftSource = useRef({ form, tab, jsonText });
   draftSource.current = { form, tab, jsonText };
+  const pending = useRef(false);
+  const [startedSwarmId, setStartedSwarmId] = useState<string | undefined>();
   const set = <K extends keyof SwarmForm>(key: K, value: SwarmForm[K]): void => setForm((current) => ({ ...current, [key]: value }));
 
   useEffect(() => {
@@ -129,7 +136,14 @@ export function StartSwarmDialog({ parentFolderId, onClose, draft }: { readonly 
       setJsonError(parsed.error ?? 'The definition must be a JSON object.');
       return;
     }
-    setForm(definitionToForm(parsed.value));
+    const converted = definitionToForm(parsed.value);
+    const original = validateDefinition(parsed.value);
+    const roundTrip = validateDefinition(formToDefinition(converted));
+    if (canonicalJson(parsed.value) !== canonicalJson(formToDefinition(converted)) && (original.definition === undefined || canonicalJson(runningDefinition(original.definition)) !== canonicalJson(runningDefinition(roundTrip.definition)))) {
+      setJsonError('This definition cannot be represented by the form without changing it. Edit and start it in JSON.');
+      return;
+    }
+    setForm(converted);
     setJsonError(undefined);
     setTab('form');
   };
@@ -151,16 +165,29 @@ export function StartSwarmDialog({ parentFolderId, onClose, draft }: { readonly 
   };
 
   const start = async (): Promise<void> => {
+    if (pending.current) return;
     setShowErrors(true);
     setFailure(undefined);
-    if (input === undefined || validation.definition === undefined) return;
+    if (startedSwarmId === undefined && (input === undefined || validation.definition === undefined)) return;
     setBusy(true);
-    const result = await api().invoke<SwarmStartResult>('swarm_start', { definition: input, ...(parentFolderId === null ? {} : { parentFolderId }) });
+    pending.current = true;
+    let swarmId = startedSwarmId;
+    if (swarmId === undefined) {
+      const result = await api().invoke<SwarmStartResult>('swarm_start', { definition: input, ...(parentFolderId === null ? {} : { parentFolderId }) });
+      if (!result.ok) {
+        pending.current = false;
+        setBusy(false);
+        setFailure({ message: result.error.message, issues: detailIssues(result.error.details) });
+        return;
+      }
+      swarmId = result.value.swarmId;
+      setStartedSwarmId(swarmId);
+    }
+    const problem = await openSwarmPane(swarmId);
+    pending.current = false;
     setBusy(false);
-    if (result.ok) {
-      onClose();
-      void openSwarmPane(result.value.swarmId);
-    } else setFailure({ message: result.error.message, issues: detailIssues(result.error.details) });
+    if (problem === undefined) onClose();
+    else setFailure({ message: `The swarm started, but its pane could not be opened: ${problem}`, issues: [] });
   };
 
   const preview = validation.definition;
@@ -180,11 +207,11 @@ export function StartSwarmDialog({ parentFolderId, onClose, draft }: { readonly 
       }}
       footer={
         <>
-          <Button data-dialog-cancel onClick={onClose}>
+          <Button disabled={busy} data-dialog-cancel onClick={onClose}>
             Cancel
           </Button>
           <Button type="submit" variant="primary" data-testid="swarm-start" loading={busy}>
-            {busy ? 'Starting…' : 'Start'}
+            {busy ? (startedSwarmId === undefined ? 'Starting…' : 'Opening…') : startedSwarmId === undefined ? 'Start' : 'Open swarm'}
           </Button>
         </>
       }

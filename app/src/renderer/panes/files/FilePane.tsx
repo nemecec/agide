@@ -1,3 +1,4 @@
+import { onPaneOpen } from '../paneOpenRequests';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { EmptyState } from '../../ui/EmptyState';
 import { IconButton } from '../../ui/IconButton';
@@ -23,6 +24,7 @@ import './filePane.css';
  */
 export function FilePane({ instanceId, config }: PaneProps) {
   const requested = readFilePaneConfig(config);
+  const discard = useRef<() => void>(() => undefined);
   const { path: configured } = requested;
   const request = JSON.stringify(requested);
   const [left] = useState(() => leftPanes.get(instanceId));
@@ -48,24 +50,23 @@ export function FilePane({ instanceId, config }: PaneProps) {
   }, [instanceId]);
   useEffect(note, [note, answered, rootKey, path, pending]);
 
-  // A layout patch that points the pane at another file or root asks like a file picked in the browser. A patch back to the file
-  // that is open takes the question away.
+  const requestOpen = useCallback((next: FilePaneConfig) => {
+    if (JSON.stringify(root) === JSON.stringify(next.root) && path === next.path) { setPending(undefined); return; }
+    if (dirty.current) setPending(next);
+    else {
+      setRoot(next.root);
+      setPath(next.path);
+      setDirectory(next.path === undefined ? '' : directoryOf(next.path));
+      setPending(undefined);
+    }
+  }, [root, path]);
+
   useEffect(() => {
     if (answered === request) return;
     setAnswered(request);
-    if (rootKey === requestedRootKey && configured === path) {
-      setPending(undefined);
-      return;
-    }
-    if (dirty.current) {
-      setPending(requested);
-      return;
-    }
-    setRoot(requested.root);
-    setPath(configured);
-    setDirectory(configured === undefined ? '' : directoryOf(configured));
-    setPending(undefined);
-  }, [requestedRootKey, configured]);
+    requestOpen(requested);
+  }, [request, answered, requestOpen]);
+  useEffect(() => onPaneOpen(instanceId, (request) => requestOpen(readFilePaneConfig(request))), [instanceId, requestOpen]);
 
   useEffect(() => {
     let live = true;
@@ -109,8 +110,9 @@ export function FilePane({ instanceId, config }: PaneProps) {
     void changeLayout(() => [{ op: 'replace', path: `/instances/${instanceId}/config`, value: { root, path } }], '');
   };
   const leave = (next: FilePaneConfig): void => {
-    dirty.current = false;
     if (path !== undefined) forgetUnsavedFile(root, path);
+    discard.current();
+    dirty.current = false;
     setPending(undefined);
     setRoot(next.root);
     setPath(next.path);
@@ -136,7 +138,7 @@ export function FilePane({ instanceId, config }: PaneProps) {
         <Banner
           tone="warning"
           data-testid="file-leave"
-          message={`You have unsaved changes in ${plainText(baseNameOf(path ?? ''))}. Open ${pending.path === undefined ? 'the file browser' : plainText(baseNameOf(pending.path))} and lose them?`}
+          message={`You have unsaved changes in ${plainText(baseNameOf(path ?? ''))}. Open ${pending.path === undefined ? (pending.root === undefined ? 'the file browser' : plainText(rootLabel(pending.root))) : plainText(baseNameOf(pending.path))} and lose them?`}
           actions={
             <>
               <Button size="sm" onClick={stay} data-testid="file-leave-keep">
@@ -172,7 +174,7 @@ export function FilePane({ instanceId, config }: PaneProps) {
           {path === undefined ? (
             <EmptyState icon={MOUNT_ENTRY_ICONS.file.icon} title="Choose a file" help="Pick a file in the list to read or edit it." />
           ) : (
-            <OpenFile key={`${rootKey}:${path}`} root={root} path={path} entry={entryOfPath(listing.entries, path)} wordWrap={wordWrap} onDirtyChange={onDirtyChange} />
+            <OpenFile key={`${rootKey}:${path}`} root={root} path={path} entry={entryOfPath(listing.entries, path)} wordWrap={wordWrap} onDirtyChange={onDirtyChange} onDiscardReady={(action) => { discard.current = action; }} />
           )}
         </div>
       </div>

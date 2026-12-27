@@ -6,6 +6,8 @@ import { ExtensionActions } from './browser/ExtensionActions';
 import { placementRequest, splitUrl } from './browser/model';
 import { ObservationControl } from './browser/ObservationControl';
 import { installDragSuspension, useStill } from './browser/suspension';
+import { usePaneVisible } from './PaneVisibility';
+import { useViewHost } from './browser/viewHosts';
 import { useBrowserTab } from './browser/useBrowserTab';
 import { Banner } from '../ui/Banner';
 import { Button } from '../ui/Button';
@@ -49,11 +51,13 @@ export function BrowserPane({ node }: { readonly node: TreeNode & { readonly kin
   const [error, setError] = useState<string | undefined>(undefined);
   const still = useStill(leafId);
   const known = state?.known === true;
+  const visible = usePaneVisible();
+  const ownsView = useViewHost(leafId, known && visible);
   useDragSuspension();
 
   useEffect(() => {
     const element = slot.current;
-    if (!element || !known) return;
+    if (!element || !known || !ownsView) return;
     let frame = 0;
     let last: string | undefined;
     const report = (): void => {
@@ -77,7 +81,7 @@ export function BrowserPane({ node }: { readonly node: TreeNode & { readonly kin
       cancelAnimationFrame(frame);
       void api().invoke('browser_view_place', { leafId, bounds: { x: 0, y: 0, width: 0, height: 0 }, visible: false });
     };
-  }, [known, leafId]);
+  }, [known, leafId, ownsView]);
 
   if (state === undefined) return <div className="browser-pane" data-testid="browser-pane" data-surface={node.surfaceId} />;
   if (!state.known) {
@@ -132,9 +136,9 @@ export function BrowserPane({ node }: { readonly node: TreeNode & { readonly kin
                 value={address}
                 onChange={(event) => setAddress(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === 'Escape') setEditing(false);
+                  if (event.key === 'Escape') { setEditing(false); setError(undefined); }
                 }}
-                onBlur={() => setEditing(false)}
+                onBlur={() => { setEditing(false); setError(undefined); }}
               />
             </form>
           ) : (
@@ -227,6 +231,7 @@ export function BrowserPane({ node }: { readonly node: TreeNode & { readonly kin
       {state.dialog && <Banner tone="warning" message="The page shows a dialog that the user must answer." />}
       <div className="browser-frame" data-testid="browser-frame" data-agent-driven={state.acting || approval !== undefined || undefined}>
         <div ref={slot} className="browser-slot" data-testid="browser-slot" data-browser-slot={leafId}>
+          {ownsView === false && <Hint data-testid="browser-other-host">Shown in another pane.</Hint>}
           {still?.dataUrl !== undefined && <img className="browser-still" alt="" src={still.dataUrl} />}
           {still !== undefined && still.dataUrl === undefined && (
             <div className="browser-still browser-still-fallback" data-testid="browser-still-fallback">

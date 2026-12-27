@@ -1,5 +1,6 @@
+import { requestPaneOpen } from '../paneOpenRequests';
 // @vitest-environment jsdom
-import { createElement } from 'react';
+import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EditorHostState } from '../../editor/editorHost';
 import { fakeMonacoRig } from '../../editor/fakeMonaco.setup';
@@ -93,4 +94,12 @@ describe('ReviewPane', () => {
     await flush();
     expect(byId('review-list') ?? byId('review-list-empty'), 'a config without a changeset shows the list').not.toBeNull();
   });
+});
+
+it('returns to the requested changeset after navigating back to the list', async () => {
+  installReviewApi({ detail: detailFixture(), list: [summaryRecord()] });
+  rendered = await render(pane({ swarmId: 'sw1', changesetId: CHANGESET }));
+  await click(byId('review-back')!);
+  await act(async () => requestPaneOpen('p1', { swarmId: 'sw1', changesetId: CHANGESET }));
+  expect(byId('review-changeset')?.getAttribute('data-changeset'), 'the repeated request reaches the pane').toBe(CHANGESET);
 });

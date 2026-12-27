@@ -4,7 +4,7 @@ import { SURFACE_CLAUDE_SESSION } from '../../../../core/surfaces/types';
 import { useAssistant } from '../../assistant/assistantStore';
 import { api } from '../../../api';
 import { unwrapList } from '../../notes/commandCall';
-import { plainText } from '../../review/plainText';
+import { treeChoiceLabel } from '../../treeChoiceLabel';
 import type { SenderChoice } from './CoordSettingsDialog';
 import type { FolderChoice } from './ResourceDialog';
 
@@ -34,8 +34,8 @@ export function useTreeChoices(): { readonly folders: readonly FolderChoice[]; r
   }, []);
   return useMemo(
     () => ({
-      folders: nodes.filter((node) => node.kind === 'folder').map((node) => ({ id: node.id, title: plainText(node.title) })),
-      senders: nodes.filter((node) => node.kind === 'leaf' && node.surfaceType === SURFACE_CLAUDE_SESSION && node.id !== assistant?.state.leafId && assistant?.unretired.includes(node.id) !== true).map((node) => ({ leafId: node.id, title: plainText(node.title) })),
+      folders: nodes.filter((node) => node.kind === 'folder').map((node) => ({ id: node.id, title: treeChoiceLabel(node, nodes) })),
+      senders: nodes.filter((node) => node.kind === 'leaf' && node.surfaceType === SURFACE_CLAUDE_SESSION && node.id !== assistant?.state.leafId && assistant?.unretired.includes(node.id) !== true).map((node) => ({ leafId: node.id, title: treeChoiceLabel(node, nodes) })),
     }),
     [nodes, assistant],
   );

@@ -1,3 +1,7 @@
+import { DialogRoot } from '../ui/Dialog';
+import { act, createElement, StrictMode } from 'react';
+import { render } from '../testing/render';
+import { NewSessionDialog } from './NewSessionDialog';
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
 import { installFakeApi } from '../testing/fakeApi';
@@ -76,4 +80,15 @@ describe('createSession', () => {
     installFakeApi({ session_create: { ok: false, error: { code: 'invalid_input', message: 'bypass needs confirmation' } } });
     expect(await createSession({ folderId: 'f1', title: 'T', permissionMode: 'bypassPermissions' }), 'refusal').toEqual({ error: 'bypass needs confirmation' });
   });
+});
+
+
+it('completes the session request through a StrictMode dialog', async () => {
+  installFakeApi({ permissions_options: { settings: { defaultMode: 'auto' }, modes: [] }, session_create: { leafId: 'created' } });
+  const outcome = startNewSession('f', 'Session');
+  const rendered = await render(createElement(StrictMode, {}, createElement(DialogRoot, { open: true, onOpenChange: () => undefined, children: createElement(NewSessionDialog, { folderId: 'f', onClose: () => undefined }) })));
+  try {
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="new-session-start"]')!.click());
+    expect(await outcome, 'StrictMode preserves the request until completion').toEqual({ leafId: 'created' });
+  } finally { await rendered.unmount(); }
 });

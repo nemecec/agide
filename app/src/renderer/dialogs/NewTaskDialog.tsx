@@ -1,3 +1,8 @@
+import type { CommandResult } from '../../core/commands/types';
+import { parseTaskSource } from '../../core/tasks/parseSource';
+import { previewTaskStart, type PreviewInput } from '../../core/tasks/preview';
+import { showSurface } from '../layout/showSurface';
+import { treeChoiceLabel } from '../panes/treeChoiceLabel';
 import { useEffect, useRef, useState } from 'react';
 import type { TaskStartResult } from '../../core/tasks/types';
 import type { TreeNode } from '../../core/tree/types';
@@ -16,8 +21,11 @@ import { Select } from '../ui/Select';
 import './task/task.css';
 
 interface Preview {
+  readonly previewInput?: PreviewInput;
   readonly commands: readonly string[];
   readonly prompt: string;
+  readonly fork?: string;
+  readonly refusal?: string;
   readonly repoPath?: string;
 }
 
@@ -38,7 +46,8 @@ export function NewTaskDialog({ parentFolderId, source, onClose }: { readonly pa
   const [form, setForm] = useState<TaskForm>({ source: source ?? '', instruction: '', repoPath: '', base: '', parentFolderId: parentFolderId ?? '', mode: 'profile' });
   const [folders, setFolders] = useState<readonly TreeNode[]>([]);
   const [repositories, setRepositories] = useState<readonly string[]>([]);
-  const [preview, setPreview] = useState<Preview | undefined>();
+  const [readPreview, setPreview] = useState<Preview | undefined>();
+  const [previewError, setPreviewError] = useState<string | undefined>();
   const [previewOpen, setPreviewOpen] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [signIn, setSignIn] = useState(false);
@@ -60,24 +69,47 @@ export function NewTaskDialog({ parentFolderId, source, onClose }: { readonly pa
     void api().invoke<{ repositories: string[] }>('task_repositories').then((result) => result.ok && setRepositories(result.value.repositories));
   }, []);
 
+  const parsed = parseTaskSource(form.source);
+  const prKey = parsed.kind === 'pull-request' ? `${parsed.owner.toLowerCase()}/${parsed.repo.toLowerCase()}#${parsed.number}` : undefined;
+  const [readKey, setReadKey] = useState<string>();
+  const [retry, setRetry] = useState(0);
+  const reads = useRef(new Map<string, Promise<CommandResult<Preview>>>());
+  const previewSource = prKey ?? form.source;
+  const previewInstruction = prKey === undefined ? form.instruction : '';
+  const previewRepo = prKey === undefined ? form.repoPath : '';
+  const previewBase = prKey === undefined ? form.base : '';
+  const shouldRead = prKey !== undefined || previewOpen;
   useEffect(() => {
-    if (!previewOpen || kind === undefined) {
-      setPreview(undefined);
-      return;
-    }
-    const input = buildStartInput(form);
-    const { source, instruction, repoPath, base } = input as { source: string; instruction?: string; repoPath?: string; base?: string };
+    setPreview(undefined);
+    setPreviewError(undefined);
+    setSignIn(false);
+    if (!shouldRead || kind === undefined) return;
     let current = true;
-    void api()
-      .invoke<Preview>('task_preview', { source, ...(instruction === undefined ? {} : { instruction }), ...(repoPath === undefined ? {} : { repoPath }), ...(base === undefined ? {} : { base }) })
-      .then((result) => current && setPreview(result.ok ? result.value : undefined));
-    return () => {
-      current = false;
+    const read = (): void => {
+      const input = { source: previewSource, ...(previewInstruction.trim() ? { instruction: previewInstruction.trim() } : {}), ...(previewRepo.trim() ? { repoPath: previewRepo.trim() } : {}), ...(previewBase.trim() ? { base: previewBase.trim() } : {}) };
+      const pending = (prKey === undefined ? undefined : reads.current.get(prKey)) ?? api().invoke<Preview>('task_preview', input);
+      if (prKey !== undefined) reads.current.set(prKey, pending);
+      void pending.then((result) => {
+        if (!current) return;
+        setReadKey(prKey);
+        setPreview(result.ok ? result.value : undefined);
+        setPreviewError(result.ok ? undefined : result.error.message);
+        setSignIn(!result.ok && (result.error.details as { code?: string } | undefined)?.code === 'gh_not_signed_in');
+      });
     };
-  }, [previewOpen, form, kind]);
+    const timer = prKey === undefined ? undefined : setTimeout(read, 300);
+    if (prKey === undefined) read();
+    return () => { current = false; clearTimeout(timer); };
+  }, [shouldRead, previewSource, previewInstruction, previewRepo, previewBase, kind, prKey, retry]);
+  const readyPreview = prKey === undefined || readKey === prKey ? readPreview : undefined;
+  const preview = prKey !== undefined && readyPreview !== undefined ? {
+    ...previewTaskStart({ ...readyPreview.previewInput, source: form.source, ...(form.repoPath.trim() && form.repoPath.trim() !== readyPreview.repoPath ? { remote: '<repository remote>' } : {}), worktreeDir: readyPreview.previewInput?.worktreeDir ?? '<worktree directory>', ...(form.instruction.trim() ? { instruction: form.instruction.trim() } : {}), ...((form.repoPath.trim() || readyPreview.repoPath) ? { repoPath: form.repoPath.trim() || readyPreview.repoPath! } : {}) }),
+    ...(readyPreview.fork === undefined ? {} : { fork: readyPreview.fork }),
+  } : readyPreview;
 
   const start = async (): Promise<void> => {
     if (pending.current) return;
+    if (kind === 'pull-request' && (preview === undefined || preview.refusal !== undefined)) return;
     pending.current = true;
     setBusy(true);
     setError(undefined);
@@ -86,7 +118,7 @@ export function NewTaskDialog({ parentFolderId, source, onClose }: { readonly pa
     const result = await api().invoke<TaskStartResult>('task_start', buildStartInput(form));
     pending.current = false;
     setBusy(false);
-    if (result.ok) onClose();
+    if (result.ok) { showSurface(); onClose(); }
     else {
       setError(result.error.message);
       setSignIn((result.error.details as { code?: unknown } | undefined)?.code === 'gh_not_signed_in');
@@ -113,10 +145,10 @@ export function NewTaskDialog({ parentFolderId, source, onClose }: { readonly pa
       }}
       footer={
         <>
-          <Button data-dialog-cancel onClick={onClose}>
+          <Button disabled={busy} data-dialog-cancel onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" variant="primary" data-testid="task-start" disabled={busy || kind === undefined} loading={busy}>
+          <Button type="submit" variant="primary" data-testid="task-start" disabled={busy || kind === undefined || (kind === 'pull-request' && (preview === undefined || preview.refusal !== undefined))} loading={busy}>
             {busy ? 'Starting…' : 'Start'}
           </Button>
         </>
@@ -142,7 +174,7 @@ export function NewTaskDialog({ parentFolderId, source, onClose }: { readonly pa
         list="task-repositories"
         mono
         value={form.repoPath}
-        placeholder={repoFromPreview ?? 'No repository'}
+        placeholder={repoFromPreview ?? (kind === 'pull-request' ? (preview?.refusal !== undefined ? 'Choose a repository path' : 'Found when the task starts') : 'No repository')}
         onChange={(event) => set('repoPath', event.target.value)}
       />
       <datalist id="task-repositories">
@@ -153,7 +185,7 @@ export function NewTaskDialog({ parentFolderId, source, onClose }: { readonly pa
       {(kind === 'prompt' || kind === 'jira') && form.repoPath.trim() !== '' && <TextField label="Base" data-testid="task-base" mono value={form.base} placeholder="origin/HEAD" onChange={(event) => set('base', event.target.value)} />}
       <Field label="Parent folder">
         {(control) => (
-          <Select {...control} data-testid="task-parent" value={form.parentFolderId} onValueChange={(value) => set('parentFolderId', value)} options={[{ value: '', label: 'Top level' }, ...folders.map((folder) => ({ value: folder.id, label: folder.title }))]} />
+          <Select {...control} data-testid="task-parent" value={form.parentFolderId} onValueChange={(value) => set('parentFolderId', value)} options={[{ value: '', label: 'Top level' }, ...folders.map((folder) => ({ value: folder.id, label: treeChoiceLabel(folder, folders) }))]} />
         )}
       </Field>
       <Field label="Permission mode">
@@ -168,6 +200,10 @@ export function NewTaskDialog({ parentFolderId, source, onClose }: { readonly pa
         )}
       </Field>
       <Hint>Isolation: the profile&apos;s provider.</Hint>
+      {kind === 'pull-request' && preview?.fork !== undefined && <Notice tone="warning">Code comes from the fork owned by {preview.fork}.</Notice>}
+      {(previewError !== undefined || (kind === 'pull-request' && preview === undefined)) && <Notice tone={previewError === undefined ? 'info' : 'danger'}>{previewError ?? 'Reading the pull request before starting…'}</Notice>}
+      {preview?.refusal !== undefined && <Notice tone="danger">{preview.refusal}</Notice>}
+      {(previewError !== undefined || preview?.refusal !== undefined) && <Button onClick={() => { if (prKey !== undefined) reads.current.delete(prKey); setRetry((value) => value + 1); }}>Try again</Button>}
       <Disclosure label="Preview" open={previewOpen} onOpenChange={setPreviewOpen}>
         {preview && (
           <div data-testid="task-preview">

@@ -89,3 +89,20 @@ it.each([
   const { deps } = rig(async () => ({ ok: true, value: { status: { needed, steps: [] }, focusedNodeId } }));
   expect(await runProposal(proposalOf('setup_open', { kind: 'invoke', commandId: 'setup_open', input }), deps), 'setup outcome has visible feedback or a focused leaf').toBe(expected);
 });
+
+it('reveals the setup session returned by the command', async () => {
+  const { onShowSurface } = await import('../layout/showSurface');
+  const shown = vi.fn(); const stop = onShowSurface(shown);
+  const { deps } = rig(async () => ({ ok: true, value: { status: { needed: true, steps: [] }, focusedNodeId: 'setup' } }));
+  await runProposal(proposalOf('setup_open', { kind: 'invoke', commandId: 'setup_open', input: { step: 'github' } }), deps);
+  expect(shown, 'the surface comes forward').toHaveBeenCalledOnce(); stop();
+});
+
+it('reveals the leaf of a setup step that is done', async () => {
+  const { onShowSurface } = await import('../layout/showSurface');
+  const shown = vi.fn(); const stop = onShowSurface(shown);
+  const { invoke, deps } = rig(async () => ({ ok: true, value: { status: { needed: true, steps: [{ id: 'github', leafId: 'done' }] } } }));
+  await runProposal(proposalOf('setup_open', { kind: 'invoke', commandId: 'setup_open', input: { step: 'github' } }), deps);
+  expect(invoke.mock.calls.at(-1), 'the leaf of the step is focused').toEqual(['ui_focus_node', { nodeId: 'done' }]);
+  expect(shown, 'the surface comes forward').toHaveBeenCalledOnce(); stop();
+});

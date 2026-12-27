@@ -311,10 +311,10 @@ The dialog (tree context menu and toolbar "New task", shortcut `Cmd+Shift+N`):
 
 - Source: one text field. A chip shows the detected kind (prompt, pull request, Jira issue) as the user types.
 - Instruction: optional, shown for PR and Jira sources.
-- Repository: recent repositories, "Choose…", or "No repository". For a PR it is filled from the remote match.
+- Repository: recent repositories, "Choose…", or "No repository". For a PR it is filled from the remote match. The dialog reads pull request metadata before enabling Start and names the source fork owner when the code comes from a fork. The metadata is read once per pull request after a pause in typing; other form fields update the preview without another read. A repository refusal asks for a path, keeps Start disabled and offers Try again to repeat the lookup. A metadata failure stays visible and prevents Start, with Try again and, for a sign-in failure, Set up GitHub (0052).
 - Base: for prompt and Jira starts with a repository; defaults to the remote's default branch.
 - Parent folder, permission mode (section 1) and isolation provider (profile default).
-- A preview, collapsed by default: the commands the app will run and the prompt it will type.
+- A preview, collapsed by default: the commands and first prompt of the start, with placeholders for values resolved at start. It includes the fork instruction and known base branch. Choosing another repository replaces the found remote with a placeholder until the start resolves that repository. A pull request without a local repository shows a refusal and cannot start.
 - "Start" runs the fetch, creates the folder, worktree and leaves, launches the session and opens its leaf. Errors keep the dialog open with the message.
 
 The command `task_start` (registry command, `ui: { menu: 'tree-node' }`, `mcp: true`):

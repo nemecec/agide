@@ -6,4 +6,6 @@ export type UiEvent = {
   readonly nodeId: NodeId;
   /** The pane shows and does not take the keyboard. */
   readonly keepKeyboard?: true;
+  /** The user asked for the node: its surface comes forward. */
+  readonly userRequested?: boolean;
 };

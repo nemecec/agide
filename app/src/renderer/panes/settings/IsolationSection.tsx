@@ -76,6 +76,7 @@ function ProviderChoice({ row, selected, value, onValue }: { readonly row: Provi
  */
 export function IsolationSection() {
   const [status, setStatus] = useState<IsolationStatus | undefined>(undefined);
+  const [stored, setStored] = useState<IsolationStatus['options']>({});
   const [tried, setTried] = useState<Record<string, string>>({});
   const [problem, setProblem] = useState<string | undefined>(undefined);
 
@@ -87,21 +88,23 @@ export function IsolationSection() {
       .invoke<IsolationStatus>('isolation_status', options)
       .then((result) => {
         if (own !== checks.current) return;
-        if (result.ok) setStatus(result.value);
+        if (result.ok) { setStatus(result.value); if (Object.keys(options).length === 0) setStored(result.value.options); }
         else setProblem(result.error.message);
       });
   }, []);
   useEffect(() => refresh(), [refresh]);
 
-  const optionsOf = (): Record<string, string> => Object.fromEntries(Object.entries(tried).filter(([, value]) => value.trim() !== ''));
+  const optionsOf = (): Record<string, string> => Object.fromEntries(Object.entries(tried).map(([key, value]) => [key, value.trim()] as const).filter(([, value]) => value.trim() !== ''));
 
   const choose = async (id: string): Promise<void> => {
     setProblem(undefined);
     const field = OPTION_FIELD[id];
-    const options = field && tried[field.key] ? { [field.key]: tried[field.key] } : {};
+    if (field && stored[field.key] && tried[field.key] !== undefined && tried[field.key]!.trim() === '') { setProblem(`Enter a value for ${field.label}; the saved option is unchanged.`); return; }
+    const value = field ? tried[field.key]?.trim() : undefined;
+    const options = field && value ? { [field.key]: value } : {};
     const result = await api().invoke('isolation_set_provider', { provider: id, ...options });
     if (!result.ok) setProblem(result.error.message);
-    refresh(optionsOf());
+    refresh(result.ok ? {} : optionsOf());
   };
 
   return (
@@ -127,6 +130,7 @@ export function IsolationSection() {
             })}
           </ul>
           </RadioGroup>
+          <Button size="sm" onClick={() => void choose(status.selected)}>Save options</Button>
           <Button size="sm" onClick={() => refresh(optionsOf())}>
             Check again
           </Button>

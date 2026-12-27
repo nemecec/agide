@@ -29,3 +29,28 @@ export function isWithin(index: TreeIndex, id: NodeId, ancestorId: NodeId): bool
   }
   return false;
 }
+
+export function planTreeMove(index: TreeIndex, selected: readonly string[], parentId: string | null, start?: number): { nodeId: string; parentId: string | null; index: number }[] {
+  const chosen = new Set(selected);
+  const ordered: string[] = [];
+  const visit = (parent: string): void => {
+    for (const id of index.childIds.get(parent) ?? []) {
+      if (chosen.has(id)) ordered.push(id);
+      else visit(id);
+    }
+  };
+  visit(ROOT_ID);
+  const siblings = [...(index.childIds.get(parentId ?? ROOT_ID) ?? [])];
+  const remaining = siblings.filter((id) => !ordered.includes(id));
+  let anchor = remaining[start ?? remaining.length];
+  const moves: { nodeId: string; parentId: string | null; index: number }[] = [];
+  for (const nodeId of [...ordered].reverse()) {
+    const old = siblings.indexOf(nodeId);
+    if (old >= 0) siblings.splice(old, 1);
+    const position = anchor === undefined ? siblings.length : siblings.indexOf(anchor);
+    moves.push({ nodeId, parentId, index: position });
+    siblings.splice(position, 0, nodeId);
+    anchor = nodeId;
+  }
+  return moves;
+}

@@ -172,7 +172,7 @@ export function registerTreeCommands(registry: CommandRegistry, { tree, events, 
   registry.register({
     id: 'ui_focus_node',
     title: 'Focus',
-    description: 'Select a node in the tree and bring its surface to the front of the window.',
+    description: 'Select a node in the tree and update the surface pane. An agent request leaves the active layout tab in front.',
     input: z.strictObject({ nodeId }),
     ui: { menu: 'tree-node' },
     mcp: true,

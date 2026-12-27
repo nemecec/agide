@@ -1,3 +1,4 @@
+import { onPaneOpen } from '../paneOpenRequests';
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
 import { installFakeApi } from '../../testing/fakeApi';
@@ -49,4 +50,19 @@ describe('openReviewPane', () => {
     installFakeApi({ layout_get: { ok: false, error: { code: 'failed', message: 'no layout' } } });
     expect(await openReviewPane('sw-1'), 'failure').toBe('no layout');
   });
+});
+
+it('delivers repeated requests to the existing pane after the layout accepts them', async () => {
+  const received: unknown[] = [];
+  const off = onPaneOpen('review-sw-1', (config) => received.push(config));
+  const view = layout({ 'review-sw-1': pane('agide/review', { swarmId: 'sw-1', changesetId: 'cs_1' }) }, ['main', 'review-sw-1']);
+  const fake = installFakeApi({ layout_get: { ...view, layoutId: 'default', revision: 3 }, layout_apply: {} });
+  try {
+    await openReviewPane('sw-1', 'cs_1');
+    await openReviewPane('sw-1', 'cs_1');
+    expect(received, 'each successful request reaches the pane').toHaveLength(2);
+    fake.respond('layout_apply', { ok: false, error: { code: 'failed', message: 'Unavailable layout' } });
+    await openReviewPane('sw-1', 'cs_1');
+    expect(received, 'a refused open leaves the pane alone').toHaveLength(2);
+  } finally { off(); }
 });

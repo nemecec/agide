@@ -646,7 +646,9 @@ export class BrowserTools {
     const record = this.authorize(call, tabId, kind);
     await this.gate(call, record, gateAs, kind);
     const page = await this.page(call, record, kind);
-    return this.deliver(call, record, kind, await page.maskSecrets(await page.pageText()), { maxChars: 50_000 });
+    const text = await page.maskSecrets(await page.pageText());
+    if (text.trim() === '' && this.deps.runtime.info(record.leafId)?.loading) throw new CommandError('failed', 'The page is loading. Try reading it again when the load finishes.');
+    return this.deliver(call, record, kind, text, { maxChars: 50_000 });
   }
 
   private async formInput(input: z.output<typeof BROWSER_TOOL_INPUTS.form_input>, call: BrowserCall): Promise<ToolResult> {

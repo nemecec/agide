@@ -96,7 +96,7 @@ export function ResourcesTab({
           })}
         </TableBody>
       </Table>
-      {shown === undefined ? null : <ResourceDetail key={shown.definition.id} view={shown} history={history} now={now} titleOf={titleOf} actions={actions} />}
+      {shown === undefined ? null : <ResourceDetail key={shown.definition.id} view={shown} resources={resources} history={history} now={now} titleOf={titleOf} actions={actions} />}
     </div>
   );
 }

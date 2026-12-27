@@ -68,7 +68,10 @@ export function patchInput(task: Task, form: TaskForm, zone: string = systemZone
   const before = formFromTask(task, zone);
   const patch: Record<string, unknown> = { taskId: task.id };
   if (form.title.trim() !== before.title) patch['title'] = form.title.trim();
-  if (form.notes !== before.notes) patch['notes'] = form.notes.trim() === '' ? null : form.notes;
+  if (form.notes !== before.notes) {
+    patch['notes'] = form.notes.trim() === '' ? null : form.notes;
+    patch['expectedNotes'] = task.notes ?? null;
+  }
   if (form.due !== before.due) patch['dueAt'] = form.due === '' ? null : localInputToIso(form.due, zone);
   if (form.externalUrl.trim() !== before.externalUrl) patch['externalUrl'] = form.externalUrl.trim() === '' ? null : form.externalUrl.trim();
   if (form.state !== before.state) patch['state'] = form.state;

@@ -1,3 +1,4 @@
+import { watchFocusContext } from './focusContext';
 import { join } from 'node:path';
 import { FIRST_PARTY_MANIFEST, InMemoryBlockRegistry, PRESETS, type LayoutService } from '../../core/blocks/index';
 import { ContextStore } from '../../core/context/index';
@@ -36,7 +37,7 @@ export async function init(
   context.set(MAIN_WINDOW, 'window.layout', manager.activeId());
 
   // The window's layout id follows switches; the tree and the agent set node.current through ui_focus_node.
-  const unsubscribeFocus = ctx.events.on('ui.focus_node', (event) => context.set(MAIN_WINDOW, 'node.current', event.nodeId));
+  const unsubscribeFocus = watchFocusContext(ctx.events, context, MAIN_WINDOW);
   const unsubscribeApplied = ctx.events.on('layout.applied', () => context.set(MAIN_WINDOW, 'window.layout', manager.activeId()));
   const unsubscribeRemoved = ctx.events.on('tree.subtree_removed', () => {
     for (const key of ['node.current', 'node.secondary'] as const) {

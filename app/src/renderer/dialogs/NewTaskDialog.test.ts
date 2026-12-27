@@ -1,6 +1,7 @@
+import { onShowSurface } from '../layout/showSurface';
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chooseOption, click, setValue } from '../testing/dom';
 import { installFakeApi, type FakeApi } from '../testing/fakeApi';
 import { render, type Rendered } from '../testing/render';
@@ -8,12 +9,14 @@ import { resetSetupStore } from '../panes/setup/setupStore';
 import { DialogRoot } from '../ui/Dialog';
 import { NewTaskDialog } from './NewTaskDialog';
 
+beforeEach(() => vi.useFakeTimers());
 let rendered: Rendered | undefined;
 let fake: FakeApi;
 const onClose = vi.fn();
 afterEach(async () => {
   await rendered?.unmount();
   rendered = undefined;
+  vi.useRealTimers();
   resetSetupStore();
   onClose.mockReset();
 });
@@ -27,11 +30,12 @@ async function mount(responders: Record<string, unknown> = {}, parentFolderId: s
   fake = installFakeApi({
     ui_list_tree: { nodes: folders },
     task_repositories: { repositories: ['/repos/one', '/repos/two'] },
-    task_preview: { commands: ['git fetch origin'], prompt: 'the prompt' },
+    task_preview: { commands: ['git fetch origin'], prompt: 'the prompt', repoPath: '/repos/one' },
     task_start: {},
     ...responders,
   });
   rendered = await render(createElement(DialogRoot, { open: true, onOpenChange: () => undefined, children: createElement(NewTaskDialog, { parentFolderId, ...(source === undefined ? {} : { source }), onClose }) }));
+  await act(async () => vi.advanceTimersByTime(350));
 }
 const byId = <T extends HTMLElement>(id: string): T | null => document.querySelector<T>(`[data-testid="${id}"]`);
 const text = (id: string) => byId(id)?.textContent;
@@ -117,6 +121,7 @@ describe('NewTaskDialog', () => {
   it('offers Set up GitHub only for the error code of a gh that is not signed in, and shows no such action for other refusals', async () => {
     await mount({ task_start: { ok: false, error: { code: 'failed', message: 'gh failed: no pull request', details: { code: 'gh_failed' } } } });
     await setValue(byId<HTMLTextAreaElement>('task-source')!, 'acme/widgets#3');
+    await act(async () => vi.advanceTimersByTime(350));
     await click(byId('task-start')!);
     expect(byId('task-setup-github'), 'no action for another gh failure').toBeNull();
     fake.respond('task_start', { ok: false, error: { code: 'failed', message: 'gh is not signed in: run gh auth login', details: { code: 'gh_not_signed_in' } } });
@@ -136,6 +141,7 @@ describe('NewTaskDialog', () => {
       ui_focus_node: {},
     });
     await setValue(byId<HTMLTextAreaElement>('task-source')!, 'acme/widgets#3');
+    await act(async () => vi.advanceTimersByTime(350));
     await click(byId('task-start')!);
     await click(byId('task-setup-github')!);
     expect(fake.invoke, 'setup_open names the github step').toHaveBeenCalledWith('setup_open', { step: 'github' });
@@ -149,6 +155,7 @@ describe('NewTaskDialog', () => {
       setup_open: { status: { needed: false, steps: [], allSet: true } },
     });
     await setValue(byId<HTMLTextAreaElement>('task-source')!, 'acme/widgets#3');
+    await act(async () => vi.advanceTimersByTime(350));
     await click(byId('task-start')!);
     await click(byId('task-setup-github')!);
     expect(text('task-setup-problem'), 'the reason').toContain('no setup steps');
@@ -202,4 +209,114 @@ it('starts one task while pending and keeps its source after refusal for retry',
   fake.respond('task_start', {});
   await click(byId('task-start')!);
   expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+it('looks up the repository for a pull request before the preview is expanded', async () => {
+  await mount({ task_preview: { commands: [], prompt: '', repoPath: '/repos/project' } }, null, 'https://github.com/acme/project/pull/3');
+  expect(fake.invoke, 'the repository match is read on entry').toHaveBeenCalledWith('task_preview', { source: 'acme/project#3' });
+  expect(byId<HTMLInputElement>('task-repo')?.placeholder, 'the field names the matched repository').toBe('/repos/project');
+});
+
+it('names the fork before a pull request task starts', async () => {
+  await mount({ task_preview: { commands: [], prompt: '', repoPath: '/repos/one', fork: 'contributor' } }, null, 'https://github.com/example/project/pull/7');
+  expect(document.body.textContent, 'the fork is disclosed outside the preview').toContain('Code comes from the fork owned by contributor');
+});
+
+it('reveals the surface of a started task', async () => {
+  const shown = vi.fn();
+  const off = onShowSurface(shown);
+  try {
+    await mount({}, null, 'Describe the project');
+    await click(byId('task-start')!);
+    expect(shown, 'the started task is visible').toHaveBeenCalled();
+  } finally { off(); }
+});
+
+it('waits for pull request metadata before allowing Start', async () => {
+  let finish!: (value: unknown) => void;
+  await mount({ task_preview: () => new Promise((resolve) => { finish = resolve; }) }, null, 'example/project#7');
+  expect(byId<HTMLButtonElement>('task-start')!.disabled, 'Start waits for metadata').toBe(true);
+  await act(async () => document.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+  await click(byId('task-start')!);
+  expect(fake.invoke.mock.calls.filter(([id]) => id === 'task_start'), 'no task starts before the source is disclosed').toEqual([]);
+  await act(async () => finish({ commands: [], prompt: '', fork: 'contributor', repoPath: '/repos/one' }));
+  expect((byId('task-start') as HTMLButtonElement).disabled, 'the disclosed task can start').toBe(false);
+});
+
+
+it('offers setup and retry after a failed metadata read', async () => {
+  vi.useFakeTimers();
+  await mount({ task_preview: { ok: false, error: { code: 'failed', message: 'Sign in required', details: { code: 'gh_not_signed_in' } } } }, null, 'example/project#7');
+  await act(async () => vi.advanceTimersByTime(350));
+  expect(text('task-setup-github'), 'setup is offered for a failed read').toBe('Set up GitHub');
+  expect(document.body.textContent, 'the read failure is explained').toContain('Sign in required');
+  fake.respond('task_preview', { commands: [], prompt: '', repoPath: '/repos/one' });
+  await click([...document.querySelectorAll('button')].find((button) => button.textContent === 'Try again')!);
+  await act(async () => vi.advanceTimersByTime(350));
+  expect(byId<HTMLButtonElement>('task-start')!.disabled, 'retry permits starting').toBe(false);
+  vi.useRealTimers();
+});
+
+it('reads a parsed pull request after typing pauses and retains it across form edits', async () => {
+  vi.useFakeTimers();
+  await mount();
+  await setValue(byId<HTMLTextAreaElement>('task-source')!, 'example/project#1');
+  await setValue(byId<HTMLTextAreaElement>('task-source')!, 'example/project#12');
+  expect(fake.invoke.mock.calls.filter(([id]) => id === 'task_preview'), 'typing starts no read').toHaveLength(0);
+  await act(async () => vi.advanceTimersByTime(350));
+  await setValue(byId<HTMLTextAreaElement>('task-instruction')!, 'Check the changes');
+  await setValue(byId<HTMLInputElement>('task-repo')!, '/repos/one');
+  await chooseOption(byId('task-mode')!, 'Plan');
+  await click([...document.querySelectorAll('button')].find((button) => button.textContent === 'Preview')!);
+  expect(fake.invoke.mock.calls.filter(([id]) => id === 'task_preview'), 'metadata is read once').toHaveLength(1);
+  expect(text('task-preview'), 'preview uses the edited instruction').toContain('Check the changes');
+  expect(byId<HTMLButtonElement>('task-start')!.disabled, 'editing leaves Start available').toBe(false);
+  vi.useRealTimers();
+});
+
+
+it('keeps metadata for equivalent addresses and ignores a replaced read', async () => {
+  const finishes: ((value: unknown) => void)[] = [];
+  await mount({ task_preview: () => new Promise((resolve) => finishes.push(resolve)) }, null, 'example/project#7');
+  await setValue(byId<HTMLTextAreaElement>('task-source')!, 'example/project#8');
+  await act(async () => vi.advanceTimersByTime(350));
+  await act(async () => finishes[0]!({ commands: [], prompt: '', fork: 'old-owner' }));
+  expect(byId<HTMLButtonElement>('task-start')!.disabled, 'the previous answer cannot enable Start').toBe(true);
+  await act(async () => finishes[1]!({ commands: [], prompt: '', fork: 'new-owner' }));
+  await setValue(byId<HTMLTextAreaElement>('task-source')!, 'https://github.com/example/project/pull/8/files');
+  await chooseOption(byId('task-parent')!, 'Work');
+  await act(async () => vi.advanceTimersByTime(350));
+  expect(finishes, 'equivalent addresses and parent changes reuse metadata').toHaveLength(2);
+  expect(document.body.textContent, 'the current fork is disclosed').toContain('new-owner');
+  expect(document.body.textContent, 'the replaced fork is absent').not.toContain('old-owner');
+});
+
+it.each(['Write a summary', 'ABC-12'])('shows the failed preview for %s', async (source) => {
+  await mount({ task_preview: { ok: false, error: { code: 'failed', message: 'Preview unavailable' } } }, null, source);
+  await click([...document.querySelectorAll('button')].find((button) => button.textContent === 'Preview')!);
+  expect(document.querySelector('[role="alert"]')?.textContent, 'the failure message is visible').toContain('Preview unavailable');
+});
+
+it('drops the remote of the found repository when another path is chosen', async () => {
+  await mount({ task_preview: { commands: [], prompt: '', repoPath: '/repos/found', previewInput: { source: 'example/project#7', repoPath: '/repos/found', remote: 'upstream', worktreeDir: '/work', isCrossRepository: true, baseRefName: 'release/2' } } }, null, 'example/project#7');
+  await setValue(byId<HTMLInputElement>('task-repo')!, '/repos/chosen');
+  await click([...document.querySelectorAll('button')].find((button) => button.textContent === 'Preview')!);
+  expect(text('task-preview'), 'the selected repository remote is unresolved').not.toContain('fetch upstream');
+  expect(text('task-preview'), 'the remote is looked up at start').toContain('<repository remote>');
+});
+
+it('disables a pull request start without a repository', async () => {
+  await mount({ task_preview: { commands: [], prompt: '', previewInput: { source: 'example/project#7', worktreeDir: '/work' } } }, null, 'example/project#7');
+  expect(byId<HTMLButtonElement>('task-start')!.disabled, 'a repository is required').toBe(true);
+  expect(document.body.textContent, 'the refusal is visible').toContain('no local repository');
+});
+
+it('offers a repository lookup retry beside its refusal', async () => {
+  await mount({ task_preview: { commands: [], prompt: '', previewInput: { source: 'example/project#7', worktreeDir: '/work' } } }, null, 'example/project#7');
+  expect(byId<HTMLInputElement>('task-repo')!.placeholder).toBe('Choose a repository path');
+  const retry = [...document.querySelectorAll('button')].find(button => button.textContent === 'Try again');
+  expect(retry).toBeDefined();
+  fake.respond('task_preview', { commands: [], prompt: '', repoPath: '/repos/found' });
+  await click(retry!); await act(async () => vi.advanceTimersByTime(350));
+  expect(byId<HTMLButtonElement>('task-start')!.disabled).toBe(false);
 });

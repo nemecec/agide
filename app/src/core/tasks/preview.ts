@@ -1,11 +1,12 @@
-import { basename } from 'node:path';
-import { composePrompt } from './promptComposer';
+import { composePrompt } from './promptText';
 import { parseTaskSource, sourceTitle } from './parseSource';
 import { slugOf } from './remotes';
-import type { TaskSourceKind } from './types';
+import type { TaskSourceKind, PullRequestInfo } from './types';
 
 export interface TaskPreview {
   readonly kind: TaskSourceKind;
+  readonly fork?: string;
+  readonly refusal?: string;
   /** The commands the start runs, with placeholders for what is only known when it runs. */
   readonly commands: readonly string[];
   /** The first prompt, without the text of the pull request or ticket (that stays in the source file). */
@@ -21,6 +22,9 @@ export interface PreviewInput {
   readonly base?: string;
   readonly remote?: string;
   readonly worktreeDir: string;
+  readonly pullRequest?: PullRequestInfo;
+  readonly isCrossRepository?: boolean;
+  readonly baseRefName?: string;
 }
 
 /** What a start would run and type, computed without running anything. Pure. */
@@ -48,21 +52,23 @@ export function previewTaskStart(input: PreviewInput): TaskPreview {
       `git -C ${repo} worktree add --quiet -- ${input.worktreeDir} ${branch}`,
     );
   }
-  const prompt = composePrompt({
+  const refusal = source.kind === 'pull-request' && repo === undefined ? `no local repository with a remote for ${source.owner}/${source.repo}; choose its path` : undefined;
+  const prompt = refusal === undefined ? composePrompt({
     source,
     author: { kind: 'user' },
+    crossRepository: input.isCrossRepository ?? input.pullRequest?.isCrossRepository ?? false,
     ...(input.instruction === undefined ? {} : { instruction: input.instruction }),
     workdir:
       repo === undefined
         ? {}
         : {
-            repository: source.kind === 'pull-request' ? `${source.owner}/${source.repo}` : basename(repo),
+            repository: source.kind === 'pull-request' ? `${source.owner}/${source.repo}` : repo.replace(/\/+$/, '').split('/').pop() ?? '',
             branch: source.kind === 'pull-request' ? `agide/pr-${source.number}` : 'agide/<slug>',
             commit: '<commit id>',
-            base: input.base ?? (source.kind === 'pull-request' ? '<base branch>' : 'origin/HEAD'),
+            base: input.base ?? (source.kind === 'pull-request' ? input.baseRefName ?? input.pullRequest?.baseRefName ?? '<base branch>' : 'origin/HEAD'),
           },
     ...(repo === undefined ? {} : { claudeMd: '<CLAUDE.md of the repository at the base commit>' }),
     ...(source.kind === 'pull-request' ? { sourceFile: '<source directory>/task-source.md' } : {}),
-  });
-  return { kind: source.kind, commands, prompt, ...(repo === undefined ? {} : { repoPath: repo }) };
+  }) : '';
+  return { ...(refusal === undefined ? {} : { refusal }), kind: source.kind, commands, prompt, ...(input.pullRequest?.isCrossRepository ? { fork: input.pullRequest.headRepositoryOwner ?? 'an unavailable owner' } : {}), ...(repo === undefined ? {} : { repoPath: repo }) };
 }

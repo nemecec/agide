@@ -62,7 +62,7 @@ describe('patchInput', () => {
 
   it('sends the changed fields and null for a cleared one', () => {
     const form = { ...formFromTask(task, zone), title: 'Write it', notes: '  ', due: '', externalUrl: '', state: 'done' as const };
-    expect(patchInput(task, form, zone), 'every field changed').toEqual({ taskId: 't1', title: 'Write it', notes: null, dueAt: null, externalUrl: null, state: 'done' });
+    expect(patchInput(task, form, zone), 'every field changed').toEqual({ taskId: 't1', title: 'Write it', notes: null, expectedNotes: 'Two pages', dueAt: null, externalUrl: null, state: 'done' });
   });
 
   it('converts a new due time to an instant', () => {

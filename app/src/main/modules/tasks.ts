@@ -71,6 +71,7 @@ export function init(
   const directories = new GitWorkingDirectoryManager({ baseDir, appRoot, env: launchEnv, knownRepositories: () => store.repositories() });
   const sourceDir = (folderId: string): string => join(baseDir, 'sources', folderId);
   let otherLive = (): number => deps.agents.controller.appStartedRunning();
+  const reader = new GhPullRequestReader({ env: launchEnv });
   const starter = new TaskStartService({
     tree,
     sessions,
@@ -79,7 +80,7 @@ export function init(
     inbox,
     browser: deps.browser,
     ...(deps.labels && { labels: deps.labels }),
-    reader: new GhPullRequestReader({ env: launchEnv }),
+    reader,
     directories,
     store,
     sourceDir,
@@ -193,27 +194,33 @@ export function init(
     ctx.commands.register({
       id: 'task_preview',
       title: 'Preview a task start',
-      description: 'Shows the commands a start would run and the first prompt it would type, without running anything.',
+      description: 'Reads pull request metadata and shows the commands and first prompt of a task start.',
       input: z.object({ source: z.string().trim().min(1).max(20_000), instruction: z.string().max(4_000).optional(), repoPath: z.string().min(1).optional(), base: z.string().min(1).max(200).optional() }).strict(),
       ui: false,
       mcp: false,
       run: async (input) => {
-        const source = parseTaskSource(input.source);
-        let repoPath = input.repoPath;
-        let remote: string | undefined;
-        if (repoPath === undefined && source.kind === 'pull-request') {
-          const found = await directories.findRepository(source.owner, source.repo);
-          repoPath = found?.repoPath;
-          remote = found?.remote;
-        }
-        return previewTaskStart({
-          source: input.source,
-          ...(input.instruction === undefined ? {} : { instruction: input.instruction }),
-          ...(repoPath === undefined ? {} : { repoPath }),
-          ...(input.base === undefined ? {} : { base: input.base }),
-          ...(remote === undefined ? {} : { remote }),
-          worktreeDir: join(baseDir, 'worktrees', '<repository>-<folder id>'),
-        });
+        try {
+          const source = parseTaskSource(input.source);
+          let repoPath = input.repoPath;
+          let remote: string | undefined;
+          if (repoPath === undefined && source.kind === 'pull-request') {
+            const found = await directories.findRepository(source.owner, source.repo);
+            repoPath = found?.repoPath;
+            remote = found?.remote;
+          }
+          const pullRequest = source.kind === 'pull-request' ? await reader.read(source) : undefined;
+          const previewInput = {
+            ...(pullRequest === undefined ? {} : { pullRequest, isCrossRepository: pullRequest.isCrossRepository, baseRefName: pullRequest.baseRefName }),
+            source: input.source,
+            ...(input.instruction === undefined ? {} : { instruction: input.instruction }),
+            ...(repoPath === undefined ? {} : { repoPath }),
+            ...(input.base === undefined ? {} : { base: input.base }),
+            ...(remote === undefined ? {} : { remote }),
+            worktreeDir: join(baseDir, 'worktrees', '<repository>-<folder id>'),
+          };
+          const { pullRequest: _pullRequest, ...localInput } = previewInput;
+          return { ...previewTaskStart(previewInput), previewInput: localInput };
+        } catch (error) { return fail(error); }
       },
     }),
     ctx.commands.register({

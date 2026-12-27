@@ -1,3 +1,4 @@
+import { openSurface } from '../openSurface';
 import { useEffect, useState } from 'react';
 import type { SetupLoginStartResult, StepStatus } from '../../../core/setup/types';
 import { SURFACE_CLAUDE_SESSION } from '../../../core/surfaces/types';
@@ -97,7 +98,7 @@ export function LoginStep({ step, folderId }: { readonly step: StepStatus; reado
     setBusy(false);
     if (!result.ok) return setProblem(result.error.message);
     // A layout without a side host cannot show the terminal beside this view, so the terminal takes the main surface.
-    if (!(await layoutShowsSide())) await api().invoke('ui_focus_node', { nodeId: result.value.leafId });
+    if (!(await layoutShowsSide())) await openSurface(result.value.leafId);
     void refreshSetup();
   };
 

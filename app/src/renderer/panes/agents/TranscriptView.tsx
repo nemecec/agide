@@ -17,16 +17,18 @@ export function TranscriptView({ sessionId, agentKey }: { readonly sessionId: st
     let current = true;
     setAnswer(undefined);
     setFailure(undefined);
-    void api()
-      .invoke<TranscriptAnswer>('agents_transcript', { sessionId, agentKey })
-      .then((result) => {
-        if (!current) return;
+    let ticket = 0;
+    const refresh = (): void => {
+      const requested = ++ticket;
+      void api().invoke<TranscriptAnswer>('agents_transcript', { sessionId, agentKey }).then((result) => {
+        if (!current || requested !== ticket) return;
+        setFailure(result.ok ? undefined : result.error.message);
         if (result.ok) setAnswer(result.value);
-        else setFailure(result.error.message);
       });
-    return () => {
-      current = false;
     };
+    refresh();
+    const off = api().subscribe(event => { if (event.type === 'agents.changed') refresh(); });
+    return () => { current = false; off(); };
   }, [sessionId, agentKey]);
 
   if (failure !== undefined) return <p className="transcript-status" role="alert">{failure}</p>;

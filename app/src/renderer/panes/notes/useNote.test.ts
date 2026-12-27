@@ -1,3 +1,4 @@
+import { installFakeApi } from '../../testing/fakeApi';
 // @vitest-environment jsdom
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -306,3 +307,47 @@ describe('edits that a closing pane could not store', () => {
     await other.unmount();
   });
 });
+
+it('drains edits made during a slow save after closing', async () => {
+  vi.useFakeTimers();
+  const fake = installFakeApi({ note_get: { id: 'n', revision: 1 }, note_read: { text: 'base', revision: 1 }, note_proposals: [] });
+  let finish!: (value: unknown) => void;
+  fake.respond('note_save', () => new Promise(resolve => { finish = resolve; }));
+  const first = await renderHook(() => useNote('n'));
+  await act(async () => first.current().edit('first'));
+  await act(async () => { void first.current().saveNow(); });
+  await act(async () => first.current().edit('second'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  await first.unmount();
+  fake.respond('note_save', { status: 'saved', note: { id: 'n', revision: 3 } });
+  await act(async () => finish({ status: 'saved', note: { id: 'n', revision: 2 } }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(fake.invoke.mock.calls.filter(([id]) => id === 'note_save').map(([, input]) => input.text), 'the save drains the newer draft').toEqual(['first', 'second']);
+  vi.useRealTimers();
+});
+
+
+it('schedules a merged draft retained after a closed save is refused', async () => {
+  vi.useFakeTimers();
+  const fake = installFakeApi({ note_get: { id: 'n', revision: 1 }, note_read: { text: 'a\nb\n', revision: 1 }, note_proposals: [] });
+  let finish!: (value: unknown) => void;
+  fake.respond('note_save', () => new Promise(resolve => { finish = resolve; }));
+  const first = await renderHook(() => useNote('n'));
+  await act(async () => first.current().edit('A\nb\n'));
+  await first.unmount();
+  fake.respond('note_read', { text: 'a\nB\n', revision: 2 });
+  await act(async () => finish({ ok: false, error: { code: 'conflict', message: 'changed' } }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(fake.invoke.mock.calls.filter(([id]) => id === 'note_save')).toHaveLength(1);
+  fake.respond('note_save', { status: 'saved', note: { id: 'n', revision: 3 } });
+  const second = await renderHook(() => useNote('n'));
+  try {
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(fake.invoke.mock.calls.filter(([id]) => id === 'note_save').map(([, input]) => input)).toEqual([
+      { noteId: 'n', text: 'A\nb\n', expectedRevision: 1 },
+      { noteId: 'n', text: 'A\nB\n', expectedRevision: 2 },
+    ]);
+    expect(second.current().state).toMatchObject({ buffer: 'A\nB\n', base: 'A\nB\n', version: 3 });
+  } finally { await second.unmount(); vi.useRealTimers(); }
+});
+

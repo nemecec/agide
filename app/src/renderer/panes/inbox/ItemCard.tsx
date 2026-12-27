@@ -1,6 +1,6 @@
 import { automaticStatusOf } from '../../../core/janitor/automaticStatus';
 import { JanitorStatus } from './JanitorStatus';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { accessDismissTitle, EXPIRED_HINT, isAccessRequestOrigin } from '../../../core/access/accessCard';
 import { HOOK_APPROVAL_ORIGIN, isHeld } from '../../../core/hooks/approvals/heldItem';
 import { TERMINAL_DIALOG_ORIGIN } from '../../../core/inbox/InboxNotifier';
@@ -21,7 +21,7 @@ import { ReviewCardActions } from './ReviewCardActions';
 import { SwarmApprovalActions } from './SwarmApprovalActions';
 import { TerminalDialogReminder } from './TerminalDialogReminder';
 import { api } from '../../api';
-import { showSurface } from '../../layout/showSurface';
+import { openSurface } from '../openSurface';
 import { Button } from '../../ui/Button';
 import { Disclosure } from '../../ui/Disclosure';
 import { Hint } from '../../ui/Hint';
@@ -29,6 +29,7 @@ import { Menu } from '../../ui/Menu';
 import type { MenuEntry } from '../../ui/menuModel';
 import { Notice } from '../../ui/Notice';
 import { ageOf, isStructuredText, needsAnswer, payloadText, tomorrowMorning } from './format';
+import { usePaneVisible } from '../PaneVisibility';
 import { KindLabel } from './KindLabel';
 
 const SEEN_AFTER_MS = 1000;
@@ -41,7 +42,9 @@ const act = (id: string, input: Record<string, unknown>): void => void api().inv
  * The detail card of one item: kind, message and where it comes from, the long description that expands in place,
  * the raw payload of an approval, and the actions. Every string from an agent renders as a text node.
  */
-export function ItemCard({ item, canPeek, peeking, onPeek, onLoading }: { item: ItemRow; canPeek: boolean; peeking: boolean; onPeek: () => void; onLoading?: (loading: boolean) => void }) {
+export function ItemCard({ item, canPeek, peeking, onPeek, onLoading, summaryVersion = 0 }: { item: ItemRow; canPeek: boolean; peeking: boolean; onPeek: () => void; onLoading?: (loading: boolean) => void; summaryVersion?: number }) {
+  const visible = usePaneVisible();
+  const readOccurrence = useRef<string | undefined>(undefined);
   const proposalCard = useProposal(item);
   const proposal = proposalCard.proposalId;
   // The actions of a proposal come with its record or with the reason why it cannot be read.
@@ -58,15 +61,17 @@ export function ItemCard({ item, canPeek, peeking, onPeek, onLoading }: { item: 
     return () => {
       live = false;
     };
-  }, [item.id, item.updatedAt]);
+  }, [item.id, item.updatedAt, summaryVersion]);
 
   useEffect(() => setExpanded(false), [item.id]);
 
   useEffect(() => {
-    if (item.state !== 'new') return;
+    const occurrence = `${item.id}:${item.occurrences}`;
+    if (item.state === 'seen') readOccurrence.current = occurrence;
+    if (!visible || item.state !== 'new' || readOccurrence.current === occurrence) return;
     const timer = setTimeout(() => act('inbox_mark_seen', { itemId: item.id }), SEEN_AFTER_MS);
     return () => clearTimeout(timer);
-  }, [item.id, item.state, item.updatedAt]);
+  }, [item.id, item.state, item.updatedAt, item.occurrences, visible]);
 
   const status = automaticStatusOf(item);
   const details = proposal === undefined ? item.details : undefined;
@@ -81,9 +86,9 @@ export function ItemCard({ item, canPeek, peeking, onPeek, onLoading }: { item: 
   ];
   const url = item.linkAnchor && 'url' in item.linkAnchor ? item.linkAnchor.url : undefined;
   const browserApprovalId = item.origin === 'browser:approval' ? (item.payload as { approvalId?: unknown } | undefined)?.approvalId : undefined;
-  const openSession = (): void => act('ui_focus_node', { nodeId: item.linkNodeId });
+  const openSession = (): void => { if (item.linkNodeId !== undefined) void openSurface(item.linkNodeId); };
   // The card sits in the inbox pane, which can share a tab group with the surface host: the leaf is shown, not only focused.
-  const openLeaf = (): void => void api().invoke('ui_focus_node', { nodeId: item.linkNodeId }).then(showSurface);
+  const openLeaf = openSession;
   const swarmApproval = item.origin === SWARM_APPROVAL_ORIGIN;
   const accessRequest = isAccessRequestOrigin(item.origin);
   // A request the session holds open is answered on the card; its terminal stays the second way.

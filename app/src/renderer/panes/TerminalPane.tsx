@@ -7,7 +7,7 @@ import type { NodeId } from '../../core/tree/types';
 import { api } from '../api';
 import { currentTerminalOptions, followTheme } from '../theme/terminalOptions';
 import './TerminalPane.css';
-import { KEEP_KEYBOARD, keyboardAtClick, keyboardAtOpening, keyboardForEvent, openNode, takeKeyboard } from './openNode';
+import { currentOpening, KEEP_KEYBOARD, keyboardAtClick, keyboardAtOpening, keyboardForEvent, onNodeRevealed, openNode, takeKeyboard, type Keyboard } from './openNode';
 import { AccessGrantsChip } from './session/AccessGrantsChip';
 import { ModeChip } from './session/ModeChip';
 import { SessionHeader } from './session/SessionHeader';
@@ -65,6 +65,7 @@ function SessionTerminal({ sessionId, nodeId }: { sessionId: string; nodeId: Nod
     // Output that arrives before the snapshot is part of the snapshot: events and the snapshot reply travel
     // the same channel in order, so everything received before the reply was emitted before the snapshot was taken.
     let replayed = false;
+    let canFocus = false;
 
     const sendSize = () => {
       void api().invoke('session_resize', { sessionId, cols: term.cols, rows: term.rows });
@@ -85,12 +86,22 @@ function SessionTerminal({ sessionId, nodeId }: { sessionId: string; nodeId: Nod
     });
     observer.observe(element);
 
+    let focusFrame = 0;
+    const focusOpened = (id: NodeId, before: Keyboard): void => {
+      if (id !== nodeId) return;
+      cancelAnimationFrame(focusFrame);
+      const ticket = currentOpening();
+      focusFrame = requestAnimationFrame(() => { if (ticket === currentOpening() && live && canFocus && element.clientWidth > 0 && element.clientHeight > 0) takeKeyboard(before, () => term.focus()); });
+    };
+    const stopOpen = onNodeRevealed(focusOpened);
     const unsubscribe = api().subscribe((event) => {
-      if (event.type === 'ui.focus_node' && event.nodeId === nodeId) {
-        // Only a pane that opened without the keyboard takes it later, when the user opens the same node.
-        if (openingKeyboard !== KEEP_KEYBOARD || event.keepKeyboard) return;
-        openingKeyboard = keyboardForEvent(event);
-        if (replayed) takeKeyboard(openingKeyboard, () => term.focus());
+      if (event.type === 'ui.focus_node') {
+        if (event.nodeId !== nodeId) return;
+        const before = keyboardForEvent(event);
+        // A pane that opened without the keyboard takes it at the next opening; a pane that had it takes it again only for the user.
+        const waiting = openingKeyboard === KEEP_KEYBOARD;
+        if (waiting) openingKeyboard = before;
+        if (!event.userRequested && waiting && canFocus) takeKeyboard(before, () => term.focus());
       } else if (event.type === 'session.output' && event.sessionId === sessionId) {
         if (replayed) term.write(event.data);
       } else if (event.type === 'session.status_changed' && event.session.id === sessionId) {
@@ -102,6 +113,7 @@ function SessionTerminal({ sessionId, nodeId }: { sessionId: string; nodeId: Nod
       } else if (event.type === 'session.text_submitted' && event.sessionId === sessionId) {
         setUnsentPrompt((unsent) => (unsent?.text === event.text ? undefined : unsent));
       } else if (event.type === 'session.closed' && event.sessionId === sessionId) {
+        canFocus = false;
         setView({ kind: 'missing' });
       }
     });
@@ -119,11 +131,14 @@ function SessionTerminal({ sessionId, nodeId }: { sessionId: string; nodeId: Nod
         setView({ kind: 'ready', status: result.value.session.status });
         refit();
         if (result.value.session.status !== 'exited') sendSize();
+        canFocus = true;
         takeKeyboard(openingKeyboard, () => term.focus());
       });
 
     return () => {
       live = false;
+      stopOpen();
+      cancelAnimationFrame(focusFrame);
       cancelAnimationFrame(frame);
       stopTheme();
       observer.disconnect();
@@ -133,7 +148,7 @@ function SessionTerminal({ sessionId, nodeId }: { sessionId: string; nodeId: Nod
       term.dispose();
       terminal.current = null;
     };
-  }, [sessionId, keyboard]);
+  }, [sessionId, nodeId, keyboard]);
 
   const resume = async (useDefault = false) => {
     const keyboardAtResume = keyboardAtClick();

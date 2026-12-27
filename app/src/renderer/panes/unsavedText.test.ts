@@ -9,9 +9,9 @@ beforeEach(() => {
 
 /** A pane on the document: `type` is an edit, `become` any other change of its state, such as a merge. */
 const pane = () => {
-  const holder = { open: true };
+  const holder: { open: boolean; saving?: boolean } = { open: true };
   const put = (typed: boolean) => (text?: string, base = 'base') => texts.put(KEY, holder, text === undefined ? undefined : { text, base }, typed);
-  return { type: put(true), become: put(false), close: () => texts.close(KEY, holder) };
+  return { type: put(true), become: put(false), close: () => texts.close(KEY, holder), write: (saving: boolean) => void (holder.saving = saving) };
 };
 const kept = () => texts.of(KEY)?.text;
 
@@ -94,5 +94,39 @@ describe('the unsaved text of a document', () => {
     expect(kept()).toBe('mine');
     texts.giveUp(KEY);
     expect(kept(), 'given up before the pane has read the file').toBeUndefined();
+  });
+
+  it.each([
+    ['before the pane that is mounted again has it', false],
+    ['in the pane that is mounted again', true],
+  ])('holds back the next write until its own write ends when the user gave it up %s', (_name, taken) => {
+    const [first, second] = [pane(), pane()];
+    first.type('mine');
+    first.write(true);
+    first.become('mine');
+    first.close();
+    if (taken) second.type('mine');
+    texts.giveUp(KEY);
+    expect(kept(), 'the text that was given up').toBeUndefined();
+    expect(texts.saving(KEY), 'its write is under way').toBe(true);
+    first.write(false);
+    first.become('mine');
+    expect(kept(), 'the text after its write failed').toBeUndefined();
+    expect(texts.saving(KEY), 'the write ended').toBe(false);
+  });
+
+  it('gives up the text of another closed pane while the write of a text that was given up is under way', () => {
+    const [first, second] = [pane(), pane()];
+    first.type('mine');
+    first.close();
+    second.type('other');
+    second.write(true);
+    second.become('other');
+    second.close();
+    texts.giveUp(KEY);
+    expect(kept(), 'the text that is left').toBe('mine');
+    texts.giveUp(KEY);
+    expect(kept(), 'the text after both were given up').toBeUndefined();
+    expect(texts.saving(KEY), 'the write is under way').toBe(true);
   });
 });

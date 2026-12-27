@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { openSurface } from '../openSurface';
 import {
   ACCESS_CARD_TITLE,
   ALWAYS_HINT,
@@ -234,7 +235,7 @@ function AccessCard({ requestId, sessionId, linkNodeId }: { readonly requestId: 
           Deny
         </Button>
         {linkNodeId !== undefined && (
-          <Button variant="quiet" onClick={() => void api().invoke('ui_focus_node', { nodeId: linkNodeId })} data-testid="access-open">
+          <Button variant="quiet" onClick={() => void openSurface(linkNodeId)} data-testid="access-open">
             {openLabel(record)}
           </Button>
         )}

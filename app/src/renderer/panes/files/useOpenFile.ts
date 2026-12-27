@@ -1,3 +1,4 @@
+import { mixedEndings } from './textEndings';
 import { useCallback, useEffect, useRef } from 'react';
 import type { FileRootRef, FileText } from '../../../core/files/types';
 import { api } from '../../api';
@@ -17,7 +18,7 @@ const unsavedOf = (session: FileSession): Unsaved | undefined => (session.file !
 const loading: FileSession = { ...initialSession, status: 'loading' };
 
 /** The unsaved texts by root and path. */
-const unsaved = createUnsavedTexts<Unsaved>();
+const unsaved = createUnsavedTexts<Unsaved>(key => `file:${key}`);
 const keyOf = (root: FileRootRef, path: string): string => `${JSON.stringify(root)}\u0000${path}`;
 
 /** Drops the unsaved text of a file that the user gave up in one pane, unless another open pane shows it. */
@@ -56,7 +57,7 @@ export interface OpenFile {
  * keys the component by root and path, so a new file starts from a fresh session.
  */
 export function useOpenFile(root: FileRootRef, path: string): OpenFile {
-  const { state: session, latest, dispatch } = useUnsavedState(unsaved, keyOf(root, path), reduceSession, loading, unsavedOf);
+  const { state: session, latest, dispatch } = useUnsavedState(unsaved, keyOf(root, path), reduceSession, loading, unsavedOf, path);
   const rootKey = JSON.stringify(root);
   /** The number of the newest read, and of the newest read or save whose result the session has. */
   const order = useRef({ asked: 0, taken: 0 });
@@ -65,8 +66,9 @@ export function useOpenFile(root: FileRootRef, path: string): OpenFile {
   const readNewest = useCallback(async (): ReturnType<typeof readFile> => {
     for (;;) {
       const mine = ++order.current.asked;
+      const revision = unsaved.revision(keyOf(root, path));
       const result = await readFile(root, path);
-      if (mine > order.current.taken) {
+      if (mine > order.current.taken && revision === unsaved.revision(keyOf(root, path))) {
         order.current.taken = mine;
         return result;
       }
@@ -123,7 +125,8 @@ export function useOpenFile(root: FileRootRef, path: string): OpenFile {
 
   const save = useCallback(async () => {
     const current = latest.current;
-    if (current.status !== 'ready' || current.saving || readOnlyOf(current) !== undefined || !dirtyOf(current)) return;
+    if (unsaved.saving(keyOf(root, path))) return;
+    if (mixedEndings(current.file?.text ?? '') || current.status !== 'ready' || current.saving || readOnlyOf(current) !== undefined || !dirtyOf(current)) return;
     const text = current.buffer;
     dispatch({ type: 'saving' });
     const result = await writeFile(root, path, text, current.base);

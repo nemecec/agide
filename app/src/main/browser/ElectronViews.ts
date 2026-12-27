@@ -299,6 +299,7 @@ export class ElectronViews implements BrowserViews {
    */
   private appShortcut(leafId: string, event: { preventDefault(): void }, input: Input): void {
     if (input.type !== 'keyDown' || input.isAutoRepeat || !input.meta || input.control || input.alt || input.shift) return;
+    if (input.key.toLowerCase() === 'r') { event.preventDefault(); this.history(leafId, 'reload'); return; }
     if (input.key !== 't' && input.key !== 'T') return;
     event.preventDefault();
     this.focusWindowContents();
@@ -503,6 +504,7 @@ export class ElectronViews implements BrowserViews {
   }
 
   place(leafId: string, bounds: Bounds, visible: boolean): void {
+    this.watchKeyboard();
     const window = this.options.mainWindow();
     if (!visible || !window) {
       const existing = this.entries.get(leafId);
@@ -542,6 +544,7 @@ export class ElectronViews implements BrowserViews {
     const window = this.options.mainWindow();
     if (!window || this.watchedWindow === window) return;
     this.watchedWindow = window;
+    window.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) this.resume(); });
     window.webContents.on('focus', () => this.keyboardMoved(undefined));
     window.webContents.on('devtools-focused', () => this.keyboardMoved(undefined));
     window.webContents.on('input-event', (_event, input) => {

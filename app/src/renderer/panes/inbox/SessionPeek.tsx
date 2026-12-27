@@ -7,6 +7,7 @@ import { currentTerminalOptions, followTheme } from '../../theme/terminalOptions
 import { Button } from '../../ui/Button';
 import { Chip } from '../../ui/Chip';
 import { ACTION_ICONS, STATUS_ICONS, STATUS_TONES } from '../../ui/icons';
+import { usePaneVisible } from '../PaneVisibility';
 import { sessionStatusKind } from '../sessionStatus';
 
 /**
@@ -15,6 +16,7 @@ import { sessionStatusKind } from '../sessionStatus';
  * While it is shown the session counts as viewed.
  */
 export function SessionPeek({ sessionId, onBack }: { sessionId: string; onBack: () => void }) {
+  const visible = usePaneVisible();
   const host = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<string>('loading');
 
@@ -61,7 +63,6 @@ export function SessionPeek({ sessionId, onBack }: { sessionId: string; onBack: 
         setStatus(result.value.session.status);
         refit();
       });
-    void api().invoke('inbox_set_viewing', { sessionId });
 
     return () => {
       live = false;
@@ -69,9 +70,14 @@ export function SessionPeek({ sessionId, onBack }: { sessionId: string; onBack: 
       off();
       stopTheme();
       term.dispose();
-      void api().invoke('inbox_set_viewing', {});
     };
   }, [sessionId]);
+
+  useEffect(() => {
+    if (!visible) return;
+    void api().invoke('inbox_set_viewing', { sessionId });
+    return () => { void api().invoke('inbox_set_viewing', {}); };
+  }, [sessionId, visible]);
 
   const kind = sessionStatusKind(status);
   return (

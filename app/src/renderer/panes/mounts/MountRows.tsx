@@ -1,3 +1,4 @@
+import { openSurface } from '../openSurface';
 import { useEffect, useState, type KeyboardEvent } from 'react';
 import type { Mount, MountEntry } from '../../../core/mounts/types';
 import { api } from '../../api';
@@ -27,8 +28,8 @@ function EntryRow({ mount, entry, depth, open, onToggle, onFailure }: { readonly
     if (!opensFromRow(entry)) return;
     if (routeOf(entry.path) === 'code') return onFailure(await openFilePane({ kind: 'mount', mountId: mount.id }, entry.path));
     selectMountPath(mount.id, entry.path);
-    const focused = await callCommand('ui_focus_node', { nodeId: mount.nodeId });
-    onFailure(focused.ok ? undefined : focused.message);
+    const focused = await openSurface(mount.nodeId);
+    onFailure(focused.ok ? undefined : focused.error.message);
   };
   const onKeyDown = (event: KeyboardEvent): void => {
     // The tree around the rows removes the focused node on Delete and Backspace; a row never does.

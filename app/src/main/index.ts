@@ -16,6 +16,7 @@ import { installProfileHost } from './profileHost';
 import { createProfileLauncher } from './profileLauncher';
 import { startOrExit } from './startedModules';
 import { APP_TITLE, createMainWindow } from './window';
+import { protectUnsavedText } from './unsavedText';
 import { wireWindowTitle } from './windowTitle';
 
 /**
@@ -104,6 +105,7 @@ async function start(): Promise<void> {
   // The latest title, so that a window made on `activate` starts with it.
   let windowTitle = baseTitle;
   mainWindow = createMainWindow({ show: showWindow, title: windowTitle });
+  protectUnsavedText(mainWindow, !showWindow);
   // The hidden window that parks browser views must not keep the app alive after the app window closed.
   mainWindow.once('closed', () => browserViews?.dispose());
   if (profile) {
@@ -123,7 +125,10 @@ async function start(): Promise<void> {
   });
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) mainWindow = createMainWindow({ show: showWindow, title: windowTitle });
+    if (BrowserWindow.getAllWindows().length === 0) {
+      mainWindow = createMainWindow({ show: showWindow, title: windowTitle });
+      protectUnsavedText(mainWindow, !showWindow);
+    }
   });
 }
 

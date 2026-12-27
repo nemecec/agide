@@ -3,6 +3,7 @@ import { act, createElement, useEffect, useReducer, type ComponentType } from 'r
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LayoutViewState } from './useLayoutState';
 import { installFakeApi, type FakeApi } from '../testing/fakeApi';
+import { api } from '../api';
 import { render, type Rendered } from '../testing/render';
 
 interface FakePanel {
@@ -16,7 +17,9 @@ interface FakePanel {
  * host's listener of `onDidLayoutChange` is kept, so a test can play a user who brings another tab to the front.
  */
 const engine = vi.hoisted(() => ({
+  active: [] as string[],
   loads: 0,
+  reuse: false,
   titleSets: [] as string[],
   data: { panels: {} } as { panels: Record<string, FakePanel>; grid?: unknown },
   listeners: [] as (() => void)[],
@@ -28,6 +31,7 @@ vi.mock('dockview-react', () => {
     id,
     title,
     api: {
+      setActive: () => engine.active.push(id),
       setTitle: (next: string) => {
         engine.titleSets.push(`${id}=${next}`);
         engine.data = { ...engine.data, panels: { ...engine.data.panels, [id]: { id, title: next } } };
@@ -40,7 +44,8 @@ vi.mock('dockview-react', () => {
     },
     groups: [],
     toJSON: () => engine.data,
-    fromJSON: (data: { panels: Record<string, FakePanel> }) => {
+    fromJSON: (data: { panels: Record<string, FakePanel> }, options?: { reuseExistingPanels?: boolean }) => {
+      engine.reuse = options?.reuseExistingPanels === true;
       engine.loads += 1;
       engine.data = data;
       engine.listeners.forEach((listener) => listener());
@@ -96,8 +101,11 @@ beforeEach(() => {
   vi.useFakeTimers();
   fake = installFakeApi({
     layout_get: view('Inbox: Billing'),
-    ui_get_context: {},
+    ui_get_context: { 'node.current': 'session' },
     ui_list_tree: { nodes: [{ kind: 'folder', id: 'f1', title: 'Billing' }] },
+  });
+  api().subscribe(event => {
+    if (event.type === 'ui.focus_node') fake.respond('ui_get_context', { 'node.current': event.nodeId });
   });
 });
 afterEach(async () => {
@@ -250,8 +258,9 @@ const storedView = (): LayoutViewState =>
 
 const applyToStore = (input: unknown) => {
   const { expectedRevision, patch } = input as { expectedRevision: number; patch: { value: { tabs: { active: string } } }[] };
+  if ((input as { layoutId: string }).layoutId !== store.layoutId) return { changed: true, revision: 3 };
   if (store.readOnly) return { ok: false, error: { code: 'read_only', message: 'read only' } };
-  if (expectedRevision !== store.revision) return { ok: false, error: { code: 'stale', message: `the layout is at revision ${String(store.revision)}` } };
+  if (expectedRevision !== store.revision) return { ok: false, error: { code: 'stale', details: { currentRevision: store.revision }, message: `the layout is at revision ${String(store.revision)}` } };
   store.active = patch[0]!.value.tabs.active;
   store.revision += 1;
   return { changed: true, revision: store.revision };
@@ -322,8 +331,8 @@ describe('LayoutHost arrangement saves', () => {
     await waitForSave();
     await bringToFront('main');
     await waitForSave();
-    expect(saves().at(-1), 'the main tab went out on the revision the window still knew').toEqual({ layoutId: 'main', active: 'main', expectedRevision: 2 });
-    expect(store.active, 'the store refused it as stale').toBe('inbox');
+    expect(saves().at(-1), 'the next save uses the acknowledged revision').toEqual({ layoutId: 'main', active: 'main', expectedRevision: 3 });
+    expect(store.active, 'the next save stores the latest tab').toBe('main');
 
     await echo();
     expect(frontTab(), 'the answer to the inbox save does not undo the main tab').toBe('main');
@@ -402,7 +411,8 @@ describe('LayoutHost arrangement saves', () => {
     await echo();
     expect(frontTab(), 'the change of the other writer wins').toBe('main');
     await waitForSave();
-    expect(saves(), 'nothing is left to save').toEqual([]);
+    expect(store.active, 'the external arrangement remains stored').toBe('main');
+    expect(saves(), 'the external layout cancels the queued write').toEqual([]);
   });
 
   it('writes nothing into another layout that the window switches to while a tab change waits to be saved', async () => {
@@ -413,7 +423,7 @@ describe('LayoutHost arrangement saves', () => {
     await echo();
     expect(frontTab(), 'the dock shows the other layout as it is stored').toBe('swarm');
     await waitForSave();
-    expect(saves(), 'the tab change of the first layout is not written into the other one').toEqual([]);
+    expect(saves().every(save => save.layoutId === 'main'), 'the waiting change keeps its layout id').toBe(true);
   });
 
   it('keeps the user’s tab in a read-only layout without trying to save it', async () => {
@@ -428,4 +438,207 @@ describe('LayoutHost arrangement saves', () => {
     await settle();
     expect(frontTab(), 'a fresh read of the same revision keeps the user’s tab').toBe('inbox');
   });
+});
+
+it('creates panels for the initial layout', async () => {
+  rendered = await render(createElement(LayoutHost));
+  await settle();
+  expect(engine.reuse, 'the first layout creates panels').toBe(false);
+});
+
+it('flushes the arrangement before an opener reads the layout', async () => {
+  await start();
+  await bringToFront('inbox');
+  const { changeLayout } = await import('./changeLayout');
+  let active: unknown;
+  await act(async () => { await changeLayout(current => { active = 'tabs' in current.layout.arrangement ? current.layout.arrangement.tabs.active : undefined; return undefined; }, 'missing'); });
+  expect(active, 'the opener reads the tab selected inside the debounce interval').toBe('inbox');
+});
+
+it('keeps a refused arrangement available for an explicit retry', async () => {
+  await start();
+  fake.respond('layout_apply', { ok: false, error: { code: 'failed', message: 'cannot store layout' } });
+  await bringToFront('inbox');
+  await waitForSave();
+  expect(rendered?.container.textContent, 'the failure is visible').toContain('cannot store layout');
+  fake.respond('layout_apply', applyToStore);
+  await act(async () => { [...rendered!.container.querySelectorAll('button')].find(button => button.textContent === 'Retry saving layout')!.click(); });
+  expect(store.active, 'retry writes the retained arrangement').toBe('inbox');
+});
+
+it('accepts a stale refusal without overwriting the external arrangement', async () => {
+  await start();
+  await bringToFront('inbox');
+  writeElsewhere('main');
+  await waitForSave();
+  expect(store.active, 'a stale write cannot replace the external arrangement').toBe('main');
+  expect(saves(), 'a stale write is not replayed').toHaveLength(1);
+});
+
+it('resolves a stale arrangement with the current layout', async () => {
+  await start();
+  await bringToFront('inbox');
+  writeElsewhere('main');
+  await waitForSave();
+  const button = [...rendered!.container.querySelectorAll('button')].find(button => button.textContent === 'Use current layout');
+  expect(button, 'the conflict offers a way to accept the external layout').toBeDefined();
+  await act(async () => button!.click());
+  await settle();
+  expect(frontTab(), 'accepting shows the stored arrangement').toBe('main');
+  expect(rendered!.container.textContent, 'the conflict is dismissed').not.toContain('The layout changed elsewhere');
+  await waitForSave();
+  expect(store.active, 'accepting does not write an older arrangement').toBe('main');
+});
+
+it('accepts an externally added pane without retrying an obsolete arrangement', async () => {
+  await start();
+  await bringToFront('inbox');
+  writeElsewhere('main');
+  const external = storedView();
+  fake.respond('layout_get', { ...external, layout: { ...external.layout, instances: { ...external.layout.instances, extra: { type: 'agide/tasks', config: {} } }, arrangement: { tabs: { panes: ['main', 'inbox', 'swarm', 'extra'], active: 'extra' } } } });
+  await echo();
+  await waitForSave();
+  expect(frontTab(), 'the new pane is shown').toBe('extra');
+  expect(saves(), 'the obsolete arrangement is discarded').toEqual([]);
+  expect(rendered!.container.textContent, 'the external addition needs no retry').not.toContain('Retry saving layout');
+});
+
+it('saves other layouts after a missing layout refuses its write', async () => {
+  await start();
+  fake.respond('layout_apply', (input: { layoutId: string }) => input.layoutId === 'main' ? { ok: false, error: { code: 'not_found', message: 'missing layout' } } : applyToStore(input));
+  await bringToFront('inbox');
+  store.layoutId = 'other';
+  await echo();
+  await bringToFront('main');
+  await waitForSave();
+  expect(saves().some(save => save.layoutId === 'other'), 'another layout reaches storage').toBe(true);
+  expect(rendered!.container.textContent, 'a missing layout has no retry').not.toContain('Retry saving layout');
+});
+
+it('dismisses a stale refusal received after the current layout is shown', async () => {
+  await start();
+  let finish!: (value: unknown) => void;
+  fake.respond('layout_apply', () => new Promise(resolve => { finish = resolve; }));
+  await bringToFront('inbox');
+  await waitForSave();
+  writeElsewhere('main');
+  await echo();
+  await act(async () => finish({ ok: false, error: { code: 'invalid_input', message: 'changed', details: { currentRevision: store.revision } } }));
+  await act(async () => [...rendered!.container.querySelectorAll('button')].find(button => button.textContent === 'Use current layout')!.click());
+  await settle();
+  expect(rendered!.container.textContent, 'accepting dismisses the refusal').not.toContain('The layout changed elsewhere');
+});
+
+it('reveals the surface for a user focus request and leaves agent focus behind the active tab', async () => {
+  const state = view('Inbox');
+  state.layout.instances['main'] = { type: 'agide/surface', version: '1', configVersion: 1, config: {}, bindings: { node: { context: 'node.current' } } };
+  fake.respond('layout_get', state);
+  fake.respond('ui_list_tree', { nodes: [{ kind: 'leaf', id: 'session' }, { kind: 'folder', id: 'folder' }] });
+  rendered = await render(createElement(LayoutHost));
+  await settle();
+  engine.active = [];
+  await act(async () => fake.emit({ type: 'ui.focus_node', nodeId: 'folder', userRequested: true }));
+  expect(engine.active, 'folder focus keeps the active tab').toEqual([]);
+  await act(async () => fake.emit({ type: 'ui.focus_node', nodeId: 'session' }));
+  expect(engine.active, 'agent focus leaves the active tab alone').toEqual([]);
+  await act(async () => fake.emit({ type: 'ui.focus_node', nodeId: 'session', userRequested: true }));
+  expect(engine.active, 'user focus reveals the surface').toContain('main');
+});
+
+it('cancels the queued tab when the user returns to storage', async () => {
+  await start();
+  await bringToFront('inbox');
+  await bringToFront('swarm');
+  const { flushLayout } = await import('./pendingLayout');
+  await act(async () => { await flushLayout(); });
+  expect(saves()).toEqual([]);
+});
+it('uses the acknowledged revision after switching during a save', async () => {
+  await start();
+  let finish!: (value: unknown) => void;
+  fake.respond('layout_apply', () => new Promise(resolve => { finish = resolve; }));
+  await bringToFront('inbox');
+  await waitForSave();
+  await bringToFront('main');
+  store.layoutId = 'other';
+  await echo();
+  fake.respond('layout_apply', { changed: true, revision: 4 });
+  await act(async () => finish({ changed: true, revision: 3 }));
+  await waitForSave();
+  expect(saves().at(-1)?.expectedRevision).toBe(3);
+});
+
+it('reuses panels for an external arrangement of the same layout', async () => {
+  await start();
+  writeElsewhere('inbox');
+  await echo();
+  expect(engine.reuse).toBe(true);
+});
+it('restores the stored tab after an earlier tab save completes', async () => {
+  await start();
+  let finish!: (value: unknown) => void;
+  fake.respond('layout_apply', () => new Promise(resolve => { finish = resolve; }));
+  await bringToFront('inbox'); await waitForSave();
+  await bringToFront('swarm');
+  fake.respond('layout_apply', { changed: true, revision: 4 });
+  await act(async () => finish({ changed: true, revision: 3 }));
+  await waitForSave();
+  expect(saves().at(-1)).toMatchObject({ active: 'swarm', expectedRevision: 3 });
+});
+
+it('announces a user leaf after the surface is revealed', async () => {
+  const { onNodeRevealed } = await import('../panes/openNode');
+  const { onShowSurface } = await import('./showSurface');
+  const order: string[] = [];
+  const stopShow = onShowSurface(() => order.push('shown'));
+  const stopReady = onNodeRevealed(() => order.push('ready'));
+  rendered = await render(createElement(LayoutHost));
+  await settle();
+  let finish!: (value: unknown) => void;
+  fake.respond('ui_list_tree', () => new Promise(resolve => { finish = resolve; }));
+  try {
+    await act(async () => fake.emit({ type: 'ui.focus_node', nodeId: 'session', userRequested: true }));
+    expect(order).toEqual([]);
+    await act(async () => finish({ nodes: [{ id: 'session', kind: 'leaf' }] }));
+    expect(order).toEqual(['shown', 'ready']);
+  } finally { stopShow(); stopReady(); }
+});
+
+it.each(['folder', 'other'])('cancels a click reveal after a user event for %s', async nodeId => {
+  const { openSurface } = await import('../panes/openSurface');
+  const { onNodeRevealed } = await import('../panes/openNode');
+  const ready = vi.fn(); const stop = onNodeRevealed(ready);
+  rendered = await render(createElement(LayoutHost));
+  await settle();
+  const replies: ((value: unknown) => void)[] = [];
+  fake.respond('ui_list_tree', () => new Promise(resolve => { replies.push(resolve); }));
+  try {
+    const pending = openSurface('session');
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => fake.emit({ type: 'ui.focus_node', nodeId, userRequested: true }));
+    const nodes = [{ id: 'session', kind: 'leaf' }, { id: 'folder', kind: 'folder' }, { id: 'other', kind: 'leaf' }];
+    await act(async () => { replies[1]!({ nodes }); });
+    await act(async () => { replies[0]!({ nodes }); await pending; });
+    expect(ready.mock.calls.map(call => call[0])).toEqual(nodeId === 'other' ? ['other'] : []);
+  } finally { stop(); }
+});
+
+it('captures the keyboard of a notification during a pending click on its leaf', async () => {
+  const { openSurface } = await import('../panes/openSurface');
+  const { onNodeRevealed, watchKeyboard } = await import('../panes/openNode');
+  const stopKeyboard = watchKeyboard();
+  const ready = vi.fn(); const stop = onNodeRevealed(ready);
+  const field = document.createElement('input'); document.body.append(field);
+  rendered = await render(createElement(LayoutHost));
+  await settle();
+  let focused!: (value: unknown) => void;
+  fake.respond('ui_focus_node', () => new Promise(resolve => { focused = resolve; }));
+  fake.respond('ui_list_tree', { nodes: [{ id: 'session', kind: 'leaf' }] });
+  try {
+    const pending = openSurface('session');
+    field.focus();
+    await act(async () => fake.emit({ type: 'ui.focus_node', nodeId: 'session', userRequested: true }));
+    await act(async () => { focused({}); await pending; });
+    expect(ready.mock.calls).toEqual([['session', field]]);
+  } finally { field.remove(); stop(); stopKeyboard(); }
 });

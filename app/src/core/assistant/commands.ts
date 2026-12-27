@@ -248,7 +248,7 @@ export interface AssistantHandlerDeps {
   readonly events: Pick<AssistantEvents, 'read' | 'digest' | 'today' | 'wakeTurn'>;
   readonly launch: (launch: AssistantLaunchInput, caller: Caller, rawInput: unknown, signal?: AbortSignal) => Promise<LaunchResult>;
   readonly organise: ApplyOrganise;
-  readonly ask: (text: string) => Promise<AskResult>;
+  readonly ask: (text: string, caller: Caller) => Promise<AskResult>;
   readonly focus: (nodeId: NodeId) => void;
   readonly audit: {
     list(input: { readonly before?: string | undefined; readonly limit: number }): readonly AuditEntry[];
@@ -310,7 +310,7 @@ export function createAssistantHandlers(deps: AssistantHandlerDeps): AssistantCo
       deps.focus(nodeId);
       return { focused: true };
     },
-    assistant_ask: ({ text }) => deps.ask(text),
+    assistant_ask: ({ text }, ctx) => deps.ask(text, ctx.caller),
     assistant_audit_list: input => deps.audit.list(input),
     assistant_audit_undo: ({ auditId }) => deps.audit.undo(auditId),
     assistant_events: (_input, ctx) => { requireAssistant(ctx.caller, deps.registry); return deps.events.read(); },

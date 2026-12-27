@@ -1,5 +1,5 @@
 import type { BaseVerdictResult } from '../../../core/review/base/types';
-import { checkDefinitionGraph, swarmDefinitionSchema, type SwarmDefinition } from '../../../core/swarm/definition';
+import { defaultReviewShare, checkDefinitionGraph, swarmDefinitionSchema, type SwarmDefinition } from '../../../core/swarm/definition';
 import { DEFAULT_TIERS, resolveTier } from '../../../core/swarm/tiers';
 import { strictestMode } from '../../../core/swarm/policy';
 import type { PermissionMode } from '../../../core/session/types';
@@ -135,7 +135,7 @@ export function definitionToForm(value: unknown): SwarmForm {
     usdTotal: text(budget['usdTotal']),
     usdPerAgent: text(budget['usdPerAgent']),
     wallClockMinutes: text(budget['wallClockMinutes'], '60'),
-    reviewShare: text(budget['reviewShare'], '0'),
+    reviewShare: text(budget['reviewShare'], String(defaultReviewShare({ agents: agents.map(agent => ({ workspace: agent['workspace'] === 'readonly' || agent['workspace'] === 'scratch' ? agent['workspace'] : 'worktree' })) }))),
     connectors: agents.length > 0 && agents.every((agent) => agent['connectors'] === true),
     extra: {
       ...Object.fromEntries(Object.entries(source).filter(([key]) => !KNOWN_SWARM_KEYS.has(key))),

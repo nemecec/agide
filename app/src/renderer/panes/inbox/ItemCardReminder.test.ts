@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { createElement } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { act, createElement } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ItemRow } from '../../../core/inbox/viewTypes';
 import { onShowSurface } from '../../layout/showSurface';
 import { click } from '../../testing/dom';
@@ -89,6 +89,8 @@ describe('ItemCard for a reminder that links to a tree node', () => {
 describe('Open on a reminder shows the surface host after it focuses the leaf', () => {
   it('asks the layout to bring the surface host to the front once the focus command answered', async () => {
     await show(linked);
+    fake.respond('ui_list_tree', { nodes: [{ id: linked.linkNodeId, kind: 'leaf' }] });
+    fake.respond('ui_get_context', { 'node.current': linked.linkNodeId });
     const order: string[] = [];
     fake.respond('ui_focus_node', () => void order.push('focus'));
     const stop = onShowSurface(() => order.push('show'));
@@ -96,4 +98,17 @@ describe('Open on a reminder shows the surface host after it focuses the leaf', 
     stop();
     expect(order, 'focus first, then the request to show').toEqual(['focus', 'show']);
   });
+});
+
+it('keeps a card unread until it is selected again or repeated', async () => {
+  vi.useFakeTimers();
+  try {
+    await show({ ...linked, state: 'seen' });
+    await rendered!.rerender(createElement(ItemCard, { item: { ...linked, state: 'new' }, canPeek: false, peeking: false, onPeek: () => {} }));
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(fake.invoke.mock.calls.filter(([id]) => id === 'inbox_mark_seen'), 'mark unread survives the timer').toEqual([]);
+    await rendered!.rerender(createElement(ItemCard, { item: { ...linked, occurrences: 2 }, canPeek: false, peeking: false, onPeek: () => {} }));
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(fake.invoke, 'a repeated item can be read').toHaveBeenCalledWith('inbox_mark_seen', { itemId: linked.id });
+  } finally { vi.useRealTimers(); }
 });

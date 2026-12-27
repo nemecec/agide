@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Note, NoteProposal } from '../../../core/notes/types';
+import { registerTextFlush } from '../unsavedText';
 import { api } from '../../api';
 import { createUnsavedTexts, useUnsavedState } from '../unsavedText';
 import { callCommand } from './commandCall';
@@ -37,8 +38,8 @@ export const resetUnsavedNotes = (): void => unsaved.clear();
  * A pane that closes stores its text on the way out; edits that cannot be stored come back when the note opens again.
  */
 export function useNote(noteId: string): NoteDocument {
-  const { state, latest, dispatch } = useUnsavedState(unsaved, noteId, reduceDocument, initialDocument, unsavedEditsOf);
   const [note, setNote] = useState<Note>();
+  const { state, latest, dispatch } = useUnsavedState(unsaved, noteId, reduceDocument, initialDocument, unsavedEditsOf, note?.title ?? 'Untitled note');
   const [proposals, setProposals] = useState<readonly NoteProposal[]>([]);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const closed = useRef(false);
@@ -56,6 +57,7 @@ export function useNote(noteId: string): NoteDocument {
     if (timer.current !== undefined) clearTimeout(timer.current);
     timer.current = undefined;
     const current = latest.current;
+    if (unsaved.saving(noteId)) return;
     if (current.status !== 'ready' || current.conflict !== undefined) return undefined;
     if (current.saving) return undefined;
     if (!dirtyOf(current)) return current.version as number;
@@ -83,6 +85,8 @@ export function useNote(noteId: string): NoteDocument {
     return undefined;
   }, [noteId]);
 
+  useEffect(() => registerTextFlush(saveNow), [saveNow]);
+
   const autosave = useCallback((): void => {
     if (timer.current !== undefined) clearTimeout(timer.current);
     timer.current = setTimeout(() => void saveNow(), AUTOSAVE_MS);
@@ -102,8 +106,10 @@ export function useNote(noteId: string): NoteDocument {
     let live = true;
     closed.current = false;
     const open = async (): Promise<void> => {
+      const revision = unsaved.revision(noteId);
       const [, body] = await Promise.all([loadMeta(), readNote(noteId)]);
       if (!live) return;
+      if (revision !== unsaved.revision(noteId)) return open();
       if (!body.ok) return dispatch({ type: 'failed', message: body.message });
       const edits = unsaved.of(noteId);
       if (edits === undefined) return dispatch({ type: 'loaded', text: body.value.text, version: body.value.revision });

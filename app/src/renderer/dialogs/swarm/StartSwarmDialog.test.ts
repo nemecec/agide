@@ -395,3 +395,66 @@ describe('StartSwarmDialog on a red base', () => {
     expect(area('swarm-goal-input').value, 'no draft, no goal').toBe('');
   });
 });
+
+it('keeps JSON selected when the form would change the tool restriction', async () => {
+  await mount();
+  await fillMinimal();
+  await mouseDown(byId('swarm-tab-json')!);
+  const definition = JSON.parse(area('swarm-json').value);
+  definition.agents[0].tools = { available: [] };
+  await setValue(area('swarm-json'), JSON.stringify(definition));
+  await mouseDown(byId('swarm-tab-form')!);
+  expect(byId('swarm-tab-json')?.getAttribute('aria-selected'), 'lossy conversion stays in JSON').toBe('true');
+  await click(byId('swarm-start')!);
+  expect(sentDefinition().definition['agents'], 'the empty tool set reaches the service').toMatchObject([{ tools: { available: [] } }]);
+});
+
+it('shows a failed opener and retries opening the created swarm', async () => {
+  await mount({ layout_apply: { ok: false, error: { code: 'failed', message: 'Layout unavailable' } } });
+  await fillMinimal();
+  await click(byId('swarm-start')!);
+  expect(onClose, 'the opener failure remains visible').not.toHaveBeenCalled();
+  expect(document.body.textContent, 'the failure explains the created swarm').toContain('Layout unavailable');
+  fake.respond('layout_apply', {});
+  await click(byId('swarm-start')!);
+  expect(fake.invoke.mock.calls.filter(([id]) => id === 'swarm_start'), 'retry opens the existing swarm').toHaveLength(1);
+});
+
+it.each(['', 'A goal'])('returns an incomplete definition to the form: %s', async (goal) => {
+  await mount();
+  await setValue(area('swarm-goal-input'), goal);
+  await mouseDown(byId('swarm-tab-json')!);
+  await mouseDown(byId('swarm-tab-form')!);
+  expect(byId('swarm-tab-form')?.getAttribute('aria-selected'), 'an incomplete form can be edited').toBe('true');
+  expect(area('swarm-goal-input').value, 'the goal is retained').toBe(goal);
+});
+
+it('opens a scratch definition with an implicit review share in the form', async () => {
+  await mount();
+  await mouseDown(byId('swarm-tab-json')!);
+  await setValue(area('swarm-json'), JSON.stringify({ version: 1, goal: 'Check the retry policy', budget: { usdTotal: 3 }, agents: [
+    { name: 'worker', workspace: 'scratch', prompt: 'Check' },
+    { name: 'helper', workspace: 'scratch', role: 'mechanical', prompt: 'Help' },
+    { name: 'review', workspace: 'scratch', role: 'reviewer', stage: 1, prompt: 'Review' },
+  ] }));
+  await mouseDown(byId('swarm-tab-form')!);
+  expect(byId('swarm-tab-form')?.getAttribute('aria-selected'), 'equivalent defaults permit the form').toBe('true');
+});
+
+
+it('starts one swarm while its request waits', async () => {
+  let finish!: (value: unknown) => void;
+  await mount({ swarm_start: () => new Promise(resolve => { finish = resolve; }) });
+  await fillMinimal();
+  const form = document.querySelector('form')!;
+  await act(async () => {
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  });
+  expect(fake.invoke.mock.calls.filter(([id]) => id === 'swarm_start'), 'one request waits for its answer').toHaveLength(1);
+  await act(async () => finish({ ok: false, error: { code: 'refused', message: 'Cannot start swarm' } }));
+  expect(area('swarm-goal-input').value, 'the goal survives refusal').not.toBe('');
+  fake.respond('swarm_start', { swarmId: 'sw1' });
+  await click(byId('swarm-start')!);
+  expect(onClose, 'the retry opens the swarm').toHaveBeenCalledTimes(1);
+});

@@ -180,3 +180,8 @@ describe('the purpose of a draft', () => {
     expect(purposeNote(definitionToForm({ ...draft, purpose: { kind: 'base_fix' } })), 'a fix that names no commit').toBeUndefined();
   });
 });
+
+it.each(['worktree', 'readonly', 'scratch'])('uses the service review share for %s', workspace => {
+  const form = definitionToForm({ agents: [{ workspace }], budget: {} });
+  expect(form.reviewShare).toBe(workspace === 'worktree' ? '0.3' : '0');
+});

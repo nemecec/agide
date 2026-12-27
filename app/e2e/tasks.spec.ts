@@ -111,8 +111,8 @@ test('shows an error in the dialog and keeps it open when no local repository ma
   const page = await launch();
   await openDialog(page);
   await page.getByTestId('task-source').fill('acme/app#1');
-  await page.getByTestId('task-start').click();
-  await expect(page.getByTestId('task-error'), 'no repository is known yet').toContainText('choose its path');
+  await expect(page.getByTestId('new-task-dialog'), 'repository refusal is visible').toContainText('choose its path');
+  await expect(page.getByTestId('task-start'), 'a repository is required').toBeDisabled();
   await expect(page.getByTestId('new-task-dialog'), 'dialog stays open').toBeVisible();
 });
 

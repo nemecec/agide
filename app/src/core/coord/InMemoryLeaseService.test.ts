@@ -124,3 +124,14 @@ describe('InMemoryLeaseService notice and timer cleanup', () => {
     expect(h.notices).toEqual([]);
   });
 });
+
+it('refuses cancelling a request after it becomes held', async () => {
+  const h = inMemory();
+  h.world.add('s1', { status: 'busy' });
+  h.resources.exclusive('desktop');
+  const caller = { kind: 'mcp', sessionId: 's1', folderId: 'root' } as const;
+  const answer = await h.service.acquire(caller, { parts: [{ resourceId: 'desktop', amount: 1 }], reason: 'Work', waitSeconds: 0 });
+  const leaseId = (answer as { lease: { leaseId: string } }).lease.leaseId;
+  expect(() => (h.service.revoke as (...args: unknown[]) => unknown)(leaseId, undefined, { state: 'queued', resourceIds: ['desktop'] }), 'the service checks the displayed state').toThrow('changed since');
+  expect(() => h.service.revoke(leaseId, undefined, { state: 'held', resourceIds: ['phone'] }), 'the service checks the displayed resources').toThrow('changed since');
+});

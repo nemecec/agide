@@ -65,7 +65,7 @@ States and transitions:
 | From | To | Trigger |
 |---|---|---|
 | (none) | `new` | creation; a coalesced repeat of an open item also returns it to `new` |
-| `new` | `seen` | the detail card is shown for 1 second, or the item is marked read |
+| `new` | `seen` | the detail card is visible for 1 second, or the item is marked read; marking it unread suppresses the timer until another selection or occurrence |
 | `new`, `seen` | `snoozed` | the user snoozes until a time |
 | `snoozed` | `new` | the snooze time passes (the scheduler wakes it and it notifies again) |
 | `new`, `seen`, `snoozed` | `done` | an answer, a decision, dismissal, auto-resolve, supersession, expiry; `resolution` records which |
@@ -424,7 +424,7 @@ Policy per project folder (`inbox_policies`, JSON), inherited from the nearest a
 
 Coalescing: hook items carry dedupe keys (`stop:<session>`, `stopfail:<session>`, `perm:<session>:<request hash>`, `idle:<session>`); app alerts carry keys per subject and window; agents can pass their own key, which the app prefixes with the session id. A repeat updates the open item's text, raises `occurrences`, sets `updated_at` and returns it to `new`.
 
-Auto-resolve on view: the session counts as viewed when its leaf is the open node in a focused window, or its peek is shown, for 2 seconds. Viewing resolves that session's open `status` items and hook-made `input` items with resolution `viewed`. It marks `approval`, `input` from `inbox_ask`, `review`, `failure` and `alert` items as `seen` only; they need an action. A user prompt in the session resolves the same set as viewing. This uses the app's own open-node state; observation data of R13 can replace it later.
+Auto-resolve on view: the session counts as viewed when its leaf is the open node in a focused window, or its peek is visible in the dock, for 2 seconds. Viewing resolves that session's open `status` items and hook-made `input` items with resolution `viewed`. It marks `approval`, `input` from `inbox_ask`, `review`, `failure` and `alert` items as `seen` only; they need an action. A user prompt in the session resolves the same set as viewing. This uses the app's own open-node state; observation data of R13 can replace it later.
 
 ### 9. Untrusted text
 
@@ -493,3 +493,5 @@ Waits:
 - The app's hook list (`HOOK_EVENTS`) gains `StopFailure`, and `Elicitation` together with the `http` transport that can answer it (P15); the `UserPromptSubmit` hook command prints queued answers.
 - P11 showed the permission and idle subtypes, P15 the `elicitation_dialog` and `elicitation_response` subtypes and the `Elicitation` hook in form mode, P14 the waiting `PermissionRequest` hook, and P13 that background subagents report through `<task-notification>` prompts after `Stop`. A reviewer re-ran P11, P13, P14 (without the timeout case) and P15 with the same results. P16 ran (0043 sections 3 and 10), and `scripts/e2e-real-claude-summary.mjs` shows that a summary run leaves no transcript and no trust entry behind (0043 section 16). Probe to run: P17 URL-mode elicitation and an `Elicitation` hook that waits for the user. P11 to P15 are the milestone 2 probes of `notes/probes-m2.md` (P12 status line, P13 transcript usage).
 - Not verified: `StopFailure`, and the Notification subtypes other than `permission_prompt`, `idle_prompt`, `elicitation_dialog` and `elicitation_response`; whether the idle delay of about 60 seconds is fixed and whether `idle_prompt` repeats; a deny chosen in the TUI dialog without a waiting hook, and the transcript line an Esc on the dialog leaves; Electron's dock badge and notification behaviour under Focus modes; `SessionEnd` reasons other than `other` and `prompt_input_exit`.
+
+Task note forms send the notes they opened with as `expectedNotes`. A save is refused when those notes differ from the stored notes, including changes made at the same timestamp. Unsent inbox answers keep their text and selected choice by item within the window; an ended question releases its draft. Answer drafts participate in the shared unsaved-text query.

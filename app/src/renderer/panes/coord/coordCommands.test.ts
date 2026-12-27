@@ -29,7 +29,7 @@ describe('the answers of the commands', () => {
     const failed = (code: string, message: string) => ({ ok: false as const, code, message });
     expect(failureText(failed('not_found', 'no lease lease_1 of yours')), 'a missing lease').toBe('That lease or resource no longer exists.');
     expect(failureText(failed('not_found', 'no lease lease_1 of yours'), 'That lease already ended.'), 'the view’s own words').toBe('That lease already ended.');
-    expect(failureText(failed('refused', "resource_lease_revoke is the user's; an agent cannot call it")), 'refused').toBe('Agide refused this in the current state of the lease or resource.');
+    expect(failureText(failed('refused', "resource_lease_revoke is the user's; an agent cannot call it")), 'refused').toBe('The lease or resource may have changed since you opened it. Read its current state before deciding.');
     expect(failureText(failed('invalid_input', 'Invalid input')), 'invalid').toBe('Agide did not accept these values.');
     expect(failureText(failed('out_of_scope', 'lease_1')), 'out of scope').toBe('That lease or resource is outside this profile.');
     expect(failureText(failed('limit_reached', 'x')), 'a limit').toBe('Agide has reached a limit for this. End a lease or remove a resource first.');

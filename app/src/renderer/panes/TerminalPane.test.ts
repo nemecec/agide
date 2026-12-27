@@ -12,6 +12,7 @@ interface FakeTerminal {
   rows: number;
   written: string[];
   focused: number;
+  focus: () => void;
   disposed: boolean;
   emitData: (data: string) => void;
   emitResize: () => void;
@@ -380,4 +381,107 @@ it('leaves the keyboard alone when the node of an open terminal is opened again'
     await act(async () => fake.emit({ type: 'ui.focus_node', nodeId: 'leaf' }));
     expect(term.focused, 'a second opening of the same node moves no keyboard').toBe(1);
   } finally { stop(); }
+});
+
+it('focuses an existing terminal after a user opens its surface', async () => {
+  const { openSurface } = await import('./openSurface');
+  const { onShowSurface } = await import('../layout/showSurface');
+  fake = installFakeApi({ session_read_output: { session: session('idle'), data: '' }, ui_get_context: { 'node.current': 'node' }, ui_focus_node: {} });
+  const stop = watchKeyboard();
+  fake.respond('ui_list_tree', { nodes: [{ id: 'node', kind: 'leaf' }] });
+  rendered = await render(createElement(TerminalPane, { sessionId: 's1', nodeId: 'node' }));
+  Object.defineProperties(rendered.container.querySelector('[data-testid=terminal-host]')!, { clientWidth: { value: 800 }, clientHeight: { value: 600 } });
+  const order: string[] = [];
+  const shown = onShowSurface(() => order.push('shown'));
+  const focused = vi.spyOn(terminals[0]!, 'focus').mockImplementation(() => { order.push('focused'); });
+  await act(async () => { await openSurface('node'); await new Promise((resolve) => requestAnimationFrame(resolve)); });
+  expect(order, 'the visible terminal receives the keyboard').toEqual(['shown', 'focused']);
+  focused.mockRestore(); shown(); stop();
+});
+
+it('keeps a field focused during a repeated user opening', async () => {
+  const { openSurface } = await import('./openSurface');
+  let finish!: (value: unknown) => void;
+  fake = installFakeApi({ session_read_output: { session: session('idle'), data: '' }, ui_get_context: { 'node.current': 'node' }, ui_focus_node: () => new Promise(resolve => { finish = resolve; }) });
+  const stop = watchKeyboard();
+  fake.respond('ui_list_tree', { nodes: [{ id: 'node', kind: 'leaf' }] });
+  rendered = await render(createElement(TerminalPane, { sessionId: 's1', nodeId: 'node' }));
+  const field = document.createElement('input'); document.body.append(field);
+  try {
+    const before = terminals[0]!.focused;
+    await act(async () => {
+      const opening = openSurface('node');
+      field.focus(); finish({}); await opening;
+      await new Promise(resolve => requestAnimationFrame(resolve));
+    });
+    expect(terminals[0]!.focused, 'the terminal does not take the field keyboard').toBe(before);
+    expect(document.activeElement, 'the field keeps focus').toBe(field);
+    await act(async () => {
+      fake.emit({ type: 'ui.focus_node', nodeId: 'node' });
+      await new Promise(resolve => requestAnimationFrame(resolve));
+    });
+    expect(terminals[0]!.focused, 'an agent selection does not take focus').toBe(before);
+  } finally { field.remove(); stop(); }
+});
+
+it.each(['missing', 'closed', 'hidden'])('keeps row focus for a terminal that is %s', async state => {
+  const { openSurface } = await import('./openSurface');
+  fake = installFakeApi({ session_read_output: { session: state === 'missing' ? undefined : session('idle'), data: '' }, ui_get_context: { 'node.current': 'node' }, ui_focus_node: {} });
+  fake.respond('ui_list_tree', { nodes: [{ id: 'node', kind: 'leaf' }] });
+  rendered = await render(createElement(TerminalPane, { sessionId: 's1', nodeId: 'node' }));
+  if (state !== 'hidden') Object.defineProperties(rendered.container.querySelector('[data-testid=terminal-host]')!, { clientWidth: { value: 800 }, clientHeight: { value: 600 } });
+  if (state === 'closed') await act(async () => fake.emit({ type: 'session.closed', sessionId: 's1' }));
+  const before = terminals[0]!.focused;
+  await act(async () => { await openSurface('node'); await new Promise(resolve => requestAnimationFrame(resolve)); });
+  expect(terminals[0]!.focused).toBe(before);
+});
+
+it.each([false, true])('focuses a terminal after a delayed reveal with a field move of %s', async moved => {
+  const { revealNode } = await import('./openSurface');
+  const { currentOpening, keyboardAtClick, openNode } = await import('./openNode');
+  const { onShowSurface } = await import('../layout/showSurface');
+  fake = installFakeApi({ session_read_output: { session: session('idle'), data: '' }, ui_get_context: { 'node.current': 'node' }, ui_focus_node: {} });
+  const stop = watchKeyboard();
+  rendered = await render(createElement(TerminalPane, { sessionId: 's1', nodeId: 'node' }));
+  let visible = false;
+  Object.defineProperties(rendered.container.querySelector('[data-testid=terminal-host]')!, { clientWidth: { get: () => visible ? 800 : 0 }, clientHeight: { get: () => visible ? 600 : 0 } });
+  const shown = onShowSurface(() => { visible = true; });
+  const field = document.createElement('input'); document.body.append(field);
+  let finish!: (value: unknown) => void;
+  fake.respond('ui_list_tree', () => new Promise(resolve => { finish = resolve; }));
+  const before = terminals[0]!.focused;
+  try {
+    await openNode('node');
+    const pending = revealNode('node', keyboardAtClick(), currentOpening());
+    await act(async () => { await new Promise(resolve => requestAnimationFrame(resolve)); });
+    expect(terminals[0]!.focused).toBe(before);
+    if (moved) field.focus();
+    await act(async () => { finish({ nodes: [{ id: 'node', kind: 'leaf' }] }); await pending; await new Promise(resolve => requestAnimationFrame(resolve)); });
+    expect(visible).toBe(true);
+    expect(terminals[0]!.focused).toBe(before + (moved ? 0 : 1));
+    if (moved) expect(document.activeElement).toBe(field);
+  } finally { field.remove(); shown(); stop(); }
+});
+
+it.each(['same', 'other', 'none'])('checks the queued focus against a later opening of %s', async next => {
+  const { nodeRevealed, openingForEvent } = await import('./openNode');
+  fake = installFakeApi({ session_read_output: { session: session('idle'), data: '' } });
+  const stop = watchKeyboard();
+  const stopEvents = (await import('../api')).api().subscribe(event => {
+    if (event.type === 'ui.focus_node') openingForEvent(event);
+  });
+  const field = document.createElement('input'); document.body.append(field); field.focus();
+  let frame!: FrameRequestCallback;
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frame = callback; return 1; });
+  vi.stubGlobal('cancelAnimationFrame', () => {});
+  try {
+    rendered = await render(createElement(TerminalPane, { sessionId: 's1', nodeId: 'node' }));
+    Object.defineProperties(rendered.container.querySelector('[data-testid=terminal-host]')!, { clientWidth: { value: 800 }, clientHeight: { value: 600 } });
+    const before = terminals[0]!.focused;
+    nodeRevealed('node', field);
+    if (next !== 'none') fake.emit({ type: 'ui.focus_node', nodeId: next === 'same' ? 'node' : 'other', keepKeyboard: true });
+    await act(async () => frame(0));
+    expect(terminals[0]!.focused).toBe(before + (next === 'none' ? 1 : 0));
+    expect(document.activeElement).toBe(field);
+  } finally { field.remove(); stopEvents(); stop(); }
 });

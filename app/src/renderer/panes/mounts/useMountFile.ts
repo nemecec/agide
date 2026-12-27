@@ -1,3 +1,4 @@
+import { mixedEndings } from '../files/textEndings';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import { bringsConflict, dirtyOf, initialDocument, reduceDocument, takeEdits, unsavedEditsOf, type DocumentState, type UnsavedEdits } from '../notes/documentBuffer';
@@ -12,10 +13,14 @@ export interface MountFile {
   save(): Promise<void>;
   reload(): void;
   keepMine(): void;
+  discard(): void;
 }
 
 /** The unsaved edits by mount and path. */
-const unsaved = createUnsavedTexts<UnsavedEdits>();
+const unsaved = createUnsavedTexts<UnsavedEdits>(key => {
+  const [mountId, path] = key.split('\u0000');
+  return `file:${JSON.stringify({ kind: 'mount', mountId })}\u0000${path}`;
+});
 const keyOf = (mountId: string, path: string): string => `${mountId}\u0000${path}`;
 
 /** Forgets the kept edits; for tests. */
@@ -30,15 +35,28 @@ export function resetUnsavedMountText(): void {
  * could not be stored when it was left (the hash check refused it, the mount is read-only) keeps the user's text: it comes back with
  * the file, merged with the text on disk or behind the conflict banner. The parent keys the component by mount and path.
  */
-export function useMountFile(mountId: string, path: string, writable: boolean): MountFile {
-  const { state, latest, dispatch } = useUnsavedState(unsaved, keyOf(mountId, path), reduceDocument, initialDocument, unsavedEditsOf);
+export function useMountFile(mountId: string, path: string, writable: boolean, name = path || 'Mounted file'): MountFile {
+  const { state, latest, dispatch } = useUnsavedState(unsaved, keyOf(mountId, path), reduceDocument, initialDocument, unsavedEditsOf, name);
   const [refusal, setRefusal] = useState<MountFile['refusal']>();
   const writableNow = useRef(writable);
   writableNow.current = writable;
 
+  const order = useRef({ asked: 0, taken: 0 });
+  const readNewest = useCallback(async (): ReturnType<typeof readMounted> => {
+    for (;;) {
+      const mine = ++order.current.asked;
+      const revision = unsaved.revision(keyOf(mountId, path));
+      const result = await readMounted(mountId, path);
+      if (mine > order.current.taken && revision === unsaved.revision(keyOf(mountId, path))) {
+        order.current.taken = mine;
+        return result;
+      }
+    }
+  }, [mountId, path]);
+
   useEffect(() => {
     let live = true;
-    void readMounted(mountId, path).then((result) => {
+    void readNewest().then((result) => {
       if (!live) return;
       const kept = unsaved.of(keyOf(mountId, path));
       if (kept !== undefined) {
@@ -55,7 +73,7 @@ export function useMountFile(mountId: string, path: string, writable: boolean): 
     const off = api().subscribe((event) => {
       if (event.type !== 'mount.file_changed' || event.mountId !== mountId || event.path !== path) return;
       chain = chain.then(async () => {
-        const result = await readMounted(mountId, path);
+        const result = await readNewest();
         if (live && result.ok) dispatch({ type: 'remote', text: result.value.text, version: result.value.sha256, by: 'disk' });
       });
     });
@@ -69,7 +87,8 @@ export function useMountFile(mountId: string, path: string, writable: boolean): 
 
   const save = useCallback(async (): Promise<void> => {
     const current = latest.current;
-    if (!writableNow.current || current.status !== 'ready' || current.saving || current.conflict !== undefined || !dirtyOf(current)) return;
+    if (unsaved.saving(keyOf(mountId, path))) return;
+    if (mixedEndings(current.base) || !writableNow.current || current.status !== 'ready' || current.saving || current.conflict !== undefined || !dirtyOf(current)) return;
     const text = current.buffer;
     dispatch({ type: 'saving' });
     const result = await writeMounted(mountId, path, text, current.version as string);
@@ -83,7 +102,7 @@ export function useMountFile(mountId: string, path: string, writable: boolean): 
       return;
     }
     // The file changed since it was read: its text goes into the banner, or into the buffer when it is the text the user holds.
-    const disk = await readMounted(mountId, path);
+    const disk = await readNewest();
     if (!disk.ok || disk.value.sha256 === current.version) dispatch({ type: 'save_failed', message: result.message });
     else if (disk.value.text === text) dispatch({ type: 'saved', text, version: disk.value.sha256 });
     else dispatch({ type: 'conflict', theirs: disk.value.text, version: disk.value.sha256, by: 'disk' });
@@ -104,5 +123,6 @@ export function useMountFile(mountId: string, path: string, writable: boolean): 
     dispatch({ type: 'keep_mine' });
     void save();
   }, [save]);
-  return { state, refusal, edit, save, reload, keepMine };
+  const discard = useCallback((): void => dispatch({ type: 'discard' }), []);
+  return { state, refusal, edit, save, reload, keepMine, discard };
 }

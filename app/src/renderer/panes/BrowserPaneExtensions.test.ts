@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { createElement } from 'react';
+import { act, createElement, Fragment, useLayoutEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TreeNode } from '../../core/tree/types';
 import { installFakeApi } from '../testing/fakeApi';
@@ -50,4 +50,51 @@ describe('the browser pane and the extension toolbar', () => {
     await mount({ known: false });
     expect(seen, 'no call').toEqual([]);
   });
+});
+
+it('clears an address error when editing is cancelled', async () => {
+  const { act } = await import('react');
+  const { click, setValue } = await import('../testing/dom');
+  installFakeApi({ browser_tab_state: view(), browser_view_place: {}, browser_nav: { ok: false, error: { code: 'invalid', message: 'Invalid address' } } });
+  rendered = await render(createElement(BrowserPane, { node }));
+  const fail = async () => {
+    await click(document.querySelector('[data-testid="address-display"]')!);
+    await setValue(document.querySelector('input')!, 'bad address');
+    await act(async () => document.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+  };
+  await fail();
+  expect(rendered.container.textContent, 'the refused navigation shows its error').toContain('Invalid address');
+  await act(async () => document.querySelector('input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  expect(rendered.container.textContent, 'cancel clears the address error').not.toContain('Invalid address');
+});
+
+it('keeps the surviving host visible when another host of the same leaf leaves', async () => {
+  vi.useFakeTimers();
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 10, 300, 200));
+  const fake = installFakeApi({ browser_tab_state: view(), browser_view_place: {} });
+  try {
+    rendered = await render(createElement(Fragment, null, createElement(BrowserPane, { key: 'first', node }), createElement(BrowserPane, { key: 'second', node })));
+    await act(async () => { vi.advanceTimersByTime(32); });
+    await rendered.rerender(createElement(Fragment, null, createElement(BrowserPane, { key: 'second', node })));
+    await act(async () => { vi.advanceTimersByTime(32); });
+    const placements = fake.invoke.mock.calls.filter(([id]) => id === 'browser_view_place');
+    expect(placements.at(-1)?.[1], 'the surviving pane places the view after ownership changes').toMatchObject({ leafId: 'leaf1', visible: true });
+  } finally {
+    await rendered?.unmount();
+    rendered = undefined;
+    rect.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+
+it('has no other-host hint before the only pane registers', async () => {
+  installFakeApi({ browser_tab_state: view(), browser_view_place: {} });
+  let hint: string | null | undefined;
+  function Inspect() {
+    useLayoutEffect(() => { hint = document.querySelector('[data-testid="browser-other-host"]')?.textContent; }, []);
+    return createElement(BrowserPane, { node });
+  }
+  rendered = await render(createElement(Inspect));
+  expect(hint, 'an unregistered host is not another pane').toBeUndefined();
 });

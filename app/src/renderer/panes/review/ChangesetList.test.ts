@@ -70,7 +70,7 @@ describe('ChangesetList', () => {
   it('keeps the list and the target typed in the merge dialog when a reload fails, and reads again on demand', async () => {
     let failing = false;
     const refused = { ok: false, error: { code: 'failed', message: 'the database is busy' } };
-    await mount([], { review_list: () => (failing ? refused : { changesets: server.list }) });
+    await mount([], { review_list: () => (failing ? refused : { changesets: server.list }), swarm_merge: { merged: [], conflicts: [], refused: [] } });
     server.list = [summaryRecord({ state: 'accepted' })];
     const changed = async (): Promise<void> => {
       server.fake.emit({ type: 'review.changed', changesetId: 'c1', swarmId: 'sw1', agent: 'worker', state: 'accepted', rung: 'C' });

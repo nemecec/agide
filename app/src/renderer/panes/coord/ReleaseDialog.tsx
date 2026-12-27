@@ -8,6 +8,8 @@ import { useViewSuspension } from '../browser/suspension';
 
 export interface ReleaseTarget {
   readonly leaseId: string;
+  readonly expected?: { state: 'queued' | 'offered' | 'held' | 'ended'; resourceIds: readonly string[] };
+  readonly otherResources?: readonly string[];
   /** The holder or waiter in words, already made plain. */
   readonly holder: string;
   readonly resourceTitle: string;
@@ -60,7 +62,7 @@ export function ReleaseDialog({
       }}
       title={target.waiting ? `Cancel the request of ${target.holder}` : `Release the lease of ${target.holder}`}
       size={480}
-      description={releaseDescription(target)}
+      description={releaseDescription(target) + ((target.otherResources?.length ?? 0) > 0 ? ` The lease also ends on ${target.otherResources!.join(', ')}.` : '')}
       onSubmit={(event) => {
         event.preventDefault();
         if (gone) onClose();

@@ -1,3 +1,4 @@
+import { flushLayout } from './pendingLayout';
 import { api } from '../api';
 import type { LayoutViewState } from './useLayoutState';
 
@@ -12,6 +13,7 @@ const isStale = (details: unknown): boolean => typeof (details as { currentRevis
  * here. The plan is then made again from the layout that has the save. `noPlace` is the message when there is no plan.
  */
 export async function changeLayout(plan: (view: LayoutViewState) => readonly object[] | undefined, noPlace: string): Promise<string | undefined> {
+  await flushLayout();
   for (let attempt = 1; ; attempt += 1) {
     const view = await api().invoke<LayoutViewState>('layout_get');
     if (!view.ok) return view.error.message;

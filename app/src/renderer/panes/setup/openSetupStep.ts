@@ -1,3 +1,5 @@
+import { showSurface } from '../../layout/showSurface';
+import { openSurface } from '../openSurface';
 import type { SetupOpenResult, StepId } from '../../../core/setup/types';
 import { api } from '../../api';
 import { applySetupStatus } from './setupStore';
@@ -13,9 +15,9 @@ export async function openSetupStep(step: StepId): Promise<string | undefined> {
   applySetupStatus(opened.value.status);
   const { status, focusedNodeId } = opened.value;
   if (!status.needed) return 'This profile uses the sign-ins of your environment, so it has no setup steps.';
-  if (focusedNodeId !== undefined) return undefined;
+  if (focusedNodeId !== undefined) { showSurface(); return undefined; }
   const leafId = status.steps.find((candidate) => candidate.id === step)?.leafId;
   if (leafId === undefined) return 'This step is done already.';
-  const focused = await api().invoke('ui_focus_node', { nodeId: leafId });
+  const focused = await openSurface(leafId);
   return focused.ok ? undefined : focused.error.message;
 }

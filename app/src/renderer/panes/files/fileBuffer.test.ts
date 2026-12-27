@@ -51,7 +51,7 @@ describe('a file session', () => {
 
   it('reloads a clean buffer from a change on disk, and says nothing when the disk text is the one it has', () => {
     const base = loaded();
-    expect(reduceSession(base, { type: 'disk', file: file() }), 'the same hash changes nothing').toBe(base);
+    expect(reduceSession(base, { type: 'disk', file: file() }), 'the same hash keeps the text').toEqual(base);
     const changed = reduceSession(base, { type: 'disk', file: file({ text: 'other\n', sha256: 'e'.repeat(64) }) });
     expect({ buffer: changed.buffer, base: changed.base, conflict: changed.conflict }, 'a clean buffer follows the disk').toEqual({ buffer: 'other\n', base: 'e'.repeat(64), conflict: false });
   });
@@ -153,5 +153,71 @@ describe('the read-only state and the banners', () => {
 
   it('shows no banner before a file is loaded', () => {
     expect(bannersOf(initialSession), 'nothing to say').toEqual([]);
+  });
+});
+
+it('clears a failed write message when a later save succeeds', () => {
+  const result = run([{ type: 'save_failed', message: 'disk full' }, { type: 'saved', text: 'saved', sha256: 'v2', blobId: 'blob' }], loaded());
+  expect(result.message, 'a successful write clears its failure message').toBeUndefined();
+});
+
+it('keeps the draft and its error when a read fails', () => {
+  const draft = reduceSession(loaded(), { type: 'edit', text: 'draft' });
+  const failed = reduceSession(draft, { type: 'failed', code: 'failed', message: 'Cannot read' });
+  expect(failed, 'the draft remains visible beside the error').toMatchObject({ status: 'ready', buffer: 'draft', message: 'Cannot read' });
+  expect(dirtyOf(failed), 'quit sees the draft').toBe(true);
+});
+it.each([true, false])('refreshes agent state on an equal hash: %s', working => {
+  const state = loaded(working ? {} : { readOnlyReason: 'agent_working' });
+  const next = reduceSession(state, { type: 'disk', file: file(working ? { readOnlyReason: 'agent_working' } : {}) });
+  expect(next.working, 'the read supplies current agent state').toBe(working);
+});
+
+it('clears a read failure when the file returns', () => {
+  const state = run([{ type: 'edit', text: 'draft' }, { type: 'failed', code: 'not_found', message: 'missing' }, { type: 'disk', file: file() }], loaded());
+  expect(state.message, 'successful read clears the read failure').toBeUndefined();
+  expect(state.buffer, 'the draft is retained').toBe('draft');
+});
+
+it('retains the failed save reason through a read of unsaved text', () => {
+  const state = run([{ type: 'loaded', file: file() }, { type: 'edit', text: 'draft' }, { type: 'save_failed', message: 'disk full' }, { type: 'disk', file: file() }]);
+  expect(state.message).toBe('disk full');
+});
+
+it('clears the agent working refusal after a writable read', () => {
+  const state = run([{ type: 'edit', text: 'draft' }, { type: 'save_failed', message: 'the agent is working', reason: 'agent_working' }, { type: 'disk', file: file() }], loaded());
+  expect(state.message).toBeUndefined();
+  expect(state.buffer).toBe('draft');
+});
+
+describe('text that the user gives up during a save', () => {
+  const saving = run([{ type: 'edit', text: 'submitted' }, { type: 'saving' }, { type: 'discard' }], loaded());
+  const other = file({ text: 'other', sha256: 'c'.repeat(64) });
+
+  it.each([
+    ['is what the save stored', { type: 'saved', text: 'submitted', sha256: 'd'.repeat(64), blobId: '' }, 'submitted'],
+    ['is what another writer stored', { type: 'save_conflict', sha256: other.sha256, disk: other }, 'other'],
+    ['is the loaded text when the save failed', { type: 'save_failed', message: 'disk full' }, loaded().buffer],
+  ] as const)('%s', (_name, answer, text) => {
+    const state = reduceSession(saving, answer);
+    expect([state.buffer, dirtyOf(state), state.conflict, state.saving], 'the text without a draft or a conflict').toEqual([text, false, false, false]);
+    expect(run([{ type: 'edit', text: 'one' }, { type: 'saving' }, { type: 'edit', text: 'two' }, { type: 'saved', text: 'one', sha256: 'e'.repeat(64), blobId: '' }], state).buffer, 'the next save keeps later typing').toBe('two');
+  });
+
+  it('stays given up when the watch of the file reports the write before the save answers', () => {
+    const echoed = reduceSession(saving, { type: 'disk', file: file({ text: 'submitted', sha256: 'd'.repeat(64) }) });
+    expect([echoed.buffer, echoed.saving, echoed.discarded], 'the text on disk, with the mark while the save runs').toEqual(['submitted', true, true]);
+    const failed = reduceSession(echoed, { type: 'save_failed', message: 'disk full' });
+    expect([failed.buffer, failed.saving, failed.discarded], 'the answer ends the mark').toEqual(['submitted', false, undefined]);
+  });
+
+  it('is typed text again after the next edit', () => {
+    const state = run([{ type: 'edit', text: 'newer' }, { type: 'saved', text: 'submitted', sha256: 'd'.repeat(64), blobId: '' }], saving);
+    expect([state.buffer, dirtyOf(state)], 'the newer text is a draft').toEqual(['newer', true]);
+  });
+
+  it('is gone at once without a save', () => {
+    const state = run([{ type: 'edit', text: 'draft' }, { type: 'discard' }], loaded());
+    expect([state.buffer, state.discarded], 'the loaded text, with nothing to wait for').toEqual([loaded().buffer, undefined]);
   });
 });

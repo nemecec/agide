@@ -202,6 +202,7 @@ export class SqliteTaskStore implements TaskService {
 
   updateTask(id: string, patch: TaskPatch): Task {
     const task = this.requireTask(id);
+    if (patch.expectedNotes !== undefined && patch.expectedNotes !== (task.notes ?? null)) throw new TaskError('conflict', 'The task notes changed since you opened the form. Reopen the task to read the current notes before saving.');
     const time = this.now().toISOString();
     const state = patch.state ?? task.state;
     const finished = state === 'done' || state === 'cancelled';

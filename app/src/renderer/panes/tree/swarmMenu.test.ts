@@ -3,6 +3,7 @@ import type { TreeNode } from '../../../core/tree/types';
 import { agentStatus, swarmStatus } from '../swarm/swarmFixtures';
 
 const calls: unknown[][] = [];
+let openFailure: string | undefined;
 let swarms: ReturnType<typeof swarmStatus>[] = [];
 
 vi.mock('../swarm/useSwarms', () => ({ currentSwarms: () => swarms }));
@@ -12,9 +13,9 @@ vi.mock('../swarm/swarmActions', () => ({
   interruptAgent: (...args: unknown[]) => calls.push(['interrupt', ...args]),
 }));
 vi.mock('../swarm/swarmDialogStore', () => ({ openSwarmDialog: (request: unknown) => calls.push(['dialog', request]) }));
-vi.mock('../swarm/openSwarmPane', () => ({ openSwarmPane: (...args: unknown[]) => calls.push(['pane', ...args]) }));
-vi.mock('../files/openFilePane', () => ({ openFilePane: (...args: unknown[]) => calls.push(['files', ...args]) }));
-vi.mock('../review/openReviewPane', () => ({ openReviewPane: (...args: unknown[]) => calls.push(['review', ...args]) }));
+vi.mock('../swarm/openSwarmPane', () => ({ openSwarmPane: async (...args: unknown[]) => { calls.push(['pane', ...args]); return openFailure; } }));
+vi.mock('../files/openFilePane', () => ({ openFilePane: async (...args: unknown[]) => { calls.push(['files', ...args]); return undefined; } }));
+vi.mock('../review/openReviewPane', () => ({ openReviewPane: async (...args: unknown[]) => { calls.push(['review', ...args]); return undefined; } }));
 
 const { swarmMenuEntries } = await import('./swarmMenu');
 
@@ -24,6 +25,7 @@ const labels = (entries: { label: string }[]) => entries.map((entry) => entry.la
 
 beforeEach(() => {
   calls.length = 0;
+  openFailure = undefined;
   swarms = [swarmStatus('s1', [agentStatus('a', 'running'), agentStatus('b', 'queued')])];
 });
 
@@ -84,4 +86,12 @@ describe('swarm agent menu', () => {
     expect(swarmMenuEntries(leaf('session-a', 'browser-tab')), 'a leaf of another surface').toEqual([]);
     expect(swarmMenuEntries(leaf('unknown')), 'a session outside every swarm').toEqual([]);
   });
+});
+
+it('reports an opener failure to the tree', async () => {
+  openFailure = 'Layout unavailable';
+  const report = vi.fn();
+  swarmMenuEntries(folder('folder-s1'), report).find((entry) => entry.label === 'Results')!.run();
+  await Promise.resolve();
+  expect(report, 'the tree receives the failure text').toHaveBeenCalledWith('Layout unavailable');
 });

@@ -788,3 +788,11 @@ describe('the frame', () => {
     expect(byId('review-file-unseen')!.textContent, 'unseen hunks').toBe('1 not seen');
   });
 });
+
+it('stores a hunkless comment against the file where typing started', async () => {
+  const mounted = await mount({ file: fileRecord(0, 'logo.png', { kind: 'binary' }), hunks: [] });
+  await click(byId('review-comment-file')!);
+  await setValue(byId('review-thread-text') as HTMLTextAreaElement, 'logo comment');
+  await update(mounted, { file: fileRecord(1, 'icon.png', { kind: 'binary' }) });
+  expect(server.calls('review_thread'), 'the pending card keeps its original anchor').toContainEqual(expect.objectContaining({ action: 'create', anchor: { level: 'file', file: 0 } }));
+});

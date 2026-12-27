@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TreeNode } from '../../core/tree/types';
-import { indexTree, isWithin, ROOT_ID } from './treeModel';
+import { indexTree, isWithin, planTreeMove, ROOT_ID } from './treeModel';
 
 const folder = (id: string, parentId: string | null, order: number): TreeNode => ({ kind: 'folder', id, parentId, title: id, titleSource: 'unknown', order });
 
@@ -51,5 +51,19 @@ describe('isWithin', () => {
   it('terminates when the parent chain leaves the index', () => {
     const orphan = indexTree([folder('x', 'gone', 0)]);
     expect(isWithin(orphan, 'x', 'gone'), 'dangling parent is not found').toBe(false);
+  });
+});
+
+describe('planning a group move', () => {
+  it('keeps selected descendants inside their ancestor', () => {
+    const nodes = [folder('a', null, 0), folder('child', 'a', 0), folder('b', null, 1)];
+    expect(planTreeMove(indexTree(nodes), ['a', 'child'], 'b'), 'only the ancestor moves').toEqual([{ nodeId: 'a', parentId: 'b', index: 0 }]);
+  });
+  it('moves selected siblings after the remaining sibling in their tree order', () => {
+    const nodes = ['a', 'b', 'c', 'd'].map((id, order) => folder(id, null, order));
+    const moves = planTreeMove(indexTree(nodes), ['b', 'a'], null, 1);
+    const order = nodes.map((node) => node.id);
+    for (const move of moves) { order.splice(order.indexOf(move.nodeId), 1); order.splice(move.index, 0, move.nodeId); }
+    expect(order, 'the dragged siblings retain their order').toEqual(['c', 'a', 'b', 'd']);
   });
 });

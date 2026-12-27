@@ -1,3 +1,4 @@
+import { openSurface } from '../openSurface';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Schedule, Task } from '../../../core/inbox/types';
 import { api } from '../../api';
@@ -94,12 +95,12 @@ export function TasksPane({ instanceId, config, inputs }: PaneProps) {
     if (task.folderId === null) return;
     const tab = await api().invoke<{ node?: { id: string } }>('browser_new_tab', { folderId: task.folderId, url });
     if (!tab.ok) return setActionError(tab.error.message);
-    if (tab.value.node !== undefined) await api().invoke('ui_focus_node', { nodeId: tab.value.node.id });
+    if (tab.value.node !== undefined) await openSurface(tab.value.node.id);
   };
 
   const showLink = async (task: Task): Promise<void> => {
     if (task.linkNodeId === undefined) return;
-    const focused = await api().invoke('ui_focus_node', { nodeId: task.linkNodeId });
+    const focused = await openSurface(task.linkNodeId);
     setActionError(focused.ok ? undefined : focused.error.message);
   };
 

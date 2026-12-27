@@ -27,7 +27,7 @@ function guarded<T>(work: () => T): T {
   try {
     return work();
   } catch (error) {
-    if (error instanceof TaskError) throw new CommandError(error.code === 'not_found' ? 'not_found' : 'invalid_input', error.message);
+    if (error instanceof TaskError) throw new CommandError(error.code === 'not_found' ? 'not_found' : error.code === 'conflict' ? 'refused' : 'invalid_input', error.message);
     throw error;
   }
 }
@@ -119,6 +119,7 @@ export function registerTaskCommands(registry: CommandRegistry, { tasks, tree, o
           taskId: z.string().min(1),
           title: z.string().min(1).max(200).optional(),
           notes: z.string().max(8000).nullable().optional(),
+          expectedNotes: z.string().max(8000).nullable().optional(),
           state: state.optional(),
           dueAt: z.string().min(1).nullable().optional(),
           externalUrl: httpUrl.nullable().optional(),

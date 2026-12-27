@@ -4,7 +4,7 @@ import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TreeNode } from '../../core/tree/types';
 import { installFakeApi, type FakeApi } from '../testing/fakeApi';
-import { flush, render, type Rendered } from '../testing/render';
+import { flush, render, renderHook, type Rendered } from '../testing/render';
 import { DEFAULT_ASSISTANT_SETTINGS } from '../../core/assistant/types';
 import { closeDialog, currentDialog } from '../dialogs/dialogStore';
 import { MOVE_WAIT_MS, TreePane } from './TreePane';
@@ -205,11 +205,19 @@ describe('TreePane: renaming', () => {
     expect(renames(), 'unchanged box sends nothing after external rename').toEqual([]);
   });
 
+  it('edits the stored title without persisting display escapes', async () => {
+    await show([folder('f', 'Infra ❤️')]);
+    await menuEntry('Infra', 'Rename');
+    await type(renameBox()!, renameBox()!.value + ' next');
+    await key(renameBox()!, 'Enter');
+    expect(fake.invoke, 'renaming preserves the emoji').toHaveBeenCalledWith('ui_rename_node', { nodeId: 'f', title: 'Infra ❤️ next' });
+  });
+
   it('keeps the original title when the escaped rename field is accepted without edits', async () => {
     await show([folder('f', 'Sample\u202e')]);
     await menuEntry('Sample', 'Rename');
     expect(renameBox()!.closest<HTMLElement>('[role=treeitem]')!.draggable, 'the rename box disables dragging').toBe(false);
-    expect(renameBox()!.value).toBe('Sample\\u{202E}');
+    expect(renameBox()!.value).toBe('Sample\u202e');
     await key(renameBox()!, 'Enter');
     expect(renames(), 'the escaped title is not sent').toEqual([]);
   });
@@ -581,6 +589,7 @@ it('checks the Labels command before opening the dialog for a session leaf', asy
   } finally { closeDialog(); }
 });
 
+
 describe('TreePane: assistant actions', () => {
   const assistant = { offered: true, status: 'ready', unreadable: false, unretired: [], state: { enabled: true, settings: DEFAULT_ASSISTANT_SETTINGS } };
   const nodes: TreeNode[] = [{ ...folder('a', 'Assistant'), sealedBy: 'assistant' } as TreeNode, leaf('prefs', 'Preferences', 'a'), folder('work', 'Work')];
@@ -663,4 +672,23 @@ it('stops a multiple-node keyboard drop at the first refusal', async () => {
   await flush();
   expect(fake.invoke.mock.calls.filter(([id]) => id === 'ui_move_node'), 'first refusal stops the move batch').toHaveLength(1);
   expect(rendered!.container.querySelector('.tree-error')?.textContent, 'refusal retained').toBe('Assistant folder is sealed');
+});
+
+it('keeps modifier-click selection without opening a node', async () => {
+  const nodes = [folder('a', 'Alpha'), folder('b', 'Beta'), folder('c', 'Gamma')];
+  await show(nodes);
+  const opened = vi.fn();
+  await rendered!.rerender(createElement(TreePane, { nodes, loaded: true, onOpen: opened }));
+  await act(async () => row('Alpha').click());
+  opened.mockClear();
+  await act(async () => { row('Beta').dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true })); });
+  expect(opened, 'a modifier click selects without opening').not.toHaveBeenCalled();
+  expect([row('Alpha'), row('Beta')].map((element) => element.dataset['selected']), 'both rows stay selected').toEqual(['true', 'true']);
+});
+
+it('uses the displayed title as the accessible row name', async () => {
+  await show([folder('f', 'Title\u202ehidden')]);
+  const item = rendered!.container.querySelector('.tree-item')!;
+  expect(item.getAttribute('aria-label'), 'the accessible name matches the escaped title').toBe(item.querySelector('.tree-title')!.textContent);
+  expect(item.getAttribute('aria-label'), 'the accessible name contains no direction override').not.toContain('\u202e');
 });

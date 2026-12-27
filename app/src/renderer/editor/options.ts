@@ -14,6 +14,7 @@ export function baseEditorOptions(settings: Pick<EditorSettings, 'fontSize' | 'l
     fontSize: settings.fontSize,
     lineHeight: settings.lineHeight,
     renderControlCharacters: true,
+    unusualLineTerminators: 'off',
     unicodeHighlight: { ambiguousCharacters: true, invisibleCharacters: true },
     quickSuggestions: false,
     suggestOnTriggerCharacters: false,

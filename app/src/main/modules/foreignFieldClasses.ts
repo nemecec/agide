@@ -52,7 +52,7 @@ export const FIELD_CLASSES: Readonly<Record<string, FieldTable>> = {
   inbox_resolve: {"itemId": "id","resolution": "value"},
   task_create: {"title": "text","notes": "text","folderId": "id","linkNodeId": "id","externalUrl": "path","dueAt": "value"},
   task_list: {"folderId": "id","states": "value","states[]": "value"},
-  task_update: {"taskId": "id","title": "text","notes": "text","state": "value","dueAt": "value","externalUrl": "path"},
+  task_update: {"taskId": "id","title": "text","notes": "text","expectedNotes": "text","state": "value","dueAt": "value","externalUrl": "path"},
   reminder_create: {"title": "text","details": "text","folderId": "id","linkNodeId": "id","dtstart": "value","tzid": "value","rrule": "value","catchUp": "value"},
   reminder_list: {"folderId": "id"},
   reminder_delete: {"reminderId": "id"},

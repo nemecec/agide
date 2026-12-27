@@ -1,6 +1,8 @@
 import 'dockview-react/dist/styles/dockview.css';
 import { DockviewReact, type DockviewApi, type IDockviewPanelProps } from 'dockview-react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type MutableRefObject } from 'react';
+import { cancelOpening, KEEP_KEYBOARD, keyboardAtClick, openingForEvent } from '../panes/openNode';
+import { revealNode } from '../panes/openSurface';
 import type { PaneProps } from '../panes/paneTypes';
 import { api } from '../api';
 import { PANE_COMPONENTS } from '../panes/paneComponents';
@@ -17,6 +19,8 @@ import { toDockview } from './dockviewAdapter';
 import { arrangementToSave, fixedWidth, hidesHeader, knownAfter, resolveInputs, syncStep, titleOf } from './hostModel';
 import { inboxInstanceId } from './inboxInstance';
 import { LayoutContext, useLayoutContext } from './LayoutContext';
+import { registerLayoutWriter } from './pendingLayout';
+import { PaneVisibility } from '../panes/PaneVisibility';
 import { PaneTab } from './PaneTab';
 import { onShowSurface, surfaceInstanceIds } from './showSurface';
 import { TitleBar } from './TitleBar';
@@ -34,8 +38,14 @@ const PaneComponent = memo(
 );
 
 /** The body of one panel: the pane component of the instance, or a placeholder. */
-function PaneBody({ params }: IDockviewPanelProps<{ instanceId: string }>) {
+function PaneBody({ params, api: panelApi }: IDockviewPanelProps<{ instanceId: string }>) {
   const { view, context } = useLayoutContext();
+  const [visible, setVisible] = useState(panelApi.isVisible);
+  useEffect(() => {
+    setVisible(panelApi.isVisible);
+    const subscription = panelApi.onDidVisibilityChange((event) => setVisible(event.isVisible));
+    return () => subscription.dispose();
+  }, [panelApi]);
   const { instanceId } = params;
   const instance = view.layout.instances[instanceId];
   const resolution = view.resolutions[instanceId];
@@ -44,9 +54,9 @@ function PaneBody({ params }: IDockviewPanelProps<{ instanceId: string }>) {
   const inputs = resolveInputs(instance.bindings, context);
   const Component = resolution?.status === 'ok' ? PANE_COMPONENTS[instance.type as keyof typeof PANE_COMPONENTS] : undefined;
   return (
-    <div className="pane-frame" data-instance-id={instanceId}>
+    <PaneVisibility.Provider value={visible}><div className="pane-frame" data-instance-id={instanceId}>
       {Component ? (
-        <PaneComponent Component={Component} instanceId={instanceId} config={instance.config} inputs={inputs} />
+        <PaneComponent key={instance.type} Component={Component} instanceId={instanceId} config={instance.config} inputs={inputs} />
       ) : (
         <PlaceholderPane
           type={instance.type}
@@ -54,7 +64,7 @@ function PaneBody({ params }: IDockviewPanelProps<{ instanceId: string }>) {
           message={resolution?.message ?? `no view for ${instance.type}`}
         />
       )}
-    </div>
+    </div></PaneVisibility.Provider>
   );
 }
 
@@ -75,7 +85,7 @@ function dressEdgeGroups(engine: DockviewApi, view: LayoutViewState): void {
  * current name of a folder inbox's folder) for the panel titles. Dockview gives a panel's title to its tab element as the accessible
  * name, so a title change goes to the panel through `setTitle`: no rebuild, and no arrangement to save.
  */
-function DockEngine({ view, titled, dock }: { view: LayoutViewState; titled: LayoutViewState['layout']; dock: MutableRefObject<DockviewApi | null> }) {
+function DockEngine({ view, titled, dock, refresh }: { refresh(): Promise<void>; view: LayoutViewState; titled: LayoutViewState['layout']; dock: MutableRefObject<DockviewApi | null> }) {
   const latest = useRef(view);
   latest.current = view;
   const loading = useRef(false);
@@ -84,49 +94,82 @@ function DockEngine({ view, titled, dock }: { view: LayoutViewState; titled: Lay
   // made (see `syncStep`). The reply of a save reaches the window before the layout that its event makes the window read again.
   const known = useRef<{ layoutId: string; revisions: Set<number> }>({ layoutId: '', revisions: new Set() });
 
-  const scheduleSave = useCallback(() => {
+  const loadedId = useRef<string | undefined>(undefined);
+  const savedRevisions = useRef(new Map<string, number>());
+  const inFlight = useRef<string | undefined>(undefined);
+  const waiting = useRef(new Map<string, { view: LayoutViewState; arrangement: NonNullable<ReturnType<typeof arrangementToSave>> }>());
+  const writing = useRef<Promise<void> | undefined>(undefined);
+  const [saveError, setSaveError] = useState<string>();
+  const flushSave = useCallback((): Promise<void> => {
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => {
-      const engine = dock.current;
-      const current = latest.current;
-      // A read-only layout takes no change: the user's arrangement stays in this window until the next revision arrives.
-      if (!engine || current.readOnly) return;
-      const arrangement = arrangementToSave(engine.toJSON(), current.layout);
-      if (!arrangement) return;
-      void api()
-        .invoke<{ changed: boolean; revision: number }>('layout_apply', {
-          layoutId: current.layoutId,
-          expectedRevision: current.revision,
-          patch: [{ op: 'replace', path: '/arrangement', value: arrangement }],
-        })
-        .then((result) => {
-          if (result.ok && result.value.changed && known.current.layoutId === current.layoutId) known.current.revisions.add(result.value.revision);
+    if (writing.current) return writing.current.then(() => flushSave());
+    if (waiting.current.size === 0) return Promise.resolve();
+    const write = async (): Promise<void> => {
+      let failure: string | undefined;
+      for (const queued of [...waiting.current.values()]) {
+        let revision = Math.max(queued.view.revision, savedRevisions.current.get(queued.view.layoutId) ?? 0);
+        inFlight.current = queued.view.layoutId;
+        if (known.current.layoutId === queued.view.layoutId) revision = Math.max(revision, ...known.current.revisions);
+        const result = await api().invoke<{ changed: boolean; revision: number }>('layout_apply', {
+          layoutId: queued.view.layoutId, expectedRevision: revision,
+          patch: [{ op: 'replace', path: '/arrangement', value: queued.arrangement }],
         });
-    }, 300);
-  }, [dock]);
+        inFlight.current = undefined;
+        if (result.ok) {
+          savedRevisions.current.set(queued.view.layoutId, result.value.revision);
+          if (waiting.current.get(queued.view.layoutId) === queued) waiting.current.delete(queued.view.layoutId);
+          if (known.current.layoutId === queued.view.layoutId) known.current.revisions.add(result.value.revision);
+        } else if ((result.error.details as { currentRevision?: number } | undefined)?.currentRevision !== undefined) {
+          if (waiting.current.get(queued.view.layoutId) === queued) waiting.current.delete(queued.view.layoutId);
+          failure = 'The layout changed elsewhere. Use the current layout to continue.';
+        } else {
+          if (result.error.code === 'not_found' && waiting.current.get(queued.view.layoutId) === queued) waiting.current.delete(queued.view.layoutId);
+          failure = result.error.message;
+        }
+      }
+      setSaveError(failure);
+    };
+    writing.current = write().finally(() => { writing.current = undefined; });
+    return writing.current;
+  }, []);
+  const scheduleSave = useCallback(() => {
+    const engine = dock.current;
+    const current = latest.current;
+    if (!engine || current.readOnly) return;
+    const arrangement = arrangementToSave(engine.toJSON(), current.layout);
+    if (!arrangement && inFlight.current !== current.layoutId) { waiting.current.delete(current.layoutId); return; }
+    waiting.current.set(current.layoutId, { view: current, arrangement: arrangement ?? current.layout.arrangement });
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => { void flushSave(); }, 300);
+  }, [dock, flushSave]);
+  useEffect(() => registerLayoutWriter(flushSave), [flushSave]);
 
   const sync = useCallback(() => {
     const engine = dock.current;
     if (!engine) return;
     const current = view;
-    // Revisions count per layout: another layout starts with none known, so the dock shows it as stored, and a change that waits to
-    // be saved then finds nothing to save.
+    // Revisions count per layout. Waiting saves retain the id of the layout they belong to.
     if (known.current.layoutId !== current.layoutId) known.current = { layoutId: current.layoutId, revisions: new Set() };
     const titleFor = (id: string): string => titleOf(titled, id);
-    const step = syncStep(engine.toJSON(), current.layout, current.revision, known.current.revisions);
+    const sameLayout = loadedId.current === current.layoutId;
+    const step = !sameLayout ? 'rebuild' : syncStep(engine.toJSON(), current.layout, current.revision, known.current.revisions);
     known.current.revisions = knownAfter(step, current.revision, known.current.revisions);
     if (step !== 'rebuild') {
       if (step === 'ahead') scheduleSave();
       for (const panel of engine.panels) if (panel.title !== titleFor(panel.id)) panel.api.setTitle(titleFor(panel.id));
       return;
     }
+    if (known.current.layoutId === current.layoutId) waiting.current.delete(current.layoutId);
+    setSaveError(undefined);
+    void flushSave();
     loading.current = true;
-    engine.fromJSON(toDockview(current.layout, titleFor));
+    engine.fromJSON(toDockview(current.layout, titleFor), { reuseExistingPanels: sameLayout });
+    loadedId.current = current.layoutId;
     dressEdgeGroups(engine, current);
     setTimeout(() => {
       loading.current = false;
     }, 0);
-  }, [view, titled, scheduleSave]);
+  }, [view, titled, scheduleSave, flushSave]);
 
   useEffect(sync, [sync]);
 
@@ -141,19 +184,22 @@ function DockEngine({ view, titled, dock }: { view: LayoutViewState; titled: Lay
     [sync, scheduleSave],
   );
 
-  useEffect(() => () => clearTimeout(timer.current), []);
+  useEffect(() => () => { void flushSave(); }, [flushSave]);
 
   const { resolved } = useTheme();
 
   return (
-    <DockviewReact
-      className="dock"
-      components={COMPONENTS}
-      defaultTabComponent={PaneTab}
-      onReady={onReady}
-      theme={dockTheme(resolved.scheme)}
-      disableFloatingGroups
-    />
+    <>
+      {saveError ? <Banner tone="danger" message={saveError} actions={waiting.current.size > 0 ? <Button onClick={() => { void flushSave(); }}>Retry saving layout</Button> : <Button onClick={() => { setSaveError(undefined); void refresh(); }}>Use current layout</Button>} /> : null}
+      <DockviewReact
+        className="dock"
+        components={COMPONENTS}
+        defaultTabComponent={PaneTab}
+        onReady={onReady}
+        theme={dockTheme(resolved.scheme)}
+        disableFloatingGroups
+      />
+    </>
   );
 }
 
@@ -240,7 +286,7 @@ function Notices({ view }: { view: LayoutViewState }) {
 
 /** The window: the title bar, notices and the layout engine that shows the panes of the active layout. */
 export function LayoutHost() {
-  const { view, context } = useLayoutState();
+  const { view, context, refresh } = useLayoutState();
   const value = useMemo(() => (view ? { view, context } : undefined), [view, context]);
   const dock = useRef<DockviewApi | null>(null);
   useOpenInboxItem(dock, value?.view.layout);
@@ -252,6 +298,14 @@ export function LayoutHost() {
       }),
     [current],
   );
+  useEffect(() => {
+    const stop = api().subscribe((event) => {
+      if (event.type !== 'ui.focus_node') return;
+      const ticket = openingForEvent(event);
+      if (event.userRequested) void revealNode(event.nodeId, event.keepKeyboard ? KEEP_KEYBOARD : keyboardAtClick(), ticket);
+    });
+    return () => { cancelOpening(); stop(); };
+  }, []);
   const tabLayout = useFolderInboxTitles(value?.view.layout);
   // The tabs and pane bodies read the derived titles from the context. The engine keeps the stored layout and takes only the titles of
   // the derived one, so a rename does not rebuild the dock.
@@ -265,7 +319,7 @@ export function LayoutHost() {
         <TitleBar view={value.view} onShowInbox={showInbox} />
         <Notices view={value.view} />
         <div className="dock-wrap">
-          <DockEngine view={value.view} titled={shown.view.layout} dock={dock} />
+          <DockEngine refresh={refresh} view={value.view} titled={shown.view.layout} dock={dock} />
         </div>
       </div>
     </LayoutContext.Provider>

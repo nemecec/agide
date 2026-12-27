@@ -131,7 +131,7 @@ test('shows a holder and the queue, releases the holder with a message, and move
   await expect(id('coord-release-dialog'), 'the Dialog names the holder').toContainText('Release the lease of Builder');
   backend!.failNext('resource_lease_revoke', 'refused', 'refused by the handler');
   await id('coord-release-confirm').click();
-  await expect(id('coord-release-problem'), 'the refusal shows in the Dialog').toHaveText('Agide refused this in the current state of the lease or resource.');
+  await expect(id('coord-release-problem'), 'the refusal shows in the Dialog').toHaveText('The lease or resource may have changed since you opened it. Read its current state before deciding.');
   await id('coord-release-message').fill('I need the desktop now');
   await id('coord-release-confirm').click();
   await expect(id('coord-release-dialog'), 'the Dialog closed').toBeHidden();

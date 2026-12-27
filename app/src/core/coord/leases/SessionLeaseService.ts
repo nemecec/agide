@@ -80,8 +80,8 @@ export class SessionLeaseService implements LeaseService {
     return this.inner.release(caller, leaseId);
   }
 
-  revoke(leaseId: string, message?: string): Lease {
-    return this.inner.revoke(leaseId, message);
+  revoke(leaseId: string, message?: string, expected?: { state: Lease['state']; resourceIds: readonly string[] }): Lease {
+    return this.inner.revoke(leaseId, message, expected);
   }
 
   moveToFront(leaseId: string): void {

@@ -1,3 +1,4 @@
+import { flushLayout } from './pendingLayout';
 import { api } from '../api';
 import { openDialog } from '../dialogs/dialogStore';
 import { ProfileIdentity } from '../panes/ProfileIdentity';
@@ -41,7 +42,7 @@ export function TitleBar({ view, onShowInbox }: TitleBarProps) {
   const layouts: MenuEntry[] = view.layouts.map((layout) => ({
     label: capitalised(layout.title),
     ...(layout.id === view.activeLayoutId ? { icon: CONTROL_ICONS.check } : {}),
-    run: () => void api().invoke('layout_switch', { layoutId: layout.id }),
+    run: () => { void flushLayout().then(() => api().invoke('layout_switch', { layoutId: layout.id })); },
   }));
 
   return (

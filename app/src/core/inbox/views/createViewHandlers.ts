@@ -88,7 +88,7 @@ export function createViewHandlers(deps: ViewHandlerDeps): ViewCommandHandlers {
       if (item === undefined) throw new CommandError('not_found', `no inbox item ${input.itemId}`);
       const focusLink = typeof item.payload === 'object' && item.payload !== null && (item.payload as { focusLink?: unknown }).focusLink === true;
       if (focusLink && item.linkNodeId !== undefined && tree.get(item.linkNodeId) !== undefined) {
-        events.emit({ type: 'ui.focus_node', nodeId: item.linkNodeId });
+        events.emit({ type: 'ui.focus_node', nodeId: item.linkNodeId, userRequested: true });
         return { opened: item.id, focused: item.linkNodeId };
       }
       events.emit({ type: 'ui.inbox_open_item', itemId: item.id });

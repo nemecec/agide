@@ -799,7 +799,7 @@ describe('dispose while work is in flight', () => {
     release();
     const started = await starting;
     expect(started.sessionId, 'the session that was started is named').toBeTruthy();
-    expect(rig.invoked.map((call) => call.id), 'only the session was created').toEqual(['session_create']);
+    expect(rig.invoked.map((call) => call.id), 'only the session was created').toEqual(['ui_get_context', 'session_create']);
   });
 
   it('does not open the terminal beside the leaf when dispose comes while the leaf is focused', async () => {
@@ -816,7 +816,7 @@ describe('dispose while work is in flight', () => {
     service.dispose();
     release();
     await starting;
-    expect(rig.invoked.map((call) => call.id), 'no terminal beside the leaf').toEqual(['session_create', 'ui_focus_node']);
+    expect(rig.invoked.map((call) => call.id), 'no terminal beside the leaf').toEqual(['ui_get_context', 'session_create', 'ui_focus_node']);
   });
 
   it('announces no result of a GitHub sign-in whose check finishes after dispose', async () => {
@@ -1083,7 +1083,6 @@ describe('the folder of the setup', () => {
   });
 });
 
-
 it('reads only the recorded setup folder, excluding a user folder holding a moved step', async () => {
   const empty = new SetupRig({ settings: { tools: { mode: 'inherit' } } });
   expect((await empty.start()).folder(), 'profile without setup').toBeUndefined();
@@ -1094,4 +1093,21 @@ it('reads only the recorded setup folder, excluding a user folder holding a move
   expect(service.folder(), 'moved leaf does not change setup identity').toBe(folder);
   rig.tree.remove(folder);
   expect(service.folder(), 'removed setup folder is absent').toBeUndefined();
+});
+
+it('keeps the selection made while setup checks run', async () => {
+  const rig = new SetupRig();
+  let selected = 'first';
+  const focused: unknown[] = [];
+  const service = new SetupService(rig.deps({ invoke: async (id, input) => {
+    if (id === 'ui_get_context') return { ok: true, value: { 'node.current': selected } };
+    if (id === 'ui_focus_node') focused.push(input);
+    return { ok: true, value: {} };
+  } }));
+  selected = 'chosen';
+  await service.started;
+  service.status();
+  await flush();
+  expect(focused, 'setup leaves the user selection in place').toEqual([]);
+  service.dispose();
 });

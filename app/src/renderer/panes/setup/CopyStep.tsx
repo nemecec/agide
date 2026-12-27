@@ -101,7 +101,8 @@ export function CopyStep({ step }: { readonly step: StepStatus }) {
   };
 
   const apply = async (): Promise<void> => {
-    if (preview === undefined || busy !== undefined) return;
+    if (busy !== undefined) return setProblem('Wait for the current copy operation to finish.');
+    if (preview === undefined) return setProblem('Preview the selected source before copying.');
     setBusy('apply');
     setResult(undefined);
     setProblem(undefined);
@@ -158,7 +159,7 @@ export function CopyStep({ step }: { readonly step: StepStatus }) {
         </div>
       </form>
       {problem === undefined ? null : <Notice tone="danger">{problem}</Notice>}
-      {preview === undefined ? null : <CopyPreviewView preview={preview} choice={choice} busy={busy === 'apply'} refreshing={busy === 'preview'} onChange={(next) => void changeChoice(next)} onApply={() => void apply()} />}
+      {preview === undefined ? null : <><p>Copy from {preview.source}</p><CopyPreviewView preview={preview} choice={choice} busy={busy === 'apply'} refreshing={busy === 'preview'} onChange={(next) => void changeChoice(next)} onApply={() => void apply()} /></>}
     </>
   );
 }

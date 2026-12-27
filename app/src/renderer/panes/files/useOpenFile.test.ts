@@ -232,3 +232,17 @@ describe('unsaved text after the pane closed', () => {
     expect(session()).toMatchObject({ buffer: 'mine and more', base: 'sha of one', conflict: false });
   });
 });
+
+it('keeps a write active when its watcher reports the submitted text', async () => {
+  let finish!: (value: unknown) => void;
+  const { edit } = await open('base', { file_write: () => new Promise(resolve => { finish = resolve; }) });
+  await act(async () => edit('submitted'));
+  await act(async () => { void hook!.current().save(); });
+  await change();
+  await answer(1, 'submitted');
+  await act(async () => edit('later'));
+  await act(async () => { void hook!.current().save(); });
+  expect(fake.invoke.mock.calls.filter(([id]) => id === 'file_write')).toHaveLength(1);
+  await act(async () => finish({ status: 'saved', sha256: 'sha of submitted', blobId: 'b' }));
+  expect(session()).toMatchObject({ buffer: 'later', base: 'sha of submitted', saving: false });
+});

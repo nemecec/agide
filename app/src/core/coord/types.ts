@@ -242,7 +242,7 @@ export interface LeaseService {
   /** Ends a held lease, or withdraws a queued or offered one; an ended lease of the caller's comes back as it is. A UI caller releases the user's own leases. */
   release(caller: Caller, leaseId: string): Lease;
   /** UI only: ends any lease with the reason `user`; the holder is told afterwards. */
-  revoke(leaseId: string, message?: string): Lease;
+  revoke(leaseId: string, message?: string, expected?: { state: Lease['state']; resourceIds: readonly string[] }): Lease;
   /** UI only: moves a queued request to the front of every queue it is in. */
   moveToFront(leaseId: string): void;
   /** UI only. */

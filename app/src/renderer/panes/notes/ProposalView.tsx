@@ -31,6 +31,8 @@ export interface ProposalSelection {
 export function ProposalView({ note, proposals, preview, marksFrom, onDecide, selected, onSelect, sessionTitles, busy }: Omit<ProposalViewProps, 'preview'> & ProposalSelection) {
   const listed = listedProposals(proposals);
   const pending = listed.filter((proposal) => proposal.state === 'pending');
+  const shownIds = preview?.proposals.map((proposal) => proposal.proposalId) ?? [];
+  const coversPending = selected === 'all' && pending.every((proposal) => shownIds.includes(proposal.id)) && shownIds.length === pending.length;
   const strict = proposals.some(proposal => proposal.preferences) || preview?.preferences === true;
   const language = strict ? 'plaintext' : note.format === 'markdown' ? 'markdown' : 'plaintext';
   const valid = preview !== undefined && preview.revision === note.revision && !busy;
@@ -44,7 +46,7 @@ export function ProposalView({ note, proposals, preview, marksFrom, onDecide, se
           <Button size="sm" variant={selected === 'all' ? 'primary' : 'secondary'} aria-pressed={selected === 'all'} onClick={() => onSelect('all')} data-testid="note-proposal-all">
             All
           </Button>
-          <Button size="sm" variant="primary" disabled={busy || pending.length === 0 || (strict && !allReady)} onClick={() => onDecide(pending.map((proposal) => proposal.id), 'accept')} data-testid="note-accept-all">
+          <Button size="sm" variant="primary" disabled={busy || pending.length === 0 || !coversPending || (strict && !allReady)} onClick={() => onDecide(shownIds, 'accept')} data-testid="note-accept-all">
             Accept all
           </Button>
           <Button size="sm" disabled={pending.length === 0} onClick={() => onDecide(pending.map((proposal) => proposal.id), 'reject')} data-testid="note-reject-all">

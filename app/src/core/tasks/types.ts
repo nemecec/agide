@@ -90,6 +90,7 @@ export interface PullRequestInfo {
   readonly headRefName: string;
   readonly baseRefName: string;
   readonly isCrossRepository: boolean;
+  readonly headRepositoryOwner?: string;
   readonly body: string;
   readonly files: readonly string[];
 }

@@ -81,7 +81,7 @@ describe('the inbox module', () => {
       payload: { focusLink: true },
     });
     notifications[0]?.onClick?.();
-    await expect.poll(() => events.filter((event) => event.type === 'ui.focus_node'), { message: 'the click brings the terminal to the front' }).toEqual([{ type: 'ui.focus_node', nodeId: leaf.id }]);
+    await expect.poll(() => events.filter((event) => event.type === 'ui.focus_node'), { message: 'the click brings the terminal to the front' }).toEqual([{ type: 'ui.focus_node', nodeId: leaf.id, userRequested: true }]);
     expect(events.some((event) => event.type === 'ui.inbox_open_item'), 'the inbox is not opened').toBe(false);
   });
 

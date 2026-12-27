@@ -347,7 +347,7 @@ it('types an ask into the terminal and refuses dialogs and running subagents', a
   const focus = vi.fn(); app!.events.on('ui.focus_node', focus);
   const send = vi.spyOn(app!.services.sessions, 'sendText');
   expect(await call('assistant_ask', { text: 'Hello assistant' }), 'ask sent').toEqual({ sent: true });
-  expect(focus, 'ask brings assistant leaf forward').toHaveBeenCalledWith({ type: 'ui.focus_node', nodeId: view.state.leafId });
+  expect(focus, 'ask brings assistant leaf forward').toHaveBeenCalledWith({ type: 'ui.focus_node', nodeId: view.state.leafId, userRequested: true, keepKeyboard: true });
   expect(send, 'ask uses guarded terminal delivery').toHaveBeenCalledWith(sessionId, 'Hello assistant', expect.any(Function));
   await sendHook(sessionId, 'SubagentStart', { agent_id: 'child' });
   await expect.poll(() => handle.typingRefusal(sessionId), { message: 'the running subagent refuses typing' }).toContain('a subagent of the session still runs');

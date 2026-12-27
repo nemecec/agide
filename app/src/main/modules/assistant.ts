@@ -5,6 +5,7 @@ import { AssistantEvents, AssistantSpend, ASSISTANT_EVENT_TYPES, type AssistantE
 import { appOwnedFolder } from '../../core/assistant/organise';
 import { folderPath } from '../../core/assistant/launch';
 import { knownRef, type AssistantHandle, type HandoverInput } from '../../core/assistant';
+import type { Caller } from '../../core/commands/types';
 import { askAssistant, createAssistantLaunch, createOrganiser, folderInUse, reachOf, type AppFolders, type ProjectionFacts } from '../../core/assistant';
 import type { OutwardMode } from '../../core/permissions/types';
 import { TaskStartStore } from '../../core/tasks/TaskStartStore';
@@ -155,7 +156,7 @@ export async function init(ctx: ModuleContext, deps: AssistantModuleDeps): Promi
   const organiser = createOrganiser({ registry, tree, folders, audit, log, inUse: id => folderInUse(ctx.db, id),
     reach: () => reachOf(tree, [...sessions.list(), ...comingScopes()], deps.coord.resources.list().flatMap(resource => resource.folderId === null ? [] : [resource.folderId])) });
   const current = () => { const sessionId = registry.current; const leafId = lifecycle.view().state.leafId; return sessionId === undefined ? undefined : { sessionId, ...(leafId === undefined ? {} : { leafId }) }; };
-  const ask = (text: string) => askAssistant({ offered, current, sessions, typingRefusal: session.typingRefusal, focus }, text);
+  const ask = (text: string, caller: Caller) => askAssistant({ offered, current, sessions, typingRefusal: session.typingRefusal, focus: nodeId => ctx.events.emit({ type: 'ui.focus_node', nodeId, userRequested: caller.kind === 'ui', keepKeyboard: true }) }, text);
   const offGuard = addScopeGuard(assistantScopeGuard(registry));
   ctx.commands.setAssistantCalls(assistantCalls({ registry, tree, audit, log: (commandId, error) => log(`${commandId} failed`, error) }));
   const offLaunch = deps.launch.register(new AssistantLaunchContributor({ launchClass,

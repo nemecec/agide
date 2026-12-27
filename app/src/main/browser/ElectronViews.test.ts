@@ -99,7 +99,7 @@ class FakeView {
 class FakeWindow {
   readonly children = new Set<FakeView>();
   destroyed = false;
-  readonly webContents = Object.assign(new EventEmitter(), { getZoomFactor: () => 1, focus: vi.fn(() => void trace.push('window focus')) });
+  readonly webContents = Object.assign(new EventEmitter(), { getZoomFactor: () => 1, reload: vi.fn(), focus: vi.fn(() => void trace.push('window focus')) });
   /** The state of a window that is shown and that the user is in. */
   visible = true;
   focused = true;
@@ -1556,4 +1556,24 @@ describe('ElectronViews: extension hooks', () => {
     expect(electronViews.owns(adopted), 'after').toBe(true);
     expect(electronViews.owns(new FakeContents()), 'another contents').toBe(false);
   });
+});
+
+it('reloads the focused browser tab for Cmd+R', async () => {
+  electronViews.ensure('a', state());
+  electronViews.place('a', { x: 1, y: 2, width: 30, height: 40 }, true);
+  await settled();
+  const contents = views[0]!.webContents;
+  expect(press(contents, chord({ key: 'r' })), 'the app reload accelerator is consumed').toBe(true);
+  expect(contents.reload, 'the focused page reloads').toHaveBeenCalledTimes(1);
+  expect(main.webContents.reload, 'the app window retains its drafts').not.toHaveBeenCalled();
+});
+
+it('releases browser suspension when the app frame navigates', async () => {
+  electronViews.ensure('a', state());
+  electronViews.place('a', { x: 1, y: 2, width: 30, height: 40 }, true);
+  await electronViews.suspend();
+  main.webContents.emit('did-start-navigation', {}, 'app://window', false, false);
+  expect(views[0]!.visible, 'subframe navigation preserves the overlay suspension').toBe(false);
+  main.webContents.emit('did-start-navigation', {}, 'app://window', false, true);
+  expect(views[0]!.visible, 'the replacement app frame can show its browser view').toBe(true);
 });

@@ -74,7 +74,7 @@ export function createLeaseHandlers(deps: LeaseHandlerDeps): LeaseCommandHandler
     resource_renew: (input, ctx) =>
       guarded(() => leases.renew(ctx.caller, input.leaseId, { ...(input.minutes === undefined ? {} : { minutes: input.minutes }), ...(input.reportedUse === undefined ? {} : { reportedUse: input.reportedUse }) })),
     resource_release: (input, ctx) => guarded(() => leases.release(ctx.caller, input.leaseId)),
-    resource_lease_revoke: (input, ctx) => userOnly(ctx.caller, 'resource_lease_revoke', () => leases.revoke(input.leaseId, input.message)),
+    resource_lease_revoke: (input, ctx) => userOnly(ctx.caller, 'resource_lease_revoke', () => leases.revoke(input.leaseId, input.message, input.expected)),
     resource_queue_move: (input, ctx) =>
       userOnly(ctx.caller, 'resource_queue_move', () => {
         leases.moveToFront(input.leaseId);

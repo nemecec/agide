@@ -41,7 +41,7 @@ import { createSurfaceLeaf } from './tree/createLeaf';
 import { deferredFocusFeature } from './tree/deferredFocus';
 import { removalPrompt } from './tree/removeConfirm';
 import { LeafDecorations } from './tree/leafDecorations';
-import { indexTree, isWithin, ROOT_ID, type TreeIndex } from './treeModel';
+import { indexTree, isWithin, planTreeMove, ROOT_ID, type TreeIndex } from './treeModel';
 import { rowTooltip, surfaceKindOf } from './tree/treeIcon';
 import { EmptyState } from '../ui/EmptyState';
 import { Icon } from '../ui/Icon';
@@ -126,15 +126,16 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
   const run = useCallback(async <T,>(command: string, input: unknown): Promise<T | undefined> => (await attempt<T>(command, input))?.value, [attempt]);
 
   const renameStart = useRef<{ id: string | null; title: string | undefined }>({ id: null, title: undefined });
+  const selecting = useRef(false);
   const tree = useTree<TreeNode>({
     ...expansion,
     rootItemId: ROOT_ID,
-    getItemName: (item) => summaryTextOf(item.getItemData().title, 4096),
+    getItemName: (item) => item.getItemData().title,
     isItemFolder: (item) => item.getItemData().kind === 'folder',
     indent: INDENT,
     canReorder: !active,
     canDrag: () => !filter.snapshot().active,
-    onPrimaryAction: (item) => onOpen(item.getId()),
+    onPrimaryAction: (item) => { if (!selecting.current) onOpen(item.getId()); },
     dataLoader: {
       getItem: (id) => (id === ROOT_ID ? ROOT_ENTRY : (indexRef.current.byId.get(id) ?? ROOT_ENTRY)),
       getChildren: (id) => [...(children.get(id) ?? [])],
@@ -145,15 +146,8 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
       if (filter.snapshot().active) return;
       const parentId = target.item.getId() === ROOT_ID ? null : target.item.getId();
       const start = 'insertionIndex' in target ? target.insertionIndex : undefined;
-      let offset = 0;
-      for (const item of items) {
-        const done = await attempt('ui_move_node', {
-          nodeId: item.getId(),
-          parentId,
-          ...(start === undefined ? {} : { index: start + offset }),
-        });
-        if (done === undefined) return;
-        offset += 1;
+      for (const move of planTreeMove(indexRef.current, items.map((item) => item.getId()), parentId, start)) {
+        if ((await attempt('ui_move_node', move)) === undefined) return;
       }
       if (parentId !== null) target.item.expand();
     },
@@ -335,7 +329,7 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
         } });
       }
       entries.push(
-        ...swarmMenuEntries(target.getItemData()),
+        ...swarmMenuEntries(target.getItemData(), (message) => setError(message ?? null)),
         ...summaryMenuEntries(target.getItemData()),
         ...(sealedIn(target.getId()) ? assistantMenuEntries(assistant.view, assistantActions) : []),
         ...(target.getItemData().kind === 'folder'
@@ -373,7 +367,7 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
       <div {...tree.getContainerProps('Task tree')} className="tree-items">
         {tree.getItems().map((item) => {
           const node = item.getItemData();
-          const title = item.getItemName();
+          const title = summaryTextOf(item.getItemName(), 4096);
           const folder = node.kind === 'folder';
           const level = item.getItemMeta().level;
           const type = node.kind === 'leaf' ? typeLabel(surfaceTypes, node.surfaceType) : undefined;
@@ -381,9 +375,14 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
             <Fragment key={item.getId()}>
               <div
                 {...item.getProps()}
+                onClick={(event) => {
+                  selecting.current = event.metaKey || event.ctrlKey || event.shiftKey;
+                  try { item.getProps().onClick?.(event); } finally { selecting.current = false; }
+                }}
                 {...(active && { draggable: false })}
                 className="tree-item"
                 title={rowTooltip(title, type)}
+                aria-label={title}
                 data-selected={item.isSelected()}
                 data-focused={item.isFocused()}
                 data-drop-target={item.isDragTarget()}
@@ -441,7 +440,7 @@ export function TreePane({ nodes, loaded, onOpen }: TreePaneProps) {
 function confirmsTitle(item: ItemInstance<TreeNode>): boolean {
   const { title, titleSource } = item.getItemData();
   if (TRUSTED_TITLE_SOURCES.includes(titleSource)) return false;
-  if (item.getItemName() !== title) return false;
+  if (summaryTextOf(title, 4096) !== title) return false;
   const box = item.getElement()?.querySelector('input.tree-rename');
   return box != null && box.scrollWidth <= box.clientWidth;
 }

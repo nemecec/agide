@@ -1,4 +1,4 @@
-import { changeLayout } from '../../layout/changeLayout';
+import { openRequestedPane } from '../paneOpenRequests';
 import type { LayoutViewState } from '../../layout/useLayoutState';
 import { planOpenPane, type Operation } from '../swarm/openSwarmPane';
 
@@ -15,5 +15,5 @@ export function planOpenReviewPane(view: Pick<LayoutViewState, 'layout'>, swarmI
 
 /** Shows the review pane in the window's layout; resolves with a failure message, or undefined. */
 export function openReviewPane(swarmId: string, changesetId?: string): Promise<string | undefined> {
-  return changeLayout((view) => planOpenReviewPane(view, swarmId, changesetId), 'The layout has no place for the review pane.');
+  return openRequestedPane((view) => planOpenReviewPane(view, swarmId, changesetId), 'The layout has no place for the review pane.');
 }

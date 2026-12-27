@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { mixedEndings, MIXED_ENDINGS_NOTICE } from '../files/textEndings';
+import { useMemo, useState } from 'react';
 import type { Mount } from '../../../core/mounts/types';
 import type { LeafNode } from '../../../core/tree/types';
 import { fileModelUri } from '../../editor/modelUris';
@@ -59,11 +60,12 @@ function Metadata({ mount, path, reason, message }: { readonly mount: Mount; rea
 
 function TextFile({ mount, path, parentId }: { readonly mount: Mount; readonly path: string; readonly parentId: string }) {
   const writable = mount.mode === 'read_write';
-  const file = useMountFile(mount.id, path, writable);
+  const file = useMountFile(mount.id, path, writable, labelOf(mount, path));
   const format = formatOf(path === '' ? mount.givenPath : path);
   const [view, setView] = useState<DocumentView>(writable ? 'source' : 'preview');
   const [outline, setOutline] = useState(false);
   const { state } = file;
+  const mixed = useMemo(() => mixedEndings(state.base), [state.base]);
   const root = { kind: 'mount', mountId: mount.id } as const;
 
   if (state.status === 'loading')
@@ -95,7 +97,7 @@ function TextFile({ mount, path, parentId }: { readonly mount: Mount; readonly p
           />
         ) : null}
         {format === 'markdown' ? <IconButton label={NOTE_ICONS.outline.label} icon={NOTE_ICONS.outline.icon} aria-pressed={outline} data-testid="note-outline-toggle" onClick={() => setOutline(!outline)} /> : null}
-        <Button size="sm" variant="primary" disabled={!writable || !dirtyOf(state) || state.saving} loading={state.saving} data-testid="mount-file-save" onClick={() => void file.save()}>
+        <Button size="sm" variant="primary" disabled={mixed || !writable || !dirtyOf(state) || state.saving} loading={state.saving} data-testid="mount-file-save" onClick={() => void file.save()}>
           Save
         </Button>
       </div>
@@ -112,12 +114,13 @@ function TextFile({ mount, path, parentId }: { readonly mount: Mount; readonly p
           {plainText(state.message)}
         </Notice>
       )}
+      {mixed ? <Notice tone="warning">{MIXED_ENDINGS_NOTICE}</Notice> : null}
       <DocumentBody
         id={`${mount.id}:${path}`}
         uri={fileModelUri(root, path)}
         format={format}
         value={state.buffer}
-        readOnly={!writable}
+        readOnly={!writable || mixed}
         view={view}
         showOutline={outline}
         folderId={parentId}

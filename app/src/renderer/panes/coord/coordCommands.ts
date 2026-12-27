@@ -41,7 +41,7 @@ const CODE_WORDS: Readonly<Record<string, string>> = {
   invalid_input: 'Agide did not accept these values.',
   out_of_scope: 'That lease or resource is outside this profile.',
   limit_reached: 'Agide has reached a limit for this. End a lease or remove a resource first.',
-  refused: 'Agide refused this in the current state of the lease or resource.',
+  refused: 'The lease or resource may have changed since you opened it. Read its current state before deciding.',
   failed: 'Agide could not do this. Try again; the app log has the details.',
 };
 

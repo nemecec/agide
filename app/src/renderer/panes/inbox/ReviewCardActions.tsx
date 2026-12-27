@@ -67,7 +67,10 @@ function RepositoryAlertActions({ payload }: { readonly payload: unknown }) {
   );
 }
 
-function Body({ payload }: { readonly payload: ReviewItemPayload }) {
+function Body({ payload: latest }: { readonly payload: ReviewItemPayload }) {
+  const [decision, setPayload] = useState(latest);
+  const payload = { ...latest, changesetId: decision.changesetId, contentHash: decision.contentHash, rung: decision.rung };
+  const stale = payload.changesetId !== latest.changesetId || payload.contentHash !== latest.contentHash || payload.rung !== latest.rung;
   const buttons = cardButtons(payload);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
@@ -81,25 +84,31 @@ function Body({ payload }: { readonly payload: ReviewItemPayload }) {
     setError(await action());
     setBusy(false);
   };
-  const open = (): void => void attempt(() => openReviewPane(payload.swarmId, payload.changesetId));
+  const decide = async (action: () => Promise<string | undefined>): Promise<void> => {
+    if (!stale) await attempt(action);
+  };
+  const open = (): void => void attempt(() => openReviewPane(latest.swarmId, latest.changesetId));
 
   return (
     <div className="review-card" data-testid="review-card-actions" data-changeset={payload.changesetId}>
+      {stale && <Notice tone="warning">The agent changed its work. Show the new work before deciding.
+        <Button data-testid="review-card-refresh" onClick={() => { setPayload(latest); setReason(''); setRejecting(false); setError(undefined); }}>Show the new work</Button>
+      </Notice>}
       <div className="review-card-buttons">
         <Button variant="primary" size="sm" data-testid="review-card-open" onClick={open}>
           Open
         </Button>
         {buttons.accept && (
-          <Button size="sm" disabled={busy} data-testid="review-card-accept" onClick={() => void attempt(() => accept(basis, { withoutReviewer: buttons.withoutReviewer }).then(failureOf))}>
+          <Button size="sm" disabled={busy || stale} data-testid="review-card-accept" onClick={() => void decide(() => accept(basis, { withoutReviewer: buttons.withoutReviewer }).then(failureOf))}>
             {buttons.withoutReviewer ? 'Accept without the reviewer' : 'Accept'}
           </Button>
         )}
         {buttons.sendBack && (
-          <Button size="sm" disabled={busy} data-testid="review-card-send-back" onClick={() => void attempt(() => sendBack(basis, '', []).then(failureOf))}>
+          <Button size="sm" disabled={busy || stale} data-testid="review-card-send-back" onClick={() => void decide(() => sendBack(basis, '', []).then(failureOf))}>
             Send back
           </Button>
         )}
-        <Button size="sm" variant="danger" disabled={busy} data-testid="review-card-reject" onClick={() => setRejecting(!rejecting)}>
+        <Button size="sm" variant="danger" disabled={busy || stale} data-testid="review-card-reject" onClick={() => setRejecting(!rejecting)}>
           Reject…
         </Button>
         {buttons.raiseBudget && (
@@ -113,11 +122,11 @@ function Body({ payload }: { readonly payload: ReviewItemPayload }) {
           className="review-card-reject"
           onSubmit={(event) => {
             event.preventDefault();
-            if (reason.trim() !== '') void attempt(() => reject(basis, reason.trim()).then(failureOf));
+            if (reason.trim() !== '') void decide(() => reject(basis, reason.trim()).then(failureOf));
           }}
         >
           <TextField label="Reason for rejecting" value={reason} maxLength={1_000} data-testid="review-card-reason" onChange={(event) => setReason(event.target.value)} />
-          <Button size="sm" variant="danger" type="submit" disabled={busy || reason.trim() === ''} data-testid="review-card-reject-confirm">
+          <Button size="sm" variant="danger" type="submit" disabled={busy || stale || reason.trim() === ''} data-testid="review-card-reject-confirm">
             Reject
           </Button>
         </form>

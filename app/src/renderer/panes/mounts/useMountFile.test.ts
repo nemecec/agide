@@ -1,3 +1,5 @@
+import { installFakeApi } from '../../testing/fakeApi';
+import { resetUnsavedFiles, useOpenFile } from '../files/useOpenFile';
 // @vitest-environment jsdom
 import { act } from 'react';
 import { afterEach, expect, it } from 'vitest';
@@ -10,6 +12,7 @@ afterEach(async () => {
   await hook?.unmount();
   hook = undefined;
   resetUnsavedMountText();
+  resetUnsavedFiles();
 });
 
 it('finishes a refused save when disk already holds the submitted text and permits the next save', async () => {
@@ -158,4 +161,32 @@ it('asks in a pane that shows the changed file when another one brings kept text
   for (const each of [hook, second]) expect(each.current().state).toMatchObject({ buffer: 'mine', base: 'base', conflict: { theirs: 'theirs' } });
   await second.unmount();
   expect(server.files['a.txt'], 'closing stores nothing over the other text').toBe('theirs');
+});
+
+it('exposes a retained mounted draft when file metadata cannot be read', async () => {
+  const fake = installFakeApi({ file_watch: { token: 't' }, file_unwatch: {}, file_read: { text: 'base', sha256: 'v1', notices: [], writable: true } });
+  const first = await renderHook(() => useOpenFile({ kind: 'mount', mountId: 'm' }, 'a.txt'));
+  await act(async () => first.current().edit('draft'));
+  await first.unmount();
+  fake.respond('file_read', { ok: false, error: { code: 'failed', message: 'Cannot read' } });
+  const reopened = await renderHook(() => useOpenFile({ kind: 'mount', mountId: 'm' }, 'a.txt'));
+  expect(reopened.current().session.file, 'the pane can render the retained draft without fresh metadata').toBeDefined();
+  expect(reopened.current().session.buffer, 'the pane keeps the retained text').toBe('draft');
+  await reopened.unmount();
+});
+
+
+it('Keep mine sends the write before the pane closes', async () => {
+  const server = installMountServer({ mount: { mode: 'read_write' }, files: { 'a.txt': 'base' } });
+  hook = await pane();
+  await typeIn([hook], 'mine');
+  await act(async () => server.changeFile('a.txt', 'theirs'));
+  expect(hook.current().state.conflict).toBeDefined();
+  const version = hook.current().state.conflict!.version;
+  const writes = heldWrites(server);
+  await act(async () => hook!.current().keepMine());
+  expect(server.calls('mount_write_file')).toEqual([{ mountId: 'm1', path: 'a.txt', text: 'mine', expectedSha256: version }]);
+  expect(writes).toHaveLength(1);
+  await act(async () => writes[0]!());
+  expect(server.files['a.txt']).toBe('mine');
 });

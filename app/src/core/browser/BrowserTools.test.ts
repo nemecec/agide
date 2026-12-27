@@ -1680,3 +1680,29 @@ it('schedules no highlight cleanup after a cancelled page request finishes', asy
     vi.useRealTimers();
   }
 });
+
+it('refuses empty page text while the page is loading', async () => {
+  const tab = w.addTab(w.mine, 'web', 'https://example.test/');
+  w.runtime.infos.set(tab.leafId, { ...w.runtime.infos.get(tab.leafId)!, loading: true });
+  vi.spyOn(await w.runtime.page(tab.leafId), 'pageText').mockResolvedValue('');
+  await expect(w.tools.call('get_page_text', { tabId: tab.tab }, agent(w.mine)), 'loading is reported instead of empty success').rejects.toThrow('loading');
+});
+
+
+it('reads available page text while subresources load', async () => {
+  const tab = w.addTab(w.mine, 'web', 'https://example.test/');
+  w.runtime.infos.set(tab.leafId, { ...w.runtime.infos.get(tab.leafId)!, loading: true });
+  vi.spyOn(await w.runtime.page(tab.leafId), 'pageText').mockResolvedValue('Readable page');
+  expect(JSON.stringify(await w.tools.call('get_page_text', { tabId: tab.tab }, agent(w.mine))), 'available text is returned').toContain('Readable page');
+});
+
+it.each(['read_page', 'get_page_text', 'find'] as const)('drops %s text when observation changes during the read', async (tool) => {
+  const tab = w.addTab(w.mine, 'web', 'https://example.test');
+  const page = await w.runtime.page(tab.leafId);
+  const method = tool === 'read_page' ? 'readPage' : tool === 'find' ? 'find' : 'pageText';
+  vi.spyOn(page, method).mockImplementation(async () => {
+    w.blocked.push({ origin: 'https://example.test' });
+    return 'private page text';
+  });
+  await expect(w.tools.call(tool, { tabId: tab.tab, ...(tool === 'find' ? { query: 'text' } : {}) }, agent(w.mine)), 'the result is refused').rejects.toThrow('observation is off');
+});

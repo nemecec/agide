@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import * as endings from '../files/textEndings';
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LeafNode } from '../../../core/tree/types';
@@ -365,4 +366,14 @@ describe('MountDecorations', () => {
     await flush();
     expect(byId('mount-decorations'), 'the mark goes with the state').toBeNull();
   });
+});
+
+it('reuses the stored line-ending check while changing the view', async () => {
+  const scan = vi.spyOn(endings, 'mixedEndings');
+  try {
+    await show({ files: { 'a.md': '# Hello' } }, 'a.md');
+    const calls = scan.mock.calls.length;
+    await rendered!.rerender(createElement(MountFileView, { node: NODE }));
+    expect(scan.mock.calls.length, 'the stored-text check survives rendering').toBe(calls);
+  } finally { scan.mockRestore(); }
 });

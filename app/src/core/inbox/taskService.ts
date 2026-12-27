@@ -2,7 +2,7 @@ import type { SessionId } from '../session/types';
 import type { NodeId } from '../tree/types';
 import type { CatchUp, Schedule, Task, TaskState } from './types';
 
-export type TaskErrorCode = 'not_found' | 'invalid' | 'not_built';
+export type TaskErrorCode = 'not_found' | 'invalid' | 'not_built' | 'conflict';
 
 export class TaskError extends Error {
   constructor(
@@ -26,6 +26,7 @@ export interface NewTask {
 }
 
 export interface TaskPatch {
+  readonly expectedNotes?: string | null;
   readonly title?: string;
   readonly notes?: string | null;
   readonly state?: TaskState;

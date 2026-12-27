@@ -531,6 +531,19 @@ describe('NotePane: agent proposals', () => {
     expect(server.calls('note_decide_proposal'), 'the decision carries the revision the user saw, so that the moved note refuses it').toEqual([{ proposalIds: ['p2'], decision: 'accept', expectedRevision: 1 }]);
   });
 
+  it('does not accept proposals outside the displayed preview', async () => {
+    server = installNoteServer({ text: 'base', note: { pendingProposals: 1 } });
+    server.proposals = [makeProposal({ id: 'p1' })];
+    rendered = await render(createElement(NotePane, { node: NODE, mode: 'edit' }));
+    await flush();
+    server.previewGate = new Promise<void>(() => undefined);
+    server.proposals = [...server.proposals, makeProposal({ id: 'p2' })];
+    await act(async () => server.fake.emit({ type: 'note.proposal_changed', noteId: server.note.id, proposalId: 'p2', state: 'pending' }));
+    await flush();
+    await click(must('note-accept-all'));
+    expect(server.calls('note_decide_proposal'), 'unread proposals cannot enter the note').toEqual([]);
+  });
+
   it('accepts all pending proposals in their order with one decision', async () => {
     server = installNoteServer({ text: 'base', note: { pendingProposals: 2 } });
     server.proposals = [makeProposal({ id: 'p1' }), makeProposal({ id: 'p2' })];

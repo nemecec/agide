@@ -14,6 +14,7 @@ const ghPullRequest = z.object({
   headRefName: z.string(),
   baseRefName: z.string(),
   isCrossRepository: z.boolean(),
+  headRepositoryOwner: z.object({ login: z.string() }).nullable().optional(),
   body: z.string().nullable().optional(),
   files: z.array(z.object({ path: z.string() })).optional(),
 });
@@ -54,6 +55,7 @@ export class GhPullRequestReader implements PullRequestReader {
       headRefName: pr.headRefName,
       baseRefName: pr.baseRefName,
       isCrossRepository: pr.isCrossRepository,
+      ...(pr.headRepositoryOwner == null ? {} : { headRepositoryOwner: pr.headRepositoryOwner.login }),
       body: pr.body ?? '',
       files: (pr.files ?? []).map((file) => file.path),
     };

@@ -23,3 +23,7 @@ describe('editor options', () => {
     expect(diffOptions({ sideBySide: false, collapseUnchanged: false }).hideUnchangedRegions.enabled, 'collapsing off').toBe(false);
   });
 });
+
+it('preserves Unicode line separators without a removal prompt', () => {
+  expect(baseEditorOptions(DEFAULT_EDITOR_SETTINGS), 'opening text preserves U+2028 and U+2029').toMatchObject({ unusualLineTerminators: 'off' });
+});

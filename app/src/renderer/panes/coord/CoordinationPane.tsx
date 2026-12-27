@@ -78,8 +78,8 @@ export function CoordinationPane(_props: PaneProps) {
   };
 
   const resourceActions: ResourceActions = {
-    revoke: async (leaseId, message) => {
-      const outcome = await coordCall('resource_lease_revoke', message === '' ? { leaseId } : { leaseId, message });
+    revoke: async (leaseId, message, expected) => {
+      const outcome = await coordCall('resource_lease_revoke', { leaseId, ...(message === '' ? {} : { message }), ...(expected === undefined ? {} : { expected }) });
       await reloadCoordResources();
       return outcome.ok ? undefined : failureText(outcome, 'That lease already ended.');
     },

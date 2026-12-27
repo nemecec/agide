@@ -10,7 +10,7 @@ const OVERLAY = '[aria-modal="true"]';
 
 /** Marks an opening that leaves the keyboard where it is. */
 export const KEEP_KEYBOARD = Symbol('keep keyboard');
-type Keyboard = Element | null | typeof KEEP_KEYBOARD;
+export type Keyboard = Element | null | typeof KEEP_KEYBOARD;
 
 interface Opening {
   readonly nodeId: NodeId;
@@ -21,7 +21,19 @@ interface Opening {
 let latest: Element | null = null;
 /** The element that has the keyboard because its pane opened. */
 let given: Element | null = null;
-const requests = new Set<Opening>();
+let opening = 0;
+export const currentOpening = (): number => opening;
+export const cancelOpening = (): void => { opening += 1; };
+const requests = new Set<Opening & { ticket: number }>();
+export const openingForEvent = (event: UiEvent): number => (event.userRequested ? undefined : [...requests].find(({ nodeId }) => nodeId === event.nodeId)?.ticket) ?? ++opening;
+const readyListeners = new Set<(nodeId: NodeId, keyboard: Keyboard) => void>();
+export const onNodeRevealed = (listener: (nodeId: NodeId, keyboard: Keyboard) => void): (() => void) => {
+  readyListeners.add(listener);
+  return () => { readyListeners.delete(listener); };
+};
+export const nodeRevealed = (nodeId: NodeId, keyboard: Keyboard): void => {
+  for (const listener of readyListeners) listener(nodeId, keyboard);
+};
 /** The latest opening through `ui_focus_node`. */
 let opened: Opening | undefined;
 
@@ -30,7 +42,7 @@ export const keyboardAtClick = (): Element | null => latest;
 
 /** Opens a node for the user. The answer takes a while, and the user can go on to type elsewhere before its pane shows. */
 export function openNode(nodeId: NodeId, keyboard: Element | null = latest): Promise<CommandResult> {
-  const request: Opening = { nodeId, keyboard };
+  const request = { nodeId, keyboard, ticket: ++opening };
   requests.add(request);
   return api().invoke('ui_focus_node', { nodeId }).finally(() => requests.delete(request));
 }

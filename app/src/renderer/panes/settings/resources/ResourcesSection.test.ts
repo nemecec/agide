@@ -160,7 +160,7 @@ describe('the list of definitions', () => {
     expect(byId('coord-remove-ending')?.textContent, 'nothing ends').toBe('Nobody holds it or waits for it now.');
     installed.coord.failNext('resource_delete', 'refused', 'resource e2e-desktop is the user’s; an agent cannot call it');
     await press(byId('coord-remove-confirm'));
-    expect(byId('coord-remove-problem')?.textContent, 'in words, without the handler’s text').toBe('Agide refused this in the current state of the lease or resource.');
+    expect(byId('coord-remove-problem')?.textContent, 'in words, without the handler’s text').toBe('The lease or resource may have changed since you opened it. Read its current state before deciding.');
     expect(byId('coord-remove-dialog'), 'stays open').not.toBeNull();
     expect(byId('resources-problem'), 'nothing behind the Dialog').toBeNull();
   });

@@ -270,3 +270,10 @@ it('allows a task move within and out of a sealed folder', async () => {
   expect((await call('task_move', { taskId: task.id, folderId: nested.id }, ui)).ok).toBe(true);
   expect((await call('task_move', { taskId: task.id, folderId: folderA }, ui)).ok).toBe(true);
 });
+
+it('classifies the expected task notes as text in the schema field table', async () => {
+  const { FIELD_CLASSES } = await import('../../main/modules/foreignFieldClasses');
+  const { unclassified } = await import('../../main/modules/foreignFieldSchema');
+  expect(unclassified(inputJsonSchema(registry.get('task_update')!), FIELD_CLASSES['task_update']!)).toEqual([]);
+  expect(FIELD_CLASSES['task_update']?.['expectedNotes']).toBe('text');
+});

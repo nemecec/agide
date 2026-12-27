@@ -1,3 +1,4 @@
+import { onPaneOpen } from '../paneOpenRequests';
 import { useEffect, useState, type ReactNode } from 'react';
 import { EmptyState } from '../../ui/EmptyState';
 import { PANE_ICONS } from '../../ui/icons';
@@ -19,6 +20,7 @@ export function ReviewPane({ instanceId, config }: PaneProps) {
   const configured = typeof config['changesetId'] === 'string' ? config['changesetId'] : '';
   const [changesetId, setChangesetId] = useState(configured);
   useEffect(() => setChangesetId(configured), [configured, swarmId]);
+  useEffect(() => onPaneOpen(instanceId, (request) => setChangesetId(typeof request['changesetId'] === 'string' ? request['changesetId'] : '')), [instanceId]);
   const shell = (children: ReactNode) => (
     <section className="review-pane" data-testid="review-pane" data-instance={instanceId} data-swarm={swarmId} aria-label="Review">
       <UnstoredNotices />

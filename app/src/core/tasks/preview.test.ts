@@ -68,3 +68,20 @@ describe('previewTaskStart', () => {
     expect(preview.commands, 'nothing runs').toEqual([]);
   });
 });
+
+it('discloses the fork owner in the preview', () => {
+  const preview = previewTaskStart({ source: 'example/project#7', worktreeDir, pullRequest: { number: 7, title: 'Change', url: '', state: 'OPEN', author: 'author', headRefName: 'topic', baseRefName: 'main', isCrossRepository: true, headRepositoryOwner: 'contributor', body: '', files: [] } });
+  expect(preview.fork, 'the source fork is named').toBe('contributor');
+});
+
+it('previews the fork instruction and known base', () => {
+  const preview = previewTaskStart({ source: 'example/project#7', repoPath: '/repo', worktreeDir, isCrossRepository: true, baseRefName: 'release/2' });
+  expect(preview.prompt, 'the fork instruction is included').toContain('The pull request comes from a fork.');
+  expect(preview.prompt, 'the base is included').toContain('release/2');
+});
+
+it('refuses a pull request without a repository in its preview', () => {
+  const preview = previewTaskStart({ source: 'example/project#7', worktreeDir });
+  expect(preview.refusal, 'a repository must be chosen').toContain('no local repository');
+  expect(preview.prompt, 'no session prompt is offered').toBe('');
+});

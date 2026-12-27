@@ -136,7 +136,7 @@ describe('inbox_open_item', () => {
     const leaf = tree.createLeaf({ titleSource: 'user', title: 'Claude session', parentId: folder.id, surfaceType: 'claude-session', surfaceId: 's1' });
     const item = post({ folderId: folder.id, kind: 'input', source: 'app', origin: 'hooks:terminal_dialog', linkNodeId: leaf.id, payload: { focusLink: true } });
     expect(ok(await call('inbox_open_item', { itemId: item.id })), 'the result names the node').toEqual({ opened: item.id, focused: leaf.id });
-    expect(events.filter((event) => event.type.startsWith('ui.')), 'the node comes to the front').toEqual([{ type: 'ui.focus_node', nodeId: leaf.id }]);
+    expect(events.filter((event) => event.type.startsWith('ui.')), 'the node comes to the front').toEqual([{ type: 'ui.focus_node', nodeId: leaf.id, userRequested: true }]);
   });
 
   it('opens the inbox when the tree no longer has the node that the item still names', async () => {

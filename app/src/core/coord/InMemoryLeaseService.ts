@@ -262,11 +262,12 @@ export class InMemoryLeaseService implements LeaseService {
     return this.snapshot(entry);
   }
 
-  revoke(leaseId: string, message?: string): Lease {
+  revoke(leaseId: string, message?: string, expected?: { state: Lease['state']; resourceIds: readonly string[] }): Lease {
     const entry = this.entries.get(leaseId);
     if (entry === undefined && this.archive.find(leaseId) !== undefined) throw new CoordError('refused', `lease ${leaseId} has ended`);
     if (entry === undefined) throw new CoordError('not_found', `no lease ${leaseId}`);
     if (entry.lease.state === 'ended') throw new CoordError('refused', `lease ${leaseId} has ended`);
+    if (expected !== undefined && (entry.lease.state !== expected.state || JSON.stringify(entry.lease.parts.map((part) => part.resourceId).sort()) !== JSON.stringify([...expected.resourceIds].sort()))) throw new CoordError('refused', 'The lease changed since you opened the dialog. Read its current state before deciding.');
     this.end(entry, 'user', message === undefined || message.trim() === '' ? undefined : message);
     return this.snapshot(entry);
   }

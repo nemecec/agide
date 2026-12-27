@@ -1,3 +1,4 @@
+import { openSurface } from '../openSurface';
 import type { NoteLinkKind } from '../../../core/notes/types';
 import type { TreeNode } from '../../../core/tree/types';
 import { callCommand, unwrap, unwrapList } from './commandCall';
@@ -10,8 +11,8 @@ import { callCommand, unwrap, unwrapList } from './commandCall';
 export async function openNoteLink(link: { readonly targetKind: NoteLinkKind; readonly target: string }, folderId: string): Promise<string | undefined> {
   const focus = async (nodeId: string | undefined): Promise<string | undefined> => {
     if (nodeId === undefined) return 'The link points at something that is not in the tree.';
-    const result = await callCommand('ui_focus_node', { nodeId });
-    return result.ok ? undefined : result.message;
+    const result = await openSurface(nodeId);
+    return result.ok ? undefined : result.error.message;
   };
 
   switch (link.targetKind) {

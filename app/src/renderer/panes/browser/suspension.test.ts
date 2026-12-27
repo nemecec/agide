@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installFakeApi } from '../../testing/fakeApi';
 import { holdViews, installDragSuspension, resumeViews, suspendViews } from './suspension';
 
@@ -74,4 +74,12 @@ describe('drag suspension of native views', () => {
     await resumeViews();
     expect(names(), 'the last release shows the views once').toEqual(['browser_views_suspend', 'browser_views_resume']);
   });
+});
+
+it('resumes native views when a renderer starts with no local suspension state', async () => {
+  vi.resetModules();
+  const fresh = await import('./suspension');
+  const api = installFakeApi({ browser_views_resume: {} });
+  await fresh.resumeViews();
+  expect(api.invoke, 'a previous renderer suspension is cleared').toHaveBeenCalledWith('browser_views_resume');
 });

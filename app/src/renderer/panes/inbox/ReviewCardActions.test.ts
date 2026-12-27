@@ -67,6 +67,30 @@ describe('ReviewCardActions on the repository alert', () => {
 });
 
 describe('ReviewCardActions', () => {
+  it('requires showing changed work before deciding and clears the rejection reason', async () => {
+    await mount(item());
+    await click(byId('review-card-reject')!);
+    await setValue(byId('review-card-reason') as HTMLInputElement, 'A reason for the displayed work');
+    await rendered!.rerender(createElement(ReviewCardActions, { item: item({ payload: { ...payload, contentHash: hex(6) } }) }));
+    expect((byId('review-card-accept') as HTMLButtonElement).disabled, 'changed work cannot be accepted').toBe(true);
+    expect((byId('review-card-reject-confirm') as HTMLButtonElement).disabled, 'the old reason cannot reject changed work').toBe(true);
+    await click(byId('review-card-refresh')!);
+    expect(byId('review-card-reason'), 'the old rejection form closes').toBeNull();
+    await click(byId('review-card-accept')!);
+    expect(fake.invoke, 'the refreshed work carries its hash').toHaveBeenCalledWith('review_accept', expect.objectContaining({ expectedHash: hex(6) }));
+  });
+
+  it('opens the changed work from a card that shows older work', async () => {
+    await mount(item());
+    await rendered!.rerender(createElement(ReviewCardActions, { item: item({ payload: { ...payload, changesetId: 'cs_0000000000000002', contentHash: hex(6) } }) }));
+    expect((byId('review-card-accept') as HTMLButtonElement).disabled, 'a decision waits until the person sees the changed work').toBe(true);
+    await click(byId('review-card-open')!);
+    expect(fake.invoke, 'the review pane shows the changed work').toHaveBeenCalledWith(
+      'layout_apply',
+      expect.objectContaining({ patch: expect.arrayContaining([expect.objectContaining({ value: expect.objectContaining({ config: { swarmId: 'sw1', changesetId: 'cs_0000000000000002' } }) })]) }),
+    );
+  });
+
   it('renders nothing for an item of another origin', async () => {
     await mount(item({ origin: 'hook:Stop' }));
     expect(rendered!.container.childElementCount, 'no card actions').toBe(0);
@@ -127,4 +151,10 @@ describe('ReviewCardActions', () => {
     expect(fake.invoke, 'the tick travels with the call').toHaveBeenCalledWith('review_accept', { changesetId: 'cs_0000000000000001', expectedHash: hex(5), expectedRung: 'B', withoutReviewer: true });
     expect(byId('review-card-raise-budget'), 'raise budget').not.toBeNull();
   });
+});
+
+it('updates decision controls when findings change on the same work', async () => {
+  await mount(item());
+  await rendered!.rerender(createElement(ReviewCardActions, { item: item({ payload: { ...payload, cardAccept: false } }) }));
+  expect(byId('review-card-accept'), 'findings prevent acceptance').toBeNull();
 });

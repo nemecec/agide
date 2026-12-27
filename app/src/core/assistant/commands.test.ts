@@ -193,7 +193,7 @@ it('passes action inputs, raw launch input, audit cursors and caller through', a
     expect(r.actions.focus, 'focus target').toHaveBeenCalledWith(node.id);
     for (const input of [{ limit: 10 }, { limit: 3, before: 'audit-row' }]) { await r.commands.invoke('assistant_audit_list', input, ui); expect(r.actions.audit.list, 'pagination passed').toHaveBeenLastCalledWith(input); }
     await r.commands.invoke('assistant_audit_undo', { auditId: 'audit-row' }, ui); expect(r.actions.audit.undo, 'undo id').toHaveBeenCalledWith('audit-row');
-    await r.commands.invoke('assistant_ask', { text: 'Hello' }, ui); expect(r.actions.ask, 'ask text').toHaveBeenCalledWith('Hello');
+    await r.commands.invoke('assistant_ask', { text: 'Hello' }, ui); expect(r.actions.ask, 'ask text').toHaveBeenCalledWith('Hello', ui);
     for (const caller of [ui, { ...r.caller, sessionId: 'former' }, { ...r.caller, toolSet: 'default' as const }]) {
       for (const [id, input] of [['assistant_focus', { nodeId: node.id }], ['assistant_organise', { ops }]] as const) expect(await r.commands.invoke(id, input, caller), `${id} refuses noncurrent caller`).toMatchObject({ error: { code: 'refused' } });
     }

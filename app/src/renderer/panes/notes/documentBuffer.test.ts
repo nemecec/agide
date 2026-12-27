@@ -103,3 +103,52 @@ describe('document buffer', () => {
     expect(dirtyOf(run([{ type: 'failed', message: 'gone' }])), 'a failed load is never dirty').toBe(false);
   });
 });
+
+it('clears a conflict when the disk returns to the base', () => {
+  const result = run([{ type: 'edit', text: 'mine' }, { type: 'remote', text: 'theirs', version: 2, by: 'disk' }, { type: 'remote', text: 'base', version: 3, by: 'disk' }], loaded('base'));
+  expect(result.conflict, 'the obsolete remote text cannot be reloaded').toBeUndefined();
+});
+
+it('keeps a readable draft after a failed read', () => {
+  const loaded = reduceDocument(initialDocument, { type: 'loaded', text: 'base', version: 1 });
+  const draft = reduceDocument(loaded, { type: 'edit', text: 'draft' });
+  const failed = reduceDocument(draft, { type: 'failed', message: 'Cannot read' });
+  expect(failed, 'the error accompanies the editable draft').toMatchObject({ status: 'ready', buffer: 'draft', message: 'Cannot read' });
+  expect(dirtyOf(failed), 'the leave question includes the draft').toBe(true);
+});
+
+it('clears a failed read after receiving stored text', () => {
+  const state = run([{ type: 'edit', text: 'draft' }, { type: 'failed', message: 'missing' }, { type: 'remote', text: 'base', version: 1, by: 'disk' }], loaded('base'));
+  expect(state.message, 'successful read clears the read failure').toBeUndefined();
+  expect(state.buffer, 'the draft is retained').toBe('draft');
+});
+
+it('retains the failed save reason through a read of unsaved text', () => {
+  const state = run([{ type: 'edit', text: 'draft' }, { type: 'save_failed', message: 'disk full' }, { type: 'remote', text: 'base', version: 2, by: 'disk' }], loaded('base'));
+  expect(state.message).toBe('disk full');
+});
+
+describe('text that the user gives up during a save', () => {
+  const saving = run([{ type: 'edit', text: 'submitted' }, { type: 'saving' }, { type: 'discard' }], loaded('base'));
+
+  it.each([
+    ['is what the save stored', { type: 'saved', text: 'submitted', version: 2 }, 'submitted', 2],
+    ['is what another writer stored', { type: 'conflict', theirs: 'other', version: 3, by: 'disk' }, 'other', 3],
+    ['is the loaded text when the save failed', { type: 'save_failed', message: 'disk full' }, 'base', 1],
+    ['is the loaded text when the save stored nothing', { type: 'save_ended' }, 'base', 1],
+  ] as const)('%s', (_name, answer, text, version) => {
+    const state = reduceDocument(saving, answer);
+    expect([state.buffer, state.version, dirtyOf(state), state.conflict, state.saving], 'the text without a draft or a conflict').toEqual([text, version, false, undefined, false]);
+    expect(run([{ type: 'edit', text: 'one' }, { type: 'saving' }, { type: 'edit', text: 'two' }, { type: 'saved', text: 'one', version: 9 }], state).buffer, 'the next save keeps later typing').toBe('two');
+  });
+
+  it('is typed text again after the next edit', () => {
+    const state = run([{ type: 'edit', text: 'newer' }, { type: 'saved', text: 'submitted', version: 2 }], saving);
+    expect([state.buffer, dirtyOf(state)], 'the newer text is a draft').toEqual(['newer', true]);
+  });
+
+  it('is gone at once without a save', () => {
+    const state = run([{ type: 'edit', text: 'draft' }, { type: 'discard' }], loaded('base'));
+    expect([state.buffer, state.discarded], 'the loaded text, with nothing to wait for').toEqual(['base', undefined]);
+  });
+});

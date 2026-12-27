@@ -1,3 +1,4 @@
+import { treeChoiceLabel } from '../../panes/treeChoiceLabel';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTreeNodes } from '../../panes/useTreeNodes';
 import { useProfiles } from '../../panes/useProfiles';
@@ -118,7 +119,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
       {target && !target.own && !target.unavailable && <OpenProfile profile={list?.profiles.find(p => p.id === target.id)} fail={fail} />}
       <Field label="Put into folder" error={target?.own && folderProblem ? displayText(folderProblem) : undefined}>{control => <Select {...control} value={folderId ?? 'missing'} onValueChange={setFolderId}
         options={[...(missingFolder ? [{ value: 'missing', label: 'Choose a destination', disabled: true }] : []),
-          { value: '', label: 'New folder…' }, ...(target?.own ? folders.map(f => ({ value: f.id, label: displayText(f.title) })) : [])]} />}</Field>
+          { value: '', label: 'New folder…' }, ...(target?.own ? folders.map(f => ({ value: f.id, label: treeChoiceLabel(f, nodes) })) : [])]} />}</Field>
       {folderId === '' && <TextField label="New folder title" maxLength={4096} value={form.folderTitle} onChange={event => form.setFolderTitle(event.target.value)} />}
       <p>{form.same ? 'Continue the same session' : 'Continue as a copy (fork)'}</p>
       <details><summary>Import mode</summary><Checkbox checked={form.same} label="Continue the same session"

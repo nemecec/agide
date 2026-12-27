@@ -28,7 +28,7 @@ describe('TerminalDialogReminder', () => {
     await mount(reminder());
     expect(byId('terminal-dialog')?.textContent, 'the buttons and the hint').toBe('Open terminalDoneCloses when the session goes on');
     await click(byId('terminal-dialog-open')!);
-    expect(fake.invoke.mock.calls.at(-1), 'focus the session leaf').toEqual(['ui_focus_node', { nodeId: 'leaf-1' }]);
+    expect(fake.invoke, 'focus the session leaf').toHaveBeenCalledWith('ui_focus_node', { nodeId: 'leaf-1' });
   });
 
   it('resolves the item with Done', async () => {

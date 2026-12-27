@@ -105,7 +105,7 @@ export type Effort = 'low' | 'medium' | 'high' | 'xhigh';
 /** The review pot of a swarm with a `worktree` agent when its definition names none (0040 section 16); the other swarms keep none. */
 export const DEFAULT_REVIEW_SHARE = 0.3;
 
-export function defaultReviewShare(definition: Pick<SwarmDefinition, 'agents'>): number {
+export function defaultReviewShare(definition: { readonly agents: readonly Pick<AgentSpec, 'workspace'>[] }): number {
   return definition.agents.some((agent) => agent.workspace === 'worktree') ? DEFAULT_REVIEW_SHARE : 0;
 }
 

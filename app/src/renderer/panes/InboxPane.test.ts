@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUILTIN_VIEWS, type InboxView, type ItemRow } from '../../core/inbox/viewTypes';
 import { installFakeApi, type FakeApi } from '../testing/fakeApi';
 import { render, type Rendered } from '../testing/render';
+import { onShowSurface } from '../layout/showSurface';
+import { PaneVisibility } from './PaneVisibility';
 import { InboxPane } from './InboxPane';
 
 const NOW = '2026-11-17T10:00:00.000Z';
@@ -61,6 +63,46 @@ const button = (label: string) => [...root().querySelectorAll('button')].find((b
 const ids = (command: string) => fake.invoke.mock.calls.filter((c) => c[0] === command).map((c) => c[1]);
 
 describe('InboxPane', () => {
+  it('Enter opens the row reached by keyboard focus', async () => {
+    await mount([item('a'), item('b')]);
+    await select(0);
+    await act(async () => rows()[1]!.focus());
+    expect(rows()[0]!.getAttribute('aria-current'), 'focus leaves the selection intact until Enter').toBe('true');
+    await act(async () => { rows()[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    expect(root().querySelector('[data-testid="inbox-card"]')?.getAttribute('data-item-id'), 'the focused row opens').toBe('b');
+  });
+
+  it('Enter opens the selected row after arrows move away from the focused row', async () => {
+    await mount([item('a'), item('b')]);
+    await select(0);
+    rows()[0]!.focus();
+    await act(async () => { rows()[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })); });
+    await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    expect(root().querySelector('[data-testid="inbox-card"]')?.getAttribute('data-item-id'), 'Enter keeps the selected target').toBe('b');
+  });
+
+  it('a hidden card leaves repeated items unread', async () => {
+    vi.useFakeTimers();
+    await mount([item('a', { state: 'new' })]);
+    await rendered!.rerender(createElement(PaneVisibility.Provider, { value: false }, createElement(InboxPane, { instanceId: 'inbox', config: {}, inputs: {} })));
+    await select(0);
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(ids('inbox_mark_seen'), 'hidden cards do not mark items seen').toEqual([]);
+  });
+
+  it('Open session brings its surface to the front', async () => {
+    await mount([item('a', { kind: 'failure', linkNodeId: 'leaf' })]);
+    fake.respond('ui_list_tree', { nodes: [{ id: 'leaf', kind: 'leaf' }] });
+    fake.respond('ui_get_context', { 'node.current': 'leaf' });
+    await select(0);
+    const shown = vi.fn();
+    const off = onShowSurface(shown);
+    try {
+      await act(async () => button('Open session')!.click());
+      expect(shown, 'the focused session is revealed').toHaveBeenCalledOnce();
+    } finally { off(); }
+  });
+
   it('says so when nothing is open', async () => {
     await mount([]);
     expect(root().querySelector('[data-testid="inbox-empty"]')?.textContent, 'empty message').toContain('New items appear here.');
@@ -494,7 +536,10 @@ describe('InboxPane', () => {
         if (kinds !== undefined) return { items: [], unread: 0 };
         return { items: states.includes('done') ? [item('d', { state: 'done' })] : [item('a')], unread: 0 };
       });
+      await select(0);
+      await act(async () => rows()[0]!.focus());
       await open('d');
+      expect(document.activeElement, 'a request across views carries row focus').toBe(rows()[0]);
       const selectedTab = () => [...root().querySelectorAll('[role="tab"]')].find((tab) => tab.getAttribute('aria-selected') === 'true')?.textContent;
       expect(selectedTab(), 'the Done view holds the finished item').toBe('Done');
       expect(root().querySelector('[data-testid="inbox-card"]')?.getAttribute('data-item-id'), 'the item is shown').toBe('d');
@@ -511,7 +556,7 @@ describe('InboxPane', () => {
     });
   });
 
-  it('gives the card a new key when a project summary was saved, so it loads its context again', async () => {
+  it('refreshes the card context after a project summary save', async () => {
     await mount([item('a')]);
     fake.respond('inbox_context', { project: { id: 'p', name: 'Proj', summary: 'Old' } });
     await select(0);
@@ -530,4 +575,69 @@ describe('InboxPane', () => {
     expect(ids('inbox_set_project_summary'), 'the command got the project and the text').toEqual([{ folderId: 'p', summary: 'New text' }]);
     expect(root().querySelector('[data-testid="inbox-project-summary"]')?.textContent, 'the card shows the saved summary').toBe('New text');
   });
+});
+
+it('keeps a typed answer visible when marking seen removes its row', async () => {
+  vi.useFakeTimers();
+  const { setValue } = await import('../testing/dom');
+  const { ASK_ITEM_ORIGIN } = await import('../../core/inbox/askTypes');
+  await mount([item('question', { state: 'new', kind: 'input', origin: ASK_ITEM_ORIGIN, payload: { options: [], allowFreeText: true } })]);
+  await select(0);
+  await setValue(root().querySelector('[data-testid="ask-text"]') as HTMLTextAreaElement, 'draft answer');
+  fake.respond('inbox_list', { items: [], unread: 0 });
+  await act(async () => fake.emit({ type: 'inbox.item_changed', item: item('question') } as never));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+  expect((root().querySelector('[data-testid="ask-text"]') as HTMLTextAreaElement)?.value, 'the selected answer remains available').toBe('draft answer');
+});
+
+it('keeps the selected row in the tab order and follows an open request with focus', async () => {
+  await mount([item('a'), item('b')]);
+  await select(0);
+  await act(async () => rows()[0]!.focus());
+  expect(rows().map((row) => row.tabIndex), 'only the selection is tabbable').toEqual([0, -1]);
+  await act(async () => fake.emit({ type: 'ui.inbox_open_item', itemId: 'b' }));
+  expect(document.activeElement, 'the request moves row focus').toBe(rows()[1]);
+  await act(async () => rows()[0]!.dispatchEvent(new FocusEvent('focusin', { bubbles: true })));
+  expect(rows()[1]!.getAttribute('aria-current'), 'focus restoration does not change the card').toBe('true');
+});
+
+it('keeps a visible row tabbable beside an answer outside the list', async () => {
+  vi.useFakeTimers();
+  const { setValue } = await import('../testing/dom');
+  const { ASK_ITEM_ORIGIN } = await import('../../core/inbox/askTypes');
+  await mount([item('held-question', { kind: 'input', origin: ASK_ITEM_ORIGIN, payload: { options: [], allowFreeText: true } })]);
+  await select(0);
+  await setValue(root().querySelector('[data-testid="ask-text"]') as HTMLTextAreaElement, 'answer');
+  fake.respond('inbox_list', { items: [item('visible')], unread: 0 });
+  await act(async () => fake.emit({ type: 'inbox.item_changed', item: item('visible') } as never));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+  expect(rows()[0]?.tabIndex, 'a visible row accepts Tab').toBe(0);
+});
+
+it('keeps a field focused while an item is sought in another view', async () => {
+  await mount([item('a')], 0, { config: { viewId: 'needs-me' } });
+  await act(async () => rows()[0]!.focus());
+  let finish!: (value: unknown) => void;
+  fake.respond('inbox_list', () => new Promise((resolve) => { finish = resolve; }));
+  await act(async () => fake.emit({ type: 'ui.inbox_open_item', itemId: 'd' }));
+  const field = document.createElement('input'); document.body.append(field); field.focus();
+  await act(async () => finish({ items: [item('d')], unread: 0 }));
+  expect(document.activeElement, 'the field keeps the keyboard').toBe(field);
+  field.remove();
+});
+
+it('keeps the keyboard in a terminal opened while an inbox request waits', async () => {
+  const { takeKeyboard, watchKeyboard } = await import('./openNode');
+  await mount([item('a')], 0, { config: { viewId: 'needs-me' } });
+  const stop = watchKeyboard();
+  await act(async () => rows()[0]!.focus());
+  let finish!: (value: unknown) => void;
+  fake.respond('inbox_list', () => new Promise(resolve => { finish = resolve; }));
+  await act(async () => fake.emit({ type: 'ui.inbox_open_item', itemId: 'd' }));
+  const terminal = document.createElement('textarea'); document.body.append(terminal);
+  try {
+    takeKeyboard(document.activeElement, () => terminal.focus());
+    await act(async () => finish({ items: [item('d')], unread: 0 }));
+    expect(document.activeElement).toBe(terminal);
+  } finally { terminal.remove(); stop(); }
 });

@@ -22,7 +22,7 @@ export interface LayoutViewState {
 }
 
 /** The window's layout from `layout_get` and the shared context, refreshed on `layout.*`, `blocks.*` and `context.*` events. */
-export function useLayoutState(): { view: LayoutViewState | undefined; context: Partial<ContextValues> } {
+export function useLayoutState(): { view: LayoutViewState | undefined; context: Partial<ContextValues>; refresh(): Promise<void> } {
   const [view, setView] = useState<LayoutViewState | undefined>(undefined);
   const [context, setContext] = useState<Partial<ContextValues>>({});
   const viewTicket = useRef(0);
@@ -48,5 +48,5 @@ export function useLayoutState(): { view: LayoutViewState | undefined; context: 
     });
   }, [refreshView, refreshContext]);
 
-  return { view, context };
+  return { view, context, refresh: refreshView };
 }

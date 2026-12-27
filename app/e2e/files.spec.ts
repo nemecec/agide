@@ -155,7 +155,7 @@ test('opens read-only while the agent works and writable after it stops', async 
   await expect(page.locator('[data-testid="file-banner"]'), 'no banner after the agent stopped').toHaveCount(0);
 });
 
-test('keeps unsaved text when a change of the layout mounts the pane again', async () => {
+test('keeps unsaved text when the layout changes around the pane, and when the pane leaves the layout and comes back', async () => {
   const files = await start();
   await entry('src').click();
   await entry('src/a.ts').click();
@@ -163,22 +163,26 @@ test('keeps unsaved text when a change of the layout mounts the pane again', asy
   await typeAtEnd('// mine\n');
   await expect(id('file-dirty')).toBeVisible();
   await id('file-open').evaluate((element) => element.setAttribute('data-before', ''));
-  const applied = await page.evaluate(async () => {
-    const { api } = globalThis as unknown as { api: RendererApi };
-    const view = await api.invoke<{ layoutId: string; revision: number }>('layout_get', {});
-    if (!view.ok) return view;
-    return api.invoke('layout_apply', {
-      layoutId: view.value.layoutId,
-      expectedRevision: view.value.revision,
-      patch: [
-        { op: 'add', path: '/instances/tasks', value: { type: 'agide/tasks', version: '^1', configVersion: 1, config: {} } },
-        { op: 'replace', path: '/arrangement/children/1/tabs', value: { panes: ['files', 'tasks'], active: 'files' } },
-      ],
-    });
-  });
-  expect(applied, 'another pane joins the layout').toMatchObject({ ok: true });
-  await expect(page.locator('[data-testid="file-open"][data-before]'), 'the pane is mounted again').toHaveCount(0);
+  const change = (patch: readonly object[]) =>
+    page.evaluate(async (operations) => {
+      const { api } = globalThis as unknown as { api: RendererApi };
+      const view = await api.invoke<{ layoutId: string; revision: number }>('layout_get', {});
+      if (!view.ok) return view;
+      return api.invoke('layout_apply', { layoutId: view.value.layoutId, expectedRevision: view.value.revision, patch: operations });
+    }, patch);
+  const place = (panes: readonly string[]) => ({ op: 'replace', path: '/arrangement/children/1/tabs', value: { panes, active: panes[0] } });
+  const instance = (type: string, config: object) => ({ type, version: '^1', configVersion: 1, config });
+
+  expect(await change([{ op: 'add', path: '/instances/tasks', value: instance('agide/tasks', {}) }, place(['files', 'tasks'])]), 'another pane joins the layout').toMatchObject({ ok: true });
+  await expect(page.locator('[data-pane-tab="tasks"]'), 'the other pane shows its tab').toBeVisible();
+  await expect(page.locator('[data-testid="file-open"][data-before]'), 'the file pane is the same one').toHaveCount(1);
+  await expect(id('file-dirty'), 'with its unsaved text').toBeVisible();
+
+  expect(await change([{ op: 'remove', path: '/instances/files' }, place(['tasks'])]), 'the file pane leaves the layout').toMatchObject({ ok: true });
+  await expect(id('file-pane'), 'no file pane is shown').toHaveCount(0);
+  expect(await change([{ op: 'add', path: '/instances/files', value: instance('agide/file', { root: files.root }) }, place(['files', 'tasks'])]), 'the file pane comes back').toMatchObject({ ok: true });
   await expect(id('file-open'), 'on the file that it showed').toHaveAttribute('data-path', 'src/a.ts');
+  await expect(page.locator('[data-testid="file-open"][data-before]'), 'in a pane that is mounted again').toHaveCount(0);
   await expect(id('file-dirty'), 'the text is there and unsaved').toBeVisible();
   await id('file-save').click();
   await expect(id('file-dirty')).toHaveCount(0);

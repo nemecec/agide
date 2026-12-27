@@ -101,6 +101,7 @@ export class SetupService {
   private earlierFolderId: NodeId | undefined;
   private lastPublished = '';
   private focusPending = false;
+  private readonly initialContext: Promise<CommandResult>;
   private asked = false;
   private disposed = false;
   private lastStatus: SetupStatus = { needed: false, steps: [], allSet: true };
@@ -109,6 +110,7 @@ export class SetupService {
   readonly started: Promise<void>;
 
   constructor(private readonly deps: SetupDeps) {
+    this.initialContext = deps.invoke('ui_get_context', {});
     this.github = new GithubLogin({
       spawn: deps.githubSpawn ?? (() => {
         throw new Error('no spawner');
@@ -336,7 +338,15 @@ export class SetupService {
     this.focusPending = false;
     const login = status.steps.find((step) => step.id === 'login');
     const target = login?.state === 'done' ? pendingSteps(status).find((step) => step.leafId !== undefined) : login;
-    if (target?.leafId !== undefined) void this.deps.invoke('ui_focus_node', { nodeId: target.leafId });
+    if (target?.leafId !== undefined) void (async () => {
+      const initial = await this.initialContext;
+      const current = await this.deps.invoke('ui_get_context', {});
+      if (this.disposed || !initial.ok || !current.ok) return;
+      const before = (initial.value as Record<string, unknown> | undefined)?.['node.current'];
+      const selected = (current.value as Record<string, unknown> | undefined)?.['node.current'];
+      if (selected !== undefined && selected !== before) return;
+      await this.deps.invoke('ui_focus_node', { nodeId: target.leafId });
+    })();
   }
 
   // Checks

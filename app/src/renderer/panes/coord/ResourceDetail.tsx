@@ -16,7 +16,7 @@ const DETAIL_HISTORY = 5;
 
 export interface ResourceActions {
   /** Ends another holder's lease or request; the words of the failure, or undefined when it ended. */
-  readonly revoke: (leaseId: string, message: string) => Promise<string | undefined>;
+  readonly revoke: (leaseId: string, message: string, expected?: ReleaseTarget['expected']) => Promise<string | undefined>;
   readonly release: (leaseId: string) => Promise<boolean>;
   readonly moveToFront: (leaseId: string) => Promise<boolean>;
   readonly setPaused: (resourceId: string, paused: boolean) => Promise<boolean>;
@@ -28,7 +28,7 @@ export interface ResourceActions {
  * use, each with Release; the queue with the position and Move to front and Cancel; the latest ended leases; the Paused switch and,
  * for an exclusive resource, the user's own hold.
  */
-export function ResourceDetail({ view, history, now, titleOf, actions }: { readonly view: PaneResourceView; readonly history: readonly Lease[]; readonly now: number; readonly titleOf: (sessionId: string) => string | undefined; readonly actions: ResourceActions }) {
+export function ResourceDetail({ view, resources = [view], history, now, titleOf, actions }: { readonly view: PaneResourceView; readonly resources?: readonly PaneResourceView[]; readonly history: readonly Lease[]; readonly now: number; readonly titleOf: (sessionId: string) => string | undefined; readonly actions: ResourceActions }) {
   const { definition } = view;
   const title = plainText(definition.title);
   const [target, setTarget] = useState<ReleaseTarget | undefined>(undefined);
@@ -49,7 +49,7 @@ export function ResourceDetail({ view, history, now, titleOf, actions }: { reado
     if (target === undefined) return;
     setConfirmed(target.leaseId);
     setBusy(true);
-    const failure = await actions.revoke(target.leaseId, message);
+    const failure = await actions.revoke(target.leaseId, message, target.expected);
     setBusy(false);
     setConfirmed(undefined);
     setProblem(failure);
@@ -60,7 +60,8 @@ export function ResourceDetail({ view, history, now, titleOf, actions }: { reado
     if (holder.leaseId === undefined) return;
     const others = queue.length > 0 || view.queueLength > 0;
     setProblem(undefined);
-    setTarget({ leaseId: holder.leaseId, holder: holderName(holder), resourceTitle: title, waiting, after: counted ? 'counted' : others ? 'next' : 'free' });
+    const affected = resources.filter((resource) => resource.holders.some((entry) => entry.leaseId === holder.leaseId) || resource.queue?.some((entry) => entry.leaseId === holder.leaseId));
+    setTarget({ expected: { state: waiting ? 'queued' : ('state' in holder ? holder.state : 'held'), resourceIds: affected.map((resource) => resource.definition.id) }, otherResources: affected.filter((resource) => resource.definition.id !== definition.id).map((resource) => plainText(resource.definition.title)), leaseId: holder.leaseId, holder: holderName(holder), resourceTitle: title, waiting, after: counted ? 'counted' : others ? 'next' : 'free' });
   };
 
   const closeDialog = (): void => {

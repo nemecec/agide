@@ -152,7 +152,7 @@ describe('the Resources tab', () => {
     expect(byId('coord-release-dialog')?.textContent, 'what happens with a queue').toContain('the first request in the queue is offered it');
     await setValue(byId('coord-release-message') as HTMLTextAreaElement, '  I need the desktop now  ');
     await press(byId('coord-release-confirm'));
-    expect(installed.coord.callsOf('resource_lease_revoke'), 'the revoke with the message').toEqual([{ leaseId: holder.leaseId, message: 'I need the desktop now' }]);
+    expect(installed.coord.callsOf('resource_lease_revoke'), 'the revoke with the message').toEqual([{ leaseId: holder.leaseId, expected: { state: 'held', resourceIds: ['e2e-desktop'] }, message: 'I need the desktop now' }]);
     await vi.waitFor(() => expect(byId('coord-release-dialog'), 'the Dialog closed').toBeNull());
     expect(installed.coord.state.leases.find((lease) => lease.leaseId === holder.leaseId), 'the lease ended with the message').toMatchObject({ state: 'ended', endReason: 'user', userMessage: 'I need the desktop now' });
     expect(textOf('coord-holder-row'), 'the head of the queue is offered').toContain('Tester');
@@ -166,7 +166,7 @@ describe('the Resources tab', () => {
     expect(installed.coord.callsOf('resource_lease_revoke'), 'nothing sent').toEqual([]);
     await press(byId('coord-holder-release'));
     await press(byId('coord-release-confirm'));
-    expect(installed.coord.callsOf('resource_lease_revoke'), 'no message key').toEqual([{ leaseId: holder.leaseId }]);
+    expect(installed.coord.callsOf('resource_lease_revoke'), 'no message key').toEqual([{ leaseId: holder.leaseId, expected: { state: 'held', resourceIds: ['e2e-desktop'] } }]);
   });
 
   it('shows the handler’s refusal of a release in the Dialog, in words without the lease id, and keeps the Dialog open', async () => {
@@ -176,7 +176,7 @@ describe('the Resources tab', () => {
     installed.coord.failNext('resource_lease_revoke', 'refused', `lease ${holder.leaseId} is not yours`);
     await press(byId('coord-release-confirm'));
     expect(byId('coord-release-problem')?.getAttribute('role'), 'announced').toBe('alert');
-    expect(textOf('coord-release-problem'), 'the refusal in words').toBe('Agide refused this in the current state of the lease or resource.');
+    expect(textOf('coord-release-problem'), 'the refusal in words').toBe('The lease or resource may have changed since you opened it. Read its current state before deciding.');
     expect(byId('coord-release-dialog'), 'the Dialog stays').not.toBeNull();
     expect(byId('coord-problem'), 'nothing in the pane behind the Dialog').toBeNull();
   });
@@ -222,7 +222,7 @@ describe('the Resources tab', () => {
     await press(byId('coord-holder-release'));
     installed.coord.state.leases = installed.coord.state.leases.map((lease) => (lease.leaseId === holder.leaseId ? { ...lease, state: 'ended', endReason: 'released' } : lease));
     await press(byId('coord-release-confirm'));
-    expect(installed.coord.callsOf('resource_lease_revoke'), 'the call went out').toEqual([{ leaseId: holder.leaseId }]);
+    expect(installed.coord.callsOf('resource_lease_revoke'), 'the call went out').toEqual([{ leaseId: holder.leaseId, expected: { state: 'held', resourceIds: ['e2e-desktop'] } }]);
     await vi.waitFor(() => expect(textOf('coord-release-problem'), 'that it ended, not the refusal').toBe('That lease already ended.'));
   });
 
@@ -598,4 +598,10 @@ describe('the state of the machine-wide locks in the header', () => {
     await mount(busyWorld(), nodes, { available: false, since: SINCE, reason: 'overlap', localLeases: true });
     expect(textOf('coord-lockdir'), 'the words of the header').not.toMatch(/[/\\@]/);
   });
+});
+
+it('names every resource ended by the displayed lease', async () => {
+  await mount({ definitions: [desktop, { ...desktop, id: 'phone', title: 'Test phone' }], leases: [{ ...holder, parts: [{ resourceId: desktop.id, amount: 1 }, { resourceId: 'phone', amount: 1 }] }] });
+  await press(byId('coord-holder-release'));
+  expect(byId('coord-release-dialog')?.textContent, 'the confirmation names the other resource').toContain('Test phone');
 });

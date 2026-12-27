@@ -325,3 +325,10 @@ describe('setScheduleEnabled', () => {
     expect(codeOf(() => store.setScheduleEnabled('nope', true)), 'unknown reminder').toBe('not_found');
   });
 });
+
+it('refuses notes edited since the form opened even at the same timestamp', () => {
+  const task = store.createTask({ folderId: folderA, title: 'Plan', notes: 'Original' });
+  store.updateTask(task.id, { notes: 'Agent progress' });
+  expect(() => store.updateTask(task.id, { notes: 'User draft', expectedNotes: 'Original' } as Parameters<typeof store.updateTask>[1]), 'the service protects newer notes').toThrow('notes changed');
+  expect(store.getTask(task.id)?.notes, 'the agent text survives').toBe('Agent progress');
+});

@@ -441,7 +441,6 @@ it('keeps the source while a copy runs', async () => {
   await act(async () => finish(resultOf()));
 });
 
-
 it('filters choices against the refreshed preview and displays its names', async () => {
   const link = { id: 'settings.json', item: 'settings.json' as const, name: 'settings.json', targetDir: '/elsewhere' };
   await mount({ setup_copy_preview: previewOf({ outsideLinks: [...outsideLinks, link] }) }); await preview();
@@ -480,4 +479,12 @@ it('clears the copy result on a fresh preview', async () => {
   expect(byTestId('setup-copy-result')).not.toBeNull();
   await preview();
   expect(byTestId('setup-copy-result')).toBeNull();
+});
+
+it('applies the resolved source shown by the requested preview', async () => {
+  await mount({ setup_copy_preview: previewOf({ source: '/resolved/claude' }) });
+  await preview();
+  expect(document.body.textContent).toContain('Copy from /resolved/claude');
+  await click(byTestId('setup-copy-apply')!);
+  expect(calls(fake, 'setup_copy_apply')).toEqual([expect.objectContaining({ source: '/resolved/claude' })]);
 });

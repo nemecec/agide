@@ -7,6 +7,7 @@ import { Chip } from '../ui/Chip';
 import { EmptyState } from '../ui/EmptyState';
 import { ACTION_ICONS, PANE_ICONS } from '../ui/icons';
 import { InboxViewBar } from './inbox/InboxViewBar';
+import { hasAnswerDraft } from './inbox/AskCardActions';
 import { ItemCard } from './inbox/ItemCard';
 import { KindLabel } from './inbox/KindLabel';
 import { ageOf, builtinView, emptyTextOf, needsAnswer, visibleViews } from './inbox/format';
@@ -66,10 +67,14 @@ export function InboxPane({ instanceId, config }: PaneProps<{ viewId?: string; f
   const held = useRef(items);
   held.current = items;
 
-  const selected = items.find((item) => item.id === selectedId);
+  const selectedRow = useRef<(typeof items)[number] | undefined>(undefined);
+  const found = items.find((item) => item.id === selectedId);
+  if (found) selectedRow.current = found;
+  const hasDraft = selectedId !== undefined && hasAnswerDraft(selectedId);
+  const selected = found ?? (hasDraft && selectedRow.current?.id === selectedId ? selectedRow.current : undefined);
   useEffect(() => {
-    if (selectedId !== undefined && !items.some((item) => item.id === selectedId) && loaded) setSelectedId(undefined);
-  }, [items, selectedId, loaded]);
+    if (selectedId !== undefined && !items.some((item) => item.id === selectedId) && loaded && !hasDraft) setSelectedId(undefined);
+  }, [items, selectedId, loaded, hasDraft]);
   // Another card replaces the peek; a card that resolves while the peek is open leaves it in place.
   useEffect(() => {
     if (selectedId !== undefined) setPeekSession(undefined);
@@ -120,16 +125,19 @@ export function InboxPane({ instanceId, config }: PaneProps<{ viewId?: string; f
   );
   useEffect(() => registerInboxPane(instanceId, { has: (itemId) => held.current.some((item) => item.id === itemId) }), [instanceId]);
   const request = useOpenRequest(instanceId);
-  const [wanted, setWanted] = useState<{ readonly itemId: string; readonly tried: readonly string[]; readonly origin: string } | undefined>(undefined);
+  const [wanted, setWanted] = useState<{ readonly itemId: string; readonly tried: readonly string[]; readonly origin: string; readonly moveKeyboard: boolean } | undefined>(undefined);
   useEffect(() => {
     if (request === undefined) return;
-    setWanted({ itemId: request.itemId, tried: [view.id], origin: view.id });
+    setWanted({ itemId: request.itemId, tried: [view.id], origin: view.id, moveKeyboard: list.current?.contains(document.activeElement) ?? false });
     completeOpenRequest(request);
   }, [request, view.id]);
   useEffect(() => {
     if (wanted === undefined || !loaded || !settled) return;
     if (items.some((item) => item.id === wanted.itemId)) {
       setSelectedId(wanted.itemId);
+      if (wanted.moveKeyboard && list.current !== null && (document.activeElement === document.body || list.current.contains(document.activeElement))) {
+        for (const row of list.current.querySelectorAll<HTMLElement>('[data-item-id]')) if (row.dataset['itemId'] === wanted.itemId) row.focus();
+      }
       setWanted(undefined);
       return;
     }
@@ -147,7 +155,12 @@ export function InboxPane({ instanceId, config }: PaneProps<{ viewId?: string; f
     if (items.length === 0) return;
     const at = items.findIndex((item) => item.id === selectedId);
     const next = items[Math.min(items.length - 1, Math.max(0, at + delta))];
-    if (next) setSelectedId(next.id);
+    if (next) {
+      setSelectedId(next.id);
+      list.current?.querySelectorAll<HTMLButtonElement>('[data-testid="inbox-row"]').forEach((row) => {
+        if (row.dataset['itemId'] === next.id) row.focus();
+      });
+    }
   };
   const onKeyDown = (event: KeyboardEvent): void => {
     const { target } = event;
@@ -219,6 +232,7 @@ export function InboxPane({ instanceId, config }: PaneProps<{ viewId?: string; f
                       data-kind={item.kind}
                       data-urgency={item.urgency}
                       aria-current={item.id === selectedId}
+                      tabIndex={item.id === (found?.id ?? items[0]?.id) ? 0 : -1}
                       onClick={() => setSelectedId(item.id)}
                     >
                       <span className="inbox-row-top">
@@ -242,7 +256,7 @@ export function InboxPane({ instanceId, config }: PaneProps<{ viewId?: string; f
       </div>
       <div className="inbox-detail-column" ref={detail}>
         {selected ? (
-          <ItemCard key={`${selected.id}:${summaryVersion}`} item={selected} canPeek={selected.sessionId !== undefined} peeking={peekSession !== undefined} onPeek={() => setPeekSession(selected.sessionId)} onLoading={setCardLoading} />
+          <ItemCard key={selected.id} summaryVersion={summaryVersion} item={selected} canPeek={selected.sessionId !== undefined} peeking={peekSession !== undefined} onPeek={() => setPeekSession(selected.sessionId)} onLoading={setCardLoading} />
         ) : loaded && items.length === 0 ? null : (
           <EmptyState icon={PANE_ICONS.inbox.icon} title="Select an item" help="Its message and actions show here." />
         )}

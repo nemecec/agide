@@ -100,3 +100,13 @@ it('keeps a title that is typed before the focus event of a click comes back', a
   expect(text.value, 'the filter text stays').toBe('blue');
   expect(titles(), 'only the matching row shows').toEqual(['Blue']);
 });
+
+it('opens a folder without revealing the surface', async () => {
+  const { onShowSurface } = await import('../layout/showSurface');
+  await view.unmount();
+  fake.respond('swarm_list', { swarms: [] }); fake.respond('agents_list', { agents: [] });
+  fake.respond('ui_list_tree', { nodes: [{ kind: 'folder', id: 'folder', title: 'Folder', parentId: null, order: 0 }] });
+  view = await render(createElement(TreeBlock, { instanceId: 'tree', config: {}, inputs: {} }));
+  const shown = vi.fn(); const stop = onShowSurface(shown);
+  try { await click('Folder'); expect(requested).toEqual(['folder']); expect(shown).not.toHaveBeenCalled(); } finally { stop(); }
+});
