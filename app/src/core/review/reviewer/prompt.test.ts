@@ -108,6 +108,36 @@ describe('review prompt builder', () => {
     expect(INLINE_DIFF_MAX_BYTES, 'the default limit is 150 KiB').toBe(150 * 1024);
   });
 
+  it('uses UTF-8 bytes for the inline limit and keeps a diff at the limit inline', () => {
+    const request = requestWith({}, [{ path: 'src/a.ts', hunks: ['+é'] }]);
+    const atLimit = buildReviewPrompt(request, { nonce: NONCE, inlineDiffMaxBytes: 3 });
+    expect(atLimit.diffInline).toBe(true);
+    expect(blockOf(atLimit.text, 'diff')).toContain('+é');
+    const overLimit = buildReviewPrompt(request, { nonce: NONCE, inlineDiffMaxBytes: 2 });
+    expect(overLimit.diffInline).toBe(false);
+    expect(overLimit.inputFiles[0]?.content).toContain('+é');
+  });
+
+  it('keeps each external diff with the file it describes', () => {
+    const request = requestWith({}, [
+      { path: 'src/a.ts', hunks: ['+FIRST_FILE'] },
+      { path: 'src/b.ts', hunks: ['+SECOND_FILE'] },
+    ]);
+    const prompt = buildReviewPrompt(request, { nonce: NONCE, inlineDiffMaxBytes: 0 });
+    expect(prompt.inputFiles[0]?.content).toContain('+FIRST_FILE');
+    expect(prompt.inputFiles[0]?.content).not.toContain('+SECOND_FILE');
+    expect(prompt.inputFiles[1]?.content).toContain('+SECOND_FILE');
+    expect(prompt.inputFiles[1]?.content).not.toContain('+FIRST_FILE');
+  });
+
+  it('bounds final agent text while preserving the start of its claim', () => {
+    const request = requestWith({ claim: { source: 'result', text: `CLAIM_START${'x'.repeat(8_000)}CLAIM_END` } });
+    const prompt = buildReviewPrompt(request, { nonce: NONCE });
+    expect(blockOf(prompt.text, 'claim')).toContain('CLAIM_START');
+    expect(prompt.text).not.toContain('CLAIM_END');
+    expect(blockOf(prompt.text, 'claim').length).toBeLessThan(8_100);
+  });
+
   it('marks a large file as not shown', () => {
     const request = requestWith();
     const file = { ...request.files[0]!, kind: 'large' as const };

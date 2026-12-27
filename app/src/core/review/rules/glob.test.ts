@@ -3,6 +3,10 @@ import { compileGlob, firstMatch, matchesGlob } from './glob';
 
 describe('policy globs', () => {
   it.each([
+    ['a basename matches below a directory containing a newline', 'package.json', 'odd\nfolder/package.json', true],
+    ['a globstar crosses a directory containing a newline', 'src/**/a.ts', 'src/odd\nfolder/a.ts', true],
+    ['a trailing globstar includes a newline in a filename', 'docs/**', 'docs/a\nb.md', true],
+    ['an exact filename excludes a trailing newline', '/package.json', 'package.json\n', false],
     ['a name without a slash matches at any depth', 'package.json', 'package.json', true],
     ['a name without a slash matches inside a directory', 'package.json', 'apps/web/package.json', true],
     ['a name without a slash does not match a longer name', 'package.json', 'apps/web/package.json.bak', false],

@@ -50,7 +50,7 @@ export function compileGlob(pattern: string, caseInsensitive = false): RegExp {
     anchored = true;
   }
   const prefix = !anchored && !body.includes('/') ? '(?:.*/)?' : '';
-  const compiled = new RegExp(`^${prefix}${translate(body)}$`, caseInsensitive ? 'i' : '');
+  const compiled = new RegExp(`^${prefix}${translate(body)}$`, caseInsensitive ? 'is' : 's');
   cache.set(key, compiled);
   return compiled;
 }

@@ -10338,6 +10338,21 @@ mutations.push(
   {"name": "browser-ext: the query of a text that is no URL reaches an agent", "file": "src/core/browser/redaction.ts", "from": "return raw.replace(/[?#].*$/s, '')", "to": "return raw", "tests": ["src/core/browser/redaction.test.ts"]},
   {"name": "browser-ext: an encoded path with an at sign loses its host", "file": "src/core/browser/redaction.ts", "from": "(?!%2f|%3f|%23|%26)", "to": "", "tests": ["src/core/browser/redaction.test.ts"]},
   {"name": "browser-ext: encoded credentials inside a query reach an agent", "file": "src/core/browser/redaction.ts", "from": "((?::|%3a)(?:\\/|%2f){2})", "to": "(:\\/\\/)", "tests": ["src/core/browser/redaction.test.ts"]},
+  {"name": "reviewer-hunt: globstar misses line breaks", "file": "src/core/review/rules/glob.ts", "from": "caseInsensitive ? 'is' : 's'", "to": "caseInsensitive ? 'i' : ''", "tests": ["src/core/review/rules/glob.test.ts"]},
+  {"name": "reviewer-hunt: basename pattern only matches the root", "file": "src/core/review/rules/glob.ts", "from": "!anchored && !body.includes('/')", "to": "false", "tests": ["src/core/review/rules/glob.test.ts"]},
+  {"name": "reviewer-hunt: root pattern matches nested paths", "file": "src/core/review/rules/glob.ts", "from": "!anchored && !body.includes('/')", "to": "!body.includes('/')", "tests": ["src/core/review/rules/glob.test.ts"]},
+  {"name": "reviewer-hunt: single star crosses directories", "file": "src/core/review/rules/glob.ts", "from": "out += '[^/]*';", "to": "out += '.*';", "tests": ["src/core/review/rules/glob.test.ts"]},
+  {"name": "reviewer-hunt: question mark crosses directories", "file": "src/core/review/rules/glob.ts", "from": "out += '[^/]';", "to": "out += '.';", "tests": ["src/core/review/rules/glob.test.ts"]},
+  {"name": "reviewer-hunt: globstar requires an intermediate directory", "file": "src/core/review/rules/glob.ts", "from": "out += '(?:.*/)?';", "to": "out += '.*/';", "tests": ["src/core/review/rules/glob.test.ts"]},
+  {"name": "reviewer-hunt: trailing globstar stops at a directory", "file": "src/core/review/rules/glob.ts", "from": "out += '.*';", "to": "out += '[^/]*';", "tests": ["src/core/review/rules/glob.test.ts"]},
+  {"name": "reviewer-hunt: brace alternatives become literal commas", "file": "src/core/review/rules/glob.ts", "from": "out += '|';", "to": "out += ',';", "tests": ["src/core/review/rules/glob.test.ts"]},
+  {"name": "reviewer-hunt: leading dot slash becomes part of the match", "file": "src/core/review/rules/glob.ts", "from": "pattern.replace(/^\\.\\//, '')", "to": "pattern", "tests": ["src/core/review/rules/glob.test.ts"]},
+  {"name": "reviewer-hunt: case insensitive glob shares the sensitive cache", "file": "src/core/review/rules/glob.ts", "from": "`${caseInsensitive ? 'i' : 's'}:${pattern}`", "to": "pattern", "tests": ["src/core/review/rules/glob.test.ts"]},
+  {"name": "reviewer-hunt: first matching glob is replaced by the last", "file": "src/core/review/rules/glob.ts", "from": "globs.find((glob)", "to": "[...globs].reverse().find((glob)", "tests": ["src/core/review/rules/glob.test.ts"]},
+  {"name": "reviewer-hunt: inline diff counts characters as bytes", "file": "src/core/review/reviewer/prompt.ts", "from": "Buffer.byteLength(text, 'utf8')", "to": "text.length", "tests": ["src/core/review/reviewer/prompt.test.ts"]},
+  {"name": "reviewer-hunt: inline diff excludes the byte limit", "file": "src/core/review/reviewer/prompt.ts", "from": "hunkBytes <= limit", "to": "hunkBytes < limit", "tests": ["src/core/review/reviewer/prompt.test.ts"]},
+  {"name": "reviewer-hunt: input file receives hunks from other files", "file": "src/core/review/reviewer/prompt.ts", "from": "hunks.filter((hunk) => hunk.fileIdx === file.idx)", "to": "hunks", "tests": ["src/core/review/reviewer/prompt.test.ts"]},
+  {"name": "reviewer-hunt: final claim has no text limit", "file": "src/core/review/reviewer/prompt.ts", "from": "claim.text.slice(0, CLAIM_TEXT_MAX_CHARS)", "to": "claim.text", "tests": ["src/core/review/reviewer/prompt.test.ts"]},
 );
 
 const filter = process.argv[2];

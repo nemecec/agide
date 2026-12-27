@@ -518,3 +518,11 @@ describe('hard floors', () => {
 function computeRungOf(reasons: ReturnType<typeof assess>): string {
   return computeRung(reasons.map((reason) => ({ ...reason, changesetId: 'cs_aaaaaaaaaaaaaaaa', createdAt: '2026-11-21T10:00:00.000Z' }))).rung;
 }
+
+
+describe('policy paths containing line breaks', () => {
+  it('keeps a sensitive path covered through a directory with a newline', () => {
+    const reasons = assess({ files: [{ path: 'private/odd\nfolder/data.ts', add: ['value'] }], policy: { paths: { sensitive: ['private/**'] } } });
+    expect(reasonOf(reasons, 'path.sensitive')).toMatchObject({ evidence: { glob: 'private/**' } });
+  });
+});
