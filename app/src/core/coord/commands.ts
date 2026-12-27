@@ -178,6 +178,7 @@ export const MESSAGE_COMMANDS = {
     input: messageSendInput,
     ui: false,
     mcp: true,
+    toolSets: ['default', 'worker', 'assistant'],
   },
   message_read: {
     title: 'Read your messages',

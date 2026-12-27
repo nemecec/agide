@@ -1,3 +1,5 @@
+import { refreshAssistant } from '../assistant/assistantStore';
+import { DEFAULT_ASSISTANT_SETTINGS } from '../../../core/assistant/types';
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -429,6 +431,40 @@ describe('the Messages tab', () => {
     await press(disclosure);
     expect(rows[1]?.querySelector('[data-testid="coord-message-body"]')?.textContent, 'the body escaped').toBe('<script>alert(1)</script>\n\\u{001B}[31mred\\u{001B}[0m and \\u{202E}evil');
     expect(document.querySelector('script'), 'no element from the body').toBeNull();
+  });
+
+  it.each(['current', 'unretired'])('only takes a stored trust in a known %s assistant leaf back, and offers none', async (kind) => {
+    await mount({ ...busyWorld(), messages: [message()], settings: { trustedSenders: ['leaf-1', 'leaf-2'] } });
+    installed.api.respond('assistant_state', { offered: true, state: { enabled: true, settings: DEFAULT_ASSISTANT_SETTINGS, ...(kind === 'current' ? { leafId: 'leaf-1', sessionId: 's1' } : {}) }, status: 'ready', unreadable: false, unretired: kind === 'unretired' ? ['leaf-1'] : [] });
+    await openTab('coord-tab-messages');
+    await act(async () => refreshAssistant());
+    expect(byId('coord-message-trusted'), 'a stored trust gives the assistant no trusted chip').toBeNull();
+    byId('coord-message-menu')?.focus(); await key('ArrowDown');
+    expect(menuItems().map(item => item.textContent), 'the stored trust can be taken back').toEqual(['Mute this sender', 'Stop trusting this sender']);
+    await press(menuItems().find((item) => item.textContent === 'Stop trusting this sender'));
+    expect(installed.coord.callsOf('coord_settings_set'), 'the list goes without the leaf of the assistant').toEqual([{ trustedSenders: ['leaf-2'] }]);
+    byId('coord-message-menu')?.focus(); await key('ArrowDown');
+    await vi.waitFor(() => expect(menuItems().map(item => item.textContent), 'without a stored trust the menu only offers the mute').toEqual(['Mute this sender']));
+  });
+
+  it.each([['no message', []], ['messages of other senders', [message()]]])('takes the mute of the assistant back over a list with %s', async (_list, messages) => {
+    await mount({ ...busyWorld(), messages, assistants: ['former', 'present'], muted: ['s2', 'former'] });
+    installed.api.respond('assistant_state', { offered: true, state: { enabled: false, settings: DEFAULT_ASSISTANT_SETTINGS }, status: 'off', unreadable: false, unretired: [] });
+    await openTab('coord-tab-messages');
+    await act(async () => refreshAssistant());
+    expect(textOf('coord-assistant-muted'), 'the notice while the assistant is removed').toContain('The assistant is muted. Its messages reach no session.');
+    expect(textOf('coord-assistant-allow'), 'the words of the button').toBe('Allow messages');
+    await press(byId('coord-assistant-allow'));
+    expect(installed.coord.callsOf('message_mute_sender'), 'the mute of the assistant ends').toEqual([{ sessionId: 'former', muted: false }]);
+    await vi.waitFor(() => expect(byId('coord-assistant-muted'), 'the notice goes').toBeNull());
+    expect([...installed.coord.state.muted], 'the other sender stays muted').toEqual(['s2']);
+  });
+
+  it('shows no notice of the assistant while only other senders are muted', async () => {
+    await mount({ ...busyWorld(), messages: [message()], muted: ['s1'] });
+    await openTab('coord-tab-messages');
+    expect(byId('coord-message-muted'), 'the muted sender').not.toBeNull();
+    expect(byId('coord-assistant-muted'), 'no notice without a muted assistant').toBeNull();
   });
 
   it('mutes a sender and marks one as trusted through its menu', async () => {

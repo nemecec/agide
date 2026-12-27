@@ -10,7 +10,7 @@ import { DefaultPolicyBuilder } from '../permissions/policyBuilder';
 function rig(id = 'assistant', transport = 'http') {
   const writeSessionFile = vi.fn(async (name: string) => `/session/${name}`);
   const context = { session: { id, launchPath: 'pty' }, permissionMode: 'default', hookTransport: transport, hookDir: '/hooks', provider: { id: 'local', capabilities: { filesystem: 'host-user', network: 'none', login: 'host-keychain', hookTransports: ['http'], transcripts: 'host-files' } }, writeSessionFile } as unknown as LaunchContext;
-  const deps = { launchClass: () => 'approve' as import('../permissions/types').OutwardMode, isAssistantSession: (id: string) => id !== 'other', current: () => 'assistant', model: () => 'sonnet' as const, toolIds: () => ['assistant_tree'], handover: () => 'trusted handover', requireGrant: vi.fn(), refused: vi.fn() };
+  const deps = { launchClass: () => 'approve' as import('../permissions/types').OutwardMode, isAssistantSession: (id: string) => id !== 'other', current: () => 'assistant', model: () => 'sonnet' as const, toolIds: () => ['assistant_tree', 'message_send'], handover: () => 'trusted handover', requireGrant: vi.fn(), refused: vi.fn() };
   return { context, deps, writeSessionFile, contributor: new AssistantLaunchContributor(deps) };
 }
 it('contributes nothing for another session', async () => { const r = rig('other'); expect(await r.contributor.contribute(r.context), 'empty contribution').toEqual({}); expect(r.writeSessionFile, 'no file').not.toHaveBeenCalled(); expect(r.deps.requireGrant, 'no grant lookup').not.toHaveBeenCalled(); });
@@ -30,8 +30,10 @@ it('merges with permission and message contributors while denying every external
   const r = rig(); const permission = new PermissionLaunchContributor({ settings: () => defaultPermissionSettings({ isDefaultProfile: false }), table: ACTION_CLASSES, builder: new DefaultPolicyBuilder(), inspectorCommand: () => 'inspect' });
   const merged = mergeContributions([{ id: permission.id, contribution: await permission.contribute(r.context) }, { id: 'coord-messages', contribution: new MessageLaunchContributor().contribute(r.context) }, { id: 'assistant', contribution: await r.contributor.contribute(r.context) }]);
   const expected = 'Agent Bash CronCreate CronDelete CronList Edit EnterWorktree ExitWorktree Glob Grep ListAgents ListMcpResourcesTool LSP McpTaskCheck Monitor NotebookEdit PublishPlugin PushNotification Read ReadMcpResourceDirTool ReadMcpResourceTool RemoteTrigger ReportFindings SavePlugin ScheduleWakeup SendMessage ShareOnboardingGuide Skill Task TaskStop ToolSearch WebFetch WebSearch Workflow Write MultiEdit TodoWrite mcp__claude_ai_* mcp__agide-browser'.split(' ');
-  expect(ASSISTANT_DENY_RULES, 'complete deny list').toEqual([...expected, ...MESSAGE_ALLOW_RULES, ...LABEL_ALLOW_RULES]);
+  expect(ASSISTANT_DENY_RULES, 'complete deny list').toEqual([...expected, ...MESSAGE_ALLOW_RULES.filter(rule => rule !== 'mcp__app__message_send'), ...LABEL_ALLOW_RULES]);
   for (const rule of ASSISTANT_DENY_RULES) expect(merged.settings.permissions?.deny, rule).toContain(rule);
+  expect(merged.settings.permissions?.allow, 'send allowed').toContain('mcp__app__message_send');
+  expect(merged.settings.permissions?.deny, 'send is not denied').not.toContain('mcp__app__message_send');
   expect(merged.settings['crossSessionInbound'], 'channel closed').toBe('refuse');
   expect(merged.settings['disableAllHooks'], 'app hooks retained').toBeUndefined();
   expect(assistantContribution({ model: 'haiku', systemPromptPath: '/file', allowRules: [] }).settings?.permissions?.allow, 'passed allow rules').toEqual([]);

@@ -1,3 +1,4 @@
+import { messageRelation } from './rules';
 import { randomUUID } from 'node:crypto';
 import type { Caller } from '../commands/types';
 import type { Unsubscribe } from '../events/EventBus';
@@ -121,6 +122,7 @@ export class InMemoryMessageService implements MessageService {
     const recipient = this.deps.facts.session(recipientId);
     if (recipient === undefined) throw new CoordError('not_found', 'the recipient is gone');
     if (this.deps.facts.isAssistant(recipientId)) throw new CoordError('refused', 'that session takes no messages');
+    if (this.deps.facts.isAssistant(senderId) && messageRelation(this.deps.facts, senderId, '', recipientId, this.scopeRule().reach) === undefined) throw new CoordError('refused', 'that session takes no messages');
     this.prune();
     const stored = this.messages.find((record) => record.messageId === message.messageId);
     if (stored !== undefined && stored.fromSessionId !== senderId) throw new CoordError('refused', 'that message belongs to another sender');
@@ -164,7 +166,7 @@ export class InMemoryMessageService implements MessageService {
     const trusted = new Set(this.deps.settings().trustedSenders);
     return taken.map((record) => {
       const leafId = this.deps.facts.session(record.fromSessionId)?.leafId;
-      return { ...record, trusted: leafId !== undefined && trusted.has(leafId) };
+      return { ...record, trusted: !this.deps.facts.isAssistant(record.fromSessionId) && leafId !== undefined && trusted.has(leafId) };
     });
   }
 
@@ -181,15 +183,36 @@ export class InMemoryMessageService implements MessageService {
 
   mute(sessionId: SessionId, muted: boolean): void {
     if (muted) this.muted.add(sessionId);
-    else this.muted.delete(sessionId);
+    else if (this.deps.facts.isAssistant(sessionId)) {
+      for (const id of this.muted) if (this.deps.facts.isAssistant(id)) this.muted.delete(id);
+    } else this.muted.delete(sessionId);
   }
 
   mutedSenders(): readonly SessionId[] {
-    return [...this.muted];
+    const ids = new Set(this.muted);
+    if (this.mutedAssistant() !== undefined) {
+      for (const id of [...this.knownSessions(), ...this.messages.map(message => message.fromSessionId)]) {
+        if (this.deps.facts.isAssistant(id)) ids.add(id);
+      }
+    }
+    return [...ids];
+  }
+
+  mutedAssistant(): SessionId | undefined {
+    return [...this.muted].find(id => this.deps.facts.isAssistant(id));
+  }
+
+  /** None while the facts cannot be read, so that the user's list answers all the same. */
+  private knownSessions(): readonly SessionId[] {
+    try {
+      return this.deps.facts.sessions();
+    } catch {
+      return [];
+    }
   }
 
   sessionRemoved(sessionId: SessionId): void {
-    this.muted.delete(sessionId);
+    if (!this.deps.facts.isAssistant(sessionId)) this.muted.delete(sessionId);
     for (const deliveries of this.deliveries.values()) deliveries.delete(sessionId);
     this.cancelNotice(sessionId);
     this.notices.delete(sessionId);
@@ -216,7 +239,7 @@ export class InMemoryMessageService implements MessageService {
   private senderOf(sessionId: SessionId): MessageSessionFacts {
     if (this.disposed) throw new CoordError('refused', 'the app is stopping');
     if (!this.deps.settings().messages.enabled) throw new CoordError('refused', 'messages between sessions are off in this profile');
-    if (this.muted.has(sessionId)) throw new CoordError('refused', 'the user muted your messages');
+    if (this.muted.has(sessionId) || (this.deps.facts.isAssistant(sessionId) && [...this.muted].some(id => this.deps.facts.isAssistant(id)))) throw new CoordError('refused', 'the user muted your messages');
     const sender = this.deps.facts.session(sessionId);
     if (sender === undefined) throw new CoordError('not_found', 'your session is not known');
     return sender;
@@ -235,7 +258,7 @@ export class InMemoryMessageService implements MessageService {
       messageId,
       seq: this.seq,
       fromSessionId: senderId,
-      fromTitle: cutToCodePoints(cleanLine(sender.title) || senderId, MESSAGE_SUBJECT_MAX),
+      fromTitle: this.deps.facts.isAssistant(senderId) ? 'Assistant' : cutToCodePoints(cleanLine(sender.title) || senderId, MESSAGE_SUBJECT_MAX),
       to,
       subject,
       body: cutToCodePoints(cleanText(body), MESSAGE_BODY_MAX),

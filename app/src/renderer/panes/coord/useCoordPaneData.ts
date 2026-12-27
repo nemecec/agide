@@ -4,7 +4,7 @@ import { LEASE_LOG_DAYS, type Lease, type MessageRecord } from '../../../core/co
 import { SURFACE_CLAUDE_SESSION } from '../../../core/surfaces/types';
 import { api } from '../../api';
 import { useTreeNodes } from '../useTreeNodes';
-import { coordCall, failureText, onCoordSettingsSaved, readLeases, readMessages, readMuted, readSettings } from './coordCommands';
+import { coordCall, failureText, onCoordSettingsSaved, readLeases, readMessages, readMuted, readMutedAssistant, readSettings } from './coordCommands';
 
 const HISTORY_LIMIT = 200;
 const MESSAGE_LIMIT = 200;
@@ -18,6 +18,8 @@ export interface CoordPaneData {
   readonly history: readonly Lease[];
   readonly messages: readonly MessageRecord[];
   readonly muted: readonly string[];
+  /** A muted session of the assistant, present or former; undefined while the assistant is not muted. */
+  readonly mutedAssistant: string | undefined;
   readonly settings: CoordSettings | undefined;
   /** Why the history, the messages or the settings could not be read, by part. */
   readonly errors: { readonly history?: string; readonly messages?: string; readonly settings?: string };
@@ -38,6 +40,7 @@ export function useCoordPaneData(): CoordPaneData {
   const [history, setHistory] = useState<readonly Lease[]>([]);
   const [messages, setMessages] = useState<readonly MessageRecord[]>([]);
   const [muted, setMuted] = useState<readonly string[]>([]);
+  const [mutedAssistant, setMutedAssistant] = useState<string | undefined>(undefined);
   const [settings, setSettings] = useState<CoordSettings | undefined>(undefined);
   const [errors, setErrors] = useState<CoordPaneData['errors']>({});
   const live = useRef(true);
@@ -70,6 +73,7 @@ export function useCoordPaneData(): CoordPaneData {
     if (outcome.ok) {
       setMessages(readMessages(outcome.value));
       setMuted(readMuted(outcome.value));
+      setMutedAssistant(readMutedAssistant(outcome.value));
     }
     noteError('messages', outcome.ok ? undefined : failureText(outcome));
   }, [noteError]);
@@ -106,5 +110,5 @@ export function useCoordPaneData(): CoordPaneData {
     return map;
   }, [nodes]);
 
-  return { history, messages, muted, settings, errors, sessions, reloadHistory, reloadMessages, reloadSettings };
+  return { history, messages, muted, mutedAssistant, settings, errors, sessions, reloadHistory, reloadMessages, reloadSettings };
 }

@@ -462,9 +462,16 @@ export interface MessageService {
   read(caller: Caller & { kind: 'mcp' }, input: { readonly limit: number; readonly waitSeconds: number }, signal?: AbortSignal): Promise<readonly MessageView[]>;
   /** UI: the messages in `seq` order, the newest `limit` of those that match. */
   list(query: { readonly sessionId?: SessionId; readonly since?: string; readonly limit: number }): readonly MessageRecord[];
+  /** A mute of an assistant session holds for every assistant session, later ones too, until the user takes back the mute of any of them. */
   mute(sessionId: SessionId, muted: boolean): void;
-  /** UI: the senders the user muted, in the order they were muted. */
+  /**
+   * UI: the senders the user muted, in the order they were muted. While an assistant session is among them, the other assistant
+   * sessions that the facts and the stored messages name follow. When the sessions cannot be read, the list holds the stored mutes
+   * and the senders of the stored messages.
+   */
   mutedSenders(): readonly SessionId[];
+  /** UI: a muted assistant session, which takes back the mute of all of them; it answers after that session is gone too. */
+  mutedAssistant(): SessionId | undefined;
   sessionRemoved(sessionId: SessionId): void;
   /** `coord.message_sent` for each send; no text. */
   subscribe(listener: (event: CoordEvent) => void): Unsubscribe;
@@ -493,6 +500,8 @@ export interface MessageSessionFacts {
   readonly parentSessionId?: SessionId;
   /** Set when the session is an agent of a swarm. */
   readonly swarm?: { readonly swarmId: string; readonly agent: string; readonly role: 'worker' | 'reviewer' | 'mechanical' };
+  /** Set when a swarm could not be read and no other swarm holds the session: it may be an agent of the unread one. */
+  readonly swarmUnread?: true;
 }
 
 export interface SwarmFacts {

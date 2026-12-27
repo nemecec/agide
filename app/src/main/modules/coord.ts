@@ -144,6 +144,7 @@ export function init(ctx: ModuleContext, deps: CoordDeps, io: CoordIo = systemIo
     },
   };
   const leafExists = (leafId: string): boolean => deps.tree.get(leafId)?.kind === 'leaf';
+  const isAssistantLeaf = (leafId: string): boolean => deps.registry.isAssistantLeaf(leafId) || deps.registry.sessions().some(row => row.leafId === leafId);
   migrateCoord(ctx.db);
   const resources = new SqliteResourceStore(ctx.db, { homeDir: io.homeDir, now: () => io.clock.now(), isFolder: (id) => deps.tree.get(id)?.kind === 'folder' });
   const log = new SqliteLeaseLog(ctx.db, () => io.clock.now());
@@ -177,7 +178,7 @@ export function init(ctx: ModuleContext, deps: CoordDeps, io: CoordIo = systemIo
         messages,
         facts,
         // The same write and announcement as `coord_settings_set`.
-        allowStartedTasks: () => void writeCoordSettings({ profileSettings, leafExists, emit }, { swarmMayMessageStartedTasks: 'allow' }),
+        allowStartedTasks: () => void writeCoordSettings({ profileSettings, leafExists, isAssistantLeaf, emit }, { swarmMayMessageStartedTasks: 'allow' }),
       }),
     ),
     registerLockdirCommands(ctx.commands, lockdir),
@@ -218,7 +219,7 @@ export function init(ctx: ModuleContext, deps: CoordDeps, io: CoordIo = systemIo
   const alerts = new CoordAlerts({ inbox: deps.inbox, clock: io.clock, settings, resources, measurer, leases });
   const unregister = registerCoordCommands(
     ctx.commands,
-    createLeaseHandlers({ leases, resources, settings, profileSettings, leafExists, homeDir: io.homeDir, emit }),
+    createLeaseHandlers({ leases, resources, settings, profileSettings, leafExists, isAssistantLeaf, homeDir: io.homeDir, emit }),
     createMessageHandlers({ messages, settings, access: deps.access, leafOf: (sessionId) => facts.session(sessionId)?.leafId }),
   );
   const sweep = new CoordSweep({ clock: io.clock, settings, measurer, alerts, leases });

@@ -9,7 +9,8 @@ export const ASSISTANT_DENY_RULES: readonly string[] = [
   'ShareOnboardingGuide', 'Skill', 'Task', 'TaskStop', 'ToolSearch', 'WebFetch', 'WebSearch', 'Workflow', 'Write',
   'MultiEdit', 'TodoWrite',
   'mcp__claude_ai_*', 'mcp__agide-browser',
-  'mcp__app__message_send', 'mcp__app__message_read', 'mcp__app__message_peers', 'mcp__app__session_label_add',
+  // Only message_send joins the assistant tools.
+  'mcp__app__message_read', 'mcp__app__message_peers', 'mcp__app__session_label_add',
 ];
 export function assistantAllowRules(toolIds: readonly string[], launchClass: OutwardMode): readonly string[] {
   return toolIds.filter((id) => id !== 'assistant_launch' || launchClass === 'allow' || launchClass === 'notify').map((id) => `mcp__app__${id}`);

@@ -18,7 +18,8 @@ import type { PaneResourceView, QueueEntryView } from '../coordModel';
  *   `not_found`, one that does not wait `refused`;
  * - the user's hold is granted on a free resource, queued behind a holder, and refused with `too_large`, `held` or `limit` as the
  *   lease service refuses it;
- * - a mute answers `{ sessionId, muted }`;
+ * - a mute answers `{ sessionId, muted }`; the mute of a session of the assistant (`assistants`) holds for all of them, and the
+ *   messages come with `mutedAssistant` while it holds;
  * - pausing answers the definition, a removal `{ removed }`, a reorder `{ resources }` and takes some of the ids, the rest after
  *   them in their order;
  * - a definition of an existing id is `invalid_input`, the id of a built-in restores the built-in, and a change of a built-in keeps
@@ -36,6 +37,8 @@ export interface FakeCoordInitial {
   readonly titles?: Readonly<Record<string, string>>;
   readonly messages?: readonly MessageRecord[];
   readonly muted?: readonly string[];
+  /** The sessions of the assistant, present and former. */
+  readonly assistants?: readonly string[];
   readonly settings?: CoordSettingsInput;
   /** The time the fake reads as now. */
   readonly now?: () => Date;
@@ -135,6 +138,7 @@ export function createFakeCoord(initial: FakeCoordInitial = {}): FakeCoord {
   const calls: FakeCoord['calls'] = [];
   const failures = new Map<string, { code: CommandErrorCode; message: string }>();
 
+  const isAssistant = (sessionId: string): boolean => initial.assistants?.includes(sessionId) === true;
   const live = (lease: Lease): boolean => lease.state !== 'ended';
   const onResource = (lease: Lease, id: string): boolean => lease.parts.some((part) => part.resourceId === id);
   const queued = (id: string): Lease[] => state.leases.filter((lease) => lease.state === 'queued' && onResource(lease, id)).sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
@@ -340,10 +344,14 @@ export function createFakeCoord(initial: FakeCoordInitial = {}): FakeCoord {
     },
     coord_lease_log: (input: { limit?: number }) =>
       ok({ leases: state.leases.filter((lease) => lease.state === 'ended').sort((a, b) => (b.endedAt ?? '').localeCompare(a.endedAt ?? '')).slice(0, input.limit ?? 100) }),
-    message_list: (input: { limit?: number }) => ok({ messages: [...state.messages].sort((a, b) => a.seq - b.seq).slice(-(input.limit ?? 100)), muted: [...state.muted] }),
+    message_list: (input: { limit?: number }) => {
+      const mutedAssistant = [...state.muted].find(isAssistant);
+      const muted = mutedAssistant === undefined ? state.muted : new Set([...state.muted, ...(initial.assistants ?? [])]);
+      return ok({ messages: [...state.messages].sort((a, b) => a.seq - b.seq).slice(-(input.limit ?? 100)), muted: [...muted], ...(mutedAssistant === undefined ? {} : { mutedAssistant }) });
+    },
     message_mute_sender: (input: { sessionId: string; muted: boolean }) => {
       if (input.muted) state.muted.add(input.sessionId);
-      else state.muted.delete(input.sessionId);
+      else for (const id of isAssistant(input.sessionId) ? [...state.muted].filter(isAssistant) : [input.sessionId]) state.muted.delete(id);
       return ok({ sessionId: input.sessionId, muted: input.muted });
     },
     coord_settings: () => ok({ settings: resolveCoordSettings(state.settings) }),

@@ -1,6 +1,6 @@
 import { CoordError, type MessageFacts, type MessageSessionFacts, type SwarmFacts } from '../../core/coord/index';
 import type { SessionInfo, SessionService } from '../../core/session/index';
-import type { SwarmService, SwarmStatus } from '../../core/swarm/index';
+import { SwarmError, type SwarmService, type SwarmStatus } from '../../core/swarm/index';
 import type { TasksService } from '../../core/tasks/index';
 import { SURFACE_CLAUDE_SESSION } from '../../core/surfaces/types';
 import type { TreeService } from '../../core/tree/index';
@@ -20,6 +20,8 @@ interface Snapshot {
   readonly leaves: ReadonlyMap<string, string>;
   readonly swarms: ReadonlyMap<string, SwarmFacts>;
   readonly members: ReadonlyMap<string, Membership>;
+  /** A listed swarm whose status could not be read, so its agents are unknown. */
+  readonly swarmUnread: boolean;
 }
 
 /**
@@ -35,7 +37,8 @@ interface Snapshot {
  * a microtask drops it. Calls made before that microtask runs share the snapshot; a call from a later task reads fresh. A
  * session's existence, title and status come from the session service on every call, so a session closed while a snapshot is
  * held answers as unknown; its leaf and its swarm come from the snapshot, and the task start that names its parent is one
- * indexed read per call. A known and an unknown session cost the same. A failed read of a service answers `refused`.
+ * indexed read per call. A known and an unknown session cost the same. A failed read of a service answers `refused`. A listed
+ * swarm whose status cannot be read is left out, and every session without a known swarm says so (`swarmUnread`).
  */
 export function messageFactsOf(deps: {
   readonly sessions: SessionService;
@@ -64,7 +67,7 @@ export function messageFactsOf(deps: {
   };
   return {
     session: (sessionId): MessageSessionFacts | undefined => {
-      const { leaves, members } = snapshot();
+      const { leaves, members, swarmUnread } = snapshot();
       const member = members.get(sessionId);
       // Read before the existence check, so an unknown session costs what a known one does.
       const parent = member === undefined ? startedBy(sessionId) : member.swarm.callerSessionId;
@@ -76,6 +79,7 @@ export function messageFactsOf(deps: {
         status: session.status,
         ...(leafId === undefined ? {} : { leafId }),
         ...(parent === undefined ? {} : { parentSessionId: parent }),
+        ...(member === undefined && swarmUnread ? { swarmUnread: true as const } : {}),
         ...(member === undefined ? {} : { swarm: { swarmId: member.swarm.swarmId, agent: member.agent.name, role: member.agent.role } }),
       };
     },
@@ -104,9 +108,14 @@ function read(deps: Services): Snapshot {
   }
   const swarms = new Map<string, SwarmFacts>();
   const members = new Map<string, Membership>();
+  let swarmUnread = false;
   for (const summary of deps.swarm.manager.list({ limit: Number.MAX_SAFE_INTEGER }, UI)) {
     const status = statusOf(deps.swarm, summary.id);
-    if (status === undefined) continue;
+    if (status === 'gone') continue;
+    if (status === 'unread') {
+      swarmUnread = true;
+      continue;
+    }
     const facts: SwarmFacts = {
       swarmId: status.id,
       ...(status.callerSessionId === undefined ? {} : { callerSessionId: status.callerSessionId }),
@@ -116,13 +125,13 @@ function read(deps: Services): Snapshot {
     swarms.set(status.id, facts);
     for (const agent of status.agents) if (agent.sessionId !== undefined && !members.has(agent.sessionId)) members.set(agent.sessionId, { swarm: facts, agent });
   }
-  return { sessions, leaves, swarms, members };
+  return { sessions, leaves, swarms, members, swarmUnread };
 }
 
-function statusOf(swarm: SwarmService, swarmId: string): SwarmStatus | undefined {
+function statusOf(swarm: SwarmService, swarmId: string): SwarmStatus | 'gone' | 'unread' {
   try {
     return swarm.manager.status(swarmId, UI);
-  } catch {
-    return undefined;
+  } catch (error) {
+    return error instanceof SwarmError && error.code === 'not_found' ? 'gone' : 'unread';
   }
 }

@@ -22,6 +22,12 @@ export function readMuted(value: unknown): string[] {
   return Array.isArray(muted) ? muted.filter((entry): entry is string => typeof entry === 'string') : [];
 }
 
+/** The muted session of the assistant that the answer of `message_list` names, or undefined while the assistant is not muted. */
+export function readMutedAssistant(value: unknown): string | undefined {
+  const id = typeof value === 'object' && value !== null ? (value as { mutedAssistant?: unknown }).mutedAssistant : undefined;
+  return typeof id === 'string' ? id : undefined;
+}
+
 /** The settings of the answer, or undefined when it holds none of their shape. */
 export function readSettings(value: unknown): CoordSettings | undefined {
   const settings = unwrap<Partial<CoordSettings>>(value, 'settings');

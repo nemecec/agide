@@ -7,7 +7,7 @@ import { OWN_FOLDER_COMMANDS } from '../../core/assistant/commands';
 import { inputJsonSchema, type Command, type ToolSet } from '../../core/commands/index';
 import { systemTool } from '../../core/isolation/hostTools';
 import { toolName, toolsFrom } from '../../core/mcp/tools';
-import { NEUTRAL } from './foreignIdsFakes';
+import { ids, NEUTRAL } from './foreignIdsFakes';
 import { TOOLS, UNREACHED, type IdField, type IdKind, type Make } from './foreignIdsTable';
 import { ABOVE, FOREIGN, OWN, scratchSwarm, SHARED_RESOURCE, startWorld, type Side, type ToolAnswer, type World } from './foreignIdsWorld';
 
@@ -51,12 +51,14 @@ let foreign: Side;
 let make: Make;
 let worker: { session: string; folder: string };
 let assistantFolder: string;
+let assistant: string;
+let formerAssistant: string;
 /** The answers of the tools that list or search while the foreign folder is empty, and once it is full. */
 const empty = new Map<string, string>();
 const full = new Map<string, string>();
 
 const callers = {
-  assistant: () => ({ session: 'sweep-assistant', folder: assistantFolder, toolSet: 'assistant' }) as const,
+  assistant: () => ({ session: assistant, folder: assistantFolder, toolSet: 'assistant' }) as const,
   session: () => ({ session: own.session, folder: own.folder, toolSet: 'default' }) as const,
   reviewer: () => ({ session: 'a-reviewer', folder: own.folder, toolSet: 'reviewer' }) as const,
   worker: () => ({ ...worker, toolSet: 'worker' }) as const,
@@ -114,7 +116,10 @@ beforeAll(async () => {
   const foreignFolder = await world.folder(FOREIGN, above);
   own = await world.fill(OWN, ownFolder);
   assistantFolder = await world.folder({ prefix: NEUTRAL, word: 'Assistant' });
-  world.services.assistant.registry.begin('sweep-assistant', assistantFolder);
+  const assistantSession = async (): Promise<string> => (await world.session(assistantFolder, 'an assistant', join(world.dir, 'assistant-work'))).sessionId;
+  formerAssistant = await assistantSession();
+  assistant = await assistantSession();
+  for (const id of [formerAssistant, assistant]) world.services.assistant.registry.begin(id, assistantFolder);
 
   const agent = { kind: 'mcp', sessionId: own.session, folderId: own.folder } as const;
   const idFrom = async (id: string, input: object, key: string): Promise<string> => (await world.as<Record<string, string>>(agent, id, input))[key] as string;
@@ -280,6 +285,63 @@ describe('the assistant', () => {
       answers.add(`${answer.code} ${besides(answer.text, tool)}`);
     }
     expect([...answers], 'the one answer to all of them').toEqual([`no command ran ${NO_COMMAND}`]);
+  });
+});
+
+describe('a message of the assistant, which reaches the sessions of every folder', () => {
+  /** A swarm of the foreign folder with one agent, a reviewer. */
+  const reviewers = { swarm: '', session: '' };
+  let restore = (): void => undefined;
+
+  // An agent of the in-memory swarm runtime has no session, so the reviewer gets one of the app, with a leaf: only its role keeps the assistant away.
+  beforeAll(async () => {
+    ids.prefix = FOREIGN.prefix;
+    try {
+      const definition = { ...scratchSwarm(FOREIGN.word), agents: [{ name: 'checker', role: 'reviewer', prompt: `prompt of ${FOREIGN.word}`, workspace: 'scratch' }] };
+      const started = await world.startSwarm({ kind: 'mcp', sessionId: foreign.session, folderId: foreign.folder }, definition);
+      reviewers.swarm = started.swarmId;
+      reviewers.session = (await world.session(foreign.folder, `${FOREIGN.word} reviewer`, join(world.dir, `${FOREIGN.word}-work`))).sessionId;
+    } finally {
+      ids.prefix = NEUTRAL;
+    }
+    const { manager } = world.services.swarm;
+    const status = manager.status.bind(manager);
+    const spy = vi.spyOn(manager, 'status').mockImplementation((id, caller) => {
+      const found = status(id, caller);
+      return id === reviewers.swarm ? { ...found, agents: found.agents.map((agent) => ({ ...agent, sessionId: reviewers.session })) } : found;
+    });
+    restore = () => spy.mockRestore();
+  });
+
+  afterAll(() => restore());
+
+  it('is delivered to a session that it may reach', async () => {
+    const answer = await call('message_send', { to: { session: own.peer }, subject: 'hi', body: 'hello' }, 'assistant');
+    expect(answer.code, `the answer: ${answer.raw}`).toBe('ok');
+  });
+
+  it.each<[string, string, IdKind, () => string, string]>([
+    ['to.session', 'a reviewer', 'session', () => reviewers.session, 'out_of_scope'],
+    ['to.session', 'a former assistant session', 'session', () => formerAssistant, 'out_of_scope'],
+    ['to.swarm', 'a swarm of reviewers', 'swarm', () => reviewers.swarm, 'out_of_scope'],
+    ['to.replyTo', 'a message to another session', 'message', () => foreign.message, 'not_found'],
+  ])('is refused in %s for %s as for an id that nothing has, and is not stored', async (field, _what, kind, idOf, code) => {
+    const input = await TOOLS['message_send']!.input(own, make);
+    const state = world.stateOf(foreign);
+    const stored = world.services.coord.messages.list({ limit: 500 });
+    const sent = idOf();
+    const answer = await call('message_send', withField(input, field, sent), 'assistant');
+    expect(answer.code, `the answer: ${answer.raw}`).toBe(code);
+    expect(foreignNames(besides(answer.text, sent)), 'the text for the assistant').toEqual([]);
+    expect(foreignNames(besides(answer.raw, sent)), 'the result with the details of the error').toEqual([]);
+    expect(foreignNames(besides(answer.events, sent)), 'the events of the app').toEqual([]);
+
+    const nobody = String(unknownId(kind));
+    const other = await call('message_send', withField(input, field, nobody), 'assistant');
+    expect(other.code, `the answer to an unknown id: ${other.raw}`).toBe(code);
+    expect(steady(besides(answer.text, sent)), 'the same answer as for an unknown id').toBe(steady(besides(other.text, nobody)));
+    expect(world.services.coord.messages.list({ limit: 500 }), 'the stored messages').toEqual(stored);
+    expect(world.stateOf(foreign), 'the other folder').toEqual(state);
   });
 });
 

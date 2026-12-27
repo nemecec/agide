@@ -44,6 +44,7 @@ function setup() {
       },
     },
     leafExists: (leafId: string) => leaves.has(leafId),
+    isAssistantLeaf: (leafId: string) => ['live-assistant', 'former-assistant', 'deleted-assistant'].includes(leafId),
     homeDir: '/home/u',
     emit: (event: CoordEvent) => events.push(event),
   };
@@ -325,4 +326,16 @@ describe('coord_settings and coord_settings_set (coordinates: the settings of 00
     await h.value('coord_settings_set', { waitAlertMinutes: 2 });
     expect([h.events.length, h.profile.writes.length], 'the same value again: no event and no write').toEqual([1, 1]);
   });
+});
+
+it('refuses submitted assistant trust atomically before pruning, including deleted leaves', async () => {
+  const h = setup();
+  for (const leaf of ['live-assistant', 'former-assistant', 'deleted-assistant']) {
+    if (leaf !== 'deleted-assistant') h.leaves.add(leaf);
+    expect(await h.invoke('coord_settings_set', { trustedSenders: ['leaf-a', leaf, 'absent'] }), `${leaf} refused`).toMatchObject({ ok: false, error: { code: 'refused' } });
+    expect(h.profile.writes, 'no partial write').toEqual([]);
+    expect(h.events, 'no settings event').toEqual([]);
+  }
+  h.profile.stored = { trustedSenders: ['live-assistant'] };
+  expect(await h.invoke('coord_settings_set', { waitSeconds: 1 }), 'unrelated edit accepts existing trust').toMatchObject({ ok: true });
 });

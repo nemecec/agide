@@ -15,7 +15,7 @@ import { registerCoordCommands } from '../commands';
 import { COORD_MODULE, coordMigrations } from '../coordMigrations';
 import { FakeClock, FakeCoordWorld, settle } from '../fakes';
 import { DEFAULT_COORD_SETTINGS, type CoordSettings } from '../settings';
-import { MESSAGE_PREAMBLE, NO_MESSAGES, trustedSenderLine, type MessageRecord, type MessageSendResult, type MessageService, type PeerView } from '../types';
+import { CoordError, MESSAGE_PREAMBLE, NO_MESSAGES, trustedSenderLine, type MessageRecord, type MessageSendResult, type MessageService, type PeerView } from '../types';
 import { createMessageHandlers } from './createMessageHandlers';
 import { createMessageService } from './createMessageService';
 import { brokerReachGrants, createReachAccessHandler } from './reachAccess';
@@ -506,6 +506,16 @@ describe('message_list and message_mute_sender', () => {
     expect(listed.messages.map((message) => message.body), 'the same newest messages in order').toEqual(['two', 'three']);
     valueOf(await registry.invoke('message_mute_sender', { sessionId: 'b', muted: false }, ui));
     expect(listOf(await registry.invoke('message_list', {}, ui)).muted, 'b unmuted').toEqual(['w1']);
+  });
+
+  it('names a muted session of the assistant beside the muted senders, also when no message is left and the sessions cannot be read', async () => {
+    world.assistants.add('former');
+    valueOf(await registry.invoke('message_mute_sender', { sessionId: 'former', muted: true }, ui));
+    expect(valueOf(await registry.invoke('message_list', {}, ui)), 'the former assistant').toEqual({ messages: [], muted: ['former'], mutedAssistant: 'former' });
+    world.sessions = () => { throw new CoordError('refused', 'the sessions cannot be read'); };
+    expect(valueOf(await registry.invoke('message_list', {}, ui)), 'the same answer without the sessions').toEqual({ messages: [], muted: ['former'], mutedAssistant: 'former' });
+    valueOf(await registry.invoke('message_mute_sender', { sessionId: 'former', muted: false }, ui));
+    expect(valueOf(await registry.invoke('message_list', {}, ui)), 'no mute is left').toEqual({ messages: [], muted: [] });
   });
 });
 

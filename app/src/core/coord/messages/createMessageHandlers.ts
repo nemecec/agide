@@ -85,12 +85,13 @@ async function sendAndAsk(deps: MessageHandlerDeps, caller: Mcp, to: MessageAddr
 /**
  * The handlers of the message commands (0050 section 5.8). `message_peers`, `message_send` and `message_read` are the tools of an
  * agent session; `message_read` answers the text of `renderMessageRead` (the preamble, the trusted line where it applies, and
- * each message in an untrusted-data block) and waits at most the profile's `coord.waitSeconds`. `message_list` (the messages
- * and the muted senders) and `message_mute_sender` are the user's, and each refuses an agent caller itself, besides the registry,
- * which offers them to no agent. A swarm agent that sends to a task session it started, while the setting asks, gets an access
- * request for each such session (`message.reach`) that waits for the user up to `access.waitSeconds`; the entry of that recipient
- * is `delivered` or `limit_reached` when the user decides in time, `access_pending` with the id of the request otherwise, and
- * `request_open` with the id of the open request when one is open for the pair, in which case nothing new is filed.
+ * each message in an untrusted-data block) and waits at most the profile's `coord.waitSeconds`. `message_list` (the messages,
+ * the muted senders and, while the user mutes the assistant, a muted session of it) and `message_mute_sender` are the user's, and
+ * each refuses an agent caller itself, besides the registry, which offers them to no agent. A swarm agent that sends to a task
+ * session it started, while the setting asks, gets an access request for each such session (`message.reach`) that waits for the
+ * user up to `access.waitSeconds`; the entry of that recipient is `delivered` or `limit_reached` when the user decides in time,
+ * `access_pending` with the id of the request otherwise, and `request_open` with the id of the open request when one is open for
+ * the pair, in which case nothing new is filed.
  */
 export function createMessageHandlers(deps: MessageHandlerDeps): MessageCommandHandlers {
   const { messages } = deps;
@@ -109,10 +110,14 @@ export function createMessageHandlers(deps: MessageHandlerDeps): MessageCommandH
         return renderMessageRead(await messages.read(caller, { limit: input.limit, waitSeconds }, ctx.signal));
       }),
     message_list: (input, ctx) =>
-      userOnly(ctx, 'message_list', () => ({
-        messages: messages.list({ limit: input.limit, ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }), ...(input.since === undefined ? {} : { since: input.since }) }),
-        muted: messages.mutedSenders(),
-      })),
+      userOnly(ctx, 'message_list', () => {
+        const mutedAssistant = messages.mutedAssistant();
+        return {
+          messages: messages.list({ limit: input.limit, ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }), ...(input.since === undefined ? {} : { since: input.since }) }),
+          muted: messages.mutedSenders(),
+          ...(mutedAssistant === undefined ? {} : { mutedAssistant }),
+        };
+      }),
     message_mute_sender: (input, ctx) =>
       userOnly(ctx, 'message_mute_sender', () => {
         messages.mute(input.sessionId, input.muted);

@@ -41,3 +41,18 @@ describe('audit text', () => {
     expect(() => callSummary('task_create', new Proxy({}, { get: () => { throw Error('getter'); } }), { get: () => undefined }), 'hostile getter').not.toThrow();
   });
 });
+
+it('summarizes message addresses without carrying message text', () => {
+  const marker = `private-${randomUUID()}`;
+  for (const kind of ['session', 'swarm', 'replyTo'] as const) {
+    const id = (kind === 'replyTo' ? 'msg_' : '') + randomUUID();
+    const prefix = kind === 'replyTo' ? 'Reply to message' : `Send a message to ${kind}`;
+    for (const value of [id, marker, `msg_${marker}`]) {
+      const summary = callSummary('message_send', { to: { [kind]: value, agent: marker }, subject: marker, body: marker }, { get: () => undefined });
+      const target = value === id ? id : 'an unknown id';
+      expect(summary, 'validated address in both summaries').toEqual({ activity: `${prefix} ${target}`, handover: `${prefix[0]!.toLowerCase()}${prefix.slice(1)} ${target}` });
+      expect(JSON.stringify(summary), 'message text absent').not.toContain(marker);
+    }
+  }
+  expect(callSummary('message_send', { to: null }, { get: () => undefined }), 'malformed address fixed summary').toEqual({ activity: 'Send a message to an unknown address', handover: 'send a message to an unknown address' });
+});

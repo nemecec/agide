@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { FakeClock } from '../../core/coord/fakes';
 import { ACCESS_MODULE, accessMigrations } from '../../core/access/accessMigrations';
 import { COORD_MODULE, coordMigrations } from '../../core/coord/coordMigrations';
-import { DEFAULT_COORD_SETTINGS, InMemoryMessageService, messageRelation } from '../../core/coord/index';
+import { DEFAULT_COORD_SETTINGS, InMemoryMessageService, messageRelation, type MessageFacts } from '../../core/coord/index';
 import { createMessageService } from '../../core/coord/messages/createMessageService';
 import { InMemoryNoticeDelivery, ScriptedDeliverySessions } from '../../core/inbox/delivery/index';
 import { INBOX_MODULE, inboxMigrations } from '../../core/inbox/inboxMigrations';
@@ -31,6 +31,7 @@ function facts(
   options: {
     readonly swarms?: readonly FakeSwarm[];
     readonly vanished?: readonly string[];
+    readonly brokenSwarms?: readonly string[];
     readonly otherNodes?: readonly object[];
     readonly brokenTree?: boolean;
     readonly moreSessions?: readonly string[];
@@ -73,6 +74,7 @@ function facts(
         callers.push(caller);
         reads.statuses += 1;
         const entry = swarms.find((candidate) => candidate.id === swarmId);
+        if (options.brokenSwarms?.includes(swarmId) === true) throw new Error('the swarm record is broken');
         if (entry === undefined) throw new SwarmError('not_found', `no swarm ${swarmId}`);
         return { id: entry.id, ...(entry.callerSessionId === undefined ? {} : { callerSessionId: entry.callerSessionId }), definition: { messaging: entry.messaging }, agents: entry.agents } as unknown as SwarmStatus;
       },
@@ -156,6 +158,17 @@ describe('messageFactsOf', () => {
     expect(f.swarm('gone'), 'the swarm that is gone').toBeUndefined();
     expect(f.session('w1'), 'the agent of two swarms').toEqual({ title: 'Session w1', status: 'busy', leafId: 'leaf-w1', parentSessionId: 'a', swarm: { swarmId: 'first', agent: 'impl', role: 'worker' } });
     expect(f.swarm('second')?.agents, 'the second swarm still lists the agent').toEqual([{ sessionId: 'w1', agent: 'again', role: 'reviewer' }]);
+  });
+
+  it('keeps the assistant away from sessions that may belong to a swarm that cannot be read', () => {
+    const { facts: f } = facts({ brokenSwarms: ['sw'] });
+    const fromAssistant: MessageFacts = { ...f, isAssistant: (id) => id === 'b' };
+    expect(f.session('r1'), 'a reviewer of the unread swarm').toEqual({ title: 'Session r1', status: 'busy', leafId: 'leaf-r1', swarmUnread: true });
+    expect(f.session('o1')?.swarmUnread, 'an agent of a swarm that is read').toBeUndefined();
+    expect(messageRelation(fromAssistant, 'b', 'team', 'r1', 'ask'), 'the assistant to a possible reviewer').toBeUndefined();
+    expect(messageRelation(fromAssistant, 'b', 'team', 'o1', 'ask'), 'the assistant to a known worker').toBe('scope');
+    expect(messageRelation(f, 'a', 'team', 'b', 'ask'), 'an ordinary sender within its folder').toBe('scope');
+    expect(facts({ vanished: ['gone'] }).facts.session('a')?.swarmUnread, 'a swarm that is gone leaves nothing unread').toBeUndefined();
   });
 
   it('takes the leaf of a session only from a Claude session leaf with a surface', () => {

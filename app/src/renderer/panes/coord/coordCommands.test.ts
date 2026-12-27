@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
-import { coordCall, failureText, readLeases, readMessages, readMuted, readResources, readSettings } from './coordCommands';
+import { coordCall, failureText, readLeases, readMessages, readMuted, readMutedAssistant, readResources, readSettings } from './coordCommands';
 import { installCoord } from './testing/installCoord';
 
 afterEach(() => {
@@ -18,6 +18,8 @@ describe('the answers of the commands', () => {
     expect(readMuted({ messages: [], muted: ['s1', 3] }), 'the muted senders that are ids').toEqual(['s1']);
     expect(readMuted([]), 'a bare list names no mutes').toEqual([]);
     expect(readMuted({ messages: [] }), 'no muted key').toEqual([]);
+    expect(readMutedAssistant({ messages: [], muted: ['s1'], mutedAssistant: 's1' }), 'the muted assistant').toBe('s1');
+    for (const answer of [{ messages: [], muted: ['s1'] }, { mutedAssistant: 3 }, [], null]) expect(readMutedAssistant(answer), `no muted assistant in ${JSON.stringify(answer)}`).toBeUndefined();
     expect(readSettings({ settings: { waitSeconds: 1, messages: {}, trustedSenders: [] } }), 'wrapped settings').toEqual({ waitSeconds: 1, messages: {}, trustedSenders: [] });
     expect(readSettings({ waitSeconds: 1, messages: null, trustedSenders: [] }), 'no messages object').toBeUndefined();
     expect(readSettings(null), 'nothing').toBeUndefined();

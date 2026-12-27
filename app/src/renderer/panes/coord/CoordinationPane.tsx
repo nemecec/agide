@@ -162,7 +162,7 @@ export function CoordinationPane(_props: PaneProps) {
               {data.errors.messages}
             </Notice>
           )}
-          <MessagesTab messages={data.messages} muted={data.muted} trusted={data.settings?.trustedSenders} enabled={data.settings?.messages.enabled ?? true} sessions={data.sessions} actions={messageActions} />
+          <MessagesTab messages={data.messages} muted={data.muted} mutedAssistant={data.mutedAssistant} trusted={data.settings?.trustedSenders} enabled={data.settings?.messages.enabled ?? true} sessions={data.sessions} actions={messageActions} />
         </TabPanel>
         <TabPanel value="history">
           {data.errors.history === undefined ? null : (

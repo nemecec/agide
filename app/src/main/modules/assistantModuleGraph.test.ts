@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { AssistantLifecycle } from '../../core/assistant/lifecycle';
 import { LocalProvider } from '../../core/isolation/LocalProvider';
 import { AssistantLaunchContributor, ASSISTANT_DENY_RULES } from '../../core/assistant/launchContribution';
@@ -12,7 +13,7 @@ import { removeTrees } from '../../core/fixtures/tempTrees';
 import { ManualTimers } from '../../core/setup/setupRig';
 import type { AssistantStateView } from '../../core/assistant';
 import { leaksOf, TAINT } from '../../core/assistant/testing/taint';
-import { startAppModules, type AppModules } from '../appForTests';
+import { startAppModules, knowSession, type AppModules } from '../appForTests';
 
 // Runs in the Linux container: the module graph starts the stand-in CLI in a PTY.
 let dir: string;
@@ -71,6 +72,9 @@ describe('assistant module graph', () => {
     expect(readdirSync(home), 'off startup writes nothing below home').toEqual([]);
     expect(existsSync(profilePaths(root, 'default').assistant), 'no assistant state file').toBe(false);
     expect(launches(), 'no assistant process').toEqual([]);
+    expect(app!.services.coord.messages.list({ limit: 100 }), 'assistant off adds no message').toEqual([]);
+    expect(await call('assistant_audit_list', { limit: 100 }), 'assistant off adds no audit row').toEqual([]);
+    expect(app!.services.inbox.list({}).filter(item => item.origin?.startsWith('assistant:')), 'assistant off adds no assistant inbox notice').toEqual([]);
   });
   it('merges restricted arguments, only the app server, no browser hook and pairs its leaf', async () => {
     await boot(); const view = await ready(); const launch = launches()[0]!;
@@ -115,7 +119,9 @@ describe('assistant module graph', () => {
     let client = new Client({ name: 'assistant-test', version: '0' });
     try {
       await client.connect(new StreamableHTTPClientTransport(new URL(grant.url), { requestInit: { headers: { Authorization: `Bearer ${grant.token}` } } }));
-      expect((await client.listTools()).tools.map(tool => tool.name).sort(), 'the tools of the assistant').toEqual(ASSISTANT_TOOLS);
+      const tools = (await client.listTools()).tools.map(tool => tool.name).sort();
+      expect(tools, 'the tools of the assistant').toEqual(ASSISTANT_TOOLS);
+      for (const id of ['message_read', 'message_peers', 'resource_list', 'resource_acquire', 'session_label_add', 'session_send_text', 'swarm_send']) expect(tools, `${id} absent`).not.toContain(id);
       for (const name of ['assistant_context', 'assistant_tree', 'assistant_inbox']) {
         const answer = await client.callTool({ name, arguments: {} });
         expect(answer.isError, `${name} reads while current`).not.toBe(true);
@@ -265,7 +271,7 @@ it('cleans a contributor refusal before any spawn', async () => {
   }
 });
 
-const ASSISTANT_TOOLS = [...Object.entries(ASSISTANT_COMMANDS).filter(([, command]) => command.mcp).map(([id]) => id), ...OWN_FOLDER_COMMANDS].sort();
+const ASSISTANT_TOOLS = [...Object.entries(ASSISTANT_COMMANDS).filter(([, command]) => command.mcp).map(([id]) => id), ...OWN_FOLDER_COMMANDS, 'message_send'].sort();
 
 import * as inboxModule from './inbox';
 import * as sessionModule from './session';
@@ -378,4 +384,49 @@ it('keeps keyboard focus and refuses a folder whose task start is pending', asyn
   expect(focus, 'assistant focus preserves the keyboard').toHaveBeenCalledWith({ type: 'ui.focus_node', nodeId: folder.id, keepKeyboard: true });
   const result = await app!.commands.invoke('assistant_organise', { ops: [{ op: 'create_folder', parentId: folder.id, title: 'Child' }] }, caller);
   expect(result, 'pending task folder belongs to the app').toMatchObject({ ok: true, value: { status: 'stopped', code: 'protected' } });
+});
+
+it('sends through registered commands with fixed title and durable trust refusal across restart', async () => {
+  await boot(); const view = await ready();
+  const assistantId = view.state.sessionId!; const assistantLeaf = app!.services.assistant.registry.sessions().find(row => row.sessionId === assistantId)!.leafId!;
+  const folder = app!.services.tree.createFolder({ title: 'Receiver', titleSource: 'user' });
+  const receiver = { id: randomUUID() };
+  knowSession(app!, receiver.id, folder.id);
+  app!.services.tree.createLeaf({ parentId: folder.id, title: 'Receiver', titleSource: 'user', surfaceType: 'claude-session', surfaceId: receiver.id });
+  app!.services.tree.rename(assistantLeaf, 'Renamed leaf', 'user');
+  const getSession = app!.services.sessions.get.bind(app!.services.sessions);
+  vi.spyOn(app!.services.sessions, 'get').mockImplementation(id => { const session = getSession(id); return session && id === assistantId ? { ...session, title: 'Renamed session' } : session; });
+  app!.services.profile.store.updateSettings('default', { coord: { trustedSenders: [assistantLeaf] } });
+  const caller = { kind: 'mcp', sessionId: assistantId, folderId: view.state.folderId!, toolSet: 'assistant' } as const;
+  const input = { to: { session: receiver.id }, subject: 'Subject', body: 'Agent data' };
+  expect(await app!.commands.invoke('message_send', input, caller), 'registered send succeeds').toMatchObject({ ok: true });
+  const messages = await app!.services.coord.messages.read({ kind: 'mcp', sessionId: receiver.id, folderId: folder.id }, { limit: 20, waitSeconds: 0 });
+  expect(messages[0], 'renames and stored trust have no authority').toMatchObject({ fromTitle: 'Assistant', trusted: false });
+  expect(await app!.commands.invoke('coord_settings_set', { trustedSenders: [assistantLeaf] }, { kind: 'ui' }), 'live assistant trust refused').toMatchObject({ error: { code: 'refused' } });
+  await app!.close(); app = undefined; await boot();
+  expect(await app!.commands.invoke('coord_settings_set', { trustedSenders: [assistantLeaf] }, { kind: 'ui' }), 'former assistant trust refused after restart').toMatchObject({ error: { code: 'refused' } });
+});
+
+it('names the muted assistant to the user while it is off, removed and after a restart, and one unmute frees a later assistant', async () => {
+  await boot(); const view = await ready(); const muted = view.state.sessionId!;
+  const list = () => call<{ messages: unknown[]; muted: string[]; mutedAssistant?: string }>('message_list');
+  expect(await list(), 'no mute at first').toEqual({ messages: [], muted: [] });
+  await call('message_mute_sender', { sessionId: muted, muted: true });
+  await call('assistant_disable');
+  expect((await list()).mutedAssistant, 'named while the assistant is off').toBe(muted);
+  await call('assistant_disable', { remove: true });
+  expect((await call<AssistantStateView>('assistant_state')).state.sessionId, 'the removed assistant has no session').toBeUndefined();
+  expect(await list(), 'named after the removal, without a message').toEqual({ messages: [], muted: [muted], mutedAssistant: muted });
+  await app!.close(); app = undefined; await boot();
+  expect((await list()).mutedAssistant, 'named after a restart').toBe(muted);
+  const next = await ready();
+  const folder = app!.services.tree.createFolder({ title: 'Receiver', titleSource: 'user' });
+  const receiver = randomUUID();
+  knowSession(app!, receiver, folder.id);
+  const caller = { kind: 'mcp', sessionId: next.state.sessionId!, folderId: next.state.folderId!, toolSet: 'assistant' } as const;
+  const send = () => app!.commands.invoke('message_send', { to: { session: receiver }, subject: 'Subject', body: 'Agent data' }, caller);
+  expect(await send(), 'the mute holds for the later assistant').toMatchObject({ ok: false, error: { code: 'refused' } });
+  await call('message_mute_sender', { sessionId: (await list()).mutedAssistant!, muted: false });
+  expect(await list(), 'no mute is left').toEqual({ messages: [], muted: [] });
+  expect(await send(), 'the later assistant sends').toMatchObject({ ok: true });
 });

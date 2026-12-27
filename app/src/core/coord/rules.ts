@@ -92,6 +92,7 @@ export function messageRelation(facts: MessageFacts, senderId: SessionId, sender
   const sender = facts.session(senderId);
   const recipient = facts.session(recipientId);
   if (sender === undefined || recipient === undefined) return undefined;
+  if (facts.isAssistant(senderId)) return recipient.leafId !== undefined && recipient.swarm?.role !== 'reviewer' && recipient.swarmUnread !== true ? 'scope' : undefined;
   if (sender.swarm !== undefined) return swarmAgentRelation(facts, senderId, sender.swarm, recipientId, recipient, reach);
   if (sender.parentSessionId === recipientId) return 'parent';
   if (startedSwarmAgent(facts, senderId, recipient)) return 'swarm_agent';
@@ -105,6 +106,7 @@ export function messageRelation(facts: MessageFacts, senderId: SessionId, sender
  * the recipient is a task session it started, the setting is `ask`, and nothing else of the table reaches the recipient.
  */
 export function startedTaskNeedsAccess(facts: MessageFacts, senderId: SessionId, recipientId: SessionId, reach: StartedTaskReach): boolean {
+  if (facts.isAssistant(senderId) || facts.isAssistant(recipientId)) return false;
   if (reach !== 'ask' || senderId === recipientId) return false;
   const sender = facts.session(senderId);
   const recipient = facts.session(recipientId);

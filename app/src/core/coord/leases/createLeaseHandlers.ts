@@ -23,6 +23,7 @@ export interface LeaseHandlerDeps {
   readonly profileSettings: CoordSettingsPort;
   /** Whether a leaf of the tree still exists: a trusted sender whose leaf is gone is dropped at each write. */
   readonly leafExists: (leafId: NodeId) => boolean;
+  readonly isAssistantLeaf: (leafId: NodeId) => boolean;
   /** The folder of the built-in `disk-home`. */
   readonly homeDir: string;
   /** `coord.settings_changed` after a write that changed a resolved setting. */
@@ -111,7 +112,8 @@ export function createLeaseHandlers(deps: LeaseHandlerDeps): LeaseCommandHandler
  * a list in place of the stored list. Trusted senders whose leaf is gone are dropped. Nothing is written or announced when no
  * resolved value changed.
  */
-export function writeCoordSettings(deps: Pick<LeaseHandlerDeps, 'profileSettings' | 'leafExists' | 'emit'>, input: CoordSettingsInput): CoordSettings {
+export function writeCoordSettings(deps: Pick<LeaseHandlerDeps, 'profileSettings' | 'leafExists' | 'isAssistantLeaf' | 'emit'>, input: CoordSettingsInput): CoordSettings {
+  if (input.trustedSenders?.some(deps.isAssistantLeaf)) throw new CommandError('refused', 'The assistant cannot be a trusted sender');
   const stored = deps.profileSettings.stored() ?? {};
   const messages = input.messages === undefined ? stored.messages : { ...stored.messages, ...input.messages };
   const merged: CoordSettingsInput = { ...stored, ...input, ...(messages === undefined ? {} : { messages }) };

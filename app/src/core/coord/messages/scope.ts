@@ -21,6 +21,7 @@ export const NO_REACH_GRANTS: MessageReachGrants = { granted: () => false };
  * task session it started (the setting `ask`) makes the pair `child` while the grant lasts.
  */
 export function peerRelation(rule: ScopeRule, caller: Mcp, sessionId: SessionId): PeerRelation | undefined {
+  if (rule.facts.isAssistant(caller.sessionId)) return messageRelation(rule.facts, caller.sessionId, caller.folderId, sessionId, rule.reach);
   const relation = messageRelation(rule.facts, caller.sessionId, caller.folderId, sessionId, rule.reach);
   if (relation !== undefined) return relation;
   return startedTaskNeedsAccess(rule.facts, caller.sessionId, sessionId, rule.reach) && rule.grants.granted(caller.sessionId, sessionId) ? 'child' : undefined;
@@ -51,30 +52,32 @@ export interface AddressedRecipients {
  * session that a swarm agent started is in scope and in `needsAccess` while the setting is `ask` and the user has not allowed the pair.
  */
 export function addressedRecipients(rule: ScopeRule, caller: Mcp, to: MessageSendInput['to'], senderOfReceived: (messageId: string) => SessionId | undefined): AddressedRecipients {
+  const hint = rule.facts.isAssistant(caller.sessionId) ? 'assistant_tree' : 'message_peers';
   if ('replyTo' in to) {
     const sender = senderOfReceived(to.replyTo);
     if (sender === undefined) throw new CoordError('not_found', `no message ${to.replyTo} to you`);
-    if (rule.facts.isAssistant(sender)) throw outOfScopeError({ session: sender });
+    if (rule.facts.isAssistant(sender)) throw outOfScopeError({ session: sender }, hint);
+    if (rule.facts.isAssistant(caller.sessionId) && messageRelation(rule.facts, caller.sessionId, caller.folderId, sender, rule.reach) === undefined) throw outOfScopeError({ session: sender }, hint);
     if (rule.facts.session(sender) === undefined) throw new CoordError('not_found', 'the sender of that message is gone');
     return { inScope: [sender], needsAccess: new Set(), outOfScope: 0 };
   }
   if ('session' in to) {
     const standing = standingOf(rule, caller, to.session);
-    if (standing === 'closed') throw outOfScopeError(to);
+    if (standing === 'closed') throw outOfScopeError(to, hint);
     return { inScope: [to.session], needsAccess: new Set(standing === 'access' ? [to.session] : []), outOfScope: 0 };
   }
   const others = (rule.facts.swarm(to.swarm)?.agents ?? []).filter((agent) => agent.sessionId !== caller.sessionId);
   const standings = new Map(others.map((agent) => [agent.sessionId, standingOf(rule, caller, agent.sessionId)]));
   const allowed = others.filter((agent) => standings.get(agent.sessionId) !== 'closed');
-  if (allowed.length === 0) throw outOfScopeError(to);
+  if (allowed.length === 0) throw outOfScopeError(to, hint);
   const named = allowed.filter((agent) => (to.agent === undefined || agent.agent === to.agent) && (to.role === undefined || agent.role === to.role));
-  if (named.length === 0) throw new CoordError('not_found', 'the address names no agent you may message; call message_peers');
+  if (named.length === 0) throw new CoordError('not_found', `the address names no agent you may message; call ${hint}`);
   const inScope = named.map((agent) => agent.sessionId);
   return { inScope, needsAccess: new Set(inScope.filter((sessionId) => standings.get(sessionId) === 'access')), outOfScope: others.length - allowed.length };
 }
 
 /** The one answer for an address the caller may not message, whether it names something unknown or something out of scope. */
-export function outOfScopeError(to: { readonly session: SessionId } | { readonly swarm: string }): CoordError {
+export function outOfScopeError(to: { readonly session: SessionId } | { readonly swarm: string }, hint = 'message_peers'): CoordError {
   const named = 'session' in to ? `session ${to.session}` : `swarm ${to.swarm}`;
-  return new CoordError('out_of_scope', `you may not message ${named}; call message_peers to see whom you may message`);
+  return new CoordError('out_of_scope', `you may not message ${named}; call ${hint} to see whom you may message`);
 }

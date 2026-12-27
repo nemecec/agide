@@ -134,3 +134,8 @@ function sample(id: string): Record<string, unknown> {
       return {};
   }
 }
+
+it('offers send to ordinary and assistant tools but never reviewers', () => {
+  for (const set of ['default', 'worker', 'assistant'] as const) expect(inToolSet(COORD_COMMANDS.message_send, set), `${set} send tool`).toBe(true);
+  expect(inToolSet(COORD_COMMANDS.message_send, 'reviewer'), 'reviewer has no send tool').toBe(false);
+});

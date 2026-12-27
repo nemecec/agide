@@ -40,6 +40,10 @@ describe('the stand-in follows the rules of the real handlers that the views sho
   it('answers a mute with the sender and the state, and drops a trusted sender whose leaf is gone', () => {
     const coord = createFakeCoord({ leafExists: (leafId) => leafId !== 'gone' });
     expect(value(coord.invoke('message_mute_sender', { sessionId: 's1', muted: true })), 'the mute').toEqual({ sessionId: 's1', muted: true });
+    const withAssistant = createFakeCoord({ assistants: ['old', 'new'], muted: ['s1', 'old'] });
+    expect(value(withAssistant.invoke('message_list', {})), 'the mute of the assistant').toEqual({ messages: [], muted: ['s1', 'old', 'new'], mutedAssistant: 'old' });
+    withAssistant.invoke('message_mute_sender', { sessionId: 'new', muted: false });
+    expect(value(withAssistant.invoke('message_list', {})), 'the mute of the assistant taken back').toEqual({ messages: [], muted: ['s1'] });
     expect(value(coord.invoke('coord_settings_set', { trustedSenders: ['kept', 'gone'] })).settings.trustedSenders, 'the gone leaf dropped').toEqual(['kept']);
   });
 

@@ -320,3 +320,32 @@ describe('SqliteMessageService', () => {
     });
   });
 });
+
+it('retains assistant title and rate accounting after reopening', () => {
+  const file = databaseFile(); const first = rig(file.open());
+  first.world.add('assistant'); first.world.add('recipient'); first.world.assistants.add('assistant');
+  const caller = { kind: 'mcp', sessionId: 'assistant', folderId: 'folder' } as const;
+  for (let i = 0; i < MESSAGES_PER_WINDOW; i++) first.service.send(caller, { to: { session: 'recipient' }, subject: 's', body: 'b' });
+  first.service.dispose(); first.db.close();
+  const second = rig(file.open(), first);
+  expect(second.service.list({ limit: 100 }).every(row => row.fromTitle === 'Assistant'), 'fixed title survives reopen').toBe(true);
+  expect(() => second.service.send(caller, { to: { session: 'recipient' }, subject: 's', body: 'b' }), 'rate persists').toThrow();
+});
+
+it('keeps assistant mutes across removal and database reopening', () => {
+  const file = databaseFile(); const first = rig(file.open());
+  first.world.add('old'); first.world.add('recipient'); first.world.assistants.add('old');
+  const as = (sessionId: string) => ({ kind: 'mcp', sessionId, folderId: 'folder' } as const);
+  first.service.send(as('old'), { to: { session: 'recipient' }, subject: 's', body: 'b' });
+  first.service.mute('old', true); first.service.sessionRemoved('old');
+  first.service.dispose(); first.db.close();
+  const second = rig(file.open(), { world: first.world });
+  second.world.add('new'); second.world.assistants.add('new');
+  expect(second.service.mutedSenders(), 'old and new assistant share persisted mute').toEqual(['old', 'new']);
+  expect(second.service.mutedAssistant(), 'the stored mute names the old assistant').toBe('old');
+  expect(() => second.service.send(as('new'), { to: { session: 'recipient' }, subject: 's', body: 'b' }), 'restart retains mute').toThrow('the user muted your messages');
+  expect(() => second.service.deliverGranted('new', 'recipient', { messageId: 'held', subject: 's', body: 'b' }), 'restart mute covers grants').toThrow('the user muted your messages');
+  second.service.mute('new', true); second.service.mute('new', false);
+  expect(second.service.mutedSenders(), 'unmute clears persisted assistant rows').toEqual([]);
+  for (const id of ['old', 'new']) expect(second.service.send(as(id), { to: { session: 'recipient' }, subject: 's', body: 'b' }).recipients, `${id} can send`).toBe(1);
+});

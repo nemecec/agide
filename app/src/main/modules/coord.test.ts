@@ -154,7 +154,7 @@ function start(
   });
   const handle = init(
     { events: bus, commands, db, dataDir: options.dataDir ?? '/nonexistent', ...(options.profile === undefined ? {} : { profile: options.profile }) },
-    { tree, profile, sessions, folderOf: (id) => (atTop.has(id) ? undefined : sessions.get(id)?.folderId), inbox, mcp: {} as AppMcpServer, delivery, agents, swarm, tasks: { startedBy: (id: string) => options.startedBy?.get(id) } as unknown as TasksService, launch, access, registry: { isAssistantSession: () => false } as never },
+    { tree, profile, sessions, folderOf: (id) => (atTop.has(id) ? undefined : sessions.get(id)?.folderId), inbox, mcp: {} as AppMcpServer, delivery, agents, swarm, tasks: { startedBy: (id: string) => options.startedBy?.get(id) } as unknown as TasksService, launch, access, registry: { isAssistantSession: () => false, isAssistantLeaf: () => false, sessions: () => [{ leafId: 'deleted-assistant' }] } as never },
     {
       clock,
       homeDir: '/home/u',
@@ -883,4 +883,10 @@ describe('the coordination module in the real module graph', () => {
     await vi.waitFor(async () => expect((await list()).resources[0]?.figure, 'the home volume is measured').toBeDefined());
     expect(await app.commands.invoke('coord_lease_log', {}, { kind: 'ui' }), 'the history').toEqual({ ok: true, value: { leases: [] } });
   });
+});
+
+it('refuses a deleted assistant leaf from durable registry rows before writing settings', async () => {
+  const m = start();
+  expect(await m.commands.invoke('coord_settings_set', { trustedSenders: ['deleted-assistant'] }, { kind: 'ui' }), 'deleted assistant leaf refused').toMatchObject({ ok: false, error: { code: 'refused' } });
+  expect(m.updates, 'no settings write').toEqual([]);
 });

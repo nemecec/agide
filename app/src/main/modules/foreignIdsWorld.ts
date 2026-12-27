@@ -191,6 +191,24 @@ export async function startWorld(setEnv: (name: string, value: string | undefine
     if (!answer.ok) throw new Error(`the hook ${hookEvent} of the session answers ${answer.status}`);
   }
 
+  /** Starts a swarm of one agent. That agent starts in the background: the app announces it and writes its row among the agents before the call returns. */
+  async function startSwarm(agent: Caller, definition: object): Promise<{ swarmId: string; folderId: string; helper: string }> {
+    const announced = new Set<string>();
+    const off = events.onAny((event) => {
+      if (event.type === 'agents.changed') for (const { ref } of event.records) announced.add(ref.sessionId);
+    });
+    try {
+      const swarm = await as<{ swarmId: string; folderId: string }>(agent, 'swarm_start', { definition });
+      const helper = services.swarm.manager.status(swarm.swarmId, ui).agents[0]?.sessionId ?? 'none';
+      await vi.waitFor(() => {
+        if (!announced.has(helper) || db.prepare('SELECT 1 FROM agents WHERE session_id = ?').get(helper) === undefined) throw new Error('the agent of the swarm has not started');
+      }, 5000);
+      return { swarmId: swarm.swarmId, folderId: swarm.folderId, helper };
+    } finally {
+      off();
+    }
+  }
+
   /** Fills a folder with one of everything. The foreign notes link to `linkTo`, so a list of backlinks meets them. */
   async function fill(where: { prefix: string; word: string }, folder: string, linkTo?: Side): Promise<Side> {
     const { word } = where;
@@ -225,12 +243,7 @@ export async function startWorld(setEnv: (name: string, value: string | undefine
       const tab = await as<{ leafId: string }>(ui, 'browser_new_tab', { folderId: folder, url: `https://${word}.example/` });
       const { tabNumber } = await as<{ tabNumber: number }>(ui, 'browser_tab_state', { leafId: tab.leafId });
 
-      const swarm = await as<{ swarmId: string; folderId: string }>(agent, 'swarm_start', { definition: scratchSwarm(word) });
-      // The agent of the swarm starts in the background and gets its row among the agents.
-      const helper = services.swarm.manager.status(swarm.swarmId, ui).agents[0]?.sessionId ?? 'none';
-      await vi.waitFor(() => {
-        if (db.prepare('SELECT 1 FROM agents WHERE session_id = ?').get(helper) === undefined) throw new Error('the agent of the swarm has not started');
-      }, 5000);
+      const swarm = await startSwarm(agent, scratchSwarm(word));
       const changeset = `cs_${where.prefix}${where.prefix}`;
       const policy = policySnapshot();
       if (services.review.store.policy(policy.hash) === undefined) services.review.store.putPolicy(policy);
@@ -247,7 +260,7 @@ export async function startWorld(setEnv: (name: string, value: string | undefine
       }, 5000);
 
       return {
-        helper,
+        helper: swarm.helper,
         word, folder, inner: inner.id, session: own.sessionId, sessionLeaf: own.leafId, peer: peer.sessionId, note: note.noteId, noteLeaf: note.nodeId,
         mount: mount.id, mountLeaf: mount.nodeId, mountRoot, task: task.id, reminder: reminder.id, item: item.itemId, ask: ask.askId, request: request.requestId,
         tab: tabNumber, tabLeaf: tab.leafId, swarm: swarm.swarmId, swarmFolder: swarm.folderId, changeset, resource, lease: lease.leaseId, message: sent.messageId,
@@ -321,6 +334,7 @@ export async function startWorld(setEnv: (name: string, value: string | undefine
     fill,
     folder,
     session,
+    startSwarm,
     clientOf,
     call,
     stateOf,

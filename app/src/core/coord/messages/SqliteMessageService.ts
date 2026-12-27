@@ -1,3 +1,4 @@
+import { messageRelation } from '../rules';
 import { randomUUID } from 'node:crypto';
 import type { Caller } from '../../commands/types';
 import type { Unsubscribe } from '../../events/EventBus';
@@ -120,6 +121,7 @@ export class SqliteMessageService implements MessageService {
     const sender = this.senderOf(senderId);
     if (this.deps.facts.session(recipientId) === undefined) throw new CoordError('not_found', 'the recipient is gone');
     if (this.deps.facts.isAssistant(recipientId)) throw new CoordError('refused', 'that session takes no messages');
+    if (this.deps.facts.isAssistant(senderId) && messageRelation(this.deps.facts, senderId, '', recipientId, this.scopeRule().reach) === undefined) throw new CoordError('refused', 'that session takes no messages');
     this.prune();
     const stored = this.db.prepare('SELECT from_session_id FROM coord_messages WHERE id = ?').get(message.messageId) as { from_session_id: string } | undefined;
     if (stored !== undefined && stored.from_session_id !== senderId) throw new CoordError('refused', 'that message belongs to another sender');
@@ -181,18 +183,44 @@ export class SqliteMessageService implements MessageService {
 
   mute(sessionId: SessionId, muted: boolean): void {
     if (muted) this.db.prepare('INSERT OR IGNORE INTO coord_muted_senders (session_id, created_at) VALUES (?, ?)').run(sessionId, this.deps.clock.now().toISOString());
-    else this.db.prepare('DELETE FROM coord_muted_senders WHERE session_id = ?').run(sessionId);
+    else if (this.deps.facts.isAssistant(sessionId)) {
+      for (const id of this.storedMutes()) if (this.deps.facts.isAssistant(id)) this.db.prepare('DELETE FROM coord_muted_senders WHERE session_id = ?').run(id);
+    } else this.db.prepare('DELETE FROM coord_muted_senders WHERE session_id = ?').run(sessionId);
   }
 
   mutedSenders(): readonly SessionId[] {
+    const ids = new Set(this.storedMutes());
+    if (this.mutedAssistant() !== undefined) {
+      const senders = this.db.prepare('SELECT DISTINCT from_session_id FROM coord_messages').all() as { from_session_id: string }[];
+      for (const id of [...this.knownSessions(), ...senders.map(row => row.from_session_id)]) {
+        if (this.deps.facts.isAssistant(id)) ids.add(id);
+      }
+    }
+    return [...ids];
+  }
+
+  mutedAssistant(): SessionId | undefined {
+    return this.storedMutes().find(id => this.deps.facts.isAssistant(id));
+  }
+
+  /** None while the facts cannot be read, so that the user's list answers all the same. */
+  private knownSessions(): readonly SessionId[] {
+    try {
+      return this.deps.facts.sessions();
+    } catch {
+      return [];
+    }
+  }
+
+  private storedMutes(): readonly SessionId[] {
     return (this.db.prepare('SELECT session_id FROM coord_muted_senders ORDER BY rowid').all() as { session_id: string }[]).map((row) => row.session_id);
   }
 
-  /** The session's deliveries and its mute go; the messages it sent stay for the user's list. */
+  /** The session's deliveries and ordinary mute go; assistant mutes and sent messages stay. */
   sessionRemoved(sessionId: SessionId): void {
     this.transaction(() => {
       this.db.prepare('DELETE FROM coord_message_recipients WHERE session_id = ?').run(sessionId);
-      this.db.prepare('DELETE FROM coord_muted_senders WHERE session_id = ?').run(sessionId);
+      if (!this.deps.facts.isAssistant(sessionId)) this.db.prepare('DELETE FROM coord_muted_senders WHERE session_id = ?').run(sessionId);
     });
     this.notices.forget(sessionId);
     this.wake(sessionId);
@@ -229,7 +257,7 @@ export class SqliteMessageService implements MessageService {
       messageId,
       seq: this.nextSeq(),
       fromSessionId: senderId,
-      fromTitle: cutToCodePoints(cleanLine(sender.title) || senderId, MESSAGE_SUBJECT_MAX),
+      fromTitle: this.deps.facts.isAssistant(senderId) ? 'Assistant' : cutToCodePoints(cleanLine(sender.title) || senderId, MESSAGE_SUBJECT_MAX),
       to,
       subject,
       body: cutToCodePoints(cleanText(body), MESSAGE_BODY_MAX),
@@ -251,6 +279,7 @@ export class SqliteMessageService implements MessageService {
     const leaves = new Set(this.deps.settings().trustedSenders);
     const trusted = new Map<SessionId, boolean>();
     for (const sender of new Set(senders)) {
+      if (this.deps.facts.isAssistant(sender)) { trusted.set(sender, false); continue; }
       let leafId: string | undefined;
       try {
         leafId = this.deps.facts.session(sender)?.leafId;
@@ -263,7 +292,8 @@ export class SqliteMessageService implements MessageService {
   }
 
   private isMuted(sessionId: SessionId): boolean {
-    return this.db.prepare('SELECT 1 FROM coord_muted_senders WHERE session_id = ?').get(sessionId) !== undefined;
+    return this.db.prepare('SELECT 1 FROM coord_muted_senders WHERE session_id = ?').get(sessionId) !== undefined
+      || (this.deps.facts.isAssistant(sessionId) && this.storedMutes().some(id => this.deps.facts.isAssistant(id)));
   }
 
   /** The sender of a message that reached the caller; a recipient left out at the cap received nothing. */
