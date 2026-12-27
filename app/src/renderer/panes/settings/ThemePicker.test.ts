@@ -111,4 +111,41 @@ describe('ThemePicker', () => {
     await act(async () => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
     expect(fake.invoke, 'Escape sends the revert').toHaveBeenCalledWith('theme_revert_preview', { previewId: 'p2' });
   });
+
+  it('marks the theme of the newest list when an older list comes later', async () => {
+    const store = installStore(message());
+    const answers: ((value: unknown) => void)[] = [];
+    installFakeApi({ theme_list: () => new Promise((resolve) => answers.push(resolve)) });
+    rendered = await render(createElement(ThemePicker));
+    await act(async () => store.set(message({ revision: 5 })));
+    await act(async () => answers[1]!({ themes: [summary('system'), summary('faint-theme', { active: true })], revision: 5 }));
+    await act(async () => answers[0]!({ themes: [summary('system', { active: true }), summary('faint-theme')], revision: 4 }));
+    expect(row('faint-theme')?.getAttribute('data-active'), 'the active theme').toBe('true');
+    expect(row('system')?.getAttribute('data-active'), 'not the one before').toBeNull();
+  });
+
+  it('opens the import empty after a Cancel, and leaves it open when the import from before it is done', async () => {
+    installStore(message());
+    const theme = { ...builtinTheme('catppuccin-mocha')!, license: { spdx: 'MIT', copyright: 'Acme', text: 'MIT' } };
+    let kept!: (value: unknown) => void;
+    const fake = installFakeApi({ theme_list: { themes, revision: 4 }, theme_import: (input: unknown) => ((input as { dryRun: boolean }).dryRun ? { saved: false, theme, adjustments: [], warnings: [] } : new Promise((resolve) => { kept = resolve; })) });
+    rendered = await render(createElement(ThemePicker));
+    const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    await press(byId('theme-import-open'));
+    const input = byId('theme-import-file') as HTMLInputElement;
+    const file = new File(['{}'], 'mocha.json');
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => new TextEncoder().encode('{}').buffer });
+    Object.defineProperty(input, 'files', { value: [file], configurable: true });
+    await act(async () => void input.dispatchEvent(new Event('change', { bubbles: true })));
+    await flush();
+    await press(byId('theme-import-keep'));
+    await press(document.querySelector('[data-testid="theme-import-dialog"] [data-dialog-cancel]'));
+    await press(byId('theme-import-open'));
+    expect(byId('theme-import-review'), 'nothing of the file before').toBeNull();
+    const lists = () => fake.invoke.mock.calls.filter((call) => call[0] === 'theme_list').length;
+    const before = lists();
+    await act(async () => kept({ saved: true, theme, adjustments: [], warnings: [] }));
+    expect(byId('theme-import-dialog'), 'the dialog of the next import').not.toBeNull();
+    expect(lists(), 'the list has the kept theme').toBe(before + 1);
+  });
 });

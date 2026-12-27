@@ -32,6 +32,9 @@ export function PermissionsSection() {
   const [message, setMessage] = useState<string | undefined>(undefined);
   const [hooks, setHooks] = useState<HookSettingsView | undefined>(undefined);
   const [loopback, setLoopback] = useState<boolean | undefined>(undefined);
+  const [saving, setSaving] = useState(false);
+  /** The form as it was saved last, as text. */
+  const [saved, setSaved] = useState<string | undefined>(undefined);
 
   useEffect(() => {
     // Without the hook settings the section still works; it only leaves out the loopback row.
@@ -63,18 +66,28 @@ export function PermissionsSection() {
     );
   }
 
+  const hosts = { allow: parseHostLines(allow), deny: parseHostLines(deny) };
+  const form: PermissionSettings = { ...settings, network: { ...settings.network, ...hosts } };
+  const formText = JSON.stringify([form, loopback]);
+
   const save = async (): Promise<void> => {
-    const next: PermissionSettings = { ...settings, network: { ...settings.network, allow: parseHostLines(allow), deny: parseHostLines(deny) } };
-    const result = await api().invoke('permissions_set', { settings: next });
+    const result = await api().invoke('permissions_set', { settings: form });
     if (!result.ok) return setMessage(result.error.message);
-    setSettings(next);
+    // Only the hosts come from the text fields; the rest of the form can have changed since the press.
+    setSettings((current) => current && { ...current, network: { ...current.network, ...hosts } });
     if (hooks !== undefined && loopback !== undefined && loopback !== hooks.bashSandboxLoopback) {
-      const saved = await api().invoke<HookSettingsView>('hooks_settings_set', { bashSandboxLoopback: loopback });
-      if (!saved.ok) return setMessage(saved.error.message);
-      setHooks(saved.value);
+      const stored = await api().invoke<HookSettingsView>('hooks_settings_set', { bashSandboxLoopback: loopback });
+      if (!stored.ok) return setMessage(stored.error.message);
+      setHooks(stored.value);
     }
-    setMessage('Saved. New and resumed sessions use it.');
+    setMessage(undefined);
+    setSaved(formText);
   };
+  const press = (): void => {
+    setSaving(true);
+    void save().finally(() => setSaving(false));
+  };
+  const status = message ?? (!saving && saved === formText ? 'Saved. New and resumed sessions use it.' : undefined);
   const current = options.modes.find((mode) => mode.id === settings.defaultMode);
   // The options do not name the provider; they offer bypass under `srt` only.
   const underSrt = options.bypassOffered;
@@ -136,8 +149,8 @@ export function PermissionsSection() {
       </Disclosure>
       {options.runsAsUser ? <Hint data-testid="permissions-runs-as-user">Agents run as your user on this computer and can read what your user can read.</Hint> : null}
       <div className="settings-actions">
-        {message ? <Hint role="status">{message}</Hint> : null}
-        <Button variant="primary" data-testid="permissions-save" onClick={() => void save()}>
+        {status ? <Hint role="status">{status}</Hint> : null}
+        <Button variant="primary" loading={saving} data-testid="permissions-save" onClick={press}>
           Save permissions
         </Button>
       </div>

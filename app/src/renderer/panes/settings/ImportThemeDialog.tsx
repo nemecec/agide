@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useViewSuspension } from '../browser/suspension';
 import { importTheme, ThemeCommandError, toBase64, type ImportResult } from '../../theme/themeCommands';
 import { Button } from '../../ui/Button';
@@ -75,10 +75,11 @@ function Review({ result, keepOriginal, onKeepOriginal }: { readonly result: Imp
 
 /**
  * Imports a VS Code theme from a file the user picks (a `.json` theme or a `.vsix` package). The dialog runs the import
- * without saving, shows the license, the source and the contrast adjustments, and saves the theme on Keep.
+ * without saving, shows the license, the source and the contrast adjustments, and saves the theme on Keep. It shows the answer
+ * for the newest choice only, so Keep saves what the review shows. Open while mounted.
  */
-export function ImportThemeDialog({ open, onOpenChange, onKept }: { readonly open: boolean; readonly onOpenChange: (open: boolean) => void; readonly onKept: () => void }) {
-  useViewSuspension(open);
+export function ImportThemeDialog({ onClose, onKept }: { readonly onClose: () => void; readonly onKept: () => void }) {
+  useViewSuspension(true);
   const input = useRef<HTMLInputElement>(null);
   const [loaded, setLoaded] = useState<Loaded | undefined>(undefined);
   const [choices, setChoices] = useState<ImportChoices>(NO_CHOICES);
@@ -86,56 +87,81 @@ export function ImportThemeDialog({ open, onOpenChange, onKept }: { readonly ope
   const [busy, setBusy] = useState(false);
   const [licenseText, setLicenseText] = useState({ spdx: '', copyright: '', text: '' });
 
-  const analyse = async (file: Loaded, next: ImportChoices): Promise<void> => {
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
+  const choice = useRef(0);
+  const nextChoice = (): number => (choice.current += 1);
+
+  const analyse = async (file: Loaded, next: ImportChoices, own: number): Promise<void> => {
     setBusy(true);
+    let answer: ImportStep;
     try {
-      setStep(stepOf(await importTheme(importInput(file.data, file.fileName, next, true))));
+      answer = stepOf(await importTheme(importInput(file.data, file.fileName, next, true)));
     } catch (failure) {
-      setStep(failure instanceof ThemeCommandError ? stepOf(failure) : { kind: 'failed', message: failure instanceof Error ? failure.message : String(failure) });
-    } finally {
-      setBusy(false);
+      answer = failure instanceof ThemeCommandError ? stepOf(failure) : { kind: 'failed', message: failure instanceof Error ? failure.message : String(failure) };
     }
+    if (own !== choice.current) return;
+    setStep(answer);
+    setBusy(false);
+  };
+
+  const refuse = (failure: unknown): void => {
+    setStep({ kind: 'failed', message: failure instanceof Error ? failure.message : String(failure) });
+    setBusy(false);
   };
 
   const pick = async (file: File | undefined): Promise<void> => {
     if (!file) return;
-    const next = { data: toBase64(new Uint8Array(await file.arrayBuffer())), fileName: file.name };
+    const own = nextChoice();
+    let bytes: ArrayBuffer;
+    try {
+      bytes = await file.arrayBuffer();
+    } catch (failure) {
+      if (own === choice.current) refuse(failure);
+      return;
+    }
+    if (own !== choice.current) return;
+    const next = { data: toBase64(new Uint8Array(bytes)), fileName: file.name };
     setLoaded(next);
     setChoices(NO_CHOICES);
-    await analyse(next, NO_CHOICES);
+    await analyse(next, NO_CHOICES, own);
   };
 
   const choose = (next: ImportChoices): void => {
     setChoices(next);
-    if (loaded) void analyse(loaded, next);
+    if (loaded) void analyse(loaded, next, nextChoice());
   };
 
   const keep = async (): Promise<void> => {
     if (!loaded) return;
+    const own = nextChoice();
     setBusy(true);
     try {
       await importTheme(importInput(loaded.data, loaded.fileName, choices, false));
       onKept();
-      onOpenChange(false);
+      if (live.current) onClose();
     } catch (failure) {
-      setStep({ kind: 'failed', message: failure instanceof Error ? failure.message : String(failure) });
-    } finally {
-      setBusy(false);
+      if (own === choice.current) refuse(failure);
     }
   };
 
   const customLicense = licenseText.spdx.trim() !== '' && licenseText.copyright.trim() !== '' && licenseText.text.trim() !== '';
   return (
     <Dialog
-      open={open}
-      onOpenChange={onOpenChange}
+      open
+      onOpenChange={(open) => !open && onClose()}
       title="Import VS Code theme"
       size={640}
       data-testid="theme-import-dialog"
       description="Pick a theme file (.json) or an extension package (.vsix). Only the theme data and the license file are read; no code runs."
       footer={
         <>
-          <Button data-dialog-cancel onClick={() => onOpenChange(false)}>
+          <Button data-dialog-cancel onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" disabled={busy || step?.kind !== 'ready'} onClick={() => void keep()} data-testid="theme-import-keep">

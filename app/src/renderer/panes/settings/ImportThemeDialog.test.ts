@@ -38,7 +38,7 @@ async function choose(name: string, content = '{}'): Promise<void> {
 const imports = (fake: FakeApi) => fake.invoke.mock.calls.filter((call) => call[0] === 'theme_import');
 const button = (name: string) => [...document.querySelectorAll('button')].find((candidate) => candidate.textContent === name);
 const open = async (fake: FakeApi, onKept = vi.fn()) => {
-  rendered = await render(createElement(ImportThemeDialog, { open: true, onOpenChange: () => undefined, onKept }));
+  rendered = await render(createElement(ImportThemeDialog, { onClose: () => undefined, onKept }));
   return { fake, onKept };
 };
 
@@ -95,5 +95,100 @@ describe('ImportThemeDialog', () => {
     await choose('broken.json');
     expect(document.body.textContent, 'the failure is shown').toContain('The file is not valid JSON.');
     expect(button('Keep theme')?.disabled, 'Keep stays disabled').toBe(true);
+  });
+
+  describe('with answers in another order than the choices', () => {
+    /** Every import waits until the test answers it. */
+    const held = () => {
+      const answers: ((value: unknown) => void)[] = [];
+      const fake = installFakeApi({ theme_import: () => new Promise((resolve) => answers.push(resolve)) });
+      return { fake, answer: (index: number, value: unknown) => act(async () => answers[index]!(value)) };
+    };
+    const named = (name: string) => ({ ...result, theme: { ...theme, name } });
+    const review = () => document.querySelector('[data-testid="theme-import-review"]')?.textContent ?? '';
+
+    it('shows the review of the file that the user picked last, and Keep waits for it', async () => {
+      const { fake, answer } = held();
+      await open(fake);
+      await choose('first.json', 'first');
+      await choose('second.json', 'second');
+      await answer(0, named('First theme'));
+      expect(button('Keep theme')?.disabled, 'Keep waits for the second file').toBe(true);
+      await answer(1, named('Second theme'));
+      expect(review(), 'the second file').toContain('Second theme');
+      expect(button('Keep theme')?.disabled, 'Keep takes what the review shows').toBe(false);
+    });
+
+    it('does not go back to the first file when its review comes last', async () => {
+      const { fake, answer } = held();
+      await open(fake);
+      await choose('first.json', 'first');
+      await choose('second.json', 'second');
+      await answer(1, named('Second theme'));
+      await answer(0, named('First theme'));
+      expect(review(), 'the second file').toContain('Second theme');
+    });
+
+    it('shows the review of a choice from after Keep when the save is refused', async () => {
+      const { fake, answer } = held();
+      await open(fake);
+      await choose('first.json', 'first');
+      await answer(0, named('First theme'));
+      await act(async () => button('Keep theme')!.click());
+      await choose('second.json', 'second');
+      await answer(1, { ok: false, error: { code: 'failed', message: 'The theme could not be saved.' } });
+      expect(document.body.textContent, 'no refusal beside the second file').not.toContain('The theme could not be saved.');
+      await answer(2, named('Second theme'));
+      expect(review(), 'the second file').toContain('Second theme');
+    });
+
+    it('says that a picked file cannot be read, and takes the next one', async () => {
+      const { fake, answer } = held();
+      await open(fake);
+      await choose('first.json', 'first');
+      const input = field()!;
+      const broken = new File([''], 'broken.json');
+      Object.defineProperty(broken, 'arrayBuffer', { value: () => Promise.reject(new Error('The file could not be read.')) });
+      Object.defineProperty(input, 'files', { value: [broken], configurable: true });
+      await act(async () => void input.dispatchEvent(new Event('change', { bubbles: true })));
+      await answer(0, named('First theme'));
+      expect(document.body.textContent, 'the reason').toContain('The file could not be read.');
+      expect(button('Keep theme')?.disabled, 'nothing to keep').toBe(true);
+      await choose('second.json', 'second');
+      await answer(1, named('Second theme'));
+      expect(button('Keep theme')?.disabled, 'the next file can be kept').toBe(false);
+    });
+
+    it('leaves the picked file alone when the one before it cannot be read', async () => {
+      const { fake, answer } = held();
+      await open(fake);
+      let refuse!: (reason: Error) => void;
+      const input = field()!;
+      const broken = new File([''], 'broken.json');
+      Object.defineProperty(broken, 'arrayBuffer', { value: () => new Promise((_, reject) => { refuse = reject; }) });
+      Object.defineProperty(input, 'files', { value: [broken], configurable: true });
+      await act(async () => void input.dispatchEvent(new Event('change', { bubbles: true })));
+      await choose('second.json', 'second');
+      await act(async () => refuse(new Error('The file could not be read.')));
+      expect(document.body.textContent, 'no reason beside the second file').not.toContain('The file could not be read.');
+      await answer(0, named('Second theme'));
+      expect(review(), 'the second file').toContain('Second theme');
+    });
+
+    it('takes the first file for nothing when it is read after the second', async () => {
+      const { fake, answer } = held();
+      await open(fake);
+      let read!: (value: ArrayBuffer) => void;
+      const input = field()!;
+      const slow = new File(['first'], 'first.json');
+      Object.defineProperty(slow, 'arrayBuffer', { value: () => new Promise((resolve) => { read = resolve; }) });
+      Object.defineProperty(input, 'files', { value: [slow], configurable: true });
+      await act(async () => void input.dispatchEvent(new Event('change', { bubbles: true })));
+      await choose('second.json', 'second');
+      await act(async () => read(new TextEncoder().encode('first').buffer as ArrayBuffer));
+      await answer(0, named('Second theme'));
+      expect(imports(fake).map((call) => (call[1] as { fileName: string }).fileName), 'only the second file is analysed').toEqual(['second.json']);
+      expect(button('Change file (second.json)'), 'the second file is named').toBeDefined();
+    });
   });
 });

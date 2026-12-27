@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { createElement } from 'react';
+import { act, createElement } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { defaultPermissionSettings } from '../../../core/permissions/defaults';
 import { permissionOptions } from '../../../core/permissions/options';
@@ -151,4 +151,54 @@ it('names unsupported entries while the user types', async () => {
   expect(find('permissions-denied-notice')?.textContent).toContain('for the process: internal');
   await setValue(rendered.container.querySelector<HTMLTextAreaElement>('[aria-label="Allowed hosts"]')!, '*.com');
   expect(find('permissions-allowed-notice')?.textContent).toContain('srt rejects these allowed entries: *.com');
+});
+
+it('keeps what the user changes while the settings are saved, and saves once for a double press', async () => {
+  let answer!: (value: unknown) => void;
+  const fake = installFakeApi({ permissions_options: permissionOptions(settings, 'local'), permissions_set: () => new Promise((resolve) => { answer = resolve; }) });
+  rendered = await render(createElement(PermissionsSection));
+  await click(find('permissions-save')!);
+  await click(find('permissions-save')!);
+  expect(fake.invoke.mock.calls.filter((call) => call[0] === 'permissions_set'), 'one save').toHaveLength(1);
+  const select = find('permissions-default-mode')!;
+  await chooseOption(select, permissionOptions(settings, 'local').modes.find((mode) => mode.id === 'plan')!.label);
+  await act(async () => answer({ saved: true }));
+  expect(select.getAttribute('data-value'), 'the change after the press').toBe('plan');
+  await click(find('permissions-save')!);
+  expect(fake.invoke, 'and it can be saved').toHaveBeenLastCalledWith('permissions_set', { settings: expect.objectContaining({ defaultMode: 'plan' }) });
+});
+
+it('says that the settings are saved only while the form shows what was saved', async () => {
+  let answer!: (value: unknown) => void;
+  installFakeApi({ permissions_options: permissionOptions(settings, 'local'), permissions_set: () => new Promise((resolve) => { answer = resolve; }) });
+  rendered = await render(createElement(PermissionsSection));
+  const status = () => rendered!.container.querySelector('[role="status"]')?.textContent;
+  await setValue(rendered.container.querySelector<HTMLTextAreaElement>('[aria-label="Allowed hosts"]')!, 'github.com');
+  await click(find('permissions-save')!);
+  await act(async () => answer({ saved: true }));
+  expect(status(), 'the form as it was saved').toContain('Saved.');
+  await setValue(rendered.container.querySelector<HTMLTextAreaElement>('[aria-label="Denied hosts"]')!, 'example.org');
+  expect(status(), 'a host that is not saved').toBeUndefined();
+  await click(find('permissions-save')!);
+  await chooseOption(find('permissions-default-mode')!, permissionOptions(settings, 'local').modes.find((mode) => mode.id === 'plan')!.label);
+  await act(async () => answer({ saved: true }));
+  expect(status(), 'a mode that the user changed while the save ran').toBeUndefined();
+});
+
+it('does not say saved while a save of another form runs', async () => {
+  let answer!: (value: unknown) => void;
+  installFakeApi({ permissions_options: permissionOptions(settings, 'local'), permissions_set: () => new Promise((resolve) => { answer = resolve; }) });
+  rendered = await render(createElement(PermissionsSection));
+  const status = () => rendered!.container.querySelector('[role="status"]')?.textContent;
+  const denied = rendered.container.querySelector<HTMLTextAreaElement>('[aria-label="Denied hosts"]')!;
+  const before = denied.value;
+  await click(find('permissions-save')!);
+  await act(async () => answer({ saved: true }));
+  expect(status(), 'the form as it was saved').toContain('Saved.');
+  await setValue(denied, 'example.org');
+  await click(find('permissions-save')!);
+  await setValue(denied, before);
+  expect(status(), 'the form of the save before, while the changed one is stored').toBeUndefined();
+  await act(async () => answer({ saved: true }));
+  expect(status(), 'the stored settings differ from the form').toBeUndefined();
 });

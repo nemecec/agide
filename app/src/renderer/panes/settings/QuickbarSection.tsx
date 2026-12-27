@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { QuickbarSettings } from '../../../core/quickbar/types';
 import { api } from '../../api';
 import { Hint } from '../../ui/Hint';
@@ -14,10 +14,14 @@ export function QuickbarSection() {
   const [settings, setSettings] = useState<QuickbarSettings | undefined>(undefined);
   const [problem, setProblem] = useState<string | undefined>(undefined);
 
+  /** Counts the reads and the writes; the newest of them says what the switch shows. */
+  const calls = useRef(0);
   const load = useCallback(() => {
+    const own = (calls.current += 1);
     void api()
       .invoke<QuickbarSettings>('quickbar_settings_get')
       .then((result) => {
+        if (own !== calls.current) return;
         if (!result.ok) setProblem(result.error.message);
         else if (typeof result.value?.modelHelp === 'boolean') setSettings(result.value);
       });
@@ -30,12 +34,15 @@ export function QuickbarSection() {
   }, [load]);
 
   const change = (modelHelp: boolean): void => {
+    const own = (calls.current += 1);
     setProblem(undefined);
     void api()
       .invoke<QuickbarSettings>('quickbar_settings_set', { modelHelp })
       .then((result) => {
-        if (!result.ok) setProblem(result.error.message);
-        else if (typeof result.value?.modelHelp === 'boolean') setSettings(result.value);
+        if (!result.ok) {
+          setProblem(result.error.message);
+          load();
+        } else if (own === calls.current && typeof result.value?.modelHelp === 'boolean') setSettings(result.value);
       });
   };
 

@@ -60,4 +60,19 @@ describe('IsolationSection', () => {
     expect(fake.invoke, 'command with provider and path').toHaveBeenCalledWith('isolation_set_provider', { provider: 'srt', srtBinary: '/opt/srt' });
     expect(rendered.container.querySelector('[role="alert"]')?.textContent, 'refusal shown').toBe('refused');
   });
+
+  it('shows the chosen provider when a check from before the choice comes later', async () => {
+    const answers: ((value: unknown) => void)[] = [];
+    installFakeApi({ isolation_status: () => new Promise((resolve) => answers.push(resolve)), isolation_set_provider: {} });
+    rendered = await render(createElement(IsolationSection));
+    const providers = [row('local'), row('srt')];
+    await act(async () => answers[0]!(status(providers)));
+    const checkAgain = [...rendered.container.querySelectorAll('button')].find((button) => button.textContent === 'Check again')!;
+    await act(async () => checkAgain.click());
+    const radio = (id: string) => rendered!.container.querySelector<HTMLButtonElement>(`[data-testid="isolation-${id}"] [role="radio"]`)!;
+    await act(async () => radio('srt').click());
+    await act(async () => answers[2]!(status(providers, 'srt')));
+    await act(async () => answers[1]!(status(providers, 'local')));
+    expect(radio('srt').getAttribute('aria-checked'), 'the provider of new sessions').toBe('true');
+  });
 });

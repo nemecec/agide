@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { IsolationStatus, ProviderRow } from '../../../core/isolation/statusTypes';
 import { api } from '../../api';
 import { Button } from '../../ui/Button';
@@ -79,10 +79,14 @@ export function IsolationSection() {
   const [tried, setTried] = useState<Record<string, string>>({});
   const [problem, setProblem] = useState<string | undefined>(undefined);
 
+  const checks = useRef(0);
+  /** Shows the answer of the newest check only: a check takes a while, and one from before a choice names the provider before it. */
   const refresh = useCallback((options: Record<string, string> = {}) => {
+    const own = (checks.current += 1);
     void api()
       .invoke<IsolationStatus>('isolation_status', options)
       .then((result) => {
+        if (own !== checks.current) return;
         if (result.ok) setStatus(result.value);
         else setProblem(result.error.message);
       });

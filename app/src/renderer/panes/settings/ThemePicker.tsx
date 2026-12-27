@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ThemeSummary } from '../../../core/theme/summary';
 import { PreviewBar } from '../../theme/ThemeNotice';
 import { applyTheme, listThemes, previewTheme } from '../../theme/themeCommands';
@@ -52,11 +52,14 @@ export function ThemePicker() {
   const revision = message.revision ?? 1;
   const previewId = message.preview?.previewId;
 
+  const reads = useRef(0);
   const refresh = useCallback(async (): Promise<void> => {
+    const own = (reads.current += 1);
     try {
-      setThemes((await listThemes()).themes);
+      const { themes: listed } = await listThemes();
+      if (own === reads.current) setThemes(listed);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
+      if (own === reads.current) setError(failure instanceof Error ? failure.message : String(failure));
     }
   }, []);
   useEffect(() => void refresh(), [refresh, revision, previewId]);
@@ -92,7 +95,7 @@ export function ThemePicker() {
           Import VS Code theme
         </Button>
       </div>
-      <ImportThemeDialog open={importing} onOpenChange={setImporting} onKept={() => void refresh()} />
+      {importing ? <ImportThemeDialog onClose={() => setImporting(false)} onKept={() => void refresh()} /> : null}
     </section>
   );
 }

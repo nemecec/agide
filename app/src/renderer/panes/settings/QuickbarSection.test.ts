@@ -67,6 +67,19 @@ describe('QuickbarSection', () => {
     expect(section().querySelector('[role="alert"]')?.textContent, 'the refusal').toBe('The file could not be written.');
   });
 
+  it('shows the value of the app after a refused write', async () => {
+    await mount({ quickbar_settings_get: { modelHelp: true }, quickbar_settings_set: { ok: false, error: { code: 'failed', message: 'The file could not be written.' } } });
+    let answer!: (value: unknown) => void;
+    fake.respond('quickbar_settings_get', () => new Promise((resolve) => { answer = resolve; }));
+    await act(async () => fake.emit({ type: 'quickbar.settings_changed' }));
+    const before = answer;
+    await click(toggle());
+    await act(async () => before({ modelHelp: true }));
+    await act(async () => answer({ modelHelp: false }));
+    expect(toggle().getAttribute('aria-checked'), 'the change that came from elsewhere').toBe('false');
+    expect(section().querySelector('[role="alert"]')?.textContent, 'the refusal').toBe('The file could not be written.');
+  });
+
   it('reads the setting again when it changed elsewhere, and stops listening when it unmounts', async () => {
     await mount({ quickbar_settings_get: { modelHelp: true } });
     fake.respond('quickbar_settings_get', { modelHelp: false });
@@ -76,5 +89,15 @@ describe('QuickbarSection', () => {
     await rendered?.unmount();
     rendered = undefined;
     expect(fake.subscriberCount(), 'released').toBe(0);
+  });
+
+  it('keeps the new value when a read from before the change is answered later', async () => {
+    await mount({ quickbar_settings_get: { modelHelp: true }, quickbar_settings_set: (input: { modelHelp: boolean }) => ({ modelHelp: input.modelHelp }) });
+    let answer!: (value: unknown) => void;
+    fake.respond('quickbar_settings_get', () => new Promise((resolve) => { answer = resolve; }));
+    await act(async () => fake.emit({ type: 'quickbar.settings_changed' }));
+    await click(toggle());
+    await act(async () => answer({ modelHelp: true }));
+    expect(toggle().getAttribute('aria-checked'), 'off, as the user set it').toBe('false');
   });
 });
