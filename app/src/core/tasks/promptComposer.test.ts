@@ -45,6 +45,26 @@ describe('task-source.md', () => {
     expect(text.match(/Cut by Agide/g), 'one note per cut part').toHaveLength(2);
     expect(text, 'entry past the cap').not.toContain(`f${FILE_LIST_CAP}.ts`);
   });
+
+  it('keeps the description at its limit and cuts only the text beyond it', () => {
+    const body = 'a'.repeat(DESCRIPTION_CAP - 1) + 'z';
+    const exact = composeTaskSourceFile(pullRequestSource, info({ body }), 'n');
+    expect(exact).toContain(`Description:\n${body}\nChanged files:`);
+    expect(exact).not.toContain('Cut by Agide');
+    const over = composeTaskSourceFile(pullRequestSource, info({ body: body + 'EXCESS' }), 'n');
+    expect(over).toContain(`Description:\n${body}\nCut by Agide;`);
+    expect(over).not.toContain('EXCESS');
+  });
+
+  it('keeps the last allowed file and adds a cut note only when another file exists', () => {
+    const files = Array.from({ length: FILE_LIST_CAP }, (_, i) => `source-${i}.ts`);
+    const exact = composeTaskSourceFile(pullRequestSource, info({ files }), 'n');
+    expect(exact).toContain(`Changed files:\n${files.join('\n')}\n</untrusted-data-n>`);
+    expect(exact).not.toContain('Cut by Agide');
+    const over = composeTaskSourceFile(pullRequestSource, info({ files: [...files, 'extra.ts'] }), 'n');
+    expect(over).toContain(`${files.at(-1)}\nCut by Agide;`);
+    expect(over).not.toContain('extra.ts');
+  });
 });
 
 describe('initial prompt', () => {

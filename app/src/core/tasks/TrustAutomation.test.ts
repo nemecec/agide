@@ -95,4 +95,61 @@ describe('folder-trust automation', () => {
     expect(timers.some((timer) => timer.live), 'no timer runs after dispose').toBe(false);
     expect(automation.watching('s'), 'no watch is left').toBe(false);
   });
+
+  it('cancels the timer of a replaced watch before the user answers the new dialog', () => {
+    const { automation, written, states, timers, fire } = setup();
+    automation.watch('s', { answer: true });
+    automation.output('s', frame);
+    automation.watch('s', { answer: false });
+    expect(timers.some((timer) => timer.live)).toBe(false);
+    automation.output('s', frame);
+    fire();
+    expect(written).toEqual(['\u001b[B']);
+    expect(states).toEqual(['answering', 'user_input']);
+    automation.dispose();
+  });
+
+  it('needs a highlight received after Down and sends Enter only once', () => {
+    const { automation, written, timers } = setup();
+    automation.watch('s', { answer: true });
+    automation.output('s', frame + yesFrame);
+    automation.output('s', 'drawing the next frame');
+    expect(written, 'the earlier highlight cannot answer the dialog').toEqual(['\u001b[B']);
+    automation.output('s', yesFrame);
+    automation.output('s', yesFrame);
+    expect(written).toEqual(['\u001b[B', '\r']);
+    expect(timers.filter((timer) => timer.live)).toHaveLength(1);
+    automation.ended('s');
+    expect(timers.some((timer) => timer.live)).toBe(false);
+    expect(automation.watching('s')).toBe(false);
+  });
+
+  it('keeps keys and timeout notices with the session whose dialog produces them', () => {
+    const written: [string, string][] = [];
+    const states: [string, TrustState][] = [];
+    const timers = new Map<object, () => void>();
+    const automation = new TrustAutomation({
+      write: (id, data) => { written.push([id, data]); },
+      onState: (id, state) => { states.push([id, state]); },
+      setTimer: (work) => { const handle = {}; timers.set(handle, work); return handle; },
+      clearTimer: (handle) => { timers.delete(handle as object); },
+    });
+    automation.watch('first', { answer: true });
+    automation.watch('second', { answer: false });
+    automation.output('unwatched', frame);
+    automation.output('first', frame);
+    automation.output('second', frame);
+    automation.output('second', yesFrame);
+    automation.output('first', yesFrame);
+    expect(written).toEqual([['first', '\u001b[B'], ['first', '\r']]);
+    for (const [handle, work] of timers) { timers.delete(handle); work(); }
+    automation.output('first', yesFrame);
+    expect(written).toEqual([['first', '\u001b[B'], ['first', '\r']]);
+    expect(states).toEqual([['first', 'answering'], ['second', 'user_input'], ['first', 'needs_user']]);
+    automation.ended('first');
+    expect(automation.watching('second')).toBe(true);
+    automation.started('second');
+    expect(states.slice(-2)).toEqual([['first', 'none'], ['second', 'none']]);
+    expect(timers.size).toBe(0);
+  });
 });

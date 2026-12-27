@@ -33,18 +33,24 @@ export function notBuiltHandlers<T extends CommandTable>(table: T): TableHandler
 
 /** Registers every command of the table; returns the function that unregisters them. */
 export function registerTable<T extends CommandTable>(registry: CommandRegistry, table: T, handlers: TableHandlers<T>): () => void {
-  const off = Object.entries(table).map(([id, spec]) =>
-    registry.register({
-      id,
-      title: spec.title,
-      description: spec.description,
-      input: spec.input,
-      ui: spec.ui,
-      mcp: spec.mcp,
-      ...(spec.mcpExempt === undefined ? {} : { mcpExempt: spec.mcpExempt }),
-      ...(spec.toolSets === undefined ? {} : { toolSets: spec.toolSets }),
-      run: (input: unknown, ctx: CommandContext) => (handlers as unknown as Record<string, (input: unknown, ctx: CommandContext) => unknown>)[id]?.(input, ctx),
-    }),
-  );
+  const off: (() => void)[] = [];
+  try {
+    for (const [id, spec] of Object.entries(table)) {
+      off.push(registry.register({
+        id,
+        title: spec.title,
+        description: spec.description,
+        input: spec.input,
+        ui: spec.ui,
+        mcp: spec.mcp,
+        ...(spec.mcpExempt === undefined ? {} : { mcpExempt: spec.mcpExempt }),
+        ...(spec.toolSets === undefined ? {} : { toolSets: spec.toolSets }),
+        run: (input: unknown, ctx: CommandContext) => (handlers as unknown as Record<string, (input: unknown, ctx: CommandContext) => unknown>)[id]?.(input, ctx),
+      }));
+    }
+  } catch (error) {
+    off.forEach((unregister) => unregister());
+    throw error;
+  }
   return () => off.forEach((unregister) => unregister());
 }

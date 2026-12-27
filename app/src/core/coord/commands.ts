@@ -220,8 +220,7 @@ export const NOT_BUILT_LEASE_HANDLERS: LeaseCommandHandlers = notBuiltHandlers(L
 export const NOT_BUILT_MESSAGE_HANDLERS: MessageCommandHandlers = notBuiltHandlers(MESSAGE_COMMANDS);
 
 export function registerCoordCommands(registry: CommandRegistry, leases: LeaseCommandHandlers = NOT_BUILT_LEASE_HANDLERS, messages: MessageCommandHandlers = NOT_BUILT_MESSAGE_HANDLERS): () => void {
-  const off = [registerTable(registry, LEASE_COMMANDS, leases), registerTable(registry, MESSAGE_COMMANDS, messages)];
-  return () => off.forEach((unregister) => unregister());
+  return registerTable(registry, COORD_COMMANDS, { ...leases, ...messages });
 }
 
 const CODES: Readonly<Record<CoordErrorCode, CommandErrorCode>> = {

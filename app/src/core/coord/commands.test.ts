@@ -72,6 +72,13 @@ describe('coordination commands', () => {
     expect(registry.list().filter((command) => command.id in COORD_COMMANDS), 'gone').toEqual([]);
   });
 
+  it('leave nothing registered when a message command has its id taken', () => {
+    const registry = new CommandRegistry();
+    registry.register({ id: 'message_send', title: 'Other', description: 'Another command.', input: MESSAGE_COMMANDS.message_send.input, ui: false, mcp: true, run: () => 'other' });
+    expect(() => registerCoordCommands(registry), 'the taken id').toThrow(/already registered/);
+    expect(registry.list().map((command) => command.title), 'only the command that had the id').toEqual(['Other']);
+  });
+
   it('map the errors of the services to command errors of the same code', () => {
     const mapped = toCommandError(new CoordError('out_of_scope', 'not yours'));
     expect(mapped, 'a command error').toBeInstanceOf(CommandError);

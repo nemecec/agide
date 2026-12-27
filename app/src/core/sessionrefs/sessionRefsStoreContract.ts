@@ -174,6 +174,18 @@ export function describeSessionRefsStoreContract(name: string, make: (notify: (i
       expect(store.find({ ref })).toEqual(['other']);
     });
 
+    it('forgets reference evidence with its session and keeps another session intact', () => {
+      const taskLabel = { ...base, relation: 'created' as const };
+      for (const id of ['removed', 'kept']) store.upsert(id, [taskLabel], 'task-start');
+      const kept = store.evidenceOf('kept');
+      expect(kept?.taskLabels).toEqual([taskLabel]);
+      store.deleteSession('removed');
+      expect(store.evidenceOf('removed')).toBeUndefined();
+      expect(store.evidenceOf('kept')).toEqual(kept);
+      store.upsert('removed', [base]);
+      expect(store.labelsOf('removed')).toEqual([base]);
+    });
+
     it('rejects Jira review rows atomically', () => {
       expect(() => store.upsert('s', [base, { ...base, refKind: 'jira', refKey: 'TEST-' + 9, relation: 'review' }])).toThrow();
       expect(store.labelsOf('s')).toEqual([]);
