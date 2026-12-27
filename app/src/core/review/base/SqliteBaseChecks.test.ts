@@ -306,7 +306,7 @@ describe('sqlite base checks: the tables', () => {
   it('reads a stored policy that does not parse as not stored: the job ends cancelled and a rerun is refused', async () => {
     const h = start();
     h.db.prepare("UPDATE review_policies SET effective_json = '{\"version\": 99}' WHERE hash = ?").run(P1);
-    expect(() => h.store.policy(P1), 'the stored policy fails the schema').toThrow();
+    expect(h.store.policy(P1), 'the stored policy is unreadable').toBeUndefined();
     h.checks.request(request());
     (await h.runner.next()).finish('passed');
     await h.checks.await(A, P1, never());

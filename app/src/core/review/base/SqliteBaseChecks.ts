@@ -7,6 +7,7 @@ import type { ReviewPolicy } from '../policy/schema';
 import { failuresOf, summaryOf, type ParsedRun } from '../reports/types';
 import type { CheckRecord } from '../schemas';
 import { isConstraintError } from '../store/SqliteChangesetStore';
+import { readBaseJob } from '../store/storedData';
 import { ReviewError, type ChangesetStore, type TestRunStore } from '../types';
 import type { DecidedBase } from './decidedBase';
 import type { InMemoryBaseChecksDeps } from './InMemoryBaseChecks';
@@ -60,15 +61,17 @@ function endedOrAborted(live: Live, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** A row that cannot be read is a job that did not run: it lists no runs. */
 function jobOf(row: Row): BaseJobRecord {
+  const read = readBaseJob(row);
   return {
     id: row['id'] as string,
     swarmId: row['swarm_id'] as string,
     commitId: row['commit_id'] as string,
     policyHash: row['policy_hash'] as string,
-    trigger: row['trigger'] as BaseTrigger,
-    state: row['state'] as BaseJobState,
-    checkIds: JSON.parse(row['check_ids'] as string) as string[],
+    trigger: read?.trigger ?? 'user',
+    state: read?.state ?? 'not_run',
+    checkIds: read?.check_ids ?? [],
     requestedAt: row['requested_at'] as string,
     endedAt: row['ended_at'] === null ? null : (row['ended_at'] as string),
   };
@@ -76,7 +79,8 @@ function jobOf(row: Row): BaseJobRecord {
 
 /** The final states of a job that say something about the base: a cancelled job does not. */
 const VERDICT_STATES = "('green', 'red', 'not_run')";
-const NEWEST_FIRST = 'ORDER BY requested_at DESC, rowid DESC';
+/** The jobs of a pair are inserted in the order of their requests, whatever the clock said. */
+const NEWEST_FIRST = 'ORDER BY rowid DESC';
 
 function prepare(db: Database) {
   return {
@@ -100,10 +104,12 @@ function prepare(db: Database) {
     verdictJobsOfCommit: db.prepare(
       `SELECT * FROM review_base_jobs j WHERE j.commit_id = ? AND j.state IN ${VERDICT_STATES}
          AND j.rowid = (SELECT k.rowid FROM review_base_jobs k WHERE k.commit_id = j.commit_id AND k.policy_hash = j.policy_hash AND k.state IN ${VERDICT_STATES}
-                        ORDER BY k.requested_at DESC, k.rowid DESC LIMIT 1)
+                        ORDER BY k.rowid DESC LIMIT 1)
        ORDER BY j.ended_at DESC, j.rowid DESC`,
     ),
     previousState: db.prepare(`SELECT state FROM review_base_jobs WHERE commit_id = ? AND policy_hash = ? AND id <> ? AND ended_at IS NOT NULL AND state <> 'cancelled' ${NEWEST_FIRST} LIMIT 1`),
+    jobsOfPair: db.prepare(`SELECT * FROM review_base_jobs WHERE commit_id = ? AND policy_hash = ? ${NEWEST_FIRST}`),
+    requestAgain: db.prepare('UPDATE review_base_jobs SET trigger = ?, requested_at = ? WHERE id = ?'),
     anyJob: db.prepare('SELECT 1 AS found FROM review_base_jobs WHERE commit_id = ? AND policy_hash = ? LIMIT 1'),
     commonDir: db.prepare('SELECT common_dir FROM review_repo_snapshots WHERE swarm_id = ?'),
   } satisfies Record<string, StatementSync>;
@@ -120,7 +126,8 @@ function prepare(db: Database) {
  * start only; every other open job ends `cancelled`. A job that has ended stays as it ended. The repository of a run
  * is the one in the snapshot of a requesting swarm. `shutdown` stops the runs and leaves the open jobs open, as a
  * crash does. A job whose end could not be written stays open in its table without a run of this instance: the next
- * request of its pair joins it and it runs again.
+ * request of its pair joins it and it runs again. So does an open job whose row cannot be read; one that has ended leaves the
+ * verdict of its pair unknown until a later job has one.
  */
 export class SqliteBaseChecks implements BaseChecks, DecidedBase {
   private readonly sql: ReturnType<typeof prepare>;
@@ -137,7 +144,7 @@ export class SqliteBaseChecks implements BaseChecks, DecidedBase {
   constructor(private readonly deps: SqliteBaseChecksDeps) {
     this.clock = deps.clock ?? (() => new Date().toISOString());
     this.sql = prepare(deps.db);
-    for (const row of this.all(this.sql.openJobs)) this.resume(jobOf(row));
+    for (const row of this.all(this.sql.openJobs)) if (readBaseJob(row) !== undefined) this.resume(jobOf(row));
     this.pump();
   }
 
@@ -149,23 +156,26 @@ export class SqliteBaseChecks implements BaseChecks, DecidedBase {
       return this.record(open.id);
     }
     const stuck = this.one(this.sql.openJob, input.commitId, input.policyHash);
-    return stuck === undefined ? this.queueJob(input) : this.runAgain(stuck['id'] as string, input);
+    if (stuck === undefined) return this.queueJob(input);
+    // An open job has no result yet, so a row that cannot be read takes the values of this request.
+    if (readBaseJob(stuck) === undefined) this.sql.requestAgain.run(input.trigger, this.clock(), stuck['id'] as string);
+    return this.runAgain(stuck['id'] as string, input);
   }
 
   verdict(commitId: string, policyHash: string): BaseVerdict {
     const open = this.open.get(pairKey(commitId, policyHash));
     if (open !== undefined) return { state: 'pending', job: this.record(open.id), check: undefined, baseline: undefined };
     const row = this.one(this.sql.newestVerdictJob, commitId, policyHash);
-    return row === undefined ? { state: 'unknown', job: undefined, check: undefined, baseline: undefined } : this.verdictOf(row);
+    return this.unreadableSince(commitId, policyHash, row) ?? (row === undefined ? { state: 'unknown', job: undefined, check: undefined, baseline: undefined } : this.verdictOf(row));
   }
 
   decided(commitId: string, policyHash: string): BaseVerdict {
     const row = this.one(this.sql.newestDecidedJob, commitId, policyHash);
-    return row === undefined ? { state: 'unknown', job: undefined, check: undefined, baseline: undefined } : this.verdictOf(row);
+    return this.unreadableSince(commitId, policyHash, row) ?? (row === undefined ? { state: 'unknown', job: undefined, check: undefined, baseline: undefined } : this.verdictOf(row));
   }
 
   verdictsOfCommit(commitId: string): readonly (BaseVerdict & { readonly policyHash: string })[] {
-    return this.all(this.sql.verdictJobsOfCommit, commitId).map((row) => ({ ...this.verdictOf(row), policyHash: row['policy_hash'] as string }));
+    return this.all(this.sql.verdictJobsOfCommit, commitId).map((row) => ({ ...(this.unreadableSince(commitId, row['policy_hash'] as string, row) ?? this.verdictOf(row)), policyHash: row['policy_hash'] as string }));
   }
 
   async await(commitId: string, policyHash: string, signal: AbortSignal): Promise<BaseVerdict> {
@@ -244,13 +254,22 @@ export class SqliteBaseChecks implements BaseChecks, DecidedBase {
     return jobOf(this.one(this.sql.byId, id) as Row);
   }
 
+  /** A job that cannot be read may have said anything about the base: the verdict is unknown until a later job of the pair has one. */
+  private unreadableSince(commitId: string, policyHash: string, decided: Row | undefined): BaseVerdict | undefined {
+    for (const row of this.all(this.sql.jobsOfPair, commitId, policyHash)) {
+      if (readBaseJob(row) === undefined) return { state: 'unknown', job: jobOf(row), check: undefined, baseline: undefined };
+      if (row['id'] === decided?.['id']) return undefined;
+    }
+    return undefined;
+  }
+
   private verdictOf(row: Row): BaseVerdict {
     const job = jobOf(row);
     const pair = pairKey(job.commitId, job.policyHash);
     const last = job.checkIds.at(-1);
     const decided = job.state === 'green' ? job.checkIds.map((id) => this.checkOf(id, pair)).find((check) => check?.outcome === 'passed') : last === undefined ? undefined : this.checkOf(last, pair);
     const baseline = this.deps.store.baseline(job.commitId, job.policyHash);
-    return { state: job.state as 'green' | 'red' | 'not_run', job, check: decided, baseline: baseline?.jobId === job.id ? baseline : undefined };
+    return { state: job.state === 'green' && decided === undefined ? 'unknown' : (job.state as 'green' | 'red' | 'not_run'), job, check: decided, baseline: baseline?.jobId === job.id ? baseline : undefined };
   }
 
   /** The row of a run, or the record kept for a run that did not run. */

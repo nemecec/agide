@@ -1,9 +1,9 @@
 import type { StatementSync } from 'node:sqlite';
+import { z } from 'zod';
 import type { SessionId } from '../../session/types';
 import { migrate, type Database } from '../../store/Store';
 import type { SwarmId } from '../../swarm/types';
-import { reviewPolicySchema } from '../policy/schema';
-import { failureSetsSchema, testRunSummarySchema, type Baseline, type FailureSets, type TestFailure, type TestRunSummary } from '../reports/types';
+import { BASELINE_STATES, failureSetsSchema, testRunSummarySchema, type Baseline, type FailureSets, type TestFailure, type TestRunSummary } from '../reports/types';
 import type {
   ChangesetFile,
   ChangesetId,
@@ -23,29 +23,49 @@ import type {
   ThreadRecord,
   ThreadAnchor,
 } from '../schemas';
-import { anchorSnapshotSchema, threadSchema } from '../schemas';
+import {
+  anchorSnapshotSchema,
+  changesetFileSchema,
+  changesetSchema,
+  checkRecordSchema,
+  decisionSchema,
+  FINAL_STATES,
+  hunkSchema,
+  policySnapshotSchema,
+  reviewReportSchema,
+  reviewRunSchema,
+  seenMarkSchema,
+  storedFindingSchema,
+  storedReasonSchema,
+  threadSchema,
+} from '../schemas';
 import { ReviewError, type ChangesetFilter, type ChangesetStore, type ChangesetUpdate, type TestRunStore } from '../types';
 import { REVIEW_MODULE, reviewMigrations } from './reviewMigrations';
+import { readStored, UNREADABLE, unreadableReason } from './storedData';
 import { refuseBaselineOutsideLimits, refuseTooManyFailures } from './testRunLimits';
 
 type Row = Record<string, unknown>;
 type Param = string | number | null;
 
 const json = (value: unknown): string => JSON.stringify(value);
-const flag = (value: unknown): boolean => value === 1;
+const flag = (value: unknown): boolean => {
+  if (value !== 0 && value !== 1) throw new Error(UNREADABLE);
+  return value === 1;
+};
 const text = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
-const num = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
+const numeric = (value: unknown): number => typeof value === 'number' ? value : NaN;
+const num = (value: unknown): number | null => (value === null || value === undefined ? null : numeric(value));
 const bit = (value: boolean): number => (value ? 1 : 0);
 const placeholders = (count: number): string => Array.from({ length: count }, () => '?').join(', ');
 
-function changesetOf(row: Row): ChangesetRecord {
+function rawChangesetOf(row: Row): ChangesetRecord {
   return {
     id: row['id'] as string,
     swarmId: row['swarm_id'] as string,
     agent: row['agent'] as string,
     sessionId: row['session_id'] as string,
-    seq: Number(row['seq']),
-    attempt: Number(row['attempt']),
+    seq: numeric(row['seq']),
+    attempt: numeric(row['attempt']),
     trigger: row['trigger'] as ChangesetRecord['trigger'],
     repoPath: row['repo_path'] as string,
     commonDir: row['common_dir'] as string,
@@ -56,9 +76,9 @@ function changesetOf(row: Row): ChangesetRecord {
     contentHash: row['content_hash'] as string,
     policyHash: row['policy_hash'] as string,
     patchPath: row['patch_path'] as string,
-    fileCount: Number(row['file_count']),
-    added: Number(row['added']),
-    removed: Number(row['removed']),
+    fileCount: numeric(row['file_count']),
+    added: numeric(row['added']),
+    removed: numeric(row['removed']),
     workerTier: row['worker_tier'] as ChangesetRecord['workerTier'],
     claim: row['claim'] === null ? null : (JSON.parse(row['claim'] as string) as ChangesetRecord['claim']),
     telemetry: JSON.parse(row['telemetry'] as string) as ChangesetRecord['telemetry'],
@@ -72,10 +92,10 @@ function changesetOf(row: Row): ChangesetRecord {
   };
 }
 
-function fileOf(row: Row): ChangesetFile {
+function rawFileOf(row: Row): ChangesetFile {
   return {
     changesetId: row['changeset_id'] as string,
-    idx: Number(row['idx']),
+    idx: numeric(row['idx']),
     status: row['status'] as ChangesetFile['status'],
     oldPath: text(row['old_path']),
     newPath: text(row['new_path']),
@@ -85,29 +105,29 @@ function fileOf(row: Row): ChangesetFile {
     newBlob: text(row['new_blob']),
     similarity: num(row['similarity']),
     kind: row['kind'] as ChangesetFile['kind'],
-    added: Number(row['added']),
-    removed: Number(row['removed']),
+    added: numeric(row['added']),
+    removed: numeric(row['removed']),
     oddName: flag(row['odd_name']),
     fileHash: row['file_hash'] as string,
   };
 }
 
-function hunkOf(row: Row): Hunk {
+function rawHunkOf(row: Row): Hunk {
   return {
     changesetId: row['changeset_id'] as string,
-    fileIdx: Number(row['file_idx']),
-    idx: Number(row['idx']),
-    oldStart: Number(row['old_start']),
-    oldLines: Number(row['old_lines']),
-    newStart: Number(row['new_start']),
-    newLines: Number(row['new_lines']),
+    fileIdx: numeric(row['file_idx']),
+    idx: numeric(row['idx']),
+    oldStart: numeric(row['old_start']),
+    oldLines: numeric(row['old_lines']),
+    newStart: numeric(row['new_start']),
+    newLines: numeric(row['new_lines']),
     section: text(row['section']),
     body: row['body'] as string,
     hunkHash: row['hunk_hash'] as string,
   };
 }
 
-function reasonOf(row: Row): StoredReason {
+function rawReasonOf(row: Row): StoredReason {
   return {
     changesetId: row['changeset_id'] as string,
     id: row['reason_id'] as string,
@@ -131,16 +151,16 @@ function testsOf(row: Row): TestRunSummary | undefined {
     source: text(row['t_source']) as TestRunSummary['source'],
     status: row['t_status'] as TestRunSummary['status'],
     refusal: text(row['t_refusal']),
-    files: Number(row['t_files']),
-    bytes: Number(row['t_bytes']),
-    executed: Number(row['t_executed']),
-    passed: Number(row['t_passed']),
-    failed: Number(row['t_failed']),
-    skipped: Number(row['t_skipped']),
+    files: numeric(row['t_files']),
+    bytes: numeric(row['t_bytes']),
+    executed: numeric(row['t_executed']),
+    passed: numeric(row['t_passed']),
+    failed: numeric(row['t_failed']),
+    skipped: numeric(row['t_skipped']),
   };
 }
 
-function checkOf(row: Row): CheckRecord {
+function rawCheckOf(row: Row): CheckRecord {
   const tests = testsOf(row);
   return {
     id: row['id'] as string,
@@ -164,11 +184,11 @@ function checkOf(row: Row): CheckRecord {
   };
 }
 
-function failureOf(row: Row): TestFailure {
+function rawFailureOf(row: Row): TestFailure {
   return { key: row['test_key'] as string, suite: row['suite'] as string, name: row['name'] as string, status: row['status'] as TestFailure['status'], message: text(row['message']) };
 }
 
-function baselineOf(row: Row): Baseline {
+function rawBaselineOf(row: Row): Baseline {
   return {
     commitId: row['commit_id'] as string,
     policyHash: row['policy_hash'] as string,
@@ -176,15 +196,15 @@ function baselineOf(row: Row): Baseline {
     state: row['state'] as Baseline['state'],
     known: JSON.parse(row['known'] as string) as string[],
     flaky: JSON.parse(row['flaky'] as string) as string[],
-    executed: Number(row['executed']),
+    executed: numeric(row['executed']),
   };
 }
 
-function runOf(row: Row): ReviewRunRecord {
+function rawRunOf(row: Row): ReviewRunRecord {
   return {
     id: row['id'] as string,
     changesetId: row['changeset_id'] as string,
-    attempt: Number(row['attempt']) as 1 | 2,
+    attempt: numeric(row['attempt']) as 1 | 2,
     sessionId: text(row['session_id']),
     model: row['model'] as string,
     effort: row['effort'] as string,
@@ -192,21 +212,21 @@ function runOf(row: Row): ReviewRunRecord {
     state: row['state'] as ReviewRunRecord['state'],
     failure: text(row['failure']) as ReviewRunRecord['failure'],
     pid: num(row['pid']),
-    reservedUsd: Number(row['reserved_usd']),
-    reportedUsd: Number(row['reported_usd']),
-    rejectedCalls: Number(row['rejected_calls']),
+    reservedUsd: numeric(row['reserved_usd']),
+    reportedUsd: numeric(row['reported_usd']),
+    rejectedCalls: numeric(row['rejected_calls']),
     queuedAt: row['queued_at'] as string,
     startedAt: text(row['started_at']),
     endedAt: text(row['ended_at']),
   };
 }
 
-function findingOf(row: Row): StoredFinding {
+function rawFindingOf(row: Row): StoredFinding {
   return {
-    idx: Number(row['idx']),
-    fileIdx: Number(row['file_idx']),
+    idx: numeric(row['idx']),
+    fileIdx: numeric(row['file_idx']),
     side: row['side'] as StoredFinding['side'],
-    line: Number(row['line']),
+    line: numeric(row['line']),
     hunkHash: row['hunk_hash'] as string,
     onChangedLine: flag(row['on_changed_line']),
     severity: row['severity'] as StoredFinding['severity'],
@@ -215,7 +235,7 @@ function findingOf(row: Row): StoredFinding {
   };
 }
 
-function decisionOf(row: Row): DecisionRecord {
+function rawDecisionOf(row: Row): DecisionRecord {
   return {
     id: row['id'] as string,
     changesetId: row['changeset_id'] as string,
@@ -242,9 +262,9 @@ function snapshotJson(thread: ThreadRecord): string {
 function anchorOf(row: Row): ThreadAnchor {
   const level = row['level'] as ThreadAnchor['level'];
   if (level === 'changeset') return { level };
-  const base = { filePath: row['file_path'] as string, fileIdx: Number(row['file_idx']) };
+  const base = { filePath: row['file_path'] as string, fileIdx: numeric(row['file_idx']) };
   if (level === 'file') return { level, ...base };
-  return { level, ...base, side: row['side'] as 'new' | 'old', startLine: Number(row['start_line']), endLine: Number(row['end_line']), hunkHash: text(row['hunk_hash']) };
+  return { level, ...base, side: row['side'] as 'new' | 'old', startLine: numeric(row['start_line']), endLine: numeric(row['end_line']), hunkHash: text(row['hunk_hash']) };
 }
 
 function messageOf(row: Row): ThreadMessage {
@@ -260,7 +280,7 @@ function messageOf(row: Row): ThreadMessage {
   };
 }
 
-function threadOf(row: Row, messages: readonly ThreadMessage[]): ThreadRecord {
+function rawThreadOf(row: Row, messages: readonly ThreadMessage[]): ThreadRecord {
   const stored = JSON.parse(row['snapshot'] as string) as Record<string, unknown>;
   const { previous, ...rest } = stored;
   return {
@@ -280,7 +300,7 @@ function threadOf(row: Row, messages: readonly ThreadMessage[]): ThreadRecord {
   };
 }
 
-function policyOf(row: Row): PolicySnapshot {
+function rawPolicyOf(row: Row): PolicySnapshot {
   return {
     hash: row['hash'] as string,
     source: row['source'] as PolicySnapshot['source'],
@@ -288,12 +308,41 @@ function policyOf(row: Row): PolicySnapshot {
     baseCommit: row['base_commit'] as string,
     projectJson: text(row['project_json']),
     userJson: text(row['user_json']),
-    effective: reviewPolicySchema.parse(JSON.parse(row['effective_json'] as string)),
+    effective: JSON.parse(row['effective_json'] as string) as PolicySnapshot['effective'],
     errors: row['errors'] === null ? null : (JSON.parse(row['errors'] as string) as string[]),
     warnings: JSON.parse(row['warnings'] as string) as string[],
     createdAt: row['created_at'] as string,
   };
 }
+
+const changesetOf = (row: Row) => readStored(changesetSchema, row, () => rawChangesetOf(row));
+const fileOf = (row: Row) => readStored(changesetFileSchema, row, () => rawFileOf(row));
+const hunkOf = (row: Row) => readStored(hunkSchema, row, () => rawHunkOf(row));
+const reasonOf = (row: Row) => readStored(storedReasonSchema, row, () => rawReasonOf(row));
+/** A clock that was set back during a run leaves a negative duration. */
+const storedCheckSchema = checkRecordSchema.safeExtend({ durationMs: z.number().int().nullable() });
+const checkOf = (row: Row) => readStored(storedCheckSchema, row, () => rawCheckOf(row));
+/** The process of a run is ended by its id after a crash, so the id is one of a process. */
+const storedRunSchema = reviewRunSchema.extend({ pid: z.number().int().positive().nullable() });
+const runOf = (row: Row) => readStored(storedRunSchema, row, () => rawRunOf(row));
+const findingOf = (row: Row) => readStored(storedFindingSchema, row, () => rawFindingOf(row));
+const decisionOf = (row: Row) => readStored(decisionSchema, row, () => rawDecisionOf(row));
+const policyOf = (row: Row) => readStored(policySnapshotSchema, row, () => rawPolicyOf(row));
+const testKeys = z.array(z.string().length(64));
+const baselineSchema = z.object({ commitId: z.string(), policyHash: z.string(), jobId: z.string(), state: z.enum(BASELINE_STATES), known: testKeys, flaky: testKeys, executed: z.number().int().min(0) });
+const baselineOf = (row: Row) => readStored(baselineSchema, row, () => rawBaselineOf(row));
+const failureSchema = z.object({ key: z.string().length(64), suite: z.string(), name: z.string(), status: z.enum(['failed', 'error']), message: z.string().nullable() });
+const failureOf = (row: Row) => readStored(failureSchema, row, () => rawFailureOf(row));
+const threadOf = (row: Row, messages: readonly ThreadMessage[]) => readStored(threadSchema, row, () => rawThreadOf(row, messages));
+const present = <T>(value: T | undefined): value is T => value !== undefined;
+
+/** Rejected, replaced or merged into a branch: nothing is left to decide. */
+const isSettled = (changeset: ChangesetRecord): boolean => FINAL_STATES.includes(changeset.state) || (changeset.state === 'accepted' && changeset.mergedCommit !== null);
+
+/** What a changeset shows for the values of its row that cannot be read. */
+const UNKNOWN: Pick<ChangesetRecord, 'attempt' | 'trigger' | 'contentHash' | 'fileCount' | 'added' | 'removed' | 'workerTier'> = { attempt: 0, trigger: 'removal', contentHash: '0'.repeat(64), fileCount: 0, added: 0, removed: 0, workerTier: 'strong' };
+const UNKNOWN_TIME = '1970-01-01T00:00:00.000Z';
+const UNKNOWN_TELEMETRY = json({ endState: 'interrupted', turns: 0, retries: 0, denials: 0, deniedTools: [], toolErrors: 0, spendUsd: Number.MAX_VALUE, backgroundStopped: 0 });
 
 /**
  * The `review` tables on SQLite (0040 section 3.3, 0041). Every method is one synchronous call, so a write that
@@ -303,6 +352,8 @@ function policyOf(row: Row): PolicySnapshot {
  */
 export class SqliteChangesetStore implements ChangesetStore, TestRunStore {
   private readonly statements = new Map<string, StatementSync>();
+  /** For each changeset that was examined, the part that cannot be read, or null. */
+  private readonly problems = new Map<string, string | null>();
 
   /** `clock` stamps the baselines; it is the time the store puts them. */
   constructor(
@@ -312,23 +363,32 @@ export class SqliteChangesetStore implements ChangesetStore, TestRunStore {
     migrate(db, REVIEW_MODULE, reviewMigrations);
   }
 
+  /** The hash names the content, so a policy that is stored stays as it is. One that cannot be read is written again: its changesets can be read with it. */
   putPolicy(snapshot: PolicySnapshot): void {
-    this.write(
+    const values = [
+      snapshot.hash,
+      snapshot.source,
+      snapshot.repoPath,
+      snapshot.baseCommit,
+      snapshot.projectJson,
+      snapshot.userJson,
+      json(snapshot.effective),
+      snapshot.errors === null ? null : json(snapshot.errors),
+      json(snapshot.warnings),
+      snapshot.createdAt,
+    ];
+    const inserted = this.write(
       `INSERT OR IGNORE INTO review_policies (hash, source, repo_path, base_commit, project_json, user_json, effective_json, errors, warnings, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        snapshot.hash,
-        snapshot.source,
-        snapshot.repoPath,
-        snapshot.baseCommit,
-        snapshot.projectJson,
-        snapshot.userJson,
-        json(snapshot.effective),
-        snapshot.errors === null ? null : json(snapshot.errors),
-        json(snapshot.warnings),
-        snapshot.createdAt,
-      ],
+      values,
     );
+    if (inserted > 0 || this.policy(snapshot.hash) !== undefined) return;
+    this.write(
+      `UPDATE review_policies SET source = ?2, repo_path = ?3, base_commit = ?4, project_json = ?5, user_json = ?6, effective_json = ?7, errors = ?8, warnings = ?9, created_at = ?10
+       WHERE hash = ?1`,
+      values,
+    );
+    this.problems.clear();
   }
 
   policy(hash: string): PolicySnapshot | undefined {
@@ -414,7 +474,7 @@ export class SqliteChangesetStore implements ChangesetStore, TestRunStore {
 
   get(id: ChangesetId): ChangesetRecord | undefined {
     const row = this.one('SELECT * FROM review_changesets WHERE id = ?', [id]);
-    return row === undefined ? undefined : changesetOf(row);
+    return row === undefined ? undefined : this.readChangeset(row);
   }
 
   list(filter: ChangesetFilter = {}): ChangesetRecord[] {
@@ -434,21 +494,22 @@ export class SqliteChangesetStore implements ChangesetStore, TestRunStore {
       params.push(...filter.states);
     }
     params.push(filter.limit ?? -1);
-    return this.all(`SELECT * FROM review_changesets ${where.length === 0 ? '' : `WHERE ${where.join(' AND ')}`} ORDER BY created_at DESC, seq DESC LIMIT ?`, params).map(changesetOf);
+    return this.all(`SELECT * FROM review_changesets ${where.length === 0 ? '' : `WHERE ${where.join(' AND ')}`} ORDER BY created_at DESC, seq DESC LIMIT ?`, params).map((row) => this.readChangeset(row));
   }
 
+  /** The changesets of an agent are inserted in the order of their numbers, so the newest is the last row, also when a number cannot be read. */
   latest(swarmId: SwarmId, agent: string): ChangesetRecord | undefined {
-    const row = this.one('SELECT * FROM review_changesets WHERE swarm_id = ? AND agent = ? ORDER BY seq DESC LIMIT 1', [swarmId, agent]);
-    return row === undefined ? undefined : changesetOf(row);
+    const row = this.one('SELECT * FROM review_changesets WHERE swarm_id = ? AND agent = ? ORDER BY rowid DESC LIMIT 1', [swarmId, agent]);
+    return row === undefined ? undefined : this.readChangeset(row);
   }
 
   files(id: ChangesetId): ChangesetFile[] {
-    return this.all('SELECT * FROM review_files WHERE changeset_id = ? ORDER BY idx', [id]).map(fileOf);
+    return this.read(id, 'SELECT * FROM review_files WHERE changeset_id = ? ORDER BY idx', [id], fileOf);
   }
 
   hunks(id: ChangesetId, fileIdx?: number): Hunk[] {
-    if (fileIdx !== undefined) return this.all('SELECT * FROM review_hunks WHERE changeset_id = ? AND file_idx = ? ORDER BY idx', [id, fileIdx]).map(hunkOf);
-    return this.all('SELECT * FROM review_hunks WHERE changeset_id = ? ORDER BY file_idx, idx', [id]).map(hunkOf);
+    if (fileIdx !== undefined) return this.read(id, 'SELECT * FROM review_hunks WHERE changeset_id = ? AND file_idx = ? ORDER BY idx', [id, fileIdx], hunkOf);
+    return this.read(id, 'SELECT * FROM review_hunks WHERE changeset_id = ? ORDER BY file_idx, idx', [id], hunkOf);
   }
 
   applyDecision(decision: DecisionRecord, update: ChangesetUpdate): ChangesetRecord | undefined {
@@ -456,11 +517,16 @@ export class SqliteChangesetStore implements ChangesetStore, TestRunStore {
     if (update.rung < update.floor) throw new ReviewError('refused', 'the rung is never below the floor');
     if (update.mergedCommit !== undefined && update.state !== 'accepted') throw new ReviewError('refused', 'only an accepted changeset is merged');
     return this.transaction(() => {
-      const changed = this.write(
-        `UPDATE review_changesets SET state = ?, rung = ?, floor = ?, attempt = COALESCE(?, attempt), merged_commit = COALESCE(?, merged_commit), updated_at = ?
-         WHERE id = ? AND state = ? AND rung = ?`,
-        [update.state, update.rung, update.floor, update.attempt ?? null, update.mergedCommit ?? null, decision.createdAt, decision.changesetId, decision.fromState, decision.fromRung],
-      );
+      const held = this.problemOf(decision.changesetId) !== undefined;
+      if (held && !FINAL_STATES.includes(decision.toState)) throw new ReviewError('refused', UNREADABLE);
+      // A changeset with unreadable data shows a state and a rung that its row does not hold: the decision that ends it compares neither, and leaves the rung for a repair.
+      const changed = held
+        ? this.write("UPDATE review_changesets SET state = ?, updated_at = ? WHERE id = ? AND state NOT IN ('rejected', 'superseded') AND merged_commit IS NULL", [update.state, decision.createdAt, decision.changesetId])
+        : this.write(
+            `UPDATE review_changesets SET state = ?, rung = ?, floor = ?, attempt = COALESCE(?, attempt), merged_commit = COALESCE(?, merged_commit), updated_at = ?
+             WHERE id = ? AND state = ? AND rung = ?`,
+            [update.state, update.rung, update.floor, update.attempt ?? null, update.mergedCommit ?? null, decision.createdAt, decision.changesetId, decision.fromState, decision.fromRung],
+          );
       if (changed === 0) return undefined;
       this.write(`INSERT INTO review_decisions VALUES (${placeholders(12)})`, [
         decision.id,
@@ -481,7 +547,7 @@ export class SqliteChangesetStore implements ChangesetStore, TestRunStore {
   }
 
   decisions(id: ChangesetId): DecisionRecord[] {
-    return this.all('SELECT * FROM review_decisions WHERE changeset_id = ? ORDER BY rowid', [id]).map(decisionOf);
+    return this.read(id, 'SELECT * FROM review_decisions WHERE changeset_id = ? ORDER BY rowid', [id], decisionOf);
   }
 
   addReasons(id: ChangesetId, reasons: readonly Reason[], createdAt: string): StoredReason[] {
@@ -506,7 +572,9 @@ export class SqliteChangesetStore implements ChangesetStore, TestRunStore {
   }
 
   reasons(id: ChangesetId): StoredReason[] {
-    return this.all('SELECT * FROM review_reasons WHERE changeset_id = ? ORDER BY rowid', [id]).map(reasonOf);
+    const reasons = this.read(id, 'SELECT * FROM review_reasons WHERE changeset_id = ? ORDER BY rowid', [id], reasonOf);
+    const problem = this.problemOf(id);
+    return problem === undefined ? reasons : [...reasons, unreadableReason(id, problem)];
   }
 
   putCheck(check: CheckRecord): void {
@@ -542,7 +610,7 @@ export class SqliteChangesetStore implements ChangesetStore, TestRunStore {
   }
 
   checks(id: ChangesetId): CheckRecord[] {
-    return this.all(`${CHECK_SELECT} WHERE c.changeset_id = ? ORDER BY c.rowid`, [id]).map(checkOf);
+    return this.read(id, `${CHECK_SELECT} WHERE c.changeset_id = ? ORDER BY c.rowid`, [id], checkOf);
   }
 
   baseCheck(commitId: string, policyHash: string): CheckRecord | undefined {
@@ -578,11 +646,14 @@ export class SqliteChangesetStore implements ChangesetStore, TestRunStore {
 
   failureSets(checkId: string): FailureSets | undefined {
     const stored = this.one('SELECT sets FROM review_test_runs WHERE check_id = ?', [checkId])?.['sets'];
-    return typeof stored === 'string' ? (JSON.parse(stored) as FailureSets) : undefined;
+    if (stored === null || stored === undefined) return undefined;
+    const sets = readStored(failureSetsSchema, { id: checkId }, () => JSON.parse(stored as string));
+    if (sets === undefined) this.examineAgain(this.changesetOfCheck(checkId));
+    return sets;
   }
 
   testFailures(checkId: string): TestFailure[] {
-    return this.all('SELECT test_key, suite, name, status, message FROM review_test_failures WHERE check_id = ? ORDER BY rowid', [checkId]).map(failureOf);
+    return this.read(this.changesetOfCheck(checkId), 'SELECT check_id, test_key, suite, name, status, message FROM review_test_failures WHERE check_id = ? ORDER BY rowid', [checkId], failureOf);
   }
 
   putBaseline(baseline: Baseline): void {
@@ -634,7 +705,7 @@ export class SqliteChangesetStore implements ChangesetStore, TestRunStore {
   }
 
   runs(id: ChangesetId): ReviewRunRecord[] {
-    return this.all('SELECT * FROM review_runs WHERE changeset_id = ? ORDER BY attempt', [id]).map(runOf);
+    return this.read(id, 'SELECT * FROM review_runs WHERE changeset_id = ? ORDER BY attempt', [id], runOf);
   }
 
   runBySession(sessionId: SessionId): ReviewRunRecord | undefined {
@@ -672,7 +743,7 @@ export class SqliteChangesetStore implements ChangesetStore, TestRunStore {
   }
 
   reports(id: ChangesetId): ReviewReport[] {
-    return this.all('SELECT * FROM review_reports WHERE changeset_id = ? ORDER BY received_at, rowid', [id]).map((row) => ({
+    return this.read(id, 'SELECT * FROM review_reports WHERE changeset_id = ? ORDER BY received_at, rowid', [id], (row) => readStored(reviewReportSchema, row, () => ({
       id: row['id'] as string,
       runId: row['run_id'] as string,
       changesetId: row['changeset_id'] as string,
@@ -681,9 +752,9 @@ export class SqliteChangesetStore implements ChangesetStore, TestRunStore {
       claimCheck: row['claim_check'] as ReviewReport['claimCheck'],
       summary: row['summary'] as string,
       findings: this.all('SELECT * FROM review_findings WHERE report_id = ? ORDER BY idx', [row['id'] as string]).map(findingOf),
-      droppedFindings: Number(row['dropped_findings']),
+      droppedFindings: numeric(row['dropped_findings']),
       receivedAt: row['received_at'] as string,
-    }));
+    })));
   }
 
   putThread(thread: ThreadRecord): void {
@@ -738,7 +809,7 @@ export class SqliteChangesetStore implements ChangesetStore, TestRunStore {
   }
 
   threads(scope: string): ThreadRecord[] {
-    return this.all('SELECT * FROM review_threads WHERE scope = ? ORDER BY created_at, id', [scope]).map((row) => threadOf(row, this.messagesOf(row['id'] as string)));
+    return this.all('SELECT * FROM review_threads WHERE scope = ? ORDER BY created_at, id', [scope]).map((row) => threadOf(row, this.messagesOf(row['id'] as string))).filter(present);
   }
 
   deleteThread(threadId: string): boolean {
@@ -758,14 +829,104 @@ export class SqliteChangesetStore implements ChangesetStore, TestRunStore {
   }
 
   seen(scope: string): SeenMark[] {
-    return this.all('SELECT * FROM review_seen WHERE scope = ? ORDER BY rowid', [scope]).map((row) => ({
+    return this.all('SELECT * FROM review_seen WHERE scope = ? ORDER BY rowid', [scope]).map((row) => readStored(seenMarkSchema, row, () => ({
       scope: row['scope'] as string,
       level: row['level'] as SeenMark['level'],
       subjectHash: row['subject_hash'] as string,
       changesetId: row['changeset_id'] as string,
       how: row['how'] as SeenMark['how'],
       seenAt: row['seen_at'] as string,
-    }));
+    }))).filter(present);
+  }
+
+  /** The rows of a changeset that can be read. */
+  private read<T>(id: string, sql: string, params: readonly Param[], decode: (row: Row) => T | undefined): T[] {
+    const rows = this.all(sql, params);
+    const found = rows.map(decode).filter(present);
+    if (found.length < rows.length) this.examineAgain(id);
+    return found;
+  }
+
+  private changesetOfCheck(checkId: string): string {
+    return String(this.one('SELECT changeset_id FROM review_checks WHERE id = ?', [checkId])?.['changeset_id']);
+  }
+
+  /** A row that cannot be read ends what an earlier look at its changeset found: the next question examines it again. */
+  private examineAgain(id: string): void {
+    if (this.problems.get(id) === null) this.problems.delete(id);
+  }
+
+  /** The part of a changeset that cannot be read. A changeset is examined once, since every read of a list asks for each of them. */
+  private problemOf(id: string): string | undefined {
+    const known = this.problems.get(id);
+    if (known !== undefined) return known ?? undefined;
+    const row = this.one('SELECT * FROM review_changesets WHERE id = ?', [id]);
+    if (row === undefined) return undefined;
+    const problem = this.examine(id, row);
+    this.problems.set(id, problem ?? null);
+    return problem;
+  }
+
+  /**
+   * What a decision on the changeset rests on. A thread is not part of it, since no decision reads one, and neither is the base:
+   * its rows are shared by every changeset on the commit, and a base that cannot be read counts as one that did not run.
+   */
+  private examine(id: string, row: Row): string | undefined {
+    const unreadable = (sql: string, key: string, decode: (entry: Row) => unknown): boolean => this.all(sql, [key]).some((entry) => decode(entry) === undefined);
+    if (changesetOf(row) === undefined) return 'changeset';
+    if (this.policy(row['policy_hash'] as string) === undefined) return 'policy';
+    if (unreadable('SELECT * FROM review_files WHERE changeset_id = ?', id, fileOf)) return 'files';
+    if (unreadable('SELECT * FROM review_hunks WHERE changeset_id = ?', id, hunkOf)) return 'hunks';
+    if (unreadable('SELECT * FROM review_reasons WHERE changeset_id = ?', id, reasonOf)) return 'reasons';
+    if (unreadable('SELECT * FROM review_runs WHERE changeset_id = ?', id, runOf)) return 'reviewer runs';
+    if (unreadable('SELECT * FROM review_decisions WHERE changeset_id = ?', id, decisionOf)) return 'decisions';
+    const checks = this.all(`${CHECK_SELECT} WHERE c.changeset_id = ?`, [id]);
+    if (checks.some((check) => checkOf(check) === undefined)) return 'checks';
+    for (const checkId of checks.map((check) => check['id'] as string)) {
+      if (unreadable('SELECT check_id FROM review_test_runs WHERE check_id = ? AND sets IS NOT NULL', checkId, () => this.failureSets(checkId))) return 'failure sets';
+      if (unreadable('SELECT * FROM review_test_failures WHERE check_id = ?', checkId, failureOf)) return 'test failures';
+    }
+    if (this.reports(id).length < this.all('SELECT id FROM review_reports WHERE changeset_id = ?', [id]).length) return 'reviewer reports';
+    return undefined;
+  }
+
+  /**
+   * The changeset of a row. One with stored data that cannot be read waits for a person at rung E, whatever its row says, and what
+   * its own row cannot give reads as unknown. A changeset that was rejected, replaced or merged stays so. The row keeps its values.
+   */
+  private readChangeset(row: Row): ChangesetRecord {
+    const id = row['id'] as string;
+    const held = { state: 'awaiting_human', rung: 'E', floor: 'E', mergedCommit: null } as const;
+    const read = changesetOf(row);
+    if (read !== undefined) return isSettled(read) || this.problemOf(id) === undefined ? read : { ...read, ...held };
+    this.examineAgain(id);
+    const raw = rawChangesetOf({ ...row, claim: null, telemetry: UNKNOWN_TELEMETRY });
+    const known = <K extends keyof typeof UNKNOWN>(key: K): (typeof UNKNOWN)[K] => changesetSchema.shape[key].safeParse(raw[key]).success ? (raw[key] as (typeof UNKNOWN)[K]) : UNKNOWN[key];
+    return {
+      ...raw,
+      seq: changesetSchema.shape.seq.safeParse(raw.seq).success ? raw.seq : this.seqAfterEarlier(row),
+      attempt: known('attempt'),
+      trigger: known('trigger'),
+      contentHash: known('contentHash'),
+      fileCount: known('fileCount'),
+      added: known('added'),
+      removed: known('removed'),
+      workerTier: known('workerTier'),
+      createdAt: Number.isFinite(Date.parse(raw.createdAt)) ? raw.createdAt : UNKNOWN_TIME,
+      updatedAt: Number.isFinite(Date.parse(raw.updatedAt)) ? raw.updatedAt : UNKNOWN_TIME,
+      ...held,
+      ...(isSettled(raw) ? { state: raw.state, mergedCommit: raw.state === 'accepted' ? raw.mergedCommit : null } : {}),
+    };
+  }
+
+  /** The number after those of the earlier changesets of the agent: the next changeset of the agent gets a free one. */
+  private seqAfterEarlier(row: Row): number {
+    const earlier = this.one(
+      `SELECT max(seq) AS seq FROM review_changesets WHERE swarm_id = ? AND agent = ? AND typeof(seq) = 'integer'
+         AND rowid < (SELECT rowid FROM review_changesets WHERE id = ?)`,
+      [row['swarm_id'] as string, row['agent'] as string, row['id'] as string],
+    );
+    return Math.max(0, Number(earlier?.['seq'] ?? 0)) + 1;
   }
 
   /** Each statement text is prepared once. */

@@ -29,6 +29,8 @@ export class PersistentReviewManager extends InMemoryReviewManager {
     }
     for (const saved of savedChangesets) {
       const changeset = this.require(saved.id);
+      // Nothing goes on with it, so the user hears of it at the start.
+      if (changeset.state === 'awaiting_human' && this.unreadable(changeset.id)) this.emitChanged(changeset);
       if (!['captured', 'checking', 'assessed', 'in_review'].includes(changeset.state)) continue;
       if (changeset.state === 'captured') work.push(this.guarded(this.pipeline(changeset.id)));
       else if (changeset.state === 'checking') {

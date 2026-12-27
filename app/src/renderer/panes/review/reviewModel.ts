@@ -91,10 +91,14 @@ export function acceptBlock(detail: ChangesetDetail): string | undefined {
   return !detail.seen.summary && detail.seen.files.some((file) => !file.seen) ? 'Look at the summary or every hunk before you accept.' : undefined;
 }
 
+/** Part of the stored data of the changeset cannot be read, so rejecting it is the only decision left. */
+export const holdsUnreadable = (detail: Pick<ChangesetDetail, 'reasons'>): boolean => detail.reasons.some((reason) => reason.id === 'data.unreadable');
+
 export function actionState(detail: ChangesetDetail): ActionState {
   const { changeset } = detail;
   const merged = changeset.mergedCommit !== null;
   const live = changeset.state !== 'rejected' && changeset.state !== 'superseded';
+  if (holdsUnreadable(detail)) return { accept: false, reject: REOPENABLE.includes(changeset.state) && !merged, sendBack: false, escalate: false, demote: false, needsWithoutReviewer: false };
   return {
     accept: DECIDABLE.includes(changeset.state) && acceptBlock(detail) === undefined,
     reject: REOPENABLE.includes(changeset.state) && !merged,

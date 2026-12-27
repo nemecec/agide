@@ -1,5 +1,7 @@
+import { z } from 'zod';
 import type { Database } from '../../store/Store';
-import type { CaptureTrigger, ChangesetId } from '../schemas';
+import { CAPTURE_TRIGGERS, type CaptureTrigger, type ChangesetId } from '../schemas';
+import { readStored } from '../store/storedData';
 import type { RefChange, RepoSnapshot } from './repoSnapshot';
 
 /** The capture jobs and the repository snapshot of a swarm (0040 sections 3.3 and 4.2); the capture service keeps them over the module's database. */
@@ -76,6 +78,14 @@ interface JobRow {
   ended_at: string | null;
 }
 
+/** The `refs` column with the flag of the row. An older version of the app stored no accepted ref moves. */
+const snapshotSchema = z.object({
+  refs: z.record(z.string(), z.string()),
+  armedAccepted: z.array(z.string()).nullable(),
+  refsAccepted: z.array(z.object({ ref: z.string(), change: z.enum(['created', 'moved', 'deleted']), old: z.string().optional(), new: z.string().optional() })).default([]),
+  baseDiffers: z.union([z.literal(0), z.literal(1)]),
+});
+
 interface SnapshotRow {
   swarm_id: string;
   common_dir: string;
@@ -89,7 +99,20 @@ interface SnapshotRow {
   created_at: string;
 }
 
-const toJob = (row: JobRow): CaptureJob => ({
+const jobSchema = z.object({
+  id: z.string(),
+  swarmId: z.string(),
+  agent: z.string(),
+  sessionId: z.string(),
+  trigger: z.enum(CAPTURE_TRIGGERS),
+  state: z.enum(['pending', 'done', 'no-change', 'failed']),
+  changesetId: z.string().nullable(),
+  error: z.string().nullable(),
+  createdAt: z.string(),
+  endedAt: z.string().nullable(),
+});
+
+const toJob = (row: JobRow): CaptureJob | undefined => readStored(jobSchema, { ...row }, () => ({
   id: row.id,
   swarmId: row.swarm_id,
   agent: row.agent,
@@ -100,7 +123,7 @@ const toJob = (row: JobRow): CaptureJob => ({
   error: row.error,
   createdAt: row.created_at,
   endedAt: row.ended_at,
-});
+}));
 
 /**
  * The same state in the `review_capture_jobs` and `review_repo_snapshots` tables. The `refs` column holds the refs and
@@ -125,7 +148,7 @@ export class SqliteCaptureState implements CaptureStateStore {
   }
 
   pendingJobs(): CaptureJob[] {
-    return (this.db.prepare("SELECT * FROM review_capture_jobs WHERE state = 'pending' ORDER BY created_at, id").all() as unknown as JobRow[]).map(toJob);
+    return (this.db.prepare("SELECT * FROM review_capture_jobs WHERE state = 'pending' ORDER BY created_at, id").all() as unknown as JobRow[]).map(toJob).filter((job): job is CaptureJob => job !== undefined);
   }
 
   putSnapshot(snapshot: StoredSnapshot): void {
@@ -154,7 +177,8 @@ export class SqliteCaptureState implements CaptureStateStore {
   snapshot(swarmId: string): StoredSnapshot | undefined {
     const row = this.db.prepare('SELECT * FROM review_repo_snapshots WHERE swarm_id = ?').get(swarmId) as SnapshotRow | undefined;
     if (row === undefined) return undefined;
-    const stored = JSON.parse(row.refs) as { refs: Record<string, string>; armedAccepted: string[] | null; refsAccepted?: RefChange[] };
+    const stored = readStored(snapshotSchema, { ...row, id: swarmId }, () => ({ ...JSON.parse(row.refs), baseDiffers: row.base_differs }));
+    if (stored === undefined) return undefined;
     return {
       swarmId: row.swarm_id,
       commonDir: row.common_dir,
@@ -163,7 +187,7 @@ export class SqliteCaptureState implements CaptureStateStore {
       infoAttributesHash: row.info_attributes_hash,
       refs: stored.refs,
       armedAccepted: stored.armedAccepted,
-      refsAccepted: stored.refsAccepted ?? [],
+      refsAccepted: stored.refsAccepted.map(({ ref, change, old, new: next }) => ({ ref, change, ...(old === undefined ? {} : { old }), ...(next === undefined ? {} : { new: next }) })),
       userConfigHash: row.user_config_hash,
       policyHash: row.policy_hash,
       baseDiffers: row.base_differs === 1,

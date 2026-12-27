@@ -19,6 +19,7 @@ import {
   type DecisionActor,
   type DecisionRecord,
   type Hunk,
+  type PolicySnapshot,
   type Reason,
   type ReportOutcomeInput,
   type ReviewAction,
@@ -31,6 +32,7 @@ import {
   type ThreadRecord,
 } from '../schemas';
 import { checkTransition } from '../stateMachine';
+import { UNREADABLE, UNREADABLE_REASON } from '../store/storedData';
 import { REPLY_DROPPED_WHY, ThreadDesk } from '../threads/ThreadDesk';
 import { renderSendBack, SendBackTooLong, threadsToSend } from '../threads/sendBack';
 import {
@@ -108,6 +110,9 @@ const UNANCHORED_LIMIT = 3;
 const STALE = 'the changeset changed since you looked';
 const REPO_REASONS = new Set(['repo.armed', 'repo.ref_moved']);
 const ACCEPTING: readonly ReviewAction[] = ['accept', 'auto_accept', 'report'];
+/** The ends of a changeset that say nothing about its content, so they need none of its data. */
+const ENDING: readonly ReviewAction[] = ['reject', 'supersede'];
+const UNREADABLE_WHY = `${UNREADABLE}: reject the changeset, or let its agent make a new one`;
 
 const id = (prefix: string): string => `${prefix}_${randomBytes(8).toString('hex')}`;
 const untrusted = (text: string) => ({ untrusted: true, text });
@@ -245,7 +250,7 @@ export class InMemoryReviewManager implements ReviewManager {
     if (this.closed) return;
     const { store, rules } = this.deps;
     let changeset = this.require(changesetId);
-    const policy = store.policy(changeset.policyHash)!;
+    const policy = this.policyOf(changeset);
     let outcome: Awaited<ReturnType<CheckExecutor['run']>> | undefined;
     if (policy.effective.check !== undefined) {
       if (changeset.state !== 'checking') changeset = this.move(changeset, 'start_check', 'app', 'checking');
@@ -312,7 +317,7 @@ export class InMemoryReviewManager implements ReviewManager {
   /** The step after the rules: accept at A, send back a failed check, or start the review. */
   protected async decide(changeset: ChangesetRecord, outcome: Awaited<ReturnType<CheckExecutor['run']>> | undefined): Promise<void> {
     const { store } = this.deps;
-    const policy = store.policy(changeset.policyHash)!;
+    const policy = this.policyOf(changeset);
     const ids = new Set(store.reasons(changeset.id).map((reason) => reason.id));
     const decision = this.checkDecision.decide({ changeset, reasonIds: ids, outcome, policy: policy.effective, retryLimit: policy.effective.retryLimit });
     if (decision.kind === 'accept') {
@@ -337,7 +342,7 @@ export class InMemoryReviewManager implements ReviewManager {
 
   protected async startReview(changeset: ChangesetRecord): Promise<void> {
     const { store, budget, facts } = this.deps;
-    const policy = store.policy(changeset.policyHash)!.effective;
+    const policy = this.policyOf(changeset).effective;
     if (this.deps.repo !== undefined && (await this.repositoryStopsReviewer(changeset))) return;
     if (this.closed) return;
     changeset = this.require(changeset.id);
@@ -538,7 +543,7 @@ export class InMemoryReviewManager implements ReviewManager {
     const rungs = this.rungNow(changeset.id);
     // A run is cancelled when its changeset leaves in_review, so a report reaches only an in_review changeset.
     if (changeset.state !== 'in_review') return;
-    const policy = store.policy(changeset.policyHash)!.effective;
+    const policy = this.policyOf(changeset).effective;
     const reasonIds = new Set(store.reasons(changeset.id).map((reason) => reason.id));
     const checkBlocks = CHECK_BLOCKS.some((reasonId) => reasonIds.has(reasonId));
     const accept = rungs.toRung === 'B' && report.verdict === 'accept' && blocking.length === 0 && !droppedBlocking && report.claimCheck !== 'contradicted' && !checkBlocks;
@@ -898,6 +903,10 @@ export class InMemoryReviewManager implements ReviewManager {
         const base = latest === undefined ? { agent: agent.name } : { agent: agent.name, changesetId: latest.id };
         if (!ENDED_RUN_STATES.includes(agent.state)) return { ...base, ok: false, why: 'the agent has not ended' };
         if (latest === undefined) return { ...base, ok: true };
+        if (this.unreadable(latest.id)) {
+          if (latest.mergedCommit !== null || (latest.state === 'rejected' && exclude.includes(agent.name))) return { ...base, ok: true };
+          return { ...base, ok: false, why: latest.state === 'rejected' ? 'the latest changeset is rejected' : UNREADABLE_WHY };
+        }
         const repoReason = store.reasons(latest.id).find((reason) => REPO_REASONS.has(reason.id));
         if (repoReason !== undefined && !(latest.state === 'accepted' && this.lastAccept(latest)?.actor === 'user' && latest.rung === 'E'))
           return { ...base, ok: false, why: `${repoReason.id} is open; accept it at rung E first` };
@@ -1033,6 +1042,23 @@ export class InMemoryReviewManager implements ReviewManager {
     return found;
   }
 
+  /** Part of the stored data of the changeset cannot be read, which the store says with a reason. */
+  protected unreadable(changesetId: ChangesetId): boolean {
+    return this.deps.store.reasons(changesetId).some((reason) => reason.id === UNREADABLE_REASON);
+  }
+
+  private requireReadable(changesetId: ChangesetId): void {
+    if (this.unreadable(changesetId)) throw new ReviewError('refused', UNREADABLE_WHY);
+  }
+
+  /** The policy of a changeset that can be read whole. */
+  private policyOf(changeset: ChangesetRecord): PolicySnapshot {
+    this.requireReadable(changeset.id);
+    const policy = this.deps.store.policy(changeset.policyHash);
+    if (policy === undefined) throw new ReviewError('refused', UNREADABLE_WHY);
+    return policy;
+  }
+
   private requireUser(caller: ReviewCaller): void {
     if (caller.kind !== 'ui') throw new ReviewError('out_of_scope', 'agents never decide reviews');
   }
@@ -1082,6 +1108,7 @@ export class InMemoryReviewManager implements ReviewManager {
     to: ChangesetState,
     options: { toRung?: Rung; floor?: Rung; reason?: string | null; actorSessionId?: string; floorConfirmed?: boolean; mergedCommit?: string } = {},
   ): ChangesetRecord {
+    if (!ENDING.includes(action)) this.requireReadable(changeset.id);
     if (this.merging.has(changeset.swarmId) && (actor === 'user' || actor === 'agent')) throw new ReviewError('refused', 'a merge of this swarm is running; decide again when it has ended');
     const toRung = options.toRung ?? changeset.rung;
     const floor = options.floor ?? changeset.floor;
@@ -1117,7 +1144,7 @@ export class InMemoryReviewManager implements ReviewManager {
     return updated;
   }
 
-  private emitChanged(changeset: ChangesetRecord): void {
+  protected emitChanged(changeset: ChangesetRecord): void {
     this.events.emit({ type: 'review.changed', changesetId: changeset.id, swarmId: changeset.swarmId, agent: changeset.agent, state: changeset.state, rung: changeset.rung });
   }
 }

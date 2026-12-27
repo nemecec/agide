@@ -8,7 +8,7 @@ import { Toolbar, ToolbarItem } from '../../ui/Toolbar';
 import { AcceptEditsDialog, DemoteDialog, EscalateDialog, RejectDialog, SendBackDialog } from './ReviewDialogs';
 import { accept, basisOf } from './reviewApi';
 import type { ThreadRecord } from '../../../core/review/schemas';
-import { acceptBlock, actionState } from './reviewModel';
+import { acceptBlock, actionState, holdsUnreadable } from './reviewModel';
 
 type Open = 'reject' | 'send-back' | 'escalate' | 'demote' | 'accept-edits' | null;
 
@@ -31,6 +31,7 @@ function hint(detail: ChangesetDetail): string | undefined {
   if (changeset.state === 'superseded') return 'A newer changeset replaced this one, so no decision on it applies.';
   if (changeset.state === 'rejected') return 'This changeset was rejected.';
   if (changeset.mergedCommit !== null) return 'This changeset is merged.';
+  if (holdsUnreadable(detail)) return 'Part of what Agide stored for this changeset cannot be read, so it cannot be accepted or sent back. Reject it, or write to the agent: its next changeset replaces this one.';
   if (changeset.state === 'in_review') return 'The reviewer is still working. You can accept or decide now without waiting.';
   if (changeset.rung === 'D') return acceptBlock(detail) ?? 'At rung D every flagged hunk must be seen before you accept.';
   if (changeset.rung === 'E') return acceptBlock(detail) ?? 'At rung E every hunk and every file must be seen before you accept.';

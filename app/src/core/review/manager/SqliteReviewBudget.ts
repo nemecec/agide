@@ -1,6 +1,8 @@
 import type { Database } from '../../store/Store';
 import { MIN_RESERVATION_USD } from '../../swarm/budget';
 import type { SwarmId } from '../../swarm/types';
+import { RUN_FAILURES, RUN_STATES } from '../schemas';
+import { nameUnreadable } from '../store/storedData';
 import type { ReviewBudget, ReviewQuote } from '../types';
 
 export interface SqliteReviewBudgetOptions {
@@ -26,7 +28,11 @@ interface DayRow {
  * keeps its reservation. The day's totals are in `review_spend`, with the reservation of every run that has not settled.
  */
 export class SqliteReviewBudget implements ReviewBudget {
-  private readonly open = new Map<string, { readonly day: string; readonly usd: number }>();
+  private readonly open = new Map<string, { readonly day: string; readonly usd: number; readonly swarmId: string }>();
+  /** What each amount that cannot be read counts as, by run and day. */
+  private readonly damaged = new Map<string, number>();
+  /** The totals of a day whose row cannot be read: the row keeps its values. */
+  private readonly dayChanges = new Map<string, DayRow>();
   private readonly now: () => Date;
 
   constructor(private readonly options: SqliteReviewBudgetOptions) {
@@ -35,12 +41,12 @@ export class SqliteReviewBudget implements ReviewBudget {
 
   reserve(swarmId: SwarmId, runId: string, usdPerRun: number): ReviewQuote {
     const usd = Math.min(usdPerRun, this.options.potUsd(swarmId) - this.potSpent(swarmId));
-    if (usd < MIN_RESERVATION_USD) return { ok: false, why: 'pot' };
+    if (!Number.isFinite(usd) || usd < MIN_RESERVATION_USD) return { ok: false, why: 'pot' };
     const day = this.options.dayOf(this.now());
-    const row = this.day(day);
+    const row = this.day(day, this.options.dailyUsd(swarmId));
     if (row.reserved_usd + row.reported_usd + usd > this.options.dailyUsd(swarmId) + 1e-9) return { ok: false, why: 'daily' };
     this.addToDay(day, usd, 0);
-    this.open.set(runId, { day, usd });
+    this.open.set(runId, { day, usd, swarmId });
     return { ok: true, usd };
   }
 
@@ -48,18 +54,22 @@ export class SqliteReviewBudget implements ReviewBudget {
     const held = this.open.get(runId) ?? this.fromRun(runId);
     this.open.delete(runId);
     if (held === undefined) return;
-    this.addToDay(held.day, -held.usd, reportedUsd);
+    this.addToDay(held.day, -held.usd, reportedUsd, this.options.dailyUsd(held.swarmId));
   }
 
   /** What the swarm's runs hold of its pot. */
   potSpent(swarmId: SwarmId): number {
     const rows = this.options.db
       .prepare(
-        `SELECT r.id, r.reserved_usd AS reserved, CASE WHEN r.state IN ('queued', 'running') OR (r.reported_usd = 0 AND (r.failure = 'app-exit' OR r.state = 'reported')) THEN r.reserved_usd ELSE r.reported_usd END AS spent
+        `SELECT r.id, r.state, r.failure, r.reserved_usd AS reserved, r.reported_usd AS reported, CASE WHEN r.state IN ('queued', 'running') OR (r.reported_usd = 0 AND (r.failure = 'app-exit' OR r.state = 'reported')) THEN r.reserved_usd ELSE r.reported_usd END AS spent
          FROM review_runs r JOIN review_changesets c ON c.id = r.changeset_id WHERE c.swarm_id = ?`,
       )
-      .all(swarmId) as unknown as readonly { readonly id: string; readonly reserved: number; readonly spent: number }[];
-    return rows.reduce((sum, row) => sum + Number(this.open.has(row.id) ? row.reserved : row.spent), 0);
+      .all(swarmId) as unknown as readonly { readonly id: string; readonly state: string; readonly failure: string | null; readonly reserved: number; readonly reported: number; readonly spent: number }[];
+    return rows.reduce((sum, row) => {
+      const readable = STATES.includes(row.state) && (row.failure === null || FAILURES.includes(row.failure)) && money(row.reserved) && money(row.reported);
+      if (!readable) return sum + this.charge(`run:${row.id}`, this.options.potUsd(swarmId), row.id);
+      return sum + (this.open.has(row.id) ? row.reserved : row.spent);
+    }, 0);
   }
 
   /** The day's reserved and reported amounts. */
@@ -69,18 +79,44 @@ export class SqliteReviewBudget implements ReviewBudget {
   }
 
   /** A reservation made before a restart: the run row has its amount and the day it was queued. */
-  private fromRun(runId: string): { readonly day: string; readonly usd: number } | undefined {
-    const row = this.options.db.prepare("SELECT reserved_usd, queued_at FROM review_runs WHERE id = ?").get(runId) as { reserved_usd: number; queued_at: string } | undefined;
-    return row === undefined ? undefined : { day: this.options.dayOf(new Date(row.queued_at)), usd: Number(row.reserved_usd) };
+  private fromRun(runId: string): { readonly day: string; readonly usd: number; readonly swarmId: string } | undefined {
+    const row = this.options.db.prepare("SELECT r.reserved_usd, r.queued_at, c.swarm_id FROM review_runs r JOIN review_changesets c ON c.id = r.changeset_id WHERE r.id = ?").get(runId) as { reserved_usd: number; queued_at: string; swarm_id: string } | undefined;
+    if (row === undefined) return undefined;
+    if (!money(row.reserved_usd) || !Number.isFinite(Date.parse(row.queued_at))) {
+      nameUnreadable(runId);
+      return undefined;
+    }
+    return { day: this.options.dayOf(new Date(row.queued_at)), usd: row.reserved_usd, swarmId: row.swarm_id };
   }
 
-  private day(day: string): DayRow {
+  /** An amount that cannot be read counts as the whole limit of the first question about it, so the user can raise the limit above it. */
+  private charge(key: string, limit: number, id: string): number {
+    const held = this.damaged.get(key);
+    if (held !== undefined) return held;
+    nameUnreadable(id);
+    const charge = Number.isFinite(limit) && limit >= 0 ? limit : Number.MAX_VALUE;
+    this.damaged.set(key, charge);
+    return charge;
+  }
+
+  private day(day: string, limit?: number): DayRow {
+    const changed = this.dayChanges.get(day);
+    if (changed !== undefined) return changed;
     const row = this.options.db.prepare('SELECT reserved_usd, reported_usd FROM review_spend WHERE day = ?').get(day) as DayRow | undefined;
-    return row === undefined ? { reserved_usd: 0, reported_usd: 0 } : { reserved_usd: Number(row.reserved_usd), reported_usd: Number(row.reported_usd) };
+    if (row === undefined) return { reserved_usd: 0, reported_usd: 0 };
+    if (money(row.reserved_usd) && money(row.reported_usd)) return row;
+    const charge = limit === undefined ? (this.damaged.get(`day:${day}`) ?? Number.MAX_VALUE) : this.charge(`day:${day}`, limit, day);
+    return { reserved_usd: money(row.reserved_usd) ? row.reserved_usd : charge, reported_usd: money(row.reported_usd) ? row.reported_usd : charge };
   }
 
-  private addToDay(day: string, reservedDelta: number, reportedDelta: number): void {
-    const current = this.day(day);
+  private addToDay(day: string, reservedDelta: number, reportedDelta: number, limit?: number): void {
+    const current = this.day(day, limit);
+    const raw = this.options.db.prepare('SELECT reserved_usd, reported_usd FROM review_spend WHERE day = ?').get(day) as DayRow | undefined;
+    if (raw !== undefined && (!money(raw.reserved_usd) || !money(raw.reported_usd))) {
+      const floor = this.damaged.get(`day:${day}`) ?? Number.MAX_VALUE;
+      this.dayChanges.set(day, { reserved_usd: Math.max(money(raw.reserved_usd) ? 0 : floor, current.reserved_usd + reservedDelta), reported_usd: Math.max(money(raw.reported_usd) ? 0 : floor, current.reported_usd + reportedDelta) });
+      return;
+    }
     this.options.db
       .prepare(
         `INSERT INTO review_spend (day, reserved_usd, reported_usd) VALUES (?, ?, ?)
@@ -88,4 +124,11 @@ export class SqliteReviewBudget implements ReviewBudget {
       )
       .run(day, Math.max(0, current.reserved_usd + reservedDelta), Math.max(0, current.reported_usd + reportedDelta));
   }
+}
+
+const STATES: readonly string[] = RUN_STATES;
+const FAILURES: readonly string[] = RUN_FAILURES;
+
+function money(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }

@@ -57,6 +57,12 @@ describe('actionState', () => {
     expect(state({ state: 'awaiting_human', rung: 'C' }).demote, 'rung C can go lower').toBe(true);
   });
 
+  it('leaves only the rejection of a changeset whose stored data cannot be read', () => {
+    const reasons = [reasonRecord('data.unreadable', { minRung: 'E', hard: true })];
+    expect(state({ state: 'awaiting_human', rung: 'E' }, { reasons }), 'while it waits').toEqual({ accept: false, reject: true, sendBack: false, escalate: false, demote: false, needsWithoutReviewer: false });
+    expect(state({ state: 'accepted', mergedCommit: hex(9, 40) }, { reasons }).reject, 'merged work stays').toBe(false);
+  });
+
   it('asks for the "without the reviewer" tick from rung B up when no report is stored', () => {
     expect(state({ rung: 'B' }).needsWithoutReviewer, 'rung B without a report').toBe(true);
     expect(state({ rung: 'B' }, { report: reportRecord() }).needsWithoutReviewer, 'rung B with a report').toBe(false);

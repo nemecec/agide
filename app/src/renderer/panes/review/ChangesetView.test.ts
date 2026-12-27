@@ -638,6 +638,12 @@ describe('ChangesetView rung D and E', () => {
     expect(byId('review-walk'), 'the walk starts on its own').not.toBeNull();
   });
 
+  it('says that the stored data of a changeset cannot be read, and leaves Reject', async () => {
+    await mount({ changeset: changesetRecord({ rung: 'E' }), reasons: [reasonRecord('data.unreadable', { minRung: 'E', hard: true })] }, {}, FILE_ZERO);
+    expect(['review-accept', 'review-send-back', 'review-reject'].map((id) => (byId(id) as HTMLButtonElement).disabled), 'accept, send back, reject').toEqual([true, true, false]);
+    expect(text('review-action-hint'), 'what the user can do').toContain('Reject it, or write to the agent');
+  });
+
   it('keeps Accept off at rung E until every file is seen and says so', async () => {
     await mount({ changeset: changesetRecord({ rung: 'E' }) }, {}, FILE_ZERO);
     expect((byId('review-accept') as HTMLButtonElement).disabled, 'accept waits for the marks').toBe(true);
