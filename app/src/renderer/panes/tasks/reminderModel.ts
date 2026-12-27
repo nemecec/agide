@@ -1,4 +1,4 @@
-import { occurrences, parseRRule, type RuleSpec } from '../../../core/inbox/rrule';
+import { occurrences, parseRRule, parseStoredRRule, type RuleSpec } from '../../../core/inbox/rrule';
 import type { CatchUp, Schedule } from '../../../core/inbox/types';
 import { formatWall, isValidZone, parseWall, utcToWall, type Wall } from '../../../core/inbox/zoned';
 import { systemZone } from './taskModel';
@@ -123,9 +123,12 @@ export type TimingCheck =
   | { readonly ok: true; readonly rrule: string | null; readonly next: readonly number[] }
   | { readonly ok: false; readonly field: Exclude<FormField, 'title'>; readonly message: string };
 
-/** Whether start, zone and rule are the stored ones; the stored rule counts with or without the `RRULE:` prefix, as the parser reads it. */
+/** The rule text of a stored timing without the `RRULE:` prefix, which the parser reads the same way; `null` for a one-off or without a stored timing. */
+const storedRule = (stored: StoredTiming | undefined): string | null => (stored?.rrule === undefined ? null : bareRule(stored.rrule));
+
+/** Whether start, zone and rule are the stored ones. */
 const keepsTiming = (stored: StoredTiming | undefined, start: string, tzid: string, rrule: string | null): boolean =>
-  stored !== undefined && stored.dtstart === start && stored.tzid === tzid && (stored.rrule === undefined ? null : bareRule(stored.rrule)) === rrule;
+  stored !== undefined && stored.dtstart === start && stored.tzid === tzid && storedRule(stored) === rrule;
 
 function upcoming(wall: Wall, tzid: string, rule: RuleSpec | undefined, nowMs: number, count: number): number[] {
   const found: number[] = [];
@@ -154,7 +157,7 @@ export function checkTiming(form: Pick<ReminderForm, 'start' | 'tzid' | 'preset'
   if (rrule === '') return { ok: false, field: 'rule', message: 'Enter a rule such as FREQ=WEEKLY;BYDAY=MO,WE' };
   let rule: RuleSpec | undefined;
   try {
-    rule = rrule === null ? undefined : parseRRule(rrule);
+    rule = rrule === null ? undefined : rrule === storedRule(stored) ? parseStoredRRule(rrule) : parseRRule(rrule);
   } catch (error) {
     return { ok: false, field: 'rule', message: error instanceof Error ? error.message : String(error) };
   }

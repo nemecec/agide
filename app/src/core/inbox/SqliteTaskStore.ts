@@ -4,7 +4,7 @@ import { DamagedRows } from '../store/DamagedRows';
 import { migrate, type Database } from '../store/index';
 import type { NodeId, TreeService } from '../tree/types';
 import { TASKS_MODULE, taskMigrations } from './inboxMigrations';
-import { occurrences, parseRRule, type RuleSpec } from './rrule';
+import { bareRule, occurrences, parseRRule, parseStoredRRule, type RuleSpec } from './rrule';
 import { TaskError, type NewReminder, type NewTask, type ReminderPatch, type TaskPatch, type TaskService } from './taskService';
 import { cleanLine, cleanText, cutAtCharacter } from './text';
 import type { Schedule, Task, TaskState } from './types';
@@ -84,7 +84,7 @@ const toSchedule = (row: ScheduleRow): Schedule | undefined => {
   try {
     if (!scheduleSchema.safeParse(row).success || !isValidZone(row.tzid)) throw new Error('invalid schedule');
     parseWall(row.dtstart);
-    if (row.rrule !== null) parseRRule(row.rrule);
+    if (row.rrule !== null) parseStoredRRule(row.rrule);
   } catch {
     return undefined;
   }
@@ -119,7 +119,7 @@ export interface SqliteTaskStoreOptions {
 
 /** The first occurrence strictly after the instant, or `undefined` when the schedule has none left. */
 export function nextOccurrenceAfter(schedule: Pick<Schedule, 'dtstart' | 'tzid' | 'rrule'>, afterMs: number): number | undefined {
-  for (const instant of occurrences(parseWall(schedule.dtstart), schedule.tzid, schedule.rrule === undefined ? undefined : parseRRule(schedule.rrule), afterMs)) {
+  for (const instant of occurrences(parseWall(schedule.dtstart), schedule.tzid, schedule.rrule === undefined ? undefined : parseStoredRRule(schedule.rrule), afterMs)) {
     if (instant > afterMs) return instant;
   }
   return undefined;
@@ -308,7 +308,7 @@ export class SqliteTaskStore implements TaskService {
     const dtstart = patch.dtstart ?? schedule.dtstart;
     const tzid = patch.tzid ?? schedule.tzid;
     const rrule = patch.rrule === undefined ? schedule.rrule : (patch.rrule ?? undefined);
-    const rule = this.timing(dtstart, tzid, rrule);
+    const rule = this.timing(dtstart, tzid, rrule, schedule.rrule);
     let next = schedule.nextDueAt ?? null;
     if (dtstart !== schedule.dtstart || tzid !== schedule.tzid || rrule !== schedule.rrule) {
       const found = nextOccurrenceAfter({ dtstart, tzid, ...(rrule === undefined ? {} : { rrule }) }, this.now().getTime() - 1);
@@ -409,12 +409,13 @@ export class SqliteTaskStore implements TaskService {
     return this.requireSchedule(id);
   }
 
-  /** Checks the start, zone and rule of a reminder and returns the parsed rule. Throws `TaskError` with the reason. */
-  private timing(dtstart: string, tzid: string, rrule: string | undefined): RuleSpec | undefined {
+  /** Checks the start, zone and rule of a reminder and returns the parsed rule. A rule that stays as it is stored passes. Throws `TaskError` with the reason. */
+  private timing(dtstart: string, tzid: string, rrule: string | undefined, stored?: string): RuleSpec | undefined {
     if (!isValidZone(tzid)) throw new TaskError('invalid', `${tzid} is not a time zone`);
     try {
       parseWall(dtstart);
-      return rrule === undefined ? undefined : parseRRule(rrule);
+      if (rrule === undefined) return undefined;
+      return stored !== undefined && bareRule(rrule) === bareRule(stored) ? parseStoredRRule(rrule) : parseRRule(rrule);
     } catch (error) {
       throw new TaskError('invalid', error instanceof Error ? error.message : String(error));
     }

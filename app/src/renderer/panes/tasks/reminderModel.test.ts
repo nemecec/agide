@@ -141,6 +141,14 @@ describe('checkForm of an existing reminder', () => {
     expect(outcome({ start: '2026-11-19T09:00' }), 'a start in the future').toBe('ok');
   });
 
+  it('takes a stored rule that a new reminder may not have, and refuses the same rule for a new one', () => {
+    const rrule = 'FREQ=DAILY;INTERVAL=2,5';
+    const old = form({ preset: 'custom', custom: rrule });
+    const kept = checkForm({ ...old, title: 'Renamed' }, NOW, { dtstart: '2026-11-18T09:00', tzid: 'Europe/Tallinn', rrule: `RRULE:${rrule}` });
+    expect(kept.ok, 'the stored rule stays').toBe(true);
+    expect(checkForm(old, NOW), 'a new reminder').toEqual({ ok: false, field: 'rule', message: 'INTERVAL must be one number from 1 to 1000' });
+  });
+
   it('still refuses a rule the parser rejects and an empty title', () => {
     const stored = { ...past, rrule: 'FREQ=HOURLY' };
     const result = checkForm(form({ preset: 'custom', custom: 'FREQ=HOURLY', start: '2026-11-10T09:00' }), NOW, stored);

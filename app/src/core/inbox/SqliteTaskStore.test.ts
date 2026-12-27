@@ -215,6 +215,18 @@ describe('updateReminder', () => {
     expect(() => store.updateReminder(reminder.id, { rrule: 'FREQ=DAILY;BYHOUR=25' })).toThrow('BYHOUR must list numbers from 0 to 23');
   });
 
+  it('keeps a stored rule that a new reminder may not have, and names the problem when the rule is entered again', () => {
+    const reminder = weekly();
+    db.prepare("UPDATE schedules SET rrule = 'FREQ=DAILY;COUNT=5,9' WHERE id = ?").run(reminder.id);
+    expect(store.updateReminder(reminder.id, { title: 'Renamed' }).title, 'a rename leaves the rule').toBe('Renamed');
+    const moved = store.updateReminder(reminder.id, { dtstart: '2026-11-19T10:00' });
+    expect([moved.rrule, moved.nextDueAt], 'a new start keeps the rule').toEqual(['FREQ=DAILY;COUNT=5,9', '2026-11-19T08:00:00.000Z']);
+    db.prepare("UPDATE schedules SET rrule = 'RRULE:FREQ=DAILY;COUNT=5,9' WHERE id = ?").run(reminder.id);
+    expect(store.updateReminder(reminder.id, { dtstart: '2026-11-20T10:00', rrule: 'FREQ=DAILY;COUNT=5,9' }).nextDueAt, 'the dialog sends the rule without its prefix').toBe('2026-11-20T08:00:00.000Z');
+    expect(() => store.updateReminder(reminder.id, { rrule: 'FREQ=DAILY;COUNT=2,5' }), 'another list').toThrow('COUNT must be one number from 1 to 100000');
+    expect(() => store.createReminder({ folderId: null, title: 'New', dtstart: '2026-11-18T09:00', rrule: 'FREQ=DAILY;UNTIL=20260230T090000Z' }), 'an end that is no date').toThrow('UNTIL 20260230T090000Z is a date or time that does not exist');
+  });
+
   it('refuses the due reminder of a task and an unknown reminder', () => {
     const task = store.createTask({ folderId: folderA, title: 'Task', dueAt: new Date(START + 3_600_000).toISOString() });
     const owned = store.listSchedules().find((schedule) => schedule.taskId === task.id)!;

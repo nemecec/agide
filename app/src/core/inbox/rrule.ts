@@ -37,9 +37,28 @@ function numbers(value: string, key: string, min: number, max: number): number[]
   return [...new Set(list)].sort((a, b) => a - b);
 }
 
-export function parseRRule(text: string): RuleSpec {
+/** One number. The smallest one of a list in a stored rule. */
+function single(value: string, key: string, min: number, max: number, stored: boolean): number {
+  if (!stored && value.includes(',')) throw new RRuleError(`${key} must be one number from ${min} to ${max}`);
+  return numbers(value, key, min, max)[0] ?? min;
+}
+
+/** The rule without the `RRULE:` in front of it, which says the same. */
+export const bareRule = (text: string): string => text.replace(/^RRULE:/, '');
+
+/** Reads a rule that somebody enters. Throws `RRuleError` with the reason. */
+export const parseRRule = (text: string): RuleSpec => parse(text, false);
+
+/**
+ * Reads a rule that the database holds. Older versions stored rules that `parseRRule` refuses: a list for COUNT or
+ * INTERVAL stands for its smallest number, and an UNTIL past the end of a month, a day or an hour runs over into the
+ * next one. The reminder of such a rule stays in the list and fires.
+ */
+export const parseStoredRRule = (text: string): RuleSpec => parse(text, true);
+
+function parse(text: string, stored: boolean): RuleSpec {
   const fields = new Map<string, string>();
-  for (const part of text.replace(/^RRULE:/, '').split(';')) {
+  for (const part of bareRule(text).split(';')) {
     const [key, value, ...extra] = part.split('=');
     if (!key || value === undefined || extra.length > 0) throw new RRuleError(`cannot read "${part}"`);
     if (fields.has(key)) throw new RRuleError(`${key} appears twice`);
@@ -57,6 +76,7 @@ export function parseRRule(text: string): RuleSpec {
     if (!match) throw new RRuleError('UNTIL must be a UTC time like 20261231T235959Z');
     const [y, m, d, h, mi, s] = match.slice(1).map(Number) as [number, number, number, number, number, number];
     until = Date.UTC(y, m - 1, d, h, mi, s);
+    if (!stored && new Date(until).toISOString().replace(/[-:]|\.000/g, '') !== untilText) throw new RRuleError(`UNTIL ${untilText} is a date or time that does not exist`);
   }
   const byDayText = fields.get('BYDAY');
   const byDay = byDayText?.split(',').map((day) => {
@@ -71,12 +91,12 @@ export function parseRRule(text: string): RuleSpec {
   const optional = <K extends string, V>(key: K, value: V | undefined): { [P in K]?: V } => (value === undefined ? {} : ({ [key]: value } as { [P in K]: V }));
   return {
     freq,
-    interval: fields.has('INTERVAL') ? (numbers(fields.get('INTERVAL') ?? '', 'INTERVAL', 1, 1000)[0] ?? 1) : 1,
+    interval: fields.has('INTERVAL') ? single(fields.get('INTERVAL') ?? '', 'INTERVAL', 1, 1000, stored) : 1,
     ...optional('byDay', byDay && [...new Set(byDay)].sort((a, b) => a - b)),
     ...optional('byMonthDay', fields.has('BYMONTHDAY') ? numbers(fields.get('BYMONTHDAY') ?? '', 'BYMONTHDAY', 1, 31) : undefined),
     ...optional('byHour', byHour),
     ...optional('byMinute', byMinute),
-    ...optional('count', fields.has('COUNT') ? (numbers(fields.get('COUNT') ?? '', 'COUNT', 1, 100000)[0] ?? 1) : undefined),
+    ...optional('count', fields.has('COUNT') ? single(fields.get('COUNT') ?? '', 'COUNT', 1, 100000, stored) : undefined),
     ...optional('until', until),
   };
 }

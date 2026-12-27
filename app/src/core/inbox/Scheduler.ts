@@ -1,6 +1,6 @@
 import type { Database } from '../store/index';
 import type { TreeService } from '../tree/types';
-import { occurrences, parseRRule } from './rrule';
+import { occurrences, parseStoredRRule } from './rrule';
 import { nextOccurrenceAfter, SqliteTaskStore } from './SqliteTaskStore';
 import type { EventHold } from './SqliteInboxService';
 import type { Timers } from './ViewTracker';
@@ -112,7 +112,7 @@ export class Scheduler {
   /** Occurrences from `nextDueAt` up to now. */
   private missed(schedule: Schedule, nowMs: number): number[] {
     const from = Date.parse(schedule.nextDueAt ?? '');
-    const rule = schedule.rrule === undefined ? undefined : parseRRule(schedule.rrule);
+    const rule = schedule.rrule === undefined ? undefined : parseStoredRRule(schedule.rrule);
     const out: number[] = [];
     for (const instant of occurrences(parseWall(schedule.dtstart), schedule.tzid, rule, from)) {
       if (instant > nowMs || out.length >= MAX_MISSED) break;

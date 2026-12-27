@@ -40,6 +40,13 @@ describe('RRULE parsing', () => {
     ['FREQ=MONTHLY;BYDAY=1MO', 'ordinal weekday'],
     ['FREQ=DAILY;COUNT=2;UNTIL=20261231T000000Z', 'count with until'],
     ['FREQ=DAILY;UNTIL=20261231', 'until without UTC time'],
+    ['FREQ=DAILY;UNTIL=20260230T090000Z', 'impossible end date'],
+    ['FREQ=DAILY;UNTIL=20261301T090000Z', 'impossible end month'],
+    ['FREQ=DAILY;UNTIL=20261201T240000Z', 'impossible end hour'],
+    ['FREQ=DAILY;UNTIL=20261201T096000Z', 'impossible end minute'],
+    ['FREQ=DAILY;UNTIL=20261201T090060Z', 'impossible end second'],
+    ['FREQ=DAILY;COUNT=2,5', 'count must be a scalar'],
+    ['FREQ=DAILY;INTERVAL=2,5', 'interval must be a scalar'],
     ['FREQ=DAILY;BYHOUR=25', 'hour out of range'],
     ['FREQ=DAILY;INTERVAL=0', 'zero interval'],
     ['BYDAY=MO', 'missing FREQ'],
@@ -49,6 +56,12 @@ describe('RRULE parsing', () => {
 });
 
 describe('occurrences', () => {
+  it('accepts a leap-day end date and stops at that date', () => {
+    expect(take('2028-02-28T09:00', 'FREQ=DAILY;UNTIL=20280229T070000Z', 5)).toEqual([
+      '2028-02-28T07:00:00.000Z', '2028-02-29T07:00:00.000Z',
+    ]);
+  });
+
   it('gives a one-off exactly once', () => {
     expect(take('2026-11-17T09:00', undefined, 5), 'one instant').toEqual(['2026-11-17T07:00:00.000Z']);
   });

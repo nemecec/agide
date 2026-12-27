@@ -164,6 +164,25 @@ describe('catch-up after the app was closed', () => {
   });
 });
 
+describe('rules that an older version stored', () => {
+  it.each([
+    ['FREQ=DAILY;COUNT=2,5', ['2026-11-17T07:00:00.000Z', '2026-11-18T07:00:00.000Z']],
+    ['FREQ=DAILY;INTERVAL=2,5', ['2026-11-17T07:00:00.000Z', '2026-11-19T07:00:00.000Z', '2026-11-21T07:00:00.000Z']],
+    ['FREQ=DAILY;UNTIL=20261118T240000Z', ['2026-11-17T07:00:00.000Z', '2026-11-18T07:00:00.000Z']],
+  ])('fires %s and keeps it in the list', (rrule, due) => {
+    const { id } = store.createReminder({ folderId: null, title: 'Old', dtstart: '2026-11-17T09:00', tzid: TZ, rrule: 'FREQ=DAILY' });
+    db.prepare('UPDATE schedules SET rrule = ? WHERE id = ?').run(rrule, id);
+    scheduler.start();
+    for (let day = 17; day <= 21; day++) {
+      time = at(`2026-11-${day}T07:00:10Z`);
+      scheduler.tick();
+    }
+    expect(errors, 'no error').toEqual([]);
+    expect(runs().map((run) => run.due_at), 'the days of the rule').toEqual(due);
+    expect(store.listSchedules().map((schedule) => schedule.rrule), 'the reminder stays in the list').toEqual([rrule]);
+  });
+});
+
 describe('persistence and crashes', () => {
   it('keeps the next due time across a restart of the scheduler', () => {
     store.createReminder({ folderId: null, title: 'Daily', dtstart: '2026-11-17T09:00', tzid: TZ, rrule: 'FREQ=DAILY' });
