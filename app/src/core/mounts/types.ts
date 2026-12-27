@@ -98,6 +98,8 @@ export interface PathGuard {
   /**
    * The checked open of P52: `O_NOFOLLOW` and `O_NONBLOCK`, `fstat`, resolve again, compare device and inode, then read
    * up to `maxBytes` from the descriptor. A larger file is `too_large`, text that is not UTF-8 or holds a NUL byte is `binary`.
+   * A file that changes during the read is read again, and is `changed` when no read sees one state of it. Of a file that
+   * grows all the time the text is the start that two reads agree on.
    */
   readText(root: MountRoot, path: MountPath, maxBytes: number, options?: GuardOptions): Promise<({ ok: true } & FileStamp) | { ok: false; reason: Refusal }>;
   /**

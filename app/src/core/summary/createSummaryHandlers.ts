@@ -61,6 +61,8 @@ function claudeConfigDir({ profile, db }: SummaryHandlerDeps): string | undefine
  * after the third turn or the next 50 kB of transcript.
  */
 export function createSummaryHandlers(deps: SummaryHandlerDeps, options: SummaryHandlerOptions = {}): SummaryCommandHandlers {
+  let disposed = false;
+  const pending = new Set<{ sessionId: string; closed: boolean }>();
   const store = new SummaryStore(deps.db);
   const now = options.now ?? (() => new Date());
   const summarizer =
@@ -80,22 +82,33 @@ export function createSummaryHandlers(deps: SummaryHandlerDeps, options: Summary
     if (event.type === 'session.hook' && event.hookEvent === 'Stop') {
       const payload = typeof event.payload === 'object' && event.payload !== null ? (event.payload as Record<string, unknown>) : {};
       store.recordTurn(event.sessionId, now().toISOString(), transcriptSize(payload['transcript_path']));
-    } else if (event.type === 'session.closed') store.forget(event.sessionId);
+    } else if (event.type === 'session.closed') {
+      for (const run of pending) if (run.sessionId === event.sessionId) run.closed = true;
+      store.forget(event.sessionId);
+    }
   });
 
   return {
     get: (input) => store.get(input.sessionId),
     async summarize(input, ctx): Promise<SessionSummaryView> {
       if (ctx.caller.kind !== 'ui') throw new CommandError('refused', 'Only the user starts a session summary.');
+      const checkActive = (): void => {
+        if (disposed || ctx.signal?.aborted) throw new CommandError('failed', 'The summary run was cancelled.');
+      };
+      checkActive();
       const session = deps.sessions.get(input.sessionId);
       if (session === undefined) throw new CommandError('not_found', 'The session does not exist.');
+      if ([...pending].some((run) => run.sessionId === input.sessionId && run.closed)) throw new CommandError('failed', 'The previous summary run is ending. Try again.');
       const claudeDir = claudeConfigDir(deps);
       const transcriptPath = claudeDir === undefined ? undefined : (locateTranscript(claudeDir, input.sessionId, session.cwd) ?? (session.forkFrom === undefined ? undefined : locateTranscript(claudeDir, session.forkFrom, session.cwd)));
       if (claudeDir === undefined || transcriptPath === undefined) throw new CommandError('not_found', 'The session has no transcript yet.');
+      const run = { sessionId: input.sessionId, closed: false };
+      pending.add(run);
       try {
         const outcome = await summarizer.summarize({ sessionId: input.sessionId, transcriptPath, transcriptRoot: join(claudeDir, 'projects') });
+        checkActive();
         // A session closed during the run is forgotten with its summary; a row saved now would stay for good.
-        if (deps.sessions.get(input.sessionId) === undefined) throw new CommandError('not_found', 'The session was closed while its summary ran.');
+        if (run.closed || deps.sessions.get(input.sessionId) === undefined) throw new CommandError('not_found', 'The session was closed while its summary ran.');
         const view = store.save(input.sessionId, outcome.summary, outcome.model, outcome.generatedAt, outcome);
         deps.events.emit({ type: 'session.summary_changed', sessionId: input.sessionId });
         return view;
@@ -105,9 +118,12 @@ export function createSummaryHandlers(deps: SummaryHandlerDeps, options: Summary
         // Anything else (a file system or database error) may name a path; the tree shows the app's own text.
         console.error('session summary:', error);
         throw new CommandError('failed', 'The summary run could not finish.');
+      } finally {
+        pending.delete(run);
       }
     },
     dispose: () => {
+      disposed = true;
       unsubscribe();
       return summarizer.dispose?.();
     },

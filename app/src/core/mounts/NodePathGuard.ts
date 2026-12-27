@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { constants as fsConstants, lstatSync, realpathSync, type BigIntStats, type Dirent, type Stats } from 'node:fs';
 import { lstat, open, readdir, realpath, rename, stat, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isHiddenName, joinMountPath, mountPathSegments } from './pathRules';
 import { isInside } from './refusedRoots';
 import type { FileStamp, GuardOptions, MountEntry, MountFs, MountPath, MountRoot, Refusal, RootIdentity } from './types';
@@ -56,6 +57,9 @@ export class GuardRaceError extends Error {
 const READ_FLAGS = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK;
 const WRITE_FLAGS = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW;
 const READ_CHUNK_BYTES = 64 * 1024;
+/** How often a file that changes under the read is read, and the pause before the next read: a save in place ends in that time. */
+const READ_ATTEMPTS = 3;
+const READ_PAUSE_MS = 20;
 const LIST_PARALLEL = 64;
 
 /** How many entries of a listing get their `lstat`: the app passes the listing limit of its settings. */
@@ -64,9 +68,13 @@ export interface GuardListing {
   readonly detailedEntries?: () => number;
 }
 
+type CheckedRead = ({ readonly ok: true; readonly real: string; readonly opened: BigIntStats } & FileStamp) | { readonly ok: false; readonly reason: Refusal };
+
 const refuse = (reason: Refusal): { readonly ok: false; readonly reason: Refusal } => ({ ok: false, reason });
 const errnoOf = (error: unknown): string | undefined => (error as NodeJS.ErrnoException | undefined)?.code;
 const sameFile = (a: BigIntStats, b: BigIntStats): boolean => a.dev === b.dev && a.ino === b.ino;
+/** The same text in both states. A file that another program replaces by a rename loses a link, which changes its change time and not its text. */
+const sameState = (a: BigIntStats, b: BigIntStats): boolean => a.size === b.size && a.mtimeNs === b.mtimeNs && (a.ctimeNs === b.ctimeNs || a.nlink !== b.nlink);
 /** `lstat` that answers `undefined` for a path that is gone, so a race is a refusal and never a thrown error. */
 const lstatOf = (path: string): Promise<BigIntStats | undefined> => lstat(path, { bigint: true }).catch(() => undefined);
 const sha256Of = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
@@ -141,13 +149,18 @@ export class NodePathGuard implements MountFs {
     return { ok: true, text: read.text, sha256: read.sha256, size: read.size, mtimeMs: read.mtimeMs };
   }
 
-  /** The checked open of P52 with the narrowing of the parent swap; also answers the real path and the `fstat` of the descriptor that was read. */
+  /**
+   * The checked open of P52 with the narrowing of the parent swap; also answers the real path and the `fstat` of the descriptor
+   * that was read. The text is one state of the file: a read during which the size or a time changed goes again. A file that
+   * only grows during every read, such as a log, gives the start that the last two reads agree on, up to its last whole
+   * character; its `fstat` is the one before that text was read, so a write that replaces a longer file is a conflict.
+   */
   private async checkedRead(
     root: MountRoot,
     path: MountPath,
     maxBytes: number,
     options: GuardOptions,
-  ): Promise<({ readonly ok: true; readonly real: string; readonly opened: BigIntStats } & FileStamp) | { readonly ok: false; readonly reason: Refusal }> {
+  ): Promise<CheckedRead> {
     const resolved = this.resolve(root, path, options);
     if (!resolved.ok) return resolved;
     if (resolved.kind !== 'file') return refuse('not_regular');
@@ -163,21 +176,32 @@ export class NodePathGuard implements MountFs {
       return refuse(code !== undefined && GONE.has(code) ? 'changed' : 'not_regular');
     }
     try {
-      const opened = await handle.stat({ bigint: true });
+      let opened = await handle.stat({ bigint: true });
       if (!opened.isFile()) return refuse('not_regular');
       if (!sameFile(before, opened)) return refuse('changed');
       this.hooks.beforeSecondResolve?.(resolved.real);
       const checked = await this.stillThere(root, path, options, resolved.real, opened);
       if (checked !== undefined) return checked;
-      if (opened.size > BigInt(maxBytes)) return refuse('too_large');
-      const bytes = await readAll(handle, maxBytes);
-      if (bytes === undefined) return refuse('too_large');
-      this.hooks.between?.('read:after-read', resolved.real);
-      const after = await this.stillThere(root, path, options, resolved.real, opened);
-      if (after !== undefined) return after;
-      const decoded = decode(bytes);
-      if (decoded === undefined) return refuse('binary');
-      return { ok: true, real: resolved.real, opened, text: decoded, sha256: sha256Of(bytes), size: bytes.length, mtimeMs: (await handle.stat()).mtimeMs };
+      let earlier: { readonly opened: BigIntStats; readonly bytes: Buffer } | undefined;
+      let grows = true;
+      for (let attempt = 1; ; attempt += 1) {
+        if (opened.size > BigInt(maxBytes)) return refuse('too_large');
+        const bytes = await readAll(handle, maxBytes);
+        if (bytes === undefined) return refuse('too_large');
+        this.hooks.between?.('read:after-read', resolved.real);
+        const after = await this.stillThere(root, path, options, resolved.real, opened);
+        if (after !== undefined) return after;
+        const finished = await handle.stat({ bigint: true });
+        if (sameState(opened, finished)) return textRead(resolved.real, opened, bytes);
+        if (earlier !== undefined && !bytes.subarray(0, earlier.bytes.length).equals(earlier.bytes)) grows = false;
+        if (attempt === READ_ATTEMPTS) {
+          if (!grows || earlier === undefined) return refuse('changed');
+          return textRead(resolved.real, earlier.opened, bytes.length > earlier.bytes.length ? wholeCharacters(earlier.bytes) : earlier.bytes);
+        }
+        earlier = { opened, bytes };
+        await delay(READ_PAUSE_MS);
+        opened = await handle.stat({ bigint: true });
+      }
     } finally {
       await handle.close();
     }
@@ -421,13 +445,32 @@ function safeRealpath(path: string): string | undefined {
   }
 }
 
-/** Reads the descriptor to its end; `undefined` when it holds more than `maxBytes`. */
+/** The answer of a checked read: the text of `bytes`, with the time of the file in the state `opened`. */
+function textRead(real: string, opened: BigIntStats, bytes: Buffer): CheckedRead {
+  const text = decode(bytes);
+  if (text === undefined) return refuse('binary');
+  return { ok: true, real, opened, text, sha256: sha256Of(bytes), size: bytes.length, mtimeMs: millisecondsOf(opened.mtimeNs) };
+}
+
+/** The number that `Stats.mtimeMs` has for the same time: the seconds and the rest are converted apart, as a double does not hold all nanoseconds. */
+const millisecondsOf = (ns: bigint): number => Number(ns / 1_000_000_000n) * 1000 + Number(ns % 1_000_000_000n) / 1e6;
+
+/** `bytes` without the first bytes of a character at the end: a program that writes a log in blocks can end one inside a character. */
+function wholeCharacters(bytes: Buffer): Buffer {
+  let start = bytes.length - 1;
+  while (start > bytes.length - 4 && start > 0 && ((bytes[start] ?? 0) & 0xc0) === 0x80) start -= 1;
+  const first = bytes[start] ?? 0;
+  const length = first >= 0xf0 ? 4 : first >= 0xe0 ? 3 : first >= 0xc0 ? 2 : 1;
+  return start + length > bytes.length ? bytes.subarray(0, start) : bytes;
+}
+
+/** Reads the descriptor from its start to its end; `undefined` when it holds more than `maxBytes`. */
 async function readAll(handle: Awaited<ReturnType<typeof open>>, maxBytes: number): Promise<Buffer | undefined> {
   const chunks: Buffer[] = [];
   let total = 0;
   for (;;) {
     const chunk = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, maxBytes - total + 1));
-    const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+    const { bytesRead } = await handle.read(chunk, 0, chunk.length, total);
     if (bytesRead === 0) break;
     total += bytesRead;
     if (total > maxBytes) return undefined;

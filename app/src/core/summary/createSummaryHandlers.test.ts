@@ -41,6 +41,7 @@ interface Rig {
   gate: Promise<void> | undefined;
   /** The session service forgets the session and tells the handlers that it was closed. */
   close(): void;
+  reopen(): void;
 }
 
 function rig(options: { forkFrom?: string; sessionExists?: boolean; writeTranscript?: boolean; run?: (call: SummaryCall) => Promise<string>; profileMode?: 'directory' | 'cli-default'; provider?: 'local' | 'container' | 'ssh'; baseEnv?: NodeJS.ProcessEnv } = {}): Rig {
@@ -84,6 +85,7 @@ function rig(options: { forkFrom?: string; sessionExists?: boolean; writeTranscr
     handlers: undefined as unknown as SummaryCommandHandlers,
     answer: (calls) => ({ summary: `Summary ${calls}.`, model: 'haiku', generatedAt: '2026-12-04T10:00:00.000Z', transcriptBytes: 40, turns: new SummaryStore(db).counters(SESSION).turns }),
     gate: undefined,
+    reopen: () => { exists = true; },
     close: () => {
       exists = false;
       listeners.forEach((listener) => listener({ type: 'session.closed', sessionId: SESSION }));
@@ -342,4 +344,50 @@ it('wires persisted turns into the generated summary', async () => {
   for (let turn = 0; turn < 3; turn++) rigged.emit(stop(SESSION));
   const result = await call(rigged, 'session_summarize', { sessionId: SESSION });
   expect(value<SessionSummaryView>(result).stale, 'generation starts from the persisted turn count').toBe(false);
+});
+
+
+it.each(['request', 'dispose'] as const)('stores nothing when %s cancels a pending summary', async (cancel) => {
+  const rigged = (current = rig());
+  let release!: () => void;
+  rigged.gate = new Promise<void>((resolve) => { release = resolve; });
+  const controller = new AbortController();
+  const running = rigged.registry.invoke('session_summarize', { sessionId: SESSION }, ui, controller.signal);
+  expect(rigged.summarizeCalls).toHaveLength(1);
+  if (cancel === 'request') controller.abort();
+  else rigged.handlers.dispose?.();
+  release();
+  expect(await running).toMatchObject({ ok: false, error: { code: 'failed' } });
+  expect(new SummaryStore(rigged.db).get(SESSION)).toBeNull();
+  expect(rigged.events.filter((event) => event.type === 'session.summary_changed')).toEqual([]);
+});
+
+it.each(['request', 'dispose'] as const)('starts no summary after %s cancellation', async (cancel) => {
+  const rigged = (current = rig());
+  const controller = new AbortController();
+  if (cancel === 'request') controller.abort();
+  else rigged.handlers.dispose?.();
+  const result = await rigged.registry.invoke('session_summarize', { sessionId: SESSION }, ui, controller.signal);
+  expect(result).toMatchObject({ ok: false, error: { code: 'failed' } });
+  expect(rigged.summarizeCalls).toEqual([]);
+  expect(new SummaryStore(rigged.db).get(SESSION)).toBeNull();
+});
+
+
+it('keeps a pending summary out of a session recreated with the same id', async () => {
+  const rigged = (current = rig());
+  let release!: () => void;
+  rigged.gate = new Promise<void>((resolve) => { release = resolve; });
+  const running = call(rigged, 'session_summarize', { sessionId: SESSION });
+  expect(rigged.summarizeCalls).toHaveLength(1);
+  rigged.close();
+  rigged.reopen();
+  const retry = call(rigged, 'session_summarize', { sessionId: SESSION });
+  release();
+  expect(await retry).toMatchObject({ ok: false, error: { code: 'failed' } });
+  expect(rigged.summarizeCalls).toHaveLength(1);
+  expect(await running).toMatchObject({ ok: false, error: { code: 'not_found' } });
+  expect(new SummaryStore(rigged.db).get(SESSION)).toBeNull();
+  expect(rigged.events.filter((event) => event.type === 'session.summary_changed')).toEqual([]);
+  expect(await call(rigged, 'session_summarize', { sessionId: SESSION })).toMatchObject({ ok: true });
 });
