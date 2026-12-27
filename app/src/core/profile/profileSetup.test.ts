@@ -226,3 +226,14 @@ describe('directories that exist with a wider mode', () => {
     expect(statSync(dir).mode & 0o777, 'mode after ensureDir').toBe(0o700);
   });
 });
+
+it('selects default after a profile directory disappears and explains an explicit request', () => {
+  const root = freshRoot();
+  const store = new FileProfileStore({ root, ownerId: 'work' });
+  store.create({ name: 'Work', colour: '#336699' });
+  writeLastProfile(root, 'work');
+  rmSync(profilePaths(root, 'work').dir, { recursive: true });
+  const exists = (id: string) => store.get(id) !== undefined;
+  expect(chooseProfile({ root, exists, env: {}, argv: [] }).id, 'deleted last profile falls back').toBe('default');
+  expect(chooseProfile({ root, exists, env: {}, argv: ['--profile=work'] }), 'explicit missing profile explains the fallback').toMatchObject({ id: 'default', notice: expect.stringContaining('does not exist') });
+});

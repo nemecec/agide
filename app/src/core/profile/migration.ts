@@ -1,4 +1,4 @@
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname, join, relative } from 'node:path';
 import { ensureDir, sleepSync, writeFileAtomic } from './fsio';
@@ -48,7 +48,7 @@ export function ensureProfilesRoot(options: MigrationOptions): MigrationResult {
   const deadline = Date.now() + (options.waitMs ?? 30_000);
 
   for (;;) {
-    if (existsSync(paths.profiles)) return { status: 'ready' };
+    if (profilesExist(paths.profiles)) return { status: 'ready' };
     if (milestoneOneProcessRuns(options.root, pid, isAlive)) return { status: 'busy' };
     try {
       writeFileSync(paths.migrateLock, String(pid), { flag: 'wx', mode: 0o600 });
@@ -64,12 +64,19 @@ export function ensureProfilesRoot(options: MigrationOptions): MigrationResult {
       continue;
     }
     try {
-      if (!existsSync(paths.profiles)) migrate(options);
+      if (!profilesExist(paths.profiles)) migrate(options);
     } finally {
       removeQuietly(paths.migrateLock);
     }
     return { status: 'ready' };
   }
+}
+
+/** Whether the profiles folder is there, also behind a link that the user made. A file or a link without a target is an error. */
+function profilesExist(path: string): boolean {
+  if (statSync(path, { throwIfNoEntry: false })?.isDirectory()) return true;
+  if (!lstatSync(path, { throwIfNoEntry: false })) return false;
+  throw new Error(`${path} is not a folder, so the profiles cannot be kept there.`);
 }
 
 function migrate(options: MigrationOptions): void {
@@ -126,7 +133,7 @@ function migrate(options: MigrationOptions): void {
   } catch (error) {
     // Another process finished the migration first; its profiles directory stands and the sources are its to remove.
     rmSync(staging, { recursive: true, force: true });
-    if (existsSync(paths.profiles)) return;
+    if (profilesExist(paths.profiles)) return;
     throw error;
   }
   for (const source of copied) rmSync(source, { recursive: true, force: true });

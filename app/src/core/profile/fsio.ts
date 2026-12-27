@@ -18,7 +18,13 @@ export function writeFileAtomic(path: string, content: string): void {
   const tmp = join(dirname(path), `${basename(path)}.${randomBytes(6).toString('hex')}.tmp`);
   const fd = openSync(tmp, 'wx', FILE_MODE);
   try {
-    writeSync(fd, content);
+    const bytes = Buffer.from(content);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const written = writeSync(fd, bytes, offset, bytes.length - offset);
+      if (written === 0) throw new Error('File write made no progress.');
+      offset += written;
+    }
     fsyncSync(fd);
   } catch (error) {
     closeSync(fd);

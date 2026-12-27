@@ -232,3 +232,21 @@ describe('FileProfileRegistry on disk', () => {
     expect(readFileSync(registryFile(root, 'a'), 'utf8'), 'updatedAt moved').not.toBe(first);
   });
 });
+
+it.each([
+  ['newer schema', { schema: 2 }],
+  ['negative unread', { unread: -1 }],
+  ['fractional pid', { pid: 1.5 }],
+  ['invalid timestamp', { updatedAt: 'tomorrow' }],
+])('skips a registry entry with %s and keeps other profiles visible', (_name, change) => {
+  const root = freshRoot();
+  const liveness = new TestLiveness();
+  const registry = new FileProfileRegistry({ root, profileId: 'good', pid: 1, liveness });
+  try {
+    registry.publish({ unread: 2 });
+    const entry = JSON.parse(readFileSync(registryFile(root, 'good'), 'utf8'));
+    writeFileSync(registryFile(root, 'bad'), JSON.stringify({ ...entry, profileId: 'bad', ...change }));
+    expect(registry.statuses(), 'invalid neighbour does not hide the healthy profile').toEqual([{ profileId: 'good', running: true, unread: 2 }]);
+    expect(existsSync(registryFile(root, 'bad')), 'reader leaves unknown data intact').toBe(true);
+  } finally { registry.dispose(); }
+});
