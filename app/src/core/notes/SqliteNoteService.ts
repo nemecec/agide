@@ -906,6 +906,7 @@ export class SqliteNoteService implements NoteService {
     }
     const at = this.stamp();
     const settings = this.options.settings();
+    let suggested = false;
     try {
       this.transaction(() => {
         this.run(
@@ -917,6 +918,7 @@ export class SqliteNoteService implements NoteService {
         this.run('INSERT INTO notes_fts (rowid, title, body) VALUES (?, ?, ?)', rowid, title, body);
         this.replaceLinks(id, facts);
         this.run('INSERT INTO note_revisions (note_id, revision, body, author, session_id, created_at) VALUES (?, 1, ?, ?, ?, ?)', id, body, author.kind, author.kind === 'agent' ? author.sessionId : null, at);
+        suggested = this.suggestIfLong(this.require(id));
       });
     } catch (error) {
       (sealed ?? this.tree).remove(nodeId);
@@ -924,7 +926,7 @@ export class SqliteNoteService implements NoteService {
     }
     this.chars.set(id, body.length);
     this.headings.set(id, heading);
-    this.suggestIfLong(this.require(id));
+    if (suggested) this.emit({ type: 'note.meta_changed', noteId: id });
     return this.require(id);
   }
 
@@ -964,6 +966,7 @@ export class SqliteNoteService implements NoteService {
     const after = facts === undefined ? undefined : titleFromFacts(facts);
     let title = row.title;
     if (after !== undefined && after !== row.title && this.headingTitle(row) !== after) title = after;
+    let suggested = false;
     this.transaction(() => {
       this.run('UPDATE notes SET revision = revision + 1, updated_at = ?, title = ? WHERE id = ?', this.stamp(), title, row.id);
       if (row.storage === 'inline') this.run('UPDATE notes SET body = ? WHERE id = ?', text, row.id);
@@ -972,19 +975,20 @@ export class SqliteNoteService implements NoteService {
       }
       this.run('UPDATE notes_fts SET title = ?, body = ? WHERE rowid = ?', title, text, row.rowid);
       this.replaceLinks(row.id, facts);
+      suggested = this.suggestIfLong(this.require(row.id));
     });
     this.chars.set(row.id, text.length);
     this.headings.set(row.id, after);
     if (title !== row.title) this.tree.rename(row.node_id, title, 'external');
-    const changed = this.require(row.id);
-    this.suggestIfLong(changed);
+    if (suggested) this.emit({ type: 'note.meta_changed', noteId: row.id });
     return this.require(row.id);
   }
 
-  private suggestIfLong(row: NoteRow): void {
-    if (row.storage === 'file' || row.suggest_file !== 'pending' || this.textOf(row).length < this.options.settings().suggestFileAtChars) return;
+  /** Marks a long inline note for the offer to keep it in a file, in the transaction that stores its text. */
+  private suggestIfLong(row: NoteRow): boolean {
+    if (row.storage === 'file' || row.suggest_file !== 'pending' || this.textOf(row).length < this.options.settings().suggestFileAtChars) return false;
     this.run("UPDATE notes SET suggest_file = 'shown' WHERE id = ?", row.id);
-    this.emit({ type: 'note.meta_changed', noteId: row.id });
+    return true;
   }
 
   /** Keeps the current text as a revision when none holds it: text typed by the user since the last typing revision. */
