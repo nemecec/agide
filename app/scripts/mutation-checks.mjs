@@ -10155,6 +10155,8 @@ mutations.push(
   {"name": "theme: a path with a leading slash leaves the package", "file": "src/core/theme/vscode/vsix.ts", "from": "if (part === '' || part === '.') continue;", "to": "if (part === '') return undefined;\n    if (part === '.') continue;", "tests": ["src/core/theme/vscode/vsix.test.ts"]},
   {"name": "hook settings: the settings behind a link are not read", "file": "src/core/hooks/httpHookSettings.ts", "from": "constants.O_RDONLY | constants.O_NONBLOCK", "to": "constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW", "tests": ["src/core/hooks/httpHookSettings.test.ts"]},
   {"name": "hook settings: a settings file of any size is read", "file": "src/core/hooks/httpHookSettings.ts", "from": "readRegularDescriptor(fd, USER_SETTINGS_MAX_BYTES)", "to": "readRegularDescriptor(fd, Number.MAX_SAFE_INTEGER)", "tests": ["src/core/hooks/httpHookSettings.test.ts"]},
+  { name: "import: a transcript of this millisecond counts as idle", file: "src/core/import/sources/scanner.ts", from: "Math.abs(Date.now() - stat.mtimeMs)", to: "(stat.mtimeMs > Date.now() ? Infinity : Date.now() - stat.mtimeMs)", tests: ["src/core/import/sources/scanner.test.ts"] },
+  { name: "import: an old transcript counts as running", file: "src/core/import/sources/scanner.ts", from: "distance <= 120_000", to: "distance < Infinity", tests: ["src/core/import/sources/scanner.test.ts"] },
 );
 
 const filter = process.argv[2];

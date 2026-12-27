@@ -134,16 +134,16 @@ it('stops at the first tail window when it has a title', async () => {
   expect(read.mock.calls.filter(([p]) => p === path).map(([, , length]) => length)).toEqual([256 * 1024, 512 * 1024 + 1]);
 });
 
-it('uses the transcript modification time within the past two minutes for a running warning', async () => {
+it('warns of a running session when the transcript time is within two minutes of the clock', async () => {
   const f = fixture();
   const now = 1_800_000_000_000;
   const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
   try {
     const path = f.transcript(f.cli, []);
     const scan = await listing(f);
-    for (const [age, expected] of [[120_001, false], [120_000, true], [0, true], [-1, false]] as const) {
+    for (const [age, expected] of [[120_001, false], [120_000, true], [0, true], [-0.5, true], [-120_000, true], [-120_001, false]] as const) {
       f.fs.setAttributes(path, { mtimeMs: now - age });
-      expect((await scan())[0]?.maybeRunning).toBe(expected);
+      expect((await scan())[0]?.maybeRunning, `a transcript ${age} ms old`).toBe(expected);
     }
   } finally { clock.mockRestore(); }
 });

@@ -136,8 +136,9 @@ export function createTranscriptScanner({ fs }: { fs: ClaudeFs }, finder: Locate
   }
 
   function fileFacts(stat: ReturnType<typeof transcriptStat>) {
-    const age = stat ? Date.now() - stat.mtimeMs : Infinity;
-    return { sizeBytes: stat?.size ?? 0, maybeRunning: age >= 0 && age <= 120_000 };
+    // The file time has a fraction of a millisecond, so a file written in this millisecond is ahead of the clock.
+    const distance = stat ? Math.abs(Date.now() - stat.mtimeMs) : Infinity;
+    return { sizeBytes: stat?.size ?? 0, maybeRunning: distance <= 120_000 };
   }
 
   function candidate(source: ImportSource, id: string, path: string | undefined, meta: DesktopEntry | undefined): ImportCandidate | undefined {
