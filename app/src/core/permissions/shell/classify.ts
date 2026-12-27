@@ -14,12 +14,16 @@ export interface ClassHit {
 const OPAQUE: ClassHit = { classId: 'shell.opaque', reason: 'command the gate cannot read' };
 /** The gate stopped at a limit, so an action can stand in the rest. This asks also when the profile allows unreadable commands. */
 const UNFINISHED: ClassHit = { classId: 'shell.opaque', reason: 'command too long or nested too deeply for the gate to read to its end', hard: true };
+/** Shells end a substitution that starts with two parentheses at different places when a comment stands in it, so an action can stand behind any of them. */
+const DISPUTED: ClassHit = { classId: 'shell.opaque', reason: 'comment in a substitution that shells end in different places', hard: true };
 const MAX_DEPTH = 4;
 /** A nested command line can be read in several ways, each of which holds the next one. This many characters are read of all of them together, beside the command itself. */
 const NESTED_LENGTH = 20 * MAX_LENGTH;
 let room = 0;
 /** A limit or an unexpected error ended a reading of this call. */
 let unfinished = false;
+/** A comment stands in a substitution of this call that starts with two parentheses. */
+let disputed = false;
 /** The texts that this call has read, with their depth. A package runner names the same line in several readings. */
 const known = new Map<string, ClassHit[]>();
 /** How many texts of this call the parser stopped in. */
@@ -77,8 +81,10 @@ export function classifyBash(command: string): ClassHit[] {
   room = command.length + NESTED_LENGTH;
   unfinished = false;
   known.clear();
+  disputed = false;
   try {
     const hits = classifySource(command, 0);
+    if (disputed && !unfinished) return [DISPUTED, ...hits.filter((hit) => hit !== OPAQUE)];
     return unfinished ? [UNFINISHED, ...hits.filter((hit) => hit !== OPAQUE)] : hits;
   } catch {
     return [UNFINISHED];
@@ -119,17 +125,22 @@ function readSource(source: string, depth: number): ClassHit[] {
   if (readable && !/[\[\]()]|<</.test(source)) return hits;
   // A parser that stopped can have taken commands for the body of a here-document, so then nothing is left out.
   if (readable) source = withoutBodies(source, bodies);
+  // bash ends a substitution that starts with two parentheses also at a parenthesis in a comment, so an unreadable text with both is read that way too.
+  const joined = source.replaceAll('\\\n', '');
+  const counted = !readable && joined.includes('#') && /[$<>]\(\(/.test(joined);
   // The plain reading knows no compound forms. A failed fragment is harmless only without a listed program word.
-  try {
-    for (const words of splitPlain(source)) {
-      let listed: boolean | undefined;
-      for (const hit of classifySimple(words, depth)) {
-        if ((hit.classId !== 'read' || !readable) && (hit.classId !== 'shell.opaque' || (listed ??= hasListedProgram(words.map((word) => word.text).join(' '))))) hits.push(hit);
+  for (const plain of counted ? [splitPlain(source), splitPlain(joined, true)] : [splitPlain(source)]) {
+    try {
+      for (const words of plain) {
+        let listed: boolean | undefined;
+        for (const hit of classifySimple(words, depth)) {
+          if ((hit.classId !== 'read' || !readable) && (hit.classId !== 'shell.opaque' || (listed ??= hasListedProgram(words.map((word) => word.text).join(' '))))) hits.push(hit);
+        }
       }
+    } catch (error) {
+      noteStop(error);
+      if (hasListedProgram(source)) hits.push(OPAQUE);
     }
-  } catch (error) {
-    noteStop(error);
-    if (hasListedProgram(source)) hits.push(OPAQUE);
   }
   // A set, so that a long command with many classes is read before the hook times out.
   const seen = new Set<string>();
@@ -160,20 +171,25 @@ function hasListedProgram(source: string): boolean {
 
 /**
  * Independent lexical reading: quotes protect words; every operator separates commands, including in compound forms.
- * The commands before an unclosed quote are yielded before it throws.
+ * The commands before an unclosed quote are yielded before it throws. With `counted`, a parenthesis in a comment counts
+ * for the end of a substitution that starts with two parentheses.
  */
-function* splitPlain(source: string): Generator<ShellWord[]> {
+function* splitPlain(source: string, counted = false): Generator<ShellWord[]> {
   let words: ShellWord[] = [];
   let text = '';
   let active = false;
   let dynamic = false;
+  /** Open parentheses of a counted substitution. The commands behind a comment in it are left to the plain reading, up to its end. */
+  let open = 0;
+  let left = false;
   const endWord = (): void => {
     if (active) words.push({ text, dynamic });
     text = ''; active = false; dynamic = false;
   };
   for (let i = 0; i < source.length; i++) {
     const ch = source[i]!;
-    if (ch === '#' && !active && source[i - 1] !== ')') {
+    if (ch === '#' && !active && open > 0) left = active = disputed = true;
+    else if (ch === '#' && !active && source[i - 1] !== ')') {
       while (i < source.length && source[i] !== '\n') i++;
       i--;
     } else if (ch === '\\') {
@@ -191,14 +207,21 @@ function* splitPlain(source: string): Generator<ShellWord[]> {
       }
       if (i >= source.length) throw new ShellParseError('unclosed plain quote');
     } else if (/[;&|()<>\n]/.test(ch)) {
-      endWord(); yield words; words = [];
+      endWord();
+      if (!left) yield words;
+      words = [];
+      if (ch === '(' && open > 0) open++;
+      else if (ch === '(' && counted && /[$<>]\(/.test(source.slice(i - 2, i))) open = 2;
+      else if (ch === ')' && open > 0) open--;
+      if (open === 0) left = false;
     } else if (/[ \t\r]/.test(ch)) endWord();
     else {
       active = true; text += ch;
       if (ch === '$' || ch === '`' || ch === '[' || ch === '*' || ch === '?') dynamic = true;
     }
   }
-  endWord(); yield words;
+  endWord();
+  if (!left) yield words;
 }
 
 function classifySimple(words: readonly ShellWord[], depth: number): ClassHit[] {

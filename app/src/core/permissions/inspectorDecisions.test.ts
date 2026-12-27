@@ -147,6 +147,13 @@ describe('hard floors', () => {
     expect(bash(deep('ls'), modes, 'bypassPermissions'), 'under bypass').toMatchObject({ decision: 'deny' });
   });
 
+  it.each(['allow', 'notify', 'draft', 'approve'] as const)('asks for a comment in a substitution with two parentheses when unreadable commands are on %s', (mode) => {
+    const reason = 'comment in a substitution that shells end in different places';
+    expect(bash('echo $((ls) # `(` ); git push origin main', { 'shell.opaque': mode }), 'no push is found').toEqual({ decision: 'ask', classId: 'shell.opaque', mode: 'approve', reason: `Needs approval: ${reason} (shell.opaque, approve)` });
+    expect(bash('echo $((ls) # ); git push origin main\n)', { 'shell.opaque': mode, 'git.push': 'allow' }), 'with a push that the profile allows').toMatchObject({ decision: 'ask', classId: 'shell.opaque', reason: `Needs approval: ${reason}, with git push (shell.opaque, approve)` });
+    expect(bash('echo $((ls) # ); git push origin main\n)', { 'shell.opaque': mode, 'git.push': 'deny' }), 'with a push that the profile denies').toMatchObject({ decision: 'deny', classId: 'git.push' });
+  });
+
   it('refuses a command that is not read to its end when unreadable commands are denied', () => {
     expect(bash(deep('ls'), { 'shell.opaque': 'deny' })).toMatchObject({ decision: 'deny', classId: 'shell.opaque', mode: 'deny' });
   });

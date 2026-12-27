@@ -92,8 +92,8 @@ function nested(state: State, src: string, pos: number): State {
 function parseSubstitution(state: State, src: string, pos: number): number {
   const inner = nested(state, src, pos);
   parseList(inner, true);
-  // bash finds the end of `$((` by counting parentheses, also the ones in a comment or a here-document.
-  if (src.startsWith('((', pos - 1) && /#|<</.test(src.slice(pos, inner.pos)) && src[skipBalanced(src, pos, '(', ')')] !== ')') throw new ShellParseError('unreadable nested subshell');
+  // bash finds the end of `$((` by counting parentheses, also the ones in a comment or a here-document. A continued line can stand between the two.
+  if (/^(?:\\\n)*\(/.test(src.slice(pos)) && /#|<</.test(src.slice(pos, inner.pos)) && src[skipBalanced(src, pos, '(', ')')] !== ')') throw new ShellParseError('unreadable nested subshell');
   return inner.pos;
 }
 

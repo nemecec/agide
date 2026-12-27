@@ -555,6 +555,7 @@ describe('shell classifier: long input', () => {
 
 /** Asks also in a profile that allows unreadable commands. */
 const UNFINISHED = { classId: 'shell.opaque', reason: 'command too long or nested too deeply for the gate to read to its end', hard: true };
+const DISPUTED = { classId: 'shell.opaque', reason: 'comment in a substitution that shells end in different places', hard: true };
 
 describe('shell classifier: unexpected parser errors', () => {
   it('returns an opaque command when parsing throws an ordinary error', () => {
@@ -767,8 +768,29 @@ describe('shell classifier: words that not every shell reads the same way', () =
 
 describe('shell classifier: a substitution that starts with two parentheses', () => {
   each('asks when a comment or a here-document can move its end', OPAQUE, [
-    'echo $((ls) # ); git push origin main\n)', 'echo "$((ls) # x\n)"', 'cat <((ls) # ); git push origin main\n)', 'cat <<E\n$((ls) # x\n)\nE',
+    'echo "$((ls) # x\n)"', 'echo $(\\\n(ls) # x\n)', 'cat <<E\n$((ls) # x\n)\nE',
   ]);
+  each('names the push behind a parenthesis in a comment', ['shell.opaque', 'git.push'], [
+    'echo $((ls) # ); git push origin main\n)', 'cat <((ls) # ); git push origin main\n)', 'tee >((ls) # ); git push origin main\n)', 'echo $(\\\n(ls) # ); git push origin main\n)',
+    'echo $\\\n((ls) # ); git push origin main\n)', 'echo $((ls) # (x) ); git push origin main\n)', 'echo $((ls) # it\'s ( \' ); git push origin main\n)',
+    'echo $((ls) # it\'s\n); git push origin main', 'echo `echo $((ls) # ); git push origin main\n)`',
+  ]);
+  each('leaves an action out that stands in a comment only', OPAQUE, [
+    'echo $((ls) # first; git push origin main\n)', 'echo $((ls) # x\n) # then; git push origin main', 'echo $((ls) # ) # then; git push origin main\n)', 'arr=(a b) # ); git push origin main', '$((ls) | #; git push origin main',
+    'echo $((ls) # (x); git push origin main\n)',
+  ]);
+  each('reads a comment of another substitution as a comment', [], ['echo $( (ls) # ); git push origin main\n)', '((ls) # ); git push origin main\n)']);
+  it('asks for a comment in it whatever the profile says of unreadable commands, since shells pair the parentheses in it differently', () => {
+    expect(classifyBash('echo $((ls) # ); git push origin main\n)'), 'with the push that the reading finds').toEqual([DISPUTED, { classId: 'git.push', audience: 'origin main' }]);
+    for (const comment of ['`(` )', "$'\\'(' )", '"${x:-"("}" )']) expect(classifyBash(`echo $((ls) # ${comment}; git push origin main`), comment).toEqual([DISPUTED]);
+    expect(classifyBash(`echo $((ls) # ); echo ${'a '.repeat(60_000)}`), 'beside a limit').toEqual([UNFINISHED]);
+    expect(classifyBash('arr=(a b); echo $((1 + 2)) # ); ls'), 'a comment behind its end').toEqual([{ classId: 'shell.opaque', reason: 'command the gate cannot read' }]);
+    expect(classifyBash('arr=(a b); echo $(( ${#arr[@]} + 1 ))'), 'a number sign inside a word').toEqual([{ classId: 'shell.opaque', reason: 'command the gate cannot read' }]);
+  });
+  it('keeps the comment of one call out of the next', () => {
+    classifyBash('echo $((ls) # x\n)');
+    expect(classifyBash('arr=(a b)')).toEqual([{ classId: 'shell.opaque', reason: 'command the gate cannot read' }]);
+  });
   each('names the push on the line that bash can run', ['shell.opaque', 'git.push'], ['echo $((ls) | cat <<E\n); git push origin main\nE\n)', 'echo $((ls) && cat <<E\n)\ngit push origin main\nE\n)']);
   each('leaves arithmetic and other nested subshells quiet', [], [
     'echo $((1 << 2))', 'echo $((16#ff))', 'echo $(( (1 << 2) + 1 ))', 'cat <<E\n$((1 << 2))\nE', 'cat <<E\n$(( (1 << 2) + 1 ))\nE', 'echo "${x:-$((1 << 2))}"',
