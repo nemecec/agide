@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import * as endings from '../files/textEndings';
+import * as endings from '../../../core/editor/lineEndings';
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LeafNode } from '../../../core/tree/types';
@@ -55,6 +55,23 @@ async function show(options: Parameters<typeof installMountServer>[0] = {}, pick
 const ctrlS = () => act(async () => void editor().dispatchEvent(new KeyboardEvent('keydown', { key: 's', metaKey: true, bubbles: true })));
 
 describe('MountFileView: what shows', () => {
+  it('opens a file with mixed line ends read-only in a read-write mount and says why', async () => {
+    await show({ mount: { mode: 'read_write' }, files: { 'a.txt': 'one\r\ntwo\nthree\n' } }, 'a.txt');
+    expect(editor().dataset['readonly'], 'the editor takes no edits').toBe('true');
+    expect(must('mount-file-line-endings').textContent, 'the reason').toContain('line ends');
+    expect(byId('mount-file-readonly'), 'the chip says read-only').not.toBeNull();
+    expect(byId('mount-file-dirty'), 'the file does not open as changed').toBeNull();
+  });
+
+  it('takes edits of a file whose lines all end in the same way', async () => {
+    for (const text of ['one\r\ntwo\r\n', '\uFEFFone\ntwo']) {
+      await show({ mount: { mode: 'read_write' }, files: { 'a.txt': text } }, 'a.txt');
+      expect([editor().dataset['readonly'], byId('mount-file-line-endings'), byId('mount-file-readonly')], JSON.stringify(text)).toEqual(['false', null, null]);
+      await rendered?.unmount();
+      rendered = undefined;
+    }
+  });
+
   it('asks the user to pick a file while none is picked', async () => {
     await show();
     expect(byId('mount-pick'), 'the empty state').not.toBeNull();
@@ -369,7 +386,7 @@ describe('MountDecorations', () => {
 });
 
 it('reuses the stored line-ending check while changing the view', async () => {
-  const scan = vi.spyOn(endings, 'mixedEndings');
+  const scan = vi.spyOn(endings, 'lineEndingOf');
   try {
     await show({ files: { 'a.md': '# Hello' } }, 'a.md');
     const calls = scan.mock.calls.length;

@@ -88,6 +88,22 @@ describe('mergeRemote', () => {
     expect(mergeRemote(base, lines('A', 'b', 'c', 'd'), lines('a', 'B', 'c', 'd')), 'neighbouring lines').toEqual({ ok: true, text: lines('A', 'B', 'c', 'd') });
   });
 
+  it('gives the merged text the line ends of the remote text', () => {
+    expect(mergeRemote('a\r\nb', 'a!\r\nb', 'a\r\nb\r\nc'), 'an append to a CRLF text').toEqual({ ok: true, text: 'a!\r\nb\r\nc' });
+    expect(mergeRemote('a\r\nb', 'a\r\nb!', 'a\r\nb\r\nc'), 'both changed the end').toEqual({ ok: true, text: 'a\r\nb!\r\nc' });
+    expect(mergeRemote('a\r\nb\r\n', 'a!\r\nb\r\n', 'a\nb\n'), 'another program changed the line ends only').toEqual({ ok: true, text: 'a!\nb\n' });
+    expect(mergeRemote('a\r\n', 'a\r\nb', 'a\n'), 'and the user typed at the end').toEqual({ ok: true, text: 'a\nb' });
+    expect(mergeRemote('a\nb\n', 'a!\nb\n', 'a\r\nb\r\nc\r\n'), 'line ends and a line').toEqual({ ok: true, text: 'a!\r\nb\r\nc\r\n' });
+    expect(mergeRemote('a\r\nb', 'a\r\nB', 'a'), 'a remote text of one line').toEqual({ ok: false });
+    expect(mergeRemote('a', 'x\r\na', 'a!'), 'a remote text without a line end leaves those of the user').toEqual({ ok: false });
+  });
+
+  it('does not merge into a text with mixed line ends, which the editor would rewrite', () => {
+    expect(mergeRemote('a\nb\n', 'a!\nb\n', 'a\nb\nc\r\n'), 'the user has edits').toEqual({ ok: false });
+    expect(mergeRemote('a\nb\n', 'a\nb\n', 'a\nb\nc\r\n'), 'without edits the remote text shows as it is').toEqual({ ok: true, text: 'a\nb\nc\r\n' });
+    expect(mergeRemote('a\r\nb\n', 'a!\nb\n', 'a\r\nb\n'), 'an unchanged remote text leaves the edits alone').toEqual({ ok: true, text: 'a!\nb\n' });
+  });
+
   it('treats a very large pair of texts as one region instead of building a table of them', () => {
     const big = Array.from({ length: 3000 }, (_, index) => `line ${String(index)}`);
     const mine = big.map((row, index) => (index === 10 ? 'mine' : row)).join('\n');

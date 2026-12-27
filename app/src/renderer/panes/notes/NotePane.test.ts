@@ -76,6 +76,15 @@ describe('NotePane: the text and its saving', () => {
     expect(byId('note-conflict'), 'the echo of the own save is no conflict').toBeNull();
   });
 
+  it('takes no edits of a file with mixed line ends and says why, and takes those of an inline note', async () => {
+    const text = 'one\r\ntwo\nthree\n';
+    await open(text, { note: { storage: 'file', file: { path: '/n/a.md', sha256: 'a'.repeat(64), size: 1, mtimeMs: 1, state: 'ok' } } });
+    expect([editor().dataset['readonly'], byId('note-line-endings')?.textContent?.includes('line ends')], 'a note in a file').toEqual(['true', true]);
+    await rendered?.unmount();
+    await open(text);
+    expect([editor().dataset['readonly'], byId('note-line-endings')], 'an inline note').toEqual(['false', null]);
+  });
+
   it('saves at once on Cmd+S', async () => {
     await open('a');
     await setValue(editor(), 'ab');
@@ -265,6 +274,15 @@ describe('NotePane: another writer', () => {
     expect(diff.dataset['modified'], 'the buffer on the right').toBe('mine');
     expect(diff.dataset['purpose'], 'the compare view').toBe('compare');
     expect(diff.dataset['sideBySide'], 'side by side').toBe('true');
+  });
+
+  it('says in the comparison that the line ends differ, which the two sides do not show', async () => {
+    await open('one\ntwo\n');
+    await setValue(editor(), 'one!\ntwo\n');
+    await act(async () => server.change('one\ntwo\nthree\r\n', 'disk'));
+    await flush();
+    await click(must('note-conflict-compare'));
+    expect(must('note-compare-sides').textContent).toBe('The other text on the left, your text on the right. The line ends differ too, which the comparison does not show: LF and CRLF mixed, or a lone CR, on the left, LF on the right.');
   });
 
   it('turns a save that the service refused as a conflict into the banner', async () => {

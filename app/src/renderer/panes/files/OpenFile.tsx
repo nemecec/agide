@@ -1,6 +1,6 @@
-import { mixedEndings, MIXED_ENDINGS_NOTICE } from './textEndings';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FileEntry, FileRootRef } from '../../../core/files/types';
+import { lineEndsNote } from '../../editor/modelText';
 import { fileModelUri } from '../../editor/modelUris';
 import { CodeEditor, DiffView } from '../../editor';
 import { Button } from '../../ui/Button';
@@ -29,7 +29,6 @@ export function OpenFile({ root, path, entry, wordWrap, onDirtyChange, onDiscard
   useEffect(() => onDiscardReady?.(discard), [discard, onDiscardReady]);
   const [comparing, setComparing] = useState(false);
   const dirty = dirtyOf(session);
-  const mixed = useMemo(() => mixedEndings(session.file?.text ?? ''), [session.file?.text]);
   const loading = session.status === 'loading' || session.status === 'idle';
   useEffect(() => {
     // Whether the file has unsaved text is known once it is read.
@@ -62,7 +61,7 @@ export function OpenFile({ root, path, entry, wordWrap, onDirtyChange, onDiscard
 
   const uri = fileModelUri(root, path) + (root.kind === 'mount' ? '?view=files' : '');
   const file = session.file;
-  const readOnly = readOnlyOf(session) !== undefined || mixed;
+  const readOnly = readOnlyOf(session) !== undefined;
   const language = editorLanguageOf(file.language);
   const copy = (): void => void navigator.clipboard?.writeText(session.buffer).catch(() => undefined);
   return (
@@ -81,12 +80,13 @@ export function OpenFile({ root, path, entry, wordWrap, onDirtyChange, onDiscard
           Save
         </Button>
       </div>
-      {mixed ? <p role="status">{MIXED_ENDINGS_NOTICE}</p> : null}
-      <FileBanners banners={bannersOf(session).filter(banner => !mixed || banner.kind !== 'notice' || banner.notice !== 'crlf')} onReload={() => void reload()} onKeepMine={keepMine} onCompare={() => setComparing(true)} onCopy={copy} onDiscard={discard} />
+      <FileBanners banners={bannersOf(session)} onReload={() => void reload()} onKeepMine={keepMine} onCompare={() => setComparing(true)} onCopy={copy} onDiscard={discard} />
       {comparing ? (
         <div className="file-compare" data-testid="file-compare">
           <div className="file-compare-head">
-            <span className="file-muted">{session.disk === undefined ? 'The text on disk could not be read. Reload to see it.' : 'Disk on the left, your text on the right.'}</span>
+            <span className="file-muted" data-testid="file-compare-sides">
+              {session.disk === undefined ? 'The text on disk could not be read. Reload to see it.' : `Disk on the left, your text on the right.${lineEndsNote(session.disk.text, session.buffer)}`}
+            </span>
             <Button size="sm" onClick={() => setComparing(false)} data-testid="file-compare-close">
               Back to editing
             </Button>

@@ -3,6 +3,7 @@ import type { EditorSettings } from '../../core/editor/settings';
 import { loadEditorSettings } from './editorSettings';
 import { loadMonaco, type Monaco } from './monacoLoader';
 import { createModelRegistry, type ModelRegistry } from './models';
+import { createTextModel } from './modelText';
 import type { editor } from 'monaco-editor/editor/editor.api.js';
 
 /** What a mounted editor needs besides its own props: Monaco, the settings and the model registry, all shared by the page. */
@@ -21,7 +22,7 @@ export function loadEditorHost(): Promise<EditorHost> {
       monaco,
       settings,
       models: createModelRegistry<editor.ITextModel>(
-        { create: (uri, text, language) => monaco.editor.createModel(text, language, monaco.Uri.parse(uri)), dispose: (model) => model.dispose() },
+        { create: (uri, text, language) => createTextModel(text, (body) => monaco.editor.createModel(body, language, monaco.Uri.parse(uri))), dispose: (model) => model.dispose() },
         () => settings.maxModels,
       ),
     }))

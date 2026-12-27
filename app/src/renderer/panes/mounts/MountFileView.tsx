@@ -1,7 +1,8 @@
-import { mixedEndings, MIXED_ENDINGS_NOTICE } from '../files/textEndings';
 import { useMemo, useState } from 'react';
+import { lineEndingOf } from '../../../core/editor/lineEndings';
 import type { Mount } from '../../../core/mounts/types';
 import type { LeafNode } from '../../../core/tree/types';
+import { MIXED_LINE_ENDINGS_TEXT } from '../../editor/modelText';
 import { fileModelUri } from '../../editor/modelUris';
 import { Button } from '../../ui/Button';
 import { Chip } from '../../ui/Chip';
@@ -65,8 +66,9 @@ function TextFile({ mount, path, parentId }: { readonly mount: Mount; readonly p
   const [view, setView] = useState<DocumentView>(writable ? 'source' : 'preview');
   const [outline, setOutline] = useState(false);
   const { state } = file;
-  const mixed = useMemo(() => mixedEndings(state.base), [state.base]);
   const root = { kind: 'mount', mountId: mount.id } as const;
+  // Typing gives all lines one line ending, so a changed text needs no look.
+  const mixed = useMemo(() => !dirtyOf(state) && lineEndingOf(state.buffer) === 'mixed', [state]);
 
   if (state.status === 'loading')
     return (
@@ -82,7 +84,7 @@ function TextFile({ mount, path, parentId }: { readonly mount: Mount; readonly p
         <span className="mount-view-path" data-testid="mount-file-name">
           {plainText(labelOf(mount, path))}
         </span>
-        {writable ? null : <Chip label="Read-only" data-testid="mount-file-readonly" />}
+        {writable && !mixed ? null : <Chip label="Read-only" data-testid="mount-file-readonly" />}
         {dirtyOf(state) ? <Chip tone="warning" label="Unsaved changes" data-testid="mount-file-dirty" /> : null}
         {format === 'markdown' ? (
           <SegmentedControl
@@ -97,7 +99,7 @@ function TextFile({ mount, path, parentId }: { readonly mount: Mount; readonly p
           />
         ) : null}
         {format === 'markdown' ? <IconButton label={NOTE_ICONS.outline.label} icon={NOTE_ICONS.outline.icon} aria-pressed={outline} data-testid="note-outline-toggle" onClick={() => setOutline(!outline)} /> : null}
-        <Button size="sm" variant="primary" disabled={mixed || !writable || !dirtyOf(state) || state.saving} loading={state.saving} data-testid="mount-file-save" onClick={() => void file.save()}>
+        <Button size="sm" variant="primary" disabled={!writable || !dirtyOf(state) || state.saving} loading={state.saving} data-testid="mount-file-save" onClick={() => void file.save()}>
           Save
         </Button>
       </div>
@@ -109,12 +111,16 @@ function TextFile({ mount, path, parentId }: { readonly mount: Mount; readonly p
           This mount is read-only now, so your changes cannot be saved. They stay in the editor, and Save works again when the mount is read-write.
         </Notice>
       ) : null}
+      {writable && mixed ? (
+        <Notice tone="info" data-testid="mount-file-line-endings">
+          {MIXED_LINE_ENDINGS_TEXT}
+        </Notice>
+      ) : null}
       {state.message === undefined ? null : (
         <Notice tone="danger" data-testid="mount-file-message">
           {plainText(state.message)}
         </Notice>
       )}
-      {mixed ? <Notice tone="warning">{MIXED_ENDINGS_NOTICE}</Notice> : null}
       <DocumentBody
         id={`${mount.id}:${path}`}
         uri={fileModelUri(root, path)}

@@ -66,6 +66,7 @@ export interface CodeEditorHandle {
 export interface CodeEditorProps {
   /** The model URI of `modelUris.ts`; two editors with one URI share one model. */
   readonly uri: string;
+  /** The text with its byte order mark and its line ends; `onChange` gives them back. A text with mixed line ends shows as it is only while `readOnly`: an edit gives all lines one line ending. */
   readonly value: string;
   readonly language: EditorLanguage;
   /** `code` shows line numbers and sticky scroll; `note` wraps lines and shows neither. */

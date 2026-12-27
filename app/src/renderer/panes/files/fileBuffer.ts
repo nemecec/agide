@@ -1,5 +1,6 @@
+import { lineEndingOf } from '../../../core/editor/lineEndings';
 import type { FileText, ReadOnlyReason } from '../../../core/files/types';
-import type { FileBanner } from './FileBanners';
+import type { EditorReadOnlyReason, FileBanner } from './FileBanners';
 
 /**
  * The state of one open file in the file pane (0047 section 5.6): the text the disk had when it was loaded or last saved, the
@@ -109,11 +110,13 @@ export function reduceSession(state: FileSession, action: FileAction): FileSessi
 
 export const dirtyOf = (state: FileSession): boolean => state.file !== undefined && state.buffer !== state.file.text;
 
-/** Why the editor is read-only now: the agent's run state as the pane learned it, else the reason the file was opened with. */
-export function readOnlyOf(state: FileSession): ReadOnlyReason | undefined {
+/** Why the editor is read-only: the agent's run state as the pane learned it, else the reason the file was opened with, else line ends that the editor cannot keep.
+ * Typing gives all lines one line ending, so a changed text needs no look. */
+export function readOnlyOf(state: FileSession): EditorReadOnlyReason | undefined {
   if (state.file === undefined) return undefined;
   if (state.working) return 'agent_working';
-  return state.file.readOnlyReason === 'agent_working' ? undefined : state.file.readOnlyReason;
+  if (state.file.readOnlyReason !== undefined && state.file.readOnlyReason !== 'agent_working') return state.file.readOnlyReason;
+  return !dirtyOf(state) && lineEndingOf(state.buffer) === 'mixed' ? 'mixed_line_endings' : undefined;
 }
 
 /** The banners above the editor, in order: why it is read-only, the conflict, then the notices of the file. */

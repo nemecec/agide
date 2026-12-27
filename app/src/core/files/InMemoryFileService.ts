@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { EventBus, type Unsubscribe } from '../events/EventBus';
 import { EDITOR_LIMITS } from '../editor/limits';
 import { languageFor } from '../editor/languages';
+import { lineEndingOf } from '../editor/lineEndings';
 import { NOTE_BODY_MAX } from '../notes/types';
 import type { AgentRunState } from '../swarm/types';
 import { MountError, type MountEntry, type MountFs, type MountRoot, type MountService, type Refusal } from '../mounts/types';
@@ -86,7 +87,7 @@ const entryOf = (entry: MountEntry): FileEntry => ({
   hidden: entry.hidden,
 });
 
-const noticesOf = (text: string): FileNotice[] => [...(text.includes('\r\n') ? (['crlf'] as const) : []), ...(text.length > 0 && !text.endsWith('\n') ? (['no_final_newline'] as const) : [])];
+const noticesOf = (text: string): FileNotice[] => [...(lineEndingOf(text) === '\r\n' ? (['crlf'] as const) : []), ...(text.length > 0 && !text.endsWith('\n') ? (['no_final_newline'] as const) : [])];
 
 function refuse(reason: Refusal | 'git_dir'): FileError {
   if (reason === 'missing') return new FileError('not_found', MESSAGES.missing as string, reason);

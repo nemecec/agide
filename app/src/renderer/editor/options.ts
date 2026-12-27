@@ -14,8 +14,9 @@ export function baseEditorOptions(settings: Pick<EditorSettings, 'fontSize' | 'l
     fontSize: settings.fontSize,
     lineHeight: settings.lineHeight,
     renderControlCharacters: true,
-    unusualLineTerminators: 'off',
     unicodeHighlight: { ambiguousCharacters: true, invisibleCharacters: true },
+    // U+2028 and U+2029 stay in the text; the default opens a dialog that offers to remove them.
+    unusualLineTerminators: 'off',
     quickSuggestions: false,
     suggestOnTriggerCharacters: false,
     wordBasedSuggestions: 'off',

@@ -1,4 +1,3 @@
-import { mixedEndings } from '../files/textEndings';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import { bringsConflict, dirtyOf, initialDocument, reduceDocument, takeEdits, unsavedEditsOf, type DocumentState, type UnsavedEdits } from '../notes/documentBuffer';
@@ -88,7 +87,7 @@ export function useMountFile(mountId: string, path: string, writable: boolean, n
   const save = useCallback(async (): Promise<void> => {
     const current = latest.current;
     if (unsaved.saving(keyOf(mountId, path))) return;
-    if (mixedEndings(current.base) || !writableNow.current || current.status !== 'ready' || current.saving || current.conflict !== undefined || !dirtyOf(current)) return;
+    if (!writableNow.current || current.status !== 'ready' || current.saving || current.conflict !== undefined || !dirtyOf(current)) return;
     const text = current.buffer;
     dispatch({ type: 'saving' });
     const result = await writeMounted(mountId, path, text, current.version as string);

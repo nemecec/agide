@@ -1,3 +1,5 @@
+import { lineEndingOf, withLineEnding } from '../../../core/editor/lineEndings';
+
 /**
  * The rebase of a remote change onto unsaved local edits (0044 section 4.6): the remote change applies when it touches no
  * line that the user changed, and an append after the end of the text always applies. Any other overlap is a conflict that the banner shows.
@@ -90,10 +92,19 @@ const sameHunk = (a: Hunk, b: Hunk): boolean => a.start === b.start && a.end ===
  * boundary after the end of `base` applies after the user's text. When both sides appended and all of one addition begins the other, its
  * lines are taken once; additions that are only partly equal stand one after the other, so a line can double and none is lost. Otherwise
  * the line regions that each side changed must not meet. Two panes of one text share the editor, so `mine` can have the remote change
- * from the pane that merged it first: an addition that ends `mine` and a region that is the same on both sides are taken once.
+ * from the pane that merged it first: an addition that ends `mine` and a region that is the same on both sides are taken once. Line ends
+ * are no change of a line: the merged text has those of `theirs`, and a `theirs` with mixed line ends does not merge.
  */
 export function mergeRemote(base: string, mine: string, theirs: string): MergeResult {
   if (mine === base) return { ok: true, text: theirs };
+  if (theirs === base) return { ok: true, text: mine };
+  const ending = lineEndingOf(theirs) ?? lineEndingOf(mine);
+  if (ending === 'mixed') return { ok: false };
+  const merged = mergeLines(withLineEnding(base, '\n'), withLineEnding(mine, '\n'), withLineEnding(theirs, '\n'));
+  return merged.ok && ending !== undefined ? { ok: true, text: withLineEnding(merged.text, ending) } : merged;
+}
+
+function mergeLines(base: string, mine: string, theirs: string): MergeResult {
   if (theirs === base) return { ok: true, text: mine };
   const appended = appendedTo(base, theirs);
   if (appended !== undefined) {

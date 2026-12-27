@@ -1,9 +1,13 @@
 import type { ReadOnlyReason } from '../../../core/files/types';
+import { MIXED_LINE_ENDINGS_TEXT } from '../../editor/modelText';
 import { Banner } from '../../ui/Banner';
 import { Button } from '../../ui/Button';
 
+/** Why the editor takes no edits: a reason of the file service, or line ends that the editor would change. */
+export type EditorReadOnlyReason = ReadOnlyReason | 'mixed_line_endings';
+
 export type FileBanner =
-  | { readonly kind: 'read_only'; readonly reason: ReadOnlyReason }
+  | { readonly kind: 'read_only'; readonly reason: EditorReadOnlyReason }
   /** The file changed on disk or by an agent while the buffer is dirty: Reload, Keep mine, Compare. */
   | { readonly kind: 'conflict' }
   /** The agent started working in the worktree while the buffer is dirty: Copy, Discard. */
@@ -19,12 +23,13 @@ export interface FileBannersProps {
   onDiscard(): void;
 }
 
-const READ_ONLY_TEXT: Readonly<Record<ReadOnlyReason, string>> = {
+const READ_ONLY_TEXT: Readonly<Record<EditorReadOnlyReason, string>> = {
   mount_read_only: 'This mount is read-only.',
   agent_working: 'The agent is working in this worktree. You can save after it stops.',
   hard_link: 'This file has more than one hard link, so it is read-only here.',
   too_large_to_edit: 'This file is too large to edit here.',
   root_missing: 'The folder is gone.',
+  mixed_line_endings: MIXED_LINE_ENDINGS_TEXT,
 };
 
 const NOTICE_TEXT = {

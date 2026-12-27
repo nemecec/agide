@@ -4,6 +4,7 @@ import { subscribeTheme, themeSnapshot } from '../theme/themeContext';
 import { selectionOf, toModelDecorations } from './decorations';
 import { codeEditorOptions, monoFontOf } from './editorConfig';
 import { useEditorHost } from './editorHost';
+import { editText, showsText, textOf } from './modelText';
 import './editor.css';
 import { refusalOf, useSlotRetry, type Refusal } from './useSlotRetry';
 import { ViewZoneHost, type ZoneTargets } from './ViewZoneHost';
@@ -53,14 +54,14 @@ export function CodeEditor(props: CodeEditorProps): ReactElement {
         // Monaco reports an edit from its own event, outside React's batching. The owner renders the text before the next key or a save
         // arrives: the effect below writes a `value` that differs from the model back into the model, and a save reads the text the owner
         // has rendered.
-        flushSync(() => onChange(lease.model.getValue()));
+        flushSync(() => onChange(textOf(lease.model)));
       }),
     ];
     created.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => latest.current.onSave?.());
     const stopFont = subscribeTheme(() => created.updateOptions({ fontFamily: monoFontOf(themeSnapshot().resolved.tokens) }));
     const handle: CodeEditorHandle = {
       focus: () => void (!disposed && created.focus()),
-      getValue: () => (disposed ? '' : lease.model.getValue()),
+      getValue: () => (disposed ? '' : textOf(lease.model)),
       revealLine: (line, where = 'centre') => void (!disposed && (where === 'top' ? created.revealLineNearTop(line) : created.revealLineInCenter(line))),
       selection: () => (disposed ? undefined : selectionOf(created.getSelection())),
       applyEdit: (edits) => {
@@ -97,12 +98,10 @@ export function CodeEditor(props: CodeEditorProps): ReactElement {
 
   useEffect(() => {
     const model = mounted?.getModel();
-    if (model === null || model === undefined || model.getValue() === props.value) return;
+    if (model === null || model === undefined || showsText(model, props.value)) return;
     applying.current = true;
     try {
-      model.pushStackElement();
-      model.pushEditOperations([], [{ range: model.getFullModelRange(), text: props.value }], () => null);
-      model.pushStackElement();
+      editText(model, props.value);
     } finally {
       applying.current = false;
     }

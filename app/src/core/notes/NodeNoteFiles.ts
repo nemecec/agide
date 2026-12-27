@@ -11,7 +11,8 @@ import { NOTE_BODY_MAX, type FileRefusal, type NoteFiles, type NoteFileStamp, ty
  * the target is replaced and never written through. A read follows the stored path's real location, refuses the places
  * that file notes may not use, opens with `O_NOFOLLOW` and `O_NONBLOCK`, and takes regular files of valid UTF-8 only.
  * Node has no `openat` or `renameat`: the directory is resolved again right before the `rename`, and the inode that landed
- * is compared with the temporary file's after it.
+ * is compared with the temporary file's after it. A byte order mark belongs to the file and not to the text of the note: a
+ * read leaves it out, and a save of the note's own file writes it again.
  *
  * A read that is given the identity the note stored (`trusted`) refuses a regular file with more than one hard link unless
  * it is that file: a hard link to a file that a sandbox denies would otherwise bring that file's text into the note and to
@@ -73,6 +74,7 @@ export class NodeNoteFiles implements NoteFiles {
     if (this.protectedTarget(target)) return refused('protected');
     const existing = await lstatOf(target);
     if (existing && !existing.isFile() && !existing.isSymbolicLink()) return refused(kindRefusal(existing) ?? 'not_regular');
+    let content = text;
     if (options.expected !== undefined) {
       if (!existing) return { ok: false, reason: 'missing' };
       if (!existing.isFile()) return refused('link');
@@ -80,13 +82,15 @@ export class NodeNoteFiles implements NoteFiles {
       if (!current.ok) return current.refusal === undefined ? { ok: false, reason: current.reason } : { ok: false, reason: current.reason, refusal: current.refusal };
       const expected = options.expected;
       if (current.stamp.sha256 !== expected.sha256 || current.stamp.size !== expected.size || current.stamp.mtimeMs !== expected.mtimeMs) return { ok: false, reason: 'conflict' };
+      // Only the mark makes the file longer than its text.
+      if (current.stamp.size > Buffer.byteLength(current.text)) content = `\uFEFF${text}`;
     } else if (existing && !options.overwrite) return { ok: false, reason: 'exists' };
 
     const temporary = join(realDirectory, `.${listed}.${randomBytes(6).toString('hex')}.tmp`);
     const mode = existing?.isFile() ? existing.mode & 0o777 : 0o666;
     const handle = await open(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, mode);
     try {
-      await handle.writeFile(text, 'utf8');
+      await handle.writeFile(content, 'utf8');
       await handle.sync();
       const written = await handle.stat();
       await handle.close();
@@ -105,7 +109,7 @@ export class NodeNoteFiles implements NoteFiles {
       }
       const landed = await lstat(target);
       if (landed.ino !== written.ino || landed.dev !== written.dev) throw new Error(`the file of the note was written to ${target}, which is not the file that was checked; the directory was replaced while the file was written`);
-      return { ok: true, realPath: target, stamp: stampOf(text, landed) };
+      return { ok: true, realPath: target, stamp: stampOf(content, landed) };
     } catch (error) {
       await handle.close().catch(() => undefined);
       await unlink(temporary).catch(() => undefined);

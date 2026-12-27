@@ -1,3 +1,4 @@
+import { lineEndingOf } from '../editor/lineEndings';
 import { MountError, type MountEntry, type Refusal } from '../mounts/types';
 import { FileError, type FileEntry, type FileNotice, type FileRootRef } from './types';
 
@@ -51,6 +52,6 @@ export const entryOf = (entry: MountEntry): FileEntry => ({
 });
 
 export const noticesOf = (text: string): FileNotice[] => [
-  ...(text.includes('\r\n') ? (['crlf'] as const) : []),
+  ...(lineEndingOf(text) === '\r\n' ? (['crlf'] as const) : []),
   ...(text.length > 0 && !text.endsWith('\n') ? (['no_final_newline'] as const) : []),
 ];

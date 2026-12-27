@@ -43,6 +43,23 @@ describe('applyChanges', () => {
   });
 });
 
+describe('a change of an agent takes the line ending of the text', () => {
+  it('in an append', () => {
+    expect(appendText('a\r\nb', 'c\nd\n'), 'LF lines after a CRLF text').toBe('a\r\nb\r\nc\r\nd\r\n');
+    expect(appendText('a\r\n', 'c\nd'), 'after a CRLF text that ends with a line end').toBe('a\r\nc\r\nd');
+    expect(appendText('a\n', 'c\r\nd'), 'CRLF lines after an LF text').toBe('a\nc\nd');
+    expect(appendText('a', 'c\r\nd'), 'a text of one line has no line ending to take').toBe('a\nc\r\nd');
+    expect(appendText('a\r\nb\n', 'c\nd\r\ne'), 'a text with mixed line ends gets the text as it is').toBe('a\r\nb\nc\nd\r\ne');
+  });
+
+  it('in an edit', () => {
+    expect(applyChanges('a\r\nb\r\nc\r\n', [change('a\nb', 'A\nB\nB2')]), 'an LF edit of a CRLF text').toEqual({ ok: true, text: 'A\r\nB\r\nB2\r\nc\r\n', rebased: false });
+    expect(applyChanges('a\r\nb\r\nc', [change('\nb', '')]), 'the line end goes as a whole').toEqual({ ok: true, text: 'a\r\nc', rebased: false });
+    expect(applyChanges('a\nb\nc', [change('a\r\nb', 'x\r\ny')]), 'a CRLF edit of an LF text').toEqual({ ok: true, text: 'x\ny\nc', rebased: false });
+    expect(applyChanges('a\r\nb\nc', [change('b\nc', 'x\ny')]), 'an edit of a text with mixed line ends').toEqual({ ok: true, text: 'a\r\nx\ny', rebased: false });
+  });
+});
+
 describe('applyNoteChange (the rebase rule)', () => {
   it('applies an append to any current text, rebased or not', () => {
     expect(applyNoteChange('a', { kind: 'append', text: 'b' }, 9), 'an append has no base').toEqual({ ok: true, text: 'a\nb', rebased: false });

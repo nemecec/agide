@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { lineEndingOf } from '../../../core/editor/lineEndings';
 import type { NoteFormat } from '../../../core/notes/types';
+import { MIXED_LINE_ENDINGS_TEXT } from '../../editor/modelText';
 import type { CodeEditorHandle } from '../../editor/types';
 import { Badge } from '../../ui/Badge';
 import { EmptyState } from '../../ui/EmptyState';
@@ -83,7 +85,9 @@ function OpenNote({ noteId, folderId, mode }: { readonly noteId: string; readonl
 
   const markdown = note.format === 'markdown';
   const observe = observationSwitch(note);
-  const readOnly = mode !== 'edit';
+  // The text of an inline note is in no file, so an edit may give all its lines one line ending.
+  const mixed = note.storage === 'file' && lineEndingOf(state.buffer) === 'mixed';
+  const readOnly = mode !== 'edit' || mixed;
   const entries: MenuEntry[] = [
     ...(note.storage === 'inline'
       ? [{ label: 'Save to file…', icon: NOTE_ICONS['save-to-file'].icon, run: () => void run('note_save_to_file') }]
@@ -161,6 +165,11 @@ function OpenNote({ noteId, folderId, mode }: { readonly noteId: string; readonl
       <FileStateBanner note={note} textShown />
       <PreferencesBanner note={note} state={state} />
       {note.suggestFile === 'shown' && note.storage === 'inline' ? <SuggestFileBanner noteId={noteId} /> : null}
+      {mixed && mode === 'edit' ? (
+        <Notice tone="info" data-testid="note-line-endings">
+          {MIXED_LINE_ENDINGS_TEXT}
+        </Notice>
+      ) : null}
       {state.message === undefined && message === undefined ? null : (
         <Notice tone="danger" data-testid="note-message">
           {plainText(state.message ?? message ?? '')}

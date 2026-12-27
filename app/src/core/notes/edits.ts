@@ -1,3 +1,4 @@
+import { lineEndingOf, withLineEnding } from '../editor/lineEndings';
 import type { NoteChange, RebaseResult, TextChange } from './types';
 
 /**
@@ -5,10 +6,15 @@ import type { NoteChange, RebaseResult, TextChange } from './types';
  * when an edit arrives, for the diff of a card and for the decision.
  */
 
-/** `current` with `text` after it, one newline between unless `current` is empty or ends with one. */
+/** Gives the text of a change the line ending of `note`, when all lines of `note` have one. Agents write LF, also into a CRLF text. */
+function fitterOf(note: string): (text: string) => string {
+  const ending = lineEndingOf(note);
+  return ending === undefined || ending === 'mixed' ? (text) => text : (text) => withLineEnding(text, ending);
+}
+
+/** `current` with `text` after it, one newline between unless `current` is empty or ends with one; the lines of `text` end as those of `current` do. */
 export function appendText(current: string, text: string): string {
-  if (current === '' || current.endsWith('\n')) return current + text;
-  return `${current}\n${text}`;
+  return current + fitterOf(current)(current === '' || current.endsWith('\n') ? text : `\n${text}`);
 }
 
 interface Range {
@@ -21,11 +27,13 @@ interface Range {
  * Applies the replacements to `text`. Each `oldText` must occur exactly once (overlapping occurrences count), and the
  * matched ranges must not overlap; ranges that touch are allowed. A failure names the change by its index in `changes`:
  * the first change in list order that is missing or ambiguous, else, for an overlap, the later of the two in list order.
- * An empty `oldText` occurs at every position, so it is ambiguous.
+ * An empty `oldText` occurs at every position, so it is ambiguous. The lines of a change take the line ending of the text.
  */
 export function applyChanges(text: string, changes: readonly TextChange[], rebased = false): RebaseResult {
+  const fitted = fitterOf(text);
   const ranges: Range[] = [];
-  for (const [change, { oldText }] of changes.entries()) {
+  for (const [change, { oldText: given }] of changes.entries()) {
+    const oldText = fitted(given);
     const start = text.indexOf(oldText);
     if (start < 0) return { ok: false, reason: 'not_found', change };
     if (text.indexOf(oldText, start + 1) >= 0) return { ok: false, reason: 'ambiguous', change };
@@ -40,7 +48,7 @@ export function applyChanges(text: string, changes: readonly TextChange[], rebas
   let result = '';
   let at = 0;
   for (const range of ordered) {
-    result += text.slice(at, range.start) + (changes[range.change] as TextChange).newText;
+    result += text.slice(at, range.start) + fitted((changes[range.change] as TextChange).newText);
     at = range.end;
   }
   return { ok: true, text: result + text.slice(at), rebased };

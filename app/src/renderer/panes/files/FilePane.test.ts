@@ -1,7 +1,6 @@
 import { unsavedTexts } from '../unsavedText';
 import { resetUnsavedMountText } from '../mounts/useMountFile';
 import { requestPaneOpen } from '../paneOpenRequests';
-import * as endings from './textEndings';
 // @vitest-environment jsdom
 import { act, createElement, useEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -295,6 +294,18 @@ describe('FilePane', () => {
       expect(byId('file-banner'), 'the banner is gone').toBeNull();
     });
 
+    it('opens a file with mixed line ends read-only and says why', async () => {
+      const disk = install({ 'src/a.ts': 'one\r\ntwo\nthree\n' });
+      await open({ root: WORKTREE, path: 'src/a.ts' });
+      expect(editor().dataset['readonly'], 'the editor takes no edits').toBe('true');
+      const banner = document.querySelector<HTMLElement>('[data-testid="file-banner"][data-kind="read_only"]');
+      expect(banner?.dataset['reason'], 'the reason').toBe('mixed_line_endings');
+      expect(banner?.textContent, 'in words').toContain('line ends');
+      disk.externalChange('src/a.ts', 'one\r\ntwo\r\nthree\r\n');
+      await flush();
+      expect(editor().dataset['readonly'], 'a file whose lines all end the same is editable').toBe('false');
+    });
+
     it('does not save with the key while the file is read-only, although the buffer differs', async () => {
       const disk = install(FILES);
       await open({ root: WORKTREE, path: 'src/a.ts' });
@@ -439,6 +450,24 @@ describe('FilePane', () => {
       await conflictedByASave();
       await click(button('Compare'));
       expect(byId('diff-view')?.dataset['original'], 'the left side is the disk text, not the text loaded earlier').toBe('theirs\n');
+    });
+
+    it('says in Compare that the line ends differ, which the two sides do not show', async () => {
+      const disk = install(FILES);
+      await open({ root: WORKTREE, path: 'src/a.ts' });
+      await type('mine\n');
+      for (const [theirs, sentence] of [
+        ['mine\r\n', 'Disk on the left, your text on the right. The line ends differ too, which the comparison does not show: CRLF on the left, LF on the right.'],
+        ['mine\r\nand\n', 'Disk on the left, your text on the right. The line ends differ too, which the comparison does not show: LF and CRLF mixed, or a lone CR, on the left, LF on the right.'],
+        ['theirs\n', 'Disk on the left, your text on the right.'],
+        ['theirs', 'Disk on the left, your text on the right.'],
+      ] as const) {
+        disk.externalChange('src/a.ts', theirs);
+        await flush();
+        await flush();
+        if (byId('file-compare') === null) await click(button('Compare'));
+        expect(byId('file-compare-sides')?.textContent, JSON.stringify(theirs)).toBe(sentence);
+      }
     });
 
     it('lets Keep mine save over the other writer with the disk hash, so the second save succeeds', async () => {
@@ -827,13 +856,6 @@ describe('unsaved text of a pane that is mounted again', () => {
   });
 });
 
-it('opens mixed line endings read-only with a preservation notice', async () => {
-  install({ 'a.txt': 'one\r\ntwo\n' });
-  await open({ root: WORKTREE, path: 'a.txt' });
-  expect(editor().readOnly, 'editing cannot normalize mixed endings').toBe(true);
-  expect(rendered?.container.textContent, 'the read-only reason is visible').toContain('Mixed line endings');
-});
-
 it('keeps a draft visible when another pane cannot read the file', async () => {
   const disk = install(FILES);
   await open({ root: WORKTREE, path: 'src/a.ts' });
@@ -888,18 +910,6 @@ it('waits for an explicit file save before the leave query completes', async () 
   expect(done, 'the query waits for the file write').toBe(false);
   await act(async () => finish({ ok: false, error: { code: 'failed', message: 'disk full' } }));
   await act(async () => { await query; });
-});
-
-it('checks stored line endings once across draft edits', async () => {
-  const scan = vi.spyOn(endings, 'mixedEndings');
-  try {
-    install(FILES);
-    await open({ root: WORKTREE, path: 'src/a.ts' });
-    const calls = scan.mock.calls.length;
-    await type('draft');
-    await type('more draft');
-    expect(scan.mock.calls.length, 'typing reuses the stored-text check').toBe(calls);
-  } finally { scan.mockRestore(); }
 });
 
 it('asks before a repeated open request leaves an edited file', async () => {

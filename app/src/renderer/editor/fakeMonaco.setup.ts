@@ -1,6 +1,8 @@
 import { DEFAULT_EDITOR_SETTINGS, type EditorSettings } from '../../core/editor/settings';
 import type { EditorHost } from './editorHost';
+import { lineEndingOf, withLineEnding, type LineEnding } from '../../core/editor/lineEndings';
 import { createModelRegistry } from './models';
+import { createTextModel } from './modelText';
 
 /**
  * A stand-in for the parts of Monaco that `CodeEditor` and `DiffView` use, so their wiring is tested without a browser; what
@@ -11,25 +13,39 @@ export class FakeModel {
   language: string;
   readonly edits: unknown[] = [];
   private listeners: (() => void)[] = [];
+  private text = '';
+  private eol: LineEnding = '\n';
   constructor(
     readonly uri: string,
-    private text: string,
+    text: string,
     language: string,
   ) {
     this.language = language;
+    this.take(text);
+  }
+  /** Monaco leaves a byte order mark out of the text and gives all lines one line ending. */
+  private take(text: string): void {
+    this.eol = lineEndingOf(text) === '\r\n' ? '\r\n' : '\n';
+    this.text = withLineEnding(text.replace(/^\uFEFF/u, ''), this.eol);
   }
   getValue = (): string => this.text;
   getLanguageId = (): string => this.language;
+  getEOL = (): string => this.eol;
+  pushEOL = (sequence: number): void => {
+    this.eol = sequence === 1 ? '\r\n' : '\n';
+    this.text = withLineEnding(this.text, this.eol);
+    this.emit();
+  };
   getFullModelRange = () => ({ startLineNumber: 1, startColumn: 1, endLineNumber: 9, endColumn: 9 });
   pushStackElement = (): void => undefined;
   pushEditOperations = (_before: unknown, operations: { text: string }[]): null => {
     this.edits.push(...operations);
-    this.text = operations[0]?.text ?? this.text;
+    this.text = withLineEnding(operations[0]?.text ?? this.text, this.eol);
     this.emit();
     return null;
   };
   setValue = (text: string): void => {
-    this.text = text;
+    this.take(text);
     this.emit();
   };
   dispose = (): void => void (this.disposed = true);
@@ -166,7 +182,10 @@ export interface FakeMonacoRig {
 }
 
 /** An `EditorHost` over the fakes, with the real model registry. */
-export function fakeMonacoRig(settings: EditorSettings = DEFAULT_EDITOR_SETTINGS): FakeMonacoRig {
+export function fakeMonacoRig(
+  settings: EditorSettings = DEFAULT_EDITOR_SETTINGS,
+  modelOf: (text: string, language: string, uri: string) => FakeModel = (text, language, uri) => new FakeModel(uri, text, language),
+): FakeMonacoRig {
   const editors: FakeEditor[] = [];
   const diffs: FakeDiffEditor[] = [];
   const models: FakeModel[] = [];
@@ -177,7 +196,7 @@ export function fakeMonacoRig(settings: EditorSettings = DEFAULT_EDITOR_SETTINGS
     Uri: { parse: (value: string) => value },
     editor: {
       createModel: (text: string, language: string, uri: string) => {
-        const model = new FakeModel(uri, text, language);
+        const model = modelOf(text, language, uri);
         models.push(model);
         return model;
       },
@@ -199,7 +218,7 @@ export function fakeMonacoRig(settings: EditorSettings = DEFAULT_EDITOR_SETTINGS
   };
   const registry = createModelRegistry<FakeModel>(
     {
-      create: (uri, text, language) => monaco.editor.createModel(text, language, uri),
+      create: (uri, text, language) => createTextModel(text, (body) => monaco.editor.createModel(body, language, uri)),
       dispose: (model) => model.dispose(),
     },
     () => settings.maxModels,

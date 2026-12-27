@@ -156,6 +156,7 @@ Options (`options.ts`; every editor starts from these):
 | `minimap` | off | |
 | `fontFamily`, `fontSize`, `lineHeight` | `font.mono`, 13 px, 18 px (setting) | 0035 sections 1.4 and 3.7 |
 | `renderControlCharacters` | true | agent text may hold control characters |
+| `unusualLineTerminators` | `off` | U+2028 and U+2029 stay in the text; the default opens a dialog that offers to remove them |
 | `unicodeHighlight` | `ambiguousCharacters` and `invisibleCharacters` on | spoofed identifiers and hidden text (bidirectional controls also through the control characters) |
 | `renderWhitespace` | `selection` (code), `none` (notes) | |
 | `quickSuggestions`, `suggestOnTriggerCharacters`, `wordBasedSuggestions`, `parameterHints`, `codeLens`, `lightbulb` | off | no language services in the slice |
@@ -169,6 +170,8 @@ The diff view adds: `readOnly` true, `originalEditable` false, `renderSideBySide
 Models (`models.ts`): one registry per renderer with reference counts. Model URIs carry no file path of the user's disk: `agide-review:/<changesetId>/<old|new>/<fileIdx>`, `agide-file:/<root kind>/<root id>/<path, percent-encoded>`, `agide-note:/<noteId>`, `agide-proposal:/<proposalId>`. A model is disposed when its last holder releases it; at most `editor.maxModels` (20) models live, the least recently used model without a holder goes first. Every component disposes its editors, diff editors, view zones, decorations collections and listeners in its effect cleanup (P76 showed no growth when this holds).
 
 Keys (`keymap.ts`): Monaco handles keys only while one of its editors has focus. The app's menu accelerators fire first in Electron. Monaco keeps its editing keys, Cmd+F and Cmd+G (find), Cmd+Alt+F (replace, writable editors), Cmd+Z and Shift+Cmd+Z, Cmd+/ (toggle line comment, writable code editors) and Alt+Up and Alt+Down (move lines); F1 is off. A unit test lists the accelerators of the command registry against Monaco's default bindings and the review keymap and fails on a clash.
+
+The bytes of a file (`modelText.ts`, `core/editor/lineEndings.ts`): a file that the user opens and saves keeps its bytes except for what the user typed, and it has no unsaved changes right after it opens. A Monaco model has no byte order mark in its text and one line ending for all its lines. The mark is therefore kept beside the model, and `onChange` and `getValue` of `CodeEditor` give the text with it; a text of another writer sets the line ending of the model. A comparison shows lines as equal that differ in their line ends only, so the line above it names the line ends of both sides when they differ. The editor cannot keep mixed line ends (LF and CRLF, or a lone CR): a file with them, also a mounted file or the file of a note, is read-only with a banner that says so. Until an edit, the text with its mixed line ends is kept beside the model like the mark, so every editor of the file has the bytes of the file and none counts it as changed. The text of an inline note is in no file; its first edit gives all lines one line ending.
 
 Settings, `ProfileSettings.editor`: `fontSize` (13), `lineHeight` (18), `wordWrapCode` (`off`), `maxModels` (20), `reviewSideBySide` (true), `reviewCollapseUnchanged` (true).
 

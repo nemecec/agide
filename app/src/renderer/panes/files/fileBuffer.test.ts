@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import * as endings from '../../../core/editor/lineEndings';
 import type { FileText } from '../../../core/files/types';
 import { bannersOf, dirtyOf, initialSession, readOnlyOf, reduceSession, type FileAction, type FileSession } from './fileBuffer';
 
@@ -149,6 +150,34 @@ describe('the read-only state and the banners', () => {
       { kind: 'notice', notice: 'crlf' },
       { kind: 'notice', notice: 'no_final_newline' },
     ]);
+  });
+
+  it('is read-only while the text has mixed line ends, which the editor would rewrite', () => {
+    const mixed = 'one\r\ntwo\n';
+    expect(readOnlyOf(loaded({ text: mixed })), 'a file with both').toBe('mixed_line_endings');
+    expect(bannersOf(loaded({ text: mixed })), 'and the banner says why').toEqual([{ kind: 'read_only', reason: 'mixed_line_endings' }]);
+    for (const text of ['one\r\ntwo\r\n', 'one\ntwo', '\uFEFFone\r\n', '']) expect(readOnlyOf(loaded({ text })), `the editor keeps ${JSON.stringify(text)}`).toBeUndefined();
+    expect(readOnlyOf(loaded({ text: mixed, writable: false, readOnlyReason: 'mount_read_only' })), 'a reason of the file comes first').toBe('mount_read_only');
+    const started = loaded({ text: mixed, writable: false, readOnlyReason: 'agent_working' });
+    expect(readOnlyOf(started), 'the agent comes first').toBe('agent_working');
+    expect(readOnlyOf(run([{ type: 'root_state', writable: true }], started)), 'and the line ends stay after it stops').toBe('mixed_line_endings');
+  });
+
+  it('lets the user keep an own text over a file that got mixed line ends meanwhile', () => {
+    const session = run([{ type: 'edit', text: 'mine\n' }, { type: 'disk', file: file({ text: 'one\r\ntwo\n', sha256: 'd'.repeat(64) }) }, { type: 'keep_mine' }], loaded());
+    expect([readOnlyOf(session), dirtyOf(session), session.buffer], 'the text can be saved').toEqual([undefined, true, 'mine\n']);
+  });
+
+  it('looks for line ends only in the text of the disk, so typing in a large file costs no look', () => {
+    const look = vi.spyOn(endings, 'lineEndingOf');
+    try {
+      readOnlyOf(run([{ type: 'edit', text: 'draft' }], loaded()));
+      expect(look.mock.calls, 'no look at a changed text').toEqual([]);
+      readOnlyOf(loaded({ text: 'disk' }));
+      expect(look.mock.calls, 'a look at the text of the disk').toEqual([['disk']]);
+    } finally {
+      look.mockRestore();
+    }
   });
 
   it('shows no banner before a file is loaded', () => {

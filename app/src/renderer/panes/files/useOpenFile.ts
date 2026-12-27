@@ -1,4 +1,3 @@
-import { mixedEndings } from './textEndings';
 import { useCallback, useEffect, useRef } from 'react';
 import type { FileRootRef, FileText } from '../../../core/files/types';
 import { api } from '../../api';
@@ -126,7 +125,7 @@ export function useOpenFile(root: FileRootRef, path: string): OpenFile {
   const save = useCallback(async () => {
     const current = latest.current;
     if (unsaved.saving(keyOf(root, path))) return;
-    if (mixedEndings(current.file?.text ?? '') || current.status !== 'ready' || current.saving || readOnlyOf(current) !== undefined || !dirtyOf(current)) return;
+    if (current.status !== 'ready' || current.saving || readOnlyOf(current) !== undefined || !dirtyOf(current)) return;
     const text = current.buffer;
     dispatch({ type: 'saving' });
     const result = await writeFile(root, path, text, current.base);

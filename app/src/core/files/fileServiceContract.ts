@@ -95,6 +95,8 @@ export function describeFileServiceContract(name: string, create: () => FileHarn
         const crlf = await h.service.read(root, 'crlf.kt');
         expect(crlf.notices, 'line endings and the missing final newline are noticed').toEqual(['crlf', 'no_final_newline']);
         expect(crlf.language, 'the language comes from the name').toBe('kotlin');
+        const mixed = worktree('done', { 'mixed.kt': 'fun a()\r\nfun b()\n' });
+        expect((await h.service.read(mixed, 'mixed.kt')).notices, 'a file with some CRLF lines is no CRLF file').toEqual([]);
       });
 
       it('refuses every path with a .git component in any letter case for listing, reading, writing and watching, and the guard reasons for the rest', async () => {

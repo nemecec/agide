@@ -3,6 +3,7 @@ import { subscribeTheme, themeSnapshot } from '../theme/themeContext';
 import { selectionOf, toModelDecorations } from './decorations';
 import { diffEditorOptions, monoFontOf } from './editorConfig';
 import { useEditorHost, type EditorHost } from './editorHost';
+import { replaceText, showsText } from './modelText';
 import './editor.css';
 import { refusalOf, useSlotRetry, type Refusal } from './useSlotRetry';
 import { ViewZoneHost, type ZoneTargets } from './ViewZoneHost';
@@ -16,7 +17,7 @@ const rangesOf = (target: editor.ICodeEditor): LineRange[] => target.getVisibleR
 
 /** Keeps the text of a model that another editor may share equal to what the owner passes; both sides of a diff are read-only. */
 function syncText(model: editor.ITextModel | undefined, side: DiffSide): void {
-  if (model !== undefined && model.getValue() !== side.text) model.setValue(side.text);
+  if (model !== undefined && !showsText(model, side.text)) replaceText(model, side.text);
 }
 
 function createOptions(host: EditorHost, props: DiffViewProps) {

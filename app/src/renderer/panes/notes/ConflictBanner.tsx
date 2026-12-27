@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { EditorLanguage } from '../../../core/editor/languages';
 import { DiffView } from '../../editor';
+import { lineEndsNote } from '../../editor/modelText';
 import { noteModelUri, proposalModelUri } from '../../editor/modelUris';
 import { Banner } from '../../ui/Banner';
 import { Button } from '../../ui/Button';
@@ -50,7 +51,9 @@ export function ConflictBar({ uri, compareUri, language, fromDisk, theirs, mine,
       />
       {comparing ? (
         <div className="note-compare" data-testid="note-compare">
-          <p className="note-muted">{fromDisk ? 'The file on disk on the left, your text on the right.' : 'The other text on the left, your text on the right.'}</p>
+          <p className="note-muted" data-testid="note-compare-sides">
+            {(fromDisk ? 'The file on disk on the left, your text on the right.' : 'The other text on the left, your text on the right.') + lineEndsNote(theirs, mine)}
+          </p>
           <div className="note-compare-body">
             <DiffView original={{ uri: compareUri, text: theirs, language }} modified={{ uri, text: mine, language }} renderSideBySide collapseUnchanged={false} purpose="compare" />
           </div>
