@@ -41,6 +41,25 @@ function parsePointer(path: string): string[] {
 
 class PatchFailure extends Error {}
 
+/** A budget for strings, keys and value slots, checked before cloning and after each operation. */
+const RESULT_SIZE_LIMIT = 4 * 1024 * 1024;
+function checkSize(value: unknown): void {
+  let size = 0;
+  const pending = [value];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    size += 8 + (typeof current === 'string' ? current.length * 2 : 0);
+    if (size > RESULT_SIZE_LIMIT) throw new PatchFailure('the document exceeds the size limit');
+    if (isContainer(current)) {
+      for (const key of Object.keys(current)) {
+        size += 8 + key.length * 2;
+        if (size > RESULT_SIZE_LIMIT) throw new PatchFailure('the document exceeds the size limit');
+        pending.push((current as Record<string, unknown>)[key]);
+      }
+    }
+  }
+}
+
 function keysOf(value: unknown): string {
   if (Array.isArray(value)) return `array of length ${value.length}`;
   if (isContainer(value)) return `keys ${Object.keys(value).join(', ') || '(none)'}`;
@@ -103,6 +122,7 @@ function applyOne(root: unknown, op: PatchOperation): unknown {
   switch (op.op) {
     case 'add':
     case 'replace':
+      checkSize(op.value);
       return insert(root, target, structuredClone(op.value), op.op);
     case 'remove':
       take(root, target);
@@ -128,10 +148,17 @@ function applyOne(root: unknown, op: PatchOperation): unknown {
 
 /** Applies the operations in order to a copy of `document`. The first failing operation is reported with its index. */
 export function applyPatch(document: unknown, operations: readonly PatchOperation[]): PatchResult {
+  try {
+    checkSize(document);
+  } catch (error) {
+    if (!(error instanceof PatchFailure)) throw error;
+    return { ok: false, issues: [{ path: '/document', message: error.message }] };
+  }
   let root = structuredClone(document);
   for (const [index, op] of operations.entries()) {
     try {
       root = applyOne(root, op);
+      checkSize(root);
     } catch (error) {
       if (!(error instanceof PatchFailure)) throw error;
       return { ok: false, issues: [{ path: `/patch/${index}`, message: `operation ${index} (${op.op} ${op.path}): ${error.message}` }] };

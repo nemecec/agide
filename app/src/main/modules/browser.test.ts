@@ -5,6 +5,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeCdp, sampleDescribeNode, samplePageTree } from '../../core/browser/fakeCdp';
+import { TabCatalog } from '../../core/browser/TabCatalog';
 import { PageSession } from '../../core/browser/PageSession';
 import type { TabEvent, TabInfo } from '../../core/browser/runtime';
 import type { BrowserTabState } from '../../core/browser/types';
@@ -1137,6 +1138,23 @@ describe('browser calls with direct module dependencies', () => {
       close: async () => { await handle.dispose?.(); db.close(); },
     };
   }
+
+  it('cancels calls and detaches when storing the tab mode fails', async () => {
+    const r = rig();
+    const detach = vi.spyOn(r.runtime, 'detach');
+    let update: ReturnType<typeof vi.spyOn> | undefined;
+    try {
+      const tab = await r.handle.service.openTab({ folderId: r.folder.id, url: 'https://example.com/', createdBy: 's1' });
+      const question = r.question();
+      const call = r.commands.invoke('browser_navigate', { tabId: 1, url: 'https://other.example/' }, r.caller);
+      await question;
+      update = vi.spyOn(TabCatalog.prototype, 'update').mockImplementation(() => { throw new Error('row write failed'); });
+      await r.commands.invoke('ui_set_observation', { nodeId: tab.leafId, mode: 'off' }, ui);
+      expect(detach).toHaveBeenCalledWith(tab.leafId);
+      expect(r.resolved).toEqual(['superseded']);
+      expect((await call).ok).toBe(false);
+    } finally { update?.mockRestore(); await r.close(); }
+  });
 
   it.each(['tab', 'session', 'observation'] as const)('cancels the question when %s changes scope', async (change) => {
     const r = rig();

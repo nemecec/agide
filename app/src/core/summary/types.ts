@@ -9,6 +9,8 @@ export interface SummaryRequest {
   readonly sessionId: SessionId;
   readonly transcriptPath: string;
   readonly transcriptRoot?: string;
+  /** Cancels a request before its queued run starts. */
+  readonly signal?: AbortSignal;
 }
 
 export interface SessionSummarizer {

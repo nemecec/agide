@@ -156,3 +156,10 @@ describe('scanMarkdown time', () => {
     });
   }
 });
+
+it('finds task links with escaped brackets late in a note', () => {
+  const prefix = 'paragraph\n'.repeat(10000);
+  expect(scanMarkdown(prefix + String.raw`- [ ] [fix \[x\] text](agide:task/t)`).links).toEqual([{ targetKind: 'task', target: 't', line: 10001, taskLine: true }]);
+  expect(scanMarkdown(String.raw`\[not a link](agide:task/t)`).links).toEqual([]);
+  expect(scanMarkdown(String.raw`\\[a](agide:task/t)`).links).toHaveLength(1);
+});

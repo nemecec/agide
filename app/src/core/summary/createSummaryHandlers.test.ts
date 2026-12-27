@@ -30,7 +30,7 @@ interface Rig {
   readonly registry: CommandRegistry;
   readonly db: Database;
   readonly events: AppEvent[];
-  readonly summarizeCalls: { sessionId: string; transcriptPath: string; transcriptRoot?: string }[];
+  readonly summarizeCalls: { sessionId: string; transcriptPath: string; transcriptRoot?: string; signal?: AbortSignal }[];
   readonly emit: (event: SessionEvent) => void;
   readonly inbox: InMemoryInboxService;
   readonly listeners: Set<(event: SessionEvent) => void>;
@@ -93,7 +93,7 @@ function rig(options: { forkFrom?: string; sessionExists?: boolean; writeTranscr
     },
   };
   const stub = {
-    summarize: async (request: { sessionId: string; transcriptPath: string; transcriptRoot?: string }): Promise<SummaryOutcome> => {
+    summarize: async (request: { sessionId: string; transcriptPath: string; transcriptRoot?: string; signal?: AbortSignal }): Promise<SummaryOutcome> => {
       summarizeCalls.push(request);
       const answer = state.answer(summarizeCalls.length);
       await state.gate;
@@ -408,4 +408,19 @@ it('does not fall back from a recorded provider without host transcripts', async
   const r = (current = rig());
   new TranscriptDirectories(r.db).record(SESSION, undefined);
   expect(await call(r, 'session_summarize', { sessionId: SESSION })).toMatchObject({ ok: false, error: { code: 'not_found' } });
+});
+
+it('cancels the queued request when its session closes', async () => {
+  const r = rig();
+  let release!: () => void;
+  r.gate = new Promise(resolve => { release = resolve; });
+  const result = call(r, 'session_summarize', { sessionId: SESSION });
+  await vi.waitFor(() => expect(r.summarizeCalls).toHaveLength(1));
+  r.close();
+  const aborted = r.summarizeCalls[0]?.signal?.aborted;
+  release();
+  await result;
+  await r.unregister();
+  r.db.close();
+  expect(aborted).toBe(true);
 });

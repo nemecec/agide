@@ -430,9 +430,9 @@ export function init(
       if (event.type !== 'browser.observation_changed') return;
       const record = catalog.bySurface(event.surfaceId);
       if (!record) return;
-      catalog.update(record.leafId, { observe: event.mode });
       tools.recheckCalls();
       if (event.mode === 'off') runtime.detach(record.leafId);
+      catalog.update(record.leafId, { observe: event.mode });
       views?.setLive(record.leafId, tools.effectiveMode(record) === 'live');
       noteChange(record.leafId, `observation ${event.mode}`);
     }),

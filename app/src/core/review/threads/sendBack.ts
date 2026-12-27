@@ -39,7 +39,54 @@ export class SendBackTooLong extends Error {
 type Level = 0 | 1 | 2 | 3;
 
 const CLOSING_TAGS = /<\/?untrusted-data-[^>\n]*>?/giu;
-const stripTags = (text: string): string => text.replace(CLOSING_TAGS, '');
+const TAG_START = /<\/?untrusted-data-/giu;
+/** The most characters of a tag start that can lie on one side of a removal. */
+const SEAM = '</untrusted-data-'.length - 1;
+
+/**
+ * Removes the wrapper tags, also a tag that a removal puts together from the text on its two sides. Such a tag starts in
+ * the last characters of the text kept so far, so one pass over the text is enough, also for tags nested many times.
+ */
+function stripTags(text: string): string {
+  const kept: [from: number, to: number][] = [];
+  const keptTail = (): string => {
+    let tail = '';
+    for (let index = kept.length - 1; index >= 0 && tail.length < SEAM; index -= 1) {
+      const [from, to] = kept[index] as [number, number];
+      tail = text.slice(Math.max(from, to - (SEAM - tail.length)), to) + tail;
+    }
+    return tail;
+  };
+  const dropLast = (count: number): void => {
+    while (count > 0) {
+      const last = kept.at(-1) as [number, number];
+      const size = last[1] - last[0];
+      if (size <= count) kept.pop();
+      else last[1] -= count;
+      count -= Math.min(size, count);
+    }
+  };
+  let at = 0;
+  for (;;) {
+    CLOSING_TAGS.lastIndex = at;
+    const tag = CLOSING_TAGS.exec(text);
+    const next = tag === null ? text.length : tag.index;
+    if (next > at) kept.push([at, next]);
+    if (tag === null) break;
+    at = tag.index + tag[0].length;
+    for (;;) {
+      const tail = keptTail();
+      TAG_START.lastIndex = 0;
+      const start = TAG_START.exec(tail + text.slice(at, at + SEAM));
+      if (start === null || start.index >= tail.length) break;
+      dropLast(tail.length - start.index);
+      at += start.index + start[0].length - tail.length;
+      while (at < text.length && text[at] !== '>' && text[at] !== '\n') at += 1;
+      if (text[at] === '>') at += 1;
+    }
+  }
+  return kept.map(([from, to]) => text.slice(from, to)).join('');
+}
 
 const how = (hit: SymbolHit): string => (hit.how === 'language_server' ? 'the language server' : hit.how === 'syntax_tree' ? 'the syntax tree' : 'a text rule');
 

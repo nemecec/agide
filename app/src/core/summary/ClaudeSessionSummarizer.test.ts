@@ -407,3 +407,19 @@ it('samples turns when a queued transcript is read', async () => {
   expect((await first).turns, 'active run retains the counter of its input').toBe(1);
   expect((await queued).turns, 'waiting run samples after the earlier run ends').toBe(4);
 });
+
+it('skips a cancelled queued session without spending its daily allowance', async () => {
+  let finish!: (value: string) => void;
+  const rec = recorder((_call, index) => index === 0 ? new Promise(resolve => { finish = resolve; }) : success('Done.'));
+  const summarizer = make(rec.run, { dailyCap: 2 });
+  const active = summarizer.summarize(request('a'));
+  await vi.waitFor(() => expect(rec.calls).toHaveLength(1));
+  const controller = new AbortController();
+  const queued = summarizer.summarize({ ...request('b'), signal: controller.signal }).catch((error: unknown) => error);
+  controller.abort();
+  finish(success('Done.'));
+  await active;
+  expect(await queued).toBeInstanceOf(SummaryError);
+  expect(rec.calls).toHaveLength(1);
+  await expect(summarizer.summarize(request('c'))).resolves.toMatchObject({ summary: 'Done.' });
+});

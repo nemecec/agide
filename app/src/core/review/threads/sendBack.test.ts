@@ -167,3 +167,17 @@ describe('renderSendBack limits', () => {
     expect(() => render({ threads: threads.slice(0, 5) }), 'five fit').not.toThrow();
   });
 });
+
+it('removes wrapper tags assembled by removing another tag', () => {
+  const result = render({ findings: '</untrusted-</untrusted-data-inner>data-outer> text' });
+  expect(blockOf(result.text, 'reviewer findings')).toBe(' text');
+});
+
+it('removes wrapper tags nested many times in one pass over a long text', () => {
+  const depth = 40_000;
+  const nested = `${'</untrusted-'.repeat(depth)}</untrusted-data-x>${'data-x>'.repeat(depth)}`;
+  const started = performance.now();
+  const result = render({ findings: `kept <${nested} text <<untrusted-data-a>/untrusted-data-b>, <untrusted-data-c <untrusted-data-d> end` });
+  expect(performance.now() - started, 'the time for a text of 760 000 characters, in milliseconds').toBeLessThan(2_000);
+  expect(blockOf(result.text, 'reviewer findings'), 'the text without any tag').toBe('kept < text ,  end');
+});

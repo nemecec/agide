@@ -113,7 +113,7 @@ export class ClaudeSessionSummarizer implements SessionSummarizer {
   }
 
   private async runOnce(request: SummaryRequest): Promise<SummaryOutcome> {
-    if (this.stopped.signal.aborted) throw new SummaryError('failed', CANCELLED);
+    if (this.stopped.signal.aborted || request.signal?.aborted) throw new SummaryError('failed', CANCELLED);
     const turns = this.options.turns?.(request.sessionId) ?? 0;
     const input = this.input(request);
     if (input.text === '') throw new SummaryError('no_input', 'The session has no text to summarize yet.');

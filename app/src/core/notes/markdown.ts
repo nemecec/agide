@@ -173,7 +173,15 @@ function blankFound(line: string, found: readonly Found[]): string {
 /** Inline links `[text](destination "title")`. */
 function inlineLinks(line: string): Found[] {
   if (!line.includes('](')) return [];
-  const closeBracket = nextWhere(line, (code) => code === 93);
+  const escaped = new Uint8Array(line.length);
+  for (let index = 1; index < line.length; index += 1) {
+    if (line[index - 1] === '\\' && escaped[index - 1] === 0) escaped[index] = 1;
+  }
+  const closeBracket = new Int32Array(line.length + 1);
+  closeBracket[line.length] = line.length;
+  for (let index = line.length - 1; index >= 0; index -= 1) {
+    closeBracket[index] = line[index] === ']' && escaped[index] === 0 ? index : closeBracket[index + 1] as number;
+  }
   const nonSpace = nextWhere(line, (code) => !isSpace(code));
   const destinationEnd = nextWhere(line, (code) => isSpace(code) || code === 41 || code === 62);
   const doubleQuote = nextWhere(line, (code) => code === 34);
@@ -206,7 +214,7 @@ function inlineLinks(line: string): Found[] {
   };
   const found: Found[] = [];
   for (let index = 0; index < line.length; index += 1) {
-    if (line[index] !== '[') continue;
+    if (line[index] !== '[' || escaped[index] === 1) continue;
     const close = closeBracket[index + 1] as number;
     if (close >= line.length || line[close + 1] !== '(') continue;
     const match = resource(close + 1);
