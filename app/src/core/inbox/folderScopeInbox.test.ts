@@ -68,7 +68,7 @@ describe('inbox_list of an agent', () => {
     for (const folder of [above, other, null]) post(folder, `${MARK} item`);
     expect(ok<Listed>(await call('inbox_list', {})).unread, 'the new items of its folder with normal or high urgency').toBe(3);
     expect(ok<Listed>(await call('inbox_list', { folderId: below, limit: 1 })).unread, 'the new items of the folder that is listed, also those past the limit').toBe(2);
-    expect(ok<Listed>(await call('inbox_list', { folderId: below }, ui)).unread, 'the user counts every folder').toBe(6);
+    expect(ok<Listed>(await call('inbox_list', { folderId: below }, ui)).unread, 'the user counts the displayed folder').toBe(2);
   });
 
   it('names its own folder as the project when the project folder lies above, and a project below by its name', async () => {
@@ -106,7 +106,7 @@ describe('inbox_list of an agent', () => {
   it('shows nothing of the folders around it, whatever the filter', async () => {
     for (const folder of [above, other, null]) post(folder, `${MARK} item`, { kind: 'alert', urgency: 'high' });
     for (const input of [{}, { text: MARK }, { kinds: ['alert'] }, { minUrgency: 'high' }, { states: ['new', 'seen', 'snoozed', 'done'], limit: 200 }, { sources: ['app'] }]) {
-      expect(ok<Listed>(await call('inbox_list', input)), `the answer to ${JSON.stringify(input)}`).toEqual({ items: [], unread: 0 });
+      expect(ok<Listed>(await call('inbox_list', input)), `the answer to ${JSON.stringify(input)}`).toEqual({ items: [], unread: 0, waiting: 0, hasMore: false });
     }
   });
 

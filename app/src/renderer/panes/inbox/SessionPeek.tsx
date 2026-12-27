@@ -1,9 +1,11 @@
+import { terminalSize } from '../../../core/session/TerminalOutputFilter';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import { useEffect, useRef, useState } from 'react';
 import type { SessionInfo } from '../../../core/session/types';
 import { api } from '../../api';
 import { currentTerminalOptions, followTheme } from '../../theme/terminalOptions';
+import { boundRepeats } from '../boundRepeats';
 import { Button } from '../../ui/Button';
 import { Chip } from '../../ui/Chip';
 import { ACTION_ICONS, STATUS_ICONS, STATUS_TONES } from '../../ui/icons';
@@ -31,6 +33,7 @@ export function SessionPeek({ sessionId, onBack }: { sessionId: string; onBack: 
       cursorInactiveStyle: 'none',
       scrollback: 2000,
     });
+    boundRepeats(term);
     const stopTheme = followTheme(term, false);
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -39,7 +42,12 @@ export function SessionPeek({ sessionId, onBack }: { sessionId: string; onBack: 
     let live = true;
     let replayed = false;
     const refit = () => {
-      if (element.clientWidth > 0 && element.clientHeight > 0) fit.fit();
+      if (element.clientWidth === 0 || element.clientHeight === 0) return;
+      const size = fit.proposeDimensions();
+      if (size) {
+        const bounded = terminalSize(size.cols, size.rows);
+        term.resize(bounded.cols, bounded.rows);
+      }
     };
     const observer = new ResizeObserver(refit);
     observer.observe(element);

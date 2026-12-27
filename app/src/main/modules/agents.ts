@@ -1,3 +1,6 @@
+import { agentPage } from '../../core/agents/agentPage';
+import { matchesText } from '../../core/text/matchesText';
+import { labelOf, summarise, type SessionAgentSummary } from '../../core/agents/view';
 import { TranscriptDirectories } from '../../core/session/TranscriptDirectories';
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -242,15 +245,42 @@ export function init(
     const price = costOfRecord(usage, record);
     return toView(record, { hidden: scheduler.isHidden(record.ref), folderId: folderOf(record.ref.sessionId), costUsd: price });
   };
-  /** Every stored record, with one folder lookup per session. */
-  const allViews = (): AgentNodeView[] => {
+  const pageViews = (input: { sessionId?: string | undefined; after?: string | undefined; includeHidden?: boolean | undefined; selectedAgentKey?: string | undefined } & HistoryFilter, history = false) => {
     const folders = new Map<string, string | undefined>();
-    return store.list().map((record) =>
-      viewOf(record, (sessionId) => {
-        if (!folders.has(sessionId)) folders.set(sessionId, folderOfSession(sessionId));
-        return folders.get(sessionId);
-      }),
-    );
+    const folderOf = (sessionId: string) => {
+      if (!folders.has(sessionId)) folders.set(sessionId, folderOfSession(sessionId));
+      return folders.get(sessionId);
+    };
+    const page = agentPage(store.scan(), { after: input.after, history, matches: record => {
+      if (input.sessionId !== undefined && record.ref.sessionId !== input.sessionId) return false;
+      if (history) {
+        if (record.state !== 'done' && record.state !== 'failed') return false;
+        if (input.states !== undefined && !input.states.includes(record.state)) return false;
+        if (input.origin !== undefined && input.origin !== record.origin) return false;
+        if (input.folderIds !== undefined && !input.folderIds.includes(folderOf(record.ref.sessionId) ?? '')) return false;
+        if (input.endedSince !== undefined && (record.endedAt === undefined || record.endedAt < input.endedSince)) return false;
+        if (!matchesText(`${labelOf(record)} ${record.agentType ?? ''} ${record.summary ?? ''}`, input.text)) return false;
+      } else if (input.sessionId !== undefined) {
+        if (record.origin !== 'session-started' || record.ref.agentKey === 'main') return false;
+        if (!input.includeHidden && scheduler.isHidden(record.ref) && record.ref.agentKey !== input.selectedAgentKey) return false;
+      }
+      return true;
+    } });
+    return { agents: page.rows.map(record => viewOf(record, folderOf)), total: page.total, ...(page.next === undefined ? {} : { next: page.next }) };
+  };
+  const summaries = () => {
+    const result = new Map<string, { all: SessionAgentSummary; native: SessionAgentSummary }>();
+    for (const record of store.scan()) {
+      if (record.ref.agentKey === 'main') continue;
+      const entry = result.get(record.ref.sessionId) ?? { all: summarise([], now()), native: summarise([], now()) };
+      result.set(record.ref.sessionId, entry);
+      const counts = summarise([{ state: record.state, ...(record.endedAt === undefined ? {} : { endedAt: record.endedAt }), hidden: scheduler.isHidden(record.ref) }], now());
+      for (const key of ['running', 'waiting', 'failed', 'finishedRecently'] as const) {
+        entry.all = { ...entry.all, [key]: entry.all[key] + counts[key] };
+        if (record.origin === 'session-started') entry.native = { ...entry.native, [key]: entry.native[key] + counts[key] };
+      }
+    }
+    return Object.fromEntries(result);
   };
 
   const labelOfSubject = (subject: { kind: 'session'; sessionId: string } | { kind: 'agent'; ref: AgentRef }): string | undefined => {
@@ -382,11 +412,12 @@ export function init(
       id: 'agents_list',
       title: 'List agents',
       description: 'Lists the agents of every session with their state, tokens, estimated cost and whether the tree shows them.',
-      input: z.object({}),
+      input: z.object({ sessionId: z.string().optional(), after: z.string().max(2048).optional(), includeHidden: z.boolean().optional(), selectedAgentKey: z.string().optional() }),
       ui: false,
       mcp: false,
-      run: () => ({
-        agents: allViews(),
+      run: (input) => ({
+        ...pageViews(input),
+        summaries: input.sessionId === undefined ? summaries() : undefined,
         now: iso(),
         settings: { removeDoneAfterSeconds: settings().removeDoneAfterSeconds, removeFailedAfterSeconds: settings().removeFailedAfterSeconds, maxConcurrentAppStarted: settings().maxConcurrentAppStarted },
         waitingSessions: store.waitingSessions(),
@@ -397,6 +428,7 @@ export function init(
       title: 'List finished agents',
       description: 'Lists finished agents, newest first, filtered by state, origin, folder, end time and text.',
       input: z.object({
+        after: z.string().max(2048).optional(),
         states: z.array(z.enum(['done', 'failed'])).optional(),
         origin: z.enum(['session-started', 'app-started']).optional(),
         folderIds: z.array(z.string()).optional(),
@@ -405,7 +437,7 @@ export function init(
       }),
       ui: false,
       mcp: false,
-      run: (input) => ({ agents: historyOf(allViews(), input as HistoryFilter) }),
+      run: (input) => pageViews(input, true),
     }),
     ctx.commands.register({
       id: 'agents_dismiss',
@@ -436,10 +468,10 @@ export function init(
       id: 'agents_transcript',
       title: 'Read agent transcript',
       description: 'Returns the transcript of an agent as plain text entries, read-only: the original file while it exists, else the copy the app kept.',
-      input: agentRef,
+      input: agentRef.extend({ before: z.object({ end: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), block: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional() }).optional() }),
       ui: false,
       mcp: false,
-      run: (ref) => {
+      run: async (ref) => {
         if (!validId(ref.sessionId)) throw new CommandError('invalid_input', 'invalid session id');
         const folded = ref.sessionId.toLowerCase();
         if (sessions.list().filter(({ id }) => validId(id) && id.toLowerCase() === folded).length > 1) {
@@ -454,7 +486,7 @@ export function init(
           const safe = openTranscript(candidate.path, transcriptRoots(ref.sessionId), candidate.compressed);
           if (safe === undefined) continue;
           try {
-            return { available: true, ...readTranscript(safe, candidate.compressed) };
+            return { available: true, ...await readTranscript(safe, candidate.compressed, undefined, ref.before) };
           } catch {
             continue;
           }

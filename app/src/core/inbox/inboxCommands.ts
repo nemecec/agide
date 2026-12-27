@@ -10,7 +10,7 @@ import { httpUrl } from './urlSchema';
 import type { ItemRow } from './viewTypes';
 import type { ViewTracker } from './ViewTracker';
 import { PostRate } from './postRate';
-import { InboxError, ITEM_KINDS, ITEM_SOURCES, ITEM_STATES, URGENCIES, type InboxItem, type InboxService, type Resolution } from './types';
+import { InboxError, ITEM_KINDS, ITEM_SOURCES, ITEM_STATES, URGENCIES, type InboxItem, type ItemQuery, type InboxService, type Resolution } from './types';
 import type { TreeService } from '../tree/types';
 
 export interface InboxCommandDeps {
@@ -130,7 +130,7 @@ export function registerInboxCommands(registry: CommandRegistry, deps: InboxComm
       id: 'inbox_list',
       title: 'List inbox items',
       description:
-        'Lists inbox items, newest first within urgency, with the project and session names. An agent sees the items of its own folder and below; the user sees all. Returns items and the unread count, for an agent the count of that folder and below.',
+        'Lists inbox items, newest first within urgency, with the project and session names. An agent sees the items of its own folder and below; the user sees all. Returns all matching open approvals and questions plus a page of other items, hasMore, waiting, and the unread count of the requested folder and below. Limit and offset apply only to other items.',
       input: z
         .object({
           states: z.array(z.enum(ITEM_STATES)).optional().describe('Default: new, seen and snoozed'),
@@ -141,6 +141,7 @@ export function registerInboxCommands(registry: CommandRegistry, deps: InboxComm
           folderId: z.string().min(1).max(64).optional().describe('Only the items of this folder and below. Default: your own folder; the user sees all folders'),
           sessionId: z.string().min(1).max(64).optional().describe('Only the items of this session'),
           limit: z.number().int().min(1).max(200).default(50),
+          offset: z.number().int().min(0).default(0),
         })
         .strict(),
       ui: {},
@@ -149,20 +150,22 @@ export function registerInboxCommands(registry: CommandRegistry, deps: InboxComm
         if (caller.kind === 'mcp' && input.folderId !== undefined) requireInScope(tree, caller, input.folderId);
         const folderId = input.folderId ?? (caller.kind === 'mcp' ? caller.folderId : undefined);
         const leaves = caller.kind === 'mcp' ? tree.list() : undefined;
+        const query: ItemQuery = {
+          ...(folderId === undefined ? {} : { folderId }),
+          states: input.states ?? ['new', 'seen', 'snoozed'],
+          ...(input.kinds === undefined ? {} : { kinds: input.kinds }),
+          ...(input.minUrgency === undefined ? {} : { minUrgency: input.minUrgency }),
+          ...(input.sources === undefined ? {} : { sources: input.sources }),
+          ...(input.text === undefined ? {} : { text: input.text }),
+          ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
+        };
+        const waiting = inbox.list({ ...query, needsAnswer: true });
+        const others = inbox.list({ ...query, needsAnswer: false, limit: input.limit + 1, offset: input.offset });
         return {
-          items: inbox
-            .list({
-              ...(folderId === undefined ? {} : { folderId }),
-              states: input.states ?? ['new', 'seen', 'snoozed'],
-              ...(input.kinds === undefined ? {} : { kinds: input.kinds }),
-              ...(input.minUrgency === undefined ? {} : { minUrgency: input.minUrgency }),
-              ...(input.sources === undefined ? {} : { sources: input.sources }),
-              ...(input.text === undefined ? {} : { text: input.text }),
-              ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
-              limit: input.limit,
-            })
-            .map((item) => row(item, caller, leaves)),
-          unread: inbox.unreadCount(caller.kind === 'mcp' ? folderId : undefined),
+          items: [...waiting, ...others.slice(0, input.limit)].map((item) => row(item, caller, leaves)),
+          unread: inbox.unreadCount(folderId),
+          waiting: waiting.length,
+          hasMore: others.length > input.limit,
         };
       },
     }),

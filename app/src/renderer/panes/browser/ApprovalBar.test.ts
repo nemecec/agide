@@ -10,13 +10,16 @@ let rendered: Rendered | undefined;
 afterEach(async () => {
   await rendered?.unmount();
   rendered = undefined;
+  vi.useRealTimers();
 });
 
 const approval = (over: Partial<BrowserApproval> = {}): BrowserApproval => ({ id: 'a1', origin: 'https://example.test', tool: 'computer', summary: 'click Save', grantable: true, kind: 'act', service: 'web', tabNumber: 1, ...over });
 async function mount(value: BrowserApproval) {
+  vi.useFakeTimers();
   const fake = installFakeApi({ browser_answer_approval: {} });
   const answered = vi.fn();
   rendered = await render(createElement(ApprovalBar, { approval: value, onAnswered: answered }));
+  await act(async () => { vi.advanceTimersByTime(600); });
   return { fake, answered };
 }
 const buttons = () => [...rendered!.container.querySelectorAll('button')];
@@ -31,7 +34,8 @@ describe('ApprovalBar', () => {
     expect(text, 'origin').toContain('https://example.test');
     expect(text, 'verb for acting').toContain('act on');
     expect(text, 'object').toContain('issue ABC-1');
-    expect(text, 'tool and summary').toContain('computer, click Save');
+    expect(text, 'tool').toContain('Tool: computer');
+    expect(text, 'summary').toContain('Text written by the agentclick Save');
   });
 
   it('says open for a navigation request', async () => {
@@ -39,12 +43,12 @@ describe('ApprovalBar', () => {
     expect(rendered!.container.textContent, 'verb for navigating').toContain('An agent asks to open');
   });
 
-  it('names the session that asks and states a navigation request once', async () => {
+  it('names the session and labels the navigation summary', async () => {
     await mount(approval({ kind: 'navigate', sessionTitle: 'Check the dashboard', tool: 'navigate', summary: 'Open https://example.test' }));
     const text = rendered!.container.textContent!;
     expect(text, 'session named').toContain('The session Check the dashboard asks to open');
     expect(rendered!.container.querySelector('strong')?.textContent, 'only the session name is emphasised, the sentence is regular weight').toBe('Check the dashboard');
-    expect(text.split('https://example.test').length - 1, 'the address appears once').toBe(1);
+    expect(rendered!.container.querySelector('[data-testid="approval-agent-summary"]')?.textContent, 'agent summary').toBe('Open https://example.test');
   });
 
   it('makes Allow once the primary action and Deny a secondary one', async () => {
@@ -53,13 +57,17 @@ describe('ApprovalBar', () => {
     expect(buttons().find((button) => button.textContent === 'Deny')?.getAttribute('data-variant'), 'Deny is secondary').toBe('secondary');
   });
 
-  it('sends the chosen answer with the request id and tells the pane afterwards', async () => {
+  it.each(['Allow once', 'Deny'])('sends %s with the request id and tells the pane afterwards', async (label) => {
     const { fake, answered } = await mount(approval());
-    await press('Allow once');
-    expect(fake.invoke, 'answer sent').toHaveBeenCalledWith('browser_answer_approval', { id: 'a1', answer: 'once' });
+    await press(label);
+    expect(fake.invoke, 'answer sent').toHaveBeenCalledWith('browser_answer_approval', { id: 'a1', answer: label === 'Deny' ? 'deny' : 'once' });
     expect(answered, 'pane told').toHaveBeenCalledTimes(1);
-    await press('Deny');
-    expect(fake.invoke, 'deny sent').toHaveBeenLastCalledWith('browser_answer_approval', { id: 'a1', answer: 'deny' });
+    await press(label);
+    expect(fake.invoke, 'one answer').toHaveBeenCalledTimes(1);
+  });
+
+  it('sends a session allowance from the menu', async () => {
+    const { fake } = await mount(approval());
     await openMore();
     await act(async () => {
       const item = menuItems().find((candidate) => candidate.textContent === 'Allow for this session')!;
@@ -84,14 +92,14 @@ describe('ApprovalBar', () => {
     expect(buttons().map((button) => button.textContent), 'no More menu').toEqual(['Deny', 'Allow once']);
   });
 
-  it('shows the app note apart from the agent summary, and the agent words quoted', async () => {
+  it('shows the app note apart from the labelled agent summary', async () => {
     await mount(approval({ grantable: false, appNote: 'The tab holds a password or another sensitive value.', summary: 'click Save' }));
     const note = rendered!.container.querySelector('[data-testid="approval-app-note"]');
     const said = rendered!.container.querySelector('[data-testid="approval-agent-summary"]');
     expect(note?.textContent, 'the app note in its own element').toBe('The tab holds a password or another sensitive value.');
     expect(note?.tagName, 'the app note is in bold').toBe('STRONG');
     expect(said?.textContent, 'the agent summary alone, without the app note').toBe('click Save');
-    expect(said?.tagName, 'the agent summary is quoted').toBe('Q');
+    expect(said?.parentElement?.textContent, 'authorship label').toContain('Text written by the agent');
   });
 
   it('shows no app note when the request has none', async () => {
@@ -107,6 +115,7 @@ it('keeps a refused approval visible with its error and allows retry', async () 
   expect(answered).not.toHaveBeenCalled();
   expect(rendered!.container.textContent).toContain('Approval unavailable');
   fake.respond('browser_answer_approval', {});
+  await act(async () => { vi.advanceTimersByTime(600); });
   await press('Deny');
   expect(answered).toHaveBeenCalledTimes(1);
 });
@@ -120,15 +129,17 @@ it('answers once while pending and ignores completion after the displayed reques
   await act(async () => resolve({}));
   expect(answered).not.toHaveBeenCalled();
   fake.respond('browser_answer_approval', {});
+  await act(async () => { vi.advanceTimersByTime(600); });
   await press('Deny');
   expect(fake.invoke).toHaveBeenLastCalledWith('browser_answer_approval', { id: 'a2', answer: 'deny' });
   expect(answered).toHaveBeenCalledTimes(1);
 });
 it('takes the second click of a double click for no answer to the request that came to its place', async () => {
   const { fake } = await mount(approval());
-  const clickAllow = (detail: number) => act(async () => void buttons().find((button) => button.textContent === 'Allow once')!.dispatchEvent(new MouseEvent('click', { bubbles: true, detail })));
+  const clickAllow = (detail: number) => act(async () => { const button = buttons().find((candidate) => candidate.textContent === 'Allow once')!; button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 })); button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail })); });
   await clickAllow(1);
   await rendered!.rerender(createElement(ApprovalBar, { approval: approval({ id: 'a2' }), onAnswered: () => {} }));
+  await act(async () => { vi.advanceTimersByTime(600); });
   await clickAllow(2);
   const answers = () => fake.invoke.mock.calls.filter((call) => call[0] === 'browser_answer_approval').map((call) => (call[1] as { id: string }).id);
   expect(answers(), 'only the request that the user saw').toEqual(['a1']);

@@ -734,6 +734,8 @@ Adaptive watching (the user: "less files are more real-time and with more than 1
 - Results: `bm25` order for the user. For an agent `rank` is the number of matches in the title and the text, negated, and the hits are in that order, since `bm25` depends on every note of the index. Both get `snippet(notes_fts, 1, '\u0002', '\u0003', '…', 12)`; the renderer turns the delimiters into highlighted text spans, never into markup. The query is limited to the subtree of the folder, and `off` notes are left out for agents.
 - The index is written in the same transaction as the note's text (inline) or after the file read (file notes).
 - Links come from the mdast of each saved revision (`markdown.ts`): `agide:task/<id>`, `agide:note/<id>`, `agide:node/<id>` and `agide:item/<id>` links, and `http` and `https` URLs, each with its line; a list item with a checkbox whose text holds an `agide:task` link is a task line. `note_links` is replaced on each save. mdast reads a text of at most 10,000 characters, 1,000 lines, 1,000 quote and list markers, and bounded nesting, emphasis markers, brackets and backticks per block (`withinMdastBounds`); any other text is read by the linear line scanner of `markdown.ts`, and mdast still reads its first lines within those bounds. The two differ on known shapes (section 15).
+- The preview checks the text before parsing, using the facts extractor's nesting, line and marker bounds with the preview's character limit. An iterative walk checks the parsed tree before recursive drawing. Rejected documents show their complete plain text with a notice.
+- Each layout pane has an error boundary. A drawing failure shows the pane title, a plain explanation, Try again, and Open another leaf through the quick bar. Other panes remain available. The window draft store retains unsaved text through failure and retry. Each caught failure is logged once.
 - The rendered view opens an `agide:` link in the app (the node, the task in the tasks pane, the item) and an `http` or `https` link in a browser surface of the note's folder (0021 section 9); other schemes show as text.
 - "Link to…" in the editor opens a picker of tasks, notes and nodes of the profile and inserts `[title](agide:task/<id>)`.
 
@@ -1125,7 +1127,7 @@ w-editor (the note pane, the mount rows and file view, the tree marks):
 | Typing in the source | `value` prop | `NoteEditor` reports each edit inside `flushSync` | `CodeEditor` writes a lagging `value` back into its model, which loses characters |
 | Merge of a remote change | an append merges | an append merges when it starts at a line boundary; an addition that continues the last line changes that line | merging an append that continues the line would fuse the lines |
 | "Keep mine" | the user's text stays | the user's text is saved over the other text at once | the banner says so |
-| Rendered preview | not stated | plain text above 50,000 characters | parse cost |
+| Rendered preview | not stated | plain text above 50,000 characters, outside the nesting and marker bounds of `withinMdastBounds`, after a parser failure, or beyond the tree depth and node limits; the preview explains the fallback | parse and render cost |
 | The end-to-end specs of notes and mounts | the real app | an in-memory backend (`e2e/notesBackend.ts`); `e2e/notesIntegration.spec.ts` (i-notes) runs the slots in the real app | the specs of the panes do not depend on the services; the integration spec covers the real app |
 
 i-notes (the integration):

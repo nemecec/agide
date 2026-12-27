@@ -157,7 +157,7 @@ export function MarkdownView({ text, folderId }: { readonly text: string; readon
   if (tree === undefined)
     return (
       <div className="md-view" data-testid="note-preview-plain">
-        <Hint data-testid="note-preview-large">This text is too long to render. It shows as plain text; the source view edits it.</Hint>
+        <Hint data-testid="note-preview-large">This document could not be rendered within the preview limits. It shows as plain text; the source view edits it.</Hint>
         <pre className="md-pre">{safe(text)}</pre>
       </div>
     );

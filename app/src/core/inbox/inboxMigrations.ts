@@ -97,6 +97,14 @@ export const inboxMigrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 3,
+    sql: `CREATE INDEX inbox_items_answer_order ON inbox_items (
+      (kind IN ('approval', 'input') AND state IN ('new', 'seen')),
+      (CASE urgency WHEN 'high' THEN 2 WHEN 'normal' THEN 1 ELSE 0 END) DESC,
+      updated_at DESC, id ASC
+    );`,
+  },
 ];
 
 /** Tasks, schedules and their runs (0021 section 2). Initialized after `inbox`, since runs refer to items. */

@@ -1,3 +1,6 @@
+import { AGENT_PAGE_SIZE } from '../../../core/agents/view';
+import { useAgentPage } from '../agents/useAgentPage';
+import { AgentPageControls } from '../agents/AgentPageControls';
 import { AgentRowView } from '../agents/AgentRowView';
 import { HeatMarker } from '../agents/HeatMarker';
 import { isSelected, useAgentsView } from '../agents/agentsStore';
@@ -9,15 +12,16 @@ import { useAgents, useUsageState } from '../agents/useAgents';
  * removal delay passed, unless "Show finished agents" is on or the node is selected.
  */
 export function AgentRows({ sessionId, level }: { readonly sessionId: string; readonly level: number }) {
-  const { agents, now } = useAgents();
+  const { now } = useAgents();
   const usage = useUsageState();
   const { showFinished, selected } = useAgentsView();
-  const rows = agents.filter((agent) => agent.sessionId === sessionId && agent.origin === 'session-started' && agent.agentKey !== 'main');
+  const page = useAgentPage('agents_list', { sessionId, includeHidden: showFinished, ...(selected?.sessionId === sessionId ? { selectedAgentKey: selected.agentKey } : {}) }, selected?.sessionId === sessionId ? selected : undefined);
+  const rows = page.agents.filter((agent) => agent.sessionId === sessionId && agent.origin === 'session-started' && agent.agentKey !== 'main');
   const visible = rows.filter((agent) => showFinished || !agent.hidden || isSelected(selected, agent));
-  if (visible.length === 0) return null;
+  if (visible.length === 0 && !page.next && !page.failure && page.page === 1) return null;
   return (
     <div className="agent-rows" role="group" aria-label="Agents">
-      {visible.map((agent) => {
+      {visible.slice(0, AGENT_PAGE_SIZE).map((agent) => {
         const heat = usage?.heat[`agent:${agent.sessionId}:${agent.agentKey}`];
         return (
           <div key={agent.agentKey} className="agent-row-wrap" data-hidden={agent.hidden}>
@@ -26,6 +30,7 @@ export function AgentRows({ sessionId, level }: { readonly sessionId: string; re
           </div>
         );
       })}
+      <AgentPageControls value={page} />
     </div>
   );
 }

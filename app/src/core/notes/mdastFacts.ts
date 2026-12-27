@@ -133,8 +133,8 @@ function countsOf(line: string): LineCounts {
 }
 
 /** True when mdast takes the text in bounded time: the size, the lines, the nesting, the container markers and the markers of each block are within the limits above. */
-export function withinMdastBounds(text: string): boolean {
-  if (text.length > MDAST_MAX_CHARS) return false;
+export function withinMdastBounds(text: string, maxChars = MDAST_MAX_CHARS): boolean {
+  if (text.length > maxChars) return false;
   const lines = text.split(/\r\n|\r|\n/u);
   if (lines.length > MDAST_MAX_LINES) return false;
   const block = { markers: 0, brackets: 0, backticks: 0 };

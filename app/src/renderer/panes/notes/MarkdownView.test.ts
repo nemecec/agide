@@ -141,3 +141,10 @@ describe('MarkdownView: text from agents never becomes markup or acts by itself'
     expect(rendered!.container.querySelector('h1')?.textContent, 'a text of the bound still renders').toBe('Title');
   });
 });
+
+it('shows a deeply nested document as complete plain text with a notice', async () => {
+  const text = '> '.repeat(2500) + 'kept text';
+  await show(text);
+  expect(rendered!.container.querySelector('[data-testid="note-preview-plain"] pre')?.textContent).toBe(text);
+  expect(rendered!.container.querySelector('[data-testid="note-preview-large"]')?.textContent).toContain('plain text');
+});

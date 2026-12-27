@@ -1,3 +1,4 @@
+import { plainText } from '../review/plainText';
 import type { AgentNodeView } from '../../../core/agents/view';
 import { api } from '../../api';
 import { Chip } from '../../ui/Chip';
@@ -28,18 +29,18 @@ export function AgentRowView({ agent, level, now, selected }: { agent: AgentNode
       data-agent={agent.agentKey}
       data-selected={selected}
       style={{ paddingLeft: 4 + (level + 1) * 14 + SLOT + GAP }}
-      title={`${agent.label} - ${tooltip}`}
+      title={plainText(`${agent.label} - ${tooltip}`)}
       onClick={select}
     >
       <Icon icon={SURFACE_ICONS.agent.icon} size="sm" className="agent-icon" />
-      <span className="agent-label">{agent.label}</span>
+      <span className="agent-label">{plainText(agent.label)}</span>
       <Chip className="agent-status" tone={STATUS_TONES[status]} icon={STATUS_ICONS[status].icon} spin={status === 'busy'} label={agent.state} data-testid="agent-mark" />
       {agent.origin === 'app-started' ? (
         <span className="agent-origin" title="started by the app">
           app
         </span>
       ) : null}
-      {detail ? <span className="agent-detail">{detail}</span> : null}
+      {detail ? <span className="agent-detail">{plainText(detail)}</span> : null}
       <span className="agent-elapsed">{formatDuration(elapsedSeconds(agent, now))}</span>
       {agent.state === 'failed' ? (
         <IconButton
@@ -47,7 +48,7 @@ export function AgentRowView({ agent, level, now, selected }: { agent: AgentNode
           variant="danger-quiet"
           size="sm"
           icon={ACTION_ICONS.close.icon}
-          label={`Dismiss ${agent.label}`}
+          label={`Dismiss ${plainText(agent.label)}`}
           onClick={(event) => {
             event.stopPropagation();
             // The tree shows the selected agent in any case, so a dismissed one is not selected.

@@ -433,3 +433,40 @@ describe('useFolderInboxTitles', () => {
     expect(hook.current(), 'no layout').toBeUndefined();
   });
 });
+
+it('loads more rows without repeating answers and resets pages when the view changes', async () => {
+  const fake = installFakeApi({ inbox_list: (input: { offset?: number }) => ({ items: [item('answer'), item(input.offset ? 'later' : 'first')], unread: 450, hasMore: !input.offset }) });
+  const hook = await mount();
+  expect(hook.current().hasMore).toBe(true);
+  await act(async () => hook.current().showMore());
+  expect(hook.current().items.map(row => row.id)).toEqual(['answer', 'first', 'later']);
+  expect(hook.current().hasMore).toBe(false);
+  await hook.rerender(DONE);
+  expect(fake.invoke).toHaveBeenLastCalledWith('inbox_list', { states: ['done'], limit: 200 });
+  expect(hook.current().items.map(row => row.id)).toEqual(['answer', 'first']);
+  await hook.rerender(OPEN);
+  expect(hook.current().items.map(row => row.id)).toEqual(['answer', 'first']);
+});
+
+it('refreshes a folder count without replacing it with the profile event count', async () => {
+  const fake = installFakeApi({ inbox_list: { items: [], unread: 3 } });
+  const hook = await mount({ folderId: 'folder' });
+  await act(async () => fake.emit({ type: 'inbox.unread_changed', count: 99 }));
+  expect(hook.current().unread).toBe(3);
+  await settle();
+  expect(hook.current().unread).toBe(3);
+  expect(fake.invoke.mock.calls.filter(([id]) => id === 'inbox_list')).toHaveLength(2);
+});
+
+it('starts equal-filter views at their first page', async () => {
+  const fake = installFakeApi({ inbox_list: (input: { offset?: number }) => ({ items: [item(input.offset ? 'later' : 'first')], unread: 450, hasMore: !input.offset }) });
+  const hook = await renderHook((viewId: string) => useInbox(OPEN, viewId), 'all');
+  unmount = hook.unmount;
+  await act(async () => hook.current().showMore());
+  expect(hook.current().items.map(row => row.id)).toEqual(['first', 'later']);
+  await hook.rerender('saved');
+  expect(hook.current().items.map(row => row.id)).toEqual(['first']);
+  expect(fake.invoke).toHaveBeenLastCalledWith('inbox_list', { states: OPEN.states, limit: 200 });
+  await hook.rerender('all');
+  expect(hook.current().items.map(row => row.id)).toEqual(['first']);
+});

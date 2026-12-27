@@ -162,18 +162,26 @@ describe('InboxPane', () => {
     expect(ids('inbox_snooze'), 'snooze for an hour').toEqual([{ itemId: 'a', until: '2026-11-17T11:00:00.000Z' }]);
   });
 
-  it('answers a browser approval from its card and leaves other items without those buttons', async () => {
-    await mount([item('b', { kind: 'approval', origin: 'browser:approval', payload: { approvalId: 'req-1' } }), item('c')]);
+  it.each([['Deny', 'deny'], ['Allow once', 'once']])('answers a browser approval with %s and leaves other items without those buttons', async (label, answer) => {
+    vi.useFakeTimers();
+    const requestId = `request-${answer}`;
+    await mount([item('b', { kind: 'approval', origin: 'browser:approval', payload: { approvalId: requestId } }), item('c')]);
     fake.invoke.mockClear();
     await select(0);
+    await act(async () => button(label)?.click());
+    await act(async () => void await vi.advanceTimersByTimeAsync(499));
+    await act(async () => button(label)?.click());
+    expect(ids('browser_answer_approval'), 'activation waits for the delay').toEqual([]);
+    await act(async () => void await vi.advanceTimersByTimeAsync(1));
+    await act(async () => button(label)?.click());
+    expect(ids('browser_answer_approval'), 'the selected answer reaches its request').toEqual([{ id: requestId, answer }]);
+    await act(async () => void await vi.advanceTimersByTimeAsync(500));
     await act(async () => button('Deny')?.click());
     await act(async () => button('Allow once')?.click());
-    expect(ids('browser_answer_approval'), 'answers sent with the request id').toEqual([
-      { id: 'req-1', answer: 'deny' },
-      { id: 'req-1', answer: 'once' },
-    ]);
+    expect(ids('browser_answer_approval'), 'success locks the request').toEqual([{ id: requestId, answer }]);
     await select(1);
-    expect(button('Deny'), 'no answer buttons on another item').toBeUndefined();
+    expect(button('Deny'), 'ordinary items have no deny button').toBeUndefined();
+    expect(button('Allow once'), 'ordinary items have no allow button').toBeUndefined();
   });
 
   it('ignores shortcut keys without a selected item', async () => {
@@ -640,4 +648,36 @@ it('keeps the keyboard in a terminal opened while an inbox request waits', async
     await act(async () => finish({ items: [item('d')], unread: 0 }));
     expect(document.activeElement).toBe(terminal);
   } finally { terminal.remove(); stop(); }
+});
+
+it('shows every answer count and offers the remaining rows', async () => {
+  const answers = Array.from({ length: 205 }, (_, i) => item(`answer-${i}`, { kind: i % 2 ? 'input' : 'approval', state: 'new' }));
+  installFakeApi({
+    inbox_list: (input: { offset?: number }) => ({ items: [...answers, item(input.offset ? 'later' : 'first')], unread: 450, hasMore: !input.offset }),
+    inbox_views_list: BUILTIN_VIEWS, ui_list_tree: { nodes: [] },
+  });
+  rendered = await render(createElement(InboxPane, { instanceId: 'inbox', config: {}, inputs: {} }));
+  expect(rows()).toHaveLength(206);
+  expect(root().querySelector('[data-testid="inbox-waiting"]')?.textContent).toContain('205 need');
+  expect(root().querySelector('[data-testid="inbox-unread"]')?.textContent).toBe('450 unread');
+  expect(root().querySelector('[data-testid="inbox-more"]')?.textContent).toContain('More items');
+  await act(async () => button('Show more')!.click());
+  expect(rows()).toHaveLength(207);
+  expect(root().querySelector('[data-testid="inbox-more"]')).toBeNull();
+  expect(root().querySelector('[data-testid="inbox-waiting"]')?.textContent).toContain('205 need');
+});
+
+it('starts an equal-filter inbox tab at its first page', async () => {
+  const saved: InboxView = { ...BUILTIN_VIEWS.find(view => view.id === 'all')!, id: 'saved', name: 'Saved', builtin: false };
+  installFakeApi({
+    inbox_list: (input: { offset?: number }) => ({ items: [item(input.offset ? 'later' : 'first')], unread: 450, hasMore: !input.offset }),
+    inbox_views_list: [...BUILTIN_VIEWS, saved], ui_list_tree: { nodes: [] },
+  });
+  rendered = await render(createElement(InboxPane, { instanceId: 'inbox', config: {}, inputs: {} }));
+  await act(async () => button('Show more')!.click());
+  expect(rows()).toHaveLength(2);
+  await openTab('inbox-view-saved');
+  expect(rows()).toHaveLength(1);
+  await openTab('inbox-view-all');
+  expect(rows()).toHaveLength(1);
 });

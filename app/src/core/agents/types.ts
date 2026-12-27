@@ -112,6 +112,8 @@ export interface AgentStore {
   get(ref: AgentRef): AgentRecord | undefined;
   /** Records by start time; filtered by session and state. */
   list(filter?: { readonly sessionId?: SessionId; readonly states?: readonly AgentState[] }): AgentRecord[];
+  /** Visits stored records without collecting or sorting them. */
+  scan(): Iterable<AgentRecord>;
   /** Sessions with an open request attributed to `main` (the session leaf's waiting marker). */
   waitingSessions(): SessionId[];
   /** Removes a record, for the removal timers and history pruning. */

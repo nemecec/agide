@@ -164,9 +164,9 @@ export function BrowserPane({ node }: { readonly node: TreeNode & { readonly kin
                 <span className="dim">Enter an address</span>
               ) : (
                 <>
-                  <span className="dim">{parts.before}</span>
-                  <span className="host">{parts.host}</span>
-                  <span className="dim">{parts.after}</span>
+                  <span className="dim address-prefix">{parts.before}</span>
+                  <span className="host" dir="rtl"><bdi dir="ltr">{parts.host}</bdi></span>
+                  <span className="dim address-path">{parts.after}</span>
                 </>
               )}
             </div>

@@ -72,6 +72,8 @@ export class InMemoryAgentStore implements AgentStore {
       .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
   }
 
+  scan(): Iterable<AgentRecord> { return this.records.values(); }
+
   waitingSessions(): SessionId[] {
     return [...this.sessionRequests.entries()].filter(([, requests]) => requests.size > 0).map(([sessionId]) => sessionId).sort();
   }

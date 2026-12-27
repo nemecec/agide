@@ -103,6 +103,8 @@ export class SqliteAgentStore implements AgentStore {
     return this.inner.list(filter);
   }
 
+  scan(): Iterable<AgentRecord> { return this.inner.scan(); }
+
   waitingSessions(): SessionId[] {
     return this.inner.waitingSessions();
   }

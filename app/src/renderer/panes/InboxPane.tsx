@@ -1,3 +1,4 @@
+import { Button } from '../ui/Button';
 import { Fragment, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { sortRows } from '../../core/inbox/views/rowOrder';
 import { viewQuery } from '../../core/inbox/views/viewQuery';
@@ -53,7 +54,7 @@ export function InboxPane({ instanceId, config }: PaneProps<{ viewId?: string; f
   useEffect(() => setViewId(config.viewId ?? 'all'), [config.viewId]);
   const view = offered.find((candidate) => candidate.id === viewId) ?? offered[0] ?? builtinView('all');
   const query = useMemo(() => viewQuery(view, paneFolder), [view, paneFolder]);
-  const { items: fetched, unread, loaded, settled } = useInbox(query);
+  const { items: fetched, unread, loaded, settled, hasMore, showMore } = useInbox(query, view.id);
   const groups = useMemo(() => sortRows(fetched, view.sort), [fetched, view.sort]);
   const items = useMemo(() => groups.flatMap((group) => group.rows), [groups]);
   const waiting = items.filter(needsAnswer).length;
@@ -253,6 +254,7 @@ export function InboxPane({ instanceId, config }: PaneProps<{ viewId?: string; f
             ))}
           </ul>
         )}
+        {hasMore && <div data-testid="inbox-more"><p>More items are available.</p><Button onClick={showMore}>Show more</Button></div>}
       </div>
       <div className="inbox-detail-column" ref={detail}>
         {selected ? (

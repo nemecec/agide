@@ -1,15 +1,15 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { Readable } from 'node:stream';
-import { closeSync, constants, createReadStream, createWriteStream, fstatSync, lstatSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync } from 'node:fs';
+import { closeSync, constants, createReadStream, createWriteStream, fstatSync, lstatSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, readSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { createGzip, gunzipSync } from 'node:zlib';
+import { createGzip, createGunzip } from 'node:zlib';
 import { cutAtCharacter } from '../inbox/text';
 import { contains } from '../isolation/hostLaunch';
 import { openChild, openDirectory, openIn, type HeldDirectory } from '../claudefs/directories';
 import { hostPath, openRegularFile, readRegularDescriptor, readRegularFile, openRegularAt } from '../profile/fsio';
 import { asRecord, str } from './normalise/payload';
-import type { TranscriptEntry } from './view';
+import { TRANSCRIPT_PAGE_SIZE, type TranscriptEntry, type TranscriptCursor } from './view';
 
 export const VIEW_LIMIT_BYTES = 20 * 1024 * 1024;
 
@@ -78,8 +78,8 @@ export type { TranscriptEntry, TranscriptRole } from './view';
 
 export interface TranscriptView {
   readonly entries: readonly TranscriptEntry[];
-  /** The file was over the limit: the view starts at its last 20 MB. */
   readonly truncated: boolean;
+  readonly previous?: TranscriptCursor;
 }
 
 const RAW_LIMIT = 2000;
@@ -91,53 +91,112 @@ function contentText(content: unknown): string {
   return JSON.stringify(content);
 }
 
-/** Turns one transcript line into entries; an unknown line type gives its raw JSON as text. */
-export function entriesOfLine(line: string): TranscriptEntry[] {
-  let entry: Record<string, unknown> | undefined;
-  try {
-    entry = asRecord(JSON.parse(line));
-  } catch {
-    return [{ role: 'raw', text: clip(line) }];
+export const TRANSCRIPT_ENTRY_LIMIT = TRANSCRIPT_PAGE_SIZE;
+
+function blockEntry(part: unknown, type: 'user' | 'assistant'): TranscriptEntry {
+  const block = asRecord(part);
+  switch (block?.['type']) {
+    case 'text': return { role: type, text: clip(str(block['text']) ?? '') };
+    case 'tool_use': return { role: 'tool_use', text: clip(`${str(block['name']) ?? 'tool'} ${JSON.stringify(block['input'] ?? {})}`) };
+    case 'tool_result': return { role: 'tool_result', text: clip(contentText(block['content'])) };
+    default: return { role: 'raw', text: clip(JSON.stringify(part)) };
   }
-  const type = entry?.['type'];
-  const message = asRecord(entry?.['message']);
-  if (!entry || (type !== 'user' && type !== 'assistant') || !message) return [{ role: 'raw', text: clip(line) }];
-  const content = message['content'];
-  if (typeof content === 'string') return [{ role: type, text: clip(content) }];
-  if (!Array.isArray(content)) return [{ role: 'raw', text: clip(line) }];
-  const entries: TranscriptEntry[] = [];
-  for (const part of content) {
-    const block = asRecord(part);
-    switch (block?.['type']) {
-      case 'text':
-        entries.push({ role: type, text: clip(str(block['text']) ?? '') });
-        break;
-      case 'tool_use':
-        entries.push({ role: 'tool_use', text: clip(`${str(block['name']) ?? 'tool'} ${JSON.stringify(block['input'] ?? {})}`) });
-        break;
-      case 'tool_result':
-        entries.push({ role: 'tool_result', text: clip(contentText(block['content'])) });
-        break;
-      default:
-        entries.push({ role: 'raw', text: clip(JSON.stringify(part)) });
-    }
-  }
-  return entries;
 }
 
-/** Reads a transcript for the viewer: plain text entries, at most the last 20 MB of the file. */
-export function readTranscript(path: string | OpenedTranscript, compressed = false, limit = VIEW_LIMIT_BYTES): TranscriptView {
-  const fd = typeof path === 'string' ? openRegularFile(path) : path.fd;
-  let text: string;
-  let truncated: boolean;
+function linePage(line: string, limit: number, before?: number): { entries: TranscriptEntry[]; remaining: number } {
+  let entry: Record<string, unknown> | undefined;
+  try { entry = asRecord(JSON.parse(line)); } catch { /* Unknown lines are shown as text. */ }
+  const type = entry?.['type'];
+  const message = asRecord(entry?.['message']);
+  if (!entry || (type !== 'user' && type !== 'assistant') || !message) return { entries: [{ role: 'raw', text: clip(line) }], remaining: 0 };
+  const content = message['content'];
+  if (typeof content === 'string') return { entries: [{ role: type, text: clip(content) }], remaining: 0 };
+  if (!Array.isArray(content)) return { entries: [{ role: 'raw', text: clip(line) }], remaining: 0 };
+  const end = Math.min(before ?? content.length, content.length);
+  const start = Math.max(0, end - limit);
+  return { entries: content.slice(start, end).map(part => blockEntry(part, type)), remaining: start };
+}
+
+/** A bounded set of the final entries of a transcript line. */
+export function entriesOfLine(line: string): TranscriptEntry[] {
+  return linePage(line, TRANSCRIPT_ENTRY_LIMIT).entries;
+}
+
+async function transcriptWindow(fd: number, compressed: boolean, limit: number, before: number | undefined, transfer: () => void): Promise<{ bytes: Buffer; start: number }> {
+  const size = fstatSync(fd).size;
+  if (!compressed) {
+    const end = Math.min(before ?? size, size);
+    const start = Math.max(0, end - limit);
+    const bytes = Buffer.alloc(end - start);
+    let read = 0;
+    while (read < bytes.length) {
+      const count = readSync(fd, bytes, read, bytes.length - read, start + read);
+      if (!count) break;
+      read += count;
+    }
+    return { bytes: bytes.subarray(0, read), start };
+  }
+  if (size > ARCHIVE_LIMIT_BYTES) throw new Error('Transcript exceeds copy limit.');
+  const input = createReadStream('', { fd, autoClose: true, ...(size ? { start: 0, end: size - 1 } : {}) });
+  transfer();
+  const unzip = createGunzip();
+  const chunks: Buffer[] = [];
+  let retained = 0;
+  let total = 0;
+  let end = 0;
+  const pumping = pipeline(input, unzip);
+  // Observe source failures while the decompressor is being consumed.
+  void pumping.catch(() => undefined);
   try {
-    const read = readRegularDescriptor(fd, compressed ? ARCHIVE_LIMIT_BYTES : limit, !compressed);
-    const buffer = compressed ? gunzipSync(read.bytes, { maxOutputLength: ARCHIVE_LIMIT_BYTES }) : read.bytes;
-    truncated = compressed ? buffer.length > limit : read.size > limit;
-    text = buffer.subarray(Math.max(0, buffer.length - limit)).toString('utf8');
-  } finally { closeSync(fd); }
-  const lines = text.split('\n').filter((line) => line.trim() !== '');
-  return { entries: (truncated ? lines.slice(1) : lines).flatMap(entriesOfLine), truncated };
+    for await (const chunk of unzip) {
+      const bytes = chunk as Buffer;
+      const take = Math.max(0, Math.min(bytes.length, (before ?? Infinity) - total));
+      total += bytes.length;
+      if (total > ARCHIVE_LIMIT_BYTES) throw new Error('Transcript exceeds expansion limit.');
+      if (!take) continue;
+      chunks.push(bytes.subarray(0, take));
+      retained += take;
+      end += take;
+      while (retained > limit && chunks.length) {
+        const first = chunks[0]!;
+        const drop = Math.min(retained - limit, first.length);
+        if (drop === first.length) chunks.shift();
+        else chunks[0] = first.subarray(drop);
+        retained -= drop;
+      }
+    }
+    await pumping;
+    return { bytes: Buffer.concat(chunks, retained), start: end - retained };
+  } finally { input.destroy(); unzip.destroy(); await pumping.catch(() => undefined); }
+}
+
+/** A page from the end of the file or before a cursor, with bounded bytes and entries. */
+export async function readTranscript(path: string | OpenedTranscript, compressed = false, limit = VIEW_LIMIT_BYTES, before?: TranscriptCursor): Promise<TranscriptView> {
+  const fd = typeof path === 'string' ? openRegularFile(path) : path.fd;
+  let window: { bytes: Buffer; start: number };
+  let held = true;
+  try { window = await transcriptWindow(fd, compressed, Math.max(1, Math.min(limit, VIEW_LIMIT_BYTES)), before?.end, () => { held = false; }); }
+  finally { if (held) closeSync(fd); }
+  const { bytes, start: offset } = window;
+  const entries: TranscriptEntry[] = [];
+  let end = bytes.length;
+  let block = before?.block;
+  while (end > 0) {
+    if (bytes[end - 1] === 10) { end--; continue; }
+    const start = bytes.lastIndexOf(10, end - 1) + 1;
+    if (start === 0 && offset > 0 && entries.length > 0) return { entries, truncated: true, previous: { end: offset + end } };
+    const line = bytes.subarray(start, end).toString('utf8');
+    if (line.trim() !== '') {
+      const page = linePage(line, TRANSCRIPT_ENTRY_LIMIT - entries.length, block);
+      entries.unshift(...page.entries);
+      if (page.remaining > 0) return { entries, truncated: true, previous: { end: offset + end, block: page.remaining } };
+    }
+    block = undefined;
+    end = start > 0 ? start - 1 : 0;
+    if (entries.length >= TRANSCRIPT_ENTRY_LIMIT) break;
+  }
+  const previous = offset + end > 0 ? { end: offset + end } : undefined;
+  return { entries, truncated: previous !== undefined, ...(previous === undefined ? {} : { previous }) };
 }
 
 const ARCHIVE_LIMIT_BYTES = 256 * 1024 * 1024;

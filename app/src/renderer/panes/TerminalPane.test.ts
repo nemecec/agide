@@ -11,6 +11,7 @@ interface FakeTerminal {
   cols: number;
   rows: number;
   written: string[];
+  sequences: unknown[];
   focused: number;
   focus: () => void;
   disposed: boolean;
@@ -22,6 +23,8 @@ vi.mock('@xterm/xterm', () => ({
   Terminal: class {
     cols = 80;
     rows = 24;
+    sequences: unknown[] = [];
+    parser = { registerCsiHandler: (id: unknown) => void this.sequences.push(id) };
     written: string[] = [];
     focused = 0;
     disposed = false;
@@ -94,6 +97,7 @@ describe('TerminalPane', () => {
   it('writes the snapshot, shows the status, sends its size and takes focus', async () => {
     await mount('s1', { session: session('idle'), data: 'history' });
     expect(terminals[0]?.written, 'snapshot written').toEqual(['history']);
+    expect(terminals[0]?.sequences, 'the sequences that the pane bounds').toEqual([{ final: 'b' }]);
     expect(status()?.textContent, 'status label').toBe('idle');
     expect(calls('session_resize'), 'size announced').toEqual([{ sessionId: 's1', cols: 80, rows: 24 }]);
     expect(terminals[0]?.focused, 'terminal focused').toBe(1);

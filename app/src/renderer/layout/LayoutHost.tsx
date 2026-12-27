@@ -1,3 +1,4 @@
+import { PaneBoundary } from './PaneBoundary';
 import 'dockview-react/dist/styles/dockview.css';
 import { DockviewReact, type DockviewApi, type IDockviewPanelProps } from 'dockview-react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type MutableRefObject } from 'react';
@@ -55,6 +56,7 @@ function PaneBody({ params, api: panelApi }: IDockviewPanelProps<{ instanceId: s
   const Component = resolution?.status === 'ok' ? PANE_COMPONENTS[instance.type as keyof typeof PANE_COMPONENTS] : undefined;
   return (
     <PaneVisibility.Provider value={visible}><div className="pane-frame" data-instance-id={instanceId}>
+      <PaneBoundary source={JSON.stringify([instance.type, instance.config, inputs])} title={titleOf(view.layout, instanceId)}>
       {Component ? (
         <PaneComponent key={instance.type} Component={Component} instanceId={instanceId} config={instance.config} inputs={inputs} />
       ) : (
@@ -64,6 +66,7 @@ function PaneBody({ params, api: panelApi }: IDockviewPanelProps<{ instanceId: s
           message={resolution?.message ?? `no view for ${instance.type}`}
         />
       )}
+      </PaneBoundary>
     </div></PaneVisibility.Provider>
   );
 }

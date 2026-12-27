@@ -110,6 +110,10 @@ const DIFF_CELLS_MAX = 4_000_000;
 export function diffLines(before: string, after: string): DiffLine[] {
   const a = before === '' ? [] : before.split('\n');
   const b = after === '' ? [] : after.split('\n');
+  return matchLines(a, b);
+}
+
+function matchLines(a: string[], b: string[]): DiffLine[] {
   if (a.length * b.length > DIFF_CELLS_MAX) return [...a.map((text) => ({ kind: 'removed' as const, text })), ...b.map((text) => ({ kind: 'added' as const, text }))];
   const width = b.length + 1;
   const lcs = new Uint32Array((a.length + 1) * width);
@@ -137,6 +141,47 @@ export function diffLines(before: string, after: string): DiffLine[] {
   for (; i < a.length; i += 1) lines.push({ kind: 'removed', text: a[i] ?? '' });
   for (; j < b.length; j += 1) lines.push({ kind: 'added', text: b[j] ?? '' });
   return lines;
+}
+
+const PREVIEW_LINES = 200;
+const PREVIEW_CHARS = 16_000;
+
+export function accessDiffPreview(before: string, after: string) {
+  const a = before === '' ? [] : before.split('\n');
+  const b = after === '' ? [] : after.split('\n');
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let end = 0;
+  while (end < a.length - start && end < b.length - start && a[a.length - end - 1] === b[b.length - end - 1]) end++;
+  const compared = (a.length - start - end) * (b.length - start - end) <= DIFF_CELLS_MAX;
+  const identical = before === after;
+  if (!compared) return { lines: [] as DiffLine[], compared, identical, omittedChanged: 0, omittedEqual: start + end, omittedCharacters: 0 };
+  const all: DiffLine[] = [
+    ...a.slice(0, start).map((text): DiffLine => ({ kind: 'same', text })),
+    ...matchLines(a.slice(start, a.length - end), b.slice(start, b.length - end)),
+    ...a.slice(a.length - end).map((text): DiffLine => ({ kind: 'same', text })),
+  ];
+  const changed = all.flatMap((line, index) => line.kind === 'same' ? [] : [index]);
+  const selected = new Set(changed.slice(0, PREVIEW_LINES));
+  for (const index of [...selected]) {
+    for (const offset of [-2, -1, 1, 2]) {
+      const neighbor = index + offset;
+      if (selected.size < PREVIEW_LINES && all[neighbor]?.kind === 'same') selected.add(neighbor);
+    }
+  }
+  if (all.length <= PREVIEW_LINES || identical) {
+    for (let index = 0; index < Math.min(all.length, PREVIEW_LINES); index++) selected.add(index);
+  }
+  const perLine = Math.floor(PREVIEW_CHARS / Math.max(1, selected.size));
+  let omittedCharacters = 0;
+  const lines = [...selected].sort((a, b) => a - b).map((index): DiffLine => {
+    const line = all[index]!;
+    if (line.text.length <= perLine) return line;
+    omittedCharacters += line.text.length - perLine + 1;
+    return { kind: line.kind, text: line.text.slice(0, perLine - 1) + '…' };
+  });
+  const drawnChanges = lines.filter((line) => line.kind !== 'same').length;
+  return { lines, compared, identical, omittedChanged: changed.length - drawnChanges, omittedEqual: all.length - changed.length - (lines.length - drawnChanges), omittedCharacters };
 }
 
 /** A size for the item lines of a removal. */

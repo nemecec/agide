@@ -301,3 +301,14 @@ describe('HookNormaliser: background completion before session exit', () => {
     expect(normaliser.exited(S, T).map(fact => [fact.kind, 'ref' in fact ? fact.ref.agentKey : undefined])).toEqual([['answered', 'running'], ['ended', 'running']]);
   });
 });
+
+it('cleans descriptions at both hook entry points', () => {
+  const normaliser = new HookNormaliser();
+  const facts = run(normaliser, [
+    ['PreToolUse', agentToolPre('call', 'read\u202Efile\n carefully')],
+    ['SubagentStart', subagentStart('clean')],
+    ['PostToolUse', { ...agentToolPre('call', 'fallback\u2067text'), tool_response: { agentId: 'clean', description: 'linked\u2067text' } }],
+  ]);
+  expect(facts.find(fact => fact.kind === 'started')).toMatchObject({ description: 'readfile carefully' });
+  expect(facts.find(fact => fact.kind === 'linked')).toMatchObject({ description: 'linkedtext' });
+});

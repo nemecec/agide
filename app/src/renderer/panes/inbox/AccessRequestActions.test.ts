@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CALL_ENDED_HINT, CALL_WAITS_HINT, OUTCOME_UNKNOWN_HINT, READ_ONLY_WRITE_HINT, SESSION_ENDED_TEXT, TARGET_MOVED_TEXT } from '../../../core/access/accessCard';
 import { ACCESS_ITEM_ORIGIN, type AccessDetail, type AccessRequestRecord } from '../../../core/access/types';
 import type { ItemRow } from '../../../core/inbox/viewTypes';
@@ -68,6 +68,31 @@ async function mount(rec: AccessRequestRecord, detail: AccessDetail, options: { 
 const decideCalls = () => fake.invoke.mock.calls.filter(([id]) => id === 'access_decide').map(([, input]) => input);
 
 describe('AccessRequestActions', () => {
+  it('names omitted lines and downloads the entire proposal without a linked node', async () => {
+    const after = 'new\n'.repeat(10000);
+    const { linkNodeId: _link, ...unlinked } = item();
+    await mount(record(), { targetTitle: 'Large change', diff: { before: 'old\n'.repeat(10000), after } }, { row: unlinked });
+    expect(byId('access-diff')?.querySelectorAll('[data-line]').length).toBe(0);
+    expect(byId('access-diff-omitted')?.textContent).toContain('Could not compare the texts');
+    expect(byId('access-diff-omitted')?.textContent).toContain('Approval applies to the whole change');
+    const create = vi.fn(() => 'blob:proposal');
+    const previous = URL.createObjectURL;
+    const revoke = URL.revokeObjectURL;
+    URL.revokeObjectURL = vi.fn();
+    URL.createObjectURL = create;
+    const anchor = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    try {
+      await click(byId('access-download-after')!);
+      expect(create.mock.calls.length).toBe(1);
+      const blob = (create.mock.calls as unknown as [[Blob]])[0][0];
+      const text = await new Promise((resolve) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.readAsText(blob); });
+      expect(text).toBe(after);
+      expect(anchor).toHaveBeenCalled();
+    } finally { URL.createObjectURL = previous; anchor.mockRestore();
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+      URL.revokeObjectURL = revoke; }
+  });
+
   it('renders nothing for an item of another origin', async () => {
     fake = installFakeApi({});
     rendered = await render(createElement(AccessRequestActions, { item: item({ origin: 'browser:approval' }) }));
@@ -347,4 +372,29 @@ it.each([
   expect(byId('access-call')?.textContent, 'an ended preferences session makes no promise of applying a decision').toBe(refusal === 'session_ended' ? undefined : CALL_ENDED_HINT);
   await click(byId('access-deny')!);
   expect(decideCalls(), 'denial works without preview tokens').toEqual([{ requestId: 'r1', decision: 'deny' }]);
+});
+
+
+it('warns about hidden characters in omitted text beside the downloads', async () => {
+  await mount(record(), { targetTitle: 'Change', diff: { before: 'old\n'.repeat(10000), after: 'new\n'.repeat(10000) + '\u202e' } });
+  expect(byId('access-diff-omitted')?.textContent).toContain('hidden or direction characters');
+  expect(byId('access-diff-omitted')?.textContent).toContain('Downloads contain the original characters');
+});
+
+it('labels equal texts on the card', async () => {
+  await mount(record(), { targetTitle: 'Change', diff: { before: 'same', after: 'same' } });
+  expect(rendered?.container.textContent).toContain('The texts are equal');
+});
+
+
+it('shows the complete preferences text beyond the ordinary preview limit', async () => {
+  const before = Array.from({ length: 300 }, (_, index) => `line ${index}`).join('\n');
+  const after = before + '\nproposed\u200b';
+  await mount(record(), { targetTitle: 'Preferences', preferences: { sessionId: 's1' }, diff: { before, after, revision: 3 }, digest: 'selection' });
+  expect(byId('access-diff')?.querySelectorAll('[data-line]')).toHaveLength(301);
+  expect(byId('access-diff')?.textContent).toContain('line 0');
+  expect(byId('access-diff')?.textContent).toContain('proposed\\u{200B}');
+  expect(byId('access-diff-omitted')).toBeNull();
+  await click(byId('access-allow-once')!);
+  expect(decideCalls()).toEqual([{ requestId: 'r1', decision: 'once', expectedRevision: 3, expectedDigest: 'selection' }]);
 });

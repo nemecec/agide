@@ -1,3 +1,4 @@
+import { withinMdastBounds } from '../../../core/notes/mdastFacts';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { gfmFromMarkdown } from 'mdast-util-gfm';
 import { gfm } from 'micromark-extension-gfm';
@@ -39,9 +40,22 @@ export function parseMarkdown(text: string): MdNode {
   return tree;
 }
 
-/** The mdast of a text within the bound of `PREVIEW_MAX_CHARS`; `undefined` for a longer text, which is never parsed. */
+/** Bounded parsing and tree traversal; a rejected text or parser failure gives the plain text fallback. */
 export function parseBounded(text: string): MdNode | undefined {
-  return text.length > PREVIEW_MAX_CHARS ? undefined : parseMarkdown(text);
+  if (text.length > PREVIEW_MAX_CHARS || !withinMdastBounds(text, PREVIEW_MAX_CHARS)) return undefined;
+  try {
+    const tree = parseMarkdown(text);
+    const pending = [{ node: tree, depth: 0 }];
+    let count = 0;
+    while (pending.length > 0) {
+      const { node, depth } = pending.pop()!;
+      if (depth > 32 || ++count > 10_000) return undefined;
+      for (const child of node.children ?? []) pending.push({ node: child, depth: depth + 1 });
+    }
+    return tree;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The text of a node and everything inside it, without any formatting. */

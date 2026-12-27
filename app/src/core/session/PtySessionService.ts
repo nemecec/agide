@@ -19,6 +19,7 @@ import { HookInbox } from './HookInbox';
 import { buildLaunchArgs, launchSettings } from './launchArgs';
 import { mergeContributions, type LaunchContext, type LaunchContributor } from './launchContributions';
 import { OutputBuffer } from './OutputBuffer';
+import { TerminalOutputFilter, terminalSize } from './TerminalOutputFilter';
 import { sessionDirectoryRefusal } from './sessionDirectoryRule';
 import { logDropped, requireAbsoluteFile } from '../isolation/hostTools';
 import { MemorySessionStore, type PersistedSession, type SessionStore } from './SessionStore';
@@ -189,6 +190,7 @@ interface Entry {
   info: SessionRecord;
   transcriptExists?: ((id: SessionId) => boolean) | undefined;
   readonly output: OutputBuffer;
+  readonly outputFilter: TerminalOutputFilter;
   cols: number;
   rows: number;
   process?: nodePty.IPty | undefined;
@@ -242,8 +244,8 @@ function newEntry(info: SessionRecord, input?: SessionCreateInput): Entry {
   return {
     info,
     output: new OutputBuffer(),
-    cols: input?.cols ?? DEFAULT_COLS,
-    rows: input?.rows ?? DEFAULT_ROWS,
+    outputFilter: new TerminalOutputFilter(),
+    ...terminalSize(input?.cols ?? DEFAULT_COLS, input?.rows ?? DEFAULT_ROWS),
     pendingPrompt: input?.prompt,
     typing: Promise.resolve(),
     textsOnTheirWay: 0,
@@ -609,9 +611,10 @@ export class PtySessionService implements SessionService {
     if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 1 || rows < 1) {
       throw new RangeError(`invalid terminal size ${cols}x${rows}`);
     }
-    entry.cols = cols;
-    entry.rows = rows;
-    entry.process?.resize(cols, rows);
+    const size = terminalSize(cols, rows);
+    entry.cols = size.cols;
+    entry.rows = size.rows;
+    entry.process?.resize(size.cols, size.rows);
   }
 
   /** Moves the session to another folder, for example after its leaf moved. */
@@ -856,8 +859,7 @@ export class PtySessionService implements SessionService {
       });
       proc.onData((data) => {
         if (entry.process !== proc) return;
-        entry.output.append(data);
-        this.emit({ type: 'session.output', sessionId: info.id, data });
+        this.appendOutput(entry, entry.outputFilter.write(data));
       });
     } catch (error) {
       entry.pendingPrompt = undefined;
@@ -999,7 +1001,14 @@ export class PtySessionService implements SessionService {
     console.error(`the first prompt of session ${id} was not sent: ${reason}`);
   }
 
+  private appendOutput(entry: Entry, data: string): void {
+    if (data === '') return;
+    entry.output.append(data);
+    this.emit({ type: 'session.output', sessionId: entry.info.id, data });
+  }
+
   private onExit(entry: Entry, exitCode: number, signal: string | null): void {
+    this.appendOutput(entry, entry.outputFilter.end());
     const removesInbox = entry.removeInboxOnExit;
     this.options.hookEndpoint?.revoke(entry.info.id);
     entry.pendingPrompt = undefined;

@@ -61,6 +61,7 @@
 }
 
 .address-display {
+  display: flex;
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -72,6 +73,10 @@
 }
 
 .address-display .host {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-weight: var(--agide-font-weight-semibold);
 }
 
@@ -206,3 +211,6 @@
   align-items: center;
   gap: var(--agide-space-1);
 }
+
+.address-prefix { flex: 0 100000 auto; overflow: hidden; text-overflow: ellipsis; }
+.address-path { flex: 0 100000 auto; overflow: hidden; text-overflow: ellipsis; }

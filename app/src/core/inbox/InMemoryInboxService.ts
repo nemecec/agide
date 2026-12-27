@@ -1,3 +1,4 @@
+import { needsAnswer } from './views/rowOrder';
 import { randomUUID } from 'node:crypto';
 import type { Unsubscribe } from '../events/EventBus';
 import type { SessionId } from '../session/types';
@@ -124,11 +125,13 @@ export class InMemoryInboxService implements InboxService {
         (query.kinds === undefined || query.kinds.includes(item.kind)) &&
         (query.sessionId === undefined || item.sessionId === query.sessionId) &&
         (query.sources === undefined || query.sources.includes(item.source)) &&
+        (query.needsAnswer === undefined || needsAnswer(item) === query.needsAnswer) &&
         matchesText(item, query.text) &&
         URGENCY_RANK[item.urgency] >= minRank,
     );
     matches.sort((a, b) => URGENCY_RANK[b.urgency] - URGENCY_RANK[a.urgency] || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
-    return query.limit === undefined ? matches : matches.slice(0, query.limit);
+    const offset = query.offset ?? 0;
+    return matches.slice(offset, query.limit === undefined ? undefined : offset + query.limit);
   }
 
   markSeen(id: string): InboxItem {

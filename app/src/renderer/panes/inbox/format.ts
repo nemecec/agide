@@ -131,3 +131,12 @@ export function viewFromForm(form: ViewForm, target: { readonly id: string; read
 
 /** A built-in view by id, or "All". */
 export const builtinView = (id: string): InboxView => BUILTIN_VIEWS.find((view) => view.id === id) ?? (BUILTIN_VIEWS[0] as InboxView);
+
+/** The app facts and agent summary carried by a browser approval. */
+export function browserApprovalDetails(payload: unknown): import('../browser/ApprovalDetails').ApprovalDetailsValue | undefined {
+  if (payload === null || typeof payload !== 'object') return undefined;
+  const value = payload as Record<string, unknown>;
+  if (typeof value['approvalId'] !== 'string') return undefined;
+  const text = (key: string) => typeof value[key] === 'string' ? value[key] as string : undefined;
+  return { origin: text('origin') ?? 'Unknown origin', tool: text('tool') ?? 'Unknown tool', summary: text('summary') ?? '', object: text('object'), appNote: text('appNote') };
+}

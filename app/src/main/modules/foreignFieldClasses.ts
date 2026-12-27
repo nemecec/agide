@@ -48,7 +48,7 @@ export const FIELD_CLASSES: Readonly<Record<string, FieldTable>> = {
   theme_undo: {"revision": "value"},
   theme_import: {"path": "path","data": "text","fileName": "path","themeLabel": "text","license": "value","license.spdx": "text","license.copyright": "text","license.text": "text","keepOriginalContrast": "value","dryRun": "value"},
   inbox_post: {"message": "text","details": "text","kind": "value","urgency": "value","link": "value","link.nodeId": "id","link.url": "path","dedupeKey": "id"},
-  inbox_list: {"states": "value","states[]": "value","kinds": "value","kinds[]": "value","minUrgency": "value","sources": "value","sources[]": "value","text": "text","folderId": "id","sessionId": "id","limit": "value"},
+  inbox_list: {"states": "value","states[]": "value","kinds": "value","kinds[]": "value","minUrgency": "value","sources": "value","sources[]": "value","text": "text","folderId": "id","sessionId": "id","limit": "value","offset": "value"},
   inbox_resolve: {"itemId": "id","resolution": "value"},
   task_create: {"title": "text","notes": "text","folderId": "id","linkNodeId": "id","externalUrl": "path","dueAt": "value"},
   task_list: {"folderId": "id","states": "value","states[]": "value"},

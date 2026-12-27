@@ -68,16 +68,16 @@ describe('readTranscript and archive', () => {
     const file = join(root, 't.jsonl');
     const lines = Array.from({ length: 50 }, (_, i) => JSON.stringify({ type: 'user', message: { content: `line ${i}` } }));
     writeFileSync(file, `${lines.join('\n')}\n`);
-    expect(readTranscript(file).entries.length, 'whole file').toBe(50);
-    const cut = readTranscript(file, false, 300);
+    expect((await readTranscript(file)).entries.length, 'whole file').toBe(50);
+    const cut = (await readTranscript(file, false, 300));
     expect(cut.truncated, 'limit smaller than the file').toBe(true);
     expect(cut.entries.every((e) => e.role === 'user'), 'no half line at the start').toBe(true);
 
     const copy = join(root, 'out', 'copy.jsonl.gz');
     await archiveTranscript(file, copy);
-    expect(readTranscript(copy, true).entries.length, 'the copy reads like the original').toBe(50);
+    expect((await readTranscript(copy, true)).entries.length, 'the copy reads like the original').toBe(50);
     writeFileSync(join(root, 'plain.gz'), gzipSync('{"type":"user","message":{"content":"z"}}\n'));
-    expect(readTranscript(join(root, 'plain.gz'), true).entries, 'gzip').toEqual([{ role: 'user', text: 'z' }]);
+    expect((await readTranscript(join(root, 'plain.gz'), true)).entries, 'gzip').toEqual([{ role: 'user', text: 'z' }]);
   });
 
   it('removes the oldest copies first until the directory fits the limit', () => {

@@ -1,5 +1,8 @@
+import { useAgentPage } from './agents/useAgentPage';
+import { AgentPageControls } from './agents/AgentPageControls';
+import { plainText } from './review/plainText';
 import { useMemo, useState } from 'react';
-import { historyOf, type HistoryFilter } from '../../core/agents/view';
+import { AGENT_PAGE_SIZE, historyOf, type HistoryFilter } from '../../core/agents/view';
 import { api } from '../api';
 import { isSelected, selectAgent, setAgentsView, useAgentsView } from './agents/agentsStore';
 import { elapsedSeconds, formatCost, formatDuration, formatTokens, outcomeText, totalTokens } from './agents/format';
@@ -23,7 +26,7 @@ const RANGES = { all: 0, hour: 3_600_000, day: 86_400_000 } as const;
  * range, and the removal delay setting. A row opens its transcript below the list, read-only.
  */
 export function AgentHistoryPane({ instanceId, config }: PaneProps) {
-  const { agents, settings, now, reload } = useAgents();
+  const { settings, now, reload } = useAgents();
   const { selected, showFinished } = useAgentsView();
   const [state, setState] = useState<StateFilter>('all');
   const [origin, setOrigin] = useState<OriginFilter>('all');
@@ -31,16 +34,15 @@ export function AgentHistoryPane({ instanceId, config }: PaneProps) {
   const [text, setText] = useState('');
   const folderId = typeof config['folderId'] === 'string' ? config['folderId'] : undefined;
 
-  const rows = useMemo(() => {
-    const filter: HistoryFilter = {
-      ...(state === 'all' ? {} : { states: [state] }),
-      ...(origin === 'all' ? {} : { origin }),
-      ...(folderId === undefined ? {} : { folderIds: [folderId] }),
-      ...(range === 'all' ? {} : { endedSince: new Date(now - RANGES[range]).toISOString() }),
-      ...(text ? { text } : {}),
-    };
-    return historyOf(agents, filter);
-  }, [agents, state, origin, folderId, range, text, now]);
+  const filter: HistoryFilter = {
+    ...(state === 'all' ? {} : { states: [state] }),
+    ...(origin === 'all' ? {} : { origin }),
+    ...(folderId === undefined ? {} : { folderIds: [folderId] }),
+    ...(range === 'all' ? {} : { endedSince: new Date(Math.floor(now / 60_000) * 60_000 - RANGES[range]).toISOString() }),
+    ...(text ? { text } : {}),
+  };
+  const page = useAgentPage('agents_history', { ...filter }, selected);
+  const rows = useMemo(() => historyOf(page.agents, filter).slice(0, AGENT_PAGE_SIZE), [page.agents, state, origin, folderId, range, text, now]);
 
   const saveDelay = (key: 'removeDoneAfterSeconds' | 'removeFailedAfterSeconds', value: string): void => {
     const seconds = Number(value);
@@ -131,7 +133,7 @@ export function AgentHistoryPane({ instanceId, config }: PaneProps) {
               const status = row.state === 'failed' ? STATUS_ICONS.failed : STATUS_ICONS.done;
               return (
                 <TableRow key={`${row.sessionId}:${row.agentKey}`} data-testid="history-row" data-state={row.state} selected={chosen} tabIndex={0} onClick={open} onKeyDown={(event) => event.key === 'Enter' && open()}>
-                  <TableCell title={row.description ?? row.label}>{row.label}</TableCell>
+                  <TableCell title={plainText(row.description ?? row.label)}>{plainText(row.label)}</TableCell>
                   <TableCell>
                     <span className="history-state" data-state={row.state}>
                       <Icon icon={status.icon} size="sm" />
@@ -148,6 +150,7 @@ export function AgentHistoryPane({ instanceId, config }: PaneProps) {
           </TableBody>
         </Table>
       )}
+      <AgentPageControls value={page} />
       {selected ? (
         <div className="history-transcript">
           <TranscriptView sessionId={selected.sessionId} agentKey={selected.agentKey} />

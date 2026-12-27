@@ -30,6 +30,9 @@ import type { MenuEntry } from '../../ui/menuModel';
 import { Notice } from '../../ui/Notice';
 import { ageOf, isStructuredText, needsAnswer, payloadText, tomorrowMorning } from './format';
 import { usePaneVisible } from '../PaneVisibility';
+import { ApprovalDetails } from '../browser/ApprovalDetails';
+import { BrowserApprovalActions } from './BrowserApprovalActions';
+import { browserApprovalDetails } from './format';
 import { KindLabel } from './KindLabel';
 
 const SEEN_AFTER_MS = 1000;
@@ -74,7 +77,7 @@ export function ItemCard({ item, canPeek, peeking, onPeek, onLoading, summaryVer
   }, [item.id, item.state, item.updatedAt, item.occurrences, visible]);
 
   const status = automaticStatusOf(item);
-  const details = proposal === undefined ? item.details : undefined;
+  const details = proposal === undefined && item.details !== undefined ? plainText(item.details, { multiline: true }) : undefined;
   const structured = details !== undefined && isStructuredText(details);
   const long = details !== undefined && (details.length > COLLAPSED_CHARS || details.split('\n').length > 4);
   const raw = proposal === undefined && item.kind === 'approval' ? payloadText(item.payload) : undefined;
@@ -86,6 +89,7 @@ export function ItemCard({ item, canPeek, peeking, onPeek, onLoading, summaryVer
   ];
   const url = item.linkAnchor && 'url' in item.linkAnchor ? item.linkAnchor.url : undefined;
   const browserApprovalId = item.origin === 'browser:approval' ? (item.payload as { approvalId?: unknown } | undefined)?.approvalId : undefined;
+  const browserDetails = item.origin === 'browser:approval' ? browserApprovalDetails(item.payload) : undefined;
   const openSession = (): void => { if (item.linkNodeId !== undefined) void openSurface(item.linkNodeId); };
   // The card sits in the inbox pane, which can share a tab group with the surface host: the leaf is shown, not only focused.
   const openLeaf = openSession;
@@ -107,9 +111,9 @@ export function ItemCard({ item, canPeek, peeking, onPeek, onLoading, summaryVer
           {item.occurrences > 1 && <span className="inbox-muted"> repeated {item.occurrences} times</span>}
           {item.folderRemoved && <span className="inbox-muted"> its folder was removed</span>}
         </p>
-        <h2 data-testid="inbox-message">{proposal === undefined ? item.message : plainText(proposalCard.record?.preview.line ?? 'Proposal')}</h2>
+        <h2 data-testid="inbox-message">{proposal === undefined ? plainText(item.message) : plainText(proposalCard.record?.preview.line ?? 'Proposal')}</h2>
         <p className="inbox-card-meta">
-          {where !== '' && <span>{where}</span>}
+          {where !== '' && <span>{plainText(where)}</span>}
           <time dateTime={item.updatedAt}>{ageOf(item.updatedAt)}</time>
         </p>
       </header>
@@ -117,18 +121,19 @@ export function ItemCard({ item, canPeek, peeking, onPeek, onLoading, summaryVer
       {proposal === undefined && !launch && <dl className="inbox-card-context" data-testid="inbox-card-context">
         <dt>Folder</dt>
         <dd>
-          <strong data-testid="inbox-project-name">{context.project?.name ?? 'No project'}</strong>
-          {context.project?.summary !== undefined && <p data-testid="inbox-project-summary">{context.project.summary}</p>}
+          <strong data-testid="inbox-project-name">{plainText(context.project?.name ?? 'No project')}</strong>
+          {context.project?.summary !== undefined && <p data-testid="inbox-project-summary">{plainText(context.project.summary)}</p>}
           {context.project !== undefined && <ProjectSummaryEditor project={context.project} />}
         </dd>
         <dt>Session</dt>
         <dd>
-          <strong data-testid="inbox-session-name">{context.session?.name ?? 'No session'}</strong>
+          <strong data-testid="inbox-session-name">{plainText(context.session?.name ?? 'No session')}</strong>
         </dd>
       </dl>}
 
       <div className="inbox-card-body">
         {line !== undefined && <CardFacts line={line} />}
+        {browserDetails !== undefined && <ApprovalDetails value={browserDetails} />}
         {details !== undefined && (
           <>
             <pre className={`${structured ? 'inbox-raw ' : ''}${expanded || !long ? 'inbox-details' : 'inbox-details collapsed'}`} data-testid="inbox-details" data-expanded={expanded}>
@@ -144,7 +149,7 @@ export function ItemCard({ item, canPeek, peeking, onPeek, onLoading, summaryVer
         {raw !== undefined && (
           <Disclosure label={launch ? 'Details, text written by the agent' : 'Details'} className="inbox-raw-block" defaultOpen={details === undefined && !launch}>
             <pre className="inbox-raw" data-testid="inbox-raw">
-              {launch ? plainText(raw, { multiline: true }) : raw}
+              {plainText(raw, { multiline: true })}
             </pre>
           </Disclosure>
         )}
@@ -155,10 +160,10 @@ export function ItemCard({ item, canPeek, peeking, onPeek, onLoading, summaryVer
         )}
         {url !== undefined && (
           <p className="inbox-link-line">
-            <span className="inbox-label">Link</span> <code data-testid="inbox-url">{url}</code>
+            <span className="inbox-label">Link</span> <code data-testid="inbox-url">{plainText(url)}</code>
           </p>
         )}
-        {item.resolution !== undefined && <Hint>Done: {item.resolution}</Hint>}
+        {item.resolution !== undefined && <Hint>Done: {plainText(item.resolution)}</Hint>}
         {accessRequest && item.resolution === 'expired' && <Hint data-testid="inbox-access-expired">{EXPIRED_HINT}</Hint>}
         {item.snoozedUntil !== undefined && <Hint>Snoozed until {new Date(item.snoozedUntil).toLocaleString()}</Hint>}
       </div>
@@ -173,16 +178,7 @@ export function ItemCard({ item, canPeek, peeking, onPeek, onLoading, summaryVer
           </>
         ) : (
           <>
-            {typeof browserApprovalId === 'string' && (
-              <>
-                <Button onClick={() => act('browser_answer_approval', { id: browserApprovalId, answer: 'deny' })} data-testid="inbox-browser-deny">
-                  Deny
-                </Button>
-                <Button variant="primary" onClick={() => act('browser_answer_approval', { id: browserApprovalId, answer: 'once' })} data-testid="inbox-browser-allow-once">
-                  Allow once
-                </Button>
-              </>
-            )}
+            {typeof browserApprovalId === 'string' && <BrowserApprovalActions key={`browser:${browserApprovalId}`} id={browserApprovalId} />}
             <SwarmApprovalActions key={item.id} item={item} />
             <ReviewCardActions item={item} />
             <HookApprovalActions item={item} />

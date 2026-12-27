@@ -1,3 +1,4 @@
+import { cleanLine } from '../../inbox/text';
 import { dirname, join } from 'node:path';
 import { requestHash } from '../../inbox/itemText';
 import type { SessionId } from '../../session/types';
@@ -162,7 +163,7 @@ export class HookNormaliser {
     const agentId = str(body['agent_id']);
     if (tool !== undefined && AGENT_TOOLS.has(tool)) {
       const toolUseId = str(body['tool_use_id']);
-      if (toolUseId !== undefined) state.queued.push({ toolUseId, description: str(input?.['description']) ?? '' });
+      if (toolUseId !== undefined) state.queued.push({ toolUseId, description: cleanLine(str(input?.['description']) ?? '') });
       return [];
     }
     if (tool === 'SubagentHandback' && agentId !== undefined) {
@@ -184,7 +185,7 @@ export class HookNormaliser {
       if (agentId === undefined) return [];
       if (toolUseId !== undefined) state.toolUseIds.set(agentId, toolUseId);
       const description = str(response?.['description']) ?? str(asRecord(body['tool_input'])?.['description']);
-      return [{ kind: 'linked', ref: ref(sessionId, agentId), agentId, ...defined({ toolUseId, description }) }];
+      return [{ kind: 'linked', ref: ref(sessionId, agentId), agentId, ...defined({ toolUseId, description: description === undefined ? undefined : cleanLine(description) }) }];
     }
     return this.answerMatching(sessionId, state, body, at);
   }

@@ -89,12 +89,12 @@ export function summarise(views: readonly (Pick<AgentNodeView, 'state' | 'endedA
 }
 
 export interface HistoryFilter {
-  readonly states?: readonly AgentState[];
-  readonly origin?: 'session-started' | 'app-started';
-  readonly folderIds?: readonly string[];
+  readonly states?: readonly AgentState[] | undefined;
+  readonly origin?: 'session-started' | 'app-started' | undefined;
+  readonly folderIds?: readonly string[] | undefined;
   /** Only agents that ended at or after this time. */
-  readonly endedSince?: string;
-  readonly text?: string;
+  readonly endedSince?: string | undefined;
+  readonly text?: string | undefined;
 }
 
 /** Finished agents (done or failed) that match the filter, newest end first. */
@@ -122,3 +122,7 @@ export function withoutPaths<T extends { readonly transcriptPath?: string | unde
   const { transcriptPath: _path, ...rest } = record;
   return rest;
 }
+
+export interface TranscriptCursor { readonly end: number; readonly block?: number | undefined }
+export const AGENT_PAGE_SIZE = 100;
+export const TRANSCRIPT_PAGE_SIZE = 100;

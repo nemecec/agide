@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { openSurface } from '../openSurface';
 import {
   ACCESS_CARD_TITLE,
@@ -6,6 +6,7 @@ import {
   alwaysLabel,
   callHint,
   cardScopes,
+  accessDiffPreview,
   expectedOf,
   isReadOnlyWrite,
   openLabel,
@@ -27,7 +28,9 @@ import { TextArea } from '../../ui/Field';
 import { LineDiff } from '../../ui/LineDiff';
 import { Hint } from '../../ui/Hint';
 import { Notice } from '../../ui/Notice';
-import { plainText } from '../review/plainText';
+import { hasHiddenCharacters, plainText } from '../review/plainText';
+
+const MARK = { same: ' ', added: '+', removed: '-' } as const;
 
 interface Loaded {
   readonly record: AccessRequestRecord;
@@ -38,6 +41,22 @@ const STYLE = {
   body: { display: 'flex', flexDirection: 'column', gap: 'var(--agide-space-2)', flexBasis: '100%' },
   title: { margin: 0, fontSize: 'var(--agide-type-body-size)', lineHeight: 'var(--agide-type-body-line)' },
   detail: { margin: 0, fontSize: 'var(--agide-type-small-size)', lineHeight: 'var(--agide-type-small-line)', overflowWrap: 'anywhere' },
+  diff: {
+    margin: 0,
+    maxHeight: '24em',
+    overflow: 'auto',
+    padding: 'var(--agide-space-2)',
+    borderRadius: 'var(--agide-radius-md)',
+    background: 'var(--agide-surface-inset)',
+    fontFamily: 'var(--agide-font-mono)',
+    fontSize: 'var(--agide-type-mono-size)',
+    lineHeight: 'var(--agide-type-mono-line)',
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+  },
+  added: { display: 'block', background: 'var(--agide-success-bg)' },
+  removed: { display: 'block', background: 'var(--agide-danger-bg)' },
+  same: { display: 'block' },
   buttons: { display: 'flex', flexWrap: 'wrap', gap: 'var(--agide-space-2)', alignItems: 'center' },
   message: {
     display: 'flex',
@@ -115,6 +134,10 @@ function AccessCard({ requestId, sessionId, linkNodeId }: { readonly requestId: 
     });
   }, [load, loadSession, requestId, sessionId]);
 
+  const diff = loaded?.detail.diff;
+  const hidden = useMemo(() => diff !== undefined && (hasHiddenCharacters(diff.before, { multiline: true }) || hasHiddenCharacters(diff.after, { multiline: true })), [diff]);
+  const preview = useMemo(() => diff === undefined || loaded?.detail.preferences ? undefined : accessDiffPreview(diff.before, diff.after), [diff, loaded?.detail.preferences]);
+
   if (loaded === undefined) {
     return failure === undefined ? null : (
       <Notice tone="warning" data-testid="access-unreadable">
@@ -151,6 +174,16 @@ function AccessCard({ requestId, sessionId, linkNodeId }: { readonly requestId: 
     : detail.preferences.refusal === 'session_ended' ? 'The assistant that proposed this has ended. Ask the current assistant to propose this change again.'
     : detail.preferences.refusal === 'conflict' ? 'These changes conflict. Decide the changes one by one in the note.'
     : !detail.diff ? 'The preview cannot be read. Try again.' : undefined;
+  const lines = preview?.lines;
+  const download = (side: 'before' | 'after') => {
+    if (!diff) return;
+    const url = URL.createObjectURL(new Blob([diff[side]], { type: 'text/plain;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `access-${side}.txt`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
   return (
     <div style={STYLE.body} data-testid="access-request" data-action={record.action}>
       <p style={STYLE.title} data-testid="access-title">
@@ -205,8 +238,27 @@ function AccessCard({ requestId, sessionId, linkNodeId }: { readonly requestId: 
         </ul>
       )}
       {record.action === 'note.remove' && <Hint>{REMOVAL_COPY_HINT}</Hint>}
-      {detail.diff !== undefined && <LineDiff before={detail.diff.before} after={detail.diff.after} testId="access-diff" />}
+      {detail.preferences && detail.diff !== undefined && <LineDiff before={detail.diff.before} after={detail.diff.after} testId="access-diff" />}
       {preferencesHint && <Hint data-testid="access-preferences-refusal">{preferencesHint}</Hint>}
+      {!detail.preferences && lines !== undefined && (
+        <pre style={STYLE.diff} data-testid="access-diff" aria-label="Changes">
+          {lines.map((line, index) => (
+            <span key={index} style={STYLE[line.kind]} data-line={line.kind}>
+              {`${MARK[line.kind]} ${plainText(line.text, { multiline: true })}`}
+            </span>
+          ))}
+        </pre>
+      )}
+      {preview?.identical && <Hint>The texts are equal.</Hint>}
+      {preview !== undefined && (!preview.compared || preview.omittedChanged > 0 || preview.omittedEqual > 0 || preview.omittedCharacters > 0 || hidden) && (
+        <Notice tone="warning" data-testid="access-diff-omitted">
+          {!preview.compared ? 'Could not compare the texts within the comparison limit. Download both texts to compare them. ' : `Preview only: ${preview.omittedChanged} changed lines and ${preview.omittedEqual} equal lines omitted. ${preview.omittedCharacters} characters omitted from shown lines; excerpts end with … . `}
+          Approval applies to the whole change.
+          {hidden && <p>These texts contain hidden or direction characters. The preview shows them as escapes. Downloads contain the original characters.</p>}
+          <Button onClick={() => download('before')} data-testid="access-download-before">Download full current text</Button>
+          <Button onClick={() => download('after')} data-testid="access-download-after">Download full proposed text</Button>
+        </Notice>
+      )}
       {record.performed && !busy && <Hint data-testid="access-outcome-unknown">{OUTCOME_UNKNOWN_HINT}</Hint>}
       {isReadOnlyWrite(record) && <Hint data-testid="access-read-only">{READ_ONLY_WRITE_HINT}</Hint>}
       {detail.preferences?.refusal !== 'session_ended' && <Hint data-testid="access-call">{callHint(record)}</Hint>}

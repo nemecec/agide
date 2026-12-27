@@ -83,7 +83,7 @@ it('bounds archive input and compressed expansion', async () => {
   expect(existsSync(join(root, 'out.jsonl.gz'))).toBe(false);
   const compressed = join(root, 'large.jsonl.gz');
   writeFileSync(compressed, gzipSync(Buffer.alloc(256 * 1024 * 1024 + 1)));
-  expect(() => readTranscript(compressed, true)).toThrow();
+  await expect(readTranscript(compressed, true)).rejects.toThrow();
 });
 
 
@@ -99,7 +99,7 @@ it('retains the allowed descriptor between root validation and copy or view', as
   expect(copier).toBeDefined();
   renameSync(file, `${file}-held`);
   symlinkSync(other, file);
-  expect(readTranscript(viewer!).entries).toEqual([{ role: 'raw', text: 'intended' }]);
+  expect((await readTranscript(viewer!)).entries).toEqual([{ role: 'raw', text: 'intended' }]);
   const output = join(root, 'out.jsonl.gz');
   await archiveTranscript(copier!, output);
   expect(gunzipSync(readFileSync(output)).toString()).toBe('intended');
@@ -120,8 +120,8 @@ it('copies and views a long session through a linked Claude directory and finds 
   expect(source).toBeDefined();
   const output = join(root, 'main.jsonl.gz');
   await archiveTranscript(source!, output);
-  expect(readTranscript(output, true).entries.at(-1)).toEqual({ role: 'user', text: 'last message' });
-  expect(readTranscript(file).entries.at(-1)).toEqual({ role: 'user', text: 'last message' });
+  expect((await readTranscript(output, true)).entries.at(-1)).toEqual({ role: 'user', text: 'last message' });
+  expect((await readTranscript(file)).entries.at(-1)).toEqual({ role: 'user', text: 'last message' });
   expect(locateTranscript(alias, 'session-long')).toBe(file);
   expect(readSummaryInput(file, join(alias, 'projects')).text).toContain('last message');
 });
@@ -137,15 +137,15 @@ it('keeps archive identities separate on a volume that folds case', async () => 
     writeFileSync(source, key);
     await archiveTranscript(source, join(root, transcriptCopyName(key)));
   }));
-  for (const key of keys) expect(readTranscript(join(root, transcriptCopyName(key)), true).entries).toEqual([{ role: 'raw', text: key }]);
+  for (const key of keys) expect((await readTranscript(join(root, transcriptCopyName(key)), true)).entries).toEqual([{ role: 'raw', text: key }]);
 });
 
-it('finds and prunes a workflow archive with its original absent', () => {
+it('finds and prunes a workflow archive with its original absent', async () => {
   const root = temp();
   writeFileSync(join(root, 'wf:task:0.jsonl.gz'), gzipSync('saved text'));
   const opened = transcriptCopyNames('wf:task:0').map(name => openTranscript(join(root, name), [root], true)).find(Boolean);
   expect(opened).toBeDefined();
-  expect(readTranscript(opened!, true).entries).toEqual([{ role: 'raw', text: 'saved text' }]);
+  expect((await readTranscript(opened!, true)).entries).toEqual([{ role: 'raw', text: 'saved text' }]);
   expect(pruneArchive(root, 0)).toHaveLength(1);
   expect(existsSync(join(root, 'wf:task:0.jsonl.gz'))).toBe(false);
 });
@@ -165,7 +165,7 @@ it('copies and prunes below a data directory that the user reaches through a lin
   writeFileSync(source, 'text');
   const copy = join(data, 'transcripts', 's1', transcriptCopyName('a1'));
   await archiveTranscript(source, copy, data);
-  expect(readTranscript(openTranscript(copy, [join(data, 'transcripts')], true)!, true).entries, 'the copy').toEqual([{ role: 'raw', text: 'text' }]);
+  expect((await readTranscript(openTranscript(copy, [join(data, 'transcripts')], true)!, true)).entries, 'the copy').toEqual([{ role: 'raw', text: 'text' }]);
   expect(pruneArchive(join(data, 'transcripts'), 0), 'the removed copies').toEqual([copy]);
   const outside = temp();
   symlinkSync(outside, join(root, 'disk', 'data', 'linked'));
@@ -173,13 +173,13 @@ it('copies and prunes below a data directory that the user reaches through a lin
   expect(readdirSync(outside), 'nothing is written behind the link').toEqual([]);
 });
 
-it('opens a transcript in a project directory that can be entered and not listed', () => {
+it('opens a transcript in a project directory that can be entered and not listed', async () => {
   const root = temp();
   const project = join(root, 'projects', 'p');
   mkdirSync(project, { recursive: true });
   writeFileSync(join(project, 's.jsonl'), 'text');
   chmodSync(project, 0o311);
-  try { expect(readTranscript(openTranscript(join(project, 's.jsonl'), [join(root, 'projects')])!).entries).toEqual([{ role: 'raw', text: 'text' }]); }
+  try { expect((await readTranscript(openTranscript(join(project, 's.jsonl'), [join(root, 'projects')])!)).entries).toEqual([{ role: 'raw', text: 'text' }]); }
   finally { chmodSync(project, 0o700); }
 });
 
@@ -194,7 +194,7 @@ it('copies, finds and prunes the transcript of an id of any permitted length', a
   }
   for (const key of keys) {
     const opened = transcriptCopyNames(key).map((name) => openTranscript(join(archive, 's1', name), [archive], true)).find(Boolean);
-    expect(opened && readTranscript(opened, true).entries, `an id of ${key.length} characters`).toEqual([{ role: 'raw', text: key.length + ' characters' }]);
+    expect(opened && (await readTranscript(opened, true)).entries, `an id of ${key.length} characters`).toEqual([{ role: 'raw', text: key.length + ' characters' }]);
   }
   expect(pruneArchive(archive, 0), 'every copy is pruned').toHaveLength(keys.length);
 });
@@ -216,7 +216,7 @@ it('removes what a cut-off copy left and keeps the file of a copy that runs', as
   await archiveTranscript(source, copy);
   expect(removed.sort(), 'only the files of the cut-off copies').toEqual([left, join(archive, 's3', `tmp-${'cd'.repeat(12)}`)]);
   expect(existsSync(join(archive, 's3')), 'a directory that held nothing else').toBe(false);
-  expect(readTranscript(copy, true).entries, 'the copy that ran').toEqual([{ role: 'raw', text: 'text' }]);
+  expect((await readTranscript(copy, true)).entries, 'the copy that ran').toEqual([{ role: 'raw', text: 'text' }]);
   expect(readdirSync(join(archive, 's1')), 'a file of another name stays').toEqual(['notes']);
 });
 

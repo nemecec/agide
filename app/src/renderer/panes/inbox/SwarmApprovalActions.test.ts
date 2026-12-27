@@ -122,3 +122,11 @@ describe('the inbox card for a swarm approval', () => {
     expect(rendered.container.querySelector('[data-testid="inbox-answer-note"]'), 'no note saying the card cannot answer').toBeNull();
   });
 });
+
+it('shows direction controls visibly in the input and raw request', async () => {
+  await mount(item({ payload: { ...payload, agent: 'agent\u2067name', request: { ...payload.request, input: { command: 'read\u202Efile' } } } }));
+  expect(byId('swarm-approval-input')?.textContent).toContain('read\\u{202E}file');
+  expect(byId('swarm-approval-raw-text')?.textContent).toContain('read\\u{202E}file');
+  expect(byId('swarm-approval-meta')?.textContent).toContain('agent\\u{2067}name');
+  expect(rendered!.container.textContent).not.toMatch(/[\u202E\u2067]/u);
+});

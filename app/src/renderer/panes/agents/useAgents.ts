@@ -1,11 +1,12 @@
 import { useSyncExternalStore } from 'react';
 import type { AppEvent } from '../../../core/events/index';
-import type { AgentNodeView } from '../../../core/agents/view';
+import type { AgentNodeView, SessionAgentSummary } from '../../../core/agents/view';
 import type { UsageState } from '../../../core/usage/types';
 import { api } from '../../api';
 
 export interface AgentsData {
   readonly agents: readonly AgentNodeView[];
+  readonly summaries?: Readonly<Record<string, { readonly all: SessionAgentSummary; readonly native: SessionAgentSummary }>> | undefined;
   readonly waitingSessions: readonly string[];
   readonly settings: { readonly removeDoneAfterSeconds: number; readonly removeFailedAfterSeconds: number; readonly maxConcurrentAppStarted: number };
   /** Client time of the last load or clock tick. */
@@ -82,13 +83,11 @@ const agentsFeed = (): SharedFeed<AgentsData> =>
   new SharedFeed<AgentsData>(
     EMPTY,
     async () => {
-      const result = await api().invoke<{ agents: AgentNodeView[]; waitingSessions: string[]; settings: AgentsData['settings'] }>('agents_list', {});
-      return result.ok ? { agents: result.value.agents, waitingSessions: result.value.waitingSessions, settings: result.value.settings, now: Date.now() } : undefined;
+      const result = await api().invoke<{ agents: AgentNodeView[]; waitingSessions: string[]; settings: AgentsData['settings']; summaries?: AgentsData['summaries'] }>('agents_list', {});
+      return result.ok ? { agents: result.value.agents, summaries: result.value.summaries, waitingSessions: result.value.waitingSessions, settings: result.value.settings, now: Date.now() } : undefined;
     },
     (event) => event.type === 'agents.changed',
     5000,
-    // The clock moves elapsed times and the finished tally without a round trip.
-    (data) => ({ ...data, now: Date.now() }),
   );
 
 const usageFeed = (): SharedFeed<UsageState | undefined> =>

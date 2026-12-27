@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ItemRow } from '../../../core/inbox/viewTypes';
 import { SWARM_APPROVAL_ORIGIN, type SwarmApprovalPayload } from '../../../core/swarm/types';
+import { plainText } from '../review/plainText';
 import { Button } from '../../ui/Button';
 import { Disclosure } from '../../ui/Disclosure';
 import { Notice } from '../../ui/Notice';
@@ -57,23 +58,23 @@ function ApprovalBody({ payload, alwaysSupported }: { readonly payload: SwarmApp
   return (
     <div className="swarm-approval" data-testid="swarm-approval">
       <p className="swarm-approval-meta" data-testid="swarm-approval-meta">
-        {swarm === undefined ? '' : `Swarm ${swarm.goal}, `}Agent {payload.agent}, mode {payload.permissionMode}
+        {swarm === undefined ? '' : `Swarm ${plainText(swarm.goal)}, `}Agent {plainText(payload.agent)}, mode {plainText(payload.permissionMode)}
         {expiry === '' ? '' : `, ${expiry}`}
       </p>
       <p className="swarm-approval-tool">
-        Tool call <code>{payload.request.tool_name}</code>
+        Tool call <code>{plainText(payload.request.tool_name)}</code>
       </p>
       <pre className="inbox-raw" data-testid="swarm-approval-input">
-        {JSON.stringify(payload.request.input, null, 2)}
+        {plainText(JSON.stringify(payload.request.input, null, 2), { multiline: true })}
       </pre>
       <Disclosure label="Raw request" data-testid="swarm-approval-raw">
         <pre className="inbox-raw" data-testid="swarm-approval-raw-text">
-          {JSON.stringify(payload.request, null, 2)}
+          {plainText(JSON.stringify(payload.request, null, 2), { multiline: true })}
         </pre>
       </Disclosure>
       {error !== undefined && (
         <Notice tone="danger" data-testid="swarm-approval-error">
-          {error}
+          {plainText(error)}
         </Notice>
       )}
       <div className="swarm-approval-buttons">

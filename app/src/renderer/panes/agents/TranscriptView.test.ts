@@ -42,15 +42,33 @@ describe('transcript selection', () => {
     expect(rendered.container.textContent, 'agent activity refreshes the transcript').toContain('Working');
   });
 
-  it('keeps the newest transcript of an agent when an earlier read answers late', async () => {
-    let answer!: (value: unknown) => void;
-    const pending = new Promise((resolve) => { answer = resolve; });
-    const fake = installFakeApi({ agents_transcript: () => pending });
+  it('shows each answer of a slow read and reads again when the agent worked meanwhile', async () => {
+    const answers: ((value: unknown) => void)[] = [];
+    const fake = installFakeApi({ agents_transcript: () => new Promise((resolve) => { answers.push(resolve); }) });
     rendered = await render(createElement(TranscriptView, { sessionId: 's', agentKey: 'a' }));
-    fake.respond('agents_transcript', transcript('newest answer'));
-    await act(async () => fake.emit({ type: 'agents.changed' } as never));
-    await act(async () => answer(transcript('earlier answer')));
-    expect(rendered.container.textContent, 'the transcript that was asked for last').toContain('newest answer');
-    expect(rendered.container.textContent, 'the late answer').not.toContain('earlier answer');
+    for (const text of ['first answer', 'second answer']) {
+      await act(async () => fake.emit({ type: 'agents.changed' } as never));
+      await act(async () => fake.emit({ type: 'agents.changed' } as never));
+      await act(async () => answers.at(-1)!(transcript(text)));
+      expect(rendered.container.textContent, 'the transcript while the next read is under way').toContain(text);
+    }
+    expect(answers, 'one read at the start and one after each answer').toHaveLength(3);
   });
+});
+
+it('bounds drawn entries and escapes transcript text', async () => {
+  installFakeApi({ agents_transcript: { available: true, entries: Array.from({ length: 250 }, () => ({ role: 'assistant', text: 'read\u202Efile' })), truncated: false } });
+  rendered = await render(createElement(TranscriptView, { sessionId: 's', agentKey: 'a' }));
+  expect(rendered.container.querySelectorAll('pre')).toHaveLength(100);
+  expect(rendered.container.textContent).toContain('read\\u{202E}file');
+  expect(rendered.container.textContent).toContain('More entries');
+});
+it('reads the preceding page with its cursor and can return to the latest entries', async () => {
+  const fake = installFakeApi({ agents_transcript: (input: unknown) => (input as { before?: unknown }).before === undefined ? { ...transcript('latest'), truncated: true, previous: { end: 100, block: 20 } } : transcript('earlier') });
+  rendered = await render(createElement(TranscriptView, { sessionId: 's', agentKey: 'a' }));
+  await act(async () => [...rendered!.container.querySelectorAll('button')].find(button => button.textContent === 'Read earlier entries')!.click());
+  expect(fake.invoke).toHaveBeenCalledWith('agents_transcript', { sessionId: 's', agentKey: 'a', before: { end: 100, block: 20 } });
+  expect(rendered.container.textContent).toContain('earlier');
+  await act(async () => [...rendered!.container.querySelectorAll('button')].find(button => button.textContent === 'Latest entries')!.click());
+  expect(rendered.container.textContent).toContain('latest');
 });

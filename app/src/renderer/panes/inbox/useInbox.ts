@@ -18,7 +18,7 @@ export interface InboxListQuery {
 }
 
 /** The items of one query and the unread count, refreshed on every inbox event. */
-export function useInbox(query: InboxListQuery): { items: ItemRow[]; unread: number; loaded: boolean; settled: boolean; refresh: () => void } {
+export function useInbox(query: InboxListQuery, viewId = ''): { items: ItemRow[]; unread: number; loaded: boolean; settled: boolean; hasMore: boolean; showMore: () => void; refresh: () => void } {
   const [items, setItems] = useState<ItemRow[]>([]);
   const [unread, setUnread] = useState(0);
   const [loaded, setLoaded] = useState(false);
@@ -27,17 +27,28 @@ export function useInbox(query: InboxListQuery): { items: ItemRow[]; unread: num
   /** Number of the newest request; an older response is dropped, and so is any response after unmount. */
   const latest = useRef(0);
   const key = JSON.stringify(query);
+  const identity = JSON.stringify([viewId, key]);
+  const [window, setWindow] = useState({ identity, pages: 1 });
+  if (window.identity !== identity) setWindow({ identity, pages: 1 });
+  const pages = window.identity === identity ? window.pages : 1;
+  const [hasMore, setHasMore] = useState(false);
+  const showMore = (): void => setWindow({ identity, pages: pages + 1 });
 
   const load = useCallback(async () => {
     const mine = ++latest.current;
     const wanted = JSON.parse(key) as InboxListQuery;
-    const result = await api().invoke<{ items: ItemRow[]; unread: number }>('inbox_list', { ...wanted, states: wanted.states ?? [...ITEM_STATES], limit: 200 });
-    if (mine !== latest.current || !result.ok) return;
-    setItems(result.value.items);
-    setUnread(result.value.unread);
+    const results = await Promise.all(Array.from({ length: pages }, (_, page) =>
+      api().invoke<{ items: ItemRow[]; unread: number; hasMore?: boolean }>('inbox_list', {
+        ...wanted, states: wanted.states ?? [...ITEM_STATES], limit: 200, ...(page === 0 ? {} : { offset: page * 200 }),
+      })));
+    if (mine !== latest.current || results.some(result => !result.ok)) return;
+    const values = results.flatMap(result => result.ok ? [result.value] : []);
+    setItems([...new Map(values.flatMap(value => value.items).map(item => [item.id, item])).values()]);
+    setUnread(values[0]!.unread);
+    setHasMore(values.at(-1)?.hasMore === true);
     setLoaded(true);
-    setAnswered(key);
-  }, [key]);
+    setAnswered(identity);
+  }, [key, identity, pages]);
 
   const refresh = useCallback(() => {
     clearTimeout(timer.current);
@@ -49,17 +60,20 @@ export function useInbox(query: InboxListQuery): { items: ItemRow[]; unread: num
     const off = api().subscribe((event) => {
       // An ask event also changes the item: the ask service copies the delivery into the item's payload.
       if (event.type === 'inbox.item_changed' || event.type === 'inbox.ask_changed') refresh();
-      else if (event.type === 'inbox.unread_changed') setUnread(event.count);
+      else if (event.type === 'inbox.unread_changed') {
+        if (JSON.parse(key).folderId === undefined) setUnread(event.count);
+        else refresh();
+      }
     });
     return () => {
       latest.current += 1;
       clearTimeout(timer.current);
       off();
     };
-  }, [load, refresh]);
+  }, [load, refresh, key]);
 
   /** `settled` is true once the items are the answer to the current query, not to the one before it. */
-  return { items, unread, loaded, settled: answered === key, refresh };
+  return { items, unread, loaded, settled: answered === identity, hasMore, showMore, refresh };
 }
 
 /** The built-in views and the saved ones. The built-in views show at once; the saved ones follow the first answer. */

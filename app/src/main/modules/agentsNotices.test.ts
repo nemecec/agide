@@ -103,3 +103,37 @@ it('lists the agents with the folder of their session, looked up once per sessio
   expect(folderOf.mock.calls.map(([sessionId]) => sessionId).sort(), 'one lookup per session').toEqual([inFolder.id, atTop.id].sort());
   expect(read, 'the leaf is checked once for the top-level session').toHaveBeenCalledTimes(1);
 });
+
+it('bounds agent and history answers while keeping complete session totals', async () => {
+  const db = openStore(':memory:');
+  const dir = mkdtempSync(join(tmpdir(), 'agents-pages-'));
+  const tree = new SqliteTreeService(db);
+  const folder = tree.createFolder({ titleSource: 'user', title: 'Folder' });
+  const sessions = new FakeSessionService();
+  const session = await sessions.create({ folderId: folder.id, cwd: dir });
+  const commands = new CommandRegistry();
+  const runtime = init({ db, dataDir: dir, commands, events: createAppEventBus() } as never, {
+    tree, inbox: new InMemoryInboxService(tree), sessions, folderOf: () => folder.id,
+    profile: { settings: () => ({}) }, launch: { register: () => () => undefined },
+  } as never);
+  onTestFinished(async () => { await runtime.dispose?.(); db.close(); removeTrees(dir); });
+  for (let i = 0; i < 250; i++) runtime.service.store.apply({ kind: 'started', ref: { sessionId: session.id, agentKey: `a${i.toString().padStart(3, '0')}` }, at: '2026-11-17T10:00:00.000Z' });
+  const read = async (id: string, input: unknown = {}) => {
+    const result = await commands.invoke(id, input, { kind: 'ui' });
+    if (!result.ok) throw new Error(result.error.message);
+    return result.value as { agents: { agentKey: string }[]; total: number; next?: string; summaries: Record<string, { all: { running: number } }> };
+  };
+  const first = await read('agents_list');
+  expect(first.agents).toHaveLength(100);
+  expect(first.total).toBe(250);
+  expect(first.summaries[session.id]?.all.running).toBe(250);
+  const second = await read('agents_list', { sessionId: session.id, after: first.next });
+  expect(second.agents).toHaveLength(100);
+  expect(second.agents[0]?.agentKey).toBe('a100');
+  for (const record of runtime.service.store.scan()) runtime.service.store.apply({ kind: 'ended', ref: record.ref, at: '2026-11-17T10:01:00.000Z', outcome: 'completed', basis: 'reported' });
+  const history = await read('agents_history', { folderIds: [folder.id] });
+  expect(history.agents).toHaveLength(100);
+  expect(history.total).toBe(250);
+  expect((await read('agents_history', { folderIds: ['missing'] })).agents).toHaveLength(0);
+  expect((await read('agents_history', { after: history.next })).agents[0]?.agentKey).toBe('a149');
+});

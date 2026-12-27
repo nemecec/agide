@@ -93,6 +93,9 @@ export interface ItemQuery {
   readonly text?: string;
   readonly sessionId?: SessionId;
   readonly limit?: number;
+  readonly offset?: number;
+  /** Open approvals and input questions, or their complement. */
+  readonly needsAnswer?: boolean;
 }
 
 export type InboxErrorCode = 'not_found' | 'invalid' | 'invalid_transition';

@@ -1,7 +1,7 @@
 import type { ViewSort } from '../viewTypes';
 
-/** An open approval waits for an answer in its session; reading the item does not answer it. */
-export const needsAnswer = (item: { readonly kind: string; readonly state: string }): boolean => item.kind === 'approval' && (item.state === 'new' || item.state === 'seen');
+/** Open approvals and input questions wait for an answer; reading the item does not answer it. */
+export const needsAnswer = (item: { readonly kind: string; readonly state: string }): boolean => (item.kind === 'approval' || item.kind === 'input') && (item.state === 'new' || item.state === 'seen');
 
 const URGENCY_RANK: Record<string, number> = { low: 0, normal: 1, high: 2 };
 

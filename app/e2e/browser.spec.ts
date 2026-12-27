@@ -639,6 +639,24 @@ test('asks the user before an agent loads an origin outside loopback and carries
   const bar = page.getByTestId('approval-bar');
   await expect(bar, 'the question is drawn in the tab chrome').toBeVisible();
   await expect(bar, 'it names the origin').toContainText('http://acting.invalid');
+  const long = await bar.getByTestId('approval-agent-summary').evaluate((element) => {
+    const words = element.textContent;
+    element.textContent = 'x\n'.repeat(250);
+    const box = (part: { getBoundingClientRect(): { top: number; bottom: number } } | null | undefined) => part!.getBoundingClientRect();
+    const [bar, pane, origin] = [element.closest('[data-testid="approval-bar"]'), element.closest('[data-instance-id]'), element.closest('.approval-details')?.querySelector('code')];
+    const seen = { scrolls: element.scrollHeight > element.clientHeight, below: box(bar).bottom - box(pane).bottom, above: box(pane).top - box(origin).top };
+    const { style } = bar as unknown as { style: { maxHeight: string } };
+    style.maxHeight = '80px';
+    const short = { height: box(bar).bottom - box(bar).top, above: box(bar).top - box(origin).top };
+    style.maxHeight = '';
+    element.textContent = words;
+    return { ...seen, short };
+  });
+  expect(long.scrolls, 'a long text of the agent scrolls in its own box').toBe(true);
+  expect(long.below, 'the question ends inside the pane').toBeLessThanOrEqual(0);
+  expect(long.above, 'the origin stays in view').toBeLessThanOrEqual(0);
+  expect(long.short.height, 'the bar of a short pane').toBeLessThanOrEqual(80);
+  expect(long.short.above, 'the origin stays in view in a short pane').toBeLessThanOrEqual(0);
   await expect(page.getByTestId('browser-frame'), 'the page area carries the agent outline while the question is open').toHaveAttribute('data-agent-driven', 'true');
   await bar.getByRole('button', { name: 'Deny' }).click();
   const deniedResult = await denied;

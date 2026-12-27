@@ -1,0 +1,5 @@
+/* In a short pane the facts of the app start at the top and the rest scrolls. */
+.ui-banner.approval-bar { align-items: flex-start; overflow-y: auto; }
+.approval-details p { margin: 0; }
+.approval-agent-text { margin-top: var(--agide-space-2); padding: var(--agide-space-2); border: 1px solid currentColor; }
+.approval-agent-text pre { margin: 0; max-height: 6lh; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

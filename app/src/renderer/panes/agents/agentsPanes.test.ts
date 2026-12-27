@@ -45,6 +45,7 @@ afterEach(async () => {
 
 const answers = (agents: AgentNodeView[], usage: UsageState = usageState(), waiting: string[] = []) =>
   installFakeApi({
+    agents_history: { agents },
     agents_list: { agents, waitingSessions: waiting, settings: { removeDoneAfterSeconds: 10, removeFailedAfterSeconds: 300, maxConcurrentAppStarted: 4 } },
     usage_state: usage,
     ...swarmAnswers([]),
@@ -216,4 +217,39 @@ describe('agent history pane', () => {
     await flush();
     expect(mounted.container.querySelector('[data-testid=transcript-removed]')?.textContent, 'removed mark with the summary').toContain('transcript removed');
   });
+});
+
+it.each(['tree', 'history'])('pages and cleans the %s agent rows', async (surface) => {
+  const first = Array.from({ length: 100 }, (_, i) => agent({ agentKey: `a${i}`, label: `read\u202Efile ${i}`, state: 'done', endedAt: iso(-1000) }));
+  const fake = answers(first);
+  const command = surface === 'tree' ? 'agents_list' : 'agents_history';
+  fake.respond(command, (input: unknown) => ({ agents: (input as { after?: string }).after === undefined ? first : [agent({ agentKey: 'last', label: 'last\u2067agent', state: 'done', endedAt: iso(-1000) })], total: 101, ...((input as { after?: string }).after === undefined ? { next: 'next-page' } : {}), waitingSessions: [], settings: { removeDoneAfterSeconds: 10, removeFailedAfterSeconds: 300, maxConcurrentAppStarted: 4 } }));
+  mounted = await render(surface === 'tree' ? createElement(AgentRows, { sessionId: 's1', level: 1 }) : createElement(AgentHistoryPane, { instanceId: 'h', config: {}, inputs: {} }));
+  const selector = surface === 'tree' ? '[data-testid=agent-row]' : '[data-testid=history-row]';
+  expect(mounted.container.querySelectorAll(selector)).toHaveLength(100);
+  expect(mounted.container.textContent).toContain('read\\u{202E}file');
+  expect(mounted.container.textContent).toContain('1 agents outside this page');
+  await click([...mounted.container.querySelectorAll('button')].find(button => button.textContent === 'More agents')!);
+  expect(mounted.container.querySelectorAll(selector)).toHaveLength(1);
+  expect(mounted.container.textContent).toContain('last\\u{2067}agent');
+  expect(fake.invoke).toHaveBeenCalledWith(command, expect.objectContaining({ after: 'next-page' }));
+  await click(mounted.container.querySelector<HTMLElement>(selector)!);
+  expect(mounted.container.querySelectorAll(selector)).toHaveLength(1);
+  expect(mounted.container.textContent).toContain('Page 2');
+  expect(mounted.container.querySelector(selector)?.getAttribute('data-selected')).toBe('true');
+  await click([...mounted.container.querySelectorAll('button')].find(button => button.textContent === 'Previous agents')!);
+  expect(mounted.container.querySelectorAll(selector)).toHaveLength(100);
+  await act(async () => setAgentsView({ selected: undefined }));
+  await act(async () => setAgentsView({ selected: { sessionId: 's1', agentKey: 'last' } }));
+  expect(mounted.container.textContent).toContain('Page 2');
+  expect(mounted.container.querySelector(selector)?.getAttribute('data-selected')).toBe('true');
+  fake.invoke.mockClear();
+  if (surface === 'tree') await act(async () => setAgentsView({ showFinished: true }));
+  else await chooseOption(mounted.container.querySelector('[data-testid=history-state]')!, 'Done');
+  expect(mounted.container.textContent).toContain('Page 1');
+  expect(fake.invoke.mock.calls.filter(([id]) => id === command).every(([, input]) => (input as { after?: string }).after === undefined)).toBe(true);
+  await act(async () => setAgentsView({ selected: { sessionId: 's1', agentKey: 'excluded' } }));
+  expect(mounted.container.textContent).toContain('Page 1');
+  expect(mounted.container.querySelectorAll(selector)).toHaveLength(100);
+  expect(mounted.container.querySelector(`${selector}[data-selected=true]`)).toBeNull();
 });

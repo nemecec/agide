@@ -259,3 +259,21 @@ it('filters by session before the limit and preserves the agent folder scope', a
   expect((await rows(agentA, 'assistant')).items.map(item => item.id), 'agent can narrow inside its folder').toEqual([target.item.id]);
   expect((await rows(agentA, 'outside')).items, 'session cannot widen the folder').toEqual([]);
 });
+
+it('returns every unanswered item and pages other rows with matching scoped counts', async () => {
+  const post = (kind: 'approval' | 'input' | 'status', folderId = folderA) => inbox.post({ kind, folderId, source: 'app', origin: 'test', message: 'Item', textAuthor: 'app', urgency: kind === 'status' ? 'high' : 'normal' }).item;
+  const waiting = Array.from({ length: 205 }, (_, i) => post(i % 2 ? 'input' : 'approval'));
+  const others = Array.from({ length: 205 }, () => post('status'));
+  post('approval', folderB);
+  const page = async (offset = 0) => ok<{ items: ItemRow[]; waiting: number; hasMore: boolean; unread: number }>(await call('inbox_list', { folderId: folderA, limit: 200, offset }, ui));
+  const first = await page();
+  expect(first.items).toHaveLength(405);
+  expect(first.waiting).toBe(205);
+  expect(first.unread).toBe(inbox.unreadCount(folderA));
+  expect(first.hasMore).toBe(true);
+  const second = await page(200);
+  expect(second.items).toHaveLength(210);
+  expect(second.hasMore).toBe(false);
+  expect(second.items.filter(item => waiting.some(answer => answer.id === item.id))).toHaveLength(205);
+  expect(new Set([...first.items, ...second.items].map(item => item.id))).toEqual(new Set([...waiting, ...others].map(item => item.id)));
+});

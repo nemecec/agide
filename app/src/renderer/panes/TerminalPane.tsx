@@ -1,3 +1,4 @@
+import { terminalSize } from '../../core/session/TerminalOutputFilter';
 import type { PermissionOptions } from '../../core/permissions/options';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
@@ -6,6 +7,7 @@ import type { SessionInfo, SessionStatus } from '../../core/session/types';
 import type { NodeId } from '../../core/tree/types';
 import { api } from '../api';
 import { currentTerminalOptions, followTheme } from '../theme/terminalOptions';
+import { boundRepeats } from './boundRepeats';
 import './TerminalPane.css';
 import { currentOpening, KEEP_KEYBOARD, keyboardAtClick, keyboardAtOpening, keyboardForEvent, onNodeRevealed, openNode, takeKeyboard, type Keyboard } from './openNode';
 import { AccessGrantsChip } from './session/AccessGrantsChip';
@@ -54,6 +56,7 @@ function SessionTerminal({ sessionId, nodeId }: { sessionId: string; nodeId: Nod
       scrollback: 5000,
       allowProposedApi: false,
     });
+    boundRepeats(term);
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(element);
@@ -72,7 +75,11 @@ function SessionTerminal({ sessionId, nodeId }: { sessionId: string; nodeId: Nod
     };
     const refit = () => {
       if (element.clientWidth === 0 || element.clientHeight === 0) return;
-      fit.fit();
+      const size = fit.proposeDimensions();
+      if (size) {
+        const bounded = terminalSize(size.cols, size.rows);
+        term.resize(bounded.cols, bounded.rows);
+      }
     };
 
     const input = term.onData((data) => {

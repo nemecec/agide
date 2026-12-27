@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
 import { act, createElement, Fragment, useLayoutEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TreeNode } from '../../core/tree/types';
@@ -97,4 +98,23 @@ it('has no other-host hint before the only pane registers', async () => {
   }
   rendered = await render(createElement(Inspect));
   expect(hint, 'an unregistered host is not another pane').toBeUndefined();
+});
+
+it('keeps the host suffix at the visible end with its text in reading order', async () => {
+  const host = `accounts.${'long-label.'.repeat(12)}example.test`;
+  await mount(view({ url: `https://${host}/a/long/path` }));
+  const address = rendered!.container.querySelector('[data-testid="address-display"]')!;
+  const field = address.querySelector('.host')!;
+  expect(field.getAttribute('dir'), 'overflow starts at the left').toBe('rtl');
+  expect(field.querySelector('bdi')?.getAttribute('dir'), 'host letters keep their order').toBe('ltr');
+  expect(field.textContent, 'the full host remains available').toBe(host);
+  const style = document.createElement('style');
+  style.textContent = readFileSync('src/renderer/panes/browser/browser.css', 'utf8');
+  document.head.append(style);
+  try {
+    expect(getComputedStyle(field).textOverflow, 'host clipping is marked').toBe('ellipsis');
+    expect(getComputedStyle(field).overflow, 'host overflow stays in its field').toBe('hidden');
+    expect(getComputedStyle(address).display, 'host and path have separate space').toBe('flex');
+  } finally { style.remove(); }
+  expect(address.querySelector('.address-path')?.textContent, 'path has its own overflow').toBe('/a/long/path');
 });

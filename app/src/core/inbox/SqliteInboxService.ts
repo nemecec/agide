@@ -241,15 +241,20 @@ export class SqliteInboxService implements InboxService {
     if (query.minUrgency !== undefined) {
       where.push(`${URGENCY_SQL} >= ${{ low: 0, normal: 1, high: 2 }[query.minUrgency]}`);
     }
+    if (query.needsAnswer !== undefined) where.push(`(kind IN ('approval', 'input') AND state IN ('new', 'seen')) = ${query.needsAnswer ? 1 : 0}`);
     // The limit counts the readable items that match the text, so it stops the read here, not in the query.
     const sql = `SELECT * FROM inbox_items ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
       ORDER BY ${URGENCY_SQL} DESC, updated_at DESC, id ASC`;
     const limit = query.limit ?? Infinity;
     const items: InboxItem[] = [];
+    let skip = query.offset ?? 0;
     for (const row of this.db.prepare(sql).iterate(...args)) {
       if (items.length >= limit) break;
       const item = this.read(row as unknown as Row);
-      if (item !== undefined && matchesText(item, query.text)) items.push(item);
+      if (item !== undefined && matchesText(item, query.text)) {
+        if (skip > 0) skip -= 1;
+        else items.push(item);
+      }
     }
     return items;
   }
