@@ -21,7 +21,7 @@ it('preserves the signed-out classification', async () => {
 });
 it.each(['abort', 'timeout'])('waits for a gh that ignores TERM: %s', async mode => {
   const pidFile = join(root, mode);
-  const executable = program(`ignore-${mode}`, `trap '' TERM\necho $$ > '${pidFile}'\nwhile :; do :; done`);
+  const executable = program(`ignore-${mode}`, `trap '' TERM\necho $$ > '${pidFile}'\nfor remaining in 1 2 3 4 5 6; do /bin/sleep 10 >/dev/null 2>&1 & wait; done`);
   const controller = new AbortController(); const exec = ghExec(controller.signal);
   const work = new GhPullRequestReader({ executable, env: () => ({}), exec: (file, args, options) => exec(file, args, { ...options, timeoutMs: mode === 'timeout' ? 200 : 20_000 }) }).read(source).catch(error => error);
   // The shell creates the file before it writes the pid.

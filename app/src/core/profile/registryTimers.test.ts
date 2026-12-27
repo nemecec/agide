@@ -8,7 +8,7 @@ vi.mock('node:fs', async original => {
   const fs = await original<typeof import('node:fs')>();
   return { ...fs,
     watch: (_path: unknown, callback: () => void) => { fault.watched = callback; return { close() {}, on() {} }; },
-    writeFileSync: (...args: Parameters<typeof fs.writeFileSync>) => { if (fault.write) throw Error('full'); return fs.writeFileSync(...args); },
+    writeSync: (...args: Parameters<typeof fs.writeSync>) => { if (fault.write) throw Error('full'); return fs.writeSync(...args); },
     readdirSync: (...args: Parameters<typeof fs.readdirSync>) => { if (fault.list) throw Error('unreadable'); return fs.readdirSync(...args); },
   };
 });

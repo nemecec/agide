@@ -44,8 +44,12 @@ export function createDesktop(options: { readonly quiet: boolean }): Desktop & P
   const dialogs = quietDialogs?.desktop ?? createDialogMethods(electronDialogs, shell, appWindow);
   return {
     notify(notification) {
-      if (options.quiet || !Notification.isSupported()) {
+      if (options.quiet) {
         recorded.push(notification);
+        return;
+      }
+      if (!Notification.isSupported()) {
+        void dialog.showMessageBox({ type: 'error', message: notification.title, detail: notification.body, buttons: ['OK'] }).catch(console.error);
         return;
       }
       const shown = new Notification({ title: notification.title, body: notification.body, silent: false });

@@ -132,7 +132,7 @@ describe('registerIpc', () => {
     expect(await invoke(first, 'test_run', {}, 'extra')).toMatchObject({ ok: true });
   });
 
-  it('aborts and releases all requests for a destroyed sender before they settle', async () => {
+  it.each(['destroyed', 'render-process-gone'])('aborts and releases all requests for %s before they settle', async event => {
     const { commands } = setup();
     const signals: (AbortSignal | undefined)[] = [];
     const gate = Promise.withResolvers<void>();
@@ -143,13 +143,13 @@ describe('registerIpc', () => {
     const invoke = handlers.get(IPC.invoke)!;
     const pending = [invoke(first, 'test_hold', {}, 'a'), invoke(first, 'test_hold', {}, 'b'), invoke(other, 'test_hold', {}, 'a')];
     try {
-      first.sender.emit('destroyed');
+      first.sender.emit(event);
       expect(signals.map(signal => signal?.aborted)).toEqual([true, true, false]);
       expect(first.sender.listenerCount('destroyed')).toBe(0);
       // Reusing the fake sender exposes any request ids retained until the old commands settle.
       for (const id of ['a', 'b']) pending.push(invoke(first, 'test_hold', {}, id));
       expect(signals.map(signal => signal?.aborted)).toEqual([true, true, false, false, false]);
-      first.sender.emit('destroyed');
+      first.sender.emit(event);
       expect(signals.map(signal => signal?.aborted)).toEqual([true, true, false, true, true]);
     } finally { gate.resolve(); await Promise.all(pending); }
   });

@@ -27,10 +27,12 @@ export function registerIpc(commands: CommandRegistry, events: AppEventBus): () 
     const destroy = () => {
       requests.delete(sender);
       sender.removeListener('destroyed', destroy);
+      sender.removeListener('render-process-gone', destroy);
       for (const controller of active.values()) controller.abort();
       active.clear();
     };
     sender.once('destroyed', destroy);
+    sender.once('render-process-gone', destroy);
     const group = { active, destroy };
     requests.set(sender, group);
     return group;

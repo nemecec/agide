@@ -1,4 +1,5 @@
 import type { HookItemMapperDeps } from '../../core/inbox/HookItemMapper';
+import { expireProcessQuestions } from '../../core/inbox/expireProcessQuestions';
 import { statSync } from 'node:fs';
 import { approvalPort } from '../../core/hooks/approvals/approvalPort';
 import type { HeldApprovalBroker } from '../../core/hooks/approvals/HeldApprovalBroker';
@@ -71,6 +72,7 @@ export async function init(
 ): Promise<InboxModuleHandle> {
   const { tree, sessions, profile } = deps;
   const inbox = new SqliteInboxService(ctx.db, tree);
+  expireProcessQuestions(inbox);
   const tasks = new SqliteTaskStore(ctx.db, tree);
   const context = new ItemContext(ctx.db, tree, sessions);
   const views = new ViewTracker(inbox);

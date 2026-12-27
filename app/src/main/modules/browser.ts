@@ -1,4 +1,4 @@
-import { MAX_TREE_TITLE_LENGTH } from '../../core/tree/limits';
+import { followPageTitle as updatePageTitle } from '../browser/pageTitle';
 import { randomUUID } from 'node:crypto';
 import { constants, copyFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -259,7 +259,6 @@ export function init(
     const service = host === undefined ? 'web' : (serviceForHost(host) ?? 'web');
     const surfaceId = randomUUID();
     const leaf = tree.createLeaf({ title: host ?? 'New tab', titleSource: 'external', parentId: input.folderId, surfaceType: SURFACE_BROWSER_TAB, surfaceId });
-    appTitles.set(leaf.id, host ?? 'New tab');
     const record = catalog.add({ leafId: leaf.id, surfaceId, service, url, title: host ?? 'New tab', observe: 'on-demand', createdBy: input.createdBy, ...{} });
     observation.register(surfaceId, service);
     input.onCreated?.(leaf.id);
@@ -373,26 +372,7 @@ export function init(
     }
   };
 
-  const hostOf = (url: string): string | undefined => {
-    try {
-      return new URL(url).hostname;
-    } catch {
-      return undefined;
-    }
-  };
-
-  // A leaf keeps the title the app gave it (the host, then the page title) until the user renames it.
-  const appTitles = new Map<string, string>();
-  const followPageTitle = (leafId: string, pageTitle: string): void => {
-    const title = pageTitle.trim().slice(0, MAX_TREE_TITLE_LENGTH);
-    const node = tree.get(leafId);
-    if (title === '' || node === undefined || node.title === title) return;
-    const record = catalog.get(leafId);
-    const known = appTitles.get(leafId) ?? (record === undefined ? undefined : hostOf(record.state.url));
-    if (node.title !== known && node.title !== 'New tab') return;
-    // The tree trims the cut title, and the database replaces half of a character pair.
-    appTitles.set(leafId, tree.rename(leafId, title, 'external').title);
-  };
+  const followPageTitle = (leafId: string, pageTitle: string, previousTitle: string): void => updatePageTitle(tree, leafId, pageTitle, previousTitle);
 
   const enforceBlocked = (record: TabRecord, url: string): void => {
     if (blocked === undefined || matchesBlocked(url, blocked)) runtime.detach(record.leafId);
@@ -404,16 +384,16 @@ export function init(
     if (!record) return;
     switch (event.type) {
       case 'navigated': {
+        followPageTitle(event.leafId, event.title, record.state.title);
         catalog.update(event.leafId, { url: originOf(event.url) === undefined && event.url !== 'about:blank' ? record.state.url : event.url, title: event.title || record.state.title, ...(event.history ? { history: event.history } : {}) });
-        followPageTitle(event.leafId, event.title);
         enforceBlocked(record, event.url);
         tools.recheckCalls();
         noteChange(event.leafId, 'navigated');
         break;
       }
       case 'title':
+        followPageTitle(event.leafId, event.title, record.state.title);
         catalog.update(event.leafId, { title: event.title });
-        followPageTitle(event.leafId, event.title);
         noteChange(event.leafId, 'title changed');
         break;
       case 'crashed':

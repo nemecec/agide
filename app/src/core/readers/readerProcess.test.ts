@@ -28,13 +28,13 @@ function cli(name: string, script: string): void {
 const read = (timeoutMs: number, signal?: AbortSignal) => runReader({ model: 'haiku', prompt: 'data', env: { HOME: root, CLAUDE_CONFIG_DIR: root }, timeoutMs, tempRoot: root, ...(signal === undefined ? {} : { signal }) });
 
 it('reads the envelope that the CLI writes when it is told to stop, with its cost', async () => {
-  cli('stopped', `trap 'printf "%s" '"'"'${overBudget}'"'"'; exit 0' TERM\nwhile :; do :; done`);
+  cli('stopped', `trap 'printf "%s" '"'"'${overBudget}'"'"'; exit 0' TERM\nfor remaining in 1 2 3 4 5 6; do /bin/sleep 10 >/dev/null 2>&1 & wait; done`);
   expect(await read(500), 'the time limit loses neither the reason nor the cost').toEqual({ code: 'budget', costUsd: 0.12 });
 });
 
 it('reads the envelope of a CLI that is cancelled, for its cost', async () => {
   const ready = join(root, 'ready');
-  cli('cancelled', `trap 'printf "%s" '"'"'${overBudget}'"'"'; exit 0' TERM\n: > '${ready}'\nwhile :; do :; done`);
+  cli('cancelled', `trap 'printf "%s" '"'"'${overBudget}'"'"'; exit 0' TERM\n: > '${ready}'\nfor remaining in 1 2 3 4 5 6; do /bin/sleep 10 >/dev/null 2>&1 & wait; done`);
   const controller = new AbortController();
   const reading = read(20_000, controller.signal);
   await vi.waitFor(() => expect(existsSync(ready), 'the CLI runs').toBe(true), { timeout: 10_000 });

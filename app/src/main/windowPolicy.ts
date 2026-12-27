@@ -1,3 +1,6 @@
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
 export interface FrameOrigins {
   /** `file:` URL of the directory that holds the built renderer. */
   readonly rendererDirUrl: string;
@@ -15,6 +18,16 @@ export function isAppFrameUrl(url: string, origins: FrameOrigins): boolean {
     return false;
   }
 }
+
+/** The dev server of `pnpm dev`. A packaged app ignores it, so the privileged preload loads only the app's own page. */
+export function devServerUrl(app: { readonly isPackaged: boolean }): string | undefined {
+  return app.isPackaged ? undefined : process.env['ELECTRON_RENDERER_URL'];
+}
+
+const RENDERER_DIR_URL = pathToFileURL(join(import.meta.dirname, '../renderer')).href;
+
+/** True for a frame URL of the app that runs. */
+export const isPageOf = (app: { readonly isPackaged: boolean }, url: string): boolean => isAppFrameUrl(url, { rendererDirUrl: RENDERER_DIR_URL, devServerUrl: devServerUrl(app) });
 
 /**
  * The window that shows the app's own page. The windows of a web page's sign-in and of extensions are in the same list, in an

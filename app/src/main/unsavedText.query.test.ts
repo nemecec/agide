@@ -22,13 +22,14 @@ it('escapes each draft name onto one line', async () => {
   window.emit('close', { preventDefault: vi.fn() }); await settle();
   expect(electron.confirm.mock.calls[0]![1].detail).toBe('Question\\u{000A}Leave\\u{202E}\nNote');
 });
-it('closes a page that crashes during its query', async () => {
+it.each(['stays gone', 'loads again'])('closes without a question when the page crashes during its query and %s', async (then) => {
   vi.useFakeTimers();
   const window = windowOf(() => new Promise(() => {}));
   protectUnsavedText(window as never, false);
   window.emit('close', { preventDefault: vi.fn() }); await settle();
   window.webContents.emit('render-process-gone');
+  if (then === 'loads again') window.webContents.emit('did-finish-load');
   await vi.advanceTimersByTimeAsync(1500);
-  expect(electron.confirm).not.toHaveBeenCalled();
-  expect(window.close).toHaveBeenCalled();
+  expect(electron.confirm, 'no text is left to ask about').not.toHaveBeenCalled();
+  expect(window.close, 'the window closes').toHaveBeenCalled();
 });

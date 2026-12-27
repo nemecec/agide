@@ -153,3 +153,11 @@ describe('folder-trust automation', () => {
     expect(timers.size).toBe(0);
   });
 });
+
+it('clears a live trust question when its session closes', () => {
+  const { automation, states } = setup();
+  automation.watch('s', { answer: false });
+  automation.output('s', frame);
+  automation.ended('s');
+  expect(states, 'the close reaches the existing state callback').toEqual(['user_input', 'none']);
+});

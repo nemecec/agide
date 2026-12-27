@@ -1,4 +1,5 @@
 import type { WindowCapturer } from '../core/layout/index';
+import { findAppWindow, isPageOf } from './windowPolicy';
 
 /**
  * What the browser module adds to a window capture: a script that draws the views as stills and one that removes
@@ -69,10 +70,10 @@ const sameInstances = (a: readonly string[], b: readonly string[]): boolean => a
  * mask would hide, and the result names the mask that was applied.
  */
 export const captureAppWindow: WindowCapturer = async ({ masked, inScope }) => {
-  const electron = (await import('electron')) as { BrowserWindow?: typeof import('electron').BrowserWindow };
-  if (electron.BrowserWindow === undefined) throw new Error('no app window to capture; the app runs without Electron here');
-  const { appWindow } = await import('./window');
-  const window = appWindow();
+  const electron = (await import('electron')) as Partial<Pick<typeof import('electron'), 'app' | 'BrowserWindow'>>;
+  const { app, BrowserWindow } = electron;
+  if (app === undefined || BrowserWindow === undefined) throw new Error('no app window to capture; the app runs without Electron here');
+  const window = findAppWindow(BrowserWindow.getAllWindows(), (url) => isPageOf(app, url));
   if (window === undefined) throw new Error('no app window to capture');
   const { webContents } = window;
   const maskedLeaves = async (ids: readonly string[]): Promise<Set<string>> =>

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync, type Stats } from 'node:fs';
+import { chmodSync, closeSync, constants, copyFileSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync, type Stats } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
 export type FsKind = 'file' | 'directory' | 'symlink' | 'other';
@@ -83,23 +83,27 @@ export const nodeCopyFs: CopyFs = {
     chmodSync(path, 0o700);
   },
   writeNew(path, data, mode) {
-    let fd: number;
+    const tmp = join(dirname(path), `copy-${randomBytes(12).toString('hex')}.tmp`);
+    const fd = openSync(tmp, 'wx', mode);
     try {
-      fd = openSync(path, 'wx', mode);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
-      throw error;
-    }
-    try {
-      writeAll(fd, data);
-    } catch (error) {
-      unlinkSync(path);
-      throw error;
-    } finally {
-      closeSync(fd);
-    }
-    chmodSync(path, mode);
-    return true;
+      try {
+        writeAll(fd, data);
+      } finally { closeSync(fd); }
+      chmodSync(tmp, mode);
+      // link is the atomic no-replace publication available in Node on supported platforms.
+      try {
+        try { linkSync(tmp, path); }
+        catch (error) {
+          if (!['EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'ENOSYS', 'EXDEV'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+          copyFileSync(tmp, path, constants.COPYFILE_EXCL);
+        }
+      }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+        throw error;
+      }
+      return true;
+    } finally { unlinkSync(tmp); }
   },
   writeReplace(path, data, mode) {
     const tmp = join(dirname(path), `${basename(path)}.${randomBytes(6).toString('hex')}.tmp`);

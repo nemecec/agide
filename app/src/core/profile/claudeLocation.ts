@@ -4,7 +4,8 @@ import type { ClaudeConfigDirOf, ReadClaudeLocation } from '../import/types';
 import { MAX_FILE_BYTES } from './FileProfileStore';
 import { readOwnRegularFile } from './fsio';
 import { profilePaths } from './paths';
-import { profileIdSchema, profileSettingsSchema } from './schemas';
+import { parseSettings, recoverSettings } from './recoverSettings';
+import { defaultSettings, profileIdSchema } from './schemas';
 
 export const readClaudeLocation: ReadClaudeLocation = (root, id) => {
   if (!profileIdSchema.safeParse(id).success) return { ok: false, reason: 'invalid' };
@@ -12,7 +13,7 @@ export const readClaudeLocation: ReadClaudeLocation = (root, id) => {
   if (text === undefined) return { ok: false, reason: 'unreadable' };
   if (text === null) return { ok: false, reason: 'invalid' };
   try {
-    const { claudeConfig, isolation } = profileSettingsSchema.parse(JSON.parse(text));
+    const { claudeConfig, isolation } = recoverSettings(parseSettings(text), defaultSettings({ isDefaultProfile: false, claudeConfigDir: profilePaths(root, id).claude }), () => undefined);
     return { ok: true, claudeConfig, provider: isolation.provider };
   } catch {
     return { ok: false, reason: 'invalid' };

@@ -130,7 +130,7 @@ describe('a disposal that hangs after a failed start', () => {
   it('does not keep the app from ending', async () => {
     const failure = new Error('no window');
     const said: unknown[] = [];
-    void startOrExit({ start: () => Promise.reject(failure), dispose: hangs, report: (error) => said.push(error), exit: (code) => said.push(code) });
+    void startOrExit({ start: () => Promise.reject(failure), dispose: hangs, failed: (error) => said.push(error), report: (error) => said.push(error), exit: (code) => said.push(code) });
     await vi.advanceTimersByTimeAsync(FAILED_START_DISPOSAL_MS - 1);
     expect(said, 'the reason is there at once').toEqual([failure]);
     await vi.advanceTimersByTimeAsync(1);
@@ -147,7 +147,7 @@ describe('the start of the app', () => {
       await disposal;
       log.push('disposed');
     };
-    return { log, run: () => startOrExit({ start, dispose, report: (error) => log.push(error), exit: (code) => log.push(`exit ${code}`) }) };
+    return { log, run: () => startOrExit({ start, dispose, failed: (error) => log.push(['failed', error]), report: (error) => log.push(error), exit: (code) => log.push(`exit ${code}`) }) };
   };
 
   it('leaves an app alone that has started', async () => {
@@ -160,13 +160,13 @@ describe('the start of the app', () => {
     const failure = new Error('no window');
     const { log, run } = app(() => Promise.reject(failure));
     await run();
-    expect(log, 'the reason comes first and the exit last').toEqual([failure, 'dispose', 'disposed', 'exit 1']);
+    expect(log, 'the reason comes first and the exit last').toEqual([['failed', failure], 'dispose', 'disposed', 'exit 1']);
   });
 
   it('exits when the disposal fails too, and gives each of its failures', async () => {
     const [failure, one, other] = [new Error('no window'), new Error('one'), new Error('other')];
     const { log, run } = app(() => Promise.reject(failure), Promise.reject(new AggregateError([one, other])));
     await run();
-    expect(log, 'every failure').toEqual([failure, 'dispose', one, other, 'exit 1']);
+    expect(log, 'every failure').toEqual([['failed', failure], 'dispose', one, other, 'exit 1']);
   });
 });

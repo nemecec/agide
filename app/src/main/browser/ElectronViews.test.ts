@@ -1987,3 +1987,29 @@ it('releases browser suspension when the app frame navigates', async () => {
   main.webContents.emit('did-start-navigation', {}, 'app://window', false, true);
   expect(views[0]!.visible, 'the replacement app frame can show its browser view').toBe(true);
 });
+
+it('parks the old page placements before resuming after a crash', async () => {
+  electronViews.ensure('a', state());
+  electronViews.place('a', { x: 1, y: 2, width: 30, height: 40 }, true);
+  await electronViews.suspend();
+  electronViews.clearPlacements();
+  electronViews.resume();
+  expect(main.children.has(views[0]!), 'old page has no visible slot').toBe(false);
+  electronViews.place('a', { x: 1, y: 2, width: 30, height: 40 }, true);
+  expect(views[0]!.visible, 'new page places a visible tab').toBe(true);
+});
+
+it('discards a suspension capture that finishes after page recovery', async () => {
+  electronViews.ensure('a', state());
+  const bounds = { x: 1, y: 2, width: 30, height: 40 };
+  electronViews.place('a', bounds, true);
+  let finish = (): void => {};
+  const capture = vi.spyOn(electronViews, 'visibleViews').mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve([{ leafId: 'a', bounds }]); }));
+  try {
+    const pending = electronViews.suspend();
+    electronViews.clearPlacements(); electronViews.resume();
+    electronViews.place('a', bounds, true);
+    finish(); await pending;
+    expect(views[0]!.visible, 'old capture cannot hide the recovered page').toBe(true);
+  } finally { capture.mockRestore(); }
+});

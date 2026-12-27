@@ -72,15 +72,6 @@ export const profileSettingsSchema = z
   })
   .strict();
 
-export function profileSettingsReadSchema(onInvalidSessionRefs: () => void) {
-  return profileSettingsSchema.extend({
-    sessionrefs: profileSettingsSchema.shape.sessionrefs.catch(() => {
-      onInvalidSessionRefs();
-      return undefined;
-    }),
-  });
-}
-
 /** Readers apply this to every registry file; the file name must also equal `profileId`. */
 export const registryEntrySchema = z
   .object({

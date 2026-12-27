@@ -8,10 +8,15 @@ export function protectUnsavedText(window: BrowserWindow, quiet: boolean): void 
   let terminating = false;
   let terminationTimer: ReturnType<typeof setTimeout> | undefined;
   let reloading = false;
+  let endQuery = (): void => undefined;
   const request = createLeaveGuard(
-    async () => quiet || crashed || window.isDestroyed() ? [] : window.webContents.executeJavaScript('Promise.race([Promise.allSettled([Promise.resolve().then(() => window.__agideFlushLayout?.()), Promise.resolve().then(() => window.__agideFlushText?.())]), new Promise(resolve => setTimeout(resolve, 1200))]).then(() => window.__agideUnsavedTexts?.() ?? [])') as Promise<string[]>,
+    async () => quiet || crashed || window.isDestroyed() ? [] : Promise.race([
+      window.webContents.executeJavaScript('Promise.race([Promise.allSettled([Promise.resolve().then(() => window.__agideFlushLayout?.()), Promise.resolve().then(() => window.__agideFlushText?.())]), new Promise(resolve => setTimeout(resolve, 1200))]).then(() => window.__agideUnsavedTexts?.() ?? [])') as Promise<string[]>,
+      // The text of a page that crashed is lost, and the page that loads in its place has none.
+      new Promise<string[]>((resolve) => { endQuery = () => resolve([]); }),
+    ]),
     async (texts) => {
-      if (crashed || window.isDestroyed()) return true;
+      if (window.isDestroyed()) return true;
       const result = await dialog.showMessageBox(window, {
         type: 'warning', buttons: ['Keep editing', 'Leave without saving'], defaultId: 0, cancelId: 0,
         message: 'Leave without saving your text?',
@@ -31,7 +36,7 @@ export function protectUnsavedText(window: BrowserWindow, quiet: boolean): void 
       else { leaving = true; if (action === 'quit') app.quit(); else window.close(); }
     },
   );
-  window.webContents.on('render-process-gone', () => { crashed = true; });
+  window.webContents.on('render-process-gone', () => { crashed = true; endQuery(); });
   window.webContents.on('did-finish-load', () => { reloading = false; crashed = false; });
   window.webContents.on('will-prevent-unload', event => {
     if (leaving || reloading || quiet) event.preventDefault();

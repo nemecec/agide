@@ -152,6 +152,7 @@ export class ElectronViews implements BrowserViews {
   private readonly prepared = new Map<ServiceId, Preparation>();
   /** True between `suspend` and `resume`: a view placed meanwhile stays hidden until `resume`. */
   private allSuspended = false;
+  private suspension = 0;
   /** The tab that `focus` named, and until when it gets the keyboard. A view loses the keyboard when it moves to another window. */
   private keyboardFor: { readonly leafId: string; readonly until: number } | undefined;
   private watchedWindow: BrowserWindow | undefined;
@@ -761,10 +762,12 @@ export class ElectronViews implements BrowserViews {
   }
 
   async suspend(): Promise<ViewStill[]> {
+    const suspension = ++this.suspension;
     this.allSuspended = true;
     // A dialog or a menu that hides the views has the keyboard.
     this.keyboardFor = undefined;
     const stills = await this.visibleViews(true);
+    if (suspension !== this.suspension) return [];
     for (const still of stills) {
       const entry = this.entries.get(still.leafId);
       if (!entry) continue;
@@ -774,7 +777,13 @@ export class ElectronViews implements BrowserViews {
     return stills;
   }
 
+  clearPlacements(): void {
+    this.keyboardFor = undefined;
+    for (const entry of this.entries.values()) this.park(entry);
+  }
+
   resume(): void {
+    this.suspension++;
     this.allSuspended = false;
     for (const entry of this.entries.values()) {
       if (!entry.suspended) continue;

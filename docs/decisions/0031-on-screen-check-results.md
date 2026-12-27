@@ -128,7 +128,7 @@ The fix step changed renderer components and styles, the agent tally in `src/cor
 | R-25 | Failed history rows red, a Started column, "<$0.0001" | verification only: `07-agents-history-pane` |
 | R-26 | Terminal follows the colour scheme while open; selected inbox filter filled | cross-review: `12-appearance-dark-session` (dark terminal, hollow cursor), `12-appearance-dark-inbox` (filled Open segment); the fix and verification steps opened light captures only |
 | R-27 | Segmented Open/Done control; the empty state reads "No unread items" in the header and "No open items" in the list | fix, verification; cross-review: `11-empty-inbox` |
-| R-28 | The leaf follows the page title until the user renames it | fix, verification: leaf reads "Sample page", the fixture's title in that run |
+| R-28 | The leaf follows the page title across restarts through its stored title source until the user renames it | fix, verification: leaf reads "Sample page", the fixture's title in that run |
 | R-29 | Tooltip on the repository field; detected kind as a chip | cross-review: `04-new-task-dialog-pull-request` shows the chip; the path is still cut at the start and a tooltip does not show in a still. No new unit test; the existing one checks the kind text. |
 | R-30 | Styled Layout select, "(empty)" under empty folders, fixed arrow column | fix, verification |
 

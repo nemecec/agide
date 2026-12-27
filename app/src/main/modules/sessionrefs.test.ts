@@ -127,7 +127,9 @@ it.each([
     writeFileSync(path, JSON.stringify({ ...base, sessionrefs: false }));
     const reopened = new FileProfileStore({ root, ownerId: 'work' });
     expect(reopened.readSettings('work')).toEqual(base);
-    expect(warn.mock.calls).toEqual([['Ignoring invalid session reference settings.']]);
+    expect(warn.mock.calls.length, 'each distinct invalid value has a notice').toBe(2);
+    expect(warn.mock.calls[0]?.[0], 'the notice names the file and key').toContain(`${path}: sessionrefs.jiraProjectKeys:`);
+    expect(warn.mock.calls[1]?.[0], 'the reopened store explains the invalid object').toContain(`${path}: sessionrefs:`);
   } finally { warn.mockRestore(); }
 });
 
@@ -153,7 +155,7 @@ it('normalizes project keys and rejects an invalid or oversized write atomically
 it('rejects a settings write larger than the file reader accepts', () => {
   const { store, base } = diskSettings();
   const isolation = { provider: 'local' as const, options: { text: 'a'.repeat(65536) } };
-  expect(() => store.updateSettings('work', { isolation, sessionrefs: { jiraProjectKeys: ['APP'] } })).toThrow(ProfileError);
+  expect(() => store.updateSettings('work', { isolation, sessionrefs: { jiraProjectKeys: ['APP'] } })).toThrow(new ProfileError('invalid', 'Profile settings are too large.'));
   expect(store.readSettings('work')).toEqual(base);
 });
 

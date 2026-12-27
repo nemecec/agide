@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { rollback } from './rollback';
 
 export type Database = DatabaseSync;
 
@@ -10,7 +11,7 @@ export function transaction<T>(db: Database, work: () => T, mode: 'deferred' | '
     db.exec('COMMIT');
     return result;
   } catch (error) {
-    if (db.isTransaction) db.exec('ROLLBACK');
+    rollback(db);
     throw error;
   }
 }

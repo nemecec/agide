@@ -39,3 +39,12 @@ it.each([
   tab.tree.rename(tab.leafId, 'Mine', 'user');
   expect(tab.title('Another page'), 'the title of the user stays').toBe('Mine');
 });
+
+it('follows a stored app title using the catalog value before the title event', async () => {
+  const tab = await openedTab();
+  tab.tree.rename(tab.leafId, 'example.com', 'app');
+  expect(tab.title('Next page'), 'legacy app title follows the saved catalog title').toBe('Next page');
+  expect(tab.tree.get(tab.leafId)?.titleSource, 'page title has external source').toBe('external');
+  tab.tree.rename(tab.leafId, 'Next page', 'user');
+  expect(tab.title('Later page'), 'explicit user confirmation stays even with equal text').toBe('Next page');
+});

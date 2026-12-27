@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { appendFileSync, closeSync, constants, fstatSync, mkdirSync, mkdtempSync, openSync, readSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -34,8 +33,7 @@ describe('readClaudeLocation', () => {
   it.each(['directory', 'cli-default', 'custom'])('returns only the %s config and provider', (mode) => {
     const path = mode === 'custom' ? join(root, 'custom') : profilePaths(root, id).claude;
     const claudeConfig = mode === 'cli-default' ? { mode } : { mode: 'directory', path };
-    const token = createHash('sha256').update(root).digest('hex');
-    write(JSON.stringify({ ...settings(), claudeConfig, isolation: { provider: 'srt', options: { token } } }));
+    write(JSON.stringify({ ...settings(), claudeConfig, isolation: { provider: 'srt', options: {} } }));
     expect(readClaudeLocation(root, id), 'srt ' + mode + ' settings projection').toStrictEqual({ ok: true, claudeConfig, provider: 'srt' });
   });
 
@@ -78,6 +76,11 @@ describe('readClaudeLocation', () => {
       throw new Error('close failed');
     });
     expect(readClaudeLocation(root, id), 'descriptor close failure').toEqual({ ok: false, reason: 'unreadable' });
+  });
+
+  it('refuses settings that name the Claude folder twice', () => {
+    write(JSON.stringify(settings()).replace(/\}$/, ',"claudeConfig":{"mode":"cli-default"}}'));
+    expect(readClaudeLocation(root, id), 'a repeated key').toEqual({ ok: false, reason: 'invalid' });
   });
 
   it('refuses settings owned by another user', () => {
@@ -172,4 +175,16 @@ describe('claudeConfigDirOf', () => {
     expect(claudeConfigDirOf({ ok: true, provider, claudeConfig: { mode: 'directory', path: custom } }, paths), provider + ' directory').toBe(host ? custom : providerFolder);
     expect(claudeConfigDirOf({ ok: true, provider, claudeConfig: { mode: 'cli-default' } }, paths), provider + ' cli-default').toBe(host ? join(paths.home, '.claude') : providerFolder);
   });
+});
+
+
+it.each([{ showBadge: 'yes' }, { editor: { fontSize: 99 } }, { sessionrefs: { later: true } }])('reads the location of recoverable settings %j', patch => {
+  write(JSON.stringify({ ...settings(), ...patch }));
+  const store = new FileProfileStore({ root, ownerId: id });
+  const opened = store.readSettings(id);
+  expect(readClaudeLocation(root, id), 'import uses the location the profile opens').toEqual({ ok: true, claudeConfig: opened.claudeConfig, provider: opened.isolation.provider });
+});
+it.each([{ claudeConfig: { mode: 'directory', path: 42 } }, { isolation: { provider: 'unknown' } }])('refuses invalid location settings %j', patch => {
+  write(JSON.stringify({ ...settings(), ...patch }));
+  expect(readClaudeLocation(root, id), 'folder and isolation stay strict').toEqual({ ok: false, reason: 'invalid' });
 });

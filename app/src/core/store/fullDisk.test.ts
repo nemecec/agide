@@ -56,7 +56,7 @@ it('reports SQLITE_FULL without filling the disk, and the next tree write succee
   tree.subscribe(e => events.push(e));
   const pages = db.prepare('PRAGMA page_count').get()!['page_count'];
   db.exec(`PRAGMA max_page_count = ${String(pages)}`);
-  expect(() => tree.rename(before.id, 'x'.repeat(100_000), 'user')).toThrow('database or disk is full');
+  expect(() => tree.rename(before.id, '…'.repeat(4096), 'user')).toThrow('database or disk is full');
   expect(tree.get(before.id)).toEqual(before);
   expect(events).toEqual([]);
   expect(db.isTransaction).toBe(false);

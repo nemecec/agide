@@ -34,7 +34,7 @@ export async function init(ctx: ModuleContext): Promise<ModuleHandle<ProfileServ
   let store: ProfileStore;
   let registry: ProfileRegistry;
   if (root) {
-    const fileStore = new FileProfileStore({ root, ownerId: id });
+    const fileStore = new FileProfileStore({ root, ownerId: id, onInvalidSettings: body => ctx.desktop?.notify({ title: 'Profile settings', body }) });
     store = fileStore;
     registry = new FileProfileRegistry({ root, profileId: id, isKnownProfile: (other) => fileStore.get(other) !== undefined });
     const settings = store.readSettings(id);

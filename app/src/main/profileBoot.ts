@@ -45,9 +45,9 @@ export function bootProfile(options: BootOptions): BootResult {
 }
 
 function profileBoot(root: string, id: ProfileId, notice: string | undefined): BootResult {
-  const store = new FileProfileStore({ root, ownerId: id });
+  const store = new FileProfileStore({ root, ownerId: id, onInvalidSettings: () => undefined });
   const definition = store.get(id);
-  if (!definition) throw new Error(`profile ${id} has no definition`);
+  if (!definition) throw new Error(`${profilePaths(root, id).definition}: Profile could not be read.`);
   const dataDir = profilePaths(root, id).data;
   ensureDir(dataDir);
   return {
@@ -56,7 +56,7 @@ function profileBoot(root: string, id: ProfileId, notice: string | undefined): B
     definition,
     settings: store.readSettings(id),
     dataDir,
-    ...(notice === undefined ? {} : { notice }),
+    ...(notice ? { notice } : {}),
   };
 }
 

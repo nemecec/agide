@@ -9,6 +9,11 @@ import { openStore } from '../../../core/store';
 import { SqliteSessionRefsStore } from '../../../core/sessionrefs';
 import { check, key, label, line, moduleRig, random, scratch, property, user } from './support';
 
+vi.mock('../../../core/profile/registryStatus', async original => ({
+  ...await original<typeof import('../../../core/profile/registryStatus')>(),
+  processLiveness: { now: () => new Date(), isAlive: () => false },
+}));
+
 property('rebuilds the parent checkpoint on the first poll of the resumed child', async (seeds, signal) => {
   const root = scratch();
   const rig = await moduleRig(root, signal);
@@ -146,7 +151,7 @@ it('uses the session creation time for undated text across reopen and replacemen
   } finally { await handle.dispose(); db.close(); }
 });
 
-it('reads leniently for the owner and strictly for location and writes', () => {
+it('recovers owner settings and location while rejecting invalid writes', () => {
   const root = scratch();
   const id = 'work';
   const store = new FileProfileStore({ root, ownerId: id });
@@ -161,13 +166,17 @@ it('reads leniently for the owner and strictly for location and writes', () => {
       expect(owner.readSettings(id).showBadge, 'unrelated preference survives').toBe(false);
       expect(owner.readSettings(id).sessionrefs, 'invalid reference settings are discarded').toBeUndefined();
     }
-    expect(warn.mock.calls, 'one value-free warning').toEqual([['Ignoring invalid session reference settings.']]);
-    expect(readClaudeLocation(root, id), 'strict cross-profile lookup').toEqual({ ok: false, reason: 'invalid' });
+    const notices = warn.mock.calls.map(([message]) => String(message));
+    expect(notices, 'one notice of each store names the key').toEqual(Array(2).fill(expect.stringContaining(`${file}: sessionrefs.jiraProjectKeys: `)));
+    expect(notices.join(), 'a notice holds no value').not.toContain('invalid project');
+    expect(readClaudeLocation(root, id), 'unrelated invalid settings preserve the profile location').toEqual({ ok: true, claudeConfig: base.claudeConfig, provider: base.isolation.provider });
     const old = readFileSync(file);
     expect(() => store.updateSettings(id, { sessionrefs: { jiraProjectKeys: ['bad key'] } }), 'invalid settings writes are rejected').toThrow();
     expect(readFileSync(file), 'invalid update left the file intact').toEqual(old);
     expect(store.updateSettings(id, { shareUnread: false }).shareUnread, 'unrelated partial update').toBe(false);
-    expect(readClaudeLocation(root, id).ok, 'clean settings after partial update').toBe(true);
+    expect(JSON.parse(readFileSync(file, 'utf8')).sessionrefs, 'the write leaves the wrong value to the user').toEqual({ jiraProjectKeys: ['invalid project'] });
+    expect(store.updateSettings(id, { sessionrefs: { jiraProjectKeys: ['APP'] } }).sessionrefs, 'a write of the key corrects it').toEqual({ jiraProjectKeys: ['APP'] });
+    expect(readClaudeLocation(root, id).ok, 'location with corrected settings').toBe(true);
   } finally { warn.mockRestore(); }
 });
 

@@ -59,16 +59,19 @@ export interface AppStart {
   start(): Promise<void>;
   /** Disposes what `start` has made, however far it came. */
   dispose(): Promise<void>;
+  /** Tells the user why the start failed. */
+  failed(error: unknown): void;
+  /** Logs a failure of the disposal. */
   report(error: unknown): void;
   exit(code: number): void;
 }
 
-/** Starts the app. When the start fails, the reason is reported, what has started is disposed, and the app exits. */
-export async function startOrExit({ start, dispose, report, exit }: AppStart, limitMs = FAILED_START_DISPOSAL_MS): Promise<void> {
+/** Starts the app. When the start fails, the user gets the reason, what has started is disposed, and the app exits. */
+export async function startOrExit({ start, dispose, failed, report, exit }: AppStart, limitMs = FAILED_START_DISPOSAL_MS): Promise<void> {
   try {
     await start();
   } catch (error) {
-    report(error);
+    failed(error);
     for (const failure of await disposeAfterFailure(dispose, limitMs)) report(failure);
     exit(1);
   }

@@ -113,8 +113,9 @@ describe('hostToolsProcess', () => {
   });
 });
 
+// Each TERM stand-in ends after about a minute if termination fails; wait keeps TERM traps responsive.
 it('escalates for a child that ignores TERM and settles after it ends', async () => {
-  const hanging = standIn('ignores-term', "trap '' TERM\nwhile :; do :; done");
+  const hanging = standIn('ignores-term', "trap '' TERM\nfor remaining in 1 2 3 4 5 6; do /bin/sleep 10 >/dev/null 2>&1 & wait; done");
   const inputFile = join(root, 'ignore-input');
   writeFileSync(inputFile, 'x');
   const started = Date.now();
@@ -124,7 +125,7 @@ it('escalates for a child that ignores TERM and settles after it ends', async ()
 });
 
 it('reports timeout even when TERM makes the child exit successfully', async () => {
-  const child = standIn('term-zero', "trap 'exit 0' TERM\nwhile :; do :; done");
+  const child = standIn('term-zero', "trap 'exit 0' TERM\nfor remaining in 1 2 3 4 5 6; do /bin/sleep 10 >/dev/null 2>&1 & wait; done");
   const inputFile = join(root, 'zero-input');
   writeFileSync(inputFile, 'x');
   await expect(hostToolsProcess(() => child)(call(inputFile, { timeoutMs: 500 })), 'success after the deadline is a timeout').rejects.toMatchObject({ killed: true });
@@ -144,7 +145,7 @@ it.each(['timeout', 'abort', 'error'] as const)('settles a wrapper with inherite
 });
 
 it('escalates output overflow even when TERM is ignored', async () => {
-  const child = standIn('overflow-term', "trap '' TERM\nprintf 'overflow'\nwhile :; do :; done");
+  const child = standIn('overflow-term', "trap '' TERM\nprintf 'overflow'\nfor remaining in 1 2 3 4 5 6; do /bin/sleep 10 >/dev/null 2>&1 & wait; done");
   const inputFile = join(root, 'overflow-input');
   writeFileSync(inputFile, 'x');
   const started = Date.now();
@@ -154,7 +155,7 @@ it('escalates output overflow even when TERM is ignored', async () => {
 
 it('hands the signal of the call to the program, and settles when a program that ignores SIGTERM has ended', async () => {
   const pidFile = join(root, 'pid-of-the-call');
-  const stubborn = standIn('claude-stubborn', `trap '' TERM\necho $$ > '${pidFile}.new' && mv '${pidFile}.new' '${pidFile}'\nwhile :; do :; done`);
+  const stubborn = standIn('claude-stubborn', `trap '' TERM\necho $$ > '${pidFile}.new' && mv '${pidFile}.new' '${pidFile}'\nfor remaining in 1 2 3 4 5 6; do /bin/sleep 10 >/dev/null 2>&1 & wait; done`);
   const inputFile = join(root, 'p7.txt');
   writeFileSync(inputFile, 'x');
   const controller = new AbortController();
@@ -173,7 +174,7 @@ it('hands the signal of the call to the program, and settles when a program that
 it.each(['timeout', 'abort', 'output'])('ends a TERM-ignoring process before settling: %s', async kind => {
   const { runUntilEnded } = await import('./summaryProcess');
   const pidFile = join(root, `pid-${kind}`);
-  const program = standIn(`ignore-${kind}`, `trap '' TERM\necho $$ > '${pidFile}'\n${kind === 'output' ? "printf '%02048d' 0\nwhile :; do :; done" : 'while :; do :; done'}`);
+  const program = standIn(`ignore-${kind}`, `trap '' TERM\necho $$ > '${pidFile}'\n${kind === 'output' ? "printf '%02048d' 0\nfor remaining in 1 2 3 4 5 6; do /bin/sleep 10 >/dev/null 2>&1 & wait; done" : 'for remaining in 1 2 3 4 5 6; do /bin/sleep 10 >/dev/null 2>&1 & wait; done'}`);
   const controller = new AbortController();
   const ready = () => existsSync(pidFile) && readFileSync(pidFile, 'utf8') !== '';
   // On a busy machine a short limit can end the program before it ignores TERM; it then starts again with a longer one.
@@ -216,7 +217,7 @@ it('starts nothing for an aborted signal', async () => {
 });
 it('keeps a TERM envelope and the timeout error after status zero', async () => {
   const { runUntilEnded } = await import('./summaryProcess');
-  const executable = standIn('term-envelope', `trap 'printf envelope; exit 0' TERM\nwhile :; do :; done`);
+  const executable = standIn('term-envelope', `trap 'printf envelope; exit 0' TERM\nfor remaining in 1 2 3 4 5 6; do /bin/sleep 10 >/dev/null 2>&1 & wait; done`);
   const started = Date.now();
   await expect(runUntilEnded(executable, [], { env: {}, maxBuffer: 1024, timeout: 100 }), 'timeout wins a clean exit and retains stdout').rejects.toMatchObject({ killed: true, stdout: 'envelope' });
   expect(Date.now() - started, 'cooperative process ends before the kill grace').toBeLessThan(1500);

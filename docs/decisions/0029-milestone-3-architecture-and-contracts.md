@@ -263,7 +263,7 @@ Permissions and usage:
 - The tally of a session leaf separates running, waiting, failed and finished agents. `SessionAgentSummary.running` no longer includes waiting agents and gains `failed`.
 - The inbox list is ordered in the renderer: open approvals, urgency, creation time. The service order is unchanged.
 - The approval entries of `browser_tab_state` gain `sessionTitle`.
-- The tree leaf of a browser tab follows the page title until the user renames it.
+- The tree leaf of a browser tab follows the page title when its source is `external`, or when its source is `app` and its text matches the saved page title. A title with source `user` or `unknown` stays unchanged.
 - A window capture draws the still of a view at stacking level 9, below dialogs, menus and popovers, and the tab chrome sits at level 12.
 - Dialogs sit in `DialogFrame`: backdrop, first-field focus, Tab trap, Escape presses the element marked `data-dialog-cancel`, focus returns to the opener.
 - A temporary profile shows a grey strip and a rail note instead of nothing.

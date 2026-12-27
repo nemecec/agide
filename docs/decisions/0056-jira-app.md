@@ -24,7 +24,7 @@ Findings in the code (paths relative to `app/src`):
 - `InboxNotifier` raises no macOS notification for a `status` item below `high`; `unreadCount` counts every `new` item that is not `low`.
 - The app has no secret store and no HTTP client: nothing calls Electron's `safeStorage`, and no module fetches from the network. In Electron 45.3.3 the synchronous `encryptString` and `decryptString` are deprecated in favour of `encryptStringAsync` and `decryptStringAsync` (`electron.d.ts`).
 - A session under `srt` may read its own profile's directory but not the `app.db` of any profile (`core/isolation/srtSettings.ts`, `buildSrtSettings`).
-- `settings.json` has a strict schema, so an older build refuses a file with a key it does not know (0052, 0053).
+- `settings.json` has a strict schema, so a build that does not know a key refuses the file (0052, 0053).
 - `Desktop.onResume` tells a module that the Mac woke (`main/context.ts`, `main/desktop.ts`).
 
 ## Decision

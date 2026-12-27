@@ -343,7 +343,7 @@ describe('browser module in the real module graph', () => {
     await expect(services().browser.openTab({ folderId: leafId, url: 'https://a.example', createdBy: 'user' }), 'a leaf is not a folder').rejects.toThrow('no folder');
   });
 
-  it('renames the leaf to the page title until the user renames it', async () => {
+  it('renames the leaf to the page title until the user confirms or renames it', async () => {
     await start();
     const folder = services().tree.createFolder({ titleSource: 'user', title: 'Work' });
     const { leafId } = await services().browser.openTab({ folderId: folder.id, url: 'https://github.com/acme/app', createdBy: 'user' });
@@ -352,12 +352,14 @@ describe('browser module in the real module graph', () => {
     views.fire({ type: 'title', leafId, title: 'Sample dashboard' });
     expect(services().tree.get(leafId)?.title, 'the host title follows the page title').toBe('Sample dashboard');
     expect(services().tree.get(leafId)?.titleSource, 'page title source').toBe('external');
-    const confirmed = await registry.invoke('ui_confirm_titles', { titles: [{ nodeId: leafId, title: 'Sample dashboard' }] }, ui);
-    expect(confirmed.ok, 'page title confirmed').toBe(true);
-    expect(services().tree.get(leafId)?.titleSource, 'confirmation gives user source').toBe('user');
     views.fire({ type: 'title', leafId, title: 'Sample dashboard 2' });
     expect(services().tree.get(leafId)?.titleSource, 'later page title is external').toBe('external');
     expect(services().tree.get(leafId)?.title, 'a later page title replaces the one the app set').toBe('Sample dashboard 2');
+    const confirmed = await registry.invoke('ui_confirm_titles', { titles: [{ nodeId: leafId, title: 'Sample dashboard 2' }] }, ui);
+    expect(confirmed.ok, 'page title confirmed').toBe(true);
+    expect(services().tree.get(leafId)?.titleSource, 'confirmation gives user source').toBe('user');
+    views.fire({ type: 'title', leafId, title: 'Sample dashboard 3' });
+    expect(services().tree.get(leafId)?.title, 'a title the user confirmed stays').toBe('Sample dashboard 2');
     services().tree.rename(leafId, 'My tab', 'user');
     views.fire({ type: 'title', leafId, title: 'Another page' });
     expect(services().tree.get(leafId)?.title, 'a title the user chose stays').toBe('My tab');

@@ -1,3 +1,4 @@
+import { rollback } from '../store/rollback';
 import type { Label, RefChanges, RefScanEvidence, Relation, SessionRefOffset, SessionRefsStore } from '../import/types';
 import { DamagedRows } from '../store/DamagedRows';
 import { migrate, type Database } from '../store/Store';
@@ -38,11 +39,13 @@ export class SqliteSessionRefsStore implements SessionRefsStore {
   private write<T>(work: () => T): T {
     this.db.exec('SAVEPOINT sessionrefs_write');
     try {
-      return work();
+      const result = work();
+      this.db.exec('RELEASE sessionrefs_write');
+      return result;
     } catch (error) {
-      this.db.exec('ROLLBACK TO sessionrefs_write');
+      rollback(this.db, 'sessionrefs_write');
       throw error;
-    } finally { this.db.exec('RELEASE sessionrefs_write'); }
+    }
   }
 
   private apply(sessionId: string, changes: RefChanges): void {

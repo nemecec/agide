@@ -162,3 +162,12 @@ describe('the inbox module', () => {
     });
   });
 });
+
+it('expires questions from the previous process during module startup', async () => {
+  const first = await start();
+  const item = first.services.inbox.post({ folderId: null, kind: 'input', source: 'app', origin: 'tasks:trust', message: 'Allow?', textAuthor: 'app' }).item;
+  await first.dispose(); modules = undefined;
+  const second = await start();
+  expect(second.services.inbox.get(item.id)?.state, 'module startup expires process questions').toBe('done');
+  expect(second.services.inbox.get(item.id)?.resolution, 'startup records expiry').toBe('expired');
+});

@@ -1,7 +1,8 @@
+import { DatabaseSync } from 'node:sqlite';
 import { chmodSync, existsSync, lstatSync, statSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ensureDir } from './fsio';
 import { ensureProfilesRoot } from './migration';
 import { isUnderDataDir, partitionName } from './partition';
@@ -10,6 +11,8 @@ import { chooseProfile, profileIdFromArgv, readLastProfile, writeLastProfile } f
 import { defaultSettings } from './schemas';
 import { renderGitConfig, renderSshConfig } from './toolFiles';
 import { FileProfileStore } from './FileProfileStore';
+
+vi.mock('./registryStatus', () => ({ processLiveness: { isAlive: () => false } }));
 
 const roots: string[] = [];
 const freshRoot = (): string => {
@@ -98,21 +101,16 @@ describe('milestone 1 migration', () => {
     expect(readdirSync(paths.profiles), 'only the default profile').toEqual(['default']);
   });
 
-  it('puts back a lock that a live process created while a stale one was being taken over', () => {
+  it('keeps the exclusion of the guard when the lock file changes', () => {
     const root = freshRoot();
-    const lock = rootPaths(root).migrateLock;
-    writeFileSync(lock, '999999');
-    const isAlive = (pid: number): boolean => {
-      if (pid === 999999) {
-        rmSync(lock);
-        writeFileSync(lock, '4242');
-        return false;
-      }
-      return true;
-    };
-    expect(() => ensureProfilesRoot({ root, env: {}, isAlive, waitMs: 150 }), 'the live holder keeps the lock').toThrow('did not finish');
-    expect(readFileSync(lock, 'utf8'), 'the live process lock is still there').toBe('4242');
-    expect(existsSync(rootPaths(root).profiles), 'no second migration ran').toBe(false);
+    const guard = new DatabaseSync(join(root, 'migrate.guard.sqlite'));
+    try {
+      guard.exec('BEGIN IMMEDIATE');
+      writeFileSync(rootPaths(root).migrateLock, 'not-a-number');
+      expect(() => ensureProfilesRoot({ root, env: {}, waitMs: 1 }), 'writer lock excludes migration regardless of pid text').toThrow('the profile migration of another process did not finish');
+      expect(existsSync(rootPaths(root).profiles), 'no competing migration ran').toBe(false);
+    } finally { guard.close(); }
+    expect(() => ensureProfilesRoot({ root, env: {}, waitMs: 0 }), 'a lock that is about to get its pid').toThrow('migrate.lock');
   });
 
   it('moves the browser partitions of milestone 1 into the default profile', () => {
@@ -123,10 +121,10 @@ describe('milestone 1 migration', () => {
     expect(readFileSync(join(profilePaths(root, 'default').data, 'Partitions', 'github', 'Cookies'), 'utf8'), 'partition kept').toBe('c');
   });
 
-  it('waits for a live lock holder and then times out', () => {
+  it('refuses after its wait when the lock names a live pid', () => {
     const root = freshRoot();
     writeFileSync(rootPaths(root).migrateLock, '4242');
-    expect(() => ensureProfilesRoot({ root, env: {}, isAlive: () => true, waitMs: 150 }), 'live holder never finishes').toThrow('did not finish');
+    expect(() => ensureProfilesRoot({ root, env: {}, isAlive: () => true, waitMs: 1 }), 'cannot distinguish a paused migrator from a reused pid').toThrow('migrate.lock');
   });
 
   it('reports a milestone 1 process that holds the root', () => {
@@ -137,7 +135,7 @@ describe('milestone 1 migration', () => {
     expect(existsSync(rootPaths(root).profiles), 'nothing migrated').toBe(false);
   });
 
-  it('migrates once when two processes start at the same time', () => {
+  it('keeps a completed migration on a repeated start', () => {
     const root = freshRoot();
     writeFileSync(join(root, 'app.db'), 'db');
     const first = ensureProfilesRoot({ root, env: {} });

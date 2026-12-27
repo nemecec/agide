@@ -19,6 +19,7 @@ class FakeNotification {
 
 const windowAt = (url: string) => ({ isDestroyed: () => false, isMinimized: () => true, restore: vi.fn(), focus: vi.fn(), webContents: { getURL: () => url } });
 const windows: ReturnType<typeof windowAt>[] = [];
+const messageDialog = vi.fn(() => new Promise(() => {}));
 const saveDialog = vi.fn(async (..._args: unknown[]) => ({ canceled: true }));
 
 vi.mock('electron', async () => {
@@ -26,7 +27,7 @@ vi.mock('electron', async () => {
   return {
     app: Object.assign(new EventEmitter(), { isPackaged: true, focus: vi.fn(), setBadgeCount: vi.fn() }),
     BrowserWindow: { getAllWindows: () => windows, getFocusedWindow: () => windows[0] ?? null },
-    dialog: { showSaveDialog: (...args: unknown[]) => saveDialog(...args) },
+    dialog: { showMessageBox: messageDialog, showSaveDialog: (...args: unknown[]) => saveDialog(...args) },
     Notification: FakeNotification,
     powerMonitor: new EventEmitter(),
     shell: {},
@@ -104,4 +105,14 @@ it.each([
   offSecond();
   emit();
   expect([first.mock.calls.length, second.mock.calls.length], 'calls up to the own unsubscribe').toEqual([1, 2]);
+});
+
+
+it('shows a nonblocking notice when desktop notifications are unsupported', () => {
+  const supported = vi.spyOn(FakeNotification, 'isSupported').mockReturnValue(false);
+  try {
+    createDesktop({ quiet: false }).notify({ title: 'Could not start work', body: 'missing executable' });
+    expect(messageDialog, 'fallback includes the failure').toHaveBeenCalledWith(expect.objectContaining({ message: 'Could not start work', detail: 'missing executable' }));
+    expect(shown, 'no unavailable notification is created').toHaveLength(0);
+  } finally { supported.mockRestore(); }
 });
