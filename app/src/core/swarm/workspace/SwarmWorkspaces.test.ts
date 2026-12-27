@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { HostTools, setHostTools } from '../../isolation/hostTools';
 import { gitTestEnv, makeRepo } from '../manager/testRig';
 import { Git, GitError, parseNumstat } from './git';
 import { SwarmWorkspaces } from './SwarmWorkspaces';
@@ -37,6 +38,19 @@ describe('swarm workspaces over a temporary repository', () => {
     expect(second.cwd, 'a second worktree for the same name gets another path').not.toBe(first.cwd);
     expect(second.branch, 'and another branch').not.toBe(first.branch);
     expect(repo.git('branch', '--list', 'agide/swarm-*').split('\n').length, 'both branches exist').toBe(2);
+  });
+
+  it('says that Git is too old and does not blame the branch name', async () => {
+    const bin = join(root, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'git'), "#!/bin/sh\n[ \"$1\" = --version ] && echo 'git version 2.39.5'\nexit 0\n", { mode: 0o755 });
+    const restore = setHostTools(new HostTools({ excluded: () => [], appPath: bin }));
+    try {
+      await expect(workspaces.prepare(request('impl'))).rejects.toThrow('Git 2.39.5 is too old for guarded calls');
+    } finally {
+      restore();
+    }
+    await expect(new Git(undefined, gitTestEnv).checkBranchName(repo.dir, 'a..b'), 'a name that Git refuses').rejects.toThrow('a..b is not a valid branch name');
   });
 
   it('refuses a worktree inside the app data directory', async () => {

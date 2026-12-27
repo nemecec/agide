@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { chmod, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { cutAtCharacter } from '../../inbox/text';
+import { notCollectedText, type NestedWork } from '../../isolation/hostGit';
 import type { Workspace } from '../definition';
 import { Git, type Collected, type NumstatRow } from './git';
 
@@ -58,8 +59,13 @@ export interface PreviewInput {
   readonly patchFile: string;
 }
 
-export interface StoredCollection extends Collected {
+export interface StoredPatch extends Collected {
   readonly patchFile: string;
+}
+
+export interface StoredCollection extends StoredPatch {
+  /** Folders that hold something the patch does not: nested repositories and submodules with work of their own. */
+  readonly notCollected: readonly string[];
 }
 
 export interface WorktreeRemoval {
@@ -131,10 +137,12 @@ export class SwarmWorkspaces {
       const branch = await this.freeBranch(repoPath, `agide/swarm-${short}/${request.name}`, short);
       planned({ path, branch });
       await this.options.git.addWorktree(repoPath, path, baseCommit, branch);
+      await this.saveDirectory(request.swarmId, request.name, path);
       return { kind: 'worktree', cwd: path, branch, base: baseCommit, inputsDir, conflicts: [] };
     }
     planned({ path });
     await this.options.git.addWorktree(repoPath, path, baseCommit);
+    await this.saveDirectory(request.swarmId, request.name, path);
     if (previews.length === 0) return { kind: 'readonly', cwd: path, base: baseCommit, inputsDir, conflicts: [] };
     return this.applyPreview(path, baseCommit, inputsDir, previews);
   }
@@ -154,14 +162,59 @@ export class SwarmWorkspaces {
     return { kind: 'readonly', cwd: path, base: base || baseCommit, inputsDir, conflicts };
   }
 
-  /** Diffs the worktree against `base` and stores the patch (directory 0700, file 0600). */
-  async collect(swarmId: string, name: string, cwd: string, base: string, suffix = ''): Promise<StoredCollection> {
-    const collected = await this.options.git.collect(cwd, base);
+  /**
+   * Diffs the worktree against `base` and stores the patch (directory 0700, file 0600). The look at the nested
+   * repositories depends on what the agent left there, so the patch is on disk before it.
+   */
+  async collect(swarmId: string, name: string, cwd: string, base: string, suffix = '', repo?: string): Promise<StoredCollection> {
+    await this.restore(swarmId, name, cwd, repo);
+    const stored = await this.store(swarmId, name, await this.options.git.collect(cwd, base), suffix);
+    const { notCollected } = await this.options.git.nested(cwd, base).catch((error: Error) => ({ notCollected: [`${cwd} (${error.message})`] }));
+    return { ...stored, notCollected };
+  }
+
+  private async store(swarmId: string, name: string, collected: Collected, suffix: string): Promise<StoredPatch> {
     const patchFile = this.patchPath(swarmId, name, suffix);
     await this.ensurePrivate(this.swarmDir(swarmId));
     await writeFile(patchFile, Buffer.from(collected.patch, 'latin1'), { mode: 0o600 });
     await chmod(patchFile, 0o600);
     return { ...collected, patchFile };
+  }
+
+  /** Changed or new files in an editing worktree, or a nested repository or submodule with work of its own. */
+  async hasChanges(swarmId: string, name: string, cwd: string, base: string, repo?: string): Promise<boolean> {
+    await this.restore(swarmId, name, cwd, repo);
+    return (await this.options.git.hasChanges(cwd)) || (await this.options.git.nested(cwd, base)).notCollected.length > 0;
+  }
+
+  private directoryFile(swarmId: string, name: string): string {
+    return join(this.swarmDir(swarmId), `${name}.git-directory.json`);
+  }
+
+  private async saveDirectory(swarmId: string, name: string, cwd: string): Promise<void> {
+    await this.ensurePrivate(this.swarmDir(swarmId));
+    await writeFile(this.directoryFile(swarmId, name), JSON.stringify({ cwd, directory: await this.options.git.recordedDirectory(cwd) }), { mode: 0o600 });
+  }
+
+  /**
+   * Gives `Git` the directory that the repository made for the worktree, which every guarded call needs. A process
+   * that did not make the worktree reads it from the swarm's data; without that file the repository names it.
+   */
+  private async restore(swarmId: string, name: string, cwd: string, repo: string | undefined): Promise<void> {
+    const { git } = this.options;
+    if ((await git.recordedDirectory(cwd)) !== undefined) return;
+    const saved = await readFile(this.directoryFile(swarmId, name), 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return undefined;
+    });
+    if (saved === undefined) {
+      if (repo === undefined) throw new Error('The saved Git directory is missing; supply the swarm repository to recover it.');
+      await git.deriveDirectory(repo, cwd);
+      return this.saveDirectory(swarmId, name, cwd);
+    }
+    const record = JSON.parse(saved) as { cwd?: unknown; directory?: unknown };
+    if (record.cwd !== cwd || typeof record.directory !== 'string') throw new Error('The saved Git directory does not belong to this workspace; recreate the workspace.');
+    await git.restoreDirectory(cwd, record.directory);
   }
 
   async readPatch(patchFile: string): Promise<{ readonly text: string; readonly truncated: boolean }> {
@@ -174,10 +227,24 @@ export class SwarmWorkspaces {
     return this.options.git.trackedFiles(repo, commit);
   }
 
-  /** A readonly worktree or merge preview that ended with the swarm: removed after its patch is stored. */
-  async removeReadonly(repo: string, cwd: string): Promise<void> {
+  /**
+   * A readonly worktree or merge preview that ended with the swarm: removed after its patch against `base` is stored.
+   * With `discard` the user gave up what is in it, so nothing is read there first.
+   */
+  async removeReadonly(repo: string, cwd: string, base = 'HEAD', discard = false): Promise<void> {
+    const { git } = this.options;
     if (!existsSync(cwd)) return;
-    await this.options.git.removeWorktree(repo, cwd, true);
+    if (!discard) {
+      if ((await git.recordedDirectory(cwd)) === undefined) await git.deriveDirectory(repo, cwd);
+      await this.refuseLoss(cwd, base);
+    }
+    await git.removeWorktree(repo, cwd, true);
+  }
+
+  private async refuseLoss(cwd: string, base: string): Promise<NestedWork> {
+    const nested = await this.options.git.nested(cwd, base);
+    if (nested.notCollected.length > 0) throw new Error(notCollectedText(nested.notCollected, cwd));
+    return nested;
   }
 
   /** Removes a planned worktree no agent has worked in, and its branch while it names no commit beyond the base. */
@@ -189,9 +256,10 @@ export class SwarmWorkspaces {
   }
 
   /**
-   * Removes one editing worktree. A clean worktree goes without `--force`. One with changes goes with `--force`
-   * only after its patch is stored; when the patch cannot be stored the worktree stays. A branch goes only when
-   * it is merged into the base commit or the caller asked for it.
+   * Removes one editing worktree. A clean worktree goes without `--force`, unless it has a submodule, which Git
+   * refuses in every state. One with changes goes with `--force` only after its patch is stored; when the patch
+   * cannot be stored, or a nested repository holds work that the patch does not, the worktree stays. A branch goes
+   * only when it is merged into the base commit or the caller asked for it.
    */
   async removeWorktree(input: {
     swarmId: string;
@@ -209,12 +277,14 @@ export class SwarmWorkspaces {
     let forced = false;
     let patchFile: string | undefined;
     try {
+      await this.restore(input.swarmId, agent, cwd, repo);
+      const nested = await this.refuseLoss(cwd, input.base);
       if (await git.hasChanges(cwd)) {
-        patchFile = (await this.collect(input.swarmId, agent, cwd, input.base, '-removal')).patchFile;
+        patchFile = (await this.store(input.swarmId, agent, await git.collect(cwd, input.base), '-removal')).patchFile;
         await git.verifyPatch(repo, input.base, patchFile);
         forced = true;
       }
-      await git.removeWorktree(repo, cwd, forced);
+      await git.removeWorktree(repo, cwd, forced || nested.submodules);
     } catch (error) {
       return result({ note: `kept: ${(error as Error).message}`, ...(patchFile === undefined ? {} : { patchFile }) });
     }

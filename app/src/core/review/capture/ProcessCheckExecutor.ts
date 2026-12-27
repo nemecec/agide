@@ -13,7 +13,7 @@ import { readProjectFacts } from './cacheTools';
 import { CloneError, type CloneService, type RunClones } from './CheckClones';
 import { checkEnvironment, droppedNames } from './checkEnv';
 import { environmentNotRunReason, findEnvironmentProblem, findUnconfirmedProblem, type EnvironmentPattern } from './environmentErrors';
-import { GuardedGit, type GitExec } from './guardedGit';
+import { GuardedGit, ReviewGitError, type GitExec } from './guardedGit';
 import { OutputRing } from './outputRing';
 import { CHECK_OWNER_VARIABLE, CHECK_RUN_VARIABLE, sweepNote, type CheckProcesses, type SweepOutcome } from './ProcessSweep';
 import { codeText, runProcess, type RunningProcess } from './runProcess';
@@ -454,10 +454,11 @@ export class ProcessCheckExecutor implements CheckExecutor, BaseRunner {
       await mkdir(dirname(checkout), { recursive: true, mode: 0o700 });
       await git.text(['worktree', 'add', '--detach', '--force', '--', checkout, commitId]);
     } catch (error) {
-      await this.removeCheckout(request, checkout);
-      // The message of git or of the file system names the checkout, below the task base: it goes to the log of the run, not into the reason.
+      const cleanupDetail = await this.removeCheckout(request, checkout).then(() => '', (failure: unknown) => `cleanup detail: ${(failure as Error).message}\n`);
+      // The message of git or of the file system names the checkout, below the task base: it goes to the log of the run, not into the reason. Git says what it prepares before it names the cause, so the log gets every line.
+      const detail = error instanceof ReviewGitError && error.stderr.trim() !== '' ? error.stderr.trim() : (error as Error).message;
       const record = this.notRun(request, target, commitId, changesetId, codeText(error, 'the checkout of the commit failed'));
-      const outputPath = await this.writeLog(request.swarmId, logName(changesetId, commitId), runId, Buffer.from(`checkout detail: ${(error as Error).message}\n`));
+      const outputPath = await this.writeLog(request.swarmId, logName(changesetId, commitId), runId, Buffer.from(`checkout detail: ${detail}\n${cleanupDetail}`));
       return plain({ ...record, outputPath });
     }
 

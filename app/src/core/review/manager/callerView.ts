@@ -20,12 +20,12 @@ function failuresForCaller(failures: FailureSets): unknown {
   return { ...failures, new: failures.new.map(testRefForCaller), known: failures.known.map(testRefForCaller), flaky: failures.flaky.map(testRefForCaller), fixed: failures.fixed.map(testRefForCaller) };
 }
 
-/** Evidence with agent text in tagged blocks; the ref names and tips of the user's other branches stay out. */
+/** Evidence with agent text in tagged blocks; the ref names and tips of the user's other branches and the paths of the repository's hooks and settings stay out. */
 function evidenceFor(reasonId: string, evidence: unknown): unknown {
   if (reasonId === 'repo.ref_moved') return {};
   if (isUntrustedText(evidence)) return wrap('working-agent', evidence.text);
   if (Array.isArray(evidence)) return evidence.map((item) => evidenceFor(reasonId, item));
-  if (typeof evidence === 'object' && evidence !== null) return Object.fromEntries(Object.entries(evidence).map(([key, value]) => [key, evidenceFor(reasonId, value)]));
+  if (typeof evidence === 'object' && evidence !== null) return Object.fromEntries(Object.entries(evidence).filter(([key]) => reasonId !== 'repo.armed' || key !== 'files').map(([key, value]) => [key, evidenceFor(reasonId, value)]));
   return evidence;
 }
 

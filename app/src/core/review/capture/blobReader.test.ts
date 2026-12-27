@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { hostTools } from '../../isolation/hostTools';
 import { GitBlobReader } from './blobReader';
 import { makeRepo, sh, write, type Repo } from './gitFixtures';
 import { execGit, ReviewGitError, type GitExec } from './guardedGit';
@@ -95,14 +96,22 @@ describe('GitBlobReader', () => {
   });
 
   it('runs git with the guard of the capture and no program named by the repository configuration', async () => {
-    calls.length = 0;
-    await reader().text('sw1', ids['text']!, 1_000);
-    const read = calls.find((args) => args.includes('cat-file') && args.includes('blob'))!;
-    expect(read.some((arg) => arg.startsWith('--git-dir=')), 'one git directory').toBe(true);
-    expect(read.some((arg) => arg.startsWith('--attr-source=')), 'no attributes from the repository').toBe(true);
-    expect(read.includes('core.hooksPath=/dev/null') && read.includes('core.fsmonitor=false') && read.includes('core.pager=cat'), 'hooks, fsmonitor and the pager are switched off').toBe(true);
-    expect(read.at(-1), 'the object id is the last argument').toBe(ids['text']);
-    expect(existsSync(join(marks, 'ran')), 'no filter, fsmonitor, pager or textconv of the configuration ran').toBe(false);
+    const started = vi.spyOn(hostTools(), 'execFileBuffer');
+    try {
+      await reader().text('sw1', ids['text']!, 1_000);
+      const [binary, read, options] = started.mock.calls.find(([, args]) => args.includes('cat-file') && args.includes('blob'))!;
+      expect(binary, 'the executable is git').toBe('git');
+      expect(read.some((arg) => arg.startsWith('--git-dir=')), 'one git directory').toBe(true);
+      expect(read.some((arg) => arg.startsWith('--attr-source=')), 'no attributes from the repository').toBe(true);
+      const env = options.env!;
+      expect(env['GIT_ALLOW_PROTOCOL'], 'the guarded call permits no transport').toBe('');
+      const settings = Object.fromEntries(Array.from({ length: Number(env['GIT_CONFIG_COUNT']) }, (_, i) => [env[`GIT_CONFIG_KEY_${i}`], env[`GIT_CONFIG_VALUE_${i}`]]));
+      expect(settings, 'the environment of the Git process disables hooks, fsmonitor and the pager').toMatchObject({ 'core.hooksPath': '/dev/null', 'core.fsmonitor': 'false', 'core.pager': 'cat' });
+      expect(read.at(-1), 'the object id is the last argument').toBe(ids['text']);
+      expect(existsSync(join(marks, 'ran')), 'no filter, fsmonitor, pager or textconv of the configuration ran').toBe(false);
+    } finally {
+      started.mockRestore();
+    }
   });
 
   it('lets a failure of git other than a missing object reach the caller', async () => {

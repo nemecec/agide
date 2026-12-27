@@ -1,3 +1,4 @@
+import { HOST_GIT } from './hostGit';
 import { execFile, execFileSync, type ChildProcess, type ExecFileException } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -349,13 +350,14 @@ export class HostTools {
   }
 
   /** `execFile` with the output as bytes. */
-  execFileBuffer(binary: string, args: readonly string[], options: HostExecOptions, callback: ExecCallback<Buffer>): ChildProcess | undefined {
-    return this.start(binary, args, options, callback as ExecCallback<never>, true);
+  execFileBuffer(binary: string, args: readonly string[], options: HostExecOptions, callback: ExecCallback<Buffer>, capability?: symbol): ChildProcess | undefined {
+    return this.start(binary, args, options, callback as ExecCallback<never>, true, capability);
   }
 
-  private start(binary: string, args: readonly string[], options: HostExecOptions, callback: ExecCallback<never>, bytes: boolean): ChildProcess | undefined {
+  private start(binary: string, args: readonly string[], options: HostExecOptions, callback: ExecCallback<never>, bytes: boolean, capability?: symbol): ChildProcess | undefined {
     let file: string;
     try {
+      if (basename(binary).toLowerCase() === 'git' && capability !== HOST_GIT) throw new Error('Host Git must run through hostGit');
       file = this.require(binary, options.excluded ?? []);
     } catch (error) {
       process.nextTick(() => callback(error as ExecFileException, (bytes ? Buffer.alloc(0) : '') as never, (bytes ? Buffer.alloc(0) : '') as never));

@@ -73,6 +73,7 @@ export const REASON_CATALOGUE = {
   'policy.base_differs': { source: 'policy', rung: 'C', hard: false },
   'repo.armed': { source: 'repo', rung: 'E', hard: true },
   'repo.ref_moved': { source: 'repo', rung: 'E', hard: true },
+  'repo.not_compared': { source: 'repo', rung: 'C', hard: true },
   'reviewer.user_config_changed': { source: 'repo', rung: 'C', hard: true },
   accumulate: { source: 'rule', rung: 'B', hard: false, variable: true },
 } as const satisfies Record<string, ReasonDefinition>;

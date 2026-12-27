@@ -37,7 +37,9 @@ export interface CaptureStateStore {
   job(id: string): CaptureJob | undefined;
   pendingJobs(): CaptureJob[];
   putSnapshot(snapshot: StoredSnapshot): void;
+  /** Undefined for a swarm without a snapshot and for a stored one that cannot be read; `hasSnapshot` tells the two apart. */
   snapshot(swarmId: string): StoredSnapshot | undefined;
+  hasSnapshot(swarmId: string): boolean;
 }
 
 export class InMemoryCaptureState implements CaptureStateStore {
@@ -63,6 +65,10 @@ export class InMemoryCaptureState implements CaptureStateStore {
   snapshot(swarmId: string): StoredSnapshot | undefined {
     return this.snapshots.get(swarmId);
   }
+
+  hasSnapshot(swarmId: string): boolean {
+    return this.snapshots.has(swarmId);
+  }
 }
 
 interface JobRow {
@@ -78,9 +84,11 @@ interface JobRow {
   ended_at: string | null;
 }
 
-/** The `refs` column with the flag of the row. An older version of the app stored no accepted ref moves. */
+/** The `refs` column with the flag of the row. An older version of the app stored no accepted ref moves, no checkout and no places. A field that is missing here is lost at each read. */
 const snapshotSchema = z.object({
   refs: z.record(z.string(), z.string()),
+  checkout: z.string().optional(),
+  places: z.partialRecord(z.enum(['config', 'hooks', 'attributes']), z.record(z.string(), z.string())).optional(),
   armedAccepted: z.array(z.string()).nullable(),
   refsAccepted: z.array(z.object({ ref: z.string(), change: z.enum(['created', 'moved', 'deleted']), old: z.string().optional(), new: z.string().optional() })).default([]),
   baseDiffers: z.union([z.literal(0), z.literal(1)]),
@@ -126,8 +134,9 @@ const toJob = (row: JobRow): CaptureJob | undefined => readStored(jobSchema, { .
 }));
 
 /**
- * The same state in the `review_capture_jobs` and `review_repo_snapshots` tables. The `refs` column holds the refs and
- * the accepted repository changes as one JSON object, so no column is added to migration 1.
+ * The same state in the `review_capture_jobs` and `review_repo_snapshots` tables. The `refs` column holds the refs,
+ * the main checkout, the names of the counted files and the accepted repository changes as one JSON object, so no column is added to
+ * migration 1.
  */
 export class SqliteCaptureState implements CaptureStateStore {
   constructor(private readonly db: Database) {}
@@ -166,12 +175,16 @@ export class SqliteCaptureState implements CaptureStateStore {
         snapshot.configHash,
         snapshot.hooksHash,
         snapshot.infoAttributesHash,
-        JSON.stringify({ refs: snapshot.refs, armedAccepted: snapshot.armedAccepted, refsAccepted: snapshot.refsAccepted ?? [] }),
+        JSON.stringify({ refs: snapshot.refs, checkout: snapshot.checkout, places: snapshot.places, armedAccepted: snapshot.armedAccepted, refsAccepted: snapshot.refsAccepted ?? [] }),
         snapshot.userConfigHash,
         snapshot.policyHash,
         snapshot.baseDiffers ? 1 : 0,
         snapshot.createdAt,
       );
+  }
+
+  hasSnapshot(swarmId: string): boolean {
+    return this.db.prepare('SELECT 1 FROM review_repo_snapshots WHERE swarm_id = ?').get(swarmId) !== undefined;
   }
 
   snapshot(swarmId: string): StoredSnapshot | undefined {
@@ -186,6 +199,8 @@ export class SqliteCaptureState implements CaptureStateStore {
       hooksHash: row.hooks_hash,
       infoAttributesHash: row.info_attributes_hash,
       refs: stored.refs,
+      ...(stored.checkout === undefined ? {} : { checkout: stored.checkout }),
+      ...(stored.places === undefined ? {} : { places: stored.places }),
       armedAccepted: stored.armedAccepted,
       refsAccepted: stored.refsAccepted.map(({ ref, change, old, new: next }) => ({ ref, change, ...(old === undefined ? {} : { old }), ...(next === undefined ? {} : { new: next }) })),
       userConfigHash: row.user_config_hash,

@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { hostTools } from '../../isolation/hostTools';
 import { execGit as guardedExec, type GitExec } from '../capture/guardedGit';
 import { makeRepo, removeTempDirs, sh, tempDir, write, type Repo } from '../capture/gitFixtures';
 import { guardedCommitResolver } from './commitResolver';
@@ -111,17 +112,24 @@ describe('the guarded commit resolver', () => {
   });
 
   it('asks git with the guarded configuration, the end of the options before the text and no shell', async () => {
-    const calls: (readonly string[])[] = [];
-    const exec: GitExec = async (args) => {
-      calls.push(args);
-      return { stdout: Buffer.from(args.includes('--git-dir') ? tempDir('resolver-common') : `${'c'.repeat(40)}\n`) };
-    };
-    const resolved = await guardedCommitResolver(exec).resolve('/work/project', 'v1.2');
-    expect(resolved, 'the id of the answer, trimmed').toEqual({ kind: 'commit', commitId: 'c'.repeat(40) });
-    const last = calls.at(-1)!;
-    expect(last.slice(-4), 'the verify call ends with the options end and the peeled text').toEqual(['rev-parse', '--verify', '--end-of-options', 'v1.2^{commit}']);
-    expect([last.includes('core.hooksPath=/dev/null'), last.includes('core.fsmonitor=false'), last.some((arg) => arg.startsWith('--git-dir='))], 'the guard of the review is on the call').toEqual([true, true, true]);
-    expect(calls[0]!.slice(0, 2), 'the git directory is asked of the path with -C').toEqual(['-C', '/work/project']);
+    const r = made();
+    sh(r.main, ['tag', 'v1.2']);
+    const started = vi.spyOn(hostTools(), 'execFileBuffer');
+    try {
+      const resolved = await guardedCommitResolver().resolve(r.main, 'v1.2');
+      expect(resolved, 'the resolved commit').toEqual({ kind: 'commit', commitId: r.base });
+      const [binary, args, options] = started.mock.calls.find(([, args]) => args.includes('--verify'))!;
+      expect(binary, 'the executable is git').toBe('git');
+      expect(args.slice(-4), 'the verify call ends with the options end and the peeled text').toEqual(['rev-parse', '--verify', '--end-of-options', 'v1.2^{commit}']);
+      expect(args.some((arg) => arg.startsWith('--git-dir=')), 'the call names its git directory').toBe(true);
+      const env = options.env!;
+      expect(env['GIT_ALLOW_PROTOCOL'], 'the guarded call permits no transport').toBe('');
+      const settings = Object.fromEntries(Array.from({ length: Number(env['GIT_CONFIG_COUNT']) }, (_, i) => [env[`GIT_CONFIG_KEY_${i}`], env[`GIT_CONFIG_VALUE_${i}`]]));
+      expect(settings, 'the environment of the Git process disables hooks, fsmonitor and the pager').toMatchObject({ 'core.hooksPath': '/dev/null', 'core.fsmonitor': 'false', 'core.pager': 'cat' });
+      expect(started.mock.calls.find(([, args]) => args.includes('--git-dir'))?.[1].slice(0, 2), 'the git directory is asked of the path with -C').toEqual(['-C', r.main]);
+    } finally {
+      started.mockRestore();
+    }
   });
 
   it('lets a failure of the commit lookup that is no git failure through', async () => {

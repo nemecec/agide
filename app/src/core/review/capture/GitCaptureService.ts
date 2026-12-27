@@ -5,16 +5,16 @@ import type { UserPolicy } from '../policy/schema';
 import { reasonMaker } from '../rules/reasons';
 import { fieldsHash } from '../rungs';
 import type { CaptureSubject, CaptureTrigger, ChangesetId, Claim, PolicySnapshot, Reason } from '../schemas';
-import { ReviewError, type CaptureAgentFacts, type CapturedChangeset, type CaptureResult, type CaptureService, type ChangesetStore, type PolicyLoader, type RepoRef, type ReviewSwarmFacts, type SwarmReviewSetup } from '../types';
+import { NoSnapshotError, ReviewError, type CaptureAgentFacts, type CapturedChangeset, type CaptureResult, type CaptureService, type ChangesetStore, type PolicyLoader, type RepoRef, type ReviewSwarmFacts, type SwarmReviewSetup } from '../types';
 import { InMemoryCaptureState, type CaptureJob, type CaptureStateStore, type StoredSnapshot } from './captureState';
 import { checkpointRef, commitCheckpoint, readDiff, snapshotTree } from './checkpoint';
 import { GuardedGit, type GitExec } from './guardedGit';
-import { DiffParseError, type DiffLimits } from './parseDiff';
-import { compareSnapshots, takeSnapshot, type RepoSnapshot, type SnapshotDifference } from './repoSnapshot';
+import type { DiffLimits } from './parseDiff';
+import { compareFiles, compareSnapshots, filesOfNewCommits, inThisVersion, readRepository, redirected, takeSnapshot, type RepoSnapshot, type SnapshotDifference, type SnapshotInput } from './repoSnapshot';
 
 export interface GitCaptureServiceDeps {
   readonly facts: ReviewSwarmFacts;
-  readonly store: Pick<ChangesetStore, 'putPolicy' | 'policy' | 'latest'>;
+  readonly store: Pick<ChangesetStore, 'putPolicy' | 'policy' | 'latest' | 'reasons'>;
   readonly loader: PolicyLoader;
   readonly state?: CaptureStateStore;
   /** The profile data directory; patches are written under `review/<swarm id>/` and their paths stored relative to it. */
@@ -31,6 +31,8 @@ export interface GitCaptureServiceDeps {
 }
 
 const CLAIM_LIMIT = 8_000;
+/** The branches and the files that a reason names. */
+const SHOWN = 50;
 
 /**
  * Takes the checkpoint of a swarm agent's worktree, parses the diff against the base and hands the manager a
@@ -71,14 +73,13 @@ export class GitCaptureService implements CaptureService {
       const head = (await (await this.git(commonDir)).text(['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
       baseDiffers = (await this.deps.loader.load(repo, head, overlay)).hash !== policy.hash;
     }
-    const snapshot = await takeSnapshot({ commonDir, userConfigPaths: this.userConfigPaths(), ...(this.deps.exec === undefined ? {} : { exec: this.deps.exec }) });
+    const snapshot = await takeSnapshot(this.snapshotInput(commonDir));
     this.state.putSnapshot({ ...snapshot, swarmId, policyHash: policy.hash, baseDiffers, armedAccepted: null, createdAt: this.now() });
     return { policy, baseDiffers };
   }
 
   async compareRepo(swarmId: string): Promise<readonly Reason[]> {
-    const stored = this.requireSnapshot(swarmId);
-    const difference = await this.difference(stored);
+    const { stored, difference } = await this.compared(swarmId);
     return this.reasonsOf(stored, difference);
   }
 
@@ -87,12 +88,13 @@ export class GitCaptureService implements CaptureService {
    * reasons the user saw: it covers the content of each changed file, the old and new id of each moved ref and the
    * user-level Claude content, so a different change is refused. One snapshot is both compared and stored, so a
    * change made during the accept is never absorbed. A user-level Claude change shown in the alert is covered by the
-   * accept. Accepted config changes and ref moves stay on later captures as `repo.armed` and `repo.ref_moved`.
+   * accept. Accepted config changes and ref moves stay on later captures as `repo.armed` and `repo.ref_moved`. A
+   * `commondir` file and a repository that the app cannot read are never accepted, since each Git call of the app fails.
    */
   async acceptRepoChange(swarmId: string, expectedHash: string): Promise<void> {
-    const stored = this.requireSnapshot(swarmId);
-    const current = await this.currentSnapshot(stored);
-    const difference = compareSnapshots(stored, current);
+    const { stored, current, difference } = await this.compared(swarmId);
+    if (difference.unreadable !== undefined) throw new ReviewError('failed', `restore or correct ${difference.armedFiles.join(', ')}: the app cannot read the repository, so it cannot accept the change (${difference.unreadable})`);
+    if (current === undefined) throw new ReviewError('failed', `remove ${difference.armedFiles[0]!}: Git reads another repository through this file, so the app cannot accept it`);
     if (repoDifferenceHash(this.reasonsOf(stored, difference)) !== expectedHash)
       throw new ReviewError('refused', 'the repository changed again since the alert; look at the new change first');
     const accepted = difference.armed.length > 0 ? [...new Set([...(stored.armedAccepted ?? []), ...difference.armed])] : stored.armedAccepted;
@@ -102,7 +104,8 @@ export class GitCaptureService implements CaptureService {
 
   /**
    * The app itself moved `ref` from `expectedOld` to `newTip` (a merge): only that ref moves in the snapshot, and only
-   * when the snapshot still holds `expectedOld`, so a move by an agent is never absorbed.
+   * when the snapshot still holds `expectedOld`, so a move by an agent is never absorbed. The files that the merge
+   * changed in the main checkout are as its commit holds them, so they do not count.
    */
   async refreshRef(swarmId: string, ref: string, expectedOld: string, newTip: string): Promise<boolean> {
     const stored = this.requireSnapshot(swarmId);
@@ -113,16 +116,38 @@ export class GitCaptureService implements CaptureService {
 
   private requireSnapshot(swarmId: string): StoredSnapshot {
     const stored = this.state.snapshot(swarmId);
-    if (stored === undefined) throw new ReviewError('failed', `swarm ${swarmId} has no repository snapshot; prepare runs at swarm start`);
-    return stored;
+    if (stored !== undefined) return stored;
+    if (this.state.hasSnapshot(swarmId)) throw new ReviewError('failed', `the stored repository snapshot of swarm ${swarmId} cannot be read`);
+    throw new NoSnapshotError(swarmId);
   }
 
-  private currentSnapshot(stored: StoredSnapshot): Promise<RepoSnapshot> {
-    return takeSnapshot({ commonDir: stored.commonDir, userConfigPaths: this.userConfigPaths(), ...(this.deps.exec === undefined ? {} : { exec: this.deps.exec }) });
+  private snapshotInput(commonDir: string): SnapshotInput {
+    return { commonDir, userConfigPaths: this.userConfigPaths(), ...(this.deps.exec === undefined ? {} : { exec: this.deps.exec }) };
   }
 
-  private async difference(stored: StoredSnapshot): Promise<SnapshotDifference> {
-    return compareSnapshots(stored, await this.currentSnapshot(stored));
+  /**
+   * The saved snapshot against the repository as it is, or no present snapshot when the app cannot read it. The first
+   * comparison after an update saves the hashes of the present version as the baseline.
+   */
+  private async compared(swarmId: string): Promise<{ readonly stored: StoredSnapshot; readonly current: RepoSnapshot | undefined; readonly difference: SnapshotDifference }> {
+    const saved = this.requireSnapshot(swarmId);
+    const refused = await redirected(saved.commonDir);
+    if (refused !== undefined) return { stored: saved, current: undefined, difference: refused };
+    const input = this.snapshotInput(saved.commonDir);
+    let present;
+    try {
+      present = await readRepository(input);
+    } catch (error) {
+      const difference = await compareFiles(saved);
+      if (difference === undefined) throw error;
+      return { stored: saved, current: undefined, difference: { ...difference, unreadable: error instanceof Error ? error.message : String(error) } };
+    }
+    const { snapshot: current, tracked } = present;
+    const stored = inThisVersion(saved, current);
+    // A merge or an accept can have saved another snapshot since the start of the comparison.
+    if (stored !== saved) this.state.putSnapshot(inThisVersion(this.requireSnapshot(swarmId), current));
+    const difference = compareSnapshots(stored, current);
+    return { stored, current, difference: { ...difference, committedFiles: await filesOfNewCommits(input, stored.refs, difference.refs, tracked) } };
   }
 
   private policyOf(hash: string): PolicySnapshot {
@@ -134,8 +159,11 @@ export class GitCaptureService implements CaptureService {
   private reasonsOf(stored: StoredSnapshot, difference: SnapshotDifference): Reason[] {
     const make = reasonMaker(this.policyOf(stored.policyHash).effective.rungs);
     const reasons: Reason[] = [];
-    if (difference.armed.length > 0) reasons.push(make('repo.armed', { evidence: { changed: difference.armed, content: difference.armedContent } }));
-    if (difference.refs.length > 0) reasons.push(make('repo.ref_moved', { evidence: { changes: difference.refs.slice(0, 50), changesHash: fieldsHash(JSON.stringify(difference.refs)) } }));
+    const files = (paths: readonly string[], name = 'files'): Readonly<Record<string, readonly string[]>> => (paths.length === 0 ? {} : { [name]: paths.slice(0, SHOWN) });
+    if (difference.armed.length > 0)
+      reasons.push(make('repo.armed', { evidence: { changed: difference.armed, ...files(difference.armedFiles), content: difference.armedContent, ...(difference.unreadable === undefined ? {} : { unreadable: difference.unreadable }) } }));
+    if (difference.refs.length > 0)
+      reasons.push(make('repo.ref_moved', { evidence: { changes: difference.refs.slice(0, SHOWN), changesHash: fieldsHash(JSON.stringify(difference.refs)), ...files(difference.committedFiles, 'committed'), ...files(difference.checkedOutFiles) } }));
     if (difference.userConfigChanged) reasons.push(make('reviewer.user_config_changed', { evidence: { changed: 'a user-level Claude file', content: difference.userConfigContent } }));
     return reasons;
   }
@@ -167,20 +195,21 @@ export class GitCaptureService implements CaptureService {
       released = true;
       this.deps.snapshotTaken?.(subject);
     };
+    // Every end of the capture after the comparison carries what the comparison found.
+    const reasons: Reason[] = [];
     try {
-      return await this.runSteps(job, subject, release);
+      return await this.runSteps(job, subject, release, reasons);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.end(job, 'failed', message);
-      return { kind: 'failed', subject, error: message };
+      return { kind: 'failed', subject, error: message, reasons };
     } finally {
       release();
     }
   }
 
-  private async runSteps(job: CaptureJob, subject: CaptureSubject, release: () => void): Promise<CaptureResult> {
+  private async runSteps(job: CaptureJob, subject: CaptureSubject, release: () => void, reasons: Reason[]): Promise<CaptureResult> {
     const changesetId = job.changesetId!;
-    const stored = this.requireSnapshot(subject.swarmId);
     const facts = this.deps.facts.captureFacts(subject.swarmId, subject.agent);
     const swarm = this.deps.facts.swarm(subject.swarmId);
     if (facts?.worktreePath === undefined || swarm?.repository === undefined) {
@@ -189,17 +218,13 @@ export class GitCaptureService implements CaptureService {
     }
 
     // Step 1: the repository is compared before any git call that reads the work tree or attributes.
-    const difference = await this.difference(stored);
-    if (difference.armed.length > 0) {
-      const reasons = this.reasonsOf(stored, difference);
-      this.end(job, 'failed', 'repo.armed');
-      return { kind: 'failed', subject, error: 'repo.armed', reasons };
-    }
-    const reasons = this.reasonsOf(stored, difference).filter((reason) => reason.id !== 'reviewer.user_config_changed');
+    const { stored, difference } = await this.compared(subject.swarmId);
+    reasons.push(...this.reasonsOf(stored, difference).filter((reason) => reason.id !== 'reviewer.user_config_changed'));
+    if (difference.armed.length > 0) throw new ReviewError('failed', 'repo.armed');
     const policy = this.policyOf(stored.policyHash);
     const make = reasonMaker(policy.effective.rungs);
     if (stored.armedAccepted !== null) reasons.push(make('repo.armed', { evidence: { changed: stored.armedAccepted, accepted: true } }));
-    if ((stored.refsAccepted ?? []).length > 0 && difference.refs.length === 0) reasons.push(make('repo.ref_moved', { evidence: { changes: stored.refsAccepted!.slice(0, 50), accepted: true } }));
+    if ((stored.refsAccepted ?? []).length > 0 && difference.refs.length === 0) reasons.push(make('repo.ref_moved', { evidence: { changes: stored.refsAccepted!.slice(0, SHOWN), accepted: true } }));
     // The swarm's own policy is the one in doubt, so its rungs do not apply to this reason.
     if (stored.baseDiffers) reasons.push(reasonMaker({})('policy.base_differs', { evidence: { baseCommit: swarm.repository.baseCommit, policyHash: policy.hash } }));
 
@@ -209,11 +234,13 @@ export class GitCaptureService implements CaptureService {
     // After a merge every later changeset diffs from the merged checkpoint, which the latest changeset carries as its base.
     const base = latest === undefined ? swarm.repository.baseCommit : latest.mergedCommit !== null ? latest.checkpointCommit : latest.baseCommit;
     const git = await this.git(commonDir);
-    const snapshot = await snapshotTree({ worktreePath: facts.worktreePath, commonDir, ...(this.deps.exec === undefined ? {} : { exec: this.deps.exec }) });
+    const snapshot = await snapshotTree({ worktreePath: facts.worktreePath, commonDir, base, ...(this.deps.exec === undefined ? {} : { exec: this.deps.exec }) });
+    const { notCollected } = snapshot;
+    if (notCollected.length > 0) reasons.push(make('file.submodule', { evidence: { message: 'not collected: nested repository', paths: notCollected } }));
     const baseTree = (await git.text(['rev-parse', '--verify', `${base}^{tree}`])).trim();
-    if (snapshot.tree === baseTree || snapshot.tree === latest?.checkpointTree) {
+    if ((snapshot.tree === baseTree && notCollected.length === 0) || (snapshot.tree === latest?.checkpointTree && notCollected.join('\0') === this.notCollectedOf(latest).join('\0'))) {
       this.end(job, 'no-change');
-      return { kind: 'no-change' };
+      return { kind: 'no-change', subject, reasons };
     }
 
     // Step 4: the checkpoint commit and its ref; a retried job reuses its commit when the ref already holds this tree.
@@ -221,16 +248,7 @@ export class GitCaptureService implements CaptureService {
     release();
 
     // Steps 6 and 7: diff, parse, store the patch.
-    let diff;
-    try {
-      diff = await readDiff({ commonDir, base, checkpoint: commit, ...(this.deps.limits === undefined ? {} : { limits: this.deps.limits }), ...(this.deps.exec === undefined ? {} : { exec: this.deps.exec }) });
-    } catch (error) {
-      if (error instanceof DiffParseError) {
-        this.end(job, 'failed', error.message);
-        return { kind: 'failed', subject, error: error.message };
-      }
-      throw error;
-    }
+    const diff = await readDiff({ commonDir, base, checkpoint: commit, ...(this.deps.limits === undefined ? {} : { limits: this.deps.limits }), ...(this.deps.exec === undefined ? {} : { exec: this.deps.exec }) });
     const patchPath = join('review', subject.swarmId, `${changesetId}.patch`);
     const absolute = join(this.deps.dataDir, patchPath);
     await mkdir(dirname(absolute), { recursive: true, mode: 0o700 });
@@ -261,6 +279,12 @@ export class GitCaptureService implements CaptureService {
     return { kind: 'captured', changeset };
   }
 
+  /** The folders that a changeset names as not collected. */
+  private notCollectedOf(changeset: { readonly id: ChangesetId }): readonly string[] {
+    const reason = this.deps.store.reasons(changeset.id).find((entry) => entry.id === 'file.submodule' && Array.isArray(entry.evidence['paths']));
+    return (reason?.evidence['paths'] ?? []) as readonly string[];
+  }
+
   private async checkpointCommit(git: GuardedGit, commonDir: string, changesetId: ChangesetId, snapshot: { head: string; tree: string }): Promise<string> {
     const existing = await git.text(['rev-parse', '--verify', '--quiet', `${checkpointRef(changesetId)}^{commit}`]).catch(() => '');
     if (existing.trim() !== '') {
@@ -274,9 +298,12 @@ export class GitCaptureService implements CaptureService {
 
 const ALERT_REASONS = new Set(['repo.armed', 'repo.ref_moved', 'reviewer.user_config_changed']);
 
-/** A hash of the repository reasons an alert shows, with the content hashes in their evidence, so an accept applies to that change only. */
+/**
+ * A hash of the repository reasons an alert shows, with the content hashes in their evidence, so an accept applies to
+ * that change only. The file names are left out: a checkout by the user changes the ones of a moved branch.
+ */
 export function repoDifferenceHash(reasons: readonly Pick<Reason, 'id' | 'evidence'>[]): string {
-  return fieldsHash(...reasons.filter((reason) => ALERT_REASONS.has(reason.id)).map((reason) => JSON.stringify([reason.id, reason.evidence])));
+  return fieldsHash(...reasons.filter((reason) => ALERT_REASONS.has(reason.id)).map((reason) => JSON.stringify([reason.id, { ...reason.evidence, files: undefined }])));
 }
 
 function claimOf(facts: CaptureAgentFacts): Claim | null {

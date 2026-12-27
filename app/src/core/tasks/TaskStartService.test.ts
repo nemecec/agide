@@ -210,3 +210,38 @@ it.each(['ui', 'agent'] as const)('keeps the existing result when a task folder 
     expect(r.directories.removeWorktree, 'the refused agent start removes its working copy').toHaveBeenCalledTimes(1);
   }
 });
+
+it('shows the warnings of a worktree in the folder of the task, and a program that the checkout did not use once for the repository', async () => {
+  const { service, directories, inbox } = rig();
+  const repository = vi.spyOn(directories, 'repositoryRoot').mockResolvedValue('/repo');
+  const hook = `/repo/${'deep/'.repeat(30)}post-checkout`;
+  const made = (warnings: readonly string[], ...names: string[]) => vi.mocked(directories.createWorktree).mockResolvedValueOnce({ path: '/work', branch: 'task', base: 'main', ...(warnings.length > 0 && { warnings }), ...(names.length > 0 && { leftOut: [{ names, warning: `did not run ${names.join()}` }] }) });
+  const start = async (): Promise<string> => (await service.start({ source: 'Write tests', repoPath: '/repo' }, { kind: 'ui' })).folderId;
+  const shown = (folderId: string) => inbox.list({ folderId }).map(({ kind, origin, sessionId, message, details }) => ({ kind, origin, sessionId, message, details })).sort((a, b) => a.message.localeCompare(b.message));
+  const item = (message: string, details = message) => ({ kind: 'alert', origin: 'tasks:worktree', sessionId: 'started', message, details });
+
+  made(['git fetch failed'], hook);
+  const long = `did not run ${hook}. The app says this once for the repository`;
+  expect(shown(await start()), 'one item for each warning, the whole text in the details').toEqual([item(`${long.slice(0, 139)}…`, long), item('git fetch failed')]);
+  made(['git fetch failed'], hook);
+  expect(shown(await start()), 'the second start shows its own failure alone').toEqual([item('git fetch failed')]);
+  for (const { id } of inbox.list()) inbox.resolve(id, 'dismissed');
+  made([], hook);
+  expect(shown(await start()), 'the user dismissed the item').toEqual([]);
+  made([], 'filter.local.smudge');
+  expect(shown(await start()), 'another program').toEqual([item('did not run filter.local.smudge. The app says this once for the repository')]);
+  repository.mockResolvedValue('/other');
+  made([], hook);
+  expect(shown(await start()), 'the same hook in another repository').toHaveLength(1);
+});
+
+it('starts the task when a warning cannot be shown', async () => {
+  const { service, directories, inbox } = rig();
+  vi.spyOn(directories, 'repositoryRoot').mockResolvedValue('/repo');
+  vi.mocked(directories.createWorktree).mockResolvedValue({ path: '/work', branch: 'task', base: 'main', warnings: ['git fetch failed'] });
+  vi.spyOn(inbox, 'post').mockImplementation(() => { throw new Error('store unavailable'); });
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  onTestFinished(() => warn.mockRestore());
+  await expect(service.start({ source: 'Write tests', repoPath: '/repo' }, { kind: 'ui' })).resolves.toMatchObject({ sessionId: 'started' });
+  expect(warn, 'the log says so').toHaveBeenCalledOnce();
+});

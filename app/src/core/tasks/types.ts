@@ -117,6 +117,14 @@ export interface WorktreeInfo {
   readonly base: string;
   /** Steps that failed without stopping the start, such as a fetch that fell back to the local base. */
   readonly warnings?: readonly string[];
+  /** The programs of the repository that the checkout did not use: its filters and its hooks. */
+  readonly leftOut?: readonly LeftOut[];
+}
+
+export interface LeftOut {
+  /** Configuration keys and hook files, a file inside the worktree relative to it, so that they are the same at each start in the repository. */
+  readonly names: readonly string[];
+  readonly warning: string;
 }
 
 /**

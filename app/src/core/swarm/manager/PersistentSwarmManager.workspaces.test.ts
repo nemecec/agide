@@ -1,11 +1,13 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SwarmDefinitionInput } from '../definition';
 import { heldTurn } from '../fixtures/heldTurn';
 import type { SwarmCaller, SwarmStatus } from '../types';
 import type { PersistentSwarmManager } from './PersistentSwarmManager';
-import { createRig, makeRepo, type ManagerRig } from './testRig';
+import { Git } from '../workspace/git';
+import { SwarmWorkspaces } from '../workspace/SwarmWorkspaces';
+import { createRig, gitTestEnv, makeRepo, type ManagerRig } from './testRig';
 import { removeTrees } from '../../fixtures/tempTrees';
 
 const UI: SwarmCaller = { kind: 'ui' };
@@ -172,6 +174,15 @@ describe('readonly reviewers and merge previews', () => {
     expect(rig.manager.status(swarm.swarmId, UI).warnings.join(' '), 'no warning for a reviewer that changed nothing').not.toContain('readonly');
   });
 
+  it('warns when removal of a readonly preview fails', async () => {
+    const removal = vi.spyOn(SwarmWorkspaces.prototype, 'removeReadonly').mockRejectedValue(new Error('removal failed'));
+    try {
+      const swarm = await rig.manager.start({ definition: reviewSwarm('/text done', '/text reviewed') }, UI);
+      await until(rig.manager, swarm.swarmId, (s) => s.warnings.some((warning) => warning.startsWith('review: worktree kept: ') && warning.endsWith(': removal failed')), 'removal warning');
+      expect(rig.manager.status(swarm.swarmId, UI).warnings).toContainEqual(expect.stringMatching(/^review: worktree kept: ".*": removal failed$/));
+    } finally { removal.mockRestore(); }
+  });
+
   it('warns when a readonly agent changed files, and stores the change as a patch', async () => {
     const held = heldTurn();
     const swarm = await rig.manager.start({ definition: reviewSwarm('/text done', held.step) }, UI);
@@ -188,6 +199,31 @@ describe('readonly reviewers and merge previews', () => {
     expect(rig.manager.status(swarm.swarmId, UI).warnings.join(' '), 'a warning names the agent').toContain('review changed files in a readonly workspace');
     await until(rig.manager, swarm.swarmId, () => existsSync(join(rig.root, 'data', 'swarms', swarm.swarmId, 'review.patch')), 'patch stored');
     expect(readFileSync(join(rig.root, 'data', 'swarms', swarm.swarmId, 'review.patch'), 'utf8'), 'the patch holds the edit').toContain('+edit');
+  });
+
+  it('names the readonly worktree that it keeps, for a repository in it and for a collection that fails', async () => {
+    const leave = async (change: (preview: string) => void): Promise<{ readonly preview: string; readonly warnings: () => string[] }> => {
+      const held = heldTurn();
+      const { swarmId } = await rig.manager.start({ definition: reviewSwarm('/text done', held.step) }, UI);
+      const running = await until(rig.manager, swarmId, (s) => s.agents[1]!.sessionId !== undefined && rig.runtime.isLive(s.agents[1]!.sessionId!), 'reviewer running');
+      const preview = cwdOf(running, 'review');
+      change(preview);
+      held.release();
+      const warnings = (): string[] => rig.manager.status(swarmId, UI).warnings.filter((warning) => warning.startsWith('the changes of review could not be collected: '));
+      await until(rig.manager, swarmId, (s) => s.state === 'done' && warnings().length > 0, 'the warning');
+      return { preview, warnings };
+    };
+    const nested = await leave((preview) => void repo.git('init', '-q', join(preview, 'nested')));
+    expect(nested.warnings(), 'one warning with the folder and the command that removes the worktree').toEqual([
+      expect.stringMatching(/^the changes of review could not be collected: not collected: nested repository: "nested"\./) as unknown,
+    ]);
+    expect(nested.warnings()[0]).toContain(`git worktree remove --force ${JSON.stringify(nested.preview)}`);
+    expect(existsSync(nested.preview), 'the worktree stays').toBe(true);
+
+    const broken = await leave((preview) => writeFileSync(join(preview, '.git'), 'nothing\n'));
+    expect(broken.warnings(), 'one warning with the worktree and the reason').toEqual([expect.stringMatching(/^the changes of review could not be collected: the \.git file of the worktree names no git directory.*; worktree ".*" kept$/) as unknown]);
+    expect(broken.warnings()[0]).toContain(JSON.stringify(broken.preview));
+    expect(existsSync(broken.preview), 'the worktree stays').toBe(true);
   });
 
   it('names the agent and files of a patch that does not apply and hands the patch to the reviewer', async () => {
@@ -254,6 +290,41 @@ describe('removing a swarm', () => {
     expect(existsSync(cwd), 'the worktree is gone').toBe(false);
     expect(() => rig.manager.status(swarm.swarmId, UI), 'the swarm is gone').toThrow(/no swarm/);
     expect(rig.db.prepare('SELECT COUNT(*) AS n FROM swarm_agents').get(), 'its rows are gone').toEqual({ n: 0 });
+  });
+
+  it('warns once about a repository that an agent made, keeps it, and removes the swarm after it is moved out', async () => {
+    const swarm = await rig.manager.start({ definition: swarmOf([{ name: 'one', prompt: '/sleep 300' }]) }, UI);
+    const cwd = cwdOf(rig.manager.status(swarm.swarmId, UI), 'one');
+    repo.git('init', '-q', join(cwd, 'nested'));
+    writeFileSync(join(cwd, 'nested', 'source'), 'work\n');
+    const patch = join(rig.root, 'data', 'swarms', swarm.swarmId, 'one.patch');
+    const warnings = (): string[] => rig.manager.status(swarm.swarmId, UI).warnings.filter((warning) => warning.includes('not collected'));
+    await until(rig.manager, swarm.swarmId, (s) => s.state === 'done' && warnings().length > 0, 'the warning');
+    expect(warnings()[0], 'the agent, the folder and what to do').toMatch(/^the changes of one could not be collected: not collected: nested repository: "nested"\. For a submodule/);
+    rmSync(patch);
+    await rig.manager.send(swarm.swarmId, { agent: 'one', message: '/text more' }, UI);
+    await until(rig.manager, swarm.swarmId, (s) => s.state === 'done' && existsSync(patch), 'the second collection');
+    await rig.manager.results(swarm.swarmId, {}, UI);
+    expect(warnings(), 'the same folder is named once').toHaveLength(1);
+
+    expect((await rig.manager.removalPlan(swarm.swarmId))[0]?.state, 'the dialog shows work').toBe('changes');
+    const refused = await rig.manager.remove(swarm.swarmId, {}, UI);
+    expect(refused.worktrees[0], 'the worktree stays').toMatchObject({ removed: false, note: expect.stringContaining('"nested"') });
+    renameSync(join(cwd, 'nested'), join(rig.root, 'moved'));
+    expect((await rig.manager.remove(swarm.swarmId, {}, UI)).removed, 'nothing is left to lose').toBe(true);
+  });
+
+  it('lists and removes the worktrees of a swarm after a restart of the app', async () => {
+    const swarm = await rig.manager.start({ definition: swarmOf([{ name: 'one', prompt: '/sleep 5000' }]) }, UI);
+    const cwd = cwdOf(rig.manager.status(swarm.swarmId, UI), 'one');
+    await rig.manager.stop(swarm.swarmId, {}, UI);
+    await rig.manager.shutdown();
+    const workspaces = new SwarmWorkspaces({ git: new Git(undefined, gitTestEnv), dataRoot: join(rig.root, 'data', 'swarms'), agentRoot: join(rig.root, 'agents'), worktreeBase: join(rig.root, 'worktrees'), appRoot: join(rig.root, 'data') });
+    const restarted = rig.restart({ workspaces });
+    expect((await restarted.removalPlan(swarm.swarmId))[0]?.state, 'a clean worktree').toBe('clean');
+    writeFileSync(join(cwd, 'x.txt'), 'x');
+    expect((await restarted.removalPlan(swarm.swarmId))[0]?.state, 'a worktree with changes').toBe('changes');
+    expect((await restarted.remove(swarm.swarmId, {}, UI)).removed, 'the removal').toBe(true);
   });
 
   it('keeps the swarm and the worktree when the patch cannot be stored', async () => {

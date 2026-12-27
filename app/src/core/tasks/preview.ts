@@ -35,7 +35,7 @@ export function previewTaskStart(input: PreviewInput): TaskPreview {
       commands.push(
         `git -C ${repo} fetch --quiet --no-write-fetch-head --no-tags --refmap= -- ${remote} +refs/pull/${source.number}/head:refs/agide/start/<folder id>`,
         `git -C ${repo} branch -- agide/pr-${source.number} <commit id>`,
-        `git -C ${repo} update-ref -d refs/agide/start/<folder id>`,
+        `git -C ${repo} update-ref -d -- refs/agide/start/<folder id>`,
         `git -C ${repo} worktree add --quiet -- ${input.worktreeDir} agide/pr-${source.number}`,
       );
     }

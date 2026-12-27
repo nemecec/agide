@@ -1,7 +1,6 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { realpath } from 'node:fs/promises';
 import { DEFAULT_DIFF_LIMITS, parseDiff, type DiffLimits, type ParsedDiff } from './parseDiff';
 import { DIFF_FLAGS, GuardedGit, ReviewGitError, ZERO_OID, worktreeGitDir, type GitExec } from './guardedGit';
 
@@ -15,6 +14,8 @@ const assertOid = (value: string, what: string): void => {
 export interface WorktreeTree {
   readonly head: string;
   readonly tree: string;
+  /** Folders of the worktree that hold something its difference from the base does not. */
+  readonly notCollected: readonly string[];
 }
 
 /**
@@ -22,7 +23,7 @@ export interface WorktreeTree {
  * stay untouched, ignored files stay out. No file of the worktree is read by a program the repository names: attributes
  * come from the empty tree and every filter is blanked.
  */
-export async function snapshotTree(input: { readonly worktreePath: string; readonly commonDir: string; readonly exec?: GitExec }): Promise<WorktreeTree> {
+export async function snapshotTree(input: { readonly worktreePath: string; readonly commonDir: string; readonly base?: string; readonly exec?: GitExec }): Promise<WorktreeTree> {
   const root = await realpath(input.worktreePath);
   const gitDir = await worktreeGitDir(root, input.commonDir);
   const git = await GuardedGit.open(gitDir, { workTree: root, ...(input.exec === undefined ? {} : { exec: input.exec }) });
@@ -31,11 +32,19 @@ export async function snapshotTree(input: { readonly worktreePath: string; reado
   try {
     const head = (await git.text(['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
     await git.text(['read-tree', head], { env });
+    // A submodule that the agent added or moved stands only in the agent's own index; without its entry it would be an untracked repository, which `add` leaves out.
+    const links = (await git.text(['ls-files', '-z', '-v', '-s']).catch(() => '')).split('\0').flatMap((row) => {
+      const [, tag, oid, path] = /^(\S) 160000 (\S+) 0\t(.*)$/s.exec(row) ?? [];
+      return tag === undefined || oid === undefined || path === undefined ? [] : [{ tag, oid, path }];
+    });
+    // A sparse checkout marks a submodule that it leaves out with `S`; without the mark its missing folder would count as removed.
+    const leftOut = links.filter(({ tag }) => tag.toUpperCase() === 'S').map(({ path }) => path);
+    if (links.length > 0) await git.text(['update-index', '--add', '--replace', ...links.flatMap(({ oid, path }) => ['--cacheinfo', `160000,${oid},${path}`]), ...(leftOut.length > 0 ? ['--skip-worktree', '--', ...leftOut] : [])], { env });
     await git.text(['add', '-A'], { env });
     const tree = (await git.text(['write-tree'], { env })).trim();
     assertOid(head, 'HEAD');
     assertOid(tree, 'the checkpoint tree');
-    return { head, tree };
+    return { head, tree, notCollected: await git.notCollected(input.base ?? head, { env }) };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

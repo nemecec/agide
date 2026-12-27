@@ -12,7 +12,7 @@ describe('previewTaskStart', () => {
     expect(preview.commands.slice(1), 'fetches the head into a ref of the start, makes the branch and adds the worktree').toEqual([
       'git -C /repos/widgets fetch --quiet --no-write-fetch-head --no-tags --refmap= -- origin +refs/pull/42/head:refs/agide/start/<folder id>',
       'git -C /repos/widgets branch -- agide/pr-42 <commit id>',
-      'git -C /repos/widgets update-ref -d refs/agide/start/<folder id>',
+      'git -C /repos/widgets update-ref -d -- refs/agide/start/<folder id>',
       `git -C /repos/widgets worktree add --quiet -- ${worktreeDir} agide/pr-42`,
     ]);
     expect(preview.prompt, 'prompt names the pull request').toContain('42');

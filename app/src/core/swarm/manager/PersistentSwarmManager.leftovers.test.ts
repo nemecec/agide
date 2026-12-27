@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync } from 'node:fs';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import type { SwarmEntry } from './entries';
 import { hold, probe, settled, swarmOf, UI } from './managerProbe';
+import { SwarmStore } from './SwarmStore';
 
 const reader = (prompt = '/text x') => ({ name: 'a', prompt, workspace: 'readonly' });
 
@@ -99,6 +100,7 @@ for (const legacy of [false, true])
     expect(await next.remove(swarmId, {}, UI), 'unconfirmed removal keeps unsaved work').toMatchObject({ removed: false, worktrees: [{ path: cwd, removed: false, note: 'kept: cannot read changes' }] });
     expect(existsSync(cwd), 'removal preserves the directory').toBe(true);
     expect(await next.remove(swarmId, { discardUncollected: [cwd] }, UI), 'explicit confirmation names the discarded directory').toMatchObject({ removed: true, worktrees: [{ path: cwd, removed: true, note: 'discarded with confirmation: no stored patch' }] });
+    expect(p.plain.removeReadonly, 'the removal does not read the directory first').toHaveBeenCalledExactlyOnceWith('/repo', cwd, 'abc', true);
   });
 
 it('collects an unknown legacy readonly result before cleanup', async () => {
@@ -152,7 +154,7 @@ it('lists an unreadable editing worktree as changed in the removal plan', async 
   const p = probe();
   const { swarmId } = await p.manager.start({ definition: swarmOf([{ ...reader(), workspace: 'worktree' }]) }, UI);
   await settled();
-  Object.assign(p.plain, { git: { hasChanges: vi.fn().mockRejectedValue(new Error('cannot inspect')) } });
+  Object.assign(p.plain, { hasChanges: vi.fn().mockRejectedValue(new Error('cannot inspect')) });
   expect(await p.manager.removalPlan(swarmId), 'inspection failure preserves the directory in the plan').toContainEqual(expect.objectContaining({ path: p.row('a').cwd, state: 'changes' }));
 });
 
@@ -182,7 +184,7 @@ it(`bounds quit while recovery collection is waiting (fails=${fails})`, async ()
   p.plain.collect.mockImplementationOnce(async () => {
     await step.arrive();
     if (fails) throw new Error('late failure');
-    return { commits: [], numstat: [], patch: '', patchFile: '' };
+    return { commits: [], numstat: [], patch: '', patchFile: '', notCollected: [] };
   });
   const next = p.next();
   await step.reached;
@@ -303,6 +305,22 @@ for (const closeAt of ['during fallback', 'before finalization'] as const)
     expect(p.meta('a').patchStored, 'recovery persists collection before removal').toBe(true);
   });
 
+it.each(['succeeds', 'fails'])('a clean-up that %s after the quit writes nothing to the store', async (end) => {
+  const p = probe(), removal = hold();
+  p.plain.removeReadonly.mockImplementationOnce(async () => { await removal.arrive(); if (end === 'fails') throw new Error('cannot remove'); });
+  await p.manager.start({ definition: swarmOf([reader()]) }, UI);
+  await removal.reached;
+  const quitting = p.manager.shutdown();
+  await settled();
+  p.clock.advance(3000);
+  await quitting;
+  const save = vi.spyOn(SwarmStore.prototype, 'saveSwarm');
+  onTestFinished(() => save.mockRestore());
+  removal.release();
+  await settled();
+  expect(save, 'the database can be closed by then').not.toHaveBeenCalled();
+});
+
 it('lets an existing removal finish across quit without starting the next removal', async () => {
   const p = probe(), removal = hold();
   const remove = p.plain.removeReadonly.getMockImplementation()!;
@@ -321,4 +339,26 @@ it('lets an existing removal finish across quit without starting the next remova
   const next = p.next();
   await next.results(swarmId, {}, UI);
   await vi.waitFor(() => expect(existsSync(p.row('b').cwd!), 'recovery removes the remaining collected directory').toBe(false));
+});
+
+it('keeps uncollected nested work with its warning and removes both after a clean collection', async () => {
+  const p = probe();
+  p.plain.collect.mockResolvedValue({ commits: [], numstat: [], patch: '', patchFile: '', notCollected: ['nested'] });
+  const { swarmId } = await p.manager.start({ definition: swarmOf([reader()]) }, UI);
+  await settled();
+  const cwd = p.row('a').cwd!;
+  for (const message of ['/text again', '/text check']) {
+    await p.manager.send(swarmId, { agent: 'a', message }, UI);
+    await settled();
+    expect(existsSync(cwd), 'nested work keeps its directory').toBe(true);
+    const warnings = p.manager.status(swarmId, UI).warnings.filter(warning => warning.includes('nested repository'));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(JSON.stringify(cwd));
+    expect(p.plain.removeReadonly).not.toHaveBeenCalled();
+  }
+  p.plain.collect.mockResolvedValue({ commits: [], numstat: [], patch: '', patchFile: '', notCollected: [] });
+  await p.manager.send(swarmId, { agent: 'a', message: '/text clean' }, UI);
+  await settled();
+  expect(existsSync(cwd), 'a clean collection permits removal').toBe(false);
+  expect(p.manager.status(swarmId, UI).warnings.filter(warning => warning.includes('nested repository'))).toEqual([]);
 });

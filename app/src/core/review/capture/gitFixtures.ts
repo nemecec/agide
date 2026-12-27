@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { removeTrees, tempDir } from '../../fixtures/tempTrees';
 
@@ -41,7 +41,7 @@ export interface Repo {
 
 /** A repository with one commit made of `files`. */
 export function makeRepo(files: Record<string, string | Buffer>, label = 'cap'): Repo {
-  const root = tempDir(label);
+  const root = realpathSync(tempDir(label));
   const main = join(root, 'main');
   mkdirSync(main);
   sh(main, ['init', '-q', '-b', 'main']);

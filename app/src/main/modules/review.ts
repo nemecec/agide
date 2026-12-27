@@ -150,7 +150,12 @@ export function init(
   // The repository snapshot of the capture service, once it is connected; until then nothing is compared.
   let connectedCapture: CaptureService | undefined;
   const repo = {
-    compareRepo: async (swarmId: SwarmId) => (connectedCapture === undefined ? [] : connectedCapture.compareRepo(swarmId)),
+    compareRepo: async (swarmId: SwarmId): Promise<readonly Reason[]> => {
+      if (connectedCapture === undefined) return [];
+      const reasons = await connectedCapture.compareRepo(swarmId);
+      if (reasons.length === 0) inbox.repositoryRestored(swarmId);
+      return reasons;
+    },
     refreshRef: async (swarmId: SwarmId, ref: string, expectedOld: string, newTip: string) => (connectedCapture === undefined ? false : connectedCapture.refreshRef(swarmId, ref, expectedOld, newTip)),
   };
   // The files module is built after this one, so the manager reads the user's edits through a slot that `connectUserEdits` fills.
@@ -169,7 +174,7 @@ export function init(
     sendBack: new SwarmSendBack(swarm.manager),
     merger: new GitMerger(() => process.env),
     repo,
-    repositoryStopped: (swarmId) => repositoryAlert(swarmId),
+    repositoryStopped: (swarmId, found) => repositoryAlert(swarmId, true, found),
     userEdits,
     blobs: new GitBlobReader({ repoPathOf: (swarmId) => facts.swarm(swarmId)?.repository?.path }),
     symbolOf: enclosingSymbol,
@@ -218,10 +223,7 @@ export function init(
     const previous = capturing.get(key) ?? Promise.resolve();
     const next = previous
       .then(() => capture.capture({ kind: 'swarm-agent', swarmId, agent: agentName }, 'agent-ended'))
-      .then(async (result) => {
-        await service.ingest([result]);
-        if (result.kind === 'no-change') await manager.noNewCapture(swarmId, agentName, 'the agent ended without changing its work tree');
-      })
+      .then((result) => service.ingest([result]))
       .catch((error: unknown) => console.warn('review: capture', error))
       .finally(() => {
         const left = (inFlight.get(swarmId) ?? 1) - 1;
@@ -270,8 +272,8 @@ export function init(
         await connectedCapture.acceptRepoChange(input.swarmId, input.expectedHash);
       } catch (error) {
         if (error instanceof ReviewError && error.code === 'refused') {
-          const now = await repositoryAlert(input.swarmId);
-          throw new ReviewError('refused', `the repository changed again since the alert: ${now}; the alert shows the new change`);
+          const now = await repositoryAlert(input.swarmId, true);
+          throw new ReviewError('refused', now === undefined ? 'the change that the alert showed is gone, so nothing is left to accept' : `the repository changed again since the alert: ${now.what}; ${now.stored ? 'the alert shows the new change' : 'the alert could not be stored'}`);
         }
         throw error;
       }
@@ -291,26 +293,31 @@ export function init(
     }),
   );
 
-  // The alert carries the hash of the change it shows, so the accept applies to that change only.
-  const repositoryAlert = async (swarmId: SwarmId, reason?: Pick<Reason, 'id'>): Promise<string> => {
+  /**
+   * Brings the alert of a swarm in line with its repository and says what changed; undefined when nothing did. The alert
+   * carries the hash of the change it shows, so the accept applies to that change only, and it comes once for a change.
+   * With `stopped`, work waits for the accept, so an alert that the user dismissed or snoozed comes again. A caller that
+   * has just compared the repository gives what it `found`.
+   */
+  const repositoryAlert = async (swarmId: SwarmId, stopped: boolean, found?: readonly Reason[]): Promise<{ what: string; stored: boolean; armed: boolean } | undefined> => {
     let difference: string | undefined;
-    let what = reason?.id === 'repo.ref_moved' ? 'a branch' : 'its configuration, hooks or attributes';
+    let what = describeRepoChange([]);
+    let armed = false;
     try {
-      const reasons = connectedCapture === undefined ? [] : await connectedCapture.compareRepo(swarmId);
+      const reasons = found ?? (await repo.compareRepo(swarmId));
+      if (reasons.length === 0) return undefined;
+      armed = reasons.some((reason) => reason.id === 'repo.armed');
       difference = repoDifferenceHash(reasons);
       what = describeRepoChange(reasons);
+      const last = inbox.repositoryAlert(swarmId);
+      const shown = (last?.payload as { readonly repoDifferenceHash?: unknown } | undefined)?.repoDifferenceHash === difference;
+      if (shown && (!stopped || last?.state === 'new' || last?.state === 'seen')) return { what, stored: true, armed };
     } catch (error) {
       console.warn('review: repository comparison', error);
     }
-    inbox.repositoryChanged(swarmId, what, difference);
-    return what;
+    return { what, stored: inbox.repositoryChanged(swarmId, what, difference), armed };
   };
   const isRepoReason = (reason: Reason): boolean => reason.id === 'repo.armed' || reason.id === 'repo.ref_moved';
-  const alert = async (swarmId: SwarmId, result: Extract<CaptureResult, { kind: 'failed' }>): Promise<void> => {
-    const repo = result.reasons?.find(isRepoReason);
-    if (repo !== undefined) await repositoryAlert(swarmId, repo);
-    else inbox.captureFailed(swarmId, result.subject.agent, result.error);
-  };
   /** The merge gate reads stored changesets only, so the user hears of work that could not be stored. */
   const submitOrTell = async (changeset: CapturedChangeset): Promise<void> => {
     try {
@@ -362,16 +369,38 @@ export function init(
       }
     },
     ingest: async (results) => {
+      const failures: unknown[] = [];
       for (const result of results) {
-        if (result.kind === 'captured') {
-          await submitOrTell(result.changeset);
-          const open = result.changeset.reasons.find((reason) => isRepoReason(reason) && (reason.evidence as { accepted?: unknown }).accepted !== true);
-          if (open !== undefined) await repositoryAlert(result.changeset.subject.swarmId, open);
-        } else if (result.kind === 'failed') {
-          await alert(result.subject.swarmId, result);
-          await manager.noNewCapture(result.subject.swarmId, result.subject.agent, `the capture after the send-back failed: ${result.error}`);
+        const { subject, reasons = [] } = result.kind === 'captured' ? result.changeset : result;
+        const { swarmId, agent } = subject;
+        try {
+          const open = reasons.find((reason) => isRepoReason(reason) && (reason.evidence as { accepted?: unknown }).accepted !== true);
+          const armed = open?.id === 'repo.armed';
+          const alerted = async (): ReturnType<typeof repositoryAlert> => {
+            if (open !== undefined) return repositoryAlert(swarmId, armed);
+            // A comparison that finds nothing brings the last alert in line.
+            if (inbox.repositoryAlert(swarmId) !== undefined) await repo.compareRepo(swarmId).catch((error: unknown) => console.warn('review: repository comparison', error));
+            return undefined;
+          };
+          if (result.kind === 'captured') {
+            // The job of the capture is done, so nothing makes the changeset again when the app ends before it is stored. The alert waits for no merge that holds the changeset, and a changeset that cannot be stored hides no alert.
+            const [stored] = await Promise.allSettled([submitOrTell(result.changeset), alerted()]);
+            if (stored.status === 'rejected') throw stored.reason;
+            continue;
+          }
+          // The alert goes first, so that nothing that fails after it can hide it.
+          const changed = await alerted();
+          if (result.kind === 'no-change') await manager.noNewCapture(swarmId, agent, 'the agent ended without changing its work tree');
+          if (result.kind === 'failed') {
+            // An alert that shows a changed configuration says why the capture stopped; any other failure is an item of its own.
+            if (!armed || changed?.stored !== true || !changed.armed) inbox.captureFailed(swarmId, agent, result.error);
+            await manager.noNewCapture(swarmId, agent, `the capture after the send-back failed: ${result.error}`);
+          }
+        } catch (error) {
+          failures.push(error);
         }
       }
+      if (failures.length > 0) throw failures[0];
     },
   };
 

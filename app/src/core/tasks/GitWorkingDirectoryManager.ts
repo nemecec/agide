@@ -1,10 +1,11 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
+import { explain, ownConfiguration } from '../isolation/hostGit';
 import { defaultSessionCwd } from '../session/env';
-import { ExecError, execFileNoShell, type Exec } from './exec';
+import { ExecError, execFileNoShell, type Exec, type ExecResult } from './exec';
 import { remoteFor } from './remotes';
-import { TaskStartError, type WorkingDirectoryManager, type WorktreeInfo, type WorktreeSpec } from './types';
+import { TaskStartError, type LeftOut, type WorkingDirectoryManager, type WorktreeInfo, type WorktreeSpec } from './types';
 
 export const GIT_TIMEOUT_MS = 60_000;
 
@@ -43,7 +44,7 @@ export class GitWorkingDirectoryManager implements WorkingDirectoryManager {
 
   constructor(private readonly options: GitManagerOptions) {}
 
-  private git(repoPath: string, args: readonly string[]): Promise<{ stdout: string }> {
+  private git(repoPath: string, args: readonly string[]): Promise<ExecResult> {
     return (this.options.exec ?? execFileNoShell)('git', ['-C', repoPath, ...args], { env: this.options.env(), timeoutMs: GIT_TIMEOUT_MS });
   }
 
@@ -79,7 +80,7 @@ export class GitWorkingDirectoryManager implements WorkingDirectoryManager {
   /** The top level of the repository `path` belongs to. */
   async repositoryRoot(path: string): Promise<string> {
     try {
-      return (await this.git(path, ['rev-parse', '--show-toplevel'])).stdout.trim();
+      return (await this.git(path, ['rev-parse', '--show-toplevel'])).stdout.replace(/\n$/, '');
     } catch (error) {
       throw new TaskStartError('no_repository', `${path} is not a git repository (${gitMessage(error)})`);
     }
@@ -114,24 +115,40 @@ export class GitWorkingDirectoryManager implements WorkingDirectoryManager {
         try {
           await this.git(repoPath, [...FETCH, '--', remote]);
         } catch (error) {
-          warnings.push(`git fetch ${remote} failed (${gitMessage(error)}); the worktree starts from the local base`);
+          // A repository without the remote has nothing newer than its local base.
+          const remotes = await this.git(repoPath, ['remote']).then(({ stdout }) => stdout.split('\n'), () => [remote]);
+          if (remotes.includes(remote)) warnings.push(`git fetch ${remote} failed (${gitMessage(error)}); the worktree starts from the local base`);
         }
         commit = await this.resolveBase(repoPath, spec.base, remote);
       }
       branch = await this.createBranch(repoPath, spec.branch, folderId, commit);
     } finally {
-      if (spec.pullRequest !== undefined) await this.git(repoPath, ['update-ref', '-d', startRef]).catch(() => undefined);
+      if (spec.pullRequest !== undefined) await this.git(repoPath, ['update-ref', '-d', '--', startRef]).catch(() => undefined);
     }
 
+    let checkout: ExecResult;
     try {
       mkdirSync(join(this.options.baseDir, 'worktrees'), { recursive: true, mode: 0o700 });
-      await this.step(repoPath, ['worktree', 'add', '--quiet', '--', path, branch], 'creating the worktree');
+      checkout = await this.step(repoPath, ['worktree', 'add', '--quiet', '--', path, branch], 'creating the worktree');
     } catch (error) {
-      await this.git(repoPath, ['branch', '-D', '--', branch]).catch(() => undefined);
+      await this.git(repoPath, ['branch', '-D', '--', branch]).catch(() => explain(error, `The clean-up failed, so remove the branch ${JSON.stringify(branch)} yourself.`));
       throw error;
     }
+    const filters = (checkout.git?.ignored ?? []).filter((key) => /^filter\..*\.(smudge|process)$/s.test(key));
+    const names = (list: readonly string[]): string => list.map((name) => JSON.stringify(name)).join(', ');
+    const leftOut: LeftOut[] = [];
+    if (filters.length > 0) leftOut.push({ names: filters, warning: `the checkout did not use ${names(filters)} of the repository; files of that filter have the content that git stores. Set the filter in ${ownConfiguration(checkout.git?.misplaced)} if you want it` });
+    const { leftOutHooks = [], runsHooks = false } = checkout.git ?? {};
+    const values = `${'0'.repeat(commit.length)} ${commit} 1`;
+    const portable = (name: string): string => {
+      const root = [path, realpathSync(path)].find((place) => isWithin(place, name));
+      return root === undefined ? name : relative(root, name);
+    };
+    if (leftOutHooks.length > 0) leftOut.push({ names: leftOutHooks.map(portable), warning: runsHooks
+      ? `the checkout did not run ${names(leftOutHooks)}, a post-checkout hook of the repository, which an agent can write. If you trust it, run git hook run post-checkout -- ${values} in ${JSON.stringify(path)}`
+      : `the checkout did not run ${names(leftOutHooks)}, a post-checkout hook. The app runs such a hook only when your own Git configuration names it and Git is 2.36 or later. If you trust it, run it in ${JSON.stringify(path)} with the arguments ${values}` });
     this.created.add(resolve(path));
-    return { path, branch, base: commit, ...(warnings.length > 0 ? { warnings } : {}) };
+    return { path, branch, base: commit, ...(warnings.length > 0 ? { warnings } : {}), ...(leftOut.length > 0 ? { leftOut } : {}) };
   }
 
   async removeWorktree(info: WorktreeInfo & { readonly repoPath: string }, options: { force: boolean; deleteBranch: boolean }): Promise<void> {
@@ -144,9 +161,9 @@ export class GitWorkingDirectoryManager implements WorkingDirectoryManager {
     if (isWithin(this.options.appRoot, path)) throw new TaskStartError('not_allowed', 'a working directory cannot be inside the data directory of the app');
   }
 
-  private async step(repoPath: string, args: readonly string[], what: string): Promise<void> {
+  private async step(repoPath: string, args: readonly string[], what: string): Promise<ExecResult> {
     try {
-      await this.git(repoPath, args);
+      return await this.git(repoPath, args);
     } catch (error) {
       throw new TaskStartError('git_failed', `${what} failed: ${gitMessage(error)}`);
     }

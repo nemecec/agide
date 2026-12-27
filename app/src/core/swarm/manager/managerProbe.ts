@@ -37,7 +37,7 @@ export function plainWorkspaces(base: string) {
       return { kind: workspace, cwd, inputsDir: base, conflicts: [] as { agent: string; files: string[] }[], ...branch, ...(workspace === 'worktree' ? { base: 'abc' } : {}) };
     }),
     removePlanned: vi.fn(async (_repo: string, _base: string, { path }: PlannedWorktree) => rmSync(path, { recursive: true, force: true })),
-    collect: vi.fn(async (_swarmId: string, name: string): Promise<StoredCollection> => ({ commits: [], numstat: [{ path: `src/${name}.ts`, added: 1, removed: 0 }], patch: '', patchFile: '' })),
+    collect: vi.fn(async (_swarmId: string, name: string): Promise<StoredCollection> => ({ commits: [], numstat: [{ path: `src/${name}.ts`, added: 1, removed: 0 }], patch: '', patchFile: '', notCollected: [] })),
     removeReadonly: vi.fn(async (_repo: string, cwd: string) => rmSync(cwd, { recursive: true, force: true })),
     removeWorktree: vi.fn(async ({ agent, cwd, branch }: { agent: string; cwd: string; branch: string | undefined }): Promise<WorktreeRemoval> => {
       rmSync(cwd, { recursive: true, force: true });
@@ -46,7 +46,7 @@ export function plainWorkspaces(base: string) {
     removeScratchAndInputs: vi.fn(async () => undefined),
     resolveRepository: vi.fn(async () => ({ root: '/repo', commit: 'abc' })),
     trackedFiles: vi.fn(async () => []),
-    patchPath: (swarmId: string, name: string) => `/patches/${swarmId}/${name}.patch`,
+    hasChanges: async () => true, patchPath: (swarmId: string, name: string) => `/patches/${swarmId}/${name}.patch`,
   };
 }
 

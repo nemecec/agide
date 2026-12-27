@@ -1,5 +1,5 @@
 import { cutAtCharacter } from '../../inbox/text';
-import { cleanLine, MESSAGE_MAX, type InboxService, type NewItem, type Resolution } from '../../inbox/index';
+import { cleanLine, DETAILS_MAX, MESSAGE_MAX, type InboxItem, type InboxService, type NewItem, type Resolution } from '../../inbox/index';
 import type { SwarmId } from '../../swarm/types';
 import type { BaseChangedEvent, BaseChecks } from '../base/types';
 import type { Baseline } from '../reports/types';
@@ -21,6 +21,10 @@ const capped = (message: string): string => {
   const line = cleanLine(message);
   return line.length > MESSAGE_MAX ? `${cutAtCharacter(line, MESSAGE_MAX - 1)}…` : line;
 };
+/** A text for the one line of a card; the details hold all of it when the line does not. */
+const cardText = (text: string): Pick<NewItem, 'message' | 'details'> => (cleanLine(text).length > MESSAGE_MAX ? { message: text, details: cutAtCharacter(text, DETAILS_MAX) } : { message: text });
+
+const changedText = (swarmId: SwarmId): string => `The repository of ${swarmId} changed outside the agents' worktrees: `;
 
 /**
  * Review items in the inbox (0040 section 12). One open item per agent run: it follows the agent's newest
@@ -247,23 +251,51 @@ export class ReviewInbox {
   /** A capture failed: Retry and Open on the card. */
   captureFailed(swarmId: SwarmId, agent: string, error: string): void {
     this.safely(() =>
-      this.item({ kind: 'failure', urgency: 'normal', origin: 'review:capture', message: `Agide could not capture the work of ${agent}: ${cutAtCharacter(cleanLine(error), 80)}`, dedupeKey: `review:capture:${swarmId}:${agent}`, swarmId }),
+      this.item({ kind: 'failure', urgency: 'normal', origin: 'review:capture', ...(cleanLine(error).length > 80 || cleanLine(`Agide could not capture the work of ${agent}: ${error}`).length > MESSAGE_MAX ? { details: cutAtCharacter(`Agide could not capture the work of ${agent}: ${error}`, DETAILS_MAX) } : {}), message: `Agide could not capture the work of ${agent}: ${cutAtCharacter(cleanLine(error), 80)}`, dedupeKey: `review:capture:${swarmId}:${agent}`, swarmId }),
     );
   }
 
   /** The repository changed outside the agent's worktree (`repo.armed`, `repo.ref_moved`); `what` says which refs and files. */
-  repositoryChanged(swarmId: SwarmId, what: string, repoDifferenceHash?: string): void {
-    this.safely(() =>
-      this.item({
-        kind: 'alert',
-        urgency: 'high',
-        origin: REPO_ALERT_ORIGIN,
-        message: `The repository of ${swarmId} changed outside the agents' worktrees: ${what}`,
-        payload: { swarmId, ...(repoDifferenceHash === undefined ? {} : { repoDifferenceHash }) },
-        dedupeKey: repositoryAlertKey(swarmId),
-        swarmId,
-      }),
-    );
+  repositoryChanged(swarmId: SwarmId, what: string, repoDifferenceHash?: string): boolean {
+    return this.safely(() => this.repositoryItem(swarmId, `${changedText(swarmId)}${what}`, repoDifferenceHash));
+  }
+
+  private repositoryItem(swarmId: SwarmId, text: string, repoDifferenceHash?: string): void {
+    this.item({
+      kind: 'alert',
+      urgency: 'high',
+      origin: REPO_ALERT_ORIGIN,
+      ...cardText(text),
+      payload: { swarmId, ...(repoDifferenceHash === undefined ? {} : { repoDifferenceHash }) },
+      dedupeKey: repositoryAlertKey(swarmId),
+      swarmId,
+    });
+  }
+
+  /** The last alert about the repository of a swarm, open or done, until the user accepts its change or the repository is back. */
+  repositoryAlert(swarmId: SwarmId): InboxItem | undefined {
+    const last = this.inbox.list({ kinds: ['alert'] }).find((item) => item.origin === REPO_ALERT_ORIGIN && (item.payload as { readonly swarmId?: unknown } | undefined)?.swarmId === swarmId);
+    return last?.resolution === 'approved' || last?.resolution === 'superseded' ? undefined : last;
+  }
+
+  /**
+   * The change that the last alert showed is gone. Whoever made it can also put it back, after a planted program ran, so
+   * an alert that the user did not answer stays and says so. One that the user dismissed or snoozed ends, so that the
+   * same change is shown when it comes again.
+   */
+  repositoryRestored(swarmId: SwarmId): void {
+    this.safely(() => {
+      const last = this.repositoryAlert(swarmId);
+      if (last === undefined) return;
+      if (last.state === 'new' || last.state === 'seen') {
+        const shown = last.details ?? last.message;
+        const restored = `The repository of ${swarmId} looks as before at the last comparison. It had changed outside the agents' worktrees: `;
+        if (!shown.startsWith(restored)) this.repositoryItem(swarmId, `${restored}${shown.replace(changedText(swarmId), '')}`);
+        return;
+      }
+      if (last.state === 'done') this.inbox.reopen(last.id);
+      this.inbox.resolve(last.id, 'superseded');
+    });
   }
 
   /** The base policy could not be read; the default applies. */
@@ -284,11 +316,13 @@ export class ReviewInbox {
   }
 
   /** An item that cannot be posted must not stop the review. */
-  private safely(work: () => unknown): void {
+  private safely(work: () => unknown): boolean {
     try {
       work();
+      return true;
     } catch (error) {
       console.warn('review: inbox item failed', error);
+      return false;
     }
   }
 }
@@ -310,19 +344,28 @@ function newFailuresOf(reason: Pick<Reason, 'evidence'> | undefined): number | u
   return typeof count === 'number' && count > 0 ? count : undefined;
 }
 
-const REF_LIMIT = 3;
+const NAME_LIMIT = 3;
 
-/** The armed categories and the moved refs of the repository reasons, in one line; the names come from the repository, so they are cleaned like any inbox text. */
+/** The first of a list of names, and that there are more. */
+const firstOf = (names: readonly string[]): string => `${names.slice(0, NAME_LIMIT).join(', ')}${names.length > NAME_LIMIT ? ' and more' : ''}`;
+
+/** The armed categories with their files and the moved refs of the repository reasons, in one line; the names come from the repository, so they are cleaned like any inbox text. */
 export function describeRepoChange(reasons: readonly Pick<Reason, 'id' | 'evidence'>[]): string {
   const parts: string[] = [];
   for (const reason of reasons) {
+    const evidence = reason.evidence as { files?: unknown; committed?: unknown; changed?: unknown; unreadable?: unknown };
+    const [files, committed] = [evidence.files, evidence.committed].map((names) => (Array.isArray(names) ? names.map(String) : [])) as [string[], string[]];
     if (reason.id === 'repo.armed') {
-      const changed = (reason.evidence as { changed?: unknown }).changed;
-      if (Array.isArray(changed)) parts.push(`configuration changed (${changed.map(String).join(', ')})`);
+      const { changed, unreadable } = evidence;
+      if (!Array.isArray(changed)) continue;
+      parts.push(changed.includes('commondir') ? `Git reads another repository through ${firstOf(files)}; remove this file` : `configuration changed (${changed.map(String).join(', ')}${files.length === 0 ? '' : `: ${firstOf(files)}`})`);
+      if (unreadable !== undefined) parts.push(`the app cannot read the repository: ${String(unreadable)}`);
     } else if (reason.id === 'repo.ref_moved') {
       const changes = ((reason.evidence as { changes?: unknown }).changes ?? []) as { ref?: unknown; change?: unknown }[];
-      const named = changes.slice(0, REF_LIMIT).map((entry) => `${String(entry.ref)} ${String(entry.change)}`);
-      parts.push(`${named.join(', ')}${changes.length > REF_LIMIT ? ' and more' : ''}`);
+      parts.push(firstOf(changes.map((entry) => `${String(entry.ref)} ${String(entry.change)}`)));
+      if (committed.length > 0) parts.push(`new commits change ${firstOf(committed)}`);
+      const checkedOut = files.filter((file) => !committed.includes(file));
+      if (checkedOut.length > 0) parts.push(`the checkout changed ${firstOf(checkedOut)}`);
     } else if (reason.id === 'reviewer.user_config_changed') {
       parts.push('a user-level Claude file changed, so reviewers stay stopped until you accept');
     }

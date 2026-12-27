@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { commitCheckpoint, readDiff, snapshotTree } from './checkpoint';
+import { PLANTS, runCalls } from './fixtures/hostilePlants';
 import { makeRepo, sh, write, type Repo } from './gitFixtures';
 import { GuardedGit } from './guardedGit';
 
@@ -75,4 +76,15 @@ describe('programs the repository names never run during a capture', () => {
     expect(marked('clean') || marked('infoclean') || marked('fsmonitor'), 'plain git runs a configured program in this fixture').toBe(true);
   });
 
+});
+
+/** `hostileConfig.positive.test.ts` runs the same calls without the settings of `hostGit`, and each of these programs runs there. */
+describe('the program that a repository names does not run in any Git call of the app', () => {
+  it.for(Object.entries(PLANTS))('%s', async ([, plant]) => {
+    const { ran, failed, warnings } = await runCalls(plant);
+    expect(ran, 'the calls during which the program ran').toEqual({});
+    expect(Object.keys(failed), 'the calls that failed').toEqual(plant.fails ?? []);
+    if (plant.refusal === undefined) expect(warnings, 'the task fetches from its remote').toEqual([]);
+    else expect(warnings.join(), 'the task says why it did not fetch').toMatch(plant.refusal);
+  });
 });

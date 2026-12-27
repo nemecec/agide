@@ -36,6 +36,7 @@ import { UNREADABLE, UNREADABLE_REASON } from '../store/storedData';
 import { REPLY_DROPPED_WHY, ThreadDesk } from '../threads/ThreadDesk';
 import { renderSendBack, SendBackTooLong, threadsToSend } from '../threads/sendBack';
 import {
+  NoSnapshotError,
   ReviewError,
   type CapturedChangeset,
   type CaptureService,
@@ -86,8 +87,8 @@ export interface InMemoryReviewManagerDeps {
    * for the target after the app's own merge (0040 sections 15.1 and 17). Without it neither check runs.
    */
   readonly repo?: Pick<CaptureService, 'compareRepo' | 'refreshRef'>;
-  /** A changed repository or user-level Claude file keeps a reviewer from starting: the app tells the user, who can accept the change, before the changeset goes to a person. The shutdown waits for it. */
-  readonly repositoryStopped?: (swarmId: SwarmId) => Promise<unknown>;
+  /** A changed repository or user-level Claude file keeps a reviewer from starting: the app tells the user, who can accept the change, before the changeset goes to a person. It gets what the comparison found and compares nothing again: the shutdown waits for it, and the file reads of a comparison have no limit. */
+  readonly repositoryStopped?: (swarmId: SwarmId, found: readonly Reason[]) => Promise<unknown>;
   /** Where the failing cases of a checkpoint run are stored with its record (0045 section 4.4); without it the counts on the record are all that is kept. */
   readonly tests?: TestRunStore;
   /** The decisions after a check, which w-rules fills in (0045 section 3.3); the default keeps the behaviour of a check without reports. */
@@ -423,23 +424,25 @@ export class InMemoryReviewManager implements ReviewManager {
 
   /**
    * A changed repository configuration or user-level Claude file would reach the reviewer's process: the changeset
-   * gets the reasons and goes to a person without a reviewer run (0040 section 17).
+   * gets the reasons and goes to a person without a reviewer run (0040 section 17). So does one whose comparison
+   * failed, since a change can be the cause; only a swarm without a snapshot has nothing to compare.
    */
   private async repositoryStopsReviewer(changeset: ChangesetRecord): Promise<boolean> {
-    let found: readonly Reason[] = [];
+    let found: readonly Reason[];
     try {
       found = (await this.deps.repo?.compareRepo(changeset.swarmId)) ?? [];
     } catch (error) {
-      // A swarm without a snapshot has nothing to compare; the reviewer starts as before.
       console.warn('review: repository comparison', error);
+      if (error instanceof NoSnapshotError) return false;
+      found = [this.reason('repo.not_compared', { error: error instanceof Error ? error.message : String(error) }, {}, changeset.policyHash)];
     }
-    const stopping = found.filter((reason) => reason.id === 'repo.armed' || reason.id === 'reviewer.user_config_changed');
+    const stopping = found.filter((reason) => reason.id !== 'repo.ref_moved');
     if (stopping.length === 0) return false;
     const { store } = this.deps;
     store.addReasons(changeset.id, stopping, this.clock());
     // The alert comes before the move: when the app crashes between the two, the next start finds this step unfinished and raises the alert again.
     try {
-      await this.deps.repositoryStopped?.(changeset.swarmId);
+      if (stopping.some((reason) => reason.id !== 'repo.not_compared')) await this.deps.repositoryStopped?.(changeset.swarmId, found);
     } catch (error) {
       console.warn('review: repository alert', error);
     }
@@ -948,7 +951,8 @@ export class InMemoryReviewManager implements ReviewManager {
       );
     try {
       const gate = this.mergeGate(input.swarmId, input.exclude);
-      const repoReasons = ((await this.deps.repo?.compareRepo(input.swarmId)) ?? []).filter((reason) => REPO_REASONS.has(reason.id));
+      const found = (await this.deps.repo?.compareRepo(input.swarmId)) ?? [];
+      const repoReasons = found.filter((reason) => REPO_REASONS.has(reason.id));
       // The shutdown does not wait for the comparison, whose file reads have no limit.
       if (this.closed) throw new ReviewError('refused', 'the app is closing');
       if (caller.kind === 'session') {
@@ -957,9 +961,14 @@ export class InMemoryReviewManager implements ReviewManager {
           throw new ReviewError('out_of_scope', 'the starting session is outside the swarm folder');
       }
       if (!gate.open || repoReasons.length > 0) {
+        if (repoReasons.length > 0) {
+          const told = Promise.resolve(this.deps.repositoryStopped?.(input.swarmId, found));
+          this.track(told);
+          await told;
+        }
         const refused = [
           ...gate.agents.filter((entry) => !entry.ok).map((entry) => ({ agent: entry.agent, why: entry.why ?? 'blocked' })),
-          ...repoReasons.map((reason) => ({ why: `${reason.id}: the repository changed outside the agents' worktrees since the swarm started` })),
+          ...repoReasons.map((reason) => ({ why: `${reason.id}: the repository changed outside the agents' worktrees since the swarm started; the alert in the inbox shows the change and can accept it` })),
         ];
         throw new ReviewError('refused', 'the merge gate is closed', { refused });
       }

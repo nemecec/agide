@@ -24,7 +24,7 @@ function rig(overrides: Partial<PersistentSwarmManagerDeps> = {}) {
   folders.create = (title, parent, titleSource) => { const id = create(title, parent, titleSource); db.prepare('INSERT INTO tree_nodes (id) VALUES (?)').run(id); return id; };
   folders.add('mine'); folders.add('sub', 'mine'); folders.add('other');
   const inbox = new InMemoryInboxService(new InMemoryTreeService());
-  const workspaces = { patchPath: (id: string, name: string) => `/patches/${id}/${name}.patch`, prepare: async (_request: { name: string }): Promise<{ cwd: string; branch?: string; conflicts: [] }> => ({ cwd: '/tmp', conflicts: [] }), collect: vi.fn(async () => ({ commits: [], numstat: [], patch: '', patchFile: '' })), resolveRepository: vi.fn(async () => ({ root: '/repo', commit: 'abc' })), removeReadonly: vi.fn(async (_repo: string, _cwd: string) => {}), removeScratchAndInputs: vi.fn(async () => {}), removeWorktree: vi.fn(async () => ({ removed: false })) };
+  const workspaces = { hasChanges: async () => true, patchPath: (id: string, name: string) => `/patches/${id}/${name}.patch`, prepare: async (_request: { name: string }): Promise<{ cwd: string; branch?: string; conflicts: [] }> => ({ cwd: '/tmp', conflicts: [] }), collect: vi.fn(async () => ({ commits: [], numstat: [], patch: '', patchFile: '', notCollected: [] })), resolveRepository: vi.fn(async () => ({ root: '/repo', commit: 'abc' })), removeReadonly: vi.fn(async (_repo: string, _cwd: string) => {}), removeScratchAndInputs: vi.fn(async () => {}), removeWorktree: vi.fn(async () => ({ removed: false })) };
   const build = () => new PersistentSwarmManager({ runtime, folders, inbox, workspaces, store,
     knownRepositories: () => ['/repo'], cap: () => 4, timers: clock, now: clock.now, retryDelayMs: false,
     processes: { alive: () => false, commandLine: () => undefined, terminate: () => { throw new Error('process forbidden'); } },
@@ -248,7 +248,7 @@ it('finalizes late readonly preparation and awaits cleanup before removal', asyn
   try {
     expect(removed).toBe(false);
     expect(r.workspaces.removeScratchAndInputs).not.toHaveBeenCalled();
-    expect(r.workspaces.removeReadonly, 'the removal of the swarm waits for the clean-up').toHaveBeenCalledExactlyOnceWith('/repo', '/tmp');
+    expect(r.workspaces.removeReadonly, 'the removal of the swarm waits for the clean-up').toHaveBeenCalledExactlyOnceWith('/repo', '/tmp', 'abc');
   } finally { cleaned.open(); }
   await expect(remove).resolves.toMatchObject({ removed: true });
 });
@@ -697,8 +697,9 @@ describe('a dependent that has not started', () => {
     if (old !== 'removed') r.workspaces.removeReadonly.mockRejectedValueOnce(new Error('cannot remove'));
     await r.manager.send(id, {}, UI);
     const [first, second] = dirs.made('b');
-    expect(r.workspaces.removeReadonly).toHaveBeenCalledExactlyOnceWith('/repo', first);
+    expect(r.workspaces.removeReadonly).toHaveBeenCalledExactlyOnceWith('/repo', first, 'abc');
     expect(startsOf(r, 'b').map(spec => spec.cwd)).toEqual([second]);
+    if (old !== 'removed') expect(r.manager.status(id, UI).warnings).toContain(`b: merge preview ${JSON.stringify(first)} kept: cannot remove`);
   });
   it('keeps the worktree it edits', async () => {
     const r = rig(), { id, dirs } = await pausedDependent(r, 'worktree');
@@ -931,7 +932,7 @@ describe('the clean-up of an ended swarm', () => {
   });
   it('keeps the workspace of an agent that is resumed while the clean-up waits for a collection, and removes it once after the last one', async () => {
     const r = rig(), dirs = directories(r), first = gate(), second = gate(), log = deliveries(r);
-    const collection = { commits: [], numstat: [], patch: '', patchFile: '' };
+    const collection = { commits: [], numstat: [], patch: '', patchFile: '', notCollected: [] };
     r.workspaces.collect.mockImplementationOnce(async () => { await first.wait; return collection; }).mockImplementationOnce(async () => { await second.wait; return collection; });
     const { swarmId } = await r.manager.start({ definition: readonly('a') }, UI);
     await settled();
@@ -943,7 +944,7 @@ describe('the clean-up of an ended swarm', () => {
     expect(r.workspaces.collect).toHaveBeenCalledTimes(2);
     expect(r.workspaces.removeReadonly, 'the second collection reads the workspace').not.toHaveBeenCalled();
     second.open(); await settled();
-    expect(r.workspaces.removeReadonly).toHaveBeenCalledExactlyOnceWith('/repo', dirs.path('a'));
+    expect(r.workspaces.removeReadonly).toHaveBeenCalledExactlyOnceWith('/repo', dirs.path('a'), 'abc');
   });
   it('lets a resume wait for the removal of its workspace and prepares a new one', async () => {
     const r = rig(), dirs = directories(r), held = gate(), reached = gate(), log = deliveries(r);
@@ -981,7 +982,7 @@ describe('the clean-up of an ended swarm', () => {
     await reached.wait;
     await r.manager.send(swarmId, { agent: 'b', message: SECOND }, UI);
     held.open(); await settled();
-    expect(r.workspaces.removeReadonly, 'only the first workspace went').toHaveBeenCalledExactlyOnceWith('/repo', dirs.path('a'));
+    expect(r.workspaces.removeReadonly, 'only the first workspace went').toHaveBeenCalledExactlyOnceWith('/repo', dirs.path('a'), 'abc');
     expect(agentOf(r, 'b').state).toBe('running');
   });
 });

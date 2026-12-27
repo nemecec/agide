@@ -634,8 +634,8 @@ describe('review module in the real module graph', () => {
         capture: async (given, trigger) => {
           calls.push(`capture ${given.kind === 'swarm-agent' ? given.agent : given.kind} ${trigger}`);
           const plan = results.captured;
-          if (typeof plan === 'function') return given.kind === 'swarm-agent' ? plan(given, calls.length) : { kind: 'no-change' };
-          return plan ?? { kind: 'no-change' };
+          if (typeof plan === 'function' && given.kind === 'swarm-agent') return plan(given, calls.length);
+          return typeof plan === 'object' ? plan : { kind: 'no-change', subject: given, reasons: [] };
         },
         resumePending: async (store) => {
           await results.resumeAfter;
@@ -671,9 +671,10 @@ describe('review module in the real module graph', () => {
     it('stores the captures left pending, and tells the user of a failed capture and of a changed repository', async () => {
       const unit = captureFixture({ seed: 'pending', policyHash: NO_CHECK.hash });
       const { service } = capturing({
+        repoReasons: [catalogueReason('repo.armed')],
         resumed: [
           { kind: 'captured', changeset: unit },
-          { kind: 'no-change' },
+          { kind: 'no-change', subject, reasons: [] },
           { kind: 'failed', subject, error: 'the repository changed', reasons: [catalogueReason('repo.armed')] },
           { kind: 'failed', subject: { ...subject, agent: 'helper' }, error: 'disk full' },
         ],
@@ -734,7 +735,7 @@ describe('review module in the real module graph', () => {
     });
 
     it('lets go of the jobs of a swarm that had ended only after the captures that the last quit left pending are stored', async () => {
-      const { service } = capturing({ captured: { kind: 'no-change' } });
+      const { service } = capturing({ captured: { kind: 'no-change', subject, reasons: [] } });
       const running = await connected(service);
       const released: string[] = [];
       const bases = { release: async (id: string) => void released.push(id), subscribe: () => () => undefined, verdict: () => ({ state: 'unknown' }), shutdown: async () => undefined } as unknown as BaseChecks;
@@ -872,25 +873,25 @@ describe('review module in the real module graph', () => {
       let comparisons = 0;
       let answer!: () => void;
       const held = new Promise<void>((resolve) => (answer = resolve));
-      // The first comparison keeps the reviewer from starting, the second one is for the alert.
       const compareRepo = async (): Promise<readonly Reason[]> => {
         comparisons += 1;
-        if (comparisons === 2) await held;
+        await held;
         return [armed];
       };
       const dbPath = join(dir, 'app.db');
       const running = await connected({ ...service, compareRepo }, { dbPath });
       await invoke('swarm_start', { definition: definition(repository()) });
-      await until(() => comparisons === 2, 'the comparison for the alert');
+      await until(() => comparisons === 1, 'the comparison before the reviewer starts');
       const shutdown = vi.spyOn(running.services.review.manager, 'shutdown');
       let reviewsEnded = false;
       const closing = running.close();
       await until(() => shutdown.mock.results[0] !== undefined, 'the end of the reviews to begin');
       void (shutdown.mock.results[0]!.value as Promise<void>).then(() => (reviewsEnded = true));
       await new Promise((resolve) => setImmediate(resolve));
-      expect(reviewsEnded, 'the app waits for the alert').toBe(false);
+      expect(reviewsEnded, 'the app waits for the comparison').toBe(false);
       answer();
       await closing;
+      expect(comparisons, 'the alert takes what the comparison found').toBe(1);
       app = await startAppModules({ dataDir: dir, dbPath });
       expect(app.services.inbox.list({ kinds: ['alert'] }).map((item) => item.message), 'the alert is there at the next start').toEqual([expect.stringContaining('hooks')]);
     });
@@ -915,7 +916,7 @@ describe('review module in the real module graph', () => {
 
     it('raises no repository alert for a change the user already accepted', async () => {
       const accepted = { id: 'repo.ref_moved', subject: '', source: 'rule', evidence: { changes: [], accepted: true }, minRung: 'E', hard: true } as unknown as Reason;
-      const { service } = capturing({ captured: (given) => ({ kind: 'captured', changeset: { ...captureFixture({ seed: 'accepted-move', swarmId: given.swarmId, policyHash: NO_CHECK.hash }), reasons: [accepted] } }) });
+      const { service } = capturing({ captured: (given) => ({ kind: 'captured', changeset: { ...captureFixture({ seed: 'accepted-move', swarmId: given.swarmId, policyHash: NO_CHECK.hash }), reasons: [accepted] } }), repoReasons: [accepted] });
       const running = await connected(service);
       await invoke('swarm_start', { definition: definition(repository()) });
       await until(() => running.services.review.store.list({})[0], 'the changeset');
@@ -950,7 +951,7 @@ describe('review module in the real module graph', () => {
     });
 
     it('moves a sent-back changeset to the person when the agent ends again without changing its work tree', async () => {
-      const { service, calls } = capturing({ captured: (given, call) => (call === 1 ? { kind: 'captured', changeset: captureFixture({ seed: 'rework', swarmId: given.swarmId, policyHash: NO_CHECK.hash }) } : { kind: 'no-change' }) });
+      const { service, calls } = capturing({ captured: (given, call) => (call === 1 ? { kind: 'captured', changeset: captureFixture({ seed: 'rework', swarmId: given.swarmId, policyHash: NO_CHECK.hash }) } : { kind: 'no-change', subject: given, reasons: [] }) });
       const running = await connected(service);
       const started = (await invoke('swarm_start', { definition: definition(repository()) })) as { ok: boolean; value: { swarmId: string } };
       const { store } = running.services.review;

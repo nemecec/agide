@@ -287,7 +287,7 @@ describe('a warning whose cause comes back', () => {
     vi.spyOn(workspaces, 'resolveRepository').mockResolvedValue({ root: rig.root, commit: 'c'.repeat(40) });
     vi.spyOn(workspaces, 'trackedFiles').mockResolvedValue([]);
     vi.spyOn(workspaces, 'prepare').mockResolvedValue({ kind: 'readonly', cwd: rig.root, base: 'c'.repeat(40), inputsDir: rig.root, conflicts: [] });
-    const collect = vi.spyOn(workspaces, 'collect').mockResolvedValue({ patch: '', patchFile: '', commits: [], numstat: [{ path: 'a.txt', added: 1, removed: 0 }] } as unknown as Awaited<ReturnType<typeof workspaces.collect>>);
+    const collect = vi.spyOn(workspaces, 'collect').mockResolvedValue({ patch: '', patchFile: '', notCollected: [], commits: [], numstat: [{ path: 'a.txt', added: 1, removed: 0 }] } as unknown as Awaited<ReturnType<typeof workspaces.collect>>);
     vi.spyOn(workspaces, 'removeReadonly').mockRejectedValue(new Error('the directory is in use'));
     const definition = { ...scratchSwarm([{ name: 'look', prompt: 'one', workspace: 'readonly' }]), repository: { path: rig.root } };
     const { swarmId } = await rig.manager.start({ definition }, UI);

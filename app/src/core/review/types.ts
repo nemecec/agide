@@ -50,6 +50,13 @@ export class ReviewError extends Error {
   }
 }
 
+/** The swarm has no repository snapshot, so there is nothing to compare; every other error of a comparison says that it failed. */
+export class NoSnapshotError extends ReviewError {
+  constructor(swarmId: string) {
+    super('failed', `swarm ${swarmId} has no repository snapshot; prepare runs at swarm start`);
+  }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Callers
 
@@ -142,10 +149,10 @@ export interface CapturedChangeset {
   readonly reasons: readonly Reason[];
 }
 
+/** `reasons` of a capture without a changeset are the ones it found before it ended, so a changed repository gets its alert in every case; `repo.armed` that is not accepted stopped the capture. */
 export type CaptureResult =
   | { readonly kind: 'captured'; readonly changeset: CapturedChangeset }
-  | { readonly kind: 'no-change' }
-  /** `reasons` holds `repo.armed` when a changed repository stopped the capture, so the manager posts the `high` alert. */
+  | { readonly kind: 'no-change'; readonly subject: CaptureSubject; readonly reasons: readonly Reason[] }
   | { readonly kind: 'failed'; readonly subject: CaptureSubject; readonly error: string; readonly reasons?: readonly Reason[] };
 
 /** The policy of a swarm, read once at its start (0040 section 8.3). */
@@ -169,15 +176,17 @@ export interface CaptureService {
   resumePending(store: (result: CaptureResult) => Promise<void>): Promise<void>;
   /**
    * Compares the swarm's repository snapshot without reading a work tree (0040 sections 4.2, 15.3 and 17): `repo.armed`
-   * and `repo.ref_moved` for a changed shared configuration, hooks directory, `info/attributes` or ref, and
+   * and `repo.ref_moved` for a changed shared configuration, hooks directory, attributes file or ref, and
    * `reviewer.user_config_changed` for a changed user-level Claude file. The manager calls it before a reviewer starts
-   * and before a merge; `capture` runs it itself.
+   * and before a merge; `capture` runs it itself. A swarm without a snapshot gives `not_found`; every other error means
+   * that a change is possible.
    */
   compareRepo(swarmId: SwarmId): Promise<readonly Reason[]>;
   /**
    * The user accepted a repository change from its alert: compares and stores one snapshot; later captures carry
    * `repo.armed` and `repo.ref_moved`. `expectedHash` is the `repoDifferenceHash` of the reasons shown, which covers
-   * file content, every ref change and the user-level Claude content; another change is refused.
+   * file content, every ref change and the user-level Claude content; another change is refused. A `commondir` file in
+   * the Git directory cannot be accepted (`failed`).
    */
   acceptRepoChange(swarmId: SwarmId, expectedHash: string): Promise<void>;
   /** The app's own merge moved `ref`: moves only that ref in the snapshot, when it still holds `expectedOld`. */

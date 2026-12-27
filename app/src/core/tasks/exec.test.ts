@@ -17,15 +17,17 @@ describe('ExecError.firstLine', () => {
 
 const host = vi.hoisted(() => ({ execFile: vi.fn((_file: string, _args: readonly string[], _options: unknown, callback: (error: null, stdout: string, stderr: string) => void) => callback(null, 'output', '')) }));
 vi.mock('../isolation/hostTools', () => ({ hostTools: () => host }));
+const guarded = vi.hoisted(() => ({ run: vi.fn(async (_args: readonly string[], _options: unknown) => ({ stdout: Buffer.from('output'), stderr: Buffer.alloc(0) })) }));
+vi.mock('../isolation/hostGit', () => ({ hostGit: guarded.run }));
 
 it('passes the requested output limit to the host executor', async () => {
   await execFileNoShell('git', ['diff'], { env: {}, timeoutMs: 100, maxBuffer: 256 * 1024 * 1024 });
-  expect(host.execFile.mock.calls.at(-1)?.[2], 'large git output keeps its configured limit').toMatchObject({ maxBuffer: 256 * 1024 * 1024 });
+  expect(guarded.run.mock.calls.at(-1)?.[1], 'large git output keeps its configured limit').toMatchObject({ maxBuffer: 256 * 1024 * 1024 });
   await execFileNoShell('git', ['status'], { env: {}, timeoutMs: 100 });
-  expect(host.execFile.mock.calls.at(-1)?.[2], 'other calls retain their default limit').toMatchObject({ maxBuffer: 8 * 1024 * 1024 });
+  expect(guarded.run.mock.calls.at(-1)?.[1], 'other calls retain their default limit').toMatchObject({ maxBuffer: 8 * 1024 * 1024 });
 });
 
 it('uses the large output limit for swarm git', async () => {
   await new Git().run('/unused', ['diff']);
-  expect(host.execFile.mock.calls.at(-1)?.[2], 'swarm git uses the shared executor with its own limit').toMatchObject({ maxBuffer: 256 * 1024 * 1024 });
+  expect(guarded.run.mock.calls.at(-1)?.[1], 'swarm git uses the shared executor with its own limit').toMatchObject({ maxBuffer: 256 * 1024 * 1024 });
 });

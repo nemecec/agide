@@ -1,3 +1,4 @@
+import { hostGit, type GitOutput } from '../isolation/hostGit';
 import { hostTools } from '../isolation/hostTools';
 
 export interface ExecOptions {
@@ -10,6 +11,8 @@ export interface ExecOptions {
 
 export interface ExecResult {
   readonly stdout: string;
+  /** What the call left out of the repository; the fields are those of `hostGit`. */
+  readonly git?: Pick<GitOutput, 'ignored' | 'misplaced' | 'leftOutHooks' | 'runsHooks'>;
 }
 
 /** Runs a program without a shell. Every caller passes values as separate arguments and a program name, which `hostTools` finds outside the directories an agent may write. */
@@ -32,7 +35,7 @@ export class ExecError extends Error {
 }
 
 export const execFileNoShell: Exec = (file, args, { env, timeoutMs, encoding = 'utf8', maxBuffer = 8 * 1024 * 1024 }) =>
-  new Promise((resolve, reject) => {
+  file === 'git' ? hostGit(args, { env, timeout: timeoutMs, maxBuffer }).then((git) => ({ stdout: git.stdout.toString(encoding), git }), (error: Error & { stderr?: Buffer }) => { throw new ExecError(error.message, error.stderr?.toString() ?? error.message); }) : new Promise((resolve, reject) => {
     hostTools().execFile(file, args, { env, timeout: timeoutMs, maxBuffer, encoding }, (error, stdout, stderr) => {
       if (error) reject(new ExecError(error.message, String(stderr)));
       else resolve({ stdout: String(stdout) });

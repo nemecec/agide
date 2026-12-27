@@ -51,7 +51,7 @@ describe('reason catalogue and policy schema', () => {
   it('marks the hard reasons of 0040 section 7.4 and no other', () => {
     const hard = REASON_IDS.filter((id) => REASON_CATALOGUE[id].hard).sort();
     expect(hard, 'hard reasons').toEqual(
-      ['config.agent', 'config.git', 'path.migration', 'path.protected', 'policy.changed', 'repo.armed', 'repo.ref_moved', 'reviewer.user_config_changed', 'secret.added'].sort(),
+      ['config.agent', 'config.git', 'path.migration', 'path.protected', 'policy.changed', 'repo.armed', 'repo.not_compared', 'repo.ref_moved', 'reviewer.user_config_changed', 'secret.added'].sort(),
     );
   });
 

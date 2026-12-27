@@ -9,7 +9,7 @@ import type { CommandRegistry } from '../commands/CommandRegistry';
 import { requireInScope } from '../commands/scope';
 import { CommandError, type Caller } from '../commands/types';
 import { cleanLine, cutAtCharacter } from '../inbox/text';
-import type { InboxService } from '../inbox/types';
+import { DETAILS_MAX, MESSAGE_MAX, type InboxService } from '../inbox/types';
 import type { PermissionMode, SessionService } from '../session/types';
 import type { FolderNode, TreeService } from '../tree/types';
 import type { GitWorkingDirectoryManager } from './GitWorkingDirectoryManager';
@@ -28,12 +28,14 @@ import {
   type TaskStartResult,
   type TaskStarter,
   type TasksEvent,
+  type WorktreeInfo,
 } from './types';
 
 export const AGENT_START_CAP = 4;
 
 const MODE_RANK: Record<PermissionMode, number> = { plan: 0, default: 1, acceptEdits: 2, auto: 3, bypassPermissions: 3 };
 const TITLE_CAP = 80;
+const WORKTREE_ORIGIN = 'tasks:worktree';
 
 export interface TaskStartDeps {
   readonly tree: TreeService;
@@ -228,6 +230,7 @@ export class TaskStartService implements TaskStarter {
       };
       store.insert(record, agent === undefined ? { kind: 'user' } : { kind: 'agent', sessionId: agent.sessionId, spawnDepth: agent.spawnDepth });
       release?.();
+      if (worktree !== undefined && plan.repoRoot !== undefined) this.showWarnings(folder.id, sessionId, plan.repoRoot, worktree);
       if (source.kind !== 'prompt' && this.deps.labels) {
         const instruction = input.instruction?.trim() || DEFAULT_INSTRUCTION[source.kind];
         const review = source.kind === 'pull-request' && instruction === DEFAULT_INSTRUCTION['pull-request'];
@@ -253,6 +256,26 @@ export class TaskStartService implements TaskStarter {
       throw error;
     } finally {
       this.startingFolders.delete(folder.id);
+    }
+  }
+
+  /** What the start of a worktree left undone, as items of the task's folder. A program that the checkout did not use gets one item for a repository and a set of names, whatever the user did with it. */
+  private showWarnings(folderId: string, sessionId: string, repoPath: string, { warnings = [], leftOut = [] }: WorktreeInfo): void {
+    const { inbox } = this.deps;
+    const post = (text: string, payload?: { readonly leftOut: string }): void => {
+      const line = cleanLine(text);
+      const message = line.length <= MESSAGE_MAX ? line : `${cutAtCharacter(line, MESSAGE_MAX - 1)}…`;
+      inbox.post({ folderId, kind: 'alert', source: 'app', origin: WORKTREE_ORIGIN, sessionId, message, details: cutAtCharacter(text, DETAILS_MAX), textAuthor: 'app', ...(payload && { payload }) });
+    };
+    try {
+      for (const text of warnings) post(text);
+      const shown = inbox.list({ kinds: ['alert'] }).filter(({ origin }) => origin === WORKTREE_ORIGIN).map(({ payload }) => (payload as { readonly leftOut?: unknown } | undefined)?.leftOut);
+      for (const { names, warning } of leftOut) {
+        const key = JSON.stringify([repoPath, ...names]);
+        if (!shown.includes(key)) post(`${warning}. The app says this once for the repository`, { leftOut: key });
+      }
+    } catch (error) {
+      console.warn('task start: a warning was not shown:', error);
     }
   }
 
@@ -335,7 +358,7 @@ export class TaskStartService implements TaskStarter {
     const url = sourceUrl(source, plan.pr);
     const scope = { kind: 'mcp', sessionId, folderId } as const;
     try {
-      const created = await commands.invoke('task_create', { title: plan.title.slice(0, 200), folderId, linkNodeId: folderId, ...(url === undefined ? {} : { externalUrl: url }) }, scope);
+      const created = await commands.invoke('task_create', { title: cutAtCharacter(plan.title, 200), folderId, linkNodeId: folderId, ...(url === undefined ? {} : { externalUrl: url }) }, scope);
       if (created.ok) await commands.invoke('task_update', { taskId: (created.value as { id: string }).id, state: 'in_progress' }, scope);
     } catch (error) {
       console.warn('task start: the task row was not created:', error);

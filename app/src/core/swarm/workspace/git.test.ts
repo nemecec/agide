@@ -29,6 +29,7 @@ describe('git steps in a worktree an agent can write', () => {
     const hostile = new Git(undefined, () => ({ ...gitTestEnv(), GIT_CONFIG_GLOBAL: config }));
     const work = await prepare('w');
     writeFileSync(join(work.cwd, 'src/a.ts'), 'export const a = 2;\n');
+    await hostile.restoreDirectory(work.cwd, (await trusted.recordedDirectory(work.cwd))!);
     const collected = await hostile.collect(work.cwd, repo.commit);
     expect(collected.patch, 'the headers carry the a/ and b/ prefixes').toMatch(/^diff --git a\/src\/a\.ts b\/src\/a\.ts$/m);
     expect(collected.patch.includes('\u001b'), 'no colour codes').toBe(false);
@@ -57,7 +58,8 @@ describe('git steps in a worktree an agent can write', () => {
     const first = await prepare('first');
     const second = await prepare('second');
     writeFileSync(join(first.cwd, '.git'), readFileSync(join(second.cwd, '.git'), 'utf8'));
-    await expect(new Git(undefined, gitTestEnv).collect(first.cwd, repo.commit), 'a pointer to another worktree, for a worktree of an earlier run').rejects.toThrow(/registered for another worktree/);
+    const restarted = new SwarmWorkspaces({ git: new Git(undefined, gitTestEnv), dataRoot: join(root, 'data'), worktreeBase: join(root, 'wt'), appRoot: join(root, 'app') });
+    await expect(restarted.collect('abcdef123456', 'first', first.cwd, repo.commit), 'saved registration rejects a replaced pointer after restart').rejects.toThrow(/another git directory/);
   });
 
   it('does not run a filesystem monitor command from the repository configuration', async () => {

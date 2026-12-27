@@ -3,11 +3,12 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import type { Unsubscribe } from '../../events/EventBus';
 import type { InboxService } from '../../inbox/index';
-import { cleanText } from '../../inbox/text';
+import { cleanLine, cleanText, cutAtCharacter } from '../../inbox/text';
 import { isLooser, MODE_ORDER } from '../../permissions/modes';
 import { agentLine } from '../../session/agentText';
 import type { PermissionMode, SessionId } from '../../session/types';
 import type { NodeId } from '../../tree/types';
+import { notCollectedText } from '../../isolation/hostGit';
 import { systemExecFileSync } from '../../isolation/hostTools';
 import { signalProcess, signalProcessGroup } from '../../isolation/safeSignal';
 import { dependenciesOf } from '../definition';
@@ -547,7 +548,7 @@ export class PersistentSwarmManager implements SwarmManager {
       if (agent.meta.planned !== undefined) entries.push({ agent: agent.spec.name, workspace: agent.spec.workspace, path: agent.meta.planned.path, branch: agent.meta.planned.branch, state: existsSync(agent.meta.planned.path) ? 'changes' : 'missing' });
       if (agent.spec.workspace === 'scratch' || agent.cwd === undefined || agent.cwd === agent.meta.planned?.path) continue;
       if (agent.spec.workspace === 'readonly' && !existsSync(agent.cwd)) continue;
-      const state = !existsSync(agent.cwd) ? 'missing' : agent.spec.workspace === 'readonly' ? 'changes' : (await this.deps.workspaces.git.hasChanges(agent.cwd).catch(() => true)) ? 'changes' : 'clean';
+      const state = !existsSync(agent.cwd) ? 'missing' : agent.spec.workspace === 'readonly' ? 'changes' : (await this.deps.workspaces.hasChanges(swarm.id, agent.spec.name, agent.cwd, agent.meta.workspaceBase ?? swarm.baseCommit ?? 'HEAD', swarm.repoRoot).catch(() => true)) ? 'changes' : 'clean';
       entries.push({ agent: agent.spec.name, workspace: agent.spec.workspace, path: agent.cwd, branch: agent.branch, state });
     }
     return entries;
@@ -592,12 +593,13 @@ export class PersistentSwarmManager implements SwarmManager {
         this.startCollection(swarm, agent);
         await agent.collecting;
         const report: WorktreeRemoval = { agent: agent.spec.name, path: cwd, branch, removed: false, forced: false, branchDeleted: false };
-        if (agent.meta.patchStored !== true && !(options.discardUncollected ?? []).includes(cwd)) {
+        const discard = (options.discardUncollected ?? []).includes(cwd);
+        if (agent.meta.patchStored !== true && !discard) {
           worktrees.push({ ...report, note: `kept: ${agent.meta.collectError ?? 'no stored patch'}` });
           continue;
         }
         try {
-          await this.deps.workspaces.removeReadonly(swarm.repoRoot, cwd);
+          await this.deps.workspaces.removeReadonly(swarm.repoRoot, cwd, agent.meta.workspaceBase ?? swarm.baseCommit, discard);
           worktrees.push({ ...report, removed: true, forced: true, ...(agent.meta.patchStored === true ? { patchFile: this.deps.workspaces.patchPath(swarm.id, agent.spec.name) } : { note: 'discarded with confirmation: no stored patch' }) });
         } catch (error) {
           worktrees.push({ ...report, note: `kept: ${(error as Error).message}` });
@@ -879,7 +881,10 @@ export class PersistentSwarmManager implements SwarmManager {
       // The dependencies may have run again since this merge preview was made.
       const preview = agent.cwd;
       agent.cwd = undefined;
-      await this.deps.workspaces.removeReadonly(swarm.repoRoot, preview).catch(() => undefined);
+      await this.deps.workspaces.removeReadonly(swarm.repoRoot, preview, agent.meta.workspaceBase ?? swarm.baseCommit).catch((error: Error) => {
+        this.setWarning(swarm, `${spec.name}: merge preview ${JSON.stringify(preview)} kept: `, cleanLine(error.message));
+        this.persistSwarm(swarm);
+      });
     }
     const needsWorkspace = agent.meta.planned !== undefined || agent.cwd === undefined || !existsSync(agent.cwd);
     if (needsWorkspace && !fresh && spec.workspace === 'worktree') throw new Error(`the worktree of ${spec.name} is gone`);
@@ -1066,7 +1071,7 @@ export class PersistentSwarmManager implements SwarmManager {
     agent.denials += result.permissionDenials.length;
     for (const denial of result.permissionDenials) {
       const tool = (denial as { tool_name?: unknown } | null)?.tool_name;
-      if (typeof tool === 'string' && !agent.deniedTools.includes(tool) && agent.deniedTools.length < 50) agent.deniedTools.push(tool.slice(0, 200));
+      if (typeof tool === 'string' && !agent.deniedTools.includes(tool) && agent.deniedTools.length < 50) agent.deniedTools.push(cutAtCharacter(tool, 200));
     }
     this.persistAgent(swarm, agent);
     // The ending is recorded first and the process is told afterwards: the swarm budget check in between may
@@ -1385,7 +1390,7 @@ export class PersistentSwarmManager implements SwarmManager {
         origin: 'swarm',
         ...(agent.sessionId === undefined ? {} : { sessionId: agent.sessionId }),
         message: `${agent.spec.name} failed: ${agent.reason ?? 'error'}`,
-        ...(agent.errors.length > 0 ? { details: agent.errors.join('\n').slice(0, 2_000) } : {}),
+        ...(agent.errors.length > 0 ? { details: cutAtCharacter(agent.errors.join('\n'), 2_000) } : {}),
         textAuthor: 'agent',
         dedupeKey: `swarm:failure:${swarm.id}:${agent.spec.name}`,
       });
@@ -1458,7 +1463,15 @@ export class PersistentSwarmManager implements SwarmManager {
       }
       if (this.closed || signal.aborted) return;
       if (agent.meta.collectError !== undefined || agent.meta.patchStored !== true) continue;
-      agent.clearing = this.deps.workspaces.removeReadonly(swarm.repoRoot, agent.cwd).catch(() => undefined);
+      agent.clearing = this.deps.workspaces.removeReadonly(swarm.repoRoot, agent.cwd, agent.meta.workspaceBase ?? swarm.baseCommit).then(() => {
+        if (this.closed) return;
+        this.setWarning(swarm, `${agent.spec.name}: worktree kept: `, undefined);
+        this.persistSwarm(swarm);
+      }, (error: Error) => {
+        if (this.closed) return;
+        this.setWarning(swarm, `${agent.spec.name}: worktree kept: `, `${JSON.stringify(agent.cwd)}: ${cleanLine(error.message)}`);
+        this.persistSwarm(swarm);
+      });
       await agent.clearing;
     }
   }
@@ -1479,7 +1492,7 @@ export class PersistentSwarmManager implements SwarmManager {
     try {
       const base = meta.workspaceBase ?? swarm.baseCommit;
       if (agent.cwd === undefined || base === undefined || !existsSync(agent.cwd)) throw new Error('the workspace is gone');
-      const stored = await this.deps.workspaces.collect(swarm.id, spec.name, agent.cwd, base);
+      const stored = await this.deps.workspaces.collect(swarm.id, spec.name, agent.cwd, base, '', swarm.repoRoot);
       meta.commits = [...stored.commits];
       meta.numstat = [...stored.numstat];
       meta.patchStored = true;
@@ -1487,6 +1500,7 @@ export class PersistentSwarmManager implements SwarmManager {
       meta.outsideOwns = owns.length === 0 ? [] : stored.numstat.map((row) => row.path).filter((path) => !owns.some((glob) => matchesOwns(glob, path)));
       meta.readonlyChanged = spec.workspace === 'readonly' && stored.numstat.length > 0;
       delete meta.collectError;
+      if (stored.notCollected.length > 0) meta.collectError = cleanLine(notCollectedText(stored.notCollected, agent.cwd));
     } catch (error) {
       meta.commits = [];
       meta.numstat = [];
@@ -1497,7 +1511,7 @@ export class PersistentSwarmManager implements SwarmManager {
     }
     if (this.closed) return;
     meta.collectedRuns = runs;
-    this.setWarning(swarm, `the changes of ${spec.name} could not be collected: `, meta.collectError);
+    this.setWarning(swarm, `the changes of ${spec.name} could not be collected: `, meta.collectError === undefined ? undefined : spec.workspace !== 'readonly' || meta.patchStored === true || agent.cwd === undefined ? meta.collectError : `${meta.collectError}; worktree ${JSON.stringify(agent.cwd)} kept`);
     this.setWarning(swarm, `${spec.name} changed files in a readonly workspace; `, meta.readonlyChanged ? 'the changes are in its stored patch' : undefined);
     this.persistAgent(swarm, agent);
     this.persistSwarm(swarm);

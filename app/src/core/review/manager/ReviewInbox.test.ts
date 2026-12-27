@@ -41,7 +41,8 @@ function setup(budget?: FakeReviewBudget, verdicts?: ScriptedVerdicts) {
   db = openStore(':memory:');
   const tree = new InMemoryTreeService();
   const folder = tree.createFolder({ titleSource: 'user', title: 'swarm' });
-  const inbox = new InMemoryInboxService(tree);
+  let time = Date.now();
+  const inbox = new InMemoryInboxService(tree, { now: () => new Date((time += 1)) });
   rig = persistentRig(db, { folderId: folder.id, ...(budget === undefined ? {} : { budget }) });
   rig.store.putPolicy(NO_CHECK);
   rig.store.putPolicy(PASSING);
@@ -198,6 +199,61 @@ describe('review items in the inbox', () => {
     }
   });
 
+  it('holds the full text of a capture failure or a repository alert in the details when the line cuts it', () => {
+    const { inbox, reviewInbox } = setup();
+    const error = `git could not read ${'folder/'.repeat(20)}config`;
+    reviewInbox.captureFailed('sw1', 'worker', error);
+    reviewInbox.repositoryChanged('sw1', error);
+    reviewInbox.captureFailed('sw1', 'helper', 'short');
+    expect(inbox.list({}).map((item) => [item.dedupeKey, item.details?.endsWith(error) ?? false]).sort(), 'the failures and the alert').toEqual([
+      ['review:capture:sw1:helper', false],
+      ['review:capture:sw1:worker', true],
+      ['review:repo:sw1', true],
+    ]);
+  });
+
+  it('gives the last repository alert of a swarm until the user accepts it or the repository is as before', () => {
+    const { inbox, reviewInbox } = setup();
+    const last = () => reviewInbox.repositoryAlert('sw1')?.payload;
+    const shows = (hash: string) => ({ swarmId: 'sw1', repoDifferenceHash: hash });
+    reviewInbox.repositoryChanged('sw2', 'a branch', 'of-another-swarm');
+    expect(last(), 'the alert of another swarm').toBeUndefined();
+    reviewInbox.repositoryChanged('sw1', 'a branch', 'one');
+    expect(last(), 'an open alert').toEqual(shows('one'));
+    inbox.resolve(reviewInbox.repositoryAlert('sw1')!.id, 'dismissed');
+    expect(last(), 'a dismissed alert').toEqual(shows('one'));
+    reviewInbox.repositoryRestored('sw1');
+    expect(last(), 'the repository is as before').toBeUndefined();
+    reviewInbox.repositoryChanged('sw1', 'a branch', 'two');
+    reviewInbox.repositoryRestored('sw1');
+    expect(last(), 'an alert that the user did not answer stays, without a change to accept').toEqual({ swarmId: 'sw1' });
+    reviewInbox.repositoryChanged('sw1', 'a branch', 'two');
+    reviewInbox.resolve('review:repo:sw1', 'approved');
+    expect(last(), 'the user accepted').toBeUndefined();
+    reviewInbox.repositoryRestored('sw1');
+    const ends = inbox.list({ kinds: ['alert'] }).map((item) => `${(item.payload as { repoDifferenceHash: string }).repoDifferenceHash} ${item.resolution ?? item.state}`);
+    expect(ends.sort(), 'the accept stays, and so does the alert of the other swarm').toEqual(['of-another-swarm new', 'one superseded', 'two approved']);
+  });
+
+  it('keeps the whole text of a repository alert whose change is gone', () => {
+    const { inbox, reviewInbox } = setup();
+    const what = `configuration changed (hooks: ${'folder/'.repeat(20)}pre-commit)`;
+    reviewInbox.repositoryChanged('sw1', what, 'one');
+    for (let i = 0; i < 2; i += 1) reviewInbox.repositoryRestored('sw1');
+    expect(inbox.list({}).map((item) => [item.state, item.details, item.occurrences])).toEqual([['new', `The repository of sw1 looks as before at the last comparison. It had changed outside the agents' worktrees: ${what}`, 2]]);
+  });
+
+  it('ends full failure and repository details on a whole character', () => {
+    const { inbox, reviewInbox } = setup();
+    const text = '🚀'.repeat(12_000);
+    reviewInbox.captureFailed('sw1', 'workerx', text);
+    reviewInbox.repositoryChanged('sw1', text);
+    for (const item of inbox.list({})) {
+      expect(item.details).toBeDefined();
+      expect(item.details).not.toMatch(/\p{Cs}/u);
+    }
+  });
+
   it('resolves the open item of a key and ignores a key that has none', () => {
     const { inbox, reviewInbox } = setup();
     reviewInbox.repositoryChanged('sw1', 'a branch');
@@ -205,6 +261,19 @@ describe('review items in the inbox', () => {
     expect(inbox.list({ kinds: ['alert'] })[0]?.state, 'an unknown key leaves the alert open').not.toBe('done');
     reviewInbox.resolve('review:repo:sw1', 'approved');
     expect(inbox.list({ kinds: ['alert'] })[0], 'the alert ends with the resolution').toMatchObject({ state: 'done', resolution: 'approved' });
+  });
+
+  it('reports whether the repository alert is stored', () => {
+    const { inbox, reviewInbox } = setup();
+    expect(reviewInbox.repositoryChanged('sw1', 'a branch')).toBe(true);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const post = vi.spyOn(inbox, 'post').mockImplementationOnce(() => { throw new Error('inbox write failed'); });
+    try {
+      expect(reviewInbox.repositoryChanged('sw1', 'a hook')).toBe(false);
+    } finally {
+      post.mockRestore();
+      warn.mockRestore();
+    }
   });
 
   it('does not let a failing inbox stop the review', () => {
@@ -695,6 +764,18 @@ describe('describeRepoChange', () => {
       reason('repo.ref_moved', { changes: [{ ref: 'refs/heads/main', change: 'moved' }, { ref: 'refs/heads/we\nird', change: 'created' }, { ref: 'refs/tags/a', change: 'deleted' }, { ref: 'refs/heads/more', change: 'moved' }] }),
     ]);
     expect(text, 'categories, three refs and the rest counted as more, on one line').toBe('configuration changed (config, hooks); refs/heads/main moved, refs/heads/we ird created, refs/tags/a deleted and more');
+  });
+
+  it('names the first files that changed, those that a checkout changed and the file to remove', () => {
+    const files = ['.husky/pre-commit', '.husky/pre\npush', 'a', 'b'];
+    expect(describeRepoChange([reason('repo.armed', { changed: ['hooks'], files })]), 'changed hooks').toBe('configuration changed (hooks: .husky/pre-commit, .husky/pre push, a and more)');
+    expect(describeRepoChange([reason('repo.ref_moved', { changes: [{ ref: 'refs/heads/main', change: 'moved' }], files: files.slice(0, 1) })]), 'a moved branch').toBe('refs/heads/main moved; the checkout changed .husky/pre-commit');
+    expect(describeRepoChange([reason('repo.armed', { changed: ['commondir'], files: ['/repo/.git/commondir'] })]), 'another repository').toBe('Git reads another repository through /repo/.git/commondir; remove this file');
+  });
+
+  it('names the files that new commits change once, and why the app cannot read the repository', () => {
+    expect(describeRepoChange([reason('repo.ref_moved', { changes: [{ ref: 'refs/tags/v9', change: 'created' }], committed: ['.husky/pre-commit'], files: ['.husky/pre-commit', '.husky/pre-push'] })])).toBe('refs/tags/v9 created; new commits change .husky/pre-commit; the checkout changed .husky/pre-push');
+    expect(describeRepoChange([reason('repo.armed', { changed: ['config'], files: ['.git/config'], unreadable: 'bad config\nline 3' })])).toBe('configuration changed (config: .git/config); the app cannot read the repository: bad config line 3');
   });
 
   it('says that a user-level Claude file changed and that reviewers stay stopped until the accept', () => {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { changesetRecord } from '../fakes/fixtures';
 import { InMemoryChangesetStore } from '../store/InMemoryChangesetStore';
@@ -120,6 +120,67 @@ describe('prepare', () => {
 });
 
 describe('capture', () => {
+  it('takes a baseline for an older configuration hash formula', async () => {
+    const capture = service(); await capture.prepare('sw1');
+    const stored = state.snapshot('sw1')!;
+    state.putSnapshot({ ...stored, configHash: 'older-formula' });
+    sh(work, ['config', 'review.example', 'first']);
+    write(join(work, 'src/a.ts'), 'edit\n');
+    expect(captured(await capture.capture(SUBJECT, 'quiet-result')).reasons).toEqual([]);
+    expect(state.snapshot('sw1')!.configHash, 'the hash of the present formula is the baseline').not.toBe('older-formula');
+    sh(work, ['config', 'review.example', 'second']);
+    expect(await capture.compareRepo('sw1')).not.toEqual([]);
+  });
+  it('reports an uncollected nested repository even when the outer tree is unchanged', async () => {
+    const capture = service(); await capture.prepare('sw1');
+    sh(work, ['init', '-q', 'nested']); write(join(work, 'nested/source'), 'source');
+    const result = captured(await capture.capture(SUBJECT, 'quiet-result'));
+    expect(result.reasons).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'file.submodule', evidence: { message: 'not collected: nested repository', paths: ['nested'] } })]));
+  });
+  it('captures again only when the tree or the list of folders that are not collected differs from the latest changeset', async () => {
+    const capture = service(); await capture.prepare('sw1');
+    write(join(work, 'src/a.ts'), 'edit\n');
+    sh(work, ['init', '-q', 'nested']);
+    let seq = 0;
+    const take = async () => {
+      const result = await capture.capture(SUBJECT, 'quiet-result');
+      if (result.kind !== 'captured') return result.kind;
+      const { changeset, files, hunks } = changesetRecord(result.changeset);
+      store.insert({ ...changeset, seq: ++seq }, files, hunks);
+      store.addReasons(changeset.id, result.changeset.reasons, changeset.createdAt);
+      return result.changeset.reasons.map((reason) => [reason.id, reason.evidence['paths']]);
+    };
+    expect(await take(), 'the first capture').toEqual([['file.submodule', ['nested']]]);
+    expect(await take(), 'the same tree and list').toBe('no-change');
+    sh(work, ['init', '-q', 'second']);
+    expect(await take(), 'the same tree and another list').toEqual([['file.submodule', ['nested', 'second']]]);
+    rmSync(join(work, 'nested'), { recursive: true }); rmSync(join(work, 'second'), { recursive: true });
+    expect(await take(), 'the same tree and an empty list').toEqual([]);
+    write(join(work, 'src/a.ts'), 'one\n');
+    expect(await take(), 'the tree of the base').toBe('no-change');
+  });
+  it('gives no reason for a submodule that the agent did not touch', async () => {
+    const child = makeRepo({ 'f.txt': 'f\n' }, 'child');
+    sh(repo.main, ['-c', 'protocol.file.allow=always', 'submodule', 'add', child.main, 'child']);
+    sh(repo.main, ['commit', '-qm', 'submodule']);
+    const base = sh(repo.main, ['rev-parse', 'HEAD']).trim();
+    sh(work, ['reset', '-q', '--hard', base]);
+    sh(work, ['-c', 'protocol.file.allow=always', 'submodule', 'update', '--init']);
+    const on = { ...facts, swarm: () => ({ goal: 'g', repository: { path: repo.main, baseCommit: base }, agents: [] }), captureFacts: () => facts.captureFacts(), callerSessionOf: () => undefined } as unknown as ReviewSwarmFacts;
+    const capture = service({ facts: on }); await capture.prepare('sw1');
+    expect((await capture.capture(SUBJECT, 'quiet-result')).kind, 'nothing changed').toBe('no-change');
+    write(join(work, 'src/a.ts'), 'edit\n');
+    expect(captured(await capture.capture(SUBJECT, 'quiet-result')).reasons, 'an edit beside it').toEqual([]);
+    write(join(work, 'child/f.txt'), 'edit\n');
+    sh(join(work, 'child'), ['commit', '-qam', 'edit']);
+    expect(captured(await capture.capture(SUBJECT, 'quiet-result')).reasons.map((reason) => reason.id), 'a commit in it').toEqual(['file.submodule']);
+    child.cleanup();
+  });
+  it('a failed Git call has the first line of its error as the message', async () => {
+    await expect(execGit(['-C', work, 'rev-parse', '--verify', 'missing'], { env: process.env, timeoutMs: 10_000 })).rejects.toMatchObject({ message: 'fatal: Needed a single revision', exitCode: 128 });
+    await expect(execGit(['-C', work, 'nonsense'], { env: process.env, timeoutMs: 10_000 })).rejects.toMatchObject({ message: expect.stringMatching(/^git: 'nonsense' is not a git command[^\n]*$/) });
+  });
+
   it('captures the worktree against the base with its hashes, claim, telemetry and patch', async () => {
     const service1 = service();
     const setup = await service1.prepare('sw1');
@@ -258,7 +319,7 @@ describe('repository changes by the agent', () => {
     for (const [name, arm] of [
       ['config', () => sh(work, ['config', 'core.fsmonitor', '/bin/true'])],
       ['hooks', () => write(join(repo.commonDir, 'hooks', 'pre-commit'), '#!/bin/sh\ntrue\n', 0o755)],
-      ['info/attributes', () => write(join(repo.commonDir, 'info', 'attributes'), '*.ts filter=x\n')],
+      ['attributes', () => write(join(repo.commonDir, 'info', 'attributes'), '*.ts filter=x\n')],
     ] as const) {
       const fresh = service();
       await fresh.prepare('sw1');
@@ -413,7 +474,7 @@ describe('repository changes by the agent', () => {
     const s = service();
     await s.prepare('sw1');
     write(join(outside, 'attributes'), '*.txt filter=evil\n');
-    expect((await s.compareRepo('sw1')).map((reason) => reason.evidence['changed']), 'the content behind the attributes link changed').toEqual([['info/attributes']]);
+    expect((await s.compareRepo('sw1')).map((reason) => reason.evidence['changed']), 'the content behind the attributes link changed').toEqual([['attributes']]);
   });
 
   it('compares and stores one snapshot, so a branch created during the accept is not absorbed', async () => {
@@ -459,6 +520,59 @@ describe('repository changes by the agent', () => {
     expect(JSON.stringify(reason.evidence), 'the moved ref and its new tip').toContain(moved);
   });
 
+  it('carries a moved branch also when the work tree did not change or the diff fails, and as accepted after the accept', async () => {
+    const s = service({ limits: { ...DEFAULT_DIFF_LIMITS, parseMs: -1 } });
+    await s.prepare('sw1');
+    const moved = sh(repo.main, ['commit-tree', '-m', 'moved', `${repo.base}^{tree}`, '-p', repo.base]).trim();
+    sh(work, ['update-ref', 'refs/heads/main', moved]);
+    const ended = async (): Promise<unknown[]> => {
+      const result = await s.capture(SUBJECT, 'quiet-result');
+      return result.kind === 'captured' ? [result.kind] : [result.kind, result.reasons?.map((reason) => [reason.id, reason.evidence['accepted']])];
+    };
+    expect(await ended(), 'an unchanged work tree').toEqual(['no-change', [['repo.ref_moved', undefined]]]);
+    write(join(work, 'big.txt'), numbered(6_000, (i) => `line ${i}`));
+    expect(await ended(), 'a diff past the time limit').toEqual(['failed', [['repo.ref_moved', undefined]]]);
+    rmSync(join(work, 'big.txt'));
+    await s.acceptRepoChange('sw1', repoDifferenceHash(await s.compareRepo('sw1')));
+    expect(await ended(), 'after the accept').toEqual(['no-change', [['repo.ref_moved', true]]]);
+  });
+
+  it('counts the hooks that core.hooksPath names in the main checkout, and neither those of an agent worktree nor those of a merge by the app', async () => {
+    const hook = join('.husky', 'pre-commit');
+    write(join(repo.main, hook), '#!/bin/sh\n', 0o755);
+    sh(repo.main, ['config', 'core.hooksPath', '.husky']);
+    const s = service();
+    await s.prepare('sw1');
+    write(join(work, hook), '#!/bin/sh\necho agent\n', 0o755);
+    expect(captured(await s.capture(SUBJECT, 'quiet-result')).reasons, 'a hook that the agent edits in its worktree').toEqual([]);
+    write(join(repo.main, hook), '#!/bin/sh\necho merged\n', 0o755);
+    expect((await s.compareRepo('sw1')).map((reason) => reason.evidence['changed']), 'the hook of the main checkout').toEqual([['hooks']]);
+    sh(repo.main, ['add', '-A']);
+    sh(repo.main, ['commit', '-q', '--no-verify', '-m', 'merge']);
+    expect(await s.refreshRef('sw1', 'refs/heads/main', repo.base, sh(repo.main, ['rev-parse', 'HEAD']).trim()), 'the app made the commit').toBe(true);
+    expect(await s.compareRepo('sw1'), 'the hook that the merge brought').toEqual([]);
+  });
+
+  it('does not count new worktrees of a sparse checkout, nor those of a bare repository', async () => {
+    const compared = async (add: () => void): Promise<readonly unknown[]> => {
+      const s = service();
+      await s.prepare('sw1');
+      add();
+      return (await s.compareRepo('sw1')).map((reason) => reason.evidence);
+    };
+    sh(repo.main, ['sparse-checkout', 'set', '--cone', 'src']);
+    expect(await compared(() => void repo.worktree('of-sparse')), 'a sparse checkout, whose settings Git copies into the new worktree').toEqual([]);
+    expect(existsSync(join(repo.commonDir, 'worktrees', 'of-sparse', 'config.worktree')), 'Git made that copy').toBe(true);
+    const bare = join(repo.root, 'bare.git');
+    sh(repo.root, ['clone', '-q', '--bare', repo.main, bare]);
+    sh(bare, ['config', 'extensions.worktreeConfig', 'true']);
+    sh(bare, ['config', '--unset', 'core.bare']);
+    sh(bare, ['config', '--worktree', 'core.bare', 'true']);
+    facts = new Facts({ ...repo, main: bare, commonDir: bare });
+    expect(await compared(() => void sh(bare, ['worktree', 'add', '-q', '-b', 'agide/of-bare', join(repo.root, 'of-bare'), repo.base])), 'a bare repository').toEqual([]);
+    expect(state.snapshot('sw1')?.commonDir, 'the comparison was of the bare repository').toBe(bare);
+  });
+
   it('does not count agent branches, new worktrees or new review refs as changes', async () => {
     const s = service();
     await s.prepare('sw1');
@@ -475,6 +589,171 @@ describe('repository changes by the agent', () => {
     expect(reasons.map((reason) => [reason.id, reason.hard]), 'hard reason for the reviewer').toEqual([['reviewer.user_config_changed', true]]);
     write(join(work, 'src/a.ts'), 'edited\n');
     expect(captured(await s.capture(SUBJECT, 'quiet-result')).reasons, 'the capture itself is not about the reviewer').toEqual([]);
+  });
+});
+
+describe('hooks that the repository tracks', () => {
+  const HOOK = '.husky/pre-commit';
+  const commitHook = (cwd: string, line: string): string => {
+    write(join(cwd, HOOK), `#!/bin/sh\necho ${line}\n`, 0o755);
+    sh(cwd, ['add', '-A']);
+    sh(cwd, ['commit', '-q', '-m', line]);
+    return sh(cwd, ['rev-parse', 'HEAD']).trim();
+  };
+  const found = async (s: GitCaptureService): Promise<unknown[]> => (await s.compareRepo('sw1')).map((reason) => [reason.id, reason.evidence['files'] ?? []]);
+  let s: GitCaptureService;
+  beforeEach(async () => {
+    sh(repo.main, ['config', 'core.hooksPath', '.husky']);
+    sh(repo.main, ['branch', 'old']);
+    commitHook(repo.main, 'first');
+    sh(repo.main, ['branch', 'dev']);
+    s = service();
+    await s.prepare('sw1');
+  });
+
+  it('a branch switch, a tag and a rebase of the user change nothing, and a commit moves the branch only', async () => {
+    write(join(work, 'src/a.ts'), 'edited\n');
+    for (const [name, args] of [
+      ['a branch without the hook', ['switch', '-q', 'old']],
+      ['the branch with the hook', ['switch', '-q', 'dev']],
+      ['a commit without a branch', ['switch', '-q', '--detach', 'old']],
+      ['the first branch', ['switch', '-q', 'main']],
+    ] as const) {
+      sh(repo.main, args);
+      expect(await found(s), name).toEqual([]);
+    }
+    expect((await s.capture(SUBJECT, 'quiet-result')).kind, 'the capture goes on').toBe('captured');
+    commitHook(repo.main, 'pulled');
+    expect(await found(s), 'a commit in the main checkout, as a pull makes one').toEqual([['repo.ref_moved', [HOOK]]]);
+    expect(captured(await s.capture(SUBJECT, 'removal')).reasons.map((reason) => reason.id), 'the capture goes on and names the moved branch').toEqual(['repo.ref_moved']);
+    const shown = repoDifferenceHash(await s.compareRepo('sw1'));
+    sh(repo.main, ['switch', '-q', 'old']);
+    await s.acceptRepoChange('sw1', shown);
+    expect(await found(s), 'the user accepts the moved branch after another switch').toEqual([]);
+  });
+
+  it('a merge of the app counts for no swarm as a changed hook', async () => {
+    const other = service({ state: new InMemoryCaptureState() });
+    await other.prepare('sw1');
+    const from = sh(repo.main, ['rev-parse', 'HEAD']).trim();
+    const to = commitHook(repo.main, 'merged');
+    await s.refreshRef('sw1', 'refs/heads/main', from, to);
+    expect(await found(s), 'the swarm of the merge').toEqual([]);
+    expect(await found(other), 'another swarm in the same repository').toEqual([['repo.ref_moved', [HOOK]]]);
+  });
+
+  it('a hook that differs from the commit stops the capture, also when HEAD holds a commit of the agent with that hook', async () => {
+    write(join(repo.main, HOOK), '#!/bin/sh\necho planted\n', 0o755);
+    expect(await found(s), 'the hook in the work tree').toEqual([['repo.armed', [HOOK]]]);
+    const commit = commitHook(work, 'planted');
+    sh(work, ['branch', 'agide/sw1/agent']);
+    writeFileSync(join(repo.commonDir, 'HEAD'), `${commit}\n`);
+    expect(sh(repo.main, ['diff', '--name-only', 'HEAD', '--', HOOK]), 'the hook is as HEAD holds it').toBe('');
+    expect(await found(s), 'HEAD at the commit of the agent').toEqual([['repo.armed', [HOOK]]]);
+    writeFileSync(join(repo.commonDir, 'HEAD'), 'ref: refs/heads/agide/agent\n');
+    expect(await found(s), 'HEAD at the branch of the agent').toEqual([['repo.armed', [HOOK]]]);
+    const main = sh(repo.main, ['rev-parse', 'main']).trim();
+    for (const [what, parents] of [['the user and the agent', [main, commit]], ['the agent and the user', [commit, main]]] as const) {
+      const merge = sh(repo.main, ['commit-tree', '-m', 'merge', ...parents.flatMap((parent) => ['-p', parent]), `${commit}^{tree}`]).trim();
+      writeFileSync(join(repo.commonDir, 'HEAD'), `${merge}\n`);
+      expect(await found(s), `HEAD at a merge commit with the parents ${what}`).toEqual([['repo.armed', [HOOK]]]);
+    }
+    sh(repo.main, ['checkout', '-q', '-f', 'main']);
+    const side = sh(repo.main, ['commit-tree', '-m', 'side', '-p', 'old', 'old^{tree}']).trim();
+    writeFileSync(join(repo.commonDir, 'HEAD'), `${sh(repo.main, ['commit-tree', '-m', 'merge', '-p', 'main', '-p', side, 'main^{tree}']).trim()}\n`);
+    expect(await found(s), 'a merge without a branch that keeps the hook of main').toEqual([]);
+  });
+
+  it.each<[string, (planted: string, main: string) => string]>([
+    ['the commit itself', (planted) => planted],
+    ['a later commit that takes the hook back', (planted, main) => sh(repo.main, ['commit-tree', '-m', 'back', '-p', planted, `${main}^{tree}`]).trim()],
+    ['a merge that leaves the hook as it is', (planted, main) => {
+      const next = sh(repo.main, ['commit-tree', '-m', 'next', '-p', main, `${main}^{tree}`]).trim();
+      return sh(repo.main, ['commit-tree', '-m', 'merge', '-p', next, '-p', planted, `${main}^{tree}`]).trim();
+    }],
+  ])('the alert about a new tag names the hook of a commit that HEAD can name later, with the tag on %s', async (_, tagged) => {
+    const main = sh(repo.main, ['rev-parse', 'main']).trim();
+    const planted = commitHook(work, 'planted');
+    const committed = async (): Promise<unknown[]> => (await s.compareRepo('sw1')).map((reason) => [reason.id, reason.evidence['committed'] ?? []]);
+    sh(repo.main, ['tag', 'v1', main]);
+    expect(await committed(), 'a tag of the user on a commit of main').toEqual([['repo.ref_moved', []]]);
+    sh(repo.main, ['tag', 'v2', tagged(planted, main)]);
+    expect(await committed(), 'before the main checkout has the hook').toEqual([['repo.ref_moved', [HOOK]]]);
+    writeFileSync(join(repo.commonDir, 'HEAD'), `${planted}\n`);
+    write(join(repo.main, HOOK), '#!/bin/sh\necho planted\n', 0o755);
+    expect(await committed(), 'the hook in the main checkout').toEqual([['repo.ref_moved', [HOOK]]]);
+  });
+
+  it('the alert names the hooks of a branch without a common commit, whatever the configuration says about a first commit', async () => {
+    sh(repo.main, ['config', 'log.showRoot', 'false']);
+    await s.prepare('sw1');
+    sh(repo.main, ['branch', 'other', sh(repo.main, ['commit-tree', '-m', 'first', 'main^{tree}']).trim()]);
+    expect((await s.compareRepo('sw1')).map((reason) => [reason.id, reason.evidence['committed']])).toEqual([['repo.ref_moved', [HOOK]]]);
+  });
+
+  it('the alert names the hooks when Git cannot read a new commit', async () => {
+    const planted = commitHook(work, 'planted');
+    sh(repo.main, ['tag', 'v2', planted]);
+    rmSync(join(repo.commonDir, 'objects', planted.slice(0, 2), planted.slice(2)), { force: true });
+    expect((await s.compareRepo('sw1')).find((reason) => reason.id === 'repo.ref_moved')?.evidence['committed']).toEqual([HOOK, '.husky']);
+  });
+
+  it('a commit graph that names the commit of the agent as a parent of a branch hides no hook', async () => {
+    const [main, commit] = [sh(repo.main, ['rev-parse', 'main']).trim(), commitHook(work, 'planted')];
+    write(join(repo.main, HOOK), '#!/bin/sh\necho planted\n', 0o755);
+    writeFileSync(join(repo.commonDir, 'HEAD'), `${commit}\n`);
+    sh(repo.main, ['commit-graph', 'write', '--reachable']);
+    const path = join(repo.commonDir, 'objects', 'info', 'commit-graph');
+    const graph = readFileSync(path);
+    const chunk = (id: string): number => Number(graph.readBigUInt64BE(graph.indexOf(id) + 4));
+    const place = (oid: string): number => (graph.indexOf(Buffer.from(oid, 'hex'), chunk('OIDL')) - chunk('OIDL')) / 20;
+    // The data of a commit is its tree, then the places of its parents.
+    graph.writeUInt32BE(place(commit), chunk('CDAT') + place(main) * 36 + 20);
+    chmodSync(path, 0o644);
+    writeFileSync(path, graph);
+    expect(sh(repo.main, ['rev-list', 'HEAD', '--not', 'main']), 'Git reads the parents from that file').toBe('');
+    expect(await found(s)).toEqual([['repo.armed', [HOOK]]]);
+  });
+});
+
+describe('a configuration that the app cannot read', () => {
+  it('stops the capture with repo.armed and names the hook beside it, also when plain Git reads the configuration', async () => {
+    const s = service();
+    await s.prepare('sw1');
+    write(join(work, 'src/a.ts'), 'edited\n');
+    const config = join(repo.commonDir, 'config');
+    const kept = readFileSync(config);
+    writeFileSync(config, Buffer.concat([kept, Buffer.from('[foo "'), Buffer.from([0xff]), Buffer.from('"]\n\tbar = 1\n')]));
+    write(join(repo.commonDir, 'hooks', 'pre-commit'), '#!/bin/sh\nexit 0\n', 0o755);
+    expect(sh(repo.main, ['rev-parse', 'HEAD']).trim(), 'plain Git works').toBe(repo.base);
+    const result = await s.capture(SUBJECT, 'agent-ended');
+    if (result.kind !== 'failed') throw new Error(`the capture ended as ${result.kind}`);
+    expect([result.error, result.reasons?.map((reason) => [reason.id, reason.evidence['changed'], reason.evidence['files']])]).toEqual(['repo.armed', [['repo.armed', ['config', 'hooks'], ['.git/hooks/pre-commit', '.git/config']]]]);
+    await expect(s.acceptRepoChange('sw1', repoDifferenceHash(result.reasons!)), 'the accept says what to do').rejects.toThrow(/restore or correct .*not valid UTF-8/);
+    writeFileSync(config, kept);
+    rmSync(join(repo.commonDir, 'hooks', 'pre-commit'));
+    expect((await s.capture(SUBJECT, 'agent-ended')).kind, 'the capture works again').toBe('captured');
+  });
+});
+
+describe('a commondir file in the Git directory', () => {
+  it('stops the capture with repo.armed, and is never accepted', async () => {
+    const s = service();
+    await s.prepare('sw1');
+    write(join(work, 'src/a.ts'), 'edited\n');
+    const other = join(work, 'other.git');
+    cpSync(repo.commonDir, other, { recursive: true });
+    const planted = join(repo.commonDir, 'commondir');
+    writeFileSync(planted, `${other}\n`);
+    expect(sh(repo.main, ['rev-parse', '--git-common-dir']).trim(), 'Git reads the other repository').toBe(other);
+    const result = await s.capture(SUBJECT, 'agent-ended');
+    if (result.kind !== 'failed') throw new Error(`the capture ended as ${result.kind}`);
+    expect([result.error, result.reasons?.map((reason) => [reason.id, reason.hard, reason.evidence['changed'], reason.evidence['files']])], 'the reason names the file').toEqual(['repo.armed', [['repo.armed', true, ['commondir'], [planted]]]]);
+    const shown = repoDifferenceHash(await s.compareRepo('sw1'));
+    await expect(s.acceptRepoChange('sw1', shown), 'the accept says what to do').rejects.toThrow(`remove ${planted}`);
+    rmSync(planted);
+    expect(await s.compareRepo('sw1'), 'the repository without the file').toEqual([]);
+    expect((await s.capture(SUBJECT, 'agent-ended')).kind, 'the capture works again').toBe('captured');
   });
 });
 
@@ -593,6 +872,7 @@ describe('sqlite state', () => {
     expect(new SqliteCaptureState(db).pendingJobs().map((job) => job.id), 'a new handle over the same database sees the pending job').toEqual(['job_p']);
     const stored = new SqliteCaptureState(db).snapshot('sw1')!;
     expect([stored.policyHash, stored.baseDiffers, stored.armedAccepted], 'the snapshot with the policy of the swarm').toEqual([setup.policy.hash, false, null]);
+    expect([stored.checkout, Object.keys(stored.places?.config ?? {})], 'the files behind the hash of the configuration').toEqual([repo.main, ['.git/config']]);
     state.putSnapshot({ ...stored, armedAccepted: ['config'] });
     expect(new SqliteCaptureState(db).snapshot('sw1')?.armedAccepted, 'what the user accepted survives a restart').toEqual(['config']);
     expect(existsSync(join(dataDir, result.patchPath)), 'the patch is on disk').toBe(true);

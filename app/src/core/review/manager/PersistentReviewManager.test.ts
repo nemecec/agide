@@ -5,7 +5,7 @@ import { reviewPolicySchema } from '../policy/schema';
 import { failureSets, testRef, testSummary } from '../rules/ruleFixtures';
 import type { ChangesetRecord, ChangesetState, CheckRecord, DecisionRecord } from '../schemas';
 import { openStore, type Database } from '../../store/Store';
-import type { ReviewCaller, ReviewRunRequest } from '../types';
+import { NoSnapshotError, ReviewError, type ReviewCaller, type ReviewRunRequest } from '../types';
 import { reportStep } from './reviewManagerContract';
 import { persistentRig, type PersistentRig } from './persistentRig';
 
@@ -417,6 +417,27 @@ describe('persistent review manager while the app quits', () => {
     expect(read, 'it reads nothing, since the app closes the database').not.toHaveBeenCalled();
   });
 
+  it.each([false, true])('waits at the shutdown until the user is told of a repository that stopped a merge (dry run: %s)', async (dryRun) => {
+    let told!: () => void;
+    const telling = new Promise<void>((resolve) => (told = resolve));
+    const reasons: ReturnType<typeof catalogueReason>[] = [];
+    const tell = vi.fn(() => telling);
+    const rig = rigWithRepo({ compareRepo: async () => reasons, refreshRef: async () => true }, tell);
+    const unit = captureFixture({ seed: 'quit-refused-merge', policyHash: WITH_CHECK.hash });
+    await rig.manager.submit(unit);
+    await reach(rig, unit.id, 'accepted');
+    reasons.push(catalogueReason('repo.armed'), catalogueReason('reviewer.user_config_changed'));
+    const merging = rig.manager.merge({ swarmId: 'sw1', exclude: [], dryRun }, UI).catch((error: Error) => error.message);
+    await vi.waitFor(() => expect(tell, 'the app is asked to tell the user what the comparison found').toHaveBeenCalledWith('sw1', reasons));
+    let ended = false;
+    const shutdown = rig.manager.shutdown().then(() => (ended = true));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(ended, 'the shutdown waits').toBe(false);
+    told();
+    await shutdown;
+    expect(await merging, 'the merge is refused').toBe('the merge gate is closed');
+  });
+
   it.each([false, true])('waits at the shutdown for no comparison of the repository before a merge, and refuses that merge when the comparison ends (dry run: %s)', async (dryRun) => {
     let compared!: () => void;
     const comparing = new Promise<void>((resolve) => (compared = resolve));
@@ -583,25 +604,54 @@ describe('merging', () => {
   it('refuses the merge while the repository is armed or a ref moved, and moves only the merged target in the snapshot', async () => {
     let fresh: ReturnType<typeof catalogueReason>[] = [catalogueReason('repo.armed', { evidence: { changed: ['config'] } })];
     const refreshed: string[] = [];
-    const rig = rigWithRepo({ compareRepo: async () => fresh, refreshRef: async (_swarm, ref, from, to) => (refreshed.push(`${ref} ${from}..${to}`), true) });
+    const told: string[] = [];
+    const rig = rigWithRepo({ compareRepo: async () => fresh, refreshRef: async (_swarm, ref, from, to) => (refreshed.push(`${ref} ${from}..${to}`), true) }, async (swarmId) => told.push(swarmId));
     const unit = captureFixture({ seed: 'merge-armed', policyHash: WITH_CHECK.hash });
     await rig.manager.submit(unit);
     await reach(rig, unit.id, 'accepted');
     expect(rig.manager.mergeGate('sw1').open, 'every changeset is accepted').toBe(true);
     await expect(rig.manager.merge({ swarmId: 'sw1', exclude: [], dryRun: true }, UI), 'the armed repository closes the merge').rejects.toMatchObject({ code: 'refused', details: { refused: [expect.objectContaining({ why: expect.stringContaining('repo.armed') })] } });
+    fresh = [catalogueReason('repo.ref_moved')];
+    await expect(rig.manager.merge({ swarmId: 'sw1', exclude: [], dryRun: false }, UI), 'the moved branch closes the merge').rejects.toMatchObject({ code: 'refused', details: { refused: [expect.objectContaining({ why: expect.stringMatching(/^repo\.ref_moved: .*the alert in the inbox shows the change and can accept it$/) })] } });
+    expect(told, 'each refusal tells the user').toEqual(['sw1', 'sw1']);
     fresh = [];
     const result = await rig.manager.merge({ swarmId: 'sw1', exclude: [], dryRun: false }, UI);
     expect(refreshed, 'the app moved main and told the snapshot').toEqual([`refs/heads/main ${result.from}..${result.to}`]);
   });
 
   it('starts no reviewer when the repository is armed or a user-level Claude file changed, and asks a person', async () => {
-    const rig = rigWithRepo({ compareRepo: async () => [catalogueReason('reviewer.user_config_changed')], refreshRef: async () => true });
+    const told: unknown[] = [];
+    const rig = rigWithRepo({ compareRepo: async () => [catalogueReason('reviewer.user_config_changed'), catalogueReason('repo.ref_moved')], refreshRef: async () => true }, async (swarmId, found) => told.push([swarmId, found.map((reason) => reason.id)]));
     const unit = captureFixture({ seed: 'no-reviewer', policyHash: NO_CHECK.hash });
     await rig.manager.submit(unit);
     const waiting = await reach(rig, unit.id, 'awaiting_human');
     expect(rig.store.runs(unit.id), 'no reviewer run').toEqual([]);
     expect(rig.store.reasons(unit.id).map((reason) => reason.id), 'the reason is on the changeset').toContain('reviewer.user_config_changed');
     expect([waiting.rung, waiting.floor], 'the hard reason sets the rung and the floor').toEqual(['C', 'C']);
+    expect(told, 'the user is told everything that the comparison found').toEqual([['sw1', ['reviewer.user_config_changed', 'repo.ref_moved']]]);
+  });
+
+  it('starts no reviewer when the comparison fails, and starts one for a swarm without a snapshot', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const told: string[] = [];
+    const reviewed = async (seed: string, error: Error): Promise<PersistentRig> => {
+      const rig = rigWithRepo({ compareRepo: () => Promise.reject(error), refreshRef: async () => true }, async (swarmId) => told.push(swarmId));
+      const unit = captureFixture({ seed, policyHash: NO_CHECK.hash });
+      await rig.manager.submit(unit);
+      await reach(rig, unit.id, 'awaiting_human');
+      return rig;
+    };
+    const failed = await reviewed('compare-failed', new ReviewError('failed', 'git could not list the settings'));
+    const [stopped] = failed.store.list({});
+    expect(failed.store.runs(stopped!.id), 'no reviewer run').toEqual([]);
+    expect(failed.store.reasons(stopped!.id).find((reason) => reason.id === 'repo.not_compared'), 'the reason says why').toMatchObject({ minRung: 'C', hard: true, evidence: { error: 'git could not list the settings' } });
+    expect(told, 'nothing is known to have changed, so there is no alert').toEqual([]);
+    warn.mockClear();
+    const missing = new NoSnapshotError('sw1');
+    const without = await reviewed('no-snapshot', missing);
+    expect(warn, 'the missing snapshot is logged').toHaveBeenCalledWith('review: repository comparison', missing);
+    expect(without.store.runs(without.store.list({})[0]!.id).length, 'the reviewer ran').toBeGreaterThan(0);
+    warn.mockRestore();
   });
 
   it('hands the rules the paths the latest changesets of the other agents changed', async () => {

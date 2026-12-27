@@ -1,9 +1,9 @@
-import { hostTools } from '../../isolation/hostTools';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HostTools, hostTools, setHostTools } from '../../isolation/hostTools';
 import { GitMerger } from './GitMerger';
 
 const IDENTITY = { GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test.invalid', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test.invalid' };
@@ -48,21 +48,35 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 describe('git merger', () => {
-  it.each(['main', 'release'])('confirms authorization before updating %s', async (target) => {
+  it.each([['main', 'status'], ['main', 'config'], ['release', 'list'], ['release', 'config']])('confirms authorization right before updating %s, when it is lost during the last %s call', async (target, last) => {
     if (target === 'release') git(repo, 'branch', target, base);
     const steps = [stepOf('one', { 'c.txt': 'c\n' })];
     let allowed = true;
+    let checked = false;
     const host = hostTools();
-    const execute = host.execFile.bind(host);
-    const spy = vi.spyOn(host, 'execFile').mockImplementation((binary, args, options, callback) => execute(binary, args, options, (...result) => {
-      if (target === 'main' ? args.includes('status') : args.includes('worktree') && args.includes('list')) allowed = false;
+    const execute = host.execFileBuffer.bind(host);
+    const spy = vi.spyOn(host, 'execFileBuffer').mockImplementation((binary, args, options, callback, capability) => execute(binary, args, options, (...result) => {
+      if (last === 'config' ? checked && args.includes('config') : args.includes(last) && !args.includes('config')) allowed = false;
+      if (args.includes(target === 'main' ? 'status' : 'list') && !args.includes('config')) checked = true;
       callback(...result);
-    }));
+    }, capability));
     const merger = new GitMerger();
     await expect(merger.merge({ repoPath: repo, commonDir: commonDir(), target, goal: 'g', steps, dryRun: false, confirm: () => { if (!allowed) throw new Error('scope lost'); } })).rejects.toThrow('scope lost');
     spy.mockRestore();
     expect(git(repo, 'rev-parse', target)).toBe(base);
     expect(existsSync(join(repo, 'c.txt'))).toBe(false);
+  });
+
+  it('says that Git is too old and does not blame the target', async () => {
+    const bin = join(root, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'git'), "#!/bin/sh\n[ \"$1\" = --version ] && echo 'git version 2.39.5 (Apple Git-154)'\nexit 0\n", { mode: 0o755 });
+    const restore = setHostTools(new HostTools({ excluded: () => [], appPath: bin }));
+    try {
+      expect(await new GitMerger().merge({ repoPath: repo, commonDir: commonDir(), target: 'main', goal: 'g', steps: [], dryRun: true })).toMatchObject({ ok: false, why: 'Git 2.39.5 is too old for guarded calls: the app needs Git 2.41 or later.' });
+    } finally {
+      restore();
+    }
   });
 
   it('refuses a target checked out in a linked worktree and runs no filter from its config.worktree', async () => {
@@ -88,6 +102,27 @@ describe('git merger', () => {
     expect(git(repo, 'log', '--format=%an|%s', `${base}..main`).split('\n'), 'one commit per changeset by the app, newest first').toEqual(['Agide|Agide: two (Add things)', 'Agide|Agide: one (Add things)']);
     expect([readFileSync(join(repo, 'c.txt'), 'utf8'), readFileSync(join(repo, 'b.txt'), 'utf8')], 'the checkout has both changes').toEqual(['c\n', 'b2\n']);
     expect(outcome.commits.map((entry) => entry.changesetId), 'a commit per step in order').toEqual(['cs_one', 'cs_two']);
+  });
+
+  it('moves the checked-out target also when the options of its branch say --squash', async () => {
+    git(repo, 'config', 'branch.main.mergeOptions', '--squash');
+    const outcome = await new GitMerger().merge({ repoPath: repo, commonDir: commonDir(), target: 'main', goal: 'g', steps: [stepOf('one', { 'c.txt': 'c\n' })], dryRun: false });
+    expect([outcome.ok ? outcome.to : outcome.why, git(repo, 'status', '--porcelain')], 'the branch is at the reported commit and nothing is staged').toEqual([git(repo, 'rev-parse', 'main'), '']);
+    expect(git(repo, 'rev-parse', 'main'), 'the branch moved').not.toBe(base);
+  });
+
+  it('reports a merge that ends well and leaves the target where it was', async () => {
+    const bin = join(root, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *' merge --ff-only '*) exit 0 ;; esac\nexec '${hostTools().require('git', [])}' "$@"\n`, { mode: 0o755 });
+    const step = stepOf('one', { 'c.txt': 'c\n' });
+    const restore = setHostTools(new HostTools({ excluded: () => [], appPath: bin }));
+    try {
+      const outcome = await new GitMerger().merge({ repoPath: repo, commonDir: commonDir(), target: 'main', goal: 'g', steps: [step], dryRun: false });
+      expect(outcome).toMatchObject({ ok: false, from: base, why: expect.stringMatching(/^git merge reported success, but main does not contain the merged commit [0-9a-f]{40}; look at git status in /) as unknown });
+    } finally {
+      restore();
+    }
   });
 
   it('moves nothing on a dry run', async () => {
@@ -153,14 +188,14 @@ describe('git merger', () => {
   it('refuses the merge when git cannot list the filter and merge drivers, since none can be switched off then', async () => {
     const steps = [stepOf('one', { 'c.txt': 'c\n' })];
     const host = hostTools();
-    const execute = host.execFile.bind(host);
+    const execute = host.execFileBuffer.bind(host);
     const calls: string[] = [];
-    const spy = vi.spyOn(host, 'execFile').mockImplementation((binary, args, options, callback) => {
-      if (!args.includes('--get-regexp')) {
-        calls.push(args.join(' '));
-        return execute(binary, args, options, callback);
+    const spy = vi.spyOn(host, 'execFileBuffer').mockImplementation((binary, args, options, callback, capability) => {
+      if (!args.includes('--list')) {
+        if (!args.includes('--version')) calls.push(args.join(' '));
+        return execute(binary, args, options, callback, capability);
       }
-      callback(Object.assign(new Error('git failed'), { code: 128 }), '', 'fatal: bad config line 3 in file config\n');
+      callback(Object.assign(new Error('git failed'), { code: 128 }), Buffer.alloc(0), Buffer.from('fatal: bad config line 3 in file config\n'));
       return undefined as unknown as ReturnType<typeof execute>;
     });
     const outcome = await new GitMerger().merge({ repoPath: repo, commonDir: commonDir(), target: 'main', goal: 'g', steps, dryRun: false });
@@ -173,10 +208,10 @@ describe('git merger', () => {
   it('refuses the merge when git cannot list the checkouts, since one of them can have the target', async () => {
     const steps = [stepOf('one', { 'c.txt': 'c\n' })];
     const host = hostTools();
-    const execute = host.execFile.bind(host);
-    const spy = vi.spyOn(host, 'execFile').mockImplementation((binary, args, options, callback) => {
-      if (!(args.includes('worktree') && args.includes('list'))) return execute(binary, args, options, callback);
-      callback(Object.assign(new Error('git failed'), { code: 128 }), '', 'fatal: unable to read the worktrees\n');
+    const execute = host.execFileBuffer.bind(host);
+    const spy = vi.spyOn(host, 'execFileBuffer').mockImplementation((binary, args, options, callback, capability) => {
+      if (!(args.includes('worktree') && args.includes('list'))) return execute(binary, args, options, callback, capability);
+      callback(Object.assign(new Error('git failed'), { code: 128 }), Buffer.alloc(0), Buffer.from('fatal: unable to read the worktrees\n'));
       return undefined as unknown as ReturnType<typeof execute>;
     });
     const outcome = await new GitMerger().merge({ repoPath: repo, commonDir: commonDir(), target: 'main', goal: 'g', steps, dryRun: false });

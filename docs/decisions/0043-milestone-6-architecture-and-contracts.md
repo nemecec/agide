@@ -15,6 +15,10 @@ The user answered the questions of section 11 on 2026-11-26 and asked for these 
 
 ## Decision
 
+Task starts fetch a pull request into `refs/agide/start/<folder>` with an empty refmap, without tags or a write to `FETCH_HEAD`. The branch is created before the worktree, and a failed checkout removes that branch. These calls use `hostGit`; names follow the option separator of the command. Checkout warnings retain the omitted filters, misplaced user configuration and repository post-checkout hooks. The guard compares configured hooks on Git versions that list them; tests supply those listings directly on older Git versions.
+
+Swarm resume and removal read through the workspace guard with the recorded Git directory, repository and base. A collection with nested work keeps its directory and reports its cause once. A clean collection clears that warning and permits readonly removal. A removal failure names the directory that stays, including an old merge preview replaced for a fresh start.
+
 ### 1. Audit of 0021 against the code
 
 Paths are relative to `app/src`. "Built" means code and tests exist; "partly" means part of the section exists; "not built" means nothing of it exists.

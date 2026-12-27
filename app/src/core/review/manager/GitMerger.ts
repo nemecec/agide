@@ -1,8 +1,8 @@
 import { lstat, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { hostTools } from '../../isolation/hostTools';
+import { GitSettingsError, hostGit } from '../../isolation/hostGit';
 import { cleanLine, cutAtCharacter } from '../../inbox/text';
-import { blankingEnv, COMMIT_IDENTITY, DRIVER_LISTING, driverSettings, EMPTY_TREE, GUARD_CONFIG } from '../../swarm/workspace/git';
+import { COMMIT_IDENTITY, EMPTY_TREE, GUARD_CONFIG } from '../../swarm/workspace/git';
 import type { MergeOutcome, Merger } from '../types';
 
 const TIMEOUT_MS = 60_000;
@@ -12,15 +12,31 @@ interface GitResult {
   readonly code: number;
   readonly stdout: string;
   readonly stderr: string;
+  /** Why the app did not start git. */
+  readonly refused?: string;
 }
 
-/** Runs git without a shell and keeps the exit code, since `merge-tree` answers a conflict with exit 1. */
-function runGit(args: readonly string[], env: NodeJS.ProcessEnv): Promise<GitResult> {
-  return new Promise((resolveResult) => {
-    hostTools().execFile('git', args, { env, timeout: TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
-      const code = error === null ? 0 : typeof (error as { code?: unknown }).code === 'number' ? ((error as { code: number }).code) : 128;
-      resolveResult({ code, stdout: String(stdout), stderr: String(stderr) });
-    });
+/**
+ * Runs git without a shell and keeps the exit code, since `merge-tree` answers a conflict with exit 1. What `confirm`
+ * throws is thrown.
+ */
+function runGit(args: readonly string[], env: NodeJS.ProcessEnv, confirm?: () => void): Promise<GitResult> {
+  let refused: { readonly error: unknown } | undefined;
+  const check = (): void => {
+    try {
+      confirm?.();
+    } catch (error) {
+      refused = { error };
+      throw error;
+    }
+  };
+  return hostGit(args, { env, timeout: TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, confirm: check }).then(({ stdout, stderr }) => ({ code: 0, stdout: stdout.toString(), stderr: stderr.toString() }), (error: Error & { code?: number; stdout?: Buffer; stderr?: Buffer }) => {
+    if (refused !== undefined) throw refused.error;
+    if (error instanceof GitSettingsError) {
+      const why = `the filter and merge drivers of the repository could not be listed: ${cleanLine(firstLine(error.message))}`;
+      return { code: 128, stdout: '', stderr: why, refused: why };
+    }
+    return { code: typeof error.code === 'number' ? error.code : 128, stdout: error.stdout?.toString() ?? '', stderr: error.stderr?.toString() || error.message, ...(error.stderr === undefined ? { refused: error.message } : {}) };
   });
 }
 
@@ -29,7 +45,7 @@ const firstLine = (text: string): string => text.split('\n').find((line) => line
 /**
  * The git steps of 0040 section 15.3. Nothing runs in a worktree an agent can write: the steps read and write
  * objects through the common directory (`--git-dir`, no work tree), attributes come from the empty tree, hooks are off,
- * and every filter and merge driver the effective configuration names is blanked. The target moves by a
+ * and command settings pass through hostGit. The target moves by a
  * compare-and-swap of its ref, or by a fast-forward in the main checkout when it has the target checked out and is clean.
  */
 export class GitMerger implements Merger {
@@ -41,18 +57,16 @@ export class GitMerger implements Merger {
 
   async merge(input: Parameters<Merger['merge']>[0]): Promise<MergeOutcome> {
     const { commonDir, target, goal, steps, dryRun } = input;
-    const base = this.env();
-    const drivers = await runGit([`--git-dir=${commonDir}`, ...DRIVER_LISTING], base);
-    // `config --get-regexp` exits with 1 when nothing matches. Without the list no driver can be switched off by its name.
-    if (drivers.code > 1) return { ok: false, from: '', why: `the filter and merge drivers of the repository could not be listed: ${cleanLine(firstLine(drivers.stderr))}` };
-    // An empty value for every filter and merge driver that the effective configuration names.
-    const env = { ...base, ...blankingEnv(driverSettings(drivers.stdout)) };
-    const git = (args: readonly string[], extra: NodeJS.ProcessEnv = {}) => runGit([`--git-dir=${commonDir}`, `--attr-source=${EMPTY_TREE}`, ...GUARD_CONFIG.flatMap((setting) => ['-c', setting]), ...args], { ...env, ...extra });
+    const env = this.env();
+    const git = (args: readonly string[], extra: NodeJS.ProcessEnv = {}, confirm?: () => void) => runGit([`--git-dir=${commonDir}`, `--attr-source=${EMPTY_TREE}`, ...GUARD_CONFIG.flatMap((setting) => ['-c', setting]), ...args], { ...env, ...extra }, confirm);
 
     const ref = `refs/heads/${target}`;
-    const valid = (await runGit([`--git-dir=${commonDir}`, 'check-ref-format', ref], env)).code === 0;
+    const checked = await runGit([`--git-dir=${commonDir}`, 'check-ref-format', ref], env);
+    if (checked.refused !== undefined) return { ok: false, from: '', why: cleanLine(checked.refused) };
+    const valid = checked.code === 0;
     if (target.startsWith('-') || !valid) return { ok: false, from: '', why: `${target} is not a valid branch name` };
     const tip = await git(['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]);
+    if (tip.refused !== undefined) return { ok: false, from: '', why: cleanLine(tip.refused) };
     const from = tip.stdout.trim();
     if (tip.code !== 0 || !ZERO_TIP.test(from)) return { ok: false, from: '', why: `${target} is not a local branch of the repository` };
 
@@ -60,7 +74,7 @@ export class GitMerger implements Merger {
     const commits: { changesetId: string; commit: string }[] = [];
     for (const step of steps) {
       const exists = await git(['cat-file', '-e', `${step.checkpointCommit}^{commit}`]);
-      if (exists.code !== 0) return { ok: false, from, why: `the checkpoint of ${step.agent} is missing from the repository` };
+      if (exists.code !== 0) return { ok: false, from, why: exists.refused ?? `the checkpoint of ${step.agent} is missing from the repository` };
       const merged = await git(['merge-tree', '--write-tree', '--name-only', `--merge-base=${step.baseCommit}`, current, step.checkpointCommit]);
       if (merged.code === 1) {
         const [, ...rest] = merged.stdout.split('\n');
@@ -82,16 +96,18 @@ export class GitMerger implements Merger {
     if (checkout.kind === 'unknown') return { ok: false, from, why: `git could not say where ${target} is checked out: ${checkout.why}` };
     if (checkout.kind === 'untrusted') return { ok: false, from, why: `${target} is checked out in ${checkout.path}, which is not the main checkout of the repository; merge there by hand` };
     if (checkout.kind === 'none') {
-      input.confirm?.();
-      const moved = await git(['update-ref', ref, current, from]);
-      return moved.code === 0 ? { ok: true, from, to: current, commits } : { ok: false, from, why: `${target} moved meanwhile; merge again` };
+      const moved = await git(['update-ref', ref, current, from], {}, input.confirm);
+      return moved.code === 0 ? { ok: true, from, to: current, commits } : { ok: false, from, why: moved.refused ?? `${target} moved meanwhile; merge again` };
     }
     const where = [`--git-dir=${checkout.gitDir}`, `--work-tree=${checkout.path}`, `--attr-source=${EMPTY_TREE}`, ...GUARD_CONFIG.flatMap((setting) => ['-c', setting])];
     const status = await runGit([...where, 'status', '--porcelain', '--untracked-files=no'], env);
-    if (status.code !== 0 || status.stdout.trim() !== '') return { ok: false, from, why: `commit or stash your changes in ${checkout.path} first` };
-    input.confirm?.();
-    const forwarded = await runGit([...where, 'merge', '--ff-only', current], env);
-    return forwarded.code === 0 ? { ok: true, from, to: current, commits } : { ok: false, from, why: `${target} moved meanwhile: ${cleanLine(firstLine(forwarded.stderr))}` };
+    if (status.code !== 0 || status.stdout.trim() !== '') return { ok: false, from, why: status.refused ?? `commit or stash your changes in ${checkout.path} first` };
+    const forwarded = await runGit([...where, 'merge', '--ff-only', current], env, input.confirm);
+    if (forwarded.code !== 0) return { ok: false, from, why: forwarded.refused ?? `${target} moved meanwhile: ${cleanLine(firstLine(forwarded.stderr))}` };
+    const landed = await git(['merge-base', '--is-ancestor', current, ref]);
+    // Exit 1 says that the commit is missing; another failure says nothing about a merge that git reported as done.
+    if (landed.code === 1) return { ok: false, from, why: `git merge reported success, but ${target} does not contain the merged commit ${current}; look at git status in ${checkout.path}` };
+    return { ok: true, from, to: current, commits };
   }
 
   /**

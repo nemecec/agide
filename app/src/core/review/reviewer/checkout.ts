@@ -38,9 +38,8 @@ const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
 /**
  * Detached worktree of the checkpoint commit in `root/<runId>/tree`, made from the common git directory. The
- * checkout reads no attributes from the tree or the global file, every filter and merge driver the configuration
- * names is blanked (`info/attributes` still applies), and no hook runs, so a filter or a hook the working agent
- * configured does not run. Files are made read-only after the checkout.
+ * checkout reads attributes from the empty tree and uses hostGit for configuration. Repository command settings
+ * cannot select a program. Files are made read-only after the checkout.
  * The per-file inputs go to `root/<runId>/inputs/files/<index>.diff`; the names are built from the index only.
  */
 export class GitReviewerCheckouts implements ReviewerCheckouts {
@@ -61,17 +60,13 @@ export class GitReviewerCheckouts implements ReviewerCheckouts {
         EMPTY_TREE,
         '-c',
         'core.attributesFile=/dev/null',
-        '-c',
-        'core.hooksPath=/dev/null',
-        '-c',
-        'core.fsmonitor=false',
         'worktree',
         'add',
         '--detach',
         '--',
         cwd,
         request.checkpointCommit,
-      ], { blank: true });
+      ]);
       await this.writeInputs(inputsDir, request.inputFiles);
       await lock(cwd, false);
     } catch (error) {
