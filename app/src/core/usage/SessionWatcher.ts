@@ -6,7 +6,7 @@ import { transcriptMetaFinished } from '../agents/transcriptFiles';
 import { outcomeFromTail, readTailLines } from '../agents/normalise/outcomeCheck';
 import { parseCostState, parseUsageLine, usageFact } from '../agents/normalise/transcriptAdapter';
 import type { AgentFact } from '../agents/types';
-import { readAppendedFrom } from './readAppended';
+import { CHECKPOINT_BYTES, readAppendedFrom } from './readAppended';
 import { parseStatusSnapshot, snapshotFacts, STATUS_SNAPSHOT_FILE } from './statusLine';
 
 const MAX_LINE_BYTES = 1024 * 1024;
@@ -20,6 +20,7 @@ const SAVED_COST_BYTES = 16 * 1024 * 1024;
 
 interface FileCursor {
   offset: number;
+  fingerprint?: string;
   agentKey: string;
   /** Set while skipping the rest of a line over the size limit. */
   discarding: boolean;
@@ -98,7 +99,7 @@ export class SessionWatcher {
   finish(deadline = Infinity): void {
     for (let pass = 0; pass < 64 && performance.now() < deadline; pass += 1) {
       const before = this.bytesRead;
-      const facts = this.readTranscripts({ remaining: Number.isFinite(deadline) ? MAX_LINE_BYTES + 1 : MAX_READ_BYTES }, deadline);
+      const facts = this.readTranscripts({ remaining: Number.isFinite(deadline) ? CHECKPOINT_BYTES + MAX_LINE_BYTES + 1 : MAX_READ_BYTES }, deadline);
       if (facts.length) this.options.onFacts(facts);
       if (before === this.bytesRead) break;
     }
@@ -203,20 +204,19 @@ export class SessionWatcher {
     try { file = lstatSync(path); } catch { return []; }
     if (cursor.read && cursor.read.size === file.size && cursor.read.mtimeMs === file.mtimeMs && cursor.read.ino === file.ino) return [];
     if (cursor.observed && (cursor.observed.ino !== file.ino || file.size < cursor.observed.size || (file.size === cursor.observed.size && file.mtimeMs !== cursor.observed.mtimeMs))) {
-      cursor.offset = 0;
-      cursor.discarding = false;
+      this.resetCursor(path, cursor);
     }
     cursor.observed = { size: file.size, mtimeMs: file.mtimeMs, ino: file.ino };
     const limit = Math.min(MAX_READ_BYTES, budget.remaining);
-    let read = readAppendedFrom(path, cursor.offset, limit);
-    if (read.status === 'truncated') {
-      cursor.offset = 0;
-      cursor.discarding = false;
-      read = readAppendedFrom(path, 0, limit);
+    const before = budget.remaining;
+    let read = readAppendedFrom(path, cursor.offset, limit, undefined, true, budget);
+    if (read.status === 'truncated' || (read.status === 'ok' && cursor.fingerprint !== undefined && read.before !== cursor.fingerprint)) {
+      this.resetCursor(path, cursor);
+      read = readAppendedFrom(path, 0, limit, undefined, true, budget);
     }
+    // Bytes read for the comparison count too: the last reads go on as long as a pass reads something.
+    this.bytesRead += before - budget.remaining;
     if (read.status !== 'ok') return [];
-    this.bytesRead += read.bytes.length;
-    budget.remaining -= read.bytes.length;
     if (read.readEnd >= read.size) cursor.read = { size: file.size, mtimeMs: file.mtimeMs, ino: file.ino };
     else delete cursor.read;
     if (cursor.discarding && read.lines.length) {
@@ -230,11 +230,22 @@ export class SessionWatcher {
       return { line, history: initial?.identity === read.identity && end <= initial.size };
     }).filter(({ line }) => Buffer.byteLength(line) <= MAX_LINE_BYTES);
     cursor.offset = read.offset;
+    cursor.fingerprint = read.fingerprint;
     if (read.tail.length > MAX_LINE_BYTES || cursor.discarding) {
       cursor.offset = read.readEnd;
       cursor.discarding = true;
+      delete cursor.fingerprint;
     }
     return lines;
+  }
+
+  private resetCursor(path: string, cursor: FileCursor): void {
+    cursor.offset = 0;
+    cursor.discarding = false;
+    delete cursor.fingerprint;
+    delete cursor.read;
+    this.initialFiles.delete(path);
+    if (path === this.transcriptPath) this.exitOffset = 0;
   }
 
   private exitCost(): number | undefined {

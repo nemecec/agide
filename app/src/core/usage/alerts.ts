@@ -51,6 +51,7 @@ export class AlertEvaluator {
   private readonly plans = new Map<string, { readonly dedupeKey: string; readonly resetsAt: number; falseSince?: number }>();
 
   private firstCheck?: number;
+  private lastCheck?: number;
 
   constructor(private readonly thresholds: () => AlertThresholds) {}
 
@@ -69,6 +70,13 @@ export class AlertEvaluator {
   }
 
   evaluate(input: AlertInput): AlertResult {
+    if (this.lastCheck !== undefined && input.now < this.lastCheck) {
+      for (const key of this.aboveSince.keys()) this.aboveSince.set(key, input.now);
+      for (const key of this.belowSince.keys()) this.belowSince.set(key, input.now);
+      for (const plan of this.plans.values()) if (plan.falseSince !== undefined) plan.falseSince = input.now;
+      if (this.firstCheck !== undefined) this.firstCheck = input.now;
+    }
+    this.lastCheck = input.now;
     const raise: AlertSpec[] = [];
     const clear: string[] = [];
     this.rateAlerts(input, raise, clear);

@@ -67,3 +67,31 @@ it.each(['dismissed', 'snoozed'])('keeps a seeded %s forecast while restart samp
   }
   expect(evaluator.evaluate({ now: 360000, ranked: [], plan: [{ ...plan(3600000, 60), runsOutInMinutes: 20, runsOutBeforeReset: true }] }).raise, 'same forecast is already told').toEqual([]);
 });
+
+it('raises sustained usage after a clock rollback and keeps the alert deduplicated', () => {
+  const evaluator = new AlertEvaluator(thresholds);
+  const ranked = [{ subject: { kind: 'session' as const, sessionId: 's' }, costUsdPerMinute: 1, weightedTokensPerMinute: 1, share: 1, lastActivityAt: 0 }];
+  const at = (now: number) => evaluator.evaluate({ now, ranked, plan: [] });
+  at(3_600_000);
+  expect(at(0).raise, 'clock rollback alone does not raise an alert').toEqual([]);
+  expect(at(70_001).raise, 'a whole sustained window on the adjusted clock alerts').toHaveLength(1);
+  expect(at(80_000).raise, 'the same sustained condition is told once').toEqual([]);
+});
+
+it('clears a rate alert after a quiet window following a clock rollback', () => {
+  const evaluator = new AlertEvaluator(thresholds);
+  const ranked = [{ subject: { kind: 'session' as const, sessionId: 's' }, costUsdPerMinute: 1, weightedTokensPerMinute: 1, share: 1, lastActivityAt: 0 }];
+  evaluator.evaluate({ now: 3_600_000, ranked, plan: [] });
+  const raised = evaluator.evaluate({ now: 3_670_001, ranked, plan: [] }).raise[0]!;
+  evaluator.evaluate({ now: 3_680_000, ranked: [], plan: [] });
+  expect(evaluator.evaluate({ now: 0, ranked: [], plan: [] }).clear, 'rollback alone does not clear an alert').toEqual([]);
+  expect(evaluator.evaluate({ now: 60_000, ranked: [], plan: [] }).clear, 'a quiet window clears the original alert').toEqual([raised.dedupeKey]);
+});
+
+it('clears a plan condition after a quiet window on a clock that moves back', () => {
+  const evaluator = new AlertEvaluator(thresholds);
+  const raised = evaluator.evaluate({ now: 3_600_000, ranked: [], plan: [plan(7_200_000)] }).raise;
+  evaluator.evaluate({ now: 3_610_000, ranked: [], plan: [plan(7_200_000, 0)] });
+  expect(evaluator.evaluate({ now: 0, ranked: [], plan: [plan(7_200_000, 0)] }).clear, 'rollback alone keeps plan alerts').toEqual([]);
+  expect(evaluator.evaluate({ now: 60_000, ranked: [], plan: [plan(7_200_000, 0)] }).clear, 'quiet window clears the original plan alerts').toEqual(raised.map(spec => spec.dedupeKey));
+});

@@ -208,6 +208,25 @@ it('takes a cost that a fork copies from its parent as no cost of the fork', () 
   expect(costs().at(-1), 'its own exit counts').toEqual(['cost-state', 41.5]);
 });
 
+it('reads a replaced transcript in the last reads when the look at the old position takes a whole pass', () => {
+  const { watcher, transcript, facts } = setup();
+  watcher.setTranscript(transcript);
+  writeFileSync(transcript, line('old', undefined, 'x'.repeat(500)));
+  watcher.poll();
+  writeFileSync(transcript, line('new', undefined, 'y'.repeat(600_000)) + line('newer', undefined, 'z'.repeat(600_000)));
+  watcher.finish(performance.now() + 60_000);
+  expect(facts.map((fact) => ('messageId' in fact ? fact.messageId : fact.kind)), 'every message').toEqual(['old', 'new', 'newer']);
+});
+
+it('reads the longest line in the last reads before a deadline', () => {
+  const { watcher, transcript, facts } = setup();
+  watcher.setTranscript(transcript);
+  const longest = 1024 * 1024;
+  writeFileSync(transcript, line('first', undefined, 'x'.repeat(400)) + line('longest', undefined, 'x'.repeat(longest - line('longest', undefined, '').length + 1)) + line('last'));
+  watcher.finish(performance.now() + 60_000);
+  expect(facts.map((fact) => ('messageId' in fact ? fact.messageId : fact.kind)), 'every message').toEqual(['first', 'longest', 'last']);
+});
+
 it('takes no cost at exit from a fork before its parent is read', () => {
   const { watcher, transcript, facts } = fork(line('old') + costLine(40));
   writeFileSync(transcript, line('old') + costLine(40));
@@ -230,4 +249,26 @@ it('knows no saved cost of a transcript without one', () => {
   const { watcher } = setup(path => writeFileSync(path, line('a')));
   expect(watcher.savedCost, 'nothing saved').toBeUndefined();
   expect(setup().watcher.savedCost, 'no transcript').toBeUndefined();
+});
+
+it.each([false, true])('reads a transcript truncated and regrown beyond its previous length between polls (resumed: %s)', resumed => {
+  const { watcher, transcript, facts } = resumed ? setup(path => writeFileSync(path, line('old', undefined, 'x'.repeat(100)))) : setup();
+  watcher.setTranscript(transcript);
+  writeFileSync(transcript, line('old', undefined, 'x'.repeat(100)));
+  watcher.poll();
+  writeFileSync(transcript, line('new-first') + line('new-last', undefined, 'x'.repeat(200)));
+  watcher.poll();
+  expect(facts.filter(f => f.kind === 'usage').map(f => f.messageId), 'replacement begins at its first message even when it grew').toEqual(['old', 'new-first', 'new-last']);
+  watcher.poll();
+  expect(facts.filter(f => f.kind === 'usage'), 'unchanged replacement is not replayed').toHaveLength(3);
+  expect(facts.filter(f => f.kind === 'usage').slice(1).map(f => f.history), 'replacement messages are live').toEqual([undefined, undefined]);
+});
+
+it('takes the exit cost from a rewritten transcript before its previous startup boundary', () => {
+  const { watcher, transcript, facts } = setup(path => writeFileSync(path, line('history', undefined, 'x'.repeat(500)) + costLine(2)));
+  watcher.setTranscript(transcript);
+  watcher.poll();
+  writeFileSync(transcript, costLine(5) + line('live', undefined, 'x'.repeat(1000)));
+  watcher.finish();
+  expect(facts.filter(f => f.kind === 'session-cost'), 'replacement exit cost belongs to this process').toMatchObject([{ costUsd: 5, basis: 'cost-state' }]);
 });

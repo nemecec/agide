@@ -43,6 +43,9 @@ export function checkTranscriptParent(path: string, anchor: string): AppendFailu
 
 interface ReadBudget { remaining: number }
 
+/** The bytes before the start of a read that tell whether the file is the one of the read before. */
+export const CHECKPOINT_BYTES = 256;
+
 export function readAppendedFrom(path: string, offset: number | 'tail', maxBytes: number, anchor?: string, checkpoint = false, budget?: ReadBudget) {
   if (anchor !== undefined) {
     const failure = checkTranscriptParent(path, anchor);
@@ -70,7 +73,7 @@ export function readTranscriptRange(path: string, startAt: number | 'tail', maxB
     if (requireSingleLink && stat.nlink !== 1) return { status: 'unreadable' };
     const offset = startAt === 'tail' ? Math.max(0, stat.size - maxBytes) : startAt;
     if (stat.size < offset) return { status: 'truncated' };
-    const prefix = checkpoint ? Math.min(256, offset) : 0;
+    const prefix = checkpoint ? Math.min(CHECKPOINT_BYTES, offset) : 0;
     const available = budget ? budget.remaining - prefix : maxBytes;
     if (available < 0 || (available === 0 && stat.size > offset)) return { status: 'unreadable' };
     const length = Math.min(maxBytes, available, stat.size - offset);
@@ -92,7 +95,7 @@ export function readTranscriptRange(path: string, startAt: number | 'tail', maxB
       lines.push(bytes.toString('utf8', start, end));
       start = end + 1;
     }
-    const hash = (end: number) => checkpoint ? createHash('sha256').update(data.subarray(Math.max(0, end - 256), end)).digest('hex').slice(0, 32) : '';
+    const hash = (end: number) => checkpoint ? createHash('sha256').update(data.subarray(Math.max(0, end - CHECKPOINT_BYTES), end)).digest('hex').slice(0, 32) : '';
     return { status: 'ok', lines, offset: offset + start, readEnd: offset + bytes.length, bytes,
       size: stat.size, mtimeMs: Math.trunc(stat.mtimeMs), tail: bytes.subarray(start), identity: stat.dev + ':' + stat.ino,
       before: hash(prefix), fingerprint: hash(prefix + start) };
