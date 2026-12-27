@@ -5,7 +5,7 @@ import { migrate, type Database } from '../store/Store';
 import type { NodeId } from '../tree/types';
 import { AGENTS_MODULE, agentMigrations } from './agentMigrations';
 import { InMemoryAgentStore } from './InMemoryAgentStore';
-import type { AgentFact, AgentOutcome, AgentRecord, AgentRef, AgentState, AgentStore, OutcomeBasis } from './types';
+import type { AgentFact, AgentOutcome, AgentRecord, AgentRef, AgentState, AgentStore, OutcomeBasis, TokenUsage } from './types';
 import { APP_STARTED_AGENT_KEY } from './types';
 
 /** What the store keeps about the session an agent runs in. */
@@ -47,9 +47,16 @@ interface Row {
 const count = (value: number): number => Number.isNaN(value) ? 0 : Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.round(value)));
 const COLUMNS = ['id', 'session_id', 'agent_key', 'agent_id', 'parent_agent_id', 'workflow_task_id', 'folder_id', 'origin', 'agent_type', 'label', 'phase', 'description', 'state', 'outcome', 'outcome_basis', 'project_dir', 'transcript_path', 'summary', 'started_at', 'ended_at', 'updated_at', 'cost_usd',
   'CASE WHEN workflow_index BETWEEN 0 AND 9007199254740991 THEN workflow_index END AS workflow_index',
-  ...['input_tokens', 'output_tokens', 'cache_write_tokens', 'cache_read_tokens'].map(name => `min(${name}, 9007199254740991) AS ${name}`)].join(', ');
+  // A text sorts above every number, so only a number is cut to the largest one the reader takes.
+  ...['input_tokens', 'output_tokens', 'cache_write_tokens', 'cache_read_tokens'].map(name => `CASE WHEN typeof(${name}) IN ('integer', 'real') THEN min(${name}, 9007199254740991) ELSE ${name} END AS ${name}`)].join(', ');
+
+/** An update writes over an amount that is a number. A damaged one stays in its column for a repair, and the rest of the row follows the agent. */
+const AMOUNTS = ['input_tokens', 'output_tokens', 'cache_write_tokens', 'cache_read_tokens', 'cost_usd']
+  .map((name) => `${name} = CASE WHEN typeof(agents.${name}) IN ('text', 'blob') THEN agents.${name} ELSE excluded.${name} END`).join(', ');
 
 const FLUSH_DELAY_MS = 500;
+const isAmount = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+const tokenCount = (value: number): number => (isAmount(value) ? value : 0);
 const cut = (value: string | undefined, max: number): string | null => (value === undefined ? null : cutAtCharacter(value, max));
 
 /**
@@ -60,6 +67,8 @@ const cut = (value: string | undefined, max: number): string | null => (value ==
 export class SqliteAgentStore implements AgentStore {
   private readonly inner: InMemoryAgentStore;
   private readonly dirty = new Set<string>();
+  /** The rows of an unknown state. They stay as they are for a repair; what the agent does in this run is in memory only. */
+  private readonly unreadable = new Set<string>();
   private readonly contexts = new Map<SessionId, SessionContext>();
   private timer: NodeJS.Timeout | undefined;
   private readonly off: Unsubscribe;
@@ -102,16 +111,18 @@ export class SqliteAgentStore implements AgentStore {
     this.inner.remove(ref);
     this.db.prepare('DELETE FROM agents WHERE id = ?').run(`${ref.sessionId}:${ref.agentKey}`);
     this.dirty.delete(`${ref.sessionId}:${ref.agentKey}`);
+    this.unreadable.delete(`${ref.sessionId}:${ref.agentKey}`);
   }
 
+  /** Removes the rows of agents that ended before the time. A row of an unknown state has its last change for an end, unless its agent did something later in this run. */
   purgeExpired(before: string, limit = 100): AgentRef[] {
     this.flush();
-    const rows = this.db.prepare("SELECT session_id, agent_key FROM agents WHERE state IN ('done', 'failed') AND ended_at < ? ORDER BY ended_at LIMIT ?").all(before, limit) as { session_id: string; agent_key: string }[];
+    const rows = this.db.prepare("SELECT session_id, agent_key FROM agents WHERE state NOT IN ('running', 'waiting') AND COALESCE(ended_at, updated_at) < ? ORDER BY COALESCE(ended_at, updated_at) LIMIT ?").all(before, limit) as { session_id: string; agent_key: string }[];
     const removed: AgentRef[] = [];
     for (const row of rows) {
       const ref = { sessionId: row.session_id, agentKey: row.agent_key };
       const record = this.inner.get(ref);
-      if (record && (record.state === 'running' || record.state === 'waiting')) continue;
+      if (record && (record.state === 'running' || record.state === 'waiting' || (this.unreadable.has(`${ref.sessionId}:${ref.agentKey}`) && record.updatedAt >= before))) continue;
       this.remove(ref);
       removed.push(ref);
     }
@@ -152,6 +163,7 @@ export class SqliteAgentStore implements AgentStore {
   }
 
   private write(record: AgentRecord): void {
+    if (this.unreadable.has(`${record.ref.sessionId}:${record.ref.agentKey}`)) return;
     const context = this.contextOf(record.ref.sessionId) ?? this.contexts.get(record.ref.sessionId) ?? { projectDir: '', folderId: null };
     const tokens = record.tokens;
     const cost = this.costOf(record) ?? record.costUsd;
@@ -164,8 +176,7 @@ export class SqliteAgentStore implements AgentStore {
            @state, @outcome, @outcome_basis, @project_dir, @transcript_path, @summary, @started_at, @ended_at, @updated_at, @input_tokens, @output_tokens, @cache_write_tokens, @cache_read_tokens, @cost_usd, @cost_basis)
          ON CONFLICT(id) DO UPDATE SET agent_id = excluded.agent_id, parent_agent_id = excluded.parent_agent_id, folder_id = excluded.folder_id, agent_type = excluded.agent_type, label = excluded.label,
            phase = excluded.phase, description = excluded.description, state = excluded.state, outcome = excluded.outcome, outcome_basis = excluded.outcome_basis, transcript_path = excluded.transcript_path,
-           summary = excluded.summary, started_at = excluded.started_at, ended_at = excluded.ended_at, updated_at = excluded.updated_at, input_tokens = excluded.input_tokens,
-           output_tokens = excluded.output_tokens, cache_write_tokens = excluded.cache_write_tokens, cache_read_tokens = excluded.cache_read_tokens, cost_usd = excluded.cost_usd, cost_basis = excluded.cost_basis`,
+           summary = excluded.summary, started_at = excluded.started_at, ended_at = excluded.ended_at, updated_at = excluded.updated_at, cost_basis = excluded.cost_basis, ${AMOUNTS}`,
       )
       .run({
         id: `${record.ref.sessionId}:${record.ref.agentKey}`,
@@ -205,6 +216,15 @@ export class SqliteAgentStore implements AgentStore {
     const rows = this.db.prepare(`SELECT ${COLUMNS} FROM agents ORDER BY started_at`).all() as unknown as Row[];
     for (const row of rows) {
       const ref: AgentRef = { sessionId: row.session_id, agentKey: row.agent_key };
+      const knownState = ['running', 'waiting', 'done', 'failed'].includes(row.state);
+      const amounts = [row.input_tokens, row.output_tokens, row.cache_write_tokens, row.cache_read_tokens, row.cost_usd ?? 0];
+      if (!knownState || !amounts.every(isAmount)) console.warn('Invalid stored agent', row.id);
+      if (!knownState) {
+        this.unreadable.add(`${ref.sessionId}:${ref.agentKey}`);
+        continue;
+      }
+      const cost = isAmount(row.cost_usd) ? row.cost_usd : undefined;
+      const tokens: TokenUsage = { input: tokenCount(row.input_tokens), output: tokenCount(row.output_tokens), cacheWrite5m: tokenCount(row.cache_write_tokens), cacheWrite1h: 0, cacheRead: tokenCount(row.cache_read_tokens) };
       this.contexts.set(row.session_id, { projectDir: row.project_dir, folderId: row.folder_id });
       this.inner.apply({
         kind: 'started',
@@ -219,8 +239,8 @@ export class SqliteAgentStore implements AgentStore {
           ? {}
           : { workflow: { taskId: row.workflow_task_id, index: row.workflow_index, ...(row.label === null ? {} : { label: row.label }), ...(row.phase === null ? {} : { phase: row.phase }) } }),
       });
-      if (row.cost_usd !== null || row.input_tokens + row.output_tokens + row.cache_write_tokens + row.cache_read_tokens > 0) {
-        this.inner.restoreSaved(ref, { input: row.input_tokens, output: row.output_tokens, cacheWrite5m: row.cache_write_tokens, cacheWrite1h: 0, cacheRead: row.cache_read_tokens }, row.cost_usd ?? undefined);
+      if (cost !== undefined || tokens.input + tokens.output + tokens.cacheWrite5m + tokens.cacheRead > 0) {
+        this.inner.restoreSaved(ref, tokens, cost);
       }
       if (row.state === 'done' || row.state === 'failed') {
         this.inner.apply({

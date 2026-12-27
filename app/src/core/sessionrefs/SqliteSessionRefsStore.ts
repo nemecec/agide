@@ -1,10 +1,38 @@
 import type { Label, RefChanges, RefScanEvidence, Relation, SessionRefOffset, SessionRefsStore } from '../import/types';
+import { DamagedRows } from '../store/DamagedRows';
 import { migrate, type Database } from '../store/Store';
 import { parseRef } from './extractRefs';
 import { hasRowChanges, scanChangesLabels, suppressLabel, externalLabels } from './labels';
 import { sessionRefsMigrations } from './sessionRefsMigrations';
 
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
+const isText = (value: unknown): boolean => typeof value === 'string';
+const isFlag = (value: unknown): boolean => typeof value === 'boolean';
+const isListOf = (value: unknown, valid: (entry: unknown) => boolean): boolean => Array.isArray(value) && value.every(valid);
+const isPairOf = (value: unknown, valid: (second: unknown) => boolean): boolean => Array.isArray(value) && value.length === 2 && isText(value[0]) && valid(value[1]);
+const isLabel = (value: unknown): boolean => isRecord(value) && ['jira', 'pr'].includes(value['refKind'] as string) && isText(value['refKey'])
+  && ['created', 'mentioned', 'review'].includes(value['relation'] as string) && ['user', 'pr_link', 'agent', 'scan'].includes(value['addedBy'] as string)
+  && isFlag(value['inUserMessage']) && isFlag(value['suppressed']) && isText(value['firstSeenAt']);
+
+/** The evidence of a stored text, or undefined when it has another shape. The worker of the last scan at a quit loads this file, so the checks need no package. */
+function storedEvidence(text: unknown): RefScanEvidence | undefined {
+  let value: unknown;
+  try { value = JSON.parse(text as string); } catch { return undefined; }
+  if (!isRecord(value)) return undefined;
+  const { sawPrompt, sawPrCreate, links, jiraTools, independentMentions = [], taskLabels = [], undatedAt = '' } = value;
+  const valid = isFlag(sawPrompt) && isFlag(sawPrCreate) && isListOf(links, (link) => isPairOf(link, isText))
+    && isListOf(jiraTools, (tool) => isPairOf(tool, (state) => isFlag(state) || state === 'command'))
+    && isListOf(independentMentions, isLabel) && isListOf(taskLabels, isLabel) && isText(undatedAt);
+  return valid ? (value as unknown as RefScanEvidence) : undefined;
+}
+
+/**
+ * A checkpoint whose offset or evidence cannot be read counts as none: the next scan starts at the first line of the transcript and
+ * makes both again. The labels are in rows of their own and stay.
+ */
 export class SqliteSessionRefsStore implements SessionRefsStore {
+  private readonly damagedScans = new DamagedRows('Ignoring invalid session reference data');
+
   constructor(private readonly db: Database, private readonly notify?: (id: string) => void) { migrate(db, 'sessionrefs', sessionRefsMigrations); }
 
   private write<T>(work: () => T): T {
@@ -40,7 +68,10 @@ export class SqliteSessionRefsStore implements SessionRefsStore {
     const write = this.write(() => {
       const write = externalLabels(this.labelsOf(sessionId), labels, handEdit, this.evidenceOf(sessionId), source);
       this.apply(sessionId, write.changes);
-      if (write.evidence) this.setEvidence(sessionId, write.evidence);
+      if (write.evidence) {
+        if (this.damaged(sessionId)) this.db.prepare('DELETE FROM session_ref_scan WHERE session_id=?').run(sessionId);
+        this.setEvidence(sessionId, write.evidence);
+      }
       return write;
     });
     if (hasRowChanges(write.changes)) this.notify?.(sessionId);
@@ -94,23 +125,35 @@ export class SqliteSessionRefsStore implements SessionRefsStore {
   }
 
   hasScanned(sessionId: string): boolean {
-    return !!this.db.prepare('SELECT 1 FROM session_ref_scan WHERE session_id=?').get(sessionId);
+    return this.offsetOf(sessionId) !== undefined;
   }
 
   offsetOf(sessionId: string): SessionRefOffset | undefined {
+    if (this.damaged(sessionId)) return undefined;
     const row = this.db.prepare(`SELECT path, offset, mtime_ms, fingerprint, identity, evidence FROM session_ref_scan
       LEFT JOIN session_ref_evidence USING(session_id) WHERE session_id=?`).get(sessionId);
     if (!row) return;
     const value: SessionRefOffset = { path: String(row.path), offset: Number(row.offset), mtimeMs: Number(row.mtime_ms) };
     if (typeof row.fingerprint === 'string') value.fingerprint = row.fingerprint;
     if (typeof row.identity === 'string') value.identity = row.identity;
-    if (typeof row.evidence === 'string') value.evidence = JSON.parse(row.evidence) as RefScanEvidence;
+    if (typeof row.evidence === 'string') value.evidence = storedEvidence(row.evidence)!;
     return value;
   }
 
   evidenceOf(sessionId: string): RefScanEvidence | undefined {
+    if (this.damaged(sessionId)) return undefined;
     const json = this.db.prepare('SELECT evidence FROM session_ref_evidence WHERE session_id=?').get(sessionId)?.evidence;
-    return typeof json === 'string' ? JSON.parse(json) as RefScanEvidence : undefined;
+    return storedEvidence(json);
+  }
+
+  private damaged(sessionId: string): boolean {
+    const evidence = this.db.prepare('SELECT evidence FROM session_ref_evidence WHERE session_id=?').get(sessionId);
+    const scan = this.db.prepare('SELECT offset, mtime_ms FROM session_ref_scan WHERE session_id=?').get(sessionId);
+    const invalidEvidence = evidence !== undefined && storedEvidence(evidence.evidence) === undefined;
+    const invalidScan = scan !== undefined && (typeof scan.offset !== 'number' || !Number.isSafeInteger(scan.offset) || scan.offset < 0 || typeof scan.mtime_ms !== 'number' || !Number.isFinite(scan.mtime_ms));
+    if (!invalidEvidence && !invalidScan) return false;
+    this.damagedScans.name(sessionId);
+    return true;
   }
 
   private setEvidence(sessionId: string, evidence?: RefScanEvidence): void {

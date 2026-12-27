@@ -853,7 +853,7 @@ describe('launch contribution and digest', () => {
     const handle = browserModule.init(
       { events: createAppEventBus(), commands: new CommandRegistry(), db, dataDir: dir, browserViews: new FakeViews() },
       { tree: new InMemoryTreeService(), mcp: { configFor } as never, sessions: { subscribe: () => () => undefined } as never, folderOf: () => undefined,
-        profile: {} as never, permissions: {} as never, inbox: { subscribe: () => () => undefined } as never,
+        profile: {} as never, permissions: {} as never, inbox: { subscribe: () => () => undefined, resolveByDedupeKey: () => undefined } as never,
         launch, registry: { isAssistantSession: () => true } as never },
     );
     try {
@@ -882,7 +882,7 @@ describe('launch contribution and digest', () => {
         sessions: { get: (id: string) => (id === 's1' ? { id, folderId: storedFolder.id } : undefined), subscribe: (listener: (event: AppEvent) => void) => (sessionListeners.add(listener), () => sessionListeners.delete(listener)) } as never,
         profile: {} as never,
         permissions: {} as never,
-        inbox: { subscribe: () => () => undefined } as never,
+        inbox: { subscribe: () => () => undefined, resolveByDedupeKey: () => undefined } as never,
         launch,
         registry: { isAssistantSession: () => false } as never,
       },
@@ -1045,7 +1045,7 @@ describe('browser module commands of the tab chrome', () => {
     expect(state.value, 'blocked address forces off').toMatchObject({ blocked: true, mode: 'off' });
   });
 
-  it('ignores a blocked-address file that is not valid and observes as usual', async () => {
+  it('keeps observation off when the blocked-address file is unreadable', async () => {
     await start();
     writeFileSync(join(dir, 'browser-blocked.json'), '{"origin":"bank.example"}');
     await modules?.dispose();
@@ -1053,7 +1053,7 @@ describe('browser module commands of the tab chrome', () => {
     const folder = services().tree.createFolder({ titleSource: 'user', title: 'Work' });
     const { leafId } = await services().browser.openTab({ folderId: folder.id, url: 'https://bank.example/accounts', createdBy: 'user' });
     const state = (await run('browser_tab_state', { leafId })) as { ok: true; value: { blocked: boolean; mode: string } };
-    expect(state.value, 'invalid file blocks nothing').toMatchObject({ blocked: false, mode: 'on-demand' });
+    expect(state.value, 'invalid refusals keep observation off').toMatchObject({ blocked: true, mode: 'off' });
   });
 
   it('records the page address and title of a navigation and keeps them across a restart, except for an address that is not http', async () => {
@@ -1126,7 +1126,7 @@ describe('browser calls with direct module dependencies', () => {
       mcp: {} as never,
       profile: { settings: () => ({ isolation: { provider: 'srt' } }) } as never,
       permissions: { settings: () => ({ network: { allow: [] } }) } as never,
-      inbox: { subscribe: () => () => undefined, post: (item: typeof posted[number]) => { posted.push(item); notify(); }, resolveByDedupeKey: (_key: string, resolution: string) => resolved.push(resolution) } as never,
+      inbox: { subscribe: () => () => undefined, post: (item: typeof posted[number]) => { posted.push(item); notify(); }, resolveByDedupeKey: (key: string, resolution: string) => { if (key !== 'browser:blocked-file') resolved.push(resolution); } } as never,
       launch: new LaunchContributors(),
       registry: {} as never,
     });

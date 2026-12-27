@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { AssistantRegistry } from '../../core/assistant/index';
@@ -28,6 +28,7 @@ import {
   type ApprovalRequest,
   type BlockedPattern,
   type BrowserService,
+  type ObservationService,
   type BrowserToolName,
   type DigestTab,
   type ServiceId,
@@ -111,12 +112,30 @@ export function init(
   const { tree } = deps;
   const views = ctx.browserViews;
   const runtime: TabRuntime = views ?? noRuntime;
-  const observation = new SqliteObservationService(ctx.db);
-  observation.prune(new Date(Date.now() - OBSERVATION_RETENTION_DAYS * 86_400_000));
+  const observationStore = new SqliteObservationService(ctx.db);
+  observationStore.prune(new Date(Date.now() - OBSERVATION_RETENTION_DAYS * 86_400_000));
   const catalog = new TabCatalog(new SqliteTabStore(ctx.db));
   const grants = new SiteGrants();
   const surfaces = new SurfaceTypeRegistry();
-  const blocked = readBlocked(join(ctx.dataDir, 'browser-blocked.json'));
+  const blocked = readBlocked(join(ctx.dataDir, 'browser-blocked.json'), () => {
+    deps.inbox.post({
+      folderId: null, kind: 'input', urgency: 'high', source: 'app', origin: 'browser:blocked-file',
+      message: 'Browser refusals could not be read. Repair browser-blocked.json and restart to enable agent access.',
+      details: 'The original file has been left in place for repair; a sibling .damaged file is kept when it can be copied.',
+      textAuthor: 'app', dedupeKey: 'browser:blocked-file',
+    });
+  });
+  if (blocked !== undefined) deps.inbox.resolveByDedupeKey('browser:blocked-file', 'superseded');
+  const observation: ObservationService = {
+    register: (id, service) => observationStore.register(id, service),
+    forget: (id) => observationStore.forget(id),
+    mode: (id) => blocked === undefined ? 'off' : observationStore.mode(id),
+    setMode: (id, mode, caller) => observationStore.setMode(id, mode, caller),
+    record: (entry) => observationStore.record(entry),
+    log: (filter) => observationStore.log(filter),
+    prune: (before) => observationStore.prune(before),
+    subscribe: (listener) => observationStore.subscribe(listener),
+  };
 
   // ---- approvals ------------------------------------------------------------------------------------
   interface Pending {
@@ -182,7 +201,7 @@ export function init(
   };
 
   // Loopback stays open to agents whatever the lists say, as in the request policy below.
-  const denied = (origin: string): boolean => !isLoopbackOrigin(origin) && originDenied(origin, deps.permissions.settings().network.deny);
+  const denied = (origin: string): boolean => blocked === undefined || !isLoopbackOrigin(origin) && originDenied(origin, deps.permissions.settings().network.deny);
 
   const tools = new BrowserTools({
     tree,
@@ -199,7 +218,7 @@ export function init(
     folderOf: deps.folderOf,
     allowlisted: (_sessionId, origin) => isWebOrigin(origin) && originAllowed(origin, deps.permissions.settings().network.allow, deps.permissions.settings().network.deny),
     denied,
-    blocked: () => blocked,
+    blocked: () => blocked ?? [],
     open: (input) => openTab({ folderId: input.folderId, url: input.url, createdBy: input.createdBy, onCreated: input.onCreated, beforeLoad: input.beforeLoad }),
   });
   views?.setActingProbe((leafId) => tools.isActing(leafId));
@@ -359,7 +378,7 @@ export function init(
   };
 
   const enforceBlocked = (leafId: string, url: string): void => {
-    if (matchesBlocked(url, blocked)) runtime.detach(leafId);
+    if (blocked === undefined || matchesBlocked(url, blocked)) runtime.detach(leafId);
   };
 
   const unsubscribeViews = views?.onEvent((event: TabEvent) => {
@@ -414,7 +433,7 @@ export function init(
       catalog.update(record.leafId, { observe: event.mode });
       tools.recheckCalls();
       if (event.mode === 'off') runtime.detach(record.leafId);
-      views?.setLive(record.leafId, event.mode === 'live');
+      views?.setLive(record.leafId, tools.effectiveMode(record) === 'live');
       noteChange(record.leafId, `observation ${event.mode}`);
     }),
     deps.inbox.subscribe((event) => {
@@ -605,7 +624,7 @@ export function init(
         crashed: info?.crashed ?? false,
         dialog: dialogs.has(leafId),
         mode: tools.effectiveMode(record),
-        blocked: matchesBlocked(url, blocked),
+        blocked: blocked === undefined || matchesBlocked(url, blocked),
         acting: tools.isActing(leafId),
         object: recognize(url) ?? null,
         approvals: [...pending.values()].filter((entry) => entry.request.leafId === leafId).map((entry) => ({ id: entry.id, ...entry.request, sessionTitle: deps.sessions.get(entry.request.sessionId)?.title ?? null })),
@@ -815,13 +834,21 @@ function isWebOrigin(origin: string): boolean {
   }
 }
 
-function readBlocked(file: string): BlockedPattern[] {
-  if (!existsSync(file)) return [];
+export function readBlocked(file: string, report: () => void): BlockedPattern[] | undefined {
   try {
-    return parseBlockedPatterns(readFileSync(file, 'utf8'));
+    return parseBlockedPatterns(new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(file)));
   } catch (error) {
-    console.error('browser-blocked.json ignored:', error instanceof Error ? error.message : error);
-    return [];
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    console.warn('Invalid browser refusal file', 'browser-blocked.json');
+    try {
+      const backup = `${file}.damaged`;
+      if (!existsSync(backup)) copyFileSync(file, backup, constants.COPYFILE_EXCL);
+      else if (!readFileSync(backup).equals(readFileSync(file))) copyFileSync(file, `${backup}-${randomUUID()}`, constants.COPYFILE_EXCL);
+    } catch {
+      console.warn('Could not preserve browser refusal file', 'browser-blocked.json');
+    }
+    try { report(); } catch { console.warn('Could not report browser refusal file', 'browser-blocked.json'); }
+    return undefined;
   }
 }
 

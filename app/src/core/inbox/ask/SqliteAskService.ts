@@ -1,5 +1,8 @@
+import { z } from 'zod';
+import { storedJson } from '../../coord/storedJson';
 import type { Caller } from '../../commands/types';
 import type { SessionId } from '../../session/types';
+import { DamagedRows } from '../../store/DamagedRows';
 import type { Database } from '../../store/index';
 import {
   ASK_ITEM_ORIGIN,
@@ -55,9 +58,6 @@ const LATER_NOTE = 'The user has not answered yet. You will be told when they do
 const QUEUED_NOTE = 'The question is in the inbox. Read the answer with inbox_ask_result.';
 const ENDED_NOTE = 'The session ended.';
 
-/** Answers that reached the agent; every other answer of a closed session stays unread for good. */
-const REACHED = "('context', 'in_call', 'read')";
-
 /**
  * `AskService` on the `inbox_asks` table (0043 section 4.4). The row keeps the question's options, the call state, the
  * answer and how it reached the session; the open call itself is a promise in this process, so a call that waited
@@ -72,10 +72,12 @@ export class SqliteAskService implements AskService {
   private readonly listeners = new Set<(event: AskEvent) => void>();
   private readonly now: () => Date;
   private readonly off: () => void;
+  private readonly damaged = new DamagedRows('Ignoring invalid inbox ask');
 
   constructor(private readonly options: SqliteAskServiceOptions) {
     this.now = options.now ?? (() => new Date());
-    options.db.prepare("UPDATE inbox_asks SET call_state = 'closed' WHERE call_state = 'waiting'").run();
+    const waiting = options.db.prepare("SELECT * FROM inbox_asks WHERE call_state = 'waiting'").all() as unknown as Row[];
+    for (const row of waiting) if (this.readable(row)) options.db.prepare("UPDATE inbox_asks SET call_state = 'closed' WHERE item_id = ?").run(row.item_id);
     this.off = options.inbox.subscribe((event) => {
       if (event.type !== 'inbox.item_changed' || event.change !== 'resolved' || event.item.origin !== ASK_ITEM_ORIGIN) return;
       if (event.item.resolution === 'answered') return;
@@ -133,7 +135,7 @@ export class SqliteAskService implements AskService {
         clearTimeout(timer);
         signal.removeEventListener('abort', onAbort);
         this.waiters.delete(askId);
-        this.options.db.prepare("UPDATE inbox_asks SET call_state = ? WHERE item_id = ? AND call_state = 'waiting'").run(state, askId);
+        if (this.row(askId) !== undefined) this.options.db.prepare("UPDATE inbox_asks SET call_state = ? WHERE item_id = ? AND call_state = 'waiting'").run(state, askId);
         this.emit(askId);
         resolve(result);
       };
@@ -149,7 +151,7 @@ export class SqliteAskService implements AskService {
     const row = this.require(askId);
     if (row.answered_at !== null || !this.itemOpen(askId)) throw new AskError('invalid_state', 'the question is already answered or withdrawn');
     if (answer.choice === undefined && answer.text === undefined) throw new AskError('invalid', 'an answer needs a choice or text');
-    const options = parseOptions(row.options);
+    const options = parseOptions(row.options)!;
     if (answer.choice !== undefined && !options.some((option) => option.id === answer.choice)) throw new AskError('invalid', `${answer.choice} is not an option of this question`);
     if (answer.text !== undefined && row.allow_free_text !== 1) throw new AskError('invalid', 'this question takes no free text');
     const answeredAt = this.now().toISOString();
@@ -192,7 +194,7 @@ export class SqliteAskService implements AskService {
 
   takeForContext(sessionId: SessionId): AskRecord[] {
     const rows = this.options.db.prepare("SELECT * FROM inbox_asks WHERE session_id = ? AND delivery = 'queued'").all(sessionId) as unknown as Row[];
-    return rows.map((row) => {
+    return rows.filter((row) => this.readable(row) && row.answered_at !== null).map((row) => {
       this.options.delivery.cancel(row.item_id);
       this.setDelivery(row.item_id, 'context');
       return this.record(this.require(row.item_id));
@@ -200,6 +202,8 @@ export class SqliteAskService implements AskService {
   }
 
   deliverPending(sessionId: SessionId): void {
+    const sessionRows = this.options.db.prepare('SELECT * FROM inbox_asks WHERE session_id = ?').all(sessionId) as unknown as Row[];
+    for (const row of sessionRows) if (!this.readable(row)) this.options.delivery.cancel(row.item_id);
     this.options.delivery.flush(sessionId);
     const rows = this.options.db
       .prepare(
@@ -207,7 +211,7 @@ export class SqliteAskService implements AskService {
            ORDER BY answered_at`,
       )
       .all(sessionId) as unknown as Row[];
-    for (const row of rows) this.announce(row);
+    for (const row of rows) if (this.readable(row)) this.announce(row);
   }
 
   sessionEnded(sessionId: SessionId): void {
@@ -223,20 +227,19 @@ export class SqliteAskService implements AskService {
    */
   sessionClosed(sessionId: SessionId): void {
     this.sessionEnded(sessionId);
-    this.options.db
-      .prepare("UPDATE inbox_items SET payload = json_set(COALESCE(payload, '{}'), '$.sessionClosed', json('true')) WHERE id IN (SELECT item_id FROM inbox_asks WHERE session_id = ?)")
-      .run(sessionId);
-    this.options.inbox.resolveSessionItems(sessionId, ['input'], 'superseded', [ASK_ITEM_ORIGIN]);
-    const rows = this.options.db
-      .prepare(`SELECT item_id, delivery FROM inbox_asks WHERE session_id = ? AND answered_at IS NOT NULL AND delivery NOT IN ${REACHED}`)
-      .all(sessionId) as Pick<Row, 'item_id' | 'delivery'>[];
-    for (const { item_id: askId, delivery } of rows) {
-      if (delivery === 'none' || delivery === 'queued') {
+    const rows = this.options.db.prepare('SELECT * FROM inbox_asks WHERE session_id = ?').all(sessionId) as unknown as Row[];
+    for (const row of rows) {
+      const askId = row.item_id;
+      const readable = this.readable(row);
+      if (!readable) this.options.delivery.cancel(askId);
+      if (this.options.inbox.get(askId) === undefined) continue;
+      this.options.db.prepare("UPDATE inbox_items SET payload = json_set(COALESCE(payload, '{}'), '$.sessionClosed', json('true')) WHERE id = ?").run(askId);
+      if (this.itemOpen(askId)) this.options.inbox.resolve(askId, 'superseded');
+      if (!readable) continue;
+      if (row.answered_at !== null && (row.delivery === 'none' || row.delivery === 'queued')) {
         this.options.delivery.cancel(askId);
         this.setDelivery(askId, 'failed');
-      } else {
-        this.emit(askId);
-      }
+      } else if (row.answered_at !== null && !['context', 'in_call', 'read'].includes(row.delivery)) this.emit(askId);
     }
   }
 
@@ -308,7 +311,20 @@ export class SqliteAskService implements AskService {
   }
 
   private row(askId: string): Row | undefined {
-    return this.options.db.prepare('SELECT * FROM inbox_asks WHERE item_id = ?').get(askId) as Row | undefined;
+    const row = this.options.db.prepare('SELECT * FROM inbox_asks WHERE item_id = ?').get(askId) as Row | undefined;
+    return row !== undefined && this.readable(row) ? row : undefined;
+  }
+
+  private readable(row: Row): boolean {
+    const options = parseOptions(row.options);
+    const answerValid = row.answered_at === null
+      ? row.answer_choice === null && row.answer_text === null && row.delivery === 'none'
+      : (row.answer_choice !== null || row.answer_text !== null)
+        && (row.answer_choice === null || options?.some((option) => option.id === row.answer_choice) === true)
+        && (row.answer_text === null || row.allow_free_text === 1);
+    if (options !== undefined && rowSchema.safeParse(row).success && answerValid && this.options.inbox.get(row.item_id) !== undefined) return true;
+    this.damaged.name(row.item_id);
+    return false;
   }
 
   private require(askId: string): Row {
@@ -329,7 +345,7 @@ export class SqliteAskService implements AskService {
     return {
       askId: row.item_id,
       sessionId: row.session_id,
-      options: parseOptions(row.options),
+      options: parseOptions(row.options)!,
       allowFreeText: row.allow_free_text === 1,
       wait: row.wait === 1,
       timeoutAt: row.timeout_at,
@@ -341,8 +357,17 @@ export class SqliteAskService implements AskService {
   }
 }
 
-function parseOptions(text: string): { id: string; label: string }[] {
-  return JSON.parse(text) as { id: string; label: string }[];
+const optionsSchema = z.array(z.object({ id: z.string(), label: z.string() }));
+const instant = z.string().refine((value) => Number.isFinite(Date.parse(value)));
+const rowSchema = z.object({
+  session_id: z.string(), allow_free_text: z.union([z.literal(0), z.literal(1)]), wait: z.union([z.literal(0), z.literal(1)]),
+  timeout_at: instant, call_state: z.enum(['waiting', 'returned', 'timed_out', 'closed']),
+  answer_choice: z.string().nullable(), answer_text: z.string().nullable(), answered_at: instant.nullable(),
+  delivery: z.enum(['none', 'in_call', 'queued', 'notice', 'stdin', 'context', 'read', 'failed']),
+  delivered_at: instant.nullable(), tool_use_id: z.string().nullable(),
+});
+function parseOptions(text: string): { id: string; label: string }[] | undefined {
+  return storedJson(optionsSchema, text);
 }
 
 function answerOf(row: Pick<Row, 'answer_choice' | 'answer_text' | 'answered_at'>): Answer {

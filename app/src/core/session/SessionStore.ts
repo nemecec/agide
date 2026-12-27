@@ -1,4 +1,7 @@
+import { MODE_ORDER } from '../permissions/modes';
+import { storedPermissionMode, UNKNOWN_MODE_READS_AS } from './storedPermissionMode';
 import { hasCaseAlias } from './adoption';
+import { DamagedRows } from '../store/DamagedRows';
 import { migrate, type Database } from '../store/Store';
 import type { LaunchPath, PermissionMode, SessionId } from './types';
 import type { NodeId } from '../tree/types';
@@ -90,6 +93,8 @@ function values(session: PersistedSession): (string | null)[] {
 }
 
 export class SqliteSessionStore implements SessionStore {
+  private readonly unknownModes = new DamagedRows('Invalid stored permission mode');
+
   constructor(private readonly db: Database) {
     migrate(db, 'session', MIGRATIONS);
   }
@@ -102,7 +107,7 @@ export class SqliteSessionStore implements SessionStore {
       title: row.title,
       cwd: row.cwd,
       launchPath: row.launch_path as LaunchPath,
-      permissionMode: row.permission_mode as PermissionMode,
+      permissionMode: storedPermissionMode(row.permission_mode, row.id, this.unknownModes),
       createdAt: row.created_at,
       ...(row.fork_from === null ? {} : { forkFrom: row.fork_from }),
       ...(row.import_id === null ? {} : { importId: row.import_id }),
@@ -118,9 +123,12 @@ export class SqliteSessionStore implements SessionStore {
     return this.db.prepare('SELECT 1 FROM sessions WHERE id = ? COLLATE NOCASE AND id <> ?').get(id, id) !== undefined;
   }
 
+  /** A stored mode that this version does not know stays in the row until the session gets another mode than the one it reads as. */
   save(session: PersistedSession): void {
     this.db.prepare(`${INSERT_SESSION} VALUES (${SESSION_PARAMS}) ON CONFLICT(id) DO UPDATE SET
-      folder_id = excluded.folder_id, title = excluded.title, permission_mode = excluded.permission_mode, fork_from = excluded.fork_from`).run(...values(session));
+      folder_id = excluded.folder_id, title = excluded.title, fork_from = excluded.fork_from,
+      permission_mode = CASE WHEN excluded.permission_mode <> ? OR sessions.permission_mode IN (${MODE_ORDER.map(() => '?').join(',')}) THEN excluded.permission_mode ELSE sessions.permission_mode END`)
+      .run(...values(session), UNKNOWN_MODE_READS_AS, ...MODE_ORDER);
   }
 
   remove(id: SessionId): void {

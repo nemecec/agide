@@ -1,4 +1,6 @@
 import { cutAtCharacter } from '../inbox/text';
+import { z } from 'zod';
+import { storedJson } from '../coord/storedJson';
 import type { SealedTree } from '../tree/types';
 import { newNoteTitle } from './noteTitle';
 import type { TitleSource } from '../tree/types';
@@ -6,6 +8,7 @@ import { folderOf } from '../commands/presentCaller';
 import { randomUUID } from 'node:crypto';
 import type { StatementSync } from 'node:sqlite';
 import type { Unsubscribe } from '../events/EventBus';
+import { DamagedRows } from '../store/DamagedRows';
 import { migrate, type Database } from '../store/index';
 import { SURFACE_NOTE } from '../surfaces/types';
 import { TreeError, type NodeId, type TreeService } from '../tree/types';
@@ -196,6 +199,7 @@ export class SqliteNoteService implements NoteService {
   private readonly pending = new Map<string, Set<string>>();
   private readonly locks = new Map<string, Promise<unknown>>();
   private readonly off: Unsubscribe;
+  private readonly damagedProposals = new DamagedRows('Ignoring invalid note proposal');
 
   constructor(private readonly options: SqliteNoteServiceOptions) {
     this.db = options.db;
@@ -205,7 +209,7 @@ export class SqliteNoteService implements NoteService {
     this.now = options.now ?? (() => new Date());
     this.newId = options.newId ?? randomUUID;
     migrate(this.db, NOTES_MODULE, notesMigrations);
-    for (const { id, note_id } of this.all<{ id: string; note_id: string }>("SELECT id, note_id FROM note_proposals WHERE state = 'pending'")) this.pendingOf(note_id).add(id);
+    for (const proposal of this.all<ProposalRow>("SELECT * FROM note_proposals WHERE state = 'pending'")) if (this.changeOf(proposal) !== undefined) this.pendingOf(proposal.note_id).add(proposal.id);
     this.off = this.tree.subscribe((event) => {
       if (event.type === 'tree.node_renamed') this.followRename(event.node.id, event.node.title);
       else if (event.type === 'tree.subtree_removed') this.followRemoval(event.removed);
@@ -328,7 +332,7 @@ export class SqliteNoteService implements NoteService {
     let text = before;
     let revision = row.revision;
     const results = proposals.map((proposal) => {
-      const result = applyNoteChange(text, proposalChange(proposal), revision);
+      const result = applyNoteChange(text, this.changeOf(proposal)!, revision);
       if (result.ok) {
         text = result.text;
         revision += 1;
@@ -340,12 +344,12 @@ export class SqliteNoteService implements NoteService {
 
   proposals(noteId: string): NoteProposal[] {
     this.require(noteId);
-    return this.all<ProposalRow>('SELECT * FROM note_proposals WHERE note_id = ? ORDER BY rowid', noteId).map(proposalView);
+    return this.all<ProposalRow>('SELECT * FROM note_proposals WHERE note_id = ? ORDER BY rowid', noteId).map((row) => this.proposalOf(row)).filter((proposal) => proposal !== undefined);
   }
 
   proposal(proposalId: string): NoteProposal | undefined {
     const row = this.get1<ProposalRow>('SELECT * FROM note_proposals WHERE id = ?', proposalId);
-    return row && proposalView(row);
+    return row && this.proposalOf(row);
   }
 
   attachRequest(proposalIds: readonly string[], requestId: string): void {
@@ -367,7 +371,7 @@ export class SqliteNoteService implements NoteService {
           continue;
         }
         const current = this.require(noteId);
-        const applied = applyNoteChange(this.textOf(current), proposalChange(proposal), current.revision);
+        const applied = applyNoteChange(this.textOf(current), this.changeOf(proposal)!, current.revision);
         if (applied.ok) await this.applyProposal(current, proposal, applied);
         else this.finish(proposal.id, noteId, 'stale');
       }
@@ -379,9 +383,8 @@ export class SqliteNoteService implements NoteService {
   async rejectRequest(noteId: string, requestId: string): Promise<void> {
     return this.locked(noteId, async () => {
       if (this.find(noteId) === undefined) return;
-      for (const proposal of this.proposals(noteId)) {
-        if (proposal.requestId === requestId && proposal.state === 'pending') this.finish(proposal.id, noteId, 'rejected');
-      }
+      // A proposal whose change cannot be read is rejected too: the change stays in its row, and the proposal does not wait for ever.
+      for (const { id } of this.all<{ id: string }>("SELECT id FROM note_proposals WHERE note_id = ? AND item_id = ? AND state = 'pending' ORDER BY rowid", noteId, requestId)) this.finish(id, noteId, 'rejected');
     });
   }
 
@@ -447,7 +450,10 @@ export class SqliteNoteService implements NoteService {
   restore(recoveryId: string): RestoredNote {
     const copy = this.get1<RecoveryRow>('SELECT * FROM note_recovery WHERE id = ?', recoveryId);
     if (!copy || copy.expires_at <= this.now().toISOString()) throw new NoteError('not_found', `no recoverable note ${recoveryId}`);
-    const stored = JSON.parse(copy.ancestor_ids) as NodeId[];
+    // Without readable ancestors the note goes to its own folder, or to the top when that folder is gone.
+    const ancestors = storedJson(ancestorSchema, copy.ancestor_ids);
+    if (ancestors === undefined) console.warn('Ignoring invalid ancestors of a note recovery', copy.id);
+    const stored = ancestors ?? [];
     const chain = stored.length === 0 && copy.folder_id !== '' ? [copy.folder_id] : stored;
     const found = chain.findIndex((id) => this.tree.get(id)?.kind === 'folder');
     const folderId = found === -1 ? null : (chain[found] as NodeId);
@@ -956,10 +962,22 @@ export class SqliteNoteService implements NoteService {
     this.emit({ type: 'note.proposal_changed', noteId, proposalId, state });
   }
 
+  /** The change of a proposal. `undefined` for a row that cannot be read: it is in no list, and nobody can accept it. */
+  private changeOf(proposal: ProposalRow): NoteChange | undefined {
+    const change = proposalChange(proposal);
+    if (change === undefined) this.damagedProposals.name(proposal.id);
+    return change;
+  }
+
+  private proposalOf(row: ProposalRow): NoteProposal | undefined {
+    const change = this.changeOf(row);
+    return change && proposalView(row, change);
+  }
+
   private pendingOfOneNote(proposalIds: readonly string[]): ProposalRow[] {
     const proposals = proposalIds.map((id) => {
       const proposal = this.get1<ProposalRow>('SELECT * FROM note_proposals WHERE id = ?', id);
-      if (!proposal) throw new NoteError('not_found', `no proposal ${id}`);
+      if (!proposal || this.changeOf(proposal) === undefined) throw new NoteError('not_found', `no readable proposal ${id}`);
       return proposal;
     });
     if (proposals.length === 0) throw new NoteError('invalid_input', 'name at least one proposal');
@@ -1069,15 +1087,23 @@ const SUBTREE = `WITH RECURSIVE sub(id) AS (
   SELECT t.id FROM tree_nodes t JOIN sub ON t.parent_id = sub.id
 )`;
 
-function proposalChange(proposal: ProposalRow): NoteChange {
-  return proposal.kind === 'append' ? { kind: 'append', text: proposal.text as string } : { kind: 'edit', baseRevision: proposal.base_revision, changes: JSON.parse(proposal.changes as string) as { oldText: string; newText: string }[] };
+const ancestorSchema = z.array(z.string());
+const changesSchema = z.array(z.object({ oldText: z.string().min(1), newText: z.string() })).min(1);
+
+function proposalChange(proposal: ProposalRow): NoteChange | undefined {
+  const changes = proposal.kind === 'edit' && proposal.changes !== null ? storedJson(changesSchema, proposal.changes) : undefined;
+  if (Number.isSafeInteger(proposal.base_revision) && proposal.base_revision > 0 && ['pending', 'accepted', 'rejected', 'withdrawn', 'stale'].includes(proposal.state)) {
+    if (proposal.kind === 'append' && typeof proposal.text === 'string') return { kind: 'append', text: proposal.text };
+    if (proposal.kind === 'edit' && changes !== undefined) return { kind: 'edit', baseRevision: proposal.base_revision, changes };
+  }
+  return undefined;
 }
 
-function proposalView(proposal: ProposalRow): NoteProposal {
+function proposalView(proposal: ProposalRow, change: NoteChange): NoteProposal {
   return {
     id: proposal.id,
     noteId: proposal.note_id,
-    change: proposalChange(proposal),
+    change,
     baseRevision: proposal.base_revision,
     sessionId: proposal.session_id,
     state: proposal.state,

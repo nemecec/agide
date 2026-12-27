@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { refusedFileNoteTarget, refusedMountRoot } from '../../core/mounts/index';
 import { defaultSettings, profilePaths, type ProfileDefinition } from '../../core/profile/index';
 import { buildRefusedRootsLayout, otherProfilesClaudeDirs, realPathOf } from './refusedRootsLayout';
@@ -68,7 +68,7 @@ describe('buildRefusedRootsLayout', () => {
 });
 
 describe('otherProfilesClaudeDirs', () => {
-  it('reads the Claude directory of every other profile from its settings and skips the own profile, the default login and a broken file', () => {
+  it('names the external directories of the other profiles and leaves the folders of the user open for a profile that cannot be read', () => {
     const appRoot = join(base, 'root');
     const write = (id: string, text: string): void => {
       const path = profilePaths(appRoot, id).settings;
@@ -82,4 +82,79 @@ describe('otherProfilesClaudeDirs', () => {
     const store = { list: (): ProfileDefinition[] => ['own', 'work', 'default', 'broken', 'gone'].map((id) => ({ schema: 1, id, name: id, colour: '#000000', createdAt: '' })) };
     expect(otherProfilesClaudeDirs(appRoot, store, 'own'), 'the other profile with its own directory').toEqual([join(base, 'work-claude')]);
   });
+});
+
+it('keeps the last refusal through damage and accepts a readable change', () => {
+  const appRoot = join(base, 'root');
+  const file = profilePaths(appRoot, 'work').settings;
+  mkdirSync(join(file, '..'), { recursive: true });
+  const store = { list: (): ProfileDefinition[] => [{ schema: 1, id: 'work', name: 'Work', colour: '#000000', createdAt: '' }] };
+  const write = (path: string) => writeFileSync(file, JSON.stringify(defaultSettings({ isDefaultProfile: false, claudeConfigDir: path })));
+  write(join(base, 'external'));
+  expect(otherProfilesClaudeDirs(appRoot, store, 'own')).toEqual([join(base, 'external')]);
+  for (const text of ['{ private content', 'null', '{"claudeConfig":{"mode":"unknown"}}']) {
+    writeFileSync(file, text);
+    expect(otherProfilesClaudeDirs(appRoot, store, 'own')).toEqual([join(base, 'external')]);
+  }
+  write(join(base, 'moved'));
+  expect(otherProfilesClaudeDirs(appRoot, store, 'own')).toEqual([join(base, 'moved')]);
+  writeFileSync(file, JSON.stringify(defaultSettings({ isDefaultProfile: true, claudeConfigDir: '' })));
+  expect(otherProfilesClaudeDirs(appRoot, store, 'own')).toEqual([]);
+});
+
+it('reports only the profile id for unreadable settings', () => {
+  const appRoot = join(base, 'root');
+  const file = profilePaths(appRoot, 'work').settings;
+  mkdirSync(join(file, '..'), { recursive: true });
+  writeFileSync(file, '{ private content');
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    const store = { list: (): ProfileDefinition[] => [{ schema: 1, id: 'work', name: 'Work', colour: '#000000', createdAt: '' }] };
+    const s = sources();
+    const layout = () => buildRefusedRootsLayout({ ...s, claudeConfigDirs: otherProfilesClaudeDirs(appRoot, store, 'own') });
+    expect(refusedMountRoot(join(s.home, 'vault'), layout()), 'a new mount of a folder of the user').toBeUndefined();
+    expect(refusedFileNoteTarget(join(s.home, 'vault', 'a.md'), layout()), 'a file note in it').toBeUndefined();
+    expect(warn.mock.calls).toEqual([['Invalid profile refusal settings', 'work']]);
+  } finally { warn.mockRestore(); }
+});
+
+it('refuses the directory that damaged settings name beside the one that they named before', () => {
+  const appRoot = join(base, 'root');
+  const file = profilePaths(appRoot, 'switched').settings;
+  mkdirSync(join(file, '..'), { recursive: true });
+  const store = { list: (): ProfileDefinition[] => [{ schema: 1, id: 'switched', name: 'Switched', colour: '#000000', createdAt: '' }] };
+  const directory = (path: string) => JSON.stringify(defaultSettings({ isDefaultProfile: false, claudeConfigDir: path }));
+  const cut = (text: string) => text.slice(0, text.indexOf('"tools"'));
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    writeFileSync(file, JSON.stringify(defaultSettings({ isDefaultProfile: true, claudeConfigDir: '' })));
+    expect(otherProfilesClaudeDirs(appRoot, store, 'own'), 'the login of the user').toEqual([]);
+    writeFileSync(file, cut(directory(join(base, 'first'))));
+    expect(otherProfilesClaudeDirs(appRoot, store, 'own'), 'a directory that the damaged file names').toEqual([join(base, 'first')]);
+    writeFileSync(file, directory(join(base, 'first')));
+    otherProfilesClaudeDirs(appRoot, store, 'own');
+    writeFileSync(file, cut(directory(join(base, 'second'))));
+    expect(otherProfilesClaudeDirs(appRoot, store, 'own'), 'either may be in use').toEqual([join(base, 'first'), join(base, 'second')]);
+  } finally { warn.mockRestore(); }
+});
+
+it('refuses the directory that damaged settings still name', () => {
+  const appRoot = join(base, 'root');
+  const external = join(base, 'external "claude"');
+  const whole = JSON.stringify(defaultSettings({ isDefaultProfile: false, claudeConfigDir: external }), null, 2);
+  const damaged: Readonly<Record<string, string | Buffer>> = {
+    cut: whole.slice(0, whole.indexOf('"tools"')),
+    unknown: whole.replace('"directory"', '"future"'),
+    bytes: Buffer.concat([Buffer.from(whole), Buffer.from([0xff])]),
+  };
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    for (const [id, content] of Object.entries(damaged)) {
+      const file = profilePaths(appRoot, id).settings;
+      mkdirSync(join(file, '..'), { recursive: true });
+      writeFileSync(file, content);
+      const store = { list: (): ProfileDefinition[] => [{ schema: 1, id, name: id, colour: '#000000', createdAt: '' }] };
+      expect(otherProfilesClaudeDirs(appRoot, store, 'own'), id).toEqual([external]);
+    }
+  } finally { warn.mockRestore(); }
 });

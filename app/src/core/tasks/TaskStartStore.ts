@@ -1,5 +1,7 @@
+import { DamagedRows } from '../store/DamagedRows';
 import { migrate, type Database, type Migration } from '../store/index';
-import type { PermissionMode } from '../session/types';
+import { storedPermissionMode } from '../session/storedPermissionMode';
+import { TaskStartError } from './types';
 import type { TaskSourceKind, TaskStartFacts, TaskStartRecord, UserReference } from './types';
 
 const MIGRATIONS: readonly Migration[] = [
@@ -46,6 +48,9 @@ export type StartedBy = { readonly kind: 'user' } | { readonly kind: 'agent'; re
 
 /** The `task_starts` table (0028 section 10). The folder title, this row and `task-source.md` hold the source text. */
 export class TaskStartStore {
+  private readonly damagedDepths = new DamagedRows('Invalid task spawn depth');
+  private readonly unknownModes = new DamagedRows('Invalid stored permission mode');
+
   constructor(private readonly db: Database) {
     migrate(db, 'taskstart', MIGRATIONS);
   }
@@ -83,18 +88,27 @@ export class TaskStartStore {
   /** The spawn depth recorded for a session a task start created; 0 for any other session. */
   depthOf(sessionId: string): number {
     const row = this.db.prepare('SELECT spawn_depth FROM task_starts WHERE session_id = ?').get(sessionId) as { spawn_depth: number } | undefined;
-    return row?.spawn_depth ?? 0;
+    if (row === undefined) return 0;
+    if (!Number.isSafeInteger(row.spawn_depth) || row.spawn_depth < 0) {
+      this.damagedDepths.name(sessionId);
+      throw new TaskStartError('not_allowed', 'the stored spawn depth needs repair');
+    }
+    return row.spawn_depth;
   }
 
   get(folderId: string): TaskStartRecord | undefined {
     const row = this.db.prepare('SELECT * FROM task_starts WHERE folder_id = ?').get(folderId) as Row | undefined;
-    return row && toRecord(row);
+    return row && this.record(row);
+  }
+
+  private record(row: Row): TaskStartRecord {
+    return toRecord(row, this.unknownModes);
   }
 
   /** The start of the folder with who made it; undefined for a folder no task start created. */
   startOf(folderId: string): TaskStartFacts | undefined {
     const row = this.db.prepare('SELECT * FROM task_starts WHERE folder_id = ?').get(folderId) as Row | undefined;
-    return row && { record: toRecord(row), startedBy: row.started_by === 'user' ? 'user' : 'agent' };
+    return row && { record: this.record(row), startedBy: row.started_by === 'user' ? 'user' : 'agent' };
   }
 
   /** The references of the user's starts from a pull request or a Jira issue, each once. */
@@ -122,7 +136,7 @@ export class TaskStartStore {
   }
 }
 
-function toRecord(row: Row): TaskStartRecord {
+function toRecord(row: Row, unknownModes: DamagedRows): TaskStartRecord {
   return {
     folderId: row.folder_id,
     sourceKind: row.source_kind as TaskSourceKind,
@@ -132,7 +146,7 @@ function toRecord(row: Row): TaskStartRecord {
     ...(row.branch === null ? {} : { branch: row.branch }),
     ...(row.base === null ? {} : { base: row.base }),
     sessionId: row.session_id,
-    permissionMode: row.permission_mode as PermissionMode,
+    permissionMode: storedPermissionMode(row.permission_mode, row.folder_id, unknownModes),
     createdAt: row.created_at,
   };
 }

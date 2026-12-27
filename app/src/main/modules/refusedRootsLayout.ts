@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { claudeConfigPaths, checkDenyRead } from '../../core/review/capture/checkDenyRead';
 import type { RefusedRootsLayout } from '../../core/mounts/index';
+import { profileSettingsSchema } from '../../core/profile/schemas';
 import { readOwnRegularFile } from '../../core/profile/fsio';
 import { profilePaths, type ProfileId, type ProfileService, type ProfileStore } from '../../core/profile/index';
 import type { ModuleContext } from '../context';
@@ -21,6 +22,9 @@ export interface LayoutSources {
 
 /** A profile's settings file stays far below this; a larger one is skipped. */
 const SETTINGS_MAX_BYTES = 1024 * 1024;
+/** The Claude directories that the settings files of other profiles named when they were last readable, and the files that are not readable. */
+const lastClaudeDirs = new Map<string, string[]>();
+const unreadableSettings = new Set<string>();
 
 /** The real path of `path`, or of its nearest existing parent with the rest appended; a path that cannot be resolved stays as given. */
 export function realPathOf(path: string): string {
@@ -49,22 +53,39 @@ export function buildRefusedRootsLayout(sources: LayoutSources): RefusedRootsLay
   return { home, protectedPaths: [...new Set(denied.map(realPathOf))], fileNoteDirs: [realPathOf(join(sources.dataDir, 'notes'))] };
 }
 
+/** The directory that damaged settings still name: the app writes `claudeConfig` near the start of the file, so a cut file often holds it. */
+function claudeDirNamedIn(text: string | undefined): string[] {
+  const path = /"claudeConfig"\s*:\s*\{[^}]*?"path"\s*:\s*("\/(?:[^"\\]|\\.)*")/.exec(text ?? '')?.[1];
+  try {
+    return path === undefined ? [] : [JSON.parse(path) as string];
+  } catch {
+    return [];
+  }
+}
+
 /**
- * The Claude directories of the other profiles under the app root, from their settings files; a file that is missing, not
- * this user's or not valid names none. A default directory lies inside the app root, which is refused as a whole.
+ * The Claude directories of the other profiles under the app root, from their settings files. Settings that cannot be read count for the
+ * directory they last named in this run and for the one their text still names; without either they count for none: only the user adds
+ * mounts and file notes, and a damaged file of one profile leaves the folders of the others open. A default directory lies inside the app
+ * root, which is refused as a whole.
  */
 export function otherProfilesClaudeDirs(appRoot: string, store: Pick<ProfileStore, 'list'>, ownId: ProfileId): string[] {
   const dirs: string[] = [];
   for (const definition of store.list()) {
     if (definition.id === ownId) continue;
-    const text = readOwnRegularFile(profilePaths(appRoot, definition.id).settings, { maxBytes: SETTINGS_MAX_BYTES });
-    if (text === undefined) continue;
+    const file = profilePaths(appRoot, definition.id).settings;
+    const text = readOwnRegularFile(file, { maxBytes: SETTINGS_MAX_BYTES });
     try {
-      const config = (JSON.parse(text) as { claudeConfig?: { mode?: unknown; path?: unknown } }).claudeConfig;
-      if (config?.mode === 'directory' && typeof config.path === 'string' && config.path.startsWith('/')) dirs.push(config.path);
+      if (text === undefined) throw new Error('unreadable');
+      const config = profileSettingsSchema.shape.claudeConfig.parse(JSON.parse(text).claudeConfig);
+      lastClaudeDirs.set(file, config.mode === 'directory' ? [config.path] : []);
+      unreadableSettings.delete(file);
     } catch {
-      // not valid JSON: the profile names no directory
+      if (!unreadableSettings.has(file)) console.warn('Invalid profile refusal settings', definition.id);
+      unreadableSettings.add(file);
     }
+    const named = unreadableSettings.has(file) ? claudeDirNamedIn(readOwnRegularFile(file, { maxBytes: SETTINGS_MAX_BYTES, replaceMalformed: true })) : [];
+    dirs.push(...new Set([...(lastClaudeDirs.get(file) ?? []), ...named]));
   }
   return dirs;
 }

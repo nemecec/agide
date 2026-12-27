@@ -130,6 +130,7 @@ export class SqliteMountService implements MountService {
     this.cache = options.cache ?? new ListingCache();
     migrate(options.db, MOUNTS_MODULE, mountsMigrations);
     for (const stored of options.db.prepare('SELECT id, node_id, given_path, real_path, kind, root_device, root_inode, mode, agent_access, show_hidden, state FROM mounts ORDER BY created_at, rowid').all() as unknown as Stored[]) {
+      if (stored.agent_access !== 'off' && stored.agent_access !== 'read') console.warn('Invalid mount agent access', stored.id);
       this.rows.set(stored.id, {
         id: stored.id,
         nodeId: stored.node_id,
@@ -139,7 +140,7 @@ export class SqliteMountService implements MountService {
         device: stored.root_device,
         inode: stored.root_inode,
         mode: stored.mode,
-        agentAccess: stored.agent_access,
+        agentAccess: stored.agent_access === 'read' ? 'read' : 'off',
         showHidden: stored.show_hidden === 1,
         state: stored.state,
         entryCount: undefined,

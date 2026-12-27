@@ -1,4 +1,6 @@
+import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
+import { DamagedRows } from '../store/DamagedRows';
 import { migrate, type Database } from '../store/index';
 import type { NodeId, TreeService } from '../tree/types';
 import { TASKS_MODULE, taskMigrations } from './inboxMigrations';
@@ -46,42 +48,67 @@ interface ScheduleRow {
   updated_at: string;
 }
 
-const toTask = (row: TaskRow): Task => ({
-  id: row.id,
-  folderId: row.folder_id,
-  ...(row.link_node_id === null ? {} : { linkNodeId: row.link_node_id }),
-  title: row.title,
-  ...(row.notes === null ? {} : { notes: row.notes }),
-  state: row.state,
-  owner: row.owner === 'agent' && row.owner_session_id !== null ? { kind: 'agent', sessionId: row.owner_session_id } : { kind: 'user' },
-  ...(row.external_url === null ? {} : { externalUrl: row.external_url }),
-  ...(row.due_at === null ? {} : { dueAt: row.due_at }),
-  position: row.position,
-  createdAt: row.created_at,
-  updatedAt: row.updated_at,
-  ...(row.completed_at === null ? {} : { completedAt: row.completed_at }),
+const instant = z.string().refine((value) => Number.isFinite(Date.parse(value)));
+const taskSchema = z.object({
+  owner: z.enum(['user', 'agent']), owner_session_id: z.string().nullable(),
+  state: z.enum(['open', 'in_progress', 'blocked', 'done', 'cancelled']),
+  position: z.number().int(), created_at: instant, updated_at: instant,
+  due_at: instant.nullable(), completed_at: instant.nullable(),
 });
+const scheduleSchema = z.object({
+  kind: z.enum(['reminder', 'agent_run']), catch_up: z.enum(['latest', 'each', 'none']),
+  enabled: z.union([z.literal(0), z.literal(1)]), dtstart: z.string(), tzid: z.string(), rrule: z.string().nullable(),
+  approved_at: instant.nullable(), next_due_at: instant.nullable(), last_due_at: instant.nullable(),
+  created_at: instant, updated_at: instant,
+});
+const toTask = (row: TaskRow): Task | undefined => {
+  if (!taskSchema.safeParse(row).success || (row.owner === 'agent') !== (row.owner_session_id !== null)) return undefined;
+  return {
+    id: row.id,
+    folderId: row.folder_id,
+    ...(row.link_node_id === null ? {} : { linkNodeId: row.link_node_id }),
+    title: row.title,
+    ...(row.notes === null ? {} : { notes: row.notes }),
+    state: row.state,
+    owner: row.owner === 'agent' && row.owner_session_id !== null ? { kind: 'agent', sessionId: row.owner_session_id } : { kind: 'user' },
+    ...(row.external_url === null ? {} : { externalUrl: row.external_url }),
+    ...(row.due_at === null ? {} : { dueAt: row.due_at }),
+    position: row.position,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    ...(row.completed_at === null ? {} : { completedAt: row.completed_at }),
+  };
+};
 
-export const toSchedule = (row: ScheduleRow): Schedule => ({
-  id: row.id,
-  kind: row.kind,
-  folderId: row.folder_id,
-  ...(row.link_node_id === null ? {} : { linkNodeId: row.link_node_id }),
-  ...(row.task_id === null ? {} : { taskId: row.task_id }),
-  title: row.title,
-  ...(row.details === null ? {} : { details: row.details }),
-  dtstart: row.dtstart,
-  tzid: row.tzid,
-  ...(row.rrule === null ? {} : { rrule: row.rrule }),
-  catchUp: row.catch_up,
-  ...(row.prompt === null ? {} : { prompt: row.prompt }),
-  ...(row.approved_at === null ? {} : { approvedAt: row.approved_at }),
-  enabled: row.enabled === 1,
-  ...(row.next_due_at === null ? {} : { nextDueAt: row.next_due_at }),
-  ...(row.last_due_at === null ? {} : { lastDueAt: row.last_due_at }),
-  createdAt: row.created_at,
-  updatedAt: row.updated_at,
-});
+const toSchedule = (row: ScheduleRow): Schedule | undefined => {
+  try {
+    if (!scheduleSchema.safeParse(row).success || !isValidZone(row.tzid)) throw new Error('invalid schedule');
+    parseWall(row.dtstart);
+    if (row.rrule !== null) parseRRule(row.rrule);
+  } catch {
+    return undefined;
+  }
+  return {
+    id: row.id,
+    kind: row.kind,
+    folderId: row.folder_id,
+    ...(row.link_node_id === null ? {} : { linkNodeId: row.link_node_id }),
+    ...(row.task_id === null ? {} : { taskId: row.task_id }),
+    title: row.title,
+    ...(row.details === null ? {} : { details: row.details }),
+    dtstart: row.dtstart,
+    tzid: row.tzid,
+    ...(row.rrule === null ? {} : { rrule: row.rrule }),
+    catchUp: row.catch_up,
+    ...(row.prompt === null ? {} : { prompt: row.prompt }),
+    ...(row.approved_at === null ? {} : { approvedAt: row.approved_at }),
+    enabled: row.enabled === 1,
+    ...(row.next_due_at === null ? {} : { nextDueAt: row.next_due_at }),
+    ...(row.last_due_at === null ? {} : { lastDueAt: row.last_due_at }),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+};
 
 export interface SqliteTaskStoreOptions {
   readonly now?: () => Date;
@@ -105,6 +132,8 @@ export class SqliteTaskStore implements TaskService {
   private readonly now: () => Date;
   private readonly newId: () => string;
   private readonly defaultZone: string;
+  private readonly damagedTasks = new DamagedRows('Ignoring invalid task');
+  private readonly damagedSchedules = new DamagedRows('Ignoring invalid schedule');
 
   constructor(
     private readonly db: Database,
@@ -149,7 +178,7 @@ export class SqliteTaskStore implements TaskService {
 
   getTask(id: string): Task | undefined {
     const row = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as TaskRow | undefined;
-    return row && toTask(row);
+    return row && this.readTask(row);
   }
 
   listTasks(query: { folderId?: NodeId | null; states?: readonly TaskState[] } = {}): Task[] {
@@ -165,7 +194,7 @@ export class SqliteTaskStore implements TaskService {
       args.push(...query.states);
     }
     const sql = `SELECT * FROM tasks ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY position, created_at, rowid`;
-    return (this.db.prepare(sql).all(...args) as unknown as TaskRow[]).map(toTask);
+    return (this.db.prepare(sql).all(...args) as unknown as TaskRow[]).map((row) => this.readTask(row)).filter((task) => task !== undefined);
   }
 
   updateTask(id: string, patch: TaskPatch): Task {
@@ -200,7 +229,9 @@ export class SqliteTaskStore implements TaskService {
         id,
       );
     const updated = this.requireTask(id);
-    const hasReminder = this.db.prepare('SELECT 1 AS x FROM schedules WHERE task_id = ?').get(id) !== undefined;
+    // The reminder of a task holds nothing that the task does not hold, so an edit puts a readable one in the place of a damaged one.
+    const reminders = this.db.prepare('SELECT * FROM schedules WHERE task_id = ?').all(id) as unknown as ScheduleRow[];
+    const hasReminder = reminders.some((row) => this.readSchedule(row) !== undefined);
     if (finished || updated.dueAt === undefined) {
       this.db.prepare('DELETE FROM schedules WHERE task_id = ?').run(id);
     } else if (hasReminder && updated.dueAt === task.dueAt) {
@@ -224,7 +255,7 @@ export class SqliteTaskStore implements TaskService {
 
   getSchedule(id: string): Schedule | undefined {
     const row = this.db.prepare('SELECT * FROM schedules WHERE id = ?').get(id) as ScheduleRow | undefined;
-    return row && toSchedule(row);
+    return row && this.readSchedule(row);
   }
 
   listSchedules(query: { folderId?: NodeId | null } = {}): Schedule[] {
@@ -237,7 +268,7 @@ export class SqliteTaskStore implements TaskService {
                ORDER BY next_due_at IS NULL, next_due_at, created_at`,
             )
             .all(...(query.folderId === null ? [] : [query.folderId]));
-    return (rows as unknown as ScheduleRow[]).map(toSchedule);
+    return this.readSchedules(rows as unknown as ScheduleRow[]);
   }
 
   deleteTask(id: string): void {
@@ -308,13 +339,33 @@ export class SqliteTaskStore implements TaskService {
 
   /** Enabled schedules whose next occurrence is at or before the instant. */
   dueSchedules(untilIso: string): Schedule[] {
-    return (this.db.prepare('SELECT * FROM schedules WHERE enabled = 1 AND next_due_at <= ? ORDER BY next_due_at').all(untilIso) as unknown as ScheduleRow[]).map(toSchedule);
+    return this.readSchedules(this.db.prepare('SELECT * FROM schedules WHERE enabled = 1 AND next_due_at <= ? ORDER BY next_due_at').all(untilIso) as unknown as ScheduleRow[]);
   }
 
   /** The earliest `next_due_at` of an enabled schedule. */
   earliestDue(): string | undefined {
-    const row = this.db.prepare('SELECT MIN(next_due_at) AS t FROM schedules WHERE enabled = 1 AND next_due_at IS NOT NULL').get() as { t: string | null };
-    return row.t ?? undefined;
+    const rows = this.db.prepare('SELECT * FROM schedules WHERE enabled = 1 AND next_due_at IS NOT NULL ORDER BY next_due_at').all() as unknown as ScheduleRow[];
+    for (const row of rows) {
+      const schedule = this.readSchedule(row);
+      if (schedule !== undefined) return schedule.nextDueAt;
+    }
+    return undefined;
+  }
+
+  private readTask(row: TaskRow): Task | undefined {
+    const task = toTask(row);
+    if (task === undefined) this.damagedTasks.name(row.id);
+    return task;
+  }
+
+  private readSchedule(row: ScheduleRow): Schedule | undefined {
+    const schedule = toSchedule(row);
+    if (schedule === undefined) this.damagedSchedules.name(row.id);
+    return schedule;
+  }
+
+  private readSchedules(rows: readonly ScheduleRow[]): Schedule[] {
+    return rows.map((row) => this.readSchedule(row)).filter((schedule) => schedule !== undefined);
   }
 
   private attachReminder(task: Task): void {
