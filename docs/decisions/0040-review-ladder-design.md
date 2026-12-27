@@ -906,7 +906,8 @@ When step 4 fails, the answer lists the unanchored findings and asks for a corre
 |---|---|
 | no valid report when the process ends, whatever `result.subtype` says (P41) | run `failed` with `no-report` |
 | `mcp_status` before the first turn shows the app server `failed` | the run is stopped at once, `failed` with `spawn` |
-| `reviewer.timeoutMinutes` passes | interrupt, stop, `failed` with `timeout` |
+| `reviewer.timeoutMinutes` passes, counted from the start of the run with its checkout | interrupt, stop, `failed` with `timeout` |
+| a run is not over 30 s after its cancel, its time limit or the exit of its process, because its checkout, its start, its stop or the removal of its checkout hangs | the app gives it up: the run ends with the failure it has and the cost of its result; without a result it is charged its reservation while its process is there and nothing otherwise. A checkout that is ready later is removed and starts no process, and a process that starts later is stopped |
 | `result` with an error | `failed` with `error-result` |
 | budget reached | `failed` with `budget` |
 | a first run failed for any reason | one more run with a fresh session, if a reservation fits |
@@ -1092,7 +1093,7 @@ Push, pull requests and any remote action (they stay in their own classes: `git.
 
 - **Pot.** A reviewer run reserves `min(reviewer.usdPerRun, the swarm's review pot remainder)` from the `review` pot of the swarm's ledger (`usdTotal × reviewShare`), as a reviewer agent does today. 0037's default `reviewShare` of 0 changes to 0.3 for swarms with at least one `worktree` agent; a swarm with `reviewShare: 0` sends every unit at B and above to `queued_for_budget`, and the start dialog says so.
 - **Daily budget.** The profile setting `review.dailyBudgetUsd` (default 5, list-price equivalent under a subscription), lowered by the effective policy's `reviewer.dailyBudgetUsd`. A run also needs `reserved_usd + reported_usd` of the day plus its reservation to stay at or under it. The day is the profile's local date; at local midnight `queued_for_budget` changesets whose swarms still have pot move to `in_review`, oldest first.
-- **Charging.** The run's reservation goes to both the pot and the day; at the run's end both are replaced by its reported cost (`result.total_cost_usd`, the latest per process as in 0037 section 6). A run ends when its process ends: until then the reservation stays, also after the report or a cancel. After the end the `queued_for_budget` changesets meet the budget again, oldest first. The `rate_limit_event` pause of 0037 also pauses queued reviewer runs.
+- **Charging.** The run's reservation goes to both the pot and the day; at the run's end both are replaced by its reported cost (`result.total_cost_usd`, the latest per process as in 0037 section 6). A run ends when its process has ended and its checkout is removed, or when the app gives it up (section 10.5): until then the reservation stays, also after the report or a cancel. After the end the `queued_for_budget` changesets meet the budget again, oldest first. The `rate_limit_event` pause of 0037 also pauses queued reviewer runs.
 - **Spent.** When either cannot pay, the unit goes to `queued_for_budget` with `reviewer.skipped_budget` and is never accepted by the app. The user may decide it as at rung C or above.
 - **Checks** cost no model money and are bounded by time and `review.maxConcurrentChecks`.
 

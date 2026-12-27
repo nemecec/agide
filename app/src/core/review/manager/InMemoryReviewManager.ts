@@ -1002,7 +1002,9 @@ export class InMemoryReviewManager implements ReviewManager {
 
   async shutdown(): Promise<void> {
     this.closed = true;
-    for (const changeset of this.deps.store.list({ states: ['checking', 'in_review'] })) await this.stopWork(changeset.id, 'app-exit');
+    // All at once, since a reviewer that hangs is given up only after its grace period.
+    const stopped = await Promise.allSettled(this.deps.store.list({ states: ['checking', 'in_review'] }).map((changeset) => this.stopWork(changeset.id, 'app-exit')));
+    for (const result of stopped) if (result.status === 'rejected') console.warn('review: work that did not stop', result.reason);
     // A merge moves the target branch before its changesets are stored as merged.
     await Promise.allSettled([...this.moving, ...this.pending]);
     this.off();

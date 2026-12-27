@@ -10,6 +10,7 @@ type Behaviour =
   | { readonly kind: 'report'; readonly cost?: number }
   | { readonly kind: 'ends'; readonly failure?: RunFailure; readonly cost?: number }
   | { readonly kind: 'hangs' }
+  | { readonly kind: 'starts'; readonly when: Promise<void> }
   | { readonly kind: 'throws' };
 
 /** A reviewer runtime that plays one behaviour per started run. */
@@ -25,6 +26,7 @@ class ScriptedRuntime implements ReviewerRuntime {
     const behaviour = this.behaviours.shift() ?? { kind: 'ends' };
     if (behaviour.kind === 'throws') throw new Error('cannot start');
     if (behaviour.kind === 'hangs') return;
+    if (behaviour.kind === 'starts') return behaviour.when;
     if (behaviour.kind === 'report') this.reported.add(request.runId);
     const cost = behaviour.cost ?? 0.1;
     queueMicrotask(() => this.events.emit({ type: 'ended', runId: request.runId, sessionId: request.sessionId, costUsd: cost, ...(behaviour.kind === 'ends' && behaviour.failure !== undefined ? { failure: behaviour.failure } : {}), deniedRequests: 0 }));
@@ -106,6 +108,32 @@ describe('review run driver', () => {
     await vi.advanceTimersByTimeAsync(60_000 + 1_000 + 10);
     expect(await pending, 'both runs timed out').toEqual({ kind: 'failed', failures: ['timeout', 'timeout'] });
     expect(runtime.cancelled.map((call) => call.why), 'each hung run was cancelled as a timeout').toEqual(['timeout', 'timeout']);
+  });
+
+  it('gives up on a runtime whose start and cancel do not end, and cancels the run again when its start goes on', async () => {
+    vi.useFakeTimers();
+    const start = Promise.withResolvers<void>();
+    const runtime = new ScriptedRuntime([{ kind: 'starts', when: start.promise }, { kind: 'report' }]);
+    const cancelled = vi.spyOn(runtime, 'cancel').mockImplementation(() => new Promise(() => undefined));
+    const pending = driverOver(runtime, budget, 1_000).run(template(), 1);
+    await vi.advanceTimersByTimeAsync(60_000 + 1_000 + 10);
+    expect(runtime.started.length, 'the driver waits for the cancel').toBe(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await pending, 'the second run reported').toMatchObject({ kind: 'reported', attempts: 2 });
+    const first = runtime.started[0]!.runId;
+    expect(cancelled.mock.calls, 'the hung run is cancelled').toEqual([[first, 'timeout']]);
+    start.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cancelled.mock.calls, 'a late start leaves no run behind').toEqual([[first, 'timeout'], [first, 'timeout']]);
+  });
+
+  it('gives up on a runtime whose cancel fails', async () => {
+    vi.useFakeTimers();
+    const runtime = new ScriptedRuntime([{ kind: 'hangs' }, { kind: 'report' }]);
+    vi.spyOn(runtime, 'cancel').mockRejectedValue(new Error('stop failed'));
+    const pending = driverOver(runtime, budget, 1_000).run(template(), 1);
+    await vi.advanceTimersByTimeAsync(60_000 + 1_000 + 10);
+    expect(await pending, 'the second run reported').toMatchObject({ kind: 'reported', attempts: 2 });
   });
 
   it('does not retry a run that was cancelled because the changeset was superseded', async () => {

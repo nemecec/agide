@@ -22,7 +22,7 @@ export interface ReviewRunDriverDeps {
   /** The run is about to start (after its reservation) or ended; the manager writes the run rows from these. */
   readonly onRunStart?: (request: ReviewRunRequest) => void;
   readonly onRunEnd?: (request: ReviewRunRequest, ended: Extract<ReviewerEvent, { type: 'ended' }> | { readonly failure: RunFailure; readonly costUsd: number }) => void;
-  /** Extra time after `timeoutMinutes` before the driver gives up on a runtime that reports no end. Default 30 s. */
+  /** Extra time after `timeoutMinutes` before the driver cancels a run that reports no end, and again before it goes on without the end. Default 30 s. */
   readonly graceMs?: number;
 }
 
@@ -84,21 +84,27 @@ export class ReviewRunDriver {
   }
 
   private async runOnce(request: ReviewRunRequest): Promise<Ended> {
-    const { runtime } = this.deps;
+    const { runtime, graceMs = 30_000 } = this.deps;
+    const without = (failure: RunFailure): Ended => ({ type: 'ended', runId: request.runId, sessionId: request.sessionId, costUsd: 0, failure, deniedRequests: 0 });
     const ended = new Promise<Ended>((resolve) => this.waiting.set(request.runId, resolve));
+    let late = false;
+    const cancel = (): Promise<void> => runtime.cancel(request.runId, 'timeout').catch(() => undefined);
     const gaveUp = new Promise<Ended>((resolve) => {
-      const timer = setTimeout(() => {
-        void runtime.cancel(request.runId, 'timeout').finally(() => resolve({ type: 'ended', runId: request.runId, sessionId: request.sessionId, costUsd: 0, failure: 'timeout', deniedRequests: 0 }));
-      }, request.timeoutMinutes * 60_000 + (this.deps.graceMs ?? 30_000));
+      let timer = setTimeout(() => {
+        late = true;
+        const giveUp = (): void => resolve(without('timeout'));
+        timer = setTimeout(giveUp, graceMs);
+        void cancel().then(giveUp);
+      }, request.timeoutMinutes * 60_000 + graceMs);
       void ended.finally(() => clearTimeout(timer));
     });
     this.deps.onRunStart?.(request);
-    try {
-      await runtime.start(request);
-    } catch {
-      // the runtime reports a failed start as an ended event when it can; otherwise the run counts as a failed spawn
-      this.waiting.get(request.runId)?.({ type: 'ended', runId: request.runId, sessionId: request.sessionId, costUsd: 0, failure: 'spawn', deniedRequests: 0 });
-    }
+    // The time limit also ends a run whose start hangs. When the start goes on after that, its run is cancelled.
+    void runtime.start(request).then(
+      () => (late ? cancel() : undefined),
+      // The runtime reports a failed start as an ended event when it can; otherwise the run counts as a failed spawn.
+      () => this.waiting.get(request.runId)?.(without('spawn')),
+    );
     try {
       return await Promise.race([ended, gaveUp]);
     } finally {

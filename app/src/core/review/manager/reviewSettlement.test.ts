@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openStore, type Database } from '../../store/Store';
+import { InMemoryAgentRuntime } from '../../swarm/runtime/InMemoryAgentRuntime';
 import type { TurnResult } from '../../swarm/runtime/types';
 import { localDay } from '../budgetDay';
 import { FakeCheckExecutor, FakeMerger, FakeReviewBudget, FakeRiskRules, FakeSendBackChannel, InMemorySwarmFacts } from '../fakes/fakes';
 import { captureFixture, changesetRecord, policySnapshot } from '../fakes/fixtures';
 import { reviewPolicySchema } from '../policy/schema';
+import { StreamReviewerRuntime } from '../reviewer/StreamReviewerRuntime';
 import { sqliteHarness } from '../store/sqliteHarness';
 import type { ReviewBudget, ReviewerEvent, ReviewerRuntime } from '../types';
 vi.mock('../../swarm/manager/PersistentSwarmManager', () => ({ systemProcesses: { alive: () => false, commandLine: () => undefined, terminate: () => undefined } }));
@@ -132,6 +134,52 @@ describe('a reviewer that the quit ends', () => {
       expect(budget.spentOn(localDay(new Date())), 'the day').toEqual(day);
       expect(storedBudget(db, 10).potSpent('sw1'), 'the pot at the next start').toBeCloseTo(pot);
     } finally {
+      close();
+    }
+  });
+
+  it.each([
+    ['hangs', () => new Promise<void>(() => undefined), false],
+    ['fails', () => Promise.reject(new Error('stop failed')), true],
+  ] as const)('is cancelled also when the cancel of another one %s', async (_what, first, quits) => {
+    const logged = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { store, db, close } = sqliteHarness();
+    try {
+      store.putPolicy(POLICY);
+      const cancelled: string[] = [];
+      const reviewer: ReviewerRuntime = { start: async () => undefined, cancel: (runId) => (cancelled.push(runId) === 1 ? first() : Promise.resolve()), subscribe: () => () => undefined, dispose: async () => undefined };
+      const manager = new PersistentReviewManager({ store, reviewer, budget: storedBudget(db, 10), facts: new InMemorySwarmFacts(), checks: new FakeCheckExecutor(), rules: new FakeRiskRules(), sendBack: new FakeSendBackChannel(), merger: new FakeMerger() });
+      const units = [captureFixture({ seed: 'quit-one', policyHash: POLICY.hash }), captureFixture({ seed: 'quit-two', policyHash: POLICY.hash, agent: 'helper', sessionId: 'session-helper' })];
+      for (const unit of units) await manager.submit(unit);
+      await vi.waitFor(() => expect(units.flatMap((unit) => store.runs(unit.id)).length, 'both reviews run').toBe(2));
+      const shutdown = manager.shutdown();
+      if (quits) await shutdown;
+      await vi.waitFor(() => expect(cancelled.length, 'both are cancelled').toBe(2));
+    } finally {
+      close();
+      logged.mockRestore();
+    }
+  });
+
+  it('is charged its cost also when its checkout is removed after its process has ended', async () => {
+    const { store, db, close } = sqliteHarness();
+    const agents = new InMemoryAgentRuntime();
+    const launch = agents.launch.bind(agents);
+    vi.spyOn(agents, 'launch').mockImplementation((spec) => launch({ ...spec, firstMessage: '/cost 0.3\n/sleep 600000' }));
+    const dispose = () => new Promise<void>((resolve) => setTimeout(resolve, 20));
+    const reviewer = new StreamReviewerRuntime({ runtime: agents, checkouts: { prepare: async () => ({ cwd: '/checkout', inputsDir: '/inputs', dispose }) } });
+    try {
+      store.putPolicy(POLICY);
+      const budget = storedBudget(db, 10);
+      const manager = new PersistentReviewManager({ store, reviewer, budget, facts: new InMemorySwarmFacts(), checks: new FakeCheckExecutor(), rules: new FakeRiskRules(), sendBack: new FakeSendBackChannel(), merger: new FakeMerger() });
+      const unit = captureFixture({ seed: 'quit-checkout', policyHash: POLICY.hash });
+      await manager.submit(unit);
+      await vi.waitFor(() => expect(agents.launches.length, 'the reviewer runs').toBe(1));
+      await manager.shutdown();
+      expect(budget.spentOn(localDay(new Date())), 'the day').toEqual({ reservedUsd: 0, reportedUsd: 0.3 });
+    } finally {
+      await reviewer.dispose();
+      await agents.dispose();
       close();
     }
   });
