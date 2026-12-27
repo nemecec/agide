@@ -501,7 +501,7 @@ describe('SqliteAccessBroker over a database file', () => {
     w.broker.register(owner('note.change').handler);
     const target: AccessTarget = { kind: 'note', id: 'n1', nodeId: leaf.id };
     const first = (await w.broker.request(mcp('s1', folder.id), 'note.change', target, {}, never())) as { requestId: string };
-    w.db.prepare("UPDATE access_requests SET state = 'denied', reason = 'user', decided_at = 't' WHERE item_id = ?").run(first.requestId);
+    w.db.prepare("UPDATE access_requests SET state = 'denied', reason = 'user', decided_at = '2026-12-01T00:00:00.000Z' WHERE item_id = ?").run(first.requestId);
     const second = (await w.broker.request(mcp('s1', folder.id), 'note.change', target, {}, never())) as { requestId: string };
     expect(second.requestId, 'a new item for the new request').not.toBe(first.requestId);
     expect(w.inbox.get(first.requestId)?.resolution, 'the stray item is superseded').toBe('superseded');

@@ -31,3 +31,8 @@ export function anotherInputText(kind: AccessTargetKind, requestId: string): str
   const request = kind === 'mount' ? `access request ${requestId} for this file` : `access request ${requestId}`;
   return `${request} is open with another input; wait for its result with access_request_result`;
 }
+
+/** The text of the refusal of a call for a target whose earlier request is damaged: the user ends that request with its inbox item. */
+export function unreadableRequestText(requestId: string): string {
+  return `access request ${requestId} for this target cannot be read; ask again once the user has dismissed its inbox item`;
+}

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { httpUrl } from './urlSchema';
 import { DETAILS_MAX, ITEM_KINDS, URGENCIES } from './types';
 
-const linkAnchorSchema = z.union([
+export const linkAnchorSchema = z.union([
   z.object({ transcriptPath: z.string().min(1).max(4096), byteOffset: z.number().int().nonnegative() }).strict(),
   z.object({ changesetId: z.string().min(1).max(128), file: z.string().max(4096).optional(), hunk: z.number().int().nonnegative().optional() }).strict(),
   z.object({ url: httpUrl }).strict(),

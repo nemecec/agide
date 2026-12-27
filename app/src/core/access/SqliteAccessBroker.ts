@@ -8,7 +8,7 @@ import type { SessionId } from '../session/types';
 import type { Database } from '../store/index';
 import { AccessGrants } from './AccessGrants';
 import { AccessRequestStore } from './AccessRequestStore';
-import { accessDedupeKey, anotherInputText, joinsRunningDecision, sameStoredInput } from './accessKey';
+import { accessDedupeKey, anotherInputText, joinsRunningDecision, sameStoredInput, unreadableRequestText } from './accessKey';
 import type { AccessSettings } from './settings';
 import {
   ACCESS_EXPIRED_TEXT,
@@ -161,6 +161,8 @@ export class SqliteAccessBroker implements AccessBroker {
   async request<R>(caller: Caller & { kind: 'mcp' }, action: AccessAction, target: AccessTarget, input: Record<string, unknown>, signal: AbortSignal): Promise<R | AccessCallResult> {
     const handler = this.handlers.get(action);
     if (!handler) throw new AccessError('invalid', `no owner handles ${action}`);
+    const damaged = this.store.unreadable(caller.sessionId, action, target.id, accessPathOf(target)).find((id) => this.hasOpenItem(id));
+    if (damaged !== undefined) throw new AccessError('refused', unreadableRequestText(damaged));
     const open = this.fresh(this.store.findOpen(caller.sessionId, action, target.id, accessPathOf(target), (record) => !this.lives.get(record.requestId)?.deciding || joinsRunningDecision(record, input)));
     if (open !== undefined && (target.kind === 'mount' || target.kind === 'session') && !sameStoredInput(open.input, input)) {
       throw new AccessError('refused', anotherInputText(target.kind, open.requestId));
@@ -691,6 +693,11 @@ export class SqliteAccessBroker implements AccessBroker {
     } catch (error) {
       if (!(error instanceof InboxError)) throw error;
     }
+  }
+
+  private hasOpenItem(requestId: string): boolean {
+    const item = this.options.inbox.get(requestId);
+    return item !== undefined && item.state !== 'done';
   }
 
   private tellEnded(record: AccessRequestRecord): void {
