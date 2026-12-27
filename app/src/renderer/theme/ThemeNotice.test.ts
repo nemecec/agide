@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { builtinTheme, DEFAULT_APPEARANCE, resolveTheme, type AppearanceMessage } from '../../core/theme/index';
 import { installFakeApi } from '../testing/fakeApi';
 import { flush, render, type Rendered } from '../testing/render';
-import { ThemeNotice } from './ThemeNotice';
+import { PreviewBar, ThemeNotice } from './ThemeNotice';
 import { installThemeStore } from './themeContext';
 import type { ThemeStore } from './themeStore';
 
@@ -73,4 +73,24 @@ describe('ThemeNotice', () => {
     await flush();
     expect(fake.invoke, 'Keep applies the preview at the current revision').toHaveBeenCalledWith('theme_apply', { previewId: 'p3', expectedRevision: 7 });
   });
+});
+
+it('leaves a handled Escape to the focused control and removes its key listener on unmount', async () => {
+  const theme = builtinTheme('agide-dark')!;
+  const preview = { previewId: 'preview', name: theme.name, expiresAt: 60_000, theme };
+  const fake = installFakeApi({ theme_revert_preview: { reverted: true } });
+  rendered = await render(createElement('div', {
+    onKeyDown: (event) => event.preventDefault(),
+    children: createElement(PreviewBar, { preview, revision: 1 }),
+  }));
+  const button = rendered.container.querySelector('button')!;
+  await act(async () => void button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+  expect(fake.invoke, 'the inner control owns the handled Escape').not.toHaveBeenCalled();
+  await act(async () => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })));
+  expect(fake.invoke).toHaveBeenCalledWith('theme_revert_preview', { previewId: 'preview' });
+  await rendered.unmount();
+  rendered = undefined;
+  fake.invoke.mockClear();
+  await act(async () => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+  expect(fake.invoke).not.toHaveBeenCalled();
 });

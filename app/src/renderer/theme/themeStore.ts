@@ -71,16 +71,25 @@ export function applyTheme(document: Document, snapshot: ThemeSnapshot): void {
 export async function createThemeStore(deps: ThemeStoreDeps): Promise<ThemeStore> {
   const { api, document } = deps;
   const media = document.defaultView?.matchMedia?.(REDUCED_MOTION_QUERY);
-  let current = snapshotOf(await api.get(), media?.matches ?? false);
+  let current = fallbackSnapshot();
+  let received = false;
   const listeners = new Set<() => void>();
   const apply = (snapshot: ThemeSnapshot): void => {
     current = snapshot;
     applyTheme(document, snapshot);
     listeners.forEach((listener) => listener());
   };
-  applyTheme(document, current);
-
-  const stop = api.subscribe((message) => apply(snapshotOf(message, current.reducedMotion)));
+  const stop = api.subscribe((message) => {
+    received = true;
+    apply(snapshotOf(message, current.reducedMotion));
+  });
+  try {
+    const initial = await api.get();
+    apply(snapshotOf(received ? current.message : initial, media?.matches ?? false));
+  } catch (error) {
+    stop();
+    throw error;
+  }
   const onMotion = (): void => apply(snapshotOf(current.message, media?.matches ?? false));
   media?.addEventListener('change', onMotion);
 

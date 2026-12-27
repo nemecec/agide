@@ -69,6 +69,7 @@ class SharedFeed<T> {
   }
 
   private stop(): void {
+    this.ticket += 1;
     this.off?.();
     this.off = undefined;
     if (this.timer) clearInterval(this.timer);

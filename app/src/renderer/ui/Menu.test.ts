@@ -66,6 +66,28 @@ describe('Menu', () => {
     expect(items(), 'the menu closed').toEqual([]);
   });
 
+  it('refuses a disabled entry and allows it after the owner enables it', async () => {
+    vi.useFakeTimers();
+    const run = vi.fn();
+    const menu = (disabled: boolean) => createElement(Menu, {
+      open: true,
+      trigger: createElement('button', { type: 'button' }, 'Actions'),
+      entries: [entry('Apply', { run, disabled })],
+    });
+    try {
+      rendered = await render(menu(true));
+      await act(async () => items()[0]!.click());
+      expect(run).not.toHaveBeenCalled();
+      await rendered.rerender(menu(false));
+      await act(async () => items()[0]!.click());
+      expect(run).toHaveBeenCalledTimes(1);
+    } finally {
+      await rendered?.unmount();
+      rendered = undefined;
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps no icon gutter when no entry has an icon', async () => {
     await mountMenu();
     expect(document.querySelector('.ui-menu-icon'), 'no empty gutter beside the labels').toBeNull();

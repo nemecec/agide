@@ -3,6 +3,9 @@ import { act, createElement, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, type Rendered } from '../testing/render';
 import { Dialog } from './Dialog';
+import { setValue } from '../testing/dom';
+import { Popover } from './Popover';
+import { installFakeApi } from '../testing/fakeApi';
 
 let rendered: Rendered | undefined;
 afterEach(async () => {
@@ -81,5 +84,41 @@ describe('Dialog semantics', () => {
     const dialog = document.querySelector('.ui-dialog');
     expect(dialog?.getAttribute('role'), 'role').toBe('dialog');
     expect(dialog?.getAttribute('aria-modal'), 'the dialog says it is modal').toBe('true');
+  });
+});
+
+describe('dialog input and nested layers', () => {
+  it('keeps typed text on an outside press and lets Escape close only the popover above it', async () => {
+    vi.useFakeTimers();
+    const onOpenChange = vi.fn();
+    installFakeApi({ browser_view_suspend: { stills: [] } });
+    try {
+      rendered = await render(createElement(Dialog, {
+        open: true, onOpenChange, title: 'Edit comment',
+        children: createElement('div', null,
+          createElement('input', { 'aria-label': 'Comment', defaultValue: '' }),
+          createElement(Popover, { trigger: createElement('button', null, 'Details'), title: 'Comment details', children: 'Help' })),
+      }));
+      const input = document.querySelector<HTMLInputElement>('input[aria-label="Comment"]')!;
+      await setValue(input, 'Keep these words');
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      await act(async () => void document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true })));
+      expect(onOpenChange, 'a form stays open on outside presses').not.toHaveBeenCalled();
+      expect(input.value).toBe('Keep these words');
+      const trigger = [...document.querySelectorAll<HTMLButtonElement>('.ui-dialog button')].find((button) => button.textContent === 'Details')!;
+      await act(async () => { trigger.focus(); trigger.click(); });
+      const panel = document.querySelector<HTMLElement>('.ui-popover')!;
+      expect(panel).not.toBeNull();
+      await act(async () => void panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      expect(document.querySelector('.ui-popover')).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+      expect(onOpenChange, 'the dialog below the popover stays open').not.toHaveBeenCalled();
+      expect(input.value).toBe('Keep these words');
+    } finally {
+      await rendered?.unmount();
+      rendered = undefined;
+      vi.useRealTimers();
+    }
   });
 });

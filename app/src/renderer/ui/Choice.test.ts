@@ -42,6 +42,17 @@ describe('Checkbox', () => {
 });
 
 describe('Switch', () => {
+  it('refuses changes while disabled and follows a later enabled state', async () => {
+    const onCheckedChange = vi.fn();
+    const control = (disabled: boolean) => createElement(Switch, { checked: false, disabled, onCheckedChange, label: 'Vibrancy' });
+    rendered = await render(control(true));
+    await click(find('[role="switch"]'));
+    expect(onCheckedChange).not.toHaveBeenCalled();
+    await rendered.rerender(control(false));
+    await click(find('[role="switch"]'));
+    expect(onCheckedChange).toHaveBeenCalledWith(true);
+  });
+
   it('reports the new state on click', async () => {
     const onCheckedChange = vi.fn();
     rendered = await render(createElement(Switch, { checked: false, onCheckedChange, label: 'Vibrancy' }));
@@ -102,6 +113,21 @@ function Segments({ onChange }: { readonly onChange: (value: string) => void }) 
 }
 
 describe('SegmentedControl', () => {
+  it('keeps disabled segments out of the selection until the owner enables them', async () => {
+    const onValueChange = vi.fn();
+    const control = (disabled: boolean) => createElement(SegmentedControl, {
+      value: 'open', 'aria-label': 'Filter', onValueChange,
+      segments: [{ value: 'open', label: 'Open' }, { value: 'done', label: 'Done', disabled }],
+    });
+    rendered = await render(control(true));
+    const done = () => [...rendered!.container.querySelectorAll<HTMLElement>('.ui-segment')].find((item) => item.textContent === 'Done')!;
+    await click(done());
+    expect(onValueChange).not.toHaveBeenCalled();
+    await rendered.rerender(control(false));
+    await click(done());
+    expect(onValueChange).toHaveBeenCalledWith('done');
+  });
+
   it('selects the pressed segment and reports it', async () => {
     const onChange = vi.fn();
     rendered = await render(createElement(Segments, { onChange }));

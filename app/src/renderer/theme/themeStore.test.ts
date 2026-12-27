@@ -92,6 +92,26 @@ describe('theme store', () => {
     expect(token('--agide-motion-base'), 'preference turned off').toBe('160ms');
   });
 
+  it('keeps an appearance event that arrives while the initial read is pending', async () => {
+    fakeMotion(false);
+    const fake = fakeApi(message());
+    let release!: (value: AppearanceMessage) => void;
+    fake.api.get = () => new Promise((resolve) => { release = resolve; });
+    const starting = createThemeStore({ api: fake.api, document });
+    fake.push(message({ dark: true }));
+    release(message({ dark: false }));
+    store = await starting;
+    expect(store.get().resolved.scheme).toBe('dark');
+    expect(document.documentElement.style.colorScheme).toBe('dark');
+  });
+
+  it('releases the appearance subscription when the initial read fails', async () => {
+    const fake = fakeApi(message());
+    fake.api.get = async () => { throw new Error('Appearance unavailable'); };
+    await expect(createThemeStore({ api: fake.api, document })).rejects.toThrow('Appearance unavailable');
+    expect(fake.subscribed()).toBe(false);
+  });
+
   it('stops listening on dispose', async () => {
     const motion = fakeMotion(false);
     const fake = fakeApi(message());

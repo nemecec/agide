@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { historyOf, type HistoryFilter } from '../../core/agents/view';
 import { api } from '../api';
-import { setAgentsView, useAgentsView } from './agents/agentsStore';
+import { isSelected, selectAgent, setAgentsView, useAgentsView } from './agents/agentsStore';
 import { elapsedSeconds, formatCost, formatDuration, formatTokens, outcomeText, totalTokens } from './agents/format';
 import { TranscriptView } from './agents/TranscriptView';
 import { useAgents } from './agents/useAgents';
@@ -126,8 +126,8 @@ export function AgentHistoryPane({ instanceId, config }: PaneProps) {
           </TableHead>
           <TableBody>
             {rows.map((row) => {
-              const chosen = selected?.sessionId === row.sessionId && selected.agentKey === row.agentKey;
-              const open = (): void => setAgentsView({ selected: { sessionId: row.sessionId, agentKey: row.agentKey } });
+              const chosen = isSelected(selected, row);
+              const open = (): void => selectAgent({ sessionId: row.sessionId, agentKey: row.agentKey });
               const status = row.state === 'failed' ? STATUS_ICONS.failed : STATUS_ICONS.done;
               return (
                 <TableRow key={`${row.sessionId}:${row.agentKey}`} data-testid="history-row" data-state={row.state} selected={chosen} tabIndex={0} onClick={open} onKeyDown={(event) => event.key === 'Enter' && open()}>

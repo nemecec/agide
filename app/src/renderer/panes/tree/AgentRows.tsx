@@ -1,6 +1,6 @@
 import { AgentRowView } from '../agents/AgentRowView';
 import { HeatMarker } from '../agents/HeatMarker';
-import { useAgentsView } from '../agents/agentsStore';
+import { isSelected, useAgentsView } from '../agents/agentsStore';
 import { useAgents, useUsageState } from '../agents/useAgents';
 
 /**
@@ -13,7 +13,7 @@ export function AgentRows({ sessionId, level }: { readonly sessionId: string; re
   const usage = useUsageState();
   const { showFinished, selected } = useAgentsView();
   const rows = agents.filter((agent) => agent.sessionId === sessionId && agent.origin === 'session-started' && agent.agentKey !== 'main');
-  const visible = rows.filter((agent) => showFinished || !agent.hidden || (selected?.sessionId === agent.sessionId && selected.agentKey === agent.agentKey));
+  const visible = rows.filter((agent) => showFinished || !agent.hidden || isSelected(selected, agent));
   if (visible.length === 0) return null;
   return (
     <div className="agent-rows" role="group" aria-label="Agents">
@@ -21,7 +21,7 @@ export function AgentRows({ sessionId, level }: { readonly sessionId: string; re
         const heat = usage?.heat[`agent:${agent.sessionId}:${agent.agentKey}`];
         return (
           <div key={agent.agentKey} className="agent-row-wrap" data-hidden={agent.hidden}>
-            <AgentRowView agent={agent} level={level} now={now} selected={selected?.sessionId === agent.sessionId && selected.agentKey === agent.agentKey} />
+            <AgentRowView agent={agent} level={level} now={now} selected={isSelected(selected, agent)} />
             {heat && usage ? <HeatMarker level={heat.level} costUsdPerMinute={heat.costUsdPerMinute} share={heat.share} windowMinutes={usage.windowMinutes} testId="agent-heat" /> : null}
           </div>
         );

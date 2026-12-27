@@ -4,7 +4,7 @@ import { Chip } from '../../ui/Chip';
 import { Icon } from '../../ui/Icon';
 import { IconButton } from '../../ui/IconButton';
 import { ACTION_ICONS, STATUS_ICONS, STATUS_TONES, SURFACE_ICONS, type StatusKind } from '../../ui/icons';
-import { setAgentsView } from './agentsStore';
+import { selectAgent } from './agentsStore';
 import { elapsedSeconds, formatDuration, outcomeText, rowDetail } from './format';
 
 const STATE_STATUS: Record<AgentNodeView['state'], StatusKind> = { running: 'busy', waiting: 'waiting', done: 'done', failed: 'failed' };
@@ -17,11 +17,7 @@ export function AgentRowView({ agent, level, now, selected }: { agent: AgentNode
   const detail = rowDetail(agent);
   const tooltip = ended ? outcomeText(agent) : (detail || agent.state);
   const status = STATE_STATUS[agent.state];
-  const select = (): void => {
-    const next = selected ? undefined : { sessionId: agent.sessionId, agentKey: agent.agentKey };
-    setAgentsView({ selected: next });
-    void api().invoke('agents_hold', { sessionId: agent.sessionId, agentKey: agent.agentKey, held: next !== undefined });
-  };
+  const select = (): void => selectAgent(selected ? undefined : { sessionId: agent.sessionId, agentKey: agent.agentKey });
   return (
     <div
       className="agent-row"
@@ -54,6 +50,8 @@ export function AgentRowView({ agent, level, now, selected }: { agent: AgentNode
           label={`Dismiss ${agent.label}`}
           onClick={(event) => {
             event.stopPropagation();
+            // The tree shows the selected agent in any case, so a dismissed one is not selected.
+            if (selected) selectAgent(undefined);
             void api().invoke('agents_dismiss', { sessionId: agent.sessionId, agentKey: agent.agentKey });
           }}
         />

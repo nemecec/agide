@@ -12,19 +12,24 @@ interface TranscriptAnswer {
 /** A transcript as plain text, read-only. Never a terminal and never `--resume` (0027 section 4). */
 export function TranscriptView({ sessionId, agentKey }: { readonly sessionId: string; readonly agentKey: string }) {
   const [answer, setAnswer] = useState<TranscriptAnswer | undefined>(undefined);
+  const [failure, setFailure] = useState<string | undefined>();
   useEffect(() => {
     let current = true;
     setAnswer(undefined);
+    setFailure(undefined);
     void api()
       .invoke<TranscriptAnswer>('agents_transcript', { sessionId, agentKey })
       .then((result) => {
-        if (current && result.ok) setAnswer(result.value);
+        if (!current) return;
+        if (result.ok) setAnswer(result.value);
+        else setFailure(result.error.message);
       });
     return () => {
       current = false;
     };
   }, [sessionId, agentKey]);
 
+  if (failure !== undefined) return <p className="transcript-status" role="alert">{failure}</p>;
   if (!answer) return <p className="transcript-status">Loading transcript</p>;
   if (!answer.available) {
     return (

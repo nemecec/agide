@@ -16,7 +16,7 @@ export function PreviewBar({ preview, revision }: { readonly preview: PreviewSta
   const keep = (): void => void keepPreview(preview.previewId, revision).catch((error: Error) => setMessage(error.message));
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') revert();
+      if (event.key === 'Escape' && !event.defaultPrevented) revert();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

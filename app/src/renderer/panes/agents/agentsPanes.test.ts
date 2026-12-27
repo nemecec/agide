@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { createElement } from 'react';
+import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AgentNodeView } from '../../../core/agents/view';
 import type { UsageState } from '../../../core/usage/types';
-import { chooseOption } from '../../testing/dom';
+import { chooseOption, click } from '../../testing/dom';
 import { installFakeApi } from '../../testing/fakeApi';
 import { flush, render, type Rendered } from '../../testing/render';
 import { AgentHistoryPane } from '../AgentHistoryPane';
@@ -121,6 +121,32 @@ describe('tree decorations', () => {
     (mounted.container.querySelector('[data-testid=agent-row]') as HTMLElement).click();
     await flush();
     expect(fake.invoke).toHaveBeenCalledWith('agents_hold', { sessionId: 's1', agentKey: 'a1', held: false });
+  });
+
+  it('lets go of the agent that was selected before when another one is selected', async () => {
+    const fake = answers([agent({}), agent({ agentKey: 'a2' })]);
+    mounted = await render(createElement(AgentRows, { sessionId: 's1', level: 1 }));
+    const rows = [...mounted.container.querySelectorAll<HTMLElement>('[data-testid=agent-row]')];
+    await click(rows[0]!);
+    await click(rows[1]!);
+    const held = new Map(fake.invoke.mock.calls.filter(([id]) => id === 'agents_hold').map(([, input]) => [(input as { agentKey: string }).agentKey, (input as { held: boolean }).held]));
+    expect([...held], 'only the selected row is held in the tree').toEqual([
+      ['a1', false],
+      ['a2', true],
+    ]);
+  });
+
+  it('takes a selected agent out of the tree when it is dismissed', async () => {
+    const failed = agent({ state: 'failed', endedAt: iso(-1000) });
+    const fake = answers([failed]);
+    mounted = await render(createElement(AgentRows, { sessionId: 's1', level: 1 }));
+    const row = () => mounted!.container.querySelector<HTMLElement>('[data-testid=agent-row]');
+    await click(row()!);
+    fake.respond('agents_list', { agents: [{ ...failed, hidden: true }], waitingSessions: [], settings: { removeDoneAfterSeconds: 10, removeFailedAfterSeconds: 300, maxConcurrentAppStarted: 4 } });
+    await click(row()!.querySelector<HTMLElement>('.agent-dismiss')!);
+    await act(async () => fake.emit({ type: 'agents.changed' } as never));
+    expect(fake.invoke).toHaveBeenCalledWith('agents_dismiss', { sessionId: 's1', agentKey: 'a1' });
+    expect(row(), 'the dismissed row is gone').toBeNull();
   });
 });
 

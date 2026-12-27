@@ -25,6 +25,13 @@ describe('terminal options from the theme', () => {
     expect(currentTerminalOptions(false).cursorBlink, 'peek does not blink').toBe(false);
   });
 
+  it('keeps the cursor steady under reduced motion even when blinking is requested', () => {
+    const snapshot = { ...themeSnapshot(), reducedMotion: true };
+    expect(terminalThemeOptions(snapshot, true).cursorBlink).toBe(false);
+    expect(terminalThemeOptions({ ...snapshot, reducedMotion: false }, true).cursorBlink).toBe(true);
+    expect(terminalThemeOptions({ ...snapshot, reducedMotion: false }, false).cursorBlink).toBe(false);
+  });
+
   it('follows a theme change and stops after the unsubscribe', async () => {
     let listener: ((m: ReturnType<typeof state>) => void) | undefined;
     store = await createThemeStore({ api: { get: async () => state(false), subscribe: (l) => ((listener = l), () => undefined) }, document });
