@@ -157,6 +157,19 @@ describe('MountRows: updates and states', () => {
     expect(rows().map((row) => row.dataset['path']), 'the new file appears').toEqual(['a.md', 'b.md']);
   });
 
+  it('keeps the newest listing when an earlier one answers late', async () => {
+    await show({ dirs: { '': [entry('a.txt')] } });
+    const answers: ((value: unknown) => void)[] = [];
+    server.fake.respond('mount_list_dir', () => new Promise((resolve) => answers.push(resolve)));
+    await act(async () => {
+      server.fake.emit({ type: 'mount.entries_changed', mountId: 'm1', directories: [''] });
+      server.fake.emit({ type: 'mount.entries_changed', mountId: 'm1', directories: [''] });
+    });
+    await act(async () => answers[1]!({ entries: [entry('b.txt')], truncated: false }));
+    await act(async () => answers[0]!({ ok: false, error: { code: 'failed', message: 'busy' } }));
+    expect(rows().map((row) => row.dataset['path'])).toEqual(['b.txt']);
+  });
+
   it('lists again when the settings change, since hidden names then appear or go', async () => {
     await show({ dirs: { '': [entry('a.md')] } });
     server.dirs[''] = [entry('a.md'), entry('.hidden', { hidden: true })];

@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { flush, renderHook, type HookRender } from '../../testing/render';
-import { installNoteServer } from './noteFake.setup';
+import { installNoteServer, makeNote } from './noteFake.setup';
 import { useNote, type NoteDocument } from './useNote';
 
 const fileIn = (state: 'ok' | 'changed') => ({ path: '/notes/plan.md', sha256: 'sha', size: 4, mtimeMs: 1, state });
@@ -111,4 +111,18 @@ it('does not repeat a save that a file note refuses while its file cannot be tak
   await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
   expect(server.calls('note_save')).toHaveLength(1);
   expect(hook.current().state).toMatchObject({ buffer: 'mine', message: 'File is read-only' });
+});
+
+it('keeps the newest state of the note when an earlier read answers late', async () => {
+  const server = installNoteServer({ text: 'base' });
+  hook = await renderHook(() => useNote('n1'));
+  const answers: ((value: unknown) => void)[] = [];
+  server.fake.respond('note_get', () => new Promise((resolve) => answers.push(resolve)));
+  await act(async () => {
+    server.fake.emit({ type: 'note.meta_changed', noteId: 'n1' });
+    server.fake.emit({ type: 'note.meta_changed', noteId: 'n1' });
+  });
+  await act(async () => answers[1]!(makeNote({ observe: 'off' })));
+  await act(async () => answers[0]!(makeNote({ observe: 'on-demand' })));
+  expect(hook.current().note?.observe).toBe('off');
 });

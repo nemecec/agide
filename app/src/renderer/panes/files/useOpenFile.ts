@@ -17,20 +17,35 @@ export interface OpenFile {
 
 /**
  * One file of a root, open in the pane: it watches the file, reads it, follows the root state of the worktree, and saves with
- * the hash it loaded. The parent keys the component by root and path, so a new file starts from a fresh session.
+ * the hash it loaded. The reads answer in any order, and an answer that a later read or a save overtook changes nothing. The parent
+ * keys the component by root and path, so a new file starts from a fresh session.
  */
 export function useOpenFile(root: FileRootRef, path: string): OpenFile {
   const [session, dispatch] = useReducer(reduceSession, { ...initialSession, status: 'loading' });
   const latest = useRef(session);
   latest.current = session;
   const rootKey = JSON.stringify(root);
+  /** The number of the newest read, and of the newest read or save whose result the session has. */
+  const order = useRef({ asked: 0, taken: 0 });
+
+  /** The file as it is on disk: a read that was overtaken goes again. */
+  const readNewest = useCallback(async (): ReturnType<typeof readFile> => {
+    for (;;) {
+      const mine = ++order.current.asked;
+      const result = await readFile(root, path);
+      if (mine > order.current.taken) {
+        order.current.taken = mine;
+        return result;
+      }
+    }
+  }, [rootKey, path]);
 
   useEffect(() => {
     let cancelled = false;
     let token: string | undefined;
     const off = api().subscribe((event) => {
       if (event.type === 'file.changed' && token !== undefined && event.token === token) {
-        void readFile(root, path).then((result) => {
+        void readNewest().then((result) => {
           if (!cancelled && result.ok) dispatch({ type: 'disk', file: result.value });
         });
       } else if (event.type === 'file.root_state' && sameRoot(event.root, root)) {
@@ -45,7 +60,7 @@ export function useOpenFile(root: FileRootRef, path: string): OpenFile {
         return;
       }
       if (watched.ok) token = watched.value.token;
-      const first = await readFile(root, path);
+      const first = await readNewest();
       if (cancelled) return;
       dispatch(first.ok ? { type: 'loaded', file: first.value } : { type: 'failed', code: first.failure.code, message: first.failure.message, ...(first.failure.reason === undefined ? {} : { reason: first.failure.reason }) });
     })();
@@ -65,14 +80,20 @@ export function useOpenFile(root: FileRootRef, path: string): OpenFile {
     const result = await writeFile(root, path, text, current.base);
     if (!result.ok) dispatch({ type: 'save_failed', message: result.failure.message, ...(result.failure.reason === undefined ? {} : { reason: result.failure.reason }) });
     else if (result.value.status === 'conflict') {
-      const disk = await readFile(root, path);
+      const disk = await readNewest();
       dispatch({ type: 'save_conflict', sha256: result.value.current.sha256, ...(disk.ok ? { disk: disk.value } : {}) });
-    } else dispatch({ type: 'saved', text, sha256: result.value.sha256, blobId: result.value.blobId });
+    } else {
+      order.current.taken = ++order.current.asked;
+      dispatch({ type: 'saved', text, sha256: result.value.sha256, blobId: result.value.blobId });
+    }
   }, [rootKey, path]);
 
   const reload = useCallback(async () => {
-    const result = await readFile(root, path);
-    dispatch(result.ok ? { type: 'loaded', file: result.value } : { type: 'save_failed', message: result.failure.message });
+    const givenUp = latest.current.buffer;
+    const result = await readNewest();
+    if (!result.ok) dispatch({ type: 'save_failed', message: result.failure.message });
+    // The user gave up the text of the moment of the click; text typed since then meets the disk text like any other edit.
+    else dispatch({ type: latest.current.buffer === givenUp ? 'loaded' : 'disk', file: result.value });
   }, [rootKey, path]);
 
   const edit = useCallback((text: string) => dispatch({ type: 'edit', text }), []);

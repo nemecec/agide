@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type KeyboardEvent } from 'react';
+import { useEffect, useState, type KeyboardEvent } from 'react';
 import type { Mount, MountEntry } from '../../../core/mounts/types';
 import { api } from '../../api';
 import { Button } from '../../ui/Button';
@@ -90,26 +90,27 @@ function Directory({ mount, path, depth, onFailure }: { readonly mount: Mount; r
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const [failed, setFailed] = useState<string>();
 
-  const load = useCallback(async (): Promise<void> => {
-    const result = await listDirectory(mount.id, path);
-    if (result.ok) {
-      setListing(result.value);
-      setFailed(undefined);
-    } else setFailed(result.message);
-  }, [mount.id, path]);
-
   useEffect(() => {
     let live = true;
-    const reload = (): void => void (live && load());
-    reload();
+    let ticket = 0;
+    const load = async (): Promise<void> => {
+      const mine = ++ticket;
+      const result = await listDirectory(mount.id, path);
+      if (!live || mine !== ticket) return;
+      if (result.ok) {
+        setListing(result.value);
+        setFailed(undefined);
+      } else setFailed(result.message);
+    };
+    void load();
     const off = api().subscribe((event) => {
-      if ('mountId' in event && event.mountId === mount.id && ((event.type === 'mount.entries_changed' && event.directories.includes(path)) || event.type === 'mount.settings_changed')) reload();
+      if ('mountId' in event && event.mountId === mount.id && ((event.type === 'mount.entries_changed' && event.directories.includes(path)) || event.type === 'mount.settings_changed')) void load();
     });
     return () => {
       live = false;
       off();
     };
-  }, [mount.id, path, load]);
+  }, [mount.id, path]);
 
   if (failed !== undefined)
     return (

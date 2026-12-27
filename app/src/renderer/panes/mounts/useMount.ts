@@ -3,15 +3,18 @@ import type { Mount } from '../../../core/mounts/types';
 import { api } from '../../api';
 import { getMount } from './mountApi';
 
-/** A mount's state, kept current from the mount events (`mount.tier_changed` carries the count, so it reloads too). */
+/** A mount's state, kept current from the mount events (`mount.tier_changed` carries the count, so it reloads too). Only the newest read counts. */
 export function useMount(mountId: string): Mount | undefined {
   const [mount, setMount] = useState<Mount>();
   useEffect(() => {
     let live = true;
-    const load = (): void =>
+    let ticket = 0;
+    const load = (): void => {
+      const mine = ++ticket;
       void getMount(mountId).then((result) => {
-        if (live && result.ok) setMount(result.value);
+        if (live && mine === ticket && result.ok) setMount(result.value);
       });
+    };
     load();
     const off = api().subscribe((event) => {
       if ('mountId' in event && event.mountId === mountId && (event.type === 'mount.settings_changed' || event.type === 'mount.state_changed' || event.type === 'mount.tier_changed')) load();

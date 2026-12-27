@@ -40,8 +40,11 @@ export function useNote(noteId: string): NoteDocument {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const closed = useRef(false);
 
+  const metaTicket = useRef(0);
   const loadMeta = useCallback(async (): Promise<void> => {
+    const mine = ++metaTicket.current;
     const [meta, pending] = await Promise.all([getNote(noteId), listProposals(noteId)]);
+    if (mine !== metaTicket.current) return;
     if (meta.ok) setNote(meta.value);
     if (pending.ok) setProposals(pending.value);
   }, [noteId]);

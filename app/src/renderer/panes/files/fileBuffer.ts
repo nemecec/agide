@@ -55,15 +55,17 @@ export function reduceSession(state: FileSession, action: FileAction): FileSessi
       return state.status === 'ready' ? { ...state, buffer: action.text } : state;
     case 'saving':
       return { ...state, saving: true };
-    case 'saved':
-      if (state.file === undefined) return state;
+    case 'saved': {
+      const { file, message: _message, ...rest } = state;
+      if (file === undefined) return state;
       return {
-        ...state,
+        ...rest,
         saving: false,
         conflict: false,
         base: action.sha256,
-        file: { ...state.file, text: action.text, sha256: action.sha256, blobId: action.blobId, size: new TextEncoder().encode(action.text).byteLength },
+        file: { ...file, text: action.text, sha256: action.sha256, blobId: action.blobId, size: new TextEncoder().encode(action.text).byteLength },
       };
+    }
     case 'save_conflict': {
       if (action.disk !== undefined && action.disk.text === state.buffer) return ready(action.disk);
       return { ...state, saving: false, conflict: true, diskSha256: action.sha256, ...(action.disk === undefined ? {} : { disk: action.disk }) };
