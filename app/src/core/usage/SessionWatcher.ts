@@ -254,12 +254,12 @@ export class SessionWatcher {
     if (now - this.lastSweep < STALE_TEMP_MS) return;
     this.lastSweep = now;
     try {
-      withInboxDirectory(this.options.eventsDir, directory => {
+      withInboxDirectory(this.options.eventsDir, (directory, held) => {
         for (const name of readdirSync(directory)) {
           if (!name.startsWith('tmp-') || name.endsWith('.json') || this.skippedTemporary.has(name)) continue;
           const path = join(directory, name);
           try {
-            if (now - lstatSync(path).mtimeMs > STALE_TEMP_MS) unlinkSync(path);
+            if (now - lstatSync(path).mtimeMs > STALE_TEMP_MS) unlinkSync(join(held.path, name));
           } catch {
             this.skippedTemporary.add(name);
           }

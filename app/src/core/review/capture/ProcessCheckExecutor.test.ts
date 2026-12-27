@@ -1391,3 +1391,11 @@ describe('a check that ends by a signal outside srt', () => {
     expect([result.checkpoint.outcome, result.checkpoint.notRunReason], 'the shell says command not found, which is an environment problem').toEqual(['not_run', expect.stringContaining('a program the check needs was not found')]);
   });
 });
+
+
+it('writes cache read denial removals to the run log', async () => {
+  const directory = tempDir('denied-cache-log');
+  const s = setup({ clones: { create: async () => ({ directory, environment: {}, tools: ['npm'], loopback: false, files: 0, deniedEntries: 7, milliseconds: 0, remove: async () => {} }) } });
+  const result = await s.executor.run(s.request(['sh', '-c', 'true']));
+  expect(readFileSync(join(s.repo.root, 'data', result.checkpoint.outputPath!), 'utf8')).toContain('extraDenyRead removed 7 files or subtrees');
+});

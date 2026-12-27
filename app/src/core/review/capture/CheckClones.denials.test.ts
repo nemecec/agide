@@ -2,7 +2,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, realpathSync, re
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { removeTempDirs, tempDir } from '../../fixtures/tempTrees';
-import { cacheReadRules, CheckClones, CloneError, denialBelow, prune, type CheckClonesOptions } from './CheckClones';
+import { cloneDenialNote, cacheReadRules, CheckClones, CloneError, denialBelow, prune, type CheckClonesOptions } from './CheckClones';
 
 afterEach(removeTempDirs);
 
@@ -164,6 +164,8 @@ describe('the clones of a run under read denials', () => {
     const removed = ['.env', 'a/.env', ...PEM];
     expect(listed(join(run.directory, 'npm', '_cacache')).sort(), 'the clone').toEqual(FILES.filter((file) => !removed.includes(file)).sort());
     expect(run.files, 'the count of the files that remain').toBe(FILES.length - removed.length);
+    expect(run.deniedEntries).toBe(5);
+    expect(cloneDenialNote(run)).toContain('extraDenyRead removed 5');
     expect(listed(r.cache).sort(), 'the cache').toEqual([...FILES].sort());
   });
 
@@ -237,4 +239,16 @@ it.runIf(process.platform === 'linux')('refuses a clone with a match whose name 
   const denial = denialBelow('/home/u/**/*.pem', ['/home/u/.npm']);
   await expect(prune(clone, [denial as Exclude<typeof denial, 'covers'>]), 'the removal').rejects.toBeInstanceOf(CloneError);
   expect(existsSync(name), 'the file that could not be named').toBe(true);
+});
+
+
+it('counts denied subtrees separately from default exclusions', async () => {
+  const root = tree(tempDir('clone-denial-count'), ['private/a', 'private/b', 'keep', '.npmrc']);
+  const denied = denialBelow('/cache/private*', ['/cache']);
+  if (denied === 'covers') throw new Error('Expected a subtree denial');
+  const removed = { deniedEntries: 0 };
+  expect(await prune(root, [denied], undefined, removed)).toBe(1);
+  expect(removed.deniedEntries).toBe(1);
+  expect(cloneDenialNote(removed)).toBe('note: extraDenyRead removed 1 files or subtrees from cache clones\n');
+  expect(cloneDenialNote({ deniedEntries: 0 })).toBe('');
 });

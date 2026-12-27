@@ -520,7 +520,7 @@ export class SetupService {
     if (event.type === 'session.created' || event.type === 'session.status_changed' || event.type === 'session.closed') this.syncPolling();
     if (event.type === 'session.exited') {
       this.syncPolling();
-      if (this.isLoginTerminal(event.session, this.findFolder())) void this.check(['login']).then(() => undefined, (error: unknown) => this.deps.onError?.(error));
+      if (this.isLoginTerminal(event.session, this.folderId ?? this.earlierFolderId)) void this.check(['login']).then(() => undefined, (error: unknown) => this.deps.onError?.(error));
     }
   }
 

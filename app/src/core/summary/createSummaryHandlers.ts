@@ -1,3 +1,4 @@
+import { TranscriptDirectories } from '../session/TranscriptDirectories';
 import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -64,6 +65,7 @@ export function createSummaryHandlers(deps: SummaryHandlerDeps, options: Summary
   let disposed = false;
   const pending = new Set<{ sessionId: string; closed: boolean }>();
   const store = new SummaryStore(deps.db);
+  const directories = new TranscriptDirectories(deps.db);
   const now = options.now ?? (() => new Date());
   const summarizer =
     options.summarizer ??
@@ -99,7 +101,7 @@ export function createSummaryHandlers(deps: SummaryHandlerDeps, options: Summary
       const session = deps.sessions.get(input.sessionId);
       if (session === undefined) throw new CommandError('not_found', 'The session does not exist.');
       if ([...pending].some((run) => run.sessionId === input.sessionId && run.closed)) throw new CommandError('failed', 'The previous summary run is ending. Try again.');
-      const claudeDir = claudeConfigDir(deps);
+      const claudeDir = directories.directory(input.sessionId, () => claudeConfigDir(deps));
       const transcriptPath = claudeDir === undefined ? undefined : (locateTranscript(claudeDir, input.sessionId, session.cwd) ?? (session.forkFrom === undefined ? undefined : locateTranscript(claudeDir, session.forkFrom, session.cwd)));
       if (claudeDir === undefined || transcriptPath === undefined) throw new CommandError('not_found', 'The session has no transcript yet.');
       const run = { sessionId: input.sessionId, closed: false };

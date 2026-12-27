@@ -341,11 +341,11 @@ export function init(
     const writer = sessionWriters.get(sessionId);
     if (!writer) return;
     const previous = writeChains.get(sessionId) ?? Promise.resolve();
-    writeChains.set(sessionId, previous.then(() => writer('digest.json', digestFor(sessionId))).catch((error: unknown) => console.error('digest write failed:', error)));
+    writeChains.set(sessionId, previous.then(() => sessionWriters.get(sessionId) === writer ? writer('digest.json', digestFor(sessionId)) : undefined).catch((error: unknown) => console.error('digest write failed:', error)));
   };
 
   const noteChange = (leafId: string, text: string): void => {
-    for (const sessionId of sessionWriters.keys()) {
+    for (const sessionId of changes.keys()) {
       if (!inFolderOf(sessionId, leafId)) continue;
       const mine = changes.get(sessionId) ?? new Map<string, string[]>();
       changes.set(sessionId, mine);
@@ -456,11 +456,12 @@ export function init(
     deps.sessions.subscribe((event) => {
       tools.recheckCalls();
       if (event.type === 'session.hook' && event.hookEvent === 'UserPromptSubmit') {
-        changes.delete(event.sessionId);
+        changes.set(event.sessionId, new Map());
         writeDigest(event.sessionId);
       } else if (event.type === 'session.exited') {
         // A resume keeps the session id, and its new process starts without the answers given to the old one.
         grants.revokeSession(event.session.id);
+        sessionWriters.delete(event.session.id);
       } else if (event.type === 'session.closed') {
         grants.revokeSession(event.sessionId);
         sessionWriters.delete(event.sessionId);
@@ -482,6 +483,7 @@ export function init(
       } catch {
         headers = undefined;
       }
+      if (!changes.has(context.session.id)) changes.set(context.session.id, new Map());
       sessionWriters.set(context.session.id, (name, content) => context.writeSessionFile(name, content));
       const digestPath = await context.writeSessionFile('digest.json', '');
       writeDigest(context.session.id);

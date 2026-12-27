@@ -1,3 +1,4 @@
+import { TranscriptDirectories } from '../../core/session/TranscriptDirectories';
 import type { ModuleContext, ModuleHandle } from '../context';
 import type { TreeService } from '../../core/tree/types';
 import type { AssistantRegistry, AssistantHandle } from '../../core/assistant';
@@ -21,10 +22,11 @@ export function init(ctx: ModuleContext, deps: ReadersModuleDeps): ModuleHandle<
   };
   const paths = profilePaths(ctx.profile?.root ?? ctx.dataDir, profile.id);
   const launchEnv = (): NodeJS.ProcessEnv => profileLaunchSpec(profile.settings(), paths, process.env).env;
-  const claudeDir = (): string | undefined => {
+  const directories = new TranscriptDirectories(ctx.db);
+  const claudeDir = (sessionId: string): string | undefined => directories.directory(sessionId, () => {
     const { claudeConfig, isolation } = profile.settings();
     return claudeConfigDirOf({ ok: true, claudeConfig, provider: isolation.provider }, { home: process.env['HOME'] || homedir(), profileData: dirname(databaseFile(ctx.db) ?? '') });
-  };
+  });
   const log = (message: unknown): void => console.error('Assistant reader:', message);
   const service = new SqliteReaderService({ db: ctx.db, tree, registry, handle: assistant, sessions, env, emit: event => ctx.events.emit(event), log,
     fetch: createFetchMaterial({ pullRequests: signal => new GhPullRequestReader({ env: launchEnv, exec: ghExec(signal) }), readerText: (leafId, reader, signal) => browser.readerText(leafId, reader, signal), claudeDir, forkOf: id => sessions.get(id)?.forkFrom, log }),

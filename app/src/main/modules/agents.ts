@@ -1,3 +1,4 @@
+import { TranscriptDirectories } from '../../core/session/TranscriptDirectories';
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -103,12 +104,13 @@ export function init(
     },
   });
 
-  /** The Claude directory that each session was launched with; a session that this run of the app did not start has the one that the profile's provider gives. */
-  const launchedWith = new Map<string, string | undefined>();
+  /** The Claude directory of the latest successful launch, retained across restarts. */
+  const launchedWith = new TranscriptDirectories(ctx.db);
   const claudeDirOf = (sessionId: string): string | undefined => {
-    if (launchedWith.has(sessionId)) return launchedWith.get(sessionId);
-    const { claudeConfig, isolation } = profile.settings();
-    return claudeConfigDirOf({ ok: true, claudeConfig, provider: isolation.provider }, { home: homedir(), profileData: ctx.dataDir });
+    return launchedWith.directory(sessionId, () => {
+      const { claudeConfig, isolation } = profile.settings();
+      return claudeConfigDirOf({ ok: true, claudeConfig, provider: isolation.provider }, { home: homedir(), profileData: ctx.dataDir });
+    });
   };
   const transcriptRoots = (sessionId: string): string[] => {
     const claudeDir = claudeDirOf(sessionId);
@@ -186,7 +188,7 @@ export function init(
     }),
     sessions.subscribe((event) => {
       controller.handleSession(event);
-      if (event.type === 'session.closed') launchedWith.delete(event.sessionId);
+      if (event.type === 'session.closed') launchedWith.forget(event.sessionId);
     }),
   ];
 
@@ -222,7 +224,7 @@ export function init(
       if (session.launchPath !== 'stream-json') controller.prepareProcess(session.id, paths, forkOf);
       return {
         settings: { statusLine: { type: 'command', command: statusLineCommand(hookDir) } },
-        onStarted: () => { launchedWith.set(session.id, transcriptConfigDir); },
+        onStarted: () => { launchedWith.record(session.id, transcriptConfigDir); },
       };
     },
   });

@@ -69,7 +69,7 @@ export function buildIsolatingProvider(id: ProviderId, setup: ProviderSetup, sto
       ...(invalid.length === 0 ? {} : { invalidOptions: invalid }),
       ...(options.extraWritePaths === undefined ? {} : { extraWritePaths: options.extraWritePaths }),
       // The settings of every session name its directories and hosts. srt reads its own before the sandbox starts, so no agent needs the directory.
-      extraDenyRead: [...(options.extraDenyRead ?? []), ...spellings(setup.dataDir).map((data) => join(data, 'isolation', 'srt'))],
+      extraDenyRead: [...(options.extraDenyRead ?? []), ...spellings(setup.dataDir).flatMap((data) => ['srt', 'srt-checks'].map(name => join(data, 'isolation', name)))],
       ...(setup.profileDatabase === undefined ? {} : { profileDatabase: setup.profileDatabase }),
       ...(setup.profilesDirectory === undefined ? {} : { profilesDirectory: setup.profilesDirectory }),
       ...(setup.profileDirectory === undefined ? {} : { profileDirectory: setup.profileDirectory }),

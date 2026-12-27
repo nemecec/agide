@@ -98,3 +98,10 @@ it('returns no material for empty page text and a missing session', async () => 
   const r = rig(); r.readerText.mockResolvedValue({ ok: true, text: ' \n ', service: 'web', url: 'https://example.com' });
   for (const source of sources.slice(1)) expect(await r.fetch(source, reader, new AbortController().signal), `empty ${source.kind} has no material`).toEqual({ ok: false, code: 'no_material' });
 });
+
+
+it('selects the transcript directory for the requested session', async () => {
+  const r = rig();
+  await r.fetch({ kind: 'session', sessionId: 'source' }, reader, new AbortController().signal);
+  expect(r.claudeDir).toHaveBeenCalledWith('source');
+});

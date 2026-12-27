@@ -13,6 +13,7 @@ import type { SummaryCall } from './summaryProcess';
 import { migrate, openStore, type Database } from '../store/index';
 import { InMemoryTreeService } from '../tree/InMemoryTreeService';
 import { treeMigrations, TREE_MODULE } from '../tree/treeMigrations';
+import { TranscriptDirectories } from '../session/TranscriptDirectories';
 import { SummaryStore } from './SummaryStore';
 import { SummaryError, type SummaryOutcome } from './ClaudeSessionSummarizer';
 import { createSummaryHandlers } from './createSummaryHandlers';
@@ -390,4 +391,21 @@ it('keeps a pending summary out of a session recreated with the same id', async 
   expect(new SummaryStore(rigged.db).get(SESSION)).toBeNull();
   expect(rigged.events.filter((event) => event.type === 'session.summary_changed')).toEqual([]);
   expect(await call(rigged, 'session_summarize', { sessionId: SESSION })).toMatchObject({ ok: true });
+});
+
+it('summarizes from the recorded launch directory', async () => {
+  const r = (current = rig({ writeTranscript: false }));
+  const launch = mkdtempSync(join(root, 'launch-'));
+  const transcript = join(launch, 'projects', '-work', `${SESSION}.jsonl`);
+  mkdirSync(dirname(transcript), { recursive: true });
+  writeFileSync(transcript, '{}\n');
+  new TranscriptDirectories(r.db).record(SESSION, launch);
+  expect(await call(r, 'session_summarize', { sessionId: SESSION })).toMatchObject({ ok: true });
+  expect(r.summarizeCalls[0]?.transcriptPath).toBe(realpathSync(transcript));
+});
+
+it('does not fall back from a recorded provider without host transcripts', async () => {
+  const r = (current = rig());
+  new TranscriptDirectories(r.db).record(SESSION, undefined);
+  expect(await call(r, 'session_summarize', { sessionId: SESSION })).toMatchObject({ ok: false, error: { code: 'not_found' } });
 });

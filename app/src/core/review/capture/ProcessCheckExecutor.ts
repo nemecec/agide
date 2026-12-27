@@ -10,7 +10,7 @@ import { failuresOf, summaryOf, type Baseline, type CheckReports, type CompareTo
 import type { ChangesetId, CheckRecord } from '../schemas';
 import { ReviewError, type CheckExecutor, type CheckOutcomeSet, type CheckRequest, type TestRunStore } from '../types';
 import { readProjectFacts } from './cacheTools';
-import { CloneError, type CloneService, type RunClones } from './CheckClones';
+import { cloneDenialNote, CloneError, type CloneService, type RunClones } from './CheckClones';
 import { checkEnvironment, droppedNames } from './checkEnv';
 import { environmentNotRunReason, findEnvironmentProblem, findUnconfirmedProblem, type EnvironmentPattern } from './environmentErrors';
 import { GuardedGit, ReviewGitError, type GitExec } from './guardedGit';
@@ -494,6 +494,7 @@ export class ProcessCheckExecutor implements CheckExecutor, BaseRunner {
         try {
           clones = await this.deps.clones.create(runId, { host: { home, env: environment.profileEnv }, project: await readProjectFacts(checkout, steps.map((step) => step.argv)), current: env, signal: state.abort.signal });
           env = { ...env, ...clones.environment };
+          notes.push(cloneDenialNote(clones));
           notes.push(`note: cache clones for ${clones.tools.length === 0 ? 'no tool' : clones.tools.join(', ')} made in ${clones.milliseconds} ms\n`);
         } catch (error) {
           cloneFailure = error instanceof CloneError ? error.message : 'the cache clone failed';

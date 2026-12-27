@@ -10,7 +10,7 @@ const directories = new Map<string, HeldDirectory>();
 const openInbox = (dir: string, create = false): HeldDirectory => openDirectory(resolve(dir), create, dirname(dirname(resolve(dir))));
 
 /** Runs through the directory that a running session holds; the inbox of an ended one is opened for the call. */
-export function withInboxDirectory<T>(dir: string, read: (path: string) => T): T | undefined {
+export function withInboxDirectory<T>(dir: string, read: (path: string, directory: HeldDirectory) => T): T | undefined {
   const held = directories.get(hostPath(dir));
   if (held) return through(held, read);
   let directory;
@@ -18,9 +18,9 @@ export function withInboxDirectory<T>(dir: string, read: (path: string) => T): T
   try { return through(directory, read); } finally { closeSync(directory.fd); }
 }
 
-function through<T>(directory: HeldDirectory, read: (path: string) => T): T {
+function through<T>(directory: HeldDirectory, read: (path: string, directory: HeldDirectory) => T): T {
   const path = directory.path;
-  const result = read(path);
+  const result = read(path, directory);
   if (directory.path !== path) throw new Error('Directory unavailable.');
   return result;
 }
@@ -50,7 +50,9 @@ export class HookInbox {
         .sort((a, b) => a.mtime === b.mtime ? a.name.localeCompare(b.name) : a.mtime < b.mtime ? -1 : 1);
     } catch { return; }
     for (const { name } of files) {
-      const read = readRegularAt(this.directory, name, 16 * 1024 * 1024);
+      let read;
+      try { read = through(this.directory, path => readRegularAt(path, name, 16 * 1024 * 1024)); }
+      catch { return; }
       this.remove(name);
       if (read) this.deliver(read.bytes.toString('utf8'));
       // A record can end the session: its last drain has read the rest and closed the directory.

@@ -1111,3 +1111,20 @@ it('keeps the selection made while setup checks run', async () => {
   expect(focused, 'setup leaves the user selection in place').toEqual([]);
   service.dispose();
 });
+
+it('checks login at exit after the unrecorded setup folder loses its step leaves', async () => {
+  const rig = new SetupRig();
+  const first = await rig.start();
+  first.dispose();
+  const { folderId: _folder, ...state } = rig.state.read();
+  rig.state.read = () => state;
+  const service = await rig.start();
+  const login = await service.loginStart();
+  for (const step of service.status().steps) if (step.leafId) rig.tree.remove(step.leafId);
+  const before = rig.checksRun.length;
+  rig.login = { ok: true };
+  await rig.sessions.stop(login.sessionId);
+  await flush();
+  expect(rig.checksRun.length).toBeGreaterThan(before);
+  expect(stateOf(service, 'login')).toBe('done');
+});

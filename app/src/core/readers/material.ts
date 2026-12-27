@@ -12,7 +12,7 @@ import type { FetchMaterial, ReaderMaterial } from './types';
 export function createFetchMaterial(deps: {
   readonly pullRequests: (signal: AbortSignal) => Pick<PullRequestReader, 'read'>;
   readonly readerText: BrowserService['readerText'];
-  readonly claudeDir: () => string | undefined;
+  readonly claudeDir: (sessionId: SessionId) => string | undefined;
   readonly forkOf: (sessionId: SessionId) => SessionId | undefined;
   readonly log: (message: string) => void;
 }): FetchMaterial {
@@ -35,7 +35,7 @@ export function createFetchMaterial(deps: {
           const ref = object && (object.kind === 'pull_request' || (object.service === 'jira' && object.kind === 'issue')) && launchSourceOf({ source: object.id, ...(site === undefined ? {} : { site }) }) !== undefined ? object.id : undefined;
           material = { text: page.text, truncated: false, ...(ref === undefined ? {} : { readRef: ref }), page: { service: page.service, ...(ref === undefined || site === undefined ? {} : { site }) } };
         } else {
-          const dir = deps.claudeDir();
+          const dir = deps.claudeDir(source.sessionId);
           if (dir === undefined) return { ok: false, code: 'no_material' };
           let path = locateTranscript(dir, source.sessionId);
           if (path === undefined) {

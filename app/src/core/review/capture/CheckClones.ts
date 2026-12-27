@@ -317,6 +317,8 @@ export interface RunClones {
   readonly loopback: boolean;
   /** Regular files in the clones. */
   readonly files: number;
+  /** Files or subtrees removed by read denials. Default exclusions are not counted. */
+  readonly deniedEntries?: number;
   readonly milliseconds: number;
   /** Removes the directory; safe to call twice. */
   remove(): Promise<void>;
@@ -369,14 +371,15 @@ export class CheckClones implements CloneService {
       const host: HostPaths = { ...request.host, platform: this.platform };
       const selected = selectTools(this.tools, request.project);
       let files = 0;
+      const removed = { deniedEntries: 0 };
       const environment: Record<string, string> = {};
       for (const tool of selected) {
         const toolDirectory = join(directory, tool.id);
         await mkdir(toolDirectory, { mode: 0o700 });
-        for (const part of tool.parts(host, request.project)) files += await this.clonePart(tool, toolDirectory, part, signal, request.host.home);
+        for (const part of tool.parts(host, request.project)) files += await this.clonePart(tool, toolDirectory, part, signal, request.host.home, removed);
         Object.assign(environment, tool.environment(toolDirectory, { ...request.current, ...environment }));
       }
-      return { directory, environment, tools: selected.map((tool) => tool.id), loopback: needsLoopback(selected, request.project), files, milliseconds: Date.now() - started, remove };
+      return { directory, environment, tools: selected.map((tool) => tool.id), loopback: needsLoopback(selected, request.project), files, deniedEntries: removed.deniedEntries, milliseconds: Date.now() - started, remove };
     } catch (error) {
       await remove();
       if (error instanceof CloneError) throw error;
@@ -389,7 +392,7 @@ export class CheckClones implements CloneService {
   }
 
   /** Clones one subtree and returns its file count; a subtree that does not exist is skipped, since the tool then starts with an empty cache. */
-  private async clonePart(tool: CacheTool, toolDirectory: string, part: CachePart, signal: AbortSignal, home: string): Promise<number> {
+  private async clonePart(tool: CacheTool, toolDirectory: string, part: CachePart, signal: AbortSignal, home: string, removed: { deniedEntries: number }): Promise<number> {
     signal.throwIfAborted();
     const policy = this.options.readPolicy?.();
     if (policy === undefined) throw new CloneError(`the ${tool.id} cache is unavailable: its read policy is missing`);
@@ -423,7 +426,7 @@ export class CheckClones implements CloneService {
         if (error instanceof CloneError && error.detail !== undefined) throw new CloneError(`cp -c could not clone the ${tool.id} cache`, error.detail);
         throw error;
       }
-      return await prune(destination, rules.below, this.removeTree);
+      return await prune(destination, rules.below, this.removeTree, removed);
     } finally {
       closeSync(directory.fd);
     }
@@ -465,16 +468,18 @@ const EXCLUDED = { files: new Set(EXCLUDED_FILES.map(caseless)), directories: ne
  * special files, the excluded names in any letter case, and every file and directory that one of `denied` matches.
  * Returns the regular files that remain. Rejects when something cannot be removed.
  */
-export async function prune(directory: string, denied: readonly DenialReach[] = [], remove = removeTree): Promise<number> {
+export async function prune(directory: string, denied: readonly DenialReach[] = [], remove = removeTree, removed = { deniedEntries: 0 }): Promise<number> {
   let files = 0;
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);
     const name = caseless(entry.name);
     const below = denied.map((reach) => advance(reach, name)).filter((reach) => reach.at.length > 0);
-    if (below.some(isDenied)) await removeEntry(path, remove);
-    else if (entry.isDirectory()) {
+    if (below.some(isDenied)) {
+      await removeEntry(path, remove);
+      removed.deniedEntries++;
+    } else if (entry.isDirectory()) {
       if (EXCLUDED.directories.has(name)) await removeEntry(path, remove);
-      else files += await prune(path, below, remove);
+      else files += await prune(path, below, remove, removed);
     } else if (entry.isFile() && !EXCLUDED.files.has(name)) files++;
     else await removeEntry(path, remove);
   }
@@ -501,4 +506,8 @@ export async function removeTree(path: string): Promise<void> {
     await new Promise<void>((resolve) => systemExecFile('chmod', ['-R', 'u+rwX', '--', path], {}, () => resolve()));
     await rm(path, { recursive: true, force: true });
   }
+}
+
+export function cloneDenialNote(clones: Pick<RunClones, 'deniedEntries'>): string {
+  return clones.deniedEntries ? `note: extraDenyRead removed ${clones.deniedEntries} files or subtrees from cache clones\n` : '';
 }

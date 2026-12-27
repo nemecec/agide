@@ -66,3 +66,14 @@ it('rejects a directory supplied as the Claude executable', async () => {
   vi.stubEnv('AGIDE_CLAUDE_BIN', join(dir, 'bin'));
   expect(await providers().get('srt').check()).toMatchObject({ ok: false, reason: 'The Claude CLI is not executable at the configured path' });
 });
+
+
+it('denies session and check settings while the check launcher can read its settings', async () => {
+  const provider = providers().get('srt');
+  const environment = await provider.prepare(spec);
+  const denied = await denials(environment, 'session');
+  for (const name of ['srt', 'srt-checks']) expect(denied).toContain(join(dir, 'isolation', name));
+  const command = await environment.toolCommand({ key: 'check', cwd: join(dir, 'work'), argv: ['true'], env: {}, network: 'none', writeDirs: [] });
+  const settings = JSON.parse(readFileSync(command.args[1]!, 'utf8'));
+  for (const name of ['srt', 'srt-checks']) expect(settings.filesystem.denyRead).toContain(join(dir, 'isolation', name));
+});

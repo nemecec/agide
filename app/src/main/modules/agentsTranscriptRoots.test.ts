@@ -129,3 +129,17 @@ it('reads nothing of another Claude directory', async () => {
   expect(await r.view('a1'), 'the view of a file in the directory of the user').toMatchObject({ available: false });
   expect(existsSync(dirname(r.copy('a1'))), 'no copy is made').toBe(false);
 });
+
+
+it('repairs and views the launch directory after a restart with another provider', async () => {
+  const r = rig('container');
+  const { transcript, agent } = r.filesBelow(r.containerDir);
+  await r.launched(r.containerDir);
+  r.hook('SubagentStart', transcript, { agent_id: 'a1', agent_transcript_path: agent('a1') });
+  writeFileSync(agent('a1'), interrupted);
+  writeFileSync(agent('a1').replace('.jsonl', '.meta.json'), '{"finished":true}');
+  r.settings.provider = 'local';
+  await r.restart();
+  expect(r.outcome('a1')).toBe('done/completed');
+  expect(await r.view('a1')).toMatchObject({ available: true, entries: [{ text: '[Request interrupted by user]' }] });
+});

@@ -166,7 +166,8 @@ export async function init(
       return {
         ...profileLaunchSpec(settings, paths, process.env),
         provider: providers.get(isolation.provider),
-        transcriptConfigDir: claudeConfigDirOf(location, { home: homedir(), profileData: providerSetup.dataDir }),
+        // The home folder that the CLI gets from its environment.
+        transcriptConfigDir: claudeConfigDirOf(location, { home: process.env['HOME'] || homedir(), profileData: providerSetup.dataDir }),
         hookSettings: resolveHookSettings(settings.hooks),
         cliCrossSession: resolveCoordSettings(settings.coord).cliCrossSession,
       };
