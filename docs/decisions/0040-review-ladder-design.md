@@ -982,8 +982,8 @@ report_outcome: z.object({
 | `review_comment` | `{ changesetId, file, side, line, body }` and `{ commentId, delete: true }` | hunk view | exempt: "line comments are the user's words to the agent" | user; the anchor is validated like a finding |
 | `review_escalate` | `{ changesetId, toRung, reason? }` | view and card | exempt: "agents use review_request_escalation" | user; `toRung` above the current rung |
 | `review_request_escalation` | `{ changesetId, toRung: 'B'..'E', reason: 1..1000 }` | none | yes (`worker` set and the default set) | the working agent of the changeset, or the swarm's caller session; above the current rung, else `refused`; one open request per changeset and rung; the reason is agent text |
-| `review_demote` | `{ changesetId, toRung, reason: 10..1000, confirmToken? }` | view | exempt | user; below `floor` the first call returns `{ confirmToken, expiresAt }` (valid 2 minutes, bound to changeset, rung and hash) and only a second call with the token commits; the Dialog asks the second time with the floor's reasons listed |
-| `review_seen` | `{ changesetId, level: 'summary' \| 'file' \| 'hunk', file?, hunk?, how: 'dwell' \| 'marked' }` | views | exempt: "seen marks record what the user looked at" | user |
+| `review_demote` | `{ changesetId, toRung, reason: 10..1000, expectedRung?, confirmToken? }` | view | exempt | user; refused when the rung is not `expectedRung`, the one that the view shows; below `floor` the first call returns `{ confirmToken, expiresAt }` (valid 2 minutes, bound to changeset, rung and hash) and only a second call with the token commits; the Dialog asks the second time with the floor's reasons listed |
+| `review_seen` | `{ changesetId, level: 'summary' \| 'file' \| 'hunk', file?, hunk?, summaryHash?, how: 'dwell' \| 'marked' }` | views | exempt: "seen marks record what the user looked at" | user; a summary mark is refused when the summary is not the one of `summaryHash`, the one that the view shows |
 | `swarm_merge` | section 15 | swarm pane | yes | section 15 |
 
 Errors use the existing `CommandErrorCode` values. The parity check holds: every UI-bound command is a tool or has its exemption.

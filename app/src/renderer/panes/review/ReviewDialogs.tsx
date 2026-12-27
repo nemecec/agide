@@ -279,7 +279,7 @@ export function DemoteDialog({ detail, onClose, onDone }: DialogProps) {
   const { busy, error, submit } = useSubmit(() => undefined);
   const hardBlockers = sortReasons(detail.reasons).filter((reason) => reason.hard && rungIndex(reason.minRung) > rungIndex(to));
   const run = async (): Promise<void> => {
-    const result = await submit(() => demote(detail.changeset.id, to, reason.trim(), token));
+    const result = await submit(() => demote(basisOf(detail.changeset), to, reason.trim(), token));
     if (!result.ok) return;
     if (result.value.committed) {
       onDone();

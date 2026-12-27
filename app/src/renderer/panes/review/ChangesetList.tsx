@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { BaseStatusResult } from '../../../core/review/base/types';
 import type { ChangesetSummary } from '../../../core/review/types';
+import { Banner } from '../../ui/Banner';
 import { Button } from '../../ui/Button';
 import { Chip } from '../../ui/Chip';
 import { Disclosure } from '../../ui/Disclosure';
@@ -25,15 +26,16 @@ export interface ChangesetListProps {
  * every review event.
  */
 export function ChangesetList({ swarmId, onOpen }: ChangesetListProps) {
-  const query = useReviewQuery(swarmId, () => listChangesets(swarmId));
+  const query = useReviewQuery(swarmId, () => listChangesets(swarmId), { keep: true });
   const base = useReviewQuery(`base-status/${swarmId}`, () => run<BaseStatusResult>('review_base_status', { swarmId }));
   const pairs = base.status === 'ready' ? base.value?.pairs : undefined;
   const [merging, setMerging] = useState(false);
   if (query.status === 'loading') return <EmptyState icon={PANE_ICONS.review.icon} title="Loading the changesets…" data-testid="review-list-loading" />;
-  if (query.status === 'error') {
+  const failure = query.status === 'error' ? query.message : query.failure;
+  if (query.status === 'error' || (failure !== undefined && query.value.length === 0)) {
     return (
       <div className="review-section review-pad" data-testid="review-list-error">
-        <Notice tone="danger">{query.message}</Notice>
+        <Notice tone="danger">{failure}</Notice>
         <div className="review-row">
           <Button variant="primary" onClick={query.reload}>
             Try again
@@ -58,6 +60,18 @@ export function ChangesetList({ swarmId, onOpen }: ChangesetListProps) {
   const waiting = acceptedWaitingForMerge(items);
   return (
     <div className="review-pad review-stack" data-testid="review-list" data-swarm={swarmId}>
+      {failure !== undefined && (
+        <Banner
+          tone="warning"
+          message={`This list may be out of date, because it could not be read again: ${failure}`}
+          actions={
+            <Button size="sm" data-testid="review-read-again" onClick={() => void query.reload()}>
+              Try again
+            </Button>
+          }
+          data-testid="review-stale"
+        />
+      )}
       <div className="review-row">
         <p className="review-muted" data-testid="review-list-summary">
           {countText(latest.length, 'agent', 'agents')} with work to review. {waiting === 0 ? 'Nothing accepted is waiting to be merged.' : `${countText(waiting, 'accepted changeset', 'accepted changesets')} waiting to be merged.`}

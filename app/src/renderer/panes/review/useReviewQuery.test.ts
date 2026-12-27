@@ -42,6 +42,29 @@ describe('review query ownership', () => {
     expect(hook.current()).toMatchObject({ status: 'ready', value: 'second' });
   });
 
+  it('replaces the value with the error of a failed reload, and with `keep` puts the error beside the value until a reload succeeds', async () => {
+    installFakeApi();
+    let answer: Outcome<string> = { ok: true, value: 'first' };
+    const failed = { ok: false, failure: { code: 'failed', message: 'the database is busy' } } as const;
+    const reload = async (next: Outcome<string>): Promise<void> => {
+      answer = next;
+      await act(async () => hook!.current().reload());
+    };
+    hook = await renderHook(() => useReviewQuery('changeset', async () => answer));
+    await reload(failed);
+    expect(hook.current()).toMatchObject({ status: 'error', message: 'the database is busy' });
+    await hook.unmount();
+    answer = failed;
+    hook = await renderHook(() => useReviewQuery('changeset', async () => answer, { keep: true }));
+    expect(hook.current(), 'nothing to keep').toMatchObject({ status: 'error' });
+    await reload({ ok: true, value: 'first' });
+    await reload(failed);
+    expect(hook.current()).toMatchObject({ status: 'ready', value: 'first', failure: 'the database is busy' });
+    await reload({ ok: true, value: 'second' });
+    expect(hook.current()).toMatchObject({ status: 'ready', value: 'second' });
+    expect(hook.current()).not.toHaveProperty('failure');
+  });
+
   it('cancels a queued refresh and subscription when the view closes', async () => {
     const fake = installFakeApi();
     const fetch = vi.fn(async (): Promise<Outcome<string>> => ({ ok: true, value: 'loaded' }));

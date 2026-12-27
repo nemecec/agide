@@ -840,6 +840,7 @@ export class InMemoryReviewManager implements ReviewManager {
     this.requireUser(caller);
     const changeset = this.require(input.changesetId);
     if (!USER_DECIDES.includes(changeset.state)) throw new ReviewError('refused', `a ${changeset.state} changeset is not demoted`);
+    if (input.expectedRung !== undefined && input.expectedRung !== changeset.rung) throw new ReviewError('refused', STALE);
     if (rungIndex(input.toRung) >= rungIndex(changeset.rung)) throw new ReviewError('refused', 'a demotion lowers the rung');
     const belowFloor = rungIndex(input.toRung) < rungIndex(changeset.floor);
     if (belowFloor) {
@@ -864,8 +865,10 @@ export class InMemoryReviewManager implements ReviewManager {
     const { store } = this.deps;
     const changeset = this.require(input.changesetId);
     let subjectHash: string;
-    if (input.level === 'summary') subjectHash = this.summaryHashOf(changeset);
-    else if (input.level === 'file') {
+    if (input.level === 'summary') {
+      subjectHash = this.summaryHashOf(changeset);
+      if (input.summaryHash !== undefined && input.summaryHash !== subjectHash) throw new ReviewError('refused', STALE);
+    } else if (input.level === 'file') {
       const file = store.files(changeset.id).find((candidate) => candidate.idx === input.file);
       if (file === undefined) throw new ReviewError('not_found', `no file ${input.file}`);
       if (store.hunks(changeset.id, file.idx).length > 0) throw new ReviewError('invalid_input', 'a file with hunks is seen through its hunks');

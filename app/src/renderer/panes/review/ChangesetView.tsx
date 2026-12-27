@@ -16,13 +16,13 @@ import { CheckBlock, ClaimBlock, DraftsPanel, ReasonsTable, ReportBlock } from '
 import { DiffFileView } from './DiffFileView';
 import { DiffToolbar } from './DiffToolbar';
 import { FileList, visibleFiles } from './FileList';
-import { createThread, getChangeset, getEditorSettings, getUserEdits, listChangesets, markSeen, run, threadAction } from './reviewApi';
+import { createThread, failureOf, getChangeset, getEditorSettings, getUserEdits, listChangesets, markSeen, markSummarySeen, run, threadAction } from './reviewApi';
 import { CHECK_CHIPS, RUNG_LABELS, RUNG_TONES, STATE_CHIPS, VERDICT_WORDS, changesetLevelThreads, countText, filePath, fileSeen, isFlagged, lineCountsText, splitDraftThreads, threadsOfFile, unseenTotal } from './reviewModel';
 import { plainText } from './plainText';
 import { neverSent } from './threadModel';
 import type { ActionResult, ThreadAction } from './ThreadZone';
 import { useDwell } from './useDwell';
-import { useReviewQuery } from './useReviewQuery';
+import { useReviewQuery, type Query } from './useReviewQuery';
 import { fileStepFrom, nextUnseenStep, stepFrom, walkProgress, walkSteps, walkText, type NavigateAction, type Step } from './walkModel';
 
 export interface ChangesetViewProps {
@@ -39,7 +39,7 @@ export interface ChangesetViewProps {
  * the dwell time in view, or by "Mark read"; the mark binds to the content, rung and reasons, so a change lets it lapse and starts the dwell time again.
  */
 export function ChangesetView({ changesetId, onBack, onOpenChangeset, dwellMs }: ChangesetViewProps) {
-  const query = useReviewQuery(changesetId, () => getChangeset(changesetId));
+  const query = useReviewQuery(changesetId, () => getChangeset(changesetId), { keep: true });
   if (query.status === 'loading') return <EmptyState icon={PANE_ICONS.review.icon} title="Loading the changeset…" data-testid="review-changeset-loading" />;
   if (query.status === 'error') {
     return (
@@ -54,11 +54,13 @@ export function ChangesetView({ changesetId, onBack, onOpenChangeset, dwellMs }:
       </div>
     );
   }
-  return <Body detail={query.value} reload={query.reload} onBack={onBack} onOpenChangeset={onOpenChangeset} dwellMs={dwellMs} />;
+  return <Body detail={query.value} unread={query.failure} reload={query.reload} onBack={onBack} onOpenChangeset={onOpenChangeset} dwellMs={dwellMs} />;
 }
 
 interface BodyProps {
   readonly detail: ChangesetDetail;
+  /** Why the last reload of the changeset failed; `detail` is what was read before it. */
+  readonly unread: string | undefined;
   readonly reload: () => Promise<void>;
   readonly onBack: (() => void) | undefined;
   readonly onOpenChangeset: (changesetId: string) => void;
@@ -107,7 +109,10 @@ function useUserEdits(swarmId: string, agent: string, stamp: string): { readonly
   return { edits, readEdits };
 }
 
-function Body({ detail, reload, onBack, onOpenChangeset, dwellMs }: BodyProps) {
+/** Why the last read of a part of the view failed, or undefined when it is up to date. */
+const failureOfQuery = (query: Query<unknown>): string | undefined => (query.status === 'error' ? query.message : query.status === 'ready' ? query.failure : undefined);
+
+function Body({ detail, unread, reload, onBack, onOpenChangeset, dwellMs }: BodyProps) {
   const { changeset } = detail;
   const live = useRef(true);
   useEffect(() => {
@@ -131,20 +136,22 @@ function Body({ detail, reload, onBack, onOpenChangeset, dwellMs }: BodyProps) {
 
   useEffect(() => setWalk(changeset.rung === 'E'), [changeset.rung]);
 
-  const allHunks = useReviewQuery(`${changeset.id}/hunks`, () => run<ChangesetDetail>('review_get', { changesetId: changeset.id, hunks: true }));
+  const allHunks = useReviewQuery(`${changeset.id}/hunks`, () => run<ChangesetDetail>('review_get', { changesetId: changeset.id, hunks: true }), { keep: true });
   const hunks = useMemo(() => (allHunks.status === 'ready' ? (allHunks.value.hunks ?? []) : []), [allHunks]);
   const previousId = changeset.supersedes;
-  const previousDetail = useReviewQuery(sincePrevious && previousId !== null ? previousId : null, () => getChangeset(previousId ?? ''));
+  const previousDetail = useReviewQuery(sincePrevious && previousId !== null ? previousId : null, () => getChangeset(previousId ?? ''), { keep: true });
+  const stale = unread ?? failureOfQuery(allHunks) ?? (sincePrevious ? failureOfQuery(previousDetail) : undefined);
   const { edits, readEdits } = useUserEdits(changeset.swarmId, changeset.agent, changeset.updatedAt);
 
   const reloadAll = useCallback(async (): Promise<void> => {
     await Promise.all([reload(), allHunks.reload()]);
   }, [reload, allHunks]);
+  const readAgain = (): void => void Promise.all([reloadAll(), ...(sincePrevious ? [previousDetail.reload()] : [])]);
 
   const markSummary = async (how: 'dwell' | 'marked'): Promise<void> => {
-    const result = await markSeen(changeset.id, 'summary', how);
-    if (result.ok) void reload();
-    else if (how === 'marked') setFailure(result.failure.message);
+    const result = await markSummarySeen(changeset.id, detail.seen.summaryHash, how);
+    if (how === 'marked') setFailure(failureOf(result));
+    void reload();
   };
   useDwell(summary, { enabled: interactive && !detail.seen.summary, ratio: 0.5, content: detail.seen.summaryHash, ...(dwellMs === undefined ? {} : { ms: dwellMs }), onSeen: () => void markSummary('dwell') });
 
@@ -276,6 +283,18 @@ function Body({ detail, reload, onBack, onOpenChangeset, dwellMs }: BodyProps) {
       {unmerged.length > 0 && (
         <Banner tone="info" icon={ACTION_ICONS.rename.icon} message={<UnmergedMessage paths={unmerged} />} data-testid="review-user-edits" />
       )}
+      {stale !== undefined && (
+        <Banner
+          tone="warning"
+          message={`This view may be out of date, because a part of the changeset could not be read: ${stale}`}
+          actions={
+            <Button size="sm" data-testid="review-read-again" onClick={readAgain}>
+              Try again
+            </Button>
+          }
+          data-testid="review-stale"
+        />
+      )}
       {failure !== undefined && (
         <Notice tone="danger" data-testid="review-error">
           {failure}
@@ -322,7 +341,7 @@ function Body({ detail, reload, onBack, onOpenChangeset, dwellMs }: BodyProps) {
                 collapse={collapse}
                 walkAvailable={changeset.rung === 'E'}
                 walk={walk}
-                sincePrevious={sinceReady}
+                sincePrevious={sincePrevious && previousDetail.status !== 'loading'}
                 hasPrevious={previousId !== null}
                 canMarkFile={interactive && file !== undefined && !fileSeen(detail, file.idx).seen && hunks.every((hunk) => hunk.fileIdx !== file.idx)}
                 canOpenInWorktree={file !== undefined}

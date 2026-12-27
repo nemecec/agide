@@ -356,8 +356,8 @@ describe('ChangesetView decisions', () => {
     expect(text('review-demote-floor'), 'the second step says so').toContain('Press the button again');
     await click(confirm);
     expect(server.calls('review_demote'), 'the second call carries the token').toEqual([
-      { changesetId: CHANGESET, toRung: 'C', reason: 'The migration is reviewed elsewhere' },
-      { changesetId: CHANGESET, toRung: 'C', reason: 'The migration is reviewed elsewhere', confirmToken: 'tok' },
+      { changesetId: CHANGESET, expectedRung: 'D', toRung: 'C', reason: 'The migration is reviewed elsewhere' },
+      { changesetId: CHANGESET, expectedRung: 'D', toRung: 'C', reason: 'The migration is reviewed elsewhere', confirmToken: 'tok' },
     ]);
     expect(byId('review-demote-dialog'), 'closed after the commit').toBeNull();
   });
@@ -374,8 +374,21 @@ describe('ChangesetView seen marks and drafts', () => {
   it('marks the summary read by hand and shows the mark', async () => {
     await mount();
     await click(byId('review-mark-summary')!);
-    expect(server.calls('review_seen'), 'summary level, marked by hand').toEqual([{ changesetId: CHANGESET, level: 'summary', how: 'marked' }]);
+    expect(server.calls('review_seen'), 'summary level, marked by hand').toEqual([{ changesetId: CHANGESET, level: 'summary', how: 'marked', summaryHash: hex(7) }]);
     expect(byId('review-summary-seen'), 'the read chip shows after the reload').not.toBeNull();
+  });
+
+  it('says that a summary changed when its mark is refused, shows the new one and marks that', async () => {
+    let stale = true;
+    await mount({}, { review_seen: () => (stale ? { ok: false, error: { code: 'refused', message: 'the changeset changed since you looked' } } : {}) });
+    server.detail = { ...server.detail, changeset: changesetRecord({ rung: 'D' }), seen: { ...server.detail.seen, summaryHash: hex(8) } };
+    await click(byId('review-mark-summary')!);
+    expect(text('review-error')).toContain('the changeset changed since you looked');
+    expect(text('review-rung'), 'the view reads the changeset again').toContain('Rung D');
+    stale = false;
+    await click(byId('review-mark-summary')!);
+    expect(server.calls('review_seen').at(-1), 'the new summary').toMatchObject({ summaryHash: hex(8) });
+    expect(byId('review-error'), 'the refusal is over').toBeNull();
   });
 
   it('marks the summary after the dwell time in view', async () => {
@@ -391,7 +404,7 @@ describe('ChangesetView seen marks and drafts', () => {
     await mount();
     await act(async () => observe(0.7));
     await act(async () => void vi.advanceTimersByTime(1_600));
-    expect(server.calls('review_seen'), 'a dwell mark at the summary level').toEqual([{ changesetId: CHANGESET, level: 'summary', how: 'dwell' }]);
+    expect(server.calls('review_seen'), 'a dwell mark at the summary level').toEqual([{ changesetId: CHANGESET, level: 'summary', how: 'dwell', summaryHash: hex(7) }]);
   });
 
   it('starts the dwell time again when the rung or the reasons in view change', async () => {
@@ -411,7 +424,7 @@ describe('ChangesetView seen marks and drafts', () => {
     await act(async () => vi.advanceTimersByTimeAsync(1_000));
     expect(server.calls('review_seen'), 'the new reasons have been in view for less than the dwell time').toEqual([]);
     await act(async () => vi.advanceTimersByTimeAsync(600));
-    expect(server.calls('review_seen')).toEqual([{ changesetId: CHANGESET, level: 'summary', how: 'dwell' }]);
+    expect(server.calls('review_seen')).toEqual([{ changesetId: CHANGESET, level: 'summary', how: 'dwell', summaryHash: hex(8) }]);
   });
 
   it('lists the draft threads as one batch, marks one whose code is gone and deletes on request', async () => {
@@ -798,6 +811,77 @@ describe('ChangesetView comments on the changeset', () => {
 });
 
 describe('ChangesetView reloads', () => {
+  const REFUSED = { ok: false, error: { code: 'failed', message: 'the database is busy' } };
+  const changed = async (): Promise<void> => {
+    server.fake.emit({ type: 'review.changed', changesetId: CHANGESET, swarmId: 'sw1', agent: 'worker', state: 'awaiting_human', rung: 'C' });
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 80)));
+  };
+  /** `review_get` that fails while `fails` names the read: the changeset, or its hunks. */
+  const flaky = (fails: { read?: 'changeset' | 'hunks' }) => ({
+    review_get: (input: unknown) => {
+      const hunks = (input as { hunks?: boolean }).hunks === true;
+      if (fails.read === (hunks ? 'hunks' : 'changeset')) return REFUSED;
+      return hunks ? { ...server.detail, hunks: server.hunks } : server.detail;
+    },
+  });
+
+  it('keeps an open dialog and a comment box with their text when a reload fails, says why, and reads again on demand', async () => {
+    const fails: { read?: 'changeset' } = {};
+    await mount({}, flaky(fails), FILE_ZERO);
+    await click(byId('review-comment-changeset')!);
+    await setValue(byId('review-thread-text') as HTMLTextAreaElement, 'Half a thought');
+    await click(byId('review-reject')!);
+    await setValue(byId('review-reject-reason') as HTMLTextAreaElement, 'Not what I asked');
+    fails.read = 'changeset';
+    await changed();
+    expect((byId('review-reject-reason') as HTMLTextAreaElement | null)?.value, 'the reason stays').toBe('Not what I asked');
+    expect((byId('review-thread-text') as HTMLTextAreaElement | null)?.value, 'the comment stays').toBe('Half a thought');
+    expect(text('review-stale'), 'the view says that it may be out of date').toContain('the database is busy');
+    delete fails.read;
+    server.detail = { ...server.detail, changeset: changesetRecord({ rung: 'D' }) };
+    await click(byId('review-read-again')!);
+    expect(byId('review-stale'), 'up to date again').toBeNull();
+    expect(text('review-rung'), 'what the reload read').toContain('Rung D');
+  });
+
+  it('keeps the diff when its hunks cannot be read again, and says so also when they were never read', async () => {
+    const fails: { read?: 'hunks' } = {};
+    await mount({}, flaky(fails), FILE_ZERO);
+    fails.read = 'hunks';
+    await changed();
+    expect(byId('diff-view'), 'the diff stays').not.toBeNull();
+    expect(text('review-stale')).toContain('the database is busy');
+    await rendered!.unmount();
+    await mount({}, flaky(fails), FILE_ZERO);
+    expect(text('review-stale'), 'a file without its hunks is not shown as complete').toContain('the database is busy');
+  });
+
+  it('says that the previous changeset could not be read only while the user compares with it, and keeps comparing with what it read', async () => {
+    const PREVIOUS = 'cs_0000000000000009';
+    const previous = detailFixture({ changeset: changesetRecord({ id: PREVIOUS, state: 'superseded' }), files: [fileRecord(3, 'src/form.ts')] });
+    let failing = true;
+    await mount({ changeset: changesetRecord({ supersedes: PREVIOUS }) }, {
+      review_get: (input: unknown) => ((input as { changesetId: string }).changesetId === CHANGESET ? { ...server.detail, hunks: server.hunks } : failing ? REFUSED : previous),
+    }, FILE_ZERO);
+    expect(byId('review-stale'), 'nothing is missing').toBeNull();
+    await openDiffMenu(0);
+    await flush();
+    expect(text('review-stale')).toContain('the database is busy');
+    const reads = server.calls('review_get').length;
+    await click(byId('review-read-again')!);
+    expect(server.calls('review_get').slice(reads), 'the previous changeset is read again too').toContainEqual({ changesetId: PREVIOUS });
+    await openDiffMenu(0);
+    expect(byId('review-stale'), 'the user does not compare').toBeNull();
+    failing = false;
+    await openDiffMenu(0);
+    await changed();
+    expect(byId('review-since-chip'), 'the comparison shows').not.toBeNull();
+    failing = true;
+    await changed();
+    expect(byId('review-since-chip'), 'the comparison stays').not.toBeNull();
+    expect(text('review-stale')).toContain('the database is busy');
+  });
+
   it('shows a reply of the agent that arrives while the changeset is open, on the event of a thread', async () => {
     const asked = threadRecord({ level: 'changeset', state: 'sent' });
     await mount({ threads: [asked] }, {}, FILE_ZERO);

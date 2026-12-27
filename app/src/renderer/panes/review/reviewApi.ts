@@ -39,8 +39,11 @@ export const listChangesets = (swarmId: string) => mapped(run<{ readonly changes
 export const getChangeset = (changesetId: string) => run<ChangesetDetail>('review_get', { changesetId });
 export const getFileHunks = (changesetId: string, file: number) => run<ChangesetDetail>('review_get', { changesetId, hunks: true, file });
 
-export const markSeen = (changesetId: string, level: 'summary' | 'file' | 'hunk', how: 'dwell' | 'marked', file?: number, hunk?: number) =>
-  run('review_seen', { changesetId, level, how, ...(file === undefined ? {} : { file }), ...(hunk === undefined ? {} : { hunk }) });
+/** The mark names the summary that the view shows, so a summary that changed is not marked as read. */
+export const markSummarySeen = (changesetId: string, summaryHash: string, how: 'dwell' | 'marked') => run('review_seen', { changesetId, level: 'summary', how, summaryHash });
+
+export const markSeen = (changesetId: string, level: 'file' | 'hunk', how: 'dwell' | 'marked', file: number, hunk?: number) =>
+  run('review_seen', { changesetId, level, how, file, ...(hunk === undefined ? {} : { hunk }) });
 
 /** What a decision sends: the content hash and rung the user looked at, so a changed changeset is refused. */
 export interface Basis {
@@ -91,8 +94,8 @@ export const acceptRepoChange = (swarmId: string, expectedHash: string) => run('
 
 export const escalate = (changesetId: string, toRung: Rung, reason: string) => changesetOf(run('review_escalate', { changesetId, toRung, ...(reason === '' ? {} : { reason }) }));
 
-export const demote = (changesetId: string, toRung: Rung, reason: string, confirmToken?: string) =>
-  run<DemoteResult>('review_demote', { changesetId, toRung, reason, ...(confirmToken === undefined ? {} : { confirmToken }) });
+export const demote = (basis: Pick<Basis, 'changesetId' | 'rung'>, toRung: Rung, reason: string, confirmToken?: string) =>
+  run<DemoteResult>('review_demote', { changesetId: basis.changesetId, expectedRung: basis.rung, toRung, reason, ...(confirmToken === undefined ? {} : { confirmToken }) });
 
 /** A comment on one line: a line thread with a first draft message. */
 export const addComment = (changesetId: string, file: number, side: 'new' | 'old', line: number, body: string) =>

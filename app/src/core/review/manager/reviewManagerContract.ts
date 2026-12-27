@@ -275,8 +275,13 @@ export function describeReviewManagerContract(name: string, setup: () => Promise
       await reach(unit.id, 'awaiting_human');
       h.manager.seen({ changesetId: unit.id, level: 'summary', how: 'marked' }, UI);
       expect(detail(unit.id).seen.summary, 'seen after the mark').toBe(true);
+      const { summaryHash } = detail(unit.id).seen;
       await h.manager.escalate({ changesetId: unit.id, toRung: 'D', reason: 'look closer' }, UI);
       expect(detail(unit.id).seen.summary, 'unseen once the rung and reasons changed').toBe(false);
+      expect(() => h.manager.seen({ changesetId: unit.id, level: 'summary', summaryHash, how: 'marked' }, UI), 'a mark of the summary before the change').toThrow(expect.objectContaining({ code: 'refused' }));
+      expect(detail(unit.id).seen.summary, 'the new summary is unseen').toBe(false);
+      h.manager.seen({ changesetId: unit.id, level: 'summary', summaryHash: detail(unit.id).seen.summaryHash, how: 'marked' }, UI);
+      expect(detail(unit.id).seen.summary, 'a mark of the summary that shows').toBe(true);
     });
 
     describeThreadCases({
@@ -334,7 +339,8 @@ export function describeReviewManagerContract(name: string, setup: () => Promise
       await h.manager.submit(unit);
       const waiting = await reach(unit.id, 'awaiting_human');
       expect([waiting.rung, waiting.floor], 'hard E').toEqual(['E', 'E']);
-      const first = await h.manager.demote({ changesetId: unit.id, toRung: 'C', reason: 'the attributes file is ours' }, UI);
+      await expect(h.manager.demote({ changesetId: unit.id, toRung: 'C', expectedRung: 'D', reason: 'the attributes file is ours' }, UI), 'a rung that the changeset does not have').rejects.toMatchObject({ code: 'refused', message: 'the changeset changed since you looked' });
+      const first = await h.manager.demote({ changesetId: unit.id, toRung: 'C', expectedRung: 'E', reason: 'the attributes file is ours' }, UI);
       expect(first.committed, 'the first call only asks').toBe(false);
       expect(detail(unit.id).changeset.rung, 'nothing changed yet').toBe('E');
       if (first.committed) return;

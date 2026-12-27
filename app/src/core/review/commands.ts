@@ -77,10 +77,10 @@ export const REVIEW_COMMAND_INPUTS = {
   review_file_text: z.object({ ...changesetRef, file: z.number().int().min(0), side: z.enum(['old', 'new']) }).strict(),
   review_escalate: z.object({ ...changesetRef, toRung: rungSchema, reason: z.string().max(1_000).optional() }).strict(),
   review_request_escalation: z.object({ ...changesetRef, toRung: z.enum(['B', 'C', 'D', 'E']), reason: z.string().min(1).max(1_000) }).strict(),
-  review_demote: z.object({ ...changesetRef, toRung: rungSchema, reason: z.string().min(10).max(1_000), confirmToken: z.string().min(1).max(200).optional() }).strict(),
+  review_demote: z.object({ ...changesetRef, toRung: rungSchema, reason: z.string().min(10).max(1_000), expectedRung: rungSchema.optional(), confirmToken: z.string().min(1).max(200).optional() }).strict(),
   review_accept_repo_change: z.object({ swarmId, expectedHash: z.string().min(1).max(200) }).strict(),
   review_seen: z
-    .object({ ...changesetRef, level: z.enum(['summary', 'file', 'hunk']), file: z.number().int().min(0).optional(), hunk: z.number().int().min(0).optional(), how: z.enum(['dwell', 'marked']) })
+    .object({ ...changesetRef, level: z.enum(['summary', 'file', 'hunk']), file: z.number().int().min(0).optional(), hunk: z.number().int().min(0).optional(), summaryHash: z.string().min(1).max(200).optional(), how: z.enum(['dwell', 'marked']) })
     .strict()
     .refine((input) => input.level === 'summary' || input.file !== undefined, { message: 'file is required at level file and hunk', path: ['file'] })
     .refine((input) => input.level !== 'hunk' || input.hunk !== undefined, { message: 'hunk is required at level hunk', path: ['hunk'] }),

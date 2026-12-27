@@ -67,6 +67,31 @@ describe('ChangesetList', () => {
     expect(all('review-changeset-row'), 'the retry shows the list').toHaveLength(1);
   });
 
+  it('keeps the list and the target typed in the merge dialog when a reload fails, and reads again on demand', async () => {
+    let failing = false;
+    const refused = { ok: false, error: { code: 'failed', message: 'the database is busy' } };
+    await mount([], { review_list: () => (failing ? refused : { changesets: server.list }) });
+    server.list = [summaryRecord({ state: 'accepted' })];
+    const changed = async (): Promise<void> => {
+      server.fake.emit({ type: 'review.changed', changesetId: 'c1', swarmId: 'sw1', agent: 'worker', state: 'accepted', rung: 'C' });
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 80)));
+    };
+    failing = true;
+    await changed();
+    expect(byId('review-list-error')?.textContent, 'an empty list is not shown as the truth').toContain('the database is busy');
+    failing = false;
+    await changed();
+    await click(byId('review-merge')!);
+    await setValue(byId('review-merge-target') as HTMLInputElement, 'release');
+    failing = true;
+    await changed();
+    expect((byId('review-merge-target') as HTMLInputElement | null)?.value, 'the target stays').toBe('release');
+    expect(byId('review-stale')?.textContent).toContain('the database is busy');
+    failing = false;
+    await click(byId('review-read-again')!);
+    expect(byId('review-stale'), 'up to date again').toBeNull();
+  });
+
   it('reloads when a review event arrives', async () => {
     await mount([summaryRecord()]);
     server.list = [summaryRecord(), summaryRecord({ id: 'c9', agent: 'other' })];
