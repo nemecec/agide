@@ -84,7 +84,7 @@ export interface InMemoryReviewManagerDeps {
    * for the target after the app's own merge (0040 sections 15.1 and 17). Without it neither check runs.
    */
   readonly repo?: Pick<CaptureService, 'compareRepo' | 'refreshRef'>;
-  /** A changed repository or user-level Claude file kept a reviewer from starting: the app tells the user, who can accept the change. The shutdown waits for it. */
+  /** A changed repository or user-level Claude file keeps a reviewer from starting: the app tells the user, who can accept the change, before the changeset goes to a person. The shutdown waits for it. */
   readonly repositoryStopped?: (swarmId: SwarmId) => Promise<unknown>;
   /** Where the failing cases of a checkpoint run are stored with its record (0045 section 4.4); without it the counts on the record are all that is kept. */
   readonly tests?: TestRunStore;
@@ -432,10 +432,15 @@ export class InMemoryReviewManager implements ReviewManager {
     if (stopping.length === 0) return false;
     const { store } = this.deps;
     store.addReasons(changeset.id, stopping, this.clock());
+    // The alert comes before the move: when the app crashes between the two, the next start finds this step unfinished and raises the alert again.
+    try {
+      await this.deps.repositoryStopped?.(changeset.swarmId);
+    } catch (error) {
+      console.warn('review: repository alert', error);
+    }
     let current = this.require(changeset.id);
     if (current.state === 'assessed' || current.state === 'queued_for_budget') current = this.move(current, 'start_review', 'app', 'in_review');
     if (current.state === 'in_review') this.move(current, 'review_failed', 'app', 'awaiting_human', this.rungNow(changeset.id));
-    await this.deps.repositoryStopped?.(changeset.swarmId);
     return true;
   }
 

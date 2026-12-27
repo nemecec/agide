@@ -43,8 +43,8 @@ const counterClock = (): (() => string) => {
 };
 
 type RigOptions = NonNullable<Parameters<typeof persistentRig>[1]>;
-const rigWithRepo = (repo: RigOptions['repo'], repositoryStopped?: RigOptions['repositoryStopped']): PersistentRig => {
-  const rig = persistentRig(database(), { repo, repositoryStopped });
+const rigWithRepo = (repo: RigOptions['repo'], repositoryStopped?: RigOptions['repositoryStopped'], db = database()): PersistentRig => {
+  const rig = persistentRig(db, { repo, repositoryStopped });
   rig.store.putPolicy(NO_CHECK);
   rig.store.putPolicy(WITH_CHECK);
   rigs.push(rig);
@@ -292,14 +292,43 @@ describe('persistent review manager while the app quits', () => {
     );
     const unit = captureFixture({ seed: 'told-late', policyHash: NO_CHECK.hash });
     await rig.manager.submit(unit);
-    await reach(rig, unit.id, 'awaiting_human');
-    expect(stopped, 'the app is asked to tell the user').toEqual(['sw1']);
+    await vi.waitFor(() => expect(stopped, 'the app is asked to tell the user').toEqual(['sw1']));
     let ended = false;
     const shutdown = rig.manager.shutdown().then(() => (ended = true));
     await new Promise((resolve) => setImmediate(resolve));
     expect(ended, 'the shutdown waits').toBe(false);
     told();
     await shutdown;
+    expect(rig.store.get(unit.id)?.state, 'the changeset is with a person').toBe('awaiting_human');
+  });
+
+  it('tells the user of a changed repository again at the next start when a crash comes before the alert is stored', async () => {
+    const db = database();
+    const repo = { compareRepo: async () => [catalogueReason('repo.armed')], refreshRef: async () => true };
+    const telling = vi.fn(() => new Promise<void>(() => undefined));
+    const crashed = rigWithRepo(repo, telling, db);
+    const unit = captureFixture({ seed: 'told-never', policyHash: NO_CHECK.hash });
+    await crashed.manager.submit(unit);
+    await vi.waitFor(() => expect(telling, 'the alert is not stored yet').toHaveBeenCalled());
+    await end(crashed, 'crash');
+
+    const told: string[] = [];
+    const restarted = rigWithRepo(repo, async (swarmId) => told.push(swarmId), db);
+    await restarted.manager.recover();
+    expect(told, 'the user is told').toEqual(['sw1']);
+    expect(restarted.store.get(unit.id)?.state, 'and decides').toBe('awaiting_human');
+  });
+
+  it('hands a changeset to a person also when the alert of the changed repository fails', async () => {
+    const logged = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const rig = rigWithRepo({ compareRepo: async () => [catalogueReason('repo.armed')], refreshRef: async () => true }, async () => {
+      throw new Error('the inbox is locked');
+    });
+    const unit = captureFixture({ seed: 'told-failed', policyHash: NO_CHECK.hash });
+    await rig.manager.submit(unit);
+    await reach(rig, unit.id, 'awaiting_human');
+    expect(logged, 'the log names the failure').toHaveBeenCalledWith('review: repository alert', expect.any(Error));
+    logged.mockRestore();
   });
 
   it.each(['captured', 'in_review'] as const)('waits for that also when the recovery of a changeset %s finds the repository, and reads nothing after the shutdown', async (state) => {
@@ -315,8 +344,7 @@ describe('persistent review manager while the app quits', () => {
     );
     const left = leave(rig, `left-${state}`, state);
     const recovery = rig.manager.recover();
-    await reach(rig, left.id, 'awaiting_human');
-    expect(stopped, 'the app is asked to tell the user').toEqual(['sw1']);
+    await vi.waitFor(() => expect(stopped, 'the app is asked to tell the user').toEqual(['sw1']));
     let ended = false;
     const shutdown = rig.manager.shutdown().then(() => (ended = true));
     await new Promise((resolve) => setImmediate(resolve));
@@ -324,6 +352,7 @@ describe('persistent review manager while the app quits', () => {
     const list = vi.spyOn(rig.store, 'list');
     told();
     await shutdown;
+    expect(rig.store.get(left.id)?.state, 'the changeset is with a person').toBe('awaiting_human');
     await recovery;
     expect(list, 'the app closes the database after the shutdown').not.toHaveBeenCalled();
   });
