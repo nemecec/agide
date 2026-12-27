@@ -10414,7 +10414,7 @@ mutations.push(
   { name: "layout: a change on an old revision is applied", file: "src/core/layout/LayoutManager.ts", from: "if (expectedRevision !== state.doc.revision) throw", to: "if (false) throw", tests: ["src/core/layout/layout.test.ts"] },
   { name: "layout: a change overwrites an edit that nobody reported", file: "src/core/layout/LayoutManager.ts", from: "    this.reloadFromDisk(layoutId);\n", to: "", tests: ["src/core/layout/recovery.test.ts"] },
   { name: "layout: a change goes on top of an edit that was just found", file: "src/core/layout/LayoutManager.ts", from: "if (state.doc !== previous) throw", to: "if (false) throw", tests: ["src/core/layout/recovery.test.ts"] },
-  { name: "layout: the app takes its own write for an edit", file: "src/core/layout/LayoutManager.ts", from: "state.fileHash = this.options.files.write(layoutId, document);", to: "this.options.files.write(layoutId, document);", tests: ["src/core/layout/layout.test.ts"] },
+  { name: "layout: the app takes its own write for an edit", file: "src/core/layout/LayoutManager.ts", from: "    state.fileHash = fileHash;\n", to: "", tests: ["src/core/layout/layout.test.ts"] },
   { name: "layout: a file is taken over again at every look", file: "src/core/layout/LayoutManager.ts", from: "    state.fileHash = file.hash;\n    const loaded = this.parseFile(file);\n    if", to: "    const loaded = this.parseFile(file);\n    if", tests: ["src/core/layout/recovery.test.ts"] },
   { name: "layout: a deleted file that comes back is not taken over", file: "src/core/layout/LayoutManager.ts", from: "        delete state.fileHash;\n", to: "", tests: ["src/core/layout/recovery.test.ts"] },
   { name: "layout: the layout of a deleted file cannot be restored", file: "src/core/layout/LayoutManager.ts", from: "        this.ensureBase(id, state);\n", to: "", tests: ["src/core/layout/recovery.test.ts"] },
@@ -12224,6 +12224,9 @@ mutations.push(
   {"name": "layout life: contributed allow rules are discarded", "file": "src/core/session/launchContributions.ts", "from": "    rules.allow.push(...(permissions?.allow ?? []));", "to": "", "tests": ["src/core/session/launchContributions.test.ts"]},
   {"name": "layout life: a history that takes no rows stops a change", "file": "src/core/layout/LayoutManager.ts", "from": "      console.warn(`layout ${layoutId}: revision ${document.revision} is not in the history:`, error);", "to": "      throw error;", "tests": ["src/core/layout/recovery.test.ts"]},
   {"name": "layout life: a change does not record the layout that it replaces", "file": "src/core/layout/LayoutManager.ts", "from": "    this.ensureBase(layoutId, state);\n    const change = describeDiff(applied);", "to": "    const change = describeDiff(applied);", "tests": ["src/core/layout/recovery.test.ts"]},
+  {"name": "layout life: an edit that is saved during a write is overwritten", "file": "src/core/layout/LayoutFiles.ts", "from": "if (found !== undefined && found.hash !== known) {", "to": "if (false) {", "tests": ["src/core/layout/recovery.test.ts"]},
+  {"name": "layout life: a file that is deleted during a write refuses the change", "file": "src/core/layout/LayoutFiles.ts", "from": "if (found !== undefined && found.hash !== known) {", "to": "if (found?.hash !== known) {", "tests": ["src/core/layout/recovery.test.ts"]},
+  {"name": "layout life: a refused write leaves its temporary file", "file": "src/core/layout/LayoutFiles.ts", "from": "      rmSync(temporary);\n", "to": "", "tests": ["src/core/layout/recovery.test.ts"]},
 );
 
 const filter = process.argv[2];

@@ -258,7 +258,10 @@ export class LayoutManager {
       this.options.files.keepOriginal(layoutId, state.migratedFrom);
       delete state.migratedFrom;
     }
-    state.fileHash = this.options.files.write(layoutId, document);
+    const fileHash = this.options.files.write(layoutId, document, state.fileHash);
+    // An editor saved the file since the look above: the next round takes that edit over first.
+    if (fileHash === undefined) return this.commit(layoutId, state, next, source, warnings, lens, written);
+    state.fileHash = fileHash;
     this.adopt(layoutId, state, document, source, 'file', change);
     return { layoutId, changed: true, revision: document.revision, previousRevision: previous.revision, diff, summary, warnings, undo };
   }

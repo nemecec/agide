@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -137,6 +137,39 @@ describe('the layout and its file', () => {
     writeFileSync(path, BROKEN);
     retitle('Mine');
     expect([title(), content()], 'a broken file is left alone and the change is in memory').toEqual(['Mine', BROKEN]);
+  });
+
+  /** Runs `act` after the last look of the next change at the file and before its write. */
+  const beforeTheWrite = (act: () => void) =>
+    vi.spyOn(SqliteLayoutHistory.prototype, 'get').mockImplementationOnce(() => {
+      act();
+      return undefined;
+    });
+
+  it('keeps an edit that is saved while a change is on its way to the file', () => {
+    retitle('Mine');
+    const { revision } = manager.get();
+    const edited = titled('By hand');
+    beforeTheWrite(() => writeFileSync(path, edited));
+    expect(() => retitle('Later'), 'the change names the revision before the edit').toThrowError(new RegExp(`is at revision ${revision + 1}, not ${revision}`));
+    expect([title(), content()], 'the edit in the window and in the file').toEqual(['By hand', edited]);
+    expect(readdirSync(join(dir, 'layouts')), 'nothing beside the file').toEqual(['session.json']);
+    manager.undo('session');
+    expect(title(), 'the layout from before the edit').toBe('Mine');
+  });
+
+  it('leaves a file alone that breaks while a change is on its way to it', () => {
+    retitle('Mine');
+    beforeTheWrite(() => writeFileSync(path, BROKEN));
+    expect(retitle('Later').warnings.map((warning) => warning.path), 'the change is not in the file').toEqual(['/file']);
+    expect([title(), content()], 'the layout and the file').toEqual(['Later', BROKEN]);
+  });
+
+  it('saves a change whose file is deleted while it is on its way', () => {
+    retitle('Mine');
+    beforeTheWrite(() => rmSync(path));
+    retitle('Later');
+    expect([title(), savedTitle()], 'the layout and the file').toEqual(['Later', 'Later']);
   });
 
   describe.skipIf(process.getuid?.() === 0)('a file that the user may not read', () => {

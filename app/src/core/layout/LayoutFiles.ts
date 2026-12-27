@@ -41,11 +41,20 @@ export class LayoutFiles {
     }
   }
 
-  /** Writes through a temporary name and a rename, so a reader never sees half a file. Returns the content hash. */
-  write(id: string, document: unknown): string {
+  /**
+   * Writes through a temporary name and a rename, so a reader never sees half a file. Returns the content hash. `known` is the hash
+   * of the content that the document replaces: a file with another content stays as it is, and the result is `undefined`. An editor
+   * can save at any time, so this look at the file comes last before the rename.
+   */
+  write(id: string, document: unknown, known: string | undefined): string | undefined {
     const text = `${JSON.stringify(document, null, 2)}\n`;
     const temporary = join(this.dir, `.${id}.${process.pid}.tmp`);
     writeFileSync(temporary, text);
+    const found = this.read(id);
+    if (found !== undefined && found.hash !== known) {
+      rmSync(temporary);
+      return undefined;
+    }
     renameSync(temporary, this.path(id));
     return hashText(text);
   }
