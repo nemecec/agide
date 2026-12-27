@@ -700,6 +700,15 @@ describe('review module in the real module graph', () => {
       expect((await until(() => running.services.review.store.get(unit.id), 'the first capture to be stored')).id, 'the changeset of the first capture').toBe(unit.id);
     });
 
+    it('stores a capture left pending after one that cannot be stored', async () => {
+      const refused = captureFixture({ seed: 'pending-refused', policyHash: 'f'.repeat(64) });
+      const unit = captureFixture({ seed: 'pending-next', policyHash: NO_CHECK.hash });
+      const { service } = capturing({ resumed: [{ kind: 'captured', changeset: refused }, { kind: 'captured', changeset: unit }] });
+      const running = await connected(service);
+      expect((await until(() => running.services.review.store.get(unit.id), 'the second capture to be stored')).id, 'the changeset of the second capture').toBe(unit.id);
+      expect(running.services.review.store.get(refused.id), 'the store refused the first one').toBeUndefined();
+    });
+
     it('stores the alert of a capture left pending before the app closes', async () => {
       const armed = { id: 'repo.armed', subject: '', source: 'rule', evidence: { changed: ['hooks'] }, minRung: 'E', hard: true } as unknown as Reason;
       const { service } = capturing({ resumed: [{ kind: 'failed', subject, error: 'the repository changed', reasons: [armed] }] });

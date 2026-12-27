@@ -334,7 +334,8 @@ export function init(
         const connected = services.capture;
         connectedCapture = connected;
         resumed = connected
-          .resumePending((result) => (storing = service.ingest([result])))
+          // A result that cannot be stored keeps none of the later jobs from running.
+          .resumePending((result) => (storing = service.ingest([result]).catch((error: unknown) => console.warn('review: a pending capture', error))))
           .catch((error: unknown) => console.warn('review: pending captures', error));
       }
       // The captures left pending at the last quit run first: until their changesets are stored, a swarm that ended has no checking changeset that holds its jobs.
