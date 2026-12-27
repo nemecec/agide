@@ -1157,6 +1157,27 @@ describe('browser calls with direct module dependencies', () => {
     } finally { await r.close(); }
   });
 
+  it('ends a waiting call and its timer when the module is disposed', async () => {
+    const r = rig();
+    const controller = new AbortController();
+    vi.useFakeTimers();
+    try {
+      await r.handle.service.openTab({ folderId: r.folder.id, url: 'http://127.0.0.1:1/', createdBy: 's1' });
+      const call = r.commands.invoke('browser_computer', { tabId: 1, action: 'wait', duration: 5 }, r.caller, controller.signal);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount(), 'the call waits on a timer').toBe(1);
+      await r.handle.dispose?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount(), 'shutdown ends the wait').toBe(0);
+      expect(await call).toMatchObject({ ok: false });
+      expect(await r.commands.invoke('browser_tabs_context_mcp', {}, r.caller)).toMatchObject({ ok: false });
+    } finally {
+      controller.abort();
+      await r.close();
+      vi.useRealTimers();
+    }
+  });
+
   it('moves implicit navigation to the present folder without retaining its empty tab', async () => {
     const r = rig();
     try {

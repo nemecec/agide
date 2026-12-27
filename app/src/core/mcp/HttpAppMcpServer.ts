@@ -107,6 +107,14 @@ export class HttpAppMcpServer implements AppMcpServer {
   }
 
   async stop(): Promise<void> {
+    if (!this.http && this.starting) {
+      try {
+        await this.starting;
+      } catch {
+        this.starting = undefined;
+        return;
+      }
+    }
     const http = this.http;
     this.http = undefined;
     this.starting = undefined;

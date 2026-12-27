@@ -1,5 +1,5 @@
 import type { Caller } from '../commands/types';
-import type { Unsubscribe } from '../events/EventBus';
+import { EventBus, type Unsubscribe } from '../events/EventBus';
 import type { ObserveMode } from '../surfaces/types';
 import { migrate, type Database, type Migration } from '../store/index';
 import { storedJson } from '../coord/storedJson';
@@ -70,7 +70,7 @@ const toEntry = (row: LogRow): ObservationLogEntry => ({
 /** Observation switches and the access log in the profile database; passes the shared contract suite. */
 export class SqliteObservationService implements ObservationService {
   private readonly services = new Map<string, ServiceId>();
-  private readonly listeners = new Set<(event: BrowserEvent) => void>();
+  private readonly events = new EventBus<BrowserEvent>();
 
   constructor(
     private readonly db: Database,
@@ -100,7 +100,7 @@ export class SqliteObservationService implements ObservationService {
     const current = this.mode(surfaceId);
     if (current === mode) return;
     this.db.prepare('INSERT INTO observation_modes (surface_id, mode) VALUES (?, ?) ON CONFLICT(surface_id) DO UPDATE SET mode = excluded.mode').run(surfaceId, mode);
-    for (const listener of this.listeners) listener({ type: 'browser.observation_changed', surfaceId, mode });
+    this.events.emit({ type: 'browser.observation_changed', surfaceId, mode });
   }
 
   record(entry: NewObservationLogEntry): ObservationLogEntry {
@@ -111,7 +111,7 @@ export class SqliteObservationService implements ObservationService {
       .prepare('INSERT INTO observation_log (at, session_id, folder_id, node_id, kind, origin, bytes, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(at, entry.sessionId, entry.folderId, entry.nodeId, entry.kind, entry.origin, entry.bytes, entry.outcome);
     const stored: ObservationLogEntry = { ...entry, id: Number(result.lastInsertRowid), at };
-    for (const listener of this.listeners) listener({ type: 'browser.accessed', entry: stored });
+    this.events.emit({ type: 'browser.accessed', entry: stored });
     return stored;
   }
 
@@ -135,8 +135,7 @@ export class SqliteObservationService implements ObservationService {
   }
 
   subscribe(listener: (event: BrowserEvent) => void): Unsubscribe {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    return this.events.onAny(listener);
   }
 }
 

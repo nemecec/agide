@@ -97,6 +97,7 @@ const GATE_QUESTION: Question = { grantable: false, appNote: 'The tab holds a pa
  */
 export class BrowserTools {
   private readonly calls = new Set<BrowserCall>();
+  private disposed = false;
 
   private readonly runningActions = new Map<string, number>();
   private readonly highlights = new Map<string, ReturnType<typeof setTimeout>>();
@@ -105,6 +106,7 @@ export class BrowserTools {
 
   /** Runs one call from the outside: the caller's signal ends it, and "Stop agent" on a tab it works on. */
   private async start<T>(caller: Caller, signal: AbortSignal | undefined, work: (call: BrowserCall) => Promise<T>): Promise<T> {
+    if (this.disposed) throw new CommandError('failed', 'the browser is closed');
     const call = new BrowserCall(caller, this.deps.folderOf, signal);
     this.calls.add(call);
     try {
@@ -116,6 +118,15 @@ export class BrowserTools {
       this.calls.delete(call);
       call.dispose();
     }
+  }
+
+  /** Ends calls and highlight timers when the browser module closes. */
+  dispose(): void {
+    this.disposed = true;
+    for (const call of this.calls) call.end(new CommandError('failed', 'the browser is closed'));
+    for (const timer of this.highlights.values()) clearTimeout(timer);
+    this.highlights.clear();
+    this.sessionsActing.clear();
   }
 
   /** True from the first acting action of a call on the tab to the end of the call (the accent frame and the "Stop agent" button). */
@@ -130,6 +141,11 @@ export class BrowserTools {
 
   /** Rechecks running calls when the tree, session or observation changes. */
   recheckCalls(): void {
+    for (const [leafId, timer] of this.highlights) {
+      if (this.deps.tree.get(leafId) !== undefined) continue;
+      clearTimeout(timer);
+      this.highlights.delete(leafId);
+    }
     for (const call of this.calls) {
       if (call.signal.aborted) continue;
       try {
@@ -804,10 +820,16 @@ export class BrowserTools {
         const page = await this.page(call, this.authorize(call, record.state.tabNumber, 'highlight'), 'highlight');
         const owner = await page.highlight({ ...(input.ref === undefined ? {} : { ref: input.ref }), ...(input.rect === undefined ? {} : { rect: input.rect }) }, call.signal);
         // The clear goes to the page of the highlight and never attaches the debugger: a detach removes the overlay itself.
+        const clear = (): void => void page.highlight(undefined, undefined, owner).catch(() => undefined);
+        if (call.signal.aborted) {
+          // The page drew the highlight although the call ended meanwhile.
+          if (!this.disposed && this.deps.tree.get(record.leafId) !== undefined) clear();
+          call.signal.throwIfAborted();
+        }
         clearTimeout(this.highlights.get(record.leafId));
         const timer = setTimeout(() => {
           this.highlights.delete(record.leafId);
-          void page.highlight(undefined, undefined, owner).catch(() => undefined);
+          clear();
         }, HIGHLIGHT_MS);
         this.highlights.set(record.leafId, timer);
         timer.unref?.();

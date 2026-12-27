@@ -758,3 +758,18 @@ describe('the caller of a tool call', () => {
     }
   });
 });
+
+
+it('finishes stopping when the listener is starting', async () => {
+  const server = new HttpAppMcpServer(new CommandRegistry());
+  const starting = server.start();
+  const stopping = server.stop();
+  try {
+    await starting;
+    await stopping;
+    expect(server.listeningPort, 'shutdown leaves no listening server').toBeUndefined();
+    expect(() => server.grant('ended', 'folder')).toThrow('not listening');
+  } finally {
+    await server.stop();
+  }
+});

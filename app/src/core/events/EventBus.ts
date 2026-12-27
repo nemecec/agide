@@ -38,7 +38,11 @@ export class EventBus<E extends BaseEvent> {
       try {
         handler(event);
       } catch (error) {
-        this.onError(error, event);
+        try {
+          this.onError(error, event);
+        } catch {
+          // Reporting must not interrupt delivery to the remaining listeners.
+        }
       }
     }
   }

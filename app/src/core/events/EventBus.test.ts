@@ -71,3 +71,17 @@ describe('a listener that acts during a delivery', () => {
     expect(errors[0]?.[1], 'the outer event').toBe(event);
   });
 });
+
+
+describe('error reporting', () => {
+  it('delivers to the remaining listeners when the error reporter throws', () => {
+    const bus = new EventBus<TestEvent>(() => { throw new Error('report failed'); });
+    const seen: string[] = [];
+    bus.on('a', () => { throw new Error('listener failed'); });
+    bus.on('a', () => seen.push('typed'));
+    bus.onAny(() => { throw new Error('any listener failed'); });
+    bus.onAny(() => seen.push('any'));
+    expect(() => bus.emit({ type: 'a', n: 1 })).not.toThrow();
+    expect(seen).toEqual(['typed', 'any']);
+  });
+});

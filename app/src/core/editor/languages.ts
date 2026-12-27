@@ -96,7 +96,7 @@ export interface LanguageHints {
 export function languageFor(path: string, hints: LanguageHints = {}): EditorLanguage {
   if (hints.bytes !== undefined && hints.bytes > EDITOR_LIMITS.highlightMaxBytes) return 'plaintext';
   const name = path.split('/').at(-1) ?? '';
-  const byName = LANGUAGE_BY_FILE_NAME[name];
+  const byName = Object.hasOwn(LANGUAGE_BY_FILE_NAME, name) ? LANGUAGE_BY_FILE_NAME[name] : undefined;
   if (byName !== undefined) return byName;
   const dot = name.lastIndexOf('.');
   const byExtension = dot > 0 ? LANGUAGE_BY_EXTENSION[name.slice(dot).toLowerCase()] : undefined;

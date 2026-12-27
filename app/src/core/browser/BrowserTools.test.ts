@@ -1570,3 +1570,113 @@ it('delivers only the masked page text and logs its size', async () => {
   expect(mask, 'masking receives the raw read').toHaveBeenCalledWith('raw page');
   expect(w.observation.log({ nodeId: leafId }), 'access row counts delivered text').toMatchObject([{ sessionId: 's1', bytes: 6, outcome: 'ok' }]);
 });
+
+it('drops the highlight timer when its tab closes and keeps other tabs scheduled', async () => {
+  vi.useFakeTimers();
+  try {
+    const closed = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    const kept = w.addTab(w.mine, 'web', 'http://127.0.0.1:2/');
+    for (const tab of [closed, kept]) {
+      await w.tools.highlight({ nodeId: tab.leafId, rect: { x: 0, y: 0, width: 1, height: 1 } }, agent(w.mine));
+    }
+    const closedCdp = w.runtime.pages.get(closed.leafId)!.cdp;
+    const keptCdp = w.runtime.pages.get(kept.leafId)!.cdp;
+    w.tree.remove(closed.leafId);
+    w.tools.recheckCalls();
+    expect(vi.getTimerCount(), 'only the open tab keeps its timer').toBe(1);
+    await vi.runAllTimersAsync();
+    expect(closedCdp.callsTo('Overlay.hideHighlight')).toHaveLength(0);
+    expect(keptCdp.callsTo('Overlay.hideHighlight')).toHaveLength(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it('disposes waits and highlights and refuses later browser calls', async () => {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  try {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    await w.tools.highlight({ nodeId: tab.leafId, rect: { x: 0, y: 0, width: 1, height: 1 } }, agent(w.mine));
+    const waiting = w.tools.call('computer', { tabId: tab.tab, action: 'wait', duration: 5 }, agent(w.mine), controller.signal).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(2);
+    w.tools.dispose();
+    w.tools.dispose();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(await waiting).toMatchObject({ code: 'failed', message: 'the browser is closed' });
+    await expect(w.tools.call('tabs_context_mcp', {}, agent(w.mine))).rejects.toThrow('the browser is closed');
+    expect(w.runtime.pages.get(tab.leafId)!.cdp.callsTo('Overlay.hideHighlight')).toHaveLength(0);
+  } finally {
+    controller.abort();
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  ['the agent cancels', 1],
+  ['the user stops the agent', 1],
+  ['the tab closes', 0],
+  ['the browser closes', 0],
+] as const)('leaves no highlight that the page draws while %s', async (end, clears) => {
+  const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+  await w.runtime.page(tab.leafId);
+  const { cdp } = w.runtime.pages.get(tab.leafId)!;
+  const controller = new AbortController();
+  let finishDraw!: () => void;
+  const drawing = new Promise<void>((entered) => {
+    cdp.on('Overlay.highlightRect', () => new Promise<void>((resolve) => { finishDraw = resolve; entered(); }));
+  });
+  const call = w.tools.highlight({ nodeId: tab.leafId, rect: { x: 0, y: 0, width: 1, height: 1 } }, agent(w.mine), controller.signal).catch((error: unknown) => error);
+  await drawing;
+  if (end === 'the agent cancels') controller.abort();
+  else if (end === 'the user stops the agent') w.tools.stop(tab.leafId);
+  else if (end === 'the browser closes') w.tools.dispose();
+  else {
+    w.tree.remove(tab.leafId);
+    w.tools.recheckCalls();
+  }
+  expect(await call, 'the call ends before the page answers').toHaveProperty('code');
+  finishDraw();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(cdp.callsTo('Overlay.hideHighlight'), 'requests that clear the highlight').toHaveLength(clears);
+});
+
+it('ends a reader that waits for its page when the browser closes', async () => {
+  const { leafId } = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+  w.runtime.infos.set(leafId, { ...w.runtime.infos.get(leafId)!, committed: true });
+  const waiting = new Promise<void>((entered) => {
+    vi.spyOn(w.runtime, 'page').mockImplementation(() => new Promise(() => entered()));
+  });
+  const read = w.tools.readerText(leafId, { sessionId: 's1', folderId: w.mine.id });
+  await waiting;
+  w.tools.dispose();
+  expect(await read, 'the answer without text').toEqual({ ok: false, code: 'not_observable' });
+  expect(w.observation.log(), 'no read is logged').toEqual([]);
+});
+
+it('schedules no highlight cleanup after a cancelled page request finishes', async () => {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  let release!: (owner: number) => void;
+  try {
+    const tab = w.addTab(w.mine, 'web', 'http://127.0.0.1:1/');
+    const page = await w.runtime.page(tab.leafId);
+    let entered!: () => void;
+    const ready = new Promise<void>((resolve) => { entered = resolve; });
+    vi.spyOn(page, 'highlight').mockImplementation(() => {
+      entered();
+      return new Promise<number>((resolve) => { release = resolve; });
+    });
+    const pending = w.tools.highlight({ nodeId: tab.leafId, rect: { x: 0, y: 0, width: 1, height: 1 } }, agent(w.mine), controller.signal).catch((error: unknown) => error);
+    await ready;
+    controller.abort();
+    expect(await pending).toMatchObject({ code: 'failed' });
+    release(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount(), 'the ended call schedules no request').toBe(0);
+  } finally {
+    controller.abort();
+    release?.(1);
+    vi.useRealTimers();
+  }
+});

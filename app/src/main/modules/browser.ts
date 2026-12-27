@@ -817,6 +817,7 @@ export function init(
   return {
     service,
     dispose: () => {
+      tools.dispose();
       setCaptureOverlay(undefined);
       for (const stop of unsubscribers) stop();
       unregisterLaunch();

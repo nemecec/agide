@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Caller } from '../commands/types';
 import type { BrowserEvent, NewObservationLogEntry, ObservationService } from './types';
 
@@ -81,6 +81,26 @@ export function describeObservationServiceContract(name: string, create: (now: (
         { type: 'browser.observation_changed', surfaceId: 'surface', mode: 'off' },
         { type: 'browser.accessed', entry: stored },
       ]);
+    });
+
+    it('delivers observation changes and access records after a listener throws', () => {
+      const service = create(now);
+      const report = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        const events: BrowserEvent[] = [];
+        service.register('surface', 'github');
+        service.subscribe(() => { throw new Error('observer failed'); });
+        service.subscribe((event) => events.push(event));
+        expect(() => service.setMode('surface', 'off', ui)).not.toThrow();
+        let stored: ReturnType<ObservationService['record']> | undefined;
+        expect(() => { stored = service.record(entry()); }).not.toThrow();
+        expect(service.mode('surface')).toBe('off');
+        expect(service.log()).toEqual([stored]);
+        expect(events).toEqual([
+          { type: 'browser.observation_changed', surfaceId: 'surface', mode: 'off' },
+          { type: 'browser.accessed', entry: stored },
+        ]);
+      } finally { report.mockRestore(); }
     });
 
     it('refuses invalid byte sizes without recording or announcing access', () => {

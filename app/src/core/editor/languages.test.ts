@@ -99,3 +99,8 @@ describe('editor settings', () => {
     expect(editorSettingsSchema.safeParse({}).success, 'empty').toBe(true);
   });
 });
+
+it.each(['constructor', '__proto__', 'toString', 'hasOwnProperty'])('opens %s as text and honors its shell header', (name) => {
+  expect(languageFor(`src/${name}`)).toBe('plaintext');
+  expect(languageFor(`src/${name}`, { firstLine: '#!/bin/sh' })).toBe('shell');
+});

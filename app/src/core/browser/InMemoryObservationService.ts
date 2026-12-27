@@ -1,5 +1,5 @@
 import type { Caller } from '../commands/types';
-import type { Unsubscribe } from '../events/EventBus';
+import { EventBus, type Unsubscribe } from '../events/EventBus';
 import type { ObserveMode } from '../surfaces/types';
 import { isLogOrigin } from './origin';
 import { OBSERVATION_DEFAULT } from './services';
@@ -16,7 +16,7 @@ import {
 export class InMemoryObservationService implements ObservationService {
   private readonly surfaces = new Map<string, { service: ServiceId; mode?: ObserveMode }>();
   private readonly entries: ObservationLogEntry[] = [];
-  private readonly listeners = new Set<(event: BrowserEvent) => void>();
+  private readonly events = new EventBus<BrowserEvent>();
   private nextId = 1;
 
   constructor(private readonly now: () => Date = () => new Date()) {}
@@ -66,8 +66,7 @@ export class InMemoryObservationService implements ObservationService {
   }
 
   subscribe(listener: (event: BrowserEvent) => void): Unsubscribe {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    return this.events.onAny(listener);
   }
 
   private require(surfaceId: string): { service: ServiceId; mode?: ObserveMode } {
@@ -77,6 +76,6 @@ export class InMemoryObservationService implements ObservationService {
   }
 
   private emit(event: BrowserEvent): void {
-    for (const listener of this.listeners) listener(event);
+    this.events.emit(event);
   }
 }
